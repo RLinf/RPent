@@ -386,7 +386,12 @@ class ApiBackend:
         tools: _ToolGate,
         usage: _TurnUsage,
     ) -> BackendTurnResult:
-        from pydantic_ai import TextPart as PydanticTextPart
+        from pydantic_ai.messages import (
+            TextPart as PydanticTextPart,
+        )
+        from pydantic_ai.messages import (
+            ToolCallPart as PydanticToolCallPart,
+        )
 
         active_model = self._capture if self._capture is not None else self.model
         user_prompt, message_history = request_to_pydantic_ai(
@@ -409,6 +414,7 @@ class ApiBackend:
         )
 
         active_run_id: str | None = None
+        saw_tool_call = False
         try:
             async with agent.iter(
                 user_prompt=user_prompt,
@@ -426,7 +432,11 @@ class ApiBackend:
                             return self._make_result(
                                 code=None,
                                 usage=usage,
-                                status="invalid_submission",
+                                status=(
+                                    "invalid_submission"
+                                    if toolset.repair_attempts > 0 or saw_tool_call
+                                    else "no_code"
+                                ),
                                 error=(
                                     f"python submission failed validation after "
                                     f"{max(usage.requests, toolset.repair_attempts)} attempts"
@@ -447,6 +457,8 @@ class ApiBackend:
                         for part in resp.parts:
                             if isinstance(part, PydanticTextPart) and part.content:
                                 usage.assistant_texts.append(part.content)
+                            elif isinstance(part, PydanticToolCallPart):
+                                saw_tool_call = True
                         finish_reason = resp.finish_reason
                         if finish_reason not in {
                             None,
@@ -502,9 +514,11 @@ class ApiBackend:
             return self._make_result(
                 code=None,
                 usage=usage,
-                status="no_code"
-                if toolset.repair_attempts == 0
-                else "invalid_submission",
+                status=(
+                    "invalid_submission"
+                    if toolset.repair_attempts > 0 or saw_tool_call
+                    else "no_code"
+                ),
                 error=f"{type(exc).__name__}: {exc}",
             )
         except Exception as exc:

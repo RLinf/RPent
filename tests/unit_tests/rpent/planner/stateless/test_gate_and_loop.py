@@ -420,7 +420,16 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
             return BackendTurnResult(code="x = 1")
 
         async def _run_ext_cancel() -> None:
-            ext_planner = StatelessPlanner(ScriptedBackend([_wait_for_sigint]))
+            aclose_entered = asyncio.Event()
+            release_aclose = asyncio.Event()
+
+            class _SlowCloseBackend(ScriptedBackend):
+                async def aclose(self) -> None:
+                    aclose_entered.set()
+                    await release_aclose.wait()
+                    await super().aclose()
+
+            ext_planner = StatelessPlanner(_SlowCloseBackend([_wait_for_sigint]))
             task = asyncio.create_task(
                 ext_planner._solve(
                     prompt="Go.",
@@ -434,6 +443,10 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
             )
             await ext_entered.wait()
             task.cancel()
+            await aclose_entered.wait()
+            # A second external cancel during cleanup still drains aclose and propagates.
+            task.cancel()
+            release_aclose.set()
             with pytest.raises(asyncio.CancelledError):
                 await task
 

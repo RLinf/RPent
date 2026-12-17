@@ -242,6 +242,10 @@ def test_reconstructed_history_equivalence_across_api_and_codex(
         ),
     )
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty_codex_home"))
+    monkeypatch.setattr(
+        "rpent.planner.stateless.model_backends._codex_runtime._SYSTEM_CODEX_CONFIG_PATHS",
+        (),
+    )
     cells = [
         "robo.step(delta=2)",
         "robo.finish(status='done', summary='reached 2')",

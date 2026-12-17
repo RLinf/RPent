@@ -155,6 +155,12 @@ def collect_observation(
         None,
     )
     env_state = None if obs_tool == "observe" else toolkit.optional_state
+    if (
+        obs_tool == "view_env_state"
+        and env_state is not None
+        and env_state.latest_record() is None
+    ):
+        obs_tool = None
     fallback_uncertain = (
         policy_tools.execution_uncertain
         if isinstance(policy_tools, StatelessCodePolicyTools)

@@ -130,14 +130,19 @@ def _validate_mcp_servers_table(
         )
 
 
+_SYSTEM_CODEX_CONFIG_PATHS: tuple[Path, ...] = (
+    Path("/etc/codex/config.toml"),
+    Path("/etc/codex/managed_config.toml"),
+)
+
+
 def _reject_host_mcp_servers(cwd: str) -> None:
     """Reject host or project Codex configs that declare active ``mcp_servers``."""
     cwd_path = Path(cwd).resolve()
     candidates = (
         _codex_home() / "config.toml",
         *(p / ".codex/config.toml" for p in (cwd_path, *cwd_path.parents)),
-        Path("/etc/codex/config.toml"),
-        Path("/etc/codex/managed_config.toml"),
+        *_SYSTEM_CODEX_CONFIG_PATHS,
     )
     hint = "remove conflicting entries or use a separate CODEX_HOME."
     for path in dict.fromkeys(candidates):

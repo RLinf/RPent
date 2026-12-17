@@ -167,6 +167,35 @@ def test_planner_cancellation_isolates_callback_errors() -> None:
     assert called == ["first", "boom", "third"]
     assert cancellation.requested is True
 
+    # Binding a failing callback after cancel isolates the error too.
+    with cancellation.bind(_boom):
+        pass
+    assert called == ["first", "boom", "third", "boom"]
+
+    # Bound callbacks run before the asyncio task is cancelled.
+    order_cancellation = PlannerCancellation()
+    flag_set = Event()
+    entered = Event()
+    saw_flag_on_cancel = False
+
+    async def _ordered_solve():
+        nonlocal saw_flag_on_cancel
+        with order_cancellation.bind(flag_set.set):
+            entered.set()
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                saw_flag_on_cancel = flag_set.is_set()
+                raise
+
+    with ThreadPoolExecutor(1) as pool:
+        fut = pool.submit(run_planner_loop, _ordered_solve(), order_cancellation)
+        assert entered.wait(timeout=3)
+        order_cancellation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            fut.result(timeout=3)
+    assert saw_flag_on_cancel is True
+
 
 def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
     tmp_path, monkeypatch

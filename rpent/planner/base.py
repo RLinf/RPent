@@ -238,6 +238,7 @@ class PlannerCancellation:
         self._lock = Lock()
         self._requested = False
         self._callbacks: list[Callable[[], None]] = []
+        self._task_cancellers: list[Callable[[], None]] = []
 
     @property
     def requested(self) -> bool:
@@ -252,7 +253,8 @@ class PlannerCancellation:
                 return
             self._requested = True
             callbacks = list(self._callbacks)
-        for callback in callbacks:
+            task_cancellers = list(self._task_cancellers)
+        for callback in (*callbacks, *task_cancellers):
             try:
                 callback()
             except Exception:
@@ -266,7 +268,10 @@ class PlannerCancellation:
             if not already_requested:
                 self._callbacks.append(callback)
         if already_requested:
-            callback()
+            try:
+                callback()
+            except Exception:
+                logger.warning("Planner cancellation callback failed", exc_info=True)
         try:
             yield
         finally:
@@ -290,14 +295,14 @@ class PlannerCancellation:
         with self._lock:
             if self._requested:
                 raise asyncio.CancelledError
-            self._callbacks.append(_cancel_task)
+            self._task_cancellers.append(_cancel_task)
         try:
             return await solve
         finally:
             with self._lock:
-                for idx in range(len(self._callbacks) - 1, -1, -1):
-                    if self._callbacks[idx] is _cancel_task:
-                        del self._callbacks[idx]
+                for idx in range(len(self._task_cancellers) - 1, -1, -1):
+                    if self._task_cancellers[idx] is _cancel_task:
+                        del self._task_cancellers[idx]
                         break
 
 

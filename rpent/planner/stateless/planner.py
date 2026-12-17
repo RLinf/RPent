@@ -727,14 +727,18 @@ class StatelessPlanner(Planner):
         state: _SolveState,
         policy_tools: StatelessCodePolicyTools,
         dashboard_interaction: DashboardInteractionPort | None,
-    ) -> None:
+    ) -> bool:
         cleanup_error: str | None = None
+        cleanup_external_cancel = False
         state.gate.abort_accepted_capture()
 
         try:
             await cancel_and_wait(policy_tools.cancel_active_and_wait)
         except asyncio.CancelledError:
-            uncancel_current_task()
+            if state.stop_event.is_set():
+                uncancel_current_task()
+            else:
+                cleanup_external_cancel = True
         except Exception as exc:
             logger.warning("Stateless policy tools drain failed: %s", exc)
             state.cleanup_complete = False
@@ -762,7 +766,10 @@ class StatelessPlanner(Planner):
         try:
             await _wait_for_cleanup(close_task)
         except asyncio.CancelledError:
-            uncancel_current_task()
+            if state.stop_event.is_set():
+                uncancel_current_task()
+            else:
+                cleanup_external_cancel = True
         except Exception as exc:
             logger.warning("Stateless backend aclose() failed: %s", exc)
             state.cleanup_complete = False
@@ -784,6 +791,7 @@ class StatelessPlanner(Planner):
                     )
                 else:
                     dashboard_interaction.seal_interaction()
+        return cleanup_external_cancel
 
     async def _solve(
         self,
@@ -888,7 +896,8 @@ class StatelessPlanner(Planner):
             _stop_watcher(q_stop, q_thread)
             _stop_watcher(d_stop, d_thread)
             state.namespace_epoch = policy_tools.namespace_epoch
-            await self._cleanup_solve(state, policy_tools, dashboard_interaction)
+            if await self._cleanup_solve(state, policy_tools, dashboard_interaction):
+                external_cancel = True
 
         if external_cancel:
             raise asyncio.CancelledError

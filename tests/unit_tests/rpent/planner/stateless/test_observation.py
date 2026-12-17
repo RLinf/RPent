@@ -22,7 +22,7 @@ import numpy as np
 
 from rpent.planner.stateless.observation import collect_observation, extract_observation
 from rpent.session import EnvState
-from rpent.tools.base import ToolResult
+from rpent.tools.base import ToolResult, tool
 
 from .conftest import TINY_PNG, DummyRobotToolkit, make_policy_tools
 
@@ -127,13 +127,39 @@ def test_collect_observation_falls_back_to_env_state_artifacts(
     finally:
         empty_tools.close()
 
+    # Empty EnvState with readonly view_env_state skips calling view_env_state.
+    blank_state = EnvState(unsandboxed_worker / "blank_state")
+
+    class _ErrorOnEmptyViewRobot(DummyRobotToolkit):
+        def __init__(self) -> None:
+            self.view_called = False
+            super().__init__(
+                state=blank_state, with_observe=False, with_view_env_state=True
+            )
+
+        @tool(readonly=True)
+        def view_env_state(self) -> ToolResult:
+            """Return an error when EnvState is empty."""
+            self.view_called = True
+            return ToolResult(is_error=True, text="no recorded step")
+
+    blank_robot = _ErrorOnEmptyViewRobot()
+    blank_tools = make_policy_tools(unsandboxed_worker / "blank_view", blank_robot)
+    try:
+        assert blank_tools.has_readonly_underlying_tool("view_env_state")
+        snap = collect_observation(blank_tools)
+        assert not snap.is_error
+        assert blank_robot.view_called is False
+        assert snap.state is None and "No observation steps recorded" in snap.text
+    finally:
+        blank_tools.close()
+
 
 def test_collect_observation_skips_non_readonly_observe(
     unsandboxed_worker: Path,
 ) -> None:
     """Non-readonly ``observe`` (as on dual_franka) is not called on host and stays on ``robo``."""
     from rpent.dashboard.events import NullDashboardEventSink
-    from rpent.tools.base import ToolResult, tool
     from rpent.tools.toolkit import Toolkit
 
     state = EnvState(unsandboxed_worker / "non_ro_state")

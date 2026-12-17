@@ -59,6 +59,15 @@ def unsandboxed_worker_command(scratch: Path) -> tuple[list[str], dict[str, str]
     )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_system_codex_configs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ignore host ``/etc/codex/*.toml`` files during offline unit tests."""
+    monkeypatch.setattr(
+        "rpent.planner.stateless.model_backends._codex_runtime._SYSTEM_CODEX_CONFIG_PATHS",
+        (),
+    )
+
+
 @pytest.fixture
 def unsandboxed_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Use direct Python subprocesses instead of nono and initialize output dir."""

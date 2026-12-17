@@ -336,6 +336,40 @@ def test_external_cancel_propagates_on_python_310(
         )
         assert bad_res.status == "invalid_submission"
 
+        # Repeated non-dict tool args failing before call_tool -> invalid_submission;
+        # repeated empty responses -> no_code.
+        bad_args_backend = ApiBackend(
+            model=FunctionModel(
+                lambda m, i: ModelResponse(
+                    parts=[
+                        PydanticToolCallPart(
+                            tool_name="python",
+                            args="not-a-json-object",
+                            tool_call_id="bad_args",
+                        )
+                    ]
+                )
+            ),
+            reasoning_effort="none",
+        )
+        bad_args_gate = _ToolGate(tools)
+        bad_args_gate.begin_turn(turn=3, next_cell_index=1)
+        bad_args_res = asyncio.run(
+            bad_args_backend.submit_turn(request=_simple_request(), tools=bad_args_gate)
+        )
+        assert bad_args_res.status == "invalid_submission"
+
+        empty_backend = ApiBackend(
+            model=FunctionModel(lambda m, i: ModelResponse(parts=[])),
+            reasoning_effort="none",
+        )
+        empty_gate = _ToolGate(tools)
+        empty_gate.begin_turn(turn=4, next_cell_index=1)
+        empty_res = asyncio.run(
+            empty_backend.submit_turn(request=_simple_request(), tools=empty_gate)
+        )
+        assert empty_res.status == "no_code"
+
         # Extended thinking lifts max_tokens above Anthropic's thinking budget.
         from pydantic_ai.models.anthropic import AnthropicModel
         from pydantic_ai.providers.anthropic import AnthropicProvider
