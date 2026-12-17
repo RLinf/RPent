@@ -148,6 +148,12 @@ def _stop_reason(name: str, data: dict[str, Any]) -> str | None:
 class ActionBatch:
     """Execute 1..K physical actions strictly in order."""
 
+    argument_hint = (
+        "Supply a non-empty actions list within K; each item must be "
+        "move_to with a target or set_gripper with opening 0..1, and "
+        "optional observe must be none, all, or a declared camera."
+    )
+
     def __init__(self, toolkit: R1Toolkit | None):
         self.toolkit = toolkit
 

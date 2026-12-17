@@ -70,14 +70,19 @@ def system_prompt(
             "Call execute_actions, view_env, or any termination tool alone as the single tool call in a reply. "
             f"Read-only measurements ({measurements}) may be batched up to {max_parallel_read} calls in one reply"
         )
-        call_rule += (
-            " (text-only segment(prompt=...) may query any camera on the current step, while "
-            "point/pixel/box or historical-step queries require an already-displayed (step, camera) view); any "
-            "back_project(mask_id=...) in a batch must reference a mask_id returned in an earlier turn—never guess "
-            "a mask_id in the same turn as segment."
-            if segment and depth
-            else ". Use only previously displayed (step, camera) views."
-        )
+        if segment:
+            call_rule += (
+                " (text-only segment(prompt=...) may query any camera on the current step, while "
+                "point/pixel/box or historical-step queries require an already-displayed (step, camera) view)"
+            )
+            if depth:
+                call_rule += (
+                    "; any back_project(mask_id=...) in a batch must reference a mask_id returned "
+                    "in an earlier turn—never guess a mask_id in the same turn as segment"
+                )
+            call_rule += "."
+        else:
+            call_rule += ". Use only previously displayed (step, camera) views."
     query_hint = ""
     perception = "Use the camera views to check the result of each action."
     if segment and depth:

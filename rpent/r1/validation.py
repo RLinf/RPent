@@ -70,8 +70,14 @@ def _argument_hint(name: str, schema: Mapping[str, Any]) -> str:
     if name == "back_project" and "mask_id" not in schema.get("properties", {}):
         return "Supply exactly one pixel or box from a displayed view."
     return {
-        "segment": "Supply exactly one non-empty prompt or point [row,col].",
-        "back_project": "Supply exactly one pixel, box or mask_id from a displayed view.",
+        "segment": (
+            "Supply exactly one non-empty prompt or point [row,col]; "
+            "follow the tool's camera/step requirements."
+        ),
+        "back_project": (
+            "Supply exactly one pixel, box or mask_id; "
+            "pixel/box must match the displayed camera and frame."
+        ),
     }.get(name, "Follow the declared required fields and value ranges.")
 
 
@@ -87,6 +93,7 @@ def validate_tool_calls_batch(
     calls: Sequence[dict[str, Any]],
     validators: Mapping[str, Draft202012Validator],
     *,
+    argument_hints: Mapping[str, str] | None = None,
     max_parallel_read_calls: int = DEFAULT_MAX_PARALLEL_READ_CALLS,
     seen_views: set[tuple[int, str]] | None = None,
     known_mask_ids: Mapping[str, tuple[int, str]] | None = None,
@@ -135,7 +142,9 @@ def validate_tool_calls_batch(
             validate_schema(name, validators[name], arguments)
             validate_relations(arguments)
         except (AssertionError, ValueError, TypeError, IndexError) as exc:
-            hint = _argument_hint(name, validators[name].schema)
+            hint = (argument_hints or {}).get(name) or _argument_hint(
+                name, validators[name].schema
+            )
             return (
                 "tool_arguments",
                 f"Invalid tool arguments: {exc}. {hint} No tool executed.",

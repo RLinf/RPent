@@ -39,6 +39,7 @@ from rpent.tools import ToolResult
 
 class Episode:
     init_state_id = 2
+    argument_hints = {}
     finalize_on_exit = False
     infrastructure_error = None
     truncated = False
@@ -223,6 +224,30 @@ def test_session_opening_sets_the_parallel_read_limit():
             call = {"name": "segment", "arguments": {"prompt": "cup"}}
             assert conv.validate_batch([call] * 2)[0] is None
             assert conv.validate_batch([call] * 3)[0] == "tool_parallel_violation"
+
+    asyncio.run(run())
+
+
+def test_invalid_arguments_use_the_robot_hint_only_for_the_retry():
+    from rpent.r1.conversation import EpisodeConversation
+
+    kit = tool_kit()
+    hint = "Choose a camera on this arm."
+    kit.argument_hints = {"view_env": hint}
+
+    async def run():
+        async with (
+            connected(kit) as (_, client),
+            client.session("http://test", {}) as opening,
+        ):
+            conv = EpisodeConversation.from_session(*opening)
+            assert hint not in str(conv.chat_payload())
+            error, feedback, _, retry = conv.validate_or_retry_batch(
+                [{"name": "view_env", "arguments": "null"}]
+            )
+            assert error == "tool_arguments" and retry
+            assert hint in feedback and hint in conv.wire_messages()[-1]["content"]
+            assert not kit.calls
 
     asyncio.run(run())
 

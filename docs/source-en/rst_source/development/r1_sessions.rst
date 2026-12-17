@@ -70,8 +70,8 @@ identifies a protocol error for that turn.
    Before calling ``step``, record ``n = len(episode.conversation.messages)``.
    After ``step``, select entries with ``kind == "tool"`` from
    ``episode.conversation.messages[n:]``. Each entry holds the tool reply in ``wire``
-   and the original PNGs in ``images``. Read them before the next generation, which
-   may compact the history.
+   and the original PNGs in ``images``. Read them before the next call to
+   ``chat_payload()``, which may compact the history.
 
 .. _r1-agent:
 
@@ -118,10 +118,11 @@ Your trainer closes the model client after use.
 Check the Outcome
 -----------------
 
-The environment determines success. A text reply without tool calls ends
-the loop with ``planner_completed``. The environment sets ``truncated`` when it
-cuts the episode short, for example at the step limit. Where you read the
-result depends on who calls the model.
+The environment determines success. If the model answers without calling
+a tool, the loop ends with ``planner_completed``. A model response cut off by
+the token limit has ``finish_reason="length"``, while ``truncated`` means the
+environment ended the episode early, for example at its step limit. Where you
+read the result depends on who calls the model.
 
 - If your trainer generates replies, read ``success``, ``truncated``, and
   ``termination_reason`` from the returned dictionary.
@@ -141,15 +142,18 @@ result depends on who calls the model.
 Tool Calls and Context Compaction
 ---------------------------------
 
-Both paths use these defaults.
+Both paths follow these rules.
 
-- Each reply can contain one tool call. After a validation error, the model can
-  correct the call once. A valid call resets the retry count.
+- By default, each reply can contain at most one tool call. If the arguments
+  fail validation, RPent sends feedback in the next request. The model has one
+  chance to correct the call. A valid call resets the retry count.
 - The context window holds 65,536 tokens. RPent compacts history above 48,000 input tokens.
-- If the server rejects an oversized prompt, retry generation at most once and only
-  if compaction changed the history. Do not rerun the previous tool call.
+- If the server rejects an oversized prompt, ``run_r1_session`` automatically
+  tries to compact the history. If your trainer calls the model, it must handle
+  this step. Retry generation once only if the history changed. Never rerun the
+  previous tool call.
 
-.. dropdown:: Which tool calls can I batch?
+.. dropdown:: Which tool calls can run together?
 
    Set ``max_parallel_read_calls`` to a positive integer. For example,
    ``client.session(endpoint, task, max_parallel_read_calls=2)`` allows up to two
@@ -157,11 +161,11 @@ Both paths use these defaults.
    distinct ID. If any call fails validation, RPent skips the whole batch. Send
    actions separately.
 
-.. dropdown:: How do I specify the camera and step for an image?
+.. dropdown:: When does a query need a camera and step?
 
-   Use the camera and step of the source image for pixel and box queries.
-   A ``mask_id`` from an earlier reply already identifies both, so you can omit
-   them when calling ``back_project`` with a mask.
+   When using ``back_project`` to locate a pixel or box in 3D, specify the camera
+   and step of the source image. Omit both if you pass a ``mask_id`` returned
+   by an earlier ``segment`` call.
 
 .. dropdown:: How does RPent count tokens and decide what to keep?
 
@@ -174,13 +178,37 @@ Both paths use these defaults.
    If the prompt is still too long, RPent drops older messages, keeping at least
    six recent logical messages. Each tool call stays with its results.
 
-.. dropdown:: How does my trainer retry an oversized request?
+.. dropdown:: How can your trainer retry an oversized request?
 
    Call ``episode.conversation.maybe_compact(force=True)``. Pass a measured token
    count as ``current_tokens=n`` if available. Otherwise RPent treats the window as
    full. A return value of ``True`` means the history changed. Rebuild the request
-   and retry once. On ``False``, stop generation. ``run_r1_session`` handles this
-   retry automatically.
+   and retry once. On ``False``, stop generation.
+
+.. _r1-image-options:
+
+Set the Image Size and Group Seed
+---------------------------------
+
+Pass these options to ``client.session(endpoint, task)`` when opening a session.
+
+- Set ``image_size=512`` to limit the longer edge to 512 pixels. Use
+  ``native_image_size=True`` for the original resolution. For compatibility,
+  ``image_size=1024`` also preserves the original resolution.
+- With ``RPENT_SIM2REAL_CONFIG=stage3`` on the service, set ``sim2real_group_seed``
+  to reproduce depth errors across samples of the same task and initial state.
+  Some groups receive no perturbation. The seed has no effect outside Stage 3.
+
+Run the Offline Tests
+---------------------
+
+Install ``.[r1,planner]`` and pytest. From the RPent checkout, run the
+following command to test tool calls, context compaction, and stopping
+conditions for both paths. The tests simulate the model and environment.
+
+.. code-block:: bash
+
+   python -m pytest -q tests/unit_tests/rpent/r1
 
 Choose Vision Tools for an Environment Adapter
 ----------------------------------------------
@@ -196,14 +224,3 @@ produced by SAM3 and the corresponding camera frames in the session.
    returns no match. When SAM3 batches two to eight text prompts for one frame,
    it picks the best nonempty mask per prompt. Batching does not raise the limit
    on tool calls per reply.
-
-Run the Offline Tests
----------------------
-
-Install ``.[r1,planner]`` and pytest. From the RPent checkout, run the
-following command to test tool calls, context compaction, and stopping
-conditions for both paths. The tests simulate the model and environment.
-
-.. code-block:: bash
-
-   python -m pytest -q tests/unit_tests/rpent/r1

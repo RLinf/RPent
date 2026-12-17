@@ -129,6 +129,7 @@ class R1Toolkit(Toolkit):
         reasoning: bool = True,
         include_jaw_mm: bool = False,
     ) -> None:
+        """Use native image dimensions for native_image_size or image_size=1024."""
         self.init_state_id = init_state_id
         self._instructions = instructions
         self._episode_closed = False
@@ -207,6 +208,11 @@ class R1Toolkit(Toolkit):
     def tool_schemas(self) -> list[dict[str, Any]]:
         """Return the declarations actually available in this episode."""
         return openai_tool_schemas(self.list_tools())
+
+    @property
+    def argument_hints(self) -> dict[str, str]:
+        """Keep retry instructions separate from the model's tool schemas."""
+        return {"execute_actions": self._primitives.action_hint}
 
     def _register_common_tools(self) -> None:
         """Register no filesystem tools; rollouts use only robot tools."""

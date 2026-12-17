@@ -53,7 +53,12 @@ class OpenRequest(BaseModel):
     cohort_id: str | None = Field(default=None, exclude=True)
     sim2real_group_seed: int | str | None = Field(default=None, exclude=True)
     max_episode_steps: PositiveInt = 10000
-    image_size: int | None = Field(default=None, gt=0, le=4096)
+    image_size: int | None = Field(
+        default=None,
+        gt=0,
+        le=4096,
+        description="Longest image edge in pixels. 1024 preserves native resolution.",
+    )
     native_image_size: bool = False
     max_actions_per_call: PositiveInt | None = None
     max_parallel_read_calls: PositiveInt = DEFAULT_MAX_PARALLEL_READ_CALLS
@@ -102,7 +107,11 @@ def _encode(
 
 
 class EpisodeService:
-    """Own one native scene. Call all lifecycle methods on the same thread."""
+    """Own one native scene on one thread.
+
+    Set RPENT_SIM2REAL_CONFIG=stage3 before startup to sample depth and camera
+    perturbations per task group. Leave it unset for clean observations.
+    """
 
     def __init__(
         self,
@@ -193,6 +202,7 @@ class EpisodeService:
                 "system_prompt": system,
                 "user_message": user,
                 "tools": kit.tool_schemas(),
+                "argument_hints": kit.argument_hints,
                 "max_parallel_read_calls": self._read_limit,
                 "initial_observation": initial.to_text(),
                 "image_cameras": [

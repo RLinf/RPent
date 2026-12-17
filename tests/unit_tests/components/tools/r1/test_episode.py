@@ -207,6 +207,7 @@ def test_tools_and_images_match_advertised_units(kit, monkeypatch):
     assert actions["actions"]["maxItems"] == 2
     assert actions["observe"]["enum"] == ["none", "all", "agentview", "wrist"]
     assert "1 to 2 ordered" in kit.render_prompts()[0]
+    assert "set_gripper with opening 0..1" in kit.argument_hints["execute_actions"]
     opening = kit.initial_observation()
     assert opening.data["position_unit"] == "cm"
     assert opening.data["state"]["pose"]["xyz"] == [10.0, 0.0, 20.0]
@@ -775,6 +776,7 @@ def test_rgb_only_cameras_do_not_offer_back_projection(monkeypatch):
     kit = _make_kit()
     try:
         system, _ = kit.render_prompts(max_parallel_read_calls=2)
+        assert "text-only segment(prompt=...) may query any camera" in system
         assert "back_project" not in system and "mask_id" not in system
         assert {tool.name for tool in kit.list_tools()} == {
             "segment",

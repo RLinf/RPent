@@ -62,6 +62,7 @@ class EpisodeConversation:
     record_history: InitVar[Literal[False]] = False
     messages: list[LogicalMessage] = field(default_factory=list)
     output_retries: int = 0
+    argument_hints: Mapping[str, str] = field(default_factory=dict, kw_only=True)
 
     def __post_init__(self, record_history: Literal[False]) -> None:
         if record_history:
@@ -118,6 +119,7 @@ class EpisodeConversation:
             initial_observation_text=session["initial_observation"],
             tools=session["tools"],
             environment=session["environment"],
+            argument_hints=session.get("argument_hints", {}),
             initial_images=images,
             initial_image_cameras=session.get("image_cameras", ()),
             **kwargs,
@@ -293,6 +295,7 @@ class EpisodeConversation:
         return validate_tool_calls_batch(
             calls,
             self._validators,
+            argument_hints=self.argument_hints,
             max_parallel_read_calls=self.max_parallel_read_calls,
             seen_views=self.seen_views if check_views else None,
             known_mask_ids=self.known_mask_ids if enforce_masks else None,

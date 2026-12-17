@@ -35,6 +35,7 @@ def stage3_seed(
     environment: str, task: dict[str, Any], group: int | str | None
 ) -> int | None:
     """Choose a clean or perturbed episode consistently across group members."""
+    # The training seed hashes all of these keys, including absent values.
     fields = {
         "env": environment,
         "task": task.get("task_name", task.get("task")),

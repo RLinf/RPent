@@ -164,6 +164,11 @@ class RecordedPerception:
     rgb_only_segmentation = False
     coordinates: geometry.Coordinates
 
+    @property
+    def action_hint(self) -> str:
+        """Describe valid arguments for the selected action batch on a retry."""
+        return self.action_batch.argument_hint
+
     def tool_profile(self, toolkit: R1Toolkit | None) -> tuple[Tool, tuple[str, ...]]:
         """Use the robot's actions and expose only cameras with measured depth."""
         depth = self.cameras if self.has_depth else ()
