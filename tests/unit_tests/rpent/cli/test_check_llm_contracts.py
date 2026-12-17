@@ -22,8 +22,9 @@ import pytest
 
 from rpent.cli import check_llm as check_cli
 from rpent.planner.check import (
+    BASE_URL_PLANNERS,
+    CHECK_PLANNERS,
     CHECK_STATUSES,
-    EXTERNALLY_CONFIGURED_PLANNERS,
     STATUS_AUTH_FAILED,
     STATUS_MISSING_API_KEY,
     STATUS_OK,
@@ -208,7 +209,7 @@ def test_cli_json_output_is_parseable_and_matches_the_result(
 
 @pytest.mark.parametrize(
     "planner",
-    EXTERNALLY_CONFIGURED_PLANNERS,
+    tuple(p for p in CHECK_PLANNERS if p not in BASE_URL_PLANNERS),
 )
 def test_cli_rejects_base_url_for_the_backends_that_ignore_it(
     monkeypatch: pytest.MonkeyPatch,
@@ -217,8 +218,8 @@ def test_cli_rejects_base_url_for_the_backends_that_ignore_it(
 ) -> None:
     """A flag the run would drop must not be honoured by the check.
 
-    ``build_planner`` forwards ``base_url`` to the api model alone, so
-    accepting it here would test an endpoint the run never uses.
+    ``build_planner`` forwards ``base_url`` to the api and codex planners
+    only, so accepting it here would test an endpoint the run never uses.
     """
     _stub_check(monkeypatch, LlmCheckResult(ok=True, status=STATUS_OK, planner=planner))
 
@@ -246,6 +247,26 @@ def test_cli_keeps_base_url_for_the_api_planner(
     )
 
     assert captured["request"].base_url == "https://gateway.example"
+
+
+def test_cli_keeps_base_url_for_the_codex_planner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _stub_check(
+        monkeypatch, LlmCheckResult(ok=True, status=STATUS_OK, planner="codex")
+    )
+
+    exit_code = _run(
+        monkeypatch,
+        "--planner",
+        "codex",
+        "--base-url",
+        "https://codex-gateway.example",
+    )
+
+    assert exit_code == 0
+    assert captured["request"].planner == "codex"
+    assert captured["request"].base_url == "https://codex-gateway.example"
 
 
 def test_cli_rejects_an_unknown_planner_at_the_parser(

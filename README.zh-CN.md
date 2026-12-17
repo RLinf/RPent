@@ -112,7 +112,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/flash.html">Flash Mode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/code_as_policy.html">Code as Policy 模式</a>（<code>--policy-mode code</code>；<code>api</code>/<code>codex</code> 支持 <code>history_first</code>）✅</li>
-          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/custom_context_strategy.html">自定义上下文策略</a>（<code>--context-strategy module:Class</code>）✅</li>
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/custom_context_strategy.html">自定义上下文策略</a>（<code>--context-strategy module:Class</code>；需配合 <code>--policy-mode code</code>（仅支持 <code>api</code>/<code>codex</code>））✅</li>
         </ul>
       </td>
       <td>

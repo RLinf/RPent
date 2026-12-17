@@ -463,7 +463,8 @@ class ApiBackend:
             )
             return result
         except asyncio.CancelledError:
-            if not inner_task.done():
+            inner_was_done = inner_task.done()
+            if not inner_was_done:
                 inner_task.cancel()
                 while not inner_task.done():
                     try:
@@ -476,7 +477,8 @@ class ApiBackend:
                 with contextlib.suppress(BaseException):
                     inner_task.result()
             if not external_cancel_requested(
-                cancel_requested=self._cancel_event.is_set()
+                cancel_requested=self._cancel_event.is_set(),
+                inner_cancelled=inner_was_done,
             ):
                 uncancel_current_task()
                 return self._make_result(
@@ -500,10 +502,7 @@ class ApiBackend:
                 or result.status != "completed"
                 or tools.accepted_code is None
             ):
-                accepted_cap = tools.accepted_tool_capture
-                if accepted_cap is not None and not accepted_cap.finished:
-                    accepted_cap.finish("cancelled")
-                tools.accepted_tool_capture = None
+                tools.abort_accepted_capture()
             tools.close()
             with self._active_lock:
                 self._active_loop = None

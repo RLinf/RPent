@@ -185,6 +185,14 @@ class _ToolGate:
         """Record that an active policy-tools worker did not exit cleanly."""
         self._policy_tools.mark_worker_unreaped()
 
+    def abort_accepted_capture(self) -> None:
+        """Finish any unconsumed accepted-cell capture as cancelled and clear it."""
+        with self._lock:
+            accepted_cap = self.accepted_tool_capture
+            self.accepted_tool_capture = None
+        if accepted_cap is not None and not accepted_cap.finished:
+            accepted_cap.finish("cancelled")
+
     def _submit_python(
         self, value: Any, *, call_id: str | None = None
     ) -> dict[str, Any]:

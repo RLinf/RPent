@@ -20,7 +20,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
      - Claude 登录，或 ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``。
    * - :ref:`codex <planner-codex>`
      - 使用 Codex；支持 OpenAI Responses 兼容服务。
-     - Codex 登录，或 ``CODEX_API_KEY`` / ``CODEX_BASE_URL``。
+     - Codex 登录，或 ``CODEX_API_KEY`` / ``CODEX_BASE_URL``\ ；可用 ``--base-url`` 覆盖 ``CODEX_BASE_URL``\ 。
    * - :ref:`gemini_cli <planner-gemini-cli>`
      - 使用已配置好的 Gemini CLI。
      - 在 Gemini CLI 中配置。
@@ -33,7 +33,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
 
 不同后端的配置方式如下：
 
-- ``--base-url`` 仅适用于 ``api``，传给其他在线规划器会报错。
+- ``--base-url`` 适用于 ``api`` 和 ``codex``\ （用于 ``codex`` 时会覆盖 ``CODEX_BASE_URL``\ ），``claude_code``\ 、``gemini_cli`` 和 ``opencode`` 会拒绝此参数。
 - 使用 CLI 后端时，RPent 会自动启动并管理对应的 CLI，因此无需手动启动后台进程。
 
 .. _planner-interaction:
@@ -163,7 +163,7 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
 Codex 规划器
 ------------------
 
-Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API，再设置 ``CODEX_BASE_URL`` 和 ``CODEX_API_KEY``。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
+Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API，再设置 ``CODEX_BASE_URL``\ （或传入 ``--base-url``\ ，显式 ``--base-url`` 会覆盖 ``CODEX_BASE_URL``\ ）和 ``CODEX_API_KEY``。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
 
 .. code-block:: bash
 
@@ -378,7 +378,7 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - ``--max-turns``
      - 整个任务的 RPent 工具调用上限，默认 ``100``\ （``--context-strategy history_first`` 下为 ``120``）。在 ``code`` 模式下，每个 Python 代码单元计 1 次调用（单元内的机器人工具调用另受 ``--code-max-calls`` 限制）。追加消息和中断均不重置额度。
    * - ``--planner-timeout-s``
-     - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。按优先级默认取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ （非 ``native`` 的 ``--context-strategy`` 同样保留该整回合上限，其中 ``CELL_TIMEOUT_S`` [默认 ``600`` 秒] 用于 ``api``\ 、``CODEX_TIMEOUT_S`` [默认 ``1800`` 秒] 用于 ``codex``\ ，同时控制单轮超时；详见 :ref:`code-as-policy-stateless`\ ）。
+     - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。按优先级默认取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ （非 ``native`` 的 ``--context-strategy`` 同样保留该整回合上限，其中 ``CELL_TIMEOUT_S``\ （默认 ``600`` 秒）用于 ``api``\ 、``CODEX_TIMEOUT_S``\ （默认 ``1800`` 秒）用于 ``codex``\ ，同时控制单轮超时；详见 :ref:`code-as-policy-stateless`\ ）。
    * - ``--max-tokens``
      - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
    * - ``--context-window``

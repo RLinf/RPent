@@ -243,9 +243,9 @@ class StatelessCodePolicyTools(CodePolicyTools):
     ) -> None:
         current_cell = self._session.cell
         epoch = self.namespace_epoch
-        namespace_reset = epoch > getattr(self, "_active_cell_epoch_before", epoch)
         calls = tuple(deepcopy(call) for call in self._snapshot_cell_calls())
         with self._turn_lock:
+            namespace_reset = epoch > self._active_cell_epoch_before
             if current_cell > cell_before or calls:
                 self._execution_uncertain = True
             if self._cell_recorded:

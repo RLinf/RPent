@@ -33,7 +33,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``api`` requires a provider prefix; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.
    * - ``--max-turns``
      - ``100``
-     - Positive integer (``>= 1``) RPent tool-call budget for the whole task. Resolved by precedence: explicit ``--max-turns`` CLI flag > strategy ``StrategyDefaults.max_turns`` (``120`` for ``--context-strategy history_first``) > default ``100``. In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
+     - Positive integer (``>= 1``) RPent tool-call budget for the whole task. Resolved by precedence: explicit ``--max-turns`` flag > the selected ``--context-strategy`` default (``120`` for ``history_first``) > ``100``. In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
    * - ``--context-strategy``
      - ``native``
      - Context construction strategy for ``--policy-mode code``: ``native`` (existing stateful planner loops), ``history_first`` (one Python cell per turn with deterministic history-first JSONL context; ``api`` and ``codex``), or ``module:Class`` for a custom context strategy. With ``codex``, RPent automatically uses structured item injection when a custom strategy requires multi-turn item history. See :ref:`code-as-policy-stateless` and :doc:`../development/custom_context_strategy`.

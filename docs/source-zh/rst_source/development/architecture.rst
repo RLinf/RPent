@@ -39,7 +39,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
      - 选择工具、维护模型交互并返回 ``PlannerResult``\ 。
 
        - ``--context-strategy native``\ ：``api`` 使用 Pydantic AI 与分级上下文压缩，``claude_code`` 和 ``codex`` 使用各自 SDK，``gemini_cli`` 和 ``opencode`` 复用 ACP 驱动（``rpent/planner/utils/acp.py``），Flash 执行保存的计划。
-       - 在 ``--policy-mode code`` 下，非 ``native`` 策略（如 ``history_first`` 或 ``module:Class``）仅适用于 ``api`` 与 ``codex``\ ，通过 ``ContextDriver``\ （``rpent/planner/driver/``）与可插拔 ``ContextStrategy``\ （``rpent/planner/context/``）构建请求；``claude_code``\ 、``gemini_cli``\ 、``opencode`` 与 ``flash`` 始终运行各自原生的有状态循环。
+       - 在 ``--policy-mode code`` 下，非 ``native`` 策略（如 ``history_first`` 或 ``module:Class``）仅适用于 ``api`` 与 ``codex``\ ，通过 ``ContextDriver``\ （``rpent/planner/driver/``）与可插拔 ``ContextStrategy``\ （``rpent/planner/context/``）构建请求；``claude_code``\ 、``gemini_cli`` 与 ``opencode`` 始终运行各自原生的有状态循环（``flash`` 不支持 ``--policy-mode code``\ ）。
    * - Code policy
      - 在 ``rpent/code_policy/`` 中提供策略模式定义（``POLICY_MODES = ("tools", "code")``）与沙箱 Python 代码单元运行时。
    * - Toolkit

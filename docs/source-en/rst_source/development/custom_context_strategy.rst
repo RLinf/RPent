@@ -226,9 +226,10 @@ protocol (or subclasses ``BaseContextStrategy`` for default implementations):
   ``Decision.END_TURN`` lets a strategy stop earlier (for example, after a
   rejected call or operator tool).
 
-Two optional hooks are provided on ``BaseContextStrategy`` (and checked as
-callable methods on custom ``ContextStrategy`` implementations) for strategies
-that customize the system prompt or recover from an input token overflow:
+Two optional hooks are provided on ``BaseContextStrategy`` (standalone
+``ContextStrategy`` implementations may omit them or set them to ``None``; if
+defined, they must be callable) for strategies that customize the system prompt
+or recover from an input token overflow:
 
 - ``adapt_system_prompt(self, system_prompt: str) -> str`` *(optional hook)* —
   transforms the rendered system prompt before it is sent to the backend
@@ -279,7 +280,7 @@ via ``Request.system`` instead) and a tuple of immutable ``Part`` objects:
   ``code_max_calls``, and ``wall_timeout_s`` (optional, defaults to ``None``).
 - ``system_prompt: str``, ``task_prompt: str``, and ``extra_instruction: str | None``.
 - ``turn: int``.
-- ``output_dir: Path | None`` — run output directory, or ``None`` if unset.
+- ``output_dir: Path | None`` (optional, defaults to ``None``) — run output directory, or ``None`` if unset.
 
 .. dropdown:: ``CellRecord`` Fields
 
@@ -372,7 +373,7 @@ the right backend mode—before a run starts.
   ``Capability.FULL``): preserve structured ``user``, ``assistant`` tool calls,
   and ``tool`` results via native API messages or Codex ``thread/inject_items``.
 
-Before each turn, ``validate_capability`` checks
+Before a run starts, ``validate_capability`` checks
 ``strategy.required_capability <= backend.capability`` and raises
 ``ContextCapabilityError`` if the selected backend cannot satisfy the
 strategy.

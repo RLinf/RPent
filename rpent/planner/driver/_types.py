@@ -51,12 +51,16 @@ def uncancel_current_task() -> None:
             task.uncancel()
 
 
-def external_cancel_requested(*, cancel_requested: bool) -> bool:
+def external_cancel_requested(
+    *,
+    cancel_requested: bool,
+    inner_cancelled: bool = False,
+) -> bool:
     """Return True when cancellation came from outside rather than ``cancel_requested``."""
     if sys.version_info >= (3, 11):
         task = asyncio.current_task()
         return task is not None and task.cancelling() > 0 and not cancel_requested
-    return not cancel_requested
+    return not cancel_requested and not inner_cancelled
 
 
 def _no_code_retry_instruction(submission_tool_name: str) -> str:

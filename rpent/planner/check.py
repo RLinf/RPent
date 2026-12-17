@@ -88,12 +88,14 @@ CHECK_STATUSES = (
 #: CLI backends sharing the ACP session driver and connection probe.
 ACP_PLANNERS = ("gemini_cli", "opencode")
 
-#: Backends whose endpoint is configured outside RPent, not by ``--base-url``.
-#: ``build_planner`` forwards ``base_url`` to the api model alone, so these
-#: backends reject the flag rather than dropping it silently — a check
-#: that honoured an endpoint the run ignores would be testing the wrong
-#: thing.
+#: Non-API CLI/SDK backends whose model and auth are configured externally.
+#: ``--base-url`` support is governed separately by :data:`BASE_URL_PLANNERS`
+#: (``api`` and ``codex``); other external backends reject the flag rather
+#: than dropping it silently.
 EXTERNALLY_CONFIGURED_PLANNERS = ("claude_code", "codex", *ACP_PLANNERS)
+
+#: Planner backends that accept ``--base-url`` overrides.
+BASE_URL_PLANNERS = ("api", "codex")
 
 #: Planner backends this module can probe.
 CHECK_PLANNERS = ("api", *EXTERNALLY_CONFIGURED_PLANNERS)
@@ -185,7 +187,8 @@ class LlmCheckRequest:
         planner: Backend to probe; one of :data:`CHECK_PLANNERS`.
         model: Model id. Required (and provider-prefixed) for ``api``;
             optional for external agent backends.
-        base_url: Base URL override for the ``api`` backend.
+        base_url: Base URL override for backends in :data:`BASE_URL_PLANNERS`
+            (``api`` and ``codex``).
         timeout_s: Wall-clock cap. Defaults per backend when ``None``.
     """
 
@@ -351,11 +354,14 @@ def redact_secrets(text: str) -> str:
     return text
 
 
-def _has_cli_login(planner: str) -> bool:
+def _has_cli_login(planner: str, *, base_url: str | None = None) -> bool:
     """Whether a CLI login file exists for ``planner`` (best effort).
 
     Args:
         planner: The backend being probed.
+        base_url: Optional endpoint override. For ``codex``, a non-blank
+            override replaces the configured provider and disables its
+            ``requires_openai_auth = false`` login skip.
 
     Returns:
         True when a known login file is present, or when Codex is configured
@@ -369,22 +375,26 @@ def _has_cli_login(planner: str) -> bool:
                 return True
         except OSError:
             continue
-    if planner == "codex" and _codex_provider_skips_openai_login():
+    if planner == "codex" and _codex_provider_skips_openai_login(base_url=base_url):
         return True
     return _has_keychain_login(planner)
 
 
-def _codex_provider_skips_openai_login() -> bool:
+def _codex_provider_skips_openai_login(base_url: str | None = None) -> bool:
     """Whether Codex's ``config.toml`` selects a provider that needs no OpenAI login.
 
     Such providers carry their credential in the config itself (for example
-    ``http_headers``), where this module cannot see it. ``CODEX_BASE_URL``
-    replaces the configured provider with RPent's own, so it disables this.
+    ``http_headers``), where this module cannot see it. A non-blank
+    ``base_url`` or ``CODEX_BASE_URL`` replaces the configured provider with
+    RPent's own, so it disables this.
+
+    Args:
+        base_url: Optional endpoint override passed by the caller.
 
     Returns:
         True when the selected provider does not require OpenAI auth.
     """
-    if os.environ.get(_CODEX_BASE_URL_ENV):
+    if (base_url or "").strip() or (os.environ.get(_CODEX_BASE_URL_ENV) or "").strip():
         return False
     home = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser()
     try:
@@ -829,7 +839,9 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
     """Probe the Codex SDK with one turn and no MCP server attached."""
     model = (request.model or "").strip() or os.environ.get("CODEX_MODEL") or None
     key_present = bool(os.environ.get(_CODEX_KEY_ENV))
-    base_url = os.environ.get(_CODEX_BASE_URL_ENV) or None
+    base_url = (
+        (request.base_url or "").strip() or os.environ.get(_CODEX_BASE_URL_ENV) or None
+    )
 
     def _result(status: str, **kwargs: Any) -> LlmCheckResult:
         return LlmCheckResult(
@@ -849,7 +861,7 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
     except ImportError as exc:
         return _result(STATUS_SDK_ERROR, detail=_describe(exc))
 
-    if not key_present and not _has_cli_login("codex"):
+    if not key_present and not _has_cli_login("codex", base_url=base_url):
         # Nothing to authenticate with, so the probe can only time out. The
         # env var alone is not enough to conclude this: both backends accept
         # an interactive CLI login, which is why the login check is here too.

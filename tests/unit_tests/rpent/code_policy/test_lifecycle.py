@@ -1058,6 +1058,7 @@ def test_worker_channel_thread_safety_and_stale_cell_rejection():
     channel._write_lock = threading.Lock()
     channel._call_lock = threading.Lock()
     channel._active_cell = None
+    channel._call_in_flight = False
     out_stream = _SyncBytesIO()
     channel.output = out_stream
     channel.input = _ResponderStream(
@@ -1093,6 +1094,77 @@ def test_worker_channel_thread_safety_and_stale_cell_rejection():
     assert len(stdout_lines) == 20
     assert set(stdout_lines) == {f"line-{idx}" for idx in range(20)}
 
-    channel.deactivate_cell(1)
+    assert channel.deactivate_cell(1) is False
     with pytest.raises(RuntimeError, match="inactive cell"):
         channel.call("move", {"dx": 1}, cell=1)
+
+
+def test_worker_channel_deactivate_cell_reports_in_flight_without_blocking():
+    import io
+
+    from rpent.code_policy.worker import _Channel, _Output, encode_message
+
+    read_entered = threading.Event()
+    read_release = threading.Event()
+
+    class _BlockingInput:
+        def __init__(self, responses: list[bytes]) -> None:
+            self._responses = iter(responses)
+
+        def readline(self, size: int = -1) -> bytes:
+            del size
+            read_entered.set()
+            assert read_release.wait(timeout=3.0)
+            return next(self._responses, b"")
+
+    channel = _Channel.__new__(_Channel)
+    channel.stdout = _Output()
+    channel.stderr = _Output()
+    channel._write_lock = threading.Lock()
+    channel._call_lock = threading.Lock()
+    channel._active_cell = None
+    channel._call_in_flight = False
+    channel.output = io.BytesIO()
+    channel.input = _BlockingInput(
+        [encode_message({"kind": "return", "data": {"ok": True}})]
+    )
+
+    assert channel.deactivate_cell(1) is False
+    channel.activate_cell(1)
+    assert channel.deactivate_cell(999) is False
+    assert channel._active_cell == 1
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(channel.call, "move", {"dx": 1}, cell=1)
+        assert read_entered.wait(timeout=2.0)
+        assert channel._call_lock.locked()
+        assert channel.deactivate_cell(1) is True
+        assert channel._active_cell is None
+        read_release.set()
+        assert fut.result(timeout=2.0) == {"ok": True}
+
+    assert channel.deactivate_cell(1) is False
+
+    # If read_message raises (e.g. EOFError), _call_in_flight is still cleared.
+    channel.activate_cell(2)
+    with pytest.raises(EOFError):
+        channel.call("move", {"dx": 1}, cell=2)
+    assert channel.deactivate_cell(2) is False
+
+
+def test_code_session_cancel_returns_false_when_worker_unreaped_after_drain(
+    tmp_path: Path,
+) -> None:
+    session = CodeSession(
+        tools=[],
+        dispatch=lambda *_: {},
+        workspace=tmp_path,
+        on_interrupt=lambda: False,
+    )
+    try:
+        assert session.cancel() is False
+        assert session.worker_unreaped is True
+        assert session._draining is False
+        assert session.cancel() is False
+    finally:
+        session.close()

@@ -67,6 +67,7 @@ from rpent.planner.base import (
     resolve_model,
 )
 from rpent.planner.check import (
+    BASE_URL_PLANNERS,
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
@@ -611,7 +612,7 @@ def main() -> int:
         and args.planner == "api"
         and resolved_policy.context_strategy == "native"
     )
-    if args.base_url and args.planner not in {"api", "codex"}:
+    if args.base_url and args.planner not in BASE_URL_PLANNERS:
         parser.error(
             "--base-url applies to the 'api' and 'codex' planners only; "
             f"{args.planner} uses its existing backend configuration instead"

@@ -25,7 +25,7 @@ Select a backend with ``--planner`` and follow its setup section:
      - Claude login, or ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``.
    * - :ref:`codex <planner-codex>`
      - Use Codex with an OpenAI Responses-compatible service.
-     - Codex login, or ``CODEX_API_KEY`` / ``CODEX_BASE_URL``.
+     - Codex login, or ``CODEX_API_KEY`` / ``CODEX_BASE_URL``; ``--base-url`` overrides ``CODEX_BASE_URL``.
    * - :ref:`gemini_cli <planner-gemini-cli>`
      - Use an existing Gemini CLI setup.
      - Configure in Gemini CLI.
@@ -39,7 +39,7 @@ Select a backend with ``--planner`` and follow its setup section:
 
 Configuration depends on the backend:
 
-- ``--base-url`` is only for ``api``; passing it to another online planner is an error.
+- ``--base-url`` applies to ``api`` and ``codex`` (overriding ``CODEX_BASE_URL`` for ``codex``); ``claude_code``, ``gemini_cli``, and ``opencode`` reject it.
 - RPent starts and manages CLI backends automatically, so you do not need to
   start a background process yourself.
 
@@ -205,7 +205,8 @@ The Codex Planner
 
 The Codex planner reuses an existing login by default. For a custom service,
 first confirm that it supports the OpenAI Responses API, then set
-``CODEX_BASE_URL`` and ``CODEX_API_KEY``. This planner does not read
+``CODEX_BASE_URL`` (or pass ``--base-url``, which overrides
+``CODEX_BASE_URL``) and ``CODEX_API_KEY``. This planner does not read
 ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
 
 .. code-block:: bash
@@ -480,7 +481,7 @@ Common settings are listed below; see :doc:`cli` for all options:
    * - ``--max-turns``
      - RPent tool-call budget for the whole task, default ``100`` (``120`` with ``--context-strategy history_first``). In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it.
    * - ``--planner-timeout-s``
-     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Defaults to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200`` (preserved for non-native ``--context-strategy`` runs as well, where ``CELL_TIMEOUT_S`` [default ``600`` s] for ``api`` and ``CODEX_TIMEOUT_S`` [default ``1800`` s] for ``codex`` also control per-turn timeouts; see :ref:`code-as-policy-stateless`).
+     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200`` (preserved for non-native ``--context-strategy`` runs as well, where ``CELL_TIMEOUT_S`` [default ``600`` s] for ``api`` and ``CODEX_TIMEOUT_S`` [default ``1800`` s] for ``codex`` also control per-turn timeouts; see :ref:`code-as-policy-stateless`).
    * - ``--max-tokens``
      - ``api`` only: token limit per response, default ``8192``.
    * - ``--context-window``

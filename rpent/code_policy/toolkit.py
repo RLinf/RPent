@@ -45,7 +45,7 @@ MAX_IMAGE_BYTES = 16 * 1024 * 1024
 
 
 class CodePolicyCallLimitError(RuntimeError):
-    """Raised when a subclass rejects an extra Python cell in the current turn."""
+    """Raised when a Python cell exhausts its per-cell robot tool call budget."""
 
 
 class CodePolicyTools(Toolkit):
@@ -207,7 +207,7 @@ class CodePolicyTools(Toolkit):
     @property
     def worker_unreaped(self) -> bool:
         """Return whether a cancelled cell worker failed to exit cleanly."""
-        session_unreaped = bool(getattr(self._session, "worker_unreaped", False))
+        session_unreaped = self._session.worker_unreaped
         with self._turn_lock:
             return self._worker_unreaped or session_unreaped
 

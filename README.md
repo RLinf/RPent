@@ -112,7 +112,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/flash.html">Flash Mode</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/development/add_planner.html">Custom Planner</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/code_as_policy.html">Code as Policy Mode</a> (<code>--policy-mode code</code>; <code>history_first</code> for <code>api</code>/<code>codex</code>) ✅</li>
-          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/development/custom_context_strategy.html">Custom Context Strategy</a> (<code>--context-strategy module:Class</code>) ✅</li>
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/development/custom_context_strategy.html">Custom Context Strategy</a> (<code>--context-strategy module:Class</code>; requires <code>--policy-mode code</code> (only <code>api</code>/<code>codex</code>)) ✅</li>
         </ul>
       </td>
       <td>

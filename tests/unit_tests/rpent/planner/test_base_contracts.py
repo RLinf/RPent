@@ -317,8 +317,8 @@ def test_build_planner_rejects_model_overrides_for_non_api_planner(tmp_path) -> 
         )
 
 
-def test_build_planner_codex_ignores_base_url(tmp_path, monkeypatch) -> None:
-    """--base-url applies to the 'api' planner only and is not forwarded to CodexPlanner."""
+def test_build_planner_codex_forwards_base_url(tmp_path, monkeypatch) -> None:
+    """--base-url is forwarded to CodexPlanner when provided."""
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.planner.base import build_planner
 
@@ -331,7 +331,7 @@ def test_build_planner_codex_ignores_base_url(tmp_path, monkeypatch) -> None:
         base_url="https://example.invalid/v1",
         dashboard_events=NullDashboardEventSink(),
     )
-    assert planner._base_url is None
+    assert planner._base_url == "https://example.invalid/v1"
 
 
 def test_planner_cancellation_run_pre_cancelled_leaves_no_stray_task_cancel() -> None:

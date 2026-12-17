@@ -189,7 +189,7 @@
 - ``build_request(self, ctx: TurnContext) -> Request``\ （必选）：根据当前轮次状态构建不可变的 ``Request(system=..., items=...)``\ 。
 - ``on_tool_result(self, ctx: TurnContext, call: ToolCallPart, result: ToolResultPart) -> Decision``\ （必选）：在每次工具调用返回后返回 ``Decision.CONTINUE`` 或 ``Decision.END_TURN``\ （``BaseContextStrategy`` 默认返回 ``Decision.CONTINUE``\ ）。宿主工具门控在接收到一个合法的 ``python`` 代码单元后会自动结束本轮；返回 ``Decision.END_TURN`` 可让策略更早终止当前模型轮次（例如在拒绝调用或操作员工具后）。
 
-以下两个可选钩子由 ``BaseContextStrategy`` 提供默认实现（若不继承 ``BaseContextStrategy``\ ，自定义 ``ContextStrategy`` 仍需提供可调用方法以通过校验），用于定制系统提示词或从输入 token 溢出中恢复：
+以下两个可选钩子由 ``BaseContextStrategy`` 提供默认实现（独立的 ``ContextStrategy`` 实现可省略它们或将其设为 ``None``\ ；若已定义，则必须为可调用对象），用于定制系统提示词或从输入 token 溢出中恢复：
 
 - ``adapt_system_prompt(self, system_prompt: str) -> str``\ （可选钩子）：在系统提示词发往后端前改写其内容（``BaseContextStrategy`` 默认原样返回 ``system_prompt``\ ）。
 - ``next_overflow_window(self, current_window: int, *, estimated_tokens: int | None = None) -> int | None``\ （可选钩子）：响应式溢出恢复钩子，在请求超出输入 token 预算时触发；返回更小的正整数目标窗口（``0 < next_window < current_window``\ ，单位：token）即可尝试构建更精简的请求重试，返回 ``None``\ （``BaseContextStrategy`` 默认值）则直接以 ``token_window_exceeded`` 中止。
@@ -214,7 +214,7 @@
 - ``limits: ExecutionLimits``\ ：包含 ``max_turns``\ 、``code_timeout_s``\ 、``code_max_calls`` 与 ``wall_timeout_s``\ （可选，默认为 ``None``\ ）。
 - ``system_prompt: str``\ 、``task_prompt: str`` 与 ``extra_instruction: str | None``\ 。
 - ``turn: int``\ 。
-- ``output_dir: Path | None``\ ：本次运行的输出目录，未设置时为 ``None``\ 。
+- ``output_dir: Path | None``\ （可选，默认为 ``None``\ ）：本次运行的输出目录，未设置时为 ``None``\ 。
 
 .. dropdown:: ``CellRecord`` 字段说明
 
@@ -293,7 +293,7 @@
 - ``Capability.PROMPT_ONLY``\ （``0``\ ）：\ ``codex``\ （``CodexTextBackend``），将 ``Request.items`` 扁平化为单条提示词并提交到临时线程。
 - ``Capability.FULL``\ （``1``\ ）：\ ``api``\ （``ApiBackend``）与 ``codex``\ （策略要求 ``Capability.FULL`` 时自动启用 ``CodexItemsBackend``），完整保留结构化的 ``user``\ 、``assistant`` 工具调用与 ``tool`` 结果条目（分别通过原生 API 消息或 Codex ``thread/inject_items`` 传入）。
 
-每轮开始前，\ ``validate_capability`` 会校验 ``strategy.required_capability <= backend.capability``\ ；若后端不满足要求，则抛出 ``ContextCapabilityError``\ 。
+在运行开始前，\ ``validate_capability`` 会校验 ``strategy.required_capability <= backend.capability``\ ；若后端不满足要求，则抛出 ``ContextCapabilityError``\ 。
 
 宿主侧不变量校验（``validate_request``\ ）
 --------------------------------------------

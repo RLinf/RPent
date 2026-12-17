@@ -1399,6 +1399,8 @@ def test_stateless_policy_tools_close_unreaped_custom_session_with_bounded_timeo
     received_timeouts: list[float | None] = []
 
     class _CustomSession:
+        worker_unreaped = False
+
         def close(self, *, timeout_s: float | None = None) -> None:
             received_timeouts.append(timeout_s)
 

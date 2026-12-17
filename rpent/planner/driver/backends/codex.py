@@ -704,10 +704,7 @@ class _BaseCodexBackend:
                 or result.status != "completed"
                 or tools.accepted_code is None
             ):
-                accepted_cap = tools.accepted_tool_capture
-                if accepted_cap is not None and not accepted_cap.finished:
-                    accepted_cap.finish("cancelled")
-                tools.accepted_tool_capture = None
+                tools.abort_accepted_capture()
             tools.close()
             self._mcp.bind_gate(None)
             with self._turn_lock:

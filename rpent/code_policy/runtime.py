@@ -183,6 +183,8 @@ class CodeSession:
                         return False
                     if raise_error and self._drain_error is not None:
                         raise self._drain_error
+                    if self._worker_unreaped:
+                        return False
                 return True
             self._interruption = reason
             self._timed_out = timeout

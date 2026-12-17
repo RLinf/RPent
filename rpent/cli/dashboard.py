@@ -47,6 +47,7 @@ from rpent.planner.base import (
     build_planner,
     exploration_handoff,
 )
+from rpent.planner.check import BASE_URL_PLANNERS
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import get_toolkit
 from rpent.robots.runtime import select_runtime_components
@@ -389,7 +390,7 @@ def _run_dashboard_task(
                         robot_name=args.robot_name,
                         base_url=(
                             task_args.base_url
-                            if task_args.planner in {"api", "codex"}
+                            if task_args.planner in BASE_URL_PLANNERS
                             else None
                         ),
                         model=task_args.model,

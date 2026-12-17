@@ -206,6 +206,7 @@ class _Channel:
         self._write_lock = threading.Lock()
         self._call_lock = threading.Lock()
         self._active_cell: int | None = None
+        self._call_in_flight = False
         # Native libraries may write to fd 1. Keep those writes off the protocol.
         self.output = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
         with open(os.devnull, "wb") as sink:
@@ -215,10 +216,11 @@ class _Channel:
         with self._write_lock:
             self._active_cell = cell
 
-    def deactivate_cell(self, cell: int) -> None:
+    def deactivate_cell(self, cell: int) -> bool:
         with self._write_lock:
             if self._active_cell == cell:
                 self._active_cell = None
+            return self._call_in_flight
 
     def send(self, message: dict[str, Any]) -> None:
         data = encode_message(message, default=_json_value)
@@ -241,9 +243,18 @@ class _Channel:
                     raise RuntimeError(
                         f"Ignoring robot tool call {name!r} from inactive cell"
                     )
-                self.output.write(data)
-                self.output.flush()
-            response = read_message(self.input)
+                self._call_in_flight = True
+                try:
+                    self.output.write(data)
+                    self.output.flush()
+                except BaseException:
+                    self._call_in_flight = False
+                    raise
+            try:
+                response = read_message(self.input)
+            finally:
+                with self._write_lock:
+                    self._call_in_flight = False
         if response.get("kind") != "return":
             raise RuntimeError("Unexpected host response")
         if "error" in response:
@@ -309,6 +320,7 @@ def main() -> None:
         namespace["robo"] = _Robot(channel, message["tools"], cell=cell_token)
         result: dict[str, Any] = {"exception": None}
         channel.activate_cell(cell_token)
+        in_flight = False
         try:
             with (
                 contextlib.redirect_stdout(channel.stdout),
@@ -324,13 +336,15 @@ def main() -> None:
                         "traceback": traceback.format_exc(limit=12)[-16000:],
                     }
         finally:
-            channel.deactivate_cell(cell_token)
+            in_flight = channel.deactivate_cell(cell_token)
         result.update(
             stdout=channel.stdout.getvalue(),
             stderr=channel.stderr.getvalue(),
             namespace_vars=_collect_namespace_vars(namespace),
         )
         channel.send({"kind": "result", "result": result})
+        if in_flight:
+            os._exit(0)
 
 
 if __name__ == "__main__":
