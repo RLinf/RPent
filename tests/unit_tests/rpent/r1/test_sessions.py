@@ -786,9 +786,12 @@ def test_step_limit_allows_only_one_pending_verification(already_scored, verdict
             assert outcome["success"] is (verdict == "success")
             assert outcome["truncated"] is (verdict != "success")
             assert outcome == await ep.finish()
-            assert (
-                await http.post(url, json={"name": "finish", "finalize": True})
-            ).status_code == 409
+            assert await client.finalize_episode("http://test", ep.session_id) == (
+                verdict,
+                1,
+                verdict != "success",
+            )
+            assert (await http.post(url, json={"name": "finish"})).status_code == 409
             assert kit.finalize_episode.call_count == int(not already_scored)
             assert kit.execute_tool.call_count == 1
 

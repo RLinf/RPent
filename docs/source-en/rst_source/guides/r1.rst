@@ -139,12 +139,18 @@ NVIDIA Omniverse license agreement, set ``OMNI_KIT_ACCEPT_EULA=Y`` on the servic
    Install ``robot-robouniverse`` and set these variables before starting the service.
 
    - Set ``ROBOUNIVERSE_DATA_ROOT`` to the task data directory.
-   - Set ``ROBOUNIVERSE_RLINF_ROOT`` to an RLinf checkout with the RoboUniverse task loader.
-   - Set ``ROBOUNIVERSE_SIM_PYTHON`` to the Python interpreter with Isaac Sim installed.
+   - Set ``ROBOUNIVERSE_RLINF_ROOT`` to the root of an RLinf checkout that includes
+     ``catalog.py`` and ``materializer.py`` from the `RoboUniverse task loader <https://github.com/QuanluZhang/RLinf/tree/2cda145f96af6bc8346835cbb2437ab2e8146b1c/rlinf/envs/sim/robouniverse>`_.
+   - Set ``ROBOUNIVERSE_SIM_PYTHON`` to the Isaac Sim 5.1 Python interpreter.
 
-   Replace ``CASE_ID`` with a published case ID. The default uses Cartesian
+   Replace ``CASE_ID`` with a published case ID and choose a seed supported by
+   that case. The default uses Cartesian
    control when calibration is available and joint control otherwise.
    To require one mode, set ``control_space`` in ``task`` to ``cartesian`` or ``joints``.
+
+   Set ``"reuse_runtime": true`` in ``task`` to reuse the simulator process for
+   consecutive runs of one case. The verifier grades the episode at the step
+   limit. A later request for the verdict returns the existing result.
 
 .. dropdown:: Simulate depth errors during training
 

@@ -41,6 +41,7 @@ from rpent.r1.wire import (
     pack_execute_batch_response,
     pack_execute_response,
 )
+from rpent.tools import ToolResult
 from rpent.utils.logging import get_logger
 
 
@@ -260,19 +261,23 @@ class EpisodeService:
         kit = self._toolkit
         batch = isinstance(req, BatchRequest)
         completion = kit.completion_result()
-        # A step limit stops actions. A verifier may still owe one final grade.
-        pending_grade = (
-            isinstance(req, ExecuteRequest)
-            and req.finalize
-            and kit.finalize_on_exit
-            and kit.truncated
-            and not kit.solved()
-            and kit.infrastructure_error is None
-            and "verdict" not in (completion or {})
-        )
-        if self._finalized or (completion is not None and not pending_grade):
+        if isinstance(req, ExecuteRequest) and req.finalize:
+            if not kit.finalize_on_exit or req.name != "finish" or req.arguments:
+                raise HTTPException(422, "Invalid evaluator request")
+            # A step can grade the episode before the trainer asks for its verdict.
+            if completion is not None and "verdict" in completion:
+                results = [ToolResult(data=dict(completion))]
+            elif self._finalized or (
+                completion is not None
+                and (not kit.truncated or kit.solved() or kit.infrastructure_error)
+            ):
+                raise HTTPException(409, "Episode has ended")
+            else:
+                self._finalized = True
+                results = [kit.finalize_episode()]
+        elif self._finalized or completion is not None:
             raise HTTPException(409, "Episode has ended")
-        if batch:
+        elif batch:
             if len(req.calls) > self._read_limit or any(
                 c.finalize or c.name not in READONLY_MEASUREMENT_TOOLS
                 for c in req.calls
@@ -281,11 +286,6 @@ class EpisodeService:
             results = kit.execute_readonly_batch(
                 [(c.name, c.arguments) for c in req.calls]
             )
-        elif req.finalize:
-            if not kit.finalize_on_exit or req.name != "finish" or req.arguments:
-                raise HTTPException(422, "Invalid evaluator request")
-            self._finalized = True
-            results = [kit.finalize_episode()]
         else:
             results = [kit.execute_tool(req.name, req.arguments)]
         self._deadline = time.monotonic() + self._timeout_s

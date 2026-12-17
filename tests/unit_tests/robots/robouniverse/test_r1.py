@@ -136,8 +136,12 @@ def _finish(host):
 
 
 def _assert_ended(host):
+    # A trainer can collect the verdict even after a step already graded it.
+    first = _finish(host)
+    assert first["done"] and first["verdict"] == json.loads(first["text"])["verdict"]
+    assert _finish(host) == first
     with pytest.raises(HTTPException) as exc:
-        _finish(host)
+        _call(host, "execute_actions", actions=[_action(9)])
     assert exc.value.status_code == 409
 
 
@@ -283,14 +287,12 @@ def test_evaluator_finalize_grades_once_without_stepping_or_marking_a_timeout(ve
         assert json.loads(result["text"])["verdict"] == verdict
         _assert_ended(host)
         assert env.grades == 1
-        with pytest.raises(HTTPException):
-            _call(host, "execute_actions", actions=[_action(9, 0.1)])
         assert env.observation_step == 0
     finally:
         host.close()
 
 
-@pytest.mark.parametrize("verdict", ["success", "failure"])
+@pytest.mark.parametrize("verdict", ["success", "failure", "inconclusive"])
 def test_step_budget_grades_once_and_stops_batch(verdict):
     env = FakeRoboUniverse(verdict=verdict)
     host, _ = _host(env, budget=1)

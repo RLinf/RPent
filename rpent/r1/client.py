@@ -84,6 +84,10 @@ def terminal_reason(receipt: dict[str, Any]) -> str | None:
                 kind="tool_infrastructure",
                 retryable=False,
             )
+        # A scored submission can succeed even when the last step used the budget.
+        reason = receipt.get("termination_reason")
+        if isinstance(reason, str) and reason:
+            return reason
     if receipt.get("success"):
         return "success"
     return "environment_step_limit" if receipt.get("truncated") else "terminated"

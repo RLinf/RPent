@@ -112,10 +112,12 @@ RoboDojo、RoboLab 和 RoboUniverse 需要 Isaac Sim。阅读并接受 NVIDIA Om
    安装 ``robot-robouniverse``。在启动服务前设置以下变量。
 
    - ``ROBOUNIVERSE_DATA_ROOT`` 指向任务数据目录。
-   - ``ROBOUNIVERSE_RLINF_ROOT`` 指向含 RoboUniverse 任务加载器的 RLinf 源码目录。
-   - ``ROBOUNIVERSE_SIM_PYTHON`` 指向安装了 Isaac Sim 的 Python 解释器。
+   - ``ROBOUNIVERSE_RLINF_ROOT`` 指向 RLinf 仓库根目录。请确认仓库包含 `任务加载器 <https://github.com/QuanluZhang/RLinf/tree/2cda145f96af6bc8346835cbb2437ab2e8146b1c/rlinf/envs/sim/robouniverse>`_ 中的 ``catalog.py`` 和 ``materializer.py``。
+   - ``ROBOUNIVERSE_SIM_PYTHON`` 指向 Isaac Sim 5.1 的 Python 解释器。
 
-   把表中的 ``CASE_ID`` 替换为已发布的任务编号。默认有标定时使用笛卡尔坐标控制，否则使用关节控制。需要指定控制方式时，在 ``task`` 中将 ``control_space`` 设为 ``cartesian`` 或 ``joints``。
+   把表中的 ``CASE_ID`` 替换为已发布的任务编号，并选择该任务支持的种子。默认有标定时使用笛卡尔坐标控制，否则使用关节控制。需要指定控制方式时，在 ``task`` 中将 ``control_space`` 设为 ``cartesian`` 或 ``joints``。
+
+   连续运行同一任务时，可在 ``task`` 中设置 ``"reuse_runtime": true`` 复用仿真进程。达到步数上限时会自动判定结果。训练程序再次请求判定时，只会读到已有结果。
 
 .. dropdown:: 在训练中模拟深度误差
 

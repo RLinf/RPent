@@ -398,9 +398,26 @@ def test_failed_read_batch_publishes_no_partial_feedback():
     assert episode.conversation.wire_messages()[-1]["role"] == "assistant"
 
 
-def test_terminal_receipt_is_returned_without_another_model_request():
+@pytest.mark.parametrize(
+    "native, expected",
+    [
+        ({}, "success"),
+        ({"termination_reason": "submit_painting"}, "submit_painting"),
+        (
+            {"termination_reason": "environment_step_limit", "truncated": True},
+            "environment_step_limit",
+        ),
+    ],
+)
+def test_terminal_receipt_is_returned_without_another_model_request(native, expected):
     episode = _episode()
-    outcome = {"success": True, "truncated": False, "reward": 0.75, "task_id": "test"}
+    outcome = {
+        "success": True,
+        "truncated": False,
+        "reward": 0.75,
+        "task_id": "test",
+        **native,
+    }
     requests, batches, result = _run(
         [("tool_calls", [_call("view_env")], 200)],
         episode=episode,
@@ -409,7 +426,9 @@ def test_terminal_receipt_is_returned_without_another_model_request():
     assert len(requests) == len(batches) == 1
     assert result.finish_result == {"done": True, "text": "terminal", **outcome}
     assert result.finish_result is episode.outcome
-    assert "task_id" not in asyncio.run(episode.finish())
+    summary = asyncio.run(episode.finish())
+    assert result.stop_reason == summary["termination_reason"] == expected
+    assert summary["success"] and "task_id" not in summary
     assert episode.conversation.wire_messages()[-1]["role"] == "assistant"
 
 
