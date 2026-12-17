@@ -139,6 +139,27 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 2. Configure RTAB-Map
 ---------------------
 
+.. _mapping-lingbot-depth:
+
+.. dropdown:: Refine Depth with LingBot-Depth (Optional)
+
+   LingBot-Depth requires Linux and a CUDA-capable NVIDIA GPU. Set ``--input`` to the ``rgbd/`` directory from step 1. Color images must be ``uint8`` RGB or RGBA.
+
+   From the RPent repository root, install LingBot-Depth in a separate environment and refine the depth maps. Choose a new ``--output`` directory outside ``--input``.
+
+   .. code-block:: bash
+
+      ./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot
+      .venv-mapping-lingbot/bin/rpent-mapping refine-depth \
+        --input /path/to/rgbd \
+        --output /path/to/refined-rgbd
+
+   The first run downloads ``robbyant/lingbot-depth-pretrain-vitl-14-v0.5`` from Hugging Face by default. To select other weights, pass a local ``model.pt`` path or a Hugging Face model ID to ``--model``.
+
+   The refined dataset keeps the original color images, ``camera.yaml``, and timestamps.
+
+   Pass ``--rgbd /path/to/refined-rgbd`` to ``init-template`` below. For RAFT-Stereo, keep the original ``--prepared`` path.
+
 Generate ``rtabmap.ini`` in a fresh working directory with ``rpent-mapping init-template``. Pass ``--rgbd`` to populate the dataset paths automatically:
 
 * **SDK or existing RGB-D:** Pass ``--local-transform`` with the measured camera mounting pose of the exported RGB camera (``x y z roll pitch yaw`` in **meters and radians**, ``x`` forward, ``y`` left, ``z`` up):

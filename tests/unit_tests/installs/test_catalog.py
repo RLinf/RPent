@@ -91,9 +91,10 @@ def test_documented_multi_component_and_variant_installs_resolve(catalog):
         ["sim-robocasa", "sim-libero_plus"],
         ["robot-robocasa", "robot-libero"],
         ["robot-robocasa", "robot-libero_plus"],
+        ["tool-mapping", "tool-mapping_lingbot"],
     ],
 )
-def test_incompatible_simulator_and_model_pairs_conflict(catalog, targets):
+def test_incompatible_component_pairs_conflict(catalog, targets):
     core = read_core_dependencies(catalog.root)
     planner = read_planner_dependencies(catalog.root)
     resolution = resolve(
