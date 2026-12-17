@@ -277,55 +277,97 @@ def test_divergence_on_unwind_requires_restart(rt, droid, monkeypatch):
         cache.close()
 
 
-@pytest.mark.parametrize("failure", [FileNotFoundError, KeyError, ValueError])
-def test_invalid_lab_task_does_not_unload_the_previous_scene(
-    rt, droid, monkeypatch, failure
-):
-    from fastapi import HTTPException
-
+@pytest.fixture
+def lab_service(rt, droid, monkeypatch):
+    """Use the real scene lifecycle with a stand-in for the Isaac runtime."""
     _add_camera(droid)
-    monkeypatch.setattr(r1, "RoboLabEpisodeRuntime", Mock(return_value=rt))
-    output = Mock(spec=["set_output_dir", "clear_output_dir"])
-    monkeypatch.setitem(sys.modules, "robolab.constants", output)
-    registration = Mock()
-    monkeypatch.setitem(
-        sys.modules,
-        "robolab.registrations.droid.auto_env_registrations_abs_ik",
-        registration,
+    monkeypatch.setattr(r1, "RoboLabEpisodeRuntime", lambda **kw: rt)
+    monkeypatch.setattr(absolute_ik, "RoboLabEpisode", Mock(return_value=droid))
+    cfg = SimpleNamespace(
+        scene=SimpleNamespace(
+            **{name: SimpleNamespace(data_types=[]) for name in r1.CAMERAS}
+        ),
+        sim=SimpleNamespace(dt=0.02),
+        decimation=2,
+        episode_length_s=1.0,
+        instruction="Open the drawer",
     )
-    config = Mock()
-    monkeypatch.setitem(sys.modules, "robolab.core.environments.config", config)
-    monkeypatch.setitem(sys.modules, "robolab.core.environments.runtime", Mock())
-    if failure is FileNotFoundError:
-        registration.auto_register_droid_abs_ik_envs.side_effect = failure("unknown")
-    else:
-        config.parse_env_cfg.side_effect = failure("unknown")
-    rt._reset_scene = Mock()
-    rt._episode = Mock(return_value=droid)
-    rt.flush_render_if_dirty = Mock()
-    rt.release_scene = Mock()
+    env = SimpleNamespace(
+        cfg=cfg,
+        scene={name: Mock() for name in r1.CAMERAS},
+        action_manager=Mock(),
+        reset=Mock(),
+        reset_eval_state=Mock(),
+        sim=Mock(),
+        close=Mock(),
+        max_episode_length=100,
+    )
+    env.action_manager.get_term.return_value.cfg.controller.ik_params = {}
+    native = Mock()
+    native.create_env.return_value = (env, cfg)
+    native.parse_env_cfg.return_value = cfg
+    native.instruction_text = str
+    for module in (
+        "robolab.constants",
+        "robolab.registrations.droid.auto_env_registrations_abs_ik",
+        "robolab.core.environments.config",
+        "robolab.core.environments.runtime",
+        "robolab.core.world.world_state",
+        "robolab.core.task.instruction",
+        "omni",
+    ):
+        monkeypatch.setitem(sys.modules, module, native)
+    monkeypatch.setitem(sys.modules, "omni.usd", native.usd)
     service = EpisodeService("robolab", open_episode, timeout_s=30, options={})
     try:
-        bad = OpenRequest(task={"task_name": "MissingTask", "seed": 0})
-        with pytest.raises(HTTPException) as error:
-            service.open(bad, False, "cold")
-        assert error.value.status_code == 422 and service.health()["healthy"]
-        output.clear_output_dir.assert_called_once_with()
-        assert not Path(output.set_output_dir.call_args.args[0]).exists()
-
-        rt._scratch = SimpleNamespace(name="previous")
-        rt._scene = Mock()
-        rt._scene_key = ("BananaInBowlTask", r1.CAMERAS[0])
-        with pytest.raises(HTTPException) as error:
-            service.open(bad, False, "warm")
-        assert error.value.status_code == 422 and service.health()["healthy"]
-        output.set_output_dir.assert_called_with("previous")
-        rt.release_scene.assert_not_called()
-        good = OpenRequest(task={"task_name": "BananaInBowlTask", "seed": 1})
-        service.open(good, False, "ok")
-        rt._reset_scene.assert_called_once_with(1)
+        yield service, native, env
     finally:
         service.close()
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError, KeyError, ValueError])
+def test_invalid_lab_task_does_not_unload_the_previous_scene(lab_service, failure):
+    from fastapi import HTTPException
+
+    service, native, env = lab_service
+    bad = OpenRequest(task={"task_name": "MissingTask", "seed": 0})
+    lookup = (
+        native.auto_register_droid_abs_ik_envs
+        if failure is FileNotFoundError
+        else native.parse_env_cfg
+    )
+    previous = None
+    for seed in (0, 1):
+        lookup.side_effect = failure("unknown")
+        with pytest.raises(HTTPException) as error:
+            service.open(bad, False, "missing")
+        assert error.value.status_code == 422 and service.health()["healthy"]
+        if previous is None:
+            native.clear_output_dir.assert_called_once_with()
+            assert not Path(native.set_output_dir.call_args.args[0]).exists()
+        else:
+            native.set_output_dir.assert_called_with(previous)
+        lookup.side_effect = None
+        good = OpenRequest(task={"task_name": "BananaInBowlTask", "seed": seed})
+        service.open(good, False, "ok")
+        service.drop_session("ok")
+        previous = native.set_output_dir.call_args.args[0]
+        env.reset.assert_called_with(seed=seed)
+    native.create_env.assert_called_once()
+    env.close.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [ValueError, KeyError])
+def test_failed_lab_calibration_is_not_a_bad_task(lab_service, failure):
+    service, native, env = lab_service
+    absolute_ik.RoboLabEpisode.side_effect = failure("missing table")
+    request = OpenRequest(task={"task_name": "BananaInBowlTask", "seed": 1})
+    with pytest.raises(RuntimeError, match="missing table") as error:
+        service.open(request, False, "broken")
+    assert isinstance(error.value.__cause__, failure)
+    assert not service.health()["healthy"]
+    env.close.assert_called_once_with()
+    assert not Path(native.set_output_dir.call_args.args[0]).exists()
 
 
 @pytest.fixture

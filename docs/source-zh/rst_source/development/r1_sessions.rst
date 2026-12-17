@@ -54,7 +54,7 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 训练程序逐轮调用模型
 --------------------
 
-只需安装会话客户端。
+在训练程序使用的 Python 环境中安装会话客户端。
 
 .. code-block:: bash
 
@@ -98,7 +98,7 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 由 RPent 调用模型
 ------------------
 
-安装会话客户端和规划器。
+在运行智能体的 Python 环境中安装会话客户端和规划器。
 
 .. code-block:: bash
 
@@ -186,7 +186,7 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
 .. code-block:: bash
 
-   python -m pytest -q tests/unit_tests/rpent/r1
+   python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
 
 为环境适配器选择视觉工具
 ------------------------

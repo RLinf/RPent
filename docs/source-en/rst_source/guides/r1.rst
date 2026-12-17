@@ -12,7 +12,8 @@ Start LIBERO-PRO
 On a Linux host with an NVIDIA GPU and driver, follow the :doc:`installation guide <../get_started/installation>`
 to set up uv and check out RPent. From the repository root, install the simulator,
 download the scene assets and start the service in the foreground. The installer
-selects a compatible Python version (3.10–3.12).
+selects a compatible Python version (3.10–3.12). You can start LIBERO-PRO
+and read camera images without a VLA model or a SAM3 service.
 
 .. code-block:: bash
 
@@ -82,6 +83,8 @@ NVIDIA Omniverse license agreement, set ``OMNI_KIT_ACCEPT_EULA=Y`` on the servic
 
    Pass the dataset's ``mt1_seed`` to select a set of 50 initial states.
    The default is 0. Set ``seed`` to an index from 0 through 49 to choose a state.
+   If the dataset uses ``task_index`` for this index, omit ``seed``.
+   When both are present, ``seed`` takes precedence.
 
 .. dropdown:: Choose the RoboLab shoulder camera
 

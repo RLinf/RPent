@@ -934,6 +934,16 @@ def r1_client(facade):
     return ArmClient(facade._env, facade.get_env_meta())
 
 
+def test_missing_table_geometry_is_a_simulator_failure(facade, r1_client):
+    from robots.robotwin.r1 import RoboTwinPrimitives
+
+    table = facade._env.venv.envs[0].task.table
+    table.get_name = lambda: "table"
+    table.get_collision_shapes = lambda: []
+    with pytest.raises(RuntimeError, match="collision geometry for table"):
+        RoboTwinPrimitives(env=r1_client, check_cancelled=lambda: None)
+
+
 def test_grasp_frame_from_mounted_links_and_box_contacts(facade, r1_client):
     from robots.robotwin.calibration import RobotwinFrame
 
@@ -1043,9 +1053,10 @@ def test_r1_opens_a_warm_task_and_inverts_camera_extrinsics(
     slot = env.venv.envs[0]
     slot.args = {}
     slot.task.set_instruction = lambda text: setattr(slot.task, "instruction", text)
-    monkeypatch.setattr(
-        r1, "find_spec", lambda name: object() if name == "robotwin.envs.lift" else None
-    )
+
+    monkeypatch.setitem(sys.modules, "robotwin.envs.lift", SimpleNamespace(lift=_Task))
+    monkeypatch.setitem(sys.modules, "robotwin.envs.utils", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "robotwin.envs.unknown", None)
     monkeypatch.setattr(env_server, "make_env", Mock(return_value=env))
     monkeypatch.setattr(env_server, "_evaluation_language", lambda *_: "move the cup")
     monkeypatch.setattr(
@@ -1077,15 +1088,20 @@ def test_r1_opens_a_warm_task_and_inverts_camera_extrinsics(
                 for rgb, depth, meta in kit._primitives.capture_all().values():
                     np.testing.assert_equal(depth, [[np.nan, 0.25]])
                     assert meta["extrinsic_cam2world"][0][3] == -0.5
-            with pytest.raises(ValueError, match="Unknown RoboTwin task"):
-                with r1.open_episode(
-                    {"task_name": "unknown", "seed": 0},
-                    assets_path="/assets",
-                    cache=cache,
+            for name in ("unknown", "utils"):
+                with (
+                    pytest.raises(ValueError, match="Unknown RoboTwin task"),
+                    r1.open_episode(
+                        {"task_name": name, "seed": 0},
+                        assets_path="/assets",
+                        cache=cache,
+                    ),
                 ):
                     pytest.fail("invalid task reached the simulator")
             env.close.assert_not_called()
         env_server.make_env.assert_called_once()
+        env.cfg = env_server.make_env.call_args.kwargs
+        assert env.cfg["cpu_bookkeeping"] and env.device.type == "cpu"
     finally:
         cache.close()
     env.close.assert_called_once_with()
@@ -1179,8 +1195,13 @@ def test_r1_partial_motion_without_a_terminal_signal_stops_the_path(r1_client):
     client.step_dense_arm = Mock(return_value=3)
     arms = RoboTwinPrimitives(env=client, check_cancelled=lambda: None)
     path = np.zeros((65, 6))
+    client.plan_arm_path = lambda *_: {
+        "status": "Success",
+        "position": path,
+        "velocity": path,
+    }
     with pytest.raises(RuntimeError, match="Invalid dense motion"):
-        arms._execute_arm_path("left", path, path)
+        arms.move_to("left", [0, 0, 0])
     client.step_dense_arm.assert_called_once()
 
 

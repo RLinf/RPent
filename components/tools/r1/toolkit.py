@@ -129,7 +129,10 @@ class R1Toolkit(Toolkit):
         reasoning: bool = True,
         include_jaw_mm: bool = False,
     ) -> None:
-        """Set native_image_size to preserve the original camera resolution."""
+        """Request a long edge in pixels. Some simulators treat 1024 as native.
+
+        Set native_image_size to preserve the original camera resolution on all simulators.
+        """
         self.init_state_id = init_state_id
         self._instructions = instructions
         self._episode_closed = False

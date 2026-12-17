@@ -8,7 +8,7 @@
 启动 LIBERO-PRO
 ---------------
 
-在配有 NVIDIA GPU 和驱动的 Linux 主机上，按 :doc:`安装指南 <../get_started/installation>` 准备 uv 和 RPent 源码。在仓库根目录安装环境、下载场景资源，然后在前台启动服务。安装脚本会选择兼容的 Python 版本（3.10 至 3.12）。
+在配有 NVIDIA GPU 和驱动的 Linux 主机上，按 :doc:`安装指南 <../get_started/installation>` 准备 uv 和 RPent 源码。在仓库根目录安装环境、下载场景资源，然后在前台启动服务。安装脚本会选择兼容的 Python 版本（3.10 至 3.12）。启动服务和读取相机图像都不需要加载 VLA 模型或启动 SAM3。
 
 .. code-block:: bash
 
@@ -66,7 +66,7 @@ RoboDojo 和 RoboLab 需要 Isaac Sim。阅读并接受 NVIDIA Omniverse 最终�
 
 .. dropdown:: 复现 MetaWorld 评测场景
 
-   用评测数据中的 ``mt1_seed`` 选定一组 50 个初始状态，省略时默认为 0。再用 ``seed`` 选出其中一个，取值为 0 至 49。
+   用评测数据中的 ``mt1_seed`` 选定一组 50 个初始状态，省略时默认为 0。再用 ``seed`` 选出其中一个，取值为 0 至 49。数据集用 ``task_index`` 表示该编号时，可直接传入这个字段。两者都传时以 ``seed`` 为准。
 
 .. dropdown:: 选择 RoboLab 的肩部相机
 

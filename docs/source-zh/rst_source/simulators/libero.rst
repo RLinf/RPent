@@ -244,7 +244,7 @@ Fast-WAM 使用 ``--am-backend fast-wam`` 及其 worker 地址。LIBERO-Pro 需�
 
 在任务字典中，``suite`` 指定套件，``task`` 和 ``seed`` 分别选择任务和初始状态，编号从 0 开始。
 
-用 ``execute_actions`` 移动机械臂或开合夹爪，默认每次最多发送 4 个动作。检查 ``executed_count`` 和 ``stop_reason`` 后再发送下一批，任务是否成功以 LIBERO 的判定为准。
+用 ``execute_actions`` 移动机械臂或开合夹爪，默认每次最多发送 4 个动作。使用 ``EpisodeClient.execute`` 时，将 ``receipt["text"]`` 解析为 JSON，检查已执行的动作数 ``executed_count`` 和停止原因 ``stop_reason`` 后再发送下一批。即使动作全部执行完，任务是否成功仍以 LIBERO 返回的 ``receipt["success"]`` 为准。
 
 .. _libero-exploration:
 
