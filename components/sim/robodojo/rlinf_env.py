@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import threading
+import uuid
 from copy import deepcopy
 from typing import Any
 
@@ -24,8 +25,10 @@ import numpy as np
 import torch
 from rlinf.envs.sim.robodojo.robodojo_env import RoboDojoEnv
 
+from components.sim.robodojo.access import public_episode_budget
 from components.sim.robodojo.agent_support import (
     _arm_target,
+    _finite_vector,
     _gripper_value,
     _motion_robot,
     _motion_state,
@@ -37,6 +40,7 @@ from components.sim.robodojo.agent_support import (
     _status,
     _VideoRecorder,
 )
+from components.sim.robodojo.lento import sensors
 from rpent.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -72,11 +76,13 @@ class RoboDojoAgentEnv(RoboDojoEnv):
     """Single-scene agent adapter with native RPC observations and diagnostics."""
 
     def __init__(self, cfg, *, meta: dict, video_dir: str = "") -> None:
+        self._closed = False
         self.meta = meta
         self.eval_fair = meta.get("mode", "dev") == "eval-fair"
         self.recorder = _VideoRecorder(video_dir)
         self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
         self._fresh_reset = False
+        self._new_epoch()
         super().__init__(cfg, 1, 0, 1, None, record_metrics=False)
         try:
             seed_manager = self.env.seed_manager
@@ -87,6 +93,10 @@ class RoboDojoAgentEnv(RoboDojoEnv):
         except BaseException:
             self.close()
             raise
+
+    def _init_reset_state_ids(self) -> None:
+        """Use the requested fixed layout without RLinf's training seed file."""
+        self.update_reset_state_ids()
 
     def update_reset_state_ids(self, env_idx=None) -> None:
         """Agent episodes use the requested official layout ID."""
@@ -108,6 +118,7 @@ class RoboDojoAgentEnv(RoboDojoEnv):
 
     def reset(self, env_idx=None, env_seeds=None):
         """Reset through RLinf and reinitialize agent episode diagnostics."""
+        self._new_epoch()
         result = super().reset(env_idx=env_idx, env_seeds=env_seeds)
         self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
         return result
@@ -172,6 +183,7 @@ class RoboDojoAgentEnv(RoboDojoEnv):
     def reset_episode(self) -> dict[str, Any]:
         if self.eval_fair:
             raise RuntimeError("eval-fair does not allow episode reset")
+        self._new_epoch()
         if self._fresh_reset and int(self.env.take_action_cnt[0]) == 0:
             self._fresh_reset = False
             self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
@@ -185,8 +197,98 @@ class RoboDojoAgentEnv(RoboDojoEnv):
         """Return measured robot poses/openings and held controller targets."""
         return _motion_state(self.env)
 
-    def plan_arm_path(self, arm: str, target_pose: list[float]) -> dict[str, Any]:
+    def _new_epoch(self) -> None:
+        self.episode_id = f"robodojo_{uuid.uuid4().hex}"
+        self._stepped_success = False
+
+    def _boundary(self) -> dict:
+        step = int(self.env.take_action_cnt[0])
+        limit = min(
+            int(self.env.step_lim),
+            int(self.meta.get("max_episode_steps", self.env.step_lim)),
+        )
+        return {
+            "episode_id": self.episode_id,
+            "episode_status": public_episode_budget(
+                {"step": step, "step_limit": limit}
+            ),
+            "terminated": self._stepped_success,
+            "truncated": step >= limit or bool(self.env.end_flag[0]),
+            "task_success": self._stepped_success,
+        }
+
+    def _check_boundary(self, episode_id: str, expected_step: int) -> None:
+        current = self._boundary()
+        actual = current["episode_status"]["step"]
+        if (
+            episode_id != self.episode_id
+            or type(expected_step) is not int
+            or expected_step != actual
+        ):
+            raise ValueError(
+                f"expected {self.episode_id} at step {actual}, got {episode_id} at {expected_step}"
+            )
+        if current["terminated"] or current["truncated"]:
+            raise RuntimeError("episode ended, reset before further control")
+
+    def sensor_snapshot(self) -> dict:
+        """Capture calibrated RGB-D and measured state at the same control step."""
+        return {**self._boundary(), **sensors.sensor_snapshot(self.env)}
+
+    def control_spec(self) -> dict:
+        """Return X5 link names, joint bounds and control frequency."""
+        return sensors.control_spec(self.env)
+
+    def runtime_versions(self) -> dict:
+        """Read the geometry actually selected by the installed runtime."""
+        from robodojo_runtime import assets_root
+
+        return {
+            "x5_asset_sha256": sensors.asset_hashes(
+                assets_root() / "Assets" / "Robots" / "x5"
+            )
+        }
+
+    def task_status(self) -> dict:
+        """Evaluate native success before reading the corresponding process score."""
+        success = self.is_success()
+        return {**self._boundary(), "task_success": success, "score": self.get_score()}
+
+    def plan_arm_path(
+        self,
+        arm: str,
+        target_pose: list[float],
+        *,
+        start_joints: list[float] | None = None,
+        episode_id: str | None = None,
+        expected_step: int | None = None,
+    ) -> dict[str, Any]:
+        """Plan from measured or supplied joints without moving the robot."""
+        if episode_id is not None or expected_step is not None:
+            self._check_boundary(episode_id, expected_step)
+        if start_joints is not None:
+            return {
+                **self._boundary(),
+                **_plan_arm_path(self.env, arm, target_pose, start_joints=start_joints),
+            }
         return _plan_arm_path(self.env, arm, target_pose)
+
+    def step_dual_arm(
+        self, action14: list[float], *, episode_id: str, expected_step: int
+    ) -> dict:
+        """Validate both targets before sending a single native joint action."""
+        self._check_boundary(episode_id, expected_step)
+        action = _policy_action(_finite_vector(action14, 14, "dual arm action"))
+        for arm in sensors.ARMS:
+            _arm_target(
+                self.env, _motion_robot(self.env, arm), action[f"{arm}_arm_joint_state"]
+            )
+            _gripper_value(action[f"{arm}_ee_joint_state"][0])
+        self._fresh_reset = False
+        self._sub_env(0).apply_action(action, "joint", eval_fair=self.eval_fair)
+        self.recorder.record(self.env.get_obs(env_idx=0))
+        self._stepped_success = not self.eval_fair and self.is_success()
+        return self._boundary()
 
     def step_joint_update(
         self,
@@ -326,6 +428,7 @@ class RoboDojoAgentEnv(RoboDojoEnv):
             logger.info("[robodojo-env] videos written: %s", paths)
         finally:
             super().close(clear_cache)
+            self._closed = True
             logger.info("[robodojo-env] shutdown complete")
 
     def _receipt(self, before, *, rejection=None):

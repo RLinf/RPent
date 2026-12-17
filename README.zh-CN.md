@@ -47,6 +47,7 @@ RPent 面向以下四类用户：
 
 ## 最新动态
 
+- [2026/12] 🔥 RPent 支持在 RoboDojo 中用 Lento 同步控制双臂。详见 [RoboDojo 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#robodojo-lento)。
 - [2026/12] 🔥 RPent 支持在 RoboTwin 中用 Lento 同步控制双臂。详见 [RoboTwin 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html#robotwin-lento)。
 - [2026/12] 🔥 RPent 支持在 Isaac Sim 6.2 中运行智元 Genie Sim G2 双臂桌面任务，并结合 Molmo 三维定位控制。详见 [RoboColiseum 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robocoliseum.html)。
 - [2026/12] 🔥 RPent 支持 VLABench Franka 桌面操作任务，提供四路 RGB-D 观测，可选用 Molmo 定位和语义地图。详见 [VLABench 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/vlabench.html)。
