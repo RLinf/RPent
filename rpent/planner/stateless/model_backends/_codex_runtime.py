@@ -38,9 +38,9 @@ from rpent.planner._codex_shared import (
 )
 from rpent.planner.base import strip_mcp_prefix
 from rpent.planner.context.types import PYTHON_TOOL_NAME, ToolCallPart
-from rpent.planner.driver._types import BackendTurnResult
-from rpent.planner.driver.gate import PYTHON_TOOL_DESCRIPTION, PYTHON_TOOL_SCHEMA
-from rpent.planner.driver.retry import classify_error, is_context_window_error
+from rpent.planner.stateless._types import BackendTurnResult
+from rpent.planner.stateless.gate import PYTHON_TOOL_DESCRIPTION, PYTHON_TOOL_SCHEMA
+from rpent.planner.stateless.retry import classify_error, is_context_window_error
 from rpent.planner.utils.sdk import (
     get_field,
     json_object,
@@ -54,9 +54,9 @@ from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from rpent.planner.driver.gate import _ToolGate
+    from rpent.planner.stateless.gate import _ToolGate
 
-logger = get_logger("stateless.backends.codex_runtime")
+logger = get_logger("stateless.codex_runtime")
 
 # Client-side Codex capabilities disabled in stateless mode so only the
 # single-cell MCP submission tool is available to the model.

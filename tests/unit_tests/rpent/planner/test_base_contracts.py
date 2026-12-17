@@ -184,7 +184,7 @@ def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.planner.base import build_planner
     from rpent.planner.codex import CodexPlanner
-    from rpent.planner.driver.retry import DEFAULT_TURN_TIMEOUT_S
+    from rpent.planner.stateless.retry import DEFAULT_TURN_TIMEOUT_S
 
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
     monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
@@ -245,7 +245,7 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
 ) -> None:
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.planner.base import build_planner
-    from rpent.planner.driver.retry import DEFAULT_TURN_TIMEOUT_S
+    from rpent.planner.stateless.retry import DEFAULT_TURN_TIMEOUT_S
 
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
     monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)

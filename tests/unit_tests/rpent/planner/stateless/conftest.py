@@ -30,9 +30,9 @@ import pytest
 
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner.context.strategy import Request
-from rpent.planner.driver._types import BackendTurnResult
-from rpent.planner.driver.gate import _ToolGate
-from rpent.planner.driver.policy_tools import StatelessCodePolicyTools
+from rpent.planner.stateless._types import BackendTurnResult
+from rpent.planner.stateless.gate import _ToolGate
+from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
 from rpent.tools.base import ToolResult, tool
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import init_output_dir
@@ -153,7 +153,7 @@ def make_policy_tools(
 
 
 class ScriptedBackend:
-    """Configurable async ``Backend`` stub for ``ContextDriver`` unit tests."""
+    """Configurable async ``Backend`` stub for ``StatelessPlanner`` unit tests."""
 
     transport_name = "api"
     submission_tool_name = "python"

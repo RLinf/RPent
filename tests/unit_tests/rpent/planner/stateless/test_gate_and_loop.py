@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Contract tests for ``_ToolGate`` and ``ContextDriver`` loop semantics."""
+"""Contract tests for ``_ToolGate`` and ``StatelessPlanner`` loop semantics."""
 
 from __future__ import annotations
 
@@ -28,9 +28,9 @@ from rpent.code_policy.runtime import MAX_SOURCE_BYTES
 from rpent.dashboard.events import TranscriptEvent, UsageEvent
 from rpent.planner.base import PlannerCancellation
 from rpent.planner.context.types import ToolCallPart
-from rpent.planner.driver._types import BackendTurnResult
-from rpent.planner.driver.driver import ContextDriver
-from rpent.planner.driver.gate import _ToolGate, validate_program
+from rpent.planner.stateless._types import BackendTurnResult
+from rpent.planner.stateless.gate import _ToolGate, validate_program
+from rpent.planner.stateless.planner import StatelessPlanner
 from rpent.tools.base import ToolResult
 
 from .conftest import DummyRobotToolkit, ScriptedBackend, make_policy_tools
@@ -112,7 +112,7 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
         ]
     )
     try:
-        driver = ContextDriver(backend, dashboard_events=sink)
+        driver = StatelessPlanner(backend, dashboard_events=sink)
         res = driver.solve(
             system_prompt="Rules.",
             user_message="Move and finish.",
@@ -149,7 +149,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     # 1. max_turns reached -> tool_limit.
     tools1 = make_policy_tools(unsandboxed_worker / "limit")
     try:
-        res1 = ContextDriver(
+        res1 = StatelessPlanner(
             ScriptedBackend([BackendTurnResult(code="robo.move(dx=0.1)")] * 3)
         ).solve(system_prompt="Rules.", user_message="Go.", toolkit=tools1, max_turns=2)
     finally:
@@ -159,7 +159,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     # 2. Repeated no_code exhausts max_no_code_retries -> no_code_budget.
     tools2 = make_policy_tools(unsandboxed_worker / "nocode")
     try:
-        res2 = ContextDriver(
+        res2 = StatelessPlanner(
             ScriptedBackend(
                 [BackendTurnResult(status="no_code", assistant_text="just thinking")]
                 * 4
@@ -174,7 +174,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     # 3. Context window exceeded before submit -> token_window_exceeded.
     tools3 = make_policy_tools(unsandboxed_worker / "window")
     try:
-        res3 = ContextDriver(ScriptedBackend([]), context_window=5).solve(
+        res3 = StatelessPlanner(ScriptedBackend([]), context_window=5).solve(
             system_prompt="Very long system prompt " * 5,
             user_message="Task",
             toolkit=tools3,
@@ -187,7 +187,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     # 4. Invalid submission & non-retryable error & aclose failure.
     tools4 = make_policy_tools(unsandboxed_worker / "err")
     try:
-        res4 = ContextDriver(
+        res4 = StatelessPlanner(
             ScriptedBackend(
                 [BackendTurnResult(status="invalid_submission", error="bad syntax")],
                 aclose_error=RuntimeError("close boom"),
@@ -212,7 +212,7 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
     tools1 = make_policy_tools(unsandboxed_worker / "native", fin_robot)
     backend1 = ScriptedBackend([])
     try:
-        res1 = ContextDriver(backend1).solve(
+        res1 = StatelessPlanner(backend1).solve(
             system_prompt="Rules.", user_message="Go.", toolkit=tools1, max_turns=3
         )
     finally:
@@ -230,7 +230,7 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
 
     backend2 = ScriptedBackend([_slow_turn])
     try:
-        res2 = ContextDriver(backend2).solve(
+        res2 = StatelessPlanner(backend2).solve(
             system_prompt="Rules.",
             user_message="Go.",
             toolkit=tools2,
@@ -247,7 +247,7 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
     # 3. Wall budget exhausted halts cleanly.
     tools3 = make_policy_tools(unsandboxed_worker / "wall")
     try:
-        driver3 = ContextDriver(
+        driver3 = StatelessPlanner(
             ScriptedBackend([BackendTurnResult(code="time.sleep(0.05)")] * 5),
             planner_timeout_s=0.01,
         )
@@ -263,7 +263,7 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
 def test_driver_rejects_non_stateless_toolkit(unsandboxed_worker: Path) -> None:
     robot = DummyRobotToolkit()
     with pytest.raises(TypeError, match="StatelessCodePolicyTools"):
-        ContextDriver(ScriptedBackend([])).solve(
+        StatelessPlanner(ScriptedBackend([])).solve(
             system_prompt="Rules.", user_message="Go.", toolkit=robot, max_turns=1
         )
 
@@ -274,7 +274,7 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     import threading
     from types import SimpleNamespace
 
-    from rpent.planner.driver._watchers import (
+    from rpent.planner.stateless._watchers import (
         _start_input_queue_watcher,
         _stop_watcher,
     )
@@ -293,7 +293,7 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
                 )
             ]
         )
-        res = ContextDriver(backend).solve(
+        res = StatelessPlanner(backend).solve(
             system_prompt="Rules.", user_message="Go.", toolkit=tools, max_turns=1
         )
         assert res.stop_reason == "tool_limit"
@@ -333,7 +333,9 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     uncertain_tools = make_policy_tools(unsandboxed_worker / "uncertain")
     try:
         uncertain_tools._execution_uncertain = True
-        res_u = ContextDriver(ScriptedBackend([BackendTurnResult(code="x = 1")])).solve(
+        res_u = StatelessPlanner(
+            ScriptedBackend([BackendTurnResult(code="x = 1")])
+        ).solve(
             system_prompt="Rules.",
             user_message="Go.",
             toolkit=uncertain_tools,
@@ -377,7 +379,9 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
 
     dash_tools = make_policy_tools(unsandboxed_worker / "dash_cancel")
     try:
-        res_d = ContextDriver(ScriptedBackend([BackendTurnResult(code="x = 1")])).solve(
+        res_d = StatelessPlanner(
+            ScriptedBackend([BackendTurnResult(code="x = 1")])
+        ).solve(
             system_prompt="Rules.",
             user_message="Go.",
             toolkit=dash_tools,

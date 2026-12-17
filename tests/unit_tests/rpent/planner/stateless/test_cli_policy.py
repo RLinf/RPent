@@ -37,10 +37,10 @@ from rpent.planner.context.types import (
     DEFAULT_STATELESS_CODE_MAX_CALLS,
     DEFAULT_STATELESS_CODE_TIMEOUT_S,
 )
-from rpent.planner.driver.backends.api import ApiBackend
-from rpent.planner.driver.backends.codex import CodexTextBackend
-from rpent.planner.driver.driver import ContextDriver
-from rpent.planner.driver.policy_tools import StatelessCodePolicyTools
+from rpent.planner.stateless.model_backends.api import ApiBackend
+from rpent.planner.stateless.model_backends.codex import CodexTextBackend
+from rpent.planner.stateless.planner import StatelessPlanner
+from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
 from rpent.robots.robot_spec import RunConfig
 
 from .conftest import DummyRobotToolkit
@@ -258,7 +258,7 @@ def test_build_context_planner_assembles_api_and_codex_drivers(
         model="openai:gpt-4o-mini",
         context_window=64_000,
     )
-    assert isinstance(api_driver, ContextDriver)
+    assert isinstance(api_driver, StatelessPlanner)
     assert isinstance(api_driver.backend, ApiBackend)
     assert api_driver.context_window == 64_000
 
@@ -267,6 +267,6 @@ def test_build_context_planner_assembles_api_and_codex_drivers(
         context_strategy="reconstructed_history",
         model="gpt-5.3-codex",
     )
-    assert isinstance(codex_driver, ContextDriver)
+    assert isinstance(codex_driver, StatelessPlanner)
     assert isinstance(codex_driver.backend, CodexTextBackend)
     assert codex_driver.backend.sandbox == "read-only"

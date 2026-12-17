@@ -22,8 +22,8 @@ import types
 
 import pytest
 
-from rpent.planner.driver._types import BackendTurnResult
-from rpent.planner.driver.retry import (
+from rpent.planner.stateless._types import BackendTurnResult
+from rpent.planner.stateless.retry import (
     _RetryBudget,
     classify_error,
     is_context_window_error,
@@ -179,7 +179,7 @@ def test_run_turn_with_retries_wall_budget_exhaustion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = [100.0]
-    monkeypatch.setattr("rpent.planner.driver.retry.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("rpent.planner.stateless.retry.time.monotonic", lambda: now[0])
 
     async def _run() -> None:
         budget = _RetryBudget(

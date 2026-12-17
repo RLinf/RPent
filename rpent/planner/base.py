@@ -448,8 +448,10 @@ def _validate_planner_timeout(planner_timeout_s: int | float | None) -> float | 
 
 
 def _resolve_context_turn_timeout(planner_type: str) -> float:
-    from rpent.planner.driver.backends.codex import DEFAULT_CODEX_TURN_TIMEOUT_S
-    from rpent.planner.driver.retry import DEFAULT_TURN_TIMEOUT_S
+    from rpent.planner.stateless.model_backends.codex import (
+        DEFAULT_CODEX_TURN_TIMEOUT_S,
+    )
+    from rpent.planner.stateless.retry import DEFAULT_TURN_TIMEOUT_S
 
     default = (
         DEFAULT_CODEX_TURN_TIMEOUT_S
@@ -497,10 +499,10 @@ def build_context_planner(
     dashboard_events: DashboardEventSink | None = None,
     no_images: bool = False,
 ) -> Planner:
-    """Assemble ``ContextDriver`` from a context strategy and backend."""
+    """Assemble ``StatelessPlanner`` from a context strategy and backend."""
     from rpent.planner.context.strategy import load_strategy
     from rpent.planner.context.types import DEFAULT_MAX_INPUT_TOKENS
-    from rpent.planner.driver.driver import ContextDriver
+    from rpent.planner.stateless.planner import StatelessPlanner
 
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
 
@@ -534,7 +536,7 @@ def build_context_planner(
     )
 
     if planner_type == "api":
-        from rpent.planner.driver.backends.api import ApiBackend
+        from rpent.planner.stateless.model_backends.api import ApiBackend
 
         resolved_model = build_api_model(model, base_url)
         effective_ctx = _resolve_api_context_window(resolved_model, context_window)
@@ -546,7 +548,7 @@ def build_context_planner(
             timeout_s=effective_turn_timeout,
         )
     else:
-        from rpent.planner.driver.backends.codex import CodexTextBackend
+        from rpent.planner.stateless.model_backends.codex import CodexTextBackend
 
         effective_ctx = (
             DEFAULT_MAX_INPUT_TOKENS if context_window is None else context_window
@@ -570,7 +572,7 @@ def build_context_planner(
     else:
         effective_planner_timeout_s = validated_timeout_s
 
-    return ContextDriver(
+    return StatelessPlanner(
         backend,
         strategy=strategy,
         context_window=effective_ctx,

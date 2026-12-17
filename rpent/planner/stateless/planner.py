@@ -58,31 +58,31 @@ from rpent.planner.context.types import (
     InvalidRequestError,
     ObservationSnapshot,
 )
-from rpent.planner.driver._types import (
+from rpent.planner.stateless._types import (
     Backend as Backend,
 )
-from rpent.planner.driver._types import (
+from rpent.planner.stateless._types import (
     BackendTurnResult as BackendTurnResult,
 )
-from rpent.planner.driver._types import (
+from rpent.planner.stateless._types import (
     _effective_code,
     _no_code_retry_instruction,
     _SolveState,
     uncancel_current_task,
 )
-from rpent.planner.driver._watchers import (
+from rpent.planner.stateless._watchers import (
     _start_dashboard_interaction_watcher,
     _start_input_queue_watcher,
     _stop_watcher,
 )
-from rpent.planner.driver.gate import _ToolGate
-from rpent.planner.driver.observation import collect_observation
-from rpent.planner.driver.policy_tools import (
+from rpent.planner.stateless.gate import _ToolGate
+from rpent.planner.stateless.observation import collect_observation
+from rpent.planner.stateless.policy_tools import (
     StatelessCodePolicyTools,
     _execute_python_cell_safely,
     summarize_cell_tool_result,
 )
-from rpent.planner.driver.retry import (
+from rpent.planner.stateless.retry import (
     DEFAULT_TURN_RETRIES,
     DEFAULT_TURN_TIMEOUT_S,
     _RetryBudget,
@@ -102,11 +102,11 @@ from rpent.utils.logging import get_logger
 if TYPE_CHECKING:
     from rpent.dashboard.interaction import DashboardInteractionPort
 
-logger = get_logger("stateless.driver")
+logger = get_logger("stateless.planner")
 DEFAULT_MAX_NO_CODE_RETRIES = 3
 
 
-class ContextDriver(Planner):
+class StatelessPlanner(Planner):
     """Unified outer state machine driving any async ``Backend`` with a ``BaseContextStrategy``."""
 
     def __init__(
@@ -171,7 +171,7 @@ class ContextDriver(Planner):
     ) -> PlannerResult:
         if not isinstance(toolkit, StatelessCodePolicyTools):
             raise TypeError(
-                "ContextDriver requires a StatelessCodePolicyTools toolkit, "
+                "StatelessPlanner requires a StatelessCodePolicyTools toolkit, "
                 f"got {type(toolkit).__name__}"
             )
         eff_cancel = cancellation if cancellation is not None else PlannerCancellation()

@@ -12,4 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unified single-cell-per-turn planner driver and transport backends."""
+"""Model backends for the stateless code-policy planner."""

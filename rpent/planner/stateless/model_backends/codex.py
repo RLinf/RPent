@@ -39,12 +39,12 @@ from rpent.planner.context.types import (
     dump_json_strict,
     infer_image_media_type,
 )
-from rpent.planner.driver._types import (
+from rpent.planner.stateless._types import (
     BackendTurnResult,
     external_cancel_requested,
     uncancel_current_task,
 )
-from rpent.planner.driver.backends._codex_runtime import (
+from rpent.planner.stateless.model_backends._codex_runtime import (
     _CodexTurnState,
     _McpBridge,
     _reject_host_mcp_servers,
@@ -58,9 +58,9 @@ from rpent.prompt.stateless_code import adapt_stateless_system_prompt
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from rpent.planner.driver.gate import _ToolGate
+    from rpent.planner.stateless.gate import _ToolGate
 
-logger = get_logger("stateless.backends.codex")
+logger = get_logger("stateless.codex")
 
 DEFAULT_CODEX_STATELESS_EFFORT = "high"
 DEFAULT_CODEX_TURN_TIMEOUT_S = 300.0

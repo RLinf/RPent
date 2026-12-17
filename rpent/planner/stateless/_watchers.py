@@ -26,7 +26,7 @@ from rpent.utils.logging import get_logger
 if TYPE_CHECKING:
     from rpent.dashboard.interaction import DashboardInteractionPort
 
-logger = get_logger("stateless.driver")
+logger = get_logger("stateless.planner")
 
 _CANCEL_ONLY_TOKENS = frozenset({"/interrupt", "/stop", "/cancel"})
 

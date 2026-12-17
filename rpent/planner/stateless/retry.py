@@ -25,7 +25,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from rpent.planner.driver._types import BackendTurnResult
+from rpent.planner.stateless._types import BackendTurnResult
 from rpent.utils.logging import get_logger
 
 logger = get_logger("stateless.retry")

@@ -33,7 +33,7 @@ from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
     CellRecord,
 )
-from rpent.planner.driver.gate import (
+from rpent.planner.stateless.gate import (
     FINISHED_ERROR,
     PYTHON_TOOL_DESCRIPTION,
     PYTHON_TOOL_SCHEMA,

@@ -25,15 +25,15 @@ import pytest
 
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import ImagePart, Item, TextPart
-from rpent.planner.driver.backends._codex_runtime import (
+from rpent.planner.stateless.gate import _ToolGate
+from rpent.planner.stateless.model_backends._codex_runtime import (
     _reject_host_mcp_servers,
     build_stateless_codex_config,
 )
-from rpent.planner.driver.backends.codex import (
+from rpent.planner.stateless.model_backends.codex import (
     CodexTextBackend,
     _flatten_request_to_turn_input,
 )
-from rpent.planner.driver.gate import _ToolGate
 
 from .conftest import (
     TINY_PNG,
@@ -239,7 +239,7 @@ def test_codex_isolation_profiles_non_utf8_prefix_eof_and_real_mcp_loopback(
     import json
     import urllib.request
 
-    from rpent.planner.driver.backends._codex_runtime import (
+    from rpent.planner.stateless.model_backends._codex_runtime import (
         _CodexTurnState,
         _McpBridge,
         _reject_host_mcp_servers,

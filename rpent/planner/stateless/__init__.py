@@ -12,4 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Transport backends for the unified stateless code loop."""
+"""Stateless single-cell-per-turn code planner and model backends."""

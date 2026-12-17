@@ -309,7 +309,7 @@ def planner_policy(
 
     context_strategy, timeout_s, max_calls, _ = _resolve_execution_limits(args, policy)
     if context_strategy != "default":
-        from rpent.planner.driver.policy_tools import StatelessCodePolicyTools
+        from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
 
         policy_cls: Any = StatelessCodePolicyTools
     else:

@@ -27,8 +27,8 @@ from rpent.planner.context.types import HistoryStore
 
 if TYPE_CHECKING:
     from rpent.planner.context.strategy import Request
-    from rpent.planner.driver.gate import _ToolGate
-    from rpent.planner.driver.retry import _RetryBudget
+    from rpent.planner.stateless.gate import _ToolGate
+    from rpent.planner.stateless.retry import _RetryBudget
 
 
 def uncancel_current_task() -> None:
@@ -81,7 +81,7 @@ class BackendTurnResult:
 
 
 class Backend(Protocol):
-    """Async protocol implemented by model transports driving ``ContextDriver``."""
+    """Async protocol implemented by model transports driving ``StatelessPlanner``."""
 
     transport_name: str
     submission_tool_name: str

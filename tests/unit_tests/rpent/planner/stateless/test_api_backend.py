@@ -31,8 +31,8 @@ from pydantic_ai.usage import RequestUsage
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import Item
 from rpent.planner.context.types import TextPart as CtxTextPart
-from rpent.planner.driver.backends.api import ApiBackend
-from rpent.planner.driver.gate import _ToolGate
+from rpent.planner.stateless.gate import _ToolGate
+from rpent.planner.stateless.model_backends.api import ApiBackend
 from rpent.prompt.stateless_code import PYTHON_TOOL_FORMAT_GUIDANCE
 
 from .conftest import make_policy_tools
