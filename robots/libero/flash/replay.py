@@ -463,8 +463,9 @@ def replay(
         elif name == "set_gripper":
             execute(toolkit, name, arguments)
             held_step = look()
-            if arguments["gripper"] != 0:
-                gripper_closed = arguments["gripper"] > 0
+            grip = arguments.get("gripper", -1.0)
+            if arguments.get("steps", 5) > 0 and grip != 0:
+                gripper_closed = grip > 0
             body = held_body(molmo, state, held_step, prompt_for("held", held_phrase))
             eef = np.asarray(state.get(held_step).state["robot0_eef_pos"][:2])
             candidate = body["xy"] - eef if body is not None else None

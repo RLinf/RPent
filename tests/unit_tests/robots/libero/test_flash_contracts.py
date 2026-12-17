@@ -26,7 +26,7 @@ from scipy.spatial.transform import Rotation
 
 from robots.libero import robot_spec
 from robots.libero.flash.generate import generate_flash_plan
-from robots.libero.flash.replay import replay, run_flash
+from robots.libero.flash.replay import load, replay, run_flash
 from robots.libero.tools import LiberoPrimitives, write_recipe_from_states
 from rpent.dashboard.events import NullDashboardEventSink, RunStartedEvent
 from rpent.dashboard.state import DashboardState
@@ -209,6 +209,49 @@ def motion_toolkit(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "arguments,action_count", [({}, 5), ({"steps": 5}, 5), ({"steps": 0}, 0)]
+)
+def test_recorded_default_gripper_replays_through_flash(
+    tmp_path, motion_toolkit, arguments, action_count
+):
+    recording = MotionToolkit(tmp_path / "recording")
+    try:
+        result = recording.execute_tool("set_gripper", arguments)
+        assert not result.is_error
+        command = {"action": "set_gripper", **arguments}
+        assert recording.state.latest_record().command == command
+        with recording.state.record_step(
+            state=recording.env.raw_obs(), terminated=True
+        ):
+            pass
+        tag = "goal_task_t0_s1"
+        recipe = tmp_path / write_recipe_from_states(
+            recording.state, tag, output_dir=tmp_path
+        )
+        assert [json.loads(line) for line in recipe.read_text().splitlines()] == [
+            command
+        ]
+        audit = tmp_path / f"{tag}.json"
+        audit.write_text(
+            json.dumps({"libero_terminated": True, "task_language": "open the gripper"})
+        )
+        generate_flash_plan(audit, recipe, tmp_path / "plan")
+    finally:
+        recording.close()
+
+    program = load(tmp_path / "plan", "goal_task_t0")
+    assert program["plan"] == [{"action": "set_gripper", "arguments": arguments}]
+    molmo = SimpleNamespace(
+        ground=lambda image, query: SimpleNamespace(found=True, point_xy=(64, 64))
+    )
+    replay(motion_toolkit, molmo, program)
+    assert motion_toolkit.captures == 1
+    assert motion_toolkit.state.latest_record().command == command
+    assert len(motion_toolkit.env.actions) == action_count
+    assert all(action[6] == -1 for action in motion_toolkit.env.actions)
+
+
+@pytest.mark.parametrize(
     "orientation",
     [
         {"target_yaw": 0.3},
@@ -346,6 +389,50 @@ def test_hold_uses_known_gripper_state_for_carry_offset(
     )
     assert motion_toolkit.state.get(2).command["xyz"][0] == pytest.approx(0.10)
     assert motion_toolkit.state.get(4).command["xyz"][0] == pytest.approx(0.14)
+
+
+@pytest.mark.parametrize("gripper", ["hold", 0])
+@pytest.mark.parametrize(
+    "initial_gripper,arguments,target_x",
+    [
+        (1, {"gripper": -1, "steps": 0}, 0.10),
+        (1, {"gripper": -1, "steps": -1}, 0.10),
+        (-1, {"gripper": 1, "steps": 0}, 0.12),
+        (-1, {"gripper": 1, "steps": -1}, 0.12),
+        (1, {"gripper": -1, "steps": 1}, 0.12),
+        (-1, {"gripper": 1, "steps": 1}, 0.10),
+        (1, {"gripper": 0, "steps": 1}, 0.10),
+        (-1, {"gripper": 0, "steps": 1}, 0.12),
+        (1, {}, 0.12),
+        (1, {"steps": 0}, 0.10),
+    ],
+)
+def test_set_gripper_updates_hold_state_only_after_an_action(
+    motion_toolkit, gripper, initial_gripper, arguments, target_x
+):
+    molmo = SimpleNamespace(
+        ground=lambda image, query: SimpleNamespace(found=True, point_xy=(64, 64))
+    )
+    replay(
+        motion_toolkit,
+        molmo,
+        {
+            "plan": [
+                {
+                    "action": "set_gripper",
+                    "arguments": {"gripper": initial_gripper, "steps": 1},
+                },
+                {"action": "set_gripper", "arguments": arguments},
+                {
+                    "action": "move_to",
+                    "arguments": {"xyz": [0.12, 0, 0], "gripper": gripper},
+                },
+            ],
+            "reference": {},
+            "locator_of": {},
+        },
+    )
+    assert motion_toolkit.state.get(3).command["xyz"][0] == pytest.approx(target_x)
 
 
 @pytest.mark.parametrize("gripper", ["hold", 0])

@@ -359,8 +359,8 @@ LIBERO tools fall into two groups: physical action tools and read-only tools.
 - ``move_to(xyz, ...)`` — move the end effector to a world-frame position.
 - ``move_pose(xyz=None, ...)`` — move position and orientation together using
   pitch/yaw or an xyzw quaternion. Omit ``xyz`` to rotate in place.
-- ``move_delta(dxyz=None, ...)`` — apply world-axis translation and/or rotation
-  relative to the pose when execution starts.
+- ``move_delta(dxyz=None, ...)`` — translate, rotate, or do both in world
+  coordinates relative to the pose at execution start.
 - ``rotate_wrist(target_yaw=... / delta_yaw=..., ...)`` — rotate wrist yaw
   to an absolute target or by a relative amount.
 - ``rotate_pitch(target_pitch=... / delta_pitch=..., ...)`` — tilt the
