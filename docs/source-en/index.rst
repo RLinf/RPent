@@ -78,6 +78,7 @@ Why RPent
    Introduction to RPent <rst_source/get_started/overview>
    Installation <rst_source/get_started/installation>
    Quick Start <rst_source/get_started/quickstart>
+   Running on AMD ROCm <rst_source/get_started/rocm>
 
 .. toctree::
    :maxdepth: 2
