@@ -362,11 +362,11 @@ class RecordedPerception:
                 cameras=captures,
             )
         )
+        # The dashboard has already saved older views. Keep their depth for queries.
+        if len(self._steps) > 2:
+            for cap in self._steps[-3].cameras.values():
+                cap.release_uncompressed_rgb(keep_png=self.has_segmenter)
         if not self.record_artifacts or self._state is None:
-            # Only the frame leaving the two-step window needs encoding.
-            if len(self._steps) > 2:
-                for cap in self._steps[-3].cameras.values():
-                    cap.release_uncompressed_rgb(keep_png=self.has_segmenter)
             return None
 
         if self.cameras and not self.retain_latest_view_only:

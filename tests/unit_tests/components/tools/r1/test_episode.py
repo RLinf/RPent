@@ -146,7 +146,7 @@ def test_session_saves_dashboard_views_and_keeps_masks_in_memory(tmp_path, monke
     from components.models.sam3.client import Sam3Result
 
     def save_video(path, frames, **kwargs):
-        assert len(frames) == 2
+        assert len(frames) == 3
         path.write_bytes(b"video")
 
     monkeypatch.setattr("rpent.session.base.imageio.mimwrite", save_video)
@@ -156,10 +156,11 @@ def test_session_saves_dashboard_views_and_keeps_masks_in_memory(tmp_path, monke
             found=True, score=0.9, mask=np.ones((16, 16), dtype=bool)
         )
         obj = kit.execute_tool("segment", {"prompt": "cube", "camera": "wrist"})
-        kit.execute_tool("execute_actions", {"actions": [MOVE]})
+        kit.execute_tool("execute_actions", {"actions": [MOVE, GRIP]})
+        assert kit._primitives._steps[0].cameras["wrist"].raw_rgb is None
         old = kit.execute_tool("back_project", {"mask_id": obj.data["mask_id"]})
         assert old.data["world_xyz"] == [100, 100, 100]
-        for step in (0, 1):
+        for step in (0, 1, 2):
             assert kit.state.get(step).artifacts == {"agentview.png", "wrist.png"}
     finally:
         kit.close()
@@ -394,10 +395,11 @@ def test_segment_uses_recorded_image_and_measures_returned_mask(kit, box):
     assert conflicting.is_error
 
 
-def test_no_sam_client_means_no_segmentation_tool():
+@pytest.mark.parametrize("limit", [1, 3])
+def test_no_sam_client_means_no_segmentation_tool(limit):
     kit = R1Toolkit(
         primitives=Arm,
-        instructions="Measure the scene.",
+        instructions="Measure with {{measurement_tools}}.",
         runtime_kwargs={
             "env": SimpleNamespace(get_task_language=lambda: "lift"),
             "sam3_client": None,
@@ -409,7 +411,14 @@ def test_no_sam_client_means_no_segmentation_tool():
             "back_project",
             "execute_actions",
         ]
+        system, _ = kit.render_prompts(max_parallel_read_calls=limit)
+        assert "Measure with back_project." in system
+        for text in (system, str(kit.tool_schemas())):
+            assert "segment" not in text and "mask_id" not in text
         assert kit.execute_tool("segment", {"prompt": "cube"}).is_error
+        assert kit.execute_tool("back_project", {"mask_id": "missing"}).is_error
+        pixel = kit.execute_tool("back_project", {"pixel": [0, 0], "step": 0})
+        assert pixel.data["world_xyz"] == [100, 100, 100]
     finally:
         kit.close()
 
@@ -684,9 +693,13 @@ def test_stage3_masks_near_wrist_depth_and_preserves_source_frames(key):
     assert np.isnan(behind).all()
 
 
-def test_settled_views_match_state_and_preserve_opening(kit, monkeypatch):
+@pytest.mark.parametrize("moves", [True, False])
+def test_settled_views_match_state_and_preserve_opening(kit, monkeypatch, moves):
     arm = kit._primitives
     kit.initial_observation()
+    if not moves:
+        noop = ToolResult(data={"status": "reached", "env_steps": 0})
+        monkeypatch.setattr(arm, "move_to", Mock(return_value=noop))
 
     def settle():
         arm.collect_views("all")
@@ -695,10 +708,11 @@ def test_settled_views_match_state_and_preserve_opening(kit, monkeypatch):
 
     monkeypatch.setattr(arm, "after_action_batch", settle)
     result = kit.execute_tool("execute_actions", {"actions": [MOVE], "observe": "all"})
-    assert result.data["final_state"]["env_steps"] == 2
-    assert arm.latest_snapshot.state["env_steps"] == 2
+    ticks = 2 if moves else 1
+    assert result.data["final_state"]["env_steps"] == ticks
+    assert arm.latest_snapshot.state["env_steps"] == ticks
     assert arm.latest_step == 1
-    for step, z in [(0, 100), (1, 300)]:
+    for step, z in [(0, 100), (1, (ticks + 1) * 100)]:
         projected = kit.execute_tool("back_project", {"pixel": [0, 0], "step": step})
         assert projected.data["world_xyz"][2] == z
 
@@ -740,6 +754,8 @@ def test_rgb_only_cameras_do_not_offer_back_projection(monkeypatch):
     monkeypatch.setattr(Arm, "has_depth", False)
     kit = _make_kit()
     try:
+        system, _ = kit.render_prompts(max_parallel_read_calls=2)
+        assert "back_project" not in system and "mask_id" not in system
         assert {tool.name for tool in kit.list_tools()} == {
             "segment",
             "view_env",

@@ -18,13 +18,18 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from typing import Any
 
 from jsonschema import Draft202012Validator
 
 DEFAULT_MAX_PARALLEL_READ_CALLS = 1
-READONLY_MEASUREMENT_TOOLS = frozenset({"segment", "back_project"})
+READONLY_MEASUREMENT_TOOLS = ("segment", "back_project")
+
+
+def measurement_tools(tools: Container[str]) -> tuple[str, ...]:
+    """List the measurements this episode offers, in prompt order."""
+    return tuple(name for name in READONLY_MEASUREMENT_TOOLS if name in tools)
 
 
 def rejected_response(finish_reason: str | None) -> str | None:
@@ -62,6 +67,8 @@ def _argument_hint(name: str, schema: Mapping[str, Any]) -> str:
         )
     if schema.get("properties") == {} and schema.get("additionalProperties") is False:
         return f"Call {name} alone with empty arguments ({{}})."
+    if name == "back_project" and "mask_id" not in schema.get("properties", {}):
+        return "Supply exactly one pixel or box from a displayed view."
     return {
         "segment": "Supply exactly one non-empty prompt or point [row,col].",
         "back_project": "Supply exactly one pixel, box or mask_id from a displayed view.",
@@ -91,16 +98,17 @@ def validate_tool_calls_batch(
         return None, None, None
     names = [str(call.get("name") or "") for call in calls]
     if len(calls) > 1:
-        if max_parallel_read_calls <= 1:
+        available = measurement_tools(validators)
+        if max_parallel_read_calls <= 1 or not available:
             return (
                 "tool_parallel_violation",
                 "Use one tool call per response. No tool executed.",
                 None,
             )
-        if not all(name in READONLY_MEASUREMENT_TOOLS for name in names):
+        if not all(name in available for name in names):
             return (
                 "tool_parallel_violation",
-                "Only read-only measurement tools (segment and back_project) may be "
+                f"Only read-only measurement tools ({' and '.join(available)}) may be "
                 "batched in one turn; call view_env, execute_actions, or termination "
                 "tools alone. No tool executed.",
                 None,

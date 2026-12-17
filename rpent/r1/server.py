@@ -237,9 +237,13 @@ class EpisodeService:
         if self._active == sid:
             self._release(discard=True)
 
+    def expired(self) -> bool:
+        """Check the idle deadline without touching the native scene."""
+        return self._active is not None and time.monotonic() > self._deadline
+
     def expire(self) -> None:
         """Reclaim an abandoned session between operations, never mid-action."""
-        if self._active is not None and time.monotonic() > self._deadline:
+        if self.expired():
             self._release()
 
     def close(self) -> None:
@@ -336,7 +340,9 @@ def create_app(
     async def sweep() -> None:
         while True:
             await asyncio.sleep(min(timeout_s / 2, 30))
-            if not busy.locked():
+            if busy.locked() or not service.expired():
+                continue
+            async with busy:
                 try:
                     await run(service.expire)
                 except Exception:

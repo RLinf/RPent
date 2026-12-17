@@ -95,8 +95,8 @@ class Episode:
 
 
 @asynccontextmanager
-async def connected(episode):
-    app = create_app("arm", episode.open)
+async def connected(episode, **options):
+    app = create_app("arm", episode.open, **options)
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
@@ -106,15 +106,29 @@ async def connected(episode):
         yield http, EpisodeClient(http)
 
 
-def test_failed_close_is_a_typed_error():
+@pytest.mark.parametrize(
+    "failure", [None, ValueError("model"), asyncio.CancelledError()]
+)
+def test_failed_close_preserves_the_episode_error(failure):
+    sent = []
+
     def disconnect(request):
+        sent.append(request.url.path)
+        if request.url.path == "/sessions/open":
+            return httpx.Response(200, json={"session_id": "sid"})
         raise httpx.ConnectError("lost session", request=request)
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(disconnect)) as http:
-            with pytest.raises(EpisodeError, match="lost session") as error:
-                await EpisodeClient(http).close_session("http://sim", "sid")
-        assert error.value.kind == "env_close" and not error.value.retryable
+            with pytest.raises(type(failure) if failure else EpisodeError) as error:
+                async with EpisodeClient(http).session("http://sim", {}):
+                    if failure:
+                        raise failure
+        if failure:
+            assert error.value is failure
+        else:
+            assert error.value.kind == "env_close" and not error.value.retryable
+        assert sent == ["/sessions/open", "/sessions/sid/close"]
 
     asyncio.run(run())
 
@@ -249,6 +263,32 @@ def test_idle_expiry_does_not_close_next_session(monkeypatch):
     assert svc.health()["active_sessions"] == 1
     svc.close()
     assert kit.closed == 2
+
+
+def test_expiring_session_is_busy_until_native_close_returns():
+    closing, release = threading.Event(), threading.Event()
+
+    class SlowClose(Episode):
+        @contextmanager
+        def open(self, *args, **kwargs):
+            with super().open(*args, **kwargs) as kit:
+                yield kit
+                closing.set()
+                assert release.wait(5)
+
+    async def run():
+        async with connected(SlowClose(), timeout_s=0.05) as (http, client):
+            await client.open_session("http://test", {})
+            try:
+                assert await asyncio.to_thread(closing.wait, 5)
+                assert (await client.health("http://test"))["busy"]
+                assert (
+                    await http.post("/sessions/open", json={"task": {}})
+                ).status_code == 429
+            finally:
+                release.set()
+
+    asyncio.run(run())
 
 
 def test_failed_native_close_is_reported_and_quarantines_the_scene():

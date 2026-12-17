@@ -192,7 +192,10 @@ def publish_tool_schema(
     if name == "segment":
         schema["oneOf"] = _measurement_branches(("prompt", "point"))
     elif name == "back_project":
-        schema["oneOf"] = _measurement_branches(("pixel", "box", "mask_id"))
+        selectors = (
+            ("pixel", "box", "mask_id") if "mask_id" in props else ("pixel", "box")
+        )
+        schema["oneOf"] = _measurement_branches(selectors)
     for obj in (schema, *schema.get("$defs", {}).values()):
         _publish_object(obj, centimeters=centimeters)
 
