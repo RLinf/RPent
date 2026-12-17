@@ -7,6 +7,8 @@ for a CLI that supports ACP (Agent Client Protocol) to reuse session execution
 and interaction. Both paths use the RPent toolkit and require registration and
 verification after implementation.
 
+To call an RPent environment from a training loop, see :doc:`r1_sessions`.
+
 Custom Planners
 ----------------
 

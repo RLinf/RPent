@@ -24,7 +24,7 @@ from typing import Any
 import imageio.v2 as imageio
 import numpy as np
 
-from rpent.utils.rpc import RpcClient
+from rpent.utils.rpc import RpcClient, RpcError
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,35 @@ class Sam3Client:
         self._client = client
         self._timeout_s = timeout_s
 
+    def segment_texts(
+        self, image: bytes, prompts: list[str], *, min_score: float = 0.2
+    ) -> list[Sam3Result]:
+        """Return the highest-scoring nonempty mask for each prompt.
+
+        Older servers fall back to single queries, which test only the top
+        candidate and report a miss if its mask is empty.
+        """
+        try:
+            response = self._client.call(
+                "sam3.segment_texts",
+                kwargs={
+                    "image_base64": base64.b64encode(image).decode("ascii"),
+                    "prompts": prompts,
+                    "min_score": min_score,
+                },
+                timeout_s=self._timeout_s,
+            )
+        except RpcError as exc:
+            if "unknown RPC method: 'sam3.segment_texts'" not in str(exc):
+                raise
+            return [
+                self.segment(image, text_prompt=prompt, min_score=min_score)
+                for prompt in prompts
+            ]
+        if not isinstance(response, list) or len(response) != len(prompts):
+            raise RuntimeError("SAM3 returned the wrong number of segmentations")
+        return [self._decode_result(item) for item in response]
+
     def segment(
         self,
         image: bytes | bytearray | memoryview | np.ndarray,
@@ -56,7 +85,7 @@ class Sam3Client:
     ) -> Sam3Result:
         """Segment an image using exactly one text prompt or positive point.
 
-        Point coordinates use RPent's image convention: ``[row, col]``.
+        Only the top candidate is considered. Points use ``[row, col]``.
         """
         prompt = text_prompt.strip() if isinstance(text_prompt, str) else None
         has_text = bool(prompt)
