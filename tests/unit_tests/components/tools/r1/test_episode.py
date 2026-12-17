@@ -289,6 +289,26 @@ def test_error_after_action_never_retries(kit, monkeypatch):
     assert len(kit._primitives.calls) == 1
 
 
+@pytest.mark.parametrize("success", [True, False])
+def test_final_verdict_preserves_the_step_receipt(kit, success):
+    arm = kit._primitives
+    arm._max_episode_steps = 1
+
+    def grade():
+        arm.success = success
+        return ToolResult(data={"verdict": "success" if success else "failure"})
+
+    arm.finish_now = grade
+    step = kit.execute_tool("execute_actions", {"actions": [MOVE]})
+    assert kit.truncated and not kit.solved()
+    kit.finalize_episode()
+    assert kit.solved() is success
+    assert kit.truncated is (not success)
+    assert kit.completion_result()["truncated"] is (not success)
+    assert step.data["final_state"]["truncated"] and arm.latest_snapshot.truncated
+    assert arm.env_steps == 1
+
+
 @pytest.mark.parametrize(("native", "steps"), [(True, 1), (False, 3), (False, 0)])
 def test_stop_even_mid_batch(kit, native, steps, monkeypatch):
     arm = kit._primitives

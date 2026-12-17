@@ -4,8 +4,10 @@ Use RPent Environments in Training
 R1 is RPent's environment interface for online reinforcement learning.
 RPent provides observations, runs tools, and reports the task outcome.
 
-- :ref:`r1-trainer` to collect each model reply and tool result.
-- :ref:`r1-agent` to hand the conversation loop to RPent.
+Choose where to call the model.
+
+- :ref:`r1-trainer` if you need to record each reply and tool result.
+- :ref:`r1-agent` if you want RPent to manage the conversation.
 
 Before You Start
 ----------------
@@ -117,8 +119,9 @@ Check the Outcome
 -----------------
 
 The environment determines success. A text reply without tool calls ends
-the loop with ``planner_completed``. The ``truncated`` flag indicates that the
-environment reached its step limit.
+the loop with ``planner_completed``. The environment sets ``truncated`` when it
+cuts the episode short, for example at the step limit. Where you read the
+result depends on who calls the model.
 
 - If your trainer generates replies, read ``success``, ``truncated``, and
   ``termination_reason`` from the returned dictionary.
@@ -128,9 +131,11 @@ environment reached its step limit.
 
 .. dropdown:: When does RPent request a final verdict?
 
-   With ``finalize_on_exit`` enabled, both paths use ``episode.finish()`` to request
-   a verdict once at the turn or step limit. This requires at least one model reply
-   and no prior success or verdict. Success sets the stop reason to ``success``.
+   If the environment enables ``finalize_on_exit``, both paths use ``episode.finish()``
+   to request a verdict once at the turn or step limit. This requires at least one
+   model reply and no prior success or verdict. A successful verdict clears
+   ``truncated`` in the final result and sets the stop reason to ``success``. The
+   last tool reply still shows whether the step limit had been reached.
    A protocol error that ends the episode skips this check.
 
 Tool Calls and Context Compaction
@@ -146,8 +151,9 @@ Both paths use these defaults.
 
 .. dropdown:: Which tool calls can I batch?
 
-   For up to two independent ``segment`` or ``back_project`` queries per reply, use
-   ``client.session(endpoint, task, max_parallel_read_calls=2)``. Each call needs a
+   Set ``max_parallel_read_calls`` to a positive integer. For example,
+   ``client.session(endpoint, task, max_parallel_read_calls=2)`` allows up to two
+   independent ``segment`` or ``back_project`` queries per reply. Each call needs a
    distinct ID. If any call fails validation, RPent skips the whole batch. Send
    actions separately.
 
@@ -172,15 +178,17 @@ Both paths use these defaults.
 
    Call ``episode.conversation.maybe_compact(force=True)``. Pass a measured token
    count as ``current_tokens=n`` if available. Otherwise RPent treats the window as
-   full. On ``True``, rebuild the request and retry. On ``False``, stop generation.
-   The RPent agent handles this retry automatically.
+   full. A return value of ``True`` means the history changed. Rebuild the request
+   and retry once. On ``False``, stop generation. ``run_r1_session`` handles this
+   retry automatically.
 
 Choose Vision Tools for an Environment Adapter
 ----------------------------------------------
 
-Use :doc:`../toolkits/rgbd` for standard segmentation and depth queries. When the
-model queries an earlier image region by ``mask_id``, use ``components/tools/r1``.
-These tools keep masks and the corresponding camera frames in the session.
+When adding an environment, reuse :doc:`../toolkits/rgbd` for standard
+segmentation and depth queries. If the model needs to query an earlier image
+region by ``mask_id``, use ``components/tools/r1``. These tools keep the masks
+produced by SAM3 and the corresponding camera frames in the session.
 
 .. dropdown:: How does SAM3 choose a mask?
 

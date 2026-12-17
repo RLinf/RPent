@@ -415,7 +415,10 @@ class R1Toolkit(Toolkit):
 
     @property
     def truncated(self) -> bool:
-        return bool(self._primitives.latest_snapshot.truncated)
+        # The evaluator can pass the final state without taking another step.
+        return bool(self._primitives.latest_snapshot.truncated) and not (
+            self.finalize_on_exit and self.solved()
+        )
 
     @property
     def infrastructure_error(self) -> dict[str, Any] | None:
