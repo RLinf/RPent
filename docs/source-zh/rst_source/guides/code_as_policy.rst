@@ -4,7 +4,7 @@
 Code as Policy 模式
 ===================
 
-**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；Python 变量会跨轮保留，直到超时、崩溃或任务取消时才清空。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但没有持久化状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；每个代码单元都在独立隔离的 Python 进程中运行，并预加载 ``robo`` 与事务性 ``memo`` 字典（可 JSON 序列化，上限 64 KiB），用于跨单元传递小型结构化状态。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但无法保留 ``memo`` 状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
@@ -86,7 +86,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 重建历史上下文策略
 ------------------
 
-在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache，同时 ``nono`` 沙箱内的 Python 命名空间仍跨轮保留。
+在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache，同时每个代码单元在独立的 ``nono`` 沙箱进程中执行并通过事务性 ``memo`` 跨轮传递状态。
 
 与默认的规划器自管理对话循环（``--context-strategy default``）相比，``reconstructed_history`` 的主要差异如下：
 
@@ -142,7 +142,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
    - ``TASK``\ ：当前任务说明。
    - 历史代码单元与结果摘要：按执行顺序保留所有历史 Python 代码单元，以及每次 ``robo.*`` 工具调用的结构化返回结果（不含图像）。历史记录不重复写入环境状态，也不附带原始 ``stdout``/``stderr`` 日志。
-   - ``CURRENT_CONTEXT``\ ：最新环境观测、当前 Python 命名空间重置计数、执行限制、剩余代码单元额度，以及未指定 ``--no-images`` 时的当前观测图像。
+   - ``CURRENT_CONTEXT``\ ：最新环境观测、当前 ``memo`` 状态、执行限制、剩余代码单元额度，以及未指定 ``--no-images`` 时的当前观测图像。
 
    ``reconstructed_history`` 策略每轮重建提示词时不截断历史。一旦超出 ``--context-window``\ （``codex`` 默认 ``300000``\ ，``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``），运行即直接以 ``token_window_exceeded`` 中止，确保提示词前缀与 KV cache 保持不变。
 
@@ -188,7 +188,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
 - **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``reconstructed_history`` 策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
 
-普通 Python 异常不会清空命名空间，变量会在下一轮继续保留。若代码单元超时、进程崩溃或被取消，RPent 会等待正在执行中的机器人工具调用返回，并重启 worker 以重建 Python 命名空间（清空已有变量，但已执行的机器人动作不会回滚）；继续操作前请先检查机器人当前状态。
+``import``、辅助函数与局部变量不会跨代码单元保留；需要跨轮传递的小型结构化数据应写入 ``memo``\ （可 JSON 序列化，上限 64 KiB），且仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交。若代码单元发生未捕获异常、超时、崩溃或被取消，RPent 会等待正在执行中的机器人工具调用返回并回滚该单元对 ``memo`` 的修改（已执行的机器人动作不会回滚）；继续操作前请先检查机器人当前状态。
 
 .. warning::
 

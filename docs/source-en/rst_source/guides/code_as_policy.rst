@@ -6,11 +6,13 @@ Code as Policy
 
 Add ``--policy-mode code`` to enable Code as Policy mode
 so the planner can submit a Python cell that calls multiple robot tools,
-inspects each result, and branches or loops before returning. Variables persist
-across cells until a timeout, crash, or cancellation clears them. In contrast,
-the default ``tools`` mode can issue multiple calls in one turn, but cannot
-keep Python state or branch on one call's result before issuing the next. For
-a related code-as-policy approach, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
+inspects each result, and branches or loops before returning. Each cell runs in
+a fresh, isolated Python process with ``robo`` and a transactional
+JSON-serializable ``memo`` dictionary (up to 64 KiB) preloaded for carrying
+small structured values across cells. In contrast, the default ``tools`` mode
+can issue multiple calls in one turn, but cannot keep ``memo`` state or branch
+on one call's result before issuing the next. For a related code-as-policy
+approach, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
 You can pair ``--policy-mode code`` with ``--context-strategy``:
 
@@ -122,8 +124,8 @@ Use ``--policy-mode code --context-strategy reconstructed_history`` for
 long-horizon tasks where raw tool logs and historical images bloat the
 conversation context. On every turn, RPent rebuilds a deterministic prompt from
 structured execution history so the prompt prefix stays stable for KV-cache
-reuse, while the ``nono``-sandboxed Python worker keeps its namespace across
-turns.
+reuse, while each Python cell runs in a fresh ``nono``-sandboxed process with
+transactional ``memo`` state persisted across turns.
 
 How ``reconstructed_history`` differs from the default planner-managed loop
 (``--context-strategy default``):
@@ -196,8 +198,8 @@ Example command on LIBERO-PRO with Codex:
      together with the structured return values of each ``robo.*`` tool call
      (excluding images and repeated environment states). Each entry is kept
      once, without raw ``stdout``/``stderr`` logs.
-   - ``CURRENT_CONTEXT``: the latest observation, the current Python namespace
-     reset count, execution limits, remaining cell budget, and
+   - ``CURRENT_CONTEXT``: the latest observation, the current ``memo`` state,
+     execution limits, remaining cell budget, and
      current observation images (unless ``--no-images`` is set).
 
    The ``reconstructed_history`` strategy never truncates prior history. When the
@@ -289,11 +291,12 @@ Troubleshoot a Run
   consecutive plain-text replies without a tool call end with
   ``no_code_budget``.
 
-Normal Python exceptions leave the Python namespace intact for the next turn.
-When a cell times out, crashes, or is cancelled, RPent waits for active robot
-calls to finish and restarts the worker with a fresh namespace (clearing Python
-variables while completed robot actions remain in effect); check the robot
-state before continuing.
+Imports, helper functions, and local variables do not persist across cells.
+Instead, small structured values stored in ``memo`` (JSON-serializable, up to
+64 KiB) commit atomically only when a cell finishes cleanly (or calls
+``robo.finish(...)``). Uncaught exceptions, timeouts, crashes, or cancellation
+roll back that cell's ``memo`` updates, while completed robot actions remain in
+effect; check the robot state before continuing.
 
 .. warning::
 

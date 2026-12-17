@@ -39,7 +39,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Context construction strategy for ``--policy-mode code``: ``default`` (planner-managed conversation loop) or ``reconstructed_history`` (one Python cell per turn, rebuilding each turn's prompt from structured history; ``api`` and ``codex`` only). See :ref:`code-as-policy-stateless`.
    * - ``--policy-mode``
      - ``tools``
-     - ``tools`` (direct tool calls) or ``code`` (persistent Python cells; pair with ``--context-strategy``). ``code`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`code_as_policy` for setup and supported planners.
+     - ``tools`` (direct tool calls) or ``code`` (isolated one-shot Python cells with transactional ``memo`` state; pair with ``--context-strategy``). ``code`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`code_as_policy` for setup and supported planners.
    * - ``--no-am``
      - ``false``
      - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` (errors if passed alone). See :doc:`code_as_policy` for supported robots and simulators.

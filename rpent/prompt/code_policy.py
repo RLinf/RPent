@@ -26,11 +26,17 @@ from rpent.tools.base import Tool
 from rpent.utils.templates import substitute
 
 CONTROL = """
-Use `python(code)` to run code in a persistent Python session, like a notebook.
-Call the registered tools on `robo` with keyword arguments. Use the syntax
-shown in the API reference, which uses `getattr` for names that need quoting.
-Variables, functions and imports persist between cells. Import math or numpy
-when needed.
+Use `python(code)` to run each cell in a fresh, isolated Python process with
+`robo` and `memo` preloaded. Call the registered tools on `robo` with keyword
+arguments, using the syntax shown in the API reference (which uses `getattr`
+for names that need quoting). Imports, functions, and local variables do not
+persist across cells—import `math` or `numpy` inside each cell when needed.
+
+Store small structured values you want to carry across cells in `memo`, a
+preloaded JSON-serializable `dict[str, Any]` (up to 64 KiB serialized). Updates
+to `memo` are committed atomically only when a cell finishes cleanly (or calls
+`robo.finish(...)`); uncaught exceptions, timeouts, or cancellation roll back
+any `memo` changes from that cell.
 
 Calls return the original dictionaries, including error fields and observation
 envelopes. A state-changing result may contain both the observation and the action
@@ -62,14 +68,16 @@ succeeding.
 """
 
 EXECUTION_LIMITS = """
-Python cells run in an isolated worker with the standard library and NumPy.
-Use relative paths for temporary files in the session's scratch directory.
-Call robot services through `robo`; the worker has no access to the host
-network or workspace. Each cell has a wall-clock limit and a tool-call budget.
+Each `python(code)` cell runs in a fresh, isolated worker process with the
+standard library and NumPy. Use relative paths for temporary files in the
+session's scratch directory. Call robot services through `robo`; the worker has
+no access to the host network or workspace. Each cell has a wall-clock limit
+and a tool-call budget.
 
-Python exceptions preserve variables. Timeout or cancellation discards the
-namespace; physical actions already performed are not rolled back. Inspect the
-current state before recovering; never automatically replay an interrupted cell.
+Uncaught exceptions, timeouts, or cancellation roll back any `memo` updates
+from that cell, while physical actions already performed are not rolled back.
+Inspect the current state before recovering; never automatically replay an
+interrupted cell.
 """
 
 

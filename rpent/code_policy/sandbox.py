@@ -9,7 +9,18 @@ import os
 import shutil
 import sys
 import sysconfig
+from dataclasses import dataclass
 from pathlib import Path
+
+
+@dataclass(frozen=True)
+class SandboxEnv:
+    """Prepared worker command, environment, scratch directory, and nono manifest."""
+
+    command: tuple[str, ...]
+    env: dict[str, str]
+    scratch: Path
+    manifest: Path
 
 
 def nono() -> str:
@@ -20,16 +31,18 @@ def nono() -> str:
     return str(Path(executable).resolve())
 
 
-def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
-    """Prepare a worker with read-only Python libraries and writable scratch."""
+def prepare_sandbox(workspace: Path) -> SandboxEnv:
+    """Prepare read-only Python libraries, writable scratch, and nono manifest."""
     launcher = nono()
-    workspace = scratch.parent
+    workspace = Path(workspace).resolve()
+    scratch = workspace / "scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
     python = Path(sys.executable).resolve()
     worker = Path(__file__).with_name("worker.py").resolve()
     python_home = workspace / "python"
     packages = workspace / "packages"
-    packages.mkdir(exist_ok=True)
-    read = {python, worker, python_home, packages}
+    packages.mkdir(parents=True, exist_ok=True)
+    read: set[Path] = {python, worker, python_home, packages}
 
     def expose(source: Path, destination: Path) -> None:
         source = source.resolve(strict=True)
@@ -74,13 +87,22 @@ def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
             expose(libraries, packages / "numpy.libs")
 
     multiarch = sysconfig.get_config_var("MULTIARCH")
+    multiarch_dirs: list[Path] = []
     for root in map(Path, ("/lib", "/lib64", "/usr/lib", "/usr/lib64")):
-        read.update(path.resolve() for path in root.glob("*.so*") if path.is_file())
         if multiarch and (root / multiarch).is_dir():
-            read.add((root / multiarch).resolve())
+            multiarch_dir = (root / multiarch).resolve()
+            read.add(multiarch_dir)
+            multiarch_dirs.append(multiarch_dir)
+    for root in map(Path, ("/lib", "/lib64", "/usr/lib", "/usr/lib64")):
+        for path in root.glob("*.so*"):
+            if path.is_file():
+                resolved = path.resolve()
+                if any(resolved.is_relative_to(d) for d in multiarch_dirs):
+                    continue
+                read.add(resolved)
     loader_cache = Path("/etc/ld.so.cache")
     if loader_cache.is_file():
-        read.add(loader_cache)
+        read.add(loader_cache.resolve())
     soname = sysconfig.get_config_var("INSTSONAME")
     python_lib = Path(sys.base_prefix).resolve() / "lib"
     if soname and (python_lib / soname).is_file():
@@ -112,7 +134,7 @@ def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
         ),
         encoding="utf-8",
     )
-    command = [
+    command = (
         launcher,
         "wrap",
         "--silent",
@@ -126,10 +148,22 @@ def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
         str(worker),
         str(os.getpid()),
         str(packages),
-    ]
-    return command, {
+    )
+    environment = {
         "HOME": str(workspace),
         "TMPDIR": str(scratch),
         "PYTHONHOME": str(python_home),
         "LD_LIBRARY_PATH": str(python_lib),
     }
+    return SandboxEnv(
+        command=command,
+        env=environment,
+        scratch=scratch,
+        manifest=manifest,
+    )
+
+
+def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
+    """Prepare a worker with read-only Python libraries and writable scratch."""
+    env = prepare_sandbox(scratch.parent)
+    return list(env.command), dict(env.env)

@@ -40,7 +40,9 @@ from rpent.planner.stateless.gate import (
 )
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
+from rpent.utils.logging import get_logger
 
+logger = get_logger("stateless.policy_tools")
 _FINISHED_LOCK_CODE = "already_finished"
 
 
@@ -119,7 +121,6 @@ class StatelessCodePolicyTools(CodePolicyTools):
         self._turn_lock = threading.Lock()
         self._turn: int = 0
         self._cell_recorded: bool = False
-        self._active_cell_epoch_before: int = 0
         self._execution_uncertain: bool = False
         self._terminal_finish_result: dict[str, Any] | None = None
         self._last_cell_record: CellRecord | None = None
@@ -128,7 +129,8 @@ class StatelessCodePolicyTools(CodePolicyTools):
     def execution_uncertain(self) -> bool:
         """Return whether a failed or cancelled robot call may have left side effects."""
         with self._turn_lock:
-            return self._execution_uncertain
+            local_uncertain = self._execution_uncertain
+        return super().execution_uncertain or local_uncertain
 
     @property
     def finish_result(self) -> dict[str, Any] | None:
@@ -171,7 +173,6 @@ class StatelessCodePolicyTools(CodePolicyTools):
                 )
             self._act_call_limit_reached = False
             self._cell_recorded = False
-            self._active_cell_epoch_before = self.namespace_epoch
 
         result = super().execute_tool(name, input_dict)
         if result.execution_uncertain:
@@ -196,8 +197,6 @@ class StatelessCodePolicyTools(CodePolicyTools):
                 cell_id=int(result["cell"]),
                 turn=self._turn,
                 code=code,
-                epoch=int(result.get("namespace_epoch", self.namespace_epoch)),
-                namespace_reset=bool(result.get("namespace_reset", False)),
                 calls=calls,
                 elapsed_s=float(result.get("elapsed_s", 0.0)),
                 stop_reason=_derive_stop_reason(
@@ -210,11 +209,9 @@ class StatelessCodePolicyTools(CodePolicyTools):
     def _on_python_cell_exception(
         self, code: str, cell_before: int, exc: BaseException
     ) -> None:
-        current_cell = self._session.cell
-        epoch = self.namespace_epoch
+        current_cell = self._runner.cell
         calls = tuple(self._snapshot_cell_calls())
         with self._turn_lock:
-            namespace_reset = epoch > self._active_cell_epoch_before
             if current_cell > cell_before or calls:
                 self._execution_uncertain = True
             if self._cell_recorded:
@@ -225,8 +222,6 @@ class StatelessCodePolicyTools(CodePolicyTools):
                 cell_id=cell_id,
                 turn=self._turn,
                 code=code,
-                epoch=epoch,
-                namespace_reset=namespace_reset,
                 calls=calls,
                 elapsed_s=0.0,
                 stop_reason="error",
@@ -296,12 +291,22 @@ async def _execute_python_cell_safely(
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
+        drained = True
         try:
             try:
-                await cancel_and_wait(policy_tools.cancel_active_and_wait)
+                def _drain() -> None:
+                    if policy_tools.cancel_active_and_wait() is False:
+                        policy_tools.mark_drain_incomplete()
+
+                await cancel_and_wait(_drain)
+            except Exception as exc:
+                drained = False
+                logger.warning("Stateless policy tools drain failed: %s", exc)
             finally:
                 await _wait_for_cleanup(worker)
         finally:
+            if not drained:
+                policy_tools.mark_drain_incomplete()
             if tool_capture is not None and not tool_capture.finished:
                 tool_capture.finish(
                     "cancelled", "Cancelled during Python cell execution."

@@ -94,7 +94,7 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
     backend = ScriptedBackend(
         [
             BackendTurnResult(
-                code="x = 10\nrobo.move(dx=0.2)",
+                code="memo['dx'] = 0.1\nrobo.move(dx=0.2)",
                 input_tokens=100,
                 cached_input_tokens=20,
                 output_tokens=30,
@@ -102,7 +102,7 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
                 assistant_text="first move",
             ),
             BackendTurnResult(
-                code="robo.move(dx=x / 100)\nrobo.finish(status='done', summary='all set')",
+                code="robo.move(dx=memo['dx'])\nrobo.finish(status='done', summary='all set')",
                 input_tokens=150,
                 cached_input_tokens=80,
                 output_tokens=40,
@@ -288,7 +288,7 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         _stop_watcher,
     )
 
-    # 1. Clean non-finish run reports total_input_tokens/total_output_tokens/turns_used & namespace_epoch=0.
+    # 1. Clean non-finish run reports total_input_tokens/total_output_tokens/turns_used.
     tools = make_policy_tools(unsandboxed_worker / "stats_parity")
     try:
         backend = ScriptedBackend(
@@ -310,7 +310,7 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         assert res.stats["total_cached_input_tokens"] == 22
         assert res.stats["total_output_tokens"] == 33
         assert res.stats["turns_used"] == 1
-        assert res.stats["namespace_epoch"] == 0
+        assert "namespace_epoch" not in res.stats
 
         # 2. attach_accepted_capture cancels stale handle immediately after abort.
         gate = _ToolGate(tools)

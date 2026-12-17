@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Persistent Python execution for code policies."""
+"""One-shot sandboxed Python execution for code policies."""
 
 from __future__ import annotations
 

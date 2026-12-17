@@ -375,7 +375,7 @@ class StatelessPlanner(Planner):
             system_prompt=state.effective_system_prompt,
             events=state.history,
             observation=snapshot,
-            namespace_epoch=policy_tools.namespace_epoch,
+            memo=policy_tools.memo,
             limits=ExecutionLimits(
                 max_turns=max_turns,
                 code_timeout_s=float(limits["timeout_s"]),
@@ -674,6 +674,8 @@ class StatelessPlanner(Planner):
             state.finish_result = dict(policy_tools.finish_result)
         if policy_tools.execution_uncertain:
             state.execution_certain = False
+        if policy_tools.drain_incomplete:
+            state.cleanup_complete = False
         if not state.execution_certain or not state.cleanup_complete:
             state.allow_new_session = False
 
@@ -710,7 +712,6 @@ class StatelessPlanner(Planner):
             "usage_observed": state.usage_observed,
             "retries_used": state.retries_used,
             "elapsed_s": round(time.monotonic() - state.started, 4),
-            "namespace_epoch": state.namespace_epoch,
             **self.backend.extra_stats(),
         }
         return PlannerResult(
@@ -732,8 +733,12 @@ class StatelessPlanner(Planner):
         cleanup_external_cancel = False
         state.gate.abort_accepted_capture()
 
+        def _drain_policy_tools() -> None:
+            if policy_tools.cancel_active_and_wait() is False:
+                policy_tools.mark_drain_incomplete()
+
         try:
-            await cancel_and_wait(policy_tools.cancel_active_and_wait)
+            await cancel_and_wait(_drain_policy_tools)
         except asyncio.CancelledError:
             if state.stop_event.is_set():
                 uncancel_current_task()
@@ -895,7 +900,6 @@ class StatelessPlanner(Planner):
         finally:
             _stop_watcher(q_stop, q_thread)
             _stop_watcher(d_stop, d_thread)
-            state.namespace_epoch = policy_tools.namespace_epoch
             if await self._cleanup_solve(state, policy_tools, dashboard_interaction):
                 external_cancel = True
 

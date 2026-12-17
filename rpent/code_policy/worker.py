@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Execute persistent Python cells with a generic proxy to registered tools."""
+"""Execute one-shot sandboxed Python cells with a generic proxy to registered tools."""
 
 from __future__ import annotations
 
@@ -24,12 +24,24 @@ import json
 import os
 import signal
 import sys
+import threading
 import traceback
 from collections.abc import Callable
 from typing import Any, BinaryIO
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_OUTPUT_BYTES = 24 * 1024
+MAX_MEMO_BYTES = 64 * 1024
+
+
+def _validate_memo(value: Any) -> dict[str, Any]:
+    """Validate and normalize a JSON-serializable memo dictionary."""
+    if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
+        raise TypeError("memo must be a dict with string keys")
+    encoded = json.dumps(value, allow_nan=False, default=_json_value).encode("utf-8")
+    if len(encoded) > MAX_MEMO_BYTES:
+        raise ValueError(f"memo exceeds the {MAX_MEMO_BYTES} byte limit")
+    return json.loads(encoded)
 
 
 class _SeccompComparison(ctypes.Structure):
@@ -161,23 +173,28 @@ def read_message(stream: BinaryIO) -> dict[str, Any]:
 
 class _Output(io.TextIOBase):
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.parts: list[str] = []
         self.remaining = MAX_OUTPUT_BYTES
         self.truncated = False
 
     def write(self, text: str) -> int:
         encoded = text.encode("utf-8", errors="replace")
-        if len(encoded) > self.remaining:
-            self.truncated = True
-        if self.remaining:
-            self.parts.append(
-                encoded[: self.remaining].decode("utf-8", errors="ignore")
-            )
-            self.remaining -= min(self.remaining, len(encoded))
+        with self._lock:
+            if len(encoded) > self.remaining:
+                self.truncated = True
+            if self.remaining:
+                self.parts.append(
+                    encoded[: self.remaining].decode("utf-8", errors="ignore")
+                )
+                self.remaining -= min(self.remaining, len(encoded))
         return len(text)
 
     def getvalue(self) -> str:
-        return "".join(self.parts) + ("\n[output truncated]" if self.truncated else "")
+        with self._lock:
+            return "".join(self.parts) + (
+                "\n[output truncated]" if self.truncated else ""
+            )
 
 
 class _Channel:
@@ -185,21 +202,41 @@ class _Channel:
         self.input = sys.stdin.buffer
         self.stdout = _Output()
         self.stderr = _Output()
+        self._write_lock = threading.Lock()
+        self._call_lock = threading.Lock()
+        self.memo_getter: Callable[[], Any] | None = None
         # Native libraries may write to fd 1. Keep those writes off the protocol.
         self.output = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), sys.stdout.fileno())
 
     def send(self, message: dict[str, Any]) -> None:
-        self.output.write(encode_message(message, default=_json_value))
-        self.output.flush()
+        data = encode_message(message, default=_json_value)
+        with self._write_lock:
+            self.output.write(data)
+            self.output.flush()
 
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        message = {"kind": "call", "name": name, "arguments": arguments}
-        if name == "finish":
-            message.update(stdout=self.stdout.getvalue(), stderr=self.stderr.getvalue())
-        self.send(message)
-        response = read_message(self.input)
+        with self._call_lock:
+            message: dict[str, Any] = {
+                "kind": "call",
+                "name": name,
+                "arguments": arguments,
+            }
+            if name == "finish":
+                message.update(
+                    stdout=self.stdout.getvalue(), stderr=self.stderr.getvalue()
+                )
+                if self.memo_getter is not None:
+                    try:
+                        message["memo"] = _validate_memo(self.memo_getter())
+                    except Exception:
+                        pass
+            data = encode_message(message, default=_json_value)
+            with self._write_lock:
+                self.output.write(data)
+                self.output.flush()
+            response = read_message(self.input)
         if response.get("kind") != "return":
             raise RuntimeError("Unexpected host response")
         if "error" in response:
@@ -239,7 +276,7 @@ class _Robot:
 
 
 def main() -> None:
-    """Serve sequential cells until the host closes its pipe or kills the worker."""
+    """Execute one sandboxed Python cell and exit."""
     if len(sys.argv) != 3:
         raise RuntimeError(
             "Expected the RPent parent process ID and Python package directory"
@@ -248,35 +285,45 @@ def main() -> None:
     sys.path.append(sys.argv[2])
     os.environ["HOME"] = os.getcwd()
     channel = _Channel()
-    channel.send({"kind": "ready"})
-    namespace: dict[str, Any] = {"__name__": "__policy__"}
-    while True:
+    message = read_message(channel.input)
+    if message.get("kind") != "execute":
+        raise ValueError("Expected a Python execution request")
+    namespace: dict[str, Any] = {
+        "__name__": "__policy__",
+        "robo": _Robot(channel, message["tools"]),
+        "memo": dict(message.get("memo") or {}),
+    }
+    channel.memo_getter = lambda: namespace.get("memo")
+    result: dict[str, Any] = {"exception": None}
+    with (
+        contextlib.redirect_stdout(channel.stdout),
+        contextlib.redirect_stderr(channel.stderr),
+    ):
         try:
-            message = read_message(channel.input)
-        except EOFError:
-            return
-        if message.get("kind") != "execute":
-            raise ValueError("Expected a Python execution request")
-        channel.stdout, channel.stderr = _Output(), _Output()
-        namespace["robo"] = _Robot(channel, message["tools"])
-        result: dict[str, Any] = {"exception": None}
-        with (
-            contextlib.redirect_stdout(channel.stdout),
-            contextlib.redirect_stderr(channel.stderr),
-        ):
-            try:
-                filename = message["filename"]
-                exec(compile(message["code"], filename, "exec"), namespace)
-            except BaseException as exc:
-                result["exception"] = {
-                    "type": type(exc).__name__,
-                    "message": str(exc)[:8000],
-                    "traceback": traceback.format_exc(limit=12)[-16000:],
-                }
-        result.update(
-            stdout=channel.stdout.getvalue(), stderr=channel.stderr.getvalue()
-        )
-        channel.send({"kind": "result", "result": result})
+            exec(compile(message["code"], message["filename"], "exec"), namespace)
+        except BaseException as exc:
+            result["exception"] = {
+                "type": type(exc).__name__,
+                "message": str(exc)[:8000],
+                "traceback": traceback.format_exc(limit=12)[-16000:],
+            }
+    if result["exception"] is None:
+        try:
+            validated_memo = _validate_memo(namespace.get("memo"))
+        except (TypeError, ValueError) as exc:
+            result["exception"] = {
+                "type": type(exc).__name__,
+                "message": str(exc)[:8000],
+                "traceback": "",
+            }
+        else:
+            result["memo"] = validated_memo
+    result.update(
+        stdout=channel.stdout.getvalue(),
+        stderr=channel.stderr.getvalue(),
+    )
+    channel.send({"kind": "result", "result": result})
+    os._exit(0)
 
 
 if __name__ == "__main__":

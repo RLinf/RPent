@@ -42,12 +42,18 @@ automatically captures fresh observations and starts the next turn with updated
 context (`observe` is host-managed, not a `robo.*` method).
 """.strip()
 
+
 NAMESPACE_AND_ROBOT_API = """
-Variables, helper functions, and imports persist across turns as long as
-`namespace_epoch` stays the same. Uncaught Python exceptions preserve namespace
-variables. If a cell times out, the Python worker crashes, or it is cancelled,
-`namespace_reset` is set to `true` and `namespace_epoch` increments; always
-inspect the latest observation before recovering.
+Each cell runs in a fresh, isolated one-shot Python process with `robo` and
+`memo` preloaded. Imports, helper functions, and local variables do not persist
+across cells—import needed modules inside each cell.
+
+`memo` is a JSON-serializable `dict[str, Any]` (up to 64 KiB serialized) used to
+carry small structured values across turns. Updates to `memo` are committed
+atomically only when a cell finishes cleanly (or calls `robo.finish(...)`);
+uncaught exceptions, timeouts, crashes, or cancellation roll back any `memo`
+changes from that cell, while physical actions already performed are not rolled
+back. Always inspect the latest observation before recovering.
 
 Call registered robot methods on `robo` using keyword arguments, following the
 exact signatures in the API reference (using `getattr(robo, name)` for method
@@ -136,7 +142,7 @@ def system_prompt(
     """Return execution rules shared by every stateless code policy."""
     return {
         "Stateless turn model": TURN_MODEL,
-        "Persistent namespace and robot API": NAMESPACE_AND_ROBOT_API,
+        "Cell execution, memo state, and robot API": NAMESPACE_AND_ROBOT_API,
         "Completion and verification": COMPLETION_AND_SCORING,
         "Workspace and execution limits": _format_execution_limits(execution_limits),
     }
