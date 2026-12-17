@@ -66,6 +66,10 @@ from rpent.planner.check import (
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
+from rpent.planner.model_settings import (
+    parse_model_settings,
+    validate_reasoning_overrides,
+)
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
 from rpent.utils.logging import get_logger, init_output_dir
@@ -229,6 +233,13 @@ def _build_argparser() -> argparse.ArgumentParser:
         default=None,
         help="Context window override in tokens (api planner only). "
         "Use when the model registry is missing or inaccurate for your endpoint.",
+    )
+    ap.add_argument(
+        "--model-settings",
+        default=None,
+        help="JSON object or @path/to/file.json of API request overrides "
+        "(api planner only). Supported keys: parallel_tool_calls, temperature, "
+        "top_p, presence_penalty, seed, omit_reasoning_effort, extra_body.",
     )
     ap.add_argument(
         "--reasoning-effort",
@@ -441,6 +452,7 @@ def _start_continuation_session(
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
+        model_overrides=getattr(args, "model_overrides", None),
     )
     session_message = _handoff_message(
         output_dir,
@@ -578,6 +590,18 @@ def main() -> int:
                 "--context-window applies to the 'api' planner only; "
                 f"{args.planner} uses its own context configuration instead"
             )
+    args.model_overrides = None
+    if args.model_settings is not None:
+        if args.planner != "api":
+            parser.error(
+                "--model-settings applies to the 'api' planner only; "
+                f"{args.planner} uses its own request configuration instead"
+            )
+        try:
+            args.model_overrides = parse_model_settings(args.model_settings)
+            validate_reasoning_overrides(args.reasoning_effort, args.model_overrides)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.planner == "flash":
         if args.policy_mode == "code":
             parser.error("--policy-mode code cannot be used with --planner flash")
@@ -696,6 +720,7 @@ def main() -> int:
         dashboard_events=dashboard_events,
         no_images=args.no_images,
         interactive=args.tui,
+        model_overrides=getattr(args, "model_overrides", None),
     )
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
     prompt_bundle = robot_spec.prompts
