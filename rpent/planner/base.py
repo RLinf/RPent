@@ -17,12 +17,13 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import queue
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
@@ -36,9 +37,14 @@ from rpent.utils.config import (
     get_memory_dir,
     get_repo_root,
 )
+from rpent.utils.logging import get_logger
+
+logger = get_logger("planner")
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
+
+    from rpent.planner.context.strategy import BaseContextStrategy
 
     # These are contracts for the planner's own interfaces, not imports it
     # executes; keeping them here lets the CLI read this module's constants
@@ -56,6 +62,23 @@ CODEX_SANDBOX_CHOICES = ("read-only", "workspace-write", "full-access")
 def resolve_model(planner: str, model: str | None) -> str | None:
     """Resolve the model using the planner's explicit/environment precedence."""
     return model or (os.environ.get("CODEX_MODEL") if planner == "codex" else None)
+
+
+def resolve_codex_sandbox(
+    planner: str | None,
+    raw_codex_sandbox: str | None,
+    strategy: BaseContextStrategy | None,
+) -> str | None:
+    """Resolve the effective Codex sandbox mode without mutating ``args``."""
+    if planner != "codex":
+        return None
+    if raw_codex_sandbox is not None:
+        return raw_codex_sandbox
+    if strategy is None:
+        return "full-access"
+    if strategy.defaults.codex_sandbox is not None:
+        return strategy.defaults.codex_sandbox
+    return "read-only"
 
 
 def add_mcp_prefix(name: str) -> str:
@@ -98,7 +121,7 @@ def _normalize_google_endpoint(
     return model, provider_base_url
 
 
-async def _wait_for_cleanup(worker: asyncio.Future) -> None:
+async def _wait_for_cleanup(worker: asyncio.Future) -> bool:
     """Finish cleanup asynchronously even if the caller is cancelled again."""
     cancelled = False
     while not worker.done():
@@ -106,16 +129,17 @@ async def _wait_for_cleanup(worker: asyncio.Future) -> None:
             await asyncio.shield(worker)
         except asyncio.CancelledError:
             cancelled = True
-    worker.result()
+    result = worker.result()
     if cancelled:
         raise asyncio.CancelledError
+    return True if result is None else bool(result)
 
 
-async def cancel_and_wait(cancel: Callable[[], None]) -> None:
+async def cancel_and_wait(cancel: Callable[[], Any]) -> bool:
     """Drain tools without competing for their potentially saturated worker pool."""
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="tool-control") as pool:
         worker = asyncio.get_running_loop().run_in_executor(pool, cancel)
-        await _wait_for_cleanup(worker)
+        return await _wait_for_cleanup(worker)
 
 
 async def execute_tool(toolkit: Toolkit, name: str, arguments: dict) -> ToolResult:
@@ -213,27 +237,68 @@ class PlannerCancellation:
     def __init__(self) -> None:
         self._lock = Lock()
         self._requested = False
-        self._cancel: Callable[[], None] | None = None
+        self._callbacks: list[Callable[[], None]] = []
+
+    @property
+    def requested(self) -> bool:
+        """Whether cancellation has been requested."""
+        with self._lock:
+            return self._requested
 
     def cancel(self) -> None:
         """Request cancellation before or during the planner loop."""
         with self._lock:
-            if not self._requested and self._cancel is not None:
-                self._cancel()
+            if self._requested:
+                return
             self._requested = True
+            callbacks = list(self._callbacks)
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:
+                logger.warning("Planner cancellation callback failed", exc_info=True)
+
+    @contextmanager
+    def bind(self, callback: Callable[[], None]) -> Iterator[None]:
+        """Register ``callback`` while active; invoke immediately if already cancelled."""
+        with self._lock:
+            already_requested = self._requested
+            if not already_requested:
+                self._callbacks.append(callback)
+        if already_requested:
+            callback()
+        try:
+            yield
+        finally:
+            with self._lock:
+                for idx in range(len(self._callbacks) - 1, -1, -1):
+                    if self._callbacks[idx] is callback:
+                        del self._callbacks[idx]
+                        break
 
     async def _run(self, solve: Coroutine[Any, Any, PlannerResult]) -> PlannerResult:
         loop, task = asyncio.get_running_loop(), asyncio.current_task()
         assert task is not None
+
+        def _cancel_task() -> None:
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(task.cancel)
+                except RuntimeError:
+                    pass
+
         with self._lock:
             if self._requested:
                 raise asyncio.CancelledError
-            self._cancel = lambda: loop.call_soon_threadsafe(task.cancel)
+            self._callbacks.append(_cancel_task)
         try:
             return await solve
         finally:
             with self._lock:
-                self._cancel = None
+                for idx in range(len(self._callbacks) - 1, -1, -1):
+                    if self._callbacks[idx] is _cancel_task:
+                        del self._callbacks[idx]
+                        break
 
 
 def run_planner_loop(
@@ -285,6 +350,11 @@ class Planner(ABC):
             token-usage stats, and optional error string.
         """
         raise NotImplementedError
+
+    def effective_system_prompt(self, system_prompt: str, toolkit: Toolkit) -> str:
+        """Return the system prompt actually sent to the model backend."""
+        del toolkit
+        return system_prompt
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +415,169 @@ def build_api_model(model: str | None, base_url: str | None = None) -> "Model":
     return infer_model(model, provider_factory=_provider_factory)
 
 
+def _resolve_timeout_env(*env_names: str, default: float) -> float:
+    for env_name in env_names:
+        raw = os.environ.get(env_name)
+        if not raw:
+            continue
+        try:
+            parsed = float(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"{env_name} must be a finite positive number, got {raw!r}"
+            ) from exc
+        if not math.isfinite(parsed) or parsed <= 0:
+            raise ValueError(
+                f"{env_name} must be a finite positive number, got {raw!r}"
+            )
+        return parsed
+    return float(default)
+
+
+def _validate_planner_timeout(planner_timeout_s: int | float | None) -> float | None:
+    if planner_timeout_s is None:
+        return None
+    if (
+        isinstance(planner_timeout_s, bool)
+        or not isinstance(planner_timeout_s, (int, float))
+        or not math.isfinite(planner_timeout_s)
+        or planner_timeout_s <= 0
+    ):
+        raise ValueError("planner_timeout_s must be finite and greater than 0")
+    return float(planner_timeout_s)
+
+
+def _resolve_context_turn_timeout(planner_type: str) -> float:
+    from rpent.planner.driver.backends.codex import DEFAULT_CODEX_TURN_TIMEOUT_S
+    from rpent.planner.driver.retry import DEFAULT_TURN_TIMEOUT_S
+
+    if planner_type == "codex":
+        return _resolve_timeout_env(
+            "CODEX_TIMEOUT_S", default=DEFAULT_CODEX_TURN_TIMEOUT_S
+        )
+    return _resolve_timeout_env("CELL_TIMEOUT_S", default=DEFAULT_TURN_TIMEOUT_S)
+
+
+def _resolve_api_context_window(resolved_model: Any, context_window: int | None) -> int:
+    from rpent.planner.context.types import DEFAULT_MAX_INPUT_TOKENS
+
+    if context_window is not None:
+        return context_window
+    from pydantic_ai_harness.compaction import resolve_context_window
+
+    resolved_ctx: int | None = None
+    try:
+        resolved_ctx = resolve_context_window(resolved_model)
+    except Exception:
+        model_id = getattr(resolved_model, "model_name", None)
+        if isinstance(model_id, str) and model_id:
+            try:
+                resolved_ctx = resolve_context_window(model_id)
+            except Exception:
+                resolved_ctx = None
+    if isinstance(resolved_ctx, int) and resolved_ctx > 0:
+        return resolved_ctx
+    return DEFAULT_MAX_INPUT_TOKENS
+
+
+def build_context_planner(
+    planner_type: str,
+    *,
+    context_strategy: str | None = None,
+    strategy: BaseContextStrategy | None = None,
+    output_dir: str | Path | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+    max_tokens: int = 8192,
+    context_window: int | None = None,
+    planner_timeout_s: float | None = None,
+    reasoning_effort: str | None = None,
+    codex_sandbox: str | None = None,
+    dashboard_events: DashboardEventSink | None = None,
+    no_images: bool = False,
+) -> Planner:
+    """Assemble ``ContextDriver`` from a context strategy and backend."""
+    from rpent.planner.context.strategy import load_strategy
+    from rpent.planner.context.types import DEFAULT_MAX_INPUT_TOKENS
+    from rpent.planner.driver.driver import ContextDriver
+
+    validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
+
+    if strategy is None:
+        if context_strategy is None:
+            raise ValueError(
+                "build_context_planner requires context_strategy or strategy"
+            )
+        strategy = load_strategy(context_strategy)
+        if strategy is None:
+            raise ValueError(
+                "build_context_planner requires a non-native context_strategy"
+            )
+    elif context_strategy is not None and context_strategy.strip() == "native":
+        raise ValueError("build_context_planner requires a non-native context_strategy")
+    if planner_type not in ("api", "codex"):
+        raise ValueError(
+            f"Non-native context strategy {strategy.name!r} is only supported for "
+            f"api and codex planners, got {planner_type!r}"
+        )
+
+    effective_turn_timeout = _resolve_context_turn_timeout(planner_type)
+    effective_reasoning = (
+        strategy.defaults.reasoning_effort
+        if reasoning_effort is None and strategy.defaults.reasoning_effort is not None
+        else ("high" if reasoning_effort is None else reasoning_effort)
+    )
+
+    if planner_type == "api":
+        from rpent.planner.driver.backends.api import ApiBackend
+
+        resolved_model = build_api_model(model, base_url)
+        effective_ctx = _resolve_api_context_window(resolved_model, context_window)
+        backend = ApiBackend(
+            model=resolved_model,
+            max_tokens=max_tokens,
+            reasoning_effort=effective_reasoning,
+            max_input_tokens=effective_ctx,
+            no_images=no_images,
+            timeout_s=effective_turn_timeout,
+        )
+    else:
+        from rpent.planner.driver.backends.codex import CodexTextBackend
+
+        effective_ctx = (
+            DEFAULT_MAX_INPUT_TOKENS if context_window is None else context_window
+        )
+        effective_sandbox = resolve_codex_sandbox("codex", codex_sandbox, strategy)
+        assert effective_sandbox is not None
+        backend = CodexTextBackend(
+            model=model,
+            reasoning_effort=effective_reasoning,
+            timeout_s=effective_turn_timeout,
+            sandbox=effective_sandbox,
+            no_images=no_images,
+        )
+
+    if validated_timeout_s is None:
+        effective_planner_timeout_s = (
+            _resolve_timeout_env("CODEX_TIMEOUT_S", "CELL_TIMEOUT_S", default=1200.0)
+            if planner_type == "codex"
+            else _resolve_timeout_env("CELL_TIMEOUT_S", default=1200.0)
+        )
+    else:
+        effective_planner_timeout_s = validated_timeout_s
+
+    return ContextDriver(
+        backend,
+        strategy=strategy,
+        context_window=effective_ctx,
+        planner_timeout_s=effective_planner_timeout_s,
+        turn_timeout_s=effective_turn_timeout,
+        no_images=no_images,
+        output_dir=output_dir,
+        dashboard_events=dashboard_events,
+    )
+
+
 def build_planner(
     planner_type: str,
     *,
@@ -357,18 +590,47 @@ def build_planner(
     use_memory: bool = True,
     max_tokens: int = 8192,
     context_window: int | None = None,
-    planner_timeout_s: int | None = None,
-    reasoning_effort: str = "none",
-    codex_sandbox: str = "full-access",
+    planner_timeout_s: int | float | None = None,
+    reasoning_effort: str | None = None,
+    codex_sandbox: str | None = None,
     claude_code_max_budget_usd: float | None = None,
     dashboard_events: DashboardEventSink,
     no_images: bool = False,
     interactive: bool = False,
+    context_strategy: str = "native",
+    strategy: BaseContextStrategy | None = None,
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
+    validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
+    if max_tokens is not None and (
+        isinstance(max_tokens, bool)
+        or not isinstance(max_tokens, int)
+        or max_tokens <= 0
+    ):
+        raise ValueError("max_tokens must be a positive integer")
     # Imports are deferred to avoid a circular import: api_loop / claude_code /
     # codex / gemini_cli / opencode all import from this module (PlannerResult).
     from rpent.planner.check import ACP_PLANNERS
+
+    context_strategy = context_strategy.strip()
+    if strategy is not None and context_strategy == "native":
+        context_strategy = strategy.name
+    if context_strategy != "native" or strategy is not None:
+        return build_context_planner(
+            planner_type,
+            context_strategy=context_strategy,
+            strategy=strategy,
+            output_dir=output_dir,
+            base_url=base_url,
+            model=model,
+            max_tokens=max_tokens,
+            context_window=context_window,
+            planner_timeout_s=validated_timeout_s,
+            reasoning_effort=reasoning_effort,
+            codex_sandbox=codex_sandbox,
+            dashboard_events=dashboard_events,
+            no_images=no_images,
+        )
 
     # CLI planners reach the memory corpus only through these extra directories.
     memory_dirs = [str(memory_dir or get_memory_dir(robot_name))] if use_memory else []
@@ -376,14 +638,17 @@ def build_planner(
         from rpent.planner.api_loop import ApiAgentLoop
 
         api_model = build_api_model(model, base_url)
-        api_timeout_s = planner_timeout_s
-        if api_timeout_s is None:
-            api_timeout_s = int(os.environ.get("CELL_TIMEOUT_S", "1200"))
+        api_timeout_s = (
+            validated_timeout_s
+            if validated_timeout_s is not None
+            else _resolve_timeout_env("CELL_TIMEOUT_S", default=1200.0)
+        )
+        api_reasoning_effort = "none" if reasoning_effort is None else reasoning_effort
         return ApiAgentLoop(
             model=api_model,
             max_tokens=max_tokens,
             context_window=context_window,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=api_reasoning_effort,
             dashboard_events=dashboard_events,
             no_images=no_images,
             timeout_s=api_timeout_s,
@@ -392,12 +657,15 @@ def build_planner(
     if planner_type == "claude_code":
         from rpent.planner.claude_code import ClaudeCodePlanner
 
-        cc_timeout_s = planner_timeout_s
-        if cc_timeout_s is None:
-            cc_timeout_s = int(os.environ.get("CELL_TIMEOUT_S", "1200"))
+        cc_timeout_s = (
+            validated_timeout_s
+            if validated_timeout_s is not None
+            else _resolve_timeout_env("CELL_TIMEOUT_S", default=1200.0)
+        )
         cc_budget = claude_code_max_budget_usd
         if cc_budget is None:
             cc_budget = float(os.environ.get("MAX_BUDGET_USD", "10"))
+        cc_reasoning_effort = "none" if reasoning_effort is None else reasoning_effort
         return ClaudeCodePlanner(
             output_dir=output_dir,
             repo_root=get_repo_root(),
@@ -407,19 +675,20 @@ def build_planner(
             extra_dirs=memory_dirs,
             output_path=Path(output_dir) / f"claude_{recipe_tag}.txt",
             dashboard_events=dashboard_events,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=cc_reasoning_effort,
         )
     if planner_type == "codex":
         from rpent.planner.codex import CodexPlanner
 
-        cx_timeout_s = planner_timeout_s
-        if cx_timeout_s is None:
-            cx_timeout_s = int(
-                os.environ.get(
-                    "CODEX_TIMEOUT_S",
-                    os.environ.get("CELL_TIMEOUT_S", "1200"),
-                )
+        cx_timeout_s = (
+            validated_timeout_s
+            if validated_timeout_s is not None
+            else _resolve_timeout_env(
+                "CODEX_TIMEOUT_S", "CELL_TIMEOUT_S", default=1200.0
             )
+        )
+        effective_sandbox = "full-access" if codex_sandbox is None else codex_sandbox
+        cx_reasoning_effort = "none" if reasoning_effort is None else reasoning_effort
         return CodexPlanner(
             output_dir=output_dir,
             repo_root=get_repo_root(),
@@ -428,34 +697,36 @@ def build_planner(
             extra_dirs=memory_dirs,
             output_path=Path(output_dir) / f"codex_{recipe_tag}.txt",
             dashboard_events=dashboard_events,
-            reasoning_effort=reasoning_effort,
-            sandbox=codex_sandbox,
+            reasoning_effort=cx_reasoning_effort,
+            sandbox=effective_sandbox,
         )
     if planner_type in ACP_PLANNERS:
         from rpent.planner.gemini_cli import GeminiCliPlanner
         from rpent.planner.opencode import OpenCodePlanner
 
-        timeout_s = planner_timeout_s
-        if timeout_s is None:
-            timeout_s = int(
-                os.environ.get(
-                    "GEMINI_CLI_TIMEOUT_S"
-                    if planner_type == "gemini_cli"
-                    else "CELL_TIMEOUT_S",
-                    os.environ.get("CELL_TIMEOUT_S", "1200"),
+        timeout_s = (
+            validated_timeout_s
+            if validated_timeout_s is not None
+            else (
+                _resolve_timeout_env(
+                    "GEMINI_CLI_TIMEOUT_S", "CELL_TIMEOUT_S", default=1200.0
                 )
+                if planner_type == "gemini_cli"
+                else _resolve_timeout_env("CELL_TIMEOUT_S", default=1200.0)
             )
+        )
         planner_class = (
             GeminiCliPlanner if planner_type == "gemini_cli" else OpenCodePlanner
         )
         prefix = "gemini" if planner_type == "gemini_cli" else "opencode"
+        acp_reasoning_effort = "none" if reasoning_effort is None else reasoning_effort
         return planner_class(
             output_dir=str(output_dir),
             model=model,
             timeout_s=timeout_s,
             output_path=Path(output_dir) / f"{prefix}_{recipe_tag}.txt",
             dashboard_events=dashboard_events,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=acp_reasoning_effort,
         )
     if planner_type == "flash":
         from rpent.planner.flash import FlashPlanner

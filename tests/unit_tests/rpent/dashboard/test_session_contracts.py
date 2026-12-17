@@ -242,6 +242,9 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             assert record_trajectory
             return self.tools
 
+        def trajectory_tools(self):
+            return self.list_tools()
+
         def cancel_active_and_wait(self) -> None:
             self.drained = True
 
@@ -291,6 +294,10 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             self.warnings.append(warning)
 
     class FakePlanner:
+        def effective_system_prompt(self, base_prompt: str, toolkit: Any = None) -> str:
+            del toolkit
+            return base_prompt
+
         def solve(self, **kwargs: Any) -> PlannerResult:
             task = kwargs["toolkit"].state.get_task()
             if record_trajectory:
@@ -512,7 +519,12 @@ def test_dashboard_task_executes_python_and_records_finish(tmp_path, monkeypatch
 
     monkeypatch.setattr(dashboard_cli, "get_toolkit", lambda *a, **kw: robot)
     monkeypatch.setattr(
-        dashboard_cli, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
+        dashboard_cli,
+        "build_planner",
+        lambda *a, **kw: SimpleNamespace(
+            solve=solve,
+            effective_system_prompt=lambda base_prompt, toolkit=None: base_prompt,
+        ),
     )
 
     assert (

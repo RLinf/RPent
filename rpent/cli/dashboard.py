@@ -33,7 +33,11 @@ from rpent.cli.main import (
     _serialize_messages,
     _with_shared_mcp_servers,
 )
-from rpent.cli.policy import configure_policy, planner_policy
+from rpent.cli.policy import (
+    configure_policy,
+    planner_policy,
+    resolve_policy_options,
+)
 from rpent.dashboard.events import RunStartedEvent
 from rpent.dashboard.session import DashboardSessionController, DashboardTaskCancelled
 from rpent.evaluation import RunFinalizationContext
@@ -218,13 +222,16 @@ def _run_dashboard_task(
     if task_args.explore and not robot_spec.supports_exploration:
         raise ValueError(f"--explore is not supported for robot {robot_spec.name!r}")
     if task_args.explore and task_args.policy_mode == "code":
-        raise ValueError("--policy-mode code cannot be used with --explore")
+        raise ValueError(
+            f"--policy-mode {task_args.policy_mode} cannot be used with --explore"
+        )
+    resolved_policy = resolve_policy_options(task_args, robot_spec)
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
         robot_spec.parse_config(task_args),
         getattr(task_args, "shared_mcp_servers", ()),
     )
-    run_config = configure_policy(run_config, task_args)
+    run_config = configure_policy(run_config, task_args, policy=resolved_policy)
     from rpent.memory.loading import prepare_run_memory
 
     if task_args.policy_mode == "tools":
@@ -380,18 +387,20 @@ def _run_dashboard_task(
                         output_dir=output_dir,
                         recipe_tag=recipe_tag,
                         robot_name=args.robot_name,
-                        base_url=args.base_url,
+                        base_url=task_args.base_url,
                         model=task_args.model,
                         memory_dir=run_config.prompt_vars.get("memory_dir"),
                         use_memory=run_config.use_memory,
-                        max_tokens=args.max_tokens,
-                        context_window=args.context_window,
-                        planner_timeout_s=args.planner_timeout_s,
-                        reasoning_effort=args.reasoning_effort,
-                        codex_sandbox=args.codex_sandbox,
-                        claude_code_max_budget_usd=args.claude_code_max_budget_usd,
+                        max_tokens=task_args.max_tokens,
+                        context_window=task_args.context_window,
+                        planner_timeout_s=task_args.planner_timeout_s,
+                        reasoning_effort=resolved_policy.reasoning_effort,
+                        codex_sandbox=resolved_policy.codex_sandbox,
+                        claude_code_max_budget_usd=task_args.claude_code_max_budget_usd,
                         dashboard_events=state,
-                        no_images=args.no_images,
+                        no_images=task_args.no_images,
+                        context_strategy=resolved_policy.context_strategy,
+                        strategy=resolved_policy.strategy,
                     )
                     session_prompt_vars = {
                         **prompt_vars,
@@ -399,33 +408,49 @@ def _run_dashboard_task(
                         "session_max": sessions,
                     }
                     with planner_policy(
-                        toolkit, task_args, Path(state_output_dir), session_prompt_vars
+                        toolkit,
+                        task_args,
+                        Path(state_output_dir),
+                        session_prompt_vars,
+                        policy=resolved_policy,
                     ) as (planner_tools, policy_prompt_vars):
                         system_prompt = robot_spec.prompts.render(
                             "system", variables=policy_prompt_vars
                         )
                         if task_args.record_trajectory and task_args.planner != "flash":
+                            recorded_system_prompt = planner.effective_system_prompt(
+                                system_prompt, planner_tools
+                            )
                             task_state = start_planner_task(
                                 toolkit.state,
                                 instruction=session_message,
-                                system_prompt=system_prompt,
+                                system_prompt=recorded_system_prompt,
                                 config=task_config_snapshot(
-                                    vars(task_args), run_config
+                                    {
+                                        **vars(task_args),
+                                        "context_strategy": resolved_policy.context_strategy,
+                                        "codex_sandbox": resolved_policy.codex_sandbox,
+                                        "max_turns": resolved_policy.max_turns,
+                                        "code_timeout_s": resolved_policy.code_timeout_s,
+                                        "code_max_calls": resolved_policy.code_max_calls,
+                                        "reasoning_effort": resolved_policy.reasoning_effort,
+                                    },
+                                    run_config,
                                 ),
-                                tools=planner_tools.list_tools(),
+                                tools=planner_tools.trajectory_tools(),
                             )
                         result = planner.solve(
                             system_prompt=system_prompt,
                             user_message=session_message,
                             toolkit=planner_tools,
-                            max_turns=args.max_turns,
+                            max_turns=resolved_policy.max_turns,
                             dashboard_interaction=state,
                         )
                     finish_result = result.finish_result
                     messages += result.messages
                     stats = result.stats
-                    stop_info = getattr(result, "stop_info", None)
-                    stop_reason = getattr(result, "stop_reason", None)
+                    stop_info = result.stop_info
+                    stop_reason = result.stop_reason
                     agent_error = result.error
                     if human_interactive_run and toolkit.direct_verdict_requested:
                         finish_result = toolkit.finalize_direct_verdict()
@@ -506,8 +531,8 @@ def _run_dashboard_task(
             **run_config.task_desc,
             "model": task_args.model,
             "policy_mode": task_args.policy_mode,
-            "code_timeout_s": task_args.code_timeout_s,
-            "code_max_calls": task_args.code_max_calls,
+            "code_timeout_s": resolved_policy.code_timeout_s,
+            "code_max_calls": resolved_policy.code_max_calls,
             "elapsed_s": round(time.time() - started, 1),
             "finish": finish_result,
             "environment_success": environment_success,
@@ -601,9 +626,9 @@ def _run_dashboard_task(
                     elapsed_s=time.time() - started,
                     planner=task_args.planner,
                     model=task_args.model,
-                    reasoning_effort=args.reasoning_effort,
-                    max_turns=args.max_turns,
-                    planner_timeout_s=args.planner_timeout_s,
+                    reasoning_effort=resolved_policy.reasoning_effort,
+                    max_turns=resolved_policy.max_turns,
+                    planner_timeout_s=task_args.planner_timeout_s,
                     finish_result=dict(finish_result)
                     if finish_result is not None
                     else None,

@@ -119,3 +119,28 @@ def test_missing_safety_evidence_blocks_recovery_even_with_legacy_timeout(field)
 )
 def test_planners_without_stop_info_retain_legacy_handoff(error, expected):
     assert exploration_handoff(PlannerResult(error=error)) == expected
+
+
+@pytest.mark.parametrize(
+    "reason,category",
+    [
+        ("finish", "finish"),
+        ("native_task_success", "finish"),
+        ("token_window_exceeded", "budget"),
+        ("act_call_limit", "budget"),
+        ("no_code_budget", "budget"),
+        ("wall_budget_exhausted", "timeout"),
+        ("retry_wall_budget_exhausted", "error"),
+        ("host_error", "error"),
+        ("execution_state_unknown", "error"),
+        ("model_returned_without_code", "error"),
+    ],
+)
+def test_stateless_stop_reasons_normalize_to_canonical_categories(reason, category):
+    from rpent.planner.driver.driver import build_stop_info
+
+    assert normalize_stop_info(None, reason=reason) == {
+        "reason": reason,
+        "category": category,
+    }
+    assert build_stop_info(reason=reason)["category"] == category

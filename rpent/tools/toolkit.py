@@ -325,12 +325,25 @@ class Toolkit:
             raise RuntimeError("toolkit has no environment state")
         return self._state
 
+    @property
+    def optional_state(self) -> "EnvState | None":
+        """Return the run's artifact and step store, or None when absent."""
+        return self._state
+
     def list_tools(self) -> tuple[Tool, ...]:
         """Return the native declarations with run-specific descriptions resolved."""
         return tuple(
             replace(tool, description=substitute(tool.description))
             for tool in self._tools.values()
         )
+
+    def trajectory_tools(self) -> tuple[Tool, ...]:
+        """Return tool declarations recorded for trajectory export."""
+        return tuple(self.list_tools())
+
+    def get_tool(self, name: str) -> Tool | None:
+        """Return the registered declaration for ``name``, if any."""
+        return self._tools.get(name)
 
     def set_tool_budget(self, limit: int | None) -> None:
         """Start a task's budget, or clear its limit with None after cleanup."""
@@ -367,9 +380,13 @@ class Toolkit:
             )
 
     @contextmanager
-    def tool_operation(self, *, readonly: bool) -> Iterator[None]:
+    def tool_operation(
+        self, *, readonly: bool, count_tool_call: bool = True
+    ) -> Iterator[None]:
         """Schedule an adapter-owned tool under the same budget and cancellation."""
-        operation = self._scheduler.acquire(readonly=readonly)
+        operation = self._scheduler.acquire(
+            readonly=readonly, count_tool_call=count_tool_call
+        )
         token = _current_operation.set(operation)
         try:
             yield

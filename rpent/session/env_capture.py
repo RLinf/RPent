@@ -35,6 +35,7 @@ class ToolCallCapture:
         self.tool_call_id = tool_call_id
         self.started = False
         self.finished = False
+        self.deferred = False
         self._result_captured = False
         self.action_source: Literal["tool_computed", "direct"] = "tool_computed"
         self.prediction_id: str | None = None
@@ -64,6 +65,10 @@ class ToolCallCapture:
             self.tool_call_id, raw_result=payload, missing={"raw_result": None}
         )
         self._result_captured = True
+
+    def defer(self) -> None:
+        """Transfer finish ownership to an async execution owner."""
+        self.deferred = True
 
     def finish(
         self,

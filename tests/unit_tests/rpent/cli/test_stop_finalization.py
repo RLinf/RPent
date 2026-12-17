@@ -229,7 +229,12 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
     ]
     runner = cli if entrypoint == "cli" else dashboard
     monkeypatch.setattr(
-        runner, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
+        runner,
+        "build_planner",
+        lambda *a, **kw: SimpleNamespace(
+            solve=solve,
+            effective_system_prompt=lambda base_prompt, toolkit=None: base_prompt,
+        ),
     )
     monkeypatch.setattr(runner, "get_toolkit", lambda *a, **kw: toolkit)
     native = outcome.stop_reason or outcome.stats.get("stop_reason")
@@ -405,6 +410,9 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
         def list_tools(self):
             return ()
 
+        def trajectory_tools(self):
+            return self.list_tools()
+
         def cancel_active_and_wait(self):
             if event == "drain":
                 raise RuntimeError("drain failed")
@@ -536,7 +544,10 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
 
     def build(*args, model, **kwargs):
         built_models.append(model)
-        return SimpleNamespace(solve=solve)
+        return SimpleNamespace(
+            solve=solve,
+            effective_system_prompt=lambda base_prompt, toolkit=None: base_prompt,
+        )
 
     monkeypatch.setattr(runner, "build_planner", build)
     monkeypatch.setattr(runner, "get_toolkit", lambda *a, **kw: toolkit)

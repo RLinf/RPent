@@ -353,7 +353,12 @@ Observed success in session 2.
             )
             assert finish["_finish"]
             return SimpleNamespace(
-                finish_result=finish, messages=[], stats={}, error=None
+                finish_result=finish,
+                messages=[],
+                stats={},
+                error=None,
+                stop_info=None,
+                stop_reason=None,
             )
 
     def init_runtime(*args):
@@ -609,7 +614,12 @@ def test_cli_direct_verdict_finalizes_and_merges_only_without_errors(
             assert handlers["line"]("/" + verdict)
             assert input_queue.get(timeout=1) is None
             return SimpleNamespace(
-                finish_result=None, messages=[], stats={}, error=planner_error
+                finish_result=None,
+                messages=[],
+                stats={},
+                error=planner_error,
+                stop_info=None,
+                stop_reason=None,
             )
 
     spec = replace(

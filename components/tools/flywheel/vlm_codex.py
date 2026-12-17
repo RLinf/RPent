@@ -139,10 +139,14 @@ def is_codex_code_episode(
 ) -> bool:
     """Check for a nonempty, exclusively Codex trajectory in code-policy mode."""
     try:
-        policy_mode = task["config"]["data"]["arguments"]["policy_mode"]
-    except (KeyError, TypeError):
+        arguments = task["config"]["data"]["arguments"]
+        policy_mode = arguments["policy_mode"]
+        context_strategy = arguments.get("context_strategy")
+    except (KeyError, TypeError, AttributeError):
         return False
-    if policy_mode != "code":
+    if isinstance(context_strategy, str):
+        context_strategy = context_strategy.strip()
+    if policy_mode != "code" or context_strategy not in (None, "", "native"):
         return False
     found = False
     for planner in planners:

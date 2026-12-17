@@ -30,6 +30,7 @@ from rpent.code_policy.worker import encode_message, read_message
 
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_STARTUP_DIAGNOSTIC_BYTES = 4096
+_REAP_WAIT_TIMEOUT_S = 5.0
 
 
 class _State(enum.Enum):
@@ -70,6 +71,7 @@ class CodeSession:
         self._interruption: str | None = None
         self._timed_out = False
         self._cell = 0
+        self._namespace_epoch = 0
         self._draining = False
         self._drain_thread: int | None = None
         self._drain_error: BaseException | None = None
@@ -79,6 +81,12 @@ class CodeSession:
         """Return the current cell number used by source and result artifacts."""
         with self._condition:
             return self._cell
+
+    @property
+    def namespace_epoch(self) -> int:
+        """Return the monotonic namespace epoch, incremented on worker restarts."""
+        with self._condition:
+            return self._namespace_epoch
 
     def _start(self, diagnostics_path: Path) -> tuple[subprocess.Popen[bytes], int]:
         # Called under the state lock so cancel cannot miss a newly started worker.
@@ -113,6 +121,8 @@ class CodeSession:
                 self._state = _State.STOPPING
             elif self._state is _State.IDLE:
                 self._state = _State.STOPPED
+                if self._process is not None:
+                    self._namespace_epoch += 1
             else:
                 if not timeout and self._drain_thread != threading.get_ident():
                     self._condition.wait_for(lambda: not self._draining)
@@ -251,6 +261,8 @@ class CodeSession:
             if finished:
                 process.kill()
                 self._reap(process)
+                with self._condition:
+                    self._namespace_epoch += 1
             with self._condition:
                 interrupted = self._state is _State.STOPPING
                 interruption, timed_out = self._interruption, self._timed_out
@@ -268,6 +280,8 @@ class CodeSession:
                     self._reap(process)
                 with self._condition:
                     self._state = _State.STOPPED
+                    if not finished:
+                        self._namespace_epoch += 1
                     self._condition.notify_all()
             result.update(
                 interrupted=interrupted,
@@ -307,7 +321,11 @@ class CodeSession:
         )
 
     def _reap(self, process: subprocess.Popen[bytes]) -> None:
-        process.wait()
+        try:
+            process.wait(timeout=_REAP_WAIT_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=_REAP_WAIT_TIMEOUT_S)
         for stream in (process.stdin, process.stdout):
             if stream is not None:
                 try:
