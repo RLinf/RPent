@@ -131,7 +131,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="rpent-mapping",
         description=(
             "Prepare stereo datasets for RAFT-Stereo, convert flow to RGB-D, "
-            "and initialize packaged calibration or RTAB-Map configuration files."
+            "refine depth, and initialize calibration or RTAB-Map configuration files."
         ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -165,6 +165,29 @@ def _parser() -> argparse.ArgumentParser:
     conv.add_argument("--input", dest="source", type=Path, required=True)
     conv.add_argument("--flow-dir", type=Path, required=True)
     conv.add_argument("--output", type=Path, required=True)
+
+    refine = subparsers.add_parser(
+        "refine-depth",
+        help="Refine aligned RGB-D depth with LingBot-Depth on a CUDA GPU.",
+    )
+    refine.add_argument(
+        "--input",
+        dest="source",
+        type=Path,
+        required=True,
+        help="RGB-D directory containing rgb/, depth/ (uint16 mm), and camera.yaml.",
+    )
+    refine.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="New RGB-D directory outside the input directory.",
+    )
+    refine.add_argument(
+        "--model",
+        default="robbyant/lingbot-depth-pretrain-vitl-14-v0.5",
+        help="Local model.pt path or Hugging Face model ID (default: %(default)s).",
+    )
 
     tmpl = subparsers.add_parser(
         "init-template",
@@ -227,6 +250,10 @@ def main(argv: list[str] | None = None) -> int:
                 flow_dir=args.flow_dir,
                 output=args.output,
             )
+        elif args.command == "refine-depth":
+            from components.tools.mapping.refine_depth import refine_depth
+
+            refine_depth(source=args.source, output=args.output, model=args.model)
         elif args.command == "init-template":
             init_template(
                 kind=args.kind,
@@ -236,6 +263,19 @@ def main(argv: list[str] | None = None) -> int:
                 local_transform=args.local_transform,
             )
     except ModuleNotFoundError as exc:
+        if args.command == "refine-depth" and (exc.name or "").split(".")[0] in {
+            "cv2",
+            "mdm",
+            "torch",
+            "xformers",
+        }:
+            logger.error(
+                "Missing %s for LingBot-Depth. Install it separately with "
+                "`./rpent-install.sh install tool-mapping_lingbot "
+                "--venv .venv-mapping-lingbot`.",
+                exc.name,
+            )
+            return 1
         if exc.name not in {"cv2", "scipy"}:
             raise
         logger.error(

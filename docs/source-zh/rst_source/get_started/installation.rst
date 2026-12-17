@@ -103,6 +103,9 @@ PyPI 镜像与 CUDA PyTorch 后端
       * - 离线建图
         - ``./rpent-install.sh install tool-mapping --venv .venv-mapping``
         - 3.12 · :doc:`../guides/mapping`
+      * - LingBot-Depth
+        - ``./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot``
+        - 3.12 · :ref:`优化深度图 <mapping-lingbot-depth>`
       * - 最小核心环境
         - ``./rpent-install.sh install infra-minimal --venv .venv-minimal``
         - 3.12 · CLI 与机器人发现检查

@@ -117,6 +117,9 @@ platform's guide for extra system prerequisites or asset downloads.
       * - Offline mapping
         - ``./rpent-install.sh install tool-mapping --venv .venv-mapping``
         - 3.12 · :doc:`../guides/mapping`
+      * - LingBot-Depth
+        - ``./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot``
+        - 3.12 · :ref:`Refine Depth <mapping-lingbot-depth>`
       * - Minimal core
         - ``./rpent-install.sh install infra-minimal --venv .venv-minimal``
         - 3.12 · CLI & discovery check

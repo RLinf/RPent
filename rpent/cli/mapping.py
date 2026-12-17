@@ -30,12 +30,13 @@ from rpent.install.require import MissingComponentError, require
 def _print_uninstalled_help() -> int:
     """Describe the mapping CLI when its component is not installed."""
     print(
-        "usage: rpent-mapping [-h] {prepare-stereo,raft-to-rgbd,init-template} ...\n"
+        "usage: rpent-mapping [-h] "
+        "{prepare-stereo,raft-to-rgbd,refine-depth,init-template} ...\n"
         "\n"
-        "Prepare stereo data and RTAB-Map templates for offline mapping. The\n"
-        "subcommands come from the `tool-mapping` component, which this\n"
-        "environment does not install; install it from an RPent checkout with\n"
-        "`./rpent-install.sh install tool-mapping --venv .venv-mapping`."
+        "Install offline mapping tools from an RPent checkout with\n"
+        "`./rpent-install.sh install tool-mapping --venv .venv-mapping`.\n"
+        "For refine-depth on a CUDA GPU, use a separate environment with\n"
+        "`./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot`."
     )
     return 0
 
@@ -51,8 +52,11 @@ def main() -> int:
             return _print_uninstalled_help()
 
         return cli.main()
+    component = (
+        "tool-mapping_lingbot" if sys.argv[1:2] == ["refine-depth"] else "tool-mapping"
+    )
     try:
-        cli = require("tool-mapping", "components.tools.mapping.cli")
+        cli = require(component, "components.tools.mapping.cli")
     except MissingComponentError as exc:
         print(exc, file=sys.stderr)
         return 1

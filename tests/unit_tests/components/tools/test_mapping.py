@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 import yaml
 
+from components.tools.mapping import refine_depth
 from components.tools.mapping.cli import init_template
 from components.tools.mapping.cli import main as mapping_cli_main
 from components.tools.mapping.prepare_stereo import prepare_stereo
@@ -296,3 +297,121 @@ def test_missing_calibration_fields_raise_value_error(dataset, tmp_path):
             camera_pose=[0, 0, 0.5, 0, 0, 0],
             fps=5,
         )
+
+
+@pytest.fixture
+def rgbd(tmp_path):
+    source = tmp_path / "input rgbd"
+    for side in ("rgb", "depth"):
+        (source / side).mkdir(parents=True)
+    (source / "camera.yaml").write_text(
+        "%YAML:1.0\n---\nimage_width: 4\nimage_height: 2\n"
+        "camera_matrix: !!opencv-matrix\n  rows: 3\n  cols: 3\n"
+        "  data: [3, 0, 2, 0, 4, 1, 0, 0, 1]\n"
+    )
+    for index in (1, 2):
+        name = f"{index}.00.png"
+        bgr = np.full((2, 4, 3), [0, 127, 255], dtype=np.uint8)
+        if index == 2:
+            bgr = cv2.cvtColor(bgr, cv2.COLOR_BGR2BGRA)
+        depth = np.full((2, 4), index * 1000, dtype=np.uint16)
+        depth[0, 0] = 0
+        assert cv2.imwrite(str(source / "rgb" / name), bgr)
+        assert cv2.imwrite(str(source / "depth" / name), depth)
+    return source
+
+
+def test_refine_depth_cli_preserves_rgbd_alignment(rgbd, tmp_path, monkeypatch):
+    output = tmp_path / "refined"
+    models = []
+
+    def infer(rgb, meters):
+        assert rgb.dtype == meters.dtype == np.float32
+        assert rgb.shape == (2, 4, 3)
+        np.testing.assert_allclose(rgb[0, 0], [1, 127 / 255, 0])
+        assert meters[0, 0] == 0
+        result = meters + 0.1236
+        result[0] = [np.nan, np.inf, -1, 66]
+        return result
+
+    def load(model, intrinsics):
+        models.append(model)
+        np.testing.assert_allclose(intrinsics, [[0.75, 0, 0.5], [0, 2, 0.5], [0, 0, 1]])
+        return infer
+
+    monkeypatch.setattr(refine_depth, "_load_refiner", load)
+    args = ["refine-depth", "--input", str(rgbd), "--output", str(output)]
+    assert mapping_cli_main(args) == 0
+    assert models == ["robbyant/lingbot-depth-pretrain-vitl-14-v0.5"]
+    assert (output / "camera.yaml").read_bytes() == (rgbd / "camera.yaml").read_bytes()
+    for index in (1, 2):
+        name = f"{index}.00.png"
+        assert (output / "rgb" / name).read_bytes() == (
+            rgbd / "rgb" / name
+        ).read_bytes()
+        depth = cv2.imread(str(output / "depth" / name), cv2.IMREAD_UNCHANGED)
+        assert depth.dtype == np.uint16
+        assert depth.tolist() == [[0] * 4, [index * 1000 + 124] * 4]
+
+
+def test_refine_depth_cli_reports_missing_model_dependency(
+    rgbd, tmp_path, monkeypatch, caplog
+):
+    output = tmp_path / "refined"
+
+    def missing(model, intrinsics):
+        assert model == "local/model.pt"
+        raise ModuleNotFoundError(name="mdm")
+
+    monkeypatch.setattr(logging.getLogger("rpent"), "propagate", True)
+    monkeypatch.setattr(refine_depth, "_load_refiner", missing)
+    args = ["refine-depth", "--input", str(rgbd), "--output", str(output)]
+    assert mapping_cli_main([*args, "--model", "local/model.pt"]) == 1
+    assert "install tool-mapping_lingbot" in caplog.text
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        ("unpaired", "matching"),
+        ("depth_type", "uint16 depth"),
+        ("rgb_size", "uint8 RGB"),
+        ("camera", "camera.yaml"),
+    ],
+)
+def test_refine_depth_rejects_bad_inputs(rgbd, tmp_path, error, reason):
+    output = tmp_path / "refined"
+    if error == "unpaired":
+        (rgbd / "depth/1.00.png").unlink()
+    elif error == "depth_type":
+        assert cv2.imwrite(str(rgbd / "depth/1.00.png"), np.zeros((2, 4), np.uint8))
+    elif error == "rgb_size":
+        assert cv2.imwrite(str(rgbd / "rgb/1.00.png"), np.zeros((4, 2, 3), np.uint8))
+    else:
+        (rgbd / "camera.yaml").write_text("image_width: 4")
+    with pytest.raises(ValueError, match=reason):
+        refine_depth.refine_depth(source=rgbd, output=output, model="model.pt")
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("invalid", [np.zeros((2, 4)), np.ones((4, 2))])
+def test_refine_depth_discards_partial_output(rgbd, tmp_path, monkeypatch, invalid):
+    output = tmp_path / "refined"
+
+    def infer(rgb, depth):
+        return depth if depth[1, 0] == 1 else invalid
+
+    monkeypatch.setattr(refine_depth, "_load_refiner", lambda model, intrinsics: infer)
+    with pytest.raises(ValueError, match=r"2\.00\.png"):
+        refine_depth.refine_depth(source=rgbd, output=output, model="model.pt")
+    assert list(tmp_path.iterdir()) == [rgbd]
+
+
+def test_refine_depth_protects_existing_data(rgbd, tmp_path):
+    output = tmp_path / "existing"
+    output.mkdir()
+    with pytest.raises(FileExistsError):
+        refine_depth.refine_depth(source=rgbd, output=output, model="model.pt")
+    with pytest.raises(ValueError, match="outside"):
+        refine_depth.refine_depth(source=rgbd, output=rgbd / "new", model="model.pt")

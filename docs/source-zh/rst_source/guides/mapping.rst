@@ -137,6 +137,27 @@
 2. 配置 RTAB-Map
 ----------------
 
+.. _mapping-lingbot-depth:
+
+.. dropdown:: 用 LingBot-Depth 优化深度图（可选）
+
+   LingBot-Depth 需要 Linux 和支持 CUDA 的 NVIDIA GPU。将 ``--input`` 指向第 1 步准备好的 ``rgbd/`` 目录。彩色图须为 ``uint8`` RGB 或 RGBA 格式。
+
+   进入 RPent 仓库根目录，在独立环境中安装 LingBot-Depth 并优化深度图。将 ``--output`` 设为 ``--input`` 之外的新目录。
+
+   .. code-block:: bash
+
+      ./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot
+      .venv-mapping-lingbot/bin/rpent-mapping refine-depth \
+        --input /path/to/rgbd \
+        --output /path/to/refined-rgbd
+
+   首次运行默认从 Hugging Face 下载 ``robbyant/lingbot-depth-pretrain-vitl-14-v0.5``。也可用 ``--model`` 指定本地 ``model.pt`` 路径或 Hugging Face 模型 ID。
+
+   新目录中只有深度图会更新，彩色图、``camera.yaml`` 和时间戳保持不变。
+
+   下方的 ``init-template`` 命令改用 ``--rgbd /path/to/refined-rgbd``。若使用 RAFT-Stereo，``--prepared`` 路径保持不变。
+
 使用 ``rpent-mapping init-template`` 在新建的工作目录中生成 ``rtabmap.ini``，传入 ``--rgbd`` 即可自动填入数据路径：
 
 * **SDK 导出或已有 RGB-D**：通过 ``--local-transform`` 传入所导出 RGB 相机在机器人坐标系（``x`` 向前、``y`` 向左、``z`` 向上）下的实测安装位姿 ``x y z roll pitch yaw``，单位为\ **米和弧度**：

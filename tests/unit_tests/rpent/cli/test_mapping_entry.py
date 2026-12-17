@@ -43,10 +43,13 @@ def test_mapping_entry_runs_the_component_cli(monkeypatch: pytest.MonkeyPatch):
     assert calls == [()]
 
 
+@pytest.mark.parametrize("args", [[], ["refine-depth"]])
 def test_help_works_without_the_component_environment(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], args: list[str]
 ):
-    monkeypatch.setattr(sys, "argv", ["rpent-mapping", "--help"])
+    monkeypatch.setattr(sys, "argv", ["rpent-mapping", *args, "--help"])
+    for name in ("torch", "mdm", "xformers"):
+        monkeypatch.setitem(sys.modules, name, None)
 
     def unexpected(component, module):
         raise AssertionError("help must not consult the environment")
@@ -57,7 +60,9 @@ def test_help_works_without_the_component_environment(
         mapping_cli.main()
 
     assert exit_info.value.code == 0
-    assert "usage: rpent-mapping" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "usage: rpent-mapping" in output
+    assert "refine-depth" in output
 
 
 def test_help_survives_a_wheel_without_the_component(
@@ -80,12 +85,18 @@ def test_help_survives_a_wheel_without_the_component(
     output = capsys.readouterr().out
     assert "usage: rpent-mapping" in output
     assert "./rpent-install.sh install tool-mapping --venv .venv-mapping" in output
+    assert "refine-depth" in output
+    assert "install tool-mapping_lingbot" in output
 
 
+@pytest.mark.parametrize(
+    ("command", "target"),
+    [("init-template", "tool-mapping"), ("refine-depth", "tool-mapping_lingbot")],
+)
 def test_mapping_entry_reports_a_missing_component(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command, target
 ):
-    monkeypatch.setattr(sys, "argv", ["rpent-mapping", "init-template"])
+    monkeypatch.setattr(sys, "argv", ["rpent-mapping", command])
 
     def missing(component, module):
         raise MissingComponentError(
@@ -95,4 +106,4 @@ def test_mapping_entry_reports_a_missing_component(
     monkeypatch.setattr(mapping_cli, "require", missing)
 
     assert mapping_cli.main() == 1
-    assert "component 'tool-mapping' requires" in capsys.readouterr().err
+    assert f"component {target!r} requires" in capsys.readouterr().err
