@@ -17,7 +17,9 @@ RPent 可以从轨迹中导出工具调用作为评测用例。修改工具后�
      - 检查工具是否报告末端执行器已到达目标
      - LIBERO、RoboCasa365、RoboTwin、RoboDojo
 
-只安装核心 wheel 即可用 ``rpent-tool-eval --help`` 查看可评测的工具，用 ``rpent-tool-cases move_to --help`` 查看导出参数。导出或回放用例时，使用从 RPent 源码仓库创建的机器人环境。其他机器人如何接入工具评测，见 :ref:`add-robot-tool-evaluation`。
+只安装核心 wheel 即可用 ``rpent-tool-eval --help`` 查看可评测的工具，用 ``rpent-tool-cases move_to --help`` 查看导出参数。
+
+导出或回放用例前，请按 :doc:`安装指南 <../get_started/installation>` 从 RPent 源码仓库创建对应的机器人环境。其他机器人如何接入工具评测，见 :ref:`add-robot-tool-evaluation`。
 
 导出用例
 --------

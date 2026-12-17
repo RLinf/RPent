@@ -19,11 +19,13 @@ Supported Tools
      - Whether the tool reports that the end effector reached the target
      - LIBERO, RoboCasa365, RoboTwin, RoboDojo
 
-With only the core wheel installed, run ``rpent-tool-eval --help`` to list
-supported tools or ``rpent-tool-cases move_to --help`` to see export options.
-To export or replay cases, use the robot environment you created from an
-RPent source checkout. To add support for another robot, see
-:ref:`add-robot-tool-evaluation`.
+You can run ``rpent-tool-eval --help`` to list supported tools and
+``rpent-tool-cases move_to --help`` to see export options, even if you
+installed only the core wheel.
+
+Before exporting or replaying cases, follow :doc:`../get_started/installation`
+to set up a robot environment from an RPent source checkout. To add support
+for another robot, see :ref:`add-robot-tool-evaluation`.
 
 Export Cases
 ------------

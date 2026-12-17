@@ -63,14 +63,15 @@ infrastructure manifests live under ``components/``: each component is a
 self-contained directory with a ``component.toml`` manifest, and components
 under ``components/infra/`` provide only that manifest without source code.
 
+The tool evaluation commands look for ``eval_spec.py`` in each package under
+``rpent/tools/`` and load only the selected tool's spec.
+
 Import boundaries are enforced by ``tests/tooling/layout.py`` along the layer
 order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/``:
 
 - Core ``rpent/`` discovers components dynamically. The only exception is
   ``rpent/cli/flywheel.py``, which may import ``components.tools.flywheel``
   and its submodules directly.
-- The tool evaluation commands look for ``eval_spec.py`` in each package under
-  ``rpent/tools/`` and load only the selected tool's spec.
 - ``components/sim/`` imports only ``rpent/``; ``components/models/`` imports
   only ``rpent/`` and ``components/sim/``; ``components/tools/`` imports only
   ``rpent/`` and model clients under ``components/models/``.
