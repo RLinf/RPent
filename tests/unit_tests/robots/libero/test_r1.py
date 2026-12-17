@@ -45,7 +45,7 @@ def test_calibration_rides_the_same_step_without_exposing_pixels(plus):
         name="OSC_POSE", input_min=-1, input_max=1, output_min=-0.1, output_max=0.1
     )
     gripper = SimpleNamespace(joints=["left", "right"])
-    robot = SimpleNamespace(robot_model=SimpleNamespace())
+    robot = SimpleNamespace(robot_model=SimpleNamespace(root_body="base"))
     world = np.eye(3)
     if plus:
         robot.eef_site_id = 0
@@ -62,20 +62,18 @@ def test_calibration_rides_the_same_step_without_exposing_pixels(plus):
         controller.input_type = "delta"
         controller.input_ref_frame = "base"
         controller.origin_ori = np.diag([-1, -1, 1])
+    native.env = _floor_scene()
     native.env.robots = [robot]
     sim = native.env.sim
-    sim.model.body_name2id.side_effect = ["wrist"].index
-    sim.model.joint_name2id.side_effect = gripper.joints.index
+    sim.model.joint_name2id = gripper.joints.index
     sim.model.jnt_bodyid = [0, 0]
     sim.model.jnt_axis = np.array([[1, 0, 0], [-1, 0, 0]])
-    sim.data = SimpleNamespace(
-        site_xpos=np.array([[1, 2, 3]]),
-        site_xmat=np.array([world]),
-        body_xpos=np.array([[1, 2, 2]]),
-        body_xmat=np.array([[[0, -1, 0], [1, 0, 0], [0, 0, 1]]]),
-    )
+    sim.data.site_xpos = np.array([[1, 2, 3]])
+    sim.data.site_xmat = np.array([world])
+    sim.data.body_xpos = np.array([[1, 2, 2], [0, 0, 0], [0, 0, 0], [1, 2, 0]])
+    sim.data.body_xmat = np.tile(np.eye(3), (4, 1, 1))
+    sim.data.body_xmat[0] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
     measured.reset()
-    measured._coordinate_calibration = {}
     assert not context.vopt.sitegroup.any()
     np.testing.assert_array_equal(context.vopt.geomgroup, [0, 1, 1, 0, 0, 0])
     action = np.zeros(7)
@@ -83,6 +81,9 @@ def test_calibration_rides_the_same_step_without_exposing_pixels(plus):
     assert (reward, done, info) == (1, True, {"step": 1})
     assert set(observation) == {"control_state"}
     state = observation["control_state"]
+    calibration = state["coordinate_calibration"]
+    np.testing.assert_equal(calibration["base_xyz"], [1, 2, 0])
+    np.testing.assert_equal(calibration["floor_top_xyz"], [0, 0, 0.1])
     assert state["finger_gap_m"] == 0.06
     np.testing.assert_array_equal(state["xyz"], [1, 2, 3])
     np.testing.assert_array_equal(state["wrist_to_site_in_site"], [0, 0, 1])
@@ -93,12 +94,12 @@ def test_calibration_rides_the_same_step_without_exposing_pixels(plus):
     native.step.assert_called_once_with(action)
 
 
-def test_floor_plane_is_not_a_table_or_a_tilted_obstacle():
+def _floor_scene():
     from scipy.spatial.transform import Rotation
 
     arena = SimpleNamespace(floor_body={"name": "floor"})
     model = SimpleNamespace(
-        body_name2id=lambda name: 1,
+        body_name2id=["wrist", "floor", "leg", "base"].index,
         nbody=4,
         body_parentid=[0, 0, 1, 0],
         ngeom=4,
@@ -117,10 +118,15 @@ def test_floor_plane_is_not_a_table_or_a_tilted_obstacle():
         ],
         geom_xpos=[[0, 0, 0.1], [0, 0, 0.2], [0, 0, 0.3], [0, 0, 0.4]],
     )
-    native = SimpleNamespace(
+    return SimpleNamespace(
         model=SimpleNamespace(mujoco_arena=arena),
         sim=SimpleNamespace(model=model, data=data),
     )
+
+
+def test_floor_plane_is_not_a_table_or_a_tilted_obstacle():
+    native = _floor_scene()
+    arena, data = native.model.mujoco_arena, native.sim.data
     kind, point = ControlObservation._support_surface(native)
     assert kind == "floor"
     np.testing.assert_equal(point, [0, 0, 0.1])
@@ -207,17 +213,26 @@ def test_fast_textures_are_private_to_construction(monkeypatch, tmp_path, fail):
     assert list(tmp_path.iterdir()) == [source]
 
 
-def test_fixture_seed_is_repeatable_and_local_to_reset():
-    native = Mock()
-    native.sim._render_context_offscreen = SimpleNamespace(
-        vopt=SimpleNamespace(sitegroup=np.ones(6), geomgroup=np.ones(6))
+def test_fixture_seed_is_repeatable_and_local_to_reset(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules,
+        "mujoco",
+        SimpleNamespace(mjtRndFlag=SimpleNamespace(mjRND_REFLECTION=0)),
     )
+    native = Mock()
+    context = native.sim._render_context_offscreen
+    context.vopt = SimpleNamespace(sitegroup=np.ones(6), geomgroup=np.ones(6))
+    context.scn.flags = [1]
     native.reset.side_effect = lambda: np.random.uniform(size=2)
-    measured = ControlObservation(native)
+    measured = ControlObservation(native, fast_size=512)
     measured.seed(87)
     native.seed.assert_called_once_with(87)
     before = np.random.get_state()
     first = measured.reset()
+    context.update_offscreen_size.assert_called_once_with(512, 512)
+    assert context.model.vis.quality.offsamples == 0 and not context.scn.flags[0]
     np.testing.assert_array_equal(first, measured.reset())
     measured.seed(5)
     assert not np.array_equal(first, measured.reset())
@@ -297,6 +312,7 @@ def test_pose_servo_skips_a_reached_target_and_stops_if_blocked(monkeypatch):
 
 
 def test_render_quality_is_part_of_the_cached_scene(monkeypatch):
+    monkeypatch.setattr(env_server, "_task_count", lambda suite: 10)
     make = Mock(side_effect=lambda *a, **kw: _environment())
     monkeypatch.setattr(env_server, "make_env", make)
     monkeypatch.setenv("LIBERO_TYPE", "standard")
@@ -436,6 +452,7 @@ def test_episode_reports_one_terminal_reason(monkeypatch, success, limited):
     "variant,suffix,workers", [("pro", None, 1), ("pro", "all", 3), ("plus", None, 3)]
 )
 def test_scene_reuse_depends_on_the_bddl_file(monkeypatch, variant, suffix, workers):
+    monkeypatch.setattr(env_server, "_task_count", lambda suite: 10)
     monkeypatch.setenv("LIBERO_TYPE", variant)
     monkeypatch.delenv("LIBERO_SUFFIX", raising=False)
     monkeypatch.delenv("LIBERO_PERTURBATION", raising=False)

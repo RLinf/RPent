@@ -298,7 +298,8 @@ def test_r1_reuses_isaac_for_seed_changes_and_stops_on_task_change(
     agent_module, monkeypatch, fake_env
 ):
     from robots.robodojo import r1, r1_env, robot_spec
-    from rpent.r1.scene import LocalClient, SceneCache
+    from rpent.r1.scene import SceneCache
+    from rpent.utils.rpc import LocalRpcClient
 
     events, scenes = _install_fake_bridge(monkeypatch)
     launches = []
@@ -328,7 +329,7 @@ def test_r1_reuses_isaac_for_seed_changes_and_stops_on_task_change(
         env.get_motion_state = observed.get_motion_state
         env.get_status = observed.get_status
         env.get_task_language = observed.get_task_language
-        rpc = LocalClient(r1_env.EpisodeFacade(env))
+        rpc = LocalRpcClient(r1_env.EpisodeFacade(env))
         return SimpleNamespace(stop=env.close, poll=lambda: None), rpc
 
     monkeypatch.setattr(robot_spec, "_spawn_env_server", start)

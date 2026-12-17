@@ -453,6 +453,10 @@ def test_serve_only_starts_a_simulated_episode_factory(
             port,
             "--session-timeout",
             timeout,
+            "--host",
+            "127.0.0.2",
+            "--sam3-endpoint",
+            "http://127.0.0.1:8800",
         ],
     )
     monkeypatch.setattr(base, "enumerate_robots", lambda: ["sim", "hardware", "no_r1"])
@@ -466,6 +470,8 @@ def test_serve_only_starts_a_simulated_episode_factory(
         ),
     )
     serve = Mock()
+    build = Mock(wraps=create_app)
+    monkeypatch.setattr("rpent.r1.server.create_app", build)
     monkeypatch.setattr("rpent.cli.r1._SimulatorThread.serve", serve)
     if error:
         with pytest.raises(SystemExit) as exc:
@@ -476,7 +482,8 @@ def test_serve_only_starts_a_simulated_episode_factory(
     else:
         main()
         config = serve.call_args.args[0].config
-        assert (config.host, config.port, config.workers) == ("127.0.0.1", int(port), 1)
+        assert (config.host, config.port, config.workers) == ("127.0.0.2", int(port), 1)
+        assert build.call_args.kwargs["sam3_endpoint"] == "http://127.0.0.1:8800"
         assert "/sessions/open" in {route.path for route in config.app.routes}
 
 

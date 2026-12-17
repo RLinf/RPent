@@ -8,7 +8,7 @@
 启动 LIBERO-PRO
 ---------------
 
-在配有 NVIDIA GPU 和驱动的 Linux 主机上，按 :doc:`安装指南 <../get_started/installation>` 准备 uv 和 RPent 源码。在仓库根目录安装环境，下载场景资源。安装脚本会选择兼容的 Python 版本（3.10 至 3.12）。
+在配有 NVIDIA GPU 和驱动的 Linux 主机上，按 :doc:`安装指南 <../get_started/installation>` 准备 uv 和 RPent 源码。在仓库根目录安装环境、下载场景资源，然后在前台启动服务。安装脚本会选择兼容的 Python 版本（3.10 至 3.12）。
 
 .. code-block:: bash
 
@@ -27,7 +27,7 @@
 
 每个服务同时只能处理一个会话。收到 HTTP 429 时，等待当前会话结束，或换用其他空闲服务。如果 ``healthy`` 为 ``false``，请重启该服务。
 
-默认仅允许本机连接。跨主机访问、会话超时和 SAM3 地址见 :ref:`r1-service-options`。
+默认仅允许本机连接。跨主机访问、会话超时、渲染质量和 SAM3 分割服务的配置见 :ref:`r1-service-options`。
 
 选择仿真环境和任务
 --------------------
@@ -64,7 +64,7 @@ RoboDojo 和 RoboLab 需要 Isaac Sim。阅读并接受 NVIDIA Omniverse 最终�
      - ``robolab``
      - ``{"task_name": "BananaInBowlTask", "seed": 0}``
 
-.. dropdown:: 如何复现 MetaWorld 评测场景
+.. dropdown:: 复现 MetaWorld 评测场景
 
    用评测数据中的 ``mt1_seed`` 选定一组 50 个初始状态，省略时默认为 0。再用 ``seed`` 选出其中一个，取值为 0 至 49。
 
@@ -76,6 +76,6 @@ RoboDojo 和 RoboLab 需要 Isaac Sim。阅读并接受 NVIDIA Omniverse 最终�
 
 .. dropdown:: 在训练中模拟深度误差
 
-   启动服务前设置 ``RPENT_SIM2REAL_CONFIG=stage3``。训练程序对同一任务从同一初始状态采样多次时，可用 :ref:`相同的组种子 <r1-image-options>` 把这些样本分为一组。
+   上表中的六个环境均支持为深度相机模拟误差。启动服务前设置 ``RPENT_SIM2REAL_CONFIG=stage3``。训练程序对同一任务从同一初始状态采样多次时，可用 :ref:`相同的组种子 <r1-image-options>` 把这些样本分为一组。
 
    约一半的组保留原始观测。其余组中，每台相机的位置都有固定偏差，腕部相机会忽略 12 厘米以内的深度值。RGB 图像保持不变。

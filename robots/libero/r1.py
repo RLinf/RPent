@@ -35,12 +35,12 @@ from components.tools.r1.servo import (
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.libero.env_client import LiberoEnvClient
 from rpent.r1.scene import (
-    LocalClient,
     SceneCache,
     check_step_limit,
     resolve_render_quality,
 )
 from rpent.tools import ToolResult
+from rpent.utils.rpc import LocalRpcClient
 
 SIM_CAMERAS: dict[str, str] = {"agentview": "agentview", "wrist": "robot0_eye_in_hand"}
 IMAGE_SIZE = 1024
@@ -182,7 +182,11 @@ def open_episode(
     **options: Any,
 ) -> Iterator[R1Toolkit]:
     """Reset one native task. Without an explicit cache the worker exits on close."""
-    from components.sim.libero.env_server import LiberoEnvFacade, make_env
+    from components.sim.libero.env_server import (
+        LiberoEnvFacade,
+        check_task_id,
+        make_env,
+    )
 
     suite = str(task.get("suite", "libero_spatial"))
     task_id = task["task"]
@@ -197,6 +201,8 @@ def open_episode(
     check_step_limit(max_episode_steps)
     if os.environ.setdefault("LIBERO_TYPE", variant) != variant:
         raise ValueError("LIBERO variants require separate processes")
+    if cache is not None:
+        check_task_id(suite, task_id)
     meta = {"suite": suite, "task_id": task_id, "seed": seed}
     fast_size = FAST_IMAGE_SIZE if render_quality == "fast" else None
     # With perturbation selection the seed can change the BDDL scene itself.
@@ -229,7 +235,7 @@ def open_episode(
         if cache is not None
         else closing(create())
     ) as facade:
-        client = LiberoEnvClient(LocalClient(facade), expected_meta=meta)
+        client = LiberoEnvClient(LocalRpcClient(facade), expected_meta=meta)
         with bind_episode(
             LiberoEpisodePrimitives,
             client,

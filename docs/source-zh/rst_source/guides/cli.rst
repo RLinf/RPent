@@ -221,7 +221,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
 R1 仿真服务参数
 ----------------
 
-使用 ``rpent-r1 serve --robot libero --port 8100`` 启动服务。安装步骤和支持的仿真环境见 :doc:`r1`。
+安装和启动步骤见 :doc:`R1 服务指南 <r1>`。下表列出 ``rpent-r1 serve`` 的参数。
 
 .. list-table::
    :header-rows: 1

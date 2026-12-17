@@ -13,8 +13,8 @@ Before You Start
 
 Get a service URL (``endpoint``) and a task dictionary (``task``) from your
 training platform, or :doc:`start a service and choose a task <../guides/r1>`.
-Use Python 3.10–3.12 and run the install command for your chosen path from the
-RPent checkout.
+The trainer examples below use Python 3.10–3.12. Run the commands from the
+repository root.
 
 Both training paths use ``EpisodeClient`` to open a session and receive the initial observation
 and PNGs in camera order. If the task ends during setup, both paths skip the
@@ -30,8 +30,9 @@ the wrist camera without moving the arm.
 
 .. dropdown:: View and run check_session.py
 
-   In a second terminal, run ``python -m pip install -e '.[r1]'`` from the
-   repository root. Save the example as ``check_session.py`` and run ``python check_session.py``.
+   Save the example as ``check_session.py`` in the repository root. In a second
+   terminal, run ``.venv-libero/bin/python check_session.py`` from that directory
+   to use the simulator's Python environment.
 
    .. code-block:: python
 
@@ -156,10 +157,10 @@ Your trainer closes the model client after use.
 Check the Outcome
 -----------------
 
-The environment determines success. A text reply without tool calls ends
-the loop with ``planner_completed``. A model reply cut short by a token limit has
-``finish_reason="length"``. The ``truncated`` flag means the environment stopped
-the episode early, for example when it reached its step limit.
+The environment determines success. If the model answers without calling
+a tool, the loop ends with ``planner_completed``. A model response cut off by
+the token limit has ``finish_reason="length"``, while ``truncated`` means the
+environment ended the episode early, for example at its step limit.
 
 - If your trainer generates replies, read ``success``, ``truncated``, and
   ``termination_reason`` from the returned dictionary.
@@ -182,10 +183,11 @@ Both paths use these defaults.
 
 - Each reply can contain one tool call. After a validation error, the model can
   correct the call once. A valid call resets the retry count.
-- The context window holds 65,536 tokens. RPent compacts history above 48,000 input tokens.
-- If the server rejects an oversized prompt, retry generation at most once and only
-  if compaction changed the history. RPent handles this retry when it calls the
-  model. Otherwise your trainer handles it. Do not rerun the previous tool call.
+- The context window holds 65,536 tokens. RPent compacts history when the
+  estimated input exceeds 48,000 tokens.
+- If the server rejects an oversized prompt, whoever calls the model (RPent or
+  your trainer) may retry generation once, only if compaction changes the
+  history. Do not repeat a tool call.
 
 .. dropdown:: Which tool calls can I batch?
 
@@ -220,16 +222,16 @@ Both paths use these defaults.
 .. _r1-image-options:
 
 Set the Image Size and Group Seed
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+---------------------------------
 
 Pass these options to ``client.session(endpoint, task)`` when opening a session.
 
 - RoboLab limits the longer edge to 640 pixels by default. Use ``image_size=512``
   to lower the limit to 512 pixels or ``native_image_size=True`` to keep the
   camera resolution.
-- If the :doc:`service <../guides/r1>` simulates depth errors, set
-  ``sim2real_group_seed=7`` to reproduce the same camera offsets across
-  repeated samples of the same task and initial state.
+- If the :doc:`service <../guides/r1>` simulates depth errors, pass the same
+  group seed (for example, ``sim2real_group_seed=7``) to reproduce the camera
+  offsets across samples of the same task and initial state.
 
 Choose Vision Tools for an Environment Adapter
 ----------------------------------------------

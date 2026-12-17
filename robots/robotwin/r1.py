@@ -40,13 +40,13 @@ from robots.robotwin.calibration import RobotwinFrame, robotwin_calibration
 from robots.robotwin.env_client import RoboTwinEnvClient
 from robots.robotwin.instructions import resolve_robotwin_full_description
 from rpent.r1.scene import (
-    LocalClient,
     SceneCache,
     check_step_limit,
     resolve_render_quality,
 )
 from rpent.tools import ToolResult
 from rpent.utils.projection import valid_depth
+from rpent.utils.rpc import LocalRpcClient
 
 _POSITION_TOL_M = 0.004
 _ROTATION_TOL_RAD = 0.02
@@ -84,7 +84,7 @@ class ArmClient(RoboTwinEnvClient):
             render_obs=record_artifacts,
             resolve_instruction=self._description,
         )
-        super().__init__(LocalClient(facade), expected_meta=meta)
+        super().__init__(LocalRpcClient(facade), expected_meta=meta)
 
     def render_cameras(self, cameras: tuple[str, ...], *, depth: bool = False):
         return self._env.render_cameras(cameras, depth=depth)

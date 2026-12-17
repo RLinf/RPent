@@ -17,6 +17,7 @@
 import sys
 import types
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -50,6 +51,9 @@ def backend(monkeypatch):
             self.update_reset_state_ids()
             initialized.append(self.specific_reset_id)
 
+        def get_env_fns(self):
+            return [Mock]
+
         def update_reset_state_ids(self):
             self.reset_state_ids = [self.specific_reset_id]
 
@@ -74,6 +78,24 @@ def test_invalid_task_cannot_alias_another_task(backend, task):
     assert not backend.initialized
 
 
+def test_invalid_task_preserves_the_warm_scene(backend, monkeypatch):
+    from robots.libero.r1 import open_episode
+    from rpent.r1.scene import SceneCache
+
+    monkeypatch.setenv("LIBERO_TYPE", "standard")
+    cache, scene = SceneCache(), Mock()
+    with cache.use("warm", lambda: scene):
+        pass
+    with (
+        pytest.raises(ValueError, match="task_id"),
+        open_episode({"task": 3}, cache=cache),
+    ):
+        pass
+    scene.close.assert_not_called()
+    cache.close()
+    scene.close.assert_called_once_with()
+
+
 def test_empty_selected_task_is_rejected_before_simulator_start(backend):
     with pytest.raises(ValueError, match="demo.*task 1.*no initial states"):
         make_env(task_id=1, seed=0, suite_name="demo")
@@ -96,6 +118,23 @@ def test_valid_task_offsets_and_seed_wrapping_are_preserved(
     assert env.reset_state_ids == [reset_id]
     assert config.specific_reset_id == reset_id
     assert backend.reads == [0, 1, 2]
+
+
+def test_control_worker_only_returns_requested_images(backend):
+    from components.sim.libero.calibration import ControlObservation
+
+    env = make_env(task_id=2, seed=1, suite_name="demo", control_state=True)
+    assert not env.cfg.init_params.use_camera_obs
+    assert isinstance(env.get_env_fns()[0](), ControlObservation)
+    env.env = Mock()
+    env.env.render.return_value = ["frame"]
+    assert env.render_camera("wrist", 4, 8, True) == "frame"
+    env.env.render.assert_called_once_with(
+        camera_name="wrist", width=8, height=4, depth=True
+    )
+    assert env._wrap_obs([{"control_state": 7, "rgb": "frame"}]) == {
+        "control_state": [7]
+    }
 
 
 def test_reseeding_pins_the_next_trial_without_rereading_the_suite(backend):

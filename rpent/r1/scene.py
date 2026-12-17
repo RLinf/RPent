@@ -21,8 +21,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Protocol, TypeVar
 
-from rpent.utils.rpc import RpcClient, RpcFacade
-
 
 def check_step_limit(max_episode_steps: int) -> None:
     """Check direct Python calls before starting a native simulator."""
@@ -36,24 +34,6 @@ def resolve_render_quality(value: str | None) -> str:
     if quality not in ("fast", "high"):
         raise ValueError("render_quality must be fast or high")
     return quality
-
-
-class LocalClient(RpcClient):
-    """Bind the existing environment client without opening a second socket."""
-
-    def __init__(self, facade: RpcFacade) -> None:
-        super().__init__()
-        self.facade = facade
-
-    def call(
-        self,
-        method: str,
-        args: tuple = (),
-        kwargs: dict | None = None,
-        *,
-        timeout_s: float | None = None,
-    ) -> Any:
-        return self.facade._dispatch(method, args, kwargs or {})
 
 
 class Scene(Protocol):

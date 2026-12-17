@@ -539,6 +539,7 @@ class RoboLabEpisode:
 
     def get_obs(self) -> dict[str, Any]:
         self._runtime.flush_render_if_dirty()
+        motion = self.get_motion_state()
         idx = 0
         frames = {}
         for name in self.cameras:
@@ -547,12 +548,10 @@ class RoboLabEpisode:
             if name == "wrist_cam":
                 # IsaacLab 2.2 reads camera poses from USD, which retains the
                 # authored arm pose with Fabric enabled. RTX renders the live arm.
-                index = self._body_indices["base_link"]
-                robot = self.robot.data
                 camera_to_world[:3, :3] = rotation_from_wxyz(
-                    _numpy(robot.body_quat_w[idx, index])
+                    motion["flange_quaternion_wxyz"]
                 ).as_matrix()
-                camera_to_world[:3, 3] = _numpy(robot.body_pos_w[idx, index])
+                camera_to_world[:3, 3] = motion["flange_world_xyz"]
                 camera_to_world = compose_transforms(
                     camera_to_world, self._wrist_in_flange
                 )
@@ -569,7 +568,7 @@ class RoboLabEpisode:
                 "intrinsic_matrix": _numpy(data.intrinsic_matrices[idx]),
                 "camera_to_world": camera_to_world,
             }
-        return {"vision": frames, "status": self.get_status()}
+        return {"vision": frames, "status": motion["status"]}
 
     def step_to(self, xyz, quaternion_wxyz, opening, expected_step) -> dict[str, Any]:
         """Validate a world setpoint, advance this slot once, and return measured state."""
@@ -788,7 +787,7 @@ class RoboLabEpisodeRuntime:
         import copy
         import inspect
 
-        from robolab.constants import set_output_dir
+        from robolab.constants import clear_output_dir, set_output_dir
         from robolab.core.environments.config import parse_env_cfg
         from robolab.core.environments.runtime import create_env
         from robolab.registrations.droid.auto_env_registrations_abs_ik import (
@@ -811,8 +810,11 @@ class RoboLabEpisodeRuntime:
                     task, device="cuda:0", seed=int(seed), num_envs=1, use_fabric=True
                 )
             except BaseException as exc:
-                set_output_dir(self._scratch.name if self._scratch else None)
                 scratch.cleanup()
+                if self._scratch is None:
+                    clear_output_dir()
+                else:
+                    set_output_dir(self._scratch.name)
                 if isinstance(exc, (KeyError, ValueError, FileNotFoundError)):
                     raise ValueError(f"Invalid RoboLab task {task!r}: {exc}") from exc
                 raise

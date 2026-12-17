@@ -37,8 +37,9 @@ from components.tools.r1.servo import (
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robocasa.env_client import RoboCasaEnvClient
-from rpent.r1.scene import LocalClient, check_step_limit
+from rpent.r1.scene import check_step_limit
 from rpent.tools import ToolResult, tool
+from rpent.utils.rpc import LocalRpcClient
 
 
 class BaseMove(BaseModel):
@@ -386,7 +387,7 @@ def open_episode(
         RoboCasaEnvFacade(name, split=split, seed=seed, camera_h=1024, camera_w=1024)
     ) as facade:
         env = RoboCasaEnvClient(
-            LocalClient(facade), expected_meta=facade.get_env_meta()
+            LocalRpcClient(facade), expected_meta=facade.get_env_meta()
         )
         with bind_episode(
             RoboCasaPrimitives,

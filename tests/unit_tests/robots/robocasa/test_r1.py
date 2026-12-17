@@ -118,6 +118,7 @@ class Kitchen(env_server.RoboCasaEnvFacade):
         self.steps = []
         self.reads = 0
         self.lose_reply = False
+        self.blocked = False
 
     def reset(self):
         self.count += 1
@@ -127,6 +128,8 @@ class Kitchen(env_server.RoboCasaEnvFacade):
         self.steps.append(flat_action)
         if self.lose_reply:
             raise ConnectionError("lost acknowledgement")
+        if self.blocked:
+            return {}, 0, False, {}
         delta = flat_action.get("base", [0])[0] / self.env.control_freq
         lift = flat_action.get("torso", [0])[0] * 0.025
         self.env.sim.data.site_xpos[:, 2] += lift
@@ -181,6 +184,32 @@ def mobile(monkeypatch):
     ) as kit:
         yield kitchen, kit
     assert kitchen.closed
+
+
+def test_stalled_base_reports_measured_shortfall_and_stops(mobile):
+    kitchen, kit = mobile
+    kit.initial_observation()
+    kitchen.blocked = True
+    result = kit._primitives.move_base(0.35, duration_s=0.3)
+    assert result.data["reason"] == "limited_motion"
+    assert result.data["translation_shortfall_m"] == pytest.approx(0.0875)
+    assert not np.any(kitchen.steps[-1]["base"])
+
+
+@pytest.mark.parametrize(
+    ("max_steps", "reason", "steps"),
+    [(8, "budget_exhausted", 8), (64, "blocked_or_joint_limit", 12)],
+)
+def test_stalled_lift_respects_the_remaining_steps(mobile, max_steps, reason, steps):
+    kitchen, kit = mobile
+    kit.initial_observation()
+    kitchen.blocked = True
+    arm = kit._primitives
+    arm._max_episode_steps = max_steps
+    result = arm.move_lift(0.12)
+    assert result.data["reason"] == reason
+    assert result.data["height_error_m"] == 0.12
+    assert len(kitchen.steps) == steps and not np.any(kitchen.steps[-1]["torso"])
 
 
 def test_one_remaining_step_is_reserved_for_stopping_the_base(mobile):

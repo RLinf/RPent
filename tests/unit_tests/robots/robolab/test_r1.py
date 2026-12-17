@@ -190,7 +190,8 @@ def test_invalid_lab_task_does_not_unload_the_previous_scene(
 
     _add_camera(droid)
     monkeypatch.setattr(r1, "RoboLabEpisodeRuntime", Mock(return_value=rt))
-    monkeypatch.setitem(sys.modules, "robolab.constants", Mock())
+    output = Mock(spec=["set_output_dir", "clear_output_dir"])
+    monkeypatch.setitem(sys.modules, "robolab.constants", output)
     registration = Mock()
     monkeypatch.setitem(
         sys.modules,
@@ -204,8 +205,6 @@ def test_invalid_lab_task_does_not_unload_the_previous_scene(
         registration.auto_register_droid_abs_ik_envs.side_effect = failure("unknown")
     else:
         config.parse_env_cfg.side_effect = failure("unknown")
-    rt._scene = Mock()
-    rt._scene_key = ("BananaInBowlTask", r1.CAMERAS[0])
     rt._reset_scene = Mock()
     rt._episode = Mock(return_value=droid)
     rt.flush_render_if_dirty = Mock()
@@ -214,8 +213,18 @@ def test_invalid_lab_task_does_not_unload_the_previous_scene(
     try:
         bad = OpenRequest(task={"task_name": "MissingTask", "seed": 0})
         with pytest.raises(HTTPException) as error:
-            service.open(bad, False, "bad")
+            service.open(bad, False, "cold")
         assert error.value.status_code == 422 and service.health()["healthy"]
+        output.clear_output_dir.assert_called_once_with()
+        assert not Path(output.set_output_dir.call_args.args[0]).exists()
+
+        rt._scratch = SimpleNamespace(name="previous")
+        rt._scene = Mock()
+        rt._scene_key = ("BananaInBowlTask", r1.CAMERAS[0])
+        with pytest.raises(HTTPException) as error:
+            service.open(bad, False, "warm")
+        assert error.value.status_code == 422 and service.health()["healthy"]
+        output.set_output_dir.assert_called_with("previous")
         rt.release_scene.assert_not_called()
         good = OpenRequest(task={"task_name": "BananaInBowlTask", "seed": 1})
         service.open(good, False, "ok")
@@ -283,12 +292,20 @@ def test_wrist_follows_live_flange_and_world_target_is_sent_once(rt, wrist_episo
     assert frame["distance_to_image_plane"].shape == (9, 16)
 
 
-def test_nonfinite_joint_reading_preserves_the_last_finite_pose_but_stops_the_scene(
-    rt, wrist_episode
-):
+@pytest.mark.parametrize("field", ["joint_pos", "body_quat_w", "body_pos_w"])
+def test_divergence_preserves_wrist_pose_and_stops_the_scene(rt, wrist_episode, field):
     episode = wrist_episode
     stable = episode.get_motion_state()
-    episode.robot.data.joint_pos[0, 0] = np.nan
+    wrist = episode.get_obs()["vision"]["wrist_cam"]["camera_to_world"]
+    data = getattr(episode.robot.data, field)
+    data[0] = 0 if field == "body_quat_w" else np.nan
+    if field == "joint_pos":
+        episode.get_motion_state()
+    observation = episode.get_obs()
+    np.testing.assert_equal(
+        observation["vision"]["wrist_cam"]["camera_to_world"], wrist
+    )
+    assert observation["status"]["env_end_reason"] == "physics_diverged"
     state = episode.get_motion_state()
     np.testing.assert_equal(state["tcp_world_xyz"], stable["tcp_world_xyz"])
     assert state["status"]["truncated"] and not state["status"]["success"]

@@ -259,8 +259,8 @@ When using external MCP servers via ``--mcp-config``, ``MCP_CALL_TIMEOUT_S`` (po
 R1 Simulator Service Options
 ----------------------------
 
-Run ``rpent-r1 serve --robot libero --port 8100`` to start a service.
-See :doc:`r1` for installation and supported simulators.
+The :doc:`R1 service guide <r1>` covers installation and startup.
+Use these options with ``rpent-r1 serve``.
 
 .. list-table::
    :header-rows: 1

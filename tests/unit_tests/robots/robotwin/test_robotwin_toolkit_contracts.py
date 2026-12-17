@@ -1287,9 +1287,11 @@ def test_r1_reports_which_arm_executed_each_action(r1_client):
     ],
 )
 def test_invalid_targets_never_reach_the_native_task(facade, method, kind, value):
-    from rpent.r1.scene import LocalClient
+    from rpent.utils.rpc import LocalRpcClient
 
-    client = RoboTwinEnvClient(LocalClient(facade), expected_meta=facade.get_env_meta())
+    client = RoboTwinEnvClient(
+        LocalRpcClient(facade), expected_meta=facade.get_env_meta()
+    )
     for endpoint in (client, facade, facade._env):
         with pytest.raises(ValueError):
             getattr(endpoint, method)(value, action_type=kind)

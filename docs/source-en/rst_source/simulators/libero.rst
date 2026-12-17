@@ -276,7 +276,7 @@ Follow a run live in the terminal or :doc:`../guides/dashboard`.
 Use LIBERO for R1 Training
 --------------------------
 
-Follow :doc:`../guides/r1` to start the service and run the
+:doc:`Start the simulator service <../guides/r1>` and run the
 :ref:`wrist camera example <r1-libero-check>`. Set ``LIBERO_TYPE`` to
 ``standard``, ``pro`` or ``plus`` at startup. Use the separate
 ``robot-libero_plus`` environment for ``plus``.
@@ -284,7 +284,7 @@ Follow :doc:`../guides/r1` to start the service and run the
 In the task dictionary, ``suite`` selects the benchmark suite. Set ``task`` to the
 task index and ``seed`` to the initial state index. Both indices start at zero.
 
-In an R1 session, ``execute_actions`` accepts up to four actions per call by default.
+By default, send up to four actions per ``execute_actions`` call.
 Check ``executed_count`` and ``stop_reason`` before sending another batch.
 LIBERO determines task success.
 

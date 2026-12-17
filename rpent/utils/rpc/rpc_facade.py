@@ -44,7 +44,7 @@ import traceback
 from typing import Any, Callable, Literal
 
 from rpent.utils.logging import get_logger
-from rpent.utils.rpc.rpc_client import RpcError
+from rpent.utils.rpc.rpc_client import RpcClient, RpcError
 from rpent.utils.rwlock import RWLock
 
 logger = get_logger("rpc_facade")
@@ -324,4 +324,22 @@ class RpcFacade:
             self.close()
 
 
-__all__ = ["RpcFacade", "make_error_response"]
+class LocalRpcClient(RpcClient):
+    """Call an in-process facade with its usual locks and method dispatch."""
+
+    def __init__(self, facade: RpcFacade) -> None:
+        super().__init__()
+        self.facade = facade
+
+    def call(
+        self,
+        method: str,
+        args: tuple = (),
+        kwargs: dict | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> Any:
+        return self.facade._dispatch(method, args, kwargs or {})
+
+
+__all__ = ["LocalRpcClient", "RpcFacade", "make_error_response"]

@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -104,6 +105,22 @@ def build_env_cfg(
     return cfg
 
 
+@lru_cache(maxsize=1)
+def _task_count(suite_name: str) -> int:
+    from rlinf.envs.sim.libero.utils import get_benchmark_overridden
+
+    return get_benchmark_overridden(suite_name)().get_num_tasks()
+
+
+def check_task_id(suite_name: str, task_id: int) -> None:
+    """Check the native suite before replacing a cached worker."""
+    n_tasks = _task_count(suite_name)
+    if not 0 <= task_id < n_tasks:
+        raise ValueError(
+            f"task_id must be in [0, {n_tasks}) for suite {suite_name!r}; got {task_id}"
+        )
+
+
 def make_env(
     task_id: int,
     seed: int,
@@ -115,14 +132,8 @@ def make_env(
 ) -> LiberoEnv:
     """Build a single-env LiberoEnv pinned to ``task_id`` / ``seed``."""
     from rlinf.envs.sim.libero.libero_env import LiberoEnv
-    from rlinf.envs.sim.libero.utils import get_benchmark_overridden
 
-    # Resolve the same suite as RLinf, before it loads every task's initial states.
-    n_tasks = get_benchmark_overridden(suite_name)().get_num_tasks()
-    if not 0 <= task_id < n_tasks:
-        raise ValueError(
-            f"task_id must be in [0, {n_tasks}) for suite {suite_name!r}; got {task_id}"
-        )
+    check_task_id(suite_name, task_id)
 
     class TaskLiberoEnv(LiberoEnv):
         def update_reset_state_ids(self) -> None:
