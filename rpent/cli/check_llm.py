@@ -25,9 +25,9 @@ import argparse
 import json
 
 from rpent.planner.check import (
+    BASE_URL_PLANNERS,
     CHECK_PLANNERS,
     DEFAULT_TIMEOUT_S,
-    EXTERNALLY_CONFIGURED_PLANNERS,
     STATUS_AUTH_FAILED,
     STATUS_INVALID_MODEL,
     STATUS_MISSING_API_KEY,
@@ -70,10 +70,10 @@ def _parser() -> argparse.ArgumentParser:
         "--base-url",
         default=None,
         help=(
-            "API base URL, for the 'api' planner only. Overrides "
-            "ANTHROPIC_BASE_URL / GEMINI_BASE_URL / OPENAI_BASE_URL. Other planners use "
-            "their existing backend configuration; passing this flag with "
-            "one of them is an error rather than a silent no-op."
+            "API base URL, for the 'api' and 'codex' planners only. Overrides "
+            "ANTHROPIC_BASE_URL / GEMINI_BASE_URL / OPENAI_BASE_URL / CODEX_BASE_URL. "
+            "Other planners use their existing backend configuration; passing this "
+            "flag with one of them is an error rather than a silent no-op."
         ),
     )
     parser.add_argument(
@@ -187,11 +187,11 @@ def main() -> int:
     """Run one connectivity check and report it. Returns 0 on success."""
     parser = _parser()
     args = parser.parse_args()
-    # Mirrors the run CLI: the flag reaches the api model only, so accepting
-    # it for the other backends would test an endpoint the run cannot use.
-    if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:
+    # Mirrors the run CLI: the flag reaches the api and codex planners only, so
+    # accepting it for the other backends would test an endpoint the run cannot use.
+    if args.base_url and args.planner not in BASE_URL_PLANNERS:
         parser.error(
-            "--base-url applies to the 'api' planner only; "
+            "--base-url applies to the 'api' and 'codex' planners only; "
             f"{args.planner} uses its existing backend configuration instead"
         )
     result = check_llm(
