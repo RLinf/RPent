@@ -110,7 +110,36 @@ def _add_camera(droid, width=64):
         "camera_to_world": np.eye(4),
     }
     droid.get_task_language = lambda: "Open the drawer"
-    droid.get_obs = lambda: {"status": {"step": 0}, "vision": {"wrist_cam": frame}}
+    droid.get_obs = lambda: {
+        "status": droid.get_motion_state()["status"],
+        "vision": {"wrist_cam": frame},
+    }
+
+
+def test_render_divergence_finishes_the_current_request(rt, droid, monkeypatch):
+    from fastapi import HTTPException
+
+    from rpent.r1.server import ExecuteRequest
+
+    _add_camera(droid)
+    frame = droid.get_obs()
+    frame["status"] = dict(
+        frame["status"], truncated=True, score=0, env_end_reason="physics_diverged"
+    )
+    droid.get_obs = lambda: frame
+    monkeypatch.setattr(r1, "RoboLabEpisodeRuntime", lambda **_: rt)
+    rt.open_episode = Mock(return_value=droid)
+    service = EpisodeService("robolab", open_episode, timeout_s=30, options={})
+    try:
+        request = OpenRequest(task={"task_name": "BananaInBowlTask", "seed": 1})
+        opening = service.open(request, False, "test")
+        assert opening["done"] and opening["truncated"]
+        assert not opening["success"] and opening["progress_score"] == 0
+        with pytest.raises(HTTPException) as exc:
+            service.execute("test", ExecuteRequest(name="view_env"), False)
+        assert exc.value.status_code == 409
+    finally:
+        service.close()
 
 
 @pytest.mark.parametrize(

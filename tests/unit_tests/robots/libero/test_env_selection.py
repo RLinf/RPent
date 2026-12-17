@@ -21,6 +21,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from components.sim.libero import env_server
 from components.sim.libero.env_server import LiberoEnvFacade, make_env
 
 
@@ -67,7 +68,9 @@ def backend(monkeypatch):
     utils = types.ModuleType("rlinf.envs.sim.libero.utils")
     utils.get_benchmark_overridden = lambda _: lambda: suite
     monkeypatch.setitem(sys.modules, utils.__name__, utils)
-    return SimpleNamespace(initialized=initialized, reads=reads)
+    env_server._task_count.cache_clear()
+    yield SimpleNamespace(initialized=initialized, reads=reads)
+    env_server._task_count.cache_clear()
 
 
 @pytest.mark.parametrize("task", [-1, -3, 3, 10])
@@ -82,7 +85,7 @@ def test_invalid_task_preserves_the_warm_scene(backend, monkeypatch):
     from robots.libero.r1 import open_episode
     from rpent.r1.scene import SceneCache
 
-    monkeypatch.setenv("LIBERO_TYPE", "standard")
+    monkeypatch.setenv("LIBERO_TYPE", "")
     cache, scene = SceneCache(), Mock()
     with cache.use("warm", lambda: scene):
         pass

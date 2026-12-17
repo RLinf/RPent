@@ -1294,6 +1294,7 @@ def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
     result = episode.set_gripper("right", 0.0)
     assert result.data["stop_reason"] == "execution_unknown"
     assert episode.ended and episode.infrastructure_error
+    assert not episode.terminal_flags({})["truncated"]
     assert len(attempts) == 1
     assert episode.robot_state()["state_stale"]
 

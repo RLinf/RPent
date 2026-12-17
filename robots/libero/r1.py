@@ -199,7 +199,11 @@ def open_episode(
     variant = resolve_libero_type(suite, task.get("libero_type"))
     render_quality = resolve_render_quality(render_quality)
     check_step_limit(max_episode_steps)
-    if os.environ.setdefault("LIBERO_TYPE", variant) != variant:
+    # RLinf chooses the benchmark module on first import, including task lookup.
+    configured = os.getenv("LIBERO_TYPE")
+    if not configured:
+        os.environ["LIBERO_TYPE"] = variant
+    elif configured != variant:
         raise ValueError("LIBERO variants require separate processes")
     if cache is not None:
         check_task_id(suite, task_id)

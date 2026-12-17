@@ -302,6 +302,10 @@ def sawyer(monkeypatch):
             data.geom_xpos[1:, 0] += 0.005
         return None, 0, False, False, {"success": command[-1] > 0}
 
+    def reset(*, seed):
+        env.curr_path_length = 0
+
+    env.reset.side_effect = reset
     env.step.side_effect = step
 
     mj = Mock()
@@ -326,6 +330,20 @@ def sawyer(monkeypatch):
 
     monkeypatch.setattr(indexed, "_cached_mt1", benchmark)
     return env
+
+
+def test_sawyer_stops_on_no_progress_and_resets_the_step_count(sawyer):
+    scene = IndexedScene("reach-v3", 0)
+    try:
+        assert scene.move_to([1.0, 0, 0.5])["reason"] == "stalled"
+        assert sawyer.curr_path_length > 0
+        scene.reset_episode(1)
+        assert sawyer.curr_path_length == 0
+        sawyer.step.side_effect = lambda _: (None, 0, False, False, {"success": False})
+        assert scene.set_gripper(0.5)["reason"] == "blocked"
+        assert 0 < scene.grip_command <= 1
+    finally:
+        scene.close()
 
 
 def test_corner_camera_preserves_pixel_centres_and_pinhole_axes():

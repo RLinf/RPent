@@ -87,13 +87,16 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
 
     def _accept_motion(self, motion: dict[str, Any]) -> None:
         self._motion = motion
-        self._status = motion["status"]
-        self.env_steps = int(self._status["step"])
-        self._success |= bool(self._status["success"])
-        if self._status.get("env_end_reason") == "physics_diverged":
+        self._accept_status(motion["status"])
+
+    def _accept_status(self, status: dict[str, Any]) -> None:
+        self._status = status
+        self.env_steps = int(status["step"])
+        self._success |= bool(status["success"])
+        if status.get("env_end_reason") == "physics_diverged":
             self._progress_score = 0.0
             return
-        raw_score = self._status.get("score")
+        raw_score = status.get("score")
         if raw_score is not None:
             try:
                 val = float(raw_score)
@@ -316,8 +319,17 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
             raise RuntimeError("RoboLab observation unavailable after native failure")
         try:
             observation = self.env.get_obs()
-            if observation["status"]["step"] != self.env_steps:
+            status = observation["status"]
+            if status["step"] != self.env_steps:
                 raise RuntimeError("RoboLab advanced outside the acknowledged action")
+            # A deferred render can be the first read to detect physics divergence.
+            if status != self._status:
+                self._accept_status(status)
+                if self.latest_step >= 0 and self.ended:
+                    snapshot = self.latest_snapshot
+                    snapshot.state = self.robot_state()
+                    snapshot.terminated = snapshot.state["terminated"]
+                    snapshot.truncated = snapshot.state["truncated"]
             return {
                 camera: self._camera_capture(observation["vision"][camera])
                 for camera in cameras

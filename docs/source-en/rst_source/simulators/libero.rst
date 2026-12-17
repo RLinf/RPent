@@ -284,7 +284,8 @@ Use LIBERO for R1 Training
 In the task dictionary, ``suite`` selects the benchmark suite. Set ``task`` to the
 task index and ``seed`` to the initial state index. Both indices start at zero.
 
-By default, send up to four actions per ``execute_actions`` call.
+Use ``execute_actions`` to move the arm or open and close the gripper.
+Each call accepts up to four actions by default.
 Check ``executed_count`` and ``stop_reason`` before sending another batch.
 LIBERO determines task success.
 

@@ -285,8 +285,9 @@ Use these options with ``rpent-r1 serve``.
      - ``—``
      - HTTP or socket address of a running SAM3 service for the ``segment`` tool.
 
-R1 sessions use ``fast`` rendering by default for LIBERO, MetaWorld, RoboTwin and RoboLab.
+R1 sessions use ``fast`` rendering by default for LIBERO, MetaWorld, RoboTwin, and RoboLab.
 For higher quality, set ``RPENT_RENDER_QUALITY=high`` before startup.
+To simulate depth camera errors, set ``RPENT_SIM2REAL_CONFIG=stage3`` as described in :doc:`r1`.
 
 .. _run-output-files:
 

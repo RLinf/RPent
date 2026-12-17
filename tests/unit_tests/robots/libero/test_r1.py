@@ -311,6 +311,30 @@ def test_pose_servo_skips_a_reached_target_and_stops_if_blocked(monkeypatch):
         )
 
 
+def test_gripper_contact_and_rotated_controller_bounds(monkeypatch):
+    env = _environment()
+    observation = env.reset.return_value[0]
+    control = observation["control_state"][0]
+    control["control_to_world_rotation"] = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+    no = np.array([False])
+    env.step.return_value = (observation, np.zeros(1), no, no, {})
+    monkeypatch.setattr(env_server, "make_env", lambda *_, **kw: env)
+    monkeypatch.setenv("LIBERO_TYPE", "standard")
+    with open_episode({"task": 2}) as kit:
+        arm = kit._primitives
+        assert arm.set_gripper(0.0).data["reason"] == "blocked"
+        assert env.step.called and all(
+            np.ravel(c.args[0])[-1] == 1 for c in env.step.call_args_list
+        )
+        assert arm.move_to([0.7, 0, 0.3]).data["reason"] == "stalled"
+        np.testing.assert_allclose(
+            np.ravel(env.step.call_args.args[0])[:3], [0, -0.6, 0], atol=1e-8
+        )
+        control["output_min"][:] = -0.001
+        with pytest.raises(ValueError, match="bounds"):
+            arm.move_to([0.7, 0, 0.3])
+
+
 def test_render_quality_is_part_of_the_cached_scene(monkeypatch):
     monkeypatch.setattr(env_server, "_task_count", lambda suite: 10)
     make = Mock(side_effect=lambda *a, **kw: _environment())

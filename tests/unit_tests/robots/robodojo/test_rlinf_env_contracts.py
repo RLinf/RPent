@@ -295,7 +295,7 @@ def test_agent_env_init_closes_on_setup_failure(agent_module, monkeypatch, fail_
 
 
 def test_r1_reuses_isaac_for_seed_changes_and_stops_on_task_change(
-    agent_module, monkeypatch, fake_env
+    agent_module, monkeypatch, fake_env, tmp_path
 ):
     from robots.robodojo import r1, r1_env, robot_spec
     from rpent.r1.scene import SceneCache
@@ -313,7 +313,12 @@ def test_r1_reuses_isaac_for_seed_changes_and_stops_on_task_change(
         "table_top_xyz": [0, 0, 0],
     }
     monkeypatch.setattr(r1, "require_isaac_eula", lambda: None)
-    monkeypatch.setattr(r1, "validate_task", lambda *args: None)
+    monkeypatch.delenv("ROBODOJO_SOURCE_ROOT", raising=False)
+    sys.modules["robodojo_runtime"].source_root = lambda: tmp_path
+    config = tmp_path / "task" / "RoboDojo" / "config"
+    config.mkdir(parents=True)
+    for name in ("bottles", "pens"):
+        (config / f"{name}.yml").touch()
     monkeypatch.setattr(
         r1_env,
         "calibrate",
@@ -340,6 +345,12 @@ def test_r1_reuses_isaac_for_seed_changes_and_stops_on_task_change(
         ) as kit:
             assert kit.init_state_id == layout
             assert kit._primitives.jaw_mm() == {"left": 30.0}
+        if seed == 1:
+            with (
+                pytest.raises(ValueError, match="unknown RoboDojo task"),
+                r1.open_episode({"task_name": "missing"}, cache=cache),
+            ):
+                pytest.fail("an invalid task must not replace the active scene")
         assert launches[-1].is_dir()
     assert len(scenes) == 2
     assert [e[1]["seed"] for e in events if e[0] == "init_eval"] == [1, 0, 2]

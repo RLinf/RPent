@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -146,7 +145,12 @@ class RoboDojoPrimitives(RecordedPerception):
 
     def terminal_flags(self, state: dict[str, Any]) -> dict[str, bool]:
         success = self.native_success()
-        return {"terminated": success, "truncated": not success and self.ended}
+        return {
+            "terminated": success,
+            "truncated": not success
+            and self.infrastructure_error is None
+            and self.ended,
+        }
 
     def jaw_mm(self) -> dict[str, float]:
         return self._native_call(self._jaw_reader)
@@ -378,8 +382,9 @@ def open_episode(
         or args.env_cfg_type not in ("arx_x5", "aloha")
     ):
         raise ValueError("Invalid RoboDojo layout, seed, random or env_cfg_type")
-    if source := os.environ.get("ROBODOJO_SOURCE_ROOT"):
-        args.source_root = os.path.expanduser(source)
+    from robodojo_runtime import source_root
+
+    args.source_root = str(source_root())
     if problem := validate_task(name, args.source_root):
         raise ValueError(problem)
     require_isaac_eula()
