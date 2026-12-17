@@ -20,15 +20,19 @@ import argparse
 import json
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
 from robots.libero import robot_spec
 from robots.libero.flash.generate import generate_flash_plan
-from robots.libero.flash.replay import run_flash
+from robots.libero.flash.replay import replay, run_flash
 from robots.libero.tools import LiberoPrimitives, write_recipe_from_states
-from rpent.dashboard.events import RunStartedEvent
+from rpent.dashboard.events import NullDashboardEventSink, RunStartedEvent
 from rpent.dashboard.state import DashboardState
 from rpent.memory import MemoryManager
 from rpent.session import EnvState
-from rpent.tools import Toolkit, ToolResult
+from rpent.tools import Toolkit, ToolResult, iter_tools
 
 
 def test_manual_recipe_replays_through_flash_without_provenance_arguments(
@@ -102,3 +106,238 @@ def test_manual_recipe_replays_through_flash_without_provenance_arguments(
         assert replay.calls == [{"max_steps": 2}]
     finally:
         replay.close()
+
+
+class MotionEnv:
+    """OSC and camera boundary for replaying real motion primitives."""
+
+    return_all_frames = False
+
+    def __init__(self):
+        self.xyz = np.zeros(3)
+        self.rotation = Rotation.from_euler("x", np.pi)
+        self.terminated = self.truncated = False
+        self.actions = []
+        self.last_obs = self.observation()
+
+    def observation(self):
+        return {"states": np.concatenate((self.xyz, np.zeros(3), [0.02, -0.02]))}
+
+    def raw_obs(self):
+        return {
+            "robot0_eef_pos": self.xyz.copy(),
+            "robot0_eef_quat": self.rotation.as_quat(),
+            "robot0_gripper_qpos": np.array([0.02, -0.02]),
+        }
+
+    def get_task_language(self):
+        return "pick up the bowl"
+
+    def step(self, action):
+        self.actions.append(action.copy())
+        self.xyz += action[:3] * 0.05
+        self.rotation = Rotation.from_rotvec(action[3:6] * 0.10) * self.rotation
+        self.last_obs = self.observation()
+        return self.last_obs, 0, False, False, {}
+
+    def chunk_step(self, actions, *, return_all_frames=False):
+        observations = [self.step(action)[0] for action in actions]
+        return (
+            observations if return_all_frames else observations[-1],
+            0,
+            False,
+            False,
+            {},
+        )
+
+
+class FailedGraspModel:
+    def predict(self, observation, *, options):
+        # A failed grasp leaves the wrist away from the approach target.
+        return np.array([[0.4, 0, 0, 0, 0.2, 0, 1]], dtype=np.float32)
+
+
+class MotionToolkit(Toolkit):
+    def __init__(self, path):
+        super().__init__(
+            dashboard_events=NullDashboardEventSink(), state=EnvState(path), memory=None
+        )
+        self.env = MotionEnv()
+        self.primitives = LiberoPrimitives(
+            self.env, FailedGraspModel(), None, self.raise_if_cancelled
+        )
+        self.primitives.set_obs(self.env.last_obs)
+        for definition in iter_tools(self.primitives):
+            self.add_tool(definition)
+        with self.state.record_step(state=self.env.raw_obs()):
+            pass
+        self.captures = 0
+
+    def get_env_state(self, *, command, result, elapsed_s):
+        self.captures += 1
+        with self.state.record_step(
+            state=self.env.raw_obs(),
+            command=command,
+            result=result,
+            elapsed_s=elapsed_s,
+        ) as step:
+            self.state.save(
+                "wrist_high.png", np.zeros((128, 128, 3), np.uint8), step=step
+            )
+            world = np.empty((128, 128, 3), dtype=np.float32)
+            world[:] = self.env.xyz + [0.0431, -0.0029, 0.1]
+            self.state.save("wrist_world_high.npz", world, step=step)
+        # Motion receipts are in StepRecord, not necessarily the response root.
+        return ToolResult(data={"observation": self.state.latest_step})
+
+    def solved(self):
+        return False
+
+
+@pytest.fixture
+def motion_toolkit(tmp_path, monkeypatch):
+    monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path)
+    toolkit = MotionToolkit(tmp_path / "state")
+    try:
+        yield toolkit
+    finally:
+        toolkit.close()
+
+
+def test_rotation_only_pose_is_executed_and_captured_once(motion_toolkit):
+    result = replay(
+        motion_toolkit,
+        None,
+        {
+            "plan": [
+                {
+                    "action": "move_pose",
+                    "arguments": {"target_yaw": 0.3, "gripper": "hold"},
+                }
+            ],
+            "reference": {},
+            "locator_of": {},
+        },
+    )
+    record = motion_toolkit.state.latest_record()
+    assert not result["done"]
+    assert motion_toolkit.captures == 1
+    assert record.result["reached"] and record.command["action"] == "move_pose"
+    assert record.result["target_xyz"] == [0, 0, 0]
+    assert record.result["final_yaw"] == pytest.approx(0.3, abs=0.05)
+
+
+@pytest.mark.parametrize(
+    "arguments,retry_name",
+    [
+        ({"dxyz": [0.03, 0, 0]}, "move_to"),
+        (
+            {
+                "dxyz": [0.03, 0, 0],
+                "rotation_vector_world": [0.2, -0.1, 0.1],
+                "ori_tol": 0.001,
+            },
+            "move_pose",
+        ),
+    ],
+)
+def test_relative_approach_retries_keep_the_first_absolute_target(
+    motion_toolkit, arguments, retry_name
+):
+    replay(
+        motion_toolkit,
+        None,
+        {
+            "plan": [
+                {"action": "move_delta", "arguments": arguments},
+                {
+                    "action": "pi0_pick",
+                    "arguments": {"prompt": "pick up the bowl", "max_chunks": 1},
+                },
+            ],
+            "reference": {},
+            "locator_of": {},
+        },
+    )
+    assert motion_toolkit.captures == 6
+    records = [motion_toolkit.state.get(step) for step in (1, 3, 5)]
+    assert [record.command["action"] for record in records] == [
+        "move_delta",
+        retry_name,
+        retry_name,
+    ]
+    for record in records:
+        assert record.result["reached"]
+        np.testing.assert_allclose(record.result["target_xyz"], [0.03, 0, 0])
+    for record in records[1:]:
+        assert "dxyz" not in record.command
+        assert "rotation_vector_world" not in record.command
+        assert record.command["gripper"] == "hold"
+        if retry_name == "move_pose":
+            np.testing.assert_allclose(
+                record.command["quaternion_xyzw"],
+                records[0].result["target_quaternion_xyzw"],
+            )
+
+
+@pytest.mark.parametrize("gripper", ["hold", 0])
+@pytest.mark.parametrize(
+    "open_action,open_arguments",
+    [
+        ("move_to", {"xyz": [0.13, 0, 0], "gripper": -1}),
+        ("rotate_wrist", {"delta_yaw": 0.2, "gripper": -1}),
+        ("rotate_pitch", {"delta_pitch": 0.2, "gripper": -1}),
+    ],
+)
+def test_hold_uses_known_gripper_state_for_carry_offset(
+    motion_toolkit, gripper, open_action, open_arguments
+):
+    molmo = SimpleNamespace(
+        ground=lambda image, query: SimpleNamespace(found=True, point_xy=(64, 64))
+    )
+    replay(
+        motion_toolkit,
+        molmo,
+        {
+            "plan": [
+                {"action": "set_gripper", "arguments": {"gripper": 1, "steps": 1}},
+                {
+                    "action": "move_to",
+                    "arguments": {"xyz": [0.12, 0, 0], "gripper": gripper},
+                },
+                {
+                    "action": open_action,
+                    "arguments": open_arguments,
+                },
+                {
+                    "action": "move_to",
+                    "arguments": {"xyz": [0.14, 0, 0], "gripper": gripper},
+                },
+            ],
+            "reference": {},
+            "locator_of": {},
+        },
+    )
+    assert motion_toolkit.state.get(2).command["xyz"][0] == pytest.approx(0.10)
+    assert motion_toolkit.state.get(4).command["xyz"][0] == pytest.approx(0.14)
+
+
+def test_flash_generation_retains_relative_and_rotation_only_commands(tmp_path):
+    tag = "goal_task_t0_s1"
+    audit = tmp_path / f"{tag}.json"
+    audit.write_text(
+        json.dumps({"libero_terminated": True, "task_language": "open the top drawer"})
+    )
+    recipe = tmp_path / f"{tag}_recipe.jsonl"
+    commands = [
+        {"action": "move_delta", "dxyz": [0, 0, 0.03]},
+        {"action": "move_pose", "quaternion_xyzw": [1, 0, 0, 0], "gripper": "hold"},
+    ]
+    recipe.write_text("\n".join(json.dumps(command) for command in commands))
+    output = tmp_path / "plan"
+    generate_flash_plan(audit, recipe, output)
+    plan = json.loads(next(output.glob("*_plan.json")).read_text())["plan"]
+    assert [entry["action"] for entry in plan] == ["move_delta", "move_pose"]
+    assert plan[0]["arguments"]["dxyz"] == [0, 0, 0.03]
+    assert plan[1]["arguments"]["quaternion_xyzw"] == [1, 0, 0, 0]
+    assert all("anchor" not in entry for entry in plan)

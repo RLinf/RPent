@@ -53,6 +53,7 @@ EVALUATION_TOOLS = COMMON_TOOLS | {
     "rotate_wrist",
     "rotate_pitch",
     "move_pose",
+    "move_delta",
     "view_camera_meta",
     "segment",
     "back_project",

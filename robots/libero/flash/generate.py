@@ -31,7 +31,7 @@ from robots.libero.flash.relations import (
 )
 
 CELL_TAG = re.compile(r"^(10|goal|object|spatial)_(task|swap)_t([0-9])_s(\d+)$")
-MOVE_ACTIONS = {"move_to", "move_pose"}
+MOVE_ACTIONS = {"move_to", "move_pose", "move_delta"}
 ARTICULATION_VERBS = re.compile(r"\s*(?:turn|switch|open|close)\b", re.I)
 
 

@@ -57,6 +57,34 @@ def _normalize_xyz(xyz):
     return [float(v) for v in xyz]
 
 
+def _gripper_command(gripper: float | Literal["hold"]) -> float:
+    """Resolve a LIBERO gripper command; zero preserves actuator preload."""
+    if gripper == "hold":
+        return 0.0
+    command = -1.0 if gripper is None else float(gripper)
+    if not np.isfinite(command):
+        raise ValueError(f"gripper must be finite, got {gripper!r}")
+    return command
+
+
+def _effective_step_clip(
+    distance: float, step_clip: float, coarse_step_clip: float | None
+) -> float:
+    """Interpolate from the fine cap at 1.5 cm to the coarse cap at 4.5 cm."""
+    if coarse_step_clip is None or coarse_step_clip <= step_clip:
+        return step_clip
+    fraction = float(np.clip((distance - 0.015) / 0.03, 0.0, 1.0))
+    return step_clip + fraction * (coarse_step_clip - step_clip)
+
+
+def _native_pitch_yaw(matrix: np.ndarray) -> tuple[float, float]:
+    """Return LIBERO wrist pitch and world-Z yaw from an orientation matrix."""
+    return (
+        float(np.arctan2(matrix[1, 2], -matrix[2, 2])),
+        float(np.arctan2(matrix[1, 0], matrix[0, 0])),
+    )
+
+
 class LiberoPrimitives:
     """Wraps a single-env LIBERO-shaped env + action model with primitive-
     level methods.
@@ -342,19 +370,20 @@ class LiberoPrimitives:
         xyz: Annotated[list[float], Field(min_length=3, max_length=3)],
         *,
         max_steps: int = 80,
-        gripper: float = -1.0,
+        gripper: float | Literal["hold"] = -1.0,
         step_clip: float = 0.025,
         tol: float = 0.012,
         action_scale: float = 0.05,
         target_yaw: float | None = None,
         yaw_step_clip: float = 0.1,
         yaw_tol: float = 0.02,
+        coarse_step_clip: float | None = None,
     ) -> ToolResult:
         """Scripted EEF servo to a world-frame XYZ target via the OSC controller. Holds orientation unless target_yaw is supplied; then both position and yaw must converge. Use rotate_pitch or move_pose for pitch changes. gripper: -1 = open, +1 = close. NEVER command a single move_to with |Δxy| > 0.30 — OSC flips IK and the run corrupts; split long traversal into 2-3 mid waypoints at carry z.
 
         Args:
             xyz: World-frame target [x, y, z] in meters
-            gripper: Gripper command: -1 open, +1 close (default -1)
+            gripper: -1 opens, +1 closes, 0 or "hold" preserves preload (default -1)
             tol: Position tolerance, m (default 0.012)
             step_clip: Per-step Δxyz cap before action_scale, m (default 0.025)
             max_steps: Step budget (default 80)
@@ -362,14 +391,16 @@ class LiberoPrimitives:
             target_yaw: Optional world-frame yaw target in radians
             yaw_step_clip: Per-step yaw clip, rad (default 0.10)
             yaw_tol: Positive finite yaw tolerance, rad (default 0.02)
+            coarse_step_clip: Optional larger translation cap beyond 4.5 cm;
+                interpolates to step_clip at 1.5 cm. Omit for a fixed cap.
         """
         target = _normalize_xyz(xyz)
         step_clip = positive_finite(step_clip, "step_clip")
         action_scale = positive_finite(action_scale, "action_scale")
         yaw_step_clip = positive_finite(yaw_step_clip, "yaw_step_clip")
-        grip = -1.0 if gripper is None else float(gripper)
-        if not np.isfinite(grip):
-            raise ValueError(f"gripper must be finite, got {gripper!r}")
+        grip = _gripper_command(gripper)
+        if coarse_step_clip is not None:
+            coarse_step_clip = positive_finite(coarse_step_clip, "coarse_step_clip")
 
         if target_yaw is None:
             read_yaw_error = None
@@ -385,7 +416,10 @@ class LiberoPrimitives:
 
         def step_towards(error: np.ndarray, yaw_error: float | None) -> None:
             action = np.zeros(7, dtype=np.float32)
-            delta = np.clip(error, -step_clip, step_clip)
+            limit = _effective_step_clip(
+                float(np.linalg.norm(error)), step_clip, coarse_step_clip
+            )
+            delta = np.clip(error, -limit, limit)
             action[:3] = np.clip(delta / action_scale, -1.0, 1.0)
             if yaw_error is not None:
                 dyaw = np.clip(yaw_error, -yaw_step_clip, yaw_step_clip)
@@ -640,11 +674,11 @@ class LiberoPrimitives:
     @tool
     def move_pose(
         self,
-        xyz: Annotated[list[float], Field(min_length=3, max_length=3)],
+        xyz: Annotated[list[float], Field(min_length=3, max_length=3)] | None = None,
         *,
         target_pitch: float | None = None,
         target_yaw: float | None = None,
-        gripper: float = -1.0,
+        gripper: float | Literal["hold"] = -1.0,
         step_clip: float = 0.02,
         pitch_step: float = 0.08,
         yaw_step: float = 0.08,
@@ -652,86 +686,275 @@ class LiberoPrimitives:
         ori_tol: float = 0.05,
         action_scale: float = 0.05,
         max_steps: int = 150,
+        quaternion_xyzw: Annotated[list[float], Field(min_length=4, max_length=4)]
+        | None = None,
+        coarse_step_clip: float | None = None,
     ) -> ToolResult:
-        """Servo position AND orientation (pitch + yaw) SIMULTANEOUSLY. Unlike move_to (holds orientation) + rotate_pitch (holds xyz), this co-varies xyz and wrist tilt every env.step. Use to thread cabinet-front / low-shelf poses where a decoupled position servo drives the wrist into an IK singularity and stalls.
+        """Servo position and orientation together, or rotate at the current position.
+
+        Use joint motion for cabinet-front or low-shelf poses where moving and
+        tilting separately can stall. Only requested orientation axes must converge.
 
         Args:
-            xyz: World-frame target [x, y, z] in meters
-            target_pitch: Absolute pitch target, rad
-            target_yaw: Absolute yaw target, rad
-            gripper: Gripper command held during the move (default -1)
-            step_clip: Per-step Δxyz cap, m (default 0.02)
-            pitch_step: Per-step pitch clip, rad (default 0.08)
-            yaw_step: Per-step yaw clip, rad (default 0.08)
-            tol: Position tolerance, m (default 0.012)
-            ori_tol: Orientation tolerance, rad (default 0.05)
-            action_scale: OSC action scale (default 0.05)
-            max_steps: Step budget (default 150)
+            xyz: World target [x, y, z] in meters; omit to rotate in place.
+            target_pitch: Absolute native wrist pitch in radians, measured as
+                atan2(R[1,2], -R[2,2]); this is not Euler Y.
+            target_yaw: Absolute world-Z yaw in radians.
+            gripper: -1 opens, +1 closes, 0 or "hold" preserves preload (default -1).
+            step_clip: Per-axis translation cap in meters (default 0.02).
+            pitch_step: Pitch cap in radians (default 0.08).
+            yaw_step: Yaw cap in radians (default 0.08).
+            tol: Position tolerance in meters (default 0.012).
+            ori_tol: Orientation tolerance in radians (default 0.05).
+            action_scale: OSC translation scale (default 0.05).
+            max_steps: Non-negative action budget (default 150).
+            quaternion_xyzw: Full orientation as a finite unit quaternion, with
+                norm within 0.01 of one; mutually exclusive with pitch/yaw.
+                Rotation increments use the smaller of pitch_step and yaw_step.
+            coarse_step_clip: Optional larger translation cap beyond 4.5 cm;
+                interpolates to step_clip at 1.5 cm. Omit for a fixed cap.
         """
-        from scipy.spatial.transform import Rotation as _R
+        from scipy.spatial.transform import Rotation
 
-        def _pitch_of(q):
-            R = _R.from_quat([q[0], q[1], q[2], q[3]]).as_matrix()
-            return float(np.arctan2(R[1, 2], -R[2, 2]))
+        if quaternion_xyzw is not None and (
+            target_pitch is not None or target_yaw is not None
+        ):
+            raise ValueError("choose quaternion_xyzw or target_pitch/target_yaw")
+        if xyz is None and all(
+            value is None for value in (quaternion_xyzw, target_pitch, target_yaw)
+        ):
+            raise ValueError("move_pose requires xyz or an orientation target")
+        for name, value in (("target_pitch", target_pitch), ("target_yaw", target_yaw)):
+            if value is not None and not np.isfinite(value):
+                raise ValueError(f"{name} must be finite, got {value!r}")
+        step_clip = positive_finite(step_clip, "step_clip")
+        pitch_step = positive_finite(pitch_step, "pitch_step")
+        yaw_step = positive_finite(yaw_step, "yaw_step")
+        tol = positive_finite(tol, "tol")
+        ori_tol = positive_finite(ori_tol, "ori_tol")
+        action_scale = positive_finite(action_scale, "action_scale")
+        if coarse_step_clip is not None:
+            coarse_step_clip = positive_finite(coarse_step_clip, "coarse_step_clip")
+        if isinstance(max_steps, bool) or int(max_steps) != max_steps or max_steps < 0:
+            raise ValueError(f"max_steps must be non-negative, got {max_steps!r}")
+        grip = _gripper_command(gripper)
+        goal = None
+        if quaternion_xyzw is not None:
+            quat = np.asarray(quaternion_xyzw, dtype=np.float64)
+            if (
+                quat.shape != (4,)
+                or not np.isfinite(quat).all()
+                or abs(float(np.linalg.norm(quat)) - 1.0) > 0.01
+            ):
+                raise ValueError("quaternion_xyzw must be a finite unit quaternion")
+            goal = Rotation.from_quat(quat)
+        target = np.asarray(
+            self.env.raw_obs()["robot0_eef_pos"]
+            if xyz is None
+            else _normalize_xyz(xyz),
+            dtype=np.float64,
+        ).copy()
+        if not np.isfinite(target).all():
+            raise ValueError(f"xyz must be finite, got {target.tolist()!r}")
 
-        def _yaw_of(q):
-            R = _R.from_quat([q[0], q[1], q[2], q[3]]).as_matrix()
-            return float(np.arctan2(R[1, 0], R[0, 0]))
-
-        target = np.asarray(_normalize_xyz(xyz), dtype=np.float32)
-        traj = []
-        step = 0
-        for step in range(max_steps):
-            cur = self._last_obs_eef_pos
-            q = self.env.raw_obs()["robot0_eef_quat"]
-            diff = target - cur
-            dist = float(np.linalg.norm(diff))
-            p_err = (
-                0.0
-                if target_pitch is None
-                else float((target_pitch - _pitch_of(q) + np.pi) % (2 * np.pi) - np.pi)
-            )
-            y_err = (
-                0.0
-                if target_yaw is None
-                else float((target_yaw - _yaw_of(q) + np.pi) % (2 * np.pi) - np.pi)
-            )
-            traj.append(
-                {
-                    "step": step,
-                    "eef": [round(float(x), 4) for x in cur],
-                    "dist": round(dist, 4),
-                    "p_err": round(p_err, 3),
-                }
-            )
-            if dist < tol and abs(p_err) < ori_tol and abs(y_err) < ori_tol:
+        steps_used = 0
+        while True:
+            position = self._last_obs_eef_pos
+            current = Rotation.from_quat(self.env.raw_obs()["robot0_eef_quat"])
+            pitch, yaw = _native_pitch_yaw(current.as_matrix())
+            error = target - position
+            distance = float(np.linalg.norm(error))
+            if goal is not None:
+                rotation_error = (goal * current.inv()).as_rotvec()
+                angle = float(np.linalg.norm(rotation_error))
+                orientation_reached = angle < ori_tol
+            else:
+                pitch_error = (
+                    0.0
+                    if target_pitch is None
+                    else wrap_angle_rad(target_pitch - pitch)
+                )
+                yaw_error = (
+                    0.0 if target_yaw is None else wrap_angle_rad(target_yaw - yaw)
+                )
+                orientation_reached = (
+                    abs(pitch_error) < ori_tol and abs(yaw_error) < ori_tol
+                )
+            if distance < tol and orientation_reached:
+                status = "reached"
                 break
-            action = np.zeros(7, dtype=np.float32)
-            sd = np.clip(diff, -step_clip, step_clip)
-            action[:3] = np.clip(sd / action_scale, -1.0, 1.0)
-            action[3] = float(
-                np.clip(np.clip(p_err, -pitch_step, pitch_step) / 0.10, -1.0, 1.0)
-            )
-            action[5] = float(
-                np.clip(np.clip(y_err, -yaw_step, yaw_step) / 0.10, -1.0, 1.0)
-            )
-            action[6] = float(gripper)
-            self._step_env(action)
             if self.env.terminated or self.env.truncated:
+                status = "episode_ended"
                 break
-        final = self._last_obs_eef_pos
-        fq = self.env.raw_obs()["robot0_eef_quat"]
-        return ToolResult(
-            data={
-                "name": "move_pose",
-                "final_eef_pos": [round(float(x), 4) for x in final],
-                "final_dist_m": round(float(np.linalg.norm(target - final)), 4),
-                "final_pitch": round(_pitch_of(fq), 4),
-                "steps_used": step + 1,
-                "terminated": self.env.terminated,
-                "truncated": self.env.truncated,
-            }
+            if steps_used == max_steps:
+                status = "not_reached"
+                break
+            limit = _effective_step_clip(distance, step_clip, coarse_step_clip)
+            action = np.zeros(7, dtype=np.float32)
+            action[:3] = np.clip(
+                np.clip(error, -limit, limit) / action_scale, -1.0, 1.0
+            )
+            if goal is not None:
+                rotation_step = min(pitch_step, yaw_step)
+                increment = rotation_error
+                if angle > rotation_step:
+                    increment = rotation_error * (rotation_step / angle)
+                action[3:6] = np.clip(increment / 0.10, -1.0, 1.0)
+            else:
+                action[3] = np.clip(
+                    np.clip(pitch_error, -pitch_step, pitch_step) / 0.10, -1.0, 1.0
+                )
+                action[5] = np.clip(
+                    np.clip(yaw_error, -yaw_step, yaw_step) / 0.10, -1.0, 1.0
+                )
+            action[6] = grip
+            self._step_env(action)
+            steps_used += 1
+
+        data: dict[str, Any] = {
+            "name": "move_pose",
+            "reached": status == "reached",
+            "move_status": status,
+            "target_xyz": target.tolist(),
+            "final_eef_pos": [round(float(x), 4) for x in position],
+            "final_dist_m": round(distance, 4),
+            "final_pitch": round(pitch, 4),
+            "final_yaw": round(yaw, 4),
+            "steps_used": steps_used,
+            "max_steps": max_steps,
+            "terminated": self.env.terminated,
+            "truncated": self.env.truncated,
+        }
+        if goal is not None:
+            data.update(
+                target_quaternion_xyzw=goal.as_quat().tolist(),
+                final_quaternion_xyzw=current.as_quat().tolist(),
+                orientation_error_rad=angle,
+            )
+        else:
+            if target_pitch is not None:
+                data.update(
+                    target_pitch=target_pitch, final_pitch_error_rad=pitch_error
+                )
+            if target_yaw is not None:
+                data.update(target_yaw=target_yaw, final_yaw_error_rad=yaw_error)
+        return ToolResult(data=data)
+
+    @tool
+    def move_delta(
+        self,
+        dxyz: Annotated[list[float], Field(min_length=3, max_length=3)] | None = None,
+        *,
+        rotation_vector_world: Annotated[list[float], Field(min_length=3, max_length=3)]
+        | None = None,
+        delta_pitch: float | None = None,
+        delta_yaw: float | None = None,
+        pitch_step: float | None = None,
+        yaw_step: float | None = None,
+        ori_tol: float | None = None,
+        gripper: float | Literal["hold"] = "hold",
+        max_steps: Annotated[int, Field(gt=0, le=1000)] = 120,
+        step_clip: float = 0.008,
+        tol: float = 0.003,
+        coarse_step_clip: float | None = None,
+    ) -> ToolResult:
+        """Move relative to the execution-start pose in world coordinates.
+
+        Args:
+            dxyz: World-axis displacement in meters, norm at most 0.30.
+                Defaults to zero for rotation; pure translation must be nonzero.
+            rotation_vector_world: World-axis rotation vector in radians;
+                R_goal = Exp(vector) @ R_start. Mutually exclusive with pitch/yaw.
+            delta_pitch: Increment in native wrist pitch, radians.
+            delta_yaw: Increment in world-Z yaw, radians.
+            pitch_step: Rotation-only pitch cap, radians (default 0.08).
+            yaw_step: Rotation-only yaw cap, radians (default 0.08).
+            ori_tol: Rotation-only orientation tolerance, radians (default 0.05).
+            gripper: -1 opens, +1 closes, 0 or "hold" preserves preload (default "hold").
+            max_steps: Action budget from 1 to 1000 (default 120).
+            step_clip: Per-axis translation cap, meters (default 0.008);
+                at most 0.025 for pure translation.
+            tol: Position tolerance, meters (default 0.003);
+                at most 0.02 for pure translation.
+            coarse_step_clip: Optional larger translation cap beyond 4.5 cm;
+                interpolates to step_clip at 1.5 cm. Omit for a fixed cap.
+        """
+        delta = np.asarray([0.0, 0.0, 0.0] if dxyz is None else dxyz, dtype=np.float64)
+        if delta.shape != (3,) or not np.isfinite(delta).all():
+            raise ValueError("dxyz must contain three finite numbers")
+        distance = float(np.linalg.norm(delta))
+        if distance > 0.30:
+            raise ValueError(f"dxyz norm must be at most 0.30 m, got {distance}")
+        if rotation_vector_world is not None and (
+            delta_pitch is not None or delta_yaw is not None
+        ):
+            raise ValueError("choose rotation_vector_world or delta_pitch/delta_yaw")
+        has_rotation = any(
+            value is not None
+            for value in (rotation_vector_world, delta_pitch, delta_yaw)
         )
+        if not has_rotation:
+            if any(value is not None for value in (pitch_step, yaw_step, ori_tol)):
+                raise ValueError("rotation servo options require a rotation increment")
+            if not (distance > 0 and 0 < step_clip <= 0.025 and 0 < tol <= 0.02):
+                raise ValueError(
+                    "pure translation requires nonzero dxyz, step_clip <= 0.025 and tol <= 0.02"
+                )
+        if (
+            isinstance(max_steps, bool)
+            or int(max_steps) != max_steps
+            or not 1 <= max_steps <= 1000
+        ):
+            raise ValueError(
+                f"max_steps must be an integer in [1, 1000], got {max_steps!r}"
+            )
+        grip = _gripper_command(gripper)
+        if not -1.0 <= grip <= 1.0:
+            raise ValueError(f"gripper must be in [-1, 1] or 'hold', got {gripper!r}")
+        start = self.env.raw_obs()
+        target = (
+            np.asarray(start["robot0_eef_pos"], dtype=np.float64) + delta
+        ).tolist()
+        arguments = {
+            "max_steps": max_steps,
+            "gripper": grip,
+            "step_clip": step_clip,
+            "tol": tol,
+            "coarse_step_clip": coarse_step_clip,
+        }
+        if has_rotation:
+            from scipy.spatial.transform import Rotation
+
+            orientation: dict[str, Any] = {}
+            current = Rotation.from_quat(start["robot0_eef_quat"])
+            if rotation_vector_world is not None:
+                vector = np.asarray(rotation_vector_world, dtype=np.float64)
+                if vector.shape != (3,) or not np.isfinite(vector).all():
+                    raise ValueError(
+                        "rotation_vector_world must contain three finite numbers"
+                    )
+                goal = Rotation.from_rotvec(vector) * current
+                orientation["quaternion_xyzw"] = goal.as_quat().tolist()
+            else:
+                pitch, yaw = _native_pitch_yaw(current.as_matrix())
+                if delta_pitch is not None:
+                    orientation["target_pitch"] = pitch + delta_pitch
+                if delta_yaw is not None:
+                    orientation["target_yaw"] = yaw + delta_yaw
+            result = self.move_pose(
+                target,
+                **orientation,
+                **arguments,
+                pitch_step=0.08 if pitch_step is None else pitch_step,
+                yaw_step=0.08 if yaw_step is None else yaw_step,
+                ori_tol=0.05 if ori_tol is None else ori_tol,
+            )
+        else:
+            result = self.move_to(target, **arguments)
+        result.data.update(
+            name="move_delta", dxyz=delta.tolist(), coordinate_frame="world"
+        )
+        return result
 
     @tool
     def release(self, *, max_steps: int = 20) -> ToolResult:
