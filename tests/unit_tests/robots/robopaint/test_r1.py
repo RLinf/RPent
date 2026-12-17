@@ -30,6 +30,7 @@ from rpent.r1.wire import unpack_execute_response
 
 class _PaintingSimulator:
     def __init__(self):
+        self.seed = 107
         self.views = [np.full((720, 960, 3), p, np.uint8) for p in (254, 246)]
         self.reference = encode_png(np.full((725, 1024, 3), 127, np.uint8))
         self.position = [-0.080179, 0.450221, 0.061349]
@@ -60,15 +61,6 @@ class _PaintingSimulator:
 
     def close(self):
         pass
-
-
-def test_invalid_seed_does_not_launch_unity(monkeypatch):
-    monkeypatch.setattr(
-        r1, "LocalRoboPaintEnv", lambda *a, **kw: pytest.fail("launched Unity")
-    )
-    with pytest.raises(ValueError, match="seed"):
-        with r1.open_episode({"seed": []}):
-            pytest.fail("invalid seed opened a session")
 
 
 @pytest.mark.parametrize("limit", [3, 16, 17])

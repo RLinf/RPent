@@ -108,7 +108,8 @@ def test_five_axis_arm_reports_rotation_but_converges_on_position(distance):
         assert result["status"] == "partial" and result["reason"] == "ik_failed"
 
 
-def test_local_budget_truncates_even_if_the_native_scene_has_a_longer_limit():
+@pytest.mark.parametrize("failed", [False, True])
+def test_native_failure_and_local_step_limit_report_distinct_stop_reasons(failed):
     from types import SimpleNamespace
 
     import numpy as np
@@ -117,7 +118,7 @@ def test_local_budget_truncates_even_if_the_native_scene_has_a_longer_limit():
         unwrapped = SimpleNamespace(obs_mode="rgbd")
 
         def step(self, action):
-            return {}, 0, False, False, {"success": False}
+            return {}, 0, failed, False, {"success": False}
 
     robot = ManiSkillPrimitives.__new__(ManiSkillPrimitives)
     robot.env = SimpleNamespace(scene=NativeScene())
@@ -129,7 +130,8 @@ def test_local_budget_truncates_even_if_the_native_scene_has_a_longer_limit():
     robot._max_episode_steps = 1
     robot.env_steps = 0
     robot.step_controllers()
-    assert robot.ended and robot.truncated and not robot.terminated
+    assert robot.ended and robot.terminated is failed and robot.truncated is not failed
+    assert robot._ended_reason() == ("terminated" if failed else "truncated")
     with pytest.raises(RuntimeError, match="ended"):
         robot.step_controllers()
     assert robot.env_steps == 1
@@ -335,6 +337,27 @@ def test_native_tool_axes(task, reset_gap_mm):
         env.close()
 
 
+def test_native_reconfiguration_restores_wrist_camera(monkeypatch):
+    from types import SimpleNamespace
+
+    from components.sim.maniskill import scene
+
+    env = scene.ManiSkillScene.__new__(scene.ManiSkillScene)
+    native = SimpleNamespace(obs_mode="rgbd", _sensors={"base": None})
+    env.scene = SimpleNamespace(
+        unwrapped=native, reset=lambda **kw: ({}, {"reconfigure": True})
+    )
+    env.image_size, env._shader_pack = 512, "default"
+    monkeypatch.setattr(scene, "_unhide_goal_site", lambda native: None)
+    monkeypatch.setattr(
+        scene,
+        "_attach_missing_wrist_cameras",
+        lambda native, **kw: native._sensors.update(hand_camera=None),
+    )
+    env.reset_episode(seed=1)
+    assert env.cameras == ("base", "hand_camera")
+
+
 def test_scene_reuse_depends_on_task_assets(monkeypatch):
     import robots.maniskill.r1 as module
 
@@ -368,11 +391,14 @@ def test_scene_reuse_depends_on_task_assets(monkeypatch):
         for name, seed in (
             ("PickCube-v1", 1),
             ("PickCube-v1", 2),
+            ("PickCube-v1", 7),
             ("DrawSVG-v1", 3),
             ("DrawSVG-v1", 4),
         ):
             with spec.open_episode(
-                {"task_name": name, "seed": seed}, cache=cache
+                {"task_name": name, "seed": seed},
+                cache=cache,
+                max_episode_steps=99 if seed == 7 else 10,
             ) as scene:
                 assert scene.name == name
     finally:
@@ -380,6 +406,8 @@ def test_scene_reuse_depends_on_task_assets(monkeypatch):
     assert events == [
         ("new", 1),
         ("reset", 2),
+        ("close", "PickCube-v1"),
+        ("new", 7),
         ("close", "PickCube-v1"),
         ("new", 3),
         ("close", "DrawSVG-v1"),

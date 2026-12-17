@@ -63,6 +63,7 @@ class SceneCache:
         create: Callable[[], _Scene],
         *,
         reset: Callable[[_Scene], None] | None = None,
+        reusable: Callable[[_Scene], bool] | None = None,
         discard: Callable[[_Scene], None] | None = None,
     ) -> Iterator[_Scene]:
         """Replace a stale scene before opening another. Discard on failure."""
@@ -74,7 +75,11 @@ class SceneCache:
             raise RuntimeError("Scene is already in use")
         self._busy = True
         try:
-            if self._key != key or self._scene is None:
+            if (
+                self._key != key
+                or self._scene is None
+                or (reusable is not None and not reusable(self._scene))
+            ):
                 self.close()
                 self._scene = create()
                 self._key = key

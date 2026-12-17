@@ -63,6 +63,9 @@ def episode_parameters(task: dict[str, Any], max_episode_steps: int) -> dict[str
         or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", case) is None
     ):
         raise ValueError("RoboUniverse task requires a published case ID")
+    robot = task.get("robot")
+    if robot not in (None, "franka", "agilex"):
+        raise ValueError("Expected a RoboUniverse robot of franka or agilex")
     seed = task.get("seed")
     if seed is not None and (type(seed) is not int or seed < 0):
         raise ValueError("RoboUniverse seed must be a nonnegative integer")
@@ -71,7 +74,7 @@ def episode_parameters(task: dict[str, Any], max_episode_steps: int) -> dict[str
     return {
         "case": case,
         "seed": seed,
-        "robot": task.get("robot"),
+        "robot": robot,
         "max_episode_steps": max_episode_steps,
         "control_space": _control_space(task),
     }
@@ -283,8 +286,6 @@ class RoboUniverseSession:
 
     def get_camera_rgbd(self) -> dict[str, dict[str, Any]]:
         """Return live depth_m, intrinsic_K, and camera_to_world for the current observation."""
-        if self._connection is None:
-            return {}
         return self._request("rgbd")
 
     def step_joints(self, target: Any) -> dict[str, Any]:
@@ -307,8 +308,8 @@ class RoboUniverseSession:
         """Check native evidence without committing an intermediate failure."""
         if self._verdict is not None:
             return self._verdict == "success"
-        if self._grading_error is not None or self._connection is None:
-            return False
+        if self._grading_error is not None:
+            raise self._grading_error
         result = self._request("probe_success", timeout=_GRADING_TIMEOUT_S)
         if isinstance(result, dict) and result.get("confirmed_success") is True:
             self._verdict = "success"

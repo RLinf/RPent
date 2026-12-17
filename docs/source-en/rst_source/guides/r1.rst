@@ -112,36 +112,67 @@ NVIDIA Omniverse license agreement, set ``OMNI_KIT_ACCEPT_EULA=Y`` on the servic
       source .venv-maniskill/bin/activate
       rpent-r1 serve --robot maniskill --port 8100
 
-.. dropdown:: Set up RoboPaint reference images and scoring
+   On the five-axis SO-100, ``reached`` means the tool reached the target
+   position. Its orientation can still differ from the requested one.
 
-   Install ``robot-robopaint`` on Linux with Python 3.10. Set ``AGENTARK_ENV_PATH``
-   to the Unity executable and ``ROBOPAINT_DATASET_ROOT`` to the dataset root.
+.. dropdown:: Start the RoboPaint scoring and simulator services
 
-   Open a separate terminal with RPent, ``python-multipart``, PyTorch and Transformers installed.
-   Start the scoring service. It downloads the DINOv2 and SigLIP weights on first use.
+   Prepare the Linux Unity player and the RoboPaint dataset. Use separate
+   Python environments on the same host. Start the scorer first. It uses
+   the first visible GPU by default and downloads and verifies the DINOv2
+   and SigLIP weights on first use.
 
    .. code-block:: bash
 
-      python -m robots.robopaint.reward.server --port 8101
+      ./rpent-install.sh install model-robopaint --venv .venv-score --python 3.12
+      .venv-score/bin/python -m components.models.robopaint.server --port 8101
 
-   In the simulator environment on the same host, set
-   ``ROBOPAINT_REWARD_ENDPOINT=http://127.0.0.1:8101`` before running
-   ``rpent-r1 serve --robot robopaint --port 8100``.
+   In a second terminal, run ``curl -fsS http://127.0.0.1:8101/health`` and
+   check that ``ok`` is ``true``. Set ``AGENTARK_ENV_PATH`` to the Unity
+   executable and ``ROBOPAINT_DATASET_ROOT`` to the dataset root.
+   Use Python 3.10.12 for the simulator to meet the ML-Agents requirements.
 
-   Copy ``dataset_version``, the relative path ``reference_image`` to the 1024 × 725 PNG and its
-   checksum ``reference_sha256`` from the dataset record into ``task``.
-   For stage 2, include ``subject_mask`` and ``subject_mask_sha256``.
-   Each session allows one attempt of up to 96 steps. The trainer receives
-   the score after submission.
+   .. code-block:: bash
+
+      ./rpent-install.sh install robot-robopaint --venv .venv-paint --python 3.10.12
+      export ROBOPAINT_REWARD_ENDPOINT=http://127.0.0.1:8101
+      .venv-paint/bin/rpent-r1 serve --robot robopaint --port 8100
+
+   When opening a session, pass a ``task`` like this one. Replace the example
+   version and path with the values from your dataset. Use the relative
+   path of a 1024 × 725 PNG under the dataset root.
+
+   .. code-block:: python
+
+      import hashlib
+      import os
+      from pathlib import Path
+
+      root = Path(os.environ["ROBOPAINT_DATASET_ROOT"])
+      image = "stage1/example.png"
+      task = {
+          "dataset_version": "example-v1",
+          "reference_image": image,
+          "reference_sha256": hashlib.sha256((root / image).read_bytes()).hexdigest(),
+      }
+
+   Stage 2 also requires the mask path ``subject_mask`` and its checksum
+   ``subject_mask_sha256``. Each session allows one attempt of up to 96 steps.
+   The trainer receives the score after submission.
 
 .. dropdown:: Select a RoboUniverse case and runtime
 
-   Install ``robot-robouniverse`` and set these variables before starting the service.
+   Set these variables in the terminal that will run the service.
 
    - Set ``ROBOUNIVERSE_DATA_ROOT`` to the task data directory.
    - Set ``ROBOUNIVERSE_RLINF_ROOT`` to the root of an RLinf checkout that includes
      ``catalog.py`` and ``materializer.py`` from the `RoboUniverse task loader <https://github.com/QuanluZhang/RLinf/tree/2cda145f96af6bc8346835cbb2437ab2e8146b1c/rlinf/envs/sim/robouniverse>`_.
    - Set ``ROBOUNIVERSE_SIM_PYTHON`` to the Isaac Sim 5.1 Python interpreter.
+
+   .. code-block:: bash
+
+      ./rpent-install.sh install robot-robouniverse --venv .venv-universe
+      .venv-universe/bin/rpent-r1 serve --robot robouniverse --port 8100
 
    Replace ``CASE_ID`` with a published case ID and choose a seed supported by
    that case. The default uses Cartesian
@@ -151,6 +182,22 @@ NVIDIA Omniverse license agreement, set ``OMNI_KIT_ACCEPT_EULA=Y`` on the servic
    Set ``"reuse_runtime": true`` in ``task`` to reuse the simulator process for
    consecutive runs of one case. The verifier grades the episode at the step
    limit. A later request for the verdict returns the existing result.
+
+.. dropdown:: Try a task with a local planner
+
+   ManiSkill, RoboPaint and RoboUniverse also support the ``rpent`` command.
+   :doc:`Configure your planner <configure_planner>` and set ``MODEL`` to
+   a model ID with a provider prefix. Try the ManiSkill environment above
+   without starting a simulator service.
+
+   .. code-block:: bash
+
+      .venv-maniskill/bin/rpent --robot maniskill --planner api --model "$MODEL" \
+        --r1-task '{"task_name": "PickCube-v1", "seed": 0}'
+
+   The planner reads the opening images and reports the result.
+   To see whether the simulator counted the task as a success,
+   check ``environment_success`` in the run directory's ``result.json``.
 
 .. dropdown:: Simulate depth errors during training
 

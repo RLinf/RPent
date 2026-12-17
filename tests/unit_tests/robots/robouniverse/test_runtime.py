@@ -30,6 +30,7 @@ import pytest
 
 from components.sim.robouniverse.runtime import (
     RoboUniverseGradingError,
+    RoboUniverseRuntimeError,
     RoboUniverseSession,
 )
 
@@ -386,3 +387,35 @@ def test_reopen_resets_motion_and_verifier_in_the_same_process(
     finally:
         session.close()
     assert session.reusable_case is None
+
+
+def test_closed_interpreter_is_replaced_before_the_next_episode(
+    episode_files, monkeypatch
+):
+    from robots.robouniverse.r1 import open_episode
+    from rpent.r1.scene import SceneCache
+
+    sessions = []
+
+    def create(task, limit, **kwargs):
+        session = RoboUniverseSession(task, limit, **episode_files["runtime"])
+        sessions.append(session)
+        return session
+
+    monkeypatch.setattr(RoboUniverseSession, "from_environment", create)
+    scene = SceneCache()
+    task = {"case": "sample", "control_space": "joints", "reuse_runtime": True}
+    try:
+        with open_episode(task, cache=scene):
+            pass
+        (first,) = sessions
+        first.close()
+        with pytest.raises(RoboUniverseRuntimeError, match="closed"):
+            first.get_camera_rgbd()
+        with pytest.raises(RoboUniverseRuntimeError, match="closed"):
+            first.probe_success()
+        with open_episode({**task, "seed": 7}, cache=scene) as kit:
+            assert kit.init_state_id == 7
+            assert len(sessions) == 2
+    finally:
+        scene.close()

@@ -23,9 +23,9 @@ from email.policy import default
 import httpx
 import pytest
 
-from robots.robopaint.contract import RoboPaintError
-from robots.robopaint.reward.client import score_canvas
-from robots.robopaint.reward.server import create_app
+from components.models.robopaint.client import score_canvas
+from components.models.robopaint.contract import RoboPaintError
+from components.models.robopaint.server import create_app
 
 _CANVAS = b"\xf4synthetic-canvas"
 _REFERENCE = b"\xf5synthetic-reference"
@@ -41,7 +41,7 @@ def _use_transport(monkeypatch, handler) -> None:
     client_class = httpx.AsyncClient
     transport = httpx.MockTransport(handler)
     monkeypatch.setattr(
-        "robots.robopaint.reward.client.httpx.AsyncClient",
+        "components.models.robopaint.client.httpx.AsyncClient",
         lambda **kwargs: client_class(transport=transport, **kwargs),
     )
 

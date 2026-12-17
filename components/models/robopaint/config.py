@@ -15,33 +15,35 @@
 """The RPent reward service's independently frozen production settings."""
 
 import hashlib
+from dataclasses import dataclass
 from pathlib import Path
 
-from robots.robopaint.reward.robopaint_scorer import (
-    DINO_MODEL,
-    DINO_REVISION,
-    SIGLIP_MODEL,
-    SIGLIP_REVISION,
-)
-from robots.robopaint.reward.robopaint_v41 import CandidateConfig
-
-SCORER_VERSION = "robopaint-v4.1-3bdd828bb21b"
+DINO_MODEL = "facebook/dinov2-base"
+DINO_REVISION = "f9e44c814b77203eaa57a6bdbbd535f21ede1415"
+SIGLIP_MODEL = "google/siglip-so400m-patch14-384"
+SIGLIP_REVISION = "9fdffc58afc957d1a03a25b10dba0329ab15c2a3"
 CALIBRATION_SHA256 = "3bdd828bb21b485815316425c218d9c14ac959f7ab971751ab46a155a97d1268"
-SCORER_CONFIG = CandidateConfig(
-    version=SCORER_VERSION,
-    tau_lab=14.0,
-    tau_color=22.0,
-    siglip_bias=0.18,
-    siglip_preprocessing="resize",
-    subject_gate_floor=0.0,
-    subject_radius=2,
-    subject_sigma=1.0,
-    structure_weight=0.0,
-    area_tolerance=1.25,
-    area_slope=2.0,
-    semantic_stage1=0.15,
-    semantic_stage2=0.30,
-)
+SCORER_VERSION = f"robopaint-v4.1-{CALIBRATION_SHA256[:12]}"
+
+
+@dataclass(frozen=True)
+class ScorerConfig:
+    """Calibration for the production v4.1 reward."""
+
+    version: str = SCORER_VERSION
+    tau_lab: float = 14.0
+    tau_color: float = 22.0
+    siglip_bias: float = 0.18
+    subject_radius: int = 2
+    subject_sigma: float = 1.0
+    structure_weight: float = 0.0
+    area_tolerance: float = 1.25
+    area_slope: float = 2.0
+    semantic_stage1: float = 0.15
+    semantic_stage2: float = 0.30
+
+
+SCORER_CONFIG = ScorerConfig()
 
 _DINO_HASHES = {
     "config.json": "f7ff4cfa73d2f70647dbf6950541ad25d73082d54c2e7e9bded160c7656b2a70",

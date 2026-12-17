@@ -22,5 +22,7 @@
      - Isaac Sim 双臂 ARX-X5 操作，支持 VPP2 与 Awomo05 策略。
    * - :doc:`robolab`
      - 基于 Isaac Lab 的 DROID 操作任务与 Pi0.5 策略。
+   * - :doc:`ManiSkill、RoboPaint 和 RoboUniverse <../guides/r1>`
+     - 安装 R1 仿真环境，启动在线强化学习服务。
    * - :doc:`efe`
      - EFE 机器人任务基准；通过 Harbor 运行，涵盖多个任务仿真环境。

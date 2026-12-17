@@ -812,7 +812,12 @@ def open_episode(
 
     key = ("robouniverse", episode["case"])
     with (
-        cache.use(key, create, reset=reset)
+        cache.use(
+            key,
+            create,
+            reset=reset,
+            reusable=lambda s: s.reusable_case == episode["case"],
+        )
         if cache is not None
         else closing(create()) as session
     ):

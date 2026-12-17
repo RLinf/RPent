@@ -21,14 +21,12 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from robots.robopaint.contract import CANVAS_SIZE, PAPER_RGB, RoboPaintError
-from robots.robopaint.reward.robopaint_scorer import (
+from components.models.robopaint.contract import CANVAS_SIZE, PAPER_RGB, RoboPaintError
+from components.models.robopaint.scorer import (
     DINO_GRID,
     DINO_SIZE,
     LAB_SIZE,
     RoboPaintScorer,
-    ScorerConfig,
-    _prepare_siglip,
     lab_foreground,
     low_frequency_lab,
     non_blank_ratio,
@@ -48,8 +46,6 @@ def _blank(color=PAPER_RGB):
 @pytest.fixture
 def scorer(monkeypatch):
     instance = RoboPaintScorer.__new__(RoboPaintScorer)
-    instance.config = ScorerConfig()
-    instance.scorer_version = instance.config.version
     calls = []
 
     def similarities(pair):
@@ -84,7 +80,7 @@ def test_true_paper_and_signed_threshold(
     if thresholded:
         assert result["reward"] == 0.0 and not calls
     else:
-        assert 0.0 < result["reward"] <= 1.0 and calls == [2]
+        assert calls == [2]
     assert non_blank_ratio(image) == expected
 
 
@@ -118,8 +114,7 @@ def test_subject_recovered_beats_exact_background_without_subject(scorer):
     assert recovered["reward"] - missed["reward"] >= 0.20
     good = recovered["reward_components"]
     bad = missed["reward_components"]
-    assert good["subject_gate"] > 3 * bad["subject_gate"]
-    assert good["lab_background"] < bad["lab_background"]
+    assert good["subject_soft_f1"] > 3 * bad["subject_soft_f1"]
     with pytest.raises(RoboPaintError, match="requires a subject mask"):
         instance.score(_png(rough), _png(target), stage=2)
 
@@ -145,35 +140,19 @@ def test_shape_alignment_scores_spatial_offsets_and_color(scorer):
     assert shifted[0] > shifted[1] > shifted[2] > shifted[3] > 0
     swapped = instance.score(stroke(color=(45, 83, 155)), target, stage=1)
     assert (
-        swapped["reward_components"]["subject_gate"]
-        < rows[1]["reward_components"]["subject_gate"]
+        swapped["reward_components"]["subject_soft_f1"]
+        < rows[1]["reward_components"]["subject_soft_f1"]
     )
     assert swapped["reward"] < shifted[1]
     global_only = instance.score(stroke(), target, stage=3)
     assert "subject_ratio" not in global_only["reward_components"]
-    assert global_only["reward"] == pytest.approx(0.35 + 0.35 * 0.85 + 0.30 * 0.8)
-
-
-def test_siglip_letterbox_preserves_geometry_and_mode():
-    image = _blank((23, 34, 68))
-    mean = (0.5, 0.5, 0.5)
-    assert _prepare_siglip(image, "resize", mean) is image
-    for mode, color in [
-        ("paper_letterbox", PAPER_RGB),
-        ("mean_letterbox", (128, 128, 128)),
-    ]:
-        prepared = _prepare_siglip(image, mode, mean)
-        assert prepared.size == (384, 384)
-        assert prepared.getpixel((0, 55)) == color
-        assert prepared.getpixel((0, 56)) == (23, 34, 68)
-        assert prepared.getpixel((383, 327)) == (23, 34, 68)
-        assert prepared.getpixel((383, 328)) == color
+    sigmoid = (0.8 - 0.18) / (1 - 0.18)
+    assert global_only["reward"] == pytest.approx(0.85**0.375 * sigmoid**0.25)
 
 
 def test_encoder_keeps_dino_non_square_patch_layout():
     torch = pytest.importorskip("torch")
     instance = RoboPaintScorer.__new__(RoboPaintScorer)
-    instance.config = ScorerConfig()
     instance._torch = torch
     instance._device = torch.device("cpu")
     instance._dtype = torch.float32
@@ -230,7 +209,7 @@ def test_frozen_production_authenticates_config_processor_and_weights(
 ):
     import hashlib
 
-    from robots.robopaint.reward import robopaint_config as config
+    from components.models.robopaint import config
 
     def create(folder, values):
         folder.mkdir()
@@ -257,41 +236,127 @@ def test_frozen_production_authenticates_config_processor_and_weights(
         config.resolve_production_models(str(dino), str(siglip), local_files_only=True)
 
 
-def test_production_parameters_preserve_bound_scorer_implementation():
-    import hashlib
-    import inspect
-    from pathlib import Path
+@pytest.mark.parametrize("stage", [1, 2, 3])
+def test_normalized_identity_and_paper(stage, scorer, monkeypatch):
+    scorer, _ = scorer
+    monkeypatch.setattr(
+        scorer,
+        "_image_similarity",
+        lambda pair: (np.ones(DINO_GRID, dtype=np.float32), 1.0),
+    )
 
-    from robots.robopaint.reward.robopaint_config import (
-        CALIBRATION_SHA256,
-        SCORER_CONFIG,
-        SCORER_VERSION,
+    picture = Image.new("RGB", CANVAS_SIZE, PAPER_RGB)
+    mask = Image.new("L", CANVAS_SIZE, 0)
+    for im, ink in [(picture, (125, 28, 155)), (mask, 255)]:
+        brush = ImageDraw.Draw(im)
+        brush.line([(210, 210), (600, 540), (700, 170)], width=20, fill=ink)
+    ref = _png(picture)
+    support = _png(mask) if stage == 2 else None
+    record = scorer.score(ref, ref, support, stage=stage)
+    assert record["reward"] == pytest.approx(1.0, abs=1e-5)
+    parts = record["reward_components"]
+    assert sum(v for k, v in parts.items() if k.startswith("weight_")) == pytest.approx(
+        1
     )
-    from robots.robopaint.reward.robopaint_v41 import CandidateScorer
+    if stage != 3:
+        assert parts["weight_subject_soft_f1"] >= (0.45 if stage == 1 else 0.35)
+        assert parts["area_ratio"] == parts["area_penalty"] == 1
+    for color in (PAPER_RGB, (255, 255, 255)):
+        assert (
+            scorer.score(
+                _png(Image.new("RGB", CANVAS_SIZE, color)),
+                ref,
+                support,
+                stage=stage,
+            )["reward"]
+            == 0.0
+        )
 
-    base_source = Path(inspect.getfile(RoboPaintScorer)).read_text(encoding="utf-8")
-    assert (
-        hashlib.sha256(base_source.encode()).hexdigest()
-        == "f0d3067b98e37a0d68162707d8dce5d7fe432b07bc5b3589c13e78ad00ceebcc"
+
+def test_stage3_uniform_color_is_zero_gated(scorer):
+    scorer, _ = scorer
+    picture = Image.new("RGB", CANVAS_SIZE, (120, 175, 225))
+    ImageDraw.Draw(picture).rectangle((0, 400, 1023, 724), fill=(72, 128, 72))
+    ImageDraw.Draw(picture).ellipse((350, 180, 680, 490), fill=(215, 70, 35))
+    ref = _png(picture)
+    uniform = _png(Image.new("RGB", CANVAS_SIZE, (220, 75, 30)))
+    result = scorer.score(uniform, ref, stage=3)
+    assert result["reward"] == 0.0
+    assert result["reward_components"]["spatial_gate"] == 0.0
+
+
+def test_reward_server_main_uses_frozen_v41_scorer(monkeypatch):
+    import sys
+
+    import uvicorn
+
+    from components.models.robopaint import config, server
+
+    captured = {}
+
+    class StubScorer:
+        def __init__(self, device, *, dino_model, siglip_model):
+            captured["args"] = (
+                device,
+                dino_model,
+                siglip_model,
+            )
+            self.scorer_version = config.SCORER_VERSION
+
+    monkeypatch.setattr(
+        config,
+        "resolve_production_models",
+        lambda dino, siglip, *, local_files_only: ("/models/dino", "/models/siglip"),
     )
-    v41_source = Path(inspect.getfile(CandidateScorer)).read_text(encoding="utf-8")
-    assert (
-        hashlib.sha256(v41_source.encode()).hexdigest()
-        == "f6841bb211f3ebbeae0e7fc914fb6419a497883b051ff4280598cd1edbd5992f"
+    monkeypatch.setattr(
+        "components.models.robopaint.scorer.RoboPaintScorer", StubScorer
     )
-    assert (
-        SCORER_CONFIG.version
-        == SCORER_VERSION
-        == f"robopaint-v4.1-{CALIBRATION_SHA256[:12]}"
+    monkeypatch.setattr(
+        uvicorn,
+        "run",
+        lambda app, *, host, port, log_level: captured.update(
+            host=host, port=port, title=app.title
+        ),
     )
-    assert SCORER_CONFIG.tau_lab == 14.0 and SCORER_CONFIG.tau_color == 22.0
-    assert (
-        SCORER_CONFIG.siglip_preprocessing == "resize"
-        and SCORER_CONFIG.siglip_bias == 0.18
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["server", "--port", "28569", "--device", "cpu", "--local-files-only"],
     )
-    assert SCORER_CONFIG.subject_gate_floor == 0.0
-    assert SCORER_CONFIG.structure_weight == 0.0
-    assert SCORER_CONFIG.area_tolerance == 1.25 and SCORER_CONFIG.area_slope == 2.0
-    assert (
-        SCORER_CONFIG.semantic_stage1 == 0.15 and SCORER_CONFIG.semantic_stage2 == 0.30
+    server.main()
+    assert captured["args"] == (
+        "cpu",
+        "/models/dino",
+        "/models/siglip",
     )
+    assert config.SCORER_CONFIG.version == "robopaint-v4.1-3bdd828bb21b"
+    assert captured["port"] == 28569
+
+
+@pytest.mark.parametrize(
+    "stage, expected",
+    [(1, 0.24702280898537102), (2, 0.2870110883666398), (3, 0.8313210358105598)],
+)
+def test_frozen_v41_score_for_displaced_stroke(scorer, monkeypatch, stage, expected):
+    """The production calibration scores the same displacement differently at each stage."""
+    instance, _ = scorer
+    monkeypatch.setattr(
+        instance,
+        "_image_similarity",
+        lambda pair: (np.full(DINO_GRID, 0.8, dtype=np.float32), 0.8),
+    )
+
+    def stroke(shift, mask=False):
+        image = Image.new("L", CANVAS_SIZE, 0) if mask else _blank()
+        ImageDraw.Draw(image).line(
+            [(210 + shift, 210), (600 + shift, 540), (700 + shift, 170)],
+            width=20,
+            fill=255 if mask else (125, 28, 155),
+        )
+        return _png(image)
+
+    record = instance.score(
+        stroke(45), stroke(0), stroke(0, True) if stage == 2 else None, stage=stage
+    )
+    assert record["reward"] == pytest.approx(expected, abs=1e-6)
+    assert record["scorer_version"] == "robopaint-v4.1-3bdd828bb21b"

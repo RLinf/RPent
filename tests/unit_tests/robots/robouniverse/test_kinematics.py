@@ -423,6 +423,8 @@ def test_from_default_supports_piper_x_dual_arm_mounts(tmp_path):
             float(xyzw[1]),
             float(xyzw[2]),
         ]
+    # The USD stage may expose a different case than the shipped URDF.
+    seed_mounts["right"]["tip_link"] = "link6"
     meta["robot_mounts"] = seed_mounts
     model = RoboUniverseKinematics.from_default(meta, q)
     assert model is not None

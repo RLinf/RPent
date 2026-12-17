@@ -381,9 +381,6 @@ def _infer_dual_arm_forward(
     return f_l.tolist()
 
 
-_infer_shared_forward = _infer_dual_arm_forward
-
-
 def _resolve_arm_joint_names(
     native_names: Sequence[str],
     native_indices: Mapping[str, int],
@@ -509,14 +506,15 @@ def _default_config(
         else:
             arm_mount = mounts[arm]
             is_piper_x = isinstance(arm_mount, Mapping) and (
-                arm_mount.get("base_link") == "base_link"
+                str(arm_mount.get("base_link")).lower() == "base_link"
                 or arm_mount.get("tip_link") == "Link6"
             )
             if is_piper_x:
                 urdf = Path(meta.get("piper_x_urdf") or (_MODELS / "piper_x_arm.urdf"))
                 base, tip = "base_link", "Link6"
             else:
-                urdf = Path(meta.get("piper_urdf") or (_MODELS / "piper_arm.urdf"))
+                # Original Piper uses the case's URDF, not the bundled Piper-X chain.
+                urdf = Path(meta["piper_urdf"])
                 base, tip = "arm_base", "link6"
             # Calibrated inner contact-pad grasp center for AgileX Piper / Piper-X (0.122 m from link6/Link6).
             offset, rotation = [0.0, 0.0, 0.122], [1, 0, 0, 0]
@@ -539,7 +537,7 @@ def _default_config(
         mount_overrides = {
             k: v
             for k, v in mounts[arm].items()
-            if k not in ("table_top_z_m", "wrist_camera_arm")
+            if k in ("mount_xyz_m", "mount_quat_wxyz", "tcp_xyz_m", "tcp_quat_wxyz")
         }
         definitions[arm] = {
             "urdf": str(urdf),

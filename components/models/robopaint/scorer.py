@@ -17,19 +17,15 @@
 import io
 import math
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 from PIL import Image, ImageFilter
 
-from robots.robopaint.contract import CANVAS_SIZE, PAPER_RGB, RoboPaintError
+from components.models.robopaint.config import SCORER_CONFIG, ScorerConfig
+from components.models.robopaint.contract import CANVAS_SIZE, PAPER_RGB, RoboPaintError
 from rpent.utils.logging import get_logger
 
-DINO_MODEL = "facebook/dinov2-base"
-DINO_REVISION = "f9e44c814b77203eaa57a6bdbbd535f21ede1415"
-SIGLIP_MODEL = "google/siglip-so400m-patch14-384"
-SIGLIP_REVISION = "9fdffc58afc957d1a03a25b10dba0329ab15c2a3"
-SCORER_VERSION = "robopaint-v3-provisional"
 DINO_SIZE = (392, 280)
 DINO_GRID = (20, 28)
 SIGLIP_SIZE = (384, 384)
@@ -51,46 +47,8 @@ _D65_WHITE = np.array([0.95047, 1.0, 1.08883], dtype=np.float32)
 
 
 @dataclass(frozen=True)
-class ScorerConfig:
-    """Parameters compared on independent calibration samples."""
-
-    version: str = SCORER_VERSION
-    tau_lab: float = 20.0
-    tau_color: float = 14.0
-    siglip_bias: float = 0.0
-    siglip_preprocessing: Literal["resize", "paper_letterbox", "mean_letterbox"] = (
-        "resize"
-    )
-    subject_gate_floor: float = 0.0
-    subject_radius: int = 2
-    subject_sigma: float = 1.0
-
-    def __post_init__(self) -> None:
-        values = (self.tau_lab, self.tau_color, self.subject_sigma)
-        if any(not math.isfinite(value) or value <= 0 for value in values):
-            raise ValueError(
-                "LAB, color, and spatial scales must be finite and positive"
-            )
-        if (
-            not 0.0 <= self.subject_gate_floor <= 1.0
-            or not 0.0 <= self.siglip_bias < 1.0
-        ):
-            raise ValueError("Subject floor and SigLIP bias must be in [0, 1)")
-        if type(self.subject_radius) is not int or not 0 <= self.subject_radius <= 6:
-            raise ValueError("Subject radius must be an integer in [0, 6]")
-        if self.siglip_preprocessing not in {
-            "resize",
-            "paper_letterbox",
-            "mean_letterbox",
-        }:
-            raise ValueError(
-                f"Unknown SigLIP preprocessing: {self.siglip_preprocessing}"
-            )
-
-
-@dataclass(frozen=True)
 class ScoreMeasurement:
-    """Image evidence reusable across candidate calibration settings."""
+    """Pixel, patch and global features for the submitted and reference images."""
 
     non_blank_ratio: float
     canvas_lab: np.ndarray | None = None
@@ -193,12 +151,6 @@ def _soft_subject(
     return recall, precision, 2 * recall * precision / total if total > 0 else 0.0
 
 
-def _mean_for_mask(
-    values: np.ndarray, mask: np.ndarray, *, empty: float = 0.0
-) -> float:
-    return float(np.mean(values[mask])) if np.any(mask) else empty
-
-
 def _dino_mask_mean(scores: np.ndarray, subject_or_change: np.ndarray) -> float:
     height, width = DINO_GRID
     mask_image = Image.fromarray(subject_or_change.astype(np.float32))
@@ -210,65 +162,242 @@ def _dino_mask_mean(scores: np.ndarray, subject_or_change: np.ndarray) -> float:
     )
 
 
-def _prepare_siglip(
-    image: Image.Image, mode: str, mean: tuple[float, float, float]
-) -> Image.Image:
-    if mode == "resize":
-        return image
-    fitted = image.copy()
-    fitted.thumbnail(SIGLIP_SIZE, Image.Resampling.BICUBIC)
-    fill = (
-        PAPER_RGB if mode == "paper_letterbox" else tuple(round(x * 255) for x in mean)
+def _subject_background(
+    reference: np.ndarray, support: np.ndarray | None
+) -> np.ndarray:
+    """Interpolate background LAB from the two sides of the annotated silhouette."""
+    if support is None:
+        return _PAPER_LAB
+    # Expand the support to exclude the low-pass filter's edge from the samples.
+    expanded = (
+        np.asarray(
+            Image.fromarray(support).convert("L").filter(ImageFilter.MaxFilter(5))
+        )
+        > 0
     )
-    result = Image.new("RGB", SIGLIP_SIZE, fill)
-    result.paste(
-        fitted,
-        tuple(
-            (target - size) // 2
-            for target, size in zip(SIGLIP_SIZE, fitted.size, strict=True)
-        ),
+    background = reference.copy()
+    x = np.arange(reference.shape[1])
+    for y, row in enumerate(expanded):
+        outside = ~row
+        if outside.any():
+            for channel in range(3):
+                background[y, row, channel] = np.interp(
+                    x[row], x[outside], reference[y, outside, channel]
+                )
+        else:
+            background[y] = _PAPER_LAB
+    return background
+
+
+def _ink_mass(lab: np.ndarray, background: np.ndarray) -> np.ndarray:
+    """Continuous equivalent marked area, suppressing subtle substrate differences."""
+    squared = np.sum(np.square(lab - background), axis=-1, dtype=np.float64)
+    return squared / (squared + LAB_COLOR_DELTA**2)
+
+
+# Native paper and measured dry swatch RGB values from the sealed palette.
+PALETTE_RGB = np.asarray(
+    [
+        [251, 250, 243],
+        [1, 1, 1],
+        [128, 31, 184],
+        [243, 10, 12],
+        [47, 59, 65],
+        [248, 246, 230],
+        [240, 149, 62],
+        [225, 52, 22],
+        [62, 98, 62],
+        [26, 95, 141],
+        [123, 189, 220],
+    ],
+    dtype=np.float32,
+)
+PALETTE_LAB = _srgb_to_lab(PALETTE_RGB)
+
+
+def structure_component(m: ScoreMeasurement) -> float:
+    """Score the layout near reference edges with tolerance for reachable swatches."""
+    r, c = m.target_lab, m.canvas_lab
+    # Delta-E to reachable reference swatches. Also preserve exact original colors.
+    d = np.linalg.norm(r[:, :, None, :] - PALETTE_LAB, axis=-1)
+    best = d.min(axis=-1)
+    # Near-tied swatches can both be plausible color approximations.
+    allowed = d <= best[:, :, None] + 6.0
+    cd = np.linalg.norm(c[:, :, None, :] - PALETTE_LAB, axis=-1)
+    cost = np.minimum(
+        np.linalg.norm(c - r, axis=-1), np.where(allowed, cd, np.inf).min(axis=-1)
     )
-    return result
+    # Large-scale boundaries are tolerant to brush placement at one grid cell.
+    gy, gx = np.gradient(r, axis=(0, 1))
+    edge = np.linalg.norm(gy, axis=-1) + np.linalg.norm(gx, axis=-1)
+    weights = 0.2 + edge / (edge.mean() + 1e-6)
+    color = float(np.average(np.exp(-cost / 18.0), weights=weights))
+    patch = _dino_mask_mean(m.dino, edge > edge.mean())
+    # Compare neighboring color differences over a brush-scale baseline.
+    # Error for a flat candidate spanning a target boundary is large in either direction.
+    edge_match = []
+    edge_weight = []
+    for axis in (0, 1):
+        v = np.swapaxes(r, 0, axis)
+        u = np.swapaxes(c, 0, axis)
+        vr = v[4:] - v[:-4]
+        ur = u[4:] - u[:-4]
+        dist = np.linalg.norm(vr, axis=-1)
+        actual = np.linalg.norm(ur, axis=-1)
+        match = np.minimum(actual + 8.0, dist + 8.0) / np.maximum(
+            actual + 8.0, dist + 8.0
+        )
+        edge_match.append(float((dist * match).sum()))
+        edge_weight.append(float(dist.sum()))
+    shape = sum(edge_match) / sum(edge_weight) if sum(edge_weight) > 0 else 1.0
+    return float(color**0.55 * shape**0.35 * patch**0.10)
+
+
+def _variation(lab: np.ndarray, axis: int) -> float:
+    """Mean local spatial change measured over four LAB grid cells."""
+    v = np.swapaxes(lab, 0, axis)
+    return float(np.linalg.norm(v[4:] - v[:-4], axis=-1).mean())
+
+
+def _relative_gate(actual: float, target: float) -> float:
+    return min(1.0, actual / target) if target > 1e-6 else 1.0
+
+
+def evidence(m: ScoreMeasurement, stage: int, cfg: ScorerConfig) -> dict[str, float]:
+    """Extract scalar features from one pair of native images."""
+    if not math.isfinite(m.non_blank_ratio):
+        raise RoboPaintError("invalid_reward", "Non-finite ink ratio", retryable=False)
+    parts = {
+        "non_blank_ratio": m.non_blank_ratio,
+        "white_paper_gate": float(m.non_blank_ratio < NON_BLANK_THRESHOLD),
+    }
+    if parts["white_paper_gate"]:
+        return parts
+    c, r = m.canvas_lab, m.target_lab
+    if not all(np.isfinite(x).all() for x in (c, r, m.dino, m.siglip_cosine)):
+        raise RoboPaintError(
+            "invalid_reward", "Non-finite image evidence", retryable=False
+        )
+    lab = np.exp(-np.linalg.norm(c - r, axis=-1) / cfg.tau_lab)
+    parts.update(
+        lab_global=float(lab.mean()),
+        dino_global=float(m.dino.mean()),
+        siglip_cosine=float(m.siglip_cosine),
+    )
+    if stage == 3:
+        mass_c = float(_ink_mass(c, _PAPER_LAB).mean())
+        mass_r = float(_ink_mass(r, _PAPER_LAB).mean())
+        x = _relative_gate(_variation(c, 1), 0.25 * _variation(r, 1))
+        y = _relative_gate(_variation(c, 0), 0.25 * _variation(r, 0))
+        coverage = _relative_gate(mass_c, mass_r)
+        parts.update(
+            ink_coverage=coverage,
+            variation_x=x,
+            variation_y=y,
+            spatial_gate=(x * y) ** 0.25 * coverage**0.5,
+            structure=structure_component(m),
+        )
+        return parts
+    support = m.subject if stage == 2 else None
+    background = _subject_background(r, support)
+    cm, rm = _ink_mass(c, background), _ink_mass(r, background)
+    if stage == 2:
+        cm *= _ink_mass(c, _PAPER_LAB)
+        rm *= _ink_mass(r, _PAPER_LAB)
+    target, marked = rm > 0.5, cm > 0.5
+    rec, prec, soft = (
+        _soft_subject(c, r, target, marked, cfg)
+        if target.any() and marked.any()
+        else (0.0, 0.0, 0.0)
+    )
+    area = float(rm.sum())
+    match = target | marked
+    parts.update(
+        subject_recall=rec,
+        subject_precision=prec,
+        subject_soft_f1=soft,
+        area_ratio=float(cm.sum()) / area if area else 0.0,
+        subject_lab=float(lab[match].mean()) if match.any() else 0.0,
+        dino_subject=_dino_mask_mean(m.dino, match),
+    )
+    return parts
+
+
+def combine(parts: dict[str, float], stage: int, cfg: ScorerConfig) -> dict[str, Any]:
+    """Apply the normalized geometric weights and the independent penalty."""
+    p = dict(parts)
+    reward = 0.0
+    if not p["white_paper_gate"]:
+        sig = float(
+            np.clip(
+                (p["siglip_cosine"] - cfg.siglip_bias) / (1 - cfg.siglip_bias), 0, 1
+            )
+        )
+        if stage == 3:
+            w = cfg.structure_weight
+            weights = {
+                "lab_global": 0.375 * (1 - w),
+                "dino_global": 0.375 * (1 - w),
+                "siglip": 0.25 * (1 - w),
+                "structure": w,
+            }
+            factor = p["spatial_gate"]
+        else:
+            s = cfg.semantic_stage1 if stage == 1 else cfg.semantic_stage2
+            weights = {
+                "subject_soft_f1": 0.65 * (1 - s),
+                "subject_lab": 0.15 * (1 - s),
+                "dino_subject": 0.20 * (1 - s),
+                "siglip": s,
+            }
+            excess = math.log(
+                max(p["area_ratio"], cfg.area_tolerance) / cfg.area_tolerance
+            )
+            factor = math.exp(-cfg.area_slope * excess**2)
+            p["area_penalty"] = factor
+        p["siglip"] = sig
+        p.update({"weight_" + name: weight for name, weight in weights.items()})
+        reward = factor * math.prod(
+            p[name] ** weight for name, weight in weights.items() if weight
+        )
+    return {
+        "reward": float(np.clip(reward, 0, 1)),
+        "reward_components": p,
+        "scorer_version": cfg.version,
+    }
 
 
 class RoboPaintScorer:
     """Load pinned DINOv2 and SigLIP encoders on the dedicated reward device."""
 
+    config = SCORER_CONFIG
+    scorer_version = config.version
+
     def __init__(
         self,
         device: str = "cuda",
         *,
-        dino_model: str = DINO_MODEL,
-        siglip_model: str = SIGLIP_MODEL,
-        local_files_only: bool = False,
-        config: ScorerConfig | None = None,
+        dino_model: str,
+        siglip_model: str,
     ) -> None:
         import torch
         from transformers import AutoImageProcessor, Dinov2Model, SiglipVisionModel
 
-        self.config = config or ScorerConfig()
-        self.scorer_version = self.config.version
         self._torch = torch
         self._device = torch.device(device)
         self._dtype = torch.float16 if self._device.type == "cuda" else torch.float32
 
-        def model_options(source: str, repo: str, revision: str) -> dict[str, Any]:
-            options: dict[str, Any] = {"local_files_only": local_files_only}
-            if source == repo:
-                options["revision"] = revision
-            return options
-
-        dino_options = model_options(dino_model, DINO_MODEL, DINO_REVISION)
-        siglip_options = model_options(siglip_model, SIGLIP_MODEL, SIGLIP_REVISION)
         self._dino_processor = AutoImageProcessor.from_pretrained(
-            dino_model, use_fast=False, **dino_options
+            dino_model, use_fast=False, local_files_only=True
         )
         self._siglip_processor = AutoImageProcessor.from_pretrained(
-            siglip_model, use_fast=False, **siglip_options
+            siglip_model, use_fast=False, local_files_only=True
         )
-        self._dino = Dinov2Model.from_pretrained(dino_model, **dino_options)
+        self._dino = Dinov2Model.from_pretrained(dino_model, local_files_only=True)
         self._dino = self._dino.to(device=self._device, dtype=self._dtype).eval()
-        self._siglip = SiglipVisionModel.from_pretrained(siglip_model, **siglip_options)
+        self._siglip = SiglipVisionModel.from_pretrained(
+            siglip_model, local_files_only=True
+        )
         self._siglip = self._siglip.to(device=self._device, dtype=self._dtype).eval()
 
     def _image_similarity(self, pair: list[Image.Image]) -> tuple[np.ndarray, float]:
@@ -288,13 +417,8 @@ class RoboPaintScorer:
             raise RuntimeError(
                 f"DINOv2 processor expected {expected_shape}, found {tuple(dino_inputs.shape)}"
             )
-        preparation = self.config.siglip_preprocessing
-        image_mean = tuple(self._siglip_processor.image_mean)
-        siglip_images = [
-            _prepare_siglip(image, preparation, image_mean) for image in pair
-        ]
         siglip_inputs = self._siglip_processor(
-            images=siglip_images, return_tensors="pt", do_resize=preparation == "resize"
+            images=pair, return_tensors="pt", do_resize=True
         ).pixel_values
         expected_siglip = (len(pair), 3, SIGLIP_SIZE[1], SIGLIP_SIZE[0])
         if tuple(siglip_inputs.shape) != expected_siglip:
@@ -331,9 +455,10 @@ class RoboPaintScorer:
         stage: int | None = None,
     ) -> dict[str, Any]:
         """Return a finite reward and its component scores."""
-        return score_measurement(
-            self.measure(canvas, reference, subject_mask, stage=stage), self.config
-        )
+        if stage is None:
+            stage = 2 if subject_mask is not None else 3
+        measurement = self.measure(canvas, reference, subject_mask, stage=stage)
+        return combine(evidence(measurement, stage, self.config), stage, self.config)
 
     def measure(
         self,
@@ -386,82 +511,3 @@ class RoboPaintScorer:
         return ScoreMeasurement(
             marked, canvas_lab, target_lab, subject, dino, siglip_cosine
         )
-
-
-def score_measurement(
-    measurement: ScoreMeasurement, config: ScorerConfig
-) -> dict[str, Any]:
-    """Apply one score configuration to a previously measured image pair."""
-    marked = measurement.non_blank_ratio
-    white_gate = marked < NON_BLANK_THRESHOLD
-    components: dict[str, float] = {
-        "non_blank_ratio": marked,
-        "white_paper_gate": float(white_gate),
-        "lab_global": 0.0,
-        "dino_global": 0.0,
-        "siglip": 0.0,
-        "subject_gate": 0.0,
-    }
-    if white_gate:
-        return {
-            "reward": 0.0,
-            "reward_components": components,
-            "scorer_version": config.version,
-        }
-
-    canvas_lab, target_lab = measurement.canvas_lab, measurement.target_lab
-    dino, similarity = measurement.dino, measurement.siglip_cosine
-    assert (
-        canvas_lab is not None
-        and target_lab is not None
-        and dino is not None
-        and similarity is not None
-    )
-    distance = np.linalg.norm(canvas_lab - target_lab, axis=-1)
-    lab = np.exp(-distance / config.tau_lab)
-    bias = config.siglip_bias
-    siglip = float(np.clip((similarity - bias) / (1 - bias), 0.0, 1.0))
-    lab_global, dino_global = float(np.mean(lab)), float(np.mean(dino))
-    reward = 0.35 * lab_global + 0.35 * dino_global + 0.30 * siglip
-    components.update(
-        lab_global=lab_global, dino_global=dino_global, siglip=siglip, subject_gate=1.0
-    )
-    subject = measurement.subject
-    if subject is not None:
-        foreground = lab_foreground(canvas_lab)
-        candidate = foreground & (subject | (distance > LAB_COLOR_DELTA))
-        recall, precision, soft_f1 = _soft_subject(
-            canvas_lab, target_lab, subject, candidate, config
-        )
-        floor = config.subject_gate_floor
-        gate = floor + (1 - floor) * soft_f1
-        lab_subject = _mean_for_mask(lab, subject)
-        dino_subject = _dino_mask_mean(dino, subject | candidate)
-        lab_background = _mean_for_mask(lab, ~subject, empty=lab_global)
-        reward = gate * (
-            0.38 * lab_subject
-            + 0.35 * dino_subject
-            + 0.17 * siglip
-            + 0.10 * lab_background
-        )
-        components.update(
-            subject_gate=gate,
-            subject_recall=recall,
-            subject_precision=precision,
-            subject_soft_f1=soft_f1,
-            subject_ratio=float(np.mean(subject)),
-            lab_subject=lab_subject,
-            dino_subject=dino_subject,
-            lab_background=lab_background,
-        )
-    if not math.isfinite(reward):
-        raise RoboPaintError(
-            "invalid_reward",
-            "RoboPaint embeddings produced a non-finite score",
-            retryable=False,
-        )
-    return {
-        "reward": float(np.clip(reward, 0.0, 1.0)),
-        "reward_components": components,
-        "scorer_version": config.version,
-    }

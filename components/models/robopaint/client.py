@@ -17,55 +17,11 @@
 from __future__ import annotations
 
 import asyncio
-import math
 from typing import Any
 
 import httpx
 
-from robots.robopaint.contract import RoboPaintError
-
-
-def validate_score_response(payload: Any) -> dict[str, Any]:
-    """Validate finite scoring data without coercing booleans or strings."""
-    if not isinstance(payload, dict):
-        raise RoboPaintError(
-            "scorer_protocol", "Reward response must be an object", retryable=False
-        )
-    raw_reward = payload.get("reward")
-    if (
-        isinstance(raw_reward, bool)
-        or not isinstance(raw_reward, (float, int))
-        or not 0.0 <= raw_reward <= 1.0
-    ):
-        raise RoboPaintError(
-            "scorer_protocol",
-            f"Reward must be a finite number in [0, 1], got {raw_reward!r}",
-            retryable=False,
-        )
-    components = payload.get("reward_components")
-    if not isinstance(components, dict) or any(
-        not isinstance(name, str)
-        or isinstance(value, bool)
-        or not isinstance(value, (float, int))
-        or (isinstance(value, float) and not math.isfinite(value))
-        for name, value in components.items()
-    ):
-        raise RoboPaintError(
-            "scorer_protocol",
-            "Reward components must map names to finite numbers",
-            retryable=False,
-        )
-    result = {"reward": float(raw_reward), "reward_components": components}
-    if "scorer_version" in payload:
-        version = payload["scorer_version"]
-        if not isinstance(version, str) or not version:
-            raise RoboPaintError(
-                "scorer_protocol",
-                "Scorer version must be a nonempty string",
-                retryable=False,
-            )
-        result["scorer_version"] = version
-    return result
+from components.models.robopaint.contract import RoboPaintError, validate_score_response
 
 
 def _parse_score(response: httpx.Response) -> dict[str, Any]:

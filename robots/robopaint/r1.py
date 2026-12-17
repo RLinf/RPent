@@ -31,6 +31,10 @@ import numpy as np
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from scipy.spatial.transform import Rotation
 
+from components.models.robopaint.contract import (
+    CANVAS_SIZE,
+    RoboPaintError,
+)
 from components.tools.r1 import prompts
 from components.tools.r1.actions import ActionBatch, Vector3
 from components.tools.r1.geometry import (
@@ -42,15 +46,10 @@ from components.tools.r1.geometry import (
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from components.tools.r1.units import CENTIMETERS, publish_tool_schema
-from robots.robopaint.canvas import LocalRoboPaintEnv
-from robots.robopaint.contract import (
-    CANVAS_SIZE,
-    MAX_STEPS_PER_ATTEMPT,
-    SUCCESS_THRESHOLD,
-    RoboPaintError,
-)
+from robots.robopaint.canvas import MAX_STEPS_PER_ATTEMPT, LocalRoboPaintEnv
 from rpent.tools import Tool, ToolResult, tool
 
+SUCCESS_THRESHOLD = 0.5
 PAINT_MAX_WAYPOINTS = 32
 BASE_ROTATION = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
 TOOL_ROTATION = grasp_axes(np.array([1.0, -1.0, 0.0]), np.array([-1.0, -1.0, 0.0]))
@@ -451,11 +450,6 @@ def open_episode(
 ) -> Iterator[PaintingToolkit]:
     """Run one private Unity player. Deployment paths and scoring hosts are local."""
     try:
-        seed = int(task.get("seed", 107))
-    except (ValueError, TypeError, OverflowError) as exc:
-        raise ValueError("Expected a RoboPaint seed convertible to an integer") from exc
-
-    try:
         env = LocalRoboPaintEnv(
             task,
             None,
@@ -481,7 +475,7 @@ def open_episode(
             if max_actions_per_call is None
             else min(PAINT_MAX_WAYPOINTS, max_actions_per_call),
             max_episode_steps=env.max_steps_per_attempt,
-            init_state_id=seed,
+            init_state_id=env.seed,
             **options,
         ) as kit,
     ):

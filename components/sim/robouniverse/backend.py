@@ -415,23 +415,35 @@ def _synchronized_depth(
 ) -> dict[str, dict[str, Any]]:
     """Match depth to the actual public RGB, never just a resolution or a timestamp."""
     result = {}
-    for name, image in observation["rgb"].items():
-        path = folder / f"{name}.npz"
-        if not path.is_file():
+    images = observation["rgb"]
+    digests = {
+        name: hashlib.sha256(image.tobytes()).hexdigest()
+        for name, image in images.items()
+    }
+    for path in folder.glob("*.npz"):
+        name = path.stem.partition("-")[0]
+        if name not in digests:
             continue
-        with np.load(path, allow_pickle=False) as packet:
-            if (
-                packet["rgb_digest"].item()
-                != hashlib.sha256(image.tobytes()).hexdigest()
-            ):
+        try:
+            packet = np.load(path, allow_pickle=False)
+        except FileNotFoundError:
+            continue  # Kit detached this product during the scan.
+        with packet:
+            if packet["rgb_digest"].item() != digests[name]:
                 continue
-            h, w = image.shape[:2]
+            h, w = images[name].shape[:2]
             depth = packet["depth"]
             if depth.shape != (h, w):
                 continue
             camera = json.loads(packet["camera"].item())
             k = _resolve_intrinsic_K(calibration.get(name), camera, h, w)
             if k is None:
+                continue
+            if name in result and result[name]["camera_prim_path"] != camera.get(
+                "path", ""
+            ):
+                # Identical RGB from distinct cameras cannot identify a projection.
+                del result[name], digests[name]
                 continue
             result[name] = {
                 "depth_m": depth,
@@ -471,8 +483,9 @@ def _serve(connection: Connection) -> None:
 
         def reset_episode(episode: dict[str, Any]) -> dict[str, Any]:
             nonlocal latest_obs
-            for name in ("external.npz", "wrist.npz", "mounts.json"):
-                (sensor_dir / name).unlink(missing_ok=True)
+            for path in sensor_dir.glob("*.npz"):
+                path.unlink(missing_ok=True)
+            (sensor_dir / "mounts.json").unlink(missing_ok=True)
             current = {
                 **metadata,
                 "seed": _episode_seed(spec, episode),

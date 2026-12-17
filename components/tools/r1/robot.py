@@ -21,18 +21,20 @@ import argparse
 import json
 from collections.abc import Callable
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
-from rpent.tools import ToolResult, tool
 from rpent.utils.config import get_repo_root
 
 if TYPE_CHECKING:
     from components.tools.r1.toolkit import R1Toolkit
+    from rpent.tools import ToolResult
 
 
 def _task_json(value: str) -> dict:
@@ -75,20 +77,35 @@ class _EpisodeOwner:
     """Keep the native scene alive until RPent closes its planner tools."""
 
     def __init__(self, episode):
-        self._stack = ExitStack()
-        self.toolkit = self._stack.enter_context(episode)
-        try:
-            # Local planners receive a text-only first message. Preserve every
-            # opening image, including task references that have no live camera.
-            self.opening = self.toolkit.initial_observation()
-            self.toolkit.add_tool(self.view_initial)
-        except BaseException:
-            self._stack.close()
-            raise
+        from rpent.tools import tool
+        from rpent.tools.common import CommonTools
 
-    @tool(readonly=True)
+        with ExitStack() as stack:
+            self.toolkit = stack.enter_context(episode)
+            self.opening = self.toolkit.initial_observation()
+            self.toolkit.add_tool(tool(readonly=True)(self.view_initial))
+            finish = CommonTools(memory=None).finish
+            # An explicit final grade can advance physics. Serialize it with actions.
+            self.toolkit.add_tool(
+                replace(
+                    finish.with_handler(partial(self._finish, finish)), readonly=False
+                )
+            )
+            self._stack = stack.pop_all()
+
+    def _finish(self, report, status: str, summary: str) -> ToolResult:
+        from rpent.tools import ToolResult
+
+        if self.toolkit.finalize_on_exit and self.toolkit.completion_result() is None:
+            self.toolkit.finalize_episode()
+        if status == "success" and not self.toolkit.solved():
+            return ToolResult(data={"error": "The simulator has not reported success."})
+        return report(status=status, summary=summary)
+
     def view_initial(self) -> ToolResult:
-        """Show the original task images in the order listed in the first message."""
+        """Read the opening images in the order listed in the task."""
+        from rpent.tools import ToolResult
+
         return ToolResult(
             images=list(self.opening.images),
             data={"images": self.opening.data["images"]},
@@ -114,7 +131,14 @@ def _init_runtime(open_episode, args, output_dir, dashboard_events, components=N
 def _prepare_prompt_vars(args, config, runtime_kwargs):
     kit = runtime_kwargs["episode"]
     system, _ = kit.render_prompts(max_parallel_read_calls=1)
-    return {"instructions": system, "task": runtime_kwargs["opening"]}
+    return {
+        "instructions": (
+            "Before the first robot turn, retrieve the opening images with view_initial. "
+            "After the episode ends, call finish to report the simulator verdict. "
+            "If you cannot proceed, use finish to report failure.\n\n" + system
+        ),
+        "task": runtime_kwargs["opening"],
+    }
 
 
 def _system(variables=None):
@@ -125,11 +149,27 @@ def _system(variables=None):
 
 def _user(variables=None):
     task = (variables or {}).get("task", "Complete the current simulator task.")
-    return "Call view_initial to see the initial images.\n" + str(task)
+    return (
+        "Fetch the opening images with view_initial before the first action.\n"
+        + str(task)
+    )
 
 
 def _code_system(variables=None):
     return "Read the initial images with robo.view_initial in a separate cell. Use centimetres for Cartesian targets."
+
+
+def _finalize_run(context: RunFinalizationContext) -> Path:
+    return write_json_atomic(
+        context.output_dir / "result.json",
+        {
+            "robot": context.robot_name,
+            "task": dict(context.task_desc),
+            "environment_success": context.environment_success,
+            "planner_finish": context.finish_result,
+            "agent_error": context.agent_error,
+        },
+    )
 
 
 def episode_spec(name: str, open_episode: Callable) -> RobotSpec:
@@ -141,6 +181,9 @@ def episode_spec(name: str, open_episode: Callable) -> RobotSpec:
         parse_config=partial(_parse_config, name),
         init_runtime=partial(_init_runtime, open_episode),
         prepare_prompt_vars=_prepare_prompt_vars,
+        # The episode contains all task context. Skip the default HF memory sync.
+        prepare_memory=lambda args, config: None,
+        finalize_run=_finalize_run,
         supports_no_am=True,
         open_episode=open_episode,
     )

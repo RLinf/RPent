@@ -434,11 +434,13 @@ def test_no_sam_client_means_no_segmentation_tool():
         kit.close()
 
 
-def test_planner_uses_one_live_episode_and_releases_after_failure(kit, tmp_path):
+def test_planner_uses_one_live_episode_and_records_native_verdict(kit, tmp_path):
     import argparse
+    import json
     from contextlib import contextmanager
 
     from components.tools.r1.robot import episode_spec, get_toolkit
+    from rpent.tools.base import finish_payload
 
     released = []
 
@@ -465,6 +467,10 @@ def test_planner_uses_one_live_episode_and_releases_after_failure(kit, tmp_path)
     )
     args.output_dir = tmp_path
     config = spec.parse_config(args)
+    assert not config.use_memory
+    assert spec.prepare_memory is not None
+    spec.prepare_memory(args, config)
+    assert "finish" not in {t.name for t in kit.list_tools()}
     handles, runtime = spec.init_runtime(args, tmp_path, None, None)
     try:
         prompt = spec.prepare_prompt_vars(args, config, runtime)
@@ -479,6 +485,23 @@ def test_planner_uses_one_live_episode_and_releases_after_failure(kit, tmp_path)
             toolset.execute_tool("view_initial", {}).images
             == toolset.execute_tool("view_env", {}).images
         )
+        finish = {"status": "success", "summary": "lifted"}
+        assert toolset.execute_tool("finish", finish).is_error
+        kit._primitives.success = True
+        result = toolset.execute_tool("finish", finish)
+        assert finish_payload("finish", result.data)["status"] == "success"
+        path = spec.finalize_run(
+            SimpleNamespace(
+                output_dir=tmp_path,
+                robot_name=spec.name,
+                task_desc=config.task_desc,
+                environment_success=toolset.solved(),
+                environment_metrics={},
+                finish_result=result.data,
+                agent_error=None,
+            )
+        )
+        assert json.loads(path.read_text())["environment_success"] is True
         toolset.close()
     finally:
         for handle in handles:

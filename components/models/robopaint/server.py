@@ -28,8 +28,7 @@ from typing import Annotated, Any, Protocol
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
-from robots.robopaint.contract import RoboPaintError
-from robots.robopaint.reward.client import validate_score_response
+from components.models.robopaint.contract import RoboPaintError, validate_score_response
 
 _MAX_PNG_BYTES = 8 * 1024 * 1024
 
@@ -189,15 +188,12 @@ def create_app(
 
 def main() -> None:
     """Load the models once and start the reward HTTP endpoint."""
-    from robots.robopaint.reward.robopaint_config import (
-        SCORER_CONFIG,
-        resolve_production_models,
-    )
-    from robots.robopaint.reward.robopaint_scorer import (
+    from components.models.robopaint.config import (
         DINO_MODEL,
         SIGLIP_MODEL,
+        resolve_production_models,
     )
-    from robots.robopaint.reward.robopaint_v41 import CandidateScorer
+    from components.models.robopaint.scorer import RoboPaintScorer
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
@@ -216,12 +212,10 @@ def main() -> None:
         )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    scorer = CandidateScorer(
+    scorer = RoboPaintScorer(
         device=args.device,
         dino_model=dino_model,
         siglip_model=siglip_model,
-        local_files_only=True,
-        config=SCORER_CONFIG,
     )
 
     cuda_peak_bytes = None

@@ -285,30 +285,13 @@ class ManiSkillScene:
                         np.diag([scale, scale, 1]) @ camera.intrinsic
                     )
             native._custom_sensor_configs = configs
-            self.reset_episode(
-                seed=int(seed),
-                max_episode_steps=self.max_episode_steps,
-                reconfigure=True,
-            )
+            self.reset_episode(seed=int(seed), reconfigure=True)
         except BaseException:
             self.scene.close()
             raise
 
-    def reset_episode(
-        self,
-        *,
-        seed: int,
-        max_episode_steps: int | None = None,
-        reconfigure: bool = False,
-    ) -> None:
-        """Reset this scene to ``seed``; skip full SAPIEN reconfigure on static-asset tasks."""
-        if max_episode_steps is not None:
-            limit = int(max_episode_steps)
-            if limit < 1:
-                raise ValueError("max_episode_steps must be positive")
-            self.max_episode_steps = limit
-            if hasattr(self.scene, "_max_episode_steps"):
-                self.scene._max_episode_steps = limit
+    def reset_episode(self, *, seed: int, reconfigure: bool = False) -> None:
+        """Reset native state without changing the Gym wrapper's step limit."""
         native = self.scene.unwrapped
         # Defer full camera rendering during reset: unhide goal_site first, then
         # let ManiSkillPrimitives inspect sensor declarations without double rendering.
@@ -318,7 +301,8 @@ class ManiSkillScene:
             _, self.info = self.scene.reset(
                 seed=int(seed), options={"reconfigure": reconfigure}
             )
-            if reconfigure:
+            # A task may rebuild sensors on its own schedule, e.g. PegInsertionSide.
+            if self.info["reconfigure"]:
                 _attach_missing_wrist_cameras(
                     native, size=self.image_size, shader_pack=self._shader_pack
                 )

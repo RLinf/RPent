@@ -17,6 +17,7 @@
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -25,18 +26,21 @@ import shutil
 import signal
 import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 import numpy as np
 from PIL import Image
 
-from robots.robopaint.contract import CANVAS_SIZE, MAX_STEPS_PER_ATTEMPT, RoboPaintError
+from components.models.robopaint.contract import CANVAS_SIZE, RoboPaintError
 from rpent.utils.daemon import pick_free_port
 
+MAX_STEPS_PER_ATTEMPT = 96
 _FLANGE_POSE = re.compile(
     r"Actual flange position_m=(\[[^\]]+\]), orientation_xyzw=(\[[^\]]+\])\.?"
 )
@@ -331,7 +335,13 @@ def _export_candidates(
             raw = metadata.read_bytes()
             meta = json.loads(raw)
             saved = meta["saved_utc"]
-            timestamp = re.sub(r"(\.\d{6})\d+(?=Z|[+-])", r"\1", saved)
+            # Unity writes fractional seconds with varying precision. On Python
+            # 3.10 fromisoformat only accepts three or six fractional digits.
+            timestamp = re.sub(
+                r"\.([0-9]+)(?=Z|[+-])",
+                lambda m: "." + m[1][:6].ljust(6, "0"),
+                saved,
+            )
             saved_utc = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
             guid = meta["episode_guid"]
         except (FileNotFoundError, KeyError, TypeError, ValueError):
@@ -454,6 +464,11 @@ class LocalRoboPaintEnv:
                 f"Expected one attempt and 1–{MAX_STEPS_PER_ATTEMPT} native steps, found {limit!r}",
                 retryable=False,
             )
+        self.seed = task.get("seed", 107)
+        if type(self.seed) is not int or self.seed < 0:
+            raise RoboPaintError(
+                "invalid_seed", "Expected a nonnegative integer seed", retryable=False
+            )
         self.max_steps_per_attempt = min(limit, max_episode_steps)
         self.goal = task.get(
             "goal", "Reproduce the provided reference image as closely as possible."
@@ -517,12 +532,25 @@ class LocalRoboPaintEnv:
                 f"Stage {self.stage} does not accept a subject mask",
                 retryable=False,
             )
-        if not isinstance(reward_endpoint, str) or not reward_endpoint.strip():
+        try:
+            endpoint = urlsplit(
+                reward_endpoint if isinstance(reward_endpoint, str) else ""
+            )
+            if (
+                endpoint.scheme not in {"http", "https"}
+                or not endpoint.hostname
+                or endpoint.port == 0
+                or endpoint.query
+                or endpoint.fragment
+                or any(c.isspace() for c in reward_endpoint)
+            ):
+                raise ValueError("Expected an HTTP(S) base URL")
+        except ValueError as exc:
             raise RoboPaintError(
                 "reward_endpoint",
-                "RoboPaint requires a reward endpoint",
+                "RoboPaint requires a reward endpoint with an HTTP(S) base URL",
                 retryable=False,
-            )
+            ) from exc
 
         try:
             player = Path(os.environ["AGENTARK_ENV_PATH"]).resolve(strict=True)
@@ -566,7 +594,7 @@ class LocalRoboPaintEnv:
             )
             obs, info = self.ark.reset(
                 task_name="RobotPainting",
-                group_seed=int(task.get("seed", 107)),
+                group_seed=self.seed,
                 env_id=0,
                 max_attempts=1,
             )
@@ -583,7 +611,12 @@ class LocalRoboPaintEnv:
                 )
             self._consume(obs)
         except BaseException as exc:
-            self.close()
+            try:
+                self.close()
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Failed to clean up Unity after startup error"
+                )
             if isinstance(exc, (KeyboardInterrupt, SystemExit, RoboPaintError)):
                 raise
             raise RoboPaintError(
@@ -735,7 +768,7 @@ class LocalRoboPaintEnv:
         if self.artifacts is not None:
             (self.artifacts / "canvas.png").write_bytes(canvas)
             (self.artifacts / "artwork-metadata.json").write_bytes(metadata)
-        from robots.robopaint.reward.client import score_canvas
+        from components.models.robopaint.client import score_canvas
 
         result = score_canvas(
             self.reward_endpoint,
@@ -777,24 +810,32 @@ class LocalRoboPaintEnv:
 
     def _close_player(self) -> None:
         ark, self.ark = self.ark, None
-        sessions = _player_sessions(self.directory)
-        handles = _player_process_handles(sessions)
-        try:
-            if ark is not None:
-                ark.close()
-        finally:
-            _reap_player_processes(handles)
-        surviving = _player_process_handles(sessions | _player_sessions(self.directory))
-        if surviving:
-            _reap_player_processes(surviving)
+        with ExitStack() as cleanup:
+            try:
+                sessions = _player_sessions(self.directory)
+                cleanup.callback(self._reap_children, sessions)
+                cleanup.callback(
+                    _reap_player_processes, _player_process_handles(sessions)
+                )
+            finally:
+                if ark is not None:
+                    ark.close()
+
+    def _reap_children(self, sessions: set[_ProcessIdentity]) -> None:
+        # Children can start while the player is quitting, even on a failed close.
+        _reap_player_processes(
+            _player_process_handles(sessions | _player_sessions(self.directory))
+        )
         (self.directory / "active_unity.json").unlink(missing_ok=True)
 
     def close(self) -> None:
         """Release Unity and its private directory without validating or scoring a canvas."""
         if not self.directory.exists():
             return
-        self._close_player()
-        player_log = self.directory / "player.log"
-        if self.artifacts is not None and player_log.is_file():
-            shutil.copyfile(player_log, self.artifacts / "player.log")
-        shutil.rmtree(self.directory)
+        try:
+            self._close_player()
+            player_log = self.directory / "player.log"
+            if self.artifacts is not None and player_log.is_file():
+                shutil.copyfile(player_log, self.artifacts / "player.log")
+        finally:
+            shutil.rmtree(self.directory)

@@ -93,31 +93,70 @@ RoboDojo、RoboLab 和 RoboUniverse 需要 Isaac Sim。阅读并接受 NVIDIA Om
       source .venv-maniskill/bin/activate
       rpent-r1 serve --robot maniskill --port 8100
 
-.. dropdown:: 配置 RoboPaint 参考图和评分服务
+   SO-100 只有五个运动轴。移动工具返回 ``reached`` 表示末端位置已到达目标，姿态可能仍有偏差。
 
-   在 Linux 上用 Python 3.10 安装 ``robot-robopaint``。将 ``AGENTARK_ENV_PATH`` 指向 Unity 可执行文件，``ROBOPAINT_DATASET_ROOT`` 指向数据集根目录。
+.. dropdown:: 启动 RoboPaint 评分和仿真服务
 
-   另开终端，在已安装 RPent、``python-multipart``、PyTorch 和 Transformers 的环境中启动评分服务。首次启动需要下载 DINOv2 和 SigLIP 权重。
+   准备 Linux 版 Unity 程序和 RoboPaint 数据集。在同一台机器上使用两个独立的 Python 环境。先启动评分服务，默认使用第一张可见的 GPU。首次启动时服务会下载并校验 DINOv2 和 SigLIP 权重。
 
    .. code-block:: bash
 
-      python -m robots.robopaint.reward.server --port 8101
+      ./rpent-install.sh install model-robopaint --venv .venv-score --python 3.12
+      .venv-score/bin/python -m components.models.robopaint.server --port 8101
 
-   在同一台机器的仿真环境中设置 ``ROBOPAINT_REWARD_ENDPOINT=http://127.0.0.1:8101``，再启动 ``rpent-r1 serve --robot robopaint --port 8100``。
+   在另一个终端运行 ``curl -fsS http://127.0.0.1:8101/health``，确认 ``ok`` 为 ``true``。将环境变量 ``AGENTARK_ENV_PATH`` 设为 Unity 可执行文件的路径，``ROBOPAINT_DATASET_ROOT`` 设为数据集根目录。按 ML-Agents 的版本要求，用 Python 3.10.12 启动仿真服务。
 
-   从数据集记录中复制版本 ``dataset_version``、1024 × 725 像素 PNG 参考图的相对路径 ``reference_image`` 和校验值 ``reference_sha256`` 到 ``task``。第二阶段还需提供 ``subject_mask`` 和 ``subject_mask_sha256``。每次会话只能作画一次，最多 96 步。训练程序可在提交后读取评分。
+   .. code-block:: bash
+
+      ./rpent-install.sh install robot-robopaint --venv .venv-paint --python 3.10.12
+      export ROBOPAINT_REWARD_ENDPOINT=http://127.0.0.1:8101
+      .venv-paint/bin/rpent-r1 serve --robot robopaint --port 8100
+
+   训练程序打开会话时传入以下 ``task``。将示例版本和路径换成数据集中的实际值。参考图为 1024 × 725 像素的 PNG，路径相对于数据集根目录。
+
+   .. code-block:: python
+
+      import hashlib
+      import os
+      from pathlib import Path
+
+      root = Path(os.environ["ROBOPAINT_DATASET_ROOT"])
+      image = "stage1/example.png"
+      task = {
+          "dataset_version": "example-v1",
+          "reference_image": image,
+          "reference_sha256": hashlib.sha256((root / image).read_bytes()).hexdigest(),
+      }
+
+   第二阶段还要提供主体掩码路径 ``subject_mask`` 和校验值 ``subject_mask_sha256``。每个会话只能画一次，最多 96 步。提交画作后，训练程序可以读取评分。
 
 .. dropdown:: 指定 RoboUniverse 任务和仿真环境
 
-   安装 ``robot-robouniverse``。在启动服务前设置以下变量。
+   先在启动服务的终端设置以下环境变量。
 
    - ``ROBOUNIVERSE_DATA_ROOT`` 指向任务数据目录。
    - ``ROBOUNIVERSE_RLINF_ROOT`` 指向 RLinf 仓库根目录。请确认仓库包含 `任务加载器 <https://github.com/QuanluZhang/RLinf/tree/2cda145f96af6bc8346835cbb2437ab2e8146b1c/rlinf/envs/sim/robouniverse>`_ 中的 ``catalog.py`` 和 ``materializer.py``。
    - ``ROBOUNIVERSE_SIM_PYTHON`` 指向 Isaac Sim 5.1 的 Python 解释器。
 
+   .. code-block:: bash
+
+      ./rpent-install.sh install robot-robouniverse --venv .venv-universe
+      .venv-universe/bin/rpent-r1 serve --robot robouniverse --port 8100
+
    把表中的 ``CASE_ID`` 替换为已发布的任务编号，并选择该任务支持的种子。默认有标定时使用笛卡尔坐标控制，否则使用关节控制。需要指定控制方式时，在 ``task`` 中将 ``control_space`` 设为 ``cartesian`` 或 ``joints``。
 
    连续运行同一任务时，可在 ``task`` 中设置 ``"reuse_runtime": true`` 复用仿真进程。达到步数上限时会自动判定结果。训练程序再次请求判定时，只会读到已有结果。
+
+.. dropdown:: 用本地规划器试跑一个任务
+
+   ManiSkill、RoboPaint 和 RoboUniverse 也支持直接运行 ``rpent``。按 :doc:`规划器配置 <configure_planner>` 准备 API 凭据，将 ``MODEL`` 设为带服务商前缀的模型名。在没有启动仿真服务的情况下，用上面的 ManiSkill 环境运行示例。
+
+   .. code-block:: bash
+
+      .venv-maniskill/bin/rpent --robot maniskill --planner api --model "$MODEL" \
+        --r1-task '{"task_name": "PickCube-v1", "seed": 0}'
+
+   规划器会读取开局图像并在结束时报告结果。要确认仿真器是否判定任务成功，请查看运行目录中 ``result.json`` 的 ``environment_success``。
 
 .. dropdown:: 在训练中模拟深度误差
 

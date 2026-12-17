@@ -488,7 +488,13 @@ def test_cartesian_gripper_holds_other_joints_at_the_native_limit(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "task", [{"case": "../other"}, {"case": "fixture", "seed": -1}]
+    "task",
+    [
+        {"case": "../other"},
+        {"case": "fixture", "seed": -1},
+        {"case": "fixture", "robot": "other"},
+        {"case": "fixture", "robot": []},
+    ],
 )
 def test_invalid_task_preserves_the_warm_interpreter(task):
     env = FakeRoboUniverse()
@@ -796,17 +802,30 @@ def test_depth_same_size_needs_exact_rgb_match(tmp_path):
 
     rgb = np.full((4, 8, 3), 100, np.uint8)
     np.savez(
-        tmp_path / "external.npz",
+        tmp_path / "external-main.npz",
         rgb_digest=hashlib.sha256(rgb.tobytes()).hexdigest(),
         depth=np.ones((4, 8)),
         camera=json.dumps({"focal": 1.0, "ha": 1.0, "path": "/World/External"}),
         camera_to_world=np.eye(4),
+    )
+    np.savez(
+        tmp_path / "external-viewer.npz",
+        rgb_digest=hashlib.sha256(np.zeros_like(rgb).tobytes()).hexdigest(),
     )
     obs = {"rgb": {"external": rgb, "wrist": rgb}}
     pair = _synchronized_depth(obs, {}, tmp_path)
     assert pair.keys() == {"external"}
     assert pair["external"]["camera_prim_path"] == "/World/External"
     assert pair["external"]["intrinsic_K"][0] == [8.0, 0.0, 4.0]
+    # Matching bytes from two different camera poses do not identify the depth.
+    np.savez(
+        tmp_path / "external-viewer.npz",
+        rgb_digest=hashlib.sha256(rgb.tobytes()).hexdigest(),
+        depth=np.ones((4, 8)),
+        camera=json.dumps({"focal": 1.0, "ha": 1.0, "path": "/World/Viewer"}),
+        camera_to_world=np.diag([1, -1, -1, 1]),
+    )
+    assert _synchronized_depth(obs, {}, tmp_path) == {}
     rgb[0, 1, 0] += 1
     assert _synchronized_depth(obs, {}, tmp_path) == {}
 

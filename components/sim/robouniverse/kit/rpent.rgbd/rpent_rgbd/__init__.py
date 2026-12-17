@@ -34,10 +34,14 @@ from .calibration import _classify_camera_role_name, pose, robot_mounts
 
 
 class _Camera:
-    def __init__(self, product, path):
+    def __init__(self, product, path, folder):
         self.product = product
         self.path = path
         self.role = _classify_camera_role_name(path)
+        # A viewer and a task camera may both look external. Keep the latest
+        # frame per product so the backend can match the actual task RGB.
+        key = hashlib.sha256(product.encode()).hexdigest()
+        self.target = folder / f"{self.role}-{key}.npz"
         self.rgb = rep.AnnotatorRegistry.get_annotator("rgb")
         self.depth = rep.AnnotatorRegistry.get_annotator("distance_to_image_plane")
         self.rgb.attach([product])
@@ -48,10 +52,11 @@ class _Camera:
             raise
 
     def close(self):
+        self.target.unlink(missing_ok=True)
         self.depth.detach([self.product])
         self.rgb.detach([self.product])
 
-    def publish(self, stage, folder):
+    def publish(self, stage):
         image = np.asarray(self.rgb.get_data())
         if (
             image.ndim != 3
@@ -65,7 +70,7 @@ class _Camera:
         if depth.shape != rgb.shape[:2]:
             return False
         digest = hashlib.sha256(rgb.tobytes()).hexdigest()
-        target = folder / f"{self.role}.npz"
+        target = self.target
         camera = UsdGeom.Camera.Get(stage, self.path)
         xyz, quat = pose(camera.GetPrim(), UsdGeom.GetStageMetersPerUnit(stage))
         matrix = np.eye(4)
@@ -135,7 +140,7 @@ class EpisodeSensors(omni.ext.IExt):
                 self.cameras.pop(product).close()
         for product, path in found.items():
             if product not in self.cameras:
-                self.cameras[product] = _Camera(product, path)
+                self.cameras[product] = _Camera(product, path, self.folder)
 
     def _update(self, _event):
         try:
@@ -147,11 +152,7 @@ class EpisodeSensors(omni.ext.IExt):
                 self._detach()
                 self.stage_id = context.get_stage_id()
             self._sync_products(stage)
-            ready = {
-                cam.role
-                for cam in self.cameras.values()
-                if cam.publish(stage, self.folder)
-            }
+            ready = {cam.role for cam in self.cameras.values() if cam.publish(stage)}
             target = self.folder / "mounts.json"
             if ready == {"external", "wrist"} and not target.exists():
                 arms = robot_mounts(stage, self.robot)

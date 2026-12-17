@@ -278,7 +278,7 @@ class ManiSkillArm(CartesianServoMixin):
         return self.episode.ended
 
     def _ended_reason(self):
-        return "terminated" if self.episode.terminated else "truncated"
+        return self.episode._ended_reason()
 
     def _hold_command(self):
         command = np.zeros(self.agent.single_action_space.shape, dtype=np.float32)
@@ -599,6 +599,9 @@ class ManiSkillPrimitives(RecordedPerception):
     def ended(self) -> bool:
         return self.terminated or self.truncated
 
+    def _ended_reason(self) -> str:
+        return "terminated" if self.terminated else "truncated"
+
     def native_success(self) -> bool:
         success = self._info.get("success")
         if success is None:
@@ -797,12 +800,12 @@ def open_episode(
         )
 
     def reset(scene):
-        scene.reset_episode(seed=seed, max_episode_steps=max_episode_steps)
+        scene.reset_episode(seed=seed)
 
     if name in DYNAMIC_ASSET_TASKS and cache is not None:
         cache.close()
         cache = None
-    key = (name, render_quality)
+    key = (name, render_quality, max_episode_steps)
     with (
         cache.use(key, create, reset=reset)
         if cache is not None

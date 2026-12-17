@@ -33,11 +33,11 @@ import yaml
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
+from components.models.robopaint.contract import CANVAS_SIZE, PAPER_RGB, RoboPaintError
 from components.tools.r1.geometry import display_shape, encode_png
 from components.tools.r1.units import CENTIMETERS
 from robots.robopaint import canvas as robopaint
 from robots.robopaint.canvas import LocalRoboPaintEnv
-from robots.robopaint.contract import CANVAS_SIZE, PAPER_RGB, RoboPaintError
 from robots.robopaint.r1 import (
     TABLE_HEIGHT_ABOVE_BASE_M,
     PaintPrimitives,
@@ -194,7 +194,7 @@ def flight(monkeypatch, tmp_path):
 
     monkeypatch.setitem(
         sys.modules,
-        "robots.robopaint.reward.client",
+        "components.models.robopaint.client",
         SimpleNamespace(score_canvas=score_canvas),
     )
     scratch = tmp_path / "worker"
@@ -440,9 +440,66 @@ def test_close_releases_without_validating_or_scoring_possible_quit_artwork(flig
     assert not (flight.output / "native/canvas.png").exists()
 
 
-def test_open_requires_a_reward_endpoint(flight):
+def test_bad_ownership_record_still_closes_ark(flight):
+    env = flight.open(flight.task)
+    ark = env.ark
+    (env.directory / "active_unity.json").write_text("invalid")
+    with pytest.raises(ValueError):
+        env.close()
+    assert ark.close_count == 1
+    assert not env.directory.exists()
+
+
+@pytest.mark.parametrize("failure", ["player", "copy"])
+def test_close_still_reaps_and_removes_scratch_after_failure(
+    flight, monkeypatch, failure
+):
+    env = flight.open(flight.task)
+    scans = []
+    monkeypatch.setattr(
+        robopaint,
+        "_player_process_handles",
+        lambda sessions: scans.append(sessions) or [],
+    )
+
+    def fail(*args):
+        raise OSError(failure)
+
+    if failure == "player":
+        monkeypatch.setattr(env.ark, "close", fail)
+    else:
+        (env.directory / "player.log").write_text("player output")
+        monkeypatch.setattr(robopaint.shutil, "copyfile", fail)
+    with pytest.raises(OSError, match=failure):
+        env.close()
+    assert not env.directory.exists()
+    assert len(scans) == 2
+    env.close()
+    assert flight.scores == []
+
+
+@pytest.mark.parametrize("seed", [True, -1, 1.5, "12", []])
+def test_invalid_seed_does_not_launch_unity(flight, seed):
+    with pytest.raises(RoboPaintError, match="seed") as exc:
+        flight.open(dict(flight.task, seed=seed))
+    assert exc.value.retryable is False
+    assert flight.sessions == []
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "",
+        "no-host",
+        "ftp://abc",
+        "http://",
+        "http://localhost:70000",
+        "https://bad domain/",
+    ],
+)
+def test_open_requires_a_reward_endpoint(flight, endpoint):
     with pytest.raises(RoboPaintError, match="requires a reward endpoint") as exc:
-        flight.open(flight.task, reward_endpoint="")
+        flight.open(flight.task, reward_endpoint=endpoint)
     assert exc.value.retryable is False
     assert flight.sessions == []
 
@@ -464,6 +521,15 @@ def test_unrecorded_actions_leave_no_rpent_step_logs_or_fsync(flight, monkeypatc
         assert not flight.output.exists()
     finally:
         env.close()
+
+
+@pytest.mark.parametrize("fraction", ["1", "12", "1234", "12345", "1234567"])
+def test_unity_export_accepts_fractional_utc_timestamps(tmp_path, fraction):
+    _export(tmp_path, saved_utc="2026-01-01T01:00:00." + fraction + "Z")
+    earliest = datetime(2026, 1, 1, 1, tzinfo=timezone.utc)
+    assert robopaint._export_candidates(
+        tmp_path, robopaint._ExportReason.EXPLICIT_SUBMIT, 1, earliest
+    )
 
 
 def test_export_waits_for_the_original_physical_canvas(tmp_path, monkeypatch):
@@ -518,7 +584,7 @@ def test_score_and_success_kept_separate_from_step_limit(
 
     monkeypatch.setitem(
         sys.modules,
-        "robots.robopaint.reward.client",
+        "components.models.robopaint.client",
         SimpleNamespace(score_canvas=score_canvas),
     )
     env = flight.open(flight.task, reward_endpoint="http://localhost:5000")
@@ -555,7 +621,7 @@ def test_bad_native_terminal_reward_latches_deterministic_error(
 
     monkeypatch.setitem(
         sys.modules,
-        "robots.robopaint.reward.client",
+        "components.models.robopaint.client",
         SimpleNamespace(score_canvas=score_canvas),
     )
     env = flight.open(flight.task, reward_endpoint="http://localhost:5000")
@@ -655,7 +721,7 @@ def test_reject_terminal_artwork_corruption(tmp_path, monkeypatch, invalid):
 def test_contact_stall_still_allows_scored_submission(flight, monkeypatch):
     monkeypatch.setitem(
         sys.modules,
-        "robots.robopaint.reward.client",
+        "components.models.robopaint.client",
         SimpleNamespace(
             score_canvas=lambda *args, **kwargs: {
                 "reward": 0.8,
