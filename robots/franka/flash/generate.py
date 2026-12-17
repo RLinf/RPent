@@ -30,6 +30,7 @@ from typing import Any
 
 from robots.franka.flash.common import (
     ACTIONS,
+    FRANKA_PROJECTION,
     RecordedState,
     checked_result,
     fingerprint,
@@ -127,6 +128,8 @@ def generate(
                     offset_xyz=(after[:3] - point).tolist(),
                     reference_xyz=point.tolist(),
                 )
+                if robot == "franka":
+                    entry["projection"] = FRANKA_PROJECTION
             else:
                 entry.update(
                     rotation_mode=annotation["rotation_mode"],
@@ -135,7 +138,7 @@ def generate(
                 )
         plan.append(entry)
     card = {
-        "version": 1,
+        "version": 2 if robot == "franka" else 1,
         "robot": robot,
         "task": task,
         "human_verdict": human_verdict,

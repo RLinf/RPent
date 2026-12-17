@@ -28,14 +28,23 @@ from robots.franka.runtime_config import (
     get_perception_calibration_mapping,
     get_robot_config_path,
 )
+from robots.franka.tools import resolve_gripper_open
 
+# Each offset records the projection used to generate its reference point.
+FRANKA_PROJECTION = "foreground_rgbd"
 VLA_ACTIONS = {
     "vla_grasp",
     "vla_right_grasp",
     "vla_handoff",
     "vla_left_place",
 }
-ACTIONS = {"move_delta", "rotate_delta", "open_gripper", "close_gripper"} | VLA_ACTIONS
+ACTIONS = {
+    "move_delta",
+    "rotate_delta",
+    "open_gripper",
+    "close_gripper",
+    "set_gripper",
+} | VLA_ACTIONS
 
 
 def vector(value: Any, length: int = 3) -> np.ndarray:
@@ -207,6 +216,7 @@ def checked_result(result: Any) -> None:
                 "terminated",
                 "truncated",
                 "motion_refused",
+                "aborted",
                 "interrupted",
                 "state_capture_error",
             )
@@ -218,7 +228,7 @@ def checked_result(result: Any) -> None:
 
 
 def validate_card(card: dict) -> dict:
-    """Validate a reviewed v1 plan before generation or execution."""
+    """Check projection compatibility and return a plan with canonical gripper actions."""
     if not isinstance(card, dict):
         raise ValueError("Flash plan must be a JSON object")
     if not isinstance(card.get("task"), str) or not isinstance(
@@ -227,12 +237,14 @@ def validate_card(card: dict) -> dict:
         raise ValueError(
             "Flash plan requires a task identifier and configuration fingerprint"
         )
-    if card.get("version") != 1 or card.get("robot") not in {"franka", "dual_franka"}:
+    robot, version = card.get("robot"), card.get("version")
+    if (robot, version) not in {("franka", 1), ("franka", 2), ("dual_franka", 1)}:
         raise ValueError("unsupported Franka Flash plan")
     if card.get("human_verdict") != "success":
         raise ValueError("card requires a human-confirmed successful source")
     if not isinstance(card.get("plan"), list) or not card["plan"]:
         raise ValueError("empty Flash plan")
+    plan = []
     previous = 0
     for entry in card["plan"]:
         step = entry["source_step"]
@@ -242,33 +254,53 @@ def validate_card(card: dict) -> dict:
         action, args = entry["action"], entry["arguments"]
         if action not in ACTIONS:
             raise ValueError(f"unsupported action: {action}")
-        if action in VLA_ACTIONS and (
-            (card["robot"] == "franka") != (action == "vla_grasp")
-        ):
+        if action == "set_gripper" and robot != "franka":
+            raise ValueError("set_gripper belongs to single Franka")
+        if action in VLA_ACTIONS and ((robot == "franka") != (action == "vla_grasp")):
             raise ValueError("VLA primitive does not belong to the requested robot")
         allowed = {
             "move_delta": {"delta_xyz"},
             "rotate_delta": {"delta_rpy"},
             "open_gripper": set(),
             "close_gripper": set(),
+            "set_gripper": {"open", "mode"},
             "vla_grasp": {"prompt", "max_chunks"},
             "vla_right_grasp": {"prompt", "max_chunks"},
             "vla_handoff": {"prompt", "max_chunks"},
             "vla_left_place": {"prompt", "max_chunks"},
         }[action]
-        if card["robot"] == "dual_franka" and action not in VLA_ACTIONS:
+        if robot == "dual_franka" and action not in VLA_ACTIONS:
             allowed = allowed | {"arm"}
             if args.get("arm") not in {"left", "right"}:
                 raise ValueError("missing left/right arm")
         if set(args) - allowed:
             raise ValueError(f"unsupported arguments for {action}")
+        if robot == "franka" and action in {
+            "open_gripper",
+            "close_gripper",
+            "set_gripper",
+        }:
+            opened = (
+                resolve_gripper_open(**args)
+                if action == "set_gripper"
+                else action == "open_gripper"
+            )
+            entry = {**entry, "action": "set_gripper", "arguments": {"open": opened}}
         if action == "move_delta":
+            if robot == "franka" and (
+                version == 1 or entry.get("projection") != FRANKA_PROJECTION
+            ):
+                raise ValueError(
+                    "single-Franka move_delta has a legacy or unknown projection. "
+                    "Please regenerate from the source recording and review the v2 plan "
+                    "before replay."
+                )
             vector(args["delta_xyz"])
             vector(entry["offset_xyz"])
             anchor = entry["anchor"]
             cameras = (
                 {"wrist", "third_person"}
-                if card["robot"] == "franka"
+                if robot == "franka"
                 else {"base", "d455", "left_wrist", "right_wrist"}
             )
             if (
@@ -297,4 +329,5 @@ def validate_card(card: dict) -> dict:
                 or not 1 <= args.get("max_chunks", 4) <= 20
             ):
                 raise ValueError("invalid VLA intent")
-    return card
+        plan.append(entry)
+    return {**card, "plan": plan}
