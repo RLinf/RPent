@@ -22,6 +22,15 @@ from contextlib import contextmanager
 from typing import Any, Protocol, TypeVar
 
 
+@contextmanager
+def scene_calibration(robot: str) -> Iterator[None]:
+    """Report invalid simulator measurements as server errors."""
+    try:
+        yield
+    except (ValueError, KeyError) as exc:
+        raise RuntimeError(f"{robot} calibration failed: {exc}") from exc
+
+
 def check_step_limit(max_episode_steps: int) -> None:
     """Check direct Python calls before starting a native simulator."""
     if type(max_episode_steps) is not int or max_episode_steps < 1:

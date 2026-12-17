@@ -37,7 +37,7 @@ from components.tools.r1.servo import (
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robocasa.env_client import RoboCasaEnvClient
-from rpent.r1.scene import check_step_limit
+from rpent.r1.scene import check_step_limit, scene_calibration
 from rpent.tools import ToolResult, tool
 from rpent.utils.rpc import LocalRpcClient
 
@@ -105,7 +105,8 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
         self.control = control
         self._open_gap = control.max_gap
         self._hold_opening = self._opening()
-        self._refresh_coordinates()
+        with scene_calibration("RoboCasa"):
+            self._refresh_coordinates()
 
     def native_success(self) -> bool:
         self._success |= bool(self.env.check_success())

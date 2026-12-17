@@ -290,6 +290,18 @@ def test_episode_uses_existing_facade_and_releases_after_exception(monkeypatch):
     env.env.close.assert_called_once_with()
 
 
+def test_bad_mount_after_reset_is_a_simulator_error(monkeypatch):
+    env = _environment()
+    env.reset.return_value[0]["control_state"][0]["coordinate_calibration"].pop(
+        "base_xyz"
+    )
+    monkeypatch.setattr(env_server, "make_env", lambda *a, **kw: env)
+    monkeypatch.setenv("LIBERO_TYPE", "standard")
+    with pytest.raises(RuntimeError, match="calibration"), open_episode({"task": 0}):
+        pytest.fail("invalid mount reached the agent")
+    env.env.close.assert_called_once_with()
+
+
 def test_pose_servo_skips_a_reached_target_and_stops_if_blocked(monkeypatch):
     env = _environment()
     no = np.array([False])

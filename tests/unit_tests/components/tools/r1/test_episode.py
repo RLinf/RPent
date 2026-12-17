@@ -162,6 +162,34 @@ def test_bind_episode_drops_only_uncertain_scenes(tmp_path):
     cache.close()
 
 
+@pytest.mark.parametrize("camera", ["wrist", "all"])
+def test_camera_disconnect_discards_the_session(kit, camera):
+    from contextlib import nullcontext
+
+    from fastapi import HTTPException
+
+    from rpent.r1.server import EpisodeService, ExecuteRequest, OpenRequest
+
+    service = EpisodeService(
+        "test", lambda *a, **kw: nullcontext(kit), timeout_s=30, options={}
+    )
+    try:
+        service.open(OpenRequest(task={}), False, "session")
+        arm = kit._primitives
+        kit.execute_tool("execute_actions", {"actions": [GRIP], "observe": "none"})
+        arm.capture = Mock(side_effect=RuntimeError("lost camera"))
+        assert kit.execute_tool("view_env", {"camera": "absent"}).is_error
+        assert kit.infrastructure_error is None
+        req = ExecuteRequest(name="view_env", arguments={"camera": camera})
+        with pytest.raises(HTTPException) as error:
+            service.execute("session", req, False)
+        assert error.value.status_code == 503
+        assert not kit.infrastructure_error["execution_uncertain"]
+        assert service.health()["active_sessions"] == 0
+    finally:
+        service.close()
+
+
 def test_session_saves_dashboard_views_and_keeps_masks_in_memory(tmp_path, monkeypatch):
     from components.models.sam3.client import Sam3Result
 

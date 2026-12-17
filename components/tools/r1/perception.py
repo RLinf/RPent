@@ -32,6 +32,7 @@ from components.tools.r1.actions import ActionBatch
 from components.tools.r1.geometry import encode_png
 from rpent.r1.sim2real import perturb_geometry
 from rpent.tools import ToolResult, tool
+from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.projection import (
     back_project_pixels,
     map_box,
@@ -333,12 +334,25 @@ class RecordedPerception:
             world=None if is_depth else geo,
         )
 
-    def _capture_views(self, state: dict[str, Any]) -> dict[str, CameraCapture]:
-        rendered = self.capture_all()
-        return {
-            name: self._build_capture(name, *rendered[name], state)
-            for name in self.cameras
-        }
+    def _capture_views(
+        self, state: dict[str, Any], camera: str | None = None
+    ) -> dict[str, CameraCapture]:
+        # Callers have already validated the requested camera and step.
+        try:
+            if camera is not None:
+                frame = self._build_capture(camera, *self.capture(camera), state)
+                return {camera: frame}
+            rendered = self.capture_all()
+            return {
+                name: self._build_capture(name, *rendered[name], state)
+                for name in self.cameras
+            }
+        except ToolCancelled:
+            raise
+        except Exception as error:
+            if self.infrastructure_error is None:
+                self._record_infrastructure_error(error, execution_uncertain=False)
+            raise
 
     def record_observation(
         self,
@@ -446,9 +460,7 @@ class RecordedPerception:
                 raise ValueError(
                     f"No RGB-D capture at step {step}. Use view_env on the current step."
                 )
-            snapshot.cameras[camera] = self._build_capture(
-                camera, *self.capture(camera), snapshot.state
-            )
+            snapshot.cameras.update(self._capture_views(snapshot.state, camera))
         return snapshot.cameras[camera]
 
     def _query_view(

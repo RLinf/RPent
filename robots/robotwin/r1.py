@@ -44,6 +44,7 @@ from rpent.r1.scene import (
     SceneCache,
     check_step_limit,
     resolve_render_quality,
+    scene_calibration,
 )
 from rpent.tools import ToolResult
 from rpent.utils.projection import valid_depth
@@ -172,12 +173,10 @@ class RoboTwinPrimitives(RecordedPerception):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        try:
+        with scene_calibration("RoboTwin"):
             self.frame = RobotwinFrame.from_calibration(
                 self.env.coordinate_calibration()
             )
-        except (ValueError, KeyError) as exc:
-            raise RuntimeError(f"RoboTwin calibration failed: {exc}") from exc
         self.coordinates = self.frame.coordinates
 
     @property
@@ -386,7 +385,7 @@ def open_episode(
     render_quality = resolve_render_quality(render_quality)
     assets = assets_path or os.environ.get("ROBOTWIN_ASSETS_PATH")
     if not assets:
-        raise ValueError("Set ROBOTWIN_ASSETS_PATH on the simulator host")
+        raise RuntimeError("Set ROBOTWIN_ASSETS_PATH on the simulator host")
     assets = os.path.expanduser(assets)
     # RoboTwin instantiates the class with the same name as the task module.
     module = f"robotwin.envs.{name}"

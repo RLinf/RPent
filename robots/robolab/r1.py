@@ -41,7 +41,12 @@ from components.tools.r1.servo import (
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robolab.absolute_ik import CAMERAS, RoboLabEpisodeRuntime
-from rpent.r1.scene import SceneCache, check_step_limit, resolve_render_quality
+from rpent.r1.scene import (
+    SceneCache,
+    check_step_limit,
+    resolve_render_quality,
+    scene_calibration,
+)
 from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
 
@@ -75,12 +80,13 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
             segment_min_score=self._config.segment_min_score,
             **kwargs,
         )
-        calibration = self.env.coordinate_calibration()
-        self.coordinates = Coordinates.from_control(calibration)
-        self.tool_rotation = grasp_axes(
-            calibration["left_to_right_in_flange"],
-            calibration["flange_to_tcp_in_flange"],
-        )
+        with scene_calibration("RoboLab"):
+            calibration = self.env.coordinate_calibration()
+            self.coordinates = Coordinates.from_control(calibration)
+            self.tool_rotation = grasp_axes(
+                calibration["left_to_right_in_flange"],
+                calibration["flange_to_tcp_in_flange"],
+            )
         self._progress_score: float = 0.0
         self._accept_motion(self.env.get_motion_state())
         self._opening_target = float(self._motion["opening"] >= 0.5)
@@ -415,6 +421,7 @@ def open_episode(
 
     # A rejected task has not opened a new scene. Keep the previous one.
     opened = False
+    ready = False
 
     def discard(runtime):
         if opened:
@@ -443,9 +450,10 @@ def open_episode(
                 cache=cache,
                 **options,
             ) as toolkit:
+                ready = True
                 yield toolkit
         except BaseException as exc:
-            if cache is not None and not opened and not isinstance(exc, ValueError):
+            if cache is not None and not ready and not isinstance(exc, ValueError):
                 cache.healthy = False
             raise
         finally:
