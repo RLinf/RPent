@@ -219,8 +219,9 @@ class EpisodeService:
         except BaseException as exc:
             # Before entry, the scene context already owns cleanup. An invalid
             # request that never entered it must leave a warm scene alone.
-            self._release(discard=self._toolkit is not None)
-            if isinstance(exc, (ValueError, KeyError)):
+            entered = self._toolkit is not None
+            self._release(discard=entered)
+            if not entered and isinstance(exc, (ValueError, KeyError)):
                 raise HTTPException(422, str(exc)) from exc
             raise
         self._finalized = False

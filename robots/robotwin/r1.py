@@ -44,7 +44,6 @@ from rpent.r1.scene import (
     SceneCache,
     check_step_limit,
     resolve_render_quality,
-    scene_calibration,
 )
 from rpent.tools import ToolResult
 from rpent.utils.projection import valid_depth
@@ -173,10 +172,7 @@ class RoboTwinPrimitives(RecordedPerception):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        with scene_calibration("RoboTwin"):
-            self.frame = RobotwinFrame.from_calibration(
-                self.env.coordinate_calibration()
-            )
+        self.frame = RobotwinFrame.from_calibration(self.env.coordinate_calibration())
         self.coordinates = self.frame.coordinates
 
     @property

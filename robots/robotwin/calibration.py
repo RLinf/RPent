@@ -106,7 +106,7 @@ def _collision_vertices(body: Any) -> np.ndarray:
 
         rigid = body.find_component_by_type(PhysxRigidBaseComponent)
         if rigid is None:
-            raise ValueError(f"Missing rigid component for {body.get_name()}")
+            raise RuntimeError(f"Missing rigid component for {body.get_name()}")
     else:
         rigid = body
     points = []
@@ -120,7 +120,7 @@ def _collision_vertices(body: Any) -> np.ndarray:
         local = shape.get_local_pose().to_transformation_matrix()
         points.append(vertices @ local[:3, :3].T + local[:3, 3])
     if not points:
-        raise ValueError(f"Missing collision geometry for {body.get_name()}")
+        raise RuntimeError(f"Missing collision geometry for {body.get_name()}")
     return np.concatenate(points)
 
 

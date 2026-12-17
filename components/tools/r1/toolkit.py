@@ -173,16 +173,22 @@ class R1Toolkit(Toolkit):
                 **runtime_kwargs,
                 "sam3_client": Sam3Client(make_rpc_client(sam3_endpoint)),
             }
-        self._primitives: RecordedPerception = primitives(
-            state=state,
-            check_cancelled=self.raise_if_cancelled,
-            record_artifacts=state is not None,
-            sim2real_seed=sim2real_seed,
-            **runtime_kwargs,
-        )
-        self._primitives.display_size = resolved_image_size
-        self._task = self._primitives.env.get_task_language()
-        self._record_observation()
+        # Invalid calibration and first readings are simulator failures.
+        try:
+            self._primitives: RecordedPerception = primitives(
+                state=state,
+                check_cancelled=self.raise_if_cancelled,
+                record_artifacts=state is not None,
+                sim2real_seed=sim2real_seed,
+                **runtime_kwargs,
+            )
+            self._primitives.display_size = resolved_image_size
+            self._task = self._primitives.env.get_task_language()
+            self._record_observation()
+        except (ValueError, KeyError) as exc:
+            raise RuntimeError(
+                f"Simulator calibration or first observation failed: {exc}"
+            ) from exc
         self.add_tools(self._episode_tools())
 
     def _record_observation(self, **kwargs: Any) -> None:

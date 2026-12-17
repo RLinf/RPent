@@ -37,7 +37,7 @@ from components.tools.r1.servo import (
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robocasa.env_client import RoboCasaEnvClient
-from rpent.r1.scene import check_step_limit, scene_calibration
+from rpent.r1.scene import check_step_limit
 from rpent.tools import ToolResult, tool
 from rpent.utils.rpc import LocalRpcClient
 
@@ -98,15 +98,14 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
     BASE_LIMITS = np.array([0.35, 0.35, 0.5], dtype=float)
 
     def __init__(
-        self, *, env: RoboCasaEnvClient, control: PandaOmron, **kwargs: Any
+        self, *, env: RoboCasaEnvClient, native_env: Any, **kwargs: Any
     ) -> None:
         super().__init__(env=env, **kwargs)
         self._config = ControlConfig()
-        self.control = control
-        self._open_gap = control.max_gap
+        self.control = PandaOmron(native_env)
+        self._open_gap = self.control.max_gap
         self._hold_opening = self._opening()
-        with scene_calibration("RoboCasa"):
-            self._refresh_coordinates()
+        self._refresh_coordinates()
 
     def native_success(self) -> bool:
         self._success |= bool(self.env.check_success())
@@ -396,7 +395,7 @@ def open_episode(
             Path(__file__).parent / "prompts" / "r1.md",
             init_state_id=seed,
             max_episode_steps=max_episode_steps,
-            primitive_options={"control": PandaOmron(facade.env)},
+            primitive_options={"native_env": facade.env},
             **options,
         ) as kit:
             yield kit
