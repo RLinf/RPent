@@ -36,7 +36,8 @@ from rpent.session.trajectory_reader import (
 )
 
 if TYPE_CHECKING:
-    from rpent.robots import RobotSpec
+    from rpent.evaluation.tool import ToolEvalSpec
+    from rpent.robots import ReplaySpec, RobotSpec
 
 REPLAY_BUNDLE_SCHEMA_VERSION = 1
 
@@ -157,6 +158,9 @@ def _slice_prefix_actions(
     is_terminal_action: Callable[[dict[str, Any]], bool] | None,
 ) -> tuple[int, int] | None:
     """Return the prefix since the last completed reset, or None if it ended the episode."""
+    if not actions:
+        return 0, 0
+
     target_pos = call_order[target_call_id]
     last_reset_pos = -1
     for idx in range(target_pos):
@@ -208,19 +212,73 @@ def _iter_unique_tasks(
             yield traj_root, task
 
 
+def _prepare_replay_episode(
+    traj_root: Path,
+    task: dict[str, Any],
+    replay: ReplaySpec | None,
+) -> tuple[dict[str, Any], str | None]:
+    """Return episode metadata and the scene flag that prevents replay, if any."""
+    env_config, task_desc = _extract_env_config(
+        task, replay.scene_arg_keys if replay else ()
+    )
+    run_cfg = ((task.get("config") or {}).get("data") or {}).get("run") or {}
+    episode = {
+        "source_dir": str(traj_root),
+        "recipe_tag": str(run_cfg.get("recipe_tag") or str(task["task_id"])[:12]),
+        "env_config": env_config,
+        "task_desc": task_desc,
+    }
+    return episode, replay.unsupported_scene_flag(env_config) if replay else None
+
+
+def _collect_episode_actions(
+    raw_episodes: dict[str, dict[str, Any]],
+    exported_cases: Sequence[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Load each selected episode's actions up to the last required prefix."""
+    max_needed_end: dict[str, int] = {}
+    for case in exported_cases:
+        ep_id = case["episode_id"]
+        needed = int(case["prefix_start"]) + int(case["prefix_len"])
+        max_needed_end[ep_id] = max(max_needed_end.get(ep_id, 0), needed)
+
+    episodes: dict[str, dict[str, Any]] = {}
+    for ep_id, end in sorted(max_needed_end.items()):
+        episode = raw_episodes[ep_id]
+        traj_root = Path(episode["source_dir"])
+        # Re-read only selected prefixes so the scan can release each episode's observations.
+        needed_actions = (
+            islice(iter_jsonl(traj_root / "actions.jsonl"), end) if end else ()
+        )
+        decoded_actions = [
+            {
+                "format": (action.get("action") or {}).get("format"),
+                "data": decode_recorded_value(
+                    traj_root, (action.get("action") or {}).get("data")
+                ),
+            }
+            for action in needed_actions
+        ]
+        episodes[ep_id] = {
+            **episode,
+            "actions": decoded_actions,
+        }
+    return episodes
+
+
 def export_replay_cases(
     input_roots: Path | str | Sequence[Path | str],
     output_path: Path | str,
     *,
-    tool_name: str,
-    classify_call: CallClassifier,
-    extract_extras: ReplayExtrasExtractor | None = None,
+    spec: ToolEvalSpec,
     pattern: str = "*",
     robot: str | None = None,
     good_sample: int = 0,
     seed: int = 0,
 ) -> dict[str, Any]:
-    """Scan trajectories, filter bad cases for ``tool_name``, and write a replay bundle."""
+    """Export bad cases and sampled successes using the tool's classification hooks."""
+    if spec.classify_call is None:
+        raise ValueError(f"tool {spec.tool_name!r} does not define a case exporter")
     if (
         isinstance(good_sample, bool)
         or not isinstance(good_sample, int)
@@ -265,14 +323,19 @@ def export_replay_cases(
 
         matched_trajectories += 1
         replay = robot_spec.replay
-        scene_arg_keys = replay.scene_arg_keys if replay else ()
-        env_config, task_desc = _extract_env_config(task, scene_arg_keys)
-        if replay and (flag := replay.unsupported_scene_flag(env_config)):
-            skipped_trajectories[flag] += 1
+        episode, skip_flag = _prepare_replay_episode(traj_root, task, replay)
+        if spec.include_action_prefix and skip_flag:
+            skipped_trajectories[skip_flag] += 1
             continue
 
-        run_cfg = ((task.get("config") or {}).get("data") or {}).get("run") or {}
-        recipe_tag = str(run_cfg.get("recipe_tag") or task_id[:12])
+        if task_id in raw_episodes:
+            raise ValueError(
+                f"Duplicate task_id {task_id!r} found in "
+                f"{raw_episodes[task_id]['source_dir']!r} and {str(traj_root)!r}"
+            )
+        raw_episodes[task_id] = episode
+        recipe_tag = episode["recipe_tag"]
+        env_config = episode["env_config"]
         task_label = str(
             env_config.get("task_name")
             or env_config.get("suite")
@@ -280,30 +343,20 @@ def export_replay_cases(
             or ""
         )
 
-        if task_id in raw_episodes:
-            raise ValueError(
-                f"Duplicate task_id {task_id!r} found in "
-                f"{raw_episodes[task_id]['source_dir']!r} and {str(traj_root)!r}"
-            )
-        raw_episodes[task_id] = {
-            "source_dir": str(traj_root),
-            "recipe_tag": recipe_tag,
-            "env_config": env_config,
-            "task_desc": task_desc,
-        }
-
         ordered_calls = read_tool_calls(traj_root)
         call_order = {
             str(call["tool_call_id"]): idx
             for idx, call in enumerate(ordered_calls)
             if call.get("tool_call_id") is not None
         }
-        actions: list[dict[str, Any]] | None = None
+        actions: list[dict[str, Any]] | None = (
+            None if spec.include_action_prefix else []
+        )
         for call in ordered_calls:
-            if call.get("name") != tool_name:
+            if call.get("name") != spec.tool_name:
                 continue
             total_calls += 1
-            bucket, reason = classify_call(call)
+            bucket, reason = spec.classify_call(call)
             if bucket == "ignored":
                 ignored_breakdown[reason] += 1
                 continue
@@ -350,8 +403,8 @@ def export_replay_cases(
                 "orig_status": reason,
             }
             expected: dict[str, Any] = {}
-            if extract_extras is not None:
-                extras = extract_extras(
+            if spec.extract_extras is not None:
+                extras = spec.extract_extras(
                     ReplayCaseContext(
                         trajectory_root=traj_root,
                         robot_spec=robot_spec,
@@ -400,37 +453,13 @@ def export_replay_cases(
         ),
     )
 
-    max_needed_end: dict[str, int] = {}
-    for case in exported_cases:
-        ep_id = case["episode_id"]
-        needed = int(case["prefix_start"]) + int(case["prefix_len"])
-        max_needed_end[ep_id] = max(max_needed_end.get(ep_id, 0), needed)
-
-    episodes: dict[str, dict[str, Any]] = {}
-    for ep_id, end in sorted(max_needed_end.items()):
-        episode = raw_episodes[ep_id]
-        traj_root = Path(episode["source_dir"])
-        # Re-read only selected prefixes so the scan can release each episode's observations.
-        needed_actions = islice(iter_jsonl(traj_root / "actions.jsonl"), end)
-        decoded_actions = [
-            {
-                "format": (action.get("action") or {}).get("format"),
-                "data": decode_recorded_value(
-                    traj_root, (action.get("action") or {}).get("data")
-                ),
-            }
-            for action in needed_actions
-        ]
-        episodes[ep_id] = {
-            **episode,
-            "actions": decoded_actions,
-        }
+    episodes = _collect_episode_actions(raw_episodes, exported_cases)
 
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     detected_robot = robot_spec.name if robot_spec is not None else None
     summary = {
-        "tool_name": tool_name,
+        "tool_name": spec.tool_name,
         "robot": detected_robot,
         "trajectories": matched_trajectories,
         "skipped_trajectories": dict(sorted(skipped_trajectories.items())),
@@ -445,7 +474,7 @@ def export_replay_cases(
     }
     document = {
         "schema_version": REPLAY_BUNDLE_SCHEMA_VERSION,
-        "tool_name": tool_name,
+        "tool_name": spec.tool_name,
         "robot": detected_robot,
         "summary": summary,
         "episodes": episodes,

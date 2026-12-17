@@ -212,18 +212,13 @@ def test_export_releases_large_observations_between_trajectories(tmp_path):
         run = _Trajectory(tmp_path / str(i))
         obs = Payload("libero.observation", {"image": "x" * 128_000})
         run.action(run.call("step"), Payload("libero.action", [0] * 7), after=obs)
-        run.call("pick")
+        run.call(receipt={"move_status": "not_reached"})
         roots.append(run.save())
 
     def peak(inputs):
         tracemalloc.start()
         try:
-            export_replay_cases(
-                inputs,
-                tmp_path / "cases.json",
-                tool_name="pick",
-                classify_call=lambda _: ("bad_case", "fail"),
-            )
+            export_replay_cases(inputs, tmp_path / "cases.json", spec=get_eval_spec())
             return tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()

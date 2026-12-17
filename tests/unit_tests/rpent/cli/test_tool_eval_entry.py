@@ -170,7 +170,7 @@ def test_missing_robot_dependency_keeps_its_name(monkeypatch):
 
 
 def test_non_exportable_tool(monkeypatch, capsys):
-    spec = replace(get_eval_spec(), export_cases=None)
+    spec = replace(get_eval_spec(), classify_call=None)
     monkeypatch.setattr(tool_eval, "load_eval_spec", lambda _: spec)
     assert tool_cases.main(["move_to"]) == 2
     assert "does not define a case exporter" in capsys.readouterr().err

@@ -28,13 +28,16 @@ from rpent.evaluation import (
     EvalCase,
     EvalInfrastructureError,
     ReplayBundle,
+    ReplayCaseExtras,
     ToolEvalSpec,
+    export_replay_cases,
     load_replay_bundle,
     run_cases,
     run_tool_eval,
     summarize_report,
 )
 from rpent.robots import ReplaySpec, get_robot_spec
+from rpent.session import EnvState, Payload
 
 
 @pytest.mark.parametrize(
@@ -191,6 +194,34 @@ def robot():
 @pytest.fixture
 def bundle():
     return ReplayBundle("demo", "libero", {"ep": {}}, (EvalCase("c1", {}, "ep"),))
+
+
+def test_offline_export_keeps_random_scenes_without_reading_actions(tmp_path):
+    state = EnvState(tmp_path)
+    config = {"arguments": {"robot_name": "robodojo", "random": True}}
+    state.start_task(instruction="Inspect", config=Payload("robodojo.config", config))
+    state.register_tool_call(
+        planner_id=None,
+        name="demo",
+        arguments=Payload("json", {"step": 3}),
+        status="failed",
+    )
+    state.end_task(status="completed", stop_reason="finish")
+    root = state.save_planner_trajectory()
+    (root / "actions.jsonl").unlink()
+
+    spec = replace(
+        _spec(()),
+        classify_call=lambda call: ("bad_case", call["status"]),
+        extract_extras=lambda ctx: ReplayCaseExtras(
+            source={"step": ctx.tool_args["step"]}
+        ),
+    )
+    path = tmp_path / "cases.json"
+    export_replay_cases(root, path, spec=spec)
+    (case,) = load_replay_bundle(path).cases
+    assert case.prefix_actions == ()
+    assert case.source["step"] == 3
 
 
 def test_offline_tool_needs_no_episode_or_runtime(robot, tmp_path):

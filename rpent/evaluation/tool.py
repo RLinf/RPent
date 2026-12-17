@@ -30,6 +30,7 @@ from rpent.evaluation.result import write_json_atomic
 if TYPE_CHECKING:
     import argparse
 
+    from rpent.evaluation.replay import CallClassifier, ReplayExtrasExtractor
     from rpent.robots.robot_spec import RobotSpec
 
 
@@ -119,8 +120,11 @@ class ToolEvalSpec:
     description: str
     create_evaluator: Callable[[RobotSpec, argparse.Namespace], ToolEvaluator]
     runtime_components: tuple[str, ...] = ()
-    export_cases: Callable[[argparse.Namespace], dict[str, Any]] | None = None
-    add_export_args: Callable[[argparse.ArgumentParser], None] | None = None
+    #: A classifier enables case export from recorded tool calls.
+    classify_call: CallClassifier | None = None
+    extract_extras: ReplayExtrasExtractor | None = None
+    #: Export the actions needed to restore the environment before each call.
+    include_action_prefix: bool = False
     add_run_args: Callable[[argparse.ArgumentParser], None] | None = None
 
 

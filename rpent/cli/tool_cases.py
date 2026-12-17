@@ -22,7 +22,7 @@ import sys
 from collections.abc import Sequence
 
 from rpent.cli.tool_eval import dispatch_tool_command
-from rpent.evaluation import ToolEvalSpec
+from rpent.evaluation import ToolEvalSpec, add_replay_export_args, export_replay_cases
 
 
 def _print_help(available: tuple[str, ...]) -> None:
@@ -34,12 +34,12 @@ def _print_help(available: tuple[str, ...]) -> None:
         "trajectories.\n"
         f"Available tools: {tools_text}\n"
         "\n"
-        "Run `rpent-tool-cases <tool> --help` for tool-specific export options."
+        "Run `rpent-tool-cases <tool> --help` for export options."
     )
 
 
 def _export(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
-    if spec.export_cases is None:
+    if spec.classify_call is None:
         print(
             f"rpent-tool-cases: tool {tool!r} does not define a case exporter",
             file=sys.stderr,
@@ -50,12 +50,19 @@ def _export(tool: str, spec: ToolEvalSpec, argv: Sequence[str]) -> int:
         prog=f"rpent-tool-cases {tool}",
         description=f"Export evaluation cases for {spec.tool_name}.",
     )
-    if spec.add_export_args is not None:
-        spec.add_export_args(parser)
+    add_replay_export_args(parser)
     parsed = parser.parse_args(argv)
 
     try:
-        summary = spec.export_cases(parsed)
+        summary = export_replay_cases(
+            parsed.inputs,
+            parsed.output,
+            spec=spec,
+            pattern=parsed.pattern,
+            robot=parsed.robot,
+            good_sample=parsed.good_sample,
+            seed=parsed.seed,
+        )
     except (OSError, ValueError) as exc:
         print(f"rpent-tool-cases: {exc}", file=sys.stderr)
         return 1

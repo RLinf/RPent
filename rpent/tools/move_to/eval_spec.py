@@ -139,22 +139,6 @@ def _case_extras(ctx: ReplayCaseContext) -> ReplayCaseExtras:
     )
 
 
-def _export_cases(args: argparse.Namespace) -> dict[str, Any]:
-    from rpent.evaluation import export_replay_cases
-
-    return export_replay_cases(
-        args.inputs,
-        args.output,
-        tool_name="move_to",
-        classify_call=_classify_call,
-        extract_extras=_case_extras,
-        pattern=args.pattern,
-        robot=args.robot,
-        good_sample=args.good_sample,
-        seed=args.seed,
-    )
-
-
 class _MoveToEvaluator:
     tool_name = "move_to"
 
@@ -200,13 +184,14 @@ class _MoveToEvaluator:
 
 def get_eval_spec() -> ToolEvalSpec:
     """Return the CLI entry point for exporting and evaluating move_to cases."""
-    from rpent.evaluation import ToolEvalSpec, add_replay_export_args
+    from rpent.evaluation import ToolEvalSpec
 
     return ToolEvalSpec(
         tool_name="move_to",
         description="Replay recorded move_to calls and measure end-effector arrival.",
         create_evaluator=_MoveToEvaluator,
         runtime_components=("env",),
-        add_export_args=add_replay_export_args,
-        export_cases=_export_cases,
+        classify_call=_classify_call,
+        extract_extras=_case_extras,
+        include_action_prefix=True,
     )
