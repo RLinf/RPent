@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     # These are contracts for the planner's own interfaces, not imports it
     # executes; keeping them here lets the CLI read this module's constants
     # without the planner packages installed.
+    from rpent.planner.model_settings import ModelRequestOverrides
     from rpent.tools.base import ToolResult
     from rpent.tools.toolkit import Toolkit
 
@@ -611,6 +612,7 @@ def build_planner(
     interactive: bool = False,
     context_strategy: str = "default",
     strategy: BaseContextStrategy | None = None,
+    model_overrides: ModelRequestOverrides | None = None,
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
@@ -622,6 +624,11 @@ def build_planner(
     context_strategy = context_strategy.strip()
     if strategy is not None and context_strategy == "default":
         context_strategy = strategy.name
+    if model_overrides is not None and planner_type != "api":
+        raise ValueError(
+            "model_overrides applies to the 'api' planner only; "
+            f"{planner_type} does not accept API request overrides"
+        )
     if context_strategy != "default" or strategy is not None:
         return build_context_planner(
             planner_type,
@@ -660,6 +667,7 @@ def build_planner(
             no_images=no_images,
             timeout_s=api_timeout_s,
             interactive=interactive,
+            model_overrides=model_overrides,
         )
     if planner_type == "claude_code":
         from rpent.planner.claude_code import ClaudeCodePlanner

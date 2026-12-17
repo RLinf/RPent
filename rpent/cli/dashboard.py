@@ -47,6 +47,10 @@ from rpent.planner.base import (
     build_planner,
     exploration_handoff,
 )
+from rpent.planner.model_settings import (
+    parse_model_settings,
+    validate_reasoning_overrides,
+)
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import get_toolkit
 from rpent.robots.runtime import select_runtime_components
@@ -222,6 +226,15 @@ def _run_dashboard_task(
     if task_args.explore and not robot_spec.supports_exploration:
         raise ValueError(f"--explore is not supported for robot {robot_spec.name!r}")
     resolved_policy = resolve_policy_options(task_args, robot_spec)
+    task_model_overrides = None
+    if task_args.planner == "api":
+        raw_settings = getattr(task_args, "model_settings", None)
+        task_model_overrides = (
+            parse_model_settings(raw_settings)
+            if raw_settings is not None
+            else getattr(task_args, "model_overrides", None)
+        )
+        validate_reasoning_overrides(task_args.reasoning_effort, task_model_overrides)
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
         robot_spec.parse_config(task_args),
@@ -397,6 +410,7 @@ def _run_dashboard_task(
                         no_images=task_args.no_images,
                         context_strategy=resolved_policy.context_strategy,
                         strategy=resolved_policy.strategy,
+                        model_overrides=task_model_overrides,
                     )
                     session_prompt_vars = {
                         **prompt_vars,

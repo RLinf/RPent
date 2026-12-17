@@ -107,6 +107,20 @@ count if your endpoint has a different limit.
 If the model supports only text, add ``--no-images``. The planner must then rely
 on textual state, which may reduce task performance.
 
+To override sampling parameters or pass server-specific fields (for example
+``chat_template_kwargs`` on vLLM or SGLang), pass ``--model-settings`` with a
+JSON object or ``@path/to/file.json``. Supported keys are
+``parallel_tool_calls``, ``temperature``, ``top_p``, ``presence_penalty``,
+``seed``, ``omit_reasoning_effort``, and ``extra_body``; unknown keys are
+rejected:
+
+.. code-block:: bash
+
+   rpent --robot libero --planner api --model openai-chat:Qwen/Qwen3-32B \
+     --base-url http://127.0.0.1:8000/v1 \
+     --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
+     --suite libero_goal_task --task 1 --seed 0
+
 .. _planner-claude-code:
 
 The Claude Code Planner

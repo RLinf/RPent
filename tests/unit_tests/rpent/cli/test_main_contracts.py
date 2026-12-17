@@ -668,6 +668,103 @@ def test_run_cli_validates_context_window(
     assert expected_error in capsys.readouterr().err
 
 
+def test_cli_model_settings_accepts_json_and_file_for_api(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    _, args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "api",
+            "--model",
+            "openai-chat:qwen3",
+            "--model-settings",
+            '{"temperature": 0.4, "parallel_tool_calls": false}',
+        ],
+    )
+    assert args.model_overrides == ModelRequestOverrides(
+        temperature=0.4, parallel_tool_calls=False
+    )
+
+    cfg = tmp_path / "settings.json"
+    cfg.write_text('{"seed": 7, "omit_reasoning_effort": true}', encoding="utf-8")
+    _, file_args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "api",
+            "--model",
+            "openai-chat:qwen3",
+            "--model-settings",
+            f"@{cfg}",
+        ],
+    )
+    assert file_args.model_overrides == ModelRequestOverrides(
+        seed=7, omit_reasoning_effort=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_error"),
+    [
+        (
+            ["--planner", "codex", "--model-settings", '{"temperature": 0.2}'],
+            "applies to the 'api' planner only",
+        ),
+        (
+            ["--planner", "api", "--model-settings", "{bad-json"],
+            "must be valid JSON",
+        ),
+        (
+            ["--planner", "api", "--model-settings", '{"unknown_param": 1}'],
+            "unknown_param",
+        ),
+        (
+            [
+                "--planner",
+                "api",
+                "--reasoning-effort",
+                "high",
+                "--model-settings",
+                '{"extra_body": {"reasoning_effort": "low"}}',
+            ],
+            "conflicts with --reasoning-effort",
+        ),
+    ],
+)
+def test_cli_model_settings_rejects_invalid_and_unsupported_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    expected_error: str,
+) -> None:
+    cli = _cli_module()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--suite",
+            "libero_object",
+            "--task",
+            "0",
+            *extra_args,
+        ],
+    )
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert expected_error in capsys.readouterr().err
+
+
 def test_transcript_serialization_strips_nested_images_without_mutating_input() -> None:
     cli = _cli_module()
     messages = [
