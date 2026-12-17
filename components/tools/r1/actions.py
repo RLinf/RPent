@@ -276,6 +276,15 @@ class ActionBatch:
             and not state.get("truncated")
         ):
             result.images, summaries = robot.collect_views(camera)
+            snapshot = robot.latest_snapshot
+            if snapshot.terminated or snapshot.truncated:
+                state.update(
+                    terminated=snapshot.terminated, truncated=snapshot.truncated
+                )
+                result.data.update(
+                    status="stopped",
+                    stop_reason="terminated" if snapshot.terminated else "truncated",
+                )
             result.data["observation"] = {
                 "step": robot.latest_step,
                 "camera": camera,

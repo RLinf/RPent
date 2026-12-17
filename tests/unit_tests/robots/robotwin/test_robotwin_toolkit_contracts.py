@@ -1043,6 +1043,9 @@ def test_r1_opens_a_warm_task_and_inverts_camera_extrinsics(
     slot = env.venv.envs[0]
     slot.args = {}
     slot.task.set_instruction = lambda text: setattr(slot.task, "instruction", text)
+    monkeypatch.setattr(
+        r1, "find_spec", lambda name: object() if name == "robotwin.envs.lift" else None
+    )
     monkeypatch.setattr(env_server, "make_env", Mock(return_value=env))
     monkeypatch.setattr(env_server, "_evaluation_language", lambda *_: "move the cup")
     monkeypatch.setattr(
@@ -1074,6 +1077,14 @@ def test_r1_opens_a_warm_task_and_inverts_camera_extrinsics(
                 for rgb, depth, meta in kit._primitives.capture_all().values():
                     np.testing.assert_equal(depth, [[np.nan, 0.25]])
                     assert meta["extrinsic_cam2world"][0][3] == -0.5
+            with pytest.raises(ValueError, match="Unknown RoboTwin task"):
+                with r1.open_episode(
+                    {"task_name": "unknown", "seed": 0},
+                    assets_path="/assets",
+                    cache=cache,
+                ):
+                    pytest.fail("invalid task reached the simulator")
+            env.close.assert_not_called()
         env_server.make_env.assert_called_once()
     finally:
         cache.close()

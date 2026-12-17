@@ -346,24 +346,25 @@ class RecordedPerception:
         """Record measured state, optionally deferring RGB-D until a query."""
         if state is None:
             state = self.robot_state()
-        flags = self.terminal_flags(state)
-        captures = (
-            self._capture_views(state)
-            if self.capture_every_step or self.record_artifacts
-            else {}
+        snapshot = StepSnapshot(
+            state=state, frame_version=self.frame_version, **self.terminal_flags(state)
         )
-        if self.retain_latest_view_only and self._steps:
-            self._steps[-1].cameras.clear()
+        # A camera read can reveal a terminal condition at this very step.
+        # Both eager and deferred reads must target the same snapshot.
+        self._steps.append(snapshot)
+        if self.capture_every_step or self.record_artifacts:
+            try:
+                snapshot.cameras = self._capture_views(state)
+            except BaseException:
+                self._steps.pop()
+                raise
+            if result is not None:
+                result.update(
+                    terminated=snapshot.terminated, truncated=snapshot.truncated
+                )
+        if self.retain_latest_view_only and len(self._steps) > 1:
+            self._steps[-2].cameras.clear()
             self._masks.clear()
-        self._steps.append(
-            StepSnapshot(
-                state=state,
-                terminated=flags["terminated"],
-                truncated=flags["truncated"],
-                frame_version=self.frame_version,
-                cameras=captures,
-            )
-        )
         if not self.record_artifacts or self._state is None:
             # Only the frame leaving the two-step window needs encoding.
             if len(self._steps) > 2:
@@ -371,15 +372,16 @@ class RecordedPerception:
                     cap.release_uncompressed_rgb(keep_png=self.has_segmenter)
             return None
 
+        captures = snapshot.cameras
         if self.cameras and not self.retain_latest_view_only:
             ann = captures[self.cameras[0]].annotated_rgb
             if ann is not None:
                 self.frames.append(ann)
 
         with self._state.record_step(
-            state=state,
-            terminated=flags["terminated"],
-            truncated=flags["truncated"],
+            state=snapshot.state,
+            terminated=snapshot.terminated,
+            truncated=snapshot.truncated,
             command=command,
             result=result,
             elapsed_s=elapsed_s,

@@ -116,6 +116,62 @@ def _add_camera(droid, width=64):
     }
 
 
+@pytest.mark.parametrize("record", [False, True])
+def test_action_snapshot_uses_post_render_verdict(droid, tmp_path, record):
+    from components.tools.r1.toolkit import bind_episode
+
+    _add_camera(droid)
+    motion = droid.get_motion_state()
+    initial = droid.get_obs
+
+    def step(xyz, quat, opening, expected_step):
+        motion["status"] = dict(motion["status"], step=expected_step + 1)
+        motion["opening"] = opening
+        return motion
+
+    def render():
+        frame = initial()
+        if motion["status"]["step"]:
+            frame["status"] = dict(
+                motion["status"],
+                truncated=True,
+                score=0,
+                env_end_reason="physics_diverged",
+            )
+        return frame
+
+    droid.step_to, droid.get_obs = step, render
+    with bind_episode(
+        RoboLabPrimitives,
+        droid,
+        Path(r1.__file__).parent / "prompts/r1.md",
+        init_state_id=1,
+        max_episode_steps=100,
+        record_artifacts=record,
+        output_dir=tmp_path,
+    ) as kit:
+        kit.initial_observation()
+        previous = kit._primitives.latest_snapshot
+        response = kit.execute_tool(
+            "execute_actions",
+            {
+                "actions": [{"action": "set_gripper", "opening": 0}],
+                "observe": "wrist_cam",
+            },
+        ).data
+        if record:
+            # Skip video export. This test checks the saved steps.
+            kit._primitives.frames.clear()
+            assert not kit._state.get(0).truncated
+            assert kit._state.get(1).truncated
+        assert previous.state["env_steps"] == 0 and not previous.truncated
+        assert kit.truncated and kit.completion_result()["truncated"]
+        assert response["final_state"]["truncated"]
+        assert (
+            response["status"] == "stopped" and response["stop_reason"] == "truncated"
+        )
+
+
 def test_render_divergence_finishes_the_current_request(rt, droid, monkeypatch):
     from fastapi import HTTPException
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Literal
 
@@ -382,6 +383,9 @@ def open_episode(
     if not assets:
         raise ValueError("Set ROBOTWIN_ASSETS_PATH on the simulator host")
     assets = os.path.expanduser(assets)
+    # Resolve the same module as RoboTwin before replacing the warm scene.
+    if find_spec(f"robotwin.envs.{name}") is None:
+        raise ValueError(f"Unknown RoboTwin task {name!r}")
     identity = {
         "task_name": name,
         "task_config": config,

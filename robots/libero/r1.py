@@ -210,6 +210,7 @@ def open_episode(
     meta = {"suite": suite, "task_id": task_id, "seed": seed}
     fast_size = FAST_IMAGE_SIZE if render_quality == "fast" else None
     # With perturbation selection the seed can change the BDDL scene itself.
+    # Match RLinf get_env_fn_params: an explicit empty suffix disables perturbations.
     suffix = os.getenv("LIBERO_SUFFIX", os.getenv("LIBERO_PERTURBATION"))
     scene_seed = seed if suffix or variant == "plus" else None
     key = (

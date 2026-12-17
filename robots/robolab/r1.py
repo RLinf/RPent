@@ -322,7 +322,7 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
             status = observation["status"]
             if status["step"] != self.env_steps:
                 raise RuntimeError("RoboLab advanced outside the acknowledged action")
-            # A deferred render can be the first read to detect physics divergence.
+            # A render can be the first read to detect physics divergence.
             if status != self._status:
                 self._accept_status(status)
                 if self.latest_step >= 0 and self.ended:

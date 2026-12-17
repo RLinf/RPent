@@ -185,9 +185,9 @@ Both paths use these defaults.
   correct the call once. A valid call resets the retry count.
 - The context window holds 65,536 tokens. RPent compacts history when the
   estimated input exceeds 48,000 tokens.
-- If the server rejects an oversized prompt, whoever calls the model (RPent or
-  your trainer) may retry generation once, only if compaction changes the
-  history. Do not repeat a tool call.
+- If the server rejects an oversized prompt, ``run_r1_session`` compacts
+  history and retries generation once if the history changed. If your trainer
+  calls the model directly, it handles this retry. Never repeat a tool call.
 
 .. dropdown:: Which tool calls can I batch?
 
