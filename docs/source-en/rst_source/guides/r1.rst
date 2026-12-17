@@ -1,95 +1,158 @@
 .. _r1-episodes:
 
-Connect an R1 Agent to a Simulator
-==================================
+Start an R1 Simulator Service
+=============================
 
-Use a session to give an agent exclusive access to one simulator for an
-episode. The training framework assigns the simulator and runs the model.
-RPent manages the conversation, executes tools and returns the simulator's
-verdict.
+Use ``rpent-r1 serve`` to run one simulator for online reinforcement learning.
+If you already have a service URL, see :doc:`../development/r1_sessions`.
 
-Check the Connection
---------------------
+Start LIBERO-PRO
+----------------
 
-Prepare the :doc:`LIBERO environment <../simulators/libero>` and follow
-:ref:`libero-r1-serve` to start the simulator on port 8100. For LIBERO-PRO,
-start a separate server with ``LIBERO_TYPE=pro``, even for suites that
-share a name with standard LIBERO.
+On a Linux host with an NVIDIA GPU and driver, follow the :doc:`installation guide <../get_started/installation>`
+to set up uv and check out RPent. From the repository root, install the simulator,
+download the scene assets and start the service in the foreground. The installer
+selects a compatible Python version (3.10–3.12).
 
-In a second terminal, activate the Python environment with ``rpent[r1]``
-installed. Save this script as ``check_session.py``. It requests a wrist
-camera image without moving the arm.
+.. code-block:: bash
 
-.. code-block:: python
+   ./rpent-install.sh install robot-libero --venv .venv-libero
+   source .venv-libero/bin/activate
+   liberopro-download-assets --skip-existing
+   LIBERO_TYPE=pro rpent-r1 serve --robot libero --port 8100
 
-   import asyncio
+In a second terminal, check the service.
 
-   import httpx
+.. code-block:: bash
 
-   from rpent.r1.client import EpisodeClient
+   curl -fsS http://127.0.0.1:8100/health
 
+Check that ``environment`` is ``libero``. The service can accept a task when
+``healthy`` is ``true`` and ``active_sessions`` is ``0``. It loads the scene on
+the first task. Try the :ref:`wrist camera example <r1-libero-check>`
+to verify that you can read images.
 
-   async def main():
-       endpoint = "http://127.0.0.1:8100"
-       task = {"suite": "libero_spatial", "task": 0, "seed": 0}
-       async with httpx.AsyncClient(timeout=120) as http:
-           client = EpisodeClient(http)
-           async with client.session(endpoint, task) as (opening, images):
-               receipt, frames = await client.execute(
-                   endpoint, opening["session_id"], "view_env", {"camera": "wrist"}
-               )
-               print(len(images), len(frames), receipt["done"])
+Each service handles one session at a time. If you get HTTP 429, wait for
+the current session to close or select another idle service. Restart the service
+if ``healthy`` is ``false``.
 
+The default address accepts local connections only. For remote access,
+session timeouts, render quality and SAM3 segmentation, see :ref:`r1-service-options`.
 
-   asyncio.run(main())
+Choose a Simulator and Task
+---------------------------
 
-Run ``python check_session.py``. Expect ``2 1 False`` for the two opening
-images, one wrist image and an episode that is still running. Leaving
-the session releases the simulator.
+Prepare the assets using the linked simulator guides or the instructions below. Start the service in that
+simulator's Python environment with the corresponding ``--robot`` value.
+Your trainer supplies ``task`` when it opens a session.
 
-To let the model choose the tools, follow the :doc:`API agent example
-<../development/add_planner>`. Keep the session open until the agent
-stops. Check the environment's ``success`` field to determine whether
-the task succeeded. If the connection drops during an action, discard
-the episode. Retrying could repeat the action.
+To switch LIBERO versions, set ``LIBERO_TYPE`` as described in
+:ref:`the LIBERO setup instructions <libero-r1>` and restart the service.
 
-What R1 Keeps in Long Conversations
------------------------------------
+RoboDojo, RoboLab and RoboUniverse require Isaac Sim. After reading and accepting the
+NVIDIA Omniverse license agreement, set ``OMNI_KIT_ACCEPT_EULA=Y`` on the service host.
 
-R1 sessions use a 65,536-token context window by default. The same
-rules apply whether the API agent or an external trainer calls the model.
+.. list-table::
+   :header-rows: 1
+   :widths: 20 18 62
 
-Once the estimated input exceeds 48,000 tokens, RPent keeps the opening
-task and images, the two most recent messages with images and the two
-most recent reasoning blocks. It keeps older text when possible.
+   * - Simulator
+     - ``--robot``
+     - Example ``task``
+   * - :doc:`../simulators/libero`
+     - ``libero``
+     - ``{"suite": "libero_goal", "task": 0, "seed": 1}``
+   * - :doc:`../simulators/metaworld`
+     - ``metaworld``
+     - ``{"task_name": "reach-v3", "seed": 0}``
+   * - :doc:`../simulators/robocasa`
+     - ``robocasa``
+     - ``{"task_name": "OpenDrawer", "seed": 1}``
+   * - :doc:`../simulators/robotwin`
+     - ``robotwin``
+     - ``{"task_name": "beat_block_hammer", "task_config": "demo_randomized", "seed": 100000}``
+   * - :doc:`../simulators/robodojo`
+     - ``robodojo``
+     - ``{"task_name": "put_bottles_into_dustbin", "layout": 0, "seed": 0}``
+   * - :doc:`../simulators/robolab`
+     - ``robolab``
+     - ``{"task_name": "BananaInBowlTask", "seed": 0}``
+   * - ManiSkill
+     - ``maniskill``
+     - ``{"task_name": "PickCube-v1", "seed": 0}``
+   * - RoboPaint
+     - ``robopaint``
+     - Use the reference image and checksum from the dataset. See the RoboPaint setup below.
+   * - RoboUniverse
+     - ``robouniverse``
+     - ``{"case": "CASE_ID", "seed": 0}``
 
-If the prompt is still too long, RPent keeps the opening and the last six
-messages. It keeps extra messages when needed to keep a tool call together
-with its results and retry feedback.
+.. dropdown:: Reproduce a MetaWorld evaluation scene
 
-Simulate Depth Errors
----------------------
+   Pass the dataset's ``mt1_seed`` to select a set of 50 initial states.
+   The default is 0. Set ``seed`` to an index from 0 through 49 to choose a state.
 
-For Stage 3 training, set ``RPENT_SIM2REAL_CONFIG=stage3`` on the simulator
-host before starting the service. Leave it unset for normal evaluation.
-Pass ``sim2real_group_seed`` to ``client.session`` with the same value for all
-samples of a task in one group. Half the groups stay clean on average.
-The others use a fixed offset per camera and ignore wrist depths below
-12 cm. RGB images stay unchanged.
+.. dropdown:: Choose the RoboLab shoulder camera
 
-Use Another Simulator
----------------------
+   Set ``shoulder_camera`` in ``task`` to ``over_shoulder_left_camera`` (default),
+   ``over_shoulder_right_camera`` or ``random``. With ``random``, the same task
+   and seed select the same side.
 
-Start ``rpent-r1 serve --robot NAME --port 8100`` in the corresponding
-robot environment. Set ``task`` in the client script using the fields below.
-Configure assets and devices on the simulator host.
+   RoboLab returns 640 × 360 pixels by default. Trainers can
+   :ref:`change the image size <r1-image-options>` when opening a session.
 
-- :doc:`MetaWorld <../simulators/metaworld>` and :doc:`RoboCasa <../simulators/robocasa>` take a task name and seed. For MetaWorld, try ``{"task_name":"reach-v3","seed":0}``. Here ``seed`` selects an index from 0 to 49. To reproduce a held-out scene, also pass the dataset’s ``mt1_seed`` to select the set of 50 states. It defaults to 0.
-- For :doc:`RoboLab <../simulators/robolab>`, pass a task name and seed. By default, R1 limits the longer side of each image to 640 pixels (640 × 360 for the standard cameras). Pass ``image_size=512`` to ``client.session`` for smaller images or ``native_image_size=True`` to keep the original resolution.
-- For :doc:`RoboTwin <../simulators/robotwin>`, also set ``task_config``. For :doc:`RoboDojo <../simulators/robodojo>`, select a ``layout`` within the seed group.
-- For ``maniskill``, install ``robot-maniskill`` in a separate environment and try ``{"task_name":"PickCube-v1","seed":0}``.
-- For ``robopaint``, set ``AGENTARK_ENV_PATH``, ``ROBOPAINT_DATASET_ROOT`` and ``ROBOPAINT_REWARD_ENDPOINT``. Pass the dataset record's ``dataset_version``, ``reference_image`` (relative to the dataset root) and ``reference_sha256``. For stage 2, also include ``subject_mask`` and ``subject_mask_sha256``.
-- For ``robouniverse``, set ``ROBOUNIVERSE_DATA_ROOT``, ``ROBOUNIVERSE_RLINF_ROOT`` and ``ROBOUNIVERSE_SIM_PYTHON`` to the task data, an RLinf checkout with the RoboUniverse task loader, and the simulator interpreter. Pass ``{"case":"CASE_ID","seed":0}``, replacing ``CASE_ID`` with a published case ID from that dataset.
+.. dropdown:: Install ManiSkill
 
-For Isaac Sim, read and accept the NVIDIA Omniverse EULA before setting
-``OMNI_KIT_ACCEPT_EULA=Y`` on the simulator host.
+   Install ``robot-maniskill`` in a separate environment to avoid sharing
+   SAPIEN with other simulators. Try ``PickCube-v1`` from the table first.
+
+   .. code-block:: bash
+
+      ./rpent-install.sh install robot-maniskill --venv .venv-maniskill
+      source .venv-maniskill/bin/activate
+      rpent-r1 serve --robot maniskill --port 8100
+
+.. dropdown:: Set up RoboPaint reference images and scoring
+
+   Install ``robot-robopaint`` on Linux with Python 3.10. Set ``AGENTARK_ENV_PATH``
+   to the Unity executable and ``ROBOPAINT_DATASET_ROOT`` to the dataset root.
+
+   Open a separate terminal with RPent, ``python-multipart``, PyTorch and Transformers installed.
+   Start the scoring service. It downloads the DINOv2 and SigLIP weights on first use.
+
+   .. code-block:: bash
+
+      python -m robots.robopaint.reward.server --port 8101
+
+   In the simulator environment on the same host, set
+   ``ROBOPAINT_REWARD_ENDPOINT=http://127.0.0.1:8101`` before running
+   ``rpent-r1 serve --robot robopaint --port 8100``.
+
+   Copy ``dataset_version``, the relative path ``reference_image`` to the 1024 × 725 PNG and its
+   checksum ``reference_sha256`` from the dataset record into ``task``.
+   For stage 2, include ``subject_mask`` and ``subject_mask_sha256``.
+   Each session allows one attempt of up to 96 steps. The trainer receives
+   the score after submission.
+
+.. dropdown:: Select a RoboUniverse case and runtime
+
+   Install ``robot-robouniverse`` and set these variables before starting the service.
+
+   - Set ``ROBOUNIVERSE_DATA_ROOT`` to the task data directory.
+   - Set ``ROBOUNIVERSE_RLINF_ROOT`` to an RLinf checkout with the RoboUniverse task loader.
+   - Set ``ROBOUNIVERSE_SIM_PYTHON`` to the Python interpreter with Isaac Sim installed.
+
+   Replace ``CASE_ID`` with a published case ID. The default uses Cartesian
+   control when calibration is available and joint control otherwise.
+   To require one mode, set ``control_space`` in ``task`` to ``cartesian`` or ``joints``.
+
+.. dropdown:: Simulate depth errors during training
+
+   This option affects only cameras with depth. It has no effect on RoboPaint.
+   Set ``RPENT_SIM2REAL_CONFIG=stage3`` before starting the service.
+   To group samples from the same task and initial state, pass
+   :ref:`the same group seed <r1-image-options>` for each sample.
+
+   About half the groups keep the original observations. In the other groups,
+   each camera has a fixed position offset and the wrist camera ignores depth
+   values below 12 cm. RGB images stay unchanged.

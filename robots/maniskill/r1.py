@@ -45,7 +45,7 @@ from components.tools.r1.servo import (
     Measurement,
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
-from rpent.r1.scene import SceneCache
+from rpent.r1.scene import SceneCache, check_step_limit, resolve_render_quality
 from rpent.tools import ToolResult, tool
 
 
@@ -508,7 +508,13 @@ class ManiSkillArm(CartesianServoMixin):
 class ManiSkillPrimitives(RecordedPerception):
     """Drive the native arm through its pose controller."""
 
-    defer_unrecorded_capture = True
+    def coordinate_description(self) -> dict[str, Any]:
+        frame = super().coordinate_description()
+        if not self.has_gripper:
+            frame["orientation"] = (
+                "fixed-axis XYZ RPY radians; tool +z runs along the tool toward its tip (no gripper jaws)"
+            )
+        return frame
 
     def tool_profile(self, toolkit):
         """Select a batch for this arm and expose only calibrated depth views."""
@@ -767,15 +773,22 @@ def open_episode(
     *,
     cache: SceneCache | None = None,
     max_episode_steps: int = 10000,
-    render_quality: str = "fast",
+    render_quality: str | None = None,
     **options: Any,
 ) -> Iterator[R1Toolkit]:
     """Preserve task-specific assets on reset only for static ManiSkill scenes."""
+    check_step_limit(max_episode_steps)
+    render_quality = resolve_render_quality(render_quality)
     name = task["task_name"]
     if name == "pick_cube":
         name = "PickCube-v1"
     seed = task["seed"]
-    if name not in TASK_DESCRIPTIONS or type(seed) is not int or seed < 0:
+    if (
+        not isinstance(name, str)
+        or name not in TASK_DESCRIPTIONS
+        or type(seed) is not int
+        or seed < 0
+    ):
         raise ValueError("Invalid ManiSkill task name or seed")
 
     def create():

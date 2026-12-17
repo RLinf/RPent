@@ -16,29 +16,24 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Protocol, TypeVar
 
-from rpent.utils.rpc import RpcClient, RpcFacade
+
+def check_step_limit(max_episode_steps: int) -> None:
+    """Check direct Python calls before starting a native simulator."""
+    if type(max_episode_steps) is not int or max_episode_steps < 1:
+        raise ValueError("max_episode_steps must be positive")
 
 
-class LocalClient(RpcClient):
-    """Bind the existing environment client without opening a second socket."""
-
-    def __init__(self, facade: RpcFacade) -> None:
-        super().__init__()
-        self.facade = facade
-
-    def call(
-        self,
-        method: str,
-        args: tuple = (),
-        kwargs: dict | None = None,
-        *,
-        timeout_s: float | None = None,
-    ) -> Any:
-        return self.facade._dispatch(method, args, kwargs or {})
+def resolve_render_quality(value: str | None) -> str:
+    """Resolve the renderer setting before selecting a cached scene."""
+    quality = (value or os.getenv("RPENT_RENDER_QUALITY") or "fast").strip().lower()
+    if quality not in ("fast", "high"):
+        raise ValueError("render_quality must be fast or high")
+    return quality
 
 
 class Scene(Protocol):
@@ -55,7 +50,10 @@ class SceneCache:
 
     def __init__(self) -> None:
         self._key: object | None = None
+        self.healthy = True
         self._scene: Any = None
+        self._discard: Callable[[Any], None] | None = None
+        self._discarded = False
         self._busy = False
 
     @contextmanager
@@ -65,8 +63,13 @@ class SceneCache:
         create: Callable[[], _Scene],
         *,
         reset: Callable[[_Scene], None] | None = None,
+        discard: Callable[[_Scene], None] | None = None,
     ) -> Iterator[_Scene]:
         """Replace a stale scene before opening another. Discard on failure."""
+        if not self.healthy:
+            raise RuntimeError("Simulator needs a restart")
+        if self._discard is not None and self._key != key:
+            raise ValueError("Changing process settings requires a new simulator")
         if self._busy:
             raise RuntimeError("Scene is already in use")
         self._busy = True
@@ -75,17 +78,37 @@ class SceneCache:
                 self.close()
                 self._scene = create()
                 self._key = key
-            elif reset is not None:
+                reset = None
+            self._discard = discard
+            self._discarded = False
+            if reset is not None:
                 reset(self._scene)
             yield self._scene
         except BaseException:
-            self.close()
+            self.discard()
             raise
         finally:
             self._busy = False
 
+    def discard(self) -> None:
+        """Drop a failed scene. Process-wide runtimes can keep their application."""
+        if self._discard is None:
+            self.close()
+        elif not self._discarded:
+            self._discarded = True
+            try:
+                self._discard(self._scene)
+            except BaseException:
+                self.healthy = False
+                raise
+
     def close(self) -> None:
         """Release the cached resource once."""
+        self._discard = None
         scene, self._scene, self._key = self._scene, None, None
         if scene is not None:
-            scene.close()
+            try:
+                scene.close()
+            except BaseException:
+                self.healthy = False
+                raise

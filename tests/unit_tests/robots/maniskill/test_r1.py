@@ -359,6 +359,11 @@ def test_scene_reuse_depends_on_task_assets(monkeypatch):
     monkeypatch.setattr(module, "bind_episode", bind)
     cache = SceneCache()
     spec = get_robot_spec("maniskill")
+    monkeypatch.setenv("RPENT_RENDER_QUALITY", "bad")
+    with pytest.raises(ValueError, match="render_quality"):
+        with spec.open_episode({"task_name": "PickCube-v1", "seed": 0}, cache=cache):
+            pytest.fail("invalid render quality started the simulator")
+    monkeypatch.delenv("RPENT_RENDER_QUALITY")
     try:
         for name, seed in (
             ("PickCube-v1", 1),

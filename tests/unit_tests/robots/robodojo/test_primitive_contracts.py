@@ -1170,30 +1170,70 @@ def test_unset_policy_backend_uses_same_default_in_all_prompts(mode):
 
 
 @pytest.fixture
-def r1_motion():
+def r1_motion(tmp_path, monkeypatch):
+    """Exercise live jaw measurements with two moving finger links per arm."""
+    import sys
+    from itertools import product
+    from unittest.mock import Mock
+
+    from robots.robodojo import r1_env
     from robots.robodojo.r1 import RoboDojoPrimitives as EpisodePrimitives
 
     env = MotionEnv()
-    env.get_score = lambda: 0.25
-    calibration = {
-        "coordinate_calibration": {
-            "base_xyz": [0, 0, 0],
-            "base_rotation": np.eye(3).tolist(),
-            "table_top_xyz": [0, 0, 0],
-        },
-        "tools": {
-            arm: {
-                "offset_in_native_m": [0, 0, 0.02],
-                "rotation_to_native": np.eye(3).tolist(),
-            }
-            for arm in ("left", "right")
-        },
-    }
+    env.get_score = lambda: 25.0
+    urdf = tmp_path / "jaw.urdf"
+    urdf.write_text(
+        '<robot><joint name="a" type="prismatic"><child link="inner"/></joint>'
+        '<joint name="b" type="prismatic"><child link="outer"/></joint></robot>'
+    )
+    manager = env.robot_manager = Mock()
+    manager.scene.env_prim_paths = ["/scene"]
+    manager.robot_list, manager.robot_key = [], []
+    roots = []
+    for arm in ("left", "right"):
+        manager.robot_list.append(
+            SimpleNamespace(
+                arm_name=arm,
+                type="target",
+                base_link="base",
+                urdf_path=urdf,
+                gripper_joints_name=["a", "b"],
+            )
+        )
+        root = Mock()
+        root.GetPath.return_value = f"/scene/{arm}"
+        roots.append(root)
+        manager.robot_key.append(
+            SimpleNamespace(cfg=SimpleNamespace(prim_path=root.GetPath()))
+        )
+
+    def link_pose(robot, link, ids, *, is_relative):
+        if link == "base":
+            return {0: [0, 0.2 if robot.arm_name == "left" else -0.2, 0]}
+        gap = 0.02 if robot.arm_name == "left" else 0.005
+        y = (gap + 0.001) * (-1 if link == "inner" else 1)
+        return {0: [0, y, 0.02, 1, 0, 0, 0]}
+
+    manager.get_real_endpose.return_value = {0: [0, 0, 0, 1, 0, 0, 0]}
+    manager.get_link_pose.side_effect = link_pose
+    omni = Mock()
+    omni.usd.get_context.return_value.get_stage.return_value.Traverse.return_value = (
+        roots
+    )
+    monkeypatch.setitem(sys.modules, "omni", omni)
+    monkeypatch.setitem(sys.modules, "omni.usd", omni.usd)
+    vertices = np.array(list(product((-0.001, 0.001), repeat=3)))
+    monkeypatch.setattr(r1_env, "_vertices_in_link", lambda *args: vertices)
+    monkeypatch.setattr(
+        r1_env, "_support_surface", lambda *a, **kw: ("table", [0, 0, 0])
+    )
+    env.scene_manager = Mock()
+    calibration = r1_env.calibrate(env)
     return EpisodePrimitives(
         env=env,
         check_cancelled=lambda: None,
         calibration=calibration,
-        jaw_reader=lambda: {"left": 40.0, "right": 10.0},
+        jaw_reader=lambda: r1_env.measure_jaws(env, calibration["tools"]),
     )
 
 
@@ -1214,6 +1254,28 @@ def test_r1_uses_native_planner_receipts_and_private_progress(r1_motion):
     assert episode.env.opening == {"left": 0.0, "right": 0.3}
 
 
+def test_r1_camera_batch_reads_one_snapshot_and_masks_invalid_depth(r1_motion):
+    frame = {
+        "color": np.zeros((2, 2, 3), np.uint8),
+        "distance_to_image_plane": np.array([0, -1, np.inf, 0.25]).reshape(2, 2, 1),
+        "intrinsic_matrix": np.eye(3),
+        "extrinsic_matrix": np.eye(4),
+    }
+    observations = []
+
+    def observe():
+        observations.append(True)
+        return {"vision": dict.fromkeys(r1_motion.cameras, frame)}
+
+    r1_motion.env.get_obs = observe
+    captures = r1_motion.capture_all()
+    assert list(captures) == list(r1_motion.cameras) and len(observations) == 1
+    for rgb, depth, meta in captures.values():
+        np.testing.assert_equal(depth, [[np.nan, np.nan], [np.nan, 0.25]])
+        np.testing.assert_equal(meta["camera_to_world"], np.eye(4))
+        assert meta["env_steps"] == 0
+
+
 def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
     episode = r1_motion
     episode.env.plan_status = "Failed"
@@ -1232,8 +1294,38 @@ def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
     result = episode.set_gripper("right", 0.0)
     assert result.data["stop_reason"] == "execution_unknown"
     assert episode.ended and episode.infrastructure_error
+    assert not episode.terminal_flags({})["truncated"]
     assert len(attempts) == 1
     assert episode.robot_state()["state_stale"]
+
+
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_r1_reports_whether_a_failed_settling_step_may_have_run(r1_motion, uncertain):
+    env = r1_motion.env
+    measure = env.get_motion_state
+    env.get_motion_state = lambda: {
+        **measure(),
+        "targets": {"left_arm_joint_state": env.path[-1]},
+    }
+    step = env.step_joint_update
+
+    def reject_hold(**action):
+        if env.step_count == len(env.path):
+            if uncertain:
+                raise TimeoutError("lost reply")
+            raise ActionRejected("hold rejected")
+        return step(**action)
+
+    env.step_joint_update = reject_hold
+    result = r1_motion.move_to("left", [0.11, 0.2, 0.82])
+    assert result.data["status"] == "error"
+    assert result.execution_uncertain is uncertain
+    assert result.data["stop_reason"] == (
+        "execution_unknown" if uncertain else "rejected"
+    )
+    assert result.data["error"] == ("lost reply" if uncertain else "hold rejected")
+    assert r1_motion.env_steps == len(env.path)
+    assert r1_motion.ended is uncertain
 
 
 def test_r1_propagates_native_cancellation_without_settling(r1_motion):
@@ -1250,11 +1342,26 @@ def test_r1_propagates_native_cancellation_without_settling(r1_motion):
     assert r1_motion.infrastructure_error is None
 
 
-def test_r1_rejects_untrusted_source_before_native_import():
+@pytest.mark.parametrize(
+    "name,steps,reason",
+    [("../task", 100, "task_name"), ("MovePlate", 0, "max_episode_steps")],
+)
+def test_r1_rejects_invalid_tasks_before_native_import(name, steps, reason):
     from robots.robodojo.r1 import open_episode
 
     with (
-        pytest.raises(ValueError, match="task_name"),
-        open_episode({"task_name": "../task"}),
+        pytest.raises(ValueError, match=reason),
+        open_episode({"task_name": name}, max_episode_steps=steps),
     ):
         pytest.fail("invalid task was launched")
+
+
+@pytest.mark.parametrize(
+    "score,expected", [(0.25, 0.0025), (100.0, 1.0), (-1.0, 0.0), (float("nan"), 0.0)]
+)
+def test_r1_converts_native_percent_without_claiming_success(
+    r1_motion, score, expected
+):
+    r1_motion.env.get_score = lambda: score
+    assert r1_motion.progress() == pytest.approx(expected)
+    assert not r1_motion.native_success()

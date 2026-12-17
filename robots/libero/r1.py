@@ -33,9 +33,14 @@ from components.tools.r1.servo import (
     Measurement,
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
-from robots.libero.env_client import LiberoEnvClient, metric_depth
-from rpent.r1.scene import LocalClient, SceneCache
+from robots.libero.env_client import LiberoEnvClient
+from rpent.r1.scene import (
+    SceneCache,
+    check_step_limit,
+    resolve_render_quality,
+)
 from rpent.tools import ToolResult
+from rpent.utils.rpc import LocalRpcClient
 
 SIM_CAMERAS: dict[str, str] = {"agentview": "agentview", "wrist": "robot0_eye_in_hand"}
 IMAGE_SIZE = 1024
@@ -46,7 +51,6 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
     """Servo one LIBERO Franka Panda arm and query recorded RGB-D views."""
 
     cameras = tuple(SIM_CAMERAS)
-    defer_unrecorded_capture = True
     private_state_fields = ("finger_gap_m",)
 
     def __init__(
@@ -108,9 +112,9 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
         meta = self.env.get_camera_meta(sim_camera, size, size)
         if meta is None:
             raise RuntimeError(f"{sim_camera} camera metadata is unavailable")
-        # robosuite returns bottom-up OpenGL RGB and NDC depth.
+        # ControlObservation returns both buffers bottom-up, with depth in metres.
         rgb_out = np.asarray(rgb)[::-1]
-        metric = metric_depth(depth, meta, dtype=np.float64)[::-1].astype(np.float32)
+        metric = np.asarray(depth)[::-1]
         calibration = {
             **meta,
             "coordinates": self.coordinates.metadata(),
@@ -174,27 +178,39 @@ def open_episode(
     max_episode_steps: int = 10000,
     sam3_client: Any = None,
     cache: SceneCache | None = None,
-    render_quality: str = "fast",
+    render_quality: str | None = None,
     **options: Any,
 ) -> Iterator[R1Toolkit]:
     """Reset one native task. Without an explicit cache the worker exits on close."""
-    from components.sim.libero.env_server import LiberoEnvFacade, make_env
+    from components.sim.libero.env_server import (
+        LiberoEnvFacade,
+        check_task_id,
+        make_env,
+    )
 
     suite = str(task.get("suite", "libero_spatial"))
-    task_id = int(task["task"])
-    seed = int(task.get("seed", task.get("init_state_id", 0)))
-    if seed < 0:
-        raise ValueError("seed must be non-negative")
+    task_id = task["task"]
+    seed = task.get("seed", task.get("init_state_id", 0))
+    if any(type(value) not in (int, str) for value in (task_id, seed)):
+        raise ValueError("LIBERO task and seed must be integers")
+    task_id, seed = int(task_id), int(seed)
+    if task_id < 0 or not 0 <= seed < 2**32:
+        raise ValueError("Expected a nonnegative task and a 32-bit unsigned seed")
     variant = resolve_libero_type(suite, task.get("libero_type"))
-    if render_quality not in ("fast", "high"):
-        raise ValueError("render_quality must be fast or high")
-    if max_episode_steps < 1:
-        raise ValueError("max_episode_steps must be positive")
-    if os.environ.setdefault("LIBERO_TYPE", variant) != variant:
+    render_quality = resolve_render_quality(render_quality)
+    check_step_limit(max_episode_steps)
+    # RLinf chooses the benchmark module on first import, including task lookup.
+    configured = os.getenv("LIBERO_TYPE")
+    if not configured:
+        os.environ["LIBERO_TYPE"] = variant
+    elif configured != variant:
         raise ValueError("LIBERO variants require separate processes")
+    if cache is not None:
+        check_task_id(suite, task_id)
     meta = {"suite": suite, "task_id": task_id, "seed": seed}
     fast_size = FAST_IMAGE_SIZE if render_quality == "fast" else None
     # With perturbation selection the seed can change the BDDL scene itself.
+    # Match RLinf get_env_fn_params: an explicit empty suffix disables perturbations.
     suffix = os.getenv("LIBERO_SUFFIX", os.getenv("LIBERO_PERTURBATION"))
     scene_seed = seed if suffix or variant == "plus" else None
     key = (
@@ -224,7 +240,7 @@ def open_episode(
         if cache is not None
         else closing(create())
     ) as facade:
-        client = LiberoEnvClient(LocalClient(facade), expected_meta=meta)
+        client = LiberoEnvClient(LocalRpcClient(facade), expected_meta=meta)
         with bind_episode(
             LiberoEpisodePrimitives,
             client,

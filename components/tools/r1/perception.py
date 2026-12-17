@@ -27,7 +27,8 @@ from typing import TYPE_CHECKING, Annotated, Any
 import numpy as np
 from pydantic import Field
 
-from components.tools.r1 import geometry
+from components.tools.r1 import geometry, prompts
+from components.tools.r1.actions import ActionBatch
 from components.tools.r1.geometry import encode_png
 from rpent.r1.sim2real import perturb_geometry
 from rpent.tools import ToolResult, tool
@@ -39,7 +40,9 @@ from rpent.utils.projection import (
 )
 
 if TYPE_CHECKING:
+    from components.tools.r1.toolkit import R1Toolkit
     from rpent.session import EnvState, StepRecord
+    from rpent.tools import Tool
 
 Pixel = Annotated[list[int], Field(min_length=2, max_length=2)]
 Step = Annotated[int, Field(ge=0)]
@@ -143,22 +146,30 @@ class StepSnapshot:
 
 
 class RecordedPerception:
-    """Base class for all simulator adapters with lazy in-memory RGB-D queries."""
+    """Keep episode views for R1 tools that refer to earlier camera frames."""
 
     default_image_size: int | None = 512
     # Some cameras interpret 1024 as a pixel limit, others as native resolution.
     native_size_alias: int | None = geometry.NATIVE_SIZE
     merge_action_result_fields = False
     private_state_fields: tuple[str, ...] = ()
-    finalize_on_exit = False
+    action_batch = ActionBatch
+    after_action_batch: Callable[[], None] | None = None
+    finish_now: Callable[[], ToolResult] | None = None
+    system_prompt = staticmethod(prompts.system_prompt)
     has_depth = True
     retain_latest_view_only = False
     cameras: tuple[str, ...]
     display_size: int | None = None
-    defer_unrecorded_capture = False
+    capture_every_step = False
     native_joint_actions = False
     rgb_only_segmentation = False
     coordinates: geometry.Coordinates
+
+    def tool_profile(self, toolkit: R1Toolkit | None) -> tuple[Tool, tuple[str, ...]]:
+        """Use the robot's actions and expose only cameras with measured depth."""
+        depth = self.cameras if self.has_depth else ()
+        return self.action_batch(toolkit).execute_actions, depth
 
     def coordinate_description(self) -> dict[str, Any]:
         """Describe the coordinate frame exposed in model feedback."""
@@ -293,6 +304,8 @@ class RecordedPerception:
         calibration: dict[str, Any],
         state: dict[str, Any],
     ) -> CameraCapture:
+        raw = np.asarray(raw_rgb, dtype=np.uint8)
+        annotated = np.asarray(self.annotate(raw, calibration, state), dtype=np.uint8)
         if (
             self.sim2real_seed is not None
             and world_or_depth is not None
@@ -301,8 +314,6 @@ class RecordedPerception:
             world_or_depth, calibration = perturb_geometry(
                 self.sim2real_seed, camera, self.cameras, world_or_depth, calibration
             )
-        raw = np.asarray(raw_rgb, dtype=np.uint8)
-        annotated = np.asarray(self.annotate(raw, calibration, state), dtype=np.uint8)
         geo = (
             None
             if world_or_depth is None
@@ -335,24 +346,25 @@ class RecordedPerception:
         """Record measured state, optionally deferring RGB-D until a query."""
         if state is None:
             state = self.robot_state()
-        flags = self.terminal_flags(state)
-        captures = (
-            {}
-            if self.defer_unrecorded_capture and not self.record_artifacts
-            else self._capture_views(state)
+        snapshot = StepSnapshot(
+            state=state, frame_version=self.frame_version, **self.terminal_flags(state)
         )
-        if self.retain_latest_view_only and self._steps:
-            self._steps[-1].cameras.clear()
+        # A camera read can reveal a terminal condition at this very step.
+        # Both eager and deferred reads must target the same snapshot.
+        self._steps.append(snapshot)
+        if self.capture_every_step or self.record_artifacts:
+            try:
+                snapshot.cameras = self._capture_views(state)
+            except BaseException:
+                self._steps.pop()
+                raise
+            if result is not None:
+                result.update(
+                    terminated=snapshot.terminated, truncated=snapshot.truncated
+                )
+        if self.retain_latest_view_only and len(self._steps) > 1:
+            self._steps[-2].cameras.clear()
             self._masks.clear()
-        self._steps.append(
-            StepSnapshot(
-                state=state,
-                terminated=flags["terminated"],
-                truncated=flags["truncated"],
-                frame_version=self.frame_version,
-                cameras=captures,
-            )
-        )
         if not self.record_artifacts or self._state is None:
             # Only the frame leaving the two-step window needs encoding.
             if len(self._steps) > 2:
@@ -360,15 +372,16 @@ class RecordedPerception:
                     cap.release_uncompressed_rgb(keep_png=self.has_segmenter)
             return None
 
+        captures = snapshot.cameras
         if self.cameras and not self.retain_latest_view_only:
             ann = captures[self.cameras[0]].annotated_rgb
             if ann is not None:
                 self.frames.append(ann)
 
         with self._state.record_step(
-            state=state,
-            terminated=flags["terminated"],
-            truncated=flags["truncated"],
+            state=snapshot.state,
+            terminated=snapshot.terminated,
+            truncated=snapshot.truncated,
             command=command,
             result=result,
             elapsed_s=elapsed_s,
@@ -493,9 +506,9 @@ class RecordedPerception:
                         self.latest_step if step is None else step,
                         args.get("camera") or self.cameras[0],
                     )
-                    groups.setdefault(key, {})[text] = None
+                    groups.setdefault(key, []).append(text)
         token = self._queries.set(
-            {key: g for key, g in groups.items() if 2 <= len(g) <= 8}
+            {key: dict.fromkeys(g) for key, g in groups.items() if 2 <= len(g) <= 8}
         )
         try:
             yield
@@ -601,11 +614,7 @@ class RecordedPerception:
             # Snapshot the mask before SAM3 can reuse its output buffer.
             self._masks[mask_id] = (index, camera, np.packbits(mask))
         data = {**metadata, "mask_id": mask_id}
-        native_box = (
-            geometry.box_from_xyxy(segmentation.box, mask.shape)
-            if segmentation.box is not None
-            else geometry.box_from_mask(mask)
-        )
+        native_box = geometry.segment_box(mask, segmentation.box)
         data["box"] = list(map_box(native_box, cap.shape, displayed))
         if not self.has_depth:
             data["geometry_unavailable"] = "RGB-only camera"

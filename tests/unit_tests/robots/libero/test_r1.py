@@ -27,7 +27,8 @@ from rpent.r1.scene import SceneCache
 from rpent.robots.base import get_robot_spec
 
 
-def test_calibration_rides_the_same_step_without_exposing_pixels(monkeypatch):
+@pytest.mark.parametrize("plus", [False, True])
+def test_calibration_rides_the_same_step_without_exposing_pixels(plus):
     context = SimpleNamespace(
         vopt=SimpleNamespace(sitegroup=np.ones(6), geomgroup=np.ones(6))
     )
@@ -40,32 +41,139 @@ def test_calibration_rides_the_same_step_without_exposing_pixels(monkeypatch):
         {"step": 1},
     )
     measured = ControlObservation(native)
-    monkeypatch.setattr(measured, "_control_state", lambda: {"xyz": [1, 2, 3]})
+    controller = SimpleNamespace(
+        name="OSC_POSE", input_min=-1, input_max=1, output_min=-0.1, output_max=0.1
+    )
+    gripper = SimpleNamespace(joints=["left", "right"])
+    robot = SimpleNamespace(robot_model=SimpleNamespace(root_body="base"))
+    world = np.eye(3)
+    if plus:
+        robot.eef_site_id = 0
+        robot.robot_model.eef_name = "wrist"
+        robot.gripper = gripper
+        robot.controller = controller
+        controller.use_delta = True
+    else:
+        robot.arms = ["right"]
+        robot.eef_site_id = {"right": 0}
+        robot.robot_model.eef_name = {"right": "wrist"}
+        robot.gripper = {"right": gripper}
+        robot.part_controllers = {"right": controller}
+        controller.input_type = "delta"
+        controller.input_ref_frame = "base"
+        controller.origin_ori = np.diag([-1, -1, 1])
+    native.env = _floor_scene()
+    native.env.robots = [robot]
+    sim = native.env.sim
+    sim.model.joint_name2id = gripper.joints.index
+    sim.model.jnt_bodyid = [0, 0]
+    sim.model.jnt_axis = np.array([[1, 0, 0], [-1, 0, 0]])
+    sim.data.site_xpos = np.array([[1, 2, 3]])
+    sim.data.site_xmat = np.array([world])
+    sim.data.body_xpos = np.array([[1, 2, 2], [0, 0, 0], [0, 0, 0], [1, 2, 0]])
+    sim.data.body_xmat = np.tile(np.eye(3), (4, 1, 1))
+    sim.data.body_xmat[0] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
     measured.reset()
     assert not context.vopt.sitegroup.any()
     np.testing.assert_array_equal(context.vopt.geomgroup, [0, 1, 1, 0, 0, 0])
     action = np.zeros(7)
     observation, reward, done, info = measured.step(action)
     assert (reward, done, info) == (1, True, {"step": 1})
-    assert observation == {"control_state": {"xyz": [1, 2, 3], "finger_gap_m": 0.06}}
+    assert set(observation) == {"control_state"}
+    state = observation["control_state"]
+    calibration = state["coordinate_calibration"]
+    np.testing.assert_equal(calibration["base_xyz"], [1, 2, 0])
+    np.testing.assert_equal(calibration["floor_top_xyz"], [0, 0, 0.1])
+    assert state["finger_gap_m"] == 0.06
+    np.testing.assert_array_equal(state["xyz"], [1, 2, 3])
+    np.testing.assert_array_equal(state["wrist_to_site_in_site"], [0, 0, 1])
+    np.testing.assert_array_equal(state["jaw_slide_axes_site"], [[0, 1, 0], [0, -1, 0]])
+    np.testing.assert_array_equal(
+        state["control_to_world_rotation"], world if plus else controller.origin_ori
+    )
     native.step.assert_called_once_with(action)
 
 
-def test_rgbd_reads_surface_depth_without_blending_object_edges():
+def _floor_scene():
+    from scipy.spatial.transform import Rotation
+
+    arena = SimpleNamespace(floor_body={"name": "floor"})
+    model = SimpleNamespace(
+        body_name2id=["wrist", "floor", "leg", "base"].index,
+        nbody=4,
+        body_parentid=[0, 0, 1, 0],
+        ngeom=4,
+        geom_bodyid=[2, 2, 1, 3],
+        geom_type=[0, 6, 6, 6],
+        geom_contype=[1, 1, 0, 1],
+        geom_conaffinity=[0] * 4,
+        geom_size=np.ones((4, 3)),
+    )
+    data = SimpleNamespace(
+        geom_xmat=[
+            np.eye(3),
+            Rotation.from_euler("x", 0.4).as_matrix(),
+            np.eye(3),
+            np.eye(3),
+        ],
+        geom_xpos=[[0, 0, 0.1], [0, 0, 0.2], [0, 0, 0.3], [0, 0, 0.4]],
+    )
+    return SimpleNamespace(
+        model=SimpleNamespace(mujoco_arena=arena),
+        sim=SimpleNamespace(model=model, data=data),
+    )
+
+
+def test_floor_plane_is_not_a_table_or_a_tilted_obstacle():
+    native = _floor_scene()
+    arena, data = native.model.mujoco_arena, native.sim.data
+    kind, point = ControlObservation._support_surface(native)
+    assert kind == "floor"
+    np.testing.assert_equal(point, [0, 0, 0.1])
+    arena.table_body = arena.floor_body
+    with pytest.raises(ValueError, match="support collision"):
+        ControlObservation._support_surface(native)
+    data.geom_xmat[1] = np.eye(3)
+    kind, point = ControlObservation._support_surface(native)
+    assert kind == "table"
+    np.testing.assert_allclose(point, [0, 0, 1.2])
+
+
+def test_rgbd_reads_surface_depth_without_blending_object_edges(monkeypatch):
+    import sys
+
+    modes = SimpleNamespace(mjDEPTH_ZEROFAR=1)
+    monkeypatch.setitem(sys.modules, "mujoco", SimpleNamespace(mjtDepthMap=modes))
     native = Mock()
-    rgb = np.ones((2, 3, 3), dtype=np.uint8)
-    depth = np.zeros((2, 3), dtype=np.float32)
+    rgb = np.ones((1, 4, 3), dtype=np.uint8)
     native.sim.render.return_value = rgb
     context = native.sim._render_context_offscreen
     native.sim.model.camera_name2id.return_value = 7
-    context.read_pixels.return_value = (None, depth)
+    context.con.readDepthMap = 0
+    # A LIBERO-PRO frame and its metric depths from mujoco.Renderer.
+    context.model.stat.extent = 1.0
+    context.model.vis.map.znear = 0.01060981611847304
+    context.model.vis.map.zfar = 530.490780726692
+
+    def read_pixels(width, height, depth):
+        assert (width, height, depth) == (4, 1, True)
+        assert context.con.readDepthMap == modes.mjDEPTH_ZEROFAR
+        return None, np.array(
+            [[0.014167928, 0.013867073, 0.010038043, 0.0]], dtype=np.float32
+        )
+
+    context.read_pixels = read_pixels
     camera = ControlObservation(native)
-    params = {"width": 3, "height": 2, "camera_name": "agentview"}
+    params = {"width": 4, "height": 1, "camera_name": "agentview"}
     assert camera.render(**params, depth=False) is rgb
     context.render.assert_not_called()
     image, measured = camera.render(**params, depth=True)
-    assert image is rgb and measured is depth
-    context.render.assert_called_once_with(3, 2, 7, segmentation=True)
+    assert image is rgb and context.con.readDepthMap == 0
+    np.testing.assert_array_equal(
+        measured,
+        np.array([[0.7478194, 0.76402044, 1.054877, np.nan]], dtype=np.float32),
+    )
+    context.render.assert_called_once_with(4, 1, 7, segmentation=True)
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -105,17 +213,26 @@ def test_fast_textures_are_private_to_construction(monkeypatch, tmp_path, fail):
     assert list(tmp_path.iterdir()) == [source]
 
 
-def test_fixture_seed_is_repeatable_and_local_to_reset():
-    native = Mock()
-    native.sim._render_context_offscreen = SimpleNamespace(
-        vopt=SimpleNamespace(sitegroup=np.ones(6), geomgroup=np.ones(6))
+def test_fixture_seed_is_repeatable_and_local_to_reset(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules,
+        "mujoco",
+        SimpleNamespace(mjtRndFlag=SimpleNamespace(mjRND_REFLECTION=0)),
     )
+    native = Mock()
+    context = native.sim._render_context_offscreen
+    context.vopt = SimpleNamespace(sitegroup=np.ones(6), geomgroup=np.ones(6))
+    context.scn.flags = [1]
     native.reset.side_effect = lambda: np.random.uniform(size=2)
-    measured = ControlObservation(native)
+    measured = ControlObservation(native, fast_size=512)
     measured.seed(87)
     native.seed.assert_called_once_with(87)
     before = np.random.get_state()
     first = measured.reset()
+    context.update_offscreen_size.assert_called_once_with(512, 512)
+    assert context.model.vis.quality.offsamples == 0 and not context.scn.flags[0]
     np.testing.assert_array_equal(first, measured.reset())
     measured.seed(5)
     assert not np.array_equal(first, measured.reset())
@@ -173,6 +290,70 @@ def test_episode_uses_existing_facade_and_releases_after_exception(monkeypatch):
     env.env.close.assert_called_once_with()
 
 
+def test_pose_servo_skips_a_reached_target_and_stops_if_blocked(monkeypatch):
+    env = _environment()
+    no = np.array([False])
+    env.step.return_value = (env.reset.return_value[0], np.zeros(1), no, no, {})
+    monkeypatch.setattr(env_server, "make_env", lambda *a, **kw: env)
+    monkeypatch.setenv("LIBERO_TYPE", "standard")
+    with open_episode({"task": 2}, max_episode_steps=50) as kit:
+        arm = kit._primitives
+        assert arm.move_to([0.4, 0, 0.3]).data["status"] == "reached"
+        env.step.assert_not_called()
+        result = arm.move_to([0.7, 0, 0.3]).data
+        assert result["reason"] == "stalled"
+        assert result["env_steps"] == env.step.call_count == 15
+        # A 3 cm step spans 60% of the controller's 5 cm positive range.
+        np.testing.assert_allclose(
+            np.asarray(env.step.call_args.args[0]).reshape(-1),
+            [0.6, 0, 0, 0, 0, 0, 0],
+            atol=1e-8,
+        )
+
+
+def test_gripper_contact_and_rotated_controller_bounds(monkeypatch):
+    env = _environment()
+    observation = env.reset.return_value[0]
+    control = observation["control_state"][0]
+    control["control_to_world_rotation"] = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+    no = np.array([False])
+    env.step.return_value = (observation, np.zeros(1), no, no, {})
+    monkeypatch.setattr(env_server, "make_env", lambda *_, **kw: env)
+    monkeypatch.setenv("LIBERO_TYPE", "standard")
+    with open_episode({"task": 2}) as kit:
+        arm = kit._primitives
+        assert arm.set_gripper(0.0).data["reason"] == "blocked"
+        assert env.step.called and all(
+            np.ravel(c.args[0])[-1] == 1 for c in env.step.call_args_list
+        )
+        assert arm.move_to([0.7, 0, 0.3]).data["reason"] == "stalled"
+        np.testing.assert_allclose(
+            np.ravel(env.step.call_args.args[0])[:3], [0, -0.6, 0], atol=1e-8
+        )
+        control["output_min"][:] = -0.001
+        with pytest.raises(ValueError, match="bounds"):
+            arm.move_to([0.7, 0, 0.3])
+
+
+def test_render_quality_is_part_of_the_cached_scene(monkeypatch):
+    monkeypatch.setattr(env_server, "_task_count", lambda suite: 10)
+    make = Mock(side_effect=lambda *a, **kw: _environment())
+    monkeypatch.setattr(env_server, "make_env", make)
+    monkeypatch.setenv("LIBERO_TYPE", "standard")
+    monkeypatch.setenv("RPENT_RENDER_QUALITY", " HIGH ")
+    cache = SceneCache()
+    try:
+        for options in ({}, {"render_quality": "fast"}):
+            with open_episode({"task": 2}, cache=cache, **options):
+                pass
+        assert [c.kwargs["fast_render_size"] for c in make.call_args_list] == [
+            None,
+            512,
+        ]
+    finally:
+        cache.close()
+
+
 def test_release_when_reset_fails(monkeypatch):
     env = _environment()
     env.reset.side_effect = RuntimeError("reset failed")
@@ -194,6 +375,32 @@ def test_no_worker_created_for_invalid_options(monkeypatch, options):
     factory.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("seed", None),
+        ("init_state_id", []),
+        ("seed", 1.5),
+        ("seed", 2**32),
+        ("task", True),
+        ("task", None),
+    ],
+)
+def test_invalid_trial_returns_422_before_starting_libero(monkeypatch, field, value):
+    from fastapi import HTTPException
+
+    from rpent.r1.server import EpisodeService, OpenRequest
+
+    launch = Mock(side_effect=AssertionError("launched a worker"))
+    monkeypatch.setattr(env_server, "make_env", launch)
+    service = EpisodeService("libero", open_episode, timeout_s=5, options={})
+    with pytest.raises(HTTPException) as error:
+        service.open(OpenRequest(task={"task": 0, field: value}), False, "bad")
+    assert error.value.status_code == 422
+    assert service.health()["healthy"]
+    launch.assert_not_called()
+
+
 def test_depth_is_aligned_to_displayed_picture():
     env = Mock()
     env.last_obs = _environment().reset.return_value[0]
@@ -207,19 +414,16 @@ def test_depth_is_aligned_to_displayed_picture():
     rgb, depth, _meta = primitives.capture("wrist")
     assert rgb[:, 0, 0].tolist() == [20, 10]
     assert np.isnan(depth[0, 0])
-    assert depth[1, 0] == pytest.approx(0.1 / (1 - 0.5 * 0.9))
+    assert depth[1, 0] == 0.5
     env.render_camera.assert_called_once_with(
         "robot0_eye_in_hand", 512, 512, depth=True
     )
 
 
-def test_libero_and_r1_use_the_same_depth_and_camera_frame():
-    from robots.libero.env_client import metric_depth
+def test_libero_and_r1_use_the_same_camera_frame():
     from rpent.utils.projection import back_project_pixels, world_from_depth
 
     meta = {
-        "depth_near": 0.1,
-        "depth_far": 10,
         "intrinsic_K": [[2, 0, 1], [0, 4, 0.5], [0, 0, 1]],
         "extrinsic_cam2world": [
             [0, -1, 0, 3],
@@ -228,12 +432,7 @@ def test_libero_and_r1_use_the_same_depth_and_camera_frame():
             [0, 0, 0, 1],
         ],
     }
-    raw = np.array([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], dtype=np.float32)
-    expected = 0.1 / (1.0 - raw * 0.99)
-    np.testing.assert_array_equal(metric_depth(raw[..., None], meta), expected)
-    np.testing.assert_array_equal(metric_depth(expected, {}), expected)
-    depth = metric_depth(raw, meta, dtype=np.float64)
-    np.testing.assert_allclose(depth, 0.1 / (1.0 - raw.astype(np.float64) * 0.99))
+    depth = np.array([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])
     rows, cols = np.indices(depth.shape)
     x = (cols - 1) * depth / 2
     y = (rows - 0.5) * depth / 4
@@ -277,6 +476,7 @@ def test_episode_reports_one_terminal_reason(monkeypatch, success, limited):
     "variant,suffix,workers", [("pro", None, 1), ("pro", "all", 3), ("plus", None, 3)]
 )
 def test_scene_reuse_depends_on_the_bddl_file(monkeypatch, variant, suffix, workers):
+    monkeypatch.setattr(env_server, "_task_count", lambda suite: 10)
     monkeypatch.setenv("LIBERO_TYPE", variant)
     monkeypatch.delenv("LIBERO_SUFFIX", raising=False)
     monkeypatch.delenv("LIBERO_PERTURBATION", raising=False)
@@ -285,8 +485,9 @@ def test_scene_reuse_depends_on_the_bddl_file(monkeypatch, variant, suffix, work
     monkeypatch.delenv("LIBERO_ROBOT_BASE", raising=False)
     created = []
 
-    def create(*args, **kwargs):
+    def create(task, seed, *args, **kwargs):
         env = _environment()
+        env.seed = env.cfg.seed = seed
         created.append(env)
         return env
 
@@ -295,7 +496,7 @@ def test_scene_reuse_depends_on_the_bddl_file(monkeypatch, variant, suffix, work
     try:
         for seed in (1, 1, 6, 1):
             with open_episode({"task": 2, "seed": seed}, cache=cache):
-                pass
+                assert created[-1].cfg.seed == created[-1].seed == seed
         assert len(created) == workers
         monkeypatch.setenv("LIBERO_ROBOT_BASE", "Panda")
         with open_episode({"task": 2, "seed": 1}, cache=cache):

@@ -238,7 +238,7 @@ def test_idle_expiry_does_not_close_next_session(monkeypatch):
     kit = Episode()
     svc = EpisodeService("arm", kit.open, timeout_s=10, options={})
     now = [10.0]
-    monkeypatch.setattr("rpent.utils.rpc.rpc_facade.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("rpent.r1.server.time.monotonic", lambda: now[0])
     old = svc.open(OpenRequest(task={}), False, "old")["session_id"]
     now[0] += 11
     svc.expire()
@@ -249,6 +249,38 @@ def test_idle_expiry_does_not_close_next_session(monkeypatch):
     assert svc.health()["active_sessions"] == 1
     svc.close()
     assert kit.closed == 2
+
+
+def test_failed_native_close_is_reported_and_quarantines_the_scene():
+    scene = Mock()
+
+    @contextmanager
+    def broken(task, *, cache, **options):
+        with cache.use(1, lambda: scene):
+            yield Episode()
+        raise RuntimeError("native teardown failed")
+
+    async def run():
+        app = create_app("arm", broken)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://test",
+            ) as http,
+        ):
+            client = EpisodeClient(http)
+            meta, _ = await client.open_session("http://test", {})
+            with pytest.raises(EpisodeError) as exc:
+                await client.close_session("http://test", meta["session_id"])
+            assert exc.value.kind == "env_close"
+            assert not (await client.health("http://test"))["healthy"]
+            assert (
+                await http.post("/sessions/open", json={"task": {}})
+            ).status_code == 503
+        scene.close.assert_called_once_with()
+
+    asyncio.run(run())
 
 
 def test_warm_scene_is_exclusive_and_invalidated_on_error():
@@ -265,6 +297,37 @@ def test_warm_scene_is_exclusive_and_invalidated_on_error():
         raise RuntimeError("reset")
     a.close.assert_called_once_with()
     b.close.assert_called_once_with()
+
+
+def test_switching_tasks_after_a_failed_teardown_requires_restart():
+    cache, first, create = SceneCache(), Mock(), Mock()
+    first.close.side_effect = RuntimeError("failed to unload")
+    with cache.use(1, lambda: first):
+        pass
+    with pytest.raises(RuntimeError, match="failed to unload"), cache.use(2, create):
+        pytest.fail("another scene was created")
+    assert not cache.healthy
+    first.close.assert_called_once_with()
+    create.assert_not_called()
+
+
+def test_discard_releases_each_scene_once_and_keeps_its_runtime():
+    cache, runtime, discard = SceneCache(), Mock(), Mock()
+    create = Mock(return_value=runtime)
+    for count in (1, 2):
+        with (
+            pytest.raises(RuntimeError, match="lost"),
+            cache.use(1, create, discard=discard),
+        ):
+            cache.discard()
+            raise RuntimeError("lost")
+        cache.discard()
+        assert discard.call_count == count
+        discard.assert_called_with(runtime)
+    create.assert_called_once_with()
+    runtime.close.assert_not_called()
+    cache.close()
+    runtime.close.assert_called_once_with()
 
 
 def test_binary_protocol_rejects_partial_and_ambiguous_frames():
@@ -356,6 +419,72 @@ def test_r1_cli_only_serves_simulator_sessions(monkeypatch, capsys):
         and "collect" not in help_text
         and "export" not in help_text
     )
+
+
+@pytest.mark.parametrize(
+    ("robot", "port", "timeout", "error"),
+    [
+        ("sim", "0", "10", "--port"),
+        ("sim", "65536", "10", "--port"),
+        ("sim", "8000", "nan", "--session-timeout"),
+        ("sim", "8000", "0", "--session-timeout"),
+        ("unknown", "8000", "10", "Unknown robot"),
+        ("no_r1", "8000", "10", "does not provide simulated"),
+        ("hardware", "8000", "10", "does not provide simulated"),
+        ("sim", "8000", "10", None),
+    ],
+)
+def test_serve_only_starts_a_simulated_episode_factory(
+    monkeypatch, capsys, robot, port, timeout, error
+):
+    from types import SimpleNamespace
+
+    from rpent.cli.r1 import main
+    from rpent.robots import base
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "rpent-r1",
+            "serve",
+            "--robot",
+            robot,
+            "--port",
+            port,
+            "--session-timeout",
+            timeout,
+            "--host",
+            "127.0.0.2",
+            "--sam3-endpoint",
+            "http://127.0.0.1:8800",
+        ],
+    )
+    monkeypatch.setattr(base, "enumerate_robots", lambda: ["sim", "hardware", "no_r1"])
+    episode = Episode()
+    monkeypatch.setattr(
+        base,
+        "get_robot_spec",
+        lambda name: SimpleNamespace(
+            is_real_robot=name == "hardware",
+            open_episode=None if name == "no_r1" else episode.open,
+        ),
+    )
+    serve = Mock()
+    build = Mock(wraps=create_app)
+    monkeypatch.setattr("rpent.r1.server.create_app", build)
+    monkeypatch.setattr("rpent.cli.r1._SimulatorThread.serve", serve)
+    if error:
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 2
+        assert error in capsys.readouterr().err
+        serve.assert_not_called()
+    else:
+        main()
+        config = serve.call_args.args[0].config
+        assert (config.host, config.port, config.workers) == ("127.0.0.2", int(port), 1)
+        assert build.call_args.kwargs["sam3_endpoint"] == "http://127.0.0.1:8800"
+        assert "/sessions/open" in {route.path for route in config.app.routes}
 
 
 def test_main_thread_owns_reset_actions_and_close():
@@ -553,8 +682,7 @@ def test_json_receipts_preserve_images_and_never_replay(count, valid):
     assert sent == ["/sessions/sid/execute" + ("_batch" if count > 1 else "")]
 
 
-@pytest.mark.parametrize("diagnostic", [None, "missing_think_end"])
-def test_external_planner_retries_per_streak_and_stops_on_plain_text(diagnostic):
+def test_external_planner_retries_per_streak_and_stops_on_plain_text():
     from rpent.r1.episode import Episode as ModelEpisode
 
     kit = tool_kit()
@@ -567,16 +695,12 @@ def test_external_planner_retries_per_streak_and_stops_on_plain_text(diagnostic)
             episode = ModelEpisode(client, "http://test", *opening)
             for name in ("bad", "view_env", "bad"):
                 error = await episode.step(
-                    {"tool_calls": [{"function": {"name": name, "arguments": "{}"}}]}
+                    {"tool_calls": [{"function": {"name": name, "arguments": "{}"}}]},
+                    finish_reason="tool_calls",
                 )
                 assert error == ("tool_name" if name == "bad" else None)
                 assert episode.reason is None
-            assert (
-                await episode.step(
-                    {"content": "done"}, finish_reason="stop", parse_diag=diagnostic
-                )
-                is None
-            )
+            assert await episode.step({"content": "done"}, finish_reason="stop") is None
             final = await episode.finish()
             assert final["termination_reason"] == "planner_completed"
             assert not final["success"] and final["invalid_tool_turns"] == 2
@@ -612,23 +736,31 @@ def test_simulator_uses_group_seed_only_for_stage3(monkeypatch, mode, group, exp
 
 
 @pytest.mark.parametrize("already_scored", [False, True])
-def test_step_limit_allows_only_one_pending_verification(already_scored):
+@pytest.mark.parametrize("verdict", ["success", "failure", "inconclusive"])
+def test_step_limit_allows_only_one_pending_verification(already_scored, verdict):
     from rpent.r1.episode import Episode as ModelEpisode
 
     kit = tool_kit()
     kit.finalize_on_exit = True
-    kit.solved = lambda: False
-    score = {"verdict": "failure", "env_steps": 1}
+    score = {"verdict": verdict, "env_steps": 1}
+    kit.solved = lambda: kit.ended and verdict == "success"
     kit.completion_result = lambda: (
-        (score if already_scored else {}) if kit.truncated else None
+        score if kit.ended else ({} if kit.truncated else None)
     )
 
+    def grade():
+        kit.ended = True
+        kit.truncated = not kit.solved()
+        return ToolResult(data=score)
+
     def step(*_):
+        if already_scored:
+            return grade()
         kit.truncated = True
         return ToolResult(data={"status": "truncated"})
 
     kit.execute_tool = Mock(side_effect=step)
-    kit.finalize_episode = Mock(return_value=ToolResult(data=score))
+    kit.finalize_episode = Mock(side_effect=grade)
 
     async def run():
         async with (
@@ -637,15 +769,22 @@ def test_step_limit_allows_only_one_pending_verification(already_scored):
         ):
             ep = ModelEpisode(client, "http://test", *opening)
             await ep.step(
-                {"tool_calls": [{"function": {"name": "view_env", "arguments": "{}"}}]}
+                {"tool_calls": [{"function": {"name": "view_env", "arguments": "{}"}}]},
+                finish_reason="tool_calls",
             )
-            assert ep.reason == "environment_step_limit"
+            expected = "success" if verdict == "success" else "environment_step_limit"
+            assert ep.reason == (
+                expected if already_scored else "environment_step_limit"
+            )
             # A caller collecting the trajectory needs the last tool observation.
             assert ep.conversation.wire_messages()[-1]["role"] == "tool"
             url = f"/sessions/{ep.session_id}/execute"
             assert (await http.post(url, json={"name": "view_env"})).status_code == 409
             outcome = await ep.finish()
-            assert outcome["verdict"] == "failure" and outcome["env_steps"] == 1
+            assert outcome["verdict"] == verdict and outcome["env_steps"] == 1
+            assert ep.reason == outcome["termination_reason"] == expected
+            assert outcome["success"] is (verdict == "success")
+            assert outcome["truncated"] is (verdict != "success")
             assert outcome == await ep.finish()
             assert (
                 await http.post(url, json={"name": "finish", "finalize": True})

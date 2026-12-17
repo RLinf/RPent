@@ -198,6 +198,9 @@ def compact_history(
     """Return the compacted history, or None if the prompt is unchanged."""
     limit = cfg.token_trigger
     over_messages = cfg.max_messages is not None and len(messages) > cfg.max_messages
+    # A server rejection is stronger evidence than a local length estimate.
+    if force and current_tokens is None:
+        current_tokens = cfg.context_window
     if current_tokens is None and limit is not None:
         current_tokens = estimate_logical_tokens(messages, tools, count_text)
     if not (force or over_messages or (limit is not None and current_tokens > limit)):

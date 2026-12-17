@@ -134,7 +134,13 @@ class PaintPrimitives(RecordedPerception):
     cameras = ("overhead", "side")
     has_depth = False
     retain_latest_view_only = True
-    defer_unrecorded_capture = True
+
+    def coordinate_description(self) -> dict[str, Any]:
+        frame = super().coordinate_description()
+        frame["orientation"] = (
+            "fixed-axis XYZ RPY radians; tool +z runs along the brush toward its tip"
+        )
+        return frame
 
     def __init__(self, **kwargs: Any):
         super().__init__(**kwargs)
@@ -445,6 +451,11 @@ def open_episode(
 ) -> Iterator[PaintingToolkit]:
     """Run one private Unity player. Deployment paths and scoring hosts are local."""
     try:
+        seed = int(task.get("seed", 107))
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("Expected a RoboPaint seed convertible to an integer") from exc
+
+    try:
         env = LocalRoboPaintEnv(
             task,
             None,
@@ -470,7 +481,7 @@ def open_episode(
             if max_actions_per_call is None
             else min(PAINT_MAX_WAYPOINTS, max_actions_per_call),
             max_episode_steps=env.max_steps_per_attempt,
-            init_state_id=int(task.get("seed", 107)),
+            init_state_id=seed,
             **options,
         ) as kit,
     ):

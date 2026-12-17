@@ -62,6 +62,15 @@ class _PaintingSimulator:
         pass
 
 
+def test_invalid_seed_does_not_launch_unity(monkeypatch):
+    monkeypatch.setattr(
+        r1, "LocalRoboPaintEnv", lambda *a, **kw: pytest.fail("launched Unity")
+    )
+    with pytest.raises(ValueError, match="seed"):
+        with r1.open_episode({"seed": []}):
+            pytest.fail("invalid seed opened a session")
+
+
 @pytest.mark.parametrize("limit", [3, 16, 17])
 def test_robopaint_uses_runtime_batch_limit_and_observe(limit, monkeypatch):
     simulator = _PaintingSimulator()

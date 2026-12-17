@@ -94,6 +94,22 @@ def build_config(args: argparse.Namespace):
     )
 
 
+def build_meta(args: argparse.Namespace) -> dict:
+    """Describe the task and layout both ends of the RPC must agree on."""
+    return {
+        "action_protocol_version": 1,
+        "task": args.task,
+        "layout": args.layout,
+        "seed": args.seed,
+        "env_cfg_type": args.env_cfg_type,
+        "device_id": args.cuda_device,
+        "num_envs": args.num_envs,
+        "max_episode_steps": args.max_episode_steps,
+        "random": args.random,
+        **({"mode": args.mode} if args.mode != "dev" else {}),
+    }
+
+
 def make_env(args: argparse.Namespace):
     """Build one native scene for RPC or local tool execution."""
     cfg = build_config(args)
@@ -102,26 +118,15 @@ def make_env(args: argparse.Namespace):
     return RoboDojoAgentEnv(
         cfg,
         video_dir=args.video_dir or "",
-        meta={
-            "action_protocol_version": 1,
-            "task": args.task,
-            "layout": args.layout,
-            "seed": args.seed,
-            "env_cfg_type": args.env_cfg_type,
-            "device_id": args.cuda_device,
-            "num_envs": args.num_envs,
-            "max_episode_steps": args.max_episode_steps,
-            "random": args.random,
-            **({"mode": "eval-fair"} if args.mode == "eval-fair" else {}),
-        },
+        meta=build_meta(args),
     )
 
 
-def main() -> None:
-    args = build_parser().parse_args()
+def serve(args: argparse.Namespace, facade_type: type[RoboDojoEnvFacade]) -> None:
+    """Own one Isaac application on the server's main thread."""
     env = make_env(args)
     try:
-        RoboDojoEnvFacade(env).serve(
+        facade_type(env).serve(
             transport=args.transport,
             host=args.host,
             port=args.port,
@@ -129,6 +134,10 @@ def main() -> None:
         )
     finally:
         env.close()
+
+
+def main() -> None:
+    serve(build_parser().parse_args(), RoboDojoEnvFacade)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -104,6 +105,22 @@ def build_env_cfg(
     return cfg
 
 
+@lru_cache(maxsize=1)
+def _task_count(suite_name: str) -> int:
+    from rlinf.envs.sim.libero.utils import get_benchmark_overridden
+
+    return get_benchmark_overridden(suite_name)().get_num_tasks()
+
+
+def check_task_id(suite_name: str, task_id: int) -> None:
+    """Check the native suite before replacing a cached worker."""
+    n_tasks = _task_count(suite_name)
+    if not 0 <= task_id < n_tasks:
+        raise ValueError(
+            f"task_id must be in [0, {n_tasks}) for suite {suite_name!r}; got {task_id}"
+        )
+
+
 def make_env(
     task_id: int,
     seed: int,
@@ -116,14 +133,12 @@ def make_env(
     """Build a single-env LiberoEnv pinned to ``task_id`` / ``seed``."""
     from rlinf.envs.sim.libero.libero_env import LiberoEnv
 
+    check_task_id(suite_name, task_id)
+
     class TaskLiberoEnv(LiberoEnv):
         def update_reset_state_ids(self) -> None:
             # Use the selected variant's counts before the first reset and on reseed.
             counts = self.trial_id_bins
-            if not 0 <= task_id < len(counts):
-                raise ValueError(
-                    f"task_id must be in [0, {len(counts)}) for suite {suite_name!r}; got {task_id}"
-                )
             trials = counts[task_id]
             if not trials:
                 raise ValueError(
@@ -329,7 +344,7 @@ class LiberoEnvFacade(BaseEnvFacade):
         return {"default": box_action_spec(low, high, description)}
 
     def select_seed(self, seed: int) -> None:
-        """Pin the next local reset to a new trial of this same task."""
+        """Pin the trial. RLinf reset calls _reconfigure, which seeds the worker."""
         self._env.seed = self._env.cfg.seed = seed
         self._env.update_reset_state_ids()
         self._meta["seed"] = seed

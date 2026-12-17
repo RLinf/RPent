@@ -12,16 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Native MetaWorld scene, calibrated cameras, and fixed-horizon TCP control."""
+"""MT1 reset by task index for R1.
 
-import hashlib
-import os
+The Gym facade samples on reset and enforces its own horizon. R1 selects an
+exact MT1 state and controls the native Sawyer for the requested step budget.
+"""
+
 from functools import lru_cache
 
 import numpy as np
 
 from components.sim.metaworld.camera import camera_meta, camera_pose
 from components.sim.metaworld.config import MAX_EPISODE_STEPS as NATIVE_HORIZON
+from rpent.components.env.mujoco import depth_coefficients, support_point
+from rpent.r1.scene import check_step_limit, resolve_render_quality
 
 # Preserve the recorded R1 instructions, including the ten tasks that use
 # different planner-facing wording in the ordinary MetaWorld CLI.
@@ -97,19 +101,6 @@ OPEN_GAP_M = 0.10034364850608656
 _SITE_TO_INNER_PAD_OFFSET_M = 0.01205
 
 
-def _resolve_render_quality(render_quality: str | None) -> str:
-    value = (
-        (render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast")
-        .strip()
-        .lower()
-    )
-    if value not in ("high", "fast"):
-        raise ValueError(
-            f"Invalid MetaWorld render_quality={value!r}; expected 'high' or 'fast'"
-        )
-    return value
-
-
 @lru_cache(maxsize=128)
 def _cached_mt1(task_name: str, mt1_seed: int):
     import metaworld
@@ -117,39 +108,17 @@ def _cached_mt1(task_name: str, mt1_seed: int):
     return metaworld.MT1(task_name, seed=mt1_seed)
 
 
-def _digest(values):
-    return hashlib.sha256(np.asarray(values, dtype="<f8").tobytes()).hexdigest()
-
-
-def _reset_native_env(env, task, index: int, mt1_seed: int) -> dict:
-    """Apply ``task`` + ``index`` seed to an existing MetaWorld env and return replay hashes."""
-    env.set_task(task)
-    env.seed(index)
-    env.reset(seed=index)
-    return {
-        "task_index": index,
-        **({"mt1_seed": mt1_seed} if mt1_seed else {}),
-        "rand_vec_sha256": _digest(env._last_rand_vec),
-        "init_qpos_sha256": _digest(env.data.qpos),
-    }
-
-
-def initial_scene(task_name: str, index: int, benchmark=None, *, mt1_seed: int = 0):
-    """Reset the selected MT1 task and return its native environment and replay hashes."""
+def check_trial(
+    task_name: str, index: int, max_episode_steps: int, mt1_seed: int
+) -> None:
+    """Reject invalid requests before replacing a warm scene."""
+    if not isinstance(task_name, str) or task_name not in TASK_DESCRIPTIONS:
+        raise ValueError(f"Unknown MetaWorld task: {task_name!r}")
     if type(index) is not int or not 0 <= index < 50:
         raise ValueError("MetaWorld task index must be in [0, 49]")
-    if benchmark is None:
-        benchmark = _cached_mt1(task_name, mt1_seed)
-    task = benchmark.train_tasks[index]
-    env = benchmark.train_classes[task_name]()
-    try:
-        identity = _reset_native_env(env, task, index, mt1_seed)
-        if env.curr_path_length != 0 or env.max_path_length != NATIVE_HORIZON:
-            raise RuntimeError("Unexpected MetaWorld native step budget")
-        return env, identity
-    except BaseException:
-        env.close()
-        raise
+    if type(mt1_seed) is not int or not 0 <= mt1_seed < 2**32:
+        raise ValueError("mt1_seed must be an unsigned 32-bit integer")
+    check_step_limit(max_episode_steps)
 
 
 class IndexedScene:
@@ -164,25 +133,19 @@ class IndexedScene:
         render_quality: str | None = None,
         mt1_seed: int = 0,
     ):
-        limit = int(max_episode_steps)
-        if limit < 1:
-            raise ValueError("max_episode_steps must be positive")
-        if task_name not in TASK_DESCRIPTIONS:
-            raise ValueError(f"Unknown MetaWorld task: {task_name!r}")
         self.task_name = task_name
-        self.render_quality = _resolve_render_quality(render_quality)
+        self.render_quality = resolve_render_quality(render_quality)
         self.image_size = FAST_SIZE if self.render_quality == "fast" else SIZE
-        self.env, self.identity = initial_scene(
-            self.task_name, index, mt1_seed=mt1_seed
-        )
+        self.env = None
         self.renderer = None
         self._vopt = None
         self._rgb_buf = None
         self._depth_buf = None
         try:
-            self._start(limit)
+            self.reset_episode(index, max_episode_steps, mt1_seed=mt1_seed)
         except BaseException:
-            self.close()
+            if self.env is not None:
+                self.close()
             raise
 
     def _start(self, limit: int) -> None:
@@ -196,7 +159,6 @@ class IndexedScene:
         self.grip_command = -1.0
         self.success = False
         self.task_language = TASK_DESCRIPTIONS[self.task_name]
-        self.last_info = {**self.identity, "init_state_id": self.identity["task_index"]}
 
     def get_task_language(self) -> str:
         return self.task_language
@@ -214,16 +176,18 @@ class IndexedScene:
         self, index: int, max_episode_steps: int = 10000, *, mt1_seed: int = 0
     ) -> None:
         """Reset this same-task scene to a new task index while reusing its EGL Renderer."""
-        if type(index) is not int or not 0 <= index < 50:
-            raise ValueError("MetaWorld task index must be in [0, 49]")
-        limit = int(max_episode_steps)
-        if limit < 1:
-            raise ValueError("max_episode_steps must be positive")
-        self.env.max_path_length = NATIVE_HORIZON
+        check_trial(self.task_name, index, max_episode_steps, mt1_seed)
         benchmark = _cached_mt1(self.task_name, mt1_seed)
-        task = benchmark.train_tasks[index]
-        self.identity = _reset_native_env(self.env, task, index, mt1_seed)
-        self._start(limit)
+        if self.env is None:
+            self.env = benchmark.train_classes[self.task_name]()
+        else:
+            self.env.max_path_length = NATIVE_HORIZON
+        self.env.set_task(benchmark.train_tasks[index])
+        self.env.seed(index)
+        self.env.reset(seed=index)
+        if self.env.curr_path_length != 0 or self.env.max_path_length != NATIVE_HORIZON:
+            raise RuntimeError("Unexpected MetaWorld native step budget")
+        self._start(max_episode_steps)
 
     def close(self):
         try:
@@ -234,8 +198,6 @@ class IndexedScene:
             self.env.close()
 
     def calibration(self):
-        import mujoco
-
         m, d = self.model, self.data
         base = d.body("base").xpos
         table = d.body("tablelink")
@@ -243,14 +205,10 @@ class IndexedScene:
         forward[2] = 0.0
         forward /= np.linalg.norm(forward)
         up = np.array([0.0, 0.0, 1.0])
-        boxes = np.flatnonzero(
-            (m.geom_bodyid == table.id)
-            & (m.geom_type == mujoco.mjtGeom.mjGEOM_BOX)
-            & ((m.geom_contype != 0) | (m.geom_conaffinity != 0))
-        )
         top = max(
-            d.geom_xpos[i, 2] + abs(d.geom_xmat[i].reshape(3, 3)[2]) @ m.geom_size[i]
-            for i in boxes
+            point[2]
+            for i in np.flatnonzero(m.geom_bodyid == table.id)
+            if (point := support_point(m, d, i, allow_plane=False)) is not None
         )
         hand = d.body("hand")
         hand_rotation = hand.xmat.reshape(3, 3)
@@ -261,7 +219,11 @@ class IndexedScene:
             "coordinate_calibration": {
                 "base_xyz": base.tolist(),
                 "base_rotation": np.column_stack(
-                    (forward, np.cross(up, forward), up)
+                    (
+                        forward,
+                        np.cross(up, forward),
+                        up,
+                    )
                 ).tolist(),
                 "table_top_xyz": [*table.xpos[:2], top],
                 "tcp": "finger_pad_midpoint",
@@ -451,7 +413,12 @@ class IndexedScene:
             rgb, depth = rgb[::-1, ::-1], depth[::-1, ::-1]
             transform[:3, :3] = transform[:3, :3] @ np.diag([-1.0, -1.0, 1.0])
         near, far = meta["clip_range"]
-        depth[(depth <= near * (1 + 1e-4)) | (depth >= far * (1 - 1e-5))] = np.nan
+        # Renderer returns metric depth, including a rounded value for empty pixels.
+        scale, offset = depth_coefficients(near, far)
+        cutoff = far * (1 - 1e-5)
+        if offset > 0:
+            cutoff = min(cutoff, np.float32(scale / offset))
+        depth[(depth <= near * (1 + 1e-4)) | (depth >= cutoff)] = np.nan
         return {
             "rgb": np.ascontiguousarray(rgb),
             "depth_m": np.ascontiguousarray(depth, dtype=np.float32),

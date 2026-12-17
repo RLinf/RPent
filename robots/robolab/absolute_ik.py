@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Headless DROID absolute-IK control for a single RoboLab scene."""
+"""Control one RoboLab scene with absolute DROID end-effector poses.
+
+The standard RoboLab server steps joint targets. R1 needs Isaac's IK controller
+and live grasp measurements on the simulation thread.
+"""
 
 from __future__ import annotations
 
@@ -41,11 +45,7 @@ _JAWS = ("left_inner_finger", "right_inner_finger")
 _GRIPPER_PATH = "Gripper/Robotiq_2F_85"
 _PAD_MESH = "Defeatured_2F_85_PAD_OPEN_fingertipsstep"
 
-# Fast RTX preset (single environment): preserves NRD real-time direct/GI
-# shadow denoising and native texture-streaming budgets (preventing 1-spp DomeLight speckle
-# noise or blurred/unloaded textures), disables AO/reflections/DLSS-G/PathTracing OptiX
-# denoiser, shrinks unused default 1280x720 viewport to 64x64, and uses DLSS Performance
-# (execMode=0).
+# Keep denoising and texture streaming enabled for the planner images.
 _FAST_KIT_FLAGS = (
     "--/app/renderer/resolution/width=64",
     "--/app/renderer/resolution/height=64",
@@ -62,23 +62,19 @@ _FAST_KIT_FLAGS = (
     "--/rtx/hydra/materialSyncLoads=true",
     "--/omni.kit.plugin/syncUsdLoads=true",
 )
-# Right-sized single-environment (num_envs == 1) PhysX GPU buffer capacities.
-# Upstream RoboLab base.py hardcodes 1 GiB each for temp/heap/collision_stack (3 GiB)
-# plus 4096-env IsaacLab contact/aggregate pair tables; shrinking strictly the buffer
-# capacities for num_envs=1 saves >3.1 GiB per worker with 100% identical solver physics.
+# RoboLab defaults to buffers sized for thousands of concurrent environments.
 _SINGLE_ENV_PHYSX_CAPACITIES: dict[str, int] = {
-    "gpu_temp_buffer_capacity": 2**24,  # 16 MiB (vs 2**30 = 1 GiB)
-    "gpu_heap_capacity": 2**25,  # 32 MiB initial, auto-grows (vs 2**30 = 1 GiB)
-    "gpu_collision_stack_size": 2**25,  # 32 MiB (vs 2**30 = 1 GiB)
-    "gpu_max_rigid_contact_count": 2
-    ** 19,  # 524,288 contacts (>250x 1-env need, vs 2**23)
-    "gpu_max_rigid_patch_count": 2**15,  # 32,768 patches (vs 5 * 2**15)
-    "gpu_found_lost_pairs_capacity": 2**18,  # 262,144 pairs (vs 2**21)
-    "gpu_found_lost_aggregate_pairs_capacity": 2**19,  # 524,288 pairs (vs 2**25)
-    "gpu_total_aggregate_pairs_capacity": 2**18,  # 262,144 pairs (vs 2**21)
-    "gpu_max_soft_body_contacts": 2**17,  # 131,072 (vs 2**20)
-    "gpu_max_particle_contacts": 2**17,  # 131,072 (vs 2**20)
-    "gpu_max_num_partitions": 4,  # power of 2 (vs 8)
+    "gpu_temp_buffer_capacity": 2**24,
+    "gpu_heap_capacity": 2**25,
+    "gpu_collision_stack_size": 2**25,
+    "gpu_max_rigid_contact_count": 2**19,
+    "gpu_max_rigid_patch_count": 2**15,
+    "gpu_found_lost_pairs_capacity": 2**18,
+    "gpu_found_lost_aggregate_pairs_capacity": 2**19,
+    "gpu_total_aggregate_pairs_capacity": 2**18,
+    "gpu_max_soft_body_contacts": 2**17,
+    "gpu_max_particle_contacts": 2**17,
+    "gpu_max_num_partitions": 4,
 }
 _COMMON_KIT_FLAGS = (
     "--/renderer/multiGpu/enabled=false",
@@ -222,13 +218,17 @@ def _destroy_scene_cameras(env: Any) -> None:
                     elif rp_path:
                         ann.detach([rp_path])
                 except Exception:
-                    pass
+                    logger.warning(
+                        "Unable to detach a RoboLab camera annotator", exc_info=True
+                    )
         rp = getattr(sensor, "_render_product", None)
         if rp is not None and hasattr(rp, "destroy"):
             try:
                 rp.destroy()
             except Exception:
-                pass
+                logger.warning(
+                    "Unable to destroy a RoboLab render product", exc_info=True
+                )
 
 
 def _find_subtask_term(env: Any) -> Any:
@@ -242,7 +242,7 @@ def _find_subtask_term(env: Any) -> Any:
         get_term = getattr(rm, "get_term", None)
         if callable(get_term):
             return get_term(SubtaskCompletionRecorderTerm)
-    except Exception:
+    except (ImportError, KeyError, ValueError):
         pass
     terms = getattr(rm, "_terms", None)
     if isinstance(terms, dict):
@@ -262,7 +262,7 @@ def _read_subtask_score(env: Any, slot_id: int) -> float:
         return 0.0
     try:
         val = float(sms[slot_id].get_total_score())
-    except Exception:
+    except (TypeError, ValueError):
         return 0.0
     if not np.isfinite(val):
         return 0.0
@@ -274,13 +274,8 @@ def _reset_subtask_tracker(env: Any, env_ids: list[int]) -> None:
     term = _find_subtask_term(env)
     if term is None or not env_ids:
         return
-    try:
-        term.reset(env_ids=env_ids)
-    except Exception:
-        sms = getattr(term, "subtask_state_machines", None) or []
-        for eid in env_ids:
-            if eid < len(sms):
-                sms[eid].reset()
+    # The native reset also clears the event tracker and per-slot event history.
+    term.reset(env_ids=env_ids)
     sms = getattr(term, "subtask_state_machines", None) or []
     infos = getattr(term, "infos", None)
     final_infos = getattr(term, "_final_infos", None)
@@ -317,7 +312,7 @@ def _resolve_robolab_instruction(instruction: Any, tier: str = "specific") -> st
         selected = select_instruction_fields(instruction, tier)
         if tier in selected and str(selected[tier]).strip():
             return str(selected[tier]).strip()
-    except Exception:
+    except (KeyError, ValueError, TypeError):
         pass
     return instruction_text(instruction)
 
@@ -504,18 +499,15 @@ class RoboLabEpisode:
     def _apply_ik_damping(self) -> None:
         if self._elbow_index is None:
             return
-        try:
-            unwrapped = getattr(self.env, "unwrapped", self.env)
-            term = unwrapped.action_manager.get_term("arm_action")
-            ik_params = term.cfg.controller.ik_params
-            elbow_rad = float(_numpy(self.robot.data.joint_pos[0, self._elbow_index]))
-            ik_params["lambda_val"] = (
-                _IK_DAMPING_STRAIGHT
-                if elbow_rad > _ELBOW_STRAIGHT_RAD
-                else _IK_DAMPING_DEFAULT
-            )
-        except Exception:
-            pass
+        unwrapped = getattr(self.env, "unwrapped", self.env)
+        term = unwrapped.action_manager.get_term("arm_action")
+        ik_params = term.cfg.controller.ik_params
+        elbow_rad = float(_numpy(self.robot.data.joint_pos[0, self._elbow_index]))
+        ik_params["lambda_val"] = (
+            _IK_DAMPING_STRAIGHT
+            if elbow_rad > _ELBOW_STRAIGHT_RAD
+            else _IK_DAMPING_DEFAULT
+        )
 
     def get_motion_state(self) -> dict[str, Any]:
         if self._diverged and self._last_finite_motion is not None:
@@ -547,6 +539,7 @@ class RoboLabEpisode:
 
     def get_obs(self) -> dict[str, Any]:
         self._runtime.flush_render_if_dirty()
+        motion = self.get_motion_state()
         idx = 0
         frames = {}
         for name in self.cameras:
@@ -555,12 +548,10 @@ class RoboLabEpisode:
             if name == "wrist_cam":
                 # IsaacLab 2.2 reads camera poses from USD, which retains the
                 # authored arm pose with Fabric enabled. RTX renders the live arm.
-                index = self._body_indices["base_link"]
-                robot = self.robot.data
                 camera_to_world[:3, :3] = rotation_from_wxyz(
-                    _numpy(robot.body_quat_w[idx, index])
+                    motion["flange_quaternion_wxyz"]
                 ).as_matrix()
-                camera_to_world[:3, 3] = _numpy(robot.body_pos_w[idx, index])
+                camera_to_world[:3, 3] = motion["flange_world_xyz"]
                 camera_to_world = compose_transforms(
                     camera_to_world, self._wrist_in_flange
                 )
@@ -577,7 +568,7 @@ class RoboLabEpisode:
                 "intrinsic_matrix": _numpy(data.intrinsic_matrices[idx]),
                 "camera_to_world": camera_to_world,
             }
-        return {"vision": frames, "status": self.get_status()}
+        return {"vision": frames, "status": motion["status"]}
 
     def step_to(self, xyz, quaternion_wxyz, opening, expected_step) -> dict[str, Any]:
         """Validate a world setpoint, advance this slot once, and return measured state."""
@@ -624,33 +615,6 @@ class RoboLabEpisode:
         return self.get_motion_state()
 
 
-def resolve_robolab_shoulder_camera(
-    task: str,
-    seed: int,
-    *,
-    shoulder_camera: str | None = None,
-    randomize_shoulder_camera: bool = False,
-) -> str:
-    """Resolve the active RoboLab over-shoulder camera deterministically for ``(task, seed)``."""
-    import hashlib
-
-    env_rand = os.environ.get("RPENT_ROBOLAB_RANDOMIZE_SHOULDER", "").strip().lower()
-    use_rand = bool(randomize_shoulder_camera) or env_rand in {"1", "true", "yes"}
-    if shoulder_camera in {
-        "over_shoulder_left_camera",
-        "over_shoulder_right_camera",
-    }:
-        return shoulder_camera
-    if shoulder_camera == "random" or use_rand:
-        digest = hashlib.sha256(f"{task}:{int(seed)}".encode()).digest()
-        return (
-            "over_shoulder_right_camera"
-            if (digest[0] & 1)
-            else "over_shoulder_left_camera"
-        )
-    return "over_shoulder_left_camera"
-
-
 def _apply_single_env_physx_cfg(cfg: Any) -> None:
     """Shrink multi-env PhysX GPU buffer capacities to ample single-env sizes without touching solver physics."""
     scene_cfg = getattr(cfg, "scene", None)
@@ -691,9 +655,7 @@ class RoboLabEpisodeRuntime:
 
     def __init__(self, *, render_quality: str = "fast") -> None:
         require_isaac_eula()
-        self._render_quality = render_quality.strip().lower()
-        if self._render_quality not in ("fast", "high"):
-            raise ValueError("render_quality must be fast or high")
+        self._render_quality = render_quality
         self._default_render_size = (
             (640, 360) if self._render_quality == "fast" else (768, 432)
         )
@@ -759,39 +721,33 @@ class RoboLabEpisodeRuntime:
 
     def _reset_scene(self, seed: int, *, initial: bool = False) -> None:
         env = self._scene
-        try:
-            unwrapped = getattr(env, "unwrapped", env)
-            term = unwrapped.action_manager.get_term("arm_action")
-            term.cfg.controller.ik_params["lambda_val"] = _IK_DAMPING_DEFAULT
-            ik_ctrl = getattr(term, "_ik_controller", None)
-            if ik_ctrl is not None and callable(getattr(ik_ctrl, "reset", None)):
-                ik_ctrl.reset()
-            proc_act = getattr(term, "_processed_actions", None)
-            if proc_act is not None and callable(getattr(proc_act, "zero_", None)):
-                proc_act.zero_()
-        except Exception:
-            pass
-        try:
-            articulations = getattr(getattr(env, "scene", None), "articulations", None)
-            if isinstance(articulations, dict):
-                for art in articulations.values():
-                    data = getattr(art, "data", None)
-                    def_pos = getattr(data, "default_joint_pos", None)
-                    def_vel = getattr(data, "default_joint_vel", None)
-                    if def_pos is not None and callable(
-                        getattr(art, "set_joint_position_target", None)
-                    ):
-                        art.set_joint_position_target(def_pos.clone())
-                    if def_vel is not None and callable(
-                        getattr(art, "set_joint_velocity_target", None)
-                    ):
-                        art.set_joint_velocity_target(def_vel.clone())
-                    if def_pos is not None and callable(
-                        getattr(art, "set_joint_effort_target", None)
-                    ):
-                        art.set_joint_effort_target(def_pos.clone().zero_())
-        except Exception:
-            pass
+        unwrapped = getattr(env, "unwrapped", env)
+        term = unwrapped.action_manager.get_term("arm_action")
+        term.cfg.controller.ik_params["lambda_val"] = _IK_DAMPING_DEFAULT
+        ik_ctrl = getattr(term, "_ik_controller", None)
+        if ik_ctrl is not None and callable(getattr(ik_ctrl, "reset", None)):
+            ik_ctrl.reset()
+        proc_act = getattr(term, "_processed_actions", None)
+        if proc_act is not None and callable(getattr(proc_act, "zero_", None)):
+            proc_act.zero_()
+        articulations = getattr(getattr(env, "scene", None), "articulations", None)
+        if isinstance(articulations, dict):
+            for art in articulations.values():
+                data = getattr(art, "data", None)
+                def_pos = getattr(data, "default_joint_pos", None)
+                def_vel = getattr(data, "default_joint_vel", None)
+                if def_pos is not None and callable(
+                    getattr(art, "set_joint_position_target", None)
+                ):
+                    art.set_joint_position_target(def_pos.clone())
+                if def_vel is not None and callable(
+                    getattr(art, "set_joint_velocity_target", None)
+                ):
+                    art.set_joint_velocity_target(def_vel.clone())
+                if def_pos is not None and callable(
+                    getattr(art, "set_joint_effort_target", None)
+                ):
+                    art.set_joint_effort_target(def_pos.clone().zero_())
         ws_mod = sys.modules.get("robolab.core.world.world_state")
         global_world = (
             getattr(ws_mod, "_global_world", None) if ws_mod is not None else None
@@ -801,10 +757,7 @@ class RoboLabEpisodeRuntime:
             pred_state.clear()
         rm = getattr(env, "recorder_manager", None)
         if rm is not None and callable(getattr(rm, "clear", None)):
-            try:
-                rm.clear()
-            except Exception:
-                pass
+            rm.clear()
         with _suppress_sim_render(env, enabled=not initial):
             env.reset_eval_state()
             env.reset(seed=int(seed))
@@ -821,8 +774,7 @@ class RoboLabEpisodeRuntime:
         task: str,
         seed: int,
         max_episode_steps: int,
-        shoulder_camera: str | None = None,
-        randomize_shoulder_camera: bool = False,
+        active_shoulder: str,
     ) -> RoboLabEpisode:
         """Open (or warm-reuse) a single-slot seeded RoboLab episode."""
         if max_episode_steps <= 0:
@@ -835,64 +787,57 @@ class RoboLabEpisodeRuntime:
         import copy
         import inspect
 
-        from robolab.constants import set_output_dir
+        from robolab.constants import clear_output_dir, set_output_dir
         from robolab.core.environments.config import parse_env_cfg
         from robolab.core.environments.runtime import create_env
         from robolab.registrations.droid.auto_env_registrations_abs_ik import (
             auto_register_droid_abs_ik_envs,
         )
 
-        active_shoulder = resolve_robolab_shoulder_camera(
-            task,
-            int(seed),
-            shoulder_camera=shoulder_camera,
-            randomize_shoulder_camera=randomize_shoulder_camera,
-        )
         active_cameras = (active_shoulder, "wrist_cam")
 
         width, height = self._default_render_size
         scene_key = (task, active_shoulder)
 
-        if self._scene is not None and self._scene_key == scene_key:
-            step_dt = float(getattr(self, "_step_dt", 0.0) or 0.0)
-            native_len_s = float(getattr(self, "_native_episode_length_s", 0.0) or 0.0)
-            if step_dt > 0.0 and native_len_s > 0.0 and hasattr(self._scene, "cfg"):
-                self._scene.cfg.episode_length_s = max(
-                    native_len_s,
-                    float(max_episode_steps) * step_dt,
+        reuse = self._scene is not None and self._scene_key == scene_key
+        if not reuse:
+            # Resolve a new task before touching the current USD stage.
+            scratch = TemporaryDirectory(prefix="episode-")
+            try:
+                set_output_dir(scratch.name)
+                auto_register_droid_abs_ik_envs(task=task)
+                cfg = parse_env_cfg(
+                    task, device="cuda:0", seed=int(seed), num_envs=1, use_fabric=True
                 )
-            self._reset_scene(int(seed))
-            self.flush_render_if_dirty()
-            return self._episode(task, seed, max_episode_steps)
-
-        self._release_scene()
+            except BaseException as exc:
+                scratch.cleanup()
+                if self._scratch is None:
+                    clear_output_dir()
+                else:
+                    set_output_dir(self._scratch.name)
+                if isinstance(exc, (KeyError, ValueError, FileNotFoundError)):
+                    raise ValueError(f"Invalid RoboLab task {task!r}: {exc}") from exc
+                raise
 
         try:
-            # RPent owns episode artifacts. Isaac only needs a temporary workspace.
-            self._scratch = TemporaryDirectory(prefix="episode-")
-            set_output_dir(self._scratch.name)
-            auto_register_droid_abs_ik_envs(task=task)
-            cfg = parse_env_cfg(
-                task,
-                device="cuda:0",
-                seed=int(seed),
-                num_envs=1,
-                use_fabric=True,
-            )
+            if reuse:
+                self._set_horizon(self._scene.cfg, max_episode_steps)
+                self._reset_scene(int(seed))
+                self.flush_render_if_dirty()
+                return self._episode(task, seed, max_episode_steps)
+
+            try:
+                self.release_scene()
+            finally:
+                self._scratch = scratch
             _apply_single_env_physx_cfg(cfg)
             if self._render_quality == "fast":
                 _apply_fast_render_cfg(cfg)
-            step_dt = float(getattr(cfg.sim, "dt", 0.0)) * int(
-                getattr(cfg.decimation, "value", getattr(cfg, "decimation", 0))
+            self._step_dt = float(cfg.sim.dt) * int(
+                getattr(cfg.decimation, "value", cfg.decimation)
             )
-            native_episode_length_s = float(
-                getattr(cfg, "episode_length_s", 0.0) or 0.0
-            )
-            if step_dt > 0:
-                cfg.episode_length_s = max(
-                    native_episode_length_s,
-                    float(max_episode_steps) * step_dt,
-                )
+            self._native_episode_length_s = float(cfg.episode_length_s)
+            self._set_horizon(cfg, max_episode_steps)
             if getattr(cfg, "subtasks", None) is not None:
                 import robolab.constants
                 from isaaclab.managers import (
@@ -961,8 +906,6 @@ class RoboLabEpisodeRuntime:
             env, cfg = create_env(cfg, **create_kwargs)
             self._scene = env
             self._scene_key = scene_key
-            self._native_episode_length_s = native_episode_length_s
-            self._step_dt = step_dt
             self._active_cameras = active_cameras
             self._instruction = _resolve_robolab_instruction(
                 cfg.instruction, tier="specific"
@@ -974,10 +917,15 @@ class RoboLabEpisodeRuntime:
         except BaseException:
             self._scene_failed = True
             try:
-                self._release_scene()
+                self.release_scene()
             except Exception:
                 logger.exception("RoboLab could not release a failed scene")
             raise
+
+    def _set_horizon(self, cfg: Any, steps: int) -> None:
+        # Keep Isaac running through the R1 budget. episode_status enforces the
+        # requested cutoff, even when it is shorter than the task's own horizon.
+        cfg.episode_length_s = max(self._native_episode_length_s, steps * self._step_dt)
 
     def _episode(self, task: str, seed: int, max_episode_steps: int) -> RoboLabEpisode:
         return RoboLabEpisode(
@@ -987,13 +935,15 @@ class RoboLabEpisodeRuntime:
                 "task": task,
                 "seed": seed,
                 "max_episode_steps": max_episode_steps,
+                # R1 observations report Isaac's effective limit after configuration.
                 "native_max_episode_steps": int(self._scene.max_episode_length),
             },
             cameras=self._active_cameras,
             runtime=self,
         )
 
-    def _release_scene(self) -> None:
+    def release_scene(self) -> None:
+        """Unload the USD stage while keeping Kit on its owner thread."""
         env, self._scene = self._scene, None
         scratch, self._scratch = self._scratch, None
         self._scene_key = None
@@ -1010,18 +960,19 @@ class RoboLabEpisodeRuntime:
                     cleanup.callback(env.close)
                     cleanup.callback(end_episode, env)
                     _destroy_scene_cameras(env)
-                try:
-                    import omni.usd
+                import omni.usd
 
-                    omni.usd.get_context().new_stage()
-                    if self._app is not None:
-                        self._app.update()
-                except Exception:
-                    pass
+                if omni.usd.get_context().new_stage() is False:
+                    raise RuntimeError("Unable to reset the RoboLab USD stage")
+                if self._app is not None:
+                    self._app.update()
                 gc.collect()
                 torch_mod = sys.modules.get("torch")
                 if torch_mod is not None and torch_mod.cuda.is_available():
                     torch_mod.cuda.empty_cache()
+        except BaseException:
+            self._scene_failed = True
+            raise
         finally:
             if scratch is not None:
                 scratch.cleanup()
@@ -1029,7 +980,7 @@ class RoboLabEpisodeRuntime:
     def close(self) -> None:
         """Release the scene and Isaac application."""
         try:
-            self._release_scene()
+            self.release_scene()
         finally:
             if self._app is not None:
                 app, self._app = self._app, None

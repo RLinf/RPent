@@ -23,6 +23,13 @@ from typing import Any
 
 import numpy as np
 
+from rpent.components.env.mujoco import (
+    body_subtree,
+    depth_coefficients,
+    jaw_slide_axes,
+    support_point,
+)
+
 
 class ControlObservation:
     """Attach tool coordinates to the existing worker observation."""
@@ -61,8 +68,8 @@ class ControlObservation:
         if self._fast_size is not None:
             import mujoco
 
-            # Use the worker's existing framebuffer. Multisampling combines
-            # different surfaces at depth edges, shifting measured contacts.
+            # Use the existing framebuffer. Preserve the native RGB sampling
+            # in high quality. Both modes read depth in a separate pass.
             quality = context.model.vis.quality
             quality.offsamples = 0
             quality.shadowsize = 512
@@ -73,7 +80,7 @@ class ControlObservation:
         return obs
 
     def render(self, *, camera_name: str, width: int, height: int, depth: bool):
-        """Match MuJoCo's separate depth pass in the existing robosuite context."""
+        """Render bottom-up RGB and optional metric depth in the worker's context."""
         sim = self.env.sim
         rgb = sim.render(width=width, height=height, camera_name=camera_name)
         if not depth:
@@ -83,8 +90,25 @@ class ControlObservation:
         context.render(
             width, height, sim.model.camera_name2id(camera_name), segmentation=True
         )
-        _, depth_map = context.read_pixels(width, height, depth=True)
-        return rgb, depth_map
+        import mujoco
+
+        # Reading ordinary Z discards low bits before inversion. That can
+        # change even a rounded object height reported by segment.
+        old = context.con.readDepthMap
+        context.con.readDepthMap = mujoco.mjtDepthMap.mjDEPTH_ZEROFAR
+        try:
+            _, depth_map = context.read_pixels(width, height, depth=True)
+        finally:
+            context.con.readDepthMap = old
+
+        extent = context.model.stat.extent
+        clip = context.model.vis.map
+        scale, offset = depth_coefficients(clip.znear * extent, clip.zfar * extent)
+        # Reversed Z stores background as zero. Its rounded metric depth
+        # can fall inside the far plane, so exclude it before back-projection.
+        depth_m = scale / (depth_map.astype(np.float64) + offset)
+        depth_m[depth_map <= 0] = np.nan
+        return rgb, depth_m.astype(np.float32)
 
     def step(self, action: np.ndarray) -> tuple:
         """Return measured state in the same transaction as the action."""
@@ -118,27 +142,13 @@ class ControlObservation:
             )
         kind = "floor" if field == "floor_body" else "table"
         root = model.body_name2id(body.get("name"))
-        descendants = {root}
-        for body in range(root + 1, model.nbody):
-            if int(model.body_parentid[body]) in descendants:
-                descendants.add(body)
+        descendants = body_subtree(model, root)
         surfaces = []
         for geom in range(model.ngeom):
-            if int(model.geom_bodyid[geom]) not in descendants:
-                continue
-            if not (model.geom_contype[geom] or model.geom_conaffinity[geom]):
-                continue
-            rotation = data.geom_xmat[geom].reshape(3, 3)
-            point = data.geom_xpos[geom].copy()
-            # MuJoCo box=6 and plane=0. A plane's size is not its thickness.
-            geom_type = int(model.geom_type[geom])
-            if geom_type == 6:
-                if np.max(np.abs(rotation[2])) < 1 - 1e-6:
-                    continue
-                point[2] += np.abs(rotation[2]) @ model.geom_size[geom]
-            elif kind != "floor" or geom_type != 0 or rotation[2, 2] < 1 - 1e-6:
-                continue
-            surfaces.append(point)
+            if int(model.geom_bodyid[geom]) in descendants:
+                point = support_point(model, data, geom, allow_plane=kind == "floor")
+                if point is not None:
+                    surfaces.append(point)
         if not surfaces:
             raise ValueError(
                 "Grasp calibration requires measured LIBERO support collision boxes or an upward floor plane"
@@ -164,27 +174,35 @@ class ControlObservation:
         native = self.env.env
         model, data = native.sim.model, native.sim.data
         robot = native.robots[0]
-        arm = robot.arms[0]
-        controller = robot.part_controllers[arm]
-        if controller.name != "OSC_POSE" or controller.input_type != "delta":
+        # LIBERO-plus uses robosuite 1.4's single arm and world-frame OSC.
+        if hasattr(robot, "part_controllers"):
+            arm = robot.arms[0]
+            controller = robot.part_controllers[arm]
+            delta = controller.input_type == "delta"
+            site, wrist = robot.eef_site_id[arm], robot.robot_model.eef_name[arm]
+            gripper = robot.gripper[arm]
+            origin = (
+                np.eye(3)
+                if controller.input_ref_frame == "world"
+                else np.asarray(controller.origin_ori)
+            )
+        else:
+            controller = robot.controller
+            delta = controller.use_delta
+            site, wrist = robot.eef_site_id, robot.robot_model.eef_name
+            gripper = robot.gripper
+            origin = np.eye(3)
+        if controller.name != "OSC_POSE" or not delta:
             raise ValueError(
                 "Grasp control requires the native delta OSC_POSE controller"
             )
-        site = robot.eef_site_id[arm]
-        body = model.body_name2id(robot.robot_model.eef_name[arm])
+        body = model.body_name2id(wrist)
         site_rotation = data.site_xmat[site].reshape(3, 3).copy()
-        origin = (
-            np.eye(3)
-            if controller.input_ref_frame == "world"
-            else np.asarray(controller.origin_ori)
-        )
         if origin.shape != (3, 3):
             raise ValueError("native OSC origin rotation is unavailable")
-        # MuJoCo already rotates each slide axis into the world frame.
-        joints = [model.joint_name2id(name) for name in robot.gripper[arm].joints]
         return {
             "coordinate_calibration": self._calibration(native, robot),
-            "jaw_slide_axes_site": data.xaxis[joints] @ site_rotation,
+            "jaw_slide_axes_site": jaw_slide_axes(native.sim, gripper, site_rotation),
             "xyz": data.site_xpos[site].copy(),
             "rotation": site_rotation,
             "wrist_to_site_in_site": site_rotation.T

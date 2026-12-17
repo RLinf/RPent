@@ -29,7 +29,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 from scipy.spatial.transform import Rotation
 
-from components.sim.robouniverse.runtime import RoboUniverseSession
+from components.sim.robouniverse.runtime import RoboUniverseSession, episode_parameters
 from components.tools.r1.actions import ActionBatch, DualArmBatch
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
@@ -101,13 +101,13 @@ class RoboUniversePrimitives(RecordedPerception):
 
     cameras = ("external", "wrist")
     native_size_alias = None
-    finalize_on_exit = True
     merge_action_result_fields = True
-    defer_unrecorded_capture = True
 
-    @staticmethod
-    def joint_system_prompt(variables: Mapping[str, object]) -> str:
-        """Fallback prompt renderer for uncalibrated native-joint episodes."""
+    def system_prompt(self, instructions: str, variables: Mapping[str, object]) -> str:
+        """Use the standard prompt when Cartesian motion is calibrated."""
+        if self.kinematics is not None:
+            return super().system_prompt(instructions, variables)
+
         from components.tools.r1.prompts import _REASONING_GUIDANCE
 
         ticks = variables.get("joint_target_ticks", 1)
@@ -254,6 +254,11 @@ class RoboUniversePrimitives(RecordedPerception):
     @property
     def ended(self) -> bool:
         return self._verdict is not None or self.infrastructure_error is not None
+
+    def _ended_reason(self) -> str:
+        if self.infrastructure_error is not None:
+            return "infrastructure_error"
+        return "truncated" if self._truncated else "terminated"
 
     def native_success(self) -> bool:
         return self.infrastructure_error is None and self._verdict == "success"
@@ -784,8 +789,9 @@ def open_episode(
     for field in ("reuse_runtime", "require_rgbd_cartesian"):
         if field in task and type(task[field]) is not bool:
             raise ValueError(f"{field} must be a boolean")
+    episode = episode_parameters(task, max_episode_steps)
     ticks = _joint_target_ticks(task.get("joint_target_ticks", 1))
-    if task.get("require_rgbd_cartesian") and task.get("control_space") == "joints":
+    if task.get("require_rgbd_cartesian") and episode["control_space"] == "joints":
         raise ValueError("Strict Cartesian tasks cannot use joint-only control")
     if not task.get("reuse_runtime") or options.get("record_artifacts"):
         if cache is not None:
@@ -804,7 +810,7 @@ def open_episode(
     def reset(session):
         session.reopen(task, max_episode_steps)
 
-    key = ("robouniverse", task.get("case"))
+    key = ("robouniverse", episode["case"])
     with (
         cache.use(key, create, reset=reset)
         if cache is not None

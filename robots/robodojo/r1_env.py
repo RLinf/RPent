@@ -13,19 +13,23 @@
 # limitations under the License.
 
 
-"""Calibrate the grasp centre from the loaded X5 collision geometry and live links."""
+"""Run R1 calibration and trial changes on the Isaac application thread."""
 
 from __future__ import annotations
 
+import os
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 
+from components.sim.robodojo import env_server
+from components.sim.robodojo.env_facade import RoboDojoEnvFacade
 from components.tools.r1.geometry import (
-    finger_contact_centres,
+    calibrate_finger_pads,
     grasp_axes,
+    jaw_width_mm,
     mounting_calibration,
     pose_matrix,
 )
@@ -141,9 +145,7 @@ def calibrate(env, env_idx: int = 0):
         mounts[arm] = np.asarray(mount)[:3]
         urdf = ET.parse(Path(robot.urdf_path)).getroot()
         joints = {joint.attrib["name"]: joint for joint in urdf.findall("joint")}
-        finger_points = []
-        finger_links = []
-        finger_poses = []
+        fingers, finger_links = [], []
         for name in robot.gripper_joints_name:
             joint = joints[name]
             if joint.attrib["type"] != "prismatic":
@@ -156,43 +158,22 @@ def calibrate(env, env_idx: int = 0):
                     env_idx
                 ]
             )
-            vertices = _vertices_in_link(stage, root, link)
-            world = vertices @ pose[:3, :3].T + pose[:3, 3]
-            finger_points.append((world - native[:3, 3]) @ native[:3, :3])
             finger_links.append(link)
-            finger_poses.append(pose)
-        if len(finger_points) != 2:
-            raise ValueError("Grasp calibration requires two measured finger links")
-        # X5 and Aloha both slide along native Y. The opposing inner faces are
-        # measured from meshes; no fixed wrist-to-grasp distance is assumed.
-        centres = finger_contact_centres(*finger_points)
+            fingers.append((pose, _vertices_in_link(stage, root, link)))
+        centres, pad_offsets = calibrate_finger_pads(native, fingers)
         offset = centres.mean(axis=0)
-        pad_offsets_in_finger = []
-        for centre, pose in zip(centres, finger_poses, strict=True):
-            world_pad = native[:3, :3] @ centre + native[:3, 3]
-            pad_offsets_in_finger.append(
-                (pose[:3, :3].T @ (world_pad - pose[:3, 3])).tolist()
-            )
         tools[arm] = {
             "offset_in_native_m": offset.tolist(),
             "rotation_to_native": grasp_axes(centres[1] - centres[0], offset).tolist(),
-            "contact_centres_in_native_m": centres.tolist(),
             "finger_links": finger_links,
-            "pad_offsets_in_finger_m": pad_offsets_in_finger,
-            "calibrated_jaw_m": float(np.linalg.norm(centres[1] - centres[0])),
-            "native_link": robot.ee_link_name,
-            "method": "loaded_collision_inner_faces",
+            "pad_offsets_in_finger_m": pad_offsets,
         }
     support, top = _support_surface(stage, env.scene_manager, env_idx=env_idx)
     frame = mounting_calibration(
         mounts["left"], mounts["right"], top, support_surface=support
     )
     frame["tcp"] = "calibrated_grasp_tcp"
-    return {
-        "coordinate_calibration": frame,
-        "native_tcp": "native_wrist_ik",
-        "tools": tools,
-    }
+    return {"coordinate_calibration": frame, "tools": tools}
 
 
 def measure_jaws(env, tools: dict) -> dict[str, float]:
@@ -202,13 +183,41 @@ def measure_jaws(env, tools: dict) -> dict[str, float]:
     widths = {}
     for arm, tool in tools.items():
         robot = _motion_robot(env, arm)
-        pads = []
-        for link, offset in zip(
-            tool["finger_links"], tool["pad_offsets_in_finger_m"], strict=True
-        ):
-            pose = pose_matrix(
+        poses = [
+            pose_matrix(
                 env.robot_manager.get_link_pose(robot, link, [0], is_relative=False)[0]
             )
-            pads.append(pose[:3, :3] @ offset + pose[:3, 3])
-        widths[arm] = float(1000 * np.linalg.norm(pads[0] - pads[1]))
+            for link in tool["finger_links"]
+        ]
+        widths[arm] = jaw_width_mm(poses, tool["pad_offsets_in_finger_m"])
     return widths
+
+
+class EpisodeFacade(RoboDojoEnvFacade):
+    """Only the private R1 worker exposes trial selection and jaw measurements."""
+
+    def _register_rpc(self) -> None:
+        super()._register_rpc()
+        self._rpc.update(
+            {
+                "env.select_trial": self.env.select_trial,
+                "env.calibrate": self._calibrate,
+                "env.measure_jaws": self._measure_jaws,
+            }
+        )
+        self._readonly_methods.add("env.measure_jaws")
+
+    def _calibrate(self) -> dict:
+        frame = calibrate(self.env.env)
+        self._tools = frame["tools"]
+        return frame
+
+    def _measure_jaws(self) -> dict[str, float]:
+        return measure_jaws(self.env.env, self._tools)
+
+
+if __name__ == "__main__":
+    args = env_server.build_parser().parse_args()
+    args.mode = "r1"
+    os.environ["ROBODOJO_STEP_LIM"] = str(args.max_episode_steps)
+    env_server.serve(args, EpisodeFacade)

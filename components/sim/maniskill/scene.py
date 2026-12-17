@@ -23,6 +23,8 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from rpent.r1.scene import resolve_render_quality
+
 # Planner instructions for the scored ManiSkill tasks.
 TASK_DESCRIPTIONS = {
     "DrawSVG-v1": "Trace the given SVG outline on the canvas with a red line.",
@@ -160,19 +162,6 @@ def _synthetic_wrist_camera_mount(sub_agent):
 DYNAMIC_ASSET_TASKS = frozenset({"PickSingleYCB-v1", "DrawSVG-v1", "DrawTriangle-v1"})
 
 
-def _resolve_render_quality(render_quality: str | None) -> str:
-    value = (
-        (render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast")
-        .strip()
-        .lower()
-    )
-    if value not in ("high", "fast"):
-        raise ValueError(
-            f"Invalid ManiSkill render_quality={value!r}; expected 'high' or 'fast'"
-        )
-    return value
-
-
 def _attach_missing_wrist_cameras(
     native, size: int = 1024, *, shader_pack: str = "default"
 ) -> None:
@@ -257,7 +246,7 @@ class ManiSkillScene:
         if max_episode_steps < 1:
             raise ValueError("max_episode_steps must be positive")
         self.max_episode_steps = int(max_episode_steps)
-        self.render_quality = _resolve_render_quality(render_quality)
+        self.render_quality = resolve_render_quality(render_quality)
         self.image_size = 512 if self.render_quality == "fast" else 1024
         self._shader_pack = (
             os.environ.get("RPENT_MANISKILL_SHADER", "default").strip() or "default"

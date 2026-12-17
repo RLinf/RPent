@@ -25,7 +25,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 from scipy.spatial.transform import Rotation
 
-from components.sim.robocasa.calibration import PandaOmron
+from components.sim.robocasa.calibration import BaseVelocityError, PandaOmron
 from components.sim.robocasa.env_server import RoboCasaEnvFacade
 from components.tools.r1.actions import ActionBatch, GripperAction, MoveAction
 from components.tools.r1.geometry import Coordinates, grasp_axes, mask_clipped_depth
@@ -37,8 +37,9 @@ from components.tools.r1.servo import (
 )
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robocasa.env_client import RoboCasaEnvClient
-from rpent.r1.scene import LocalClient
+from rpent.r1.scene import check_step_limit
 from rpent.tools import ToolResult, tool
+from rpent.utils.rpc import LocalRpcClient
 
 
 class BaseMove(BaseModel):
@@ -90,6 +91,8 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
     """Dynamic mounting coordinates with native grip_site, mobile base, and lift."""
 
     action_batch = MobileBatch
+    # Mobile actions change the camera frame. Retain it at each measured pose.
+    capture_every_step = True
     merge_action_result_fields = True
     cameras = ("agentview", "agentview_right", "wrist")
     BASE_LIMITS = np.array([0.35, 0.35, 0.5], dtype=float)
@@ -199,11 +202,8 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
             self.coordinates.origin.copy(),
         )
 
-    def _mobile_step(
-        self, velocity=None, lift: float = 0.0, *, check_cancelled: bool = True
-    ) -> None:
-        if check_cancelled:
-            self._check_cancelled()
+    def _mobile_step(self, velocity=None, lift: float = 0.0) -> None:
+        self._check_cancelled()
         if self.env_steps >= self._max_episode_steps:
             return
         self.env.step(
@@ -244,14 +244,11 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
     ) -> ToolResult:
         """Move the mobile base at bounded velocity in its current local frame, then stop."""
         physical = np.asarray([vx, vy, yaw_rate], dtype=float)
-        cfg = self.control.parts["base"]
         if (
             not np.isfinite(physical).all()
             or not np.isfinite(duration_s)
             or not 0.1 <= duration_s <= 2
             or np.any(np.abs(physical) > self.BASE_LIMITS)
-            or np.any(physical < cfg.actuator_min)
-            or np.any(physical > cfg.actuator_max)
         ):
             return ToolResult(
                 data={"error": "Invalid mobile-base velocity or duration"}
@@ -262,20 +259,22 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
         requested_steps = max(2, round(duration_s * self.control.frequency))
         count = min(requested_steps, self._max_episode_steps - self.env_steps)
         reason, drive_steps = "completed", 0
-        try:
-            for _ in range(max(0, count - 1)):
-                if self.ended:
-                    reason = "episode_ended"
-                    break
+        for _ in range(max(0, count - 1)):
+            if self.ended:
+                reason = "episode_ended"
+                break
+            try:
                 self._mobile_step(physical)
-                drive_steps += 1
-        finally:
-            if not self.ended and self.env_steps < self._max_episode_steps:
-                self._mobile_step(check_cancelled=False)
+            except BaseVelocityError as exc:
+                if not drive_steps:
+                    return ToolResult(data={"error": str(exc)})
+                reason = "limited_motion"
+                break
+            drive_steps += 1
+        if not self.ended:
+            self._mobile_step()
         if self.ended:
             reason = "episode_ended" if self.native_success() else "budget_exhausted"
-        elif count < requested_steps:
-            reason = "budget_exhausted"
         motion = self._mobility_delta(before)
         displacement, yaw, _ = motion
         result = self._mobility_feedback(
@@ -331,28 +330,26 @@ class RoboCasaPrimitives(CartesianServoMixin, RecordedPerception):
         )
         reason, previous, still = "motion_budget", before[2][2], 0
         cfg = self.control.parts["torso"]
-        try:
-            for _ in range(max(0, count - 1)):
-                if self.ended:
-                    reason = "episode_ended"
-                    break
-                height = self._mobility_state()[2][2]
-                error = target - height
-                if abs(error) <= 0.004:
-                    reason = "completed"
-                    break
-                still = still + 1 if abs(height - previous) < 0.0002 else 0
-                previous = height
-                if still >= 12:
-                    reason = "blocked_or_joint_limit"
-                    break
-                low, high = float(cfg.output_min[0]), float(cfg.output_max[0])
-                self._mobile_step(
-                    lift=float(np.clip(error, max(low, -0.025), min(high, 0.025)))
-                )
-        finally:
-            if not self.ended and self.env_steps < self._max_episode_steps:
-                self._mobile_step(check_cancelled=False)
+        for _ in range(max(0, count - 1)):
+            if self.ended:
+                reason = "episode_ended"
+                break
+            height = self._mobility_state()[2][2]
+            error = target - height
+            if abs(error) <= 0.004:
+                reason = "completed"
+                break
+            still = still + 1 if abs(height - previous) < 0.0002 else 0
+            previous = height
+            if still >= 12:
+                reason = "blocked_or_joint_limit"
+                break
+            low, high = float(cfg.output_min[0]), float(cfg.output_max[0])
+            self._mobile_step(
+                lift=float(np.clip(error, max(low, -0.025), min(high, 0.025)))
+            )
+        if not self.ended:
+            self._mobile_step()
         motion = self._mobility_delta(before)
         height_error = delta_m - motion[2]
         if self.ended:
@@ -373,6 +370,7 @@ def open_episode(
     task: dict[str, Any], *, max_episode_steps: int = 10000, cache=None, **options: Any
 ) -> Iterator[R1Toolkit]:
     """Use the existing RoboCasa facade. A new seed gets a new kitchen."""
+    check_step_limit(max_episode_steps)
     name = task.get("task_name")
     split = task.get("split", "target")
     seed = task.get("seed")
@@ -389,7 +387,7 @@ def open_episode(
         RoboCasaEnvFacade(name, split=split, seed=seed, camera_h=1024, camera_w=1024)
     ) as facade:
         env = RoboCasaEnvClient(
-            LocalClient(facade), expected_meta=facade.get_env_meta()
+            LocalRpcClient(facade), expected_meta=facade.get_env_meta()
         )
         with bind_episode(
             RoboCasaPrimitives,

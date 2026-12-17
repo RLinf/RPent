@@ -32,13 +32,19 @@ Run the repository layout check without activating a virtualenv:
 
    ./tests/tooling/run.sh layout
 
-For :doc:`R1 sessions <../guides/r1>`, check tool arguments,
-session cleanup and context limits on CPU first. Then check the initial
-state, action receipts and native task verdict on the target simulator.
+For the :doc:`R1 environment interface <r1_sessions>`, check tool arguments,
+session cleanup and context compaction on CPU.
 
 .. code-block:: bash
 
    .venv-unit-cpu/bin/python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
+
+Check an R1 Simulator
+~~~~~~~~~~~~~~~~~~~~~
+
+On a GPU host, :doc:`start the target simulator <../guides/r1>`. Run a short
+session with a fixed seed to check the initial observations, executed actions
+and stopping reason. Only the simulator's verdict establishes task success.
 
 Run GPU Suites Locally
 ~~~~~~~~~~~~~~~~~~~~~~

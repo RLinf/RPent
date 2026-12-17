@@ -485,6 +485,25 @@ def test_cartesian_gripper_holds_other_joints_at_the_native_limit(monkeypatch):
         host.close()
 
 
+@pytest.mark.parametrize(
+    "task", [{"case": "../other"}, {"case": "fixture", "seed": -1}]
+)
+def test_invalid_task_preserves_the_warm_interpreter(task):
+    env = FakeRoboUniverse()
+    host, _ = _host(env, reuse_runtime=True)
+    try:
+        host.drop_session("test")
+        with patch.object(RoboUniverseSession, "from_environment") as launch:
+            with pytest.raises(HTTPException) as exc:
+                host.open(OpenRequest(task=task), False, "bad")
+            assert exc.value.status_code == 422
+            launch.assert_not_called()
+        assert not env.closed
+    finally:
+        host.close()
+    assert env.closed
+
+
 def test_native_session_closes_even_if_artifact_finalization_fails():
     env = FakeRoboUniverse()
     host, _ = _host(env)
@@ -493,8 +512,8 @@ def test_native_session_closes_even_if_artifact_finalization_fails():
         raise OSError("artifact write failure")
 
     host._toolkit.close = close_artifacts
-    # RpcFacade logs cleanup exceptions. The endpoint must stop accepting work.
-    host.close()
+    with pytest.raises(OSError, match="artifact write failure"):
+        host.close()
     assert not host.health()["healthy"]
     with pytest.raises(HTTPException) as error:
         host.open(OpenRequest(task={"case": "fixture"}), False, "next")

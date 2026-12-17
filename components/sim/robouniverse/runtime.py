@@ -55,7 +55,8 @@ def _control_space(task: dict[str, Any]) -> str:
     return space
 
 
-def _episode_parameters(task: dict[str, Any], max_episode_steps: int) -> dict[str, Any]:
+def episode_parameters(task: dict[str, Any], max_episode_steps: int) -> dict[str, Any]:
+    """Validate a published task and restrict what reaches the simulator."""
     case = task.get("case")
     if (
         not isinstance(case, str)
@@ -92,7 +93,7 @@ class RoboUniverseSession:
         scratch_parent: str | Path | None = None,
     ) -> None:
         """Start a simulator interpreter and reset the selected published case."""
-        episode = _episode_parameters(task, max_episode_steps)
+        episode = episode_parameters(task, max_episode_steps)
         upstream = Path(rlinf_root).expanduser().resolve()
         bridge = upstream / "rlinf" / "envs" / "sim" / "robouniverse"
         if (
@@ -225,7 +226,7 @@ class RoboUniverseSession:
 
     def reopen(self, task: dict[str, Any], max_episode_steps: int) -> None:
         """Reset a loaded case and start a fresh episode in the same process."""
-        episode = _episode_parameters(task, max_episode_steps)
+        episode = episode_parameters(task, max_episode_steps)
         if episode["case"] != self._metadata["case"]:
             raise ValueError("A RoboUniverse process can only reset its loaded case")
         if episode["robot"] not in (None, self._metadata["robot"]):

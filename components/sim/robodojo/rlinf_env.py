@@ -80,14 +80,36 @@ class RoboDojoAgentEnv(RoboDojoEnv):
         self._closed = False
         super().__init__(cfg, 1, 0, 1, None, record_metrics=False)
         try:
-            seed_manager = self.env.seed_manager
-            seed_manager.config["seed"] = meta.get("seed", 0)
-            seed_manager.init_eval()
-            self.reset(env_seeds=[meta["layout"]])
-            self._fresh_reset = True
+            self.select_trial(meta["layout"], meta.get("seed", 0))
         except BaseException:
             self.close()
             raise
+
+    def select_trial(self, layout: int, seed: int) -> None:
+        """Reset once before a new client attaches, including on warm reuse."""
+        self.meta.update(layout=layout, seed=seed)
+        self.update_reset_state_ids()
+        manager = self.env.seed_manager
+        if self.meta.get("mode") == "r1" and self.meta["random"]:
+            # R1 draws templates from three official groups. Training seeds
+            # starting at 10000 exclude the first 20 evaluation layouts.
+            from env.seeding import seed_everywhere
+
+            manager.config["seed"] = seed % 3
+            excluded = range(20) if seed >= 10000 else None
+            manager.init_eval(completed_layout_ids=excluded)
+            if excluded and manager.seed_list:
+                # The runtime samples an integer index into seed_info directly.
+                manager.seed_info = {
+                    i: manager.seed_info[k] for i, k in enumerate(manager.seed_list)
+                }
+                manager.seed_list = list(manager.seed_info)
+            seed_everywhere(seed)
+        else:
+            manager.config["seed"] = seed
+            manager.init_eval()
+        self.reset(env_seeds=[layout])
+        self._fresh_reset = True
 
     def _init_reset_state_ids(self) -> None:
         """Agent episodes use the requested official layout ID."""

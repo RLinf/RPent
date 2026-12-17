@@ -17,6 +17,8 @@
 
 import io
 import json
+import subprocess
+import sys
 
 import pytest
 from PIL import Image
@@ -24,6 +26,30 @@ from PIL import Image
 from rpent.r1.compaction import R1_CONTEXT, next_prompt_tokens
 from rpent.r1.conversation import CompactionConfig, EpisodeConversation
 from rpent.r1.messages import template_message
+
+
+def test_trainer_imports_without_the_model_or_simulator():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from rpent.r1.client import EpisodeClient
+from rpent.r1.episode import Episode
+extras = {"openai", "pydantic_ai", "torch", "fastapi", "mujoco", "robots"}
+assert extras.isdisjoint(sys.modules), extras.intersection(sys.modules)
+""",
+        ],
+        check=True,
+    )
+
+
+def test_no_tool_calls_do_not_use_the_validation_retry():
+    conv = conversation()
+    assert conv.validate_batch([]) == (None, [])
+    assert conv.validate_or_retry_batch([]) == (None, None, None, False)
+    assert conv.output_retries == 0
 
 
 def png(pixel):
@@ -349,6 +375,19 @@ def test_window_keeps_the_owner_when_call_ids_restart_each_turn():
     assert conv.messages[1].wire[0]["content"] == "1"
 
 
+@pytest.mark.parametrize("usage, first_kept", [(None, 3), (48_001, 0)])
+def test_overflow_assumes_a_full_window_only_without_measured_usage(usage, first_kept):
+    conv = conversation(compaction=R1_CONTEXT)
+    for i in range(6):
+        conv.append_assistant(content=str(i), reasoning_content="small cut")
+        conv.append_retry_feedback("use a tool")
+    assert not conv.maybe_compact()
+    assert conv.maybe_compact(usage, force=True)
+    assert [m["content"] for m in conv.wire_messages() if m["role"] == "assistant"] == [
+        str(i) for i in range(first_kept, 6)
+    ]
+
+
 def test_consecutive_cuts_keep_only_the_visible_prefix_for_the_next_turn():
     conv = conversation(compaction=R1_CONTEXT)
     for i in range(6):
@@ -376,3 +415,45 @@ def test_single_tool_mode_leaves_view_and_mask_lookup_to_the_environment():
         conversation(max_parallel_read_calls=2).validate_batch([mask])[0]
         == "tool_unknown_mask_id"
     )
+
+
+def test_chat_payload_estimates_large_replies_without_usage():
+    conv = conversation()
+    for i in range(4):
+        conv.append_assistant(reasoning_content=str(i) * 50_000)
+    assert conv.estimate_tokens() > 48_000
+    assert len([m for m in conv.wire_messages() if m.get("reasoning_content")]) == 4
+    payload = conv.chat_payload()
+    assert [
+        m["reasoning_content"]
+        for m in payload["messages"]
+        if m.get("reasoning_content")
+    ] == ["2" * 50_000, "3" * 50_000]
+    assert conv.chat_payload() == payload
+
+
+def test_empty_argument_hint_comes_from_the_tool_schema():
+    conv = EpisodeConversation(
+        system_prompt="system",
+        user_message="task",
+        initial_observation_text="{}",
+        environment="arm",
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "submit",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                },
+            }
+        ],
+    )
+    error, feedback, _, retry = conv.validate_or_retry_batch(
+        [{"name": "submit", "arguments": {"invalid": 1}}]
+    )
+    assert error == "tool_arguments" and retry
+    assert "Call submit alone with empty arguments ({})." in feedback

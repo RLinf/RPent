@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Literal
 
@@ -30,6 +31,7 @@ from components.sim.robotwin.contracts import (
     ROBOTWIN_TASK_CONFIGS,
     at_step_limit,
     env_runtime_contract,
+    valid_arm_path,
 )
 from components.tools.r1 import geometry
 from components.tools.r1.actions import DualArmBatch
@@ -38,9 +40,14 @@ from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robotwin.calibration import RobotwinFrame, robotwin_calibration
 from robots.robotwin.env_client import RoboTwinEnvClient
 from robots.robotwin.instructions import resolve_robotwin_full_description
-from rpent.r1.scene import LocalClient, SceneCache
+from rpent.r1.scene import (
+    SceneCache,
+    check_step_limit,
+    resolve_render_quality,
+)
 from rpent.tools import ToolResult
 from rpent.utils.projection import valid_depth
+from rpent.utils.rpc import LocalRpcClient
 
 _POSITION_TOL_M = 0.004
 _ROTATION_TOL_RAD = 0.02
@@ -78,7 +85,7 @@ class ArmClient(RoboTwinEnvClient):
             render_obs=record_artifacts,
             resolve_instruction=self._description,
         )
-        super().__init__(LocalClient(facade), expected_meta=meta)
+        super().__init__(LocalRpcClient(facade), expected_meta=meta)
 
     def render_cameras(self, cameras: tuple[str, ...], *, depth: bool = False):
         return self._env.render_cameras(cameras, depth=depth)
@@ -104,19 +111,11 @@ class ArmClient(RoboTwinEnvClient):
                 opening = ((position - offset) / multiplier - low) / (high - low)
                 jaw_mm: float | None = None
                 if pad_offsets and side in pad_offsets and len(gripper_joints) >= 2:
-                    fingers = [j.child_link for j, _, _ in gripper_joints[:2]]
-                    world_pads = []
-                    for link, local_offset in zip(
-                        fingers, pad_offsets[side][:2], strict=True
-                    ):
-                        mat = link.get_pose().to_transformation_matrix()
-                        world_pads.append(
-                            mat[:3, :3] @ np.asarray(local_offset, dtype=float)
-                            + mat[:3, 3]
-                        )
-                    jaw_mm = round(
-                        float(np.linalg.norm(world_pads[0] - world_pads[1])) * 1000.0, 1
-                    )
+                    poses = [
+                        joint.child_link.get_pose().to_transformation_matrix()
+                        for joint, _, _ in gripper_joints[:2]
+                    ]
+                    jaw_mm = round(geometry.jaw_width_mm(poses, pad_offsets[side]), 1)
                 else:
                     jaw_mm = round(abs(2.0 * position) * 1000.0, 1)
                 result[side] = {
@@ -170,7 +169,6 @@ class RoboTwinPrimitives(RecordedPerception):
     cameras = ROBOTWIN_CAMERA_NAMES
     action_batch = DualArmBatch
     merge_action_result_fields = True
-    defer_unrecorded_capture = True
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -277,16 +275,11 @@ class RoboTwinPrimitives(RecordedPerception):
         ]
         self._check_cancelled()
         plan = self.env.plan_arm_path(arm, pose)
-        if (
-            plan["status"] != "Success"
-            or plan.get("position") is None
-            or not len(plan["position"])
-        ):
+        position, velocity = plan.get("position"), plan.get("velocity")
+        if plan.get("status") != "Success" or not valid_arm_path(position, velocity):
             return ToolResult(
                 data={"status": "partial", "reason": "plan_failed", "arm": arm}
             )
-        position = np.asarray(plan["position"], dtype=np.float64)
-        velocity = np.asarray(plan["velocity"], dtype=np.float64)
         start_steps = self.env_steps
         self._execute_arm_path(arm, position, velocity)
         motion_end = self.env_steps
@@ -368,7 +361,7 @@ def open_episode(
     *,
     max_episode_steps: int = 10000,
     assets_path: str | None = None,
-    render_quality: str = "fast",
+    render_quality: str | None = None,
     cache: SceneCache | None = None,
     **options: Any,
 ) -> Iterator[R1Toolkit]:
@@ -382,13 +375,17 @@ def open_episode(
         or config not in ROBOTWIN_TASK_CONFIGS
     ):
         raise ValueError("Invalid RoboTwin task name or configuration")
-    if type(seed) is not int or seed < 0 or max_episode_steps < 1:
-        raise ValueError("Invalid RoboTwin seed or horizon")
-    if render_quality not in ("fast", "high"):
-        raise ValueError("render_quality must be fast or high")
+    check_step_limit(max_episode_steps)
+    if type(seed) is not int or seed < 0:
+        raise ValueError("Invalid RoboTwin seed")
+    render_quality = resolve_render_quality(render_quality)
     assets = assets_path or os.environ.get("ROBOTWIN_ASSETS_PATH")
     if not assets:
         raise ValueError("Set ROBOTWIN_ASSETS_PATH on the simulator host")
+    assets = os.path.expanduser(assets)
+    # Resolve the same module as RoboTwin before replacing the warm scene.
+    if find_spec(f"robotwin.envs.{name}") is None:
+        raise ValueError(f"Unknown RoboTwin task {name!r}")
     identity = {
         "task_name": name,
         "task_config": config,

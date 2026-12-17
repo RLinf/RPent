@@ -21,6 +21,7 @@ import base64
 import math
 import os
 import secrets
+import time
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, suppress
@@ -40,7 +41,7 @@ from rpent.r1.wire import (
     pack_execute_batch_response,
     pack_execute_response,
 )
-from rpent.utils.rpc import RpcFacade
+from rpent.utils.logging import get_logger
 
 
 class OpenRequest(BaseModel):
@@ -100,7 +101,7 @@ def _encode(
     return {"results": encoded} if batch else encoded[0]
 
 
-class EpisodeService(RpcFacade):
+class EpisodeService:
     """Own one native scene. Call all lifecycle methods on the same thread."""
 
     def __init__(
@@ -111,7 +112,8 @@ class EpisodeService(RpcFacade):
         timeout_s: float,
         options: dict[str, Any],
     ) -> None:
-        super().__init__(enable_sessions=True, session_timeout_s=timeout_s)
+        self._timeout_s = timeout_s
+        self._deadline = 0.0
         self.robot = robot
         self._open_episode = open_episode
         mode = os.environ.get("RPENT_SIM2REAL_CONFIG", "").strip().lower()
@@ -124,14 +126,13 @@ class EpisodeService(RpcFacade):
         self._stack = ExitStack()
         self._cache = SceneCache()
         self._read_limit = 1
-        self._healthy = True
         self._finalized = False
 
     def health(self) -> dict[str, Any]:
         """Report availability without consuming simulator capacity."""
         return {
             "environment": self.robot,
-            "healthy": self._healthy,
+            "healthy": self._cache.healthy,
             "capacity": 1,
             "active_sessions": int(self._active is not None),
         }
@@ -155,7 +156,7 @@ class EpisodeService(RpcFacade):
     def open(self, req: OpenRequest, binary: bool, sid: str) -> Any:
         """Acquire one unoccupied instance or return a capacity error."""
         self.expire()
-        if not self._healthy:
+        if not self._cache.healthy:
             raise HTTPException(503, "Simulator needs a restart")
         if self._active is not None:
             raise HTTPException(429, "Simulator is occupied")
@@ -203,13 +204,15 @@ class EpisodeService(RpcFacade):
                 meta["finalize_on_exit"] = True
             response = _encode([(meta, initial.images)], batch=False, binary=binary)
         except BaseException as exc:
-            self._release(discard=True)
+            # Before entry, the scene context already owns cleanup. An invalid
+            # request that never entered it must leave a warm scene alone.
+            self._release(discard=self._toolkit is not None)
             if isinstance(exc, (ValueError, KeyError)):
                 raise HTTPException(422, str(exc)) from exc
             raise
         self._finalized = False
         self._active = sid
-        self.register_session(sid)
+        self._deadline = time.monotonic() + self._timeout_s
         return response
 
     def _release(self, *, discard: bool = False) -> None:
@@ -217,34 +220,35 @@ class EpisodeService(RpcFacade):
         self._toolkit = None
         try:
             self._stack.close()
-        except BaseException:
-            self._healthy = False
-            discard = True
-            raise
-        finally:
             if discard:
-                self._cache.close()
+                self._cache.discard()
+        except BaseException:
+            self._cache.healthy = False
+            self._cache.close()
+            raise
 
-    def _on_session_drop(self, session_id: str) -> None:
-        if session_id == self._active:
+    def drop_session(self, sid: str) -> dict[str, Any]:
+        """A late close must not release the next user's scene."""
+        if self._active == sid:
             self._release()
+        return {"ok": True, "session_id": sid}
 
     def discard(self, sid: str) -> None:
         """Release only the failed operation's scene, on its owning thread."""
         if self._active == sid:
-            self.drop_session(sid)
-            self._cache.close()
+            self._release(discard=True)
 
     def expire(self) -> None:
         """Reclaim an abandoned session between operations, never mid-action."""
-        if self._active is not None:
-            self._expire_session(self._active)
+        if self._active is not None and time.monotonic() > self._deadline:
+            self._release()
 
     def close(self) -> None:
         """Release any active session and the warm scene."""
-        if self._active is not None:
-            self.drop_session(self._active)
-        self._cache.close()
+        try:
+            self._release()
+        finally:
+            self._cache.close()
 
     def execute(
         self, sid: str, req: ExecuteRequest | BatchRequest, binary: bool
@@ -284,7 +288,7 @@ class EpisodeService(RpcFacade):
             results = [kit.finalize_episode()]
         else:
             results = [kit.execute_tool(req.name, req.arguments)]
-        self._touch_session(sid)
+        self._deadline = time.monotonic() + self._timeout_s
         if kit.infrastructure_error or any(r.execution_uncertain for r in results):
             self.discard(sid)
             raise HTTPException(
@@ -337,7 +341,11 @@ def create_app(
         while True:
             await asyncio.sleep(min(timeout_s / 2, 30))
             if not busy.locked():
-                await run(service.expire)
+                try:
+                    await run(service.expire)
+                except Exception:
+                    get_logger(__name__).exception("Failed to release idle scene")
+                    return
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
