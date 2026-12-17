@@ -173,8 +173,10 @@ Reference Details
 .. dropdown:: Simulator CI Selection and Scheduling Internals
 
    GitHub runs CPU unit tests on every push and pull request, reporting line
-   coverage in the test logs. **Simulator CI** validates installation and GPU
-   suites under the following rules:
+   coverage in the test logs, and runs the **Docs** gate
+   (``.github/workflows/docs.yml``) to build both EN and ZH Sphinx trees with
+   warnings as errors and check all pages with ``--all-lines``. **Simulator CI**
+   validates installation and GPU suites under the following rules:
 
    - **Trigger and approval**: Simulator CI first determines which install and
      GPU eval jobs the changed files affect (using the base branch's

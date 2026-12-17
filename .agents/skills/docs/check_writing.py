@@ -27,7 +27,7 @@ from __future__ import annotations
 import ast
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import check_rst_markup
 import route
@@ -92,6 +92,7 @@ USER_FACING_NAMES = frozenset(
         "efe_reset",
         "RPentEfeAgent",
         "history_length",
+        "task_progress",
         "skills",
         "finish",
         "terminated",
@@ -274,6 +275,43 @@ def headings(lines: list[str]) -> list[tuple[int, str]]:
     return found
 
 
+_CMD_BLOCK_RE = re.compile(
+    r"^\s*\.\.\s+code-block::\s*(?:bash|sh|shell|console|zsh)?\s*$"
+)
+_REPO_PATH_RE = re.compile(r"\b(?:rpent|robots|components|toolkits)/[A-Za-z0-9_./-]+")
+
+
+def _command_block_paths(source: str) -> tuple[set[str], set[str]]:
+    """Return ``(exact_paths, directories)`` referenced in shell command blocks."""
+    exact: set[str] = set()
+    dirs: set[str] = set()
+    lines = source.splitlines()
+    i = 0
+    while i < len(lines):
+        if not _CMD_BLOCK_RE.match(lines[i]):
+            i += 1
+            continue
+        header_indent = len(lines[i]) - len(lines[i].lstrip(" "))
+        i += 1
+        while i < len(lines):
+            line = lines[i]
+            stripped = line.lstrip(" ")
+            if stripped and (len(line) - len(stripped)) <= header_indent:
+                break
+            if stripped.startswith(":"):
+                i += 1
+                continue
+            for match in _REPO_PATH_RE.findall(line):
+                cleaned = match.rstrip(".,;:)'\"")
+                exact.add(cleaned)
+                dirs.add(cleaned.rstrip("/"))
+                parent = PurePosixPath(cleaned).parent.as_posix()
+                if parent != ".":
+                    dirs.add(parent)
+            i += 1
+    return exact, dirs
+
+
 def prose_rows(source: str) -> list[tuple[int, str]]:
     """Every prose line with its 1-based line number, skipping verbatim blocks."""
     rows = []
@@ -297,13 +335,19 @@ def check_page(
         findings.append(route.Finding(severity, rel, line, rule, message))
 
     if kind in CODE_NAME_SEVERITY:
+        cmd_paths, cmd_dirs = _command_block_paths(source)
         for number, text in rows:
             for token in LITERAL.findall(text):
                 token = token.strip().removesuffix("()")
+                in_cmd_context = token in cmd_paths or (
+                    not token.endswith(".py")
+                    and PurePosixPath(token).parent.as_posix() in cmd_dirs
+                )
                 internal = (
                     token.startswith(("rpent/", "robots/", "components/", "toolkits/"))
                     and ":" not in token
                     and not token.endswith((".yaml", ".yml", ".json"))
+                    and not in_cmd_context
                 ) or (
                     "/" not in token
                     and not FILE_NAME.search(token)

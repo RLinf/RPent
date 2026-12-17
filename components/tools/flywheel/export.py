@@ -20,6 +20,7 @@ import json
 import mimetypes
 import shutil
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
@@ -43,6 +44,8 @@ from rpent.session.trajectory_reader import (
 
 if TYPE_CHECKING:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    from components.tools.flywheel.vlm import ConvertedSample
 
 
 def export_dataset(
@@ -303,18 +306,76 @@ def _copy_images(
     return []
 
 
+def _iter_episode_turns(
+    root: Path,
+    task: dict[str, Any],
+    *,
+    selected: bool,
+    context_window: int | None,
+) -> Iterator[ConvertedSample | dict[str, Any]]:
+    """Yield one sample or exclusion per planner record in the episode."""
+    from components.tools.flywheel.vlm import ConvertedSample, TurnConversionError
+    from components.tools.flywheel.vlm_api import api_turn_to_sample
+    from components.tools.flywheel.vlm_codex import (
+        is_codex_code_episode,
+        iter_codex_code_turns,
+    )
+
+    path = root / "planners.jsonl"
+    # Check the whole backend sequence before replaying any Codex history.
+    if selected and is_codex_code_episode(task, iter_jsonl(path)):
+        unlinked_path = root / "unlinked_tool_calls.jsonl"
+        yield from iter_codex_code_turns(
+            task,
+            iter_jsonl(path),
+            unlinked_tool_calls=iter_jsonl(unlinked_path)
+            if unlinked_path.is_file()
+            else (),
+            context_window=context_window,
+        )
+        return
+
+    for planner in iter_jsonl(path):
+        source = {
+            "episode_id": task["task_id"],
+            "turn_id": planner["planner_id"],
+        }
+        if not selected:
+            yield {**source, "reason": "no_confirmed_environment_success"}
+            continue
+        backend = planner["backend"]
+        if backend != "api":
+            yield {**source, "reason": "unsupported_backend", "backend": backend}
+            continue
+        try:
+            sample = api_turn_to_sample(task, planner)
+        except (ValueError, KeyError, TypeError) as exc:
+            yield {
+                **source,
+                "reason": exc.reason
+                if isinstance(exc, TurnConversionError)
+                else "invalid_turn",
+                "detail": str(exc),
+            }
+        else:
+            yield ConvertedSample(sample)
+
+
 def export_vlm_samples(
     input_root: Path | str,
     output_dir: Path | str,
     *,
     pattern: str = "*",
     include_unsuccessful: bool = False,
+    context_window: int | None = None,
 ) -> dict[str, Any]:
-    """Export API turns with their recorded request history and portable images."""
-    from components.tools.flywheel.vlm_api import (
-        TurnConversionError,
-        api_turn_to_sample,
-    )
+    """Export supported planner turns with clean history and portable images."""
+    if context_window is not None and (
+        isinstance(context_window, bool)
+        or not isinstance(context_window, int)
+        or context_window < 1
+    ):
+        raise ValueError("context_window must be a positive integer")
 
     destination = Path(output_dir).expanduser().resolve()
     if destination.exists():
@@ -322,11 +383,15 @@ def export_vlm_samples(
     destination.parent.mkdir(parents=True, exist_ok=True)
     report = {
         "include_unsuccessful": include_unsuccessful,
+        "context_window": context_window,
         "episode_count": 0,
         "selected_episode_count": 0,
         "exported_episode_count": 0,
         "turn_count": 0,
         "sample_count": 0,
+        "compacted_sample_count": 0,
+        "dropped_turn_sample_count": 0,
+        "over_window_sample_count": 0,
         "skipped_backend_counts": Counter(),
         "excluded": [],
     }
@@ -346,41 +411,14 @@ def export_vlm_samples(
                     report["selected_episode_count"] += 1
                 samples_before = report["sample_count"]
                 source_paths = {}
-                for planner in iter_jsonl(root / "planners.jsonl"):
+                for turn in _iter_episode_turns(
+                    root, task, selected=selected, context_window=context_window
+                ):
                     report["turn_count"] += 1
-                    source = {
-                        "episode_id": task["task_id"],
-                        "turn_id": planner["planner_id"],
-                    }
-                    backend = planner["backend"]
-                    if not selected:
-                        report["excluded"].append(
-                            {**source, "reason": "no_confirmed_environment_success"}
-                        )
+                    if isinstance(turn, dict):
+                        report["excluded"].append(turn)
                         continue
-                    if backend != "api":
-                        report["skipped_backend_counts"][backend] += 1
-                        report["excluded"].append(
-                            {
-                                **source,
-                                "reason": "unsupported_backend",
-                                "backend": backend,
-                            }
-                        )
-                        continue
-                    try:
-                        sample = api_turn_to_sample(task, planner)
-                    except (ValueError, KeyError, TypeError) as exc:
-                        report["excluded"].append(
-                            {
-                                **source,
-                                "reason": exc.reason
-                                if isinstance(exc, TurnConversionError)
-                                else "invalid_turn",
-                                "detail": str(exc),
-                            }
-                        )
-                        continue
+                    sample = turn.sample
                     row = asdict(sample)
                     missing = _copy_images(
                         row, root, output, source_paths, images_by_digest
@@ -388,7 +426,8 @@ def export_vlm_samples(
                     if missing:
                         report["excluded"].append(
                             {
-                                **source,
+                                "episode_id": sample.episode_id,
+                                "turn_id": sample.turn_id,
                                 "reason": "missing_images",
                                 "paths": missing,
                             }
@@ -398,6 +437,9 @@ def export_vlm_samples(
                         json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n"
                     )
                     report["sample_count"] += 1
+                    report["compacted_sample_count"] += turn.compacted
+                    report["dropped_turn_sample_count"] += turn.dropped_turns
+                    report["over_window_sample_count"] += turn.over_window
                 if report["sample_count"] > samples_before:
                     report["exported_episode_count"] += 1
         report["image_count"] = len(images_by_digest)
@@ -405,12 +447,18 @@ def export_vlm_samples(
             "no_confirmed_environment_success": report["episode_count"]
             - report["selected_episode_count"]
         }
+        report["skipped_backend_counts"] = Counter(
+            item["backend"]
+            for item in report["excluded"]
+            if item["reason"] == "unsupported_backend"
+        )
         counts = Counter(item["reason"] for item in report["excluded"])
         report["excluded_turn_counts"] = {
             reason: counts[reason]
             for reason in (
                 "no_confirmed_environment_success",
                 "unsupported_backend",
+                "internal_turn",
                 "incomplete_response",
                 "invalid_tool_arguments",
                 "missing_images",

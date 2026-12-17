@@ -45,6 +45,7 @@ _RUNTIME_GLOBAL_FILES = frozenset(
     {
         "tests/tooling/ci_targets.py",
         "tests/tooling/gpu_slots.py",
+        ".github/workflows/optin-gpu-e2e.yml",
     }
 )
 
@@ -246,7 +247,6 @@ def plan_ci(
                     "components/",
                     "robots/",
                     "tests/e2e_tests/",
-                    ".github/workflows/",
                 )
             )
             or name in _RUNTIME_GLOBAL_FILES

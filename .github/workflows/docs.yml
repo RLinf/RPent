@@ -1,0 +1,41 @@
+name: Docs
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docs-check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Docs check and Sphinx EN/ZH build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+      - name: Install documentation build environment
+        run: |
+          uv venv --python 3.11 .docs-venv
+          uv pip install --python .docs-venv/bin/python -r docs/requirements.txt
+      - name: Check all docs pages and build EN/ZH Sphinx trees
+        shell: bash
+        run: |
+          shopt -s globstar
+          DOCS_VENV=.docs-venv .docs-venv/bin/python .agents/skills/docs/check.py \
+            --all-lines docs/source-en/**/*.rst docs/source-zh/**/*.rst
+      - name: Check PR diff EN/ZH parity
+        if: github.event_name == 'pull_request'
+        run: |
+          DOCS_VENV=.docs-venv .docs-venv/bin/python .agents/skills/docs/check.py \
+            --no-build --base "origin/${{ github.base_ref }}"
