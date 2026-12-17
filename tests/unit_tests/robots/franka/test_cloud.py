@@ -174,10 +174,10 @@ def test_rgbd_wire():
         "main_depths": depth,
         "extra_view_depths": depth[None],
     }
-    frame = wire.encode(7, {"ok": True, "result": obs})
+    frame = wire.FULL.encode(7, {"ok": True, "result": obs})
     assert b"__ndarray__" not in frame
     assert len(frame) < depth.nbytes
-    seq, response = wire.receive(io.BytesIO(frame))
+    seq, response = wire.FULL.receive(io.BytesIO(frame))
     assert seq == 7
     for name, original in obs.items():
         value = response["result"][name]
@@ -186,14 +186,12 @@ def test_rgbd_wire():
             assert value.tobytes() == original.tobytes()
         else:
             np.testing.assert_allclose(value, original, atol=3)
-    _, live = wire.receive(
-        io.BytesIO(
-            wire.encode(8, {"result": {"extra_view_images": rgb[None]}}, live=True)
-        )
+    _, live = wire.FULL.receive(
+        io.BytesIO(wire.LIVE.encode(8, {"result": {"extra_view_images": rgb[None]}}))
     )
     assert live["result"]["extra_view_images"].shape == (1, 336, 336, 3)
     with pytest.raises(EOFError):
-        wire.receive(io.BytesIO(frame[:-1]))
+        wire.FULL.receive(io.BytesIO(frame[:-1]))
 
 
 @pytest.mark.parametrize(
@@ -304,17 +302,17 @@ def test_close_during_prefetch():
 
 def test_invalid_camera_attachments():
     with pytest.raises(ValueError, match="RGB"):
-        wire.encode(1, {"result": {"main_images": np.zeros((4, 3), np.uint8)}})
+        wire.FULL.encode(1, {"result": {"main_images": np.zeros((4, 3), np.uint8)}})
 
     for key, shape, error in [
         ("main_images", [4, 3], "RGB"),
         ("main_images", [4, 5, 1], "RGB"),
-        ("main_depths", [4, 5], "Invalid depth payload"),
+        ("main_depths", [4, 5], "Invalid compressed array"),
     ]:
         header = json.dumps([1, {"result": {}}, [[key, shape, "uint8", 3]]]).encode()
         frame = struct.pack(">I", len(header)) + header + b"bad"
         with pytest.raises(ValueError, match=error):
-            wire.receive(io.BytesIO(frame))
+            wire.FULL.receive(io.BytesIO(frame))
 
 
 @pytest.mark.parametrize("hello", ["", "old-version /tmp/env.sock"])

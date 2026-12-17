@@ -145,11 +145,11 @@ def serve(channel, worker, facade, *, overlap=True):
             response = {"ok": True, "result": result}
             if signature != last_meta:
                 response["calibration"] = meta
-            data = wire.encode(seq, response)
+            data = wire.FULL.encode(seq, response)
             last_meta = signature
             return data
         except Exception as exc:
-            return wire.encode(seq, make_error_response(exc))
+            return wire.FULL.encode(seq, make_error_response(exc))
 
     def reply(seq, method, args, kwargs):
         if method == "env.get_observation" and not args and not kwargs:
@@ -179,9 +179,10 @@ def serve(channel, worker, facade, *, overlap=True):
                 )
             ):
                 response["preview"] = True
-            payload = wire.encode(seq, response, live=method == "env.get_live_frames")
+            codec = wire.LIVE if method == "env.get_live_frames" else wire.FULL
+            payload = codec.encode(seq, response)
         except Exception as exc:
-            send(wire.encode(seq, make_error_response(exc)))
+            send(wire.FULL.encode(seq, make_error_response(exc)))
             return
         send(payload)
         # Start capturing at the confirmed endpoint while the worker processes

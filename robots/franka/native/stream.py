@@ -51,7 +51,7 @@ class WorkerClient(RpcClient):
         try:
             with self.sock.makefile("rb") as reader:
                 while True:
-                    seq, response = wire.receive(reader)
+                    seq, response = wire.FULL.receive(reader)
                     with self.lock:
                         if "calibration" in response:
                             self.calibration = response["calibration"]
