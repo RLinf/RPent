@@ -129,6 +129,11 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
             raise ValueError(
                 f"--context-strategy {strategy.name} cannot be used with --explore"
             )
+        if robot.supports_human_interactive_exploration:
+            raise ValueError(
+                f"--context-strategy {strategy.name} is not supported for "
+                f"operator-gated robot {robot.name!r}"
+            )
 
     if planner == "flash" and policy_mode == "code":
         raise ValueError(
@@ -208,6 +213,57 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
     )
 
 
+def _resolve_execution_limits(
+    args: Namespace,
+    policy: ResolvedPolicyConfig | None,
+) -> tuple[str, float, int, int]:
+    """Return ``(context_strategy, code_timeout_s, code_max_calls, max_turns)``."""
+    if policy is not None:
+        return (
+            policy.context_strategy,
+            policy.code_timeout_s,
+            policy.code_max_calls,
+            policy.max_turns,
+        )
+    context_strategy = str(
+        getattr(args, "context_strategy", "native") or "native"
+    ).strip()
+    strategy = load_strategy(context_strategy)
+    defaults = strategy.defaults if strategy is not None else None
+
+    raw_timeout = getattr(args, "code_timeout_s", None)
+    timeout_s = float(
+        raw_timeout
+        if raw_timeout is not None
+        else (
+            defaults.code_timeout_s
+            if defaults is not None and defaults.code_timeout_s is not None
+            else DEFAULT_NATIVE_CODE_TIMEOUT_S
+        )
+    )
+    raw_max_calls = getattr(args, "code_max_calls", None)
+    max_calls = int(
+        raw_max_calls
+        if raw_max_calls is not None
+        else (
+            defaults.code_max_calls
+            if defaults is not None and defaults.code_max_calls is not None
+            else DEFAULT_NATIVE_CODE_MAX_CALLS
+        )
+    )
+    raw_max_turns = getattr(args, "max_turns", None)
+    max_turns = int(
+        raw_max_turns
+        if raw_max_turns is not None
+        else (
+            defaults.max_turns
+            if defaults is not None and defaults.max_turns is not None
+            else DEFAULT_NATIVE_MAX_TURNS
+        )
+    )
+    return context_strategy, timeout_s, max_calls, max_turns
+
+
 def configure_policy(
     config: RunConfig,
     args: Namespace,
@@ -217,27 +273,8 @@ def configure_policy(
     """Select the policy prompts and memory configuration."""
     if getattr(args, "policy_mode", "tools") != "code":
         return config
-    context_strategy = (
-        policy.context_strategy
-        if policy is not None
-        else str(getattr(args, "context_strategy", "native") or "native").strip()
-    )
-    timeout_s = (
-        policy.code_timeout_s
-        if policy is not None
-        else float(
-            getattr(args, "code_timeout_s", None) or DEFAULT_NATIVE_CODE_TIMEOUT_S
-        )
-    )
-    max_calls = (
-        policy.code_max_calls
-        if policy is not None
-        else int(getattr(args, "code_max_calls", None) or DEFAULT_NATIVE_CODE_MAX_CALLS)
-    )
-    max_turns = (
-        policy.max_turns
-        if policy is not None
-        else int(getattr(args, "max_turns", None) or DEFAULT_NATIVE_MAX_TURNS)
+    context_strategy, timeout_s, max_calls, max_turns = _resolve_execution_limits(
+        args, policy
     )
     prompt_vars: dict[str, Any] = {
         **config.prompt_vars,
@@ -270,23 +307,7 @@ def planner_policy(
         yield toolkit, prompt_vars
         return
 
-    context_strategy = (
-        policy.context_strategy
-        if policy is not None
-        else str(getattr(args, "context_strategy", "native") or "native").strip()
-    )
-    timeout_s = (
-        policy.code_timeout_s
-        if policy is not None
-        else float(
-            getattr(args, "code_timeout_s", None) or DEFAULT_NATIVE_CODE_TIMEOUT_S
-        )
-    )
-    max_calls = (
-        policy.code_max_calls
-        if policy is not None
-        else int(getattr(args, "code_max_calls", None) or DEFAULT_NATIVE_CODE_MAX_CALLS)
-    )
+    context_strategy, timeout_s, max_calls, _ = _resolve_execution_limits(args, policy)
     if context_strategy != "native":
         from rpent.planner.driver.policy_tools import StatelessCodePolicyTools
 

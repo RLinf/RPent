@@ -188,6 +188,8 @@ def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
 
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
     monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("CODEX_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
 
     api_default = build_planner(
         "api",
@@ -199,8 +201,11 @@ def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
         context_strategy="history_first",
     )
     assert api_default.turn_timeout_s == DEFAULT_TURN_TIMEOUT_S
+    assert api_default.planner_timeout_s == 1200.0
+    assert api_default.turn_timeout_s < api_default.planner_timeout_s
 
-    monkeypatch.setenv("CELL_TIMEOUT_S", "420")
+    monkeypatch.setenv("RPENT_TURN_TIMEOUT_S", "420")
+    monkeypatch.setenv("CELL_TIMEOUT_S", "900")
     api_env = build_planner(
         "api",
         output_dir=tmp_path,
@@ -211,6 +216,9 @@ def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
         context_strategy="history_first",
     )
     assert api_env.turn_timeout_s == 420.0
+    assert api_env.planner_timeout_s == 900.0
+    monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
 
     # CodexPlanner defaults reasoning_effort to 'none'; history_first codex defaults to 'high'.
     codex_stateful = CodexPlanner(
@@ -229,6 +237,7 @@ def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
         reasoning_effort=None,
     )
     assert built_codex.backend.reasoning_effort == "high"
+    assert built_codex.turn_timeout_s < built_codex.planner_timeout_s
 
 
 def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
@@ -266,8 +275,8 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
     )
     assert api_stateful.reasoning_effort == "none"
 
-    # Empty CELL_TIMEOUT_S falls back to DEFAULT_TURN_TIMEOUT_S.
-    monkeypatch.setenv("CELL_TIMEOUT_S", "")
+    # Empty RPENT_TURN_TIMEOUT_S falls back to DEFAULT_TURN_TIMEOUT_S.
+    monkeypatch.setenv("RPENT_TURN_TIMEOUT_S", "")
     api_empty = build_planner(
         "api",
         output_dir=tmp_path,
@@ -279,12 +288,12 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
     )
     assert api_empty.turn_timeout_s == DEFAULT_TURN_TIMEOUT_S
 
-    # Invalid CELL_TIMEOUT_S values fail fast with ValueError.
+    # Invalid RPENT_TURN_TIMEOUT_S values fail fast with ValueError.
     for bad_env in ("not-a-number", "0", "-10", "nan", "inf", "-inf"):
-        monkeypatch.setenv("CELL_TIMEOUT_S", bad_env)
+        monkeypatch.setenv("RPENT_TURN_TIMEOUT_S", bad_env)
         with pytest.raises(
             ValueError,
-            match="CELL_TIMEOUT_S must be a finite positive number",
+            match="RPENT_TURN_TIMEOUT_S must be a finite positive number",
         ):
             build_planner(
                 "api",

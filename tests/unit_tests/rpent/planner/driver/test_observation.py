@@ -126,3 +126,40 @@ def test_collect_observation_falls_back_to_env_state_artifacts(
         assert snap.state is None and "No environment state" in snap.text
     finally:
         empty_tools.close()
+
+
+def test_collect_observation_skips_non_readonly_observe(
+    unsandboxed_worker: Path,
+) -> None:
+    """Non-readonly ``observe`` (as on dual_franka) is not called on host and stays on ``robo``."""
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.tools.base import ToolResult, tool
+    from rpent.tools.toolkit import Toolkit
+
+    state = EnvState(unsandboxed_worker / "non_ro_state")
+    with state.record_step(state={"pose": [1, 2, 3]}):
+        pass
+
+    class _NonReadonlyObserveToolkit(Toolkit):
+        def __init__(self) -> None:
+            super().__init__(
+                dashboard_events=NullDashboardEventSink(), state=state, memory=None
+            )
+            self.observe_called = False
+            self.add_tool(self.observe)
+
+        @tool
+        def observe(self) -> ToolResult:
+            """Non-readonly observe tool."""
+            self.observe_called = True
+            return ToolResult(data={"pose": [9, 9, 9]})
+
+    robot = _NonReadonlyObserveToolkit()
+    tools = make_policy_tools(unsandboxed_worker / "non_ro", robot)
+    try:
+        assert "observe" in {t.name for t in tools.robot_tools()}
+        snap = collect_observation(tools, no_images=True)
+        assert robot.observe_called is False
+        assert snap.state is not None and snap.state["state"]["pose"] == [1, 2, 3]
+    finally:
+        tools.close()

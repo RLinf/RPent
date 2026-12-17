@@ -96,14 +96,13 @@ For example, set an Anthropic key, check the connection, and run a task:
 For a custom service, set the endpoint variable above or add ``--base-url`` to
 both the check and task commands. If both are set, ``--base-url`` takes precedence.
 
-For long conversations in ``native`` mode, the ``api`` planner (Pydantic AI)
-automatically compacts context once usage reaches 80% of the context window
-(detecting the model's context length before falling back to 200K tokens).
-Under a non-native ``--context-strategy`` (such as ``history_first``), the
-context window acts as a hard per-turn input budget instead (detecting the
-model's context length before falling back to 300K tokens). In either mode,
-pass ``--context-window`` with an integer token count if your endpoint has a
-different limit.
+For long conversations, the ``api`` planner (Pydantic AI) automatically compacts
+context once usage reaches 80% of the context window (detecting the model's
+context length, or falling back to 200K tokens when unavailable). When paired
+with ``--policy-mode code --context-strategy history_first``, the context window
+acts as a hard per-turn input budget instead (falling back to 300K tokens when
+unavailable). In either mode, pass ``--context-window`` with an integer token
+count if your endpoint has a different limit.
 
 If the model supports only text, add ``--no-images``. The planner must then rely
 on textual state, which may reduce task performance.
@@ -247,7 +246,7 @@ A separate configuration directory does not isolate the workspace or migrate old
 sessions; task memory is still selected with ``--memory-dir``. Also keep credentials
 and this directory out of version control.
 
-.. dropdown:: Codex Non-Native Strategy Isolation and Host MCP Checks
+.. dropdown:: Codex ``history_first`` Isolation and Host MCP Checks
 
    When running ``--planner codex`` with ``--context-strategy history_first``,
    RPent runs each turn on an ephemeral Codex thread with client-side Codex
@@ -256,14 +255,13 @@ and this directory out of version control.
    server (``mcp_servers.rpent``) is exposed.
 
    Before starting, RPent checks ``$CODEX_HOME/config.toml``,
-   ``.codex/config.toml`` in the Codex backend's working directory and its
+   ``.codex/config.toml`` along the isolated temporary working directory and its
    parent directories, ``/etc/codex/config.toml``, and
-   ``/etc/codex/managed_config.toml``. In CLI and Dashboard runs, stateless
-   Codex uses a fresh temporary working directory (unless a custom ``cwd`` is
-   passed via the Python API), so ``.codex/config.toml`` is scanned along that
-   working directory's ancestor chain rather than the caller's shell working
-   directory or repository checkout. RPent refuses to start if any of these
-   files:
+   ``/etc/codex/managed_config.toml`` (including ``[profiles.*.mcp_servers]``).
+   Because RPent uses a fresh temporary working directory rather than the
+   caller's shell directory or repository checkout, repository-local
+   ``.codex/config.toml`` files are not scanned. RPent refuses to start if any
+   checked file:
 
    - declares ``[mcp_servers.rpent]`` (even with ``enabled = false``, because
      it overrides RPent's submission server).
@@ -272,10 +270,10 @@ and this directory out of version control.
 
    To resolve this error, remove any ``[mcp_servers.rpent]`` entry and remove
    or disable extra ``mcp_servers``, or run RPent with a clean, separate
-   ``CODEX_HOME`` as shown above. A separate ``CODEX_HOME`` only
-   isolates ``$CODEX_HOME/config.toml``; if the conflicting entry is in a
-   scanned ``.codex/config.toml`` or ``/etc/codex/*.toml``, remove or disable
-   it there directly.
+   ``CODEX_HOME`` as shown above. A separate ``CODEX_HOME`` isolates only
+   ``$CODEX_HOME/config.toml``; if the conflicting entry is in a scanned
+   ``.codex/config.toml`` or ``/etc/codex/*.toml``, remove or disable it there
+   directly.
 
 .. _planner-gemini-cli:
 
@@ -398,9 +396,9 @@ the instructions and tools loaded automatically in planner sessions:
    * - Claude Code
      - Does not load user or project Claude Code configuration.
      - RPent tools plus Bash, Read, Write, Glob, and Grep by default.
-   * - Codex (``codex``)
-     - Does not load project development instructions; disables skills in the RPent repository. With a non-native ``--context-strategy``, also disables host skills and Codex memories.
-     - RPent tools and native Codex tools; native tool permissions depend on ``--codex-sandbox``. With a non-native ``--context-strategy``, disables client-side Codex features, exposes only RPent's ``python`` MCP tool, and rejects conflicting host ``mcp_servers`` (see :ref:`planner-codex-isolation`).
+   * - Codex
+     - Does not load project development instructions; disables skills in the RPent repository. With ``--context-strategy history_first``, also disables host skills and Codex memories.
+     - RPent tools and native Codex tools; native tool permissions depend on ``--codex-sandbox``. With ``--context-strategy history_first``, disables client-side Codex features, exposes only RPent's ``python`` MCP tool, and rejects conflicting host ``mcp_servers`` (see :ref:`planner-codex-isolation`).
    * - Gemini CLI
      - Does not load project development instructions; disables skills.
      - RPent tools only; extensions are disabled.
@@ -429,11 +427,11 @@ Common settings are listed below; see :doc:`cli` for all options:
    * - ``--max-turns``
      - RPent tool-call budget for the whole task, default ``100`` (``120`` with ``--context-strategy history_first``). In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it.
    * - ``--planner-timeout-s``
-     - Wall-clock timeout in seconds for online planner runs (stateful terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200`` (preserved for non-native ``--context-strategy`` runs as well, where ``CELL_TIMEOUT_S`` [default ``600`` s] for ``api`` and ``CODEX_TIMEOUT_S`` [default ``1800`` s] for ``codex`` also control per-turn timeouts; see :ref:`code-as-policy-stateless`).
+     - Wall-clock episode timeout in seconds for online planner runs (default terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With ``--context-strategy history_first``, per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex``, overridable via ``RPENT_TURN_TIMEOUT_S`` (see :ref:`code-as-policy-stateless`).
    * - ``--max-tokens``
      - ``api`` only: token limit per response, default ``8192``.
    * - ``--context-window``
-     - Context window limit in tokens for ``api``, or for ``codex`` with a non-native ``--context-strategy`` (other planners reject this flag). Stateful ``api`` triggers compaction at 80% and detects the model's context length before falling back to 200K; non-native ``api`` detects the model's context length before falling back to ``300000``, and non-native ``codex`` defaults to ``300000`` (see :ref:`code-as-policy-stateless`).
+     - Context window limit in tokens for ``api``, or for ``codex`` with ``--context-strategy history_first`` (other planners reject this flag). Default ``api`` triggers compaction at 80% and detects the model's context length before falling back to 200K. Under ``history_first``, ``api`` detects the model's context length before falling back to ``300000``, and ``codex`` defaults to ``300000`` (see :ref:`code-as-policy-stateless`).
    * - ``--reasoning-effort``
      - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. Defaults to ``high`` for ``api``, ``high`` for ``--context-strategy history_first`` (``api`` and ``codex``), and ``none`` for other CLI/SDK planners.
 

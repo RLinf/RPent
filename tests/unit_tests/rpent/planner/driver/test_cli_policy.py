@@ -67,8 +67,16 @@ def _args(**overrides: object) -> Namespace:
     return Namespace(**defaults)
 
 
-def _robot(*, supports_no_am: bool = True) -> SimpleNamespace:
-    return SimpleNamespace(name="dummy", supports_no_am=supports_no_am)
+def _robot(
+    *,
+    supports_no_am: bool = True,
+    supports_human_interactive_exploration: bool = False,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        name="dummy",
+        supports_no_am=supports_no_am,
+        supports_human_interactive_exploration=supports_human_interactive_exploration,
+    )
 
 
 def test_resolve_policy_options_defaults_and_overrides(
@@ -157,6 +165,31 @@ def test_resolve_policy_options_validation_errors(
     for ns, pattern in bad_cases:
         with pytest.raises(ValueError, match=pattern):
             resolve_policy_options(ns, _robot())
+
+    # Operator-gated robots reject non-native --context-strategy.
+    with pytest.raises(ValueError, match="operator-gated robot"):
+        resolve_policy_options(
+            _args(planner="api", policy_mode="code", context_strategy="history_first"),
+            _robot(supports_human_interactive_exploration=True),
+        )
+
+    # configure_policy with policy=None still resolves history_first strategy defaults.
+    cfg = configure_policy(
+        RunConfig(
+            recipe_tag="test",
+            output_dir=Path("/tmp/rpent-policy-test"),
+            task_desc={},
+            prompt_vars={},
+            use_memory=False,
+        ),
+        _args(planner="api", policy_mode="code", context_strategy="history_first"),
+        policy=None,
+    )
+    assert cfg.prompt_vars["execution_limits"] == {
+        "timeout_s": DEFAULT_STATELESS_CODE_TIMEOUT_S,
+        "max_act_calls": DEFAULT_STATELESS_CODE_MAX_CALLS,
+        "max_cells": DEFAULT_MAX_CELLS,
+    }
 
 
 def test_configure_policy_and_planner_policy_select_stateless_tools(

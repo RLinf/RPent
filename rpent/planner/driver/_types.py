@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -86,13 +87,8 @@ class Backend(Protocol):
     submission_tool_name: str
     model_name: str
 
-    @property
-    def trace_stats(self) -> dict[str, Any] | None:
-        """Return optional finalized trace statistics for this backend."""
-        ...
-
-    def validate_policy_tools(self, policy_tools: Any) -> None:
-        """Validate backend compatibility with the configured policy tools."""
+    def extra_stats(self) -> Mapping[str, Any]:
+        """Return optional backend-specific telemetry merged into ``PlannerResult.stats``."""
         ...
 
     def adapt_system_prompt(self, system_prompt: str) -> str:
@@ -150,6 +146,7 @@ class _SolveState:
     no_code_retries: int = 0
     extra_instruction: str | None = None
     turn: int = 0
+    namespace_epoch: int = 0
     done: bool = False
 
     def accumulate_usage(self, res: BackendTurnResult) -> None:

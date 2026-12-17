@@ -47,6 +47,7 @@ from rpent.planner.driver._types import (
 from rpent.planner.driver.backends._codex_runtime import (
     _CodexTurnState,
     _McpBridge,
+    _reject_host_mcp_servers,
     build_exception_result,
     build_stateless_codex_config,
     dispatch_stream_event,
@@ -62,7 +63,7 @@ if TYPE_CHECKING:
 logger = get_logger("stateless.backends.codex")
 
 DEFAULT_CODEX_STATELESS_EFFORT = "high"
-DEFAULT_CODEX_TURN_TIMEOUT_S = 1800.0
+DEFAULT_CODEX_TURN_TIMEOUT_S = 300.0
 _POST_INTERRUPT_TIMEOUT_S = 15.0
 _CLEANUP_TIMEOUT_S = 5.0
 
@@ -70,37 +71,60 @@ _CLEANUP_TIMEOUT_S = 5.0
 def _flatten_request_to_turn_input(
     request: Request, *, no_images: bool
 ) -> list[dict[str, Any]]:
-    """Flatten ``Request.items`` into a single Codex ``thread.turn`` input list."""
-    text_parts: list[str] = []
-    images: list[ImagePart] = []
+    """Flatten ``Request.items`` into an ordered list of text/image entries."""
+    entries: list[dict[str, Any]] = []
+    text_buf: list[str] = []
+    saw_image = False
+    multi_item = len(request.items) > 1
 
-    for item in request.items:
+    def _flush_text() -> None:
+        if text_buf:
+            entries.append({"type": "text", "text": "".join(text_buf)})
+            text_buf.clear()
+
+    for idx, item in enumerate(request.items):
+        if multi_item and idx > 0:
+            text_buf.append("\n\n")
         for part in item.parts:
             if isinstance(part, TextPart) and part.text:
-                text_parts.append(part.text)
+                text_buf.append(part.text)
             elif isinstance(part, ImagePart) and part.data:
-                images.append(part)
+                saw_image = True
+                if no_images:
+                    continue
+                if part.label:
+                    text_buf.append(
+                        f"\n[{part.label}]\n" if text_buf else f"[{part.label}]"
+                    )
+                _flush_text()
+                media_type = part.media_type or infer_image_media_type(part.data)
+                b64 = base64.b64encode(part.data).decode("ascii")
+                entries.append(
+                    {"type": "image", "url": f"data:{media_type};base64,{b64}"}
+                )
             elif isinstance(part, ToolCallPart):
                 args_json = dump_json_strict(dict(part.arguments))
-                text_parts.append(f"[tool_call {part.name}: {args_json}]\n")
+                text_buf.append(f"[tool_call {part.name}: {args_json}]\n")
             elif isinstance(part, ToolResultPart):
                 content_json = dump_json_strict(part.content)
-                text_parts.append(f"[tool_result {part.name}: {content_json}]\n")
+                text_buf.append(f"[tool_result {part.name}: {content_json}]\n")
 
-    text = "".join(text_parts)
-    if no_images and not text and images:
-        text = "[images omitted]"
-    turn_input: list[dict[str, Any]] = [{"type": "text", "text": text}]
-    if no_images:
-        return turn_input
+    _flush_text()
+    if not entries:
+        text = "[images omitted]" if (no_images and saw_image) else ""
+        entries.append({"type": "text", "text": text})
+    return entries
 
-    for img in images:
-        if img.label:
-            turn_input.append({"type": "text", "text": f"[{img.label}]"})
-        media_type = img.media_type or infer_image_media_type(img.data)
-        b64 = base64.b64encode(img.data).decode("ascii")
-        turn_input.append({"type": "image", "url": f"data:{media_type};base64,{b64}"})
-    return turn_input
+
+def _to_codex_sdk_input(entries: list[dict[str, Any]], openai_codex: Any) -> list[Any]:
+    """Convert flattened turn entries to ``openai_codex.TextInput`` / ``ImageInput``."""
+    sdk_items: list[Any] = []
+    for entry in entries:
+        if entry["type"] == "image":
+            sdk_items.append(openai_codex.ImageInput(entry["url"]))
+        else:
+            sdk_items.append(openai_codex.TextInput(entry["text"]))
+    return sdk_items
 
 
 class CodexTextBackend:
@@ -142,6 +166,7 @@ class CodexTextBackend:
         self._temp_dir: tempfile.TemporaryDirectory[str] | None = None
         self._mcp = _McpBridge()
         self._codex: Any = None
+        self._codex_started = False
         self._needs_reset = False
         self._cancelled = False
         self._closed = False
@@ -151,9 +176,11 @@ class CodexTextBackend:
         self._trace_root: Path | None = None
         self._trace_stats: dict[str, Any] | None = None
 
-    @property
-    def trace_stats(self) -> dict[str, Any] | None:
-        return self._trace_stats
+    def extra_stats(self) -> dict[str, Any]:
+        """Return finalized Codex rollout trace stats when captured."""
+        return (
+            {"codex_trace": self._trace_stats} if self._trace_stats is not None else {}
+        )
 
     def attach_capture(self, state: Any | None, conversation_id: str = "") -> None:
         del conversation_id
@@ -183,9 +210,6 @@ class CodexTextBackend:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(task.cancel)
 
-    def validate_policy_tools(self, policy_tools: Any) -> None:
-        return None
-
     def adapt_system_prompt(self, raw_system_prompt: str) -> str:
         if not raw_system_prompt:
             return ""
@@ -210,12 +234,13 @@ class CodexTextBackend:
     async def _teardown_runtime(self, *, raise_errors: bool = False) -> None:
         first_error: Exception | None = None
         if (codex := self._codex) is not None:
-            self._codex = None
             try:
                 await asyncio.wait_for(codex.close(), timeout=_CLEANUP_TIMEOUT_S)
             except Exception as exc:
                 logger.warning("Codex close() failed: %s", exc)
                 first_error = first_error or exc
+            else:
+                self._codex = None
         if self._mcp.is_running:
             try:
                 await asyncio.to_thread(self._mcp.stop, wait_s=_CLEANUP_TIMEOUT_S)
@@ -230,23 +255,39 @@ class CodexTextBackend:
 
         if self._needs_reset:
             self._mcp.bind_gate(None)
-            await self._teardown_runtime(raise_errors=False)
+            await self._teardown_runtime(raise_errors=True)
             self._needs_reset = False
 
+        cwd = self.resolve_cwd()
+        if self._codex is None:
+            # Validate host MCP isolation before binding a local HTTP server.
+            _reject_host_mcp_servers(cwd)
+
+        started_mcp = False
         if not self._mcp.is_running:
             await asyncio.to_thread(self._mcp.start)
+            started_mcp = True
 
         if self._codex is None:
             assert self._mcp.url is not None
-            cfg = build_stateless_codex_config(
-                mcp_url=self._mcp.url,
-                base_url=self.base_url,
-                api_key=self.api_key,
-                cwd=self.resolve_cwd(),
-                sandbox=self.sandbox,
-                trace_root=self._trace_root,
-            )
-            self._codex = openai_codex.AsyncCodex(cfg)
+            try:
+                cfg = build_stateless_codex_config(
+                    mcp_url=self._mcp.url,
+                    base_url=self.base_url,
+                    api_key=self.api_key,
+                    cwd=cwd,
+                    sandbox=self.sandbox,
+                    trace_root=self._trace_root,
+                )
+                self._codex = openai_codex.AsyncCodex(cfg)
+                self._codex_started = True
+            except BaseException:
+                if started_mcp and self._mcp.is_running:
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(
+                            self._mcp.stop, wait_s=_CLEANUP_TIMEOUT_S
+                        )
+                raise
         return self._codex
 
     async def aclose(self) -> None:
@@ -262,13 +303,25 @@ class CodexTextBackend:
         finally:
             capture_state, self._capture_state = self._capture_state, None
             trace_root, self._trace_root = self._trace_root, None
-            if capture_state is not None and trace_root is not None:
+            codex_started, self._codex_started = self._codex_started, False
+            if codex_started and capture_state is not None and trace_root is not None:
                 try:
+                    import openai_codex
+
                     from rpent.session.codex_capture import finalize_codex_capture
 
-                    self._trace_stats = finalize_codex_capture(
-                        capture_state, trace_root
+                    skip_reason = (
+                        f"codex close failed: {type(first_error).__name__}: {first_error}"
+                        if first_error is not None
+                        else None
                     )
+                    capture_stats = finalize_codex_capture(
+                        capture_state, trace_root, skip_reason=skip_reason
+                    )
+                    self._trace_stats = {
+                        "sdk_version": getattr(openai_codex, "__version__", "unknown"),
+                        **capture_stats,
+                    }
                 except Exception as exc:
                     logger.warning("Codex trace capture finalization failed: %s", exc)
             temp_dir, self._temp_dir = self._temp_dir, None
@@ -290,6 +343,7 @@ class CodexTextBackend:
                     rem = post_interrupt_deadline - loop.time()
                     if rem <= 0:
                         state.timed_out = self._needs_reset = True
+                        state.cleanup_incomplete = True
                         break
                     try:
                         event = await asyncio.wait_for(anext(stream_iter), timeout=rem)
@@ -297,6 +351,7 @@ class CodexTextBackend:
                         break
                     except (asyncio.TimeoutError, TimeoutError):
                         state.timed_out = self._needs_reset = True
+                        state.cleanup_incomplete = True
                         break
                 else:
                     try:
@@ -354,7 +409,7 @@ class CodexTextBackend:
         )
         state.thread_id = str(get_field(thread, "id", "") or "") or None
         active_turn = await thread.turn(
-            turn_input,
+            _to_codex_sdk_input(turn_input, openai_codex),
             **common_kwargs,
             effort=getattr(ReasoningEffort, self.reasoning_effort),
         )

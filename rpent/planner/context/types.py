@@ -127,7 +127,7 @@ class InvalidRequestError(ContextError):
     """Raised when a model Request fails structural or pairing validation."""
 
 
-class InputTokenBudgetExceeded(Exception):
+class InputTokenBudgetExceeded(ContextError):
     """Raised before a model request when estimated input tokens exceed budget."""
 
     def __init__(
@@ -135,11 +135,9 @@ class InputTokenBudgetExceeded(Exception):
         *,
         estimated_tokens: int,
         limit: int,
-        partial_result: Any = None,
     ) -> None:
         self.estimated_tokens = estimated_tokens
         self.limit = limit
-        self.partial_result = partial_result
         super().__init__(
             f"token_window_exceeded: estimated_input_tokens={estimated_tokens} "
             f"limit={limit}"
@@ -281,10 +279,6 @@ class HistoryStore:
     @property
     def total_act_calls(self) -> int:
         return self._next_act_index
-
-    @property
-    def total_entries(self) -> int:
-        return len(self._entries)
 
     def append_cell(self, record: CellRecord) -> None:
         """Record an executed Python cell and assign its continuous ``act_range``."""

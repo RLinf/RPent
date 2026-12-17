@@ -318,7 +318,11 @@ def test_validate_policy_options_rejects_flash_code_and_invalid_context_window(
     from rpent.cli import policy as cli_policy
 
     monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
-    robot = SimpleNamespace(name="demo", supports_no_am=True)
+    robot = SimpleNamespace(
+        name="demo",
+        supports_no_am=True,
+        supports_human_interactive_exploration=False,
+    )
 
     with pytest.raises(ValueError, match="cannot be used with --planner flash"):
         cli_policy.resolve_policy_options(

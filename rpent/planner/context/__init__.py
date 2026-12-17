@@ -23,7 +23,6 @@ from rpent.planner.context.history_first import (
 )
 from rpent.planner.context.strategy import (
     BaseContextStrategy,
-    ContextStrategy,
     ExecutionLimits,
     Request,
     StrategyDefaults,
@@ -70,7 +69,6 @@ __all__ = [
     "BaseContextStrategy",
     "CellRecord",
     "ContextError",
-    "ContextStrategy",
     "ExecutionLimits",
     "HistoryFirstStrategy",
     "HistoryStore",

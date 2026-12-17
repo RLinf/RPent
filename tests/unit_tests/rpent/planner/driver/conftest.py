@@ -173,8 +173,8 @@ class ScriptedBackend:
         self.closed = False
         self.trace_stats: dict[str, Any] | None = None
 
-    def validate_policy_tools(self, policy_tools: Any) -> None:
-        return None
+    def extra_stats(self) -> dict[str, Any]:
+        return {"codex_trace": self.trace_stats} if self.trace_stats is not None else {}
 
     def adapt_system_prompt(self, system_prompt: str) -> str:
         return system_prompt
@@ -263,14 +263,25 @@ def install_fake_codex(
         experimental_api: bool = True
         codex_bin: str | None = None
 
+    @dataclass
+    class _FakeTextInput:
+        text: str
+
+    @dataclass
+    class _FakeImageInput:
+        url: str
+
     fake_v2 = types.SimpleNamespace(
         ReasoningEffort=types.SimpleNamespace(
             none="none", low="low", medium="medium", high="high", xhigh="xhigh"
         )
     )
     fake_sdk = types.SimpleNamespace(
+        __version__="0.0.0-test",
         AsyncCodex=_FakeCodex,
         CodexConfig=_FakeCodexConfig,
+        TextInput=_FakeTextInput,
+        ImageInput=_FakeImageInput,
         ApprovalMode=types.SimpleNamespace(deny_all="deny_all"),
         Sandbox=types.SimpleNamespace(
             read_only="read-only",

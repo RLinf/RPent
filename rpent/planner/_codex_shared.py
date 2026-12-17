@@ -67,7 +67,6 @@ def build_codex_config(
     cwd: str,
     sandbox: str = "full-access",
     trace_root: Path | None = None,
-    include_disabled_skills: bool = True,
 ) -> Any:
     """Build the Codex child config with optional native rollout tracing.
 
@@ -81,9 +80,6 @@ def build_codex_config(
             override to reach RPent tools under ``deny_all``.
         trace_root: Directory where Codex writes native rollout traces. If ``None``,
             the child inherits the parent's ``CODEX_ROLLOUT_TRACE_ROOT`` setting.
-        include_disabled_skills: Whether to disable project-local ``.agents/skills``
-            via ``skills.config``. Callers that build their own broader
-            ``skills.config`` override may pass ``False`` to avoid redundant scans.
 
     Returns:
         The ``openai_codex.CodexConfig`` to open a session with.
@@ -98,14 +94,13 @@ def build_codex_config(
     )
     # Project development instructions and skills are excluded from planner context.
     config_overrides.append("project_doc_max_bytes=0")
-    if include_disabled_skills:
-        skills_override = format_disabled_skills_override(
-            path.resolve()
-            for path in (Path(cwd) / ".agents" / "skills").glob("*/SKILL.md")
-            if path.is_file()
-        )
-        if skills_override is not None:
-            config_overrides.append(skills_override)
+    skills_override = format_disabled_skills_override(
+        path.resolve()
+        for path in (Path(cwd) / ".agents" / "skills").glob("*/SKILL.md")
+        if path.is_file()
+    )
+    if skills_override is not None:
+        config_overrides.append(skills_override)
     kwargs: dict[str, Any] = {
         "config_overrides": tuple(config_overrides),
         "cwd": cwd,

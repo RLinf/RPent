@@ -337,10 +337,6 @@ class Toolkit:
             for tool in self._tools.values()
         )
 
-    def trajectory_tools(self) -> tuple[Tool, ...]:
-        """Return tool declarations recorded for trajectory export."""
-        return tuple(self.list_tools())
-
     def get_tool(self, name: str) -> Tool | None:
         """Return the registered declaration for ``name``, if any."""
         return self._tools.get(name)

@@ -395,3 +395,29 @@ def test_generic_cli_renders_the_tools_the_session_registers(
     assert ("efe_reset" in prompt) is (client.reset_budget > 0)
     assert ("efe_end_episode" in prompt) is client.success_hidden
     assert ("Shell commands have no network access" in prompt) is shell_restricted
+
+
+def test_efe_prepare_prompt_vars_handles_omitted_codex_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Omitted --codex-sandbox (None) stays unrestricted for native and restricted for history_first."""
+    from types import SimpleNamespace
+
+    from robots.efe import robot_spec as efe_spec
+
+    monkeypatch.setattr(
+        "robots.efe.toolkit.tool_capabilities",
+        lambda client, enable_skills=True: {"skills": enable_skills},
+    )
+    cfg = SimpleNamespace(prompt_vars={"skills": True})
+    for strategy, sandbox, expected in (
+        ("native", None, False),
+        ("native", "read-only", True),
+        ("history_first", None, True),
+        ("history_first", "full-access", False),
+    ):
+        ns = argparse.Namespace(
+            planner="codex", context_strategy=strategy, codex_sandbox=sandbox
+        )
+        out = efe_spec._prepare_prompt_vars(ns, cfg, {"client": object()})  # type: ignore[arg-type]
+        assert out["restricted_shell"] is expected

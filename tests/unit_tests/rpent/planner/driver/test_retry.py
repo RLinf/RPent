@@ -159,6 +159,22 @@ def test_run_turn_with_retries_succeeds_then_exhausts_and_honors_stop() -> None:
     asyncio.run(_run())
 
 
+def test_classify_error_429_quota_and_dict_payloads() -> None:
+    class _StatusErr(Exception):
+        def __init__(self, code: int, msg: str) -> None:
+            super().__init__(msg)
+            self.status_code = code
+
+    assert classify_error(_StatusErr(429, "rate limit exceeded")) is True
+    assert classify_error(_StatusErr(429, "insufficient_quota: billing limit")) is False
+    assert classify_error({"status_code": 503, "message": "upstream down"}) is True
+    assert (
+        classify_error({"httpStatusCode": 429, "message": "insufficient_quota"})
+        is False
+    )
+    assert classify_error({"status_code": 401, "message": "unauthorized"}) is False
+
+
 def test_run_turn_with_retries_wall_budget_exhaustion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

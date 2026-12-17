@@ -107,9 +107,6 @@ class BaseContextStrategy:
         return system_prompt
 
 
-ContextStrategy = BaseContextStrategy
-
-
 def load_strategy(spec: str) -> BaseContextStrategy | None:
     """Load a built-in context strategy (``'native'`` or ``'history_first'``)."""
     if not isinstance(spec, str) or not spec.strip():

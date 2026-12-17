@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import threading
-from copy import deepcopy
 from typing import Any
 
 from rpent.code_policy.runtime import MAX_SOURCE_BYTES
@@ -29,7 +28,7 @@ from rpent.planner.context.types import (
 )
 
 DEFAULT_MAX_SUBMISSION_RETRIES = 3
-_FINISHED_ERROR = "Task already finished; no further python cells allowed"
+FINISHED_ERROR = "Task already finished; no further python cells allowed"
 
 PYTHON_TOOL_DESCRIPTION = (
     "Submit exactly one complete Python cell. This only validates and queues "
@@ -80,24 +79,17 @@ class _ToolGate:
         self._policy_tools = policy_tools
         self._lock = threading.Lock()
         self._open = False
+        self._aborted = False
         self._next_cell_index = 1
-        self._attempts: list[dict[str, Any]] = []
         self._turn: int = 0
         self.accepted_code: str | None = None
         self.accepted_cell: dict[str, Any] | None = None
-        self.accepted_call_id: str | None = None
         self.accepted_tool_capture: Any = None
 
     @property
     def finish_result(self) -> dict[str, Any] | None:
         """Return the latched terminal finish verdict, if any."""
         return self._policy_tools.finish_result
-
-    @property
-    def submission_attempts(self) -> tuple[dict[str, Any], ...]:
-        """Return rejected submission attempts recorded during the current turn."""
-        with self._lock:
-            return tuple(self._attempts)
 
     def begin_turn(self, *, turn: int, next_cell_index: int) -> None:
         """Reset per-turn submission tracking for a new model turn."""
@@ -106,10 +98,9 @@ class _ToolGate:
             self._turn = turn
             self._next_cell_index = next_cell_index
             self._open = True
-            self._attempts = []
+            self._aborted = False
             self.accepted_code = None
             self.accepted_cell = None
-            self.accepted_call_id = None
             self.accepted_tool_capture = None
         if stale_capture is not None and not stale_capture.finished:
             stale_capture.finish("cancelled")
@@ -119,22 +110,40 @@ class _ToolGate:
         with self._lock:
             self._open = False
 
+    def attach_accepted_capture(
+        self, capture: Any, *, expected_turn: int | None = None
+    ) -> None:
+        """Store the deferred capture handle under lock, or cancel if already stale."""
+        if capture is None:
+            return
+        cancel_now = False
+        with self._lock:
+            if (
+                self._aborted
+                or self.accepted_cell is None
+                or (expected_turn is not None and self._turn != expected_turn)
+            ):
+                cancel_now = True
+            else:
+                self.accepted_tool_capture = capture
+        if cancel_now and not capture.finished:
+            capture.finish("cancelled")
+
     def abort_accepted_capture(self) -> None:
         """Finish any unconsumed accepted-cell capture as cancelled and clear it."""
         with self._lock:
+            self._aborted = True
             accepted_cap = self.accepted_tool_capture
             self.accepted_tool_capture = None
         if accepted_cap is not None and not accepted_cap.finished:
             accepted_cap.finish("cancelled")
 
-    def _submit_python(
-        self, value: Any, *, call_id: str | None = None
-    ) -> dict[str, Any]:
+    def _submit_python(self, value: Any) -> dict[str, Any]:
         with self._lock:
             if self._policy_tools.finish_result is not None:
                 return {
                     "accepted": False,
-                    "error": _FINISHED_ERROR,
+                    "error": FINISHED_ERROR,
                     "motion_attempted": False,
                 }
             if not self._open or self.accepted_cell is not None:
@@ -146,15 +155,11 @@ class _ToolGate:
             try:
                 validate_program(value)
             except (ValueError, TypeError, SyntaxError) as exc:
-                receipt = {
+                return {
                     "accepted": False,
                     "error": f"{type(exc).__name__}: {exc}",
                     "motion_attempted": False,
                 }
-                self._attempts.append(
-                    {"arguments": deepcopy(value), "result": deepcopy(receipt)}
-                )
-                return receipt
 
             accepted = {
                 "accepted": True,
@@ -166,7 +171,6 @@ class _ToolGate:
             self._open = False
             self.accepted_code = str(value["code"])
             self.accepted_cell = dict(accepted)
-            self.accepted_call_id = call_id
             return dict(accepted)
 
     def handle(self, call: ToolCallPart) -> tuple[ToolResultPart, bool]:
@@ -182,7 +186,7 @@ class _ToolGate:
                 False,
             )
 
-        receipt = self._submit_python(dict(call.arguments), call_id=call.call_id)
+        receipt = self._submit_python(dict(call.arguments))
         accepted = bool(receipt.get("accepted"))
         finished = self._policy_tools.finish_result is not None
         if accepted or finished:

@@ -1741,7 +1741,12 @@ def test_main_applies_history_first_early_defaults(
     assert args.codex_sandbox is None
 
     resolved = cli_policy.resolve_policy_options(
-        args, SimpleNamespace(name="libero", supports_no_am=True)
+        args,
+        SimpleNamespace(
+            name="libero",
+            supports_no_am=True,
+            supports_human_interactive_exploration=False,
+        ),
     )
     assert resolved.max_turns == 120
     assert resolved.code_timeout_s == 600.0
@@ -1864,7 +1869,7 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
         toolkit, args, state_dir, prompt_vars, *, policy=None, **kwargs
     ):
         del toolkit, args, state_dir, policy, kwargs
-        fake_tools = SimpleNamespace(trajectory_tools=lambda: ())
+        fake_tools = SimpleNamespace(list_tools=lambda: ())
         yield fake_tools, {**prompt_vars, "code_policy_api": ""}
 
     def _start_planner_task(state, **kwargs: Any) -> Any:

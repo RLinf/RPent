@@ -221,10 +221,6 @@ def _run_dashboard_task(
         setattr(task_args, name, value)
     if task_args.explore and not robot_spec.supports_exploration:
         raise ValueError(f"--explore is not supported for robot {robot_spec.name!r}")
-    if task_args.explore and task_args.policy_mode == "code":
-        raise ValueError(
-            f"--policy-mode {task_args.policy_mode} cannot be used with --explore"
-        )
     resolved_policy = resolve_policy_options(task_args, robot_spec)
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
@@ -437,7 +433,7 @@ def _run_dashboard_task(
                                     },
                                     run_config,
                                 ),
-                                tools=planner_tools.trajectory_tools(),
+                                tools=planner_tools.list_tools(),
                             )
                         result = planner.solve(
                             system_prompt=system_prompt,

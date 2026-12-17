@@ -269,7 +269,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         action="store_true",
         help="Omit images from API planner requests. With --policy-mode code, "
         "omit tool images from Python cell replies for every supported planner. "
-        "With non-native --context-strategy, also skip attaching per-turn "
+        "With --context-strategy history_first, also skip attaching per-turn "
         "observation images. Use for text-only models. The API planner's "
         "read_image then returns the image name with a notice.",
     )
@@ -277,21 +277,19 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--planner-timeout-s",
         type=int,
         default=None,
-        help="Wall-clock cap for online planner runs. "
-        "Stateful terminal interactive API/Claude sessions are exempt. "
+        help="Wall-clock cap in seconds for online planner runs. "
+        "Default terminal interactive API/Claude sessions are exempt. "
         "Defaults to CODEX_TIMEOUT_S (codex only), GEMINI_CLI_TIMEOUT_S "
-        "(gemini_cli only), CELL_TIMEOUT_S, or 1200 (preserved for non-native "
-        "--context-strategy runs as well, where CELL_TIMEOUT_S [default 600s] "
-        "for api and CODEX_TIMEOUT_S [default 1800s] for codex also control "
-        "per-turn timeouts).",
+        "(gemini_cli only), CELL_TIMEOUT_S, or 1200. With --context-strategy "
+        "history_first, per-turn timeouts default to 180s for api and 300s "
+        "for codex (overridable via RPENT_TURN_TIMEOUT_S).",
     )
     ap.add_argument(
         "--codex-sandbox",
         choices=CODEX_SANDBOX_CHOICES,
         default=None,
         help="Shell sandbox for the Codex planner (default: full-access; "
-        "read-only with non-native --context-strategy unless overridden by "
-        "strategy defaults). Ignored by other planners.",
+        "read-only with --context-strategy history_first). Ignored by other planners.",
     )
     ap.add_argument(
         "--claude-code-max-budget-usd",
@@ -634,10 +632,6 @@ def main() -> int:
                 "Human-interactive exploration requires a TTY for operator reset/verdict feedback"
             )
     if args.policy_mode == "code":
-        if args.explore:
-            parser.error(
-                f"--policy-mode {args.policy_mode} cannot be used with --explore"
-            )
         if args.memory_dir or args.memory_repo or args.memory_profile:
             policy_label = (
                 "Stateless code policy"
@@ -999,7 +993,7 @@ def main() -> int:
                                 },
                                 run_config,
                             ),
-                            tools=planner_tools.trajectory_tools(),
+                            tools=planner_tools.list_tools(),
                         )
 
                     result = planner.solve(

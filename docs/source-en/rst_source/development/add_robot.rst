@@ -412,11 +412,13 @@ Variables merge in three steps (later keys override earlier ones):
 
 Undefined placeholders raise ``KeyError`` instead of rendering an empty string.
 
-When ``policy_mode == "code"``, both ``native`` and non-native
-``--context-strategy`` runs reuse ``PromptBundle.code_system`` as the
-``Robot operating knowledge`` section; only the base prompt switches—from the
-Code as Policy base prompt for ``native`` to the stateless base prompt under any
-non-native ``--context-strategy`` (see :ref:`code-as-policy-stateless`).
+When ``policy_mode == "code"``, RPent always reuses ``PromptBundle.code_system``
+as the ``Robot operating knowledge`` section. Only the outer base prompt changes
+with ``--context-strategy``: the default ``native`` mode (where the planner
+manages its own conversation history) uses the standard Code as Policy base
+prompt, while ``history_first`` (where RPent rebuilds each turn's prompt from
+structured execution history) uses the stateless base prompt (see
+:ref:`code-as-policy-stateless`).
 
 .. dropdown:: Shared Workflow Sections and Keyword Arguments
 
@@ -837,8 +839,10 @@ the robot package.
 Add Code as Policy Support (Optional)
 -------------------------------------
 
-Existing robot tools work with both native and non-native ``--context-strategy``
-runs under ``--policy-mode code``. Set ``PromptBundle.code_system`` (see
+Existing robot tools work in ``--policy-mode code`` without changes, whether the
+planner manages its own conversation history (``--context-strategy native``, the
+default) or RPent rebuilds each turn's prompt from structured execution history
+(``--context-strategy history_first``). Set ``PromptBundle.code_system`` (see
 :ref:`add-robot-prompts`) to provide robot-specific operating knowledge.
 
 When robot hooks (such as ``_parse_config`` or ``_init_runtime``) need to check

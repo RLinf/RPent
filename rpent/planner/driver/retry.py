@@ -21,7 +21,7 @@ import math
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -118,6 +118,11 @@ def retry_backoff_seconds(
 
 
 def _extract_http_status(error: Any, text: str) -> int | None:
+    if isinstance(error, Mapping):
+        for key in ("status_code", "http_status", "httpStatusCode", "status"):
+            code = error.get(key)
+            if type(code) is int and 400 <= code <= 599:
+                return code
     if isinstance(error, BaseException):
         cur: BaseException | None = error
         seen: set[int] = set()
@@ -162,10 +167,10 @@ def classify_error(error: Any) -> bool:
     status = _extract_http_status(error, text)
     if status in _NON_RETRYABLE_HTTP_STATUSES:
         return False
-    if status in _TRANSIENT_HTTP_STATUSES:
-        return True
     if any(token in text_lower for token in _NON_RETRYABLE_TOKENS):
         return False
+    if status in _TRANSIENT_HTTP_STATUSES:
+        return True
     if any(token in text_lower for token in _TRANSIENT_TOKENS):
         return True
     if isinstance(error, BaseException):

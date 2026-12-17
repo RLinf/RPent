@@ -89,9 +89,9 @@ from rpent.planner.driver.retry import (
     run_turn_with_retries,
 )
 from rpent.planner.stop import (
-    _CLEAR_ERROR_REASONS,
-    _ERROR_DETAIL_REASONS,
-    _NO_NEW_SESSION_REASONS,
+    CLEAR_ERROR_REASONS,
+    ERROR_DETAIL_REASONS,
+    NO_NEW_SESSION_REASONS,
     STOP_REASON_CATEGORIES,
     build_stop_info,
 )
@@ -212,11 +212,11 @@ class ContextDriver(Planner):
                 state.process_interrupted = True
             if reason == "execution_state_unknown":
                 state.execution_certain = False
-            if reason in _ERROR_DETAIL_REASONS:
+            if reason in ERROR_DETAIL_REASONS:
                 state.error_msg = detail
-            elif reason in _CLEAR_ERROR_REASONS:
+            elif reason in CLEAR_ERROR_REASONS:
                 state.error_msg = None
-            if reason in _NO_NEW_SESSION_REASONS:
+            if reason in NO_NEW_SESSION_REASONS:
                 state.allow_new_session = False
 
         if execution_certain is not None:
@@ -248,7 +248,6 @@ class ContextDriver(Planner):
     def _prepare_solve(
         self, *, policy_tools: CodePolicyTools, system_prompt: str
     ) -> _SolveState:
-        self.backend.validate_policy_tools(policy_tools)
         effective_sys = self.effective_system_prompt(system_prompt, policy_tools)
         self.backend.attach_capture(
             policy_tools.optional_state, f"stateless-{uuid.uuid4().hex[:12]}"
@@ -646,10 +645,14 @@ class ContextDriver(Planner):
             "backend": self.backend.transport_name,
             "model": self.backend.model_name,
             "turns": state.turn,
+            "turns_used": state.history.cell_count,
             "cells_executed": state.history.cell_count,
             "tool_calls": state.history.cell_count,
             "act_calls": state.history.total_act_calls,
             "requests": state.requests,
+            "total_input_tokens": state.input_tokens,
+            "total_cached_input_tokens": state.cached_input_tokens,
+            "total_output_tokens": state.output_tokens,
             "input_tokens": state.input_tokens,
             "cached_input_tokens": state.cached_input_tokens,
             "output_tokens": state.output_tokens,
@@ -657,10 +660,9 @@ class ContextDriver(Planner):
             "usage_observed": state.usage_observed,
             "retries_used": state.retries_used,
             "elapsed_s": round(time.monotonic() - state.started, 4),
-            "namespace_epoch": policy_tools.namespace_epoch,
+            "namespace_epoch": state.namespace_epoch,
+            **self.backend.extra_stats(),
         }
-        if (trace_stats := self.backend.trace_stats) is not None:
-            stats["codex_trace"] = trace_stats
         return PlannerResult(
             finish_result=state.finish_result,
             messages=state.messages,
@@ -676,16 +678,17 @@ class ContextDriver(Planner):
         policy_tools: StatelessCodePolicyTools,
         dashboard_interaction: DashboardInteractionPort | None,
     ) -> None:
-        capture = state.gate.accepted_tool_capture
-        if capture is not None and not capture.finished:
-            with contextlib.suppress(Exception):
-                capture.finish("cancelled")
+        cleanup_error: str | None = None
+        state.gate.abort_accepted_capture()
 
         try:
             await cancel_and_wait(policy_tools.cancel_active_and_wait)
-        except BaseException as exc:
+        except asyncio.CancelledError:
+            uncancel_current_task()
+        except Exception as exc:
             logger.warning("Stateless policy tools drain failed: %s", exc)
             state.cleanup_complete = False
+            cleanup_error = f"{type(exc).__name__}: {exc}"
 
         if policy_tools.last_cell_record is not None and not any(
             existing is policy_tools.last_cell_record
@@ -705,16 +708,15 @@ class ContextDriver(Planner):
         with contextlib.suppress(Exception):
             policy_tools.set_tool_budget(None)
 
-        cleanup_error: str | None = None
         close_task = asyncio.create_task(self.backend.aclose())
         try:
             await _wait_for_cleanup(close_task)
         except asyncio.CancelledError:
             uncancel_current_task()
-        except BaseException as exc:
+        except Exception as exc:
             logger.warning("Stateless backend aclose() failed: %s", exc)
             state.cleanup_complete = False
-            cleanup_error = f"{type(exc).__name__}: {exc}"
+            cleanup_error = cleanup_error or f"{type(exc).__name__}: {exc}"
 
         if dashboard_interaction is not None:
             completion_err = (
@@ -757,24 +759,27 @@ class ContextDriver(Planner):
             cancellation.cancel()
 
         q_stop = q_thread = d_stop = d_thread = None
-        if input_queue is not None:
-            q_stop, q_thread = _start_input_queue_watcher(
-                input_queue, stop_event=state.stop_event, on_cancel=_trigger_cancel_all
-            )
-        if dashboard_interaction is not None:
-            if dashboard_interaction.planner_activity != "ended":
-                with contextlib.suppress(Exception):
-                    dashboard_interaction.set_planner_activity(
-                        "busy", accepting_input=False
-                    )
-            d_stop, d_thread = _start_dashboard_interaction_watcher(
-                dashboard_interaction,
-                stop_event=state.stop_event,
-                on_cancel=_trigger_cancel_all,
-                on_interrupt_claimed=lambda: setattr(state, "interrupt_claimed", True),
-            )
-
         try:
+            if input_queue is not None:
+                q_stop, q_thread = _start_input_queue_watcher(
+                    input_queue,
+                    stop_event=state.stop_event,
+                    on_cancel=_trigger_cancel_all,
+                )
+            if dashboard_interaction is not None:
+                if dashboard_interaction.planner_activity != "ended":
+                    with contextlib.suppress(Exception):
+                        dashboard_interaction.set_planner_activity(
+                            "busy", accepting_input=False
+                        )
+                d_stop, d_thread = _start_dashboard_interaction_watcher(
+                    dashboard_interaction,
+                    stop_event=state.stop_event,
+                    on_cancel=_trigger_cancel_all,
+                    on_interrupt_claimed=lambda: setattr(
+                        state, "interrupt_claimed", True
+                    ),
+                )
             with cancellation.bind(_trigger_cancel):
                 policy_tools.set_tool_budget(max_turns)
                 while not state.done:
@@ -828,6 +833,7 @@ class ContextDriver(Planner):
         finally:
             _stop_watcher(q_stop, q_thread)
             _stop_watcher(d_stop, d_thread)
+            state.namespace_epoch = policy_tools.namespace_epoch
             await self._cleanup_solve(state, policy_tools, dashboard_interaction)
 
         return self._finalize_result(state, policy_tools)

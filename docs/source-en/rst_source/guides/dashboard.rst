@@ -58,12 +58,12 @@ conversation history. Use ``/exit`` to close it. For example:
    rpent --robot libero --suite libero_10_task --task 0 --seed 1 \
      --planner api --model anthropic:claude-opus-4-8 --tui
 
-With a non-native ``--context-strategy`` (such as ``history_first``), ``--tui`` only supports running
-the initial task and interrupting it; in-run follow-up messages and post-run
-multi-turn follow-ups are not supported (see :ref:`code-as-policy-stateless`). Unlike
-stateful ``api`` runs (which start immediately), non-native ``api`` under ``--tui``
-opens a prompt prefilled with the initial task instruction—press Enter to run,
-and use ``/interrupt`` or ``/quit`` to cancel.
+With ``--policy-mode code --context-strategy history_first``, ``--tui`` runs
+and interrupts the initial task only; in-run and post-run follow-up messages
+are disabled (see :ref:`code-as-policy-stateless`). Unlike default ``api``
+sessions that start immediately, ``api`` under ``history_first`` opens a prompt
+prefilled with the initial task instruction—press Enter to start, and use
+``/interrupt`` or ``/quit`` to cancel.
 
 Configure credentials as described in :doc:`configure_planner`.
 ``--tui`` and ``--dashboard`` cannot be used together.
@@ -79,7 +79,10 @@ The Dashboard supports the ``api``, ``claude_code``, ``codex``, ``gemini_cli``, 
 Configure ``--planner`` and ``--model`` on the command line as for a normal
 run; see :doc:`configure_planner`.
 
-With ``api`` or ``codex``, ``--dashboard`` also supports a non-native ``--context-strategy`` (such as ``history_first``) for running and interrupting the initial task (see :ref:`code-as-policy-stateless` for interaction limits).
+With ``api`` or ``codex``, ``--dashboard`` also supports
+``--policy-mode code --context-strategy history_first`` for running and
+interrupting the initial task (see :ref:`code-as-policy-stateless` for
+interaction limits).
 
 Start a Session and Submit a Task
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

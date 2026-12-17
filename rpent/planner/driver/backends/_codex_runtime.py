@@ -36,6 +36,7 @@ from rpent.planner._codex_shared import (
     _extract_usage_tuple,
     build_codex_config,
 )
+from rpent.planner.base import strip_mcp_prefix
 from rpent.planner.context.types import PYTHON_TOOL_NAME, ToolCallPart
 from rpent.planner.driver._types import BackendTurnResult
 from rpent.planner.driver.gate import PYTHON_TOOL_DESCRIPTION, PYTHON_TOOL_SCHEMA
@@ -99,6 +100,30 @@ def _codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
 
 
+def _validate_mcp_servers_table(
+    servers: Any, *, path: Path, section: str, hint: str
+) -> None:
+    if servers is None:
+        return
+    if not isinstance(servers, dict):
+        raise RuntimeError(f"Unexpected {section} entry in {path}; {hint}")
+    if "rpent" in servers:
+        raise RuntimeError(
+            f"Codex stateless mode refuses to start: {path} declares "
+            f"[{section}.rpent]; {hint}"
+        )
+    active = sorted(
+        str(k)
+        for k, v in servers.items()
+        if not (isinstance(v, dict) and v.get("enabled") is False)
+    )
+    if active:
+        raise RuntimeError(
+            f"Codex stateless mode refuses to start: {path} configures extra "
+            f"{section} ({', '.join(active)}); {hint}"
+        )
+
+
 def _reject_host_mcp_servers(cwd: str) -> None:
     """Reject host or project Codex configs that declare active ``mcp_servers``."""
     cwd_path = Path(cwd).resolve()
@@ -114,30 +139,23 @@ def _reject_host_mcp_servers(cwd: str) -> None:
             continue
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise RuntimeError(
                 f"Cannot verify Codex MCP isolation in {path}: {exc}; {hint}"
             ) from exc
-        servers = data.get("mcp_servers")
-        if servers is not None and not isinstance(servers, dict):
-            raise RuntimeError(f"Unexpected mcp_servers entry in {path}; {hint}")
-        if not isinstance(servers, dict):
-            continue
-        if "rpent" in servers:
-            raise RuntimeError(
-                f"Codex stateless mode refuses to start: {path} declares "
-                f"[mcp_servers.rpent]; {hint}"
-            )
-        active = sorted(
-            str(k)
-            for k, v in servers.items()
-            if not (isinstance(v, dict) and v.get("enabled") is False)
+        _validate_mcp_servers_table(
+            data.get("mcp_servers"), path=path, section="mcp_servers", hint=hint
         )
-        if active:
-            raise RuntimeError(
-                f"Codex stateless mode refuses to start: {path} configures extra "
-                f"mcp_servers ({', '.join(active)}); {hint}"
-            )
+        profiles = data.get("profiles")
+        if isinstance(profiles, dict):
+            for profile_name, profile_cfg in profiles.items():
+                if isinstance(profile_cfg, dict):
+                    _validate_mcp_servers_table(
+                        profile_cfg.get("mcp_servers"),
+                        path=path,
+                        section=f"profiles.{profile_name}.mcp_servers",
+                        hint=hint,
+                    )
 
 
 def _codex_mcp_isolation_override(
@@ -170,7 +188,6 @@ def build_stateless_codex_config(
         cwd=cwd,
         sandbox=sandbox,
         trace_root=trace_root,
-        include_disabled_skills=True,
     )
     extra = [*_CODEX_STATELESS_OVERRIDES, _codex_mcp_isolation_override(mcp_url)]
     if base_url:
@@ -247,7 +264,12 @@ class _BridgeToolkit(Toolkit):
         if accepted:
             if cap_handle is not None:
                 cap_handle.defer()
-            gate.accepted_tool_capture = cap_handle
+            gate.attach_accepted_capture(
+                cap_handle,
+                expected_turn=int(content["planner_turn"])
+                if isinstance(content.get("planner_turn"), int)
+                else None,
+            )
         elif cap_handle is not None and not cap_handle.finished:
             raw_err = (
                 content.get("error")
@@ -268,15 +290,19 @@ class _McpBridge:
         self._lock = threading.Lock()
         self._toolkit = _BridgeToolkit()
         self._server: Any = None
+        self._starting: Any = None
+        self._stop_requested = False
 
     @property
     def url(self) -> str | None:
-        server = self._server
+        with self._lock:
+            server = self._server
         return server.url if server is not None else None
 
     @property
     def is_running(self) -> bool:
-        return self._server is not None
+        with self._lock:
+            return self._server is not None or self._starting is not None
 
     def bind_gate(self, gate: _ToolGate | None) -> None:
         self._toolkit.bind_gate(gate)
@@ -290,19 +316,30 @@ class _McpBridge:
         with self._lock:
             if self._server is not None:
                 return
+            self._stop_requested = False
             server = HttpMcpServer(self._toolkit)
-            self._server = server
+            self._starting = server
         try:
             server.start()
         except BaseException:
             server.stop()
             with self._lock:
-                if self._server is server:
-                    self._server = None
+                if self._starting is server:
+                    self._starting = None
             raise
+        with self._lock:
+            if self._starting is server:
+                self._starting = None
+            stop_now = self._stop_requested
+            if not stop_now:
+                self._server = server
+        if stop_now:
+            server.stop()
+            raise RuntimeError("Codex MCP server stopped during startup")
 
     def stop(self, *, wait_s: float = 5.0) -> None:
         with self._lock:
+            self._stop_requested = True
             server = self._server
             self._server = None
         if server is None:
@@ -412,7 +449,7 @@ def dispatch_stream_event(
             item_type == "mcpToolCall"
             and not state.accepted_confirmed
             and str(get_field(item, "server", "")) == "rpent"
-            and str(get_field(item, "tool", "")) == PYTHON_TOOL_NAME
+            and strip_mcp_prefix(str(get_field(item, "tool", ""))) == PYTHON_TOOL_NAME
             and status_field(item) == "completed"
             and not get_field(item, "error")
             and tools.accepted_cell is not None
@@ -421,8 +458,6 @@ def dispatch_stream_event(
             == {"code": tools.accepted_code}
         ):
             state.accepted_confirmed = True
-            if item_id := str(get_field(item, "id", "")) or None:
-                tools.accepted_call_id = item_id
             return "interrupt"
     elif method in {"error", "fatal"}:
         summary = json.dumps(jsonable(payload), ensure_ascii=False, default=str)[:500]
@@ -503,7 +538,7 @@ def resolve_turn_result(
                 status="completed",
                 include_assistant_text=True,
             ),
-            False,
+            not state.turn_finished or state.cleanup_incomplete,
         )
     if state.timed_out:
         return (

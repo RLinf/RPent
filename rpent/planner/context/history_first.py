@@ -37,8 +37,8 @@ from rpent.planner.context.types import (
     sanitize_json_value,
 )
 from rpent.prompt.stateless_code import (
-    _PROTECTED_SECTION_RE,
     HISTORY_FIRST_FORMAT_PROMPT,
+    PROTECTED_SECTION_RE,
 )
 
 BUDGET_SCOPE_NOTE = (
@@ -133,7 +133,7 @@ class HistoryFirstStrategy(BaseContextStrategy):
         """Inject the history-first wire-format prompt idempotently."""
         if not system_prompt.strip() or HISTORY_FIRST_FORMAT_PROMPT in system_prompt:
             return system_prompt
-        match = _PROTECTED_SECTION_RE.search(system_prompt)
+        match = PROTECTED_SECTION_RE.search(system_prompt)
         if match is not None:
             head = system_prompt[: match.start()].rstrip()
             tail = system_prompt[match.start() :]

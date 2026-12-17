@@ -154,14 +154,25 @@ def _install_scripted_codex(
         experimental_api: bool = True
         codex_bin: str | None = None
 
+    @dataclass
+    class _FakeTextInput:
+        text: str
+
+    @dataclass
+    class _FakeImageInput:
+        url: str
+
     fake_v2 = types.SimpleNamespace(
         ReasoningEffort=types.SimpleNamespace(
             none="none", low="low", medium="medium", high="high", xhigh="xhigh"
         )
     )
     fake_sdk = types.SimpleNamespace(
+        __version__="0.0.0-test",
         AsyncCodex=_FakeCodex,
         CodexConfig=_FakeCodexConfig,
+        TextInput=_FakeTextInput,
+        ImageInput=_FakeImageInput,
         ApprovalMode=types.SimpleNamespace(deny_all="deny_all"),
         Sandbox=types.SimpleNamespace(
             read_only="read-only",

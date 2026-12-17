@@ -19,21 +19,25 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Collection, Mapping
-from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
 from rpent.code_policy.toolkit import OPERATOR_TOOLS, CodePolicyTools
-from rpent.planner.base import cancel_and_wait
+from rpent.planner.base import _wait_for_cleanup, cancel_and_wait
 from rpent.planner.context.types import (
     DEFAULT_STATELESS_CODE_MAX_CALLS,
     DEFAULT_STATELESS_CODE_TIMEOUT_S,
     PYTHON_TOOL_NAME,
     CellRecord,
 )
-from rpent.planner.driver.gate import _FINISHED_ERROR
+from rpent.planner.driver.gate import (
+    FINISHED_ERROR,
+    PYTHON_TOOL_DESCRIPTION,
+    PYTHON_TOOL_SCHEMA,
+)
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
 
@@ -83,9 +87,16 @@ class StatelessCodePolicyTools(CodePolicyTools):
         timeout_s: float = DEFAULT_STATELESS_CODE_TIMEOUT_S,
         max_calls: int = DEFAULT_STATELESS_CODE_MAX_CALLS,
         include_images: bool = True,
-        exclude_tools: Collection[str] = ("observe",),
+        exclude_tools: Collection[str] | None = None,
     ) -> None:
-        excluded = set(exclude_tools) | set(OPERATOR_TOOLS)
+        if exclude_tools is None:
+            obs_decl = toolkit.get_tool("observe")
+            default_excluded = (
+                {"observe"} if obs_decl is not None and obs_decl.readonly else set()
+            )
+        else:
+            default_excluded = set(exclude_tools)
+        excluded = default_excluded | set(OPERATOR_TOOLS)
         super().__init__(
             toolkit,
             output_dir=output_dir,
@@ -95,17 +106,21 @@ class StatelessCodePolicyTools(CodePolicyTools):
             exclude_tools=excluded,
             include_operator_tools=False,
         )
+        # Keep the exposed tool schema aligned with what ApiBackend/CodexTextBackend send.
+        self.add_tool(
+            replace(
+                self.python,
+                description=PYTHON_TOOL_DESCRIPTION,
+                _input_schema=dict(PYTHON_TOOL_SCHEMA),
+            ),
+            replace=True,
+        )
         self._turn_lock = threading.Lock()
         self._turn: int = 0
         self._cell_recorded: bool = False
         self._active_cell_epoch_before: int = 0
         self._terminal_finish_result: dict[str, Any] | None = None
         self._last_cell_record: CellRecord | None = None
-
-    @property
-    def turn(self) -> int:
-        with self._turn_lock:
-            return self._turn
 
     @property
     def finish_result(self) -> dict[str, Any] | None:
@@ -144,7 +159,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
         with self._turn_lock:
             if self._terminal_finish_result is not None:
                 return ToolResult(
-                    data={"error": _FINISHED_ERROR, "code": _FINISHED_LOCK_CODE}
+                    data={"error": FINISHED_ERROR, "code": _FINISHED_LOCK_CODE}
                 )
             self._act_call_limit_reached = False
             self._cell_recorded = False
@@ -162,7 +177,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
         result: dict[str, Any],
         verdict: dict[str, Any] | None,
     ) -> None:
-        calls = tuple(deepcopy(call) for call in self._snapshot_cell_calls())
+        calls = tuple(self._snapshot_cell_calls())
         with self._turn_lock:
             if self._cancel_error is not None:
                 self._execution_uncertain = True
@@ -189,7 +204,7 @@ class StatelessCodePolicyTools(CodePolicyTools):
     ) -> None:
         current_cell = self._session.cell
         epoch = self.namespace_epoch
-        calls = tuple(deepcopy(call) for call in self._snapshot_cell_calls())
+        calls = tuple(self._snapshot_cell_calls())
         with self._turn_lock:
             namespace_reset = epoch > self._active_cell_epoch_before
             if current_cell > cell_before or calls:
@@ -269,8 +284,10 @@ async def _execute_python_cell_safely(
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
         try:
-            await cancel_and_wait(policy_tools.cancel_active_and_wait)
-            await worker
+            try:
+                await cancel_and_wait(policy_tools.cancel_active_and_wait)
+            finally:
+                await _wait_for_cleanup(worker)
         finally:
             if tool_capture is not None and not tool_capture.finished:
                 tool_capture.finish(

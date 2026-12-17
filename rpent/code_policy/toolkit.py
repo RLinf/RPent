@@ -139,6 +139,11 @@ class CodePolicyTools(Toolkit):
         """Return whether the borrowed robot toolkit registers ``name``."""
         return self._toolkit.get_tool(name) is not None
 
+    def has_readonly_underlying_tool(self, name: str) -> bool:
+        """Return whether ``name`` is registered on the robot toolkit as readonly."""
+        declaration = self._toolkit.get_tool(name)
+        return declaration is not None and declaration.readonly
+
     def execute_host_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Invoke a readonly host observation tool without consuming planner budget."""
         declaration = self._toolkit.get_tool(name)

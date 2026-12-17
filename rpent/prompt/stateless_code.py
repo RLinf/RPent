@@ -163,7 +163,7 @@ def system_prompt(
     }
 
 
-_PROTECTED_SECTION_RE = re.compile(
+PROTECTED_SECTION_RE = re.compile(
     r"(?im)^(?:═+\s*\n\s*)?(?:Robot operating knowledge|API reference|(?:API REFERENCE|TASK)\s*:)"
 )
 
@@ -184,7 +184,7 @@ def adapt_stateless_system_prompt(
     python_tool_format: bool = False,
 ) -> str:
     """Adapt the shared stateless system prompt for a specific planner transport."""
-    match = _PROTECTED_SECTION_RE.search(text)
+    match = PROTECTED_SECTION_RE.search(text)
     head, tail = (
         (text[: match.start()], text[match.start() :])
         if match is not None

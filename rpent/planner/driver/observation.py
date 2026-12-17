@@ -149,7 +149,7 @@ def collect_observation(
         (
             t
             for t in ("observe", "view_env_state")
-            if policy_tools is not None and policy_tools.has_underlying_tool(t)
+            if policy_tools is not None and policy_tools.has_readonly_underlying_tool(t)
         ),
         None,
     )

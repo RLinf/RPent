@@ -28,7 +28,13 @@ if TYPE_CHECKING:
 
 logger = get_logger("stateless.driver")
 
-QUIT_TOKENS = frozenset({"/interrupt", "/stop", "/cancel", "/quit", "/exit", "/q"})
+_CANCEL_ONLY_TOKENS = frozenset({"/interrupt", "/stop", "/cancel"})
+
+
+def _cancel_tokens() -> frozenset[str]:
+    from rpent.cli.tui import QUIT_TOKENS as tui_quit_tokens
+
+    return _CANCEL_ONLY_TOKENS | tui_quit_tokens
 
 
 def _start_input_queue_watcher(
@@ -39,6 +45,7 @@ def _start_input_queue_watcher(
 ) -> tuple[threading.Event, threading.Thread]:
     """Watch stdin/TUI queue for EOF (``None``) or quit/interrupt commands."""
     watcher_stop = threading.Event()
+    cancel_tokens = _cancel_tokens()
 
     def _watch() -> None:
         while not watcher_stop.is_set() and not stop_event.is_set():
@@ -46,7 +53,12 @@ def _start_input_queue_watcher(
                 item = input_queue.get(timeout=0.1)
             except queue.Empty:
                 continue
-            if item is None or item.strip().lower() in QUIT_TOKENS:
+            if item is None:
+                on_cancel()
+                return
+            stripped = item.strip()
+            first_token = stripped.split(None, 1)[0].lower() if stripped else ""
+            if first_token in cancel_tokens:
                 on_cancel()
                 return
             logger.info(
@@ -95,7 +107,8 @@ def _start_dashboard_interaction_watcher(
                 version = dashboard_interaction.wait_for_interaction_change(
                     version, timeout=0.1
                 )
-            except Exception:
+            except Exception as exc:
+                logger.warning("Stateless dashboard watcher failed: %s", exc)
                 watcher_stop.wait(0.1)
 
     if _should_cancel():

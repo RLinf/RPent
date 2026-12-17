@@ -27,6 +27,9 @@ from typing import Any
 
 from rpent.code_policy.sandbox import worker_command
 from rpent.code_policy.worker import encode_message, read_message
+from rpent.utils.logging import get_logger
+
+logger = get_logger("code_policy.runtime")
 
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_STARTUP_DIAGNOSTIC_BYTES = 4096
@@ -322,20 +325,29 @@ class CodeSession:
 
     def _reap(self, process: subprocess.Popen[bytes]) -> None:
         try:
-            process.wait(timeout=_REAP_WAIT_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=_REAP_WAIT_TIMEOUT_S)
-        for stream in (process.stdin, process.stdout):
-            if stream is not None:
+            try:
+                process.wait(timeout=_REAP_WAIT_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                process.kill()
                 try:
-                    stream.close()
-                except OSError:
-                    # A killed worker may leave buffered stdin bytes unwritten.
-                    pass
-        with self._condition:
-            if self._process is process:
-                self._process = None
+                    process.wait(timeout=_REAP_WAIT_TIMEOUT_S)
+                except subprocess.TimeoutExpired:
+                    logger.warning(
+                        "Python worker pid=%s did not exit after SIGKILL within %.1fs",
+                        process.pid,
+                        _REAP_WAIT_TIMEOUT_S,
+                    )
+        finally:
+            for stream in (process.stdin, process.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        # A killed worker may leave buffered stdin bytes unwritten.
+                        pass
+            with self._condition:
+                if self._process is process:
+                    self._process = None
 
     def resume(self) -> None:
         """Start a fresh namespace after a drained interruption."""

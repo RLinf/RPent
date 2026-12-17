@@ -77,7 +77,7 @@ def test_api_backend_accepts_python_and_retries_invalid_syntax(
     assert res.code == "robo.move(dx=0.1)"
     assert res.requests == 2
     assert res.input_tokens == 100 and res.output_tokens == 20
-    assert len(gate.submission_attempts) == 1
+    assert calls == 2
 
 
 def test_api_backend_handles_no_code_truncation_overflow_and_errors(
@@ -201,3 +201,81 @@ def test_api_backend_timeout_cancel_and_anthropic_thinking_tool_choice(
     assert PYTHON_TOOL_FORMAT_GUIDANCE not in anth_none.adapt_system_prompt(
         "Base rules."
     )
+
+
+def test_api_backend_validation_capture_and_finish_reason_errors(
+    unsandboxed_worker: Path,
+) -> None:
+    from rpent.session import EnvState
+    from rpent.session.planner_capture import start_planner_task
+
+    dummy_model = FunctionModel(
+        lambda m, i: ModelResponse(parts=[TextPart(content="ok")])
+    )
+    with pytest.raises(ValueError, match="unsupported reasoning effort"):
+        ApiBackend(model=dummy_model, reasoning_effort="invalid")
+    with pytest.raises(ValueError, match="max_tokens must be positive"):
+        ApiBackend(model=dummy_model, max_tokens=0)
+    with pytest.raises(ValueError, match="timeout_s must be finite and positive"):
+        ApiBackend(model=dummy_model, timeout_s=0.0)
+
+    # finish_reason="error" -> retryable error; "content_filter" -> non-retryable error.
+    tools = make_policy_tools(unsandboxed_worker / "api_err_reasons")
+    try:
+        for reason, expected_retryable in (("error", True), ("content_filter", False)):
+            gate = _ToolGate(tools)
+            gate.begin_turn(turn=1, next_cell_index=1)
+            backend = ApiBackend(
+                model=FunctionModel(
+                    lambda m, i, r=reason: ModelResponse(
+                        parts=[TextPart(content="blocked")], finish_reason=r
+                    )
+                ),
+                reasoning_effort="none",
+            )
+            res = asyncio.run(
+                backend.submit_turn(request=_simple_request(), tools=gate)
+            )
+            assert res.status == "error" and res.retryable is expected_retryable
+
+        # attach_capture records planner + deferred tool capture via AbstractCapability.
+        env_state = EnvState(unsandboxed_worker / "capture_env")
+        start_planner_task(
+            env_state,
+            instruction="test",
+            system_prompt="sys",
+            config={},
+            tools=(),
+        )
+        cap_backend = ApiBackend(
+            model=FunctionModel(
+                lambda m, i: ModelResponse(
+                    parts=[
+                        PydanticToolCallPart(
+                            tool_name="python",
+                            args={"code": "x = 1"},
+                            tool_call_id="cap_call_1",
+                        )
+                    ]
+                )
+            ),
+            reasoning_effort="none",
+        )
+        cap_backend.attach_capture(env_state, "conv-1")
+        cap_gate = _ToolGate(tools)
+        cap_gate.begin_turn(turn=1, next_cell_index=1)
+        cap_res = asyncio.run(
+            cap_backend.submit_turn(request=_simple_request(), tools=cap_gate)
+        )
+        assert (
+            cap_res.status == "completed" and cap_gate.accepted_tool_capture is not None
+        )
+        with cap_gate.accepted_tool_capture.bind():
+            tools.execute_tool("python", {"code": "x = 1"})
+            if not cap_gate.accepted_tool_capture.finished:
+                cap_gate.accepted_tool_capture.finish("completed")
+        records = env_state.planner_records()
+        assert len(records) == 1 and len(records[0].tool_calls) == 1
+        assert records[0].tool_calls[0].status == "completed"
+    finally:
+        tools.close()

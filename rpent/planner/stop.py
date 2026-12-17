@@ -50,7 +50,7 @@ STOP_REASON_CATEGORIES: dict[str, str] = {
     "stopped": "unknown",
 }
 
-_ERROR_DETAIL_REASONS = frozenset(
+ERROR_DETAIL_REASONS = frozenset(
     {
         "host_error",
         "planner_error",
@@ -59,8 +59,8 @@ _ERROR_DETAIL_REASONS = frozenset(
         "retry_wall_budget_exhausted",
     }
 )
-_NO_NEW_SESSION_REASONS = _ERROR_DETAIL_REASONS | {"cancelled"}
-_CLEAR_ERROR_REASONS = frozenset(
+NO_NEW_SESSION_REASONS = ERROR_DETAIL_REASONS | {"cancelled"}
+CLEAR_ERROR_REASONS = frozenset(
     {
         "token_window_exceeded",
         "no_code_budget",

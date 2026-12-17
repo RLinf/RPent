@@ -71,9 +71,9 @@ def test_validate_program_and_tool_gate_single_cell_invariants(
         unknown, end = gate.handle(ToolCallPart("c0", "unknown", {}))
         assert unknown.is_error and end is False
 
-        # Syntax error is recorded in submission_attempts and keeps gate open.
+        # Syntax error is rejected and keeps gate open.
         bad_res, end = gate.handle(ToolCallPart("c1", "python", {"code": "if:"}))
-        assert bad_res.is_error and end is False and len(gate.submission_attempts) == 1
+        assert bad_res.is_error and end is False and gate.accepted_cell is None
 
         # Valid submission closes the gate and ends turn; second call is rejected.
         ok_res, end = gate.handle(ToolCallPart("c2", "python", {"code": "x = 1"}))
@@ -266,3 +266,101 @@ def test_driver_rejects_non_stateless_toolkit(unsandboxed_worker: Path) -> None:
         ContextDriver(ScriptedBackend([])).solve(
             system_prompt="Rules.", user_message="Go.", toolkit=robot, max_turns=1
         )
+
+
+def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
+    unsandboxed_worker: Path,
+) -> None:
+    import subprocess
+    import threading
+    from types import SimpleNamespace
+
+    from rpent.code_policy.runtime import CodeSession
+    from rpent.planner.driver._watchers import (
+        _start_input_queue_watcher,
+        _stop_watcher,
+    )
+
+    # 1. Clean non-finish run reports total_input_tokens/total_output_tokens/turns_used & namespace_epoch=0.
+    tools = make_policy_tools(unsandboxed_worker / "stats_parity")
+    try:
+        backend = ScriptedBackend(
+            [
+                BackendTurnResult(
+                    code="x = 1",
+                    input_tokens=111,
+                    cached_input_tokens=22,
+                    output_tokens=33,
+                    requests=1,
+                )
+            ]
+        )
+        res = ContextDriver(backend).solve(
+            system_prompt="Rules.", user_message="Go.", toolkit=tools, max_turns=1
+        )
+        assert res.stop_reason == "tool_limit"
+        assert res.stats["total_input_tokens"] == 111
+        assert res.stats["total_cached_input_tokens"] == 22
+        assert res.stats["total_output_tokens"] == 33
+        assert res.stats["turns_used"] == 1
+        assert res.stats["namespace_epoch"] == 0
+
+        # 2. attach_accepted_capture cancels stale handle immediately after abort.
+        gate = _ToolGate(tools)
+        gate.begin_turn(turn=1, next_cell_index=1)
+        gate._submit_python({"code": "x = 1"})
+        gate.abort_accepted_capture()
+        finished: list[str] = []
+        fake_cap = SimpleNamespace(
+            finished=False, finish=lambda status: finished.append(status)
+        )
+        gate.attach_accepted_capture(fake_cap, expected_turn=1)
+        assert finished == ["cancelled"]
+    finally:
+        tools.close()
+
+    # 3. Input queue watcher cancels on '/interrupt <message>' (prefix token match).
+    cancelled = threading.Event()
+    in_q: queue.Queue[str | None] = queue.Queue()
+    in_q.put("/interrupt stop right now")
+    w_stop, w_thread = _start_input_queue_watcher(
+        in_q, stop_event=threading.Event(), on_cancel=cancelled.set
+    )
+    try:
+        assert cancelled.wait(timeout=1.0)
+    finally:
+        _stop_watcher(w_stop, w_thread)
+
+    # 4. CodeSession._reap survives a second TimeoutExpired and still clears _process & streams.
+    closed_streams: list[str] = []
+
+    class _FakeStream:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def close(self) -> None:
+            closed_streams.append(self.label)
+
+    class _StubbornProc:
+        pid = 999999
+        stdin = _FakeStream("stdin")
+        stdout = _FakeStream("stdout")
+        killed = False
+
+        def wait(self, timeout: float | None = None) -> int:
+            raise subprocess.TimeoutExpired(cmd="python", timeout=timeout or 1.0)
+
+        def kill(self) -> None:
+            self.killed = True
+
+    session = CodeSession(
+        workspace=unsandboxed_worker / "reap_test",
+        tools=[],
+        dispatch=lambda n, a: None,
+    )
+    proc = _StubbornProc()
+    session._process = proc  # type: ignore[assignment]
+    session._reap(proc)  # type: ignore[arg-type]
+    assert proc.killed is True
+    assert session._process is None
+    assert closed_streams == ["stdin", "stdout"]

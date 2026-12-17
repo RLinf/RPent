@@ -111,40 +111,35 @@ The ``code_policy/`` directory contains the Python execution records.
 
 Use ``--record-trajectory`` to record model requests, replies, and tool calls.
 
-.. _pyrua-stateless:
 .. _code-as-policy-stateless:
 
 History-First Context Strategy
 ------------------------------
 
-With ``--policy-mode code --context-strategy history_first``, LLM prompt
-reconstruction is stateless—the planner rebuilds a fresh prompt from structured
-execution history on every turn—while the ``nono``-sandboxed Python namespace
-stays persistent across turns (one Python cell per turn).
+Use ``--policy-mode code --context-strategy history_first`` for long-horizon
+tasks where raw tool logs and historical images bloat the conversation context.
+On every turn, RPent rebuilds a deterministic prompt from structured execution
+history so the prompt prefix stays stable for KV-cache reuse, while the
+``nono``-sandboxed Python worker keeps its namespace across turns.
 
-Key differences from ``--context-strategy native``:
+How ``history_first`` differs from the default planner-managed loop
+(``--context-strategy native``):
 
 - **Supported planners and interactive modes:** Available with ``api`` and
-  ``codex``. Passing a non-native ``--context-strategy`` with ``claude_code``,
-  ``gemini_cli``, ``opencode``, or ``flash`` raises an error. Works with
-  ``--tui`` and ``--dashboard`` for running and interrupting the initial task;
-  in-run and post-run follow-up messages are disabled.
+  ``codex`` (not supported for ``claude_code``, ``gemini_cli``, ``opencode``,
+  ``flash``, or operator-gated real robots). Works with ``--tui`` and
+  ``--dashboard`` for running and interrupting the initial task; in-run and
+  post-run follow-up messages are disabled.
 - **One cell per turn:** At most one ``python(code=...)`` call is accepted per
   turn; extra calls in the same turn are rejected. For ``codex``, each turn runs
   on an ephemeral Codex thread with client-side Codex tools and host skills
   disabled (see :ref:`planner-codex-isolation`).
 - **Structured history rebuild and token budget:** Each turn rebuilds a fresh
   prompt from the task instructions, prior Python cells with structured
-  tool-call summaries, and the latest observation—without raw
-  ``stdout``/``stderr`` logs or historical images (passing ``--no-images`` with
-  a non-native ``--context-strategy`` also skips attaching per-turn
-  observation images; see *Prompt Structure and Token Budget* below for budget
-  enforcement).
-- **Namespace persistence and resets:** Normal Python exceptions leave the
-  Python namespace intact for the next turn. However, if a cell times out,
-  crashes, or is cancelled, the worker restarts with a fresh Python namespace
-  (clearing existing variables), while completed robot actions remain in
-  effect.
+  tool-call summaries, and the latest observation, omitting raw
+  ``stdout``/``stderr`` logs and historical images. Passing ``--no-images``
+  also skips attaching the current turn's observation images (see *Prompt
+  Structure and Token Budget* below).
 
 Example command on LIBERO-PRO with Codex:
 
@@ -165,7 +160,7 @@ Example command on LIBERO-PRO with Codex:
       :widths: 30 25 45
 
       * - Option
-        - Standard default
+        - Default (``native``)
         - ``--context-strategy history_first`` default
       * - ``--max-turns``
         - ``100``
@@ -178,7 +173,7 @@ Example command on LIBERO-PRO with Codex:
         - ``32``
       * - ``--planner-timeout-s``
         - Episode limit: ``CODEX_TIMEOUT_S`` (``codex`` only), ``CELL_TIMEOUT_S``, or ``1200``
-        - Episode limit preserved (``CODEX_TIMEOUT_S`` for ``codex`` only, ``CELL_TIMEOUT_S``, or ``1200``); per-turn timeout uses ``CELL_TIMEOUT_S`` (default ``600`` s for ``api``) or ``CODEX_TIMEOUT_S`` (default ``1800`` s for ``codex``; ignores ``CELL_TIMEOUT_S``)
+        - Same episode wall-clock limit (default ``1200`` s). Per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex`` (overridable via ``RPENT_TURN_TIMEOUT_S``).
       * - ``--reasoning-effort``
         - ``high`` (``api``), ``none`` (``codex``)
         - ``high`` (``api`` and ``codex``)
@@ -186,8 +181,8 @@ Example command on LIBERO-PRO with Codex:
         - ``full-access``
         - ``read-only``
       * - ``--context-window``
-        - Model length / 200K (``api`` only)
-        - ``api``: detected model context length before ``300000`` fallback; ``codex``: ``300000``
+        - Model length, or 200K fallback (``api`` only)
+        - ``api``: detected model context length, or ``300000`` when unavailable; ``codex``: ``300000``
 
 .. dropdown:: Prompt Structure and Token Budget
 
@@ -202,11 +197,11 @@ Example command on LIBERO-PRO with Codex:
      reset count, execution limits, remaining cell budget, and
      current observation images (unless ``--no-images`` is set).
 
-   The ``history_first`` strategy never truncates prior history and fails
-   closed: when the rendered prompt exceeds ``--context-window`` (default
-   ``300000`` for ``codex``, or the detected model context length with
-   ``300000`` fallback for ``api``), the run halts immediately with
-   ``token_window_exceeded`` so the prompt prefix and KV cache stay intact.
+   The ``history_first`` strategy never truncates prior history. When the
+   rendered prompt exceeds ``--context-window`` (default ``300000`` for
+   ``codex``, or the detected model context length with a ``300000`` fallback
+   for ``api``), the run stops immediately with ``token_window_exceeded`` so
+   the prompt prefix and KV cache stay intact.
 
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:
@@ -272,32 +267,30 @@ Troubleshoot a Run
   or 600 seconds and 32 robot calls per cell with ``--context-strategy history_first``
   (both including tool calls). Set ``--code-timeout-s`` or ``--code-max-calls``
   to adjust them.
-- **Codex refuses to start due to host MCP servers under a non-native strategy.**
-  With a non-native ``--context-strategy``, ``codex`` rejects
-  ``$CODEX_HOME/config.toml``, ``/etc/codex/*.toml``, or any
-  ``.codex/config.toml`` along the Codex backend's working directory and its
-  parent directories (by default an isolated temporary directory rather than the
-  caller's shell directory or repository checkout) that declares
-  ``[mcp_servers.rpent]`` or any active extra ``mcp_servers``. Remove or
-  disable conflicting entries, or isolate user-level config with a separate
-  ``CODEX_HOME`` (scanned ``.codex/config.toml`` ancestors and
-  ``/etc/codex/*.toml`` are still checked; see :ref:`planner-codex-isolation`).
+- **Codex refuses to start due to host MCP servers under ``history_first``.**
+  Remove ``[mcp_servers.rpent]`` and disable or remove any active extra
+  ``mcp_servers`` from your Codex config, or isolate user config with a clean
+  ``CODEX_HOME``. See :ref:`planner-codex-isolation` for the scanned config
+  paths.
 - **Run hits the token-window budget** (``token_window_exceeded``).
   See *Prompt Structure and Token Budget* under :ref:`code-as-policy-stateless`
   for how the budget is enforced. Increase ``--context-window`` if your model
   supports a larger window, or pass ``--no-images`` to reduce per-turn image
   tokens.
 - **Run ends without code or rejects extra tool calls**
-  (``no_code_budget`` / ``model_returned_without_code``). Stateless
-  ``history_first`` runs accept at most one ``python(code=...)`` call per turn
-  and reject extra calls in the same turn. Exhausting retries on invalid tool
-  submissions terminates the run with ``model_returned_without_code`` (error),
-  while exhausting no-code retries on consecutive plain-text replies terminates
-  with ``no_code_budget`` (budget).
+  (``no_code_budget`` / ``model_returned_without_code``). Under
+  ``--context-strategy history_first``, RPent accepts at most one
+  ``python(code=...)`` call per turn and rejects extra calls in the same turn.
+  Inspect ``transcript_*.json`` to see the model replies: exhausting retries on
+  invalid submissions ends with ``model_returned_without_code``, while
+  consecutive plain-text replies without a tool call end with
+  ``no_code_budget``.
 
-When a cell is interrupted (see *Namespace persistence and resets* under
-:ref:`code-as-policy-stateless`), RPent waits for active robot calls to end;
-check the robot state before continuing.
+Normal Python exceptions leave the Python namespace intact for the next turn.
+When a cell times out, crashes, or is cancelled, RPent waits for active robot
+calls to finish and restarts the worker with a fresh namespace (clearing Python
+variables while completed robot actions remain in effect); check the robot
+state before continuing.
 
 .. warning::
 

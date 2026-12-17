@@ -18,23 +18,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import TypeAdapter
 from pydantic_ai import Agent, RunContext, ToolDefinition
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
 
-from rpent.planner.api_loop import _build_model_settings
+from rpent.planner.api_loop import build_model_settings
+from rpent.planner.base import REASONING_EFFORTS
 from rpent.planner.context.adapters import request_to_pydantic_ai
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import (
-    DEFAULT_MAX_INPUT_TOKENS,
     PYTHON_TOOL_NAME,
     ToolCallPart,
 )
@@ -50,6 +52,7 @@ from rpent.planner.driver.gate import (
     _ToolGate,
 )
 from rpent.planner.driver.retry import (
+    DEFAULT_TURN_TIMEOUT_S,
     classify_error,
     is_context_window_error,
     is_response_truncation,
@@ -149,7 +152,12 @@ class _ToolGateToolset(AbstractToolset[None]):
             payload = content if isinstance(content, dict) else {"result": content}
             self._capture.feedback(ctx, "rpent.stateless.submission", payload)
             if accepted:
-                self._gate.accepted_tool_capture = cap_handle
+                self._gate.attach_accepted_capture(
+                    cap_handle,
+                    expected_turn=int(payload["planner_turn"])
+                    if isinstance(payload.get("planner_turn"), int)
+                    else None,
+                )
                 self._capture.calls.pop((ctx.run_id, ctx.run_step, call_id), None)
             elif not cap_handle.finished:
                 cap_handle.finish("failed", str(payload.get("error") or "rejected"))
@@ -161,12 +169,24 @@ class _ToolGateToolset(AbstractToolset[None]):
         return content
 
 
+class _CaptureCapability(AbstractCapability[None]):
+    """Notify ``CapturingModel`` before each model request using Pydantic AI's real ctx."""
+
+    def __init__(self, capture: Any) -> None:
+        self._capture = capture
+
+    async def before_model_request(
+        self, ctx: RunContext[None], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        self._capture.before_request(ctx)
+        return request_context
+
+
 class ApiBackend:
     """Native async stateless submission backend over any Pydantic AI ``Model``."""
 
     transport_name = "api"
     submission_tool_name = PYTHON_TOOL_NAME
-    trace_stats: dict[str, Any] | None = None
 
     def __init__(
         self,
@@ -174,24 +194,36 @@ class ApiBackend:
         model: Model,
         max_tokens: int = 8192,
         reasoning_effort: str = "none",
-        max_input_tokens: int = DEFAULT_MAX_INPUT_TOKENS,
         no_images: bool = False,
-        timeout_s: float = 600.0,
+        timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
     ) -> None:
+        if reasoning_effort not in REASONING_EFFORTS:
+            raise ValueError(f"unsupported reasoning effort: {reasoning_effort}")
+        if isinstance(max_tokens, bool) or max_tokens < 1:
+            raise ValueError("max_tokens must be positive")
+        if (
+            isinstance(timeout_s, bool)
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
+            raise ValueError("timeout_s must be finite and positive")
         self.model = model
         self.model_name = str(model.model_name or "")
-        self.max_tokens = max_tokens
+        self.max_tokens = int(max_tokens)
         self.reasoning_effort = reasoning_effort
         self._tool_choice, self._settings = self._resolve_api_settings()
-        self.max_input_tokens = max_input_tokens
         self.no_images = no_images
-        self.timeout_s = timeout_s
+        self.timeout_s = float(timeout_s)
         self._capture: Any = None
         self._cancel_event = threading.Event()
         self._active_lock = threading.Lock()
         self._active_loop: asyncio.AbstractEventLoop | None = None
         self._active_task: asyncio.Task[Any] | None = None
         self._closed = False
+
+    def extra_stats(self) -> Mapping[str, Any]:
+        """Return backend-specific stats (none for API backend)."""
+        return {}
 
     def attach_capture(self, state: EnvState | None, conversation_id: str) -> None:
         """Wrap the underlying model in ``CapturingModel`` for ``planners.jsonl``."""
@@ -218,15 +250,11 @@ class ApiBackend:
             self._closed = True
         self.cancel()
 
-    def validate_policy_tools(self, policy_tools: Any) -> None:
-        """Validate policy tools compatibility (no-op for API backend)."""
-        return None
-
     def _resolve_api_settings(self) -> tuple[Literal["auto", "python"], dict[str, Any]]:
         from pydantic_ai.models.anthropic import AnthropicModel
 
         base = dict(
-            _build_model_settings(self.model, self.max_tokens, self.reasoning_effort)
+            build_model_settings(self.model, self.max_tokens, self.reasoning_effort)
         )
         base["parallel_tool_calls"] = False
         if isinstance(self.model, AnthropicModel):
@@ -259,6 +287,8 @@ class ApiBackend:
     ) -> BackendTurnResult:
         """Execute one stateless planner turn and return at most one Python cell."""
         effective_timeout_s = self.timeout_s if timeout_s is None else float(timeout_s)
+        if not math.isfinite(effective_timeout_s) or effective_timeout_s <= 0:
+            raise ValueError("timeout_s must be finite and positive")
         loop = asyncio.get_running_loop()
         usage = _TurnUsage()
         with self._active_lock:
@@ -328,9 +358,13 @@ class ApiBackend:
         settings = self._settings
 
         # Callable model_settings bypasses pydantic-ai's static tool_choice check.
+        capabilities: list[AbstractCapability[None]] = (
+            [_CaptureCapability(self._capture)] if self._capture is not None else []
+        )
         agent: Agent[None, str] = Agent(
             model=active_model,
             toolsets=[toolset],
+            capabilities=capabilities,
             model_settings=lambda _ctx: settings,
             retries=DEFAULT_MAX_SUBMISSION_RETRIES,
             defer_model_check=True,
@@ -357,13 +391,6 @@ class ApiBackend:
                                     f"{_MAX_REPAIR_ATTEMPTS + 1} attempts"
                                 ),
                             )
-                        if self._capture is not None:
-                            self._capture.before_request(
-                                SimpleNamespace(
-                                    run_id=run.run_id,
-                                    run_step=getattr(run.ctx.state, "run_step", 0) + 1,
-                                )
-                            )
                     elif Agent.is_call_tools_node(node):
                         usage.requests += 1
                         resp = node.model_response
@@ -386,6 +413,15 @@ class ApiBackend:
                             "tool_call",
                             "tool_calls",
                         }:
+                            if finish_reason in {"error", "content_filter"}:
+                                return self._make_result(
+                                    code=None,
+                                    usage=usage,
+                                    status="error",
+                                    error=f"model turn ended with finish_reason={finish_reason!r}",
+                                    retryable=finish_reason == "error",
+                                    metadata={"finish_reason": finish_reason},
+                                )
                             is_truncated = finish_reason == "length"
                             err_msg = (
                                 "model response truncated (finish_reason=length)"

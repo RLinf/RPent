@@ -451,11 +451,12 @@ def _resolve_context_turn_timeout(planner_type: str) -> float:
     from rpent.planner.driver.backends.codex import DEFAULT_CODEX_TURN_TIMEOUT_S
     from rpent.planner.driver.retry import DEFAULT_TURN_TIMEOUT_S
 
-    if planner_type == "codex":
-        return _resolve_timeout_env(
-            "CODEX_TIMEOUT_S", default=DEFAULT_CODEX_TURN_TIMEOUT_S
-        )
-    return _resolve_timeout_env("CELL_TIMEOUT_S", default=DEFAULT_TURN_TIMEOUT_S)
+    default = (
+        DEFAULT_CODEX_TURN_TIMEOUT_S
+        if planner_type == "codex"
+        else DEFAULT_TURN_TIMEOUT_S
+    )
+    return _resolve_timeout_env("RPENT_TURN_TIMEOUT_S", default=default)
 
 
 def _resolve_api_context_window(resolved_model: Any, context_window: int | None) -> int:
@@ -537,7 +538,6 @@ def build_context_planner(
             model=resolved_model,
             max_tokens=max_tokens,
             reasoning_effort=effective_reasoning,
-            max_input_tokens=effective_ctx,
             no_images=no_images,
             timeout_s=effective_turn_timeout,
         )
