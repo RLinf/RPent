@@ -575,6 +575,7 @@ def test_duplicate_ids_are_local_to_one_reply_on_both_paths():
     client.execute_batch.assert_not_awaited()
     assert episode.conversation.wire_messages()[-1] == requests[1]["messages"][-1]
     # Calls without provider IDs and IDs reused on later turns are valid.
+    calls[0]["id"] = "call_1_1"  # Would collide with the fallback for the second call.
     calls[1].pop("id")
     for _ in range(2):
         assert (
@@ -582,23 +583,20 @@ def test_duplicate_ids_are_local_to_one_reply_on_both_paths():
             is None
         )
     assert client.execute_batch.await_count == 2
-    assert [
-        c["id"]
-        for m in episode.conversation.wire_messages()
-        for c in m.get("tool_calls", [])
-    ][-4:] == [
-        "call_2_0",
-        "call_2_1",
-        "call_3_0",
-        "call_3_1",
-    ]
+    replies = [m for m in episode.conversation.messages if m.kind == "assistant"]
+    assert len(replies) == 3
+    for reply in replies[1:]:
+        first, second = reply.tool_call_ids
+        assert first == "call_1_1"
+        assert second and second != first
 
 
 def test_trainer_prepares_the_same_next_request_as_the_agent():
     client = AsyncMock()
     opening = _opening()
     episode = Episode(client, "http://test", opening, [_png(0)])
-    calls = [_call("view_env", i + 1) for i in range(4)]
+    calls = [_call("view_env", i) for i in range(4)]
+    calls[1]["id"] = "provider-id"
     requests, _, _ = _run(
         [
             *(

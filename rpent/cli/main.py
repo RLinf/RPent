@@ -969,6 +969,21 @@ def main() -> int:
                         record_failure(exc, cleanup=True)
                     else:
                         try:
+                            # Some simulators need a final grade even if the planner
+                            # exhausted its budget without calling finish.
+                            if (
+                                active_exception is None
+                                and finish_result is None
+                                and getattr(toolkit, "finalize_on_exit", False)
+                                and resolve_stop_info(
+                                    stop_info,
+                                    reason=stop_reason,
+                                    stats=stats,
+                                    error=agent_error,
+                                )["category"]
+                                not in {"error", "cancelled"}
+                            ):
+                                toolkit.finalize_episode()
                             solved_fn = getattr(toolkit, "solved", None)
                             environment_success = (
                                 bool(solved_fn()) if callable(solved_fn) else None

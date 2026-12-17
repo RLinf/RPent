@@ -112,7 +112,11 @@ def _extract_camera_calibration_entry(
     for key, val in data.items():
         if isinstance(val, dict) and _pick_K(val) is not None:
             kl = str(key).lower()
-            is_wrist = any(w in kl for w in ("wrist", "hand", "link6"))
+            # Use the same prim labels as the Isaac RGB-D extension.
+            is_wrist = any(
+                w in kl
+                for w in ("wrist", "hand", "link6", "gripper", "panda_link", "tool")
+            )
             if (role == "wrist" and is_wrist) or (role == "external" and not is_wrist):
                 return _normalize_entry(val)
     # 4. Top-level dict itself holds per-camera or shared K

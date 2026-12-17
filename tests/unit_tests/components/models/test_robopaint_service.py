@@ -46,6 +46,17 @@ def _use_transport(monkeypatch, handler) -> None:
     )
 
 
+@pytest.mark.parametrize("url", ["reward.example", "http://reward:bad"])
+def test_invalid_scorer_url_is_not_retried(url, monkeypatch):
+    async def unexpected_retry(delay):
+        pytest.fail("A malformed endpoint cannot recover on retry")
+
+    monkeypatch.setattr(asyncio, "sleep", unexpected_retry)
+    with pytest.raises(RoboPaintError) as caught:
+        score_canvas(url, canvas=_CANVAS, reference=_REFERENCE, timeout_s=1)
+    assert not caught.value.retryable
+
+
 def test_client_retries_the_same_multipart_bytes_once_after_503(monkeypatch) -> None:
     calls = []
 

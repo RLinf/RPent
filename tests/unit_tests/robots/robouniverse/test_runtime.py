@@ -39,6 +39,18 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def test_prim_path_intrinsics_match_the_wrist_camera_role():
+    from components.sim.robouniverse.backend import _extract_camera_calibration_entry
+
+    entries = {
+        "/World/Right/gripper/Camera": {"K": np.eye(3).tolist()},
+        "/World/External": {"K": (2 * np.eye(3)).tolist()},
+    }
+    for role, expected in (("wrist", 1), ("external", 2)):
+        entry = _extract_camera_calibration_entry(entries, {"id": "camera"}, role)
+        assert entry["intrinsic_K"][0][0] == expected
+
+
 _CATALOG = """\
 import csv
 from pathlib import Path

@@ -27,7 +27,6 @@ from components.models.robopaint.scorer import (
     DINO_SIZE,
     LAB_SIZE,
     RoboPaintScorer,
-    lab_foreground,
     low_frequency_lab,
     non_blank_ratio,
 )
@@ -84,14 +83,12 @@ def test_true_paper_and_signed_threshold(
     assert non_blank_ratio(image) == expected
 
 
-def test_reference_foreground_measured_on_lab_grid():
+def test_reference_lab_grid_preserves_visible_marks():
     image = _blank()
     ImageDraw.Draw(image).rectangle((111, 22, 333, 288), fill=(180, 88, 54))
     lab = low_frequency_lab(image)
     assert lab.shape == (LAB_SIZE[1], LAB_SIZE[0], 3)
-    mask = lab_foreground(lab)
-    assert mask.mean() >= 0.01
-    assert not lab_foreground(low_frequency_lab(_blank())).any()
+    assert not np.array_equal(lab, low_frequency_lab(_blank()))
 
 
 def test_subject_recovered_beats_exact_background_without_subject(scorer):

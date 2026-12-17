@@ -20,7 +20,7 @@ import base64
 import json
 import math
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import httpx
@@ -210,10 +210,16 @@ class EpisodeClient:
     ) -> AsyncIterator[tuple[dict[str, Any], list[bytes]]]:
         """Release the session even when the caller leaves before success."""
         opening = await self.open_session(endpoint, task, **options)
+        sid = opening[0]["session_id"]
         try:
             yield opening
-        finally:
-            await self.close_session(endpoint, opening[0]["session_id"])
+        except BaseException:
+            # A disconnect during cleanup must not replace cancellation or a tool error.
+            with suppress(EpisodeError):
+                await self.close_session(endpoint, sid)
+            raise
+        else:
+            await self.close_session(endpoint, sid)
 
     async def execute(
         self,

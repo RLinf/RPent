@@ -39,6 +39,7 @@ from components.tools.r1.geometry import (
     mounting_calibration,
 )
 from components.tools.r1.perception import RecordedPerception
+from components.tools.r1.prompts import DYNAMIC_ACTION_HINT
 from components.tools.r1.servo import (
     CartesianServoMixin,
     ControlConfig,
@@ -138,6 +139,11 @@ class ManiSkillArm(CartesianServoMixin):
         self.arm_slots = self.slices["arm"]
         self.arm_indices = None
         if self.ee is None:
+            # The IK solver and the hold command both use absolute joint angles.
+            if self.arm.config.use_delta or self.arm.config.normalize_action:
+                raise UnsupportedRobotPolicy(
+                    f"{agent.uid} needs absolute, unnormalized joint positions"
+                )
             self.ee = getattr(agent, "tcp", None) or agent.finger1_link
             self.arm_indices = np.asarray(self.arm.active_joint_indices)
             space = self.arm.single_action_space
@@ -150,6 +156,14 @@ class ManiSkillArm(CartesianServoMixin):
         self.gripper = self.parts.get("gripper")
         if self.has_gripper:
             self._calibrate_gripper(gripper_names)
+            if self.gripper is None:
+                # SO100 controls the finger in the arm's action vector.
+                slots = np.flatnonzero(self.arm_indices == self.finger_index)
+                if len(slots) != 1:
+                    raise UnsupportedRobotPolicy(
+                        f"{agent.uid} has no unique finger action"
+                    )
+                self.finger_slot = self.arm_slots.start + int(slots[0])
         else:
             self.tool_rotation = np.eye(3)
         self.opening_target = self._opening()
@@ -427,12 +441,7 @@ class ManiSkillArm(CartesianServoMixin):
                     )
 
         self._ik_failed = best_pos_err > 0.015 and not best_ok
-        target_q = best_q[self.arm_indices]
-        if getattr(getattr(self.arm, "config", None), "use_delta", False):
-            target_q = target_q - np.asarray(self.arm.qpos)[0]
-        if getattr(getattr(self.arm, "config", None), "normalize_action", False):
-            target_q = _normalize_target(self.arm, target_q)
-        return target_q
+        return best_q[self.arm_indices]
 
     def _command_gripper(self, action, opening):
         if opening is None:
@@ -440,10 +449,7 @@ class ManiSkillArm(CartesianServoMixin):
         self.opening_target = opening
         q = self.closed_position + opening * (self.open_position - self.closed_position)
         if self.gripper is None:
-            # SO100 uses one combined joint-position controller.
-            if getattr(getattr(self.arm, "config", None), "use_delta", False):
-                q = q - float(np.asarray(self.robot.get_qpos())[0, self.finger_index])
-            action[self.finger_index] = q
+            action[self.finger_slot] = q
         else:
             ctrl = self.gripper
             if ctrl.config.normalize_action:
@@ -507,6 +513,8 @@ class ManiSkillArm(CartesianServoMixin):
 
 class ManiSkillPrimitives(RecordedPerception):
     """Drive the native arm through its pose controller."""
+
+    action_hint = DYNAMIC_ACTION_HINT
 
     def coordinate_description(self) -> dict[str, Any]:
         frame = super().coordinate_description()

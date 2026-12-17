@@ -141,6 +141,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html">RoboDojo</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robolab.html">RoboLab</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/metaworld.html">MetaWorld</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/r1.html">ManiSkill / RoboPaint / RoboUniverse (R1)</a></li>
           <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html">EFE</a> ✅</li>
         </ul>
       </td>

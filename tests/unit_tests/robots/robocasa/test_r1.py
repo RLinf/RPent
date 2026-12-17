@@ -107,6 +107,11 @@ def test_native_controller_orders_actions_and_inverts_actuator_scaling():
     np.testing.assert_allclose(move["base"], [0.2, 0.05, 0.3])
     np.testing.assert_allclose(move["torso"], [0.2])
 
+    # With unequal limits a diagonal heading distinguishes the two yaw signs.
+    controller.parts["base"].init_ori = Rotation.from_euler("z", np.pi / 4).as_matrix()
+    move = controller.action(velocity=[0.2, 0, 0], grip=0.2)
+    np.testing.assert_allclose(move["base"], [0.15, -0.05, 0.0], atol=1e-7)
+
 
 class Kitchen(env_server.RoboCasaEnvFacade):
     def __init__(self, *args, **kwargs):

@@ -70,6 +70,10 @@ def test_robopaint_uses_runtime_batch_limit_and_observe(limit, monkeypatch):
     with r1.open_episode({}, image_size=480, max_actions_per_call=limit) as toolkit:
         prompt, _ = toolkit.render_prompts()
         assert (
+            f"1..{limit} move_to waypoints" in toolkit.argument_hints["execute_actions"]
+        )
+        assert "overhead" in toolkit.argument_hints["view_env"]
+        assert (
             f"Pack 8 to 16 waypoints into each batch when the {limit}-waypoint limit allows it."
             in prompt
         )

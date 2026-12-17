@@ -103,7 +103,7 @@ class RoboDojoPrimitives(RecordedPerception):
         axes = native[:3, :3] @ rotation
         return self.coordinates.points(xyz), self.coordinates.orientation(axes)
 
-    def _native_call(self, operation, *args, **kwargs):
+    def _native_call(self, operation, *args, executes_action: bool = False, **kwargs):
         if self.infrastructure_error is not None:
             raise RuntimeError("native environment unavailable; attempt has ended")
         try:
@@ -111,7 +111,9 @@ class RoboDojoPrimitives(RecordedPerception):
         except ToolCancelled:
             raise
         except Exception as error:
-            self._record_infrastructure_error(error, execution_uncertain=True)
+            self._record_infrastructure_error(
+                error, execution_uncertain=executes_action
+            )
             raise
 
     def _get_status(self, *, refresh: bool = False) -> dict[str, Any]:
@@ -250,6 +252,7 @@ class RoboDojoPrimitives(RecordedPerception):
 
         result = self._native_call(
             self.native.move_to,
+            executes_action=True,
             arm=arm,
             xyz=native_xyz.tolist(),
             quat=target_quat,
@@ -288,7 +291,9 @@ class RoboDojoPrimitives(RecordedPerception):
                 break
             before = self.env_steps
             updates = [{"arm": arm, "arm_qpos": list(held)} for _ in range(chunk)]
-            data = self._native_call(self.native.execute_updates, updates)
+            data = self._native_call(
+                self.native.execute_updates, updates, executes_action=True
+            )
             receipt = ToolResult(
                 data=data, execution_uncertain=data.get("execution_uncertain") is True
             )
@@ -323,7 +328,9 @@ class RoboDojoPrimitives(RecordedPerception):
     ) -> ToolResult:
         """Set the selected gripper opening, 0 closed to 1 open, retaining both arm targets."""
         start_steps = self.env_steps
-        result = self._native_call(self.native.set_gripper, arm=arm, val=opening)
+        result = self._native_call(
+            self.native.set_gripper, executes_action=True, arm=arm, val=opening
+        )
         if not self._check_execution(result):
             result.data.setdefault("arm", arm)
             return result

@@ -29,9 +29,14 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 from scipy.spatial.transform import Rotation
 
-from components.sim.robouniverse.runtime import RoboUniverseSession, episode_parameters
+from components.sim.robouniverse.runtime import (
+    RoboUniverseRuntimeError,
+    RoboUniverseSession,
+    episode_parameters,
+)
 from components.tools.r1.actions import ActionBatch, DualArmBatch
 from components.tools.r1.perception import RecordedPerception
+from components.tools.r1.prompts import DYNAMIC_ACTION_HINT, reasoning_guidance
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from rpent.r1.scene import SceneCache
 from rpent.tools import ToolResult, tool
@@ -42,7 +47,8 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-_MIN_JOINT_COUNTS = {"franka": 8, "agilex": 16}
+# Each arm has at least one independently controlled finger.
+_MIN_JOINT_COUNTS = {"franka": 8, "agilex": 14}
 _VERDICTS = {"success", "failure", "inconclusive"}
 
 
@@ -99,6 +105,8 @@ class JointActionBatch(ActionBatch):
 class RoboUniversePrimitives(RecordedPerception):
     """Bridge one official RoboUniverse episode to RPent RGB-D RL tools."""
 
+    action_hint = DYNAMIC_ACTION_HINT
+
     cameras = ("external", "wrist")
     native_size_alias = None
     merge_action_result_fields = True
@@ -108,8 +116,6 @@ class RoboUniversePrimitives(RecordedPerception):
         if self.kinematics is not None:
             return super().system_prompt(instructions, variables)
 
-        from components.tools.r1.prompts import _REASONING_GUIDANCE
-
         ticks = variables.get("joint_target_ticks", 1)
         timing = (
             "Each item advances one native control tick."
@@ -118,11 +124,7 @@ class RoboUniversePrimitives(RecordedPerception):
             "If tracking stops short, inspect the reported joint residual before moving again."
         )
         limit = variables.get("max_actions_per_call", 4)
-        reasoning = (
-            _REASONING_GUIDANCE
-            if variables.get("reasoning", True)
-            else "Call the next tool directly without reasoning or explanatory text."
-        )
+        reasoning = reasoning_guidance(bool(variables.get("reasoning", True)))
         return (
             "Control the robot for the current RoboUniverse task. Use one conversation and "
             "exactly one tool call per reply. Only executed actions advance the simulator.\n\n"
@@ -269,23 +271,22 @@ class RoboUniversePrimitives(RecordedPerception):
         explicit = meta.get("wrist_camera_arm")
         if explicit in ("left", "right", "single"):
             return str(explicit)
-        mounts = meta.get("robot_mounts")
-        if isinstance(mounts, Mapping):
-            for entry in mounts.values():
-                if isinstance(entry, Mapping) and entry.get("wrist_camera_arm") in (
-                    "left",
-                    "right",
-                    "single",
-                ):
-                    return str(entry["wrist_camera_arm"])
         if len(self.kinematics.arms) == 1:
             return "single"
+        # The current RGB-D frame identifies the active camera. Scene traversal
+        # can pick the other wrist when both arms have cameras.
         wrist = self._fetch_rgbd().get("wrist", {})
+        mounts = meta.get("robot_mounts")
         calibration = (meta.get("camera_calibration") or {}).get("wrist")
-        for hint in (
-            wrist.get("camera_prim_path"),
-            json.dumps(calibration, default=str),
-        ):
+        hints = [wrist.get("camera_prim_path")]
+        if isinstance(mounts, Mapping):
+            hints.extend(
+                entry.get("wrist_camera_arm")
+                for entry in mounts.values()
+                if isinstance(entry, Mapping)
+            )
+        hints.append(json.dumps(calibration, default=str))
+        for hint in hints:
             path = str(hint).lower()
             if ("left" in path) != ("right" in path):
                 return "left" if "left" in path else "right"
@@ -412,7 +413,12 @@ class RoboUniversePrimitives(RecordedPerception):
 
     def _fetch_rgbd(self) -> dict[str, dict[str, Any]]:
         if self._rgbd_cache is None:
-            self._rgbd_cache = self.env.get_camera_rgbd()
+            try:
+                self._rgbd_cache = self.env.get_camera_rgbd()
+            except RoboUniverseRuntimeError as exc:
+                # The worker has disconnected. A camera read did not move the robot.
+                self._record_infrastructure_error(exc, execution_uncertain=False)
+                raise
         return self._rgbd_cache
 
     def _has_rgbd(self) -> bool:

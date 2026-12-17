@@ -120,6 +120,10 @@ Environment Options
 
 LIBERO selects tasks with ``--suite``, ``--task``, ``--seed``, and ``--libero-type``; when omitted, the variant uses ``LIBERO_TYPE`` if set, otherwise infers ``standard`` for base suites and ``pro`` for perturbation suites. RoboCasa365 and RoboTwin use ``--task-name``. Franka uses ``--task-id`` and ``--robot-config``. See :doc:`../simulators/libero`, :doc:`../simulators/robocasa`, :doc:`../simulators/robotwin`, :doc:`../real_world_robots/franka`, and :doc:`../real_world_robots/dual_franka` for details.
 
+For a local ManiSkill, RoboPaint or RoboUniverse run, pass one task as a JSON
+object with ``--r1-task``. Use ``--max-episode-steps`` to limit simulator steps.
+See :doc:`r1` for task formats and an example.
+
 ``--env-endpoint``, ``--am-endpoint``, and LIBERO’s ``--sam3-endpoint`` connect to existing environment, action-model (VLA or WAM), and SAM3 services respectively. RPent RPC addresses use ``[protocol://]host:port``, defaulting to ``http``. LingBot uses native WebSocket; see :doc:`../simulators/robotwin`. See :doc:`advanced_deployment` for GPU assignment and remote services.
 
 ``--am-backend`` selects one action model supported by the platform. LIBERO
@@ -285,7 +289,7 @@ Use these options with ``rpent-r1 serve``.
      - ``—``
      - HTTP or socket address of a running SAM3 service for the ``segment`` tool.
 
-R1 sessions use ``fast`` rendering by default for LIBERO, MetaWorld, RoboTwin, and RoboLab.
+R1 sessions use ``fast`` rendering by default for LIBERO, MetaWorld, RoboTwin, RoboLab and ManiSkill.
 For higher quality, set ``RPENT_RENDER_QUALITY=high`` before startup.
 To simulate depth camera errors, set ``RPENT_SIM2REAL_CONFIG=stage3`` as described in :doc:`r1`.
 

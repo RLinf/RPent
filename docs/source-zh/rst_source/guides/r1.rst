@@ -71,7 +71,7 @@ RoboDojo、RoboLab 和 RoboUniverse 需要 Isaac Sim。阅读并接受 NVIDIA Om
      - 从数据集读取参考图和校验值，见下方的 RoboPaint 配置。
    * - RoboUniverse
      - ``robouniverse``
-     - ``{"case": "CASE_ID", "seed": 0}``
+     - ``{"case": "CASE_ID"}``
 
 .. dropdown:: 复现 MetaWorld 评测场景
 
@@ -85,7 +85,7 @@ RoboDojo、RoboLab 和 RoboUniverse 需要 Isaac Sim。阅读并接受 NVIDIA Om
 
 .. dropdown:: 安装 ManiSkill
 
-   在独立环境中安装 ``robot-maniskill``，避免与其他仿真器共用 SAPIEN。先用表中的 ``PickCube-v1`` 检查服务。
+   在独立环境中安装 ``robot-maniskill``，避免与其他仿真环境共用 SAPIEN。先用表中的 ``PickCube-v1`` 检查服务。
 
    .. code-block:: bash
 
@@ -93,34 +93,38 @@ RoboDojo、RoboLab 和 RoboUniverse 需要 Isaac Sim。阅读并接受 NVIDIA Om
       source .venv-maniskill/bin/activate
       rpent-r1 serve --robot maniskill --port 8100
 
-   SO-100 只有五个运动轴。移动工具返回 ``reached`` 表示末端位置已到达目标，姿态可能仍有偏差。
+   五轴 SO-100 按位置判断是否到达。距离目标小于 6 毫米时，即使只要求旋转，``move_to`` 也可能直接返回 ``reached``。检查 ``rotation_error_rad`` 了解剩余角度误差。省略姿态时，手腕会随目标方位转动。
 
 .. dropdown:: 启动 RoboPaint 评分和仿真服务
 
-   准备 Linux 版 Unity 程序和 RoboPaint 数据集。在同一台机器上使用两个独立的 Python 环境。先启动评分服务，默认使用第一张可见的 GPU。首次启动时服务会下载并校验 DINOv2 和 SigLIP 权重。
+   按 `RoboPaint 安装指南 <https://github.com/P90-RushB/robopaint-bench/blob/main/docs/local-setup.md>`_ 准备 Linux 版 Unity 1.0.5 和任务 107。另备一张 1024 × 725 像素的 PNG 参考图，放在 ``$HOME/robopaint/stage1/example.png``。
+
+   在同一台机器上分两个终端运行。先启动评分服务，首次运行时会下载并校验 DINOv2 和 SigLIP 权重，默认使用第一张可见的 GPU。
 
    .. code-block:: bash
 
       ./rpent-install.sh install model-robopaint --venv .venv-score --python 3.12
       .venv-score/bin/python -m components.models.robopaint.server --port 8101
 
-   在另一个终端运行 ``curl -fsS http://127.0.0.1:8101/health``，确认 ``ok`` 为 ``true``。将环境变量 ``AGENTARK_ENV_PATH`` 设为 Unity 可执行文件的路径，``ROBOPAINT_DATASET_ROOT`` 设为数据集根目录。按 ML-Agents 的版本要求，用 Python 3.10.12 启动仿真服务。
+   在第二个终端确认健康检查返回 ``"ok": true``。按实际安装位置修改下面两个路径。Unity 所需的 ML-Agents 使用 Python 3.10.12，需与评分服务分开安装。
 
    .. code-block:: bash
 
+      curl -fsS http://127.0.0.1:8101/health
       ./rpent-install.sh install robot-robopaint --venv .venv-paint --python 3.10.12
+      export AGENTARK_ENV_PATH="$HOME/robopaint-runtime-linux/AgentArk.x86_64"
+      export ROBOPAINT_DATASET_ROOT="$HOME/robopaint"
       export ROBOPAINT_REWARD_ENDPOINT=http://127.0.0.1:8101
       .venv-paint/bin/rpent-r1 serve --robot robopaint --port 8100
 
-   训练程序打开会话时传入以下 ``task``。将示例版本和路径换成数据集中的实际值。参考图为 1024 × 725 像素的 PNG，路径相对于数据集根目录。
+   在训练程序中用相同的参考图生成 ``task``。路径相对于数据集根目录。改用自己的数据集时，请替换版本号和相对路径。
 
    .. code-block:: python
 
       import hashlib
-      import os
       from pathlib import Path
 
-      root = Path(os.environ["ROBOPAINT_DATASET_ROOT"])
+      root = Path.home() / "robopaint"
       image = "stage1/example.png"
       task = {
           "dataset_version": "example-v1",
@@ -132,34 +136,37 @@ RoboDojo、RoboLab 和 RoboUniverse 需要 Isaac Sim。阅读并接受 NVIDIA Om
 
 .. dropdown:: 指定 RoboUniverse 任务和仿真环境
 
-   先在启动服务的终端设置以下环境变量。
+   从 `RoboUniverse-10K <https://huggingface.co/datasets/Einsia/RoboUniverse-10K>`_ 下载 ``catalog.csv``，从 ``case`` 列选一个任务，按 ``archive`` 列的相对路径保存对应的压缩包。
 
-   - ``ROBOUNIVERSE_DATA_ROOT`` 指向任务数据目录。
-   - ``ROBOUNIVERSE_RLINF_ROOT`` 指向 RLinf 仓库根目录。请确认仓库包含 `任务加载器 <https://github.com/QuanluZhang/RLinf/tree/2cda145f96af6bc8346835cbb2437ab2e8146b1c/rlinf/envs/sim/robouniverse>`_ 中的 ``catalog.py`` 和 ``materializer.py``。
-   - ``ROBOUNIVERSE_SIM_PYTHON`` 指向 Isaac Sim 5.1 的 Python 解释器。
+   准备 Isaac Sim 5.1 和含 `RLinf #1935 <https://github.com/RLinf/RLinf/pull/1935>`_ 任务加载器的源码目录（实验版本 ``2cda145f``）。确认已接受上文的许可协议，在启动服务的终端按实际位置修改路径。
 
    .. code-block:: bash
 
+      export ROBOUNIVERSE_DATA_ROOT="$HOME/RoboUniverse-10K"
+      export ROBOUNIVERSE_RLINF_ROOT="$HOME/RLinf"
+      export ROBOUNIVERSE_SIM_PYTHON="$HOME/isaacsim/python.sh"
       ./rpent-install.sh install robot-robouniverse --venv .venv-universe
       .venv-universe/bin/rpent-r1 serve --robot robouniverse --port 8100
 
-   把表中的 ``CASE_ID`` 替换为已发布的任务编号，并选择该任务支持的种子。默认有标定时使用笛卡尔坐标控制，否则使用关节控制。需要指定控制方式时，在 ``task`` 中将 ``control_space`` 设为 ``cartesian`` 或 ``joints``。
+   将表中 ``CASE_ID`` 换成选定的任务编号。省略 ``seed`` 时使用该任务支持的第一个种子。有标定数据时默认使用笛卡尔坐标控制，否则使用关节控制。要指定控制方式，在 ``task`` 中将 ``control_space`` 设为 ``cartesian`` 或 ``joints``。
 
    连续运行同一任务时，可在 ``task`` 中设置 ``"reuse_runtime": true`` 复用仿真进程。达到步数上限时会自动判定结果。训练程序再次请求判定时，只会读到已有结果。
 
 .. dropdown:: 用本地规划器试跑一个任务
 
-   ManiSkill、RoboPaint 和 RoboUniverse 也支持直接运行 ``rpent``。按 :doc:`规划器配置 <configure_planner>` 准备 API 凭据，将 ``MODEL`` 设为带服务商前缀的模型名。在没有启动仿真服务的情况下，用上面的 ManiSkill 环境运行示例。
+   如果只想试跑一个任务，可以直接用 ``rpent`` 启动 ManiSkill、RoboPaint 或 RoboUniverse。下面以 ManiSkill 为例。安装上面的 ``robot-maniskill``，按 :doc:`规划器配置 <configure_planner>` 准备凭据。无需启动 ``rpent-r1 serve``。
 
    .. code-block:: bash
 
-      .venv-maniskill/bin/rpent --robot maniskill --planner api --model "$MODEL" \
+      .venv-maniskill/bin/rpent --robot maniskill --planner api --model openai:gpt-5.5 \
         --r1-task '{"task_name": "PickCube-v1", "seed": 0}'
 
-   规划器会读取开局图像并在结束时报告结果。要确认仿真器是否判定任务成功，请查看运行目录中 ``result.json`` 的 ``environment_success``。
+   查看运行目录中 ``result.json`` 的 ``environment_success``，确认仿真环境是否判定任务成功。``planner_finish`` 记录规划器自己的判断。
 
 .. dropdown:: 在训练中模拟深度误差
 
    此选项只影响带深度的相机，对 RoboPaint 无效。启动服务前设置 ``RPENT_SIM2REAL_CONFIG=stage3``。训练程序对同一任务从同一初始状态采样多次时，可用 :ref:`相同的组种子 <r1-image-options>` 把这些样本分为一组。
+
+   只改 MetaWorld 的 ``mt1_seed`` 或 ``task_index``，或只改 RoboTwin 的 ``task_config``，不会改变相机扰动。需要独立采样时，给不同组传入不同的 ``sim2real_group_seed``。
 
    约一半的组保留原始观测。其余组中，每台相机的位置都有固定偏差，腕部相机会忽略 12 厘米以内的深度值。RGB 图像保持不变。

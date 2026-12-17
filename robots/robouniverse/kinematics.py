@@ -619,10 +619,6 @@ class RoboUniverseKinematics:
                 )
             lower = _vector(meta["action_lower"], count, "native action lower limits")
             upper = _vector(meta["action_upper"], count, "native action upper limits")
-            if np.any(lower >= upper):
-                raise ValueError(
-                    "Native action limits must have nonzero increasing ranges"
-                )
             models = {
                 arm: _load_arm(
                     definitions[arm],
@@ -643,6 +639,8 @@ class RoboUniverseKinematics:
         mapped = [
             idx for arm in models.values() for idx in (*arm.indices, *arm.fingers)
         ]
+        if np.any(lower > upper) or np.any(lower[mapped] == upper[mapped]):
+            raise ValueError("Controlled joints must have increasing action limits")
         if allow_auxiliary_joints:
             if len(set(mapped)) != len(mapped) or any(
                 idx < 0 or idx >= count for idx in mapped

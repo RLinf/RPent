@@ -141,6 +141,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html">RoboDojo</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robolab.html">RoboLab</a> ✅</li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/metaworld.html">MetaWorld</a> ✅</li>
+          <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/guides/r1.html">ManiSkill / RoboPaint / RoboUniverse (R1)</a></li>
           <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/efe.html">EFE</a> ✅</li>
         </ul>
       </td>

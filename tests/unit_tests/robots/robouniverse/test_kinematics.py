@@ -122,6 +122,18 @@ def test_calibration_cannot_apply_to_different_case(tmp_path):
         RoboUniverseKinematics.from_config(path, meta)
 
 
+def test_only_unmapped_auxiliary_joints_can_have_fixed_limits(tmp_path):
+    path, _, meta = _fixture(tmp_path)
+    meta["joint_names"].append("fixed_sensor")
+    meta["joint_units"].append("rad")
+    meta["action_lower"].append(0)
+    meta["action_upper"].append(0)
+    RoboUniverseKinematics.from_config(path, meta, allow_auxiliary_joints=True)
+    meta["action_upper"][0] = meta["action_lower"][0]
+    with pytest.raises(ValueError, match="increasing"):
+        RoboUniverseKinematics.from_config(path, meta, allow_auxiliary_joints=True)
+
+
 def test_native_joint_units_must_match_calibrated_joint_types(tmp_path):
     path, _, meta = _fixture(tmp_path, "franka")
     meta["joint_units"][2] = "m"

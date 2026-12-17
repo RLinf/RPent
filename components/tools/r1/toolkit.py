@@ -33,7 +33,7 @@ from components.tools.r1.units import (
 from rpent.dashboard.events import DashboardEventSink, NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.r1.scene import SceneCache
-from rpent.r1.validation import READONLY_MEASUREMENT_TOOLS
+from rpent.r1.validation import READONLY_MEASUREMENT_TOOLS, measurement_tools
 from rpent.session import EnvState
 from rpent.tools import Tool, ToolResult
 from rpent.tools.toolkit import Toolkit
@@ -47,7 +47,7 @@ def episode_tools(
     """Apply limits and measurement selectors to the bound robot tools."""
     batch, depth = owner.tool_profile(toolkit)
     segment = owner.segment
-    if owner.rgb_only_segmentation:
+    if owner.rgb_only_segmentation or not owner.has_depth:
         segment = replace(
             segment,
             description=(
@@ -56,10 +56,25 @@ def episode_tools(
                 "box [row_min, col_min, row_max, col_max] in image pixels."
             ),
         )
+    projection = owner.back_project
+    if depth and not owner.has_segmenter:
+        schema = projection.input_schema
+        props = schema["properties"]
+        del props["mask_id"]
+        props["camera"]["description"] = "Named camera, defaults to the overview."
+        props["step"]["description"] = "Observation step of the pixel or box."
+        props["z_range_m"]["description"] = (
+            "For a box, keep points with result-frame z in [low, high]."
+        )
+        projection = replace(
+            projection,
+            description="Return a pixel's surface position or the median position of visible points in a box.",
+            _input_schema=schema,
+        )
     tools = [
         (owner.view_env, owner.cameras),
         (segment, owner.cameras if owner.has_segmenter else ()),
-        (owner.back_project, depth),
+        (projection, depth),
         (batch, owner.cameras),
     ]
     return [
@@ -114,6 +129,7 @@ class R1Toolkit(Toolkit):
         reasoning: bool = True,
         include_jaw_mm: bool = False,
     ) -> None:
+        """Set native_image_size to preserve the original camera resolution."""
         self.init_state_id = init_state_id
         self._instructions = instructions
         self._episode_closed = False
@@ -163,11 +179,14 @@ class R1Toolkit(Toolkit):
         )
         self._primitives.display_size = resolved_image_size
         self._task = self._primitives.env.get_task_language()
-        record = self._primitives.record_observation()
+        self._record_observation()
+        self.add_tools(self._episode_tools())
+
+    def _record_observation(self, **kwargs: Any) -> None:
+        record = self._primitives.record_observation(**kwargs)
         if record is not None:
             self._publish_step(record)
-        self._recorded_env_steps = 0
-        self.add_tools(self._episode_tools())
+        self._recorded_env_steps = self._primitives.env_steps
 
     def _episode_tools(self) -> list[Tool]:
         return episode_tools(self, self._primitives, self.max_actions_per_call)
@@ -180,15 +199,20 @@ class R1Toolkit(Toolkit):
             "max_actions_per_call": self.max_actions_per_call,
             "include_jaw_mm": self.include_jaw_mm,
             "reasoning": self.reasoning,
+            "measurements": measurement_tools(self._tools),
         }
-        system = self._primitives.system_prompt(self._instructions, variables)
-        if "segment" not in self._tools and "back_project" in self._tools:
-            system += "\n\nSegmentation is disabled for this episode. Use pixels or boxes for back_project."
-        return system, prompts.user_prompt(variables)
+        return self._primitives.system_prompt(
+            self._instructions, variables
+        ), prompts.USER_PROMPT
 
     def tool_schemas(self) -> list[dict[str, Any]]:
         """Return the declarations actually available in this episode."""
         return openai_tool_schemas(self.list_tools())
+
+    @property
+    def argument_hints(self) -> dict[str, str]:
+        """Keep retry instructions separate from the model's tool schemas."""
+        return {"execute_actions": self._primitives.action_hint}
 
     def _register_common_tools(self) -> None:
         """Register no filesystem tools; rollouts use only robot tools."""
@@ -273,6 +297,9 @@ class R1Toolkit(Toolkit):
     ) -> ToolResult:
         """Preserve execution uncertainty and attach the latest frame to feedback."""
         if self.infrastructure_error is not None:
+            # The local planner can still report failure without touching the robot.
+            if tool.name == "finish" and input_dict.get("status") == "failure":
+                return super()._execute_validated_tool(tool, input_dict, parameters)
             return ToolResult(
                 data={"error": "episode is no longer usable"}, execution_uncertain=True
             )
@@ -359,12 +386,9 @@ class R1Toolkit(Toolkit):
             start_frame_version=start_frame_version, frame_version=robot.frame_version
         )
         if advanced:
-            record = robot.record_observation(
+            self._record_observation(
                 state=measured, command=command, result=data, elapsed_s=elapsed_s
             )
-            if record is not None:
-                self._publish_step(record)
-            self._recorded_env_steps = robot.env_steps
         return ToolResult(data=data)
 
     def settled_state(self, batch_start: int) -> dict[str, Any]:
@@ -380,6 +404,9 @@ class R1Toolkit(Toolkit):
             snapshot.terminated = flags["terminated"]
             snapshot.truncated = flags["truncated"]
             self._recorded_env_steps = robot.env_steps
+        elif robot.env_steps > self._recorded_env_steps:
+            # Settling alone advanced physics. The previous view was already sent.
+            self._record_observation(state=measured)
         return measured
 
     def finalize_episode(self) -> ToolResult:
@@ -398,7 +425,10 @@ class R1Toolkit(Toolkit):
 
     @property
     def truncated(self) -> bool:
-        return bool(self._primitives.latest_snapshot.truncated)
+        # The evaluator can pass the final state without taking another step.
+        return bool(self._primitives.latest_snapshot.truncated) and not (
+            self.finalize_on_exit and self.solved()
+        )
 
     @property
     def infrastructure_error(self) -> dict[str, Any] | None:

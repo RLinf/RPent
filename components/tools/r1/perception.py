@@ -166,6 +166,11 @@ class RecordedPerception:
     rgb_only_segmentation = False
     coordinates: geometry.Coordinates
 
+    @property
+    def action_hint(self) -> str:
+        """Describe valid arguments for the selected action batch on a retry."""
+        return self.action_batch.argument_hint
+
     def tool_profile(self, toolkit: R1Toolkit | None) -> tuple[Tool, tuple[str, ...]]:
         """Use the robot's actions and expose only cameras with measured depth."""
         depth = self.cameras if self.has_depth else ()
@@ -365,11 +370,11 @@ class RecordedPerception:
         if self.retain_latest_view_only and len(self._steps) > 1:
             self._steps[-2].cameras.clear()
             self._masks.clear()
+        # The dashboard has already saved older views. Keep their depth for queries.
+        if len(self._steps) > 2:
+            for cap in self._steps[-3].cameras.values():
+                cap.release_uncompressed_rgb(keep_png=self.has_segmenter)
         if not self.record_artifacts or self._state is None:
-            # Only the frame leaving the two-step window needs encoding.
-            if len(self._steps) > 2:
-                for cap in self._steps[-3].cameras.values():
-                    cap.release_uncompressed_rgb(keep_png=self.has_segmenter)
             return None
 
         captures = snapshot.cameras

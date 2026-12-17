@@ -85,11 +85,6 @@ def low_frequency_lab(image: Image.Image) -> np.ndarray:
     return _srgb_to_lab(np.asarray(filtered.resize(LAB_SIZE, Image.Resampling.LANCZOS)))
 
 
-def lab_foreground(lab: np.ndarray) -> np.ndarray:
-    """Return the LAB grid cells that visibly differ from native paper."""
-    return np.linalg.norm(lab - _PAPER_LAB, axis=-1) > LAB_COLOR_DELTA
-
-
 def _decode_png(data: bytes, name: str, *, mask: bool = False) -> Image.Image:
     try:
         with Image.open(io.BytesIO(data)) as image:
@@ -499,11 +494,7 @@ class RoboPaintScorer:
             return ScoreMeasurement(marked)
         canvas_lab = low_frequency_lab(image)
         target_lab = low_frequency_lab(target)
-        subject = None
-        if mask_image is not None:
-            subject = _mask_grid(mask_image)
-        elif stage == 1:
-            subject = lab_foreground(target_lab)
+        subject = _mask_grid(mask_image) if mask_image is not None else None
         if subject is not None and not np.any(subject):
             _LOGGER.warning("RoboPaint scoring subject mask is empty on the LAB grid")
             subject = None

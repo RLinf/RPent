@@ -64,6 +64,10 @@ async def _score_with_retries(
                     f"{endpoint.rstrip('/')}/score", data=form, files=files
                 )
                 return _parse_score(response)
+            except (httpx.InvalidURL, httpx.UnsupportedProtocol) as exc:
+                raise RoboPaintError(
+                    "invalid_endpoint", "Invalid reward service URL", retryable=False
+                ) from exc
             except httpx.TransportError as exc:
                 if retry_delay is None:
                     raise RoboPaintError(

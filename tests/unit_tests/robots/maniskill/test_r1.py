@@ -53,6 +53,7 @@ def test_schema_follows_active_robot(profile, allowed, rejected):
     perception._sam3 = None
     perception.has_gripper = profile != "stick"
     perception.dual_arm = profile == "dual"
+    assert "declared actions" in perception.action_hint
     tools = {t.name: t for t in episode_tools(None, perception, 4)}
     assert set(tools) == {"view_env", "back_project", "execute_actions"}
     assert tools["view_env"].input_schema["properties"]["camera"]["enum"] == [
@@ -76,7 +77,52 @@ def test_schema_follows_active_robot(profile, allowed, rejected):
         batch.args_schema.model_validate({"actions": [rejected]})
 
 
-@pytest.mark.parametrize("distance", [0.0059, 0.006, 0.009, 0.011])
+def test_combined_joint_controller_uses_action_order(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    import numpy as np
+
+    from robots.maniskill.r1 import ManiSkillArm, UnsupportedRobotPolicy
+
+    # Action slots are [wrist, finger, base], while qpos starts with the finger.
+    space = NS(shape=(3,), low=np.full(3, -2), high=np.full(3, 2))
+    controller = NS(
+        config=NS(normalize_action=False, use_delta=False),
+        active_joint_indices=[2, 0, 1],
+        single_action_space=space,
+        qpos=np.array([[1.5, 0, -1]]),
+        reset=lambda: None,
+    )
+    robot = NS(root=None, active_joints=[], create_pinocchio_model=lambda: None)
+    agent = NS(
+        uid="so100",
+        robot=robot,
+        arm_joint_names=["base", "wrist"],
+        gripper_joint_names=["finger"],
+        single_action_space=space,
+        controller=controller,
+        tcp=object(),
+        control_mode="pd_joint_pos",
+        supported_control_modes=["pd_joint_pos"],
+        set_control_mode=lambda mode: None,
+    )
+
+    def calibrate(arm, names):
+        arm.finger_index = 0
+        arm.closed_position, arm.open_position = 0, 1
+
+    monkeypatch.setattr(ManiSkillArm, "_calibrate_gripper", calibrate)
+    monkeypatch.setattr(ManiSkillArm, "_opening", lambda self: 0.5)
+    episode = NS(_config=None)
+    np.testing.assert_allclose(ManiSkillArm(episode, agent).last, [1.5, 0.5, -1])
+    for setting in ("normalize_action", "use_delta"):
+        setattr(controller.config, setting, True)
+        with pytest.raises(UnsupportedRobotPolicy, match="absolute"):
+            ManiSkillArm(episode, agent)
+        setattr(controller.config, setting, False)
+
+
+@pytest.mark.parametrize("distance", [0.0, 0.0059, 0.006, 0.009, 0.011])
 def test_five_axis_arm_reports_rotation_but_converges_on_position(distance):
     from types import SimpleNamespace
 

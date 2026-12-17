@@ -115,6 +115,8 @@
 
 LIBERO 使用 ``--suite``、``--task``、``--seed`` 和 ``--libero-type`` 选择任务；未指定时优先读取 ``LIBERO_TYPE``，否则按 suite 推断（基础套件为 ``standard``，扰动套件为 ``pro``）。RoboCasa365 和 RoboTwin 使用 ``--task-name``。Franka 使用 ``--task-id`` 和 ``--robot-config``。具体选项见 :doc:`../simulators/libero`、:doc:`../simulators/robocasa`、:doc:`../simulators/robotwin`、:doc:`../real_world_robots/franka` 和 :doc:`../real_world_robots/dual_franka`。
 
+在本地运行 ManiSkill、RoboPaint 或 RoboUniverse 时，用 ``--r1-task`` 传入单个任务的 JSON 对象。可用 ``--max-episode-steps`` 限制仿真步数。任务格式和示例见 :doc:`R1 服务指南 <r1>`。
+
 ``--env-endpoint``、``--am-endpoint`` 和 LIBERO 的 ``--sam3-endpoint`` 分别连接已有的环境、动作模型（VLA 或 WAM）和 SAM3 服务。RPent RPC 地址格式为 ``[protocol://]host:port``，默认协议为 ``http``；LingBot 使用原生 WebSocket，见 :doc:`../simulators/robotwin`。GPU 分配和远程服务见 :doc:`advanced_deployment`。
 
 ``--am-backend`` 选择当前平台支持的一个动作模型；LIBERO 默认使用 ``pi05``，RoboTwin 支持 ``lingbot``\ （默认）、``fast-wam`` 和 ``uniwam``。VLA 和 WAM 共用 ``--am-endpoint`` 连接已有服务，共用 ``--am-checkpoint``、``--am-python``、``--am-root`` 和 ``--am-cuda-device`` 配置本地部署。使用 endpoint 时，显式传入本地部署参数会报错。
@@ -246,7 +248,7 @@ R1 仿真服务参数
      - ``—``
      - 供 ``segment`` 使用的 SAM3 服务地址，支持 HTTP 和 socket。
 
-R1 服务在 LIBERO、MetaWorld、RoboTwin 和 RoboLab 中默认使用 ``fast`` 渲染。需要高画质时，在启动前设置 ``RPENT_RENDER_QUALITY=high``。要模拟深度相机误差，设置 ``RPENT_SIM2REAL_CONFIG=stage3``，详见 :doc:`r1`。
+R1 服务在 LIBERO、MetaWorld、RoboTwin、RoboLab 和 ManiSkill 中默认使用 ``fast`` 渲染。需要高画质时，在启动前设置 ``RPENT_RENDER_QUALITY=high``。要模拟深度相机误差，设置 ``RPENT_SIM2REAL_CONFIG=stage3``，详见 :doc:`r1`。
 
 .. _run-output-files:
 

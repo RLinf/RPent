@@ -384,6 +384,19 @@ class PaintBatch(ActionBatch):
 class PaintingToolkit(R1Toolkit):
     """Keep RGB references and the continuous terminal score out of the camera API."""
 
+    @property
+    def argument_hints(self) -> dict[str, str]:
+        return {
+            "execute_actions": (
+                f"Supply 1..{self.max_actions_per_call} move_to waypoints in actions. Each xyz must be three "
+                "finite numbers in centimetres within the reachable workspace. "
+                "Optional orientation_rpy must be three finite numbers in radians. "
+                "Optional duration_s must be 0.08..20 s per waypoint and <=20 s in total. "
+                "Set observe to none, side, overhead, or all."
+            ),
+            "view_env": "Supply optional camera ('all', 'overhead', or 'side').",
+        }
+
     def _episode_tools(self) -> list[Tool]:
         owner = self._primitives
         paint = PaintBatch(self)
@@ -420,15 +433,11 @@ class PaintingToolkit(R1Toolkit):
             self._instructions.strip().format(
                 steps=self._primitives.env.max_steps_per_attempt,
                 batch=self.max_actions_per_call,
-                reasoning=(
-                    prompts._REASONING_GUIDANCE
-                    if self.reasoning
-                    else "Call the next tool directly without reasoning or explanatory text."
-                ),
+                reasoning=prompts.reasoning_guidance(self.reasoning),
             )
         )
 
-        return system, prompts.user_prompt(options)
+        return system, prompts.USER_PROMPT
 
     def _model_feedback(self, result: ToolResult) -> ToolResult:
         result = super()._model_feedback(result)

@@ -133,9 +133,12 @@ def _prepare_prompt_vars(args, config, runtime_kwargs):
     system, _ = kit.render_prompts(max_parallel_read_calls=1)
     return {
         "instructions": (
-            "Before the first robot turn, retrieve the opening images with view_initial. "
-            "After the episode ends, call finish to report the simulator verdict. "
-            "If you cannot proceed, use finish to report failure.\n\n" + system
+            "Call view_initial once to get the opening images. The simulation "
+            "instructions below apply from your next turn until the simulator stops.\n\n"
+            + system
+            + "\n\nAfter the simulation stops, call finish to report its verdict. "
+            "If the simulator disconnects or you cannot proceed, call finish "
+            "with status failure."
         ),
         "task": runtime_kwargs["opening"],
     }

@@ -149,6 +149,51 @@ def _action(joints, value=0.0):
     return {"action": "set_joint_positions", "positions": [value] * joints}
 
 
+@pytest.mark.parametrize(
+    ("reason", "graded"),
+    [
+        ("request_limit", True),
+        ("model_output", True),
+        ("timeout", True),
+        ("cancelled", False),
+    ],
+)
+def test_cli_collects_the_verdict_before_closing(tmp_path, monkeypatch, reason, graded):
+    from rpent.cli import main as cli
+    from rpent.planner.base import PlannerResult
+
+    env = FakeRoboUniverse(verdict="success")
+    planner = SimpleNamespace(
+        solve=lambda **kwargs: PlannerResult(
+            stop_reason=reason, error="timed out" if reason == "timeout" else None
+        )
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "rpent",
+            "--planner",
+            "api",
+            "--model",
+            "openai:offline",
+            "--robot",
+            "robouniverse",
+            "--r1-task",
+            '{"case":"fixture","seed":0}',
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+    with (
+        patch.object(RoboUniverseSession, "from_environment", return_value=env),
+        patch.object(cli, "build_planner", return_value=planner),
+    ):
+        cli.main()
+    result = json.loads((tmp_path / "result.json").read_text())
+    assert env.closed and env.grades == int(graded)
+    assert result["environment_success"] is graded
+
+
 def test_direct_primitive_preserves_image_and_control_options():
     args = {"env": RGBDRoboUniverse(), "check_cancelled": lambda: None}
     arm = RoboUniversePrimitives(**args, image_size=16)
@@ -205,9 +250,23 @@ def test_rgb_segmentation_returns_pixels_without_fabricating_depth():
         host.close()
 
 
-@pytest.mark.parametrize("robot,joints", [("franka", 9), ("agilex", 16)])
+def test_live_wrist_camera_identifies_the_arm_before_mount_fallback():
+    robot = object.__new__(RoboUniversePrimitives)
+    robot.kinematics = SimpleNamespace(arms=("left", "right"))
+    meta = {"robot_mounts": {"left": {"wrist_camera_arm": "left"}}}
+    robot._rgbd_cache = {"wrist": {"camera_prim_path": "/World/Right/link6/Wrist"}}
+    assert robot._resolve_wrist_camera_arm(meta) == "right"
+    robot._rgbd_cache = {}
+    assert robot._resolve_wrist_camera_arm(meta) == "left"
+
+
+@pytest.mark.parametrize(
+    "robot,joints", [("franka", 9), ("agilex", 14), ("agilex", 16)]
+)
 def test_episode_offers_public_views_and_exact_joint_actions(robot, joints):
     env = FakeRoboUniverse(robot=robot)
+    env.joints = joints
+    env.q = np.zeros(joints)
     host, opened = _host(env)
     try:
         tools = {tool["function"]["name"]: tool["function"] for tool in opened["tools"]}
@@ -215,6 +274,7 @@ def test_episode_offers_public_views_and_exact_joint_actions(robot, joints):
         assert set(tools) == {"view_env", "execute_actions"}
         assert "finish" not in tools
         assert "set_joint_positions" in opened["system_prompt"]
+        assert "declared actions" in opened["argument_hints"]["execute_actions"]
         assert "back_project" not in opened["system_prompt"]
         assert not opened["done"]
         assert opened["init_state_id"] == 0
@@ -307,6 +367,25 @@ def test_step_budget_grades_once_and_stops_batch(verdict):
         assert env.observation_step == 1
         _assert_ended(host)
         assert env.grades == 1
+    finally:
+        host.close()
+
+
+def test_camera_disconnect_discards_the_episode_without_another_motion():
+    from components.sim.robouniverse.runtime import RoboUniverseRuntimeError
+
+    env = RGBDRoboUniverse()
+    host, _ = _host(env)
+    try:
+        _call(host, "execute_actions", actions=[_action(9, 0.1)])
+        with patch.object(
+            env, "get_camera_rgbd", side_effect=RoboUniverseRuntimeError("closed")
+        ):
+            with pytest.raises(HTTPException) as error:
+                _call(host, "view_env", camera="wrist")
+        assert error.value.status_code == 503
+        assert env.closed and env.observation_step == 1 and env.grades == 0
+        assert host.health()["active_sessions"] == 0
     finally:
         host.close()
 

@@ -17,7 +17,6 @@
 import hashlib
 import io
 import json
-import logging
 import math
 import os
 import re
@@ -39,6 +38,9 @@ from PIL import Image
 
 from components.models.robopaint.contract import CANVAS_SIZE, RoboPaintError
 from rpent.utils.daemon import pick_free_port
+from rpent.utils.logging import get_logger
+
+_LOGGER = get_logger(__name__)
 
 MAX_STEPS_PER_ATTEMPT = 96
 _FLANGE_POSE = re.compile(
@@ -614,9 +616,7 @@ class LocalRoboPaintEnv:
             try:
                 self.close()
             except Exception:
-                logging.getLogger(__name__).exception(
-                    "Failed to clean up Unity after startup error"
-                )
+                _LOGGER.exception("Failed to clean up Unity after startup error")
             if isinstance(exc, (KeyboardInterrupt, SystemExit, RoboPaintError)):
                 raise
             raise RoboPaintError(
