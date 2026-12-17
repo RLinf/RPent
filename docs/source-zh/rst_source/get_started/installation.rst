@@ -85,7 +85,7 @@ PyPI 镜像与 CUDA PyTorch 后端
      - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
 
-.. dropdown:: 独立模型服务与开发环境
+.. dropdown:: 独立模型服务、工具与开发环境
 
    .. list-table::
       :header-rows: 1
@@ -100,6 +100,9 @@ PyPI 镜像与 CUDA PyTorch 后端
       * - 独立 Molmo 服务
         - ``./rpent-install.sh install model-molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
+      * - 离线建图
+        - ``./rpent-install.sh install tool-mapping --venv .venv-mapping``
+        - 3.12 · :doc:`../guides/mapping`
       * - 最小核心环境
         - ``./rpent-install.sh install infra-minimal --venv .venv-minimal``
         - 3.12 · CLI 与机器人发现检查

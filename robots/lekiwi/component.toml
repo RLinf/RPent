@@ -1,0 +1,19 @@
+schema = 2
+name = "robot-lekiwi"
+probe = "robots.lekiwi"
+planner = true
+python = ">=3.10,<3.13"
+# Robot-side runtime component for LeKiwi. Install the companion RLinf checkout
+# (supporting stereo timestamps) separately as described in the LeKiwi guide.
+# Keep opencv-python-headless because lerobot[feetech] installs it and mixing
+# headless and GUI OpenCV packages corrupts cv2/.
+
+dependencies = [
+  "omegaconf>=2.3,<3",
+  "pyyaml",
+  "gymnasium",
+  "lerobot[feetech]>=0.4.1,<0.7",
+  "opencv-python-headless",
+  "imageio[ffmpeg]",
+  "pyzmq",
+]

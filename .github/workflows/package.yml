@@ -139,7 +139,11 @@ jobs:
                   "libero/component.toml",
                   "yam/config/example.yaml",
               ),
-              "components": ("sim/robotwin/eval/demo_randomized.json",),
+              "components": (
+                  "sim/robotwin/eval/demo_randomized.json",
+                  "tools/mapping/stereo.yaml",
+                  "tools/mapping/rtabmap_rgbd.ini",
+              ),
           }
           for package, relatives in expected.items():
               root = package_root(package)
