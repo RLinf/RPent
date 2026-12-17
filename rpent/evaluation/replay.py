@@ -322,6 +322,10 @@ def export_replay_cases(
             )
 
         matched_trajectories += 1
+        if arguments.get("explore") is True:
+            skipped_trajectories["explore"] += 1
+            continue
+
         replay = robot_spec.replay
         episode, skip_flag = _prepare_replay_episode(traj_root, task, replay)
         if skip_flag and (
