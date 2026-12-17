@@ -185,6 +185,10 @@ class CodeSession:
                     }.get(self._state, "A Python cell is already running")
                 )
             process = self._process
+            if process is not None and process.poll() is not None:
+                self._reap(process)
+                self._namespace_epoch += 1
+                process = None
             startup_offset = None
             if process is None:
                 process, startup_offset = self._start(diagnostics_path)
@@ -289,7 +293,7 @@ class CodeSession:
             result.update(
                 interrupted=interrupted,
                 timed_out=interrupted and timed_out,
-                namespace_reset=interrupted,
+                namespace_reset=interrupted or finished,
                 cell=cell,
                 source_file=filename,
                 elapsed_s=time.monotonic() - started,

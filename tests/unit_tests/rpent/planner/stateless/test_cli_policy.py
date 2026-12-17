@@ -229,15 +229,20 @@ def test_configure_policy_and_planner_policy_select_stateless_tools(
     assert cfg.prompt_vars["context_strategy"] == "reconstructed_history"
     assert cfg.prompt_vars["execution_limits"]["max_cells"] == DEFAULT_MAX_CELLS
 
+    from rpent.utils.logging import get_output_dir, init_output_dir
+
+    init_output_dir(tmp_path / "outer")
     robot = DummyRobotToolkit()
     with planner_policy(robot, args, tmp_path / "run", {}, policy=policy) as (
         wrapped,
         pvars,
     ):
+        assert get_output_dir() == tmp_path / "run"
         assert isinstance(wrapped, StatelessCodePolicyTools)
         assert "code_policy_api" in pvars
         assert "robo.move" in pvars["code_policy_api"]
         assert "robo.observe" not in pvars["code_policy_api"]
+    assert get_output_dir() == tmp_path / "outer"
 
     # Default code mode still yields plain CodePolicyTools.
     default_args = _args(planner="api", policy_mode="code", context_strategy="default")
@@ -245,7 +250,9 @@ def test_configure_policy_and_planner_policy_select_stateless_tools(
     with planner_policy(
         robot, default_args, tmp_path / "default", {}, policy=default_policy
     ) as (wrapped_default, _):
+        assert get_output_dir() == tmp_path / "default"
         assert type(wrapped_default) is CodePolicyTools
+    assert get_output_dir() == tmp_path / "outer"
 
 
 def test_build_context_planner_assembles_api_and_codex_drivers(

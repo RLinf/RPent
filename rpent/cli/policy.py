@@ -327,17 +327,17 @@ def planner_policy(
             max_calls=max_calls,
             include_images=not getattr(args, "no_images", False),
         )
-    try:
-        api_ref = code_policy_api_reference(
-            policy_tools.robot_tools(),
-            variables={"output_dir": str(output_dir)},
-        )
-        yield (
-            policy_tools,
-            {
-                **prompt_vars,
-                "code_policy_api": api_ref,
-            },
-        )
-    finally:
-        policy_tools.close()
+        try:
+            api_ref = code_policy_api_reference(
+                policy_tools.robot_tools(),
+                variables={"output_dir": str(output_dir)},
+            )
+            yield (
+                policy_tools,
+                {
+                    **prompt_vars,
+                    "code_policy_api": api_ref,
+                },
+            )
+        finally:
+            policy_tools.close()

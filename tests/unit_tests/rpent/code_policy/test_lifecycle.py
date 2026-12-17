@@ -745,3 +745,56 @@ def test_code_session_reap_survives_second_timeout_and_clears_process(tmp_path):
     assert proc.killed is True
     assert session._process is None
     assert closed_streams == ["stdin", "stdout"]
+
+
+def test_code_session_restarts_dead_worker_and_marks_finished_namespace_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dead idle workers are reaped/restarted cleanly and finished cells report namespace_reset."""
+    import os
+
+    def _direct_worker(scratch: Path) -> tuple[list[str], dict[str, str]]:
+        return (
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                "import rpent.code_policy.worker as w; w._restrict_worker = lambda _pid: None; w.main()",
+                str(os.getpid()),
+                str(scratch),
+            ],
+            dict(os.environ),
+        )
+
+    monkeypatch.setattr("rpent.code_policy.runtime.worker_command", _direct_worker)
+
+    def _dispatch(name: str, args: dict) -> dict | None:
+        return None if name == "finish" else {"ok": True}
+
+    session = CodeSession(
+        workspace=tmp_path / "dead_and_finish",
+        tools=["finish", "ping"],
+        dispatch=_dispatch,
+    )
+    try:
+        first = session.execute("x = 1", timeout_s=10.0)
+        assert first["exception"] is None
+        assert session.namespace_epoch == 0
+        assert session._process is not None
+
+        # Simulate the idle worker dying silently between cells.
+        session._process.kill()
+        session._process.wait(timeout=5.0)
+        assert session._process.poll() is not None
+
+        second = session.execute("y = 2", timeout_s=10.0)
+        assert second["exception"] is None
+        assert session.namespace_epoch == 1
+
+        # A finished cell kills the worker, increments namespace_epoch, and sets namespace_reset.
+        third = session.execute("robo.finish()", timeout_s=10.0)
+        assert third["exception"] is None
+        assert third["namespace_reset"] is True
+        assert session.namespace_epoch == 2
+    finally:
+        session.close()

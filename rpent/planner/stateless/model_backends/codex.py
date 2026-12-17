@@ -452,14 +452,11 @@ class CodexTextBackend:
         try:
             await asyncio.wait_for(inner_task, timeout=eff_timeout)
         except asyncio.CancelledError as exc:
-            inner_was_done = inner_task.done()
-            if not inner_was_done:
+            if not inner_task.done():
                 inner_task.cancel()
                 with contextlib.suppress(BaseException):
                     await inner_task
-            if external_cancel_requested(
-                cancel_requested=self._cancelled, inner_cancelled=inner_was_done
-            ):
+            if external_cancel_requested(cancel_requested=self._cancelled):
                 needs_reset = True
                 raise
             uncancel_current_task()

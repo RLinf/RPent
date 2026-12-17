@@ -307,14 +307,12 @@ class ApiBackend:
             result = await asyncio.wait_for(inner_task, timeout=effective_timeout_s)
             return result
         except asyncio.CancelledError:
-            inner_was_done = inner_task.done()
-            if not inner_was_done:
+            if not inner_task.done():
                 inner_task.cancel()
                 with contextlib.suppress(BaseException):
                     await inner_task
             if not external_cancel_requested(
-                cancel_requested=self._cancel_event.is_set(),
-                inner_cancelled=inner_was_done,
+                cancel_requested=self._cancel_event.is_set()
             ):
                 uncancel_current_task()
                 return self._make_result(
