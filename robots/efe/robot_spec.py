@@ -111,11 +111,11 @@ def _prepare_prompt_vars(
         runtime_kwargs["client"],
         enable_skills=config.prompt_vars["skills"],
     )
-    raw_strategy = getattr(args, "context_strategy", "native")
+    raw_strategy = getattr(args, "context_strategy", "default")
     strategy = load_strategy(
         raw_strategy.strip()
         if isinstance(raw_strategy, str) and raw_strategy.strip()
-        else "native"
+        else "default"
     )
     effective_sandbox = resolve_codex_sandbox(
         args.planner,

@@ -230,8 +230,8 @@ Run Code as Policy with Remote Services
 
 Code as Policy runs Python cells on the RPent host. Set up the
 :ref:`Code as Policy sandbox <code-as-policy-sandbox>` on that host and add
-``--policy-mode code`` (and optionally ``--context-strategy history_first`` with ``api`` or
-``codex``; see :ref:`code-as-policy-stateless`) to the client command in
+``--policy-mode code`` (and optionally ``--context-strategy reconstructed_history``
+with ``api`` or ``codex``; see :ref:`code-as-policy-stateless`) to the client command in
 :ref:`remote-connect-rpent` or to the Dashboard launch command above.
 
 In Dashboard mode, Code as Policy still uses a local environment service (only

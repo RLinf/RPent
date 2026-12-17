@@ -636,7 +636,7 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
         (["--planner", "api", "--context-window", "0"], "must be positive"),
         (
             ["--planner", "codex", "--context-window", "32768"],
-            "is only supported for the 'api' planner or for 'codex' with a non-native --context-strategy",
+            "is only supported for the 'api' planner or for 'codex' with a stateless --context-strategy",
         ),
     ],
 )
@@ -1715,7 +1715,7 @@ def test_cli_rejects_a_missing_mcp_config(
     assert "MCP config not found" in capsys.readouterr().err
 
 
-def test_main_applies_history_first_early_defaults(
+def test_main_applies_reconstructed_history_early_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from rpent.cli import policy as cli_policy
@@ -1731,7 +1731,7 @@ def test_main_applies_history_first_early_defaults(
             "--policy-mode",
             "code",
             "--context-strategy",
-            "history_first",
+            "reconstructed_history",
         ],
     )
     assert args.max_turns is None
@@ -1824,7 +1824,7 @@ def test_main_forwards_resolved_policy_to_build_planner(
             "--policy-mode",
             "code",
             "--context-strategy",
-            "history_first",
+            "reconstructed_history",
         ],
     )
 
@@ -1832,7 +1832,7 @@ def test_main_forwards_resolved_policy_to_build_planner(
         cli.main()
 
     assert captured_build["planner_type"] == "api"
-    assert captured_build["context_strategy"] == "history_first"
+    assert captured_build["context_strategy"] == "reconstructed_history"
     assert captured_build["codex_sandbox"] is None
 
 
@@ -1844,8 +1844,8 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
 
     from rpent.cli import policy as cli_policy
     from rpent.planner.base import Planner, PlannerResult
-    from rpent.planner.context import HistoryFirstStrategy
-    from rpent.prompt.stateless_code import HISTORY_FIRST_FORMAT_PROMPT
+    from rpent.planner.context import ReconstructedHistoryStrategy
+    from rpent.prompt.stateless_code import RECONSTRUCTED_HISTORY_FORMAT_PROMPT
     from rpent.robots.prompt_bundle import PromptBundle
 
     cli = _cli_module()
@@ -1912,7 +1912,7 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
     class _FakePlanner(Planner):
         def effective_system_prompt(self, system_prompt: str, toolkit: Any) -> str:
             del toolkit
-            return HistoryFirstStrategy().adapt_system_prompt(system_prompt)
+            return ReconstructedHistoryStrategy().adapt_system_prompt(system_prompt)
 
         def solve(self, **skw: Any) -> PlannerResult:
             del skw
@@ -1943,7 +1943,7 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
             "--policy-mode",
             "code",
             "--context-strategy",
-            "history_first",
+            "reconstructed_history",
             "--codex-sandbox",
             "read-only",
             "--record-trajectory",
@@ -1952,6 +1952,9 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
 
     assert cli.main() == 0
 
-    assert HISTORY_FIRST_FORMAT_PROMPT in captured_task["system_prompt"]
-    assert captured_task["config"]["arguments"]["context_strategy"] == "history_first"
+    assert RECONSTRUCTED_HISTORY_FORMAT_PROMPT in captured_task["system_prompt"]
+    assert (
+        captured_task["config"]["arguments"]["context_strategy"]
+        == "reconstructed_history"
+    )
     assert captured_task["config"]["arguments"]["codex_sandbox"] == "read-only"

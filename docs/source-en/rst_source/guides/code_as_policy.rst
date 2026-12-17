@@ -17,8 +17,8 @@ You can pair ``--policy-mode code`` with ``--context-strategy``:
 - ``--context-strategy native`` (default): stateful LLM conversation across
   CLI, ``--tui``, and :doc:`Dashboard <dashboard>` with ``api``,
   ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode``.
-- ``--context-strategy history_first``: one Python cell per turn with a rebuilt
-  deterministic history-first JSONL context across CLI, ``--tui``, and
+- ``--context-strategy reconstructed_history``: one Python cell per turn with a rebuilt
+  deterministic structured JSONL history across CLI, ``--tui``, and
   :doc:`Dashboard <dashboard>` with ``api`` and ``codex``
   (see :ref:`code-as-policy-stateless`).
 
@@ -113,17 +113,18 @@ Use ``--record-trajectory`` to record model requests, replies, and tool calls.
 
 .. _code-as-policy-stateless:
 
-History-First Context Strategy
-------------------------------
+Reconstructed History Context Strategy
+--------------------------------------
 
-Use ``--policy-mode code --context-strategy history_first`` for long-horizon
-tasks where raw tool logs and historical images bloat the conversation context.
-On every turn, RPent rebuilds a deterministic prompt from structured execution
-history so the prompt prefix stays stable for KV-cache reuse, while the
-``nono``-sandboxed Python worker keeps its namespace across turns.
+Use ``--policy-mode code --context-strategy reconstructed_history`` for
+long-horizon tasks where raw tool logs and historical images bloat the
+conversation context. On every turn, RPent rebuilds a deterministic prompt from
+structured execution history so the prompt prefix stays stable for KV-cache
+reuse, while the ``nono``-sandboxed Python worker keeps its namespace across
+turns.
 
-How ``history_first`` differs from the default planner-managed loop
-(``--context-strategy native``):
+How ``reconstructed_history`` differs from the default planner-managed loop
+(``--context-strategy default``):
 
 - **Supported planners and interactive modes:** Available with ``api`` and
   ``codex`` (not supported for ``claude_code``, ``gemini_cli``, ``opencode``,
@@ -147,21 +148,21 @@ Example command on LIBERO-PRO with Codex:
 
    rpent --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
-     --planner codex --policy-mode code --context-strategy history_first \
-     --output-dir ./runs/history-first
+     --planner codex --policy-mode code --context-strategy reconstructed_history \
+     --output-dir ./runs/reconstructed-history
 
-.. dropdown:: ``history_first`` Default Overrides
+.. dropdown:: ``reconstructed_history`` Default Overrides
 
-   ``--context-strategy history_first`` adjusts several CLI defaults (explicit user
+   ``--context-strategy reconstructed_history`` adjusts several CLI defaults (explicit user
    CLI flags always override):
 
-   .. list-table:: ``history_first`` default overrides
+   .. list-table:: ``reconstructed_history`` default overrides
       :header-rows: 1
       :widths: 30 25 45
 
       * - Option
-        - Default (``native``)
-        - ``--context-strategy history_first`` default
+        - ``default``
+        - ``reconstructed_history``
       * - ``--max-turns``
         - ``100``
         - ``120``
@@ -197,7 +198,7 @@ Example command on LIBERO-PRO with Codex:
      reset count, execution limits, remaining cell budget, and
      current observation images (unless ``--no-images`` is set).
 
-   The ``history_first`` strategy never truncates prior history. When the
+   The ``reconstructed_history`` strategy never truncates prior history. When the
    rendered prompt exceeds ``--context-window`` (default ``300000`` for
    ``codex``, or the detected model context length with a ``300000`` fallback
    for ``api``), the run stops immediately with ``token_window_exceeded`` so
@@ -210,7 +211,7 @@ Run Without an Action Model
 ---------------------------
 
 Pass ``--policy-mode code --no-am`` (optionally with
-``--context-strategy history_first``) to
+``--context-strategy reconstructed_history``) to
 skip starting the action model and hide action-model tools (such as
 ``pi0_pick`` and ``pi0_doubled`` on LIBERO) while keeping perception and native
 controls available.
@@ -263,11 +264,11 @@ Troubleshoot a Run
   and on ``PATH`` on the RPent host.
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``
   and ``code_policy/calls.jsonl``. The
-  defaults are 120 seconds and 100 robot calls per cell in ``native`` code mode,
-  or 600 seconds and 32 robot calls per cell with ``--context-strategy history_first``
+  defaults are 120 seconds and 100 robot calls per cell in ``default`` code mode,
+  or 600 seconds and 32 robot calls per cell with ``--context-strategy reconstructed_history``
   (both including tool calls). Set ``--code-timeout-s`` or ``--code-max-calls``
   to adjust them.
-- **Codex refuses to start due to host MCP servers under ``history_first``.**
+- **Codex refuses to start due to host MCP servers under ``reconstructed_history``.**
   Remove ``[mcp_servers.rpent]`` and disable or remove any active extra
   ``mcp_servers`` from your Codex config, or isolate user config with a clean
   ``CODEX_HOME``. See :ref:`planner-codex-isolation` for the scanned config
@@ -279,7 +280,7 @@ Troubleshoot a Run
   tokens.
 - **Run ends without code or rejects extra tool calls**
   (``no_code_budget`` / ``model_returned_without_code``). Under
-  ``--context-strategy history_first``, RPent accepts at most one
+  ``--context-strategy reconstructed_history``, RPent accepts at most one
   ``python(code=...)`` call per turn and rejects extra calls in the same turn.
   Inspect ``transcript_*.json`` to see the model replies: exhausting retries on
   invalid submissions ends with ``model_returned_without_code``, while

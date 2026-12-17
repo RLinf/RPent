@@ -42,7 +42,7 @@ from rpent.planner.base import (
     cancel_and_wait,
     run_planner_loop,
 )
-from rpent.planner.context.history_first import HistoryFirstStrategy
+from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
 from rpent.planner.context.strategy import (
     BaseContextStrategy,
     ExecutionLimits,
@@ -140,7 +140,9 @@ class ContextDriver(Planner):
         ):
             raise ValueError("turn_timeout_s must be finite and positive")
         self.backend = backend
-        self.strategy = strategy if strategy is not None else HistoryFirstStrategy()
+        self.strategy = (
+            strategy if strategy is not None else ReconstructedHistoryStrategy()
+        )
         self.context_window = (
             DEFAULT_MAX_INPUT_TOKENS if context_window is None else int(context_window)
         )

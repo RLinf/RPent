@@ -23,9 +23,9 @@ from types import SimpleNamespace
 import pytest
 
 from rpent.cli.policy import (
-    DEFAULT_NATIVE_CODE_MAX_CALLS,
-    DEFAULT_NATIVE_CODE_TIMEOUT_S,
-    DEFAULT_NATIVE_MAX_TURNS,
+    DEFAULT_CODE_MAX_CALLS,
+    DEFAULT_CODE_TIMEOUT_S,
+    DEFAULT_MAX_TURNS,
     configure_policy,
     planner_policy,
     resolve_policy_options,
@@ -50,7 +50,7 @@ def _args(**overrides: object) -> Namespace:
     defaults: dict[str, object] = {
         "planner": "api",
         "policy_mode": "tools",
-        "context_strategy": "native",
+        "context_strategy": "default",
         "max_turns": None,
         "code_timeout_s": None,
         "code_max_calls": None,
@@ -84,32 +84,38 @@ def test_resolve_policy_options_defaults_and_overrides(
 ) -> None:
     monkeypatch.setattr("rpent.cli.policy.nono", lambda: "/usr/bin/nono")
 
-    # Native defaults.
-    native = resolve_policy_options(_args(planner="api", policy_mode="tools"), _robot())
-    assert native.context_strategy == "native" and native.strategy is None
-    assert native.max_turns == DEFAULT_NATIVE_MAX_TURNS
-    assert native.code_timeout_s == DEFAULT_NATIVE_CODE_TIMEOUT_S
-    assert native.code_max_calls == DEFAULT_NATIVE_CODE_MAX_CALLS
-    assert native.reasoning_effort == "high"
+    # Default strategy defaults.
+    default_cfg = resolve_policy_options(
+        _args(planner="api", policy_mode="tools"), _robot()
+    )
+    assert default_cfg.context_strategy == "default" and default_cfg.strategy is None
+    assert default_cfg.max_turns == DEFAULT_MAX_TURNS
+    assert default_cfg.code_timeout_s == DEFAULT_CODE_TIMEOUT_S
+    assert default_cfg.code_max_calls == DEFAULT_CODE_MAX_CALLS
+    assert default_cfg.reasoning_effort == "high"
 
-    # history_first defaults on codex.
-    hf = resolve_policy_options(
-        _args(planner="codex", policy_mode="code", context_strategy="history_first"),
+    # reconstructed_history defaults on codex.
+    rh = resolve_policy_options(
+        _args(
+            planner="codex",
+            policy_mode="code",
+            context_strategy="reconstructed_history",
+        ),
         _robot(),
     )
-    assert hf.context_strategy == "history_first" and hf.strategy is not None
-    assert hf.max_turns == DEFAULT_MAX_CELLS
-    assert hf.code_timeout_s == DEFAULT_STATELESS_CODE_TIMEOUT_S
-    assert hf.code_max_calls == DEFAULT_STATELESS_CODE_MAX_CALLS
-    assert hf.reasoning_effort == "high"
-    assert hf.codex_sandbox == "read-only"
+    assert rh.context_strategy == "reconstructed_history" and rh.strategy is not None
+    assert rh.max_turns == DEFAULT_MAX_CELLS
+    assert rh.code_timeout_s == DEFAULT_STATELESS_CODE_TIMEOUT_S
+    assert rh.code_max_calls == DEFAULT_STATELESS_CODE_MAX_CALLS
+    assert rh.reasoning_effort == "high"
+    assert rh.codex_sandbox == "read-only"
 
     # Explicit overrides win over strategy defaults.
     over = resolve_policy_options(
         _args(
             planner="codex",
             policy_mode="code",
-            context_strategy="history_first",
+            context_strategy="reconstructed_history",
             max_turns=25,
             code_timeout_s=90.0,
             code_max_calls=10,
@@ -133,14 +139,14 @@ def test_resolve_policy_options_validation_errors(
 
     bad_cases = [
         (
-            _args(policy_mode="tools", context_strategy="history_first"),
+            _args(policy_mode="tools", context_strategy="reconstructed_history"),
             "requires --policy-mode code",
         ),
         (
             _args(
                 planner="claude_code",
                 policy_mode="code",
-                context_strategy="history_first",
+                context_strategy="reconstructed_history",
             ),
             "only supported for api and codex",
         ),
@@ -148,7 +154,7 @@ def test_resolve_policy_options_validation_errors(
             _args(
                 planner="api",
                 policy_mode="code",
-                context_strategy="history_first",
+                context_strategy="reconstructed_history",
                 explore=True,
             ),
             "cannot be used with --explore",
@@ -166,14 +172,18 @@ def test_resolve_policy_options_validation_errors(
         with pytest.raises(ValueError, match=pattern):
             resolve_policy_options(ns, _robot())
 
-    # Operator-gated robots reject non-native --context-strategy.
+    # Operator-gated robots reject stateless --context-strategy.
     with pytest.raises(ValueError, match="operator-gated robot"):
         resolve_policy_options(
-            _args(planner="api", policy_mode="code", context_strategy="history_first"),
+            _args(
+                planner="api",
+                policy_mode="code",
+                context_strategy="reconstructed_history",
+            ),
             _robot(supports_human_interactive_exploration=True),
         )
 
-    # configure_policy with policy=None still resolves history_first strategy defaults.
+    # configure_policy with policy=None still resolves reconstructed_history defaults.
     cfg = configure_policy(
         RunConfig(
             recipe_tag="test",
@@ -182,7 +192,9 @@ def test_resolve_policy_options_validation_errors(
             prompt_vars={},
             use_memory=False,
         ),
-        _args(planner="api", policy_mode="code", context_strategy="history_first"),
+        _args(
+            planner="api", policy_mode="code", context_strategy="reconstructed_history"
+        ),
         policy=None,
     )
     assert cfg.prompt_vars["execution_limits"] == {
@@ -196,7 +208,9 @@ def test_configure_policy_and_planner_policy_select_stateless_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("rpent.cli.policy.nono", lambda: "/usr/bin/nono")
-    args = _args(planner="api", policy_mode="code", context_strategy="history_first")
+    args = _args(
+        planner="api", policy_mode="code", context_strategy="reconstructed_history"
+    )
     policy = resolve_policy_options(args, _robot())
 
     cfg = configure_policy(
@@ -212,7 +226,7 @@ def test_configure_policy_and_planner_policy_select_stateless_tools(
     )
     assert cfg.use_memory is False
     assert "memory_dir" not in cfg.prompt_vars
-    assert cfg.prompt_vars["context_strategy"] == "history_first"
+    assert cfg.prompt_vars["context_strategy"] == "reconstructed_history"
     assert cfg.prompt_vars["execution_limits"]["max_cells"] == DEFAULT_MAX_CELLS
 
     robot = DummyRobotToolkit()
@@ -225,13 +239,13 @@ def test_configure_policy_and_planner_policy_select_stateless_tools(
         assert "robo.move" in pvars["code_policy_api"]
         assert "robo.observe" not in pvars["code_policy_api"]
 
-    # Native code mode still yields plain CodePolicyTools.
-    native_args = _args(planner="api", policy_mode="code", context_strategy="native")
-    native_policy = resolve_policy_options(native_args, _robot())
+    # Default code mode still yields plain CodePolicyTools.
+    default_args = _args(planner="api", policy_mode="code", context_strategy="default")
+    default_policy = resolve_policy_options(default_args, _robot())
     with planner_policy(
-        robot, native_args, tmp_path / "native", {}, policy=native_policy
-    ) as (wrapped_native, _):
-        assert type(wrapped_native) is CodePolicyTools
+        robot, default_args, tmp_path / "default", {}, policy=default_policy
+    ) as (wrapped_default, _):
+        assert type(wrapped_default) is CodePolicyTools
 
 
 def test_build_context_planner_assembles_api_and_codex_drivers(
@@ -240,7 +254,7 @@ def test_build_context_planner_assembles_api_and_codex_drivers(
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     api_driver = build_context_planner(
         "api",
-        context_strategy="history_first",
+        context_strategy="reconstructed_history",
         model="openai:gpt-4o-mini",
         context_window=64_000,
     )
@@ -250,7 +264,7 @@ def test_build_context_planner_assembles_api_and_codex_drivers(
 
     codex_driver = build_context_planner(
         "codex",
-        context_strategy="history_first",
+        context_strategy="reconstructed_history",
         model="gpt-5.3-codex",
     )
     assert isinstance(codex_driver, ContextDriver)

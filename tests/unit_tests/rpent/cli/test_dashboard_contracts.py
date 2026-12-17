@@ -230,7 +230,7 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         robot_name="demo_robot",
         planner="api",
         policy_mode="tools",
-        context_strategy="native",
+        context_strategy="default",
         explore=False,
         no_am=False,
         no_images=True,
@@ -253,10 +253,10 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         number=1,
         request={
             "policy_mode": "code",
-            "context_strategy": "history_first",
+            "context_strategy": "reconstructed_history",
             "planner_timeout_s": 90,
         },
-        output_dir=tmp_path / "to_history_first",
+        output_dir=tmp_path / "to_reconstructed_history",
     )
     dashboard._run_dashboard_task(
         args=standard_args,
@@ -267,7 +267,7 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         unique_components=set(),
         session_root=tmp_path,
     )
-    assert captured_build[-1]["context_strategy"] == "history_first"
+    assert captured_build[-1]["context_strategy"] == "reconstructed_history"
     assert captured_build[-1]["reasoning_effort"] == "low"
     assert captured_solve[-1]["max_turns"] == 50
     assert captured_configs[-1]["code_timeout_s"] == 120.0
@@ -276,21 +276,21 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     assert captured_finalize[-1].max_turns == 50
     assert captured_finalize[-1].planner_timeout_s == 90
     assert standard_args.policy_mode == "tools"
-    assert standard_args.context_strategy == "native"
+    assert standard_args.context_strategy == "default"
     assert standard_args.planner_timeout_s is None
 
-    # 2) history_first session with per-task overrides applies them without mutating base args.
+    # 2) reconstructed_history session with per-task overrides applies them without mutating base args.
     stateless_args = argparse.Namespace(**vars(standard_args))
     stateless_args.planner = "codex"
     stateless_args.policy_mode = "code"
-    stateless_args.context_strategy = "history_first"
+    stateless_args.context_strategy = "reconstructed_history"
     stateless_args.max_turns = 120
     stateless_args.code_timeout_s = 600.0
     stateless_args.code_max_calls = 32
     stateless_args.reasoning_effort = "high"
     claimed_code = SimpleNamespace(
         number=2,
-        request={"policy_mode": "code", "context_strategy": "native"},
+        request={"policy_mode": "code", "context_strategy": "default"},
         output_dir=tmp_path / "to_code",
     )
     dashboard._run_dashboard_task(
@@ -302,14 +302,14 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         unique_components=set(),
         session_root=tmp_path,
     )
-    assert captured_build[-1]["context_strategy"] == "native"
+    assert captured_build[-1]["context_strategy"] == "default"
     assert captured_build[-1]["reasoning_effort"] == "high"
     assert captured_solve[-1]["max_turns"] == 120
     assert captured_configs[-1]["code_timeout_s"] == 600.0
     assert captured_configs[-1]["code_max_calls"] == 32
     assert captured_finalize[-1].reasoning_effort == "high"
     assert captured_finalize[-1].max_turns == 120
-    assert stateless_args.context_strategy == "history_first"
+    assert stateless_args.context_strategy == "reconstructed_history"
 
 
 def test_validate_policy_options_rejects_flash_code_and_invalid_context_window(
@@ -349,13 +349,13 @@ def test_validate_policy_options_rejects_flash_code_and_invalid_context_window(
         argparse.Namespace(
             planner="codex",
             policy_mode="code",
-            context_strategy="history_first",
+            context_strategy="reconstructed_history",
             context_window=64000,
         ),
         robot,
     )
     assert isinstance(codex_resolved, cli_policy.ResolvedPolicyConfig)
-    assert codex_resolved.context_strategy == "history_first"
+    assert codex_resolved.context_strategy == "reconstructed_history"
     assert codex_resolved.codex_sandbox == "read-only"
 
     api_resolved = cli_policy.resolve_policy_options(
@@ -363,7 +363,7 @@ def test_validate_policy_options_rejects_flash_code_and_invalid_context_window(
         robot,
     )
     assert isinstance(api_resolved, cli_policy.ResolvedPolicyConfig)
-    assert api_resolved.context_strategy == "native"
+    assert api_resolved.context_strategy == "default"
     assert api_resolved.codex_sandbox is None
 
 
@@ -384,7 +384,7 @@ def test_task_config_snapshot_excludes_private_underscore_keys(tmp_path):
         {
             "planner": "api",
             "policy_mode": "code",
-            "context_strategy": "history_first",
+            "context_strategy": "reconstructed_history",
             "_internal_flag": True,
         },
         run_config,
@@ -392,7 +392,7 @@ def test_task_config_snapshot_excludes_private_underscore_keys(tmp_path):
     assert snapshot["arguments"] == {
         "planner": "api",
         "policy_mode": "code",
-        "context_strategy": "history_first",
+        "context_strategy": "reconstructed_history",
     }
     assert "_internal_flag" not in snapshot["arguments"]
 

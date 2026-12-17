@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for ``HistoryFirstStrategy``."""
+"""Unit tests for ``ReconstructedHistoryStrategy``."""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ import json
 
 import numpy as np
 
-from rpent.planner.context.history_first import (
+from rpent.planner.context.reconstructed_history import (
     BUDGET_SCOPE_NOTE,
-    HistoryFirstStrategy,
+    ReconstructedHistoryStrategy,
     _project_call_result,
 )
 from rpent.planner.context.strategy import (
@@ -38,7 +38,7 @@ from rpent.planner.context.types import (
     ObservationSnapshot,
     TextPart,
 )
-from rpent.prompt.stateless_code import HISTORY_FIRST_FORMAT_PROMPT
+from rpent.prompt.stateless_code import RECONSTRUCTED_HISTORY_FORMAT_PROMPT
 
 _PNG = b"\x89PNG\r\n\x1a\nfake"
 
@@ -70,10 +70,10 @@ def _make_ctx(
 
 
 def test_adapt_system_prompt_inserts_before_protected_section_idempotently() -> None:
-    strategy = HistoryFirstStrategy()
+    strategy = ReconstructedHistoryStrategy()
     raw = "Header rules.\n\nRobot operating knowledge:\nKeep below.\n"
     adapted = strategy.adapt_system_prompt(raw)
-    assert adapted.index(HISTORY_FIRST_FORMAT_PROMPT) < adapted.index(
+    assert adapted.index(RECONSTRUCTED_HISTORY_FORMAT_PROMPT) < adapted.index(
         "Robot operating knowledge:"
     )
     assert strategy.adapt_system_prompt(adapted) == adapted
@@ -100,7 +100,7 @@ def test_project_call_result_strips_bulky_fields_and_merges_errors() -> None:
 
 
 def test_build_request_renders_cache_split_history_context_and_images() -> None:
-    strategy = HistoryFirstStrategy()
+    strategy = ReconstructedHistoryStrategy()
     store = HistoryStore()
     store.append_cell(
         CellRecord(

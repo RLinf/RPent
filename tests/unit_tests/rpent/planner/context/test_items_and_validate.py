@@ -22,7 +22,7 @@ import math
 import numpy as np
 import pytest
 
-from rpent.planner.context.history_first import HistoryFirstStrategy
+from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
 from rpent.planner.context.strategy import (
     Request,
     estimate_request_tokens,
@@ -115,10 +115,10 @@ def test_history_store_tracks_cells_notes_and_act_range() -> None:
 
 
 def test_load_strategy_builtins_and_errors() -> None:
-    assert load_strategy("native") is None
-    assert load_strategy(" native ") is None
-    loaded = load_strategy("history_first")
-    assert isinstance(loaded, HistoryFirstStrategy)
+    assert load_strategy("default") is None
+    assert load_strategy(" default ") is None
+    loaded = load_strategy("reconstructed_history")
+    assert isinstance(loaded, ReconstructedHistoryStrategy)
     with pytest.raises(ValueError, match="non-empty"):
         load_strategy("   ")
     with pytest.raises(ValueError, match="Unsupported context strategy"):

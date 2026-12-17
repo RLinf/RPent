@@ -512,13 +512,17 @@ def build_context_planner(
         strategy = load_strategy(context_strategy)
         if strategy is None:
             raise ValueError(
-                "build_context_planner requires a non-native context_strategy"
+                "build_context_planner requires a stateless context_strategy "
+                "(not 'default')"
             )
-    elif context_strategy is not None and context_strategy.strip() == "native":
-        raise ValueError("build_context_planner requires a non-native context_strategy")
+    elif context_strategy is not None and context_strategy.strip() == "default":
+        raise ValueError(
+            "build_context_planner requires a stateless context_strategy "
+            "(not 'default')"
+        )
     if planner_type not in ("api", "codex"):
         raise ValueError(
-            f"Non-native context strategy {strategy.name!r} is only supported for "
+            f"Stateless context strategy {strategy.name!r} is only supported for "
             f"api and codex planners, got {planner_type!r}"
         )
 
@@ -597,7 +601,7 @@ def build_planner(
     dashboard_events: DashboardEventSink,
     no_images: bool = False,
     interactive: bool = False,
-    context_strategy: str = "native",
+    context_strategy: str = "default",
     strategy: BaseContextStrategy | None = None,
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
@@ -613,9 +617,9 @@ def build_planner(
     from rpent.planner.check import ACP_PLANNERS
 
     context_strategy = context_strategy.strip()
-    if strategy is not None and context_strategy == "native":
+    if strategy is not None and context_strategy == "default":
         context_strategy = strategy.name
-    if context_strategy != "native" or strategy is not None:
+    if context_strategy != "default" or strategy is not None:
         return build_context_planner(
             planner_type,
             context_strategy=context_strategy,

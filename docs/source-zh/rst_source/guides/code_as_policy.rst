@@ -9,7 +9,7 @@ Code as Policy 模式
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
 - ``--context-strategy native``\ （默认）：有状态 LLM 对话模式，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。
-- ``--context-strategy history_first``\ ：每轮执行一个 Python 代码单元，并按确定性历史优先 JSONL 重建上下文，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api`` 和 ``codex``\ （详见 :ref:`code-as-policy-stateless`\ ）。
+- ``--context-strategy reconstructed_history``\ ：每轮执行一个 Python 代码单元，并按结构化执行历史以确定性 JSONL 重建上下文，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api`` 和 ``codex``\ （详见 :ref:`code-as-policy-stateless`\ ）。
 
 ``--policy-mode code``\ （无论搭配哪种 ``--context-strategy``\ ）均不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
 
@@ -83,12 +83,12 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 .. _code-as-policy-stateless:
 
-历史优先上下文策略
+重建历史上下文策略
 ------------------
 
-在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy history_first`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache，同时 ``nono`` 沙箱内的 Python 命名空间仍跨轮保留。
+在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache，同时 ``nono`` 沙箱内的 Python 命名空间仍跨轮保留。
 
-与默认的规划器自管理对话循环（``--context-strategy native``）相比，``history_first`` 的主要差异如下：
+与默认的规划器自管理对话循环（``--context-strategy default``）相比，``reconstructed_history`` 的主要差异如下：
 
 - **适用规划器与交互模式：** 支持 ``api`` 和 ``codex``\ （不支持 ``claude_code``\ 、``gemini_cli``\ 、``opencode``\ 、``flash`` 及需人工确认的真机任务）。可搭配 ``--tui`` 和 ``--dashboard`` 启动并中断初始任务，但不支持运行中追加消息或任务结束后的多轮追问。
 - **每轮单个 Python 代码单元：** 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。使用 ``codex`` 时，每轮在临时线程中运行，并禁用客户端内置工具与宿主机 skills，详见 :ref:`planner-codex-isolation`\ 。
@@ -100,20 +100,20 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
    rpent --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
-     --planner codex --policy-mode code --context-strategy history_first \
-     --output-dir ./runs/history-first
+     --planner codex --policy-mode code --context-strategy reconstructed_history \
+     --output-dir ./runs/reconstructed-history
 
-.. dropdown:: ``history_first`` 默认参数覆盖
+.. dropdown:: ``reconstructed_history`` 默认参数覆盖
 
-   ``--context-strategy history_first`` 会调整以下默认参数（用户显式传入的 CLI 参数始终优先）：
+   ``--context-strategy reconstructed_history`` 会调整以下默认参数（用户显式传入的 CLI 参数始终优先）：
 
-   .. list-table:: ``history_first`` 默认参数覆盖
+   .. list-table:: ``reconstructed_history`` 默认参数覆盖
       :header-rows: 1
       :widths: 30 25 45
 
       * - 参数
-        - 默认值（``native``）
-        - ``--context-strategy history_first`` 默认值
+        - ``default``
+        - ``reconstructed_history``
       * - ``--max-turns``
         - ``100``
         - ``120``
@@ -144,7 +144,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
    - 历史代码单元与结果摘要：按执行顺序保留所有历史 Python 代码单元，以及每次 ``robo.*`` 工具调用的结构化返回结果（不含图像）。历史记录不重复写入环境状态，也不附带原始 ``stdout``/``stderr`` 日志。
    - ``CURRENT_CONTEXT``\ ：最新环境观测、当前 Python 命名空间重置计数、执行限制、剩余代码单元额度，以及未指定 ``--no-images`` 时的当前观测图像。
 
-   ``history_first`` 策略每轮重建提示词时不截断历史。一旦超出 ``--context-window``\ （``codex`` 默认 ``300000``\ ，``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``），运行即直接以 ``token_window_exceeded`` 中止，确保提示词前缀与 KV cache 保持不变。
+   ``reconstructed_history`` 策略每轮重建提示词时不截断历史。一旦超出 ``--context-window``\ （``codex`` 默认 ``300000``\ ，``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``），运行即直接以 ``token_window_exceeded`` 中止，确保提示词前缀与 KV cache 保持不变。
 
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:
@@ -152,7 +152,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 不使用动作模型运行任务
 ----------------------
 
-加上 ``--policy-mode code --no-am``\ （也可搭配 ``--context-strategy history_first``）后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
+加上 ``--policy-mode code --no-am``\ （也可搭配 ``--context-strategy reconstructed_history``）后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
 
 ``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知、操作员与安全说明请见对应指南）：
 
@@ -183,10 +183,10 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 常见问题排查如下：
 
 - **Python 沙箱启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上执行 ``nono --version``\ ，确认 ``nono`` 已正确安装且在 ``PATH`` 中。
-- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``native`` 代码模式下每个 Python 代码单元默认限时 120 秒、最多调用 100 次机器人工具，``--context-strategy history_first`` 下默认限时 600 秒、最多调用 32 次机器人工具（均包含工具调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
-- **``history_first`` 策略下 Codex 因宿主机 MCP 配置拒绝启动。** 删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
+- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``default`` 代码模式下每个 Python 代码单元默认限时 120 秒、最多调用 100 次机器人工具，``--context-strategy reconstructed_history`` 下默认限时 600 秒、最多调用 32 次机器人工具（均包含工具调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
+- **``reconstructed_history`` 策略下 Codex 因宿主机 MCP 配置拒绝启动。** 删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
-- **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``history_first`` 策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
+- **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``reconstructed_history`` 策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
 
 普通 Python 异常不会清空命名空间，变量会在下一轮继续保留。若代码单元超时、进程崩溃或被取消，RPent 会等待正在执行中的机器人工具调用返回，并重启 worker 以重建 Python 命名空间（清空已有变量，但已执行的机器人动作不会回滚）；继续操作前请先检查机器人当前状态。
 

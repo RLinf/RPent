@@ -47,7 +47,11 @@ class PromptBundle:
     ) -> str:
         """Render one prompt variant (``"system"`` or ``"user"``)."""
         vars_map = variables or {}
-        is_custom_context = vars_map.get("context_strategy") not in (None, "", "native")
+        is_custom_context = vars_map.get("context_strategy") not in (
+            None,
+            "",
+            "default",
+        )
         if variant == "system" and vars_map.get("policy_mode") == "code":
             raw_limits = vars_map.get("execution_limits")
             execution_limits = raw_limits if isinstance(raw_limits, Mapping) else None

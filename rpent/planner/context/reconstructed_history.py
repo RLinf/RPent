@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""History-first JSONL context strategy."""
+"""Reconstructed-history JSONL context strategy."""
 
 from __future__ import annotations
 
@@ -37,8 +37,8 @@ from rpent.planner.context.types import (
     sanitize_json_value,
 )
 from rpent.prompt.stateless_code import (
-    HISTORY_FIRST_FORMAT_PROMPT,
     PROTECTED_SECTION_RE,
+    RECONSTRUCTED_HISTORY_FORMAT_PROMPT,
 )
 
 BUDGET_SCOPE_NOTE = (
@@ -117,10 +117,10 @@ def _format_cell_event(
     }
 
 
-class HistoryFirstStrategy(BaseContextStrategy):
-    """Prompt-only strategy rendering deterministic history-first JSONL requests."""
+class ReconstructedHistoryStrategy(BaseContextStrategy):
+    """Prompt-only strategy rebuilding deterministic JSONL history each turn."""
 
-    name: str = "history_first"
+    name: str = "reconstructed_history"
     defaults: StrategyDefaults = StrategyDefaults(
         max_turns=DEFAULT_MAX_CELLS,
         code_timeout_s=DEFAULT_STATELESS_CODE_TIMEOUT_S,
@@ -130,15 +130,18 @@ class HistoryFirstStrategy(BaseContextStrategy):
     )
 
     def adapt_system_prompt(self, system_prompt: str) -> str:
-        """Inject the history-first wire-format prompt idempotently."""
-        if not system_prompt.strip() or HISTORY_FIRST_FORMAT_PROMPT in system_prompt:
+        """Inject the reconstructed-history wire-format prompt idempotently."""
+        if (
+            not system_prompt.strip()
+            or RECONSTRUCTED_HISTORY_FORMAT_PROMPT in system_prompt
+        ):
             return system_prompt
         match = PROTECTED_SECTION_RE.search(system_prompt)
         if match is not None:
             head = system_prompt[: match.start()].rstrip()
             tail = system_prompt[match.start() :]
-            return f"{head}\n\n{HISTORY_FIRST_FORMAT_PROMPT}\n\n{tail}"
-        return f"{system_prompt.rstrip()}\n\n{HISTORY_FIRST_FORMAT_PROMPT}\n"
+            return f"{head}\n\n{RECONSTRUCTED_HISTORY_FORMAT_PROMPT}\n\n{tail}"
+        return f"{system_prompt.rstrip()}\n\n{RECONSTRUCTED_HISTORY_FORMAT_PROMPT}\n"
 
     def _render_timeline_lines(self, ctx: TurnContext) -> list[str]:
         offset = 0

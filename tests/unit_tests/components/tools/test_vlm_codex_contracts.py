@@ -788,7 +788,7 @@ def test_codex_vlm_cli_exports_without_lerobot_or_pydantic_ai(
     ]
 
 
-def test_is_codex_code_episode_returns_false_for_non_native_context_strategy() -> None:
+def test_is_codex_code_episode_returns_false_for_stateless_context_strategy() -> None:
     from components.tools.flywheel.vlm_codex import is_codex_code_episode
 
     planners = [{"backend": "codex"}]
@@ -799,8 +799,8 @@ def test_is_codex_code_episode_returns_false_for_non_native_context_strategy() -
             args["context_strategy"] = strategy
         return {"config": {"data": {"arguments": args}}}
 
-    assert is_codex_code_episode(_task("history_first"), planners) is False
-    assert is_codex_code_episode(_task(" history_first "), planners) is False
-    assert is_codex_code_episode(_task("native"), planners) is True
-    assert is_codex_code_episode(_task(" native "), planners) is True
+    assert is_codex_code_episode(_task("reconstructed_history"), planners) is False
+    assert is_codex_code_episode(_task(" reconstructed_history "), planners) is False
+    assert is_codex_code_episode(_task("default"), planners) is True
+    assert is_codex_code_episode(_task(" default "), planners) is True
     assert is_codex_code_episode(_task(None), planners) is True

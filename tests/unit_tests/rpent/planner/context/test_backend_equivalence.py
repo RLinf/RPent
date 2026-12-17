@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""End-to-end equivalence of ``HistoryFirstStrategy`` across API and Codex backends."""
+"""End-to-end equivalence of ``ReconstructedHistoryStrategy`` across API and Codex backends."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from pydantic_ai.messages import ToolCallPart as PydanticToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.planner.context.history_first import HistoryFirstStrategy
+from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
 from rpent.planner.driver.backends.api import ApiBackend
 from rpent.planner.driver.backends.codex import CodexTextBackend
 from rpent.planner.driver.driver import ContextDriver
@@ -186,7 +186,7 @@ def _install_scripted_codex(
     monkeypatch.setitem(sys.modules, "openai_codex.generated.v2_all", fake_v2)
 
 
-def test_history_first_equivalence_across_api_and_codex(
+def test_reconstructed_history_equivalence_across_api_and_codex(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     init_output_dir(tmp_path)
@@ -215,7 +215,7 @@ def test_history_first_equivalence_across_api_and_codex(
     try:
         api_driver = ContextDriver(
             ApiBackend(model=_make_scripted_api_model(cells), reasoning_effort="none"),
-            strategy=HistoryFirstStrategy(),
+            strategy=ReconstructedHistoryStrategy(),
         )
         api_res = api_driver.solve(
             system_prompt="System.",
@@ -231,7 +231,9 @@ def test_history_first_equivalence_across_api_and_codex(
     codex_backend = CodexTextBackend(cwd=tmp_path / "codex_cwd")
     _install_scripted_codex(monkeypatch, cells, codex_backend)
     try:
-        codex_driver = ContextDriver(codex_backend, strategy=HistoryFirstStrategy())
+        codex_driver = ContextDriver(
+            codex_backend, strategy=ReconstructedHistoryStrategy()
+        )
         codex_res = codex_driver.solve(
             system_prompt="System.",
             user_message="Add 2 and finish.",

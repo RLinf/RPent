@@ -33,7 +33,7 @@ from rpent.planner.context.types import (
     estimate_tokens,
 )
 
-BUILTIN_CONTEXT_STRATEGIES: tuple[str, ...] = ("native", "history_first")
+BUILTIN_CONTEXT_STRATEGIES: tuple[str, ...] = ("default", "reconstructed_history")
 
 
 @dataclass(frozen=True)
@@ -108,16 +108,18 @@ class BaseContextStrategy:
 
 
 def load_strategy(spec: str) -> BaseContextStrategy | None:
-    """Load a built-in context strategy (``'native'`` or ``'history_first'``)."""
+    """Load a built-in context strategy (``'default'`` or ``'reconstructed_history'``)."""
     if not isinstance(spec, str) or not spec.strip():
         raise ValueError("Strategy spec must be a non-empty string")
     cleaned = spec.strip()
-    if cleaned == "native":
+    if cleaned == "default":
         return None
-    if cleaned == "history_first":
-        from rpent.planner.context.history_first import HistoryFirstStrategy
+    if cleaned == "reconstructed_history":
+        from rpent.planner.context.reconstructed_history import (
+            ReconstructedHistoryStrategy,
+        )
 
-        return HistoryFirstStrategy()
+        return ReconstructedHistoryStrategy()
     raise ValueError(
         f"Unsupported context strategy {spec!r}; expected one of: "
         f"{', '.join(BUILTIN_CONTEXT_STRATEGIES)}"

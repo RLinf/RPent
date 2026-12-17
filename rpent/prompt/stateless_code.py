@@ -23,7 +23,7 @@ from typing import Any
 from rpent.prompt.code_policy import EXECUTION_LIMITS as _BASE_EXECUTION_LIMITS
 from rpent.prompt.utils import PromptNode
 
-FULL_FEEDBACK_LAYOUT = "full_feedback.history_first.v1"
+FULL_FEEDBACK_LAYOUT = "full_feedback.reconstructed_history.v1"
 FEEDBACK_POLICY = "structured_no_process_logs.v1"
 
 PYTHON_TOOL_FORMAT_GUIDANCE = """
@@ -45,7 +45,7 @@ automatically captures fresh observations and starts the next turn with updated
 context (`observe` is host-managed, not a `robo.*` method).
 """.strip()
 
-HISTORY_FIRST_FORMAT_PROMPT = f"""
+RECONSTRUCTED_HISTORY_FORMAT_PROMPT = f"""
 Input format (`{FULL_FEEDBACK_LAYOUT}`) and feedback policy (`{FEEDBACK_POLICY}`):
 - `TASK`: the task instruction.
 - Prior cells and their complete structured `robo.*` ACT receipts (`act` and

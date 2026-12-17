@@ -17,9 +17,9 @@
 from __future__ import annotations
 
 from rpent.planner.context.adapters import request_to_pydantic_ai
-from rpent.planner.context.history_first import (
+from rpent.planner.context.reconstructed_history import (
     BUDGET_SCOPE_NOTE,
-    HistoryFirstStrategy,
+    ReconstructedHistoryStrategy,
 )
 from rpent.planner.context.strategy import (
     BaseContextStrategy,
@@ -70,7 +70,6 @@ __all__ = [
     "CellRecord",
     "ContextError",
     "ExecutionLimits",
-    "HistoryFirstStrategy",
     "HistoryStore",
     "ImagePart",
     "InputTokenBudgetExceeded",
@@ -78,6 +77,7 @@ __all__ = [
     "Item",
     "ObservationSnapshot",
     "Part",
+    "ReconstructedHistoryStrategy",
     "Request",
     "Role",
     "StrategyDefaults",

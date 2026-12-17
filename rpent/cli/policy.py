@@ -43,9 +43,9 @@ from rpent.utils.logging import get_logger
 logger = get_logger("cli.policy")
 
 CONTEXT_PLANNERS: tuple[str, ...] = ("api", "codex")
-DEFAULT_NATIVE_MAX_TURNS = 100
-DEFAULT_NATIVE_CODE_TIMEOUT_S = 120.0
-DEFAULT_NATIVE_CODE_MAX_CALLS = 100
+DEFAULT_MAX_TURNS = 100
+DEFAULT_CODE_TIMEOUT_S = 120.0
+DEFAULT_CODE_MAX_CALLS = 100
 
 
 @dataclass(frozen=True)
@@ -55,9 +55,9 @@ class ResolvedPolicyConfig:
     context_strategy: str
     strategy: BaseContextStrategy | None
     codex_sandbox: str | None
-    max_turns: int = DEFAULT_NATIVE_MAX_TURNS
-    code_timeout_s: float = DEFAULT_NATIVE_CODE_TIMEOUT_S
-    code_max_calls: int = DEFAULT_NATIVE_CODE_MAX_CALLS
+    max_turns: int = DEFAULT_MAX_TURNS
+    code_timeout_s: float = DEFAULT_CODE_TIMEOUT_S
+    code_max_calls: int = DEFAULT_CODE_MAX_CALLS
     reasoning_effort: str = "none"
 
 
@@ -81,7 +81,7 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
     """Validate policy options and return an immutable ``ResolvedPolicyConfig``."""
     raw_strategy = getattr(args, "context_strategy", None)
     context_strategy = (
-        "native"
+        "default"
         if raw_strategy is None
         else (raw_strategy.strip() if isinstance(raw_strategy, str) else raw_strategy)
     )
@@ -150,7 +150,7 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         if planner != "api" and not (planner == "codex" and strategy is not None):
             raise ValueError(
                 "--context-window is only supported for the 'api' planner or for "
-                "'codex' with a non-native --context-strategy; "
+                "'codex' with a stateless --context-strategy; "
                 f"{planner} uses its own context configuration instead"
             )
     if policy_mode == "code" and getattr(args, "explore", False):
@@ -170,7 +170,7 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         else (
             defaults.max_turns
             if defaults is not None and defaults.max_turns is not None
-            else DEFAULT_NATIVE_MAX_TURNS
+            else DEFAULT_MAX_TURNS
         )
     )
     code_timeout_s = float(
@@ -179,7 +179,7 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         else (
             defaults.code_timeout_s
             if defaults is not None and defaults.code_timeout_s is not None
-            else DEFAULT_NATIVE_CODE_TIMEOUT_S
+            else DEFAULT_CODE_TIMEOUT_S
         )
     )
     code_max_calls = (
@@ -188,7 +188,7 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         else (
             defaults.code_max_calls
             if defaults is not None and defaults.code_max_calls is not None
-            else DEFAULT_NATIVE_CODE_MAX_CALLS
+            else DEFAULT_CODE_MAX_CALLS
         )
     )
     default_effort = "high" if planner == "api" else "none"
@@ -226,7 +226,7 @@ def _resolve_execution_limits(
             policy.max_turns,
         )
     context_strategy = str(
-        getattr(args, "context_strategy", "native") or "native"
+        getattr(args, "context_strategy", "default") or "default"
     ).strip()
     strategy = load_strategy(context_strategy)
     defaults = strategy.defaults if strategy is not None else None
@@ -238,7 +238,7 @@ def _resolve_execution_limits(
         else (
             defaults.code_timeout_s
             if defaults is not None and defaults.code_timeout_s is not None
-            else DEFAULT_NATIVE_CODE_TIMEOUT_S
+            else DEFAULT_CODE_TIMEOUT_S
         )
     )
     raw_max_calls = getattr(args, "code_max_calls", None)
@@ -248,7 +248,7 @@ def _resolve_execution_limits(
         else (
             defaults.code_max_calls
             if defaults is not None and defaults.code_max_calls is not None
-            else DEFAULT_NATIVE_CODE_MAX_CALLS
+            else DEFAULT_CODE_MAX_CALLS
         )
     )
     raw_max_turns = getattr(args, "max_turns", None)
@@ -258,7 +258,7 @@ def _resolve_execution_limits(
         else (
             defaults.max_turns
             if defaults is not None and defaults.max_turns is not None
-            else DEFAULT_NATIVE_MAX_TURNS
+            else DEFAULT_MAX_TURNS
         )
     )
     return context_strategy, timeout_s, max_calls, max_turns
@@ -281,7 +281,7 @@ def configure_policy(
         "policy_mode": "code",
         "no_am": getattr(args, "no_am", False),
     }
-    if context_strategy != "native":
+    if context_strategy != "default":
         prompt_vars["context_strategy"] = context_strategy
         prompt_vars["execution_limits"] = {
             "timeout_s": timeout_s,
@@ -308,7 +308,7 @@ def planner_policy(
         return
 
     context_strategy, timeout_s, max_calls, _ = _resolve_execution_limits(args, policy)
-    if context_strategy != "native":
+    if context_strategy != "default":
         from rpent.planner.driver.policy_tools import StatelessCodePolicyTools
 
         policy_cls: Any = StatelessCodePolicyTools

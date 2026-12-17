@@ -732,17 +732,17 @@ def test_vlm_export_deduplicates_image_bytes_across_episodes(api_opening, tmp_pa
     assert len(list((moved / "images").iterdir())) == 3
 
 
-def test_api_turn_to_sample_handles_cache_point_from_history_first_strategy(
+def test_api_turn_to_sample_handles_cache_point_from_reconstructed_history_strategy(
     tmp_path: Path,
 ) -> None:
     from pydantic_ai.messages import CachePoint
 
     from rpent.planner.context.adapters import request_to_pydantic_ai
-    from rpent.planner.context.history_first import HistoryFirstStrategy
+    from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
     from rpent.planner.context.strategy import ExecutionLimits, TokenBudget, TurnContext
     from rpent.planner.context.types import HistoryStore
 
-    strategy = HistoryFirstStrategy()
+    strategy = ReconstructedHistoryStrategy()
     ctx = TurnContext(
         turn=1,
         task_prompt=TASK,

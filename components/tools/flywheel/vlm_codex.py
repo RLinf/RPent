@@ -146,7 +146,7 @@ def is_codex_code_episode(
         return False
     if isinstance(context_strategy, str):
         context_strategy = context_strategy.strip()
-    if policy_mode != "code" or context_strategy not in (None, "", "native"):
+    if policy_mode != "code" or context_strategy not in (None, "", "default"):
         return False
     found = False
     for planner in planners:

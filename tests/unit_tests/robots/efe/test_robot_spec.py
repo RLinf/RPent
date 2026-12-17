@@ -400,7 +400,7 @@ def test_generic_cli_renders_the_tools_the_session_registers(
 def test_efe_prepare_prompt_vars_handles_omitted_codex_sandbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Omitted --codex-sandbox (None) stays unrestricted for native and restricted for history_first."""
+    """Omitted --codex-sandbox (None) stays unrestricted for default and restricted for reconstructed_history."""
     from types import SimpleNamespace
 
     from robots.efe import robot_spec as efe_spec
@@ -411,10 +411,10 @@ def test_efe_prepare_prompt_vars_handles_omitted_codex_sandbox(
     )
     cfg = SimpleNamespace(prompt_vars={"skills": True})
     for strategy, sandbox, expected in (
-        ("native", None, False),
-        ("native", "read-only", True),
-        ("history_first", None, True),
-        ("history_first", "full-access", False),
+        ("default", None, False),
+        ("default", "read-only", True),
+        ("reconstructed_history", None, True),
+        ("reconstructed_history", "full-access", False),
     ):
         ns = argparse.Namespace(
             planner="codex", context_strategy=strategy, codex_sandbox=sandbox

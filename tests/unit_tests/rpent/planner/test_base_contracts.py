@@ -198,7 +198,7 @@ def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
         robot_name="demo",
         model="openai:gpt-5.4",
         dashboard_events=NullDashboardEventSink(),
-        context_strategy="history_first",
+        context_strategy="reconstructed_history",
     )
     assert api_default.turn_timeout_s == DEFAULT_TURN_TIMEOUT_S
     assert api_default.planner_timeout_s == 1200.0
@@ -213,14 +213,14 @@ def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
         robot_name="demo",
         model="openai:gpt-5.4",
         dashboard_events=NullDashboardEventSink(),
-        context_strategy="history_first",
+        context_strategy="reconstructed_history",
     )
     assert api_env.turn_timeout_s == 420.0
     assert api_env.planner_timeout_s == 900.0
     monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
     monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
 
-    # CodexPlanner defaults reasoning_effort to 'none'; history_first codex defaults to 'high'.
+    # CodexPlanner defaults reasoning_effort to 'none'; reconstructed_history codex defaults to 'high'.
     codex_stateful = CodexPlanner(
         output_dir=str(tmp_path),
         dashboard_events=NullDashboardEventSink(),
@@ -233,7 +233,7 @@ def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
         recipe_tag="tag",
         robot_name="demo",
         dashboard_events=NullDashboardEventSink(),
-        context_strategy="history_first",
+        context_strategy="reconstructed_history",
         reasoning_effort=None,
     )
     assert built_codex.backend.reasoning_effort == "high"
@@ -250,7 +250,7 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
     monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
 
-    # history_first API defaults reasoning_effort to 'high' when omitted; native defaults to 'none'.
+    # reconstructed_history API defaults reasoning_effort to 'high' when omitted; default uses 'none'.
     api_stateless = build_planner(
         "api",
         output_dir=tmp_path,
@@ -258,7 +258,7 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
         robot_name="demo",
         model="openai:gpt-5.4",
         dashboard_events=NullDashboardEventSink(),
-        context_strategy="history_first",
+        context_strategy="reconstructed_history",
         reasoning_effort=None,
     )
     assert api_stateless.backend.reasoning_effort == "high"
@@ -270,7 +270,7 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
         robot_name="demo",
         model="openai:gpt-5.4",
         dashboard_events=NullDashboardEventSink(),
-        context_strategy="native",
+        context_strategy="default",
         reasoning_effort=None,
     )
     assert api_stateful.reasoning_effort == "none"
@@ -284,7 +284,7 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
         robot_name="demo",
         model="openai:gpt-5.4",
         dashboard_events=NullDashboardEventSink(),
-        context_strategy="history_first",
+        context_strategy="reconstructed_history",
     )
     assert api_empty.turn_timeout_s == DEFAULT_TURN_TIMEOUT_S
 
@@ -302,7 +302,7 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
                 robot_name="demo",
                 model="openai:gpt-5.4",
                 dashboard_events=NullDashboardEventSink(),
-                context_strategy="history_first",
+                context_strategy="reconstructed_history",
             )
 
 
