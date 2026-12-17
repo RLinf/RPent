@@ -22,9 +22,12 @@ from rpent.cli.policy import planner_policy
 from rpent.code_policy import runtime, sandbox
 from rpent.code_policy.runtime import (
     _CLOSE_WAIT_TIMEOUT_S,
+    CancelReason,
     CellCancelHandle,
+    CellOutcome,
     CellRunner,
 )
+from rpent.code_policy.sandbox import SandboxEnv
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.code_policy.worker import _Channel, _Output, encode_message, read_message
 from rpent.dashboard.events import NullDashboardEventSink
@@ -73,17 +76,13 @@ class _BlockingToolkit(Toolkit):
         self.observations.append(command)
         return ToolResult(data=result, images=[b"observation"])
 
-    def cancel_active_and_wait(self, timeout_s: float | None = None) -> bool:
-        del timeout_s
+    def cancel_active_and_wait(self) -> None:
         self.cancel_count += 1
         self.stopping.set()
         super().cancel_active_and_wait()
-        return True
 
-    def resume_calls(self, timeout_s: float | None = None) -> bool:
-        del timeout_s
+    def resume_calls(self) -> None:
         super().resume_calls()
-        return True
 
 
 @pytest.fixture
@@ -379,8 +378,9 @@ def test_worker_starts_with_symlinked_library_paths(tmp_path, monkeypatch):
     runner = CellRunner(tools=[], dispatch=lambda *_: {}, workspace=tmp_path)
     result = runner.execute("print(42)", timeout_s=5)
 
-    assert result["exception"] is None
-    assert result["stdout"] == "42\n"
+    assert result.outcome is CellOutcome.COMPLETED
+    assert result.exception is None
+    assert result.stdout == "42\n"
 
 
 def test_startup_failure_reports_current_worker_stderr(tmp_path, monkeypatch):
@@ -388,29 +388,39 @@ def test_startup_failure_reports_current_worker_stderr(tmp_path, monkeypatch):
     log_path.write_text("Previous worker diagnostic\n", encoding="utf-8")
     monkeypatch.setattr(
         runtime,
-        "worker_command",
-        lambda scratch: (
-            [sys.executable, "-c", "import sys; sys.exit('Current worker diagnostic')"],
-            {},
+        "prepare_sandbox",
+        lambda workspace: SandboxEnv(
+            command=(
+                sys.executable,
+                "-c",
+                "import sys; sys.exit('Current worker diagnostic')",
+            ),
+            env={},
+            scratch=Path(workspace) / "scratch",
+            manifest=Path(workspace) / "nono.json",
         ),
     )
     runner = CellRunner(tools=[], dispatch=lambda *_: {}, workspace=tmp_path)
     result = runner.execute("print(42)", timeout_s=3)
 
-    message = result["exception"]["message"]
+    assert result.outcome is CellOutcome.WORKER_ERROR
+    assert result.exception is not None
+    message = result.exception.message
     assert "worker.stderr.log" in message
     assert "Current worker diagnostic" in message
     assert "Previous worker diagnostic" not in message
-    assert result["interrupted"] is True
-    assert result["timed_out"] is False
+    assert result.interrupted is False
+    assert result.timed_out is False
 
 
-def test_cell_runner_prepares_worker_command_once(tmp_path, monkeypatch):
+def test_cell_runner_prepares_sandbox_once(tmp_path, monkeypatch):
     prepare_calls = 0
 
-    def _local_worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
+    def _local_sandbox(workspace: Path) -> SandboxEnv:
         nonlocal prepare_calls
         prepare_calls += 1
+        scratch = Path(workspace).resolve() / "scratch"
+        scratch.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
         env["TMPDIR"] = str(scratch)
         repo_root = Path(runtime.__file__).parents[2].resolve()
@@ -422,25 +432,32 @@ def test_cell_runner_prepares_worker_command_once(tmp_path, monkeypatch):
             "sys.argv = ['worker.py', sys.argv[1], sys.argv[2]]; "
             "worker.main()"
         )
-        return [
-            sys.executable,
-            "-c",
-            launcher,
-            str(os.getpid()),
-            str(repo_root),
-        ], env
+        return SandboxEnv(
+            command=(
+                sys.executable,
+                "-c",
+                launcher,
+                str(os.getpid()),
+                str(repo_root),
+            ),
+            env=env,
+            scratch=scratch,
+            manifest=Path(workspace).resolve() / "nono.json",
+        )
 
-    monkeypatch.setattr(runtime, "worker_command", _local_worker_command)
+    monkeypatch.setattr(runtime, "prepare_sandbox", _local_sandbox)
     runner = CellRunner(tools=[], dispatch=lambda *_: {}, workspace=tmp_path)
 
     first = runner.execute("print(1)", timeout_s=5)
     second = runner.execute("print(2)", timeout_s=5)
 
     assert prepare_calls == 1
-    assert first["exception"] is None and first["stdout"] == "1\n"
-    assert first["cell"] == 1
-    assert second["exception"] is None and second["stdout"] == "2\n"
-    assert second["cell"] == 2
+    assert first.outcome is CellOutcome.COMPLETED
+    assert first.exception is None and first.stdout == "1\n"
+    assert first.cell_id == 1
+    assert second.outcome is CellOutcome.COMPLETED
+    assert second.exception is None and second.stdout == "2\n"
+    assert second.cell_id == 2
     assert runner.cell == 2
 
 
@@ -460,12 +477,14 @@ def test_cell_cancel_handle_lifecycle():
     handle = CellCancelHandle()
     assert not handle.cancelled
     assert handle.reason is None
+    assert handle.message is None
     assert not handle.timed_out
 
-    assert handle.cancel("timed out", timed_out=True) is True
-    assert handle.cancel("second cancel", timed_out=False) is False
+    assert handle.cancel("timed out", reason=CancelReason.TIMEOUT) is True
+    assert handle.cancel("second cancel", reason=CancelReason.EXTERNAL) is False
     assert handle.cancelled is True
-    assert handle.reason == "timed out"
+    assert handle.reason is CancelReason.TIMEOUT
+    assert handle.message == "timed out"
     assert handle.timed_out is True
 
     proc = _FakeProc(alive=True)

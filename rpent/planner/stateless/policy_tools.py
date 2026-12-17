@@ -17,14 +17,11 @@
 from __future__ import annotations
 
 import asyncio
-import threading
-from collections.abc import Collection, Mapping
-from dataclasses import replace
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
+from rpent.code_policy.runtime import CellException, CellOutcome, CellResult
 from rpent.code_policy.toolkit import OPERATOR_TOOLS, CodePolicyTools
 from rpent.planner.base import _wait_for_cleanup, cancel_and_wait
 from rpent.planner.context.types import (
@@ -34,7 +31,6 @@ from rpent.planner.context.types import (
     CellRecord,
 )
 from rpent.planner.stateless.gate import (
-    FINISHED_ERROR,
     PYTHON_TOOL_DESCRIPTION,
     PYTHON_TOOL_SCHEMA,
 )
@@ -43,43 +39,27 @@ from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
 
 logger = get_logger("stateless.policy_tools")
-_FINISHED_LOCK_CODE = "already_finished"
+
+_OUTCOME_TO_STOP_REASON: dict[CellOutcome, str] = {
+    CellOutcome.TIMED_OUT: "timed_out",
+    CellOutcome.CANCELLED: "interrupted",
+    CellOutcome.TERMINATED: "finished",
+    CellOutcome.CALL_LIMIT: "act_call_limit",
+    CellOutcome.EXCEPTION: "exception",
+    CellOutcome.WORKER_ERROR: "error",
+    CellOutcome.COMPLETED: "completed",
+}
 
 
-def _format_exception(exc: Any) -> str | None:
+def _format_exception(exc: CellException | None) -> str | None:
     if exc is None:
         return None
-    if isinstance(exc, Mapping):
-        exc_type = str(exc.get("type") or "Exception")
-        message = str(exc.get("message") or "").strip()
-        header = f"{exc_type}: {message}" if message else exc_type
-        tb = str(exc.get("traceback") or "").strip()
-        return f"{header}\n{tb}" if tb else header
-    text = str(exc).strip()
-    return text or None
-
-
-def _derive_stop_reason(
-    result: Mapping[str, Any],
-    verdict: dict[str, Any] | None,
-    *,
-    act_call_limit_reached: bool = False,
-) -> str:
-    if result.get("timed_out"):
-        return "timed_out"
-    if result.get("interrupted"):
-        return "interrupted"
-    if verdict is not None or result.get("finished"):
-        return "finished"
-    if act_call_limit_reached:
-        return "act_call_limit"
-    if result.get("exception") is not None:
-        return "exception"
-    return "completed"
+    header = f"{exc.type}: {exc.message}".strip() if exc.message else exc.type
+    return f"{header}\n{exc.traceback}" if exc.traceback else header
 
 
 class StatelessCodePolicyTools(CodePolicyTools):
-    """Expose ``python`` cell execution, latch terminal finish, and emit ``CellRecord``."""
+    """Configure ``CodePolicyTools`` for stateless turns and emit ``CellRecord``."""
 
     def __init__(
         self,
@@ -98,122 +78,69 @@ class StatelessCodePolicyTools(CodePolicyTools):
             )
         else:
             default_excluded = set(exclude_tools)
-        excluded = default_excluded | set(OPERATOR_TOOLS)
         super().__init__(
             toolkit,
             output_dir=output_dir,
             timeout_s=timeout_s,
             max_calls=max_calls,
             include_images=include_images,
-            exclude_tools=excluded,
+            exclude_tools=default_excluded | set(OPERATOR_TOOLS),
             include_operator_tools=False,
+            latch_finish=True,
+            python_tool_description=PYTHON_TOOL_DESCRIPTION,
+            python_tool_schema=PYTHON_TOOL_SCHEMA,
         )
-        # Keep the exposed tool schema aligned with what ApiBackend/CodexTextBackend send.
-        self.add_tool(
-            replace(
-                self.python,
-                description=PYTHON_TOOL_DESCRIPTION,
-                uncertain_on_error=False,
-                _input_schema=dict(PYTHON_TOOL_SCHEMA),
-            ),
-            replace=True,
-        )
-        self._turn_lock = threading.Lock()
         self._turn: int = 0
         self._cell_recorded: bool = False
-        self._execution_uncertain: bool = False
-        self._terminal_finish_result: dict[str, Any] | None = None
         self._last_cell_record: CellRecord | None = None
 
     @property
-    def execution_uncertain(self) -> bool:
-        """Return whether a failed or cancelled robot call may have left side effects."""
-        with self._turn_lock:
-            local_uncertain = self._execution_uncertain
-        return super().execution_uncertain or local_uncertain
-
-    @property
-    def finish_result(self) -> dict[str, Any] | None:
-        with self._turn_lock:
-            return (
-                dict(self._terminal_finish_result)
-                if self._terminal_finish_result is not None
-                else None
-            )
-
-    @property
     def last_cell_record(self) -> CellRecord | None:
-        with self._turn_lock:
+        """Return the ``CellRecord`` emitted for the current turn, if any."""
+        with self._scheduler.condition:
             return self._last_cell_record
 
     def begin_turn(self, turn: int | None = None) -> None:
         """Reset per-turn cell tracking for a new stateless planner turn."""
-        with self._turn_lock:
+        with self._scheduler.condition:
             self._turn = self._turn + 1 if turn is None else turn
             self._cell_recorded = False
             self._last_cell_record = None
-            self._act_call_limit_reached = False
 
-    def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
-        """Enforce finish latching and track uncertain execution for ``python`` cells."""
-        if name != PYTHON_TOOL_NAME:
-            return super().execute_tool(name, input_dict)
-
-        python_tool = self._tools.get(PYTHON_TOOL_NAME)
-        if python_tool is not None:
-            try:
-                python_tool.args_schema.model_validate(input_dict, strict=True)
-            except ValidationError:
-                return super().execute_tool(name, input_dict)
-
-        with self._turn_lock:
-            if self._terminal_finish_result is not None:
-                return ToolResult(
-                    data={"error": FINISHED_ERROR, "code": _FINISHED_LOCK_CODE}
-                )
-            self._act_call_limit_reached = False
-            self._cell_recorded = False
-
-        result = super().execute_tool(name, input_dict)
-        if result.execution_uncertain:
-            with self._turn_lock:
-                self._execution_uncertain = True
-        return result
-
-    def _after_python_cell(
+    def _on_cell_completed(
         self,
         code: str,
-        result: dict[str, Any],
+        cell_result: CellResult,
+        calls: tuple[dict[str, Any], ...],
         verdict: dict[str, Any] | None,
     ) -> None:
-        calls = tuple(self._snapshot_cell_calls())
-        with self._turn_lock:
-            if self._cancel_error is not None:
-                self._execution_uncertain = True
+        stop_reason = (
+            "finished"
+            if verdict is not None
+            else _OUTCOME_TO_STOP_REASON.get(cell_result.outcome, "completed")
+        )
+        with self._scheduler.condition:
             self._cell_recorded = True
-            if verdict is not None:
-                self._terminal_finish_result = verdict
             self._last_cell_record = CellRecord(
-                cell_id=int(result["cell"]),
+                cell_id=cell_result.cell_id,
                 turn=self._turn,
                 code=code,
                 calls=calls,
-                elapsed_s=float(result.get("elapsed_s", 0.0)),
-                stop_reason=_derive_stop_reason(
-                    result, verdict, act_call_limit_reached=self._act_call_limit_reached
-                ),
-                error=_format_exception(result.get("exception")),
-                finished=bool(result.get("finished", verdict is not None)),
+                elapsed_s=cell_result.elapsed_s,
+                stop_reason=stop_reason,
+                error=_format_exception(cell_result.exception),
+                finished=verdict is not None,
             )
 
-    def _on_python_cell_exception(
-        self, code: str, cell_before: int, exc: BaseException
+    def _on_cell_exception(
+        self,
+        code: str,
+        cell_before: int,
+        calls: tuple[dict[str, Any], ...],
+        exc: Exception,
     ) -> None:
         current_cell = self._runner.cell
-        calls = tuple(self._snapshot_cell_calls())
-        with self._turn_lock:
-            if current_cell > cell_before or calls:
-                self._execution_uncertain = True
+        with self._scheduler.condition:
             if self._cell_recorded:
                 return
             cell_id = current_cell if current_cell > cell_before else cell_before + 1
@@ -228,36 +155,6 @@ class StatelessCodePolicyTools(CodePolicyTools):
                 error=f"{type(exc).__name__}: {exc}",
                 finished=False,
             )
-
-    def _execute_robot_call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
-        declaration = self._declarations.get(name) or self._toolkit.get_tool(name)
-        uncertain_on_error = (
-            True
-            if declaration is None
-            else (
-                bool(declaration.uncertain_on_error)
-                if declaration.uncertain_on_error is not None
-                else not bool(declaration.readonly)
-            )
-        )
-        try:
-            result = super()._execute_robot_call(name, arguments)
-        except BaseException:
-            if uncertain_on_error:
-                with self._turn_lock:
-                    self._execution_uncertain = True
-            raise
-        if result.execution_uncertain or (
-            uncertain_on_error
-            and (
-                bool(result.data.get("interrupted"))
-                or result.data.get("code") == "tool_cancelled"
-                or self._cancel_error is not None
-            )
-        ):
-            with self._turn_lock:
-                self._execution_uncertain = True
-        return result
 
 
 async def _execute_python_cell_safely(
@@ -294,6 +191,7 @@ async def _execute_python_cell_safely(
         drained = True
         try:
             try:
+
                 def _drain() -> None:
                     if policy_tools.cancel_active_and_wait() is False:
                         policy_tools.mark_drain_incomplete()

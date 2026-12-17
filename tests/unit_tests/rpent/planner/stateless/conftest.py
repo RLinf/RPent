@@ -44,18 +44,24 @@ TINY_PNG = (
 )
 
 
-def unsandboxed_worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
+def unsandboxed_sandbox_env(workspace: Path) -> Any:
     """Run ``rpent.code_policy.worker`` directly without nono/prctl for cross-platform CPU tests."""
-    return (
-        [
+    from rpent.code_policy.sandbox import SandboxEnv
+
+    scratch = Path(workspace).resolve() / "scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    return SandboxEnv(
+        command=(
             sys.executable,
             "-u",
             "-c",
             "import rpent.code_policy.worker as w; w._restrict_worker = lambda _pid: None; w.main()",
             str(os.getpid()),
             str(scratch),
-        ],
-        dict(os.environ),
+        ),
+        env=dict(os.environ),
+        scratch=scratch,
+        manifest=Path(workspace).resolve() / "nono.json",
     )
 
 
@@ -73,7 +79,7 @@ def unsandboxed_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Use direct Python subprocesses instead of nono and initialize output dir."""
     init_output_dir(tmp_path)
     monkeypatch.setattr(
-        "rpent.code_policy.runtime.worker_command", unsandboxed_worker_command
+        "rpent.code_policy.runtime.prepare_sandbox", unsandboxed_sandbox_env
     )
     return tmp_path
 

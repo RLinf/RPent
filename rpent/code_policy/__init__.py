@@ -16,7 +16,25 @@
 
 from __future__ import annotations
 
+from rpent.code_policy.runtime import (
+    CancelReason,
+    CellCallLimitError,
+    CellCancelHandle,
+    CellException,
+    CellOutcome,
+    CellResult,
+    CellRunner,
+)
+
 POLICY_MODES: tuple[str, ...] = ("tools", "code")
 
-
-__all__ = ["POLICY_MODES"]
+__all__ = [
+    "POLICY_MODES",
+    "CancelReason",
+    "CellCallLimitError",
+    "CellCancelHandle",
+    "CellException",
+    "CellOutcome",
+    "CellResult",
+    "CellRunner",
+]

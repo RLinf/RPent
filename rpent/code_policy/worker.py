@@ -34,6 +34,10 @@ MAX_OUTPUT_BYTES = 24 * 1024
 MAX_MEMO_BYTES = 64 * 1024
 
 
+class _CellTerminated(BaseException):
+    """Internal signal raised when the host terminates a cell after a terminal call."""
+
+
 def _validate_memo(value: Any) -> dict[str, Any]:
     """Validate and normalize a JSON-serializable memo dictionary."""
     if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
@@ -204,7 +208,6 @@ class _Channel:
         self.stderr = _Output()
         self._write_lock = threading.Lock()
         self._call_lock = threading.Lock()
-        self.memo_getter: Callable[[], Any] | None = None
         # Native libraries may write to fd 1. Keep those writes off the protocol.
         self.output = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
         with open(os.devnull, "wb") as sink:
@@ -223,21 +226,15 @@ class _Channel:
                 "name": name,
                 "arguments": arguments,
             }
-            if name == "finish":
-                message.update(
-                    stdout=self.stdout.getvalue(), stderr=self.stderr.getvalue()
-                )
-                if self.memo_getter is not None:
-                    try:
-                        message["memo"] = _validate_memo(self.memo_getter())
-                    except Exception:
-                        pass
             data = encode_message(message, default=_json_value)
             with self._write_lock:
                 self.output.write(data)
                 self.output.flush()
             response = read_message(self.input)
-        if response.get("kind") != "return":
+        kind = response.get("kind")
+        if kind == "terminate":
+            raise _CellTerminated()
+        if kind != "return":
             raise RuntimeError("Unexpected host response")
         if "error" in response:
             raise RuntimeError(response["error"])
@@ -293,7 +290,7 @@ def main() -> None:
         "robo": _Robot(channel, message["tools"]),
         "memo": dict(message.get("memo") or {}),
     }
-    channel.memo_getter = lambda: namespace.get("memo")
+    terminated = False
     result: dict[str, Any] = {"exception": None}
     with (
         contextlib.redirect_stdout(channel.stdout),
@@ -301,6 +298,8 @@ def main() -> None:
     ):
         try:
             exec(compile(message["code"], message["filename"], "exec"), namespace)
+        except _CellTerminated:
+            terminated = True
         except BaseException as exc:
             result["exception"] = {
                 "type": type(exc).__name__,
@@ -311,16 +310,21 @@ def main() -> None:
         try:
             validated_memo = _validate_memo(namespace.get("memo"))
         except (TypeError, ValueError) as exc:
-            result["exception"] = {
-                "type": type(exc).__name__,
-                "message": str(exc)[:8000],
-                "traceback": "",
-            }
+            result["memo"] = None
+            if terminated:
+                result["memo_error"] = f"{type(exc).__name__}: {exc}"
+            else:
+                result["exception"] = {
+                    "type": type(exc).__name__,
+                    "message": str(exc)[:8000],
+                    "traceback": "",
+                }
         else:
             result["memo"] = validated_memo
     result.update(
         stdout=channel.stdout.getvalue(),
         stderr=channel.stderr.getvalue(),
+        terminated=terminated,
     )
     channel.send({"kind": "result", "result": result})
     os._exit(0)

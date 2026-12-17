@@ -25,7 +25,13 @@ from pathlib import Path
 import pytest
 
 from rpent.code_policy import runtime as code_runtime
-from rpent.code_policy.runtime import CellRunner
+from rpent.code_policy.runtime import (
+    CancelReason,
+    CellCancelHandle,
+    CellOutcome,
+    CellRunner,
+)
+from rpent.code_policy.sandbox import SandboxEnv
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.code_policy.worker import MAX_MEMO_BYTES
 from rpent.dashboard.events import NullDashboardEventSink
@@ -38,7 +44,9 @@ from rpent.utils import logging as logging_module
 def _unsandboxed_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     """Allow real CellRunner worker subprocesses on macOS without Linux nono."""
 
-    def _local_worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
+    def _local_sandbox(workspace: Path) -> SandboxEnv:
+        scratch = Path(workspace).resolve() / "scratch"
+        scratch.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
         env["TMPDIR"] = str(scratch)
         repo_root = Path(code_runtime.__file__).parents[2].resolve()
@@ -50,15 +58,20 @@ def _unsandboxed_worker(monkeypatch: pytest.MonkeyPatch) -> None:
             "sys.argv = ['worker.py', sys.argv[1], sys.argv[2]]; "
             "worker.main()"
         )
-        return [
-            sys.executable,
-            "-c",
-            launcher,
-            str(os.getpid()),
-            str(repo_root),
-        ], env
+        return SandboxEnv(
+            command=(
+                sys.executable,
+                "-c",
+                launcher,
+                str(os.getpid()),
+                str(repo_root),
+            ),
+            env=env,
+            scratch=scratch,
+            manifest=Path(workspace).resolve() / "nono.json",
+        )
 
-    monkeypatch.setattr(code_runtime, "worker_command", _local_worker_command)
+    monkeypatch.setattr(code_runtime, "prepare_sandbox", _local_sandbox)
 
 
 def _make_provider(
@@ -212,8 +225,14 @@ def test_memo_rolls_back_on_timeout_and_cancel(
         worker_thread.start()
         assert entered.wait(timeout=5.0)
 
-        provider.cancel_active_and_wait(timeout_s=5.0)
-        release.set()
+        cancel_timer = threading.Timer(0.1, release.set)
+        cancel_timer.daemon = True
+        cancel_timer.start()
+        try:
+            assert provider.cancel_active_and_wait(timeout_s=5.0) is True
+        finally:
+            cancel_timer.cancel()
+            release.set()
         worker_thread.join(timeout=5.0)
 
         assert result_holder["res"].data["interrupted"] is True
@@ -288,5 +307,208 @@ def test_code_policy_tools_memo_returns_defensive_copy_and_runner_returns_memo(
 
     runner = CellRunner(tools=[], dispatch=lambda *_: {}, workspace=tmp_path / "runner")
     runner_res = runner.execute("memo['x'] = 10", memo={"prev": 1}, timeout_s=5.0)
-    assert runner_res["exception"] is None
-    assert runner_res["memo"] == {"prev": 1, "x": 10}
+    assert runner_res.outcome is CellOutcome.COMPLETED
+    assert runner_res.exception is None
+    assert runner_res.memo == {"prev": 1, "x": 10}
+
+
+def test_internal_timeout_auto_resumes_parameterless_toolkit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _ParameterlessBlockingToolkit(Toolkit):
+        _capture_observations = False
+
+        def __init__(self) -> None:
+            super().__init__(
+                dashboard_events=NullDashboardEventSink(),
+                state=EnvState(tmp_path / "state"),
+                memory=None,
+                action_model_available=False,
+            )
+            self.add_tool(self.block)
+            self.add_tool(self.ping)
+
+        @tool(readonly=True)
+        def block(self) -> ToolResult:
+            entered.set()
+            release.wait(5.0)
+            self.raise_if_cancelled()
+            return ToolResult(data={"ok": True})
+
+        @tool(readonly=True)
+        def ping(self) -> ToolResult:
+            return ToolResult(data={"pong": True})
+
+    robot = _ParameterlessBlockingToolkit()
+    provider = CodePolicyTools(robot, output_dir=tmp_path, timeout_s=0.25)
+    try:
+        timer = threading.Timer(0.4, release.set)
+        timer.daemon = True
+        timer.start()
+        try:
+            timed_out = provider.execute_tool("python", {"code": "robo.block()"})
+        finally:
+            timer.cancel()
+            release.set()
+        assert entered.is_set()
+        assert timed_out.data["outcome"] == CellOutcome.TIMED_OUT.value
+        assert timed_out.data["timed_out"] is True
+        assert timed_out.data["interrupted"] is True
+
+        next_cell = provider.execute_tool("python", {"code": "print(robo.ping()['pong'])"})
+        assert next_cell.data["outcome"] == CellOutcome.COMPLETED.value
+        assert next_cell.data["stdout"] == "True\n"
+    finally:
+        provider.close()
+        robot.close()
+
+
+def test_scratch_is_cleared_between_cells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider, robot = _make_provider(tmp_path, monkeypatch)
+    try:
+        first = provider.execute_tool(
+            "python",
+            {
+                "code": (
+                    "from pathlib import Path\n"
+                    "Path('leak.txt').write_text('secret')\n"
+                    "Path('subdir').mkdir()\n"
+                    "Path('subdir/nested.txt').write_text('nested')\n"
+                )
+            },
+        )
+        assert first.data["outcome"] == CellOutcome.COMPLETED.value
+
+        second = provider.execute_tool(
+            "python",
+            {
+                "code": (
+                    "from pathlib import Path\n"
+                    "assert not Path('leak.txt').exists()\n"
+                    "assert not Path('subdir').exists()\n"
+                    "Path('boom.txt').write_text('boom')\n"
+                    "raise RuntimeError('fail')\n"
+                )
+            },
+        )
+        assert second.data["outcome"] == CellOutcome.EXCEPTION.value
+
+        third = provider.execute_tool(
+            "python",
+            {
+                "code": (
+                    "from pathlib import Path\n"
+                    "assert not Path('boom.txt').exists()\n"
+                )
+            },
+        )
+        assert third.data["outcome"] == CellOutcome.COMPLETED.value
+    finally:
+        provider.close()
+        robot.close()
+
+
+def test_terminate_frame_cannot_be_caught_and_invalid_memo_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider, robot = _make_provider(tmp_path, monkeypatch)
+    try:
+        provider.execute_tool("python", {"code": "memo['kept'] = 1"})
+        res = provider.execute_tool(
+            "python",
+            {
+                "code": (
+                    "memo['bad'] = object()\n"
+                    "try:\n"
+                    "    robo.finish(status='success', summary='done')\n"
+                    "except Exception:\n"
+                    "    memo['swallowed'] = True\n"
+                )
+            },
+        )
+        assert res.data == {"_finish": True, "status": "success", "summary": "done"}
+        assert provider.memo == {"kept": 1}
+
+        cell_2 = json.loads(
+            (tmp_path / "code_policy" / "cell_000002.json").read_text(encoding="utf-8")
+        )
+        assert cell_2["outcome"] == CellOutcome.TERMINATED.value
+        assert cell_2["finished"] is True
+        assert cell_2["memo"] == {"kept": 1}
+        assert "memo_error" in cell_2
+    finally:
+        provider.close()
+        robot.close()
+
+
+def test_cell_runner_outcome_classification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CellRunner(tools=["ping"], dispatch=lambda *_: {"ok": True}, workspace=tmp_path)
+
+    # Cancelled externally
+    handle = CellCancelHandle()
+    handle.cancel("stopped by caller", reason=CancelReason.EXTERNAL)
+    cancelled = runner.execute("print(1)", timeout_s=5.0, cancel_handle=handle)
+    assert cancelled.outcome is CellOutcome.CANCELLED
+    assert cancelled.interrupted is True
+    assert cancelled.timed_out is False
+
+    # Worker startup error -> WORKER_ERROR, NOT CANCELLED
+    monkeypatch.setattr(
+        code_runtime,
+        "prepare_sandbox",
+        lambda ws: SandboxEnv(
+            command=(sys.executable, "-c", "import sys; sys.exit('startup boom')"),
+            env=dict(os.environ),
+            scratch=ws / "scratch",
+            manifest=ws / "nono.json",
+        ),
+    )
+    broken_runner = CellRunner(
+        tools=[], dispatch=lambda *_: {}, workspace=tmp_path / "broken"
+    )
+    broken = broken_runner.execute("print(1)", timeout_s=5.0)
+    assert broken.outcome is CellOutcome.WORKER_ERROR
+    assert broken.interrupted is False
+    assert broken.timed_out is False
+    assert broken.exception is not None
+    assert "startup boom" in broken.exception.message
+
+
+def test_cancel_active_and_wait_bounds_hanging_toolkit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    release = threading.Event()
+
+    class _HangingToolkit(Toolkit):
+        _capture_observations = False
+
+        def __init__(self) -> None:
+            super().__init__(
+                dashboard_events=NullDashboardEventSink(),
+                state=EnvState(tmp_path / "state"),
+                memory=None,
+                action_model_available=False,
+            )
+
+        def cancel_active_and_wait(self) -> None:
+            release.wait(5.0)
+
+    robot = _HangingToolkit()
+    provider = CodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        drained = provider.cancel_active_and_wait(timeout_s=0.1)
+        assert drained is False
+        assert provider.drain_incomplete is True
+    finally:
+        release.set()
+        provider.close(timeout_s=0.2)
+        robot.close()

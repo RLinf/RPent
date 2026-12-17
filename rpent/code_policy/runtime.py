@@ -12,25 +12,130 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""One-shot Python cell runner with bounded JSON messages and host tool dispatch."""
+"""One-shot Python cell runner with typed outcomes and host tool dispatch."""
 
 from __future__ import annotations
 
 import contextlib
 import math
+import shutil
 import subprocess
 import threading
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from rpent.code_policy.sandbox import worker_command
+from rpent.code_policy.sandbox import SandboxEnv, prepare_sandbox
 from rpent.code_policy.worker import encode_message, read_message
 
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_STARTUP_DIAGNOSTIC_BYTES = 4096
 _CLOSE_WAIT_TIMEOUT_S = 5.0
+
+TERMINATE_CELL: Any = object()
+
+
+class CellCallLimitError(RuntimeError):
+    """Raised by dispatch when a Python cell exhausts its primitive call budget."""
+
+
+class CancelReason(str, Enum):
+    """Why a cell execution handle was cancelled."""
+
+    EXTERNAL = "external"
+    TIMEOUT = "timeout"
+
+
+class CellOutcome(str, Enum):
+    """Mutually exclusive terminal outcome of a single Python cell."""
+
+    COMPLETED = "completed"
+    TERMINATED = "terminated"
+    EXCEPTION = "exception"
+    CALL_LIMIT = "call_limit"
+    TIMED_OUT = "timed_out"
+    CANCELLED = "cancelled"
+    WORKER_ERROR = "worker_error"
+
+
+@dataclass(frozen=True)
+class CellException:
+    """Structured exception metadata from a cell or worker failure."""
+
+    type: str
+    message: str
+    traceback: str = ""
+
+    def to_dict(self) -> dict[str, str]:
+        """Serialize to a JSON-friendly dictionary."""
+        return {
+            "type": self.type,
+            "message": self.message,
+            "traceback": self.traceback,
+        }
+
+
+@dataclass(frozen=True)
+class CellResult:
+    """Strongly-typed result produced by ``CellRunner.execute``."""
+
+    cell_id: int
+    outcome: CellOutcome
+    stdout: str
+    stderr: str
+    elapsed_s: float
+    source_file: str
+    memo: dict[str, Any] | None = None
+    memo_error: str | None = None
+    exception: CellException | None = None
+
+    @property
+    def interrupted(self) -> bool:
+        """Return whether the cell ended due to timeout or external cancellation."""
+        return self.outcome in (CellOutcome.TIMED_OUT, CellOutcome.CANCELLED)
+
+    @property
+    def timed_out(self) -> bool:
+        """Return whether the cell ended due to a cell timeout."""
+        return self.outcome is CellOutcome.TIMED_OUT
+
+    @property
+    def terminated(self) -> bool:
+        """Return whether the host terminated the cell after a terminal tool call."""
+        return self.outcome is CellOutcome.TERMINATED
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to a JSON-friendly dictionary for planner and artifact logs."""
+        payload: dict[str, Any] = {
+            "outcome": self.outcome.value,
+            "stdout": self.stdout,
+            "stderr": self.stderr,
+            "exception": self.exception.to_dict() if self.exception is not None else None,
+            "memo": self.memo,
+            "interrupted": self.interrupted,
+            "timed_out": self.timed_out,
+            "cell": self.cell_id,
+            "source_file": self.source_file,
+            "elapsed_s": self.elapsed_s,
+        }
+        if self.memo_error is not None:
+            payload["memo_error"] = self.memo_error
+        return payload
+
+
+def _clear_directory(path: Path) -> None:
+    """Remove all entries inside ``path`` while keeping ``path`` itself intact."""
+    if not path.exists():
+        return
+    for entry in path.iterdir():
+        with contextlib.suppress(FileNotFoundError):
+            if entry.is_symlink() or not entry.is_dir():
+                entry.unlink()
+            else:
+                shutil.rmtree(entry, ignore_errors=True)
 
 
 class CellCancelHandle:
@@ -40,8 +145,8 @@ class CellCancelHandle:
         self._lock = threading.Lock()
         self._process: subprocess.Popen[bytes] | None = None
         self._cancelled = False
-        self._reason: str | None = None
-        self._timed_out = False
+        self._reason: CancelReason | None = None
+        self._message: str | None = None
 
     def attach(self, process: subprocess.Popen[bytes]) -> None:
         """Bind a worker process, killing it immediately if already cancelled."""
@@ -52,7 +157,10 @@ class CellCancelHandle:
                     process.kill()
 
     def cancel(
-        self, reason: str = "Python execution cancelled", *, timed_out: bool = False
+        self,
+        message: str = "Python execution cancelled",
+        *,
+        reason: CancelReason = CancelReason.EXTERNAL,
     ) -> bool:
         """Cancel the attached cell once, killing its worker process if running."""
         with self._lock:
@@ -60,7 +168,7 @@ class CellCancelHandle:
                 return False
             self._cancelled = True
             self._reason = reason
-            self._timed_out = timed_out
+            self._message = message
             proc = self._process
         if proc is not None and proc.poll() is None:
             with contextlib.suppress(OSError):
@@ -74,16 +182,22 @@ class CellCancelHandle:
             return self._cancelled
 
     @property
-    def reason(self) -> str | None:
+    def reason(self) -> CancelReason | None:
         """Return the cancellation reason, if cancelled."""
         with self._lock:
             return self._reason
 
     @property
+    def message(self) -> str | None:
+        """Return the human-readable cancellation message, if cancelled."""
+        with self._lock:
+            return self._message
+
+    @property
     def timed_out(self) -> bool:
         """Return whether cancellation was triggered by a cell timeout."""
         with self._lock:
-            return self._timed_out
+            return self._reason is CancelReason.TIMEOUT
 
 
 class CellRunner:
@@ -93,7 +207,7 @@ class CellRunner:
         self,
         *,
         tools: list[str],
-        dispatch: Callable[[str, dict[str, Any]], dict[str, Any] | None],
+        dispatch: Callable[[str, dict[str, Any]], Any],
         workspace: Path,
         on_timeout: Callable[[CellCancelHandle], None] | None = None,
     ) -> None:
@@ -103,7 +217,7 @@ class CellRunner:
         self._on_timeout = on_timeout
         self._cell = 0
         self._lock = threading.Lock()
-        self._prepared_command: tuple[list[str], dict[str, str]] | None = None
+        self._sandbox_env: SandboxEnv | None = None
 
     @property
     def cell(self) -> int:
@@ -111,13 +225,11 @@ class CellRunner:
         with self._lock:
             return self._cell
 
-    def _ensure_command(self) -> tuple[list[str], dict[str, str]]:
+    def _ensure_sandbox(self) -> SandboxEnv:
         with self._lock:
-            if self._prepared_command is None:
-                scratch = self._workspace / "scratch"
-                scratch.mkdir(parents=True, exist_ok=True)
-                self._prepared_command = worker_command(scratch)
-            return self._prepared_command
+            if self._sandbox_env is None:
+                self._sandbox_env = prepare_sandbox(self._workspace)
+            return self._sandbox_env
 
     def _startup_error(
         self, diagnostics_path: Path, startup_offset: int
@@ -137,7 +249,7 @@ class CellRunner:
         memo: Mapping[str, Any] | None = None,
         timeout_s: float,
         cancel_handle: CellCancelHandle | None = None,
-    ) -> dict[str, Any]:
+    ) -> CellResult:
         """Execute a single cell in a fresh sandboxed worker process."""
         if not isinstance(code, str) or len(code.encode("utf-8")) > MAX_SOURCE_BYTES:
             raise ValueError("Python source must be a string no larger than 64 KiB")
@@ -152,23 +264,27 @@ class CellRunner:
         handle = cancel_handle if cancel_handle is not None else CellCancelHandle()
         diagnostics_path = self._workspace / "worker.stderr.log"
 
-        command, environment = self._ensure_command()
+        sandbox_env = self._ensure_sandbox()
+        sandbox_env.scratch.mkdir(parents=True, exist_ok=True)
+        _clear_directory(sandbox_env.scratch)
+
         with diagnostics_path.open("ab") as diagnostics:
             startup_offset = diagnostics.tell()
             process = subprocess.Popen(
-                command,
+                list(sandbox_env.command),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=diagnostics,
-                cwd=self._workspace / "scratch",
-                env=environment,
+                cwd=sandbox_env.scratch,
+                env=dict(sandbox_env.env),
             )
         handle.attach(process)
 
         def _handle_timeout() -> None:
             if (
                 handle.cancel(
-                    f"Python cell exceeded {timeout_s:g} seconds", timed_out=True
+                    f"Python cell exceeded {timeout_s:g} seconds",
+                    reason=CancelReason.TIMEOUT,
                 )
                 and self._on_timeout is not None
             ):
@@ -178,8 +294,11 @@ class CellRunner:
         timer.daemon = True
         timer.start()
 
-        result: dict[str, Any] = {"stdout": "", "stderr": "", "exception": None}
-        finished = False
+        raw_result: dict[str, Any] = {"stdout": "", "stderr": "", "exception": None}
+        terminating = False
+        terminated_ok = False
+        call_limit_hit = False
+        worker_exc: CellException | None = None
         try:
             (self._workspace / filename).write_text(code, encoding="utf-8")
             assert process.stdin is not None and process.stdout is not None
@@ -202,21 +321,25 @@ class CellRunner:
                     received_any = True
                     if handle.cancelled:
                         break
-                    if message.get("kind") == "result":
-                        result.update(message["result"])
-                        break
-                    if message.get("kind") != "call":
-                        raise ValueError("Unexpected Python worker message")
-                    response = self._call(message, handle)
-                    if response is None:
-                        finished = True
-                        result.update(
-                            stdout=message["stdout"], stderr=message["stderr"]
+                    kind = message.get("kind")
+                    if kind == "result":
+                        raw_result.update(message["result"])
+                        terminated_ok = terminating and bool(
+                            raw_result.get("terminated")
                         )
-                        if "memo" in message:
-                            result["memo"] = message["memo"]
                         break
-                    process.stdin.write(response)
+                    if kind != "call":
+                        raise ValueError("Unexpected Python worker message")
+                    if terminating:
+                        raise ValueError("Worker sent tool call after termination")
+                    response, hit_limit = self._call(message, handle)
+                    if hit_limit:
+                        call_limit_hit = True
+                    if response is TERMINATE_CELL:
+                        terminating = True
+                        process.stdin.write(encode_message({"kind": "terminate"}))
+                    else:
+                        process.stdin.write(response)
                     process.stdin.flush()
             except (BrokenPipeError, EOFError) as exc:
                 if not handle.cancelled:
@@ -226,14 +349,17 @@ class CellRunner:
                         ) from exc
                     raise
         except Exception as exc:
-            handle.cancel("Python worker failed")
-            result["exception"] = {
-                "type": type(exc).__name__,
-                "message": str(exc)[:8000],
-                "traceback": "",
-            }
+            worker_exc = CellException(
+                type=type(exc).__name__,
+                message=str(exc)[:8000],
+            )
+            if process.poll() is None:
+                with contextlib.suppress(OSError):
+                    process.kill()
         except BaseException:
-            handle.cancel("Python worker failed")
+            if process.poll() is None:
+                with contextlib.suppress(OSError):
+                    process.kill()
             raise
         finally:
             timer.cancel()
@@ -247,45 +373,113 @@ class CellRunner:
                 if stream is not None:
                     with contextlib.suppress(OSError):
                         stream.close()
-            interrupted = handle.cancelled and not finished
-            timed_out = interrupted and handle.timed_out
-            if interrupted and (
-                timed_out
-                or (handle.reason or "").startswith("Python execution cancelled")
-            ):
-                result["exception"] = {
-                    "type": "TimeoutError" if timed_out else "InterruptedError",
-                    "message": handle.reason or "Python execution cancelled",
-                    "traceback": "",
-                }
-            if interrupted or (result.get("exception") is not None and not finished):
-                result["memo"] = None
-            result.update(
-                interrupted=interrupted,
-                timed_out=timed_out,
-                cell=cell,
-                source_file=filename,
-                elapsed_s=time.monotonic() - started,
-            )
-        return result
+            _clear_directory(sandbox_env.scratch)
 
-    def _call(self, message: dict[str, Any], handle: CellCancelHandle) -> bytes | None:
+        elapsed_s = time.monotonic() - started
+        stdout = str(raw_result.get("stdout") or "")
+        stderr = str(raw_result.get("stderr") or "")
+
+        if terminated_ok and not handle.cancelled:
+            return CellResult(
+                cell_id=cell,
+                outcome=CellOutcome.TERMINATED,
+                stdout=stdout,
+                stderr=stderr,
+                elapsed_s=elapsed_s,
+                source_file=filename,
+                memo=raw_result.get("memo"),
+                memo_error=raw_result.get("memo_error"),
+                exception=None,
+            )
+
+        if handle.cancelled:
+            timed_out = handle.timed_out
+            return CellResult(
+                cell_id=cell,
+                outcome=CellOutcome.TIMED_OUT if timed_out else CellOutcome.CANCELLED,
+                stdout=stdout,
+                stderr=stderr,
+                elapsed_s=elapsed_s,
+                source_file=filename,
+                memo=None,
+                exception=CellException(
+                    type="TimeoutError" if timed_out else "InterruptedError",
+                    message=handle.message or "Python execution cancelled",
+                ),
+            )
+
+        if worker_exc is not None:
+            return CellResult(
+                cell_id=cell,
+                outcome=CellOutcome.WORKER_ERROR,
+                stdout=stdout,
+                stderr=stderr,
+                elapsed_s=elapsed_s,
+                source_file=filename,
+                memo=None,
+                exception=worker_exc,
+            )
+
+        raw_exc = raw_result.get("exception")
+        if raw_exc is not None:
+            if isinstance(raw_exc, Mapping):
+                cell_exc = CellException(
+                    type=str(raw_exc.get("type") or "Exception"),
+                    message=str(raw_exc.get("message") or ""),
+                    traceback=str(raw_exc.get("traceback") or ""),
+                )
+            else:
+                cell_exc = CellException(type="Exception", message=str(raw_exc))
+            return CellResult(
+                cell_id=cell,
+                outcome=(
+                    CellOutcome.CALL_LIMIT if call_limit_hit else CellOutcome.EXCEPTION
+                ),
+                stdout=stdout,
+                stderr=stderr,
+                elapsed_s=elapsed_s,
+                source_file=filename,
+                memo=None,
+                exception=cell_exc,
+            )
+
+        return CellResult(
+            cell_id=cell,
+            outcome=CellOutcome.COMPLETED,
+            stdout=stdout,
+            stderr=stderr,
+            elapsed_s=elapsed_s,
+            source_file=filename,
+            memo=raw_result.get("memo"),
+            exception=None,
+        )
+
+    def _call(
+        self, message: dict[str, Any], handle: CellCancelHandle
+    ) -> tuple[Any, bool]:
         name, arguments = message.get("name"), message.get("arguments")
         if name not in self._tools:
             raise ValueError(f"Unregistered Python tool: {name}")
         if not isinstance(arguments, dict):
             raise ValueError("Python tool arguments must be an object")
+        hit_limit = False
         try:
             result = self._dispatch(name, arguments)
-            response = (
-                encode_message({"kind": "return", "data": result}, default=str)
-                if result is not None
-                else None
+            if result is TERMINATE_CELL:
+                response: Any = TERMINATE_CELL
+            else:
+                response = encode_message(
+                    {"kind": "return", "data": result}, default=str
+                )
+        except CellCallLimitError as exc:
+            hit_limit = True
+            response = encode_message(
+                {"kind": "return", "error": f"{type(exc).__name__}: {exc}"}
             )
         except Exception as exc:
             response = encode_message(
                 {"kind": "return", "error": f"{type(exc).__name__}: {exc}"}
             )
         if handle.cancelled:
-            raise RuntimeError(handle.reason or "Python execution cancelled")
-        return response
+            raise RuntimeError(handle.message or "Python execution cancelled")
+        return response, hit_limit

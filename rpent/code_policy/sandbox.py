@@ -161,9 +161,3 @@ def prepare_sandbox(workspace: Path) -> SandboxEnv:
         scratch=scratch,
         manifest=manifest,
     )
-
-
-def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
-    """Prepare a worker with read-only Python libraries and writable scratch."""
-    env = prepare_sandbox(scratch.parent)
-    return list(env.command), dict(env.env)

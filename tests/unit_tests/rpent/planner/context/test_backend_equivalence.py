@@ -226,20 +226,30 @@ def _install_scripted_codex(
 def test_reconstructed_history_equivalence_across_api_and_codex(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from rpent.code_policy.sandbox import SandboxEnv
+
     init_output_dir(tmp_path)
-    monkeypatch.setattr(
-        "rpent.code_policy.runtime.worker_command",
-        lambda scratch: (
-            [
+
+    def _local_sandbox(workspace: Path) -> SandboxEnv:
+        scratch = Path(workspace).resolve() / "scratch"
+        scratch.mkdir(parents=True, exist_ok=True)
+        return SandboxEnv(
+            command=(
                 sys.executable,
                 "-u",
                 "-c",
                 "import rpent.code_policy.worker as w; w._restrict_worker = lambda _pid: None; w.main()",
                 str(os.getpid()),
                 str(scratch),
-            ],
-            dict(os.environ),
-        ),
+            ),
+            env=dict(os.environ),
+            scratch=scratch,
+            manifest=Path(workspace).resolve() / "nono.json",
+        )
+
+    monkeypatch.setattr(
+        "rpent.code_policy.runtime.prepare_sandbox",
+        _local_sandbox,
     )
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty_codex_home"))
     monkeypatch.setattr(
