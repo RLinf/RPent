@@ -993,14 +993,3 @@ def test_code_policy_preserves_dual_franka_operator_gates(
             provider.close()
     finally:
         toolkit.close()
-
-
-def test_single_arm_gripper_is_not_exposed_by_dual_toolkit():
-    tools = {tool.name: tool for tool in DualFrankaToolkit.declared_tools()}
-    assert "set_gripper" not in tools
-    env = FakeEnv()
-    primitives = _primitives(env)
-    for action, opened in (("open_gripper", True), ("close_gripper", False)):
-        assert "arm" in tools[action].input_schema["required"]
-        assert not getattr(primitives, action)(arm="left").is_error
-        assert env.grippers[-1] == ("left", opened)

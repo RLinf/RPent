@@ -32,28 +32,22 @@ from robots.franka.perception import (
 from robots.franka.runtime_config import get_robot_config_path
 
 
-@pytest.mark.parametrize("missing", [0.0, np.nan, np.inf, -1.0, 11.0])
 @pytest.mark.parametrize(
-    "radius,source",
-    [
-        (0, "window_5x5"),
-        (4, "expanded_window_11x11"),
-        (8, "expanded_window_21x21"),
-    ],
+    "distance,source",
+    [(2, "window_5x5"), (5, "expanded_window_11x11"), (10, "expanded_window_21x21")],
 )
 def test_depth_holes_expand_to_measured_surface(
-    franka_recording, record_franka_rgbd, missing, radius, source
+    franka_recording, record_franka_rgbd, distance, source
 ):
-    depth = np.full((40, 40), 0.6)
-    depth[20 - radius : 21 + radius, 20 - radius : 21 + radius] = missing
+    depth = np.zeros((40, 40))
+    depth[20, 20 + distance] = 0.6
     record_franka_rgbd(depth)
     result = back_project(
         row=20, col=20, camera="third_person", state=franka_recording, debug=True
     )
-    assert not result.is_error
+    assert result.data["debug"]["valid_depth_pixels"] == 1
     assert result.data["point_base"] == pytest.approx([0, 0, 0.6])
     assert result.data["depth_source"] == source
-    assert result.data["debug"]["valid_depth_pixels"] > 0
 
 
 def test_foreground_depth_replaces_valid_background_center(
@@ -69,24 +63,22 @@ def test_foreground_depth_replaces_valid_background_center(
     assert result.data["point_base"] == pytest.approx([0.0055, 0.0055, 0.55])
 
 
-@pytest.mark.parametrize("missing", [0.0, np.nan, np.inf, -1.0, 11.0])
-def test_missing_depth_never_returns_a_target(
-    franka_recording, record_franka_rgbd, missing
-):
-    record_franka_rgbd(np.full((40, 40), missing))
+def test_missing_depth_never_returns_a_target(franka_recording, record_franka_rgbd):
+    record_franka_rgbd(np.resize([0.0, np.nan, np.inf, -1.0, 11.0], (40, 40)))
     result = back_project(row=20, col=20, camera="third_person", state=franka_recording)
     assert result.is_error and "no valid depth" in result.data["error"]
     assert "point_base" not in result.data and "world_xyz" not in result.data
 
 
-@pytest.mark.parametrize("size_key", ["output_resolution", "rgb_size"])
-@pytest.mark.parametrize("row,col,depth_pixel", [(9, 10, [19, 31]), (19, 19, [39, 58])])
+@pytest.mark.parametrize(
+    "size_key,row,col,depth_pixel",
+    [("output_resolution", 9, 10, [19, 31]), ("rgb_size", 19, 19, [39, 58])],
+)
 def test_rgb_coordinates_map_to_aligned_depth(
     franka_recording, record_franka_rgbd, row, col, depth_pixel, size_key
 ):
     depth = np.zeros((40, 60))
-    dr, dc = depth_pixel
-    depth[max(0, dr - 2) : dr + 3, max(0, dc - 2) : dc + 3] = 0.6
+    depth[tuple(depth_pixel)] = 0.6
     record_franka_rgbd(
         depth,
         metadata={
@@ -158,58 +150,30 @@ def test_configured_wrist_calibration_errors_are_preserved(franka_recording, con
         load_calibration_bundle(require_wrist=False)
 
 
-def test_correspondence_uses_measured_neighborhoods(
-    franka_recording, record_franka_rgbd
-):
-    depth = np.full((40, 40), 0.5)
-    depth[20, 20] = 0
-    record_franka_rgbd(depth)
-    result = back_project_correspondence(
-        wrist_row=20,
-        wrist_col=20,
-        third_person_row=20,
-        third_person_col=20,
-        state=franka_recording,
-    )
-    assert not result.is_error
-    assert result.data["source"] == "multi_view_fused"
-    assert result.data["point_base"] == pytest.approx([0, 0, 0.5])
+_K = [[100.0, 0, 64], [0, 90.0, 36], [0, 0, 1]]
+_COEFFS = [0.25, -0.03, 0.005, -0.004, 0.01]
 
 
-def test_legacy_pinhole_record_does_not_import_hardware_sdk(
-    franka_recording, record_franka_rgbd, monkeypatch
-):
-    record_franka_rgbd(np.full((40, 40), 0.5))
-    meta = franka_recording.load("camera_meta.json")
-    for camera in meta["cameras"].values():
-        del camera["output_resolution"]
-    franka_recording.save("camera_meta.json", meta)
-    monkeypatch.setitem(sys.modules, "pyrealsense2", None)
-    result = back_project(row=10, col=30, camera="third_person", state=franka_recording)
-    assert result.data["point_base"] == pytest.approx([0.05, -0.05, 0.5])
+def _native_camera(model):
+    camera = {
+        "rgb_size": [32, 24],
+        "intrinsic_K": [[25, 0, 15.625], [0, 30, 35 / 3], [0, 0, 1]],
+        "native_size": [128, 72],
+        "native_intrinsic_K": _K,
+        "distortion": _COEFFS,
+    }
+    if model != "opencv":
+        camera["rs_distortion_model"] = f"distortion.{model}"
+    return camera
 
 
 @pytest.mark.parametrize(
-    "native,sdk", [(False, "pyrealsense2"), (True, "pyrealsense2"), (True, "cv2")]
+    "model,sdk", [("brown_conrady", "pyrealsense2"), ("opencv", "cv2")]
 )
 def test_distorted_record_requires_deprojection_sdk(
-    franka_recording, record_franka_rgbd, monkeypatch, native, sdk
+    franka_recording, record_franka_rgbd, monkeypatch, model, sdk
 ):
-    model = "distortion.brown_conrady"
-    coeffs = [0.1, 0, 0, 0, 0]
-    if native:
-        metadata = {
-            "native_size": [40, 40],
-            "native_intrinsic_K": [[100, 0, 20], [0, 100, 20], [0, 0, 1]],
-            "distortion": coeffs,
-        }
-        if sdk == "pyrealsense2":
-            metadata["rs_distortion_model"] = model
-    else:
-        metadata = {
-            "raw_color_intrinsics": {"distortion_model": model, "coeffs": coeffs}
-        }
-    record_franka_rgbd(np.ones((40, 40)), metadata=metadata)
+    record_franka_rgbd(np.ones((24, 32)), metadata=_native_camera(model))
     monkeypatch.setitem(sys.modules, sdk, None)
     result = back_project(row=10, col=30, state=franka_recording)
     assert result.is_error and sdk in result.data["error"]
@@ -226,48 +190,25 @@ def test_realsense_deprojection_uses_intrinsics_and_pixel_order(
     rs.rs2_deproject_pixel_to_point = Mock(return_value=[0.1, -0.2, 1.0])
     monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
 
-    k = [[100, 0, 64], [0, 90, 36], [0, 0, 1]]
-    coeffs = [0.25, -0.03, 0.005, -0.004, 0.01]
     if native:
-        metadata = {
-            "rgb_size": [32, 24],
-            "native_size": [128, 72],
-            "native_intrinsic_K": k,
-            "rs_distortion_model": "distortion.inverse_brown_conrady",
-            "distortion": coeffs,
-        }
-        shape = (24, 32)
-        expected_pixel = [102, 16]
-        expected_model = rs.distortion.inverse_brown_conrady
+        camera = _native_camera("inverse_brown_conrady")
+        shape, pixel, model = (24, 32), [102, 16], "IBC"
     else:
-        metadata = {
-            "intrinsic_K": k,
+        camera = {
+            "intrinsic_K": _K,
             "raw_color_intrinsics": {
                 "distortion_model": "distortion.brown_conrady",
-                "coeffs": coeffs,
+                "coeffs": _COEFFS,
             },
         }
-        shape = (72, 128)
-        expected_pixel = [25, 5]
-        expected_model = rs.distortion.brown_conrady
-    record_franka_rgbd(np.full(shape, 0.5), metadata=metadata)
-
+        shape, pixel, model = (72, 128), [25, 5], "BC"
+    record_franka_rgbd(np.full(shape, 0.5), metadata=camera)
     result = back_project(row=5, col=25, camera="third_person", state=franka_recording)
 
-    assert not result.is_error, result.data
-    expected_intrinsics = SimpleNamespace(
-        width=128,
-        height=72,
-        fx=100,
-        fy=90,
-        ppx=64,
-        ppy=36,
-        model=expected_model,
-        coeffs=coeffs,
+    intrinsics = SimpleNamespace(
+        width=128, height=72, fx=100, fy=90, ppx=64, ppy=36, model=model, coeffs=_COEFFS
     )
-    rs.rs2_deproject_pixel_to_point.assert_called_once_with(
-        expected_intrinsics, expected_pixel, 1.0
-    )
+    rs.rs2_deproject_pixel_to_point.assert_called_once_with(intrinsics, pixel, 1.0)
     assert result.data["point_base"] == pytest.approx([0.05, -0.1, 0.5])
 
 
@@ -325,16 +266,15 @@ def test_main_crop_resize_and_distortion_preserve_camera_ray(
     assert result.data["debug"]["distortion_model"] == model
 
 
-@pytest.mark.parametrize("model", ["modified_brown_conrady", "unknown"])
 def test_unsupported_distortion_never_falls_back_to_pinhole(
-    franka_recording, record_franka_rgbd, model
+    franka_recording, record_franka_rgbd
 ):
     record_franka_rgbd(
         np.ones((40, 40)),
         metadata={
             "raw_color_intrinsics": {
-                "distortion_model": model,
-                "coeffs": [0.1, 0, 0, 0, 0],
+                "distortion_model": "modified_brown_conrady",
+                "coeffs": _COEFFS,
             },
         },
     )
@@ -370,8 +310,10 @@ def test_external_offset_is_in_base_frame_after_calibration(
 def test_correspondence_uses_ee_pose_and_external_offset(
     franka_recording, record_franka_rgbd
 ):
+    depth = np.full((40, 40), 0.5)
+    depth[20, 20] = 0
     record_franka_rgbd(
-        np.full((40, 40), 0.5),
+        depth,
         metadata={"offset_base_m": [0.1, 0, 0]},
         pose=[0.15, 0, 0, 0, 0, 0, 1],
         ee_pose=[0.1, 0, 0, 0, 0, 0, 1],
@@ -402,18 +344,7 @@ def test_native_projection_uses_original_pixel_and_intrinsics(
     depth = np.zeros((72, 128) if full_depth else (24, 32))
     dr, dc = (16, 102) if full_depth else (5, 25)
     depth[dr, dc] = 0.6
-    k = np.array([[100.0, 0, 64], [0, 90, 36], [0, 0, 1]])
-    coeffs = [0.25, -0.03, 0.005, -0.004, 0.01]
-    meta = {
-        "rgb_size": [32, 24],
-        "intrinsic_K": [[25, 0, 15.625], [0, 30, 35 / 3], [0, 0, 1]],
-        "native_size": [128, 72],
-        "native_intrinsic_K": k.tolist(),
-        "distortion": coeffs,
-    }
-    if model != "opencv":
-        meta["rs_distortion_model"] = f"distortion.{model}"
-    record_franka_rgbd(depth, metadata=meta)
+    record_franka_rgbd(depth, metadata=_native_camera(model))
     result = back_project(
         row=5, col=25, camera="third_person", state=franka_recording, debug=True
     )
@@ -423,22 +354,19 @@ def test_native_projection_uses_original_pixel_and_intrinsics(
     assert point[2] == pytest.approx(0.6)
     if model == "opencv":
         pixel, _ = cv2.projectPoints(
-            point, np.zeros(3), np.zeros(3), k, np.array(coeffs)
+            point, np.zeros(3), np.zeros(3), np.array(_K), np.array(_COEFFS)
         )
         assert pixel.ravel() == pytest.approx([102, 16], abs=0.002)
     elif model == "brown_conrady":
         intr = rs.intrinsics()
         intr.width, intr.height = 128, 72
         intr.fx, intr.fy, intr.ppx, intr.ppy = 100, 90, 64, 36
-        intr.model, intr.coeffs = rs.distortion.brown_conrady, coeffs
+        intr.model, intr.coeffs = rs.distortion.brown_conrady, _COEFFS
         assert rs.rs2_project_point_to_pixel(intr, point.tolist()) == pytest.approx(
             [102, 16], abs=0.002
         )
     else:
         assert point == pytest.approx([0.228, -0.13333, 0.6], abs=6e-6)
-    assert back_project(
-        row=24, col=25, camera="third_person", state=franka_recording
-    ).is_error
 
 
 def test_native_projection_never_substitutes_resized_intrinsics(

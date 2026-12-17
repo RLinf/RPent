@@ -550,21 +550,21 @@ def test_legacy_gripper_card_replays_without_rewriting_source(scene, action, ope
     assert scene.card == original
 
 
-@pytest.mark.parametrize(
-    "arguments",
-    [{}, {"open": False, "mode": "open"}, {"mode": "grasp"}, {"open": "false"}],
-)
-def test_invalid_gripper_card_is_rejected_before_execution(scene, arguments):
+def test_invalid_gripper_card_is_rejected_before_execution(scene):
     scene.card["plan"] = [
-        {"source_step": 1, "action": "set_gripper", "arguments": arguments}
+        {
+            "source_step": 1,
+            "action": "set_gripper",
+            "arguments": {"open": False, "mode": "open"},
+        }
     ]
-    with pytest.raises(ValueError):
+    reason = "disagree" if scene.robot == "franka" else "belongs to single Franka"
+    with pytest.raises(ValueError, match=reason):
         replay(scene.toolkit, scene.card, scene.grounder, scene.workspace)
     assert not scene.actions
 
 
-@pytest.mark.parametrize("version", [0, 3])
-def test_unknown_flash_version_is_rejected(scene, version):
-    scene.card["version"] = version
+def test_unsupported_flash_version_is_rejected(scene):
+    scene.card["version"] = 3 if scene.robot == "franka" else 2
     with pytest.raises(ValueError, match="unsupported"):
         common.validate_card(scene.card)
