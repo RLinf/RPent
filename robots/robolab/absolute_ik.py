@@ -914,12 +914,16 @@ class RoboLabEpisodeRuntime:
             self.flush_render_if_dirty()
 
             return self._episode(task, seed, max_episode_steps)
-        except BaseException:
+        except BaseException as exc:
             self._scene_failed = True
             try:
                 self.release_scene()
             except Exception:
                 logger.exception("RoboLab could not release a failed scene")
+            if isinstance(exc, (ValueError, KeyError)):
+                raise RuntimeError(
+                    f"RoboLab could not initialize {task!r}: {exc}"
+                ) from exc
             raise
 
     def _set_horizon(self, cfg: Any, steps: int) -> None:

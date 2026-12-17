@@ -58,7 +58,10 @@ class OpenRequest(BaseModel):
         default=None,
         gt=0,
         le=4096,
-        description="Longest image edge in pixels. Use native_image_size for the original resolution.",
+        description=(
+            "Requested long edge in pixels. Some simulators treat 1024 as native. "
+            "Use native_image_size to preserve the original resolution."
+        ),
     )
     native_image_size: bool = False
     max_actions_per_call: PositiveInt | None = None

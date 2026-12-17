@@ -66,7 +66,7 @@ the wrist camera without moving the arm.
 Generate Replies in Your Trainer
 --------------------------------
 
-Install the session client.
+Install the session client in your trainer’s Python environment.
 
 .. code-block:: bash
 
@@ -118,7 +118,7 @@ identifies a protocol error for that turn.
 Let RPent Call the Model
 ------------------------
 
-Install both the session client and the planner.
+Install the session client and planner in the Python environment that will run the agent.
 
 .. code-block:: bash
 
@@ -254,7 +254,7 @@ conditions for both paths. The tests simulate the model and environment.
 
 .. code-block:: bash
 
-   python -m pytest -q tests/unit_tests/rpent/r1
+   python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
 
 Choose Vision Tools for an Environment Adapter
 ----------------------------------------------

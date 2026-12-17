@@ -286,8 +286,9 @@ task index and ``seed`` to the initial state index. Both indices start at zero.
 
 Use ``execute_actions`` to move the arm or open and close the gripper.
 Each call accepts up to four actions by default.
+If you use ``EpisodeClient.execute``, parse ``receipt["text"]`` as JSON.
 Check ``executed_count`` and ``stop_reason`` before sending another batch.
-LIBERO determines task success.
+Use ``receipt["success"]`` for LIBERO's verdict, even if all actions ran.
 
 .. _libero-exploration:
 

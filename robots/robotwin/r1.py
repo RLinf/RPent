@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from importlib.util import find_spec
+from importlib import import_module
 from pathlib import Path
 from typing import Any, Literal
 
@@ -172,7 +172,12 @@ class RoboTwinPrimitives(RecordedPerception):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self.frame = RobotwinFrame.from_calibration(self.env.coordinate_calibration())
+        try:
+            self.frame = RobotwinFrame.from_calibration(
+                self.env.coordinate_calibration()
+            )
+        except (ValueError, KeyError) as exc:
+            raise RuntimeError(f"RoboTwin calibration failed: {exc}") from exc
         self.coordinates = self.frame.coordinates
 
     @property
@@ -383,8 +388,15 @@ def open_episode(
     if not assets:
         raise ValueError("Set ROBOTWIN_ASSETS_PATH on the simulator host")
     assets = os.path.expanduser(assets)
-    # Resolve the same module as RoboTwin before replacing the warm scene.
-    if find_spec(f"robotwin.envs.{name}") is None:
+    # RoboTwin instantiates the class with the same name as the task module.
+    module = f"robotwin.envs.{name}"
+    try:
+        task_type = getattr(import_module(module), name, None)
+    except ModuleNotFoundError as exc:
+        if exc.name != module:
+            raise
+        task_type = None
+    if not isinstance(task_type, type):
         raise ValueError(f"Unknown RoboTwin task {name!r}")
     identity = {
         "task_name": name,
