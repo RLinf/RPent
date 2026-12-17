@@ -40,7 +40,7 @@ from components.tools.r1.toolkit import R1Toolkit, bind_episode
 from robots.robodojo.env_client import RoboDojoEnvClient
 from robots.robodojo.primitives import RoboDojoPrimitives as NativePrimitives
 from rpent.components.env.isaac import require_isaac_eula
-from rpent.r1.scene import SceneCache, check_step_limit, scene_calibration
+from rpent.r1.scene import SceneCache, check_step_limit
 from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
 
@@ -63,8 +63,7 @@ class RoboDojoPrimitives(RecordedPerception):
         )
         self.calibration = calibration
         self._jaw_reader = jaw_reader
-        with scene_calibration("RoboDojo"):
-            self.coordinates = Coordinates.from_control(self.calibration)
+        self.coordinates = Coordinates.from_control(self.calibration)
         self._last_robot_state: dict[str, Any] | None = None
         self._cached_status: dict[str, Any] | None = None
 

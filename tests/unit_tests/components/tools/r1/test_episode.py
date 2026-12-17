@@ -134,6 +134,12 @@ def kit():
         episode.close()
 
 
+def test_missing_robot_state_is_a_simulator_failure(monkeypatch):
+    monkeypatch.setattr(Arm, "robot_state", Mock(side_effect=KeyError("tools")))
+    with pytest.raises(RuntimeError, match="tools"):
+        _make_kit()
+
+
 def test_bind_episode_drops_only_uncertain_scenes(tmp_path):
     instructions = tmp_path / "instructions.md"
     instructions.write_text("Pick up the cup.")

@@ -45,7 +45,6 @@ from rpent.r1.scene import (
     SceneCache,
     check_step_limit,
     resolve_render_quality,
-    scene_calibration,
 )
 from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
@@ -80,13 +79,12 @@ class RoboLabPrimitives(CartesianServoMixin, RecordedPerception):
             segment_min_score=self._config.segment_min_score,
             **kwargs,
         )
-        with scene_calibration("RoboLab"):
-            calibration = self.env.coordinate_calibration()
-            self.coordinates = Coordinates.from_control(calibration)
-            self.tool_rotation = grasp_axes(
-                calibration["left_to_right_in_flange"],
-                calibration["flange_to_tcp_in_flange"],
-            )
+        calibration = self.env.coordinate_calibration()
+        self.coordinates = Coordinates.from_control(calibration)
+        self.tool_rotation = grasp_axes(
+            calibration["left_to_right_in_flange"],
+            calibration["flange_to_tcp_in_flange"],
+        )
         self._progress_score: float = 0.0
         self._accept_motion(self.env.get_motion_state())
         self._opening_target = float(self._motion["opening"] >= 0.5)

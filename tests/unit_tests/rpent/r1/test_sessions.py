@@ -273,6 +273,17 @@ def test_open_failure_and_client_exit_reclaim_capacity():
     asyncio.run(run())
 
 
+def test_bad_first_frame_releases_the_episode():
+    kit = Episode()
+    kit.initial_observation = Mock(side_effect=KeyError("depth_near"))
+    svc = EpisodeService("arm", kit.open, timeout_s=10, options={})
+    with pytest.raises(KeyError, match="depth_near"):
+        svc.open(OpenRequest(task={}), False, "bad")
+    assert kit.closed == 1
+    assert svc.health()["active_sessions"] == 0
+    svc.close()
+
+
 def test_idle_expiry_does_not_close_next_session(monkeypatch):
     kit = Episode()
     svc = EpisodeService("arm", kit.open, timeout_s=10, options={})

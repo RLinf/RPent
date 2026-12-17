@@ -178,6 +178,18 @@ def test_invalid_budget_fails_before_opening_the_kitchen(monkeypatch):
         pytest.fail("invalid budget accepted")
 
 
+def test_bad_native_controller_closes_the_kitchen(monkeypatch):
+    kitchen = Kitchen(camera_h=4, camera_w=6)
+    kitchen.env.control_freq = 0
+    monkeypatch.setattr(r1, "RoboCasaEnvFacade", lambda *a, **kw: kitchen)
+    with (
+        pytest.raises(RuntimeError, match="control frequency"),
+        r1.open_episode({"task_name": "PickPlace", "seed": 8}),
+    ):
+        pytest.fail("invalid controller reached the agent")
+    assert kitchen.closed
+
+
 @pytest.fixture
 def mobile(monkeypatch):
     kitchen = Kitchen(camera_h=4, camera_w=6)

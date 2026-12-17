@@ -31,7 +31,7 @@ from components.tools.r1.actions import ActionBatch, GripperAction, Vector3
 from components.tools.r1.geometry import Coordinates, grasp_axes
 from components.tools.r1.perception import RecordedPerception
 from components.tools.r1.toolkit import R1Toolkit, bind_episode
-from rpent.r1.scene import SceneCache, resolve_render_quality, scene_calibration
+from rpent.r1.scene import SceneCache, resolve_render_quality
 from rpent.tools import ToolResult, tool
 
 
@@ -95,12 +95,11 @@ class MetaWorldPrimitives(RecordedPerception):
             else int(getattr(env, "max_episode_steps", 10000))
         )
         super().__init__(max_episode_steps=resolved, **kwargs)
-        with scene_calibration("MetaWorld"):
-            control = self.env.calibration()
-            self.coordinates = Coordinates.from_control(control)
-            self.tool_rotation = grasp_axes(
-                control["jaw_slide_axes_site"][0], control["wrist_to_site_in_site"]
-            )
+        control = self.env.calibration()
+        self.coordinates = Coordinates.from_control(control)
+        self.tool_rotation = grasp_axes(
+            control["jaw_slide_axes_site"][0], control["wrist_to_site_in_site"]
+        )
 
     def native_success(self):
         return self._success
