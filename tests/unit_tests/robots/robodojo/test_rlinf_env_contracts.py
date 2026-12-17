@@ -17,6 +17,7 @@
 import sys
 from copy import deepcopy
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -34,6 +35,68 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture
+
+
+def test_r1_jaw_width_tracks_moving_links_after_calibration(tmp_path, monkeypatch):
+    from itertools import product
+
+    from robots.robodojo import r1_env
+
+    urdf = tmp_path / "arm.urdf"
+    urdf.write_text(
+        '<robot><joint name="a" type="prismatic"><child link="f1"/></joint>'
+        '<joint name="b" type="prismatic"><child link="f2"/></joint></robot>'
+    )
+    arms = ("left", "right")
+    roots = [SimpleNamespace(GetPath=lambda arm=arm: "/env/0/" + arm) for arm in arms]
+    stage = SimpleNamespace(Traverse=lambda: roots)
+    context = SimpleNamespace(get_stage=lambda: stage)
+    monkeypatch.setitem(
+        sys.modules,
+        "omni",
+        SimpleNamespace(usd=SimpleNamespace(get_context=lambda: context)),
+    )
+    monkeypatch.setitem(sys.modules, "omni.usd", sys.modules["omni"].usd)
+    vertices = np.array(list(product((-0.01, 0.01), repeat=3)))
+    monkeypatch.setattr(r1_env, "_vertices_in_link", lambda *_: vertices)
+    monkeypatch.setattr(
+        r1_env, "_support_surface", lambda *a, **kw: ("table", np.zeros(3))
+    )
+
+    half_gap = 0.03
+
+    def pose(robot, link, ids, *, is_relative):
+        assert not is_relative and ids == [0]
+        if link == "base":
+            return [[0, 0.2 if robot.arm_name == "left" else -0.2, 0, 1, 0, 0, 0]]
+        return [[0, half_gap if link == "f1" else -half_gap, 0.1, 1, 0, 0, 0]]
+
+    manager = SimpleNamespace(
+        robot_list=[
+            SimpleNamespace(
+                type="target",
+                arm_name=arm,
+                base_link="base",
+                ee_link_name="tcp",
+                urdf_path=urdf,
+                gripper_joints_name=["a", "b"],
+            )
+            for arm in arms
+        ],
+        robot_key=[
+            SimpleNamespace(cfg=SimpleNamespace(prim_path=root.GetPath()))
+            for root in roots
+        ],
+        scene=SimpleNamespace(env_prim_paths=["/env/0"]),
+        get_real_endpose=lambda *a, **kw: [[0, 0, 0, 1, 0, 0, 0]],
+        get_link_pose=pose,
+    )
+    env = SimpleNamespace(robot_manager=manager, scene_manager=None)
+    tools = r1_env.calibrate(env)["tools"]
+    np.testing.assert_allclose(tools["left"]["offset_in_native_m"], [0, 0, 0.1])
+    assert r1_env.measure_jaws(env, tools) == pytest.approx({"left": 40, "right": 40})
+    half_gap = 0.015
+    assert r1_env.measure_jaws(env, tools) == pytest.approx({"left": 10, "right": 10})
 
 
 def test_server_arguments_reach_runtime_config():
@@ -85,7 +148,11 @@ def _install_fake_bridge(monkeypatch, *, fail_on: str | None = None):
         def __init__(self) -> None:
             self.config: dict[str, object] = {}
 
-        def init_eval(self) -> None:
+        def init_eval(self, completed_layout_ids=()) -> None:
+            self.seed_list = [
+                i for i in range(24) if i not in (completed_layout_ids or ())
+            ]
+            self.seed_info = {i: f"layout_{i}" for i in self.seed_list}
             events.append(("init_eval", dict(self.config)))
             if fail_on == "init_eval":
                 raise RuntimeError("init_eval boom")
@@ -97,7 +164,11 @@ def _install_fake_bridge(monkeypatch, *, fail_on: str | None = None):
             self.env_seeds = env_seeds
             self.seed_manager = FakeSeedManager()
             self.envs = [
-                SimpleNamespace(env=SimpleNamespace(seed_manager=self.seed_manager))
+                SimpleNamespace(
+                    env=SimpleNamespace(
+                        seed_manager=self.seed_manager, take_action_cnt=[0]
+                    )
+                )
             ]
             self.closed_calls: list[bool] = []
             events.append(("init", dict(task_config), n_envs, list(env_seeds)))
@@ -131,10 +202,57 @@ def _install_fake_bridge(monkeypatch, *, fail_on: str | None = None):
     return events, instances
 
 
+def test_r1_random_resets_exclude_evaluation_layouts_only_for_training(
+    agent_module, monkeypatch
+):
+    _install_fake_bridge(monkeypatch)
+    seeds = []
+    monkeypatch.setitem(
+        sys.modules, "env.seeding", SimpleNamespace(seed_everywhere=seeds.append)
+    )
+    args = env_server.build_parser().parse_args(
+        [
+            "--task",
+            "fill_pen_holder",
+            "--random",
+        ]
+    )
+    env = agent_module.RoboDojoAgentEnv(
+        env_server.build_config(args),
+        meta={
+            "mode": "r1",
+            "random": True,
+            "task": args.task,
+            "layout": 0,
+            "seed": 10000,
+        },
+    )
+    try:
+        manager = env.env.seed_manager
+        assert manager.config["seed"] == 1
+        assert manager.seed_list == [0, 1, 2, 3]
+        assert list(manager.seed_info.values()) == [
+            f"layout_{i}" for i in range(20, 24)
+        ]
+        env.select_trial(2, 2)
+        assert manager.config["seed"] == 2
+        assert manager.seed_info[0] == "layout_0" and len(manager.seed_list) == 24
+        assert seeds == [10000, 2]
+    finally:
+        env.close()
+
+
 def test_agent_env_init_wires_vector_env_and_seed_manager(agent_module, monkeypatch):
     events, instances = _install_fake_bridge(monkeypatch)
     args = env_server.build_parser().parse_args(
-        ["--task", "fill_pen_holder", "--layout", "8", "--seed", "3"]
+        [
+            "--task",
+            "fill_pen_holder",
+            "--layout",
+            "8",
+            "--seed",
+            "3",
+        ]
     )
     cfg = env_server.build_config(args)
 
@@ -174,6 +292,96 @@ def test_agent_env_init_closes_on_setup_failure(agent_module, monkeypatch, fail_
     assert len(instances) == 1
     assert instances[0].closed_calls == [True]
     assert events[-1] == ("close", True)
+
+
+def test_r1_reuses_isaac_for_seed_changes_and_stops_on_task_change(
+    agent_module, monkeypatch, fake_env, tmp_path
+):
+    from robots.robodojo import r1, r1_env, robot_spec
+    from rpent.r1.scene import SceneCache
+    from rpent.utils.rpc import LocalRpcClient
+
+    events, scenes = _install_fake_bridge(monkeypatch)
+    launches = []
+    tools = {
+        arm: {"offset_in_native_m": [0, 0, 0], "rotation_to_native": np.eye(3)}
+        for arm in ("left", "right")
+    }
+    frame = {
+        "base_xyz": [0, 0, 0],
+        "base_rotation": np.eye(3),
+        "table_top_xyz": [0, 0, 0],
+    }
+    monkeypatch.setattr(r1, "require_isaac_eula", lambda: None)
+    monkeypatch.delenv("ROBODOJO_SOURCE_ROOT", raising=False)
+    sys.modules["robodojo_runtime"].source_root = lambda: tmp_path
+    config = tmp_path / "task" / "RoboDojo" / "config"
+    config.mkdir(parents=True)
+    for name in ("bottles", "pens"):
+        (config / f"{name}.yml").touch()
+    monkeypatch.setattr(
+        r1_env,
+        "calibrate",
+        lambda env: {"coordinate_calibration": frame, "tools": tools},
+    )
+    monkeypatch.setattr(r1_env, "measure_jaws", lambda env, tools: {"left": 30.0})
+
+    def start(args, directory):
+        launches.append(directory)
+        env = env_server.make_env(args)
+        observed = fake_env()
+        env.get_native_obs = observed.get_obs
+        env.get_motion_state = observed.get_motion_state
+        env.get_status = observed.get_status
+        env.get_task_language = observed.get_task_language
+        rpc = LocalRpcClient(r1_env.EpisodeFacade(env))
+        return SimpleNamespace(stop=env.close, poll=lambda: None), rpc
+
+    monkeypatch.setattr(robot_spec, "_spawn_env_server", start)
+    cache = SceneCache()
+    for name, layout, seed in [("bottles", 2, 1), ("bottles", 7, 0), ("pens", 0, 2)]:
+        with r1.open_episode(
+            {"task_name": name, "layout": layout, "seed": seed}, cache=cache
+        ) as kit:
+            assert kit.init_state_id == layout
+            assert kit._primitives.jaw_mm() == {"left": 30.0}
+        if seed == 1:
+            with (
+                pytest.raises(ValueError, match="unknown RoboDojo task"),
+                r1.open_episode({"task_name": "missing"}, cache=cache),
+            ):
+                pytest.fail("an invalid task must not replace the active scene")
+        assert launches[-1].is_dir()
+    assert len(scenes) == 2
+    assert [e[1]["seed"] for e in events if e[0] == "init_eval"] == [1, 0, 2]
+    assert [e[2] for e in events if e[0] == "reset"] == [[2], [7], [0]]
+    assert [s.closed_calls for s in scenes] == [[True], []]
+    cache.close()
+    assert scenes[1].closed_calls == [True]
+    assert all(not directory.exists() for directory in launches)
+
+
+def test_r1_releases_failed_isaac_startup(monkeypatch, caplog):
+    from robots.robodojo import robot_spec
+
+    daemon, rpc = Mock(), Mock()
+    daemon.poll.return_value = 1
+
+    def start(args, directory):
+        daemon.log_path = directory / "robodojo_env_server.log"
+        daemon.log_path.write_bytes(
+            b"old output" + b"." * 8192 + b"failed to load scene"
+        )
+        return daemon, rpc
+
+    monkeypatch.setattr(robot_spec, "_spawn_env_server", start)
+    with pytest.raises(RuntimeError, match="exited") as caught:
+        robot_spec.EpisodeScene(env_server.build_parser().parse_args([]))
+    assert "failed to load scene" in caplog.text and "old output" not in caplog.text
+    assert "failed to load scene" not in str(caught.value)
+    assert not daemon.log_path.exists()
+    daemon.stop.assert_called_once()
+    rpc.close.assert_called_once()
 
 
 def test_policy_vectors_map_to_native_keys(agent_module):

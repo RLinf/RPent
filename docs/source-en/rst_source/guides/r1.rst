@@ -1,0 +1,111 @@
+.. _r1-episodes:
+
+Start an R1 Simulator Service
+=============================
+
+Use ``rpent-r1 serve`` to run one simulator for online reinforcement learning.
+If you already have a service URL, see :doc:`../development/r1_sessions`.
+
+Start LIBERO-PRO
+----------------
+
+On a Linux host with an NVIDIA GPU and driver, follow the :doc:`installation guide <../get_started/installation>`
+to set up uv and check out RPent. From the repository root, install the simulator,
+download the scene assets and start the service in the foreground. The installer
+selects a compatible Python version (3.10–3.12). You can start LIBERO-PRO
+and read camera images without a VLA model or a SAM3 service.
+
+.. code-block:: bash
+
+   ./rpent-install.sh install robot-libero --venv .venv-libero
+   source .venv-libero/bin/activate
+   liberopro-download-assets --skip-existing
+   LIBERO_TYPE=pro rpent-r1 serve --robot libero --port 8100
+
+In a second terminal, check the service.
+
+.. code-block:: bash
+
+   curl -fsS http://127.0.0.1:8100/health
+
+Check that ``environment`` is ``libero``. The service can accept a task when
+``healthy`` is ``true`` and ``active_sessions`` is ``0``. It loads the scene on
+the first task. Try the :ref:`wrist camera example <r1-libero-check>`
+to verify that you can read images.
+
+Each service handles one session at a time. If you get HTTP 429, wait for
+the current session to close or select another idle service. Restart the service
+if ``healthy`` is ``false``.
+
+The default address accepts local connections only. For remote access,
+session timeouts, render quality and SAM3 segmentation, see :ref:`r1-service-options`.
+
+Choose a Simulator and Task
+---------------------------
+
+Follow the simulator page to prepare its assets. Start the service in that
+simulator's Python environment with the corresponding ``--robot`` value.
+Your trainer supplies ``task`` when it opens a session.
+
+To switch LIBERO versions, set ``LIBERO_TYPE`` as described in
+:ref:`the LIBERO setup instructions <libero-r1>` and restart the service.
+
+RoboDojo and RoboLab require Isaac Sim. After reading and accepting the
+NVIDIA Omniverse license agreement, set ``OMNI_KIT_ACCEPT_EULA=Y`` on the service host.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 18 62
+
+   * - Simulator
+     - ``--robot``
+     - Example ``task``
+   * - :doc:`../simulators/libero`
+     - ``libero``
+     - ``{"suite": "libero_goal", "task": 0, "seed": 1}``
+   * - :doc:`../simulators/metaworld`
+     - ``metaworld``
+     - ``{"task_name": "reach-v3", "seed": 0}``
+   * - :doc:`../simulators/robocasa`
+     - ``robocasa``
+     - ``{"task_name": "OpenDrawer", "seed": 1}``
+   * - :doc:`../simulators/robotwin`
+     - ``robotwin``
+     - ``{"task_name": "beat_block_hammer", "task_config": "demo_randomized", "seed": 100000}``
+   * - :doc:`../simulators/robodojo`
+     - ``robodojo``
+     - ``{"task_name": "put_bottles_into_dustbin", "layout": 0, "seed": 0}``
+   * - :doc:`../simulators/robolab`
+     - ``robolab``
+     - ``{"task_name": "BananaInBowlTask", "seed": 0}``
+
+.. dropdown:: Reproduce a MetaWorld evaluation scene
+
+   Pass the dataset's ``mt1_seed`` to select a set of 50 initial states.
+   The default is 0. Set ``seed`` to an index from 0 through 49 to choose a state.
+   If the dataset uses ``task_index`` for this index, omit ``seed``.
+   When both are present, ``seed`` takes precedence.
+
+.. dropdown:: Choose the RoboLab shoulder camera
+
+   Set ``shoulder_camera`` in ``task`` to ``over_shoulder_left_camera`` (default),
+   ``over_shoulder_right_camera`` or ``random``. With ``random``, the same task
+   and seed select the same side.
+
+   RoboLab returns 640 × 360 pixels by default. Trainers can
+   :ref:`change the image size <r1-image-options>` when opening a session.
+
+.. dropdown:: Simulate depth errors during training
+
+   All six simulators listed above support this option for cameras with depth.
+   Set ``RPENT_SIM2REAL_CONFIG=stage3`` before starting the service.
+   To group samples from the same task and initial state, pass
+   :ref:`the same group seed <r1-image-options>` for each sample.
+
+   Changing only MetaWorld's ``mt1_seed`` or ``task_index``, or RoboTwin's
+   ``task_config``, keeps the same camera perturbation. To sample independently,
+   pass a different ``sim2real_group_seed`` for each group.
+
+   About half the groups keep the original observations. In the other groups,
+   each camera has a fixed position offset and the wrist camera ignores depth
+   values below 12 cm. RGB images stay unchanged.

@@ -112,7 +112,10 @@ class RoboDojoPrimitives:
             result["success"] = status["success"]
         return result
 
-    def _execute(self, updates: list[dict], *, policy_actions: bool = False) -> dict:
+    def execute_updates(
+        self, updates: list[dict], *, policy_actions: bool = False
+    ) -> dict:
+        """Execute joint updates in order and return the last confirmed state."""
         if self._closed:
             raise RuntimeError("Execution was released")
         executed = 0
@@ -216,7 +219,7 @@ class RoboDojoPrimitives:
     ) -> dict:
         if type(chunks) is not int or chunks < 1:
             raise ValueError("chunks must be a positive integer")
-        result = self._execute([])
+        result = self.execute_updates([])
         executed = completed_chunks = 0
         for _ in range(chunks):
             if result["stop_reason"] != "completed":
@@ -232,7 +235,7 @@ class RoboDojoPrimitives:
                 with prediction:
                     actions = infer()
                     try:
-                        result = self._execute(actions, policy_actions=True)
+                        result = self.execute_updates(actions, policy_actions=True)
                     except Exception as exc:
                         result.update(
                             success=False, stop_reason="runtime_failure", error=str(exc)
@@ -392,7 +395,7 @@ class RoboDojoPrimitives:
             )
 
         def execute_path(waypoints: np.ndarray) -> tuple[ToolResult, bool]:
-            data = self._execute(
+            data = self.execute_updates(
                 [
                     {"arm": arm, "arm_qpos": q.tolist(), "gripper": gripper}
                     for q in waypoints
@@ -461,7 +464,9 @@ class RoboDojoPrimitives:
         # never the user's input; keep the actual value in feedback.
         current = float(np.clip(measured, 0, 1))
         values = np.linspace(current, val, steps + 1)[1:]
-        result = self._execute([{"arm": arm, "gripper": float(v)} for v in values])
+        result = self.execute_updates(
+            [{"arm": arm, "gripper": float(v)} for v in values]
+        )
         try:
             result[result_key] = self.env.get_motion_state()[key]
         except Exception as exc:

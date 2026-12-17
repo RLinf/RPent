@@ -33,6 +33,7 @@ from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import write_json_atomic
 from rpent.memory import MemoryManager
+from rpent.r1 import episode_provider
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import try_spawn_server, try_wait_server
@@ -269,6 +270,7 @@ def _resolve_dashboard(args) -> DashboardSpec:
 def get_robot_spec() -> RobotSpec:
     """Describe the MetaWorld CLI and its env and optional WAM Dashboard runtime."""
     return RobotSpec(
+        open_episode=episode_provider(__package__),
         name="metaworld",
         prompts=PromptBundle(
             system=system_prompt,

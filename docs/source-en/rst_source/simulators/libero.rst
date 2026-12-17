@@ -143,7 +143,9 @@ then point at it via ``PI05_CHECKPOINT_PATH``:
 SAM3 Configuration
 ------------------
 
-SAM 3.0 segmentation is enabled for every LIBERO run. Download ``sam3.pt``
+The standard ``rpent --robot libero`` workflow enables SAM 3.0 by default.
+The R1 :ref:`wrist camera example <r1-libero-check>` runs without segmentation.
+For the standard workflow, download ``sam3.pt``
 from `Hugging Face: facebook/sam3 <https://huggingface.co/facebook/sam3>`_
 or `ModelScope: facebook/sam3 <https://modelscope.cn/models/facebook/sam3>`_,
 then point at it via ``SAM3_CHECKPOINT_PATH``:
@@ -268,6 +270,25 @@ of the tool results, and session cleanup. During a run, use
 Open ``episode.mp4``, ``transcript_*.json``, or ``run.log`` in the output
 directory to review a run. For step observations, see :ref:`run-output-files`.
 Follow a run live in the terminal or :doc:`../guides/dashboard`.
+
+.. _libero-r1:
+
+Use LIBERO for R1 Training
+--------------------------
+
+:doc:`Start the simulator service <../guides/r1>` and run the
+:ref:`wrist camera example <r1-libero-check>`. Set ``LIBERO_TYPE`` to
+``standard``, ``pro`` or ``plus`` at startup. Use the separate
+``robot-libero_plus`` environment for ``plus``.
+
+In the task dictionary, ``suite`` selects the benchmark suite. Set ``task`` to the
+task index and ``seed`` to the initial state index. Both indices start at zero.
+
+Use ``execute_actions`` to move the arm or open and close the gripper.
+Each call accepts up to four actions by default.
+Before sending another batch, check how many actions ran and why the batch
+stopped. LIBERO decides whether the task succeeded, even when every action ran.
+See :doc:`../development/r1_sessions` for the Python example.
 
 .. _libero-exploration:
 

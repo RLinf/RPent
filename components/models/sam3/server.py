@@ -66,7 +66,7 @@ class Sam3Result:
 def _encode_mask_png(mask: np.ndarray) -> str:
     image = Image.fromarray(np.asarray(mask, dtype=np.uint8) * 255, mode="L")
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG", optimize=True)
+    image.save(buffer, format="PNG", compress_level=1)
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
@@ -121,7 +121,36 @@ class Sam3Facade(RpcFacade):
 
     def _register_rpc(self) -> None:
         self._rpc["sam3.segment"] = self.segment
-        self._readonly_methods.add("sam3.segment")
+        self._rpc["sam3.segment_texts"] = self.segment_texts
+        self._readonly_methods.update({"sam3.segment", "sam3.segment_texts"})
+
+    def segment_texts(
+        self, image_base64: str, prompts: list[str], *, min_score: float = 0.2
+    ) -> list[dict[str, Any]]:
+        """Return the highest-scoring nonempty mask per prompt on one frame."""
+        if (
+            not isinstance(prompts, list)
+            or not 1 <= len(prompts) <= 8
+            or any(
+                not isinstance(p, str) or not p.strip() or len(p) > 120 for p in prompts
+            )
+        ):
+            raise ValueError(
+                "Expected 1 to 8 nonempty prompts of at most 120 characters"
+            )
+        if not 0 <= float(min_score) <= 1:
+            raise ValueError("min_score must be between 0 and 1")
+        image = base64.b64decode(image_base64, validate=True)
+        if not image:
+            raise ValueError("image_base64 is empty")
+        with self._lock:
+            state = self._state_for_image(image)
+            return [
+                self._segment_text(
+                    state, p.strip(), float(min_score), skip_empty=True
+                ).to_dict()
+                for p in prompts
+            ]
 
     def _segment_bytes(
         self,
@@ -172,6 +201,8 @@ class Sam3Facade(RpcFacade):
         state: dict[str, Any],
         prompt: str,
         min_score: float,
+        *,
+        skip_empty: bool = False,
     ) -> Sam3Result:
         with self._inference_context():
             output = self._processor.set_text_prompt(prompt=prompt, state=state)
@@ -180,6 +211,7 @@ class Sam3Facade(RpcFacade):
             scores=output.get("scores"),
             boxes=output.get("boxes"),
             min_score=min_score,
+            skip_empty=skip_empty,
         )
 
     def _segment_point(
@@ -214,6 +246,7 @@ class Sam3Facade(RpcFacade):
         scores: Any,
         boxes: Any,
         min_score: float,
+        skip_empty: bool = False,
     ) -> Sam3Result:
         if masks is None or scores is None:
             return Sam3Result(found=False, reason="SAM3 returned no candidate")
@@ -239,6 +272,11 @@ class Sam3Facade(RpcFacade):
                 f"masks={masks_array.shape}, scores={scores_array.shape}"
             )
 
+        if skip_empty:
+            valid = (masks_array > 0).any(axis=(1, 2))
+            if not valid.any():
+                return Sam3Result(found=False, reason="SAM3 returned no nonempty mask")
+            scores_array = np.where(valid, scores_array, -np.inf)
         index = int(np.argmax(scores_array))
         score = float(scores_array[index])
         box: list[float] | None = None

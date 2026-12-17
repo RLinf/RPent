@@ -1,0 +1,251 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Cartesian motion and gripper control shared by the R1 simulators."""
+
+from __future__ import annotations
+
+import itertools
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from components.tools.r1 import geometry
+from rpent.tools import ToolResult
+
+
+@dataclass(frozen=True)
+class ControlConfig:
+    """Backend servo limits; planners never set these."""
+
+    position_step_m: float = 0.03
+    rotation_step_rad: float = 0.12
+    position_tolerance_m: float = 0.004
+    rotation_tolerance_rad: float = 0.02
+    settle_speed_m: float = 0.001
+    settle_speed_rad: float = 0.005
+    max_motion_steps: int = 300
+    stall_steps: int = 15
+    stall_progress_m: float = 0.002
+    stall_progress_rad: float = 0.01
+    opening_tolerance: float = 0.08
+    max_gripper_steps: int = 40
+    settle_steps: int = 3
+    settle_opening: float = 0.01
+    segment_min_score: float = 0.2
+
+
+@dataclass(frozen=True)
+class Measurement:
+    """Measured end-effector pose and optional normalized gripper opening."""
+
+    xyz: np.ndarray
+    rotation: np.ndarray
+    opening: float | None
+
+    def state(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "pose": {
+                "xyz": [round(float(value), 4) for value in self.xyz],
+                "orientation_rpy": geometry.rpy_of(self.rotation),
+            }
+        }
+        if self.opening is not None:
+            out["opening"] = round(self.opening, 3)
+        return out
+
+
+def _clip_norm(vector: np.ndarray, limit: float) -> np.ndarray:
+    norm = float(np.linalg.norm(vector))
+    return vector if norm <= limit else vector * (limit / norm)
+
+
+def _stalled(
+    errors: deque[tuple[float, float]],
+    config: ControlConfig,
+) -> bool:
+    if len(errors) <= config.stall_steps:
+        return False
+    old_d, old_a = errors[-1 - config.stall_steps]
+    d, a = errors[-1]
+    return old_d - d < config.stall_progress_m and old_a - a < config.stall_progress_rad
+
+
+class CartesianServoMixin:
+    """Close the servo loop using the arm's native measurements and controls."""
+
+    _config: ControlConfig
+    coordinates: geometry.Coordinates
+    tool_rotation: np.ndarray
+
+    if TYPE_CHECKING:
+
+        @property
+        def ended(self) -> bool: ...
+        def _ended_reason(self) -> str: ...
+        def _measure_native(self) -> Measurement: ...
+        def _pose_action(
+            self, current: Measurement, xyz: np.ndarray, rotation: np.ndarray
+        ) -> tuple[np.ndarray, float, float]: ...
+        def _step(self, action: np.ndarray) -> None: ...
+
+    def measure(self) -> Measurement:
+        native = self._measure_native()
+        return Measurement(
+            self.coordinates.points(native.xyz),
+            self.coordinates.orientation(native.rotation @ self.tool_rotation),
+            native.opening,
+        )
+
+    def _bounded_pose_step(
+        self, current: Measurement, xyz: np.ndarray, rotation: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, float, float]:
+        """Clip world-frame increments, keeping the true errors for convergence."""
+        position = xyz - current.xyz
+        angle = Rotation.from_matrix(rotation @ current.rotation.T).as_rotvec()
+        return (
+            _clip_norm(position, self._config.position_step_m),
+            _clip_norm(angle, self._config.rotation_step_rad),
+            float(np.linalg.norm(position)),
+            float(np.linalg.norm(angle)),
+        )
+
+    def _run_world_pose_servo(
+        self,
+        target: np.ndarray,
+        goal: np.ndarray,
+        *,
+        check_ended_first: bool = False,
+    ) -> ToolResult:
+        """Servo native end-effector toward world ``(target, goal)`` pose."""
+        config = self._config
+        errors: deque[tuple[float, float]] = deque(maxlen=config.stall_steps + 1)
+        reason: str | None = None
+        previous = self._measure_native()
+        for steps in itertools.count():
+            current = self._measure_native()
+            action, distance, angle = self._pose_action(current, target, goal)
+            errors.append((distance, angle))
+            settled = (
+                np.linalg.norm(current.xyz - previous.xyz) < config.settle_speed_m
+                and Rotation.from_matrix(
+                    current.rotation @ previous.rotation.T
+                ).magnitude()
+                < config.settle_speed_rad
+            )
+            previous = current
+            within = (
+                distance < config.position_tolerance_m
+                and angle < config.rotation_tolerance_rad
+            )
+            stalled = _stalled(errors, config)
+            reached = within and (
+                settled or stalled or steps >= config.max_motion_steps
+            )
+            if reached and not check_ended_first:
+                break
+            if self.ended:
+                reason = self._ended_reason()
+            elif reached:
+                break
+            elif steps >= config.max_motion_steps:
+                reason = "max_steps"
+            elif stalled:
+                reason = "stalled"
+            if reason is not None:
+                break
+            self._step(action)
+        return ToolResult(
+            data={
+                "status": "reached" if reason is None else "partial",
+                **({} if reason is None else {"reason": reason}),
+                "env_steps": steps,
+                "position_error_m": round(distance, 4),
+                "rotation_error_rad": round(angle, 3),
+            }
+        )
+
+    def move_to(
+        self,
+        xyz: list[float] | None = None,
+        orientation_rpy: list[float] | None = None,
+    ) -> ToolResult:
+        """Standard ``move_to`` for adapters where ``_measure_native().xyz`` is the TCP."""
+        if self.ended:
+            return ToolResult(data={"error": "episode_ended"})
+        if xyz is None and orientation_rpy is None:
+            return ToolResult(data={"error": "Supply xyz, orientation_rpy, or both."})
+        start = self.measure()
+        target = self.coordinates.world_position(
+            start.xyz if xyz is None else np.asarray(xyz, dtype=np.float64)
+        )
+        rotation = (
+            start.rotation
+            if orientation_rpy is None
+            else Rotation.from_euler("xyz", orientation_rpy).as_matrix()
+        )
+        goal = self.coordinates.world_orientation(rotation) @ self.tool_rotation.T
+        return self._run_world_pose_servo(target, goal)
+
+    def _run_set_gripper(
+        self,
+        opening: float,
+        *,
+        apply_gripper: Callable[[np.ndarray, float, float, bool], None] | None = None,
+    ) -> ToolResult:
+        """Continuous check-first gripper servo loop holding the current TCP pose."""
+        if self.ended:
+            return ToolResult(data={"error": "episode_ended"})
+        config = self._config
+        hold = self._measure_native()
+        hold_xyz = hold.xyz.copy()
+        previous = float(hold.opening)
+        still = 0
+        reason: str | None = None
+        for steps in itertools.count():
+            current = self._measure_native()
+            cur_open = float(current.opening)
+            error = opening - cur_open
+            if steps > 0:
+                still = (
+                    still + 1 if abs(cur_open - previous) < config.settle_opening else 0
+                )
+            previous = cur_open
+            settled = still >= config.settle_steps
+            within = abs(error) <= config.opening_tolerance
+            if within and settled:
+                break
+            if self.ended:
+                reason = self._ended_reason()
+            elif steps >= config.max_gripper_steps:
+                reason = "max_steps"
+            elif settled and error < 0:
+                reason = "blocked"
+            if reason is not None:
+                break
+            action, _, _ = self._pose_action(current, hold_xyz, hold.rotation)
+            if apply_gripper is not None:
+                apply_gripper(action, opening, error, within)
+            self._step(action)
+        data: dict[str, Any] = {
+            "status": "reached" if reason is None else "partial",
+            **({} if reason is None else {"reason": reason}),
+            "env_steps": steps,
+            "opening_error": round(error, 3),
+        }
+        return ToolResult(data=data)

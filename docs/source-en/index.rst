@@ -113,6 +113,7 @@ Why RPent
    Flash Mode <rst_source/guides/flash>
    Code as Policy <rst_source/guides/code_as_policy>
    Trajectory Collection and Data Flywheel <rst_source/guides/flywheel>
+   Start an R1 Simulator Service <rst_source/guides/r1>
    Remote Services and Parallel Runs <rst_source/guides/advanced_deployment>
 
 .. toctree::
@@ -163,6 +164,7 @@ Why RPent
    Architecture and Execution <rst_source/development/architecture>
    Core Interfaces <rst_source/development/interfaces>
    Memory Design <rst_source/development/memory>
+   Use RPent Environments in Training <rst_source/development/r1_sessions>
    Add a Robot or Simulator <rst_source/development/add_robot>
    Add an Action Primitive <rst_source/development/add_primitive>
    Add an Action Model <rst_source/development/add_action_model>

@@ -20,10 +20,11 @@ import argparse
 import os
 import subprocess
 import sys
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from robots.robodojo.prompt_bundle import code_system_prompt, system_prompt, user_prompt
@@ -36,6 +37,7 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
+from rpent.r1 import episode_provider
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
@@ -51,7 +53,9 @@ from rpent.utils.config import (
     resolve_cuda_device,
 )
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
+from rpent.utils.logging import get_logger
 from rpent.utils.rpc import make_rpc_client
+from rpent.utils.rpc.client_utils import wait_for_ready
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 if TYPE_CHECKING:
@@ -196,6 +200,7 @@ FLYWHEEL_CONFIG = {
 def get_robot_spec() -> RobotSpec:
     """Return the RoboDojo robot identity, prompt bundle, and runner hooks."""
     return RobotSpec(
+        open_episode=episode_provider(__package__),
         name="robodojo",
         prompts=PromptBundle(
             system=system_prompt, user=user_prompt, code_system=code_system_prompt
@@ -463,6 +468,7 @@ def _spawn_env_server(
     if args.env_endpoint is not None:
         return None, make_rpc_client(args.env_endpoint)
 
+    r1 = getattr(args, "mode", None) == "r1"
     sim_python = str(Path(args.sim_python).expanduser())
     if not Path(sim_python).exists():
         raise RuntimeError(
@@ -470,16 +476,29 @@ def _spawn_env_server(
         )
 
     host, port = "127.0.0.1", pick_free_port()
-    device = resolve_cuda_device(args, "env")
+    device = None if r1 else resolve_cuda_device(args, "env")
     overrides = _runtime_overrides(args)
     if device is not None:
         overrides["CUDA_VISIBLE_DEVICES"] = str(device)
+    if r1:
+        entry = ["-m", "robots.robodojo.r1_env"]
+        extras = []  # robodojo_runtime enables the required Isaac extensions.
+    else:
+        entry = [
+            str(get_repo_root() / "components" / "sim" / "robodojo" / "env_server.py")
+        ]
+        extras = [
+            "--video-dir",
+            str(output_dir / "videos"),
+            "--kit_args",
+            "--enable isaacsim.replicator.behavior --enable isaacsim.sensors.camera",
+        ]
     daemon = ProcessDaemon(
         name="robodojo_env_server",
         cmd=[
             sim_python,
             "-u",
-            str(get_repo_root() / "components" / "sim" / "robodojo" / "env_server.py"),
+            *entry,
             "--task",
             args.task,
             "--layout",
@@ -496,8 +515,6 @@ def _spawn_env_server(
             host,
             "--port",
             str(port),
-            "--video-dir",
-            str(Path(output_dir) / "videos"),
             "--save-dir",
             str(output_dir),
             "--headless",
@@ -505,8 +522,7 @@ def _spawn_env_server(
             "--transport",
             "http",
             "--parent-watch",
-            "--kit_args",
-            "--enable isaacsim.replicator.behavior --enable isaacsim.sensors.camera",
+            *extras,
         ]
         + (["--cuda-device", str(device)] if device is not None else [])
         + (["--mode", "eval-fair"] if getattr(args, "planner", None) == "flash" else [])
@@ -516,6 +532,38 @@ def _spawn_env_server(
     )
     daemon.start()
     return daemon, HttpRpcClient(f"http://{host}:{port}")
+
+
+class EpisodeScene:
+    """Keep one Isaac process alive across resets of the same R1 task."""
+
+    def __init__(self, args: argparse.Namespace):
+        # Inherit the service's visible devices. The child uses local device 0.
+        args.sim_python = sys.executable
+        args.env_endpoint = args.xpolicylab_root = None
+        with ExitStack() as stack:
+            directory = stack.enter_context(
+                TemporaryDirectory(prefix="rpent-robodojo-")
+            )
+            daemon, self.rpc = _spawn_env_server(args, Path(directory))
+            stack.callback(daemon.stop)
+            stack.callback(self.rpc.close)
+            try:
+                wait_for_ready(self.rpc, daemon=daemon, timeout_s=900)
+            except (RuntimeError, TimeoutError):
+                # Keep the startup error on the server before the temporary log disappears.
+                if daemon and daemon.log_path:
+                    with suppress(OSError), open(daemon.log_path, "rb") as log:
+                        log.seek(max(0, os.fstat(log.fileno()).st_size - 4096))
+                        get_logger(__name__).error(
+                            "RoboDojo startup failed: %s",
+                            log.read(4096).decode(errors="replace"),
+                        )
+                raise
+            self._resources = stack.pop_all()
+
+    def close(self) -> None:
+        self._resources.close()
 
 
 def _spawn_sam3_server(

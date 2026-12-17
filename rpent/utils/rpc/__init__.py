@@ -24,11 +24,13 @@ from rpent.utils.rpc.rpc_client import (
     RpcError,
 )
 from rpent.utils.rpc.rpc_facade import (
+    LocalRpcClient,
     RpcFacade,
 )
 from rpent.utils.rpc.socket_rpc import SocketRpcClient, SocketRpcServer
 
 __all__ = [
+    "LocalRpcClient",
     "RpcClient",
     "RpcError",
     "RpcFacade",

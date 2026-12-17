@@ -1,0 +1,5 @@
+Keep one conversation for the entire task. {{call_rule}} Older reasoning or camera images may be removed by history compaction; request a fresh view when you need pixels absent from the current history.
+
+All camera views for step=0 are supplied in the opening message, so call {{first_tools}} directly on turn 1 without calling view_env first. Use execute_actions(..., observe=...) for post-motion camera views or view_env to inspect without moving. Perception does not advance physics.{{query_hint}} Observe the measured outcome after moving before selecting the next action.
+
+{{reasoning}} The episode ends automatically as soon as native task success is satisfied (or when the step/turn budget expires). As long as the episode has not ended automatically, the task has NOT yet met the native success criteria: NEVER stop calling tools or emit a plain-text final reply declaring completion based on visual inspection alone. Always issue another tool call to inspect, fine-tune alignment, release the gripper, retract the arm, press fully, or verify every task constraint until the environment itself ends the episode.

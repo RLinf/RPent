@@ -133,7 +133,7 @@ VLA 配置
 SAM3 配置
 ---------
 
-每次 LIBERO 运行都默认启用 SAM 3.0 分割。从 `Hugging Face: facebook/sam3 <https://huggingface.co/facebook/sam3>`_ 或 `ModelScope: facebook/sam3 <https://modelscope.cn/models/facebook/sam3>`_ 下载 ``sam3.pt``，再通过 ``SAM3_CHECKPOINT_PATH`` 指定本地 checkpoint：
+常规的 ``rpent --robot libero`` 流程默认启用 SAM 3.0 分割。R1 的 :ref:`腕部相机示例 <r1-libero-check>` 无需分割模型。运行常规流程时，从 `Hugging Face: facebook/sam3 <https://huggingface.co/facebook/sam3>`_ 或 `ModelScope: facebook/sam3 <https://modelscope.cn/models/facebook/sam3>`_ 下载 ``sam3.pt``，再通过 ``SAM3_CHECKPOINT_PATH`` 指定本地 checkpoint：
 
 .. code-block:: bash
 
@@ -234,6 +234,17 @@ Fast-WAM 使用 ``--am-backend fast-wam`` 及其 worker 地址。LIBERO-Pro 需�
 表中标为“有条件”的运行，只有在 LIBERO 给出明确的成败判定后才可能计入。如果规划器提供了停止详情，还要确认每个动作都有结果、工具结果都已送达、会话也已清理完毕。运行中可用 ``view_env_state(step=-1)`` 查看最近一次观测的 ``terminated``。
 
 输出目录中的 ``episode.mp4``、``transcript_*.json`` 和 ``run.log`` 分别保存录像、对话和运行日志。各步观测文件的位置见\ :ref:`run-output-files`。运行期间可在终端或 :doc:`Dashboard <../guides/dashboard>` 查看进展。
+
+.. _libero-r1:
+
+在 R1 训练中使用 LIBERO
+-----------------------
+
+:doc:`启动 R1 仿真服务 <../guides/r1>` 后，用 :ref:`腕部相机示例 <r1-libero-check>` 检查场景。服务启动时用 ``LIBERO_TYPE`` 选择 ``standard``、``pro`` 或 ``plus``。其中 ``plus`` 需要单独的 ``robot-libero_plus`` 环境。
+
+在任务字典中，``suite`` 指定套件，``task`` 和 ``seed`` 分别选择任务和初始状态，编号从 0 开始。
+
+用 ``execute_actions`` 移动机械臂或开合夹爪，默认每次最多发送 4 个动作。发送下一批前，先看执行了几个动作、为什么停下。即使所有动作都执行完了，任务是否成功仍由 LIBERO 判定。Python 示例见 :doc:`../development/r1_sessions`。
 
 .. _libero-exploration:
 

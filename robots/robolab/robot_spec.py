@@ -32,6 +32,7 @@ from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
 from rpent.memory.source import prepare_explicit_source
+from rpent.r1 import episode_provider
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
@@ -71,6 +72,7 @@ ROBOLAB_DASHBOARD_SPEC: DashboardSpec = {
 def get_robot_spec() -> RobotSpec:
     """Register RoboLab as a simulated RPent robot."""
     return RobotSpec(
+        open_episode=episode_provider(__package__),
         name="robolab",
         supports_no_am=True,
         prompts=PromptBundle(

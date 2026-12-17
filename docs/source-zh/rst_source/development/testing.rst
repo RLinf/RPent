@@ -26,6 +26,17 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
    ./tests/tooling/run.sh layout
 
+修改 :doc:`R1 环境接口 <r1_sessions>` 时，可在 CPU 上检查工具参数、会话释放和上下文压缩。
+
+.. code-block:: bash
+
+   .venv-unit-cpu/bin/python -m pytest -q tests/unit_tests/rpent/r1 tests/unit_tests/components/tools/r1
+
+检查 R1 仿真服务
+~~~~~~~~~~~~~~~~~
+
+在配有 GPU 的主机上 :doc:`启动目标环境 <../guides/r1>`。先用固定种子跑一段短任务，核对初始观测、实际执行的动作和停止原因。任务是否成功以仿真环境的判定为准。
+
 本地运行 GPU 套件
 ~~~~~~~~~~~~~~~~~
 

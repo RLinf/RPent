@@ -31,7 +31,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from rpent.dashboard.events import DashboardEventSink, StepRecordEvent
 from rpent.session import Payload
@@ -379,8 +379,6 @@ class Toolkit:
 
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Validate one call, execute it, and capture state for advancing tools."""
-        from rpent.tools.common import _WriteAccessDenied
-
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(data={"error": f"unknown tool: {name}"})
@@ -397,6 +395,15 @@ class Toolkit:
                     ),
                 }
             )
+        return self._execute_validated_tool(tool, input_dict, parameters)
+
+    def _execute_validated_tool(
+        self, tool: Tool, input_dict: dict[str, Any], parameters: BaseModel
+    ) -> ToolResult:
+        """Apply admission, cancellation and observation capture to a checked call."""
+        from rpent.tools.common import _WriteAccessDenied
+
+        name = tool.name
         kwargs = {
             field: getattr(parameters, field) for field in type(parameters).model_fields
         }

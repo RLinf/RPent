@@ -40,6 +40,7 @@ from rpent.tools.move_to.orientation import (
     yaw_from_quat_wxyz,
 )
 from rpent.utils.logging import get_logger
+from rpent.utils.projection import world_from_depth
 
 if TYPE_CHECKING:
     from components.sim.libero.wam_client import LiberoWAMClient
@@ -1059,21 +1060,6 @@ def _metric_depth(depth: Any, camera_meta: dict) -> np.ndarray:
     return d
 
 
-def _world_from_depth(depth_metric: np.ndarray, camera_meta: dict) -> np.ndarray:
-    k_matrix = np.array(camera_meta["intrinsic_K"], dtype=np.float64)
-    extrinsic = np.array(camera_meta["extrinsic_cam2world"], dtype=np.float64)
-    fx, fy = k_matrix[0, 0], k_matrix[1, 1]
-    cx, cy = k_matrix[0, 2], k_matrix[1, 2]
-    height, width = depth_metric.shape
-    rr, cc = np.mgrid[0:height, 0:width]
-    z = depth_metric.astype(np.float64)
-    camera_points = np.stack(
-        [(cc - cx) * z / fx, (rr - cy) * z / fy, z, np.ones_like(z)],
-        axis=-1,
-    )
-    return (camera_points @ extrinsic.T)[..., :3]
-
-
 def dump_state(
     primitives: LiberoPrimitives,
     env_state: EnvState,
@@ -1179,7 +1165,7 @@ def _save_observation_artifacts(
                 d.astype(np.float32),
                 step=step_idx,
             )
-            world = _world_from_depth(d, agentview_meta).astype(np.float32)
+            world = world_from_depth(d, agentview_meta).astype(np.float32)
             env_state.save(
                 "agentview_world.npz",
                 world,
@@ -1226,7 +1212,7 @@ def _save_observation_artifacts(
                     wdpt_metric.astype(np.float32),
                     step=step_idx,
                 )
-                world_w = _world_from_depth(wdpt_metric, wmeta).astype(np.float32)
+                world_w = world_from_depth(wdpt_metric, wmeta).astype(np.float32)
                 env_state.save(
                     "wrist_world.npz",
                     world_w,
@@ -1263,7 +1249,7 @@ def _save_observation_artifacts(
             np.asarray(rgb_hi)[::-1],
             step=step_idx,
         )
-        world_hi = _world_from_depth(
+        world_hi = world_from_depth(
             _metric_depth(depth_hi, meta_hi)[::-1],
             meta_hi,
         ).astype(np.float16)
@@ -1290,7 +1276,7 @@ def _save_observation_artifacts(
             np.asarray(rgb_wrist_hi)[::-1],
             step=step_idx,
         )
-        world_wrist_hi = _world_from_depth(
+        world_wrist_hi = world_from_depth(
             _metric_depth(depth_wrist_hi, meta_wrist_hi)[::-1],
             meta_wrist_hi,
         ).astype(np.float16)

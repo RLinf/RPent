@@ -19,6 +19,7 @@ import binascii
 import threading
 from typing import Any
 
+import numpy as np
 import pytest
 
 from components.models.sam3.server import Sam3Facade, Sam3Result
@@ -143,3 +144,61 @@ def test_sam3_result_to_dict_drops_none_fields() -> None:
         "found": True,
         "score": 0.5,
     }
+
+
+def test_grouped_texts_keep_the_best_nonempty_mask_per_prompt(monkeypatch):
+    from unittest.mock import Mock
+
+    from components.models.sam3.client import Sam3Client
+
+    def predict(*, prompt, state):
+        masks = np.zeros((2, 1, 8, 8), dtype=bool)
+        masks[1, 0, 2:4, 1 if prompt == "cup" else 6] = True
+        return {
+            "masks": masks,
+            "scores": np.array([0.9, 0.1 if prompt == "missing" else 0.7]),
+            "boxes": np.array([[0, 0, 8, 8], [1, 2, 7, 4]]),
+        }
+
+    monkeypatch.setattr(Sam3Facade, "_load", _StubSam3._load)
+    facade = Sam3Facade("unused-checkpoint")
+    facade._state_for_image = Mock(
+        return_value={"original_height": 8, "original_width": 8}
+    )
+    facade._processor = Mock(set_text_prompt=predict)
+    rpc = Mock()
+    rpc.call.side_effect = lambda name, kwargs, **kw: facade._dispatch(name, (), kwargs)
+    client = Sam3Client(rpc)
+    cup, miss, plate = client.segment_texts(b"frame", ["cup", "missing", "plate"])
+    facade._state_for_image.assert_called_once_with(b"frame")
+    assert cup.score == plate.score == 0.7 and not miss.found
+    assert cup.box == [1, 2, 7, 4]
+    assert cup.mask[2, 1] and plate.mask[2, 6]
+    # Single queries keep the original top-candidate behavior.
+    assert not client.segment(b"frame", text_prompt="cup").found
+    with pytest.raises(ValueError):
+        facade.segment_texts(_image_b64(), ["cup", "  "])
+    rpc.call.side_effect = None
+    rpc.call.return_value = [{"found": False}]
+    with pytest.raises(RuntimeError, match="wrong number"):
+        client.segment_texts(b"frame", ["cup", "plate"])
+
+
+def test_unknown_method_falls_back_to_existing_sam_only():
+    from unittest.mock import Mock
+
+    from components.models.sam3.client import Sam3Client
+    from rpent.utils.rpc import RpcError
+
+    rpc = Mock()
+    rpc.call.side_effect = [
+        RpcError("sam3.segment_texts", "unknown RPC method: 'sam3.segment_texts'"),
+        {"found": False},
+        {"found": False},
+        RpcError("sam3.segment_texts", "timeout"),
+    ]
+    client = Sam3Client(rpc)
+    assert len(client.segment_texts(b"png", ["a", "b"])) == 2
+    with pytest.raises(RpcError, match="timeout"):
+        client.segment_texts(b"png", ["a", "b"])
+    assert rpc.call.call_count == 4
