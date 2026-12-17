@@ -361,14 +361,25 @@ def test_r1_reuses_isaac_for_seed_changes_and_stops_on_task_change(
     assert all(not directory.exists() for directory in launches)
 
 
-def test_r1_releases_failed_isaac_startup(monkeypatch):
+def test_r1_releases_failed_isaac_startup(monkeypatch, caplog):
     from robots.robodojo import robot_spec
 
     daemon, rpc = Mock(), Mock()
     daemon.poll.return_value = 1
-    monkeypatch.setattr(robot_spec, "_spawn_env_server", lambda *_: (daemon, rpc))
-    with pytest.raises(RuntimeError, match="exited"):
+
+    def start(args, directory):
+        daemon.log_path = directory / "robodojo_env_server.log"
+        daemon.log_path.write_bytes(
+            b"old output" + b"." * 8192 + b"failed to load scene"
+        )
+        return daemon, rpc
+
+    monkeypatch.setattr(robot_spec, "_spawn_env_server", start)
+    with pytest.raises(RuntimeError, match="exited") as caught:
         robot_spec.EpisodeScene(env_server.build_parser().parse_args([]))
+    assert "failed to load scene" in caplog.text and "old output" not in caplog.text
+    assert "failed to load scene" not in str(caught.value)
+    assert not daemon.log_path.exists()
     daemon.stop.assert_called_once()
     rpc.close.assert_called_once()
 

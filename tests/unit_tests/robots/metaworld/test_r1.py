@@ -127,6 +127,7 @@ def test_initial_state_and_frame(scene):
         instructions="",
         record_artifacts=False,
     )
+    assert "fixed wrist orientation" in tk.argument_hints["execute_actions"]
     obs_result = tk.initial_observation()
     obs = obs_result.data["state"]
     assert obs["pose"]["orientation_rpy"] == expected_rpy

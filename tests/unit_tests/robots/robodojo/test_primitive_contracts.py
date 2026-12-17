@@ -1240,6 +1240,7 @@ def r1_motion(tmp_path, monkeypatch):
 def test_r1_uses_native_planner_receipts_and_private_progress(r1_motion):
     episode = r1_motion
     assert episode.robot_state()["left"]["pose"]["xyz"] == [0.1, 0.2, 0.82]
+    assert "selected arm" in episode.action_hint
     assert episode.jaw_mm() == {"left": 40.0, "right": 10.0}
     result = episode.move_to("right", [0.1, 0.2, 0.82])
     arm, target = episode.env.plans[0]
@@ -1276,6 +1277,17 @@ def test_r1_camera_batch_reads_one_snapshot_and_masks_invalid_depth(r1_motion):
         assert meta["env_steps"] == 0
 
 
+def test_r1_camera_disconnect_ends_episode_without_uncertain_motion(r1_motion):
+    def disconnect():
+        raise ConnectionError("camera disconnected")
+
+    r1_motion.env.get_obs = disconnect
+    with pytest.raises(ConnectionError, match="camera disconnected"):
+        r1_motion.capture_all()
+    assert r1_motion.ended and not r1_motion.env.updates
+    assert r1_motion.infrastructure_error["execution_uncertain"] is False
+
+
 def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
     episode = r1_motion
     episode.env.plan_status = "Failed"
@@ -1294,6 +1306,7 @@ def test_r1_rejection_and_uncertain_action_are_distinct(r1_motion):
     result = episode.set_gripper("right", 0.0)
     assert result.data["stop_reason"] == "execution_unknown"
     assert episode.ended and episode.infrastructure_error
+    assert episode.infrastructure_error["execution_uncertain"] is True
     assert not episode.terminal_flags({})["truncated"]
     assert len(attempts) == 1
     assert episode.robot_state()["state_stale"]

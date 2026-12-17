@@ -53,6 +53,7 @@ from rpent.utils.config import (
     resolve_cuda_device,
 )
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
+from rpent.utils.logging import get_logger
 from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.client_utils import wait_for_ready
 from rpent.utils.rpc.http_rpc import HttpRpcClient
@@ -547,7 +548,18 @@ class EpisodeScene:
             daemon, self.rpc = _spawn_env_server(args, Path(directory))
             stack.callback(daemon.stop)
             stack.callback(self.rpc.close)
-            wait_for_ready(self.rpc, daemon=daemon, timeout_s=900)
+            try:
+                wait_for_ready(self.rpc, daemon=daemon, timeout_s=900)
+            except (RuntimeError, TimeoutError):
+                # Keep the startup error on the server before the temporary log disappears.
+                if daemon and daemon.log_path:
+                    with suppress(OSError), open(daemon.log_path, "rb") as log:
+                        log.seek(max(0, os.fstat(log.fileno()).st_size - 4096))
+                        get_logger(__name__).error(
+                            "RoboDojo startup failed: %s",
+                            log.read(4096).decode(errors="replace"),
+                        )
+                raise
             self._resources = stack.pop_all()
 
     def close(self) -> None:

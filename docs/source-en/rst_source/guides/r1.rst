@@ -99,6 +99,10 @@ NVIDIA Omniverse license agreement, set ``OMNI_KIT_ACCEPT_EULA=Y`` on the servic
    To group samples from the same task and initial state, pass
    :ref:`the same group seed <r1-image-options>` for each sample.
 
+   Changing only MetaWorld's ``mt1_seed`` or ``task_index``, or RoboTwin's
+   ``task_config``, keeps the same camera perturbation. To sample independently,
+   pass a different ``sim2real_group_seed`` for each group.
+
    About half the groups keep the original observations. In the other groups,
    each camera has a fixed position offset and the wrist camera ignores depth
    values below 12 cm. RGB images stay unchanged.

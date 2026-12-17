@@ -77,13 +77,13 @@ def _vertices_in_link(stage, root, link_name):
     return result
 
 
-def _support_surface(stage, scene_manager, env_idx: int = 0) -> tuple[str, np.ndarray]:
+def _support_surface(stage, scene_manager) -> tuple[str, np.ndarray]:
     """Measure the loaded table or the ground in scenes without a table."""
     from pxr import Usd, UsdGeom
 
-    table = scene_manager._tables[env_idx]
+    table = scene_manager._tables[0]
     if table is None:
-        grounds = scene_manager._grounds[env_idx]
+        grounds = scene_manager._grounds[0]
         if len(grounds) != 1:
             raise ValueError("Expected one loaded ground in a scene without a table")
         name, surface = "floor", grounds[0]
@@ -111,8 +111,8 @@ def _support_surface(stage, scene_manager, env_idx: int = 0) -> tuple[str, np.nd
     return name, top
 
 
-def calibrate(env, env_idx: int = 0):
-    """Calibrate from live robot links and the loaded support surface for ``env_idx``."""
+def calibrate(env):
+    """Calibrate from live robot links and the loaded support surface in the R1 worker."""
     import omni.usd
 
     from components.sim.robodojo.agent_support import _motion_robot
@@ -127,21 +127,15 @@ def calibrate(env, env_idx: int = 0):
             prim
             for prim in stage.Traverse()
             if re.fullmatch(articulation.cfg.prim_path, str(prim.GetPath()))
-            and str(prim.GetPath()).startswith(
-                manager.scene.env_prim_paths[env_idx] + "/"
-            )
+            and str(prim.GetPath()).startswith(manager.scene.env_prim_paths[0] + "/")
         ]
         if len(roots) != 1:
             raise ValueError(
                 "Cannot identify the loaded arm articulation for calibration"
             )
         root = roots[0]
-        native = pose_matrix(
-            manager.get_real_endpose(robot, [env_idx], is_relative=False)[env_idx]
-        )
-        mount = manager.get_link_pose(
-            robot, robot.base_link, [env_idx], is_relative=False
-        )[env_idx]
+        native = pose_matrix(manager.get_real_endpose(robot, [0], is_relative=False)[0])
+        mount = manager.get_link_pose(robot, robot.base_link, [0], is_relative=False)[0]
         mounts[arm] = np.asarray(mount)[:3]
         urdf = ET.parse(Path(robot.urdf_path)).getroot()
         joints = {joint.attrib["name"]: joint for joint in urdf.findall("joint")}
@@ -154,9 +148,7 @@ def calibrate(env, env_idx: int = 0):
                 )
             link = joint.find("child").attrib["link"]
             pose = pose_matrix(
-                manager.get_link_pose(robot, link, [env_idx], is_relative=False)[
-                    env_idx
-                ]
+                manager.get_link_pose(robot, link, [0], is_relative=False)[0]
             )
             finger_links.append(link)
             fingers.append((pose, _vertices_in_link(stage, root, link)))
@@ -168,7 +160,7 @@ def calibrate(env, env_idx: int = 0):
             "finger_links": finger_links,
             "pad_offsets_in_finger_m": pad_offsets,
         }
-    support, top = _support_surface(stage, env.scene_manager, env_idx=env_idx)
+    support, top = _support_surface(stage, env.scene_manager)
     frame = mounting_calibration(
         mounts["left"], mounts["right"], top, support_surface=support
     )

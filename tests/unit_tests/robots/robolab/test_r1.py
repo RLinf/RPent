@@ -81,10 +81,17 @@ def droid():
 
 
 @pytest.mark.parametrize(
-    ("width", "limit", "expected"),
-    [(640, None, 640), (768, None, 640), (1920, 1024, 1024)],
+    ("width", "limit", "native", "expected"),
+    [
+        (640, None, False, 640),
+        (768, None, False, 640),
+        (1920, 1024, False, 1024),
+        (1920, 1024, True, 1920),
+    ],
 )
-def test_robolab_wrist_image_matches_the_requested_limit(droid, width, limit, expected):
+def test_robolab_wrist_view_without_sam3_uses_the_requested_limit(
+    droid, width, limit, native, expected
+):
     from components.tools.r1.toolkit import bind_episode
 
     _add_camera(droid, width)
@@ -95,7 +102,10 @@ def test_robolab_wrist_image_matches_the_requested_limit(droid, width, limit, ex
         init_state_id=1,
         max_episode_steps=120,
         image_size=limit,
+        native_image_size=native,
     ) as kit:
+        instructions, _ = kit.render_prompts()
+        assert "back_project" in instructions and "segment" not in instructions
         [image] = kit.initial_observation().images
         with Image.open(BytesIO(image)) as view:
             assert view.size == (expected, expected * 9 // 16)

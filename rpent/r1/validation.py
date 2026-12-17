@@ -18,13 +18,18 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from typing import Any
 
 from jsonschema import Draft202012Validator
 
 DEFAULT_MAX_PARALLEL_READ_CALLS = 1
-READONLY_MEASUREMENT_TOOLS = frozenset({"segment", "back_project"})
+READONLY_MEASUREMENT_TOOLS = ("segment", "back_project")
+
+
+def measurement_tools(tools: Container[str]) -> tuple[str, ...]:
+    """List the measurements this episode offers, in prompt order."""
+    return tuple(name for name in READONLY_MEASUREMENT_TOOLS if name in tools)
 
 
 def rejected_response(finish_reason: str | None) -> str | None:
@@ -62,9 +67,17 @@ def _argument_hint(name: str, schema: Mapping[str, Any]) -> str:
         )
     if schema.get("properties") == {} and schema.get("additionalProperties") is False:
         return f"Call {name} alone with empty arguments ({{}})."
+    if name == "back_project" and "mask_id" not in schema.get("properties", {}):
+        return "Supply exactly one pixel or box from a displayed view."
     return {
-        "segment": "Supply exactly one non-empty prompt or point [row,col].",
-        "back_project": "Supply exactly one pixel, box or mask_id from a displayed view.",
+        "segment": (
+            "Supply exactly one non-empty prompt or point [row,col]; "
+            "follow the tool's camera/step requirements."
+        ),
+        "back_project": (
+            "Supply exactly one pixel, box or mask_id; "
+            "pixel/box must match the displayed camera and frame."
+        ),
     }.get(name, "Follow the declared required fields and value ranges.")
 
 
@@ -80,6 +93,7 @@ def validate_tool_calls_batch(
     calls: Sequence[dict[str, Any]],
     validators: Mapping[str, Draft202012Validator],
     *,
+    argument_hints: Mapping[str, str] | None = None,
     max_parallel_read_calls: int = DEFAULT_MAX_PARALLEL_READ_CALLS,
     seen_views: set[tuple[int, str]] | None = None,
     known_mask_ids: Mapping[str, tuple[int, str]] | None = None,
@@ -91,16 +105,17 @@ def validate_tool_calls_batch(
         return None, None, None
     names = [str(call.get("name") or "") for call in calls]
     if len(calls) > 1:
-        if max_parallel_read_calls <= 1:
+        available = measurement_tools(validators)
+        if max_parallel_read_calls <= 1 or not available:
             return (
                 "tool_parallel_violation",
                 "Use one tool call per response. No tool executed.",
                 None,
             )
-        if not all(name in READONLY_MEASUREMENT_TOOLS for name in names):
+        if not all(name in available for name in names):
             return (
                 "tool_parallel_violation",
-                "Only read-only measurement tools (segment and back_project) may be "
+                f"Only read-only measurement tools ({' and '.join(available)}) may be "
                 "batched in one turn; call view_env, execute_actions, or termination "
                 "tools alone. No tool executed.",
                 None,
@@ -127,7 +142,9 @@ def validate_tool_calls_batch(
             validate_schema(name, validators[name], arguments)
             validate_relations(arguments)
         except (AssertionError, ValueError, TypeError, IndexError) as exc:
-            hint = _argument_hint(name, validators[name].schema)
+            hint = (argument_hints or {}).get(name) or _argument_hint(
+                name, validators[name].schema
+            )
             return (
                 "tool_arguments",
                 f"Invalid tool arguments: {exc}. {hint} No tool executed.",

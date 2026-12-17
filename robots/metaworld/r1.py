@@ -55,6 +55,12 @@ PositionAction = Annotated[
 
 
 class PositionActionBatch(ActionBatch):
+    argument_hint = (
+        "Use move_to with xyz only (fixed wrist orientation) or "
+        "set_gripper with opening 0..1 in execute_actions; optional "
+        "observe must be none, all, or a declared camera."
+    )
+
     @tool
     def execute_actions(
         self,
