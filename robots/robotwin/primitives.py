@@ -106,9 +106,10 @@ class RoboTwinPrimitives:
         return {**info, "success": True}
 
     @staticmethod
-    def _completion(
-        *, requested: int, executed: int, status: dict[str, Any]
+    def completion_fields(
+        requested: int, executed: int, status: dict[str, Any]
     ) -> dict[str, Any]:
+        """Separate native termination and budget exhaustion from path completion."""
         step_lim = status.get("step_lim")
         budget_exhausted = step_lim is not None and int(
             status.get("take_action_cnt", 0)
@@ -169,44 +170,90 @@ class RoboTwinPrimitives:
             normalized.append(item)
         return normalized
 
+    def execute_qpos_updates(
+        self,
+        paths: dict[str, list[dict[str, Any]]] | list[dict[str, Any]],
+        progress: dict[str, Any],
+    ) -> None:
+        """Submit one serial stream or synchronized arm paths, tracking each RPC."""
+        if self.env.terminated or self.env.truncated:
+            raise RuntimeError("RoboTwin common episode is terminal; reset is required")
+        serial = isinstance(paths, list)
+        if serial:
+            streams = [self._validate_qpos_updates_request(paths)]
+        else:
+            streams = []
+            for arm, path in paths.items():
+                updates = self._validate_qpos_updates_request(path)
+                if any(u["arm"] != arm for u in updates):
+                    raise ValueError("prepared path contains a different arm")
+                streams.append(updates)
+        requested = max(map(len, streams))
+        progress.update(
+            action_type="qpos",
+            requested_actions=requested,
+            attempted_actions=0,
+            executed_actions=0,
+            episode_status=None,
+            pending_step=None,
+        )
+        for index in range(requested):
+            if not serial:
+                self._check_cancelled()
+            state = self.env.last_info["robot_state"]
+            action = np.asarray(state.get("qpos_target14"), dtype=np.float64).copy()
+            if action.shape != (14,) or not np.isfinite(action).all():
+                raise ValueError(
+                    "RoboTwin robot_state.qpos_target14 must be finite and have shape (14,)"
+                )
+            for path in streams:
+                update = path[min(index, len(path) - 1)]
+                offset = 0 if update["arm"] == "left" else 7
+                if "arm_qpos" in update:
+                    action[offset : offset + 6] = update["arm_qpos"]
+                if "gripper" in update:
+                    action[offset + 6] = update["gripper"]
+            progress["attempted_actions"] += 1
+            progress["pending_step"] = index
+            obs, _, _, _, info = self.env.step(action, action_type="qpos")
+            if self._recording and isinstance(obs, dict) and "main_images" in obs:
+                self.record_frame(obs["main_images"])
+            count = (
+                int(info.get("executed_actions", 0))
+                if serial
+                else info["executed_actions"]
+            )
+            if not serial and (
+                isinstance(count, (bool, np.bool_))
+                or not isinstance(count, (int, np.integer))
+                or count not in (0, 1)
+            ):
+                raise ValueError(
+                    "one native step must confirm executed_actions as integer 0 or 1"
+                )
+            progress["executed_actions"] += int(count)
+            progress["episode_status"] = info["episode_status"]
+            progress["pending_step"] = None
+            if (not serial and count == 0) or self.env.terminated or self.env.truncated:
+                break
+        if progress["episode_status"] is None:
+            raise RuntimeError("RoboTwin qpos composition executed no updates")
+
     def apply_qpos_updates(
         self,
         updates: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """Compose qpos waypoint actions from the latest robot state."""
-        if self.env.terminated or self.env.truncated:
-            raise RuntimeError("RoboTwin common episode is terminal; reset is required")
-        updates = self._validate_qpos_updates_request(updates)
-        executed = 0
-        episode_status: dict[str, Any] | None = None
-        for update in updates:
-            state = self.env.last_info["robot_state"]
-            qpos_target14 = np.asarray(state.get("qpos_target14"), dtype=np.float64)
-            if qpos_target14.shape != (14,) or not np.isfinite(qpos_target14).all():
-                raise ValueError(
-                    "RoboTwin robot_state.qpos_target14 must be finite and have "
-                    "shape (14,)"
-                )
-            action = qpos_target14.copy()
-            offset = 0 if update["arm"] == "left" else 7
-            if "arm_qpos" in update:
-                action[offset : offset + 6] = update["arm_qpos"]
-            if "gripper" in update:
-                action[offset + 6] = update["gripper"]
-            obs, _, _, _, info = self.env.step(action, action_type="qpos")
-            if self._recording and isinstance(obs, dict) and "main_images" in obs:
-                self.record_frame(obs["main_images"])
-            executed += int(info.get("executed_actions", 0))
-            episode_status = info["episode_status"]
-            if self.env.terminated or self.env.truncated:
-                break
-        if episode_status is None:
-            raise RuntimeError("RoboTwin qpos composition executed no updates")
+        progress: dict[str, Any] = {}
+        self.execute_qpos_updates(updates, progress)
         return {
-            "action_type": "qpos",
-            "requested_actions": len(updates),
-            "executed_actions": executed,
-            "episode_status": episode_status,
+            key: progress[key]
+            for key in (
+                "action_type",
+                "requested_actions",
+                "executed_actions",
+                "episode_status",
+            )
         }
 
     def execute_action(
@@ -224,7 +271,7 @@ class RoboTwinPrimitives:
         self.native_actions += executed
         return ToolResult(
             data={
-                **self._completion(
+                **self.completion_fields(
                     requested=1, executed=executed, status=info["episode_status"]
                 ),
                 "action_type": action_type,
@@ -343,7 +390,7 @@ class RoboTwinPrimitives:
         status = self.env.last_info["episode_status"]
         return ToolResult(
             data={
-                **self._completion(
+                **self.completion_fields(
                     requested=requested, executed=executed, status=status
                 ),
                 "success": True,
@@ -407,7 +454,7 @@ class RoboTwinPrimitives:
         return ToolResult(
             data={
                 **execution,
-                **self._completion(
+                **self.completion_fields(
                     requested=len(updates), executed=executed, status=status
                 ),
                 "success": True,
@@ -475,7 +522,7 @@ class RoboTwinPrimitives:
         return ToolResult(
             data={
                 **execution,
-                **self._completion(
+                **self.completion_fields(
                     requested=len(updates), executed=executed, status=status
                 ),
                 "success": True,

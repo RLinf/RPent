@@ -47,6 +47,7 @@ RPent is built for four kinds of users:
 
 ## What's NEW!
 
+- [2026/12] 🔥 RPent supports synchronized dual-arm commands in RoboTwin through Lento. See the [RoboTwin guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html#robotwin-lento).
 - [2026/12] 🔥 RPent supports dual-arm Genie Sim G2 tabletop tasks in Isaac Sim 6.2 with Molmo grounding. See the [RoboColiseum guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robocoliseum.html).
 - [2026/12] 🔥 RPent supports VLABench Franka tabletop tasks with four RGB-D views, optional Molmo grounding, and optional semantic maps. See the [VLABench guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/vlabench.html).
 - [2026/12] 🔥 RPent supports calligraphy and painting with a simulated brush. See the [RoboPaint guide](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robopaint.html).

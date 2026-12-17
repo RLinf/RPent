@@ -13,3 +13,25 @@
 # limitations under the License.
 
 """Shared code-policy observation, state-format, prompt, and runtime helpers."""
+
+from .parallel import (
+    ParallelAdapter,
+    ParallelGroupContext,
+    ParallelOutcome,
+    PreparedMotion,
+    inject_parallel_composition_schema,
+    populate_cancelled_parallel_children,
+    populate_parallel_children,
+    run_parallel_group,
+)
+
+__all__ = [
+    "ParallelAdapter",
+    "ParallelGroupContext",
+    "ParallelOutcome",
+    "PreparedMotion",
+    "inject_parallel_composition_schema",
+    "populate_cancelled_parallel_children",
+    "populate_parallel_children",
+    "run_parallel_group",
+]

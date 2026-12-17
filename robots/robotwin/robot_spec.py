@@ -31,7 +31,6 @@ from components.sim.robotwin.contracts import (
     env_runtime_contract,
 )
 from robots.robotwin.memory import prepare_memory, validate_options
-from robots.robotwin.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
     WAM_BACKENDS,
     add_am_args,
@@ -41,8 +40,8 @@ from rpent.components.models.backends import (
 )
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
+from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
-from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
@@ -129,7 +128,7 @@ FLYWHEEL_CONFIG = {
 def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     """Build the Dashboard configuration for the selected action model."""
     kind = "wam" if getattr(args, "am_backend", None) in WAM_BACKENDS else "vla"
-    return {
+    spec = {
         "task": {
             "command": "/rpent-task",
             "usage": "/rpent-task <task_name> <task_config> <seed>",
@@ -162,13 +161,106 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
         ),
     }
 
+    if _lento(args):
+        from robots.robotwin.lento.contracts import PRIMITIVES
+
+        spec["runtime_components"] = (
+            {"name": "env", "label": "ENV", "scope": "unique"},
+            {"name": "molmo", "label": "Molmo", "scope": "shared"},
+            *(
+                ({"name": "semantic_map", "label": "Map", "scope": "shared"},)
+                if args.map
+                else ()
+            ),
+        )
+        spec["primitives"] = (*PRIMITIVES, "parallel")
+    return spec
+
+
+def _lento(args: argparse.Namespace) -> bool:
+    return getattr(args, "code_api", "default") == "lento"
+
+
+def _validate_args(args: argparse.Namespace) -> None:
+    if not _lento(args):
+        validate_options(args)
+        return
+    from components.tools.lento.runtime import inference_config_from_args
+
+    if args.planner != "stateless" or args.policy_mode != "code":
+        raise ValueError(
+            "--code-api lento requires --planner stateless --policy-mode code"
+        )
+    if (
+        args.enable_direct_action
+        or getattr(args, "explore", False)
+        or getattr(args, "code_explanation", False)
+    ):
+        raise ValueError(
+            "--code-api lento does not support --enable-direct-action, --explore or --code-explanation"
+        )
+    if args.max_episode_steps < 1 or (args.seed is not None and args.seed < 0):
+        raise ValueError("expected positive --max-episode-steps and nonnegative --seed")
+    cfg = inference_config_from_args(args)
+    if not (cfg.ruainfer_url or (cfg.grounder and cfg.grounder.url)):
+        raise ValueError("--code-api lento requires --grounder-url or --ruainfer-url")
+    named = cfg.named_endpoints.get("perceive")
+    if args.map and not (
+        cfg.ruainfer_url
+        or (cfg.segmenter and cfg.segmenter.url)
+        or (named and named.url)
+    ):
+        raise ValueError(
+            "--map requires --segmenter-url, --segmenter-perceive-url or --ruainfer-url"
+        )
+    if not args.map and named and named.url:
+        raise ValueError("--segmenter-perceive-url cannot be combined with --no-map")
+    args.no_am = True
+    args.code_explanation = False
+
+
+def _prepare_prompt_vars(
+    args: argparse.Namespace, config: RunConfig, runtime_kwargs: dict[str, Any]
+) -> dict[str, Any]:
+    if not _lento(args):
+        return {}
+    instruction = runtime_kwargs["env"].get_task_language()
+    config.task_desc["instruction"] = instruction
+    return {"task_language": instruction}
+
+
+def _finalize_run(context: RunFinalizationContext) -> Path | None:
+    """Publish a native verdict only after a clean Lento stop and cleanup."""
+    if context.task_desc.get("code_api") != "lento":
+        return None
+    from components.tools.lento.runtime import evaluate_stop_eligibility
+
+    eligible, reason, _, stop_info = evaluate_stop_eligibility(context)
+    record = dict(context.environment_metrics)
+    verdict = record.get("task_status")
+    valid = (
+        eligible
+        and isinstance(verdict, dict)
+        and isinstance(verdict.get("task_success"), bool)
+        and verdict["task_success"] is context.environment_success
+    )
+    record.update(
+        task_status=verdict if valid else None,
+        valid=valid,
+        environment_success=context.environment_success if valid else None,
+        termination_reason=context.cancelled_reason or reason,
+        stop_info=stop_info,
+    )
+    return write_json_atomic(context.output_dir / "task_status.json", record)
+
 
 def get_robot_spec() -> RobotSpec:
+    from robots.robotwin.lento.prompts import build_robotwin_prompt_bundle
+
     return RobotSpec(
         name="robotwin",
-        prompts=PromptBundle(
-            system=system_prompt, user=user_prompt, code_system=code_system_prompt
-        ),
+        prompts=build_robotwin_prompt_bundle(),
+        prepare_prompt_vars=_prepare_prompt_vars,
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,
@@ -176,8 +268,9 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         supports_exploration=True,
         supports_no_am=True,
-        validate_args=validate_options,
+        validate_args=_validate_args,
         prepare_memory=prepare_memory,
+        finalize_run=_finalize_run,
     )
 
 
@@ -191,6 +284,16 @@ def get_toolkit(
     state_output_dir: Path | str | None = None,
 ):
     """Return the RoboTwin toolkit for the current session."""
+    if config.prompt_vars.get("code_api") == "lento":
+        from robots.robotwin.lento.surface import LentoRoboTwinToolkit
+
+        return LentoRoboTwinToolkit(
+            runtime_kwargs=runtime_kwargs,
+            dashboard_events=dashboard_events,
+            state_output_dir=state_output_dir or config.output_dir,
+            default_arm=config.prompt_vars["default_arm"],
+        )
+
     from robots.robotwin.toolkit import RoboTwinToolkit
 
     memory = None
@@ -213,6 +316,13 @@ def get_toolkit(
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add_am_args(parser, platform="robotwin")
+    parser.add_argument("--code-api", choices=["default", "lento"], default="default")
+    parser.add_argument("--pointing-mode", choices=["molmo"], default="molmo")
+    parser.add_argument("--map", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--default-arm", choices=["left", "right"], default="right")
+    parser.add_argument(
+        "--native-planner-backend", choices=["curobo", "mplib"], default="curobo"
+    )
     parser.add_argument(
         "--memory-version",
         default="auto",
@@ -287,7 +397,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
 def _parse_config(args: argparse.Namespace) -> RunConfig:
     if not args.task_name:
         raise ValueError("--task-name is required")
-    am = select_optional_am(args, "robotwin")
+    am = None if _lento(args) else select_optional_am(args, "robotwin")
     wam = am if am is not None and am.is_wam else None
     if wam is not None and wam.backend != "uniwam":
         if getattr(args, "explore", False) or getattr(args, "planner", None) == "flash":
@@ -343,6 +453,13 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         "reference_tag": reference_tag,
         "recipe_tag": recipe_tag,
     }
+    if _lento(args):
+        prompt_vars.update(
+            code_api="lento",
+            pointing_mode="molmo",
+            default_arm=args.default_arm,
+            semantic_map_enabled=args.map,
+        )
     if explore:
         prompt_vars.update(
             {
@@ -355,12 +472,14 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             }
         )
     return RunConfig(
+        use_memory=not _lento(args),
         enable_direct_action=getattr(args, "enable_direct_action", False),
         recipe_tag=recipe_tag,
         output_dir=output_dir,
         prompt_vars=prompt_vars,
         task_desc={
             "env": "robotwin",
+            **({"code_api": "lento"} if _lento(args) else {}),
             "task_name": args.task_name,
             "requested_seed": args.seed,
             "initial_native_seed": initial_seed,
@@ -485,6 +604,36 @@ def _resolve_cuda_devices(
     )
 
 
+def _connect_lento_services(
+    args: argparse.Namespace, selected: set[str], dashboard_events: DashboardEventSink
+) -> dict[str, Any]:
+    from components.models.molmo.client import MolmoClient
+    from components.tools.lento.runtime import connect_grounder, connect_role_client
+
+    role_kwargs = {}
+    ctx = args.inference_context
+    if "molmo" in selected:
+        if ctx.grounder is None:
+            raise ValueError("expected a grounder for RoboTwin Lento")
+        connect_grounder(dashboard_events, ctx.grounder)
+        role_kwargs["molmo_client"] = MolmoClient(ctx.grounder, point_mode="surface")
+    if "semantic_map" in selected:
+        from components.models.fast_perception.client import FastPerceptionClient
+
+        segmenter = ctx.named_segmenter("perceive")
+        if segmenter is None:
+            raise ValueError("expected a perception segmenter for --map")
+        connect_role_client(
+            dashboard_events,
+            "semantic_map",
+            segmenter,
+            expected_role="segmenter",
+            required_capability="perceive",
+        )
+        role_kwargs["semantic_map_frontend"] = FastPerceptionClient(segmenter)
+    return role_kwargs
+
+
 def _init_runtime(
     args: argparse.Namespace,
     output_dir: Path,
@@ -492,7 +641,7 @@ def _init_runtime(
     components: set[str] | None,
 ) -> tuple[list["ProcessDaemon"], dict[str, Any]]:
     """Initialize every RoboTwin component, or only ``components`` when given."""
-    am = select_optional_am(args, "robotwin")
+    am = None if _lento(args) else select_optional_am(args, "robotwin")
     selected = {
         component["name"]
         for component in select_runtime_components(
@@ -504,6 +653,12 @@ def _init_runtime(
     env_pending: tuple[ProcessDaemon | None, Any] | None = None
     vla_pending: tuple[ProcessDaemon | None, tuple[str, int]] | None = None
     wam_pending = None
+
+    runtime_kwargs = (
+        _connect_lento_services(args, selected, dashboard_events)
+        if _lento(args)
+        else {}
+    )
 
     if "env" in selected:
         env_pending = try_spawn_server(
@@ -533,8 +688,6 @@ def _init_runtime(
             "wam",
             lambda: start_wam_service(am, output_dir),
         )
-
-    runtime_kwargs: dict[str, Any] = {}
 
     if env_pending is not None:
         env_daemon, env_rpc = env_pending
@@ -613,6 +766,14 @@ def _spawn_env_server(
                 "--robotwin-assets-path is required to launch the env server"
             )
         host, env_port = "127.0.0.1", pick_free_port()
+        extra = []
+        if _lento(args):
+            extra = [
+                "--native-planner-backend",
+                args.native_planner_backend,
+                "--render-device",
+                "cuda:0",
+            ]
         env_daemon = ProcessDaemon(
             "robotwin_env_server",
             [
@@ -634,6 +795,7 @@ def _spawn_env_server(
                 str(args.max_episode_steps),
                 "--assets-path",
                 assets_path,
+                *extra,
                 "--transport",
                 "http",
                 "--host",
@@ -719,6 +881,9 @@ def _build_env_runtime_kwargs(
                 task_config=args.task_config,
                 seed=initial_seed,
                 max_episode_steps=int(args.max_episode_steps),
+                native_planner_backend=args.native_planner_backend
+                if _lento(args)
+                else "curobo",
             ),
         ),
         "seed": initial_seed,
