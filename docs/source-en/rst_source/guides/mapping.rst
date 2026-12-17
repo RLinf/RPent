@@ -3,9 +3,9 @@
 Offline Mapping
 ===============
 
-Build an offline RTAB-Map database, 2D occupancy grid, and colored 3D point cloud
-from recorded RGB-D or stereo data when preparing indoor maps for mobile-robot
-localization, navigation, or scene verification.
+Build an RTAB-Map database, 2D occupancy grid, and colored 3D point cloud offline
+from recorded RGB-D or stereo data for indoor mobile-robot localization,
+navigation, or scene verification.
 
 .. note::
 
@@ -20,10 +20,11 @@ Prerequisites
 
      command -v rtabmap-dataRecorder rtabmap-reprocess rtabmap-export
 
-* **RPent mapping CLI:** Create and activate an isolated ``tool-mapping`` environment (see :doc:`../get_started/installation`):
+* **RPent mapping CLI:** From an RPent checkout, create and activate an isolated ``tool-mapping`` environment (see :doc:`../get_started/installation`):
 
   .. code-block:: bash
 
+     cd /path/to/RPent
      ./rpent-install.sh install tool-mapping --venv .venv-mapping
      source .venv-mapping/bin/activate
 
@@ -50,13 +51,13 @@ Prepare an ``rgbd/`` directory containing aligned color images, depth images, an
 * ``camera.yaml``: OpenCV/RTAB-Map calibration for ``rgb/``.
 * **Filenames:** Matching positive, strictly increasing timestamps in seconds with consistent decimal places, such as ``1.0.png`` and ``1.2.png``.
 
-If you already have an RGB-D dataset in this layout, continue directly to :ref:`mapping-config`. Otherwise, expand the matching option below to generate ``rgbd/``.
+If you already have an RGB-D dataset in this layout, continue directly to :ref:`mapping-config` (or expand :ref:`Refine Depth with LingBot-Depth <mapping-lingbot-depth>` below first). Otherwise, expand Option A or Option B to generate ``rgbd/``.
 
 .. _mapping-sdk-depth:
 
 .. dropdown:: Option A: Export Depth with a Camera SDK
 
-   Export your recording into the ``rgbd/`` layout above with your camera vendor's SDK, then continue to :ref:`mapping-config`. For ZED cameras, see the `ZED SDK depth sensing tutorial <https://github.com/stereolabs/zed-sdk/blob/master/tutorials/tutorial%203%20-%20depth%20sensing/python/depth_sensing.py>`_, which reads ``VIEW.LEFT`` and ``MEASURE.DEPTH`` from each frame.
+   Export your recording into the ``rgbd/`` layout above with your camera vendor's SDK, then continue to :ref:`mapping-config` (or :ref:`refine depth <mapping-lingbot-depth>` below first). For ZED cameras, see the `ZED SDK depth sensing tutorial <https://github.com/stereolabs/zed-sdk/blob/master/tutorials/tutorial%203%20-%20depth%20sensing/python/depth_sensing.py>`_, which reads ``VIEW.LEFT`` and ``MEASURE.DEPTH`` from each frame.
 
 .. _mapping-raft-depth:
 
@@ -64,9 +65,9 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 
    Use this branch if your recording has synchronized ``left/`` and ``right/`` image directories (PNG, JPEG, TIFF) or a local side-by-side stereo video (MP4, AVI, MKV, MOV; left view on the left).
 
-   **Extra prerequisite:** Clone `RAFT-Stereo <https://github.com/princeton-vl/RAFT-Stereo#requirements>`_ on a machine with an NVIDIA GPU and create its ``raftstereo`` Conda environment (Python 3.7.6).
+   **Extra prerequisites:** On a machine with an NVIDIA GPU, clone `RAFT-Stereo <https://github.com/princeton-vl/RAFT-Stereo#requirements>`_, create its ``raftstereo`` Conda environment (Python 3.7.6), and prepare ``models/raftstereo-middlebury.pth`` (run ``bash download_models.sh`` in the RAFT-Stereo checkout or save `raftstereo-middlebury.pth <https://drive.google.com/file/d/1m3KoukUmKDoMv-ySOO6vBzYfWLyj9yqd/view>`_ into ``models/``).
 
-   1. **Fill in stereo calibration:** Write the packaged calibration template and replace its placeholders with your camera parameters:
+   1. **Fill in stereo calibration:** With ``.venv-mapping`` active, write the packaged calibration template and replace its placeholders with your camera parameters:
 
       .. code-block:: bash
 
@@ -78,9 +79,9 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 
       .. dropdown:: Pre-rectified Stereo Pairs and ``R_rect``
 
-         For already rectified pairs, set rectified ``K``, zero ``D``, identity ``R``, and ``T_m: [-baseline_m, 0, 0]``. Add ``R_rect`` only if ``--camera-pose`` below is measured on the unrectified physical camera rather than the rectified left view.
+         For already rectified pairs, set rectified ``K``, zero ``D``, identity ``R``, and ``T_m: [-baseline_m, 0, 0]``. Add ``R_rect`` (9-element row-major matrix satisfying ``X_rect = R_rect * X_raw``) only if ``--camera-pose`` below is measured on the unrectified physical camera rather than the rectified left view.
 
-   2. **Rectify stereo pairs:** With ``.venv-mapping`` active, rectify the stereo sequence into a new ``--output`` directory outside ``--input``. For image directories, pass the parent directory containing ``left/`` and ``right/`` as ``--input`` and specify ``--fps`` (or ``--timestamps-from-names`` when filenames are already timestamps in seconds). Replace ``--camera-pose 0 0 0.5 0 0 0`` with your camera mounting pose in the robot frame (``x`` forward, ``y`` left, ``z`` up) as ``x y z roll pitch yaw`` in **meters and degrees**:
+   2. **Rectify stereo pairs:** Rectify the stereo sequence into a new ``--output`` directory outside ``--input``. For image directories, pass the parent directory containing ``left/`` and ``right/`` as ``--input`` and specify ``--fps`` (or ``--timestamps-from-names`` when filenames are already timestamps in seconds). Replace ``--camera-pose 0 0 0.5 0 0 0`` with your left camera mounting pose in the robot frame (``x`` forward, ``y`` left, ``z`` up) as ``x y z roll pitch yaw`` in **meters and degrees**:
 
       .. code-block:: bash
 
@@ -91,9 +92,11 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
            --fps 5 \
            --output /path/to/prepared
 
+      This writes ``camera.yaml`` and ``stereo.json`` (including the rectification-adjusted ``local_transform``) under ``prepared/``, and ``im0.png`` and ``im1.png`` under ``prepared/pairs/<timestamp>/``.
+
       .. dropdown:: Side-by-Side Video Input and Subsampling (``--step``)
 
-         From a constant-frame-rate side-by-side video, pass ``--step 3`` to keep every third frame. Convert variable-frame-rate videos to timestamped image pairs first:
+         From a constant-frame-rate side-by-side video, pass ``--step 3`` to keep every third frame:
 
          .. code-block:: bash
 
@@ -104,15 +107,14 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
               --step 3 \
               --output /path/to/prepared
 
-      This writes ``camera.yaml`` and ``stereo.json`` (including the rectification-adjusted ``local_transform``) under ``prepared/``, and ``im0.png`` and ``im1.png`` under ``prepared/pairs/<timestamp>/``.
+         Convert variable-frame-rate videos to timestamped image pairs first.
 
-   3. **Run RAFT-Stereo:** Deactivate ``.venv-mapping`` first (if still in the same shell), download the weights with ``download_models.sh`` (or save `raftstereo-middlebury.pth <https://drive.google.com/file/d/1m3KoukUmKDoMv-ySOO6vBzYfWLyj9yqd/view>`_ directly into ``models/``), then run inference in the ``raftstereo`` environment:
+   3. **Run RAFT-Stereo:** Exit ``.venv-mapping`` if active in the current shell, then run inference in the ``raftstereo`` Conda environment:
 
       .. code-block:: bash
 
-         deactivate  # if still in the .venv-mapping shell
+         type deactivate >/dev/null 2>&1 && deactivate
          cd /path/to/RAFT-Stereo
-         bash download_models.sh
          conda activate raftstereo
          python demo.py \
            --restore_ckpt models/raftstereo-middlebury.pth \
@@ -123,46 +125,42 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 
       Keep the quotes around ``--left_imgs`` and ``--right_imgs`` so ``demo.py`` expands the wildcards and writes ``flow/<timestamp>.npy``.
 
-   4. **Convert flow to RGB-D:** Deactivate the Conda environment, reactivate ``.venv-mapping``, and convert ``prepared/`` and ``flow/`` into ``rgbd/``:
+   4. **Convert flow to RGB-D:** Deactivate Conda, reactivate ``.venv-mapping``, and convert ``prepared/`` and ``flow/`` into ``rgbd/``:
 
       .. code-block:: bash
 
          conda deactivate
-         source /path/to/.venv-mapping/bin/activate
+         cd /path/to/RPent
+         source .venv-mapping/bin/activate
          rpent-mapping raft-to-rgbd \
            --input /path/to/prepared \
            --flow-dir /path/to/flow \
            --output /path/to/rgbd
+
+.. _mapping-lingbot-depth:
+
+.. dropdown:: Refine Depth with LingBot-Depth (Optional)
+
+   On Linux with a CUDA-capable NVIDIA GPU, you can refine ``depth/`` in an ``rgbd/`` directory (with ``uint8`` RGB or RGBA images in ``rgb/``) using LingBot-Depth in a separate environment. Pass a new ``--output`` directory outside ``--input``:
+
+   .. code-block:: bash
+
+      cd /path/to/RPent
+      ./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot
+      .venv-mapping-lingbot/bin/rpent-mapping refine-depth \
+        --input /path/to/rgbd \
+        --output /path/to/refined-rgbd
+
+   The first run downloads ``robbyant/lingbot-depth-pretrain-vitl-14-v0.5`` from Hugging Face by default; pass ``--model`` to use a local ``model.pt`` checkpoint or another Hugging Face model ID. ``refined-rgbd/`` preserves the original color images, ``camera.yaml``, and timestamps; pass ``--rgbd /path/to/refined-rgbd`` to ``rpent-mapping init-template`` in :ref:`mapping-config` (keeping ``--prepared /path/to/prepared`` if ``rgbd/`` came from RAFT-Stereo).
 
 .. _mapping-config:
 
 2. Configure RTAB-Map
 ---------------------
 
-.. _mapping-lingbot-depth:
+Generate ``rtabmap.ini`` for a new map directory with ``rpent-mapping init-template``. Pass ``--rgbd /path/to/rgbd`` (or ``--rgbd /path/to/refined-rgbd`` if refined above) to populate the dataset paths:
 
-.. dropdown:: Refine Depth with LingBot-Depth (Optional)
-
-   LingBot-Depth requires Linux and a CUDA-capable NVIDIA GPU. Set ``--input`` to the ``rgbd/`` directory from step 1. Color images must be ``uint8`` RGB or RGBA.
-
-   From the RPent repository root, install LingBot-Depth in a separate environment and refine the depth maps. Choose a new ``--output`` directory outside ``--input``.
-
-   .. code-block:: bash
-
-      ./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot
-      .venv-mapping-lingbot/bin/rpent-mapping refine-depth \
-        --input /path/to/rgbd \
-        --output /path/to/refined-rgbd
-
-   The first run downloads ``robbyant/lingbot-depth-pretrain-vitl-14-v0.5`` from Hugging Face by default. To select other weights, pass a local ``model.pt`` path or a Hugging Face model ID to ``--model``.
-
-   The refined dataset keeps the original color images, ``camera.yaml``, and timestamps.
-
-   Pass ``--rgbd /path/to/refined-rgbd`` to ``init-template`` below. For RAFT-Stereo, keep the original ``--prepared`` path.
-
-Generate ``rtabmap.ini`` in a fresh working directory with ``rpent-mapping init-template``. Pass ``--rgbd`` to populate the dataset paths automatically:
-
-* **SDK or existing RGB-D:** Pass ``--local-transform`` with the measured camera mounting pose of the exported RGB camera (``x y z roll pitch yaw`` in **meters and radians**, ``x`` forward, ``y`` left, ``z`` up):
+* **SDK or existing RGB-D:** Pass ``--local-transform`` with the ``rgb/`` camera's measured mounting pose in the robot frame (``x y z roll pitch yaw`` in **meters and radians**, ``x`` forward, ``y`` left, ``z`` up):
 
   .. code-block:: bash
 
@@ -213,9 +211,9 @@ Import the RGB-D frames, run visual odometry and graph optimization, and export 
      rtabmap-export --map --cloud --opt 2 --output map rtabmap.db 2>&1 | tee export.log
    )
 
-* ``rtabmap-dataRecorder -hide rtabmap.ini raw.db``: Imports the ``rgb/`` and ``depth/`` sequence into an unprocessed database ``raw.db`` without opening a GUI window.
-* ``rtabmap-reprocess -default -odom -c rtabmap.ini raw.db rtabmap.db``: Replays ``raw.db`` with visual odometry (``-odom``) and loop-closure optimization using ``rtabmap.ini`` to produce ``rtabmap.db``.
-* ``rtabmap-export --map --cloud --opt 2 --output map rtabmap.db``: Exports the 2D occupancy grid (``--map``) and colored 3D point cloud (``--cloud``) after global graph optimization (``--opt 2``).
+* ``rtabmap-dataRecorder``: Imports ``rgb/`` and ``depth/`` into ``raw.db`` headlessly (``-hide``).
+* ``rtabmap-reprocess``: Runs visual odometry (``-odom``) and loop-closure optimization with ``rtabmap.ini`` to produce ``rtabmap.db``.
+* ``rtabmap-export``: Optimizes the full pose graph (``--opt 2``) and writes the 2D occupancy grid (``--map``) and colored 3D point cloud (``--cloud``).
 
 .. dropdown:: Optional Exports (Optimized Trajectory and Planar 3-DoF Map)
 
@@ -223,17 +221,23 @@ Import the RGB-D frames, run visual odometry and graph optimization, and export 
 
      .. code-block:: bash
 
-        cd /path/to/new-map
-        rtabmap-export --poses --poses_format 10 --opt 2 --output trajectory rtabmap.db
+        (
+          cd /path/to/new-map &&
+          export QT_QPA_PLATFORM=offscreen &&
+          rtabmap-export --poses --poses_format 10 --opt 2 --output trajectory rtabmap.db
+        )
 
    * **Planar motion constraints:** For wheeled robots moving on a flat floor, run an extra 3-DoF pass into ``planar.db`` and export ``planar.*``:
 
      .. code-block:: bash
 
-        cd /path/to/new-map
-        rtabmap-reprocess -c rtabmap.ini -noimu \
-          --Reg/Force3DoF true --RGBD/ForceOdom3DoF true rtabmap.db planar.db &&
-        rtabmap-export --map --cloud --opt 2 --output planar planar.db
+        (
+          cd /path/to/new-map &&
+          export QT_QPA_PLATFORM=offscreen &&
+          rtabmap-reprocess -c rtabmap.ini -noimu \
+            --Reg/Force3DoF true --RGBD/ForceOdom3DoF true rtabmap.db planar.db &&
+          rtabmap-export --map --cloud --opt 2 --output planar planar.db
+        )
 
 .. _mapping-results:
 
