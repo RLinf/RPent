@@ -214,11 +214,24 @@ class HttpRpcServer(ThreadingHTTPServer):
 
     allow_reuse_address = True
     daemon_threads = True
+    # Override socketserver.TCPServer's default backlog (5), which overflows
+    # under high-concurrency RPC bursts (~80-120 simultaneous callers).
+    request_queue_size = 128
 
     def __init__(
         self,
         server_address: tuple[str, int],
         dispatch: Callable[..., Any],
+        *,
+        request_queue_size: int | None = None,
     ) -> None:
+        if request_queue_size is not None:
+            if (
+                isinstance(request_queue_size, bool)
+                or not isinstance(request_queue_size, int)
+                or request_queue_size <= 0
+            ):
+                raise ValueError("request_queue_size must be a positive integer")
+            self.request_queue_size = request_queue_size
         super().__init__(server_address, _HttpRpcHandler)
         self.dispatch = dispatch

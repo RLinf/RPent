@@ -1,0 +1,12 @@
+schema = 2
+name = "model-fast_perception"
+probe = "components.models.fast_perception"
+python = ">=3.10,<3.13"
+
+dependencies = [
+  "ultralytics>=8.3.0",
+  "torch",
+  "transformers>=4.49.0",
+  "pillow>=10",
+  "numpy",
+]
