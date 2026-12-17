@@ -144,31 +144,9 @@ The VLA server must be deployed separately for now. Without
 Tools and Artifacts
 -------------------
 
-Use ``view_env_state`` and ``view_camera_meta`` to inspect the scene.
-Use ``move_delta`` and ``rotate_delta`` to adjust the arm.
-
-Call ``set_gripper(open=True)`` to open the gripper or
-``set_gripper(open=False)`` to close it. You can also pass ``mode="open"``
-or ``mode="close"``. If you pass both ``open`` and ``mode``, they must
-specify the same action. ``set_gripper`` returns an error if the controller
-cannot confirm the requested position. A controller response marked
-``aborted`` or ``interrupted`` stops Flash replay before the next action.
-
-``back_project`` estimates a point in the robot base frame from a recorded
-RGB pixel. It maps the pixel to aligned depth and accounts for recorded camera
-distortion. It searches 5×5, 11×11 and 21×21 windows in order and reports
-the first window with valid depth in ``depth_source``. Near an edge, it
-can select the closer surface even if the center pixel has valid depth.
-Check the selected surface before moving. With no valid depth, the tool
-returns an error without a target.
-
-For Lento recordings, ``back_project`` maps the selected RGB pixel to
-the corresponding pixels in the depth map and the original camera image.
-It applies ``offset_base_m`` to external-camera points in the base frame.
-Wrist projection uses the recorded end-effector pose if available and
-falls back to the tool center point (TCP) pose. Flash always measures
-motion at the TCP.
-
+The extension exposes ``view_env_state``, ``view_camera_meta``,
+``view_perception_setup``, ``back_project``, ``move_delta``,
+``rotate_delta``, ``set_gripper``, and ``vla_grasp``.
 Mutating tools capture robot state, wrist and external RGB images, optional
 aligned depth arrays, and camera metadata in ``states.json`` and the per-step
 image and depth files.
@@ -178,22 +156,17 @@ image and depth files.
 Franka Flash plans (task cards)
 --------------------------------
 
-Use ``--planner flash`` to replay a reviewed JSON plan. Single-arm Franka
-generates v2 plans. Dual Franka keeps v1 plans and arm-specific gripper
-commands. Before each translation, Molmo selects a pixel in a fresh image.
-Flash projects that point into robot coordinates using calibrated depth.
+Single and dual Franka support ``--planner flash`` using a reviewed JSON
+plan. Single-arm Franka generates v2 plans. Dual Franka still uses v1.
+A plan records primitive order and motion intent. Molmo selects a
+pixel in a fresh camera image for each translation. Existing calibrated depth
+projection converts it into robot coordinates. No planning model is called.
 
 .. warning::
 
-   If a single-arm v1 plan contains ``move_delta``, Flash rejects the
-   entire plan before initializing the driver or executing any action.
-   Use the command below to generate a v2 plan in a new file from the
-   original recording and annotations. Review the recalculated offsets.
-   Changing the version alone fails because each ``move_delta`` must
-   identify the projection used to compute its offset.
-
-Single-arm v1 plans without ``move_delta`` can still run. Flash translates
-``open_gripper`` and ``close_gripper`` to ``set_gripper`` during replay.
+   For single-arm v1 plans containing ``move_delta``, generate a v2 plan
+   from the original recording and annotations, then review the offsets.
+   Other single-arm v1 plans can still run.
 
 The stored translation offset is the demonstrated **actual TCP endpoint**
 minus the demonstrated anchor position. Replay adds this offset to the newly
