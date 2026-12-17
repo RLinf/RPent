@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+from argparse import Namespace
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
@@ -30,18 +31,21 @@ import numpy as np
 import pytest
 
 from components.tools.flywheel.flywheel import select_vla_segments
-from components.tools.flywheel.reader import iter_trajectories, read_array
 from robots.robotwin import toolkit
 from robots.robotwin.env_client import RoboTwinEnvClient
 from robots.robotwin.primitives import RoboTwinPrimitives
-from robots.robotwin.robot_spec import env_runtime_contract
+from robots.robotwin.robot_spec import env_runtime_contract, replay_robotwin_actions
 from robots.robotwin.toolkit import _capture_robotwin_call
 from rpent.dashboard.events import NullDashboardEventSink
+from rpent.evaluation import EvalCase, EvalRuntime
 from rpent.memory import MemoryManager
+from rpent.robots import get_robot_spec
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
+from rpent.session.trajectory_reader import iter_trajectories, read_array
 from rpent.tools import Tool, Toolkit, ToolResult
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils import templates
 from rpent.utils.rpc import RpcError
@@ -765,6 +769,86 @@ def test_move_to_preserves_latest_inactive_arm_target(arm, offset, idle):
         np.testing.assert_allclose(action[offset : offset + 6], (index + 1) * 0.1)
         assert action[offset + 6] == pytest.approx(0.4)
         np.testing.assert_allclose(action[idle], index * 0.01)
+
+
+@pytest.mark.parametrize(
+    ("executed", "truncated", "expected_error"),
+    [
+        (1, False, "executed 1 of 2"),
+        (1, True, "episode ended"),
+        (2, True, "episode ended"),
+    ],
+)
+def test_prefix_replay_requires_a_complete_chunk_and_active_episode(
+    executed, truncated, expected_error
+):
+    env = Mock(spec=RoboTwinEnvClient, terminated=False, truncated=False)
+
+    def chunk_step(actions, *, action_type, return_all_frames):
+        env.truncated = truncated
+        return {}, [], [], [], {"executed_actions": executed}
+
+    env.chunk_step.side_effect = chunk_step
+    actions = [{"format": "robotwin.action.qpos", "data": [0.0] * 14}] * 2
+    with pytest.raises(RuntimeError, match=expected_error):
+        replay_robotwin_actions(env, actions)
+    env.chunk_step.assert_called_once()
+
+
+def test_prefix_replay_batches_consecutive_actions_of_the_same_format():
+    env = Mock(spec=RoboTwinEnvClient, terminated=False, truncated=False)
+
+    def chunk_step(actions, *, action_type, return_all_frames):
+        return {}, [], [], [], {"executed_actions": len(actions)}
+
+    env.chunk_step.side_effect = chunk_step
+    actions = []
+    for index, action_type in enumerate(["ee"] * 65 + ["qpos"] * 2 + ["ee"]):
+        width = 16 if action_type == "ee" else 14
+        actions.append(
+            {
+                "format": f"robotwin.action.{action_type}",
+                "data": list(range(index, index + width)),
+            }
+        )
+
+    replay_robotwin_actions(env, actions)
+
+    chunks = env.chunk_step.call_args_list
+    assert [(c.kwargs["action_type"], len(c.args[0])) for c in chunks] == [
+        ("ee", 64),
+        ("ee", 1),
+        ("qpos", 2),
+        ("ee", 1),
+    ]
+    replayed = [row.tolist() for chunk in chunks for row in chunk.args[0]]
+    assert replayed == [action["data"] for action in actions]
+
+
+def test_replay_move_to_preserves_the_idle_arm_and_partial_receipt():
+    primitive, actions = _move_to_robot(terminate_after=2)
+    evaluator = get_eval_spec().create_evaluator(
+        get_robot_spec("robotwin"), Namespace()
+    )
+    case = EvalCase(
+        "partial",
+        {"arm": "right", "xyz": [0.2, 0, 0.6], "substeps": 4},
+        expected={"before_xyz": [0, 0, 0.5]},
+    )
+    result = evaluator.evaluate_case(
+        case, EvalRuntime(env=primitive.env, services={"seed": 0})
+    )
+    assert not result.success and result.failure_reason == "episode_ended"
+    assert result.metrics["replay_before_error_m"] == pytest.approx(0.1)
+    assert result.details["success"] and not result.details["reached"]
+    assert result.details["requested_steps"] == result.metrics["waypoints"] == 4
+    assert (
+        result.details["executed_steps"]
+        == result.metrics["steps_used"]
+        == len(actions)
+        == 2
+    )
+    np.testing.assert_allclose(actions[1][:7], 0.01)
 
 
 def test_move_to_and_set_gripper_count_each_native_action_once():

@@ -187,11 +187,6 @@ def test_check_imports_enforces_model_tool_and_core_layer_boundaries(tmp_path):
         "rpent/other.py",
         "import components.sim.s1\nimport components.tools.t1\nimport robots.alpha\n",
     )
-    _write(
-        tmp_path,
-        "rpent/cli/flywheel.py",
-        "import components.tools.flywheel\n",
-    )
 
     messages = {f.message for f in layout.check_imports(tmp_path)}
     assert {
@@ -205,6 +200,33 @@ def test_check_imports_enforces_model_tool_and_core_layer_boundaries(tmp_path):
         "core must not import components.tools",
         "core must not import concrete robot 'alpha'",
     } == messages
+
+
+def test_only_flywheel_cli_can_import_its_tool_component(tmp_path):
+    _write(tmp_path, "components/tools/rgbd/__init__.py")
+    _write(tmp_path, "components/tools/flywheel/cli.py")
+    tool_eval = _write(
+        tmp_path,
+        "rpent/cli/tool_eval.py",
+        "import components.tools as tools_pkg\n"
+        "import components.tools.rgbd\n"
+        "from components.tools import rgbd\n"
+        "from rpent import tools\n",
+    )
+    flywheel = _write(
+        tmp_path,
+        "rpent/cli/flywheel.py",
+        "from components.tools.flywheel import cli\nimport components.tools.rgbd\n",
+    )
+    other = _write(tmp_path, "rpent/other.py", "import components.tools\n")
+
+    assert {(f.path, f.line) for f in layout.check_imports(tmp_path)} == {
+        (tool_eval, 1),
+        (tool_eval, 2),
+        (tool_eval, 3),
+        (flywheel, 2),
+        (other, 1),
+    }
 
 
 def test_lazy_entries_reject_model_self_import_and_allow_lazy_patterns(tmp_path):

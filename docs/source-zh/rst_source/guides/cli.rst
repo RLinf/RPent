@@ -216,6 +216,11 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
 
 使用 ``--mcp-config`` 接入外部 MCP 服务时，环境变量 ``MCP_CALL_TIMEOUT_S``\ （正数，单位为秒，默认 ``60``）用于设置单次工具发现与调用的超时时间；如果 YAML 中已为单个服务配置 ``timeout_s``，则优先以 YAML 为准（见 :ref:`external-mcp-servers`\ ）。
 
+工具评测
+--------
+
+在评测模式下用 ``--record-trajectory`` 录制轨迹后，先用 ``rpent-tool-cases`` 导出用例，再用 ``rpent-tool-eval`` 评测工具。支持的工具、命令示例和报告解读见 :doc:`tool_evaluation`。
+
 .. _run-output-files:
 
 输出文件

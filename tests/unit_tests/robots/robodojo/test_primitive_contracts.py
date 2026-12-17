@@ -1,6 +1,7 @@
 # Copyright 2026 The RPent Authors.
 """CPU contracts for native motion composition and saved-frame perception."""
 
+from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from threading import Event
@@ -15,7 +16,10 @@ from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
+from rpent.evaluation import EvalCase, EvalRuntime, run_cases
 from rpent.memory import MemoryManager
+from rpent.robots import get_robot_spec
+from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 
@@ -331,6 +335,45 @@ def test_move_to_keeps_execution_receipt_when_final_pose_is_unavailable(motion):
     assert not result["reached"] and result["move_status"] == "not_reached"
     assert result["feedback_error"] == "pose unavailable"
     assert "final_eef_xyz" not in result and "final_dist_m" not in result
+
+
+def test_replay_report_keeps_partial_execution_when_final_pose_is_lost(motion):
+    env, _ = motion
+    step = env.step_joint_update
+
+    def unavailable():
+        raise ConnectionError("pose unavailable")
+
+    def lose_sync(**update):
+        feedback = step(**update)
+        env.get_motion_state = unavailable
+        raise ExecutionSyncError(
+            "sync lost", feedback=feedback, execution_uncertain=True
+        )
+
+    env.step_joint_update = lose_sync
+    evaluator = get_eval_spec().create_evaluator(
+        get_robot_spec("robodojo"), Namespace()
+    )
+    case = EvalCase(
+        "partial",
+        {"arm": "right", "xyz": env.pose[:3], "quat": env.pose[3:], "substeps": 3},
+        expected={"before_xyz": env.pose[:3]},
+    )
+    report = run_cases(evaluator, [case], prepare_case=lambda _: EvalRuntime(env=env))
+
+    (result,) = report.cases
+    assert not result.success and result.details["reached"] is False
+    assert result.failure_reason == "call_failed"
+    assert report.failure_breakdown == {"call_failed": 1}
+    assert result.metrics["replay_before_error_m"] == pytest.approx(0)
+    assert result.metrics["waypoints"] == 3
+    assert result.metrics["steps_used"] == len(env.updates) == 1
+    assert result.details["execution_uncertain"] is True
+    assert result.details["stop_reason"] == "execution_unknown"
+    assert result.details["feedback_error"] == "pose unavailable"
+    assert result.metrics["position_error_m"] is None
+    assert "position_error_m" not in report.metrics_summary
 
 
 def test_rotation_is_world_z_not_local_axis(motion):

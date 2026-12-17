@@ -38,6 +38,8 @@ class RoboCasaPrimitives:
         vla_client=None,
         check_cancelled=None,
         allow_reset: bool | None = None,
+        *,
+        reset_on_init: bool = True,
     ):
         self.env = env_client
         self.workdir = workdir
@@ -60,7 +62,8 @@ class RoboCasaPrimitives:
             else bool(allow_reset)
         )
         os.makedirs(workdir, exist_ok=True)
-        self.env.reset()
+        if reset_on_init:
+            self.env.reset()
         self._fwd_offset = None  # world_forward_heading = base_yaw + offset
         self._cam_meta_cache = {}
         self._rldx = RLDXSkill(

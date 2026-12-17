@@ -14,11 +14,17 @@
 
 """Observable position/yaw control contracts without a simulator."""
 
+from argparse import Namespace
+
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
 from robots.libero.tools import LiberoPrimitives
+from rpent.evaluation import EvalCase, EvalRuntime
+from rpent.robots import get_robot_spec
+from rpent.tools.move_to.eval_spec import get_eval_spec
+from rpent.tools.toolkit import ToolCancelled
 
 
 class MotionEnv:
@@ -48,12 +54,31 @@ class MotionEnv:
         return self.last_obs, 0, self.terminated, self.truncated, {}
 
 
-def primitives(env):
+def primitives(env, *, check_cancelled=lambda: None):
     driver = LiberoPrimitives(
-        env=env, model=None, sam3_client=None, check_cancelled=lambda: None
+        env=env, model=None, sam3_client=None, check_cancelled=check_cancelled
     )
     driver.set_obs(env.observation())
     return driver
+
+
+def test_replay_evaluator_reports_absolute_yaw_error_only_for_yaw_targets():
+    evaluator = get_eval_spec().create_evaluator(get_robot_spec("libero"), Namespace())
+    env = MotionEnv()
+    env.step(np.array([1, 0, 0, 0, 0, 0, -1]))
+    args = {"xyz": [0.05, 0, 0], "target_yaw": -0.8, "max_steps": 1}
+    result = evaluator.evaluate_case(EvalCase("yaw", args), EvalRuntime(env=env))
+    np.testing.assert_allclose(env.actions[-1][:3], 0, atol=1e-7)
+    assert env.actions[-1][5] < 0
+    signed_error = result.details["final_yaw_error_rad"]
+    assert signed_error < 0
+    assert result.metrics["yaw_error_rad"] == pytest.approx(-signed_error)
+
+    position_only = evaluator.evaluate_case(
+        EvalCase("position", {"xyz": [0, 0, 0]}), EvalRuntime(env=MotionEnv())
+    )
+    assert "final_yaw_error_rad" not in position_only.details
+    assert "yaw_error_rad" not in position_only.metrics
 
 
 @pytest.mark.parametrize("target_xyz", [[0, 0, 0], [0.05, 0, 0]])
@@ -88,6 +113,20 @@ def test_position_only_move_does_not_read_orientation(target_x, steps):
     assert result["steps_used"] == len(env.actions) == steps
     assert all(action[5] == 0 for action in env.actions)
     assert "final_yaw_error_rad" not in result
+
+
+@pytest.mark.parametrize("cancel_after", [0, 1])
+def test_move_to_checks_cancellation_before_each_step(cancel_after):
+    env = MotionEnv()
+
+    def check_cancelled():
+        if len(env.actions) == cancel_after:
+            raise ToolCancelled("move cancelled")
+
+    driver = primitives(env, check_cancelled=check_cancelled)
+    with pytest.raises(ToolCancelled, match="move cancelled"):
+        driver.move_to([0.2, 0, 0], max_steps=4)
+    assert len(env.actions) == cancel_after
 
 
 @pytest.mark.parametrize("terminal", ["terminated", "truncated"])

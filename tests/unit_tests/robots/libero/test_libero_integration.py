@@ -23,7 +23,6 @@ import pytest
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from components.tools.flywheel.flywheel import select_vla_segments
-from components.tools.flywheel.reader import iter_trajectories
 from robots.libero import robot_spec
 from robots.libero import toolkit as libero_toolkit
 from robots.libero.tools import LiberoPrimitives
@@ -33,6 +32,7 @@ from rpent.memory import MemoryManager
 from rpent.planner.api_loop import ApiAgentLoop
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
+from rpent.session.trajectory_reader import iter_trajectories
 from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.rpc import RpcError
@@ -95,6 +95,27 @@ class _Env:
         result = self._chunk_step(actions, return_all_frames=all_frames)
         self.last_obs = result[0][-1] if all_frames else result[0]
         return result
+
+
+@pytest.mark.parametrize("prefix_length", [1, 65])
+def test_prefix_replay_rejects_terminal_episode(prefix_length):
+    env = _Env()
+    env.chunk_step = Mock(wraps=env.chunk_step)
+    actions = [{"format": "libero.action", "data": [0.0] * 7}] * prefix_length
+    with pytest.raises(RuntimeError, match="episode ended"):
+        robot_spec.replay_libero_actions(env, actions)
+    env.chunk_step.assert_called_once()
+
+
+def test_prefix_replay_preserves_actions_across_chunks():
+    env = Mock(spec=_Env, terminated=False, truncated=False)
+    vectors = np.linspace(-1, 1, 65 * 7, dtype=np.float32).reshape(65, 7)
+    actions = [{"format": "libero.action", "data": v.tolist()} for v in vectors]
+    robot_spec.replay_libero_actions(env, actions)
+
+    first, last = env.chunk_step.call_args_list
+    np.testing.assert_array_equal(first.args[0], vectors[:64])
+    np.testing.assert_array_equal(last.args[0], vectors[64:])
 
 
 class _Model:
@@ -654,8 +675,8 @@ def test_libero_client_facade_capture_and_raw_trajectory_roundtrip(
     make_server_and_client, tmp_path, all_frames, default_all_frames, record
 ):
     from components.sim.libero.env_server import LiberoEnvFacade
-    from components.tools.flywheel.reader import read_array
     from robots.libero.env_client import LiberoEnvClient
+    from rpent.session.trajectory_reader import read_array
 
     backend = _LiberoBackend()
     state = EnvState(tmp_path)

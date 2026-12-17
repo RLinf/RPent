@@ -254,6 +254,14 @@ Each environment reads its own resource variables, including LIBERO’s ``PI05_C
 
 When using external MCP servers via ``--mcp-config``, ``MCP_CALL_TIMEOUT_S`` (positive number of seconds, default ``60``) sets the per-request timeout for tool discovery and tool calls. A server's ``timeout_s`` setting in YAML takes precedence over this variable (see :ref:`external-mcp-servers`).
 
+Tool Evaluation
+---------------
+
+Use ``rpent-tool-cases`` to export cases from trajectories recorded in
+evaluation mode with ``--record-trajectory``. Run ``rpent-tool-eval`` to
+evaluate the tool on those cases. See :doc:`tool_evaluation` for supported
+tools, example commands, and help reading the report.
+
 .. _run-output-files:
 
 Output Files
