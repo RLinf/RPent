@@ -145,7 +145,7 @@ See :doc:`Installation <rst_source/get_started/installation>` for component setu
    Architecture and Execution <rst_source/development/architecture>
    Core Interfaces <rst_source/development/interfaces>
    Memory Design <rst_source/development/memory>
-   R1 Environment Interface <rst_source/development/r1_sessions>
+   Use RPent Environments in Training <rst_source/development/r1_sessions>
    Add a Robot or Simulator <rst_source/development/add_robot>
    Add an Action Primitive <rst_source/development/add_primitive>
    Add an Action Model <rst_source/development/add_action_model>

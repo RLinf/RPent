@@ -17,9 +17,9 @@ Get the URL of a running R1 environment service (``endpoint``) and a task dictio
 Use Python 3.10–3.12 and run the install command for your chosen path from the
 RPent checkout.
 
-In both examples, ``EpisodeClient`` opens a session and returns the initial observation
-and PNGs in camera order. If the task ends during setup, the examples skip the
-model call. Leaving ``async with`` closes the session.
+Both paths use ``EpisodeClient`` to open a session and get the initial observation
+and PNGs in camera order. Skip the model call if the task ends during setup.
+Leaving ``async with`` closes the session.
 
 .. _r1-trainer:
 
@@ -124,8 +124,9 @@ the token limit has ``finish_reason="length"``, while ``truncated`` means the
 environment ended the episode early, for example at its step limit. Where you
 read the result depends on who calls the model.
 
-- If your trainer generates replies, read ``success``, ``truncated``, and
-  ``termination_reason`` from the returned dictionary.
+- If your trainer generates replies, the returned dictionary gives the stop
+  reason in ``termination_reason`` and the environment status in ``success``
+  and ``truncated``. Unless the environment reports success, ``success`` is ``False``.
 - If RPent generates replies, read ``result.stop_reason`` and check ``success``
   and ``truncated`` in ``result.finish_result``. If ``finish_result`` is ``None``,
   the environment has supplied no verdict. Do not count the task as successful.
@@ -134,8 +135,8 @@ read the result depends on who calls the model.
 
    If the environment enables ``finalize_on_exit``, both paths use ``episode.finish()``
    to request a verdict once at the turn or step limit. This requires at least one
-   model reply and no prior success or verdict. A successful verdict clears
-   ``truncated`` in the final result and sets the stop reason to ``success``. The
+   model reply and no prior success or verdict. A successful verdict sets
+   ``truncated`` to ``False`` and the stop reason to ``success``. The
    last tool reply still shows whether the step limit had been reached.
    A protocol error that ends the episode skips this check.
 
@@ -147,11 +148,12 @@ Both paths follow these rules.
 - By default, each reply can contain at most one tool call. If the arguments
   fail validation, RPent sends feedback in the next request. The model has one
   chance to correct the call. A valid call resets the retry count.
-- The context window holds 65,536 tokens. RPent compacts history above 48,000 input tokens.
+- The context window holds 65,536 tokens. RPent compacts history when the
+  estimated or measured input exceeds 48,000 tokens.
 - If the server rejects an oversized prompt, ``run_r1_session`` automatically
-  tries to compact the history. If your trainer calls the model, it must handle
-  this step. Retry generation once only if the history changed. Never rerun the
-  previous tool call.
+  tries to compact the history. If your trainer calls the model, call
+  ``episode.conversation.maybe_compact(force=True)`` yourself. Retry generation
+  at most once, and only if the history changed. Never repeat a tool call.
 
 .. dropdown:: Which tool calls can run together?
 
@@ -192,9 +194,10 @@ Set the Image Size and Group Seed
 
 Pass these options to ``client.session(endpoint, task)`` when opening a session.
 
-- Set ``image_size=512`` to limit the longer edge to 512 pixels. Use
-  ``native_image_size=True`` for the original resolution. For compatibility,
-  ``image_size=1024`` also preserves the original resolution.
+- The default limit for the longer edge is 512 pixels unless the environment
+  overrides it. Set ``image_size`` to an integer from 1 to 4096. Use
+  ``native_image_size=True`` for the original resolution. Existing configurations
+  with ``image_size=1024`` also keep the original resolution.
 - With ``RPENT_SIM2REAL_CONFIG=stage3`` on the service, set ``sim2real_group_seed``
   to reproduce depth errors across samples of the same task and initial state.
   Some groups receive no perturbation. The seed has no effect outside Stage 3.
@@ -221,6 +224,6 @@ produced by SAM3 and the corresponding camera frames in the session.
 .. dropdown:: How does SAM3 choose a mask?
 
    A single query tests only the top candidate. If its mask is empty, the query
-   returns no match. When SAM3 batches two to eight text prompts for one frame,
-   it picks the best nonempty mask per prompt. Batching does not raise the limit
-   on tool calls per reply.
+   returns no match. Within ``max_parallel_read_calls``, RPent can group two to
+   eight text-only ``segment`` calls from one reply for the same camera and step.
+   SAM3 then selects the highest-scoring nonempty mask for each prompt.

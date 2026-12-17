@@ -3,7 +3,7 @@
 
 R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工具和报告任务结果。你可以选择由谁调用模型。
 
-- :ref:`r1-trainer`，方便逐轮记录模型回复和工具结果。
+- :ref:`r1-trainer`，方便记录每轮模型回复和工具结果。
 - :ref:`r1-agent`，自动完成多轮交互。
 
 开始前的准备
@@ -11,7 +11,7 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
 从训练平台获取 R1 环境服务地址 ``endpoint`` 和任务字典 ``task``。不同环境的任务格式各有要求。使用 Python 3.10 至 3.12，在 RPent 仓库根目录执行所选方式的安装命令。
 
-两个示例都用 ``EpisodeClient`` 打开会话，获取初始观测和按相机顺序排列的 PNG 图像。如果任务在初始化时已经结束，就跳过模型调用。退出 ``async with`` 时自动关闭会话。
+两种方式都用 ``EpisodeClient`` 打开会话，获取初始观测和按相机顺序排列的 PNG 图像。如果任务在初始化时已经结束，就跳过模型调用。退出 ``async with`` 时自动关闭会话。
 
 .. _r1-trainer:
 
@@ -24,7 +24,7 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
    python -m pip install -e '.[r1]'
 
-下面的示例通过你提供的异步函数 ``generate`` 生成回复。函数接收一个字典，包含消息列表 ``messages`` 和 OpenAI 格式的工具定义 ``tools``。
+下面的示例调用你提供的异步函数 ``generate`` 生成回复。函数接收一个字典，包含消息列表 ``messages`` 和 OpenAI 格式的工具定义 ``tools``。
 
 返回的字典必须包含 ``message`` 和 ``finish_reason``。使用 Chat Completions 时，可以直接返回响应字典中的 ``choices[0]``。如果模型服务未返回停止原因，将 ``finish_reason`` 设为 ``None``。
 
@@ -55,7 +55,7 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
 .. dropdown:: 如何获取每轮的工具结果
 
-   拿到模型回复后，在调用 ``step`` 前记下 ``n = len(episode.conversation.messages)``。执行 ``step`` 后，从 ``episode.conversation.messages[n:]`` 中选出 ``kind == "tool"`` 的消息。``wire`` 包含工具回复，``images`` 保存原始 PNG。请在下一次调用 ``chat_payload()`` 压缩历史前读取这些消息。
+   拿到模型回复后，在调用 ``step`` 前记下 ``n = len(episode.conversation.messages)``。执行 ``step`` 后，从 ``episode.conversation.messages[n:]`` 中选出 ``kind == "tool"`` 的消息。``wire`` 包含工具回复，``images`` 保存原始 PNG。下一次调用 ``chat_payload()`` 时可能会压缩历史，请提前读取。
 
 .. _r1-agent:
 
@@ -99,7 +99,7 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
 任务是否成功由环境判定。模型只回复文字而未调用工具时，交互以 ``planner_completed`` 结束。``finish_reason="length"`` 表示回复达到了 token 上限，``truncated`` 表示环境提前结束了任务，例如用完了允许的步数。两种调用方式读取结果的位置不同。
 
-- 训练程序逐轮调用模型时，从返回字典读取 ``success``、``truncated`` 和 ``termination_reason``。
+- 训练程序逐轮调用模型时，返回字典中的 ``termination_reason`` 表示停止原因，``success`` 和 ``truncated`` 表示任务是否成功、是否提前结束。环境未报告成功时，``success`` 为 ``False``。
 - RPent 调用模型时，从 ``result.stop_reason`` 读取停止原因，从 ``result.finish_result`` 读取 ``success`` 和 ``truncated``。如果 ``finish_result`` 为 ``None``，则环境尚未给出判定，不能算成功。
 
 .. dropdown:: 何时向环境请求最终判定
@@ -112,8 +112,8 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 两种方式都遵循以下规则。
 
 - 默认每轮最多调用一次工具。参数校验失败时，RPent 会把纠错提示放进下一轮请求。模型有一次纠错机会，下一次调用通过校验后，纠错次数重置。
-- 上下文窗口为 65,536 个 token，输入超过 48,000 个 token 时压缩历史。
-- 模型服务因输入过长拒绝请求时，``run_r1_session`` 会自动尝试压缩历史。逐轮调用时，训练程序需要自行处理。只有历史发生变化时才重试生成，最多一次。不要重复执行工具。
+- 上下文窗口为 65,536 个 token，预估或实测的输入长度超过 48,000 个 token 时压缩历史。
+- 模型服务因输入过长拒绝请求时，``run_r1_session`` 会自动尝试压缩历史。逐轮调用时，训练程序需要调用 ``episode.conversation.maybe_compact(force=True)``。只有历史发生变化时才重试生成，最多一次。不要重复执行工具。
 
 .. dropdown:: 哪些工具可以一起调用
 
@@ -140,7 +140,7 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
 打开会话时，可给 ``client.session(endpoint, task)`` 传入以下参数。
 
-- 用 ``image_size=512`` 将图像长边限制在 512 像素内。用 ``native_image_size=True`` 保留原始分辨率。已有配置中的 ``image_size=1024`` 也表示保留原始分辨率。
+- 图像长边默认上限为 512 像素，环境可指定其他默认值。``image_size`` 接受 1 至 4096 的整数。用 ``native_image_size=True`` 保留原始分辨率。已有配置中的 ``image_size=1024`` 也表示使用原图。
 - 如果服务端启用了 ``RPENT_SIM2REAL_CONFIG=stage3``，可用 ``sim2real_group_seed`` 指定组种子。同一任务从相同的初始状态重复采样时，相同组种子会复现相同的深度误差，包括不加误差的情况。未启用时，组种子不起作用。
 
 运行离线测试
@@ -159,4 +159,4 @@ R1 是 RPent 的在线强化学习环境接口，负责提供观测、执行工�
 
 .. dropdown:: SAM3 如何选择掩码
 
-   单次查询只看得分最高的候选掩码，掩码为空时返回未找到。SAM3 批量处理同一帧的 2 至 8 条文本提示时，为每条提示选择得分最高的非空掩码。这不会改变每轮工具调用的上限。
+   单次查询只看得分最高的候选掩码，掩码为空时返回未找到。如果同一轮有 2 至 8 个纯文本 ``segment`` 查询指向同一相机的同一帧，RPent 可以在 ``max_parallel_read_calls`` 限制内合并查询。此时 SAM3 为每条提示选择得分最高的非空掩码。
