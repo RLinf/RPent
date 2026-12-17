@@ -222,7 +222,7 @@ class ApiAgentLoop(Planner):
             end_strategy="early",
             # Finish refusals consume tool budget too.
             retries={"output": max_turns},
-            model_settings=_build_model_settings(
+            model_settings=build_model_settings(
                 self.model, self.max_tokens, self.reasoning_effort
             ),
             capabilities=[
@@ -302,7 +302,7 @@ class ApiAgentLoop(Planner):
         )
 
 
-def _build_model_settings(
+def build_model_settings(
     model: Model, max_tokens: int, reasoning_effort: str | None = None
 ) -> ModelSettings:
     """Enable parallel tool requests and preserve Anthropic prompt caching."""

@@ -20,7 +20,9 @@ the robot executes, and the corresponding observations.
 - ``--vlm``: Exports recorded turns to ``samples.jsonl`` and saves deduplicated
   images in ``images/`` for VLM training. It supports ``api`` (Pydantic AI) and
   accepts ``codex`` trajectories only if recorded in :doc:`code_as_policy` mode
-  (``--policy-mode code``). ``claude_code`` is not supported.
+  with the default context strategy (``--policy-mode code --context-strategy
+  default``; ``reconstructed_history`` is not supported for ``codex``).
+  ``claude_code`` is not supported.
 
 In controlled evaluations, fine-tuning on exported trajectories improved task
 success (see :ref:`flywheel-sft-results` for full setups and results):
@@ -64,7 +66,8 @@ it. Mode-specific requirements:
   executed actions and observations only in evaluation mode (the default,
   without ``--explore``).
 - **VLM training data**: Record with ``--planner api`` or
-  ``--planner codex --policy-mode code``.
+  ``--planner codex --policy-mode code`` (using the default
+  ``--context-strategy default``).
 
 Enable recording and choose a run directory (``api`` planner):
 
@@ -396,7 +399,8 @@ Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
           is recorded under this reason.
       * - ``unsupported_backend``
         - The planner or mode does not support VLM export, such as
-          ``claude_code`` or ``codex`` without Code as Policy mode.
+          ``claude_code``, ``codex`` without Code as Policy mode, or ``codex``
+          with ``--context-strategy reconstructed_history``.
       * - ``internal_turn``
         - The Codex turn did not call an RPent tool, so it produces no training
           sample. Examples include only checking available tools or waiting for

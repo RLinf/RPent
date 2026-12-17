@@ -730,3 +730,60 @@ def test_vlm_export_deduplicates_image_bytes_across_episodes(api_opening, tmp_pa
         with Image.open(moved / pair[1]) as image:
             assert image.getpixel((0, 0)) == 10 * i
     assert len(list((moved / "images").iterdir())) == 3
+
+
+def test_api_turn_to_sample_handles_cache_point_from_reconstructed_history_strategy(
+    tmp_path: Path,
+) -> None:
+    from pydantic_ai.messages import CachePoint
+
+    from rpent.planner.context.adapters import request_to_pydantic_ai
+    from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
+    from rpent.planner.context.strategy import ExecutionLimits, TokenBudget, TurnContext
+    from rpent.planner.context.types import HistoryStore
+
+    strategy = ReconstructedHistoryStrategy()
+    ctx = TurnContext(
+        turn=1,
+        task_prompt=TASK,
+        system_prompt="Robot instructions.",
+        events=HistoryStore(),
+        observation=None,
+        namespace_epoch=0,
+        limits=ExecutionLimits(max_turns=120, code_timeout_s=600.0, code_max_calls=32),
+        budget=TokenBudget(window=300000),
+        extra_instruction=None,
+    )
+    req = strategy.build_request(ctx)
+    user_prompt, message_history = request_to_pydantic_ai(req)
+    assert isinstance(user_prompt, list)
+    assert any(isinstance(part, CachePoint) for part in user_prompt)
+
+    messages = [*message_history, ModelRequest(parts=[UserPromptPart(user_prompt)])]
+    state = EnvState(tmp_path)
+    state.start_task(instruction=TASK, config=Payload("test.config", {}))
+    model = CapturingModel(
+        FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("All set.")])),
+        state=state,
+        conversation_id="conv-1",
+    )
+    asyncio.run(model.request(messages, None, ModelRequestParameters()))
+    state.end_task(status="completed", stop_reason="finish")
+    root = state.save_planner_trajectory()
+    records = [
+        json.loads(line) for line in (root / "planners.jsonl").read_text().splitlines()
+    ]
+    sample = api_turn_to_sample(
+        {"task_id": "ep-1", "data": {"environment_success": True}},
+        records[-1],
+    )
+    assert sample.target == VLMMessage(
+        "assistant", [{"type": "text", "text": "All set."}]
+    )
+    assert any(
+        msg.role == "user"
+        and any(
+            block["type"] == "text" and TASK in block["text"] for block in msg.content
+        )
+        for msg in sample.messages
+    )
