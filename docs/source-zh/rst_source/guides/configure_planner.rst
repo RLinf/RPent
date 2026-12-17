@@ -87,6 +87,15 @@ API 规划器（直接调用模型 API）
 
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。
 
+如需覆盖采样参数或向本地推理服务（如 vLLM、SGLang）透传扩展字段（例如 ``chat_template_kwargs``），可通过 ``--model-settings`` 传入 JSON 对象或 ``@path/to/file.json``。支持 ``parallel_tool_calls``、``temperature``、``top_p``、``presence_penalty``、``seed``、``omit_reasoning_effort`` 和 ``extra_body``，未知字段会报错：
+
+.. code-block:: bash
+
+   rpent --robot libero --planner api --model openai-chat:Qwen/Qwen3-32B \
+     --base-url http://127.0.0.1:8000/v1 \
+     --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
+     --suite libero_goal_task --task 1 --seed 0
+
 .. _planner-claude-code:
 
 Claude Code 规划器

@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     # These are contracts for the planner's own interfaces, not imports it
     # executes; keeping them here lets the CLI read this module's constants
     # without the planner packages installed.
+    from rpent.planner.model_settings import ModelRequestOverrides
     from rpent.tools.base import ToolResult
     from rpent.tools.toolkit import Toolkit
 
@@ -364,11 +365,18 @@ def build_planner(
     dashboard_events: DashboardEventSink,
     no_images: bool = False,
     interactive: bool = False,
+    model_overrides: ModelRequestOverrides | None = None,
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     # Imports are deferred to avoid a circular import: api_loop / claude_code /
     # codex / gemini_cli / opencode all import from this module (PlannerResult).
     from rpent.planner.check import ACP_PLANNERS
+
+    if model_overrides is not None and planner_type != "api":
+        raise ValueError(
+            "model_overrides applies to the 'api' planner only; "
+            f"{planner_type} does not accept API request overrides"
+        )
 
     # CLI planners reach the memory corpus only through these extra directories.
     memory_dirs = [str(memory_dir or get_memory_dir(robot_name))] if use_memory else []
@@ -388,6 +396,7 @@ def build_planner(
             no_images=no_images,
             timeout_s=api_timeout_s,
             interactive=interactive,
+            model_overrides=model_overrides,
         )
     if planner_type == "claude_code":
         from rpent.planner.claude_code import ClaudeCodePlanner

@@ -141,3 +141,39 @@ def test_planner_cancellation_from_another_thread_finishes_solve():
         with pytest.raises(asyncio.CancelledError):
             result.result(timeout=3)
     assert finished.is_set()
+
+
+def test_build_planner_forwards_model_overrides_to_api_and_rejects_others(
+    tmp_path, monkeypatch
+):
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_planner
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
+    overrides = ModelRequestOverrides(temperature=0.2, parallel_tool_calls=False)
+    planner = build_planner(
+        "api",
+        output_dir=tmp_path,
+        recipe_tag="demo",
+        robot_name="libero",
+        model="openai-chat:gpt-4o",
+        use_memory=False,
+        dashboard_events=NullDashboardEventSink(),
+        model_overrides=overrides,
+    )
+    assert planner.model_overrides == overrides
+    assert planner._model_settings["temperature"] == 0.2
+    assert planner._model_settings["parallel_tool_calls"] is False
+
+    with pytest.raises(ValueError, match="model_overrides applies to the 'api'"):
+        build_planner(
+            "codex",
+            output_dir=tmp_path,
+            recipe_tag="demo",
+            robot_name="libero",
+            model="gpt-5.5",
+            use_memory=False,
+            dashboard_events=NullDashboardEventSink(),
+            model_overrides=overrides,
+        )

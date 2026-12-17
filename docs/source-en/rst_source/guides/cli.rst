@@ -52,6 +52,9 @@ These options control the planner, memory, output directory, and Dashboard.
    * - ``--context-window``
      - ``—``
      - ``api`` only: context window limit in tokens used to trigger compaction (at 80%). Defaults to the model's context length, or 200K tokens when unavailable; other planners reject this flag. See :ref:`planner-api`.
+   * - ``--model-settings``
+     - ``—``
+     - ``api`` only: JSON object or ``@path/to/file.json`` overriding request parameters (``parallel_tool_calls``, ``temperature``, ``top_p``, ``presence_penalty``, ``seed``, ``omit_reasoning_effort``, ``extra_body``). Other planners reject this flag. See :ref:`planner-api`.
    * - ``--reasoning-effort``
      - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
      - Reasoning effort for online planners:
