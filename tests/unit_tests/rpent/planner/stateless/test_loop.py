@@ -497,6 +497,37 @@ def test_wall_budget_exhausted_is_valid_timeout(
     assert "wall budget" in res.stats.get("stop_detail", "")
 
 
+def test_wall_budget_exhausted_during_request_is_valid_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr(loop_mod.time, "monotonic", lambda: now[0])
+    _, policy = make_fake_policy(tmp_path)
+    bind_inprocess_executor(policy, monkeypatch, lambda _c, _n: {})
+    backend = FakeBackend(
+        [BackendTurnResult(code="x = 1"), _err("API submission timed out after 50s")]
+    )
+    submit = backend.submit_turn
+
+    def clipped_submit(**kwargs: Any) -> BackendTurnResult:
+        if kwargs["turn"] == 2:
+            now[0] += kwargs["timeout_s"]
+        return submit(**kwargs)
+
+    monkeypatch.setattr(backend, "submit_turn", clipped_submit)
+    with closing(policy):
+        res = _solve(backend, policy, tmp_path, loop_kw={"wall_timeout_s": 50.0})
+    fin = finalize_libero(tmp_path, res)
+    assert (
+        res.stop_reason,
+        res.error,
+        fin["termination_category"],
+        fin["valid"],
+    ) == ("timeout", None, "timeout", True)
+    assert backend.calls[1]["timeout_s"] == 50.0
+    assert "wall budget" in res.stats.get("stop_detail", "")
+
+
 class _RaceToolkit(Toolkit):
     _capture_observations = False
 

@@ -323,6 +323,19 @@ class StatelessCodeLoop(Planner):
             if tr.error and tr.error != "cancelled":
                 run.stop_detail = tr.error
             extra["error"] = tr.error
+        elif (
+            tr.status == "error"
+            and run.cells_executed > 0
+            and (remaining_wall := run._remaining_wall_s()) is not None
+            and remaining_wall <= 0
+        ):
+            # The request was clipped by the episode wall budget, not a backend fault.
+            run.stop_reason = "timeout"
+            run.stop_detail = (
+                f"episode wall budget {self.wall_timeout_s:g}s exhausted during "
+                f"the model request: {tr.error}"
+            )
+            extra["error"] = tr.error
         elif tr.status == "error":
             run.stop_reason = "planner_error"
             run.error = tr.error or "backend submission failed"
