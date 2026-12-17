@@ -596,6 +596,9 @@ def test_native_stateless_reference_grasp_latch_and_ground(tmp_path, monkeypatch
             (transform @ [0.06, 0.06, 2, 1])[:3] + [0, 0.01, 0],
             atol=1e-4,
         )
+        frame = toolkit.dashboard_observation("", None)
+        selection = toolkit.dashboard_observation(frame["id"], ("agentview", 2, 2))
+        assert selection["xyz"] == pytest.approx(base["world_xyz"], abs=1e-4)
         env.set_gripper = lambda **_: {"ok": False}
         assert toolkit.execute_tool("set_gripper", {"open": False}).is_error
         blocked = toolkit.execute_tool("move_delta", {"delta_xyz": [0, 0, 0.01]})
@@ -887,3 +890,87 @@ def test_stateless_move_pose_non_native_uses_workspace_bounds(
         assert rotation_within_workspace(Rotation.from_euler("z", -1.94), np_workspace)
     finally:
         toolkit.close()
+
+
+def test_native_panel_dispatches_through_franka_toolkit(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from fastapi.testclient import TestClient
+
+    from robots.franka.native.panel import panel_state
+    from robots.franka.stateless import StatelessFrankaToolkit
+    from rpent.dashboard.events import RunStartedEvent
+    from rpent.dashboard.server import DashboardServer
+
+    env = FakeEnv()
+    env.meta = {"backend": "native_fr3"}
+    env.move_pose = Mock(return_value={"ok": True})
+    env.get_robot_state = lambda: {
+        "raw_base_state": {
+            "tcp_pose": [0.5, 0, 0.2, 0, 0, 0, 1],
+            "gripper_open": env.gripper_open,
+        }
+    }
+    monkeypatch.setattr("robots.franka.toolkit.fingerprint", lambda: {})
+    monkeypatch.setattr("rpent.utils.logging._output_dir", tmp_path)
+    state = panel_state(tmp_path)
+    tk = StatelessFrankaToolkit(
+        runtime_kwargs={
+            "env": env,
+            "task_description": "test",
+            "stateless_grounder": None,
+        },
+        dashboard_events=state,
+        memory=None,
+        state_output_dir=tmp_path,
+    )
+    state.bind_toolkit(tk)
+    state.emit(RunStartedEvent())
+    state.set_planner_activity("idle", accepting_input=False)
+    try:
+        client = TestClient(DashboardServer(state=state, cua_panel=True)._app)
+        base = "/api/session/"
+        data = client.get(base + "panel").json()
+        assert data["pose"][:3] == [0.5, 0, 0.2]
+        assert set(data["images"]) == {"wrist", "agentview"}
+        assert not env.moves and not env.rotations
+        env.move_pose.assert_not_called()
+        assert {
+            p["name"] for p in client.get(base + "primitives").json()["primitives"]
+        } == {"move_pose", "move_delta", "rotate_delta", "set_gripper"}
+
+        def send(name, **kwargs):
+            return client.post(
+                base + "primitive",
+                json={
+                    "name": name,
+                    "arguments": kwargs,
+                    "panel_session": data["session"],
+                },
+            )
+
+        assert send("move_pose", position_xyz=[0.52, 0, 0.2]).status_code == 200
+        env.move_pose.assert_called_once_with([0.52, 0, 0.2], quaternion_xyzw=None)
+        assert send("move_delta", delta_xyz=[0.01, 0, 0]).status_code == 200
+        assert env.moves[-1] == pytest.approx([0.01, 0, 0])
+        assert send("rotate_delta", delta_rpy=[0, 0, 0.1]).status_code == 200
+        assert env.rotations[-1] == pytest.approx([0, 0, 0.1])
+        assert send("set_gripper", open=False).status_code == 200
+        assert not env.gripper_open
+        assert send("finish").status_code == 403
+        assert (
+            client.get(
+                base + "panel",
+                params={
+                    "session": data["session"],
+                    "previous": data["id"],
+                    "camera": "wrist",
+                    "x": 1,
+                    "y": 1,
+                },
+            ).status_code
+            == 422
+        )
+    finally:
+        state.unbind_toolkit(tk)
+        tk.close()

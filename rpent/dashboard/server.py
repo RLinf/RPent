@@ -24,6 +24,7 @@ Routes mirror the fixed frontend contract in ``rpent/dashboard/index.html``.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import threading
 import time
@@ -70,7 +71,11 @@ class DashboardServer:
         planner: str | None = None,
         model: str | None = None,
         base_url: str | None = None,
+        cua_panel: bool = False,
     ) -> None:
+        self._cua_panel = cua_panel
+        if cua_panel and host != "127.0.0.1":
+            raise ValueError("Control panel requires loopback")
         self.host = host
         self.port = int(port)
         self._state = state
@@ -119,7 +124,47 @@ class DashboardServer:
                 "__DASHBOARD_LANGUAGE__",
                 self._language,
             )
-            return HTMLResponse(html)
+            link = (
+                '<a href="/cua" class="badge">CUA Panel ↗</a>'
+                if self._cua_panel
+                else ""
+            )
+            return HTMLResponse(html.replace("<!-- CUA_PANEL -->", link))
+
+        if self._cua_panel:
+
+            @app.get("/cua")
+            def cua() -> FileResponse:
+                return FileResponse(
+                    Path(__file__).with_name("cua.html"),
+                    headers={"X-Frame-Options": "DENY"},
+                )
+
+            @app.get("/api/session/panel")
+            def panel(
+                session: str = "",
+                previous: str = "",
+                camera: str = "",
+                x: int = -1,
+                y: int = -1,
+            ) -> JSONResponse:
+                try:
+                    data = self._state.panel_observation(
+                        session, previous, (camera, x, y) if camera else None
+                    )
+                    if "images" in data:
+                        data["images"] = {
+                            name: base64.b64encode(im).decode("ascii")
+                            for name, im in data["images"].items()
+                        }
+                    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+                except InteractionUnavailableError as exc:
+                    return JSONResponse({"error": str(exc)}, status_code=409)
+                except (ValueError, RuntimeError, OSError, KeyError, IndexError):
+                    return JSONResponse(
+                        {"error": "Observation or calibrated depth unavailable"},
+                        status_code=422,
+                    )
 
         @app.get("/healthz")
         def healthz() -> JSONResponse:
@@ -269,7 +314,12 @@ class DashboardServer:
                     status_code=422,
                 )
             try:
-                tool_result = self._state.execute_primitive(name, arguments)
+                if "panel_session" in payload:
+                    tool_result = self._state.execute_primitive(
+                        name, arguments, panel_session=str(payload["panel_session"])
+                    )
+                else:
+                    tool_result = self._state.execute_primitive(name, arguments)
             except InteractionUnavailableError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=409)
             except PrimitiveArgumentError as exc:
