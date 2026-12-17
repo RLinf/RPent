@@ -24,6 +24,15 @@ from robots.robotwin.r1 import open_episode
 from rpent.robots.base import get_robot_spec
 
 
+def test_missing_robotwin_assets_are_a_host_error(monkeypatch):
+    monkeypatch.delenv("ROBOTWIN_ASSETS_PATH", raising=False)
+    with (
+        pytest.raises(RuntimeError, match="ROBOTWIN_ASSETS_PATH"),
+        open_episode({"task_name": "lift", "seed": 0}),
+    ):
+        pytest.fail("started RoboTwin without assets")
+
+
 def test_robotwin_full_description_sanitization_and_dynamic_instantiation():
     from robots.robotwin.instructions import (
         resolve_robotwin_full_description,

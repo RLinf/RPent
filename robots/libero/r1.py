@@ -38,6 +38,7 @@ from rpent.r1.scene import (
     SceneCache,
     check_step_limit,
     resolve_render_quality,
+    scene_calibration,
 )
 from rpent.tools import ToolResult
 from rpent.utils.rpc import LocalRpcClient
@@ -63,11 +64,12 @@ class LiberoEpisodePrimitives(CartesianServoMixin, RecordedPerception):
         super().__init__(segment_min_score=config.segment_min_score, **kwargs)
         self._config = config
         self._render_size = render_size
-        control = self.env.last_obs["control_state"]
-        self.coordinates = Coordinates.from_control(control)
-        self.tool_rotation = grasp_axes(
-            control["jaw_slide_axes_site"][0], control["wrist_to_site_in_site"]
-        )
+        with scene_calibration("LIBERO"):
+            control = self.env.last_obs["control_state"]
+            self.coordinates = Coordinates.from_control(control)
+            self.tool_rotation = grasp_axes(
+                control["jaw_slide_axes_site"][0], control["wrist_to_site_in_site"]
+            )
         self._open_gap = max(self._finger_gap(), 1e-6)
 
     @property

@@ -370,6 +370,18 @@ def test_failed_lab_calibration_is_not_a_bad_task(lab_service, failure):
     assert not Path(native.set_output_dir.call_args.args[0]).exists()
 
 
+def test_bad_jaw_calibration_after_reset_stops_the_worker(lab_service, droid):
+    service, _, env = lab_service
+    calibration = droid.coordinate_calibration()
+    calibration["left_to_right_in_flange"] = [0, 0, 1]
+    droid.coordinate_calibration = lambda: calibration
+    request = OpenRequest(task={"task_name": "BananaInBowlTask", "seed": 1})
+    with pytest.raises(RuntimeError, match="not perpendicular"):
+        service.open(request, False, "broken")
+    env.close.assert_called_once_with()
+    assert not service.health()["healthy"]
+
+
 @pytest.fixture
 def wrist_episode(rt, monkeypatch):
     robot, camera, wrist = Mock(), Mock(), Mock()
