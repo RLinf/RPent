@@ -16,10 +16,15 @@ from __future__ import annotations
 
 import base64
 import binascii
+import gc
+import io
 import threading
+import weakref
 from typing import Any
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from components.models.sam3.server import Sam3Facade, Sam3Result
 
@@ -38,8 +43,6 @@ class _StubSam3(Sam3Facade):
         self._processor = None
         self._device = "cpu"
         self._lock = threading.Lock()
-        self._image_digest = None
-        self._image_state = None
 
     def _state_for_image(self, image_bytes: bytes) -> dict[str, Any]:
         return {"original_height": self._height, "original_width": self._width}
@@ -143,3 +146,69 @@ def test_sam3_result_to_dict_drops_none_fields() -> None:
         "found": True,
         "score": 0.5,
     }
+
+
+def test_sam3_releases_per_request_image_state_without_caching() -> None:
+    class _TrackedBuffer:
+        pass
+
+    state_refs: list[weakref.ReferenceType[_TrackedBuffer]] = []
+
+    class _UncachedSam3(Sam3Facade):
+        def __init__(self) -> None:
+            self.set_image_calls = 0
+            super().__init__("unused-checkpoint")
+
+        def _load(self, checkpoint: str) -> None:
+            outer = self
+
+            class _FakeProcessor:
+                def set_image(self, image: Image.Image) -> dict[str, Any]:
+                    outer.set_image_calls += 1
+                    width, height = image.size
+                    tracked = _TrackedBuffer()
+                    state_refs.append(weakref.ref(tracked))
+                    return {
+                        "original_height": height,
+                        "original_width": width,
+                        "backbone_out": {"tracked": tracked},
+                    }
+
+                def set_text_prompt(
+                    self, *, prompt: str, state: dict[str, Any]
+                ) -> dict[str, Any]:
+                    h = state["original_height"]
+                    w = state["original_width"]
+                    tracked_masks = _TrackedBuffer()
+                    state_refs.append(weakref.ref(tracked_masks))
+                    state["masks_logits_ref"] = tracked_masks
+                    state["masks"] = np.ones((1, 1, h, w), dtype=bool)
+                    state["scores"] = np.asarray([0.9], dtype=np.float32)
+                    state["boxes"] = np.asarray(
+                        [[0.0, 0.0, float(w), float(h)]], dtype=np.float32
+                    )
+                    return state
+
+            self._torch = None
+            self._model = None
+            self._processor = _FakeProcessor()
+            self._device = "cpu"
+            self._lock = threading.Lock()
+
+    buf = io.BytesIO()
+    Image.new("RGB", (5, 4), color=(120, 60, 30)).save(buf, format="PNG")
+    png_b64 = _image_b64(buf.getvalue())
+
+    facade = _UncachedSam3()
+    first = facade.segment(png_b64, text_prompt="cup")
+    second = facade.segment(png_b64, text_prompt="cup")
+
+    assert first["found"] is True
+    assert second["found"] is True
+    assert facade.set_image_calls == 2
+    assert not hasattr(facade, "_image_digest")
+    assert not hasattr(facade, "_image_state")
+
+    gc.collect()
+    assert len(state_refs) == 4
+    assert all(ref() is None for ref in state_refs)
