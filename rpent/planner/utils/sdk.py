@@ -65,3 +65,11 @@ def json_object(value: Any) -> dict[str, Any] | None:
 def int_field(value: Any, key: str) -> int:
     """Read an integer counter, treating absent or null values as zero."""
     return int(get_field(value, key, 0) or 0)
+
+
+def status_field(item: Any) -> str:
+    """Extract a normalized string status from a Codex SDK item or turn."""
+    value = get_field(item, "status", "")
+    if value is None:
+        return ""
+    return str(getattr(value, "value", value))

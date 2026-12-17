@@ -521,3 +521,47 @@ def test_cancelled_finish_does_not_close_execution_monitor(policy_toolkit, monke
     kit.resume_calls()
     next_call = kit.execute_tool("set_gripper", {"arm": "left", "val": 0.5, "steps": 1})
     assert not next_call.is_error
+
+
+def test_robodojo_cancel_and_resume_accept_timeout_and_check_active_atomically(
+    policy_toolkit, monkeypatch
+):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    env, _policy, kit = policy_toolkit(backend="vpp2")
+    try:
+        entered = threading.Event()
+        release = threading.Event()
+        orig_get_obs = env.get_obs
+
+        def _slow_get_obs():
+            entered.set()
+            release.wait(3.0)
+            return orig_get_obs()
+
+        monkeypatch.setattr(env, "get_obs", _slow_get_obs)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(kit.execute_tool, "render", {})
+            assert entered.wait(3.0)
+            assert kit.cancel_active_and_wait(timeout_s=0.05) is False
+            assert env._execution.paused is True
+            assert kit.resume_calls(timeout_s=0.05) is False
+            with pytest.raises(RuntimeError, match="Wait for tool cleanup"):
+                kit.resume_calls()
+            release.set()
+            fut.result(timeout=3.0)
+        assert kit.cancel_active_and_wait(timeout_s=1.0) is True
+        assert kit.resume_calls(timeout_s=1.0) is True
+        assert env._execution.paused is False
+
+        # set_tool_budget() invokes _pre_resume -> env.resume_execution() after cancellation.
+        assert kit.cancel_active_and_wait(timeout_s=1.0) is True
+        assert env._execution.paused is True
+        kit.set_tool_budget(4)
+        assert env._execution.paused is False
+        assert not kit.execute_tool(
+            "set_gripper", {"arm": "left", "val": 0.5, "steps": 1}
+        ).is_error
+    finally:
+        kit.close()

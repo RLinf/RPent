@@ -2355,3 +2355,55 @@ def test_interrupted_tool_arguments_are_retained_without_execution(
     assert call.arguments.data == '{ "position":'
     assert call.arguments.completeness == "partial"
     assert call.status == "not_executed" and toolkit.calls == []
+
+
+def test_api_agent_loop_rejects_tool_choice_override() -> None:
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    with pytest.raises(ValueError, match="tool_choice"):
+        ApiAgentLoop(
+            model=TestModel(),
+            dashboard_events=Events(),
+            model_overrides=ModelRequestOverrides(tool_choice="auto"),
+        )
+
+
+def test_api_agent_loop_model_overrides_forward_and_omit_thinking(tmp_path) -> None:
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    seen_settings: list[dict[str, object]] = []
+
+    async def stream(messages, info):
+        seen_settings.append(dict(info.model_settings or {}))
+        yield finish()
+
+    overrides = ModelRequestOverrides(
+        temperature=0.25,
+        top_p=0.9,
+        seed=42,
+        extra_body={"thinking": {"type": "enabled", "budget_tokens": 1024}},
+    )
+    events = Events()
+    toolkit = RobotToolkit(events)
+    planner = ApiAgentLoop(
+        model=FunctionModel(stream_function=stream),
+        dashboard_events=events,
+        reasoning_effort="high",
+        model_overrides=overrides,
+    )
+    result = planner.solve(
+        system_prompt=ROBOT_PROMPT,
+        user_message="Do the task.",
+        toolkit=toolkit,
+        max_turns=3,
+    )
+    assert result.error is None
+    assert len(seen_settings) == 1
+    settings = seen_settings[0]
+    assert settings["temperature"] == 0.25
+    assert settings["top_p"] == 0.9
+    assert settings["seed"] == 42
+    assert settings["extra_body"] == {
+        "thinking": {"type": "enabled", "budget_tokens": 1024}
+    }
+    assert "thinking" not in settings

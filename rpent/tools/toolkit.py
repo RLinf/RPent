@@ -102,6 +102,7 @@ class _Scheduler:
         self.closed = False
         self.limit: int | None = None
         self.calls = 0
+        self._cancel_epoch = 0
 
     def acquire(
         self, *, readonly: bool, count_tool_call: bool = True
@@ -150,11 +151,15 @@ class _Scheduler:
             call.done = True
             self.condition.notify_all()
 
-    def cancel(self, *, close: bool = False) -> list[_ToolOperation]:
+    def cancel_with_active(
+        self, *, close: bool = False
+    ) -> tuple[list[_ToolOperation], bool]:
         callbacks: list[Callable[[], None]] = []
         with self.condition:
             self.paused = True
             self.closed |= close
+            self._cancel_epoch += 1
+            had_active = bool(self.active)
             calls = [*self.pending, *self.active]
             for call in calls:
                 call.cancel_event.set()
@@ -163,18 +168,91 @@ class _Scheduler:
             self.condition.notify_all()
         for callback in callbacks:
             callback()
+        return calls, had_active
+
+    def cancel(self, *, close: bool = False) -> list[_ToolOperation]:
+        calls, _ = self.cancel_with_active(close=close)
         return calls
 
-    def wait(self, calls: list[_ToolOperation]) -> None:
+    def wait(
+        self,
+        calls: list[_ToolOperation] | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> bool:
         with self.condition:
-            self.condition.wait_for(lambda: all(call.done for call in calls))
+            if calls is None:
+                return bool(
+                    self.condition.wait_for(
+                        lambda: not self.active and not self.pending,
+                        timeout=timeout_s,
+                    )
+                )
+            return bool(
+                self.condition.wait_for(
+                    lambda: all(call.done for call in calls),
+                    timeout=timeout_s,
+                )
+            )
 
-    def resume(self) -> None:
+    def resume(
+        self,
+        timeout_s: float | None = None,
+        *,
+        pre_resume: Callable[[], Callable[[], None] | None] | None = None,
+    ) -> bool:
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
         with self.condition:
-            if self.active or self.pending:
+            if timeout_s is not None:
+                drained = self.condition.wait_for(
+                    lambda: not self.active and not self.pending,
+                    timeout=timeout_s,
+                )
+                if not drained or self.closed:
+                    return False
+            elif self.active or self.pending:
                 raise RuntimeError("Wait for tool cleanup before resuming.")
-            if not self.closed:
-                self.paused = False
+            elif self.closed:
+                return False
+            if not self.paused:
+                return True
+            rollback: Callable[[], None] | None = None
+            rollback_needed = False
+            raise_cleanup_error = False
+            if pre_resume is not None:
+                epoch = self._cancel_epoch
+                self.condition.release()
+                try:
+                    rollback = pre_resume()
+                finally:
+                    self.condition.acquire()
+                if self.closed or self._cancel_epoch != epoch:
+                    rollback_needed = True
+                elif self.active or self.pending:
+                    if deadline is None:
+                        rollback_needed = True
+                        raise_cleanup_error = True
+                    else:
+                        remaining = max(0.0, deadline - time.monotonic())
+                        if remaining <= 0.0 or not self.condition.wait_for(
+                            lambda: not self.active and not self.pending,
+                            timeout=remaining,
+                        ):
+                            rollback_needed = True
+                        elif self.closed or self._cancel_epoch != epoch:
+                            rollback_needed = True
+            if rollback_needed:
+                if rollback is not None:
+                    self.condition.release()
+                    try:
+                        rollback()
+                    finally:
+                        self.condition.acquire()
+                if raise_cleanup_error:
+                    raise RuntimeError("Wait for tool cleanup before resuming.")
+                return False
+            self.paused = False
+            return True
 
 
 class ToolCancelled(Exception):
@@ -325,12 +403,25 @@ class Toolkit:
             raise RuntimeError("toolkit has no environment state")
         return self._state
 
+    @property
+    def optional_state(self) -> "EnvState | None":
+        """Return the run's artifact and step store, or None when absent."""
+        return self._state
+
     def list_tools(self) -> tuple[Tool, ...]:
         """Return the native declarations with run-specific descriptions resolved."""
         return tuple(
             replace(tool, description=substitute(tool.description))
             for tool in self._tools.values()
         )
+
+    def trajectory_tools(self) -> tuple[Tool, ...]:
+        """Return tool declarations recorded for trajectory export."""
+        return tuple(self.list_tools())
+
+    def get_tool(self, name: str) -> Tool | None:
+        """Return the registered declaration for ``name``, if any."""
+        return self._tools.get(name)
 
     def set_tool_budget(self, limit: int | None) -> None:
         """Start a task's budget, or clear its limit with None after cleanup."""
@@ -339,10 +430,20 @@ class Toolkit:
         with self._scheduler.condition:
             if self._scheduler.active or self._scheduler.pending:
                 raise RuntimeError("Wait for tool cleanup before starting a task.")
+            prev_limit = self._scheduler.limit
+            prev_calls = self._scheduler.calls
             self._scheduler.limit = limit
             if limit is not None:
                 self._scheduler.calls = 0
-                self._scheduler.resume()
+        if limit is not None:
+            resumed = self._scheduler.resume(timeout_s=0.0, pre_resume=self._pre_resume)
+            if not resumed:
+                with self._scheduler.condition:
+                    self._scheduler.limit = prev_limit
+                    self._scheduler.calls = prev_calls
+                raise RuntimeError(
+                    "Toolkit cannot resume while closing, cancelling, or busy."
+                )
 
     @property
     def tool_calls_used(self) -> int:
@@ -367,9 +468,13 @@ class Toolkit:
             )
 
     @contextmanager
-    def tool_operation(self, *, readonly: bool) -> Iterator[None]:
+    def tool_operation(
+        self, *, readonly: bool, count_tool_call: bool = True
+    ) -> Iterator[None]:
         """Schedule an adapter-owned tool under the same budget and cancellation."""
-        operation = self._scheduler.acquire(readonly=readonly)
+        operation = self._scheduler.acquire(
+            readonly=readonly, count_tool_call=count_tool_call
+        )
         token = _current_operation.set(operation)
         try:
             yield
@@ -583,13 +688,20 @@ class Toolkit:
     # Server lifecycle hooks (overridden by robot toolkits)
     # ------------------------------------------------------------------
 
-    def cancel_active_and_wait(self) -> None:
+    def cancel_active_and_wait(self, timeout_s: float | None = None) -> bool:
         """Pause admission, cancel queued and active calls, and wait for cleanup."""
-        self._scheduler.wait(self._scheduler.cancel())
+        return self._scheduler.wait(self._scheduler.cancel(), timeout_s=timeout_s)
 
-    def resume_calls(self) -> None:
+    def _pre_resume(self) -> Callable[[], None] | None:
+        """Hook invoked outside the scheduler lock before resuming calls."""
+        return None
+
+    def resume_calls(self, timeout_s: float | None = None) -> bool:
         """Reopen admission after interrupted calls and their workers have drained."""
-        self._scheduler.resume()
+        return self._scheduler.resume(
+            timeout_s=timeout_s,
+            pre_resume=self._pre_resume,
+        )
 
     def raise_if_cancelled(self) -> None:
         """Raise at an environment-defined safe cancellation boundary."""

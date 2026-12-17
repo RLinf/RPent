@@ -63,6 +63,10 @@ GOAL_REACHED_BY_AGENT = (
     "If the goal is reached, call `efe_end_episode`; the verifier grades the "
     "state it ended in."
 )
+CODE_GOAL_REACHED_BY_AGENT = (
+    "If the goal is reached, call `robo.efe_end_episode()`; the verifier grades the "
+    "state it ended in."
+)
 
 RULES = BulletList(
     [
@@ -75,7 +79,19 @@ RULES = BulletList(
     ]
 )
 
+CODE_RULES = BulletList(
+    [
+        "Look before you move: call `robo.efe_observe(...)` and read the frames.",
+        "Use the action layout the service reports. Never assume a fixed width.",
+        "A rejected call does not advance the simulator; read the error and correct it.",
+        "After a connection error, call `robo.efe_recover()` and read the status. Never resend a command that may have executed.",
+        "The EFE verifier decides success. `robo.finish(...)` ends your session and is not a score.",
+        GOAL_REACHED_BY_SERVICE,
+    ]
+)
+
 SHELL_RULE = "Shell commands have no network access. Act on the robot only through the tools above."
+CODE_SHELL_RULE = "Shell commands have no network access. Act on the robot only through the `robo` API."
 
 MEMORY = """RPent memory is a corpus. Read it before acting:
 `{{memory_dir}}/global/` and `{{memory_dir}}/task-family/` when they exist.
@@ -100,12 +116,20 @@ def role(*, reset: bool = False, end_episode: bool = False) -> str:
     return f"{ROLE_INTRO}\n{episode} {ending}"
 
 
-def _episode_rules(*, end_episode: bool, restricted_shell: bool = False) -> BulletList:
-    rule_items = list(RULES.items)
+def _episode_rules(
+    *,
+    end_episode: bool,
+    restricted_shell: bool = False,
+    code_mode: bool = False,
+) -> BulletList:
+    rules = CODE_RULES if code_mode else RULES
+    rule_items = list(rules.items)
     if end_episode:
-        rule_items[-1] = GOAL_REACHED_BY_AGENT
+        rule_items[-1] = (
+            CODE_GOAL_REACHED_BY_AGENT if code_mode else GOAL_REACHED_BY_AGENT
+        )
     if restricted_shell:
-        rule_items.append(SHELL_RULE)
+        rule_items.append(CODE_SHELL_RULE if code_mode else SHELL_RULE)
     return BulletList(rule_items)
 
 
@@ -143,7 +167,11 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
     end_episode = bool(values.get("end_episode", False))
     return {
         "ROLE": role(reset=bool(values.get("reset", False)), end_episode=end_episode),
-        "RULES": _episode_rules(end_episode=end_episode),
+        "RULES": _episode_rules(
+            end_episode=end_episode,
+            restricted_shell=bool(values.get("restricted_shell", False)),
+            code_mode=True,
+        ),
     }
 
 

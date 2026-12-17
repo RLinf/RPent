@@ -167,6 +167,7 @@ Why RPent
    Add an Action Primitive <rst_source/development/add_primitive>
    Add an Action Model <rst_source/development/add_action_model>
    Add a Planner <rst_source/development/add_planner>
+   Custom Context Strategies <rst_source/development/custom_context_strategy>
    Testing and CI <rst_source/development/testing>
 
 .. toctree::

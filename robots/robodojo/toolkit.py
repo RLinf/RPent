@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -321,13 +322,16 @@ class RoboDojoToolkit(Toolkit):
                     raise
                 logger.exception("Failed to close execution after tool cleanup failed")
 
-    def cancel_active_and_wait(self) -> None:
-        super().cancel_active_and_wait()
-        self._primitives.env.pause_execution()
+    def cancel_active_and_wait(self, timeout_s: float | None = None) -> bool:
+        try:
+            drained = super().cancel_active_and_wait(timeout_s=timeout_s)
+        finally:
+            self._primitives.env.pause_execution()
+        return drained
 
-    def resume_calls(self) -> None:
+    def _pre_resume(self) -> Callable[[], None] | None:
         self._primitives.env.resume_execution()
-        super().resume_calls()
+        return self._primitives.env.pause_execution
 
     def _call_robodojo_tool(self, definition, **kwargs):
         name = definition.name

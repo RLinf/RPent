@@ -14,6 +14,7 @@
 
 """Shared logging isolation and loopback RPC fixtures."""
 
+import os
 import threading
 from contextlib import contextmanager
 
@@ -25,15 +26,65 @@ from rpent.utils.rpc.socket_rpc import SocketRpcClient, SocketRpcServer
 
 TRANSPORTS = ["socket", "http"]
 
+_ISOLATED_ENV_VARS = (
+    "CODEX_TIMEOUT_S",
+    "CELL_TIMEOUT_S",
+    "GEMINI_CLI_TIMEOUT_S",
+    "MAX_BUDGET_USD",
+    "MCP_CALL_TIMEOUT_S",
+    "CODEX_HOME",
+    "CODEX_API_KEY",
+    "CODEX_BASE_URL",
+    "CODEX_BIN",
+    "CODEX_MODEL",
+    "CODEX_MODEL_CONTEXT_WINDOW",
+    "CODEX_ROLLOUT_TRACE_ROOT",
+    "CODEX_SERVICE_TIER",
+    "CODEX_AUTO_COMPACT_TOKEN_LIMIT",
+    "RPENT_CODEX_PROVIDER_KEY",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GEMINI_BASE_URL",
+    "GEMINI_BIN",
+    "OPENCODE_BIN",
+    "OPENCODE_CONFIG_CONTENT",
+    "RPENT_REPO_ROOT",
+    "RPENT_DEFAULT_ROOT",
+    "LIBERO_TYPE",
+)
+
 
 @pytest.fixture(autouse=True)
-def isolate_run_logging(monkeypatch):
+def isolate_ambient_env():
+    """Keep host shell env vars and in-test os.environ edits isolated per test."""
+    original = {name: os.environ.get(name) for name in _ISOLATED_ENV_VARS}
+    for name in _ISOLATED_ENV_VARS:
+        os.environ.pop(name, None)
+    try:
+        yield
+    finally:
+        for name, value in original.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def isolate_run_logging():
     """Restore process-wide logging after planner, CLI, or robot tests."""
     logger = run_logging.get_logger()
     handlers = list(logger.handlers)
     level, propagate = logger.level, logger.propagate
-    monkeypatch.setattr(run_logging, "_log_initialized", run_logging._log_initialized)
-    monkeypatch.setattr(run_logging, "_output_dir", run_logging._output_dir)
+    log_initialized = run_logging._log_initialized
+    output_dir = run_logging._output_dir
+    override_token = run_logging._output_dir_override.set(
+        run_logging._output_dir_override.get()
+    )
     try:
         yield
     finally:
@@ -43,6 +94,9 @@ def isolate_run_logging(monkeypatch):
         logger.handlers[:] = handlers
         logger.setLevel(level)
         logger.propagate = propagate
+        run_logging._log_initialized = log_initialized
+        run_logging._output_dir = output_dir
+        run_logging._output_dir_override.reset(override_token)
 
 
 @pytest.fixture(params=TRANSPORTS)

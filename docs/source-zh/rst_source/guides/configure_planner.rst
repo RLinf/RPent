@@ -20,7 +20,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
      - Claude 登录，或 ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``。
    * - :ref:`codex <planner-codex>`
      - 使用 Codex；支持 OpenAI Responses 兼容服务。
-     - Codex 登录，或 ``CODEX_API_KEY`` / ``CODEX_BASE_URL``。
+     - Codex 登录，或 ``CODEX_API_KEY`` / ``CODEX_BASE_URL``\ ；可用 ``--base-url`` 覆盖 ``CODEX_BASE_URL``\ 。
    * - :ref:`gemini_cli <planner-gemini-cli>`
      - 使用已配置好的 Gemini CLI。
      - 在 Gemini CLI 中配置。
@@ -33,7 +33,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
 
 不同后端的配置方式如下：
 
-- ``--base-url`` 仅适用于 ``api``，传给其他在线规划器会报错。
+- ``--base-url`` 适用于 ``api`` 和 ``codex``\ （用于 ``codex`` 时会覆盖 ``CODEX_BASE_URL``\ ），``claude_code``\ 、``gemini_cli`` 和 ``opencode`` 会拒绝此参数。
 - 使用 CLI 后端时，RPent 会自动启动并管理对应的 CLI，因此无需手动启动后台进程。
 
 .. _planner-interaction:
@@ -83,9 +83,43 @@ API 规划器（直接调用模型 API）
 
 使用自定义服务时，设置表中的地址变量，或在检查和运行命令中都添加 ``--base-url``。两者同时设置时，以 ``--base-url`` 为准。
 
-对话较长时，``api`` 规划器（Pydantic AI）会在上下文占用达到窗口上限的 80% 时自动分级压缩。窗口上限默认识别模型的上下文长度，无法获取时回退到 200K token；若服务实际支持的上下文长度不同，可用 ``--context-window`` 传入整数 token 数。
+在 ``native`` 模式下遇到长对话时，``api`` 规划器（Pydantic AI）会在上下文占用达到窗口上限的 80% 时自动分级压缩（优先检测模型的上下文长度，无法获取时回退至 200K token）。而在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下，窗口上限则作为每轮请求的硬性输入预算（优先检测模型的上下文长度，无法获取时回退至 300K token）。无论哪种模式，若服务实际支持的上下文长度不同，都可用 ``--context-window`` 传入整数 token 数。
 
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。
+
+.. _planner-api-model-settings:
+
+覆盖请求参数
+~~~~~~~~~~~~
+
+对接需要特定采样参数、``tool_choice`` 或厂商扩展字段的自定义服务或模型时，可配合 ``--planner api`` 使用 ``--model-settings``\ 。该参数支持行内 JSON 对象或 ``@path/to/file.json`` 文件；其他规划器会拒绝此参数，未知键也会报错。
+
+行内 JSON 示例（设置采样参数、省略顶层推理强度并通过 ``extra_body`` 关闭思考模式）：
+
+.. code-block:: bash
+
+   rpent --robot libero --suite libero_goal_task --task 1 --seed 0 \
+     --planner api --model openai-chat:glm-5.2 \
+     --model-settings '{"temperature": 0.2, "seed": 42, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": false}}}'
+
+也可以从 JSON 文件读取相同配置：
+
+.. code-block:: bash
+
+   rpent --robot libero --suite libero_goal_task --task 1 --seed 0 \
+     --planner api --model openai-chat:glm-5.2 \
+     --model-settings @./model_settings.json
+
+在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下，如果 endpoint 不支持强制工具选择，还可以额外传入 ``--model-settings '{"tool_choice": "auto"}'``\ 。
+
+.. dropdown:: 支持的字段与校验规则
+
+   - ``temperature``\ 、``top_p``\ （范围 ``(0, 1]``）、``presence_penalty``\ ：有限数值。
+   - ``seed``\ ：整数。
+   - ``parallel_tool_calls``\ ：布尔值。
+   - ``omit_reasoning_effort``\ ：布尔值；为 ``true`` 时省略发送给服务方的顶层推理强度或思考参数。
+   - ``tool_choice``\ ：仅允许在非 ``native`` 的 ``--context-strategy`` 下使用，且仅接受 ``"auto"``\ （不能写在 ``extra_body`` 内）。
+   - ``extra_body``\ ：合并到服务方扩展请求体中的 JSON 对象。若包含 ``extra_body.reasoning_effort``\ ，其取值必须与生效的 ``--reasoning-effort`` 一致，且不能与 ``omit_reasoning_effort: true``\ 、``extra_body.chat_template_kwargs.enable_thinking: false`` 或其他会省略推理强度的组合（如 ``--reasoning-effort none`` 搭配 ``extra_body.chat_template_kwargs``）同时使用。
 
 .. _planner-claude-code:
 
@@ -129,7 +163,7 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
 Codex 规划器
 ------------------
 
-Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API，再设置 ``CODEX_BASE_URL`` 和 ``CODEX_API_KEY``。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
+Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API，再设置 ``CODEX_BASE_URL``\ （或传入 ``--base-url``\ ，显式 ``--base-url`` 会覆盖 ``CODEX_BASE_URL``\ ）和 ``CODEX_API_KEY``。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
 
 .. code-block:: bash
 
@@ -204,6 +238,17 @@ Codex 独立配置与登录
 每个新终端都需设置上述环境变量；已有 ``sqlite_home`` 配置时，也应指向独立目录。若使用自定义 API，则改为设置本次部署的 ``CODEX_API_KEY`` 和 ``CODEX_BASE_URL``。更多登录方式见 `Codex 认证说明 <https://developers.openai.com/codex/auth/>`_。
 
 独立配置目录不会隔离工作区或迁移旧会话；任务记忆仍由 ``--memory-dir`` 选择。另外，不要将凭据或配置目录提交到版本库。
+
+.. dropdown:: Codex 非 native 策略隔离与宿主机 MCP 校验
+
+   在非 ``native`` 的 ``--context-strategy``\ （如 ``history_first``）下运行 ``--planner codex`` 时，每轮都会在临时 Codex 线程中执行，禁用 shell、exec、浏览器、插件、记忆、网页搜索与宿主机 skills 等客户端内置能力，仅暴露 RPent 的单单元 ``python`` MCP 提交服务（``mcp_servers.rpent``）。（若自定义策略返回多轮结构化条目历史，RPent 会自动通过结构化条目注入传入这些条目。）
+
+   启动前，RPent 会检查 ``$CODEX_HOME/config.toml``\ 、Codex 后端工作目录及其父目录中的 ``.codex/config.toml``\ 、``/etc/codex/config.toml`` 与 ``/etc/codex/managed_config.toml``\ 。通过 CLI 或 Dashboard 运行时，无状态 Codex 默认使用隔离的临时工作目录（除非通过 Python API 显式传入 ``cwd``\ ），因此只沿该工作目录的祖先链扫描 ``.codex/config.toml``\ ，不会扫描调用方终端所在目录或仓库目录。若上述任一文件存在以下配置，启动会被拒绝：
+
+   - 声明了 ``[mcp_servers.rpent]``\ （即使设置了 ``enabled = false``\ ，也会覆盖 RPent 的本地提交服务）。
+   - 配置了任何未显式关闭（``enabled = false``）的额外 ``mcp_servers``\ 。
+
+   遇到该报错时，请删除 ``[mcp_servers.rpent]`` 并删除或禁用额外的 ``mcp_servers``\ ，或按上文配置干净的独立 ``CODEX_HOME``\ 。注意，独立 ``CODEX_HOME`` 仅隔离用户级 ``$CODEX_HOME/config.toml``\ ；若冲突项位于上述扫描到的 ``.codex/config.toml`` 或 ``/etc/codex/*.toml`` 中，仍需在对应文件里直接删除或禁用。
 
 .. _planner-gemini-cli:
 
@@ -303,9 +348,9 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - Claude Code
      - 不加载用户和项目的 Claude Code 配置。
      - RPent 工具，以及默认开放的 Bash、Read、Write、Glob、Grep。
-   * - Codex
-     - 不加载项目开发指令，并禁用 RPent 仓库中的 skills。
-     - RPent 工具和 Codex 原生工具；原生工具的权限受 ``--codex-sandbox`` 限制。
+   * - Codex（``codex``）
+     - 不加载项目开发指令，并禁用 RPent 仓库中的 skills。在非 ``native`` 的 ``--context-strategy`` 下，还会禁用宿主机 skills 与 Codex 记忆。
+     - RPent 工具和 Codex 原生工具；原生工具的权限受 ``--codex-sandbox`` 限制。在非 ``native`` 策略下，会禁用客户端内置功能、仅暴露 RPent 的 ``python`` MCP 工具，并拦截冲突的宿主机 ``mcp_servers``\ （见 :ref:`planner-codex-isolation`\ ）。
    * - Gemini CLI
      - 不加载项目开发指令，禁用 skills。
      - 只开放 RPent 工具，禁用扩展。
@@ -331,21 +376,23 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
    * - 参数
      - 用途
    * - ``--max-turns``
-     - 整个任务的 RPent 工具调用上限，默认 ``100``。追加消息和中断均不重置额度。
+     - 整个任务的 RPent 工具调用上限，默认 ``100``\ （``--context-strategy history_first`` 下为 ``120``）。在 ``code`` 模式下，每个 Python 代码单元计 1 次调用（单元内的机器人工具调用另受 ``--code-max-calls`` 限制）。追加消息和中断均不重置额度。
    * - ``--planner-timeout-s``
-     - 在线规划器运行的墙钟超时（秒；终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``。
+     - 在线规划器运行的墙钟超时（秒；有状态终端交互式 API/Claude 会话不受限）。按优先级默认取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ （非 ``native`` 的 ``--context-strategy`` 同样保留该整回合上限，其中 ``CELL_TIMEOUT_S``\ （默认 ``600`` 秒）用于 ``api``\ 、``CODEX_TIMEOUT_S``\ （默认 ``1800`` 秒）用于 ``codex``\ ，同时控制单轮超时；详见 :ref:`code-as-policy-stateless`\ ）。
    * - ``--max-tokens``
      - 仅 ``api``：单次回复 token 上限，默认 ``8192``。
    * - ``--context-window``
-     - 仅 ``api``：上下文窗口上限（整数 token 数），占用达 80% 时触发压缩。默认识别模型的上下文长度，无法获取时回退到 200K token；其他规划器会拒绝此参数。
+     - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或非 ``native`` 策略下的 ``codex`` 规划器（其他规划器会拒绝）。有状态 ``api`` 占用达 80% 时触发压缩，优先检测模型上下文长度，无法获取时回退至 200K；非 ``native`` 策略下 ``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``\ ，``codex`` 默认 ``300000``\ （详见 :ref:`code-as-policy-stateless`\ ）。
    * - ``--reasoning-effort``
-     - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。API 默认 ``high``，其余默认 ``none``。
+     - 可选 ``none``、``low``、``medium``、``high``、``xhigh``，实际支持取决于后端和模型。``api`` 默认 ``high``，``--context-strategy history_first``\ （``api`` 与 ``codex``）默认 ``high``，其他 CLI/SDK 规划器默认 ``none``。
 
 Gemini CLI 的推理强度最高支持 ``high``；OpenCode 使用所选模型提供的档位。这两个后端的 ``none`` 表示沿用 CLI 配置。
 
 每次获准执行的 RPent 工具调用计一次，包括只读工具、``finish`` 和执行失败的调用。同一回复中的多个调用分别计数。执行前被拒绝的无效调用、规划器 CLI 自带的工具不计入额度。所有在线规划器的 ``turns_used`` 都记录这个计数。
 
 达到上限后，RPent 等待已获准的调用执行完毕，再结束规划，不报错。额度用完不代表任务成功。每次规划会话使用独立额度；``flash`` 不使用此额度。
+
+.. _add-a-custom-planner:
 
 .. _planner-custom:
 

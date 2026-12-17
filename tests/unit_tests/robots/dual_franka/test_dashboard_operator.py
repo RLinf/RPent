@@ -174,7 +174,12 @@ def test_web_confirmation_and_task_completion(
         return PlannerResult()
 
     monkeypatch.setattr(
-        dashboard, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
+        dashboard,
+        "build_planner",
+        lambda *a, **kw: SimpleNamespace(
+            solve=solve,
+            effective_system_prompt=lambda base_prompt, toolkit=None: base_prompt,
+        ),
     )
     result = dashboard._run_dashboard_task(
         args=args,

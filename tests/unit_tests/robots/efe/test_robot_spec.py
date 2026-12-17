@@ -395,3 +395,59 @@ def test_generic_cli_renders_the_tools_the_session_registers(
     assert ("efe_reset" in prompt) is (client.reset_budget > 0)
     assert ("efe_end_episode" in prompt) is client.success_hidden
     assert ("Shell commands have no network access" in prompt) is shell_restricted
+
+
+def test_efe_robot_spec_handles_codex_sandbox_and_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from robots.efe import robot_spec as efe_spec
+
+    instruction_file = tmp_path / "task" / "instruction.txt"
+    instruction_file.parent.mkdir(parents=True)
+    instruction_file.write_text("do task", encoding="utf-8")
+
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv("RPENT_REPO_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        "robots.efe.toolkit.tool_capabilities",
+        lambda client, enable_skills=True: {"skills": enable_skills},
+    )
+
+    for strategy_name, sandbox, expected_restricted in (
+        ("native", "full-access", False),
+        ("history_first", "read-only", True),
+        ("history_first", None, True),
+        ("history_first", "full-access", False),
+    ):
+        out_dir = tmp_path / f"out_{strategy_name}_{sandbox or 'default'}"
+        args = argparse.Namespace(
+            instruction_file=instruction_file,
+            task_name="demo",
+            workdir=tmp_path,
+            output_dir=out_dir,
+            memory_dir=tmp_path / "mem",
+            efe_skills=True,
+            planner="codex",
+            context_strategy=strategy_name,
+            codex_sandbox=sandbox,
+        )
+        cfg = efe_spec._parse_config(args)
+        assert Path(os.environ["CODEX_HOME"]) == (out_dir / "codex-home").resolve()
+        vars_out = efe_spec._prepare_prompt_vars(args, cfg, {"client": object()})
+        assert vars_out["restricted_shell"] is expected_restricted
+
+    # Even if codex_sandbox was not materialized (None), native codex defaults to unrestricted.
+    native_unmaterialized = argparse.Namespace(
+        planner="codex",
+        context_strategy="native",
+        codex_sandbox=None,
+    )
+    vars_native = efe_spec._prepare_prompt_vars(
+        native_unmaterialized,
+        SimpleNamespace(prompt_vars={"skills": True}),  # type: ignore[arg-type]
+        {"client": object()},
+    )
+    assert vars_native["restricted_shell"] is False

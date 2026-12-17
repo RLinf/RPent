@@ -36,7 +36,12 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
    * - 组件
      - 职责
    * - Planner
-     - 选择工具、维护模型交互并返回 ``PlannerResult``。``api`` 使用 Pydantic AI 原生循环，并通过 Harness 的分级上下文压缩管理历史；``claude_code`` 和 ``codex`` 使用各自的 SDK，``gemini_cli`` 和 ``opencode`` 复用 ``rpent/planner/utils/acp.py`` 中的 ACP 驱动。LIBERO Flash 执行保存的计划。
+     - 选择工具、维护模型交互并返回 ``PlannerResult``\ 。
+
+       - ``--context-strategy native``\ ：``api`` 使用 Pydantic AI 与分级上下文压缩，``claude_code`` 和 ``codex`` 使用各自 SDK，``gemini_cli`` 和 ``opencode`` 复用 ACP 驱动（``rpent/planner/utils/acp.py``），Flash 执行保存的计划。
+       - 在 ``--policy-mode code`` 下，非 ``native`` 策略（如 ``history_first`` 或 ``module:Class``）仅适用于 ``api`` 与 ``codex``\ ，通过 ``ContextDriver``\ （``rpent/planner/driver/``）与可插拔 ``ContextStrategy``\ （``rpent/planner/context/``）构建请求；``claude_code``\ 、``gemini_cli`` 与 ``opencode`` 始终运行各自原生的有状态循环（``flash`` 不支持 ``--policy-mode code``\ ）。
+   * - Code policy
+     - 在 ``rpent/code_policy/`` 中提供策略模式定义（``POLICY_MODES = ("tools", "code")``）与沙箱 Python 代码单元运行时。
    * - Toolkit
      - 定义工具参数、分发调用、保存状态，并将工具返回值转换为供规划器读取的 ``ToolResult``。
    * - Environment service
@@ -61,42 +66,48 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 
 打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent-install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
 
-.. code-block:: text
+.. dropdown:: 仓库目录结构
 
-   rpent/            # 核心：契约、调度、模型基类
-     components/     # 机器人包所对接服务的核心契约
-       env/          # 环境契约、client、facade、动作规格
-       models/       # 模型契约、client、facade、后端注册、平台助手
-     cli/            # CLI、Dashboard 启动器、记忆与安装命令
-     planner/        # 模型后端与 Planner 基类
-     prompt/         # 共享提示词拼装
-     session/        # Session 与任务生命周期
-     dashboard/      # Web UI 与事件投递
-     robots/         # 发现、描述符、运行时组件
-     tools/          # Toolkit 与共享工具行为
-     memory/         # 记忆权限、合并与索引
-     evaluation/     # 评测结果支持
-     utils/          # 日志、配置、RPC 传输与共享工具
-     install/        # 清单、解析与指纹
-   robots/<name>/    # 机器人包：原生接口适配与差异化功能
-     libero/
-     libero_plus/
-     robocasa/
-     robotwin/
-     robolab/
-     franka/
-     dual_franka/
-     robodojo/
-     yam/
-     efe/
-   components/
-     sim/            # 仿真器服务，每个子目录一个可安装组件
-     models/         # 模型服务，每个子目录一个可安装组件
-     tools/          # 只依赖 rpent 与模型 client 的工具
-     infra/          # 基础设施组件：只有清单，没有代码
-   rpent-install.sh  # 在干净源码目录中引导安装器
-   tests/
-     tooling/        # 仓库结构与导入边界检查
+   .. code-block:: text
+
+      rpent/            # 核心：契约、调度、模型基类
+        code_policy/    # POLICY_MODES = ("tools", "code") 与沙箱运行期 CodeSession
+        components/     # 机器人包所对接服务的核心契约
+          env/          # 环境契约、client、facade、动作规格
+          models/       # 模型契约、client、facade、后端注册、平台助手
+        cli/            # CLI、Dashboard 启动器、记忆与安装命令
+        planner/        # 模型后端、请求参数覆盖与 Planner 基类
+          context/      # types.py、strategy.py、history_first.py、adapters.py
+          driver/       # driver.py（ContextDriver）、gate.py、observation.py、
+                        # policy_tools.py、retry.py 与 backends/（api.py、codex.py）
+        prompt/         # 共享提示词拼装
+        session/        # Session 与任务生命周期
+        dashboard/      # Web UI 与事件投递
+        robots/         # 发现、描述符、运行时组件
+        tools/          # Toolkit 与共享工具行为
+        memory/         # 记忆权限、合并与索引
+        evaluation/     # 评测结果支持
+        utils/          # 日志、配置、RPC 传输与共享工具
+        install/        # 清单、解析与指纹
+      robots/<name>/    # 机器人包：原生接口适配与差异化功能
+        libero/
+        libero_plus/
+        robocasa/
+        robotwin/
+        robolab/
+        franka/
+        dual_franka/
+        robodojo/
+        yam/
+        efe/
+      components/
+        sim/            # 仿真器服务，每个子目录一个可安装组件
+        models/         # 模型服务，每个子目录一个可安装组件
+        tools/          # 只依赖 rpent 与模型 client 的工具
+        infra/          # 基础设施组件：只有清单，没有代码
+      rpent-install.sh  # 在干净源码目录中引导安装器
+      tests/
+        tooling/        # 仓库结构与导入边界检查
 
 环境发现与接入
 ---------------------
@@ -138,6 +149,8 @@ LIBERO 会话复用 Pi0.5 和 SAM3，每个任务拥有独立环境并按顺序�
      - :doc:`add_primitive`
    * - 添加规划器后端。
      - :doc:`add_planner`
+   * - 为 Code as Policy 模式实现自定义上下文策略。
+     - :doc:`custom_context_strategy`
    * - 理解记忆的访问和持久化机制。
      - :doc:`memory`
    * - 运行离线单元测试、仓库结构检查与 GPU 端到端套件。

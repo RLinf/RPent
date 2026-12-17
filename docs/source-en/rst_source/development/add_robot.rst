@@ -412,6 +412,12 @@ Variables merge in three steps (later keys override earlier ones):
 
 Undefined placeholders raise ``KeyError`` instead of rendering an empty string.
 
+When ``policy_mode == "code"``, both ``native`` and non-native
+``--context-strategy`` runs reuse ``PromptBundle.code_system`` as the
+``Robot operating knowledge`` section; only the base prompt switches—from the
+Code as Policy base prompt for ``native`` to the stateless base prompt under any
+non-native ``--context-strategy`` (see :ref:`code-as-policy-stateless`).
+
 .. dropdown:: Shared Workflow Sections and Keyword Arguments
 
    ``rpent/prompt/workflow.py`` defines seven sections in order, each paired
@@ -831,9 +837,13 @@ the robot package.
 Add Code as Policy Support (Optional)
 -------------------------------------
 
-The robot's existing tools work with ``--policy-mode code``. Set
-``PromptBundle.code_system`` to give the planner robot-specific instructions
-in Code as Policy mode.
+Existing robot tools work with both native and non-native ``--context-strategy``
+runs under ``--policy-mode code``. Set ``PromptBundle.code_system`` (see
+:ref:`add-robot-prompts`) to provide robot-specific operating knowledge.
+
+When robot hooks (such as ``_parse_config`` or ``_init_runtime``) need to check
+whether a run uses Code as Policy mode, compare ``policy_mode == "code"`` (see
+``robots/libero/robot_spec.py`` and ``robots/robocasa/robot_spec.py``).
 
 Separately, add support for ``--no-am`` if the robot can execute control
 commands and return observations without an action model.

@@ -23,6 +23,93 @@ STOP_CATEGORIES = frozenset(
     {"finish", "completed", "budget", "timeout", "cancelled", "error", "unknown"}
 )
 
+STOP_REASON_CATEGORIES: dict[str, str] = {
+    "finish": "finish",
+    "native_task_success": "finish",
+    "operator_finished": "finish",
+    "already_finished": "finish",
+    "completed": "completed",
+    "model_output": "completed",
+    "budget": "budget",
+    "request_limit": "budget",
+    "response_truncated": "budget",
+    "tool_limit": "budget",
+    "token_window_exceeded": "budget",
+    "act_call_limit": "budget",
+    "no_code_budget": "budget",
+    "timeout": "timeout",
+    "wall_budget_exhausted": "timeout",
+    "interrupted": "cancelled",
+    "cancelled": "cancelled",
+    "error": "error",
+    "planner_error": "error",
+    "retry_wall_budget_exhausted": "error",
+    "host_error": "error",
+    "execution_state_unknown": "error",
+    "model_returned_without_code": "error",
+    "stopped": "unknown",
+}
+
+_ERROR_DETAIL_REASONS = frozenset(
+    {
+        "host_error",
+        "planner_error",
+        "execution_state_unknown",
+        "model_returned_without_code",
+        "retry_wall_budget_exhausted",
+    }
+)
+_NO_NEW_SESSION_REASONS = _ERROR_DETAIL_REASONS | {
+    "cancelled",
+    "retry_wall_budget_exhausted",
+}
+_CLEAR_ERROR_REASONS = frozenset(
+    {
+        "token_window_exceeded",
+        "no_code_budget",
+    }
+)
+_INCOMPLETE_DELIVERY_REASONS = frozenset(
+    {
+        "retry_wall_budget_exhausted",
+        "host_error",
+        "planner_error",
+        "execution_state_unknown",
+    }
+)
+
+
+def build_stop_info(
+    *,
+    reason: str,
+    category: str | None = None,
+    detail: str | None = None,
+    execution_certain: bool = True,
+    cleanup_complete: bool = True,
+    allow_new_session: bool = False,
+    process_interrupted: bool = False,
+) -> dict[str, Any]:
+    """Build a uniform ``stop_info`` dictionary shared by API and Codex stateless runs."""
+    cat = STOP_REASON_CATEGORIES.get(reason, "error") if category is None else category
+    interrupted = bool(process_interrupted)
+    delivery = (
+        not interrupted
+        and cat != "error"
+        and reason not in _INCOMPLETE_DELIVERY_REASONS
+    )
+    return {
+        "reason": reason,
+        "category": cat,
+        "detail": detail,
+        "execution_certain": False
+        if reason == "execution_state_unknown"
+        else bool(execution_certain),
+        "result_delivery_complete": delivery,
+        "cleanup_complete": bool(cleanup_complete),
+        "allow_new_session": bool(allow_new_session),
+        "process_interrupted": interrupted,
+    }
+
 
 def normalize_stop_info(
     stop_info: Mapping[str, Any] | None,
@@ -58,21 +145,7 @@ def normalize_stop_info(
         )
     category = normalized.get("category")
     if not isinstance(category, str) or category not in STOP_CATEGORIES:
-        category = {
-            "finish": "finish",
-            "completed": "completed",
-            "model_output": "completed",
-            "budget": "budget",
-            "request_limit": "budget",
-            "response_truncated": "budget",
-            "tool_limit": "budget",
-            "timeout": "timeout",
-            "interrupted": "cancelled",
-            "cancelled": "cancelled",
-            "error": "error",
-            "planner_error": "error",
-            "stopped": "unknown",
-        }.get(raw_reason, "unknown")
+        category = STOP_REASON_CATEGORIES.get(raw_reason, "unknown")
     normalized.update(reason=raw_reason, category=category)
     return normalized
 
