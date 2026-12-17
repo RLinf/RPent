@@ -93,7 +93,6 @@ class CodePolicyTools(Toolkit):
         self._calls = 0
         self._cell_calls: list[dict[str, Any]] = []
         self._act_call_limit_reached = False
-        self._execution_uncertain = False
         self._images: list[bytes] = []
         self._last_result: dict[str, Any] | None = None
         self._finish_result: dict[str, Any] | None = None
@@ -135,10 +134,6 @@ class CodePolicyTools(Toolkit):
         """Return the latched finish verdict, if any."""
         return dict(self._finish_result) if self._finish_result is not None else None
 
-    def has_underlying_tool(self, name: str) -> bool:
-        """Return whether the borrowed robot toolkit registers ``name``."""
-        return self._toolkit.get_tool(name) is not None
-
     def has_readonly_underlying_tool(self, name: str) -> bool:
         """Return whether ``name`` is registered on the robot toolkit as readonly."""
         declaration = self._toolkit.get_tool(name)
@@ -170,11 +165,6 @@ class CodePolicyTools(Toolkit):
     def _snapshot_cell_calls(self) -> list[dict[str, Any]]:
         """Return a detached copy of robot calls executed in the current cell."""
         return deepcopy(self._cell_calls)
-
-    @property
-    def execution_uncertain(self) -> bool:
-        """Return whether a failed or cancelled tool call may have left side effects."""
-        return self._execution_uncertain
 
     def _after_python_cell(
         self,

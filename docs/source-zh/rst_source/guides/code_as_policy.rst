@@ -13,7 +13,7 @@ Code as Policy 模式
 
 ``--policy-mode code``\ （无论搭配哪种 ``--context-strategy``\ ）均不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
 
-代码执行结果默认附带工具返回的图像，传入 ``--no-images`` 可关闭。完整参数见 :doc:`命令行参考 <cli>`\ 。
+``--context-strategy default`` 下工具返回的图像会随代码执行结果一并返回；``reconstructed_history`` 下仅附带最新观测图像。两种策略均可传入 ``--no-images`` 关闭图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
 
 .. _pyrua-sandbox:
 .. _code-as-policy-sandbox:

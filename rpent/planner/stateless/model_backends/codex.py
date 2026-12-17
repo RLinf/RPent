@@ -28,7 +28,11 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from rpent.planner.base import CODEX_SANDBOX_CHOICES, REASONING_EFFORTS
+from rpent.planner.base import (
+    CODEX_SANDBOX_CHOICES,
+    REASONING_EFFORTS,
+    _wait_for_cleanup,
+)
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
@@ -149,7 +153,11 @@ class CodexTextBackend:
             raise ValueError(f"unsupported reasoning effort: {reasoning_effort}")
         if sandbox not in CODEX_SANDBOX_CHOICES:
             raise ValueError(f"unsupported sandbox: {sandbox}")
-        if not math.isfinite(timeout_s) or timeout_s <= 0:
+        if (
+            isinstance(timeout_s, bool)
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
             raise ValueError("timeout_s must be finite and positive")
 
         self.model = model or os.environ.get("CODEX_MODEL") or None
@@ -204,9 +212,15 @@ class CodexTextBackend:
 
     def cancel(self) -> None:
         with self._turn_lock:
+            already_cancelled = self._cancelled
             self._cancelled = True
             loop, task = self._active_loop, self._active_task
-        if loop is not None and task is not None and not loop.is_closed():
+        if (
+            not already_cancelled
+            and loop is not None
+            and task is not None
+            and not loop.is_closed()
+        ):
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(task.cancel)
 
@@ -264,20 +278,23 @@ class CodexTextBackend:
             _reject_host_mcp_servers(cwd)
 
         started_mcp = False
-        if not self._mcp.is_running:
+        if self._mcp.url is None:
             await asyncio.to_thread(self._mcp.start)
             started_mcp = True
 
         if self._codex is None:
-            assert self._mcp.url is not None
+            mcp_url = self._mcp.url
+            if mcp_url is None:
+                raise RuntimeError("Codex MCP server did not expose a URL")
             try:
                 cfg = build_stateless_codex_config(
-                    mcp_url=self._mcp.url,
+                    mcp_url=mcp_url,
                     base_url=self.base_url,
                     api_key=self.api_key,
                     cwd=cwd,
                     sandbox=self.sandbox,
                     trace_root=self._trace_root,
+                    validate_host_mcp=False,
                 )
                 self._codex = openai_codex.AsyncCodex(cfg)
                 self._codex_started = True
@@ -293,7 +310,15 @@ class CodexTextBackend:
     async def aclose(self) -> None:
         with self._turn_lock:
             self._closed = True
+            active_loop, active_task = self._active_loop, self._active_task
         self.cancel()
+        if (
+            active_task is not None
+            and active_loop is asyncio.get_running_loop()
+            and not active_task.done()
+        ):
+            with contextlib.suppress(BaseException):
+                await _wait_for_cleanup(active_task)
         first_error: Exception | None = None
         try:
             if self._codex is not None or self._mcp.is_running:
@@ -342,7 +367,7 @@ class CodexTextBackend:
                 if post_interrupt_deadline is not None:
                     rem = post_interrupt_deadline - loop.time()
                     if rem <= 0:
-                        state.timed_out = self._needs_reset = True
+                        self._needs_reset = True
                         state.cleanup_incomplete = True
                         break
                     try:
@@ -350,7 +375,7 @@ class CodexTextBackend:
                     except StopAsyncIteration:
                         break
                     except (asyncio.TimeoutError, TimeoutError):
-                        state.timed_out = self._needs_reset = True
+                        self._needs_reset = True
                         state.cleanup_incomplete = True
                         break
                 else:
@@ -387,33 +412,42 @@ class CodexTextBackend:
         turn_input: list[dict[str, Any]],
         tools: _ToolGate,
         state: _CodexTurnState,
-    ) -> None:
+    ) -> Exception | None:
         import openai_codex
         from openai_codex.generated.v2_all import ReasoningEffort
 
         from rpent.planner._codex_shared import _resolve_sandbox
 
-        codex = await self._ensure_runtime()
-        self._mcp.bind_gate(tools)
-        common_kwargs: dict[str, Any] = {
-            "approval_mode": openai_codex.ApprovalMode.deny_all,
-            "cwd": self.resolve_cwd(),
-            "model": self.model,
-            "sandbox": _resolve_sandbox(self.sandbox),
-            **({"service_tier": self.service_tier} if self.service_tier else {}),
-        }
-        thread = await codex.thread_start(
-            **common_kwargs,
-            ephemeral=True,
-            base_instructions=base_instructions or None,
-        )
-        state.thread_id = str(get_field(thread, "id", "") or "") or None
-        active_turn = await thread.turn(
-            _to_codex_sdk_input(turn_input, openai_codex),
-            **common_kwargs,
-            effort=getattr(ReasoningEffort, self.reasoning_effort),
-        )
-        await self._stream_turn(active_turn, state, tools)
+        try:
+            try:
+                codex = await self._ensure_runtime()
+            except Exception as exc:
+                if self._needs_reset:
+                    state.cleanup_incomplete = True
+                return exc
+            self._mcp.bind_gate(tools)
+            common_kwargs: dict[str, Any] = {
+                "approval_mode": openai_codex.ApprovalMode.deny_all,
+                "cwd": self.resolve_cwd(),
+                "model": self.model,
+                "sandbox": _resolve_sandbox(self.sandbox),
+                **({"service_tier": self.service_tier} if self.service_tier else {}),
+            }
+            thread = await codex.thread_start(
+                **common_kwargs,
+                ephemeral=True,
+                base_instructions=base_instructions or None,
+            )
+            state.thread_id = str(get_field(thread, "id", "") or "") or None
+            active_turn = await thread.turn(
+                _to_codex_sdk_input(turn_input, openai_codex),
+                **common_kwargs,
+                effort=getattr(ReasoningEffort, self.reasoning_effort),
+            )
+            await self._stream_turn(active_turn, state, tools)
+        except Exception as exc:
+            return exc
+        return None
 
     async def submit_turn(
         self,
@@ -423,6 +457,8 @@ class CodexTextBackend:
         timeout_s: float | None = None,
     ) -> BackendTurnResult:
         """Flatten ``request`` into a text/image turn and run over Codex transport."""
+        if isinstance(timeout_s, bool):
+            raise ValueError("timeout_s must be finite and positive")
         eff_timeout = self.timeout_s if timeout_s is None else float(timeout_s)
         if not math.isfinite(eff_timeout) or eff_timeout <= 0:
             raise ValueError("timeout_s must be finite and positive")
@@ -450,12 +486,12 @@ class CodexTextBackend:
         result: BackendTurnResult | None = None
         needs_reset = False
         try:
-            await asyncio.wait_for(inner_task, timeout=eff_timeout)
+            inner_exc = await asyncio.wait_for(inner_task, timeout=eff_timeout)
         except asyncio.CancelledError as exc:
             if not inner_task.done():
                 inner_task.cancel()
                 with contextlib.suppress(BaseException):
-                    await inner_task
+                    await _wait_for_cleanup(inner_task)
             if external_cancel_requested(cancel_requested=self._cancelled):
                 needs_reset = True
                 raise
@@ -466,6 +502,14 @@ class CodexTextBackend:
                 elapsed_s=round(time.monotonic() - started, 4),
                 timeout_s=eff_timeout,
             )
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            result, needs_reset = build_exception_result(
+                state,
+                exc,
+                elapsed_s=round(time.monotonic() - started, 4),
+                timeout_s=eff_timeout,
+                is_turn_timeout=True,
+            )
         except Exception as exc:
             result, needs_reset = build_exception_result(
                 state,
@@ -474,13 +518,21 @@ class CodexTextBackend:
                 timeout_s=eff_timeout,
             )
         else:
-            result, needs_reset = resolve_turn_result(
-                state,
-                tools,
-                elapsed_s=round(time.monotonic() - started, 4),
-                timeout_s=eff_timeout,
-                cancelled=self._cancelled,
-            )
+            if inner_exc is not None:
+                result, needs_reset = build_exception_result(
+                    state,
+                    inner_exc,
+                    elapsed_s=round(time.monotonic() - started, 4),
+                    timeout_s=eff_timeout,
+                )
+            else:
+                result, needs_reset = resolve_turn_result(
+                    state,
+                    tools,
+                    elapsed_s=round(time.monotonic() - started, 4),
+                    timeout_s=eff_timeout,
+                    cancelled=self._cancelled,
+                )
         finally:
             if (
                 result is None

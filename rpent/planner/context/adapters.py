@@ -126,6 +126,8 @@ def _convert_tool_items(
                 raise TypeError(f"Unsupported part {type(part).__name__} in tool item")
     if extra_user_content:
         parts.append(UserPromptPart(content=extra_user_content))
+    if not parts:
+        parts.append(UserPromptPart(content="[images omitted]"))
     return ModelRequest(parts=parts)
 
 

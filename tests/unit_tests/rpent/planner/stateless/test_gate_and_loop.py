@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import queue
-import time
 from pathlib import Path
 from typing import Any
 
@@ -201,7 +200,7 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
 
 
 def test_driver_handles_native_finish_uncertain_state_and_cancellations(
-    unsandboxed_worker: Path,
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 1. Native finish returned during observation halts before model call.
     fin_robot = DummyRobotToolkit(
@@ -244,20 +243,30 @@ def test_driver_handles_native_finish_uncertain_state_and_cancellations(
     assert res2.stop_info["process_interrupted"] is True
     assert backend2.cancelled is True
 
-    # 3. Wall budget exhausted halts cleanly.
+    # 3. Wall budget exhausted halts deterministically without sleeping races.
+    now = [100.0]
+    monkeypatch.setattr(
+        "rpent.planner.stateless.planner.time.monotonic", lambda: now[0]
+    )
+    monkeypatch.setattr("rpent.planner.stateless.retry.time.monotonic", lambda: now[0])
+
+    def _advance_clock(**kwargs: Any) -> BackendTurnResult:
+        kwargs["tools"]._submit_python({"code": "x = 1"})
+        now[0] += 5.0
+        return BackendTurnResult(code="x = 1")
+
     tools3 = make_policy_tools(unsandboxed_worker / "wall")
     try:
         driver3 = StatelessPlanner(
-            ScriptedBackend([BackendTurnResult(code="time.sleep(0.05)")] * 5),
-            planner_timeout_s=0.01,
+            ScriptedBackend([_advance_clock, BackendTurnResult(code="y = 2")]),
+            planner_timeout_s=1.0,
         )
-        time.sleep(0.02)
         res3 = driver3.solve(
             system_prompt="Rules.", user_message="Go.", toolkit=tools3, max_turns=5
         )
     finally:
         tools3.close()
-    assert res3.stop_reason in {"wall_budget_exhausted", "retry_wall_budget_exhausted"}
+    assert res3.stop_reason == "wall_budget_exhausted"
 
 
 def test_driver_rejects_non_stateless_toolkit(unsandboxed_worker: Path) -> None:
@@ -347,8 +356,12 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     finally:
         uncertain_tools.close()
 
-    # 5. dashboard_interaction interrupt claims, cancels, completes interrupt, and seals.
+    # 5. dashboard_interaction background watcher wakes asynchronously, claims interrupt,
+    #    cancels an in-flight turn, completes interrupt, and seals.
+    import threading
+
     dash_events: list[str] = []
+    interrupt_ready = threading.Event()
 
     class _FakeDashboardInteraction:
         planner_activity = "idle"
@@ -362,13 +375,15 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
             dash_events.append(f"activity:{activity}:{accepting_input}")
 
         def claim_interrupt_request(self) -> bool:
-            if not self._claimed:
+            if interrupt_ready.is_set() and not self._claimed:
                 self._claimed = True
                 dash_events.append("claimed")
                 return True
             return False
 
         def wait_for_interaction_change(self, version: int, *, timeout: float) -> int:
+            if interrupt_ready.wait(timeout=timeout):
+                return version + 1
             return version
 
         def complete_interrupt(self, *, error: str | None = None) -> None:
@@ -377,11 +392,14 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         def seal_interaction(self) -> None:
             dash_events.append("sealed")
 
+    async def _blocking_turn(**kwargs: Any) -> BackendTurnResult:
+        interrupt_ready.set()
+        await asyncio.sleep(5.0)
+        return BackendTurnResult(code="x = 1")
+
     dash_tools = make_policy_tools(unsandboxed_worker / "dash_cancel")
     try:
-        res_d = StatelessPlanner(
-            ScriptedBackend([BackendTurnResult(code="x = 1")])
-        ).solve(
+        res_d = StatelessPlanner(ScriptedBackend([_blocking_turn])).solve(
             system_prompt="Rules.",
             user_message="Go.",
             toolkit=dash_tools,

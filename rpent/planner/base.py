@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 MCP_TOOL_PREFIX = "mcp__rpent__"
 REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh")
 CODEX_SANDBOX_CHOICES = ("read-only", "workspace-write", "full-access")
+CONTEXT_PLANNERS: tuple[str, ...] = ("api", "codex")
 
 
 def resolve_model(planner: str, model: str | None) -> str | None:
@@ -69,7 +70,7 @@ def resolve_codex_sandbox(
     raw_codex_sandbox: str | None,
     strategy: BaseContextStrategy | None,
 ) -> str | None:
-    """Resolve the effective Codex sandbox mode without mutating ``args``."""
+    """Resolve the effective Codex sandbox mode for ``planner`` and ``strategy``."""
     if planner != "codex":
         return None
     if raw_codex_sandbox is not None:
@@ -121,7 +122,7 @@ def _normalize_google_endpoint(
     return model, provider_base_url
 
 
-async def _wait_for_cleanup(worker: asyncio.Future) -> bool:
+async def _wait_for_cleanup(worker: asyncio.Future) -> None:
     """Finish cleanup asynchronously even if the caller is cancelled again."""
     cancelled = False
     while not worker.done():
@@ -129,17 +130,16 @@ async def _wait_for_cleanup(worker: asyncio.Future) -> bool:
             await asyncio.shield(worker)
         except asyncio.CancelledError:
             cancelled = True
-    result = worker.result()
+    worker.result()
     if cancelled:
         raise asyncio.CancelledError
-    return True if result is None else bool(result)
 
 
-async def cancel_and_wait(cancel: Callable[[], Any]) -> bool:
+async def cancel_and_wait(cancel: Callable[[], Any]) -> None:
     """Drain tools without competing for their potentially saturated worker pool."""
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="tool-control") as pool:
         worker = asyncio.get_running_loop().run_in_executor(pool, cancel)
-        return await _wait_for_cleanup(worker)
+        await _wait_for_cleanup(worker)
 
 
 async def execute_tool(toolkit: Toolkit, name: str, arguments: dict) -> ToolResult:
@@ -351,9 +351,8 @@ class Planner(ABC):
         """
         raise NotImplementedError
 
-    def effective_system_prompt(self, system_prompt: str, toolkit: Toolkit) -> str:
+    def effective_system_prompt(self, system_prompt: str) -> str:
         """Return the system prompt actually sent to the model backend."""
-        del toolkit
         return system_prompt
 
 
@@ -461,6 +460,16 @@ def _resolve_context_turn_timeout(planner_type: str) -> float:
     return _resolve_timeout_env("RPENT_TURN_TIMEOUT_S", default=default)
 
 
+def _validate_max_tokens(max_tokens: Any) -> int:
+    if (
+        isinstance(max_tokens, bool)
+        or not isinstance(max_tokens, int)
+        or max_tokens <= 0
+    ):
+        raise ValueError("max_tokens must be a positive integer")
+    return max_tokens
+
+
 def _resolve_api_context_window(resolved_model: Any, context_window: int | None) -> int:
     from rpent.planner.context.types import DEFAULT_MAX_INPUT_TOKENS
 
@@ -468,16 +477,7 @@ def _resolve_api_context_window(resolved_model: Any, context_window: int | None)
         return context_window
     from pydantic_ai_harness.compaction import resolve_context_window
 
-    resolved_ctx: int | None = None
-    try:
-        resolved_ctx = resolve_context_window(resolved_model)
-    except Exception:
-        model_id = getattr(resolved_model, "model_name", None)
-        if isinstance(model_id, str) and model_id:
-            try:
-                resolved_ctx = resolve_context_window(model_id)
-            except Exception:
-                resolved_ctx = None
+    resolved_ctx = resolve_context_window(resolved_model)
     if isinstance(resolved_ctx, int) and resolved_ctx > 0:
         return resolved_ctx
     return DEFAULT_MAX_INPUT_TOKENS
@@ -505,6 +505,7 @@ def build_context_planner(
     from rpent.planner.stateless.planner import StatelessPlanner
 
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
+    validated_max_tokens = _validate_max_tokens(max_tokens)
 
     if strategy is None:
         if context_strategy is None:
@@ -522,7 +523,7 @@ def build_context_planner(
             "build_context_planner requires a stateless context_strategy "
             "(not 'default')"
         )
-    if planner_type not in ("api", "codex"):
+    if planner_type not in CONTEXT_PLANNERS:
         raise ValueError(
             f"Stateless context strategy {strategy.name!r} is only supported for "
             f"api and codex planners, got {planner_type!r}"
@@ -542,7 +543,7 @@ def build_context_planner(
         effective_ctx = _resolve_api_context_window(resolved_model, context_window)
         backend = ApiBackend(
             model=resolved_model,
-            max_tokens=max_tokens,
+            max_tokens=validated_max_tokens,
             reasoning_effort=effective_reasoning,
             no_images=no_images,
             timeout_s=effective_turn_timeout,
@@ -608,12 +609,7 @@ def build_planner(
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
-    if max_tokens is not None and (
-        isinstance(max_tokens, bool)
-        or not isinstance(max_tokens, int)
-        or max_tokens <= 0
-    ):
-        raise ValueError("max_tokens must be a positive integer")
+    max_tokens = _validate_max_tokens(max_tokens)
     # Imports are deferred to avoid a circular import: api_loop / claude_code /
     # codex / gemini_cli / opencode all import from this module (PlannerResult).
     from rpent.planner.check import ACP_PLANNERS

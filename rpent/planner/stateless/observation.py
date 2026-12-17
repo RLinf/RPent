@@ -27,6 +27,7 @@ from rpent.planner.context.types import (
     infer_image_media_type,
     sanitize_json_value,
 )
+from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
 
@@ -155,7 +156,9 @@ def collect_observation(
     )
     env_state = None if obs_tool == "observe" else toolkit.optional_state
     fallback_uncertain = (
-        bool(policy_tools.execution_uncertain) if policy_tools is not None else False
+        policy_tools.execution_uncertain
+        if isinstance(policy_tools, StatelessCodePolicyTools)
+        else False
     )
 
     if obs_tool is not None and policy_tools is not None:

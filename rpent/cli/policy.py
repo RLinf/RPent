@@ -28,6 +28,7 @@ from rpent.code_policy import POLICY_MODES as POLICY_MODES
 from rpent.code_policy.sandbox import nono
 from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
+    CONTEXT_PLANNERS,
     REASONING_EFFORTS,
     resolve_codex_sandbox,
 )
@@ -38,11 +39,7 @@ from rpent.planner.context.strategy import (
 from rpent.prompt.code_policy import code_policy_api_reference
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.tools import Toolkit
-from rpent.utils.logging import get_logger
 
-logger = get_logger("cli.policy")
-
-CONTEXT_PLANNERS: tuple[str, ...] = ("api", "codex")
 DEFAULT_MAX_TURNS = 100
 DEFAULT_CODE_TIMEOUT_S = 120.0
 DEFAULT_CODE_MAX_CALLS = 100
@@ -59,6 +56,17 @@ class ResolvedPolicyConfig:
     code_timeout_s: float = DEFAULT_CODE_TIMEOUT_S
     code_max_calls: int = DEFAULT_CODE_MAX_CALLS
     reasoning_effort: str = "none"
+
+    def snapshot_overrides(self) -> dict[str, Any]:
+        """Return resolved policy fields for ``task_config_snapshot`` overrides."""
+        return {
+            "context_strategy": self.context_strategy,
+            "codex_sandbox": self.codex_sandbox,
+            "max_turns": self.max_turns,
+            "code_timeout_s": self.code_timeout_s,
+            "code_max_calls": self.code_max_calls,
+            "reasoning_effort": self.reasoning_effort,
+        }
 
 
 def _require_positive(value: Any, flag: str, *, integer: bool = False) -> None:
@@ -77,24 +85,69 @@ def _require_positive(value: Any, flag: str, *, integer: bool = False) -> None:
         raise ValueError(f"{flag} must be finite and greater than 0")
 
 
-def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyConfig:
-    """Validate policy options and return an immutable ``ResolvedPolicyConfig``."""
+def resolve_strategy_from_args(
+    args: Namespace,
+) -> tuple[str, BaseContextStrategy | None]:
+    """Normalize and load ``--context-strategy`` from ``args``."""
     raw_strategy = getattr(args, "context_strategy", None)
     context_strategy = (
         "default"
         if raw_strategy is None
         else (raw_strategy.strip() if isinstance(raw_strategy, str) else raw_strategy)
     )
-    strategy = load_strategy(context_strategy)
-    planner = getattr(args, "planner", None)
-    policy_mode = getattr(args, "policy_mode", "tools")
+    return context_strategy, load_strategy(context_strategy)
 
+
+def _resolve_limits(
+    args: Namespace,
+    strategy: BaseContextStrategy | None,
+) -> tuple[float, int, int]:
+    """Validate and resolve ``(code_timeout_s, code_max_calls, max_turns)``."""
     raw_max_turns = getattr(args, "max_turns", None)
     raw_code_timeout_s = getattr(args, "code_timeout_s", None)
     raw_code_max_calls = getattr(args, "code_max_calls", None)
     _require_positive(raw_max_turns, "--max-turns", integer=True)
     _require_positive(raw_code_timeout_s, "--code-timeout-s")
     _require_positive(raw_code_max_calls, "--code-max-calls", integer=True)
+
+    defaults = strategy.defaults if strategy is not None else None
+    code_timeout_s = float(
+        raw_code_timeout_s
+        if raw_code_timeout_s is not None
+        else (
+            defaults.code_timeout_s
+            if defaults is not None and defaults.code_timeout_s is not None
+            else DEFAULT_CODE_TIMEOUT_S
+        )
+    )
+    code_max_calls = (
+        raw_code_max_calls
+        if raw_code_max_calls is not None
+        else (
+            defaults.code_max_calls
+            if defaults is not None and defaults.code_max_calls is not None
+            else DEFAULT_CODE_MAX_CALLS
+        )
+    )
+    max_turns = (
+        raw_max_turns
+        if raw_max_turns is not None
+        else (
+            defaults.max_turns
+            if defaults is not None and defaults.max_turns is not None
+            else DEFAULT_MAX_TURNS
+        )
+    )
+    return code_timeout_s, code_max_calls, max_turns
+
+
+def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyConfig:
+    """Validate policy options and return an immutable ``ResolvedPolicyConfig``."""
+    context_strategy, strategy = resolve_strategy_from_args(args)
+    planner = getattr(args, "planner", None)
+    policy_mode = args.policy_mode
+
+    code_timeout_s, code_max_calls, max_turns = _resolve_limits(args, strategy)
     _require_positive(getattr(args, "planner_timeout_s", None), "--planner-timeout-s")
     _require_positive(getattr(args, "max_tokens", None), "--max-tokens", integer=True)
 
@@ -150,7 +203,7 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         if planner != "api" and not (planner == "codex" and strategy is not None):
             raise ValueError(
                 "--context-window is only supported for the 'api' planner or for "
-                "'codex' with a stateless --context-strategy; "
+                "'codex' with --context-strategy reconstructed_history; "
                 f"{planner} uses its own context configuration instead"
             )
     if policy_mode == "code" and getattr(args, "explore", False):
@@ -164,33 +217,6 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         nono()
 
     defaults = strategy.defaults if strategy is not None else None
-    max_turns = (
-        raw_max_turns
-        if raw_max_turns is not None
-        else (
-            defaults.max_turns
-            if defaults is not None and defaults.max_turns is not None
-            else DEFAULT_MAX_TURNS
-        )
-    )
-    code_timeout_s = float(
-        raw_code_timeout_s
-        if raw_code_timeout_s is not None
-        else (
-            defaults.code_timeout_s
-            if defaults is not None and defaults.code_timeout_s is not None
-            else DEFAULT_CODE_TIMEOUT_S
-        )
-    )
-    code_max_calls = (
-        raw_code_max_calls
-        if raw_code_max_calls is not None
-        else (
-            defaults.code_max_calls
-            if defaults is not None and defaults.code_max_calls is not None
-            else DEFAULT_CODE_MAX_CALLS
-        )
-    )
     default_effort = "high" if planner == "api" else "none"
     reasoning_effort = (
         raw_reasoning_effort
@@ -225,42 +251,8 @@ def _resolve_execution_limits(
             policy.code_max_calls,
             policy.max_turns,
         )
-    context_strategy = str(
-        getattr(args, "context_strategy", "default") or "default"
-    ).strip()
-    strategy = load_strategy(context_strategy)
-    defaults = strategy.defaults if strategy is not None else None
-
-    raw_timeout = getattr(args, "code_timeout_s", None)
-    timeout_s = float(
-        raw_timeout
-        if raw_timeout is not None
-        else (
-            defaults.code_timeout_s
-            if defaults is not None and defaults.code_timeout_s is not None
-            else DEFAULT_CODE_TIMEOUT_S
-        )
-    )
-    raw_max_calls = getattr(args, "code_max_calls", None)
-    max_calls = int(
-        raw_max_calls
-        if raw_max_calls is not None
-        else (
-            defaults.code_max_calls
-            if defaults is not None and defaults.code_max_calls is not None
-            else DEFAULT_CODE_MAX_CALLS
-        )
-    )
-    raw_max_turns = getattr(args, "max_turns", None)
-    max_turns = int(
-        raw_max_turns
-        if raw_max_turns is not None
-        else (
-            defaults.max_turns
-            if defaults is not None and defaults.max_turns is not None
-            else DEFAULT_MAX_TURNS
-        )
-    )
+    context_strategy, strategy = resolve_strategy_from_args(args)
+    timeout_s, max_calls, max_turns = _resolve_limits(args, strategy)
     return context_strategy, timeout_s, max_calls, max_turns
 
 

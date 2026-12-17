@@ -239,28 +239,27 @@ class StatelessPlanner(Planner):
         if self.dashboard_events.enabled:
             self.dashboard_events.emit(TranscriptEvent(payload))
 
-    def effective_system_prompt(
-        self, system_prompt: str, toolkit: Toolkit | None = None
-    ) -> str:
+    def effective_system_prompt(self, system_prompt: str) -> str:
         """Return the system prompt actually sent to the model backend."""
-        del toolkit
         strategy_sys = self.strategy.adapt_system_prompt(system_prompt)
         return self.backend.adapt_system_prompt(strategy_sys)
 
     def _prepare_solve(
         self, *, policy_tools: CodePolicyTools, system_prompt: str
     ) -> _SolveState:
-        effective_sys = self.effective_system_prompt(system_prompt, policy_tools)
+        effective_sys = self.effective_system_prompt(system_prompt)
         self.backend.attach_capture(
             policy_tools.optional_state, f"stateless-{uuid.uuid4().hex[:12]}"
         )
         stop_event = threading.Event()
+        started = time.monotonic()
         return _SolveState(
-            started=time.monotonic(),
+            started=started,
             stop_event=stop_event,
             budget=_RetryBudget(
                 wall_timeout_s=self.planner_timeout_s,
                 turn_timeout_s=self.turn_timeout_s,
+                started=started,
                 max_retries=self.max_turn_retries,
                 stop_event=stop_event,
             ),
@@ -417,6 +416,10 @@ class StatelessPlanner(Planner):
 
         effective_code = _effective_code(state, turn_result)
         if turn_result.status != "completed" or not effective_code:
+            if policy_tools.finish_result is not None:
+                state.finish_result = policy_tools.finish_result
+                self._halt(state, "finish")
+                return None
             reason = (
                 "model_returned_without_code"
                 if turn_result.status == "invalid_submission"
@@ -513,7 +516,6 @@ class StatelessPlanner(Planner):
         tool_error_detail: str | None = None
         if (
             halt_reason is None
-            and record is None
             and cell_error is None
             and isinstance(tool_result, ToolResult)
             and isinstance(tool_result.data, dict)
@@ -757,7 +759,7 @@ class StatelessPlanner(Planner):
             self.backend.cancel()
 
         def _trigger_cancel_all() -> None:
-            _trigger_cancel()
+            state.stop_event.set()
             cancellation.cancel()
 
         q_stop = q_thread = d_stop = d_thread = None

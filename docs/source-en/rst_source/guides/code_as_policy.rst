@@ -26,8 +26,10 @@ You can pair ``--policy-mode code`` with ``--context-strategy``:
 export, ``--explore``, or ``--planner flash``; use the default ``tools`` mode
 when you need those features.
 
-Tool images are returned in cell replies by default; pass ``--no-images`` to omit
-them. See the :doc:`CLI reference <cli>` for all options.
+Under ``--context-strategy default``, tool images are returned in cell replies;
+under ``reconstructed_history``, only the latest observation images are
+attached. Pass ``--no-images`` to omit images in either strategy. See the
+:doc:`CLI reference <cli>` for all options.
 
 .. _pyrua-sandbox:
 .. _code-as-policy-sandbox:

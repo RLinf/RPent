@@ -636,7 +636,7 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
         (["--planner", "api", "--context-window", "0"], "must be positive"),
         (
             ["--planner", "codex", "--context-window", "32768"],
-            "is only supported for the 'api' planner or for 'codex' with a stateless --context-strategy",
+            "is only supported for the 'api' planner or for 'codex' with --context-strategy reconstructed_history",
         ),
     ],
 )
@@ -1184,9 +1184,6 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
             """Return the finish tool for CLI trajectory capture."""
             assert capture_enabled
             return (CommonTools.finish,)
-
-        def trajectory_tools(self):
-            return self.list_tools()
 
         def cancel_active_and_wait(self) -> None:
             self.drained = True
@@ -1910,8 +1907,7 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
     )
 
     class _FakePlanner(Planner):
-        def effective_system_prompt(self, system_prompt: str, toolkit: Any) -> str:
-            del toolkit
+        def effective_system_prompt(self, system_prompt: str) -> str:
             return ReconstructedHistoryStrategy().adapt_system_prompt(system_prompt)
 
         def solve(self, **skw: Any) -> PlannerResult:

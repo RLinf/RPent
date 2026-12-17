@@ -16,10 +16,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
 import types
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -72,11 +74,19 @@ class _EquivRobotToolkit(Toolkit):
         return ToolResult(data={"_finish": True, "status": status, "summary": summary})
 
 
-def _make_scripted_api_model(cells: list[str]) -> FunctionModel:
+def _make_scripted_api_model(
+    cells: list[str], seen_prompts: list[str]
+) -> FunctionModel:
     idx = 0
 
     def _fn(messages: list[Any], info: AgentInfo) -> ModelResponse:
         nonlocal idx
+        text = "\n".join(
+            str(getattr(part, "content", ""))
+            for msg in messages
+            for part in getattr(msg, "parts", ())
+        )
+        seen_prompts.append(text)
         code = cells[min(idx, len(cells) - 1)]
         idx += 1
         return ModelResponse(
@@ -91,10 +101,32 @@ def _make_scripted_api_model(cells: list[str]) -> FunctionModel:
     return FunctionModel(_fn)
 
 
+def _post_mcp_python(url: str, code: str) -> None:
+    payload = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "python", "arguments": {"code": code}},
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        assert resp.status == 200
+
+
 def _install_scripted_codex(
     monkeypatch: pytest.MonkeyPatch,
     cells: list[str],
     backend: CodexTextBackend,
+    seen_prompts: list[tuple[str, str]],
 ) -> None:
     turn_idx = 0
 
@@ -106,9 +138,9 @@ def _install_scripted_codex(
             return None
 
         async def stream(self):
-            # Deliver the cell through the backend's real _BridgeToolkit -> _ToolGate!
-            res = backend._mcp._toolkit.execute_tool("python", {"code": self._code})
-            assert res.data.get("accepted") is True
+            # Deliver the cell over the real loopback HTTP MCP server.
+            assert backend._mcp.url is not None
+            await asyncio.to_thread(_post_mcp_python, backend._mcp.url, self._code)
             yield types.SimpleNamespace(
                 method="item/completed",
                 payload={
@@ -130,8 +162,13 @@ def _install_scripted_codex(
     class _FakeThread:
         id = "thread-equiv"
 
+        def __init__(self, base_instructions: str) -> None:
+            self._base_instructions = base_instructions
+
         async def turn(self, turn_input: Any, **kwargs: Any) -> _FakeTurn:
             nonlocal turn_idx
+            body = "\n".join(getattr(part, "text", "") for part in turn_input)
+            seen_prompts.append((self._base_instructions, body))
             code = cells[min(turn_idx, len(cells) - 1)]
             turn_idx += 1
             return _FakeTurn(code)
@@ -141,7 +178,7 @@ def _install_scripted_codex(
             self.cfg = cfg
 
         async def thread_start(self, **kwargs: Any) -> _FakeThread:
-            return _FakeThread()
+            return _FakeThread(str(kwargs.get("base_instructions") or ""))
 
         async def close(self) -> None:
             return None
@@ -210,11 +247,15 @@ def test_reconstructed_history_equivalence_across_api_and_codex(
         "robo.finish(status='done', summary='reached 2')",
     ]
 
+    api_prompts: list[str] = []
     api_robot = _EquivRobotToolkit()
     api_tools = StatelessCodePolicyTools(api_robot, output_dir=tmp_path / "api")
     try:
         api_driver = StatelessPlanner(
-            ApiBackend(model=_make_scripted_api_model(cells), reasoning_effort="none"),
+            ApiBackend(
+                model=_make_scripted_api_model(cells, api_prompts),
+                reasoning_effort="none",
+            ),
             strategy=ReconstructedHistoryStrategy(),
         )
         api_res = api_driver.solve(
@@ -226,10 +267,11 @@ def test_reconstructed_history_equivalence_across_api_and_codex(
     finally:
         api_tools.close()
 
+    codex_prompts: list[tuple[str, str]] = []
     codex_robot = _EquivRobotToolkit()
     codex_tools = StatelessCodePolicyTools(codex_robot, output_dir=tmp_path / "codex")
     codex_backend = CodexTextBackend(cwd=tmp_path / "codex_cwd")
-    _install_scripted_codex(monkeypatch, cells, codex_backend)
+    _install_scripted_codex(monkeypatch, cells, codex_backend, codex_prompts)
     try:
         codex_driver = StatelessPlanner(
             codex_backend, strategy=ReconstructedHistoryStrategy()
@@ -244,6 +286,16 @@ def test_reconstructed_history_equivalence_across_api_and_codex(
         codex_tools.close()
 
     assert api_robot.steps == codex_robot.steps == [2]
+    assert len(api_prompts) == len(codex_prompts) == 2
+    for turn_prompt in (api_prompts[0], codex_prompts[0][1]):
+        assert "Add 2 and finish." in turn_prompt
+        assert '"sum":0' in turn_prompt or '"sum": 0' in turn_prompt
+    for turn_prompt in (api_prompts[1], codex_prompts[1][1]):
+        assert "Add 2 and finish." in turn_prompt
+        assert '"sum":2' in turn_prompt or '"sum": 2' in turn_prompt
+        assert '"primitive": "step"' in turn_prompt
+        assert '"cell_id": "cell_000001"' in turn_prompt
+    assert "System." in codex_prompts[0][0]
     assert (
         api_res.finish_result
         == codex_res.finish_result

@@ -45,6 +45,8 @@ _HTTP_STATUS_RE = re.compile(
 
 _CONTEXT_WINDOW_TOKENS = (
     "context_length_exceeded",
+    "context_window_exceeded",
+    "contextwindowexceeded",
     "context window",
     "maximum context length",
     "prompt is too long",
@@ -153,11 +155,23 @@ def _is_timeout_error(error: Any, text_lower: str) -> bool:
     return "timed out" in text_lower or "timeout" in text_lower
 
 
-def classify_error(error: Any) -> bool:
-    """Return True when ``error`` is a transient transport/provider error worth retrying."""
+def is_non_retryable_error(error: Any) -> bool:
+    """Return True when ``error`` is explicitly classified as permanent/non-retryable."""
     if error is None:
         return False
     if isinstance(error, BaseException) and is_response_truncation(error):
+        return True
+    text = str(error)
+    status = _extract_http_status(error, text)
+    if status in _NON_RETRYABLE_HTTP_STATUSES:
+        return True
+    text_lower = text.lower()
+    return any(token in text_lower for token in _NON_RETRYABLE_TOKENS)
+
+
+def classify_error(error: Any) -> bool:
+    """Return True when ``error`` is a transient transport/provider error worth retrying."""
+    if error is None or is_non_retryable_error(error):
         return False
     if isinstance(error, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
         return True
@@ -165,10 +179,6 @@ def classify_error(error: Any) -> bool:
     text = str(error)
     text_lower = text.lower()
     status = _extract_http_status(error, text)
-    if status in _NON_RETRYABLE_HTTP_STATUSES:
-        return False
-    if any(token in text_lower for token in _NON_RETRYABLE_TOKENS):
-        return False
     if status in _TRANSIENT_HTTP_STATUSES:
         return True
     if any(token in text_lower for token in _TRANSIENT_TOKENS):

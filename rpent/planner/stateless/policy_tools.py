@@ -119,8 +119,15 @@ class StatelessCodePolicyTools(CodePolicyTools):
         self._turn: int = 0
         self._cell_recorded: bool = False
         self._active_cell_epoch_before: int = 0
+        self._execution_uncertain: bool = False
         self._terminal_finish_result: dict[str, Any] | None = None
         self._last_cell_record: CellRecord | None = None
+
+    @property
+    def execution_uncertain(self) -> bool:
+        """Return whether a failed or cancelled robot call may have left side effects."""
+        with self._turn_lock:
+            return self._execution_uncertain
 
     @property
     def finish_result(self) -> dict[str, Any] | None:
@@ -276,7 +283,12 @@ async def _execute_python_cell_safely(
                     tool_capture.finish("failed", f"{type(exc).__name__}: {exc}")
                 raise
             if not tool_capture.finished:
-                tool_capture.finish("completed")
+                if isinstance(res, ToolResult) and (
+                    res.is_error or (isinstance(res.data, dict) and "error" in res.data)
+                ):
+                    tool_capture.finish("not_executed", str(res.data.get("error", "")))
+                else:
+                    tool_capture.finish("completed")
             return res
 
     worker = asyncio.create_task(asyncio.to_thread(_run_cell))

@@ -165,6 +165,11 @@ def validate_request(
                 f"Item {idx}: expected role='tool' for pending call(s) "
                 f"{sorted(pending_calls)}, got role={item.role!r}"
             )
+        if item.role == "tool" and not pending_calls:
+            raise InvalidRequestError(
+                f"Item {idx}: unexpected role='tool' without pending tool calls"
+            )
+        has_tool_result = False
         for part in item.parts:
             if isinstance(part, TextPart) and not part.text:
                 raise InvalidRequestError(
@@ -196,10 +201,15 @@ def validate_request(
                     raise InvalidRequestError(
                         f"Item {idx}: invalid or unmatched ToolResultPart {part.call_id!r}"
                     )
+                has_tool_result = True
             elif not isinstance(part, TextPart):
                 raise InvalidRequestError(
                     f"Item {idx}: unsupported part type {type(part).__name__}"
                 )
+        if item.role == "tool" and not has_tool_result:
+            raise InvalidRequestError(
+                f"Item {idx}: role='tool' item must contain at least one ToolResultPart"
+            )
 
     if pending_calls:
         raise InvalidRequestError(

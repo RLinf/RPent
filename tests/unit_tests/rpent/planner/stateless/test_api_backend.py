@@ -313,5 +313,27 @@ def test_external_cancel_propagates_on_python_310(
                 await task
 
         asyncio.run(_run())
+
+        # Exhausting _MAX_REPAIR_ATTEMPTS returns status='invalid_submission'.
+        always_bad = ApiBackend(
+            model=FunctionModel(
+                lambda m, i: ModelResponse(
+                    parts=[
+                        PydanticToolCallPart(
+                            tool_name="python",
+                            args={"code": "def broken(:"},
+                            tool_call_id="bad_loop",
+                        )
+                    ]
+                )
+            ),
+            reasoning_effort="none",
+        )
+        bad_gate = _ToolGate(tools)
+        bad_gate.begin_turn(turn=2, next_cell_index=1)
+        bad_res = asyncio.run(
+            always_bad.submit_turn(request=_simple_request(), tools=bad_gate)
+        )
+        assert bad_res.status == "invalid_submission"
     finally:
         tools.close()

@@ -33,7 +33,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
 
 from rpent.planner.api_loop import build_model_settings
-from rpent.planner.base import REASONING_EFFORTS
+from rpent.planner.base import REASONING_EFFORTS, _wait_for_cleanup
 from rpent.planner.context.adapters import request_to_pydantic_ai
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import (
@@ -83,7 +83,7 @@ class _TurnUsage:
 
 
 def _extract_reasoning_tokens(usage: Any) -> int:
-    details = getattr(usage, "details", None)
+    details = usage.details
     if isinstance(details, dict):
         for key in ("reasoning_tokens", "thoughts_tokens", "thinking_tokens"):
             val = details.get(key)
@@ -237,10 +237,16 @@ class ApiBackend:
     def cancel(self) -> None:
         """Cancel any active turn and mark the backend cancelled."""
         with self._active_lock:
+            already_cancelled = self._cancel_event.is_set()
             self._cancel_event.set()
             loop = self._active_loop
             task = self._active_task
-        if loop is not None and task is not None and not loop.is_closed():
+        if (
+            not already_cancelled
+            and loop is not None
+            and task is not None
+            and not loop.is_closed()
+        ):
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(task.cancel)
 
@@ -286,6 +292,8 @@ class ApiBackend:
         timeout_s: float | None = None,
     ) -> BackendTurnResult:
         """Execute one stateless planner turn and return at most one Python cell."""
+        if isinstance(timeout_s, bool):
+            raise ValueError("timeout_s must be finite and positive")
         effective_timeout_s = self.timeout_s if timeout_s is None else float(timeout_s)
         if not math.isfinite(effective_timeout_s) or effective_timeout_s <= 0:
             raise ValueError("timeout_s must be finite and positive")
@@ -310,7 +318,7 @@ class ApiBackend:
             if not inner_task.done():
                 inner_task.cancel()
                 with contextlib.suppress(BaseException):
-                    await inner_task
+                    await _wait_for_cleanup(inner_task)
             if not external_cancel_requested(
                 cancel_requested=self._cancel_event.is_set()
             ):
@@ -395,7 +403,7 @@ class ApiBackend:
                         if resp.usage is not None:
                             usage.input_tokens += int(resp.usage.input_tokens or 0)
                             usage.cached_input_tokens += int(
-                                getattr(resp.usage, "cache_read_tokens", 0) or 0
+                                resp.usage.cache_read_tokens or 0
                             )
                             usage.output_tokens += int(resp.usage.output_tokens or 0)
                             usage.reasoning_output_tokens += _extract_reasoning_tokens(
@@ -404,7 +412,7 @@ class ApiBackend:
                         for part in resp.parts:
                             if isinstance(part, PydanticTextPart) and part.content:
                                 usage.assistant_texts.append(part.content)
-                        finish_reason = getattr(resp, "finish_reason", None)
+                        finish_reason = resp.finish_reason
                         if finish_reason not in {
                             None,
                             "stop",

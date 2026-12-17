@@ -415,7 +415,7 @@ def _run_dashboard_task(
                         )
                         if task_args.record_trajectory and task_args.planner != "flash":
                             recorded_system_prompt = planner.effective_system_prompt(
-                                system_prompt, planner_tools
+                                system_prompt
                             )
                             task_state = start_planner_task(
                                 toolkit.state,
@@ -424,12 +424,7 @@ def _run_dashboard_task(
                                 config=task_config_snapshot(
                                     {
                                         **vars(task_args),
-                                        "context_strategy": resolved_policy.context_strategy,
-                                        "codex_sandbox": resolved_policy.codex_sandbox,
-                                        "max_turns": resolved_policy.max_turns,
-                                        "code_timeout_s": resolved_policy.code_timeout_s,
-                                        "code_max_calls": resolved_policy.code_max_calls,
-                                        "reasoning_effort": resolved_policy.reasoning_effort,
+                                        **resolved_policy.snapshot_overrides(),
                                     },
                                     run_config,
                                 ),

@@ -71,7 +71,6 @@ from rpent.planner.check import (
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
 from rpent.planner.context.strategy import BUILTIN_CONTEXT_STRATEGIES
-from rpent.planner.context.types import ContextError
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
 from rpent.utils.logging import get_logger, init_output_dir
@@ -562,7 +561,7 @@ def main() -> int:
     args.robot_name = early.robot_name
     try:
         resolved_policy = resolve_policy_options(args, robot_spec)
-    except (ValueError, ContextError) as exc:
+    except ValueError as exc:
         parser.error(str(exc))
     if "--interactive" in sys.argv or "-i" in sys.argv:
         logger.warning("--interactive is deprecated; use --tui instead")
@@ -784,10 +783,11 @@ def main() -> int:
         )
         if is_stateless:
             logger.info(
-                "interactive mode on (stateless %s): the built-in task is "
+                "interactive mode on (%s, %s): the built-in task is "
                 "pre-filled — edit it and press Enter, submit it as-is, or clear "
                 "it to type your own. Follow-up messages are not supported; use "
                 "/interrupt or /quit to cancel. /help for commands.",
+                resolved_policy.context_strategy,
                 args.planner,
             )
         else:
@@ -976,7 +976,7 @@ def main() -> int:
                     )
                     if args.record_trajectory and args.planner != "flash":
                         recorded_system_prompt = planner.effective_system_prompt(
-                            system_prompt, planner_tools
+                            system_prompt
                         )
                         task_state = start_planner_task(
                             toolkit.state,
@@ -985,12 +985,7 @@ def main() -> int:
                             config=task_config_snapshot(
                                 {
                                     **vars(args),
-                                    "context_strategy": resolved_policy.context_strategy,
-                                    "codex_sandbox": resolved_policy.codex_sandbox,
-                                    "max_turns": resolved_policy.max_turns,
-                                    "code_timeout_s": resolved_policy.code_timeout_s,
-                                    "code_max_calls": resolved_policy.code_max_calls,
-                                    "reasoning_effort": resolved_policy.reasoning_effort,
+                                    **resolved_policy.snapshot_overrides(),
                                 },
                                 run_config,
                             ),

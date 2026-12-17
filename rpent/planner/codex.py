@@ -51,6 +51,9 @@ from rpent.planner._codex_shared import (
     _codex_mcp_config_overrides as _codex_mcp_config_overrides,
 )
 from rpent.planner._codex_shared import (
+    _resolve_sandbox,
+)
+from rpent.planner._codex_shared import (
     build_codex_config as build_codex_config,
 )
 from rpent.planner.base import (
@@ -66,22 +69,20 @@ from rpent.planner.utils.agent_runtime import (
     short_json,
 )
 from rpent.planner.utils.agent_session import run_agent
-from rpent.planner.utils.sdk import get_field, int_field, json_object, jsonable, unwrap
+from rpent.planner.utils.sdk import (
+    get_field,
+    int_field,
+    json_object,
+    jsonable,
+    status_field,
+    unwrap,
+)
 from rpent.session.codex_capture import finalize_codex_capture
 from rpent.tools.base import FINISH_TOOLS, finish_payload
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.config import get_repo_root
 
 _INTERRUPT_TIMEOUT_S = 15
-
-# Sandbox applied to model-generated shell commands. ``full-access`` lets the
-# planner reach the same services as its tools; ``read-only`` blocks shell
-# network access, so an evaluation observes only tool-driven robot actions.
-_SANDBOX_MODES = {
-    "read-only": openai_codex.Sandbox.read_only,
-    "workspace-write": openai_codex.Sandbox.workspace_write,
-    "full-access": openai_codex.Sandbox.full_access,
-}
 
 
 # ---------------------------------------------------------------------------
@@ -118,14 +119,13 @@ class CodexPlanner(Planner):
         self._dashboard_events = dashboard_events
         if reasoning_effort not in REASONING_EFFORTS:
             raise ValueError(f"unsupported reasoning effort: {reasoning_effort}")
-        if sandbox not in _SANDBOX_MODES:
-            raise ValueError(f"unsupported sandbox: {sandbox}")
+        resolved_sandbox = _resolve_sandbox(sandbox)
         self._sandbox = sandbox
         self._thread_options = {
             "approval_mode": openai_codex.ApprovalMode.deny_all,
             "cwd": self._repo_root,
             "model": self._model,
-            "sandbox": _SANDBOX_MODES[sandbox],
+            "sandbox": resolved_sandbox,
         }
         if self._service_tier:
             self._thread_options["service_tier"] = self._service_tier
@@ -395,7 +395,7 @@ class _CodexSession:
                 if method != "turn/completed":
                     continue
                 terminal = get_field(payload, "turn")
-                status = _status(terminal)
+                status = status_field(terminal)
                 detail = get_field(terminal, "error")
                 expected_interrupt = False
                 response = self._interrupt_response
@@ -627,7 +627,7 @@ class _Recorder:
         name = name.lower()
         if name not in FINISH_TOOLS:
             return
-        status = _status(item)
+        status = status_field(item)
         if status and status != "completed":
             return
         if get_field(item, "error") not in (None, ""):
@@ -791,11 +791,6 @@ def _is_tool_item(item: Any) -> bool:
         "commandExecution",
         "fileChange",
     }
-
-
-def _status(item: Any) -> str:
-    value = get_field(item, "status", "")
-    return str(getattr(value, "value", value))
 
 
 def _summarise_item(item: Any) -> dict[str, Any]:

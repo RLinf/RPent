@@ -145,6 +145,12 @@ def test_validate_request_accepts_valid_multi_turn_and_enforces_invariants() -> 
         _req(Item(role="assistant", parts=(ImagePart(data=_PNG_HEADER),))),
         _req(Item(role="user", parts=(ToolCallPart("c1", "python", {}),))),
         _req(Item(role="assistant", parts=(ToolCallPart("c1", "python", {}),))),
+        _req(Item(role="tool", parts=(TextPart("no pending calls"),))),
+        _req(Item(role="tool", parts=(ImagePart(data=_PNG_HEADER),))),
+        _req(
+            Item(role="assistant", parts=(ToolCallPart("c1", "python", {}),)),
+            Item(role="tool", parts=(TextPart("missing tool result"),)),
+        ),
         _req(Item(role="tool", parts=(ToolResultPart("orphan", "python", {}),))),
         _req(
             Item(role="assistant", parts=(ToolCallPart("c1", "python", {}),)),

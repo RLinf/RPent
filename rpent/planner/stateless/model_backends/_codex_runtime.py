@@ -40,7 +40,11 @@ from rpent.planner.base import strip_mcp_prefix
 from rpent.planner.context.types import PYTHON_TOOL_NAME, ToolCallPart
 from rpent.planner.stateless._types import BackendTurnResult
 from rpent.planner.stateless.gate import PYTHON_TOOL_DESCRIPTION, PYTHON_TOOL_SCHEMA
-from rpent.planner.stateless.retry import classify_error, is_context_window_error
+from rpent.planner.stateless.retry import (
+    classify_error,
+    is_context_window_error,
+    is_non_retryable_error,
+)
 from rpent.planner.utils.sdk import (
     get_field,
     json_object,
@@ -135,9 +139,9 @@ def _reject_host_mcp_servers(cwd: str) -> None:
     )
     hint = "remove conflicting entries or use a separate CODEX_HOME."
     for path in dict.fromkeys(candidates):
-        if not path.is_file():
-            continue
         try:
+            if not path.is_file():
+                continue
             data = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise RuntimeError(
@@ -178,9 +182,11 @@ def build_stateless_codex_config(
     cwd: str,
     sandbox: str = "read-only",
     trace_root: Path | None = None,
+    validate_host_mcp: bool = True,
 ) -> Any:
     """Build an isolated ``openai_codex.CodexConfig`` for stateless turns."""
-    _reject_host_mcp_servers(cwd)
+    if validate_host_mcp:
+        _reject_host_mcp_servers(cwd)
     base_cfg = build_codex_config(
         mcp_url=None,
         base_url=base_url,
@@ -287,7 +293,7 @@ class _McpBridge:
     """Lifecycle wrapper for the local ``HttpMcpServer`` backing Codex turns."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._cond = threading.Condition()
         self._toolkit = _BridgeToolkit()
         self._server: Any = None
         self._starting: Any = None
@@ -295,13 +301,13 @@ class _McpBridge:
 
     @property
     def url(self) -> str | None:
-        with self._lock:
+        with self._cond:
             server = self._server
         return server.url if server is not None else None
 
     @property
     def is_running(self) -> bool:
-        with self._lock:
+        with self._cond:
             return self._server is not None or self._starting is not None
 
     def bind_gate(self, gate: _ToolGate | None) -> None:
@@ -313,9 +319,11 @@ class _McpBridge:
     def start(self) -> None:
         from rpent.planner.utils.http_mcp_server import HttpMcpServer
 
-        with self._lock:
+        with self._cond:
             if self._server is not None:
                 return
+            if self._starting is not None:
+                raise RuntimeError("Codex MCP server startup already in progress")
             self._stop_requested = False
             server = HttpMcpServer(self._toolkit)
             self._starting = server
@@ -323,13 +331,15 @@ class _McpBridge:
             server.start()
         except BaseException:
             server.stop()
-            with self._lock:
+            with self._cond:
                 if self._starting is server:
                     self._starting = None
+                    self._cond.notify_all()
             raise
-        with self._lock:
+        with self._cond:
             if self._starting is server:
                 self._starting = None
+                self._cond.notify_all()
             stop_now = self._stop_requested
             if not stop_now:
                 self._server = server
@@ -338,14 +348,19 @@ class _McpBridge:
             raise RuntimeError("Codex MCP server stopped during startup")
 
     def stop(self, *, wait_s: float = 5.0) -> None:
-        with self._lock:
+        with self._cond:
             self._stop_requested = True
+            if self._starting is not None:
+                if not self._cond.wait_for(
+                    lambda: self._starting is None, timeout=wait_s
+                ):
+                    raise TimeoutError("Codex MCP server startup did not settle")
             server = self._server
             self._server = None
         if server is None:
             return
         if not server.stop(timeout_s=wait_s):
-            with self._lock:
+            with self._cond:
                 self._server = server
             raise TimeoutError("Codex MCP server thread did not exit")
 
@@ -367,7 +382,6 @@ class _CodexTurnState:
     interrupt_sent: bool = False
     accepted_confirmed: bool = False
     turn_finished: bool = False
-    timed_out: bool = False
     cleanup_incomplete: bool = False
 
     def update_usage(self, usage: Any) -> None:
@@ -479,6 +493,7 @@ def build_exception_result(
     *,
     elapsed_s: float,
     timeout_s: float,
+    is_turn_timeout: bool = False,
 ) -> tuple[BackendTurnResult, bool]:
     """Build a classified error/cancelled ``BackendTurnResult`` and ``needs_reset``."""
     if isinstance(exc, asyncio.CancelledError):
@@ -486,7 +501,7 @@ def build_exception_result(
             state.build_result(elapsed_s, status="cancelled", error="cancelled"),
             True,
         )
-    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+    if is_turn_timeout and isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
         return (
             state.build_result(
                 elapsed_s,
@@ -505,12 +520,13 @@ def build_exception_result(
             ),
             True,
         )
+    retryable = False if state.cleanup_incomplete else classify_error(exc)
     return (
         state.build_result(
             elapsed_s,
             status="error",
             error=f"{type(exc).__name__}: {exc}",
-            retryable=classify_error(exc),
+            retryable=retryable,
         ),
         True,
     )
@@ -540,16 +556,6 @@ def resolve_turn_result(
             ),
             not state.turn_finished or state.cleanup_incomplete,
         )
-    if state.timed_out:
-        return (
-            state.build_result(
-                elapsed_s,
-                status="error",
-                error=f"TimeoutError: Codex turn timed out after {timeout_s:g}s",
-                retryable=True,
-            ),
-            False,
-        )
 
     turn_error = state.turn_failed_msg or state.stream_error
     if turn_error is not None:
@@ -558,16 +564,16 @@ def resolve_turn_result(
             if state.turn_failed_payload is not None
             else state.stream_error_payload
         )
-        if is_context_window_error(payload if payload is not None else turn_error):
+        err_source = payload if payload is not None else turn_error
+        if is_context_window_error(err_source):
             return (
                 state.build_result(
                     elapsed_s, status="token_window_exceeded", error=turn_error
                 ),
                 not state.turn_finished,
             )
-        retryable = (
-            classify_error(payload if payload is not None else turn_error)
-            or state.retry_count > 0
+        retryable = classify_error(err_source) or (
+            state.retry_count > 0 and not is_non_retryable_error(err_source)
         )
         return (
             state.build_result(

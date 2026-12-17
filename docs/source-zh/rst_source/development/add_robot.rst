@@ -306,7 +306,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
 
 模板中引用未定义的占位符会直接抛出 ``KeyError``，不会渲染为空字符串。
 
-在 ``policy_mode == "code"`` 下，``PromptBundle.render`` 始终复用 ``PromptBundle.code_system`` 作为 ``Robot operating knowledge`` 分节，仅外层基础提示词随 ``--context-strategy`` 切换：``default`` 模式（由规划器自行维护对话历史）使用常规 Code as Policy 基础提示词，``reconstructed_history`` 模式（由 RPent 每轮按结构化历史重建提示词，见 :ref:`code-as-policy-stateless`\ ）则使用无状态基础提示词。
+在 ``policy_mode == "code"`` 下，RPent 始终复用 ``PromptBundle.code_system`` 作为 ``Robot operating knowledge`` 分节，仅外层基础提示词随 ``--context-strategy`` 切换：``default`` 模式（由规划器自行维护对话历史）使用常规 Code as Policy 基础提示词，``reconstructed_history`` 模式（由 RPent 每轮按结构化历史重建提示词，见 :ref:`code-as-policy-stateless`\ ）则使用无状态基础提示词。
 
 .. dropdown:: 共享工作流分节与关键字参数对照
 

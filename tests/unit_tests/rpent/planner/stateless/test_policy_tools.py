@@ -42,7 +42,7 @@ def test_stateless_policy_tools_excludes_observe_and_records_cells(
         robot_names = {t.name for t in tools.robot_tools()}
         assert "observe" not in robot_names
         assert "move" in robot_names and "finish" in robot_names
-        assert tools.has_underlying_tool("observe") is True
+        assert tools.has_readonly_underlying_tool("observe") is True
 
         # Normal cell execution records CellRecord and preserves namespace.
         tools.begin_turn(1)
