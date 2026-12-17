@@ -57,6 +57,11 @@ class ResolvedPolicyConfig:
     code_max_calls: int = DEFAULT_CODE_MAX_CALLS
     reasoning_effort: str = "none"
 
+    @property
+    def uses_stateless_loop(self) -> bool:
+        """Return True when the run uses the host-managed single-cell planner loop."""
+        return self.strategy is not None
+
     def snapshot_overrides(self) -> dict[str, Any]:
         """Return resolved policy fields for ``task_config_snapshot`` overrides."""
         return {

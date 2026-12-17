@@ -144,7 +144,7 @@ class InputTokenBudgetExceeded(ContextError):
         )
 
 
-Role = Literal["system", "user", "assistant", "tool"]
+Role = Literal["user", "assistant"]
 
 
 @dataclass(frozen=True)
@@ -210,7 +210,7 @@ class ToolResultPart:
     is_error: bool = False
 
 
-Part = Union[TextPart, ImagePart, ToolCallPart, ToolResultPart]
+Part = Union[TextPart, ImagePart]
 
 
 @dataclass(frozen=True)

@@ -36,10 +36,28 @@ from rpent.planner.context.types import (
     dump_json_strict,
     sanitize_json_value,
 )
-from rpent.prompt.stateless_code import (
-    PROTECTED_SECTION_RE,
-    RECONSTRUCTED_HISTORY_FORMAT_PROMPT,
-)
+from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
+
+FULL_FEEDBACK_LAYOUT = "full_feedback.reconstructed_history.v1"
+FEEDBACK_POLICY = "structured_no_process_logs.v1"
+
+RECONSTRUCTED_HISTORY_FORMAT_PROMPT = f"""
+Input format (`{FULL_FEEDBACK_LAYOUT}`) and feedback policy (`{FEEDBACK_POLICY}`):
+- `TASK`: the task instruction.
+- Prior cells and their complete structured `robo.*` ACT receipts (`act` and
+  stripped `result` payloads), in execution order, along with `cell_id`,
+  `act_range`, `elapsed_s`, `stop_reason`, `namespace_reset`, and `error`.
+- `CURRENT_CONTEXT`: the latest environment observation, current
+  `namespace_epoch`, execution `limits`, remaining `budget` (including
+  `task_cells_remaining`), and attached current camera images when images are
+  enabled.
+
+Under `{FEEDBACK_POLICY}`, raw process logs (`stdout` / `stderr`) are NOT
+included in the history. Do NOT rely on `print(...)` to carry state or values
+across turns. Persist intermediate Python state in variables inside the
+persistent Python namespace (while `namespace_epoch` is unchanged), and rely on
+structured `robo.*` calls and their returned receipts for execution feedback.
+""".strip()
 
 BUDGET_SCOPE_NOTE = (
     "ACT-call and execution-time limits reset for every cell; task cells do not "

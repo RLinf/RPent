@@ -23,9 +23,6 @@ from typing import Any
 from rpent.prompt.code_policy import EXECUTION_LIMITS as _BASE_EXECUTION_LIMITS
 from rpent.prompt.utils import PromptNode
 
-FULL_FEEDBACK_LAYOUT = "full_feedback.reconstructed_history.v1"
-FEEDBACK_POLICY = "structured_no_process_logs.v1"
-
 PYTHON_TOOL_FORMAT_GUIDANCE = """
 Tool call formatting rules:
 - Always respond with a single tool call to `python` with JSON arguments `{"code": "..."}`; do not reply with plain text or markdown code fences instead of calling the tool.
@@ -43,24 +40,6 @@ Submit at most one `python(code)` tool call per turn; any extra `python` tool
 call in the same turn is rejected. After your single cell finishes, the host
 automatically captures fresh observations and starts the next turn with updated
 context (`observe` is host-managed, not a `robo.*` method).
-""".strip()
-
-RECONSTRUCTED_HISTORY_FORMAT_PROMPT = f"""
-Input format (`{FULL_FEEDBACK_LAYOUT}`) and feedback policy (`{FEEDBACK_POLICY}`):
-- `TASK`: the task instruction.
-- Prior cells and their complete structured `robo.*` ACT receipts (`act` and
-  stripped `result` payloads), in execution order, along with `cell_id`,
-  `act_range`, `elapsed_s`, `stop_reason`, `namespace_reset`, and `error`.
-- `CURRENT_CONTEXT`: the latest environment observation, current
-  `namespace_epoch`, execution `limits`, remaining `budget` (including
-  `task_cells_remaining`), and attached current camera images when images are
-  enabled.
-
-Under `{FEEDBACK_POLICY}`, raw process logs (`stdout` / `stderr`) are NOT
-included in the history. Do NOT rely on `print(...)` to carry state or values
-across turns. Persist intermediate Python state in variables inside the
-persistent Python namespace (while `namespace_epoch` is unchanged), and rely on
-structured `robo.*` calls and their returned receipts for execution feedback.
 """.strip()
 
 NAMESPACE_AND_ROBOT_API = """

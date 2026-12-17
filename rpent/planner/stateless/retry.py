@@ -39,7 +39,7 @@ _TRANSIENT_HTTP_STATUSES = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 52
 _NON_RETRYABLE_HTTP_STATUSES = frozenset({400, 401, 402, 403, 404, 422})
 
 _HTTP_STATUS_RE = re.compile(
-    r"\b(?:(?:http[_\s-]?)?status(?:[_\s-]*code)?\s*[:=]\s*|http(?:/\d(?:\.\d)?)?\s+)(?P<code>[45]\d\d)\b",
+    r"(?:\b|['\"])(?:(?:http[_\s-]?)?status(?:[_\s-]*code)?['\"]?\s*[:=]\s*|http(?:/\d(?:\.\d)?)?\s+)(?P<code>[45]\d\d)\b",
     re.IGNORECASE,
 )
 
@@ -119,18 +119,43 @@ def retry_backoff_seconds(
     return float(backoffs_s[min(max(0, retry_index), len(backoffs_s) - 1)])
 
 
-def _extract_http_status(error: Any, text: str) -> int | None:
-    if isinstance(error, Mapping):
-        for key in (
-            "status_code",
-            "http_status_code",
-            "http_status",
-            "httpStatusCode",
-            "status",
-        ):
-            code = error.get(key)
+_STATUS_KEYS = (
+    "status_code",
+    "http_status_code",
+    "http_status",
+    "httpStatusCode",
+    "status",
+)
+
+
+def _extract_status_from_data(obj: Any, seen: set[int]) -> int | None:
+    if isinstance(obj, Mapping):
+        if id(obj) in seen:
+            return None
+        seen.add(id(obj))
+        for key in _STATUS_KEYS:
+            code = obj.get(key)
             if type(code) is int and 400 <= code <= 599:
                 return code
+        for value in obj.values():
+            found = _extract_status_from_data(value, seen)
+            if found is not None:
+                return found
+    elif isinstance(obj, (list, tuple)):
+        if id(obj) in seen:
+            return None
+        seen.add(id(obj))
+        for item in obj:
+            found = _extract_status_from_data(item, seen)
+            if found is not None:
+                return found
+    return None
+
+
+def _extract_http_status(error: Any, text: str) -> int | None:
+    found = _extract_status_from_data(error, set())
+    if found is not None:
+        return found
     if isinstance(error, BaseException):
         cur: BaseException | None = error
         seen: set[int] = set()

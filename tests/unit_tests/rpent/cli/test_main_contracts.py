@@ -1842,7 +1842,9 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
     from rpent.cli import policy as cli_policy
     from rpent.planner.base import Planner, PlannerResult
     from rpent.planner.context import ReconstructedHistoryStrategy
-    from rpent.prompt.stateless_code import RECONSTRUCTED_HISTORY_FORMAT_PROMPT
+    from rpent.planner.context.reconstructed_history import (
+        RECONSTRUCTED_HISTORY_FORMAT_PROMPT,
+    )
     from rpent.robots.prompt_bundle import PromptBundle
 
     cli = _cli_module()

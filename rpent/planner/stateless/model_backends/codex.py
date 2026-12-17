@@ -38,9 +38,6 @@ from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
     ImagePart,
     TextPart,
-    ToolCallPart,
-    ToolResultPart,
-    dump_json_strict,
     infer_image_media_type,
 )
 from rpent.planner.stateless._types import (
@@ -106,12 +103,6 @@ def _flatten_request_to_turn_input(
                 entries.append(
                     {"type": "image", "url": f"data:{media_type};base64,{b64}"}
                 )
-            elif isinstance(part, ToolCallPart):
-                args_json = dump_json_strict(dict(part.arguments))
-                text_buf.append(f"[tool_call {part.name}: {args_json}]\n")
-            elif isinstance(part, ToolResultPart):
-                content_json = dump_json_strict(part.content)
-                text_buf.append(f"[tool_result {part.name}: {content_json}]\n")
 
     _flush_text()
     if not entries:

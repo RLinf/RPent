@@ -290,20 +290,42 @@ class StatelessPlanner(Planner):
                 else asyncio.shield(worker)
             )
         except (asyncio.TimeoutError, TimeoutError):
+            drain_cancelled = False
             try:
                 await cancel_and_wait(policy_tools.cancel_active_and_wait)
+            except asyncio.CancelledError:
+                drain_cancelled = True
+                if state.stop_event.is_set():
+                    uncancel_current_task()
+            except Exception as exc:
+                logger.warning("Observation timeout drain failed: %s", exc)
+                state.cleanup_complete = False
             finally:
-                with contextlib.suppress(BaseException):
+                try:
                     await _wait_for_cleanup(worker)
-            self._halt(
-                state,
-                "wall_budget_exhausted",
-                detail="wall timeout exhausted during observation",
-            )
+                except asyncio.CancelledError:
+                    drain_cancelled = True
+                    if state.stop_event.is_set():
+                        uncancel_current_task()
+                except Exception:
+                    pass
+            if drain_cancelled:
+                if not state.stop_event.is_set():
+                    raise asyncio.CancelledError
+                self._halt(state, "cancelled", detail="cancelled during observation")
+            else:
+                self._halt(
+                    state,
+                    "wall_budget_exhausted",
+                    detail="wall timeout exhausted during observation",
+                )
             return None
         except asyncio.CancelledError:
             try:
                 await cancel_and_wait(policy_tools.cancel_active_and_wait)
+            except Exception as exc:
+                logger.warning("Observation cancellation drain failed: %s", exc)
+                state.cleanup_complete = False
             finally:
                 with contextlib.suppress(BaseException):
                     await _wait_for_cleanup(worker)
@@ -400,6 +422,8 @@ class StatelessPlanner(Planner):
                 has_executed_cells=state.history.cell_count > 0,
             )
         except asyncio.CancelledError:
+            if not state.stop_event.is_set():
+                raise
             uncancel_current_task()
             self._halt(state, "cancelled", detail="cancelled")
             return None
@@ -461,10 +485,17 @@ class StatelessPlanner(Planner):
             )
         state.no_code_retries += 1
         if state.no_code_retries > self.max_no_code_retries:
+            is_truncated = (
+                turn_result.metadata.get("no_code_reason") == "response_truncated"
+            )
             self._halt(
                 state,
-                "no_code_budget",
-                detail=f"model produced no python cell after {self.max_no_code_retries} retries",
+                "response_truncated" if is_truncated else "no_code_budget",
+                detail=(
+                    turn_result.error or "model response truncated"
+                    if is_truncated
+                    else f"model produced no python cell after {self.max_no_code_retries} retries"
+                ),
             )
             return None
         state.extra_instruction = _no_code_retry_instruction(
@@ -512,6 +543,8 @@ class StatelessPlanner(Planner):
             halt_reason = "wall_budget_exhausted"
             halt_detail = "wall timeout exhausted during cell execution"
         except asyncio.CancelledError:
+            if not state.stop_event.is_set():
+                raise
             uncancel_current_task()
             halt_reason = "cancelled"
             halt_detail = "cancelled during cell execution"
@@ -775,6 +808,7 @@ class StatelessPlanner(Planner):
             state.stop_event.set()
             cancellation.cancel()
 
+        external_cancel = False
         q_stop = q_thread = d_stop = d_thread = None
         try:
             if input_queue is not None:
@@ -844,7 +878,10 @@ class StatelessPlanner(Planner):
                         continue
                     await self._execute_accepted_cell(state, policy_tools, turn_result)
         except asyncio.CancelledError:
-            uncancel_current_task()
+            if not state.stop_event.is_set():
+                external_cancel = True
+            else:
+                uncancel_current_task()
             if not state.done:
                 self._halt(state, "cancelled", detail="cancelled")
         finally:
@@ -853,4 +890,6 @@ class StatelessPlanner(Planner):
             state.namespace_epoch = policy_tools.namespace_epoch
             await self._cleanup_solve(state, policy_tools, dashboard_interaction)
 
+        if external_cancel:
+            raise asyncio.CancelledError
         return self._finalize_result(state, policy_tools)

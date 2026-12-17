@@ -595,9 +595,7 @@ def main() -> int:
         if sys.stdin is None or not sys.stdin.isatty():
             parser.error("This robot requires a TTY for operator confirmation.")
     native_cli = (
-        args.tui
-        and args.planner == "api"
-        and resolved_policy.context_strategy == "default"
+        args.tui and args.planner == "api" and not resolved_policy.uses_stateless_loop
     )
     if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:
         parser.error(
@@ -635,7 +633,7 @@ def main() -> int:
         if args.memory_dir or args.memory_repo or args.memory_profile:
             policy_label = (
                 "Stateless code policy"
-                if resolved_policy.context_strategy != "default"
+                if resolved_policy.uses_stateless_loop
                 else "Code policy"
             )
             logger.info(
@@ -751,7 +749,7 @@ def main() -> int:
         )
 
         input_queue = queue.Queue()
-        is_stateless = resolved_policy.context_strategy != "default"
+        is_stateless = resolved_policy.uses_stateless_loop
         queued_help = (
             "Stateless mode accepts only the opening prompt (follow-up "
             "messages are not supported).\n"

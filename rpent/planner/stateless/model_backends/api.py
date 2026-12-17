@@ -182,6 +182,35 @@ class _CaptureCapability(AbstractCapability[None]):
         return request_context
 
 
+_GOOGLE_THINKING_BUDGET_MAP: dict[str, int] = {
+    "minimal": 128,
+    "low": 2048,
+    "medium": 8192,
+    "high": 24576,
+    "xhigh": 24576,
+}
+
+
+def _min_thinking_budget(model: Any, thinking: Any) -> int:
+    if not isinstance(thinking, str):
+        return 0
+    from pydantic_ai.models.anthropic import (
+        ANTHROPIC_THINKING_BUDGET_MAP,
+        AnthropicModel,
+    )
+    from pydantic_ai.models.google import GoogleModel
+
+    if isinstance(model, AnthropicModel) and not model.profile.get(
+        "anthropic_supports_adaptive_thinking", False
+    ):
+        return int(ANTHROPIC_THINKING_BUDGET_MAP.get(thinking, 0))
+    if isinstance(model, GoogleModel) and not model.profile.get(
+        "google_supports_thinking_level", True
+    ):
+        return _GOOGLE_THINKING_BUDGET_MAP.get(thinking, 0)
+    return 0
+
+
 class ApiBackend:
     """Native async stateless submission backend over any Pydantic AI ``Model``."""
 
@@ -267,6 +296,9 @@ class ApiBackend:
             base["anthropic_cache_messages"] = False
         thinking = False if self.reasoning_effort == "none" else self.reasoning_effort
         base["thinking"] = thinking
+        thinking_budget = _min_thinking_budget(self.model, thinking)
+        if thinking_budget > 0 and base["max_tokens"] <= thinking_budget:
+            base["max_tokens"] = thinking_budget + self.max_tokens
         # Anthropic rejects forced tool_choice when extended thinking is enabled.
         tool_choice: Literal["auto", "python"] = (
             "auto"
@@ -387,14 +419,17 @@ class ApiBackend:
                     if Agent.is_model_request_node(node):
                         if toolset.end_turn:
                             break
-                        if toolset.repair_attempts > _MAX_REPAIR_ATTEMPTS:
+                        if (
+                            toolset.repair_attempts > _MAX_REPAIR_ATTEMPTS
+                            or usage.requests >= _MAX_REPAIR_ATTEMPTS + 1
+                        ):
                             return self._make_result(
                                 code=None,
                                 usage=usage,
                                 status="invalid_submission",
                                 error=(
                                     f"python submission failed validation after "
-                                    f"{_MAX_REPAIR_ATTEMPTS + 1} attempts"
+                                    f"{max(usage.requests, toolset.repair_attempts)} attempts"
                                 ),
                             )
                     elif Agent.is_call_tools_node(node):
@@ -467,7 +502,9 @@ class ApiBackend:
             return self._make_result(
                 code=None,
                 usage=usage,
-                status="invalid_submission",
+                status="no_code"
+                if toolset.repair_attempts == 0
+                else "invalid_submission",
                 error=f"{type(exc).__name__}: {exc}",
             )
         except Exception as exc:

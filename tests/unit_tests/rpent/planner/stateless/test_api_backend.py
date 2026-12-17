@@ -335,5 +335,19 @@ def test_external_cancel_propagates_on_python_310(
             always_bad.submit_turn(request=_simple_request(), tools=bad_gate)
         )
         assert bad_res.status == "invalid_submission"
+
+        # Extended thinking lifts max_tokens above Anthropic's thinking budget.
+        from pydantic_ai.models.anthropic import AnthropicModel
+        from pydantic_ai.providers.anthropic import AnthropicProvider
+
+        anthropic_backend = ApiBackend(
+            model=AnthropicModel(
+                "claude-sonnet-4-5",
+                provider=AnthropicProvider(api_key="test-key"),
+            ),
+            max_tokens=8192,
+            reasoning_effort="high",
+        )
+        assert anthropic_backend._settings["max_tokens"] > 16384
     finally:
         tools.close()

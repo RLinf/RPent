@@ -22,6 +22,7 @@ import numpy as np
 
 from rpent.planner.context.reconstructed_history import (
     BUDGET_SCOPE_NOTE,
+    RECONSTRUCTED_HISTORY_FORMAT_PROMPT,
     ReconstructedHistoryStrategy,
     _project_call_result,
 )
@@ -38,7 +39,6 @@ from rpent.planner.context.types import (
     ObservationSnapshot,
     TextPart,
 )
-from rpent.prompt.stateless_code import RECONSTRUCTED_HISTORY_FORMAT_PROMPT
 
 _PNG = b"\x89PNG\r\n\x1a\nfake"
 

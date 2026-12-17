@@ -410,5 +410,51 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         assert "claimed" in dash_events
         assert "complete_interrupt:None" in dash_events
         assert "sealed" in dash_events
+
+        # 6. External CancelledError (e.g. SIGINT) propagates out of _solve after cleanup.
+        ext_entered = asyncio.Event()
+
+        async def _wait_for_sigint(**kwargs: Any) -> BackendTurnResult:
+            ext_entered.set()
+            await asyncio.sleep(10.0)
+            return BackendTurnResult(code="x = 1")
+
+        async def _run_ext_cancel() -> None:
+            ext_planner = StatelessPlanner(ScriptedBackend([_wait_for_sigint]))
+            task = asyncio.create_task(
+                ext_planner._solve(
+                    prompt="Go.",
+                    policy_tools=dash_tools,
+                    max_turns=2,
+                    system_prompt="Rules.",
+                    input_queue=None,
+                    dashboard_interaction=None,
+                    cancellation=PlannerCancellation(),
+                )
+            )
+            await ext_entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(_run_ext_cancel())
+
+        # 7. Truncated no-code retries propagate stop_reason='response_truncated'.
+        trunc_res = StatelessPlanner(
+            ScriptedBackend(
+                [
+                    BackendTurnResult(
+                        status="no_code",
+                        error="truncated",
+                        metadata={"no_code_reason": "response_truncated"},
+                    )
+                ]
+                * 4
+            ),
+            max_no_code_retries=1,
+        ).solve(
+            system_prompt="Rules.", user_message="Go.", toolkit=dash_tools, max_turns=3
+        )
+        assert trunc_res.stop_reason == "response_truncated"
     finally:
         dash_tools.close()

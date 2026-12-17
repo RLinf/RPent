@@ -534,15 +534,20 @@ class Toolkit:
                 interrupted = native.data.get("interrupted") is True
                 timed_out = native.data.get("timed_out") is True
                 exc_obj = native.data.get("exception")
+                exc_type = exc_obj.get("type") if isinstance(exc_obj, dict) else None
                 detail = native.data.get("error") or (
                     exc_obj.get("message", "") if isinstance(exc_obj, dict) else ""
                 )
+                was_cancelled = native.data.get("code") == "tool_cancelled" or (
+                    interrupted
+                    and not timed_out
+                    and exc_type in (None, "InterruptedError")
+                )
                 capture.finish(
                     "cancelled"
-                    if native.data.get("code") == "tool_cancelled"
-                    or (interrupted and not timed_out)
+                    if was_cancelled
                     else "failed"
-                    if native.is_error or timed_out
+                    if native.is_error or timed_out or interrupted
                     else "completed",
                     str(detail),
                 )

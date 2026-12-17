@@ -39,7 +39,6 @@ from rpent.planner.context.types import (
     Item,
     TextPart,
     ToolCallPart,
-    ToolResultPart,
     dump_json_strict,
     estimate_tokens,
     infer_image_media_type,
@@ -128,8 +127,8 @@ def test_load_strategy_builtins_and_errors() -> None:
 def test_validate_request_accepts_valid_multi_turn_and_enforces_invariants() -> None:
     valid = _req(
         Item(role="user", parts=(TextPart("go"), ImagePart(data=_PNG_HEADER))),
-        Item(role="assistant", parts=(ToolCallPart("c1", "python", {"code": "x=1"}),)),
-        Item(role="tool", parts=(ToolResultPart("c1", "python", {"accepted": True}),)),
+        Item(role="assistant", parts=(TextPart("working"),)),
+        Item(role="user", parts=(TextPart("next"),)),
     )
     assert validate_request(valid) > 0
 
@@ -139,33 +138,12 @@ def test_validate_request_accepts_valid_multi_turn_and_enforces_invariants() -> 
     invalid_cases = [
         _req(),
         _req(Item(role="system", parts=(TextPart("no"),))),  # type: ignore[arg-type]
+        _req(Item(role="tool", parts=(TextPart("no tool role"),))),  # type: ignore[arg-type]
         _req(Item(role="user", parts=())),
         _req(Item(role="user", parts=(TextPart(""),))),
         _req(Item(role="user", parts=(ImagePart(data=b""),))),
         _req(Item(role="assistant", parts=(ImagePart(data=_PNG_HEADER),))),
-        _req(Item(role="user", parts=(ToolCallPart("c1", "python", {}),))),
-        _req(Item(role="assistant", parts=(ToolCallPart("c1", "python", {}),))),
-        _req(Item(role="tool", parts=(TextPart("no pending calls"),))),
-        _req(Item(role="tool", parts=(ImagePart(data=_PNG_HEADER),))),
-        _req(
-            Item(role="assistant", parts=(ToolCallPart("c1", "python", {}),)),
-            Item(role="tool", parts=(TextPart("missing tool result"),)),
-        ),
-        _req(Item(role="tool", parts=(ToolResultPart("orphan", "python", {}),))),
-        _req(
-            Item(role="assistant", parts=(ToolCallPart("c1", "python", {}),)),
-            Item(role="tool", parts=(ToolResultPart("c1", "other", {}),)),
-        ),
-        _req(
-            Item(
-                role="assistant",
-                parts=(
-                    ToolCallPart("c1", "python", {}),
-                    ToolCallPart("c1", "python", {}),
-                ),
-            ),
-            Item(role="tool", parts=(ToolResultPart("c1", "python", {}),)),
-        ),
+        _req(Item(role="user", parts=(ToolCallPart("c1", "python", {}),))),  # type: ignore[arg-type]
         _req(Item(role="assistant", parts=(TextPart("ending on assistant"),))),
     ]
     for bad in invalid_cases:

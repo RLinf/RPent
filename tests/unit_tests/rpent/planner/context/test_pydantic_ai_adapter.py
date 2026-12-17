@@ -22,20 +22,12 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     SystemPromptPart,
-    ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.messages import ToolCallPart as PydanticToolCallPart
 
 from rpent.planner.context.adapters import request_to_pydantic_ai
 from rpent.planner.context.strategy import Request
-from rpent.planner.context.types import (
-    ImagePart,
-    Item,
-    TextPart,
-    ToolCallPart,
-    ToolResultPart,
-)
+from rpent.planner.context.types import ImagePart, Item, TextPart
 
 _PNG = b"\x89PNG\r\n\x1a\nimg"
 
@@ -79,37 +71,18 @@ def test_include_images_false_omits_binary_content() -> None:
     assert user_prompt == "[images omitted]"
 
 
-def test_multi_turn_batches_consecutive_tool_items() -> None:
+def test_multi_turn_converts_user_and_assistant_items() -> None:
     req = Request(
         system="sys",
         items=(
             Item(role="user", parts=(TextPart("turn 1"),)),
-            Item(
-                role="assistant",
-                parts=(
-                    ToolCallPart("c1", "python", {"code": "a=1"}),
-                    ToolCallPart("c2", "python", {"code": "b=2"}),
-                ),
-            ),
-            Item(role="tool", parts=(ToolResultPart("c1", "python", {"ok": True}),)),
-            Item(
-                role="tool",
-                parts=(
-                    ToolResultPart("c2", "python", {"error": "bad"}, is_error=True),
-                    TextPart("extra note"),
-                ),
-            ),
+            Item(role="assistant", parts=(TextPart("noted"),)),
+            Item(role="user", parts=(TextPart("turn 2"),)),
         ),
     )
     user_prompt, history = request_to_pydantic_ai(req)
-    assert user_prompt is None
-    assert len(history) == 4  # system, user, assistant, batched tool
+    assert user_prompt == "turn 2"
+    assert len(history) == 3  # system, user, assistant
+    assert isinstance(history[1], ModelRequest)
+    assert isinstance(history[1].parts[0], UserPromptPart)
     assert isinstance(history[2], ModelResponse)
-    assert all(isinstance(p, PydanticToolCallPart) for p in history[2].parts)
-    tool_req = history[3]
-    assert isinstance(tool_req, ModelRequest)
-    returns = [p for p in tool_req.parts if isinstance(p, ToolReturnPart)]
-    assert len(returns) == 2
-    assert returns[0].outcome == "success"
-    assert returns[1].outcome == "failed"
-    assert any(isinstance(p, UserPromptPart) for p in tool_req.parts)
