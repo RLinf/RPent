@@ -152,7 +152,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 - ``system_prompt.txt``：实际发送给模型的系统提示词。
 - ``turn_*.json``：逐轮记录，包含 token 用量、提交尝试与代码段执行摘要。
 - ``submissions/turn_*.py`` 和 ``submissions/turn_*.json``：每轮获准执行的 Python 源码与提交回执。
-- ``report.json``：整局运行汇总，记录停止原因、代码段和工具调用计数、token 总量、重试次数与耗时。
+- ``report.json``：整局运行汇总，记录停止原因、代码段和工具调用计数、token 总量与耗时。
 
 .. _pyrua-troubleshooting:
 .. _code-as-policy-troubleshooting:

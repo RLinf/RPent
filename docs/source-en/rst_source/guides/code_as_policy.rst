@@ -226,7 +226,7 @@ Stateless runs save artifacts under ``stateless/`` in ``--output-dir`` (alongsid
 - ``submissions/turn_*.py`` and ``submissions/turn_*.json`` — accepted Python
   source and submission receipt for each turn.
 - ``report.json`` — run summary with stop reason, cell and tool-call counts, token
-  totals, retries, and elapsed time.
+  totals, and elapsed time.
 
 .. _pyrua-troubleshooting:
 .. _code-as-policy-troubleshooting:

@@ -243,7 +243,6 @@ class BackendTurnResult:
     submission_attempts: tuple[dict[str, Any], ...] = ()
     status: str = "completed"
     error: str | None = None
-    retryable: bool = False
     assistant_text: str | None = None
     elapsed_s: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)

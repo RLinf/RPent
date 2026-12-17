@@ -52,13 +52,6 @@ from rpent.planner.stateless.observation import (
     load_latest_state_observation,
 )
 from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
-from rpent.planner.stateless.retry import (
-    RetryBudget,
-    TurnRequest,
-    TurnSubmission,
-    retry_backoff_seconds,
-    submit_turn_with_retries,
-)
 from rpent.planner.stop import normalize_stop_info
 from rpent.prompt.stateless_code import adapt_stateless_system_prompt
 from rpent.tools.base import ToolResult
@@ -88,7 +81,6 @@ _STATELESS_STOP_CATEGORIES: dict[str, str] = {
     "step_budget": "budget",
     "token_window_exceeded": "budget",
     "wall_budget_exhausted": "timeout",
-    "retry_wall_budget_exhausted": "error",
     "model_returned_without_code": "completed",
     "cancelled": "cancelled",
     "interrupted": "cancelled",
@@ -125,12 +117,7 @@ def _build_stateless_stop_info(run: _LoopRunState) -> dict[str, Any]:
             run.execution_certain and stop_reason != "execution_state_unknown"
         ),
         "result_delivery_complete": (
-            stop_reason
-            not in {
-                "host_error",
-                "execution_state_unknown",
-                "retry_wall_budget_exhausted",
-            }
+            stop_reason not in {"host_error", "execution_state_unknown"}
             and not run.process_interrupted
         ),
         "cleanup_complete": bool(run.cleanup_complete),
@@ -162,24 +149,24 @@ def _classify_cell_stop_reason(
     return "cell_complete"
 
 
-def _submission_usage_dict(
-    sub: TurnSubmission, estimated_tokens: int, *, include_observed: bool
+def _turn_usage_dict(
+    tr: BackendTurnResult, estimated_tokens: int, *, include_observed: bool
 ) -> dict[str, Any]:
-    meta = sub.turn_result.metadata
+    meta = tr.metadata
     usage: dict[str, Any] = {
-        "input_tokens": sub.input_tokens,
-        "cached_input_tokens": sub.cached_input_tokens,
-        "output_tokens": sub.output_tokens,
-        "reasoning_output_tokens": sub.reasoning_output_tokens,
-        "requests": sub.requests,
+        "input_tokens": tr.input_tokens,
+        "cached_input_tokens": tr.cached_input_tokens,
+        "output_tokens": tr.output_tokens,
+        "reasoning_output_tokens": tr.reasoning_output_tokens,
+        "requests": tr.requests,
         "estimated_input_tokens": estimated_tokens,
     }
     if include_observed:
         usage["usage_observed"] = bool(
             meta.get("usage_observed")
-            or sub.requests > 0
-            or sub.input_tokens > 0
-            or sub.output_tokens > 0
+            or tr.requests > 0
+            or tr.input_tokens > 0
+            or tr.output_tokens > 0
         )
         if meta.get("usage_detail"):
             usage["detail"] = meta["usage_detail"]
@@ -195,7 +182,10 @@ class _LoopRunState:
     system_prompt: str
     user_message: str
     max_turns: int
-    budget: RetryBudget
+    turn_timeout_s: float | None
+    wall_timeout_s: float | None
+    started: float
+    stop_event: threading.Event
     cell_records: list[dict[str, Any]] = field(default_factory=list)
     transcript_messages: list[dict[str, Any]] = field(default_factory=list)
     finish_result: dict[str, Any] | None = None
@@ -214,15 +204,19 @@ class _LoopRunState:
     total_output_tokens: int = 0
     total_reasoning_output_tokens: int = 0
     total_requests: int = 0
-    total_transient_retries: int = 0
 
-    def _add_submission_usage(self, sub: TurnSubmission) -> None:
+    def _remaining_wall_s(self) -> float | None:
+        if self.wall_timeout_s is None:
+            return None
+        return self.wall_timeout_s - (time.monotonic() - self.started)
+
+    def _add_turn_usage(self, tr: BackendTurnResult) -> None:
         self.turns_used += 1
-        self.total_input_tokens += sub.input_tokens
-        self.total_cached_input_tokens += sub.cached_input_tokens
-        self.total_output_tokens += sub.output_tokens
-        self.total_reasoning_output_tokens += sub.reasoning_output_tokens
-        self.total_requests += sub.requests
+        self.total_input_tokens += tr.input_tokens
+        self.total_cached_input_tokens += tr.cached_input_tokens
+        self.total_output_tokens += tr.output_tokens
+        self.total_reasoning_output_tokens += tr.reasoning_output_tokens
+        self.total_requests += tr.requests
 
     def _append_detail(self, msg: str) -> None:
         self.stop_detail = f"{self.stop_detail}; {msg}" if self.stop_detail else msg
@@ -237,7 +231,7 @@ class _TurnContext:
     turn_images: list[TurnImage]
     turn_started: float
     estimated_tokens: int = 0
-    submission: TurnSubmission | None = None
+    turn_result: BackendTurnResult | None = None
 
 
 class StatelessCodeLoop(Planner):
@@ -271,9 +265,6 @@ class StatelessCodeLoop(Planner):
         self.no_images = no_images
         self.python_tool_format_prompt = python_tool_format_prompt
 
-    def _retry_backoff_seconds(self, retry_index: int = 0) -> float:
-        return retry_backoff_seconds(retry_index)
-
     def _write_budget_exceeded_turn(
         self, ctx: _TurnContext, exc: InputTokenBudgetExceeded
     ) -> None:
@@ -286,17 +277,13 @@ class StatelessCodeLoop(Planner):
             "code": None,
             "usage": {},
         }
-        if (sub := ctx.submission) is not None:
-            if sub.requests > 0 or sub.input_tokens > 0 or sub.output_tokens > 0:
-                payload["usage"] = _submission_usage_dict(
-                    sub, exc.estimated_tokens, include_observed=False
+        if (pr := exc.partial_result) is not None:
+            if pr.requests > 0 or pr.input_tokens > 0 or pr.output_tokens > 0:
+                payload["usage"] = _turn_usage_dict(
+                    pr, exc.estimated_tokens, include_observed=False
                 )
-            if sub.turn_result.submission_attempts:
-                payload["submission_attempts"] = sub.turn_result.submission_attempts
-            payload.update(
-                transient_retries=sub.retries_used,
-                turn_attempts=sub.attempts,
-            )
+            if pr.submission_attempts:
+                payload["submission_attempts"] = pr.submission_attempts
         payload.update(
             stop_reason="token_window_exceeded",
             stop_detail=str(exc),
@@ -316,7 +303,7 @@ class StatelessCodeLoop(Planner):
         obs = toolkit.execute_host_tool("observe", {})
         if obs.execution_uncertain:
             run.execution_certain = False
-        if run.budget.stop_event.is_set() or (
+        if run.stop_event.is_set() or (
             isinstance(obs.data, Mapping) and obs.data.get("code") == "tool_cancelled"
         ):
             run.stop_reason = "cancelled"
@@ -337,14 +324,14 @@ class StatelessCodeLoop(Planner):
     def _handle_non_code_outcome(
         self,
         run: _LoopRunState,
-        sub: TurnSubmission,
+        tr: BackendTurnResult,
+        *,
+        cancelled_at_attempt: bool,
         record_turn: Callable[..., None],
     ) -> bool:
         """Record terminal non-code submission outcomes; return True when the loop must stop."""
-        tr = sub.turn_result
         meta = tr.metadata
-        cancelled = sub.cancelled_at_attempt
-        failed_before_cancel = not cancelled and (
+        failed_before_cancel = not cancelled_at_attempt and (
             tr.status == "error"
             or (
                 tr.code is None
@@ -354,29 +341,16 @@ class StatelessCodeLoop(Planner):
         )
         extra: dict[str, Any] = {"code": None}
         if tr.status == "cancelled" or (
-            run.budget.stop_event.is_set() and not failed_before_cancel
+            run.stop_event.is_set() and not failed_before_cancel
         ):
             run.stop_reason = "cancelled"
             if tr.error and tr.error != "cancelled":
                 run.stop_detail = tr.error
             extra["error"] = tr.error
-        elif sub.wall_exhausted_detail is not None:
-            run.stop_detail = sub.wall_exhausted_detail
-            if sub.retry_blocked_by_wall:
-                run.stop_reason = "retry_wall_budget_exhausted"
-                run.error = tr.error or "backend submission failed"
-                if not cancelled:
-                    run.error_preceded_cancel = True
-            else:
-                run.stop_reason = "wall_budget_exhausted"
-                run.error = tr.error if tr.status == "error" and sub.attempts else None
-            extra["error"] = run.error
         elif tr.status == "error":
             run.stop_reason = "host_error"
-            if sub.exhausted_detail is not None:
-                run.stop_detail = sub.exhausted_detail
             run.error = tr.error or "backend submission failed"
-            if not cancelled:
+            if not cancelled_at_attempt:
                 run.error_preceded_cancel = True
             extra.update(
                 code=tr.code,
@@ -398,7 +372,7 @@ class StatelessCodeLoop(Planner):
                 )
                 if tr.error is not None:
                     run.error = tr.error
-                    if not cancelled:
+                    if not cancelled_at_attempt:
                         run.error_preceded_cancel = True
             extra.update(assistant_text=tr.assistant_text, error=tr.error)
         else:
@@ -457,10 +431,10 @@ class StatelessCodeLoop(Planner):
         record_turn: Callable[..., None],
     ) -> bool:
         """Execute one accepted cell, emit events/artifacts, and return True if loop ends."""
-        assert ctx.submission is not None
-        tr = ctx.submission.turn_result
+        assert ctx.turn_result is not None
+        tr = ctx.turn_result
         assert tr.code is not None
-        code, toolkit, stop_event = tr.code, run.toolkit, run.budget.stop_event
+        code, toolkit, stop_event = tr.code, run.toolkit, run.stop_event
 
         exec_result, exec_elapsed, feedback_error = self._run_cell_in_sandbox(
             toolkit, tr
@@ -574,8 +548,8 @@ class StatelessCodeLoop(Planner):
         finished: bool,
         host_error: str | None = None,
     ) -> None:
-        assert ctx.submission is not None
-        tr = ctx.submission.turn_result
+        assert ctx.turn_result is not None
+        tr = ctx.turn_result
         summary = {
             "cell_id": cell_record["cell_id"],
             "stop_reason": cell_record["stop_reason"],
@@ -618,12 +592,9 @@ class StatelessCodeLoop(Planner):
     def _make_turn_recorder(
         self, run: _LoopRunState, ctx: _TurnContext
     ) -> Callable[..., None]:
-        assert ctx.submission is not None
-        sub = ctx.submission
-        tr = sub.turn_result
-        turn_usage = _submission_usage_dict(
-            sub, ctx.estimated_tokens, include_observed=True
-        )
+        assert ctx.turn_result is not None
+        tr = ctx.turn_result
+        turn_usage = _turn_usage_dict(tr, ctx.estimated_tokens, include_observed=True)
 
         def _record_turn(**extra: Any) -> None:
             payload: dict[str, Any] = {
@@ -632,8 +603,6 @@ class StatelessCodeLoop(Planner):
                 "images": [{"label": img.label, **img.meta} for img in ctx.turn_images],
                 "usage": turn_usage,
                 "submission_attempts": tr.submission_attempts,
-                "transient_retries": sub.retries_used,
-                "turn_attempts": sub.attempts,
             }
             if tr.metadata.get("reasoning"):
                 payload["reasoning"] = tr.metadata["reasoning"]
@@ -643,25 +612,26 @@ class StatelessCodeLoop(Planner):
 
         return _record_turn
 
+    def _stop_on_wall_timeout(self, run: _LoopRunState, turn: int) -> bool:
+        remaining_wall = run._remaining_wall_s()
+        if remaining_wall is None or remaining_wall > 0:
+            return False
+        assert self.wall_timeout_s is not None
+        run.stop_reason = "wall_budget_exhausted"
+        run.stop_detail = (
+            f"episode wall budget {self.wall_timeout_s:g}s exhausted before turn {turn}"
+        )
+        logger.warning("Stateless loop stopping cleanly: %s", run.stop_detail)
+        return True
+
     def _run_turn(self, run: _LoopRunState, turn: int) -> bool:
         """Execute one stateless observe -> submit -> run-cell turn; return True to stop."""
-        stop_event = run.budget.stop_event
+        stop_event = run.stop_event
         if stop_event.is_set():
             run.stop_reason = "cancelled"
             return True
 
-        remaining_wall = run.budget.remaining_wall_s()
-        if (
-            remaining_wall is not None
-            and remaining_wall <= run.budget.min_attempt_budget_s
-        ):
-            assert self.wall_timeout_s is not None
-            run.stop_reason = "wall_budget_exhausted"
-            run.stop_detail = (
-                f"episode wall budget {self.wall_timeout_s:g}s exhausted "
-                f"before turn {turn} (remaining={max(0.0, remaining_wall):.1f}s)"
-            )
-            logger.warning("Stateless loop stopping cleanly: %s", run.stop_detail)
+        if self._stop_on_wall_timeout(run, turn):
             return True
 
         turn_started = time.monotonic()
@@ -697,30 +667,54 @@ class StatelessCodeLoop(Planner):
             run.stop_reason = "cancelled"
             return True
 
-        sub = submit_turn_with_retries(
-            self.backend,
-            run.budget,
-            TurnRequest(
-                turn, run.cells_executed, run.system_prompt, user_text, turn_images
-            ),
-        )
-        ctx.submission = sub
-        run.total_transient_retries += sub.retries_used
-        if sub.fatal_error is not None:
-            run.error_preceded_cancel = True
-            raise sub.fatal_error
-        if sub.budget_exceeded is not None:
-            run._add_submission_usage(sub)
-            run.stop_reason, run.stop_detail = (
-                "token_window_exceeded",
-                str(sub.budget_exceeded),
-            )
-            self._write_budget_exceeded_turn(ctx, sub.budget_exceeded)
+        if self._stop_on_wall_timeout(run, turn):
             return True
 
-        run._add_submission_usage(sub)
+        remaining_wall = run._remaining_wall_s()
+        if remaining_wall is None:
+            attempt_timeout_s = run.turn_timeout_s
+        elif run.turn_timeout_s is None:
+            attempt_timeout_s = remaining_wall
+        else:
+            attempt_timeout_s = min(run.turn_timeout_s, remaining_wall)
+
+        submit_started = time.monotonic()
+        try:
+            tr = self.backend.submit_turn(
+                turn=turn,
+                next_cell_index=run.cells_executed + 1,
+                system_prompt=run.system_prompt,
+                user_text=user_text,
+                images=turn_images,
+                timeout_s=attempt_timeout_s,
+            )
+            cancelled_at_attempt = stop_event.is_set()
+        except InputTokenBudgetExceeded as exc:
+            if exc.partial_result is not None:
+                run._add_turn_usage(exc.partial_result)
+            else:
+                run.turns_used += 1
+            run.stop_reason, run.stop_detail = "token_window_exceeded", str(exc)
+            self._write_budget_exceeded_turn(ctx, exc)
+            return True
+        except Exception as exc:
+            if not stop_event.is_set():
+                run.error_preceded_cancel = True
+                raise
+            cancelled_at_attempt = True
+            tr = BackendTurnResult(
+                code=None,
+                status="cancelled",
+                error=f"{type(exc).__name__}: {exc}",
+                elapsed_s=round(time.monotonic() - submit_started, 4),
+            )
+
+        ctx.turn_result = tr
+        run._add_turn_usage(tr)
         record_turn = self._make_turn_recorder(run, ctx)
-        if self._handle_non_code_outcome(run, sub, record_turn):
+        if self._handle_non_code_outcome(
+            run, tr, cancelled_at_attempt=cancelled_at_attempt, record_turn=record_turn
+        ):
             return True
         return self._execute_cell_and_record(run, ctx, record_turn)
 
@@ -749,7 +743,7 @@ class StatelessCodeLoop(Planner):
             run.cleanup_complete = False
             logger.exception("Failed to close stateless backend")
 
-        if run.budget.stop_event.is_set() and not run.error_preceded_cancel:
+        if run.stop_event.is_set() and not run.error_preceded_cancel:
             if run.error is not None:
                 run._append_detail(run.error)
                 run.error = None
@@ -772,7 +766,6 @@ class StatelessCodeLoop(Planner):
             "cells_executed": run.cells_executed,
             "tool_calls": run.total_tool_calls,
             "requests": run.total_requests,
-            "transient_retries": run.total_transient_retries,
             "stop_reason": run.stop_reason,
         }
         if run.stop_reason == "cancelled" and run.stop_detail is not None:
@@ -801,9 +794,8 @@ class StatelessCodeLoop(Planner):
                 "reasoning_output": run.total_reasoning_output_tokens,
             },
             "requests": run.total_requests,
-            "transient_retries": run.total_transient_retries,
             "wall_timeout_s": self.wall_timeout_s,
-            "elapsed_s": round(time.monotonic() - run.budget.started, 4),
+            "elapsed_s": round(time.monotonic() - run.started, 4),
             "finish_result": run.finish_result,
             "error": run.error,
             "backend": self.backend.transport_name,
@@ -869,13 +861,10 @@ class StatelessCodeLoop(Planner):
             system_prompt=effective_system_prompt,
             user_message=user_message,
             max_turns=max_turns,
-            budget=RetryBudget(
-                turn_timeout_s=self.turn_timeout_s,
-                wall_timeout_s=self.wall_timeout_s,
-                started=time.monotonic(),
-                stop_event=stop_event,
-                backoff_fn=self._retry_backoff_seconds,
-            ),
+            turn_timeout_s=self.turn_timeout_s,
+            wall_timeout_s=self.wall_timeout_s,
+            started=time.monotonic(),
+            stop_event=stop_event,
         )
         cancel_scope = contextlib.ExitStack()
         watcher_thread: threading.Thread | None = None

@@ -55,7 +55,6 @@ from rpent.planner.stateless.contracts import (
     TurnImage,
     _validate_program,
 )
-from rpent.planner.stateless.retry import _is_transient_turn_error
 from rpent.session import EnvState, Payload
 
 
@@ -409,28 +408,25 @@ def test_api_backend_enforces_token_budget_before_request() -> None:
 
 
 @pytest.mark.parametrize(
-    ("exc", "expected_retryable", "expected_status"),
+    ("exc", "expected_status"),
     [
-        (TimeoutError("upstream timed out"), True, None),
-        (type("E", (Exception,), {"status_code": 408})("timeout"), True, 408),
-        (type("E", (Exception,), {"status_code": 429})("rate limited"), True, 429),
-        (type("E", (Exception,), {"status_code": 503})("unavailable"), True, 503),
-        (type("E", (Exception,), {"status_code": 400})("bad request"), False, 400),
-        (type("E", (Exception,), {"status_code": 401})("unauthorized"), False, 401),
-        (type("E", (Exception,), {"status_code": 403})("forbidden"), False, 403),
-        (ValueError("bad schema"), False, None),
+        (TimeoutError("upstream timed out"), None),
+        (type("E", (Exception,), {"status_code": 408})("timeout"), 408),
+        (type("E", (Exception,), {"status_code": 429})("rate limited"), 429),
+        (type("E", (Exception,), {"status_code": 503})("unavailable"), 503),
+        (type("E", (Exception,), {"status_code": 400})("bad request"), 400),
+        (type("E", (Exception,), {"status_code": 401})("unauthorized"), 401),
+        (type("E", (Exception,), {"status_code": 403})("forbidden"), 403),
+        (ValueError("bad schema"), None),
     ],
 )
-def test_api_backend_classifies_errors(
-    exc: Exception, expected_retryable: bool, expected_status: int | None
+def test_api_backend_records_request_errors_and_status_code(
+    exc: Exception, expected_status: int | None
 ) -> None:
     with closing(ApiStatelessBackend(model=_ScriptedModel([exc]))) as backend:
         res = _submit(backend)
-    assert res.status == "error" and res.retryable is expected_retryable
-    assert (
-        res.metadata.get("status_code") == expected_status
-        and _is_transient_turn_error(res) is expected_retryable
-    )
+    assert res.status == "error" and res.error is not None
+    assert res.metadata.get("status_code") == expected_status
 
 
 def test_api_backend_reuses_persistent_event_loop_across_turns_with_httpx_async_client() -> (

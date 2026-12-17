@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline unit tests for StatelessCodeLoop orchestration, retries, cancellation, and artifacts."""
+"""Offline unit tests for StatelessCodeLoop orchestration, cancellation, and artifacts."""
 
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ import pytest
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner.base import PlannerCancellation
 from rpent.planner.stateless import loop as loop_mod
-from rpent.planner.stateless import retry as retry_mod
 from rpent.planner.stateless.backends.api import ApiStatelessBackend
 from rpent.planner.stateless.contracts import (
     BackendTurnResult,
@@ -74,10 +73,8 @@ def _solve(
     )
 
 
-def _err(error: str, *, retryable: bool = True, **meta: Any) -> BackendTurnResult:
-    return BackendTurnResult(
-        code=None, status="error", error=error, retryable=retryable, metadata=meta
-    )
+def _err(error: str, **meta: Any) -> BackendTurnResult:
+    return BackendTurnResult(code=None, status="error", error=error, metadata=meta)
 
 
 class _BlockingBackend:
@@ -451,96 +448,36 @@ def test_loop_tool_cancelled_propagates_uncertainty(
     )
 
 
-def test_retry_backoff_sequence_caps_at_245s(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "error_msg",
+    [
+        "HTTP 429 rate limited",
+        "503 Service Unavailable",
+        "stream timeout",
+        "HTTP 401 unauthorized",
+    ],
+)
+def test_loop_backend_error_stops_without_retrying(
+    tmp_path: Path, error_msg: str
 ) -> None:
-    monkeypatch.setattr(retry_mod.random, "uniform", lambda _a, b: b)
-    loop = StatelessCodeLoop(backend=FakeBackend([]), output_dir=tmp_path)
-    assert [loop._retry_backoff_seconds(i) for i in range(6)] == [
-        35.0,
-        65.0,
-        125.0,
-        245.0,
-        245.0,
-        245.0,
-    ]
-    assert loop._retry_backoff_seconds(10_000) == 245.0
-
-
-def test_retry_policy_recovers_after_transient_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(retry_mod, "DEFAULT_TURN_RETRY_BACKOFF_S", 0.0)
-    monkeypatch.setattr(retry_mod, "DEFAULT_TURN_RETRY_MAX_BACKOFF_S", 0.0)
-    robot, policy = make_fake_policy(tmp_path)
-    bind_inprocess_executor(
-        policy,
-        monkeypatch,
-        lambda _c, _n: (policy._dispatch("finish", {"status": "success"}) and {}) or {},
+    _, policy = make_fake_policy(tmp_path)
+    backend = FakeBackend(
+        [_err(error_msg), BackendTurnResult(code="robo.finish(status='success')")]
     )
-    turns = [
-        _err("stream timeout"),
-        BackendTurnResult(code="robo.finish(status='success')"),
-    ]
     with closing(policy):
-        res = _solve(FakeBackend(turns), policy, tmp_path)
-    s = res.stats
+        res = _solve(backend, policy, tmp_path, max_turns=3)
+    fin = finalize_libero(tmp_path, res)
+    report = json.loads((tmp_path / "stateless/report.json").read_text("utf-8"))
+    turn1 = json.loads((tmp_path / "stateless/turn_0001.json").read_text("utf-8"))
+    assert len(backend.calls) == 1
     assert (
         res.stop_reason,
-        robot.observe_calls,
-        s["transient_retries"],
-    ) == ("native_task_success", 1, 1)
-
-
-def test_loop_retry_exhaustion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(retry_mod, "DEFAULT_TURN_RETRY_BACKOFF_S", 0.0)
-    monkeypatch.setattr(retry_mod, "DEFAULT_TURN_RETRY_MAX_BACKOFF_S", 0.0)
-    _, policy = make_fake_policy(tmp_path)
-    with closing(policy):
-        res = _solve(FakeBackend([_err("503")] * 4), policy, tmp_path, max_turns=3)
-    report = json.loads((tmp_path / "stateless/report.json").read_text("utf-8"))
-    assert (res.stop_reason, res.stats["transient_retries"], report["stop_detail"]) == (
-        "host_error",
-        3,
-        "transient_retries_exhausted",
-    )
-
-
-def test_loop_permanent_error_vetoes_retry(tmp_path: Path) -> None:
-    _, policy = make_fake_policy(tmp_path)
-    with closing(policy):
-        res = _solve(
-            FakeBackend([_err("HTTP 401 unauthorized")]), policy, tmp_path, max_turns=3
-        )
-    report = json.loads((tmp_path / "stateless/report.json").read_text("utf-8"))
-    assert (res.stop_reason, res.stats["transient_retries"], report["stop_detail"]) == (
-        "host_error",
-        0,
-        None,
-    )
-
-
-def test_retry_wall_budget_exhausted_is_invalid_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(loop_mod.time, "monotonic", lambda: 100.0)
-    monkeypatch.setattr(retry_mod.time, "monotonic", lambda: 100.0)
-    monkeypatch.setattr(retry_mod.random, "uniform", lambda _a, b: 0.0)
-    _, policy = make_fake_policy(tmp_path)
-    with closing(policy):
-        res = _solve(
-            FakeBackend([_err("503")]),
-            policy,
-            tmp_path,
-            max_turns=3,
-            loop_kw={"wall_timeout_s": 33.0},
-        )
-    fin = finalize_libero(tmp_path, res)
-    assert (res.stop_reason, fin["termination_category"], fin["valid"]) == (
-        "retry_wall_budget_exhausted",
-        "error",
-        False,
-    )
+        res.error,
+        fin["termination_category"],
+        fin["valid"],
+    ) == ("host_error", error_msg, "error", False)
+    assert "transient_retries" not in res.stats and "transient_retries" not in report
+    assert "transient_retries" not in turn1 and "turn_attempts" not in turn1
 
 
 def test_wall_budget_exhausted_is_valid_timeout(
@@ -548,7 +485,6 @@ def test_wall_budget_exhausted_is_valid_timeout(
 ) -> None:
     now = [100.0]
     monkeypatch.setattr(loop_mod.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(retry_mod.time, "monotonic", lambda: now[0])
     _, policy = make_fake_policy(tmp_path)
     bind_inprocess_executor(
         policy, monkeypatch, lambda _c, _n: now.__setitem__(0, now[0] + 60.0) or {}
@@ -716,7 +652,7 @@ def test_cancel_during_backend_connection_error_returns_cancelled(
 def test_backend_error_before_cancel_returns_host_error(tmp_path: Path) -> None:
     q_in: queue.Queue[str | None] = queue.Queue()
     _, policy = make_fake_policy(tmp_path)
-    backend = FakeBackend([_err("HTTP 401 unauthorized", retryable=False)])
+    backend = FakeBackend([_err("HTTP 401 unauthorized")])
 
     class _CancelAfterErrorWrite(StatelessCodeLoop):
         def _write_turn_artifact(self, *, turn: int, payload: dict[str, Any]) -> None:

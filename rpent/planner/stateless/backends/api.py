@@ -42,7 +42,6 @@ from rpent.planner.stateless.contracts import (
     InputTokenBudgetExceeded,
     TurnImage,
 )
-from rpent.planner.stateless.retry import classify_error
 
 if TYPE_CHECKING:
     from pydantic_ai import ModelMessage
@@ -374,7 +373,6 @@ class ApiStatelessBackend:
         *,
         status: str = "completed",
         error: str | None = None,
-        retryable: bool = False,
         include_assistant_text: bool = False,
         metadata: dict[str, Any] | None = None,
     ) -> BackendTurnResult:
@@ -388,7 +386,6 @@ class ApiStatelessBackend:
             submission_attempts=tuple(self._submission.attempts),
             status=status,
             error=error,
-            retryable=retryable,
             assistant_text=(
                 "\n".join(texts) if include_assistant_text and texts else None
             ),
@@ -459,16 +456,11 @@ class ApiStatelessBackend:
         status_code = getattr(exc, "status_code", None)
         if status_code is None:
             status_code = getattr(getattr(exc, "response", None), "status_code", None)
-        kind = classify_error(exc, err_text)
-        is_retryable = kind == "transient" or (
-            kind != "non_retryable" and isinstance(exc, (TimeoutError, ConnectionError))
-        )
         return self._build_result(
             usage,
             status="error",
             error=err_text,
-            retryable=is_retryable,
-            metadata={"status_code": status_code, "non_retryable": not is_retryable},
+            metadata={"status_code": status_code},
         )
 
     def _inspect_response(
@@ -539,9 +531,7 @@ class ApiStatelessBackend:
                 usage,
                 status="error",
                 error=f"{type(exc).__name__}: {exc}",
-                retryable=False,
                 include_assistant_text=True,
-                metadata={"non_retryable": True},
             ),
             code=code,
             accepted_cell=accepted,
@@ -604,14 +594,12 @@ class ApiStatelessBackend:
                         usage,
                         status="error",
                         error=f"API submission timed out after {timeout_s:g}s",
-                        retryable=True,
                     )
                 if self._capture is not None:
                     self._capture.run_key = (run_id, attempt)
 
                 attempt_settings = model_settings.copy()
                 attempt_settings["timeout"] = min(remaining, timeout_s)
-                # Only the model request is retryable; later errors keep the receipt.
                 try:
                     response = await asyncio.wait_for(
                         active_model.request(
@@ -624,7 +612,6 @@ class ApiStatelessBackend:
                         usage,
                         status="error",
                         error=f"API submission timed out after {timeout_s:g}s",
-                        retryable=True,
                     )
                 except Exception as exc:
                     return self._error_result(exc, usage)
