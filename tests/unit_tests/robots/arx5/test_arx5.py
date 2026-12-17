@@ -26,6 +26,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from components.infra.inference.contracts import GroundResult
 from robots.arx5 import cameras, motion, reset
 from robots.arx5.env_client import Arx5EnvClient
 from robots.arx5.env_server import Arx5StatusFacade
@@ -39,7 +40,6 @@ from robots.arx5.observation import (
 from robots.arx5.toolkit import Arx5Toolkit
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.inference.contracts import GroundResult
 from rpent.utils import logging as logging_module
 from rpent.utils.daemon import pick_free_port
 from rpent.utils.rpc import wait_for_ready

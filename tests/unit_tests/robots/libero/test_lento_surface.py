@@ -27,6 +27,7 @@ import pytest
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
+from components.infra.inference.transport import RoleRpcTransport
 from components.models.molmo.client import MolmoClient, MolmoResult
 from components.tools.lento.state_format import NDARRAY_WIRE_KEY, decode_ndarray_wire
 from robots.libero.lento.motion import pitch_of_quat, wrap_angle, yaw_of_quat
@@ -40,7 +41,6 @@ from robots.libero.lento.observation import (
 from robots.libero.lento.prompts import code_system_prompt
 from robots.libero.lento.surface import LentoLiberoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.inference.transport import RoleRpcTransport
 from rpent.prompt.utils import format_prompt
 from rpent.utils import templates
 

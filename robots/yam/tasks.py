@@ -19,9 +19,9 @@ if TYPE_CHECKING:
 
     import httpx
 
+    from components.infra.inference import InferenceContext, RoleEndpointConfig
     from robots.yam.primitives import YamPrimitives
     from robots.yam.toolkit import YamToolkit
-    from rpent.inference import InferenceContext, RoleEndpointConfig
     from rpent.tools import ToolResult
 
 SORT_BLOCKS = 3
@@ -249,7 +249,7 @@ class SortBlocksTask(YamTask):
     ) -> dict:
         import httpx
 
-        from rpent.inference.transport import is_same_host_url
+        from components.infra.inference.transport import is_same_host_url
 
         if self.episode_id != episode:
             raise ValueError("episode changed during final observation")

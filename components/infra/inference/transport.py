@@ -49,6 +49,7 @@ except ImportError:  # pragma: no cover - optional in core-only envs
 
 JSON_MEDIA_TYPE = "application/json"
 MSGPACK_V1_MEDIA_TYPE = "application/vnd.ruainfer.msgpack.v1"
+ALLOW_SHM_HEADER = "X-RUAInfer-Allow-SHM"
 DEFAULT_RPC_TIMEOUT_S = 30.0
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SHM_DIR = Path("/dev/shm")
@@ -94,8 +95,17 @@ def _split_unix_url(url: str) -> tuple[str, str]:
     raise ValueError(f"not a unix URL: {url!r}")
 
 
-def _is_shm_available() -> bool:
+def is_msgpack_available() -> bool:
+    """Return True when the optional ``msgpack`` codec is importable."""
+    return _msgpack is not None
+
+
+def is_shm_available() -> bool:
+    """Return True when POSIX ``/dev/shm`` is writable for zero-copy arrays."""
     return _SHM_DIR.is_dir() and os.access(_SHM_DIR, os.W_OK | os.X_OK)
+
+
+_is_shm_available = is_shm_available
 
 
 def _unlink_path(path_str: str) -> None:
@@ -111,7 +121,7 @@ def _validate_shm_name(name: str) -> Path:
     return _SHM_DIR / name
 
 
-class _ShmArena:
+class ShmArena:
     """Thread-safe rotating mmap arena in ``/dev/shm`` for outbound zero-copy arrays."""
 
     def __init__(
@@ -161,7 +171,7 @@ class _ShmArena:
             return False
         return (
             self._threshold_bytes <= array.nbytes <= self._slot_bytes
-            and _is_shm_available()
+            and is_shm_available()
         )
 
     def write_array(self, array: np.ndarray) -> dict[str, Any]:
@@ -212,7 +222,10 @@ class _ShmArena:
                 self._finalizer = None
 
 
-class _ShmReaderCache:
+_ShmArena = ShmArena
+
+
+class ShmReaderCache:
     """Bounded LRU cache of read-only ``/dev/shm`` mmaps for inbound arrays."""
 
     def __init__(self, *, max_entries: int = 32) -> None:
@@ -286,7 +299,7 @@ def _prepare_wire_value(
     value: Any,
     *,
     binary: bool,
-    shm_arena: _ShmArena | None,
+    shm_arena: ShmArena | None,
 ) -> Any:
     if isinstance(value, np.ndarray):
         if value.dtype.hasobject or value.dtype.fields is not None:
@@ -339,12 +352,10 @@ def _prepare_wire_value(
     raise TypeError(f"unsupported RPC wire value type: {type(value).__name__}")
 
 
-def _restore_wire_value(
-    value: Any, *, shm_reader: _ShmReaderCache | None = None
-) -> Any:
+def _restore_wire_value(value: Any, *, shm_reader: ShmReaderCache | None = None) -> Any:
     if isinstance(value, Mapping):
         if value.get("__shm__") is True:
-            reader = shm_reader or _ShmReaderCache(max_entries=1)
+            reader = shm_reader or ShmReaderCache(max_entries=1)
             try:
                 return reader.read_array(value)
             finally:
@@ -384,6 +395,67 @@ def _restore_wire_value(
     if isinstance(value, list):
         return [_restore_wire_value(item, shm_reader=shm_reader) for item in value]
     return value
+
+
+def normalize_content_type(content_type: str | None) -> str:
+    """Normalize an HTTP Content-Type header to JSON or ``vnd.ruainfer.msgpack.v1``."""
+    if not content_type:
+        return JSON_MEDIA_TYPE
+    base = content_type.split(";", 1)[0].strip().lower()
+    if base in {JSON_MEDIA_TYPE, MSGPACK_V1_MEDIA_TYPE}:
+        return base
+    raise ValueError(f"unsupported Content-Type: {content_type!r}")
+
+
+def negotiate_accept_content_type(accept: str | None, *, default: str) -> str:
+    """Select JSON or ``vnd.ruainfer.msgpack.v1`` from an HTTP Accept header."""
+    if not accept:
+        return default
+    for part in accept.split(","):
+        media = part.split(";", 1)[0].strip().lower()
+        if media == MSGPACK_V1_MEDIA_TYPE and _msgpack is not None:
+            return MSGPACK_V1_MEDIA_TYPE
+        if media == JSON_MEDIA_TYPE:
+            return JSON_MEDIA_TYPE
+        if media in {"*/*", "application/*"}:
+            return default
+    return default
+
+
+def encode_wire_payload(
+    value: Any,
+    content_type: str,
+    *,
+    shm_arena: ShmArena | None = None,
+) -> bytes:
+    """Encode an RPC request/response payload as JSON or msgpack+SHM bytes."""
+    if content_type == MSGPACK_V1_MEDIA_TYPE:
+        if _msgpack is None:
+            raise ValueError("msgpack codec is unavailable")
+        prepared = _prepare_wire_value(value, binary=True, shm_arena=shm_arena)
+        return bytes(_msgpack.packb(prepared, use_bin_type=True))
+    prepared = _prepare_wire_value(value, binary=False, shm_arena=None)
+    return json.dumps(prepared, allow_nan=False).encode("utf-8")
+
+
+def decode_wire_payload(
+    raw: bytes,
+    content_type: str,
+    *,
+    shm_reader: ShmReaderCache | None = None,
+) -> Any:
+    """Decode JSON or msgpack+SHM bytes into Python/NumPy values."""
+    ctype = content_type.split(";", 1)[0].strip().lower()
+    if ctype == MSGPACK_V1_MEDIA_TYPE:
+        if _msgpack is None:
+            raise ValueError("msgpack codec is unavailable")
+        unpacked = _msgpack.unpackb(raw, raw=False, strict_map_key=False)
+    else:
+        unpacked = json.loads(raw.decode("utf-8"))
+    return _restore_wire_value(unpacked, shm_reader=shm_reader)
+
+
+_ShmReaderCache = ShmReaderCache
 
 
 def _build_httpx_client(base_url: str, timeout_s: float) -> Any:
@@ -680,17 +752,11 @@ class RoleRpcTransport:
         kwargs: Mapping[str, Any],
         content_type: str,
     ) -> bytes:
-        envelope = {"method": method, "kwargs": dict(kwargs)}
-        if content_type == MSGPACK_V1_MEDIA_TYPE:
-            assert _msgpack is not None
-            prepared = _prepare_wire_value(
-                envelope,
-                binary=True,
-                shm_arena=self._shm_arena,
-            )
-            return bytes(_msgpack.packb(prepared, use_bin_type=True))
-        prepared = _prepare_wire_value(envelope, binary=False, shm_arena=None)
-        return json.dumps(prepared).encode("utf-8")
+        return encode_wire_payload(
+            {"method": method, "kwargs": dict(kwargs)},
+            content_type,
+            shm_arena=self._shm_arena,
+        )
 
     def _decode_response(
         self, raw: bytes, content_type: str | None, method: str
@@ -698,23 +764,19 @@ class RoleRpcTransport:
         ctype = (content_type or JSON_MEDIA_TYPE).split(";", 1)[0].strip().lower()
         if not raw:
             return {}
+        if ctype == MSGPACK_V1_MEDIA_TYPE and _msgpack is None:
+            raise RoleRpcError(
+                method,
+                "server returned msgpack response but msgpack is not installed",
+            )
         try:
-            if ctype == MSGPACK_V1_MEDIA_TYPE:
-                if _msgpack is None:
-                    raise RoleRpcError(
-                        method,
-                        "server returned msgpack response but msgpack is not installed",
-                    )
-                unpacked = _msgpack.unpackb(raw, raw=False, strict_map_key=False)
-            else:
-                unpacked = json.loads(raw.decode("utf-8"))
+            return decode_wire_payload(raw, ctype, shm_reader=self._shm_reader)
         except RoleRpcError:
             raise
         except Exception as exc:
             raise RoleRpcError(
                 method, f"failed to decode response ({ctype}): {exc}"
             ) from exc
-        return _restore_wire_value(unpacked, shm_reader=self._shm_reader)
 
     def _send_rpc(
         self,
@@ -733,6 +795,8 @@ class RoleRpcTransport:
             "Content-Type": content_type,
             "Accept": accept,
         }
+        if self._allow_shm:
+            headers[ALLOW_SHM_HEADER] = "1"
         if self._http is not None:
             resp = self._http.post(
                 target, content=body, headers=headers, timeout=timeout_s
@@ -878,12 +942,27 @@ class RoleRpcTransport:
         return data if isinstance(data, dict) else {"ok": True, "payload": data}
 
     def wait_for_ready(
-        self, *, timeout_s: float = 30.0, poll_interval_s: float = 0.25
+        self,
+        *,
+        timeout_s: float = 30.0,
+        poll_interval_s: float = 0.25,
+        daemon: Any | None = None,
     ) -> dict[str, Any]:
         """Poll ``GET /health`` until the server responds healthy or ``timeout_s`` expires."""
         deadline = time.monotonic() + float(timeout_s)
         last_exc: Exception | None = None
         while True:
+            if daemon is not None:
+                rc = daemon.poll()
+                if rc is not None:
+                    detail = (
+                        last_exc if last_exc is not None else "no health attempt yet"
+                    )
+                    raise RoleRpcError(
+                        "health",
+                        f"{daemon.name} exited with code {rc} before becoming ready; "
+                        f"check its log. last health error: {detail}",
+                    )
             try:
                 payload = self.health(
                     timeout_s=min(2.0, max(0.2, deadline - time.monotonic()))

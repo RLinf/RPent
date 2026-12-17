@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from rpent.inference import (
+from components.infra.inference import (
     InferenceConfig,
     ModelRole,
     PerceiveFrame,
@@ -255,9 +255,9 @@ def test_build_planner_forwards_inference_context_and_session_header(
         def emit(self, event: Any) -> None:
             del event
 
-    from rpent.inference.config import InferenceConfig, RoleEndpointConfig
-    from rpent.inference.contracts import ModelRole
-    from rpent.inference.discovery import InferenceContext
+    from components.infra.inference.config import InferenceConfig, RoleEndpointConfig
+    from components.infra.inference.contracts import ModelRole
+    from components.infra.inference.discovery import InferenceContext
     from rpent.planner.base import build_planner
     from rpent.stateless.backends import ApiStatelessBackend
 

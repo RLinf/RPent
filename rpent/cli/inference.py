@@ -12,16 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unified CLI flags and resolution helpers for ``rpent.inference``."""
+"""Unified CLI flags and resolution helpers for ``components.infra.inference``."""
 
 from __future__ import annotations
 
 import argparse
 import os
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
-from rpent.inference.config import InferenceConfig
-from rpent.inference.discovery import InferenceContext, build_inference_context
+if TYPE_CHECKING:
+    from components.infra.inference.config import InferenceConfig
+    from components.infra.inference.discovery import InferenceContext
 
 
 def add_inference_cli_args(
@@ -37,14 +39,6 @@ def add_inference_cli_args(
         the main CLI parser; pass ``include_observer_credentials=True`` for
         standalone subcommands such as ``rpent check-inference``.
     """
-    parser.add_argument(
-        "--ruainfer-url",
-        default=None,
-        help=(
-            "Optional RUAInfer stack URL for GET /v1/ruainfer/manifest "
-            "auto-discovery (may be combined with per-role --*-url overrides)."
-        ),
-    )
     parser.add_argument(
         "--planner-url",
         default=None,
@@ -186,6 +180,17 @@ def resolve_cli_inference(
     argv: Sequence[str] | None = None,
 ) -> tuple[InferenceConfig, InferenceContext]:
     """Build ``InferenceConfig`` + ``InferenceContext`` and bind planner/observer fields onto ``args``."""
+    try:
+        from components.infra.inference.config import InferenceConfig
+        from components.infra.inference.discovery import build_inference_context
+        from components.infra.inference.transport import is_same_host_url
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").split(".")[0] == "components":
+            raise RuntimeError(
+                "inference endpoints require the `components/infra/inference` package "
+                "from an RPent source checkout or sdist"
+            ) from exc
+        raise
     config = InferenceConfig.from_args(args)
     context = build_inference_context(config)
     args.inference_config = config
@@ -206,8 +211,14 @@ def resolve_cli_inference(
         ):
             model_id = context.planner.model_id
             args.model = model_id if ":" in model_id else f"openai-chat:{model_id}"
-        if context.planner.api_key is not None and not os.environ.get("OPENAI_API_KEY"):
-            os.environ["OPENAI_API_KEY"] = context.planner.api_key
+        effective_api_key = context.planner.api_key or (
+            "EMPTY"
+            if context.planner.url is not None
+            and (context.manifest is not None or is_same_host_url(context.planner.url))
+            else None
+        )
+        if effective_api_key is not None and not os.environ.get("OPENAI_API_KEY"):
+            os.environ["OPENAI_API_KEY"] = effective_api_key
 
     if context.observer is not None:
         if (

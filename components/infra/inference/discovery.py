@@ -22,20 +22,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from rpent.inference.clients import (
+from components.infra.inference.clients import (
     AMActorClient,
     CustomRoleClient,
     GrounderClient,
     SegmenterClient,
 )
-from rpent.inference.config import InferenceConfig, RoleEndpointConfig
-from rpent.inference.contracts import (
+from components.infra.inference.config import InferenceConfig, RoleEndpointConfig
+from components.infra.inference.contracts import (
     ALL_MODEL_ROLES,
     OPENAI_HTTP_ROLES,
     ModelRole,
     parse_model_role,
+    split_model_role,
 )
-from rpent.inference.transport import (
+from components.infra.inference.transport import (
     RoleRpcTransport,
     http_get_dual_codec,
     http_get_json,
@@ -45,7 +46,7 @@ from rpent.inference.transport import (
 from rpent.utils.logging import get_logger
 
 MANIFEST_PATH = "/v1/ruainfer/manifest"
-logger = get_logger("rpent.inference.discovery")
+logger = get_logger("components.infra.inference.discovery")
 
 
 class ManifestDiscoveryError(RuntimeError):
@@ -156,26 +157,22 @@ def fetch_ruainfer_manifest(
             )
         key_str = str(raw_key).strip()
         try:
-            role = parse_model_role(key_str)
-            ep = _parse_manifest_role_entry(
-                role,
-                raw_entry,
-                base_url=base,
-                prefer_msgpack=prefer_msgpack,
-                allow_shm=allow_shm,
-            )
+            role, variant = split_model_role(key_str)
+        except ValueError as exc:
+            raise ManifestDiscoveryError(
+                f"invalid role {raw_key!r} in manifest: {exc}"
+            ) from exc
+        ep = _parse_manifest_role_entry(
+            role,
+            raw_entry,
+            base_url=base,
+            prefer_msgpack=prefer_msgpack,
+            allow_shm=allow_shm,
+        )
+        if variant is None:
             roles[role] = ep
-        except ValueError:
-            prefix = key_str.split(":", 1)[0]
-            role = parse_model_role(prefix)
-            ep = _parse_manifest_role_entry(
-                role,
-                raw_entry,
-                base_url=base,
-                prefer_msgpack=prefer_msgpack,
-                allow_shm=allow_shm,
-            )
-            named_roles[key_str] = ep
+        else:
+            named_roles[f"{role.value}.{variant}"] = ep
 
     return RUAInferManifest(
         protocol_version=str(payload.get("protocol_version") or "1.0"),
@@ -421,7 +418,14 @@ class InferenceContext:
 
     def named_endpoint(self, name: str) -> RoleEndpointConfig | None:
         """Return resolved named override endpoint, if registered."""
-        return self.named_endpoints.get(name)
+        if name in self.named_endpoints:
+            return self.named_endpoints[name]
+        for role in ALL_MODEL_ROLES:
+            for sep in (".", ":"):
+                candidate = self.named_endpoints.get(f"{role.value}{sep}{name}")
+                if candidate is not None:
+                    return candidate
+        return None
 
     def _build_rpc_client(self, ep: RoleEndpointConfig) -> Any:
         if not ep.url:
@@ -480,45 +484,35 @@ class InferenceContext:
         """Return cached :class:`CustomRoleClient` for the ``custom`` role, if configured."""
         return self._get_or_create_role_client(ModelRole.CUSTOM)
 
-    def named_segmenter(self, name: str) -> SegmenterClient | None:
-        """Return a named segmenter client (e.g. ``'sam3'``) or fall back to ``self.segmenter``."""
-        ep = self.named_endpoints.get(name)
-        if ep is None:
-            ep = self.named_endpoints.get(f"segmenter:{name}")
+    def _get_or_create_named_client(self, role: ModelRole, name: str) -> Any | None:
+        ep = (
+            self.named_endpoints.get(name)
+            or self.named_endpoints.get(f"{role.value}.{name}")
+            or self.named_endpoints.get(f"{role.value}:{name}")
+        )
         if ep is None or not ep.url:
-            return self.segmenter
-        if ep.role != ModelRole.SEGMENTER:
+            return self._get_or_create_role_client(role)
+        if ep.role != role:
             raise ValueError(
-                f"named endpoint {name!r} has role {ep.role.value!r}, expected 'segmenter'"
+                f"named endpoint {name!r} has role {ep.role.value!r}, expected {role.value!r}"
             )
+        cache_key = f"{role.value}.{name}"
         with self._lock:
             if self._closed:
                 raise RuntimeError("InferenceContext is closed")
-            client = self._named_clients.get(name)
+            client = self._named_clients.get(cache_key) or self._named_clients.get(name)
             if client is None:
                 client = self._build_rpc_client(ep)
-                self._named_clients[name] = client
+                self._named_clients[cache_key] = client
             return client
+
+    def named_segmenter(self, name: str) -> SegmenterClient | None:
+        """Return a named segmenter client (e.g. ``'sam3'``) or fall back to ``self.segmenter``."""
+        return self._get_or_create_named_client(ModelRole.SEGMENTER, name)
 
     def named_grounder(self, name: str) -> GrounderClient | None:
         """Return a named grounder client or fall back to ``self.grounder``."""
-        ep = self.named_endpoints.get(name)
-        if ep is None:
-            ep = self.named_endpoints.get(f"grounder:{name}")
-        if ep is None or not ep.url:
-            return self.grounder
-        if ep.role != ModelRole.GROUNDER:
-            raise ValueError(
-                f"named endpoint {name!r} has role {ep.role.value!r}, expected 'grounder'"
-            )
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("InferenceContext is closed")
-            client = self._named_clients.get(name)
-            if client is None:
-                client = self._build_rpc_client(ep)
-                self._named_clients[name] = client
-            return client
+        return self._get_or_create_named_client(ModelRole.GROUNDER, name)
 
     def evict_planner(
         self,
@@ -605,87 +599,46 @@ class InferenceContext:
             return True
         return False
 
-    def check_health(
+    def _probe_endpoint_health(
         self,
-        roles: Sequence[ModelRole | str] | None = None,
+        ep: RoleEndpointConfig | None,
         *,
-        timeout_s: float = 5.0,
-    ) -> dict[str, dict[str, Any]]:
-        """Probe configured role endpoints for readiness and metadata."""
-        target_roles = (
-            [parse_model_role(r) for r in roles]
-            if roles is not None
-            else [r for r in ALL_MODEL_ROLES if r in self.endpoints]
-        )
-        results: dict[str, dict[str, Any]] = {}
-        for role in target_roles:
-            ep = self.endpoints.get(role)
-            if ep is None or not ep.url:
-                results[role.value] = {
-                    "ok": False,
-                    "configured": False,
-                    "url": None,
-                    "protocol": ep.protocol if ep else None,
-                    "model_id": ep.model_id if ep else None,
-                    "error": "endpoint URL not configured",
-                }
-                continue
-
-            if ep.protocol == "openai_http":
-                headers: dict[str, str] = {}
-                if ep.api_key and ep.api_key != "EMPTY":
-                    headers["Authorization"] = f"Bearer {ep.api_key}"
-                health_url = f"{_openai_origin_url(ep.url)}/health"
-                models_url = _openai_models_url(ep.url)
-                try:
-                    status, payload = http_get_json(
-                        health_url, headers=headers, timeout_s=timeout_s
-                    )
-                    if status == 404:
-                        status, payload = http_get_json(
-                            models_url, headers=headers, timeout_s=timeout_s
-                        )
-                    ok = 200 <= status < 300
-                    results[role.value] = {
-                        "ok": ok,
-                        "configured": True,
-                        "url": ep.url,
-                        "protocol": ep.protocol,
-                        "model_id": ep.model_id,
-                        "status": status,
-                        "detail": payload,
-                    }
-                except Exception as exc:
-                    results[role.value] = {
-                        "ok": False,
-                        "configured": True,
-                        "url": ep.url,
-                        "protocol": ep.protocol,
-                        "model_id": ep.model_id,
-                        "error": str(exc),
-                    }
-                continue
-
-            transport = RoleRpcTransport(
-                ep.url,
-                timeout_s=timeout_s,
-                prefer_msgpack=ep.prefer_msgpack and self.config.prefer_msgpack,
-                allow_shm=False,
-                api_key=ep.api_key,
-            )
+        timeout_s: float,
+    ) -> dict[str, Any]:
+        if ep is None or not ep.url:
+            return {
+                "ok": False,
+                "configured": False,
+                "url": None,
+                "protocol": ep.protocol if ep else None,
+                "model_id": ep.model_id if ep else None,
+                "error": "endpoint URL not configured",
+            }
+        if ep.protocol == "openai_http":
+            headers: dict[str, str] = {}
+            if ep.api_key and ep.api_key != "EMPTY":
+                headers["Authorization"] = f"Bearer {ep.api_key}"
+            health_url = f"{_openai_origin_url(ep.url)}/health"
+            models_url = _openai_models_url(ep.url)
             try:
-                health_payload = transport.health(timeout_s=timeout_s)
-                results[role.value] = {
-                    "ok": bool(health_payload.get("ok", True)),
+                status, payload = http_get_json(
+                    health_url, headers=headers, timeout_s=timeout_s
+                )
+                if status == 404:
+                    status, payload = http_get_json(
+                        models_url, headers=headers, timeout_s=timeout_s
+                    )
+                return {
+                    "ok": 200 <= status < 300,
                     "configured": True,
                     "url": ep.url,
                     "protocol": ep.protocol,
                     "model_id": ep.model_id,
-                    "status": 200,
-                    "detail": health_payload,
+                    "status": status,
+                    "detail": payload,
                 }
             except Exception as exc:
-                results[role.value] = {
+                return {
                     "ok": False,
                     "configured": True,
                     "url": ep.url,
@@ -693,8 +646,88 @@ class InferenceContext:
                     "model_id": ep.model_id,
                     "error": str(exc),
                 }
-            finally:
-                transport.close()
+
+        transport = RoleRpcTransport(
+            ep.url,
+            timeout_s=timeout_s,
+            prefer_msgpack=ep.prefer_msgpack and self.config.prefer_msgpack,
+            allow_shm=False,
+            api_key=ep.api_key,
+        )
+        try:
+            health_payload = transport.health(timeout_s=timeout_s)
+            return {
+                "ok": bool(health_payload.get("ok", True)),
+                "configured": True,
+                "url": ep.url,
+                "protocol": ep.protocol,
+                "model_id": ep.model_id,
+                "status": 200,
+                "detail": health_payload,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "configured": True,
+                "url": ep.url,
+                "protocol": ep.protocol,
+                "model_id": ep.model_id,
+                "error": str(exc),
+            }
+        finally:
+            transport.close()
+
+    @staticmethod
+    def _canonical_named_key(key: str, role: ModelRole) -> str:
+        if "." in key or ":" in key:
+            return key.replace(":", ".", 1)
+        return f"{role.value}.{key}"
+
+    def check_health(
+        self,
+        roles: Sequence[ModelRole | str] | None = None,
+        *,
+        timeout_s: float = 5.0,
+    ) -> dict[str, dict[str, Any]]:
+        """Probe configured role and variant endpoints for readiness and metadata."""
+        results: dict[str, dict[str, Any]] = {}
+        if roles is None:
+            for role in ALL_MODEL_ROLES:
+                if role in self.endpoints:
+                    results[role.value] = self._probe_endpoint_health(
+                        self.endpoints.get(role), timeout_s=timeout_s
+                    )
+            for key, ep in self.named_endpoints.items():
+                display_key = self._canonical_named_key(key, ep.role)
+                results[display_key] = self._probe_endpoint_health(
+                    ep, timeout_s=timeout_s
+                )
+            return results
+
+        for raw_role in roles:
+            role, variant = split_model_role(raw_role)
+            if variant is not None:
+                canonical = f"{role.value}.{variant}"
+                ep = self.named_endpoint(canonical) or self.named_endpoint(variant)
+                if ep is not None and ep.role != role:
+                    ep = None
+                results[canonical] = self._probe_endpoint_health(
+                    ep, timeout_s=timeout_s
+                )
+                continue
+
+            variants = [
+                (key, ep) for key, ep in self.named_endpoints.items() if ep.role == role
+            ]
+            if role in self.endpoints or not variants:
+                results[role.value] = self._probe_endpoint_health(
+                    self.endpoints.get(role), timeout_s=timeout_s
+                )
+            for key, ep in variants:
+                display_key = self._canonical_named_key(key, ep.role)
+                results[display_key] = self._probe_endpoint_health(
+                    ep, timeout_s=timeout_s
+                )
         return results
 
     def close(self) -> None:
@@ -743,10 +776,17 @@ def build_inference_context(config: InferenceConfig) -> InferenceContext:
     if manifest is not None:
         named.update(manifest.named_roles)
     for name, ep in config.named_endpoints.items():
-        if name in named:
+        canonical = (
+            name.replace(":", ".", 1)
+            if ("." in name or ":" in name)
+            else f"{ep.role.value}.{name}"
+        )
+        if canonical in named:
+            named[canonical] = named[canonical].merged_with(ep)
+        elif name in named:
             named[name] = named[name].merged_with(ep)
         else:
-            named[name] = ep
+            named[canonical] = ep
 
     return InferenceContext(
         config=config,

@@ -75,24 +75,24 @@ VLABench
 运行一个任务
 ------------
 
-先启动 RUAInfer，确保它提供 API 规划器、异步观察器、Molmo 定位和 FastPerception 分割服务，再运行 ``select_painting`` 任务：
+先启动 RUAInfer 提供的 API 规划器、异步观察器、Molmo 定位和 FastPerception 分割服务，再逐个传入各服务端点地址运行 ``select_painting`` 任务：
 
 .. code-block:: bash
 
-   export RUAINFER_URL=http://127.0.0.1:18080
    rpent --robot vlabench --planner stateless --stateless-backend api --policy-mode code --code-api lento \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --map \
+     --planner-url http://127.0.0.1:18000/v1 --planner-model Qwen3.8-27B \
+     --observer-url http://127.0.0.1:18000/v1 --observer-model Qwen3.8-27B \
+     --grounder-url http://127.0.0.1:18001 --segmenter-url http://127.0.0.1:18002 \
+     --async-observer --pointing-mode molmo --map \
      --task-name select_painting --vlabench-root "$VLABENCH_ROOT" --vlabench-asset-root "$VLABENCH_ASSET_ROOT"
 
 Molmo 定位（``--pointing-mode molmo``）和语义地图（``--map``）默认开启；没有配置定位或分割服务时，运行会在启动阶段报错退出。常用的调整如下：
 
 - **规划器后端**：改用 Codex 时，传入 ``--stateless-backend codex``。
-- **观察器**：保留 ``--ruainfer-url`` 又想关闭异步观察器时，要把 ``--async-observer`` 换成 ``--no-async-observer``。只删掉 ``--async-observer`` 不够，只要 RUAInfer 提供观察器，它仍会自动开启。
-- **定位与地图**：不用 Molmo 时，把 ``--pointing-mode molmo`` 换成 ``--pointing-mode none``；不用语义地图时，把 ``--map`` 换成 ``--no-map``。
+- **观察器**：要关闭异步观察器，请将 ``--async-observer`` 换成 ``--no-async-observer``\ （或省略 ``--observer-url`` 和 ``--observer-model``）。
+- **定位与地图**：不用 Molmo 时，把 ``--pointing-mode molmo`` 换成 ``--pointing-mode none`` 并省略 ``--grounder-url``；不用语义地图时，把 ``--map`` 换成 ``--no-map``。
 
-.. dropdown:: 可选：直连服务、独立规划器环境或连接已有仿真服务
-
-   - **直连服务**：用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``。保留 ``--async-observer`` 时，还要传入 ``--observer-url`` 和 ``--observer-model``。使用 ``--pointing-mode none`` 时不要传 ``--grounder-url``。
+.. dropdown:: 可选：独立规划器环境或连接已有仿真服务
    - **独立规划器环境**：规划器运行在 Python 3.11 或 3.12 环境中时，用 ``--vlabench-python`` 指定上面准备的 Python 3.10 解释器，RPent 会用它启动仿真服务。
    - **连接已有仿真服务**：VLABench 仿真服务已在 ``<url>`` 运行时，传入 ``--env-endpoint <url>``，不再需要 ``--vlabench-root`` 和 ``--vlabench-asset-root``。该服务启动时的任务、赛道、回合、种子和已见/未见物体划分必须与本次运行一致，否则 RPent 在启动阶段报错。
 

@@ -8,8 +8,10 @@ For WAM worker deployment, see :ref:`action-model-deployment`.
 
 Three flags set the endpoints: ``--env-endpoint`` for the LIBERO
 environment, ``--am-endpoint`` for the selected action model, and ``--sam3-endpoint``
-for SAM3. Each takes ``[protocol://]HOST:PORT`` — HTTP when the protocol is
-omitted, or ``socket://`` for socket RPC.
+for SAM3. ``--env-endpoint`` and ``--am-endpoint`` take ``[protocol://]HOST:PORT``
+(HTTP when omitted, or ``socket://`` for socket RPC), whereas ``--sam3-endpoint``
+uses Role-RPC over HTTP or UDS (``http://HOST:PORT`` or ``unix:///path/to/sock``,
+defaulting to ``http://`` when the scheme is omitted; ``socket://`` is not supported).
 
 Dashboard Sessions do not support ``--env-endpoint`` because every TaskRun
 uses a fresh environment service. ``--am-endpoint`` and ``--sam3-endpoint``
@@ -141,8 +143,9 @@ seed, and max episode steps must match the environment service:
 Replace each ``*_HOST`` with a reachable address of the machine that runs
 that service, and each ``*_PORT`` with the free port you chose at startup.
 Any of the three endpoint flags can be omitted; when one is unset, RPent
-spawns that service locally on a free port. All three default to HTTP when
-the protocol is omitted, and all three accept ``socket://HOST:PORT``.
+spawns that service locally on a free port. All three default to HTTP when the
+scheme is omitted; ``--env-endpoint`` and ``--am-endpoint`` also accept
+``socket://HOST:PORT``, while ``--sam3-endpoint`` uses HTTP or UDS Role-RPC.
 
 Custom RLinf Checkout
 ---------------------

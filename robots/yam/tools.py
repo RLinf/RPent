@@ -23,7 +23,7 @@ from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 
 if TYPE_CHECKING:
-    from rpent.inference import InferenceContext, Segmenter
+    from components.infra.inference import InferenceContext, Segmenter
 
 
 def _tool_error(code: str, message: str, **details: Any) -> dict[str, Any]:

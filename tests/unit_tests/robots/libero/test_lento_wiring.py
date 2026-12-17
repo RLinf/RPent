@@ -126,7 +126,7 @@ def test_lento_code_api_supports_standard_and_pro_without_am_or_sam3(
 
 
 def test_lento_molmo_pointing_mode_requires_endpoint_and_selects_molmo(tmp_path):
-    from rpent.inference.clients import GrounderClient
+    from components.infra.inference.clients import GrounderClient
 
     parser = _build_parser()
     spec = robot_spec.get_robot_spec()

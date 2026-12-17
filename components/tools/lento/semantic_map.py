@@ -66,7 +66,7 @@ class SemanticMap:
         if self.episode_id != observation.episode_id:
             self.objects, self.next_id = {}, 1
             self.episode_id = observation.episode_id
-        from rpent.inference.contracts import (
+        from components.infra.inference.contracts import (
             PerceiveFrame,
             PerceiveResult,
             Segmenter,

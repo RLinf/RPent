@@ -479,7 +479,7 @@ def run_flash(
     molmo = toolkit.primitives.molmo_client
     if molmo is None:
         raise RuntimeError(
-            "no grounder: Flash plans need a grounder service (--ruainfer-url or --grounder-url)"
+            "no grounder: Flash plans need a grounder service (--grounder-url or --molmo-endpoint)"
         )
     note(f"replaying the {family}/{key} program")
     return {

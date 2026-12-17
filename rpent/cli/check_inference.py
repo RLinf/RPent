@@ -22,18 +22,21 @@ from collections.abc import Sequence
 from typing import Any
 
 from rpent.cli.inference import add_inference_cli_args
-from rpent.inference.config import InferenceConfig
-from rpent.inference.contracts import ALL_MODEL_ROLES, ModelRole, parse_model_role
-from rpent.inference.discovery import ManifestDiscoveryError, build_inference_context
+
+_DEFAULT_ROLE_CHOICES = (
+    "planner",
+    "observer",
+    "grounder",
+    "segmenter",
+    "am_actor",
+    "custom",
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rpent check-inference",
-        description=(
-            "Verify RUAInfer manifest discovery and/or per-role HTTP/RPC "
-            "inference endpoints."
-        ),
+        description="Verify per-role HTTP/RPC inference endpoints.",
     )
     add_inference_cli_args(parser, include_observer_credentials=True)
     parser.add_argument(
@@ -47,9 +50,19 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Alias for --planner-model.",
     )
     parser.add_argument(
+        "--molmo-endpoint",
+        default=None,
+        help="Alias for --grounder-url.",
+    )
+    parser.add_argument(
+        "--sam3-endpoint",
+        default=None,
+        help="Alias for --segmenter-sam3-url.",
+    )
+    parser.add_argument(
         "--roles",
         nargs="+",
-        choices=[role.value for role in ALL_MODEL_ROLES],
+        choices=list(_DEFAULT_ROLE_CHOICES),
         default=None,
         help="Optional subset of roles to probe (default: all configured roles).",
     )
@@ -76,13 +89,25 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def run_check_inference(args: argparse.Namespace) -> tuple[bool, dict[str, Any]]:
     """Run manifest + endpoint health checks and return ``(ok, payload)``."""
+    from components.infra.inference.config import InferenceConfig
+    from components.infra.inference.contracts import (
+        ModelRole,
+        parse_model_role,
+        split_model_role,
+    )
+    from components.infra.inference.discovery import (
+        ManifestDiscoveryError,
+        build_inference_context,
+    )
+
     config = InferenceConfig.from_args(args)
     if not config.has_any_endpoint():
         return False, {
             "ok": False,
             "error": (
-                "No inference endpoints configured. Pass --ruainfer-url or at least "
-                "one --<role>-url flag."
+                "No inference endpoints configured. Pass at least one per-role "
+                "endpoint flag (e.g. --planner-url, --observer-url, --grounder-url, "
+                "--segmenter-url, --molmo-endpoint, or --sam3-endpoint)."
             ),
             "roles": {},
         }
@@ -106,24 +131,24 @@ def run_check_inference(args: argparse.Namespace) -> tuple[bool, dict[str, Any]]
             for role_name, info in health.items():
                 if not info.get("ok") or info.get("protocol") != "role_rpc":
                     continue
-                role = parse_model_role(role_name)
+                role, variant = split_model_role(role_name)
                 try:
-                    if role == ModelRole.GROUNDER and context.grounder is not None:
-                        info["describe"] = context.grounder.describe(
-                            timeout_s=args.timeout_s
-                        )
-                    elif role == ModelRole.SEGMENTER and context.segmenter is not None:
-                        info["describe"] = context.segmenter.describe(
-                            timeout_s=args.timeout_s
-                        )
-                    elif role == ModelRole.AM_ACTOR and context.am_actor is not None:
-                        info["describe"] = context.am_actor.describe(
-                            timeout_s=args.timeout_s
-                        )
-                    elif role == ModelRole.CUSTOM and context.custom is not None:
-                        info["describe"] = context.custom.describe(
-                            timeout_s=args.timeout_s
-                        )
+                    client: Any = None
+                    if variant is not None:
+                        if role == ModelRole.GROUNDER:
+                            client = context.named_grounder(variant)
+                        elif role == ModelRole.SEGMENTER:
+                            client = context.named_segmenter(variant)
+                    elif role == ModelRole.GROUNDER:
+                        client = context.grounder
+                    elif role == ModelRole.SEGMENTER:
+                        client = context.segmenter
+                    elif role == ModelRole.AM_ACTOR:
+                        client = context.am_actor
+                    elif role == ModelRole.CUSTOM:
+                        client = context.custom
+                    if client is not None:
+                        info["describe"] = client.describe(timeout_s=args.timeout_s)
                 except Exception as exc:
                     info["describe_error"] = str(exc)
 

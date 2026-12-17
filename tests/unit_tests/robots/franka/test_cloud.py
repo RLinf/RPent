@@ -153,3 +153,29 @@ def test_worker_client_close_ignores_enotconn_and_call_handles_future_timeout():
     assert client.sock.closed is True
     assert client.pending == {}
     mock_future.set_exception.assert_called_once()
+
+
+def test_worker_forwards_per_role_inference_flags() -> None:
+    args = parse_args(
+        [
+            "--worker",
+            "gpu",
+            "--franka-task",
+            "pick",
+            "--planner-url",
+            "http://127.0.0.1:18000/v1",
+            "--planner-model",
+            "Qwen3.8-27B",
+            "--grounder-url",
+            "http://127.0.0.1:18001",
+        ]
+    )
+    cmd = worker_command(args, "/env.sock")
+    for flag, val in (
+        ("--planner-url", "http://127.0.0.1:18000/v1"),
+        ("--planner-model", "Qwen3.8-27B"),
+        ("--grounder-url", "http://127.0.0.1:18001"),
+    ):
+        assert cmd[cmd.index(flag) + 1] == val
+    for omitted in ("--observer-url", "--observer-model", "--segmenter-url"):
+        assert omitted not in cmd

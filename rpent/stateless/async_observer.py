@@ -62,8 +62,8 @@ from rpent.stateless.observer_prompts import (
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from rpent.inference.config import RoleEndpointConfig
-    from rpent.inference.discovery import InferenceContext
+    from components.infra.inference.config import RoleEndpointConfig
+    from components.infra.inference.discovery import InferenceContext
 
 logger = get_logger("async_observer")
 

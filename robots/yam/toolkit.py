@@ -29,7 +29,7 @@ from rpent.tools import Toolkit, ToolResult, tool
 from rpent.utils.logging import get_logger, get_output_dir
 
 if TYPE_CHECKING:
-    from rpent.inference import InferenceContext
+    from components.infra.inference import InferenceContext
     from rpent.memory.manager import MemoryManager
 
 

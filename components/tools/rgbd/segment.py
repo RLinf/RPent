@@ -23,6 +23,7 @@ from uuid import uuid4
 import numpy as np
 from pydantic import Field, ValidationError
 
+from components.infra.inference.contracts import Segmenter
 from components.tools.rgbd.observation import (
     GeometryObservation,
     ImageSelection,
@@ -30,7 +31,6 @@ from components.tools.rgbd.observation import (
     ObservationProvider,
     Size,
 )
-from rpent.inference.contracts import Segmenter
 from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
 

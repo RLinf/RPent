@@ -26,10 +26,10 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from components.infra.inference.clients import GrounderClient
+from components.infra.inference.contracts import GroundResult
+from components.infra.inference.transport import RoleRpcTransport
 from components.models.molmo.client import MolmoClient, MolmoResult
-from rpent.inference.clients import GrounderClient
-from rpent.inference.contracts import GroundResult
-from rpent.inference.transport import RoleRpcTransport
 
 
 def _png_bytes(width: int = 80, height: int = 40) -> bytes:

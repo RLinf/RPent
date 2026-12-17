@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from components.infra.inference import InferenceContext
 from components.tools.lento.runtime import (
     connect_grounder,
     inference_config_from_args,
@@ -30,7 +31,6 @@ from robots.robopaint.env_client import DEFAULT_COLLECT_TIMEOUT_S, validate_grad
 from robots.robopaint.lento.prompts import build_robopaint_prompt_bundle
 from robots.robopaint.result import finalize_robopaint_result
 from rpent.dashboard.events import DashboardEventSink
-from rpent.inference import InferenceContext
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.utils.config import get_repo_root
 
@@ -131,9 +131,7 @@ def _validate_args(args: argparse.Namespace) -> None:
     inf = inference_config_from_args(args)
     has_g = bool(inf.grounder and inf.grounder.url)
     if args.pointing_mode == "molmo" and not (inf.ruainfer_url or has_g):
-        raise ValueError(
-            "--pointing-mode molmo requires --ruainfer-url or --grounder-url"
-        )
+        raise ValueError("--pointing-mode molmo requires --grounder-url")
     if args.pointing_mode != "molmo" and has_g:
         raise ValueError("--grounder-url requires --pointing-mode molmo")
     if args.target_image and not Path(args.target_image).expanduser().is_file():

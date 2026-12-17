@@ -51,8 +51,6 @@ def worker_command(args, path):
         "--stateless-backend",
         "api",
         "--no-am",
-        "--ruainfer-url",
-        args.ruainfer_url,
         "--franka-task=" + args.franka_task,
         "--async-observer" if args.async_observer else "--no-async-observer",
     ]
@@ -68,6 +66,17 @@ def worker_command(args, path):
             )
         else:
             command.append("--no-observer-mid-act")
+    for flag, attr in (
+        ("--planner-url", "planner_url"),
+        ("--planner-model", "planner_model"),
+        ("--observer-url", "observer_url"),
+        ("--observer-model", "observer_model"),
+        ("--grounder-url", "grounder_url"),
+        ("--segmenter-url", "segmenter_url"),
+    ):
+        val = getattr(args, attr, None)
+        if val:
+            command.extend([flag, val])
     if args.franka_reference_image:
         command.extend(["--franka-reference-image", args.franka_reference_image])
     return command
@@ -194,7 +203,12 @@ def parse_args(argv=None):
         type=Path,
         default=Path("logs") / datetime.now().strftime("%Y%m%d-%H%M%S_franka_native"),
     )
-    parser.add_argument("--ruainfer-url", default="http://127.0.0.1:8080")
+    parser.add_argument("--planner-url", default=None)
+    parser.add_argument("--planner-model", default=None)
+    parser.add_argument("--observer-url", default=None)
+    parser.add_argument("--observer-model", default=None)
+    parser.add_argument("--grounder-url", default=None)
+    parser.add_argument("--segmenter-url", default=None)
     parser.add_argument("--franka-task", required=True)
     parser.add_argument("--franka-record-femto", action="store_true")
     parser.add_argument("--franka-pen-calibration", type=Path)

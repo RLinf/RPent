@@ -21,7 +21,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from rpent.inference.contracts import OPENAI_HTTP_ROLES, ModelRole, parse_model_role
+from components.infra.inference.contracts import (
+    OPENAI_HTTP_ROLES,
+    ModelRole,
+    parse_model_role,
+)
 
 
 def _clean_optional_str(value: Any) -> str | None:
@@ -35,6 +39,19 @@ def _clean_url(value: Any) -> str | None:
     text = _clean_optional_str(value)
     if text is None:
         return None
+    return text.rstrip("/")
+
+
+def _normalize_endpoint_url(value: Any, *, flag_name: str) -> str | None:
+    text = _clean_optional_str(value)
+    if text is None:
+        return None
+    if "://" not in text and not text.lower().startswith("unix:"):
+        text = f"http://{text}"
+    if text.lower().startswith("socket://"):
+        raise ValueError(
+            f"{flag_name} Role-RPC endpoints must use HTTP (http://host:port), got {text!r}"
+        )
     return text.rstrip("/")
 
 
@@ -235,33 +252,47 @@ class InferenceConfig:
             allow_shm=allow_shm,
         )
 
+        grounder_url = _normalize_endpoint_url(
+            getter("grounder_url"), flag_name="--grounder-url"
+        ) or _normalize_endpoint_url(
+            getter("molmo_endpoint"), flag_name="--molmo-endpoint"
+        )
         grounder = _endpoint_from_values(
             ModelRole.GROUNDER,
-            url=getter("grounder_url"),
+            url=grounder_url,
             model_id=getter("grounder_model"),
             api_key=getter("grounder_api_key"),
             prefer_msgpack=prefer_msgpack,
             allow_shm=allow_shm,
         )
+        segmenter_url = _normalize_endpoint_url(
+            getter("segmenter_url"), flag_name="--segmenter-url"
+        )
         segmenter = _endpoint_from_values(
             ModelRole.SEGMENTER,
-            url=getter("segmenter_url"),
+            url=segmenter_url,
             model_id=getter("segmenter_model"),
             api_key=getter("segmenter_api_key"),
             prefer_msgpack=prefer_msgpack,
             allow_shm=allow_shm,
         )
+        am_actor_url = _normalize_endpoint_url(
+            getter("am_actor_url"), flag_name="--am-actor-url"
+        )
         am_actor = _endpoint_from_values(
             ModelRole.AM_ACTOR,
-            url=getter("am_actor_url"),
+            url=am_actor_url,
             model_id=getter("am_actor_model"),
             api_key=getter("am_actor_api_key"),
             prefer_msgpack=prefer_msgpack,
             allow_shm=allow_shm,
         )
+        custom_url = _normalize_endpoint_url(
+            getter("custom_url"), flag_name="--custom-url"
+        )
         custom = _endpoint_from_values(
             ModelRole.CUSTOM,
-            url=getter("custom_url"),
+            url=custom_url,
             model_id=getter("custom_model"),
             api_key=getter("custom_api_key"),
             prefer_msgpack=prefer_msgpack,
@@ -269,11 +300,18 @@ class InferenceConfig:
         )
 
         named_endpoints: dict[str, RoleEndpointConfig] = {}
-        for name, attr in (
-            ("sam3", "segmenter_sam3_url"),
-            ("perceive", "segmenter_perceive_url"),
+        sam3_url = _normalize_endpoint_url(
+            getter("segmenter_sam3_url"), flag_name="--segmenter-sam3-url"
+        ) or _normalize_endpoint_url(
+            getter("sam3_endpoint"), flag_name="--sam3-endpoint"
+        )
+        perceive_url = _normalize_endpoint_url(
+            getter("segmenter_perceive_url"), flag_name="--segmenter-perceive-url"
+        )
+        for name, named_url in (
+            ("sam3", sam3_url),
+            ("perceive", perceive_url),
         ):
-            named_url = _clean_url(getter(attr))
             if named_url is not None:
                 named_endpoints[name] = RoleEndpointConfig(
                     role=ModelRole.SEGMENTER,

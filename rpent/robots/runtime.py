@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from argparse import Namespace
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
@@ -117,3 +118,77 @@ def try_wait_server(
         ) from exc
     dashboard_events.emit(RuntimeStatusEvent(component, "ready"))
     return result
+
+
+def try_connect_role_client(
+    daemons: dict[str, ProcessDaemon],
+    dashboard_events: DashboardEventSink,
+    component: str,
+    role_client: Any,
+    build_kwargs: Callable[[Any], dict[str, Any]],
+    *,
+    daemon: ProcessDaemon | None = None,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    """Wait for a Role-RPC client (and optional owned daemon) and build runtime kwargs."""
+    dashboard_events.emit(RuntimeStatusEvent(component, "starting"))
+    if daemon is not None:
+        daemons[component] = daemon
+        if hasattr(daemon, "add_cleanup") and callable(
+            getattr(role_client, "close", None)
+        ):
+            daemon.add_cleanup(role_client.close)
+    try:
+        if daemon is not None:
+            role_client.wait_for_ready(timeout_s=timeout_s, daemon=daemon)
+        else:
+            role_client.wait_for_ready(timeout_s=timeout_s)
+        result = build_kwargs(role_client)
+    except Exception as exc:
+        if daemon is not None and callable(getattr(role_client, "close", None)):
+            with suppress(Exception):
+                role_client.close()
+        stop_owned_daemons(daemons, dashboard_events)
+        dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
+        raise RuntimeError(f"[{component}] wait / role connect failed: {exc}") from exc
+    dashboard_events.emit(RuntimeStatusEvent(component, "ready"))
+    return result
+
+
+def connect_or_spawn_role_client(
+    daemons: dict[str, ProcessDaemon],
+    dashboard_events: DashboardEventSink,
+    component: str,
+    *,
+    existing_client: Any | None,
+    spawn_fn: Callable[[], tuple[ProcessDaemon, Any]] | None,
+    build_kwargs: Callable[[Any], dict[str, Any]],
+    connect_fn: Callable[..., dict[str, Any]] | None = None,
+    empty_kwargs: dict[str, Any] | None = None,
+    spawn_timeout_s: float = 300.0,
+) -> dict[str, Any]:
+    """Attach an existing Role-RPC client, spawn a local fallback, or emit ready=None."""
+    connector = connect_fn or try_connect_role_client
+    if existing_client is not None:
+        return connector(
+            daemons,
+            dashboard_events,
+            component,
+            existing_client,
+            build_kwargs,
+        )
+    if spawn_fn is not None:
+        daemon, role_client = try_spawn_server(
+            daemons, dashboard_events, component, spawn_fn
+        )
+        return try_connect_role_client(
+            daemons,
+            dashboard_events,
+            component,
+            role_client,
+            build_kwargs,
+            daemon=daemon,
+            timeout_s=spawn_timeout_s,
+        )
+    dashboard_events.emit(RuntimeStatusEvent(component, "ready"))
+    return dict(empty_kwargs or {})

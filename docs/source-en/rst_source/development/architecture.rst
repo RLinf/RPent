@@ -59,21 +59,24 @@ Repository Layout
 Shared execution, contracts, and model bases live under ``rpent/``. Each
 package under ``robots/`` supplies the environment-specific implementation
 described above. Shared installable simulators, model services, tools, and
-infrastructure manifests live under ``components/``: each component is a
-self-contained directory with a ``component.toml`` manifest, and components
-under ``components/infra/`` provide only that manifest without source code.
+infrastructure components live under ``components/``: each component is a
+self-contained directory with a ``component.toml`` manifest, and
+``components/infra/`` holds infrastructure manifests plus shared Role-RPC
+inference modules under ``components/infra/inference/``.
 
 Import boundaries are enforced by ``tests/tooling/layout.py`` along the layer
-order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/``:
+order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``components/infra/`` → ``rpent/``:
 
 - Core ``rpent/`` discovers components dynamically and never imports concrete
-  robots, simulators, models, or tools statically; the only exception is
-  ``rpent/cli/flywheel.py``, which imports ``components/tools``.
-- ``components/sim/`` imports only ``rpent/``; ``components/models/`` imports
-  only ``rpent/`` and ``components/sim/``; ``components/tools/`` imports only
-  ``rpent/`` and model clients under ``components/models/``.
-- Sibling imports across simulators, models, or tools are forbidden;
-  cross-robot imports require an explicit ``imports`` entry in
+  robots, simulators, models, tools (except ``rpent/cli/flywheel.py``), or
+  infra components (except explicit lazy inference entry points).
+- ``components/infra/`` imports only ``rpent/``; ``components/sim/`` imports only
+  ``rpent/`` and ``components/infra/``; ``components/models/`` imports only
+  ``rpent/``, ``components/infra/``, and ``components/sim/``;
+  ``components/tools/`` imports only ``rpent/``, ``components/infra/``, and
+  model clients under ``components/models/``.
+- Sibling imports across simulators, models, tools, or infra components are
+  forbidden; cross-robot imports require an explicit ``imports`` entry in
   ``component.toml``.
 
 For packaging, the PyPI wheel (``RPENT_WHEEL_SCOPE=core``) ships only
@@ -113,7 +116,7 @@ a source checkout builds isolated environments for ``robots/`` and
      sim/            # Simulator services, one installable component each
      models/         # Model services, one installable component each
      tools/          # Tools that depend only on rpent and model clients
-     infra/          # Infrastructure components: a manifest and no code
+     infra/          # Infrastructure manifests and shared inference RPC
    rpent-install.sh  # Bootstrap the installer from a fresh checkout
    tests/
      tooling/        # Repository layout and import-boundary checks

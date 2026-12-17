@@ -1,0 +1,6 @@
+schema = 2
+name = "infra-inference"
+probe = "components.infra.inference"
+# Shared Role-RPC inference client, transport, discovery, and local server runtime.
+
+dependencies = []

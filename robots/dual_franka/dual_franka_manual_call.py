@@ -38,6 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from components.infra.inference import InferenceConfig, build_inference_context
 from components.models.openpi.client import Pi05VLAClient
 from components.models.sam3.client import Sam3Client
 from robots.dual_franka import perception as dual_franka_perception
@@ -56,7 +57,6 @@ from robots.franka.runtime_config import (
 )
 from robots.franka.tools import view_camera_meta
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.inference import InferenceConfig, build_inference_context
 from rpent.memory.manager import MemoryManager
 from rpent.session import EnvState
 from rpent.utils.config import get_repo_root
@@ -272,7 +272,6 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Run one manual Dual-Franka RPent primitive/tool call."
     )
     _add_runtime_cli_args(parser)
-    parser.add_argument("--ruainfer-url", default=None)
     parser.add_argument("--segmenter-url", default=None)
     parser.add_argument("--segmenter-sam3-url", default=None)
     parser.set_defaults(
@@ -492,6 +491,14 @@ def _connect_components(
         components.add("env")
     if primitive in _VLA_PRIMITIVES and args.am_endpoint is None:
         components.add("vla")
+    if (
+        primitive in _SAM3_PRIMITIVES
+        and getattr(args, "sam3_endpoint", None) is None
+        and getattr(args, "segmenter_sam3_url", None) is None
+        and getattr(args, "segmenter_url", None) is None
+        and os.environ.get("SAM3_CHECKPOINT_PATH")
+    ):
+        components.add("sam3")
     daemons, runtime = _init_runtime(
         args,
         output_dir,

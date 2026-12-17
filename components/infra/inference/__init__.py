@@ -14,14 +14,14 @@
 
 """Standalone role-based inference client, transport, and discovery layer."""
 
-from rpent.inference.clients import (
+from components.infra.inference.clients import (
     AMActorClient,
     CustomRoleClient,
     GrounderClient,
     SegmenterClient,
 )
-from rpent.inference.config import InferenceConfig, RoleEndpointConfig
-from rpent.inference.contracts import (
+from components.infra.inference.config import InferenceConfig, RoleEndpointConfig
+from components.infra.inference.contracts import (
     ALL_MODEL_ROLES,
     OPENAI_HTTP_ROLES,
     RPC_ROLES,
@@ -37,8 +37,9 @@ from rpent.inference.contracts import (
     SegmentResult,
     VerifyResult,
     parse_model_role,
+    split_model_role,
 )
-from rpent.inference.discovery import (
+from components.infra.inference.discovery import (
     MANIFEST_PATH,
     InferenceContext,
     ManifestDiscoveryError,
@@ -46,7 +47,8 @@ from rpent.inference.discovery import (
     build_inference_context,
     fetch_ruainfer_manifest,
 )
-from rpent.inference.transport import (
+from components.infra.inference.server import RoleRpcServer
+from components.infra.inference.transport import (
     DEFAULT_RPC_TIMEOUT_S,
     JSON_MEDIA_TYPE,
     MSGPACK_V1_MEDIA_TYPE,
@@ -79,6 +81,7 @@ __all__ = [
     "RUAInferManifest",
     "RoleEndpointConfig",
     "RoleRpcError",
+    "RoleRpcServer",
     "RoleRpcTransport",
     "SegmentResult",
     "Segmenter",
@@ -87,4 +90,5 @@ __all__ = [
     "build_inference_context",
     "fetch_ruainfer_manifest",
     "parse_model_role",
+    "split_model_role",
 ]

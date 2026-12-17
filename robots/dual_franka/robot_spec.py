@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Callable
 from datetime import datetime
@@ -24,6 +25,11 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from components.infra.inference import (
+    InferenceConfig,
+    InferenceContext,
+    build_inference_context,
+)
 from robots.dual_franka.prompt_bundle import (
     code_system_prompt,
     system_prompt,
@@ -43,17 +49,12 @@ from rpent.components.models.backends import (
 )
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
-from rpent.inference import (
-    InferenceConfig,
-    InferenceContext,
-    build_inference_context,
-)
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
+    connect_or_spawn_role_client,
     select_runtime_components,
-    stop_owned_daemons,
     try_spawn_server,
     try_wait_server,
 )
@@ -61,6 +62,7 @@ from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,
     get_repo_root,
+    resolve_cuda_device,
 )
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
 from rpent.utils.rpc import make_rpc_client
@@ -179,6 +181,9 @@ def _add_runtime_cli_args(parser: argparse.ArgumentParser) -> None:
     parser.set_defaults(_flash_options=None)
     parser.add_argument("--env-endpoint", default=None)
     add_am_args(parser, platform="dual_franka")
+    from components.models.sam3.server import add_sam3_cli_args
+
+    add_sam3_cli_args(parser)
     parser.add_argument("--robot-config", default=None)
 
 
@@ -478,20 +483,26 @@ def _init_runtime(
 
     if "sam3" in selected:
         ctx = _inference_context(args)
-        seg = ctx.named_segmenter("sam3")
-        if seg is None:
-            dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
-            runtime_kwargs["sam3_client"] = None
-        else:
-            dashboard_events.emit(RuntimeStatusEvent("sam3", "starting"))
-            try:
-                seg.wait_for_ready(timeout_s=30.0)
-                runtime_kwargs["sam3_client"] = Sam3Client(seg)
-            except Exception as exc:
-                stop_owned_daemons(owned_daemons, dashboard_events)
-                dashboard_events.emit(RuntimeStatusEvent("sam3", "failed", error=exc))
-                raise RuntimeError(f"[sam3] wait / role connect failed: {exc}") from exc
-            dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
+        sam3_spawn_fn = None
+        if os.environ.get("SAM3_CHECKPOINT_PATH"):
+            from components.models.sam3.server import spawn_sam3_server
+
+            sam3_spawn_fn = partial(
+                spawn_sam3_server,
+                output_dir,
+                cuda_device=resolve_cuda_device(args, "sam3"),
+            )
+        runtime_kwargs.update(
+            connect_or_spawn_role_client(
+                owned_daemons,
+                dashboard_events,
+                "sam3",
+                existing_client=ctx.named_segmenter("sam3"),
+                spawn_fn=sam3_spawn_fn,
+                build_kwargs=lambda client: {"sam3_client": Sam3Client(client)},
+                empty_kwargs={"sam3_client": None},
+            )
+        )
 
     if args._flash_options is not None:
         runtime_kwargs["flash_options"] = args._flash_options

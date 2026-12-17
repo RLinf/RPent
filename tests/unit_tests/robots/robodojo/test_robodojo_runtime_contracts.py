@@ -727,7 +727,7 @@ def runtime_services(monkeypatch):
         )
         return daemon, rpc
 
-    from rpent.inference.clients import SegmenterClient
+    from components.infra.inference.clients import SegmenterClient
 
     monkeypatch.setattr(
         SegmenterClient,
@@ -1100,3 +1100,47 @@ def test_robodojo_backends_start_the_same_shared_services(
     spec = replace(robot_spec.get_robot_spec(), init_runtime=init_runtime)
     assert dashboard.run_dashboard_session(args, spec, parser=parser) == 0
     assert started == [{"vla", "sam3"}]
+
+
+@pytest.mark.parametrize(
+    ("extra_flags", "expect_spawn", "expected_cuda"),
+    [
+        (["--sam3-cuda-device", "3"], True, 3),
+        (["--sam3-endpoint", "http://127.0.0.1:8124"], False, None),
+    ],
+)
+def test_robodojo_sam3_autospawn_and_external_endpoint(
+    monkeypatch, tmp_path, extra_flags, expect_spawn, expected_cuda
+):
+    from components.infra.inference.clients import SegmenterClient
+    from components.models.sam3 import server as sam3_server
+    from rpent.dashboard.events import NullDashboardEventSink
+
+    monkeypatch.setenv("SAM3_CHECKPOINT_PATH", "/tmp/sam3.pt")
+    args = _args(*extra_flags)
+    args.no_am = True
+    spawned = []
+    fake_daemon = SimpleNamespace(stop=lambda: None)
+    monkeypatch.setattr(
+        sam3_server,
+        "spawn_sam3_server",
+        lambda out, *, cuda_device=None, **_: (
+            spawned.append((out, cuda_device))
+            or (fake_daemon, SegmenterClient("http://127.0.0.1:8114"))
+        ),
+    )
+    monkeypatch.setattr(
+        SegmenterClient,
+        "wait_for_ready",
+        lambda self, **kw: {"ok": True},
+    )
+    daemons, runtime_kwargs = robot_spec._init_runtime(
+        args, tmp_path, NullDashboardEventSink(), {"sam3"}
+    )
+    assert runtime_kwargs["sam3_client"] is not None
+    if expect_spawn:
+        assert spawned == [(tmp_path, expected_cuda)]
+        assert daemons == [fake_daemon]
+    else:
+        assert spawned == []
+        assert daemons == []

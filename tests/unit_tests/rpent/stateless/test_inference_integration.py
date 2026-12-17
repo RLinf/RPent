@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for rpent.stateless integration with rpent.inference."""
+"""Unit tests for rpent.stateless integration with components.infra.inference."""
 
 from __future__ import annotations
 
@@ -26,14 +26,14 @@ from typing import Any
 
 import pytest
 
-from rpent.dashboard.events import NullDashboardEventSink
-from rpent.inference import (
+from components.infra.inference import (
     JSON_MEDIA_TYPE,
     InferenceConfig,
     ModelRole,
     RoleEndpointConfig,
     build_inference_context,
 )
+from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner.base import build_planner
 from rpent.session import EnvState
 from rpent.stateless import (

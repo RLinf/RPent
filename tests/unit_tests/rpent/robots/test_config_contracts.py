@@ -199,8 +199,8 @@ def test_local_vla_gpu_override_reaches_worker(
 def test_sam3_uses_shared_segmenter_without_spawning_worker(
     tmp_path, robot_name, configured
 ):
-    from rpent.inference.clients import SegmenterClient
-    from rpent.inference.discovery import InferenceContext
+    from components.infra.inference.clients import SegmenterClient
+    from components.infra.inference.discovery import InferenceContext
 
     module = importlib.import_module(f"robots.{robot_name}.robot_spec")
     args = _parser(robot_name, dashboard=True).parse_args([])

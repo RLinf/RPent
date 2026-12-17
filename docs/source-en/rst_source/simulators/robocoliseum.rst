@@ -70,26 +70,26 @@ Prepare a separate Genie Sim runtime with Isaac Sim 6.2 and the task assets; its
 Run a Task
 ----------
 
-Start a RUAInfer server that serves the API planner, async observer, Molmo grounder and FastPerception segmenter, then run the default task:
+Start the RUAInfer services for the API planner, async observer, Molmo grounder and FastPerception segmenter, then pass each endpoint URL to run the default task:
 
 .. code-block:: bash
 
-   export RUAINFER_URL=http://127.0.0.1:18080
    rpent --robot robocoliseum --planner stateless --stateless-backend api --policy-mode code --code-api lento --no-am \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --map \
+     --planner-url http://127.0.0.1:18000/v1 --planner-model Qwen3.8-27B \
+     --observer-url http://127.0.0.1:18000/v1 --observer-model Qwen3.8-27B \
+     --grounder-url http://127.0.0.1:18001 --segmenter-url http://127.0.0.1:18002 \
+     --async-observer --pointing-mode molmo --map \
      --robocoliseum-python "$ROBOCOLISEUM_PYTHON" --sim-gpu 0 \
      --robocoliseum-task g2op_if_pick_block_color --robocoliseum-instance 0 --robocoliseum-episode 0 --seed 1
 
 Molmo grounding (``--pointing-mode molmo``) is always on, since ``--pointing-mode`` accepts only ``molmo``, and the semantic map (``--map``) is on by default. The run stops at startup if no grounder is configured, or if the map is on and no segmenter is configured. Exploration mode (``--explore``) is not supported. Adjust the run with these flags:
 
 - **Planner backend**: use ``--stateless-backend codex`` for Codex instead of the API backend.
-- **Observer**: to disable the async observer while keeping ``--ruainfer-url``, replace ``--async-observer`` with ``--no-async-observer``. Omitting ``--async-observer`` alone leaves it enabled whenever RUAInfer serves an observer.
-- **Semantic map**: replace ``--map`` with ``--no-map`` to run without the semantic map.
+- **Observer**: to disable the async observer, replace ``--async-observer`` with ``--no-async-observer`` (or omit ``--observer-url`` and ``--observer-model``).
+- **Semantic map**: replace ``--map`` with ``--no-map`` and omit ``--segmenter-url`` to run without the semantic map.
 - **Arm and step budget**: ``--arm`` sets the arm for single-arm actions that omit ``arm`` (default ``right``), and ``--max-episode-steps`` caps the episode at 6000 control steps by default.
 
-.. dropdown:: Optional: Direct Endpoints or a Running Environment Server
-
-   - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with ``--planner-url``, ``--planner-model``, ``--grounder-url`` and ``--segmenter-url``. With ``--async-observer``, also pass ``--observer-url`` and ``--observer-model``. Omit ``--segmenter-url`` with ``--no-map``.
+.. dropdown:: Optional: Running Environment Server
    - **Running environment server**: to reuse a RoboColiseum HTTP service that is already running at ``<url>``, replace ``--robocoliseum-python "$ROBOCOLISEUM_PYTHON" --sim-gpu 0`` with ``--env-endpoint <url>``. The GPU is the one chosen when that server was started, and RPent stops at startup unless the server was launched with the same task config, layout instance, instruction index, seed and step budget.
 
 View Results

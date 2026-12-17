@@ -56,7 +56,7 @@ RoboPaint
 安装与资源准备
 --------------
 
-在 Linux 上使用 Python 3.10–3.12，按 :ref:`pyrua-sandbox` 安装 ``nono``，按 :doc:`../guides/configure_planner` 配置规划器凭据（或按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务并设置 ``RUAINFER_URL``），并从 `Embodied First Exam <https://github.com/mll-lab-nu/embodied-first-exam>`_ 启动 Vulkan RoboPaint ``eai-standard/2.x`` 服务及全新的回合数据目录。
+在 Linux 上使用 Python 3.10–3.12，按 :ref:`pyrua-sandbox` 安装 ``nono``，按 :doc:`../guides/configure_planner` 配置规划器凭据（或按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务），并从 `Embodied First Exam <https://github.com/mll-lab-nu/embodied-first-exam>`_ 启动 Vulkan RoboPaint ``eai-standard/2.x`` 服务及全新的回合数据目录。
 
 .. code-block:: bash
 
@@ -64,7 +64,6 @@ RoboPaint
    export ROBOPAINT_URL=http://127.0.0.1:8000
    export TARGET_IMAGE=/path/to/task/target.png
    export RCB_DATA=/path/to/fresh-robopaint-data
-   export RUAINFER_URL=http://127.0.0.1:18080
 
    mkdir -p "$RCB_DATA"
    ./rpent-install.sh install robot-robopaint --venv .venv-robopaint && source .venv-robopaint/bin/activate
@@ -78,12 +77,15 @@ RoboPaint
 .. code-block:: bash
 
    rpent --robot robopaint --planner stateless --stateless-backend api --policy-mode code --code-api lento --no-am --no-map \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --env-endpoint "$ROBOPAINT_URL" --target-image "$TARGET_IMAGE" \
+     --planner-url http://127.0.0.1:18000/v1 --planner-model Qwen3.8-27B \
+     --observer-url http://127.0.0.1:18000/v1 --observer-model Qwen3.8-27B \
+     --grounder-url http://127.0.0.1:18001 --async-observer --pointing-mode molmo \
+     --env-endpoint "$ROBOPAINT_URL" --target-image "$TARGET_IMAGE" \
      --robopaint-collect-script "$EFE_ROOT/embodied_first_exam/standard/rcb_limited.py" --robopaint-data-dir "$RCB_DATA"
 
 - **本地判分**：``--robopaint-collect-script`` 与 ``--robopaint-data-dir`` 必须同时传入；``RCB_DATA`` 须已存在且不含上一轮已完结的 ``final.json``。判分需独立虚拟环境时传入 ``--robopaint-collect-python``，不判分则同时省略两个参数。
 - **后端与步数上限**：使用 Codex 后端时改为 ``--stateless-backend codex``；用 ``--max-cells`` 调整代码片段上限（默认 ``800``）。
-- **观察器与定位**：保持使用 ``--ruainfer-url`` 时，需将 ``--async-observer`` 替换为 ``--no-async-observer`` 才能关闭异步观察器（仅省略 ``--async-observer`` 时，只要 RUAInfer 提供 ``observer`` 角色仍会自动开启）。不通过 RUAInfer 时，可将 ``--ruainfer-url "$RUAINFER_URL"`` 与 ``--async-observer`` 替换为 ``--planner-url``、``--planner-model`` 与 ``--grounder-url``\ （此时省略 ``--async-observer`` 即保持关闭，除非同时配置了 ``--observer-url`` 与 ``--observer-model``）。不用 Molmo 时传入 ``--pointing-mode none`` 并省略 ``--grounder-url``。暂不支持语义地图、探索模式与 Dashboard。
+- **观察器与定位**：要关闭异步观察器，请将 ``--async-observer`` 替换为 ``--no-async-observer``\ （或同时省略 ``--async-observer``、``--observer-url`` 与 ``--observer-model``）。不用 Molmo 时传入 ``--pointing-mode none`` 并省略 ``--grounder-url``。暂不支持语义地图、探索模式与 Dashboard。
 
 查看结果
 --------

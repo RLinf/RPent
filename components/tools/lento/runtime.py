@@ -20,9 +20,9 @@ import argparse
 from collections.abc import Mapping
 from typing import Any
 
+from components.infra.inference import InferenceConfig
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.evaluation import RunFinalizationContext
-from rpent.inference import InferenceConfig
 from rpent.planner.stop import resolve_stop_info
 
 _BOOLS = (

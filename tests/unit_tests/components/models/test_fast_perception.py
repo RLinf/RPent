@@ -13,9 +13,9 @@ from typing import Any
 import numpy as np
 import pytest
 
+from components.infra.inference.clients import SegmenterClient
+from components.infra.inference.transport import RoleRpcTransport
 from components.models.fast_perception.client import FastPerceptionClient
-from rpent.inference.clients import SegmenterClient
-from rpent.inference.transport import RoleRpcTransport
 
 
 def _pack_mask(mask: np.ndarray) -> dict[str, Any]:

@@ -26,8 +26,8 @@ from typing import Any, Literal
 import imageio.v2 as imageio
 import numpy as np
 
-from rpent.inference.config import RoleEndpointConfig
-from rpent.inference.contracts import (
+from components.infra.inference.config import RoleEndpointConfig
+from components.infra.inference.contracts import (
     GroundResult,
     PerceivedRegion,
     PerceiveFrame,
@@ -35,7 +35,7 @@ from rpent.inference.contracts import (
     SegmentResult,
     VerifyResult,
 )
-from rpent.inference.transport import DEFAULT_RPC_TIMEOUT_S, RoleRpcTransport
+from components.infra.inference.transport import DEFAULT_RPC_TIMEOUT_S, RoleRpcTransport
 
 
 def _normalize_image_input(
@@ -206,11 +206,17 @@ class _BaseRoleClient:
         return self._transport.health(timeout_s=timeout_s)
 
     def wait_for_ready(
-        self, *, timeout_s: float = 30.0, poll_interval_s: float = 0.25
+        self,
+        *,
+        timeout_s: float = 30.0,
+        poll_interval_s: float = 0.25,
+        daemon: Any | None = None,
     ) -> dict[str, Any]:
         """Poll endpoint health until ready."""
         return self._transport.wait_for_ready(
-            timeout_s=timeout_s, poll_interval_s=poll_interval_s
+            timeout_s=timeout_s,
+            poll_interval_s=poll_interval_s,
+            daemon=daemon,
         )
 
     def close(self) -> None:

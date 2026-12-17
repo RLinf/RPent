@@ -24,6 +24,11 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from components.infra.inference import (
+    InferenceConfig,
+    InferenceContext,
+    build_inference_context,
+)
 from components.sim.libero.suites import LIBERO_SUITE_NAMES, resolve_libero_type
 from robots.libero.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
@@ -34,19 +39,16 @@ from rpent.components.models.backends import (
     select_optional_am,
     start_wam_service,
 )
-from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
+from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
-from rpent.inference import (
-    InferenceConfig,
-    InferenceContext,
-    build_inference_context,
-)
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
+    connect_or_spawn_role_client,
     select_runtime_components,
     stop_owned_daemons,
+    try_connect_role_client,
     try_spawn_server,
     try_wait_server,
 )
@@ -386,6 +388,15 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         "other services. Defaults to --cuda-device, then the service default.",
     )
     parser.add_argument(
+        "--molmo-endpoint",
+        default=None,
+        help="HTTP/Unix URL of an existing grounder (Molmo) Role-RPC server "
+        "(alias for --grounder-url).",
+    )
+    from components.models.sam3.server import add_sam3_cli_args
+
+    add_sam3_cli_args(parser)
+    parser.add_argument(
         "--reset-protocol",
         choices=["upstream", "seeded", "lento", "xr3"],
         default=None,
@@ -405,7 +416,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         choices=["pixel", "molmo"],
         default="pixel",
         help="Grounding mode for --code-api lento: pixel (direct [col,row] depth lookup) "
-        "or molmo (surface pointing via --ruainfer-url / --grounder-url).",
+        "or molmo (surface pointing via --grounder-url / --molmo-endpoint).",
     )
     parser.add_argument(
         "--map",
@@ -466,6 +477,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         inf_cfg.ruainfer_url
         or (inf_cfg.segmenter and inf_cfg.segmenter.url)
         or ("sam3" in inf_cfg.named_endpoints and inf_cfg.named_endpoints["sam3"].url)
+        or os.environ.get("SAM3_CHECKPOINT_PATH")
     )
     has_perceive = bool(
         inf_cfg.ruainfer_url
@@ -504,7 +516,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             )
         if pointing_mode == "molmo" and not has_grounder:
             raise ValueError(
-                "--code-api lento --pointing-mode molmo requires --ruainfer-url or --grounder-url"
+                "--code-api lento --pointing-mode molmo requires --grounder-url or --molmo-endpoint"
             )
         if pointing_mode == "pixel" and explicit_grounder:
             raise ValueError(
@@ -516,7 +528,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             )
         if getattr(args, "map", True) and not has_perceive:
             raise ValueError(
-                "--code-api lento with --map requires --ruainfer-url, --segmenter-url, "
+                "--code-api lento with --map requires --segmenter-url "
                 "or --segmenter-perceive-url (or pass --no-map to disable semantic map)"
             )
         am = None
@@ -552,19 +564,21 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
                 )
             if not has_grounder:
                 raise ValueError(
-                    "--planner flash requires --ruainfer-url or --grounder-url"
+                    "--planner flash requires --grounder-url or --molmo-endpoint"
                 )
         elif getattr(args, "geometry", False):
             if not has_grounder:
-                raise ValueError("--geometry requires --ruainfer-url or --grounder-url")
+                raise ValueError(
+                    "--geometry requires --grounder-url or --molmo-endpoint"
+                )
         elif explicit_grounder:
             raise ValueError("--grounder-url requires --planner flash or --geometry")
         if (
             getattr(args, "rgbd_tools", False) or getattr(args, "geometry", False)
         ) and not has_sam3:
             raise ValueError(
-                "--rgbd-tools and --geometry require --ruainfer-url, --segmenter-url, "
-                "or --segmenter-sam3-url"
+                "--rgbd-tools and --geometry require --segmenter-url, "
+                "--segmenter-sam3-url, --sam3-endpoint, or SAM3_CHECKPOINT_PATH"
             )
 
     recipe_tag = f"{args.suite.replace('libero_', '')}_t{args.task}_s{args.seed}"
@@ -847,23 +861,8 @@ def _molmo_clients(args: argparse.Namespace, grounder: Any) -> dict[str, Any]:
     return clients
 
 
-def _connect_role_client(
-    owned_daemons: dict[str, ProcessDaemon],
-    dashboard_events: DashboardEventSink,
-    component: str,
-    role_client: Any,
-    build_kwargs: Any,
-) -> dict[str, Any]:
-    dashboard_events.emit(RuntimeStatusEvent(component, "starting"))
-    try:
-        role_client.wait_for_ready(timeout_s=30.0)
-        result = build_kwargs(role_client)
-    except Exception as exc:
-        stop_owned_daemons(owned_daemons, dashboard_events)
-        dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
-        raise RuntimeError(f"[{component}] wait / role connect failed: {exc}") from exc
-    dashboard_events.emit(RuntimeStatusEvent(component, "ready"))
-    return result
+# Keep module attribute for unit tests monkeypatching robot_spec._connect_role_client.
+_connect_role_client = try_connect_role_client
 
 
 def _init_runtime(
@@ -952,26 +951,33 @@ def _init_runtime(
     if role_components:
         ctx = _inference_context(args)
         if "sam3" in role_components:
-            sam3_seg = ctx.named_segmenter("sam3")
-            if sam3_seg is None:
-                dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
-                runtime_kwargs["sam3_client"] = None
-            else:
-                runtime_kwargs.update(
-                    _connect_role_client(
-                        owned_daemons,
-                        dashboard_events,
-                        "sam3",
-                        sam3_seg,
-                        lambda client: {"sam3_client": Sam3Client(client)},
-                    )
+            sam3_spawn_fn = None
+            if os.environ.get("SAM3_CHECKPOINT_PATH"):
+                from components.models.sam3.server import spawn_sam3_server
+
+                sam3_spawn_fn = partial(
+                    spawn_sam3_server,
+                    output_dir,
+                    cuda_device=resolve_cuda_device(args, "sam3"),
                 )
+            runtime_kwargs.update(
+                connect_or_spawn_role_client(
+                    owned_daemons,
+                    dashboard_events,
+                    "sam3",
+                    existing_client=ctx.named_segmenter("sam3"),
+                    spawn_fn=sam3_spawn_fn,
+                    build_kwargs=lambda client: {"sam3_client": Sam3Client(client)},
+                    connect_fn=_connect_role_client,
+                    empty_kwargs={"sam3_client": None},
+                )
+            )
         if "molmo" in role_components:
             grounder = ctx.grounder
             if grounder is None:
                 stop_owned_daemons(owned_daemons, dashboard_events)
                 raise ValueError(
-                    "grounder endpoint not configured; pass --ruainfer-url or --grounder-url"
+                    "grounder endpoint not configured; pass --grounder-url or --molmo-endpoint"
                 )
             runtime_kwargs.update(
                 _connect_role_client(
@@ -988,7 +994,7 @@ def _init_runtime(
                 stop_owned_daemons(owned_daemons, dashboard_events)
                 raise ValueError(
                     "segmenter endpoint not configured for semantic map; pass "
-                    "--ruainfer-url, --segmenter-url, or --segmenter-perceive-url"
+                    "--segmenter-url or --segmenter-perceive-url"
                 )
             runtime_kwargs.update(
                 _connect_role_client(

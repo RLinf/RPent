@@ -26,24 +26,25 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from components.infra.inference import (
+    InferenceConfig,
+    InferenceContext,
+    build_inference_context,
+)
 from robots.robodojo.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.components.models.backends import (
     add_am_args,
     select_am,
     select_optional_am,
 )
-from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
+from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
-from rpent.inference import (
-    InferenceConfig,
-    InferenceContext,
-    build_inference_context,
-)
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import (
+    connect_or_spawn_role_client,
     select_runtime_components,
     stop_owned_daemons,
     try_spawn_server,
@@ -375,6 +376,9 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         default=None,
         help="[protocol://]host:port of an existing env_server",
     )
+    from components.models.sam3.server import add_sam3_cli_args
+
+    add_sam3_cli_args(parser)
     add_am_args(parser, platform="robodojo")
 
 
@@ -639,24 +643,26 @@ def _init_runtime(
                 if not isinstance(cfg, InferenceConfig):
                     cfg = InferenceConfig.from_args(args)
                 ctx = build_inference_context(cfg)
-            seg = ctx.named_segmenter("sam3")
-            if seg is None:
-                dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
-                primitives_kwargs["sam3_client"] = None
-            else:
-                dashboard_events.emit(RuntimeStatusEvent("sam3", "starting"))
-                try:
-                    seg.wait_for_ready(timeout_s=30.0)
-                    primitives_kwargs["sam3_client"] = Sam3Client(seg)
-                except Exception as exc:
-                    stop_owned_daemons(owned_daemons, dashboard_events)
-                    dashboard_events.emit(
-                        RuntimeStatusEvent("sam3", "failed", error=exc)
-                    )
-                    raise RuntimeError(
-                        f"[sam3] wait / role connect failed: {exc}"
-                    ) from exc
-                dashboard_events.emit(RuntimeStatusEvent("sam3", "ready"))
+            sam3_spawn_fn = None
+            if os.environ.get("SAM3_CHECKPOINT_PATH"):
+                from components.models.sam3.server import spawn_sam3_server
+
+                sam3_spawn_fn = partial(
+                    spawn_sam3_server,
+                    output_dir,
+                    cuda_device=resolve_cuda_device(args, "sam3"),
+                )
+            primitives_kwargs.update(
+                connect_or_spawn_role_client(
+                    owned_daemons,
+                    dashboard_events,
+                    "sam3",
+                    existing_client=ctx.named_segmenter("sam3"),
+                    spawn_fn=sam3_spawn_fn,
+                    build_kwargs=lambda client: {"sam3_client": Sam3Client(client)},
+                    empty_kwargs={"sam3_client": None},
+                )
+            )
     except BaseException as exc:
         # Shared helpers clean up ordinary failures; interruption is owned here.
         if not isinstance(exc, Exception):
