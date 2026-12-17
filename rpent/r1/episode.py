@@ -28,19 +28,22 @@ from rpent.r1.validation import rejected_response
 
 
 def _tool_calls(raw: Sequence[Any], turn: int) -> list[dict[str, Any]]:
-    """Number calls per turn without hiding duplicate IDs in a batch."""
+    """Preserve the IDs in the model's history, including image references."""
     calls = []
-    ids: dict[str, str] = {}
+    supplied = {
+        c["id"] for c in raw if isinstance(c, dict) and isinstance(c.get("id"), str)
+    }
     for index, call in enumerate(raw):
         if not isinstance(call, dict):
             call = {}
         fn = call.get("function")
         if not isinstance(fn, dict):
             fn = {}
-        cid = f"call_{turn}_{index}"
-        source = call.get("id")
-        if isinstance(source, str) and source:
-            cid = ids.setdefault(source, cid)
+        cid = call.get("id")
+        if not isinstance(cid, str) or not cid:
+            cid = f"call_{turn}_{index}"
+            while cid in supplied:
+                cid += "_"
         calls.append(
             function_call(
                 cid,
@@ -197,7 +200,7 @@ class Episode:
         turn = self.prepare_turn(
             content=message.get("content"),
             reasoning_content=message.get("reasoning_content"),
-            tool_calls=_tool_calls(message.get("tool_calls") or (), self.turns + 1),
+            tool_calls=_tool_calls(message.get("tool_calls") or (), self.turns),
             finish_reason=finish_reason,
         )
         if turn.batch:
