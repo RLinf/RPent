@@ -67,6 +67,7 @@ from rpent.planner.base import (
     resolve_model,
 )
 from rpent.planner.check import (
+    BASE_URL_PLANNERS,
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
@@ -228,8 +229,8 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--base-url",
         default=None,
         help=(
-            "API base URL, for the 'api' planner only. Overrides "
-            "ANTHROPIC_BASE_URL / GEMINI_BASE_URL / OPENAI_BASE_URL. "
+            "API base URL, for the 'api' and 'codex' planners only. Overrides "
+            "ANTHROPIC_BASE_URL / GEMINI_BASE_URL / OPENAI_BASE_URL / CODEX_BASE_URL. "
             "Other planners use their existing backend configuration; passing this "
             "flag with one of them is an error rather than a silent no-op."
         ),
@@ -597,9 +598,9 @@ def main() -> int:
     native_cli = (
         args.tui and args.planner == "api" and not resolved_policy.uses_stateless_loop
     )
-    if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:
+    if args.base_url and args.planner not in BASE_URL_PLANNERS:
         parser.error(
-            "--base-url applies to the 'api' planner only; "
+            "--base-url applies to the 'api' and 'codex' planners only; "
             f"{args.planner} uses its existing backend configuration instead"
         )
     if args.planner == "flash":

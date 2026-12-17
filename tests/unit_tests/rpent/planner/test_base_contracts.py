@@ -372,3 +372,39 @@ def test_planner_cancellation_closed_loop_does_not_raise() -> None:
     cancellation.cancel()
     assert cancellation.requested is True
     task._log_destroy_pending = False
+
+
+def test_build_planner_forwards_base_url_to_codex(tmp_path, monkeypatch):
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_planner
+
+    monkeypatch.setenv("CODEX_BASE_URL", "https://env.example.invalid/v1")
+    planner = build_planner(
+        "codex",
+        output_dir=tmp_path,
+        recipe_tag="demo",
+        robot_name="libero",
+        base_url="https://override.example.invalid/v1",
+        model="gpt-5.5",
+        use_memory=False,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert planner._base_url == "https://override.example.invalid/v1"
+
+
+def test_build_planner_codex_falls_back_to_codex_base_url_env(tmp_path, monkeypatch):
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_planner
+
+    monkeypatch.setenv("CODEX_BASE_URL", "https://env.example.invalid/v1")
+    planner = build_planner(
+        "codex",
+        output_dir=tmp_path,
+        recipe_tag="demo",
+        robot_name="libero",
+        base_url=None,
+        model="gpt-5.5",
+        use_memory=False,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert planner._base_url == "https://env.example.invalid/v1"

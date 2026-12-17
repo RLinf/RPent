@@ -25,7 +25,7 @@ Select a backend with ``--planner`` and follow its setup section:
      - Claude login, or ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``.
    * - :ref:`codex <planner-codex>`
      - Use Codex with an OpenAI Responses-compatible service.
-     - Codex login, or ``CODEX_API_KEY`` / ``CODEX_BASE_URL``.
+     - Codex login, or ``CODEX_API_KEY`` / ``CODEX_BASE_URL``; ``--base-url`` overrides the endpoint.
    * - :ref:`gemini_cli <planner-gemini-cli>`
      - Use an existing Gemini CLI setup.
      - Configure in Gemini CLI.
@@ -39,7 +39,7 @@ Select a backend with ``--planner`` and follow its setup section:
 
 Configuration depends on the backend:
 
-- ``--base-url`` applies to ``api`` only; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` reject it.
+- ``--base-url`` is supported by ``api`` and ``codex``; passing it to another online planner is an error.
 - RPent starts and manages CLI backends automatically, so you do not need to
   start a background process yourself.
 
@@ -155,7 +155,8 @@ The Codex Planner
 
 The Codex planner reuses an existing login by default. For a custom service,
 first confirm that it supports the OpenAI Responses API, then set
-``CODEX_BASE_URL`` and ``CODEX_API_KEY``. This planner does not read
+``CODEX_API_KEY`` and either ``CODEX_BASE_URL`` or ``--base-url`` (when both
+are set, ``--base-url`` takes precedence). This planner does not read
 ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
 
 .. code-block:: bash

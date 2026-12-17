@@ -700,6 +700,7 @@ def build_planner(
             output_dir=output_dir,
             repo_root=get_repo_root(),
             model=model,
+            base_url=base_url,
             timeout_s=cx_timeout_s,
             extra_dirs=memory_dirs,
             output_path=Path(output_dir) / f"codex_{recipe_tag}.txt",
