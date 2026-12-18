@@ -3262,3 +3262,71 @@ def test_open_retreat_skips_mid_act_and_close_hold_checks_destination(
         seen_requests[2]["messages"][1]["content"][0]["text"]
     )
     assert "transport_check" in post_hold_payload
+
+
+def test_end_act_aborts_in_flight_mid_act_request_as_stale(tmp_path: Path) -> None:
+    """Ending an act/cell aborts an in-flight mid-ACT HTTP request promptly without error."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _slow_mid_act_handler(
+        body: dict[str, Any], idx: int
+    ) -> tuple[int, dict[str, Any]]:
+        _ = (body, idx)
+        entered.set()
+        release.wait(timeout=5.0)
+        return 200, _chat_text_response(json.dumps({"anomaly": False}))
+
+    png_a = _make_solid_png_bytes(16, 16, (20, 40, 60))
+    ref_a = TurnImage(label="agentview", png_bytes=png_a, meta={"camera": "agentview"})
+
+    with _loopback_chat_server(_slow_mid_act_handler) as (obs_url, _):
+        cfg = AsyncObserverConfig(
+            base_url=obs_url,
+            model="Qwen3.8-27B-observer",
+            planning_poll_interval_s=0.0,
+            mid_act_min_steps=1,
+        )
+        assert cfg.mid_act_min_interval_s == 0.25
+        observer = AsyncEnvironmentObserver(cfg, output_dir=tmp_path)
+        try:
+            observer.begin_cell(
+                1,
+                "robo.move_delta(dxyz=[0, 0, -0.1], gripper=-1)",
+                reference_images=[ref_a],
+            )
+            observer.begin_act(
+                cell_index=1,
+                act_index=1,
+                tool_name="move_delta",
+                arguments={"dxyz": [0.0, 0.0, -0.1], "gripper": -1},
+            )
+            assert (
+                observer.submit_act_step(
+                    cell_index=1,
+                    act_index=1,
+                    tool_name="move_delta",
+                    arguments={"dxyz": [0.0, 0.0, -0.1], "gripper": -1},
+                    step_index=1,
+                    frames=[
+                        {
+                            "camera": "agentview",
+                            "rgb": np.full((16, 16, 3), 50, dtype=np.uint8),
+                        }
+                    ],
+                )
+                is True
+            )
+            assert entered.wait(timeout=2.0) is True
+            t0 = time.monotonic()
+            observer.end_act(cell_index=1, act_index=1)
+            observer.end_cell(1)
+            observer.wait_pending(timeout_s=2.0)
+            elapsed_s = time.monotonic() - t0
+            assert elapsed_s < 1.5
+            stats = observer.stats()
+            assert stats["errors"] == 0
+            assert stats["stale"] >= 1
+        finally:
+            release.set()
+            observer.close()

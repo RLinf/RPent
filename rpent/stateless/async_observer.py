@@ -19,6 +19,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import math
+import socket
 import threading
 import time
 from collections import deque
@@ -134,7 +135,7 @@ class AsyncObserverConfig:
     planning_poll_interval_s: float = 0.5
     planning_diff_threshold: float = 4.0
     enable_mid_act_observer: bool = True
-    mid_act_min_interval_s: float = 0.0
+    mid_act_min_interval_s: float = 0.25
     mid_act_pixel_diff_threshold: float = 0.0
     mid_act_min_steps: int = 4
     mid_act_skip_tools: tuple[str, ...] = DEFAULT_MID_ACT_SKIP_TOOLS
@@ -394,6 +395,10 @@ class AsyncEnvironmentObserver:
         self._planning_reference_images: list[TurnImage] = []
         self._capture_inflight_lock = threading.Lock()
         self._client_lock = threading.Lock()
+        self._mid_act_client_lock = threading.Lock()
+        self._mid_act_http_client: Any = None
+        self._mid_act_client: Any = None
+        self._mid_act_abort_seq = 0
         self._clients_closed = False
         self._task_description = ""
         self._anomaly_cells: set[int] = set()
@@ -580,6 +585,7 @@ class AsyncEnvironmentObserver:
     def end_cell(self, cell_index: int) -> None:
         """Mark that Python ``cell_index`` has finished executing."""
         stopped_poller = False
+        should_abort_mid_act = False
         with self._mid_act_cond:
             if self._phase == "executing" and self._active_cell == cell_index:
                 self._phase = "idle"
@@ -600,6 +606,11 @@ class AsyncEnvironmentObserver:
             ):
                 self._mid_act_mailbox = None
                 self._mid_act_cond.notify_all()
+            if self._mid_act_in_flight and self._mid_act_in_flight_cell == cell_index:
+                self._mid_act_abort_seq += 1
+                should_abort_mid_act = True
+        if should_abort_mid_act:
+            self._abort_mid_act_http()
         if stopped_poller:
             with self._capture_inflight_lock:
                 pass
@@ -719,6 +730,7 @@ class AsyncEnvironmentObserver:
         """Clear active mid-ACT context and discard un-dispatched step frames."""
         act_key = (cell_index, act_index)
         stopped_poller = False
+        should_abort_mid_act = False
         with self._mid_act_cond:
             self._ended_acts.add(act_key)
             if self._active_act_key == act_key:
@@ -728,6 +740,9 @@ class AsyncEnvironmentObserver:
                 self._active_act_step_driven = False
             if not self._mid_act_in_flight:
                 self._mid_act_windows.pop(act_key, None)
+            elif self._mid_act_in_flight_cell == cell_index:
+                self._mid_act_abort_seq += 1
+                should_abort_mid_act = True
             if (
                 self._mid_act_mailbox is not None
                 and self._mid_act_mailbox.cell_index == cell_index
@@ -735,6 +750,8 @@ class AsyncEnvironmentObserver:
             ):
                 self._mid_act_mailbox = None
                 self._mid_act_cond.notify_all()
+        if should_abort_mid_act:
+            self._abort_mid_act_http()
         if stopped_poller:
             with self._capture_inflight_lock:
                 pass
@@ -1052,6 +1069,8 @@ class AsyncEnvironmentObserver:
             self._mid_act_mailbox = None
             mid_act_thread = self._mid_act_thread
             self._mid_act_thread = None
+            if self._mid_act_in_flight:
+                self._mid_act_abort_seq += 1
             self._mid_act_cond.notify_all()
             pending = list(self._futures)
         for thread in planning_threads + poll_threads:
@@ -1060,6 +1079,7 @@ class AsyncEnvironmentObserver:
         for fut in pending:
             fut.cancel()
         self._executor.shutdown(wait=True, cancel_futures=True)
+        self._abort_mid_act_http()
         if (
             mid_act_thread is not None
             and mid_act_thread is not threading.current_thread()
@@ -1079,6 +1099,71 @@ class AsyncEnvironmentObserver:
                 except Exception:
                     pass
                 self._http_client = None
+        self._abort_mid_act_http()
+        with self._mid_act_client_lock:
+            if self._mid_act_client is not None:
+                try:
+                    self._mid_act_client.close()
+                except Exception:
+                    pass
+                self._mid_act_client = None
+            if self._mid_act_http_client is not None:
+                try:
+                    self._mid_act_http_client.close()
+                except Exception:
+                    pass
+                self._mid_act_http_client = None
+
+    def _abort_mid_act_http(self) -> None:
+        """Immediately close active TCP socket(s) of the dedicated mid-ACT client."""
+        with self._mid_act_client_lock:
+            http_client = self._mid_act_http_client
+        if http_client is None:
+            return
+        pool = getattr(getattr(http_client, "_transport", None), "_pool", None)
+        conns = list(getattr(pool, "connections", ()) or ())
+        for conn in conns:
+            stream = getattr(
+                getattr(conn, "_connection", None), "_network_stream", None
+            )
+            raw_sock = getattr(stream, "_sock", None)
+            if raw_sock is None:
+                continue
+            try:
+                raw_sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                raw_sock.close()
+            except OSError:
+                pass
+
+    def _ensure_mid_act_client(self) -> Any:
+        with self._mid_act_client_lock:
+            if self._clients_closed:
+                raise RuntimeError("AsyncEnvironmentObserver is closed")
+            if self._mid_act_client is None:
+                import httpx
+                from openai import OpenAI
+
+                trust_env = not _is_loopback_url(self.config.base_url)
+                self._mid_act_http_client = httpx.Client(
+                    trust_env=trust_env,
+                    timeout=self.config.timeout_s,
+                    limits=httpx.Limits(
+                        max_connections=2,
+                        max_keepalive_connections=1,
+                        keepalive_expiry=30.0,
+                    ),
+                )
+                self._mid_act_client = OpenAI(
+                    base_url=self.config.base_url,
+                    api_key=self.config.api_key,
+                    timeout=self.config.timeout_s,
+                    http_client=self._mid_act_http_client,
+                    max_retries=0,
+                )
+            return self._mid_act_client
 
     def _ensure_client(self) -> Any:
         with self._client_lock:
@@ -1194,7 +1279,11 @@ class AsyncEnvironmentObserver:
         )
 
     def _call_openai(self, event: ActObservationEvent) -> str:
-        client = self._ensure_client()
+        client = (
+            self._ensure_mid_act_client()
+            if event.mode == "mid_act"
+            else self._ensure_client()
+        )
         if event.mode == "mid_act":
             system_prompt = _MID_ACT_OBSERVER_SYSTEM_PROMPT
             user_content = self._build_mid_act_user_message(event)
@@ -1268,6 +1357,10 @@ class AsyncEnvironmentObserver:
         observation_id: str | None,
     ) -> ObserverVerdict:
         started = time.monotonic()
+        with self._lock:
+            abort_seq_before = (
+                self._mid_act_abort_seq if event.mode == "mid_act" else -1
+            )
         raw_response = ""
         try:
             raw_response = (
@@ -1280,8 +1373,13 @@ class AsyncEnvironmentObserver:
                 raise ValueError("observer response did not contain valid verdict JSON")
             anomaly, severity, summary, recommended_action = parsed
         except Exception as exc:
+            with self._lock:
+                aborted_mid_act = (
+                    event.mode == "mid_act"
+                    and self._mid_act_abort_seq != abort_seq_before
+                )
             status_code = getattr(exc, "status_code", None)
-            if status_code == 409 or "stale_dropped" in str(exc):
+            if aborted_mid_act or status_code == 409 or "stale_dropped" in str(exc):
                 verdict = ObserverVerdict(
                     request_id=event.request_id,
                     cell_index=event.cell_index,
@@ -1291,7 +1389,11 @@ class AsyncEnvironmentObserver:
                     status="stale",
                     anomaly=False,
                     severity="none",
-                    summary="Dropped as stale by RUAInfer session control (409)",
+                    summary=(
+                        "Aborted in-flight mid-ACT observer on act/cell end"
+                        if aborted_mid_act
+                        else "Dropped as stale by RUAInfer session control (409)"
+                    ),
                     recommended_action="",
                     raw_response="",
                     latency_s=round(time.monotonic() - started, 4),
@@ -1927,6 +2029,8 @@ class AsyncEnvironmentObserver:
                     target_query=snapshot.target_query,
                 )
                 verdict = self._infer_verdict(event, None)
+                if verdict.status == "stale":
+                    continue
                 if verdict.status == "error":
                     with self._mid_act_cond:
                         if not self._closed:
