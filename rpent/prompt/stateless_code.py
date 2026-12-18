@@ -46,15 +46,16 @@ context (`observe` is host-managed, not a `robo.*` method).
 NAMESPACE_AND_ROBOT_API = """
 Each cell runs in a fresh, AST-restricted Python namespace with `robo`, `memo`,
 and `math` preloaded. Helper functions and local variables do not persist across
-cells; only `math` may be imported, and `nonlocal`/`global`/classes/file IO are
-disallowed (use mutable containers like lists/dicts for closure state if needed).
+cells (use mutable containers like lists or dicts for closure state instead of
+`nonlocal`).
 
-`memo` is a JSON-serializable `dict[str, Any]` (up to 64 KiB serialized) used to
-carry small structured values across turns. Updates to `memo` are committed
-atomically only when a cell finishes cleanly (or calls `robo.finish(...)`);
-uncaught exceptions, timeouts, crashes, or cancellation roll back any `memo`
-changes from that cell, while physical actions already performed are not rolled
-back. Always inspect the latest observation before recovering.
+`memo` is a finite JSON-serializable `dict[str, Any]` (`NaN`/`Inf` rejected,
+up to 64 KiB serialized) used to carry small structured values across turns.
+Updates to `memo` are committed atomically only when a cell finishes cleanly
+(or calls `robo.finish(...)`); uncaught exceptions, invalid `memo` values,
+timeouts, or cancellation roll back any `memo` changes from that cell, while
+physical actions already performed are not rolled back. Always inspect the
+latest observation before recovering.
 
 Call registered robot methods on `robo` using keyword arguments, following the
 exact signatures in the API reference (using `getattr(robo, name)` for method

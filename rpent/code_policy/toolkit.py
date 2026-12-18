@@ -29,7 +29,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from rpent.code_policy.runtime import (
-    _CLOSE_WAIT_TIMEOUT_S,
+    CLOSE_WAIT_TIMEOUT_S,
     TERMINATE_CELL,
     CellCallLimitError,
     CellCancelHandle,
@@ -142,6 +142,7 @@ class CodePolicyTools(Toolkit):
         self._cell_calls: list[dict[str, Any]] = []
         self._images: list[bytes] = []
         self._last_result: dict[str, Any] | None = None
+        self._pending_finish_result: dict[str, Any] | None = None
         self._finish_result: dict[str, Any] | None = None
         self._execution_uncertain: bool = False
         super().__init__(
@@ -191,10 +192,6 @@ class CodePolicyTools(Toolkit):
 
     def _underlying_tool(self, name: str) -> Tool | None:
         return self._toolkit.get_tool(name)
-
-    def has_underlying_tool(self, name: str) -> bool:
-        """Return whether the underlying robot toolkit registers ``name``."""
-        return self._underlying_tool(name) is not None
 
     def has_readonly_underlying_tool(self, name: str) -> bool:
         """Return whether ``name`` is registered on the robot toolkit as readonly."""
@@ -248,9 +245,7 @@ class CodePolicyTools(Toolkit):
         """Return the latched terminal finish verdict, if any."""
         with self._scheduler.condition:
             return (
-                dict(self._finish_result)
-                if self._finish_result is not None
-                else None
+                dict(self._finish_result) if self._finish_result is not None else None
             )
 
     @property
@@ -313,6 +308,9 @@ class CodePolicyTools(Toolkit):
             )
         return self._run_operator_tool(name, dict(arguments), count_tool_call=False)
 
+    def _on_cell_started(self) -> None:
+        """Hook invoked at the start of each Python cell."""
+
     def _on_cell_completed(
         self,
         code: str,
@@ -339,13 +337,16 @@ class CodePolicyTools(Toolkit):
             code: Python source. Prefer bounded loops with explicit feedback checks.
         """
         cell_before = self._runner.cell
+        self._on_cell_started()
         try:
             with self._scheduler.condition:
                 self._cell_epoch += 1
+                start_cancel_epoch = self._cancel_epoch
                 self._calls = 0
                 self._cell_calls = []
                 self._images = []
                 self._last_result = None
+                self._pending_finish_result = None
                 if not self._latch_finish:
                     self._finish_result = None
                 handle = CellCancelHandle()
@@ -366,26 +367,51 @@ class CodePolicyTools(Toolkit):
                     if self._timeout_draining:
                         self._scheduler.condition.wait_for(
                             lambda: not self._timeout_draining,
-                            timeout=_CLOSE_WAIT_TIMEOUT_S,
+                            timeout=CLOSE_WAIT_TIMEOUT_S,
                         )
                     internal_timeout_robot = self._internal_timeout_cancelled_robot
                     self._internal_timeout_cancelled_robot = False
                     can_auto_resume = (
                         internal_timeout_robot
-                        and not self._scheduler.paused
+                        and not self._drain_incomplete
+                        and not self._timeout_draining
                         and not self._scheduler.closed
                         and self._cancel_error is None
+                        and self._cancel_epoch == start_cancel_epoch
                     )
                 if can_auto_resume:
                     resumed = _run_bounded(
-                        self._toolkit.resume_calls, _CLOSE_WAIT_TIMEOUT_S
+                        self._toolkit.resume_calls, CLOSE_WAIT_TIMEOUT_S
                     )
+                    repause = False
                     with self._scheduler.condition:
-                        if resumed:
+                        if (
+                            resumed
+                            and not self._drain_incomplete
+                            and not self._timeout_draining
+                            and not self._scheduler.closed
+                            and self._cancel_error is None
+                            and self._cancel_epoch == start_cancel_epoch
+                        ):
+                            self._scheduler.paused = False
                             self._toolkit_drained = True
                         else:
                             self._toolkit_drained = False
-                            self._drain_incomplete = True
+                            if not resumed:
+                                self._drain_incomplete = True
+                            if resumed and self._cancel_epoch != start_cancel_epoch:
+                                repause = True
+                    if repause:
+                        try:
+                            _run_bounded(
+                                self._toolkit.cancel_active_and_wait,
+                                CLOSE_WAIT_TIMEOUT_S,
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Underlying toolkit cancel_active_and_wait() raised during auto-resume repause",
+                                exc_info=True,
+                            )
 
             if cell_result.memo_error:
                 logger.warning(
@@ -395,13 +421,18 @@ class CodePolicyTools(Toolkit):
                 )
 
             with self._scheduler.condition:
-                verdict = None if cell_result.interrupted else self._finish_result
-                if not self._latch_finish:
+                verdict = (
+                    None if cell_result.interrupted else self._pending_finish_result
+                )
+                self._pending_finish_result = None
+                if verdict is not None:
                     self._finish_result = verdict
-                if (
-                    cell_result.outcome in (CellOutcome.COMPLETED, CellOutcome.TERMINATED)
-                    and isinstance(cell_result.memo, dict)
-                ):
+                elif not self._latch_finish:
+                    self._finish_result = None
+                if cell_result.outcome in (
+                    CellOutcome.COMPLETED,
+                    CellOutcome.TERMINATED,
+                ) and isinstance(cell_result.memo, dict):
                     self._memo = deepcopy(cell_result.memo)
                 committed_memo = deepcopy(self._memo)
                 calls_snapshot = tuple(self._cell_calls)
@@ -500,6 +531,9 @@ class CodePolicyTools(Toolkit):
         with self._scheduler.condition:
             if self._scheduler.paused or self._scheduler.closed:
                 raise RuntimeError("Code-policy execution was cancelled")
+            call_handle = self._active_handle
+            if call_handle is not None and call_handle.cancelled:
+                raise RuntimeError("Code-policy execution was cancelled")
             if self._calls >= self._max_calls:
                 raise CodePolicyCallLimitError(
                     "Primitive call budget exhausted for this cell"
@@ -508,6 +542,7 @@ class CodePolicyTools(Toolkit):
                 self._images = []
             self._calls += 1
             call_index = self._calls
+            call_epoch = self._cell_epoch
         started = time.perf_counter()
         entry: dict[str, Any] = {
             "cell": self._runner.cell,
@@ -519,7 +554,10 @@ class CodePolicyTools(Toolkit):
             with self._scheduler.condition:
                 if self._scheduler.paused or self._scheduler.closed:
                     raise RuntimeError("Code-policy execution was cancelled")
-                call_epoch = self._cell_epoch
+                if call_handle is not None and call_handle.cancelled:
+                    raise RuntimeError("Code-policy execution was cancelled")
+                if call_epoch != self._cell_epoch:
+                    raise RuntimeError("Code-policy execution was cancelled")
                 self._in_flight_robot_call = True
                 self._in_flight_epoch = call_epoch
             try:
@@ -542,14 +580,20 @@ class CodePolicyTools(Toolkit):
                     images.append(image)
                     size += len(image)
             interrupted_call = bool(result.data.get("interrupted"))
+            stale_call = False
             with self._scheduler.condition:
-                self._last_result = result_dict
-                if images is not None:
-                    self._images = images
-                if verdict is not None:
-                    self._finish_result = verdict
-                handle = self._active_handle if interrupted_call else None
-                is_internal = self._internal_timeout_cancelled_robot
+                if call_epoch != self._cell_epoch:
+                    stale_call = True
+                else:
+                    self._last_result = result_dict
+                    if images is not None:
+                        self._images = images
+                    if verdict is not None:
+                        self._pending_finish_result = verdict
+                    handle = self._active_handle if interrupted_call else None
+                    is_internal = self._internal_timeout_cancelled_robot
+            if stale_call:
+                raise RuntimeError("Code-policy execution was cancelled")
             if interrupted_call:
                 if handle is not None:
                     handle.cancel("Python execution cancelled")
@@ -562,7 +606,8 @@ class CodePolicyTools(Toolkit):
         finally:
             entry["elapsed_s"] = time.perf_counter() - started
             with self._scheduler.condition:
-                self._cell_calls.append(entry)
+                if call_epoch == self._cell_epoch:
+                    self._cell_calls.append(entry)
             with (self._output_dir / "calls.jsonl").open("a", encoding="utf-8") as file:
                 file.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
 
@@ -646,24 +691,28 @@ class CodePolicyTools(Toolkit):
             if timeout_s is None:
                 self._scheduler.condition.wait_for(_ready)
                 return True
-            return self._scheduler.condition.wait_for(_ready, timeout=max(0.0, timeout_s))
+            return self._scheduler.condition.wait_for(
+                _ready, timeout=max(0.0, timeout_s)
+            )
 
     def _on_cell_timeout(self, handle: CellCancelHandle) -> None:
-        """Cancel the underlying robot toolkit only when a robot call is in flight for ``handle``."""
+        """Cancel queued cells and the underlying robot toolkit when a robot call is in flight."""
         with self._scheduler.condition:
             if self._active_handle is not handle or not self._in_flight_robot_call:
                 return
             self._internal_timeout_cancelled_robot = True
             self._toolkit_drained = False
             self._timeout_draining = True
+        self._scheduler.cancel()
         try:
             drained = _run_bounded(
-                self._toolkit.cancel_active_and_wait, _CLOSE_WAIT_TIMEOUT_S
+                self._toolkit.cancel_active_and_wait, CLOSE_WAIT_TIMEOUT_S
             )
         except Exception as exc:
             with self._scheduler.condition:
                 self._cancel_error = exc
                 self._toolkit_drained = False
+                self._drain_incomplete = True
                 self._execution_uncertain = True
                 self._timeout_draining = False
                 self._scheduler.condition.notify_all()
@@ -672,6 +721,7 @@ class CodePolicyTools(Toolkit):
                 self._toolkit_drained = drained
                 if not drained:
                     self._drain_incomplete = True
+                    self._execution_uncertain = True
                 self._timeout_draining = False
                 self._scheduler.condition.notify_all()
 
@@ -754,8 +804,13 @@ class CodePolicyTools(Toolkit):
                 self._toolkit_drained = True
                 return True
         if repause:
+            repause_timeout = (
+                remaining
+                if remaining is not None and remaining > 0
+                else CLOSE_WAIT_TIMEOUT_S
+            )
             try:
-                _run_bounded(self._toolkit.cancel_active_and_wait, 0.0)
+                _run_bounded(self._toolkit.cancel_active_and_wait, repause_timeout)
             except Exception:
                 logger.warning(
                     "Underlying toolkit cancel_active_and_wait() raised during repause",
@@ -765,7 +820,7 @@ class CodePolicyTools(Toolkit):
                 raise RuntimeError("Robot cancellation failed") from cancel_error
         return False
 
-    def close(self, timeout_s: float = _CLOSE_WAIT_TIMEOUT_S) -> None:
+    def close(self, timeout_s: float = CLOSE_WAIT_TIMEOUT_S) -> None:
         """Release code resources, leaving robot finalization to the run owner."""
         with self._scheduler.condition:
             self._cancel_epoch += 1

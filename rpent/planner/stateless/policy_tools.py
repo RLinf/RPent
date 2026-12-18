@@ -21,7 +21,12 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from rpent.code_policy.runtime import CellException, CellOutcome, CellResult
+from rpent.code_policy.runtime import (
+    CLOSE_WAIT_TIMEOUT_S,
+    CellException,
+    CellOutcome,
+    CellResult,
+)
 from rpent.code_policy.toolkit import OPERATOR_TOOLS, CodePolicyTools
 from rpent.planner.base import _wait_for_cleanup, cancel_and_wait
 from rpent.planner.context.types import (
@@ -53,8 +58,22 @@ _OUTCOME_TO_STOP_REASON: dict[CellOutcome, str] = {
 def _format_exception(exc: CellException | None) -> str | None:
     if exc is None:
         return None
-    header = f"{exc.type}: {exc.message}".strip() if exc.message else exc.type
-    return f"{header}\n{exc.traceback}" if exc.traceback else header
+    message = exc.message.strip()
+    tb = exc.traceback.strip()
+    header = f"{exc.type}: {message}" if message else exc.type
+    return f"{header}\n{tb}" if tb else header
+
+
+def drain_policy_tools_bounded(
+    policy_tools: CodePolicyTools, *, timeout_s: float = CLOSE_WAIT_TIMEOUT_S
+) -> None:
+    """Cancel active cells/calls with a bounded wait, marking incomplete drains."""
+    try:
+        if policy_tools.cancel_active_and_wait(timeout_s=timeout_s) is False:
+            policy_tools.mark_drain_incomplete()
+    except Exception:
+        policy_tools.mark_drain_incomplete()
+        raise
 
 
 class StatelessCodePolicyTools(CodePolicyTools):
@@ -105,6 +124,10 @@ class StatelessCodePolicyTools(CodePolicyTools):
             self._turn = self._turn + 1 if turn is None else turn
             self._cell_recorded = False
             self._last_cell_record = None
+
+    def _on_cell_started(self) -> None:
+        with self._scheduler.condition:
+            self._cell_recorded = False
 
     def _on_cell_completed(
         self,
@@ -190,12 +213,7 @@ async def _execute_python_cell_safely(
         drained = True
         try:
             try:
-
-                def _drain() -> None:
-                    if policy_tools.cancel_active_and_wait() is False:
-                        policy_tools.mark_drain_incomplete()
-
-                await cancel_and_wait(_drain)
+                await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
             except Exception as exc:
                 drained = False
                 logger.warning("Stateless policy tools drain failed: %s", exc)

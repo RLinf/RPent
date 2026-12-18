@@ -44,7 +44,7 @@ def test_stateless_policy_tools_excludes_observe_and_records_cells(
         assert "move" in robot_names and "finish" in robot_names
         assert tools.has_readonly_underlying_tool("observe") is True
 
-        # Normal cell execution records CellRecord and preserves namespace.
+        # Normal cell execution records CellRecord without leaking locals.
         tools.begin_turn(1)
         res1 = tools.execute_tool("python", {"code": "val = 7\nrobo.move(dx=0.5)"})
         assert not res1.is_error
@@ -146,7 +146,8 @@ def test_execute_python_cell_safely_drains_worker_on_cancel_and_hook_error() -> 
             self.drained = True
             return ToolResult(data={"ok": True})
 
-        def cancel_active_and_wait(self) -> None:
+        def cancel_active_and_wait(self, timeout_s: float | None = None) -> None:
+            del timeout_s
             self.cancel_called = True
             self.release.set()
             if self.fail_cancel:
@@ -170,7 +171,12 @@ def test_execute_python_cell_safely_drains_worker_on_cancel_and_hook_error() -> 
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        return tools.cancel_called, tools.drained, capture.finished, tools.drain_incomplete
+        return (
+            tools.cancel_called,
+            tools.drained,
+            capture.finished,
+            tools.drain_incomplete,
+        )
 
     assert asyncio.run(_run(fail_cancel=False)) == (True, True, True, False)
     assert asyncio.run(_run(fail_cancel=True)) == (True, True, True, True)

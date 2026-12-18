@@ -4,7 +4,7 @@
 Code as Policy 模式
 ===================
 
-**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；每个代码单元都在受 AST 白名单与运行时插桩约束的独立命名空间中执行，并预加载 ``robo``\ 、``math`` 与事务性 ``memo`` 字典（可 JSON 序列化，上限 64 KiB），用于跨单元传递小型结构化状态。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但无法保留 ``memo`` 状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码单元（cell），连续调用多个机器人工具并直接根据返回结果做判断或循环；每个代码单元在进程内受限命名空间中执行，并预加载 ``robo``\ 、``math`` 与事务性 ``memo`` 字典（支持有限 JSON 值，上限 64 KiB）。跨轮传递状态时须显式写入 ``memo``\ ：仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交，发生异常、超时或被取消时自动回滚。相比之下，默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但无法保留状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
@@ -14,14 +14,6 @@ Code as Policy 模式
 ``--policy-mode code``\ （无论搭配哪种 ``--context-strategy``\ ）均不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
 
 ``--context-strategy default`` 下工具返回的图像会随代码执行结果一并返回；``reconstructed_history`` 下仅附带最新观测图像。两种策略均可传入 ``--no-images`` 关闭图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
-
-.. _pyrua-sandbox:
-.. _code-as-policy-sandbox:
-
-执行沙箱说明
-------------
-
-Code as Policy 模式在进程内通过严格 AST 白名单校验与轻量插桩（限制步数、容器长度、整数位数、属性访问与导入）隔离执行代码，无需安装 ``nono`` 或依赖 Linux 内核沙箱，可在 Linux 与 macOS 上直接运行。代码单元仅支持 ``math`` 导入、内置基础类型及受限 ``sleep(seconds)``\ （最长 5 秒），无法访问宿主机文件系统、网络或第三方库。
 
 运行任务（以 LIBERO-PRO 为例）
 ------------------------------
@@ -64,12 +56,27 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 如需记录模型请求、回复与工具调用，可使用 ``--record-trajectory``\ 。
 
+.. _pyrua-sandbox:
+.. _code-as-policy-sandbox:
+
+执行边界与限制
+--------------
+
+Code as Policy 模式在进程内受限环境中执行代码，可在 Linux 与 macOS 上直接运行，无需配置外部沙箱。代码单元无法访问宿主机文件系统、网络或第三方库，仅允许导入 ``math`` 与调用受限 ``sleep(seconds)``\ （最长 5 秒）。
+
+.. dropdown:: 允许的 Python 子集与资源上限
+
+   - **预加载对象**：``robo``\ 、``memo``\ 、``math`` 与 ``sleep``\ 。
+   - **禁用语法与特性**：禁止 ``_`` 开头标识符与属性（仅允许单独的 ``_`` 作为丢弃目标）、``finally:``\ 、裸 ``except:``\ 、``global``\ 、``nonlocal``\ 、``class``\ 、装饰器、``set``\ 、``del``\ 、位运算/移位以及 ``str.format()``\ （请改用 f-string）。
+   - **资源上限**：每个代码单元受墙钟超时、机器人工具调用次数、执行步数、调用深度、序列长度与整数位宽上限约束。
+   - **状态回滚**：``memo`` 仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交；若发生未捕获异常、非法 ``memo`` 值（如 ``NaN``/``Inf``）、超时或取消则回滚本次修改，已执行的机器人动作不会回滚。
+
 .. _code-as-policy-stateless:
 
 重建历史上下文策略
 ------------------
 
-在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache，同时每个代码单元在受 AST 白名单约束的独立命名空间中执行并通过事务性 ``memo`` 跨轮传递状态。
+在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache；同时每个代码单元仍在进程内受限命名空间中独立执行，并通过事务性 ``memo`` 跨轮传递状态。
 
 与默认的规划器自管理对话循环（``--context-strategy default``）相比，``reconstructed_history`` 的主要差异如下：
 
@@ -142,7 +149,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 - **仿真环境：** :doc:`标准 LIBERO <../simulators/libero>`\ 、:doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。其中 LIBERO 仅标准版支持 ``--no-am``\ （可显式指定 ``--libero-type standard``\ ，或省略该参数并配合标准套件自动识别；``pro`` 和 ``plus`` 会报错）。
 - **真实机器人：** :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 在 ``--no-am`` 下启动不报错，但实际完成任务仍需依赖动作模型。
 
-下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文为 LIBERO-PRO 安装了 ``robot-libero``\ ，直接沿用该环境即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步安装 ``robot-libero``\ ，再完成 :ref:`沙箱 <code-as-policy-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
+下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文为 LIBERO-PRO 安装了 ``robot-libero``\ ，直接沿用该环境即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步安装 ``robot-libero``\ ，再完成 :ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
 
 下载标准 LIBERO 仿真资源后，运行 Object 套件的任务 0（seed 0）：
 
@@ -165,22 +172,22 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 常见问题排查如下：
 
-- **代码被 ``CellPolicyError`` 或 ``CellResourceError`` 拦截。** 代码单元仅允许导入 ``math``\ 、使用基础内置类型及调用 ``robo.*``\ （禁止文件/网络访问、自定义类、``finally`` 与 ``_`` 私有属性），并受步数、容器长度与整数位数上限约束。
+- **代码因策略或资源限制被拦截。** 代码单元仅允许导入 ``math``\ 、使用基础内置类型及调用 ``robo.*``\ （禁止文件/网络访问、自定义类、``finally`` 与 ``_`` 私有属性），并受步数、容器长度与整数位数上限约束，详见 :ref:`code-as-policy-sandbox`\ 。
 - **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``default`` 代码模式下每个 Python 代码单元默认限时 120 秒、最多调用 100 次机器人工具，``--context-strategy reconstructed_history`` 下默认限时 600 秒、最多调用 32 次机器人工具（均包含工具调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
 - **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
 - **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``reconstructed_history`` 策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
 
-``import``、辅助函数与局部变量不会跨代码单元保留；需要跨轮传递的小型结构化数据应写入 ``memo``\ （可 JSON 序列化，上限 64 KiB），且仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交。若代码单元发生未捕获异常、超时、崩溃或被取消，RPent 会等待正在执行中的机器人工具调用返回并回滚该单元对 ``memo`` 的修改（已执行的机器人动作不会回滚）；继续操作前请先检查机器人当前状态。
+上述任意异常、超时或取消均会回滚该单元对 ``memo`` 的修改，但已执行的机器人动作不会回滚；继续操作前请先检查机器人当前状态。
 
 .. warning::
 
-   终止 Python 进程无法立即停住实体机器人。遇紧急情况需要马上停止运动时，请按下硬件急停。
+   停止代码执行无法立即停住实体机器人。遇紧急情况需要马上停止运动时，请按下硬件急停。
 
 LIBERO-PRO 评测结果
 -------------------
 
-Code as Policy 模式（``--policy-mode code``）在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%），更多对比见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
+Code as Policy 模式（``--policy-mode code``）在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%；基于旧版持久化进程运行时含 NumPy 与完整标准库测得），更多对比见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
 
 .. dropdown:: 评测协议与各套件明细
 

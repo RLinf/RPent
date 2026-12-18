@@ -54,8 +54,10 @@ def _isolate_system_codex_configs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def unsandboxed_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """Initialize output dir for cross-platform CPU tests."""
-    del monkeypatch
+    """Initialize output dir and logging directory for cross-platform CPU tests."""
+    from rpent.utils import logging as logging_module
+
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
     init_output_dir(tmp_path)
     return tmp_path
 

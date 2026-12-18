@@ -149,10 +149,7 @@ def test_one_shot_isolation_does_not_persist_locals_or_functions(
     provider, robot = policy
     failed = _run(
         provider,
-        "x = 41\n"
-        "def helper():\n"
-        "    return x\n"
-        "raise ValueError('retry')",
+        "x = 41\ndef helper():\n    return x\nraise ValueError('retry')",
     )
     assert failed["exception"]["type"] == "ValueError"
 
@@ -329,7 +326,7 @@ def test_timeout_discards_already_queued_cells(policy):
         finally:
             robot.release.set()
         assert running.result(timeout=3)["timed_out"]
-        assert waiting.result(timeout=3)["outcome"] == "completed"
+        assert waiting.result(timeout=3)["code"] == "tool_cancelled"
     assert _run(provider, "print(stale)")["exception"]["type"] == "NameError"
 
 
@@ -638,6 +635,8 @@ def test_close_unreaped_and_close_error_still_restore_underlying_toolkit(
     robot_timeout.resume_calls = _track_resume
     provider_timeout = CodePolicyTools(robot_timeout, output_dir=tmp_path / "t")
     try:
+        robot_timeout.cancel_active_and_wait()
+        assert robot_timeout._scheduler.paused
 
         def _timeout_cancel(timeout_s=None):
             seen_timeouts.append(timeout_s)
@@ -658,11 +657,13 @@ def test_close_unreaped_and_close_error_still_restore_underlying_toolkit(
 
     def _track_err_resume(timeout_s=None):
         err_resume_waits.append(timeout_s)
-        return orig_err_resume(timeout_s=timeout_s)
+        return orig_err_resume()
 
     robot_err.resume_calls = _track_err_resume
     provider_err = CodePolicyTools(robot_err, output_dir=tmp_path / "e")
     try:
+        robot_err.cancel_active_and_wait()
+        assert robot_err._scheduler.paused
         provider_err.cancel_active_and_wait = lambda timeout_s=None: (
             _ for _ in ()
         ).throw(RuntimeError("cancel boom"))
@@ -763,14 +764,10 @@ def test_cancel_active_and_wait_redrains_toolkit_after_timeout(
     finally:
         robot.release.set()
         provider.close()
-
-
-def test_cell_output_thread_safety():
+        robot.close()
     output = CellOutput()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        log_futs = [
-            pool.submit(output.write, f"line-{idx}\n") for idx in range(20)
-        ]
+        log_futs = [pool.submit(output.write, f"line-{idx}\n") for idx in range(20)]
         for fut in log_futs:
             fut.result(timeout=3.0)
 

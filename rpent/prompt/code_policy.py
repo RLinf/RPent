@@ -25,27 +25,45 @@ from rpent.prompt.utils import PromptNode
 from rpent.tools.base import Tool
 from rpent.utils.templates import substitute
 
+SANDBOX_CONSTRAINTS = """
+Allowed Python subset: `robo`, `memo`, `math`, and bounded `sleep(seconds)`
+(0 to 5s) are preloaded, and only `math` may be imported. Helper functions,
+lambdas, list/dict/generator comprehensions, standard primitive/container
+operations, and `try/except` with explicit exception classes (`Exception`,
+`ValueError`, `TypeError`, `KeyError`, `IndexError`, `ZeroDivisionError`,
+`RuntimeError`, `AssertionError`, `LookupError`, `ArithmeticError`) are allowed.
+
+Disallowed syntax and features: `_`-prefixed identifiers or attributes (bare `_`
+is allowed as a throwaway target), `finally:`, bare `except:`, `global`,
+`nonlocal`, `class`, decorators, `set`, `del`, bitwise/shift ops, `str.format()`
+(use f-strings instead), file IO, network access, and external libraries. Keep
+`memo` values finite JSON (`NaN`/`Inf` are rejected; up to 64 KiB serialized).
+Each cell enforces step, call-depth, sequence-length, and integer-bit caps, and
+exhausting `max_act_calls` terminates the cell immediately.
+""".strip()
+
 CONTROL = """
 Use `python(code)` to run each cell in a fresh, AST-restricted Python namespace
 with `robo`, `memo`, and `math` preloaded. Call the registered tools on `robo`
 with keyword arguments, using the syntax shown in the API reference (which uses
 `getattr` for names that need quoting). Functions and local variables do not
-persist across cells—`math` is preloaded (and `import math` is allowed), while
-arbitrary module imports, classes, file IO, and network access are disallowed.
+persist across cells.
 
 Store small structured values you want to carry across cells in `memo`, a
-preloaded JSON-serializable `dict[str, Any]` (up to 64 KiB serialized). Updates
-to `memo` are committed atomically only when a cell finishes cleanly (or calls
-`robo.finish(...)`); uncaught exceptions, timeouts, or cancellation roll back
-any `memo` changes from that cell.
+preloaded finite JSON-serializable `dict[str, Any]` (up to 64 KiB serialized).
+Updates to `memo` are committed atomically only when a cell finishes cleanly
+(or calls `robo.finish(...)`); uncaught exceptions, invalid `memo` values,
+timeouts, or cancellation fail the cell and roll back any `memo` changes from
+that cell.
 
 Calls return the original dictionaries, including error fields and observation
 envelopes. A state-changing result may contain both the observation and the action
 result (for example under `log.result`); inspect its actual fields. Use `print(...)`
 to include values in the feedback; bare expressions produce no output. Feedback
-contains stdout, stderr, any exception and the last tool result. The latest returned
-tool images are attached when images are enabled. A later state-changing call
-replaces earlier images. A completed call is not proof of physical success.
+contains `stdout`, `stderr`, any exception, `memo`, and `last_tool_result`. The
+latest returned tool images are attached when images are enabled. A later
+state-changing call replaces earlier images. A completed call is not proof of
+physical success.
 
 Write short cells when you need to look before deciding, and bounded loops when
 you can decide from numeric feedback. Check results after each action. Stop the
@@ -68,19 +86,16 @@ required verdict before finish. Never infer operator approval from code executio
 succeeding.
 """
 
-EXECUTION_LIMITS = """
-Each `python(code)` cell runs in an AST-whitelisted, instrumented Python
-namespace with standard primitive/container types, `math`, and a bounded
-`sleep(seconds)` (up to 5s). Call robot services through `robo`; cells have no
-access to the filesystem, host network, or external libraries. Each cell has a
-wall-clock limit, a tool-call budget (exhaustion terminates the cell), and step,
-sequence-length, and integer-bit limits.
+EXECUTION_LIMITS = (
+    SANDBOX_CONSTRAINTS
+    + """
 
 Uncaught exceptions, timeouts, or cancellation roll back any `memo` updates
 from that cell, while physical actions already performed are not rolled back.
 Inspect the current state before recovering; never automatically replay an
 interrupted cell.
 """
+)
 
 
 def system_prompt() -> dict[str, PromptNode]:

@@ -44,7 +44,8 @@ from rpent.code_policy.executor import (
 from rpent.code_policy.executor import CellPolicyError as CellPolicyError
 from rpent.code_policy.executor import CellResourceError as CellResourceError
 
-_CLOSE_WAIT_TIMEOUT_S = 5.0
+CLOSE_WAIT_TIMEOUT_S = 5.0
+_CLOSE_WAIT_TIMEOUT_S = CLOSE_WAIT_TIMEOUT_S
 
 TERMINATE_CELL: Any = object()
 
@@ -123,7 +124,9 @@ class CellResult:
             "outcome": self.outcome.value,
             "stdout": self.stdout,
             "stderr": self.stderr,
-            "exception": self.exception.to_dict() if self.exception is not None else None,
+            "exception": self.exception.to_dict()
+            if self.exception is not None
+            else None,
             "memo": self.memo,
             "interrupted": self.interrupted,
             "timed_out": self.timed_out,
@@ -145,6 +148,15 @@ class CellCancelHandle:
         self._cancelled = False
         self._reason: CancelReason | None = None
         self._message: str | None = None
+        self._callbacks: list[Callable[[], None]] = []
+
+    def on_cancel(self, callback: Callable[[], None]) -> None:
+        """Register a callback invoked once upon cancellation (or immediately if cancelled)."""
+        with self._lock:
+            if not self._cancelled:
+                self._callbacks.append(callback)
+                return
+        callback()
 
     def cancel(
         self,
@@ -160,7 +172,11 @@ class CellCancelHandle:
             self._reason = reason
             self._message = message
             self._event.set()
-            return True
+            callbacks = list(self._callbacks)
+            self._callbacks.clear()
+        for callback in callbacks:
+            callback()
+        return True
 
     def wait(self, timeout_s: float) -> bool:
         """Wait up to ``timeout_s`` seconds; return True if cancelled."""
@@ -261,8 +277,7 @@ class CellRunner:
             )
 
         output = CellOutput()
-        done_event = threading.Event()
-        state_lock = threading.Lock()
+        cond = threading.Condition()
         finished = False
 
         cell_state: dict[str, Any] = {
@@ -285,63 +300,70 @@ class CellRunner:
                 raise _CellCallLimit(str(exc)) from None
             except Exception as exc:
                 raise RuntimeError(f"{type(exc).__name__}: {exc}") from None
-            if handle.cancelled:
-                raise _CellAborted()
             if raw is TERMINATE_CELL:
                 raise _CellTerminated()
+            if handle.cancelled:
+                raise _CellAborted()
             return json.loads(json.dumps(raw, default=str))
 
         def _run() -> None:
-            memo_in = deepcopy(dict(memo or {}))
-            namespace = build_execution_namespace(
-                tools=self._tools,
-                invoke=_invoke,
-                memo=memo_in,
-                output=output,
-                is_cancelled=lambda: handle.cancelled,
-                wait_cancel=handle.wait,
-            )
+            nonlocal finished
             try:
-                compiled = compile_cell(code, filename)
-                exec(compiled, namespace)
-            except _CellTerminated:
-                cell_state["terminated"] = True
-            except _CellAborted:
-                pass
-            except _CellCallLimit as exc:
-                cell_state["call_limit_hit"] = True
-                cell_state["exception"] = CellException(
-                    type="CellCallLimitError",
-                    message=str(exc)[:8000],
-                    traceback=traceback.format_exc(limit=12)[-16000:],
+                memo_in = deepcopy(dict(memo or {}))
+                namespace = build_execution_namespace(
+                    tools=self._tools,
+                    invoke=_invoke,
+                    memo=memo_in,
+                    output=output,
+                    is_cancelled=lambda: handle.cancelled,
+                    wait_cancel=handle.wait,
                 )
-            except BaseException as exc:
-                cell_state["exception"] = CellException(
-                    type=type(exc).__name__,
-                    message=str(exc)[:8000],
-                    traceback=traceback.format_exc(limit=12)[-16000:],
-                )
-
-            if cell_state["exception"] is None and not handle.cancelled:
                 try:
-                    cell_state["memo"] = validate_memo(namespace.get("memo"))
-                except (TypeError, ValueError) as exc:
-                    if cell_state["terminated"]:
-                        cell_state["memo_error"] = f"{type(exc).__name__}: {exc}"
-                    else:
-                        cell_state["exception"] = CellException(
-                            type=type(exc).__name__,
-                            message=str(exc)[:8000],
-                            traceback="",
-                        )
+                    compiled = compile_cell(code, filename)
+                    exec(compiled, namespace)
+                except _CellTerminated:
+                    cell_state["terminated"] = True
+                except _CellAborted:
+                    pass
+                except _CellCallLimit as exc:
+                    cell_state["call_limit_hit"] = True
+                    cell_state["exception"] = CellException(
+                        type="CellCallLimitError",
+                        message=str(exc)[:8000],
+                        traceback=traceback.format_exc(limit=12)[-16000:],
+                    )
+                except BaseException as exc:
+                    cell_state["exception"] = CellException(
+                        type=type(exc).__name__,
+                        message=str(exc)[:8000],
+                        traceback=traceback.format_exc(limit=12)[-16000:],
+                    )
 
-            with state_lock:
-                nonlocal finished
-                finished = True
-                done_event.set()
+                if cell_state["exception"] is None and not handle.cancelled:
+                    try:
+                        cell_state["memo"] = validate_memo(namespace.get("memo"))
+                    except (TypeError, ValueError) as exc:
+                        if cell_state["terminated"] and not cancelled:
+                            cell_state["memo_error"] = f"{type(exc).__name__}: {exc}"
+                        else:
+                            cell_state["exception"] = CellException(
+                                type=type(exc).__name__,
+                                message=str(exc)[:8000],
+                                traceback="",
+                            )
+            finally:
+                with cond:
+                    finished = True
+                    cond.notify_all()
+
+        def _wake_on_cancel() -> None:
+            with cond:
+                cond.notify_all()
+
+        handle.on_cancel(_wake_on_cancel)
 
         def _handle_timeout() -> None:
-            with state_lock:
+            with cond:
                 if finished:
                     return
             if (
@@ -360,14 +382,29 @@ class CellRunner:
         timer.start()
         worker.start()
         try:
-            if not done_event.wait(timeout=timeout_s + _CLOSE_WAIT_TIMEOUT_S):
+            deadline = started + timeout_s + CLOSE_WAIT_TIMEOUT_S
+            cancel_deadline: float | None = None
+            with cond:
+                while not finished:
+                    if handle.cancelled and cancel_deadline is None:
+                        cancel_deadline = time.monotonic() + CLOSE_WAIT_TIMEOUT_S
+                    target = (
+                        min(deadline, cancel_deadline)
+                        if cancel_deadline is not None
+                        else deadline
+                    )
+                    remaining = target - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    cond.wait(timeout=remaining)
+            if not finished:
                 handle.cancel(
                     f"Python cell exceeded {timeout_s:g} seconds",
                     reason=CancelReason.TIMEOUT,
                 )
         finally:
             timer.cancel()
-            timer.join(timeout=_CLOSE_WAIT_TIMEOUT_S)
+            timer.join(timeout=CLOSE_WAIT_TIMEOUT_S)
 
         elapsed_s = time.monotonic() - started
         stdout = output.getvalue()

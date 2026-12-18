@@ -228,8 +228,9 @@ Open ``http://127.0.0.1:8000`` in your local browser. Keep the SSH connection an
 Run Code as Policy with Remote Services
 ---------------------------------------
 
-Code as Policy runs AST-sandboxed Python cells on the RPent host (see
-:ref:`code-as-policy-sandbox`). Add ``--policy-mode code`` (and optionally ``--context-strategy reconstructed_history``
+Code as Policy runs restricted Python cells in-process on the RPent host, so
+no external sandbox setup is required (see :ref:`code-as-policy-sandbox`). Add
+``--policy-mode code`` (and optionally ``--context-strategy reconstructed_history``
 with ``api`` or ``codex``; see :ref:`code-as-policy-stateless`) to the client command in
 :ref:`remote-connect-rpent` or to the Dashboard launch command above.
 

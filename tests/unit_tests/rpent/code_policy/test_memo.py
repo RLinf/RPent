@@ -321,7 +321,9 @@ def test_internal_timeout_auto_resumes_parameterless_toolkit(
         assert timed_out.data["timed_out"] is True
         assert timed_out.data["interrupted"] is True
 
-        next_cell = provider.execute_tool("python", {"code": "print(robo.ping()['pong'])"})
+        next_cell = provider.execute_tool(
+            "python", {"code": "print(robo.ping()['pong'])"}
+        )
         assert next_cell.data["outcome"] == CellOutcome.COMPLETED.value
         assert next_cell.data["stdout"] == "True\n"
     finally:
@@ -339,7 +341,7 @@ def test_terminate_frame_cannot_be_caught_and_invalid_memo_is_recorded(
             "python",
             {
                 "code": (
-                    "memo['bad'] = {1, 2}\n"
+                    "memo['bad'] = lambda: 1\n"
                     "try:\n"
                     "    robo.finish(status='success', summary='done')\n"
                     "except Exception:\n"
@@ -363,7 +365,9 @@ def test_terminate_frame_cannot_be_caught_and_invalid_memo_is_recorded(
 
 
 def test_cell_runner_outcome_classification(tmp_path: Path) -> None:
-    runner = CellRunner(tools=["ping"], dispatch=lambda *_: {"ok": True}, workspace=tmp_path)
+    runner = CellRunner(
+        tools=["ping"], dispatch=lambda *_: {"ok": True}, workspace=tmp_path
+    )
 
     # Cancelled externally
     handle = CellCancelHandle()

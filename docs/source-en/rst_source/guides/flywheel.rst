@@ -253,10 +253,11 @@ Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
    3. If still above the threshold, drop whole turns starting with the oldest,
       retaining at least the most recent prior turn.
 
-   In Code as Policy mode, Python variables, functions, and imports persist
-   across turns. Step 3 can remove definitions or imports that later code uses.
-   To find samples that lost whole turns, filter ``samples.jsonl`` for records
-   where ``metadata.dropped_turns`` is ``true``.
+   In Code as Policy mode, each cell runs standalone without preserving local
+   variables across turns, so later cells rely on ``memo`` and prior turn
+   summaries. Step 3 can still remove earlier turn context that later code
+   references. To find samples that lost whole turns, filter ``samples.jsonl``
+   for records where ``metadata.dropped_turns`` is ``true``.
 
    The exporter also keeps the system prompt and task instruction intact.
    It writes the sample even if the estimated input still exceeds the

@@ -27,6 +27,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from rpent.code_policy.runtime import CLOSE_WAIT_TIMEOUT_S
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import (
     DashboardEventSink,
@@ -80,6 +81,7 @@ from rpent.planner.stateless.observation import collect_observation
 from rpent.planner.stateless.policy_tools import (
     StatelessCodePolicyTools,
     _execute_python_cell_safely,
+    drain_policy_tools_bounded,
     summarize_cell_tool_result,
 )
 from rpent.planner.stateless.retry import (
@@ -292,13 +294,14 @@ class StatelessPlanner(Planner):
         except (asyncio.TimeoutError, TimeoutError):
             drain_cancelled = False
             try:
-                await cancel_and_wait(policy_tools.cancel_active_and_wait)
+                await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
             except asyncio.CancelledError:
                 drain_cancelled = True
                 if state.stop_event.is_set():
                     uncancel_current_task()
             except Exception as exc:
                 logger.warning("Observation timeout drain failed: %s", exc)
+                policy_tools.mark_drain_incomplete()
                 state.cleanup_complete = False
             finally:
                 try:
@@ -322,9 +325,10 @@ class StatelessPlanner(Planner):
             return None
         except asyncio.CancelledError:
             try:
-                await cancel_and_wait(policy_tools.cancel_active_and_wait)
+                await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
             except Exception as exc:
                 logger.warning("Observation cancellation drain failed: %s", exc)
+                policy_tools.mark_drain_incomplete()
                 state.cleanup_complete = False
             finally:
                 with contextlib.suppress(BaseException):
@@ -633,7 +637,7 @@ class StatelessPlanner(Planner):
             return
         if policy_tools.finish_result is not None:
             self._halt(state, "finish", finish_result=policy_tools.finish_result)
-        elif policy_tools.execution_uncertain:
+        elif policy_tools.execution_uncertain or policy_tools.drain_incomplete:
             detail = (
                 record.error if record is not None and record.error else None
             ) or "robot execution state became uncertain"
@@ -733,21 +737,23 @@ class StatelessPlanner(Planner):
         cleanup_external_cancel = False
         state.gate.abort_accepted_capture()
 
-        def _drain_policy_tools() -> None:
-            if policy_tools.cancel_active_and_wait() is False:
+        if policy_tools.drain_incomplete:
+            logger.warning(
+                "Skipping policy tools drain in cleanup because drain_incomplete is already set"
+            )
+        else:
+            try:
+                await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
+            except asyncio.CancelledError:
+                if state.stop_event.is_set():
+                    uncancel_current_task()
+                else:
+                    cleanup_external_cancel = True
+            except Exception as exc:
+                logger.warning("Stateless policy tools drain failed: %s", exc)
                 policy_tools.mark_drain_incomplete()
-
-        try:
-            await cancel_and_wait(_drain_policy_tools)
-        except asyncio.CancelledError:
-            if state.stop_event.is_set():
-                uncancel_current_task()
-            else:
-                cleanup_external_cancel = True
-        except Exception as exc:
-            logger.warning("Stateless policy tools drain failed: %s", exc)
-            state.cleanup_complete = False
-            cleanup_error = f"{type(exc).__name__}: {exc}"
+                state.cleanup_complete = False
+                cleanup_error = f"{type(exc).__name__}: {exc}"
 
         if policy_tools.last_cell_record is not None and not any(
             existing is policy_tools.last_cell_record
@@ -874,7 +880,15 @@ class StatelessPlanner(Planner):
                         self._halt(state, "wall_budget_exhausted", detail=wall_detail)
                         break
 
-                    await asyncio.to_thread(policy_tools.resume_calls)
+                    if policy_tools.drain_incomplete or not await asyncio.to_thread(
+                        policy_tools.resume_calls, CLOSE_WAIT_TIMEOUT_S
+                    ):
+                        self._halt(
+                            state,
+                            "execution_state_unknown",
+                            detail="robot toolkit failed to drain or resume",
+                        )
+                        break
                     if state.stop_event.is_set() or cancellation.requested:
                         self._halt(state, "cancelled", detail="cancelled")
                         break

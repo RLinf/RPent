@@ -6,10 +6,12 @@ Code as Policy
 
 Add ``--policy-mode code`` to enable Code as Policy mode
 so the planner can submit a Python cell that calls multiple robot tools,
-inspects each result, and branches or loops before returning. Each cell runs in
-an AST-whitelisted, instrumented Python namespace with ``robo``, ``math``, and a
-transactional JSON-serializable ``memo`` dictionary (up to 64 KiB) preloaded for
-carrying small structured values across cells. In contrast, the default ``tools`` mode
+inspects each result, and branches or loops before returning. Each cell runs
+in-process in a restricted Python namespace with ``robo``, ``math``, and a
+transactional ``memo`` dictionary (finite JSON values, up to 64 KiB) preloaded.
+Write values to ``memo`` explicitly to carry state across cells; ``memo``
+commits atomically when a cell completes or calls ``robo.finish(...)`` and
+rolls back on errors, timeouts, or cancellation. In contrast, the default ``tools`` mode
 can issue multiple calls in one turn, but cannot keep ``memo`` state or branch
 on one call's result before issuing the next. For a related code-as-policy
 approach, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
@@ -32,19 +34,6 @@ Under ``--context-strategy default``, tool images are returned in cell replies;
 under ``reconstructed_history``, only the latest observation images are
 attached. Pass ``--no-images`` to omit images in either strategy. See the
 :doc:`CLI reference <cli>` for all options.
-
-.. _pyrua-sandbox:
-.. _code-as-policy-sandbox:
-
-Execution Sandbox
------------------
-
-Code as Policy mode validates every submitted cell against a strict AST
-whitelist and instruments loops, calls, arithmetic, and attribute access
-in-process. No external sandbox binary (such as ``nono``) or Linux-only kernel
-setup is required; cells run identically on Linux and macOS with no access to
-the filesystem, host network, or arbitrary modules (only ``math`` may be
-imported, and bounded ``sleep(seconds)`` up to 5s is built in).
 
 Run a Task (LIBERO-PRO Example)
 -------------------------------
@@ -96,6 +85,31 @@ The ``code_policy/`` directory contains the Python execution records.
 
 Use ``--record-trajectory`` to record model requests, replies, and tool calls.
 
+.. _pyrua-sandbox:
+.. _code-as-policy-sandbox:
+
+Execution Limits and Sandbox Rules
+----------------------------------
+
+Code as Policy runs each cell in-process on Linux and macOS with no external
+sandbox setup. Cells have no access to the filesystem, host network, or
+external libraries; only ``math`` imports and bounded ``sleep(seconds)`` (up to
+5s) are permitted.
+
+.. dropdown:: Allowed Python subset and resource limits
+
+   - **Preloaded names**: ``robo``, ``memo``, ``math``, and ``sleep``.
+   - **Disallowed syntax**: ``_``-prefixed identifiers or attributes (bare ``_``
+     is allowed as a throwaway target), ``finally:``, bare ``except:``,
+     ``global``, ``nonlocal``, ``class``, decorators, ``set``, ``del``,
+     bitwise/shift operators, and ``str.format()`` (use f-strings instead).
+   - **Resource caps**: Each cell enforces wall-clock timeout, primitive call
+     budget, execution step, call depth, sequence length, and integer bit limits.
+   - **State rollback**: ``memo`` commits atomically on clean completion or
+     ``robo.finish(...)`` and rolls back on uncaught errors, invalid ``memo``
+     values (such as ``NaN``/``Inf``), timeouts, or cancellation; completed
+     robot actions remain in effect.
+
 .. _code-as-policy-stateless:
 
 Reconstructed History Context Strategy
@@ -105,7 +119,7 @@ Use ``--policy-mode code --context-strategy reconstructed_history`` for
 long-horizon tasks where raw tool logs and historical images bloat the
 conversation context. On every turn, RPent rebuilds a deterministic prompt from
 structured execution history so the prompt prefix stays stable for KV-cache
-reuse, while each Python cell runs in an AST-restricted in-process namespace with
+reuse, while each Python cell runs in a restricted in-process namespace with
 transactional ``memo`` state persisted across turns.
 
 How ``reconstructed_history`` differs from the default planner-managed loop
@@ -221,8 +235,8 @@ backend's guide for environment, perception, operator, and safety setup:
 The walkthrough below uses standard LIBERO as an example. If you already
 installed ``robot-libero`` for LIBERO-PRO above, reuse that environment. For a
 fresh setup, install ``robot-libero`` in step 1 of
-:doc:`../get_started/quickstart` and configure the :ref:`sandbox <code-as-policy-sandbox>`,
-:ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`.
+:doc:`../get_started/quickstart` and configure
+:ref:`SAM3 <libero-sam3>` and :ref:`Codex <planner-codex>`.
 
 Download the standard LIBERO assets, then run Object task 0 with seed 0:
 
@@ -244,10 +258,11 @@ The planner calls ``view_env_state`` when it needs an image after a move.
 Troubleshoot a Run
 ------------------
 
-- **A cell is rejected with ``CellPolicyError`` or ``CellResourceError``.**
+- **A cell is rejected for policy or resource limits.**
   Cells only permit ``math`` imports, standard primitives/containers, and
   ``robo.*`` calls (no filesystem, network, classes, ``finally``, or private
-  ``_`` attributes), and enforce step, sequence-length, and integer-bit caps.
+  ``_`` attributes), and enforce step, sequence-length, and integer-bit caps
+  (see :ref:`code-as-policy-sandbox`).
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``
   and ``code_policy/calls.jsonl``. The
   defaults are 120 seconds and 100 robot calls per cell in ``default`` code mode,
@@ -273,12 +288,9 @@ Troubleshoot a Run
   consecutive plain-text replies without a tool call end with
   ``no_code_budget``.
 
-Imports, helper functions, and local variables do not persist across cells.
-Instead, small structured values stored in ``memo`` (JSON-serializable, up to
-64 KiB) commit atomically only when a cell finishes cleanly (or calls
-``robo.finish(...)``). Uncaught exceptions, timeouts, crashes, or cancellation
-roll back that cell's ``memo`` updates, while completed robot actions remain in
-effect; check the robot state before continuing.
+Uncaught exceptions, timeouts, or cancellation roll back that cell's ``memo``
+updates, while completed robot actions remain in effect; check the robot state
+before continuing.
 
 .. warning::
 
@@ -288,7 +300,7 @@ effect; check the robot state before continuing.
 LIBERO-PRO Evaluation
 ---------------------
 
-With Code as Policy (``--policy-mode code``), LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). See
+With Code as Policy (``--policy-mode code``), LIBERO-PRO recorded 668 successes in 800 episodes (83.50%; measured under the prior persistent-process runtime with NumPy and standard library access). See
 :doc:`Performance <../leaderboard/performance>` and
 :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 

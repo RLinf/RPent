@@ -20,6 +20,7 @@ import ast
 import json
 import math
 import re
+import reprlib
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -39,6 +40,14 @@ MAX_MEMO_BYTES = 64 * 1024
 
 _SAFE_FORMAT_SPEC_RE = re.compile(r"^[<>=^]?([0-9]{0,2})(?:\.[0-9]{1,2})?[fdeEgGs%]?$")
 
+_BOUNDED_REPR = reprlib.Repr()
+_BOUNDED_REPR.maxlevel = 8
+_BOUNDED_REPR.maxtuple = 256
+_BOUNDED_REPR.maxlist = 256
+_BOUNDED_REPR.maxdict = 256
+_BOUNDED_REPR.maxstring = 4096
+_BOUNDED_REPR.maxother = 4096
+
 SAFE_EXCEPTION_TYPES: dict[str, type[Exception]] = {
     "Exception": Exception,
     "ValueError": ValueError,
@@ -56,59 +65,38 @@ SAFE_EXCEPTION_NAMES = frozenset(SAFE_EXCEPTION_TYPES)
 SAFE_MATH_ATTRS = frozenset(
     {
         "acos",
-        "acosh",
         "asin",
-        "asinh",
         "atan",
         "atan2",
-        "atanh",
         "ceil",
-        "copysign",
         "cos",
-        "cosh",
         "degrees",
         "dist",
         "e",
-        "erf",
-        "erfc",
         "exp",
-        "expm1",
         "fabs",
         "floor",
-        "fmod",
-        "frexp",
-        "fsum",
         "hypot",
         "inf",
         "isclose",
         "isfinite",
         "isinf",
         "isnan",
-        "lcm",
-        "ldexp",
         "log",
         "log10",
-        "log1p",
         "log2",
-        "modf",
         "nan",
         "pi",
-        "pow",
         "radians",
-        "remainder",
         "sin",
-        "sinh",
         "sqrt",
         "tan",
-        "tanh",
-        "tau",
         "trunc",
-        "gcd",
     }
 )
-_FORBIDDEN_MATH_ATTRS = frozenset({"factorial", "comb", "perm", "prod"})
+_FORBIDDEN_MATH_ATTRS = frozenset({"factorial", "comb", "perm", "prod", "lcm"})
 
-_SAFE_ISINSTANCE_TYPES = (bool, int, float, str, list, dict, tuple, set)
+_SAFE_ISINSTANCE_TYPES = (bool, int, float, str, list, dict, tuple)
 
 
 class CellPolicyError(BaseException):
@@ -147,7 +135,10 @@ def validate_memo(value: Any) -> dict[str, Any]:
     """Validate and normalize a JSON-serializable memo dictionary."""
     if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
         raise TypeError("memo must be a dict with string keys")
-    encoded = json.dumps(value, allow_nan=False, default=json_value).encode("utf-8")
+    try:
+        encoded = json.dumps(value, allow_nan=False, default=json_value).encode("utf-8")
+    except RecursionError as exc:
+        raise ValueError("memo exceeds maximum nesting depth") from exc
     if len(encoded) > MAX_MEMO_BYTES:
         raise ValueError(f"memo exceeds the {MAX_MEMO_BYTES} byte limit")
     return json.loads(encoded)
@@ -257,7 +248,6 @@ _ALLOWED_NODES: tuple[type[ast.AST], ...] = (
     ast.Expr,
     ast.Assign,
     ast.AugAssign,
-    ast.AnnAssign,
     ast.If,
     ast.For,
     ast.While,
@@ -268,7 +258,6 @@ _ALLOWED_NODES: tuple[type[ast.AST], ...] = (
     ast.FunctionDef,
     ast.Assert,
     ast.Raise,
-    ast.Delete,
     ast.Try,
     ast.ExceptHandler,
     ast.Import,
@@ -276,7 +265,6 @@ _ALLOWED_NODES: tuple[type[ast.AST], ...] = (
     ast.Lambda,
     ast.ListComp,
     ast.DictComp,
-    ast.SetComp,
     ast.GeneratorExp,
     ast.comprehension,
     ast.IfExp,
@@ -289,10 +277,8 @@ _ALLOWED_NODES: tuple[type[ast.AST], ...] = (
     ast.List,
     ast.Tuple,
     ast.Dict,
-    ast.Set,
     ast.Subscript,
     ast.Slice,
-    ast.Starred,
     ast.Name,
     ast.Attribute,
     ast.JoinedStr,
@@ -303,7 +289,6 @@ _ALLOWED_NODES: tuple[type[ast.AST], ...] = (
     ast.arg,
     ast.Load,
     ast.Store,
-    ast.Del,
     ast.And,
     ast.Or,
     ast.Add,
@@ -313,12 +298,6 @@ _ALLOWED_NODES: tuple[type[ast.AST], ...] = (
     ast.FloorDiv,
     ast.Mod,
     ast.Pow,
-    ast.LShift,
-    ast.RShift,
-    ast.BitOr,
-    ast.BitXor,
-    ast.BitAnd,
-    ast.Invert,
     ast.Not,
     ast.UAdd,
     ast.USub,
@@ -388,13 +367,16 @@ def _validate_ast(tree: ast.Module) -> None:
                 raise CellPolicyError(
                     f"Integer literal exceeds the {MAX_INT_BITS}-bit limit"
                 )
-            if (
-                isinstance(node.value, (str, bytes))
-                and len(node.value) > MAX_SEQ_LEN
-            ):
+            if isinstance(node.value, (str, bytes)) and len(node.value) > MAX_SEQ_LEN:
                 raise CellPolicyError(
                     f"Literal exceeds the {MAX_SEQ_LEN} element limit"
                 )
+        elif isinstance(node, ast.Dict):
+            if any(key is None for key in node.keys):
+                raise CellPolicyError("Dict unpacking (**d) is not allowed")
+        elif isinstance(node, ast.Subscript):
+            if isinstance(node.ctx, ast.Store) and isinstance(node.slice, ast.Slice):
+                raise CellPolicyError("Slice assignment is not allowed")
         elif isinstance(node, ast.Name):
             _validate_identifier(
                 node.id, allow_throwaway=isinstance(node.ctx, ast.Store)
@@ -403,10 +385,6 @@ def _validate_ast(tree: ast.Module) -> None:
             if not isinstance(node.ctx, ast.Load):
                 raise CellPolicyError("Attribute assignment and deletion are forbidden")
             _validate_identifier(node.attr)
-        elif isinstance(node, ast.Delete):
-            for target in node.targets:
-                if not isinstance(target, (ast.Subscript, ast.Name)):
-                    raise CellPolicyError("Only variables and subscripts can be deleted")
         elif isinstance(node, ast.FunctionDef):
             _validate_identifier(node.name)
             if node.decorator_list:
@@ -469,11 +447,14 @@ def _validate_ast(tree: ast.Module) -> None:
 _GUARDED_BINOPS: dict[type[ast.operator], str] = {
     ast.Pow: "__rpent_pow__",
     ast.Mult: "__rpent_mul__",
-    ast.LShift: "__rpent_lshift__",
     ast.Add: "__rpent_add__",
-    ast.BitOr: "__rpent_bitor__",
-    ast.BitAnd: "__rpent_bitand__",
-    ast.BitXor: "__rpent_bitxor__",
+    ast.Sub: "__rpent_sub__",
+}
+
+_GUARDED_AUGOPS: dict[type[ast.operator], str] = {
+    ast.Pow: "__rpent_pow__",
+    ast.Mult: "__rpent_imul__",
+    ast.Add: "__rpent_iadd__",
     ast.Sub: "__rpent_sub__",
 }
 
@@ -572,11 +553,6 @@ class _CellTransformer(ast.NodeTransformer):
         self._instrument_comprehension(node.generators)
         return node
 
-    def visit_SetComp(self, node: ast.SetComp) -> ast.AST:
-        self.generic_visit(node)
-        self._instrument_comprehension(node.generators)
-        return node
-
     def visit_GeneratorExp(self, node: ast.GeneratorExp) -> ast.AST:
         self.generic_visit(node)
         self._instrument_comprehension(node.generators)
@@ -604,7 +580,7 @@ class _CellTransformer(ast.NodeTransformer):
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST:
         self.generic_visit(node)
-        helper = _GUARDED_BINOPS.get(type(node.op))
+        helper = _GUARDED_AUGOPS.get(type(node.op))
         if helper is None:
             return node
         if isinstance(node.target, ast.Name):
@@ -691,8 +667,12 @@ def _safe_pow(a: Any, b: Any) -> Any:
     if isinstance(a, int) and isinstance(b, int) and not isinstance(a, bool):
         if b < 0:
             return a**b
-        if b > MAX_INT_BITS or (a not in (-1, 0, 1) and a.bit_length() * b > MAX_INT_BITS):
-            raise CellResourceError(f"Power result exceeds the {MAX_INT_BITS}-bit limit")
+        if b > MAX_INT_BITS or (
+            a not in (-1, 0, 1) and a.bit_length() * b > MAX_INT_BITS
+        ):
+            raise CellResourceError(
+                f"Power result exceeds the {MAX_INT_BITS}-bit limit"
+            )
     return a**b
 
 
@@ -709,13 +689,13 @@ def _safe_mul(a: Any, b: Any) -> Any:
     return res
 
 
-def _safe_lshift(a: Any, b: Any) -> Any:
-    if isinstance(a, int) and isinstance(b, int):
-        if b < 0:
-            raise ValueError("negative shift count")
-        if b > MAX_INT_BITS or (a != 0 and a.bit_length() + b > MAX_INT_BITS):
-            raise CellResourceError(f"Shift result exceeds the {MAX_INT_BITS}-bit limit")
-    return a << b
+def _safe_imul(a: Any, b: Any) -> Any:
+    if isinstance(a, list) and isinstance(b, int):
+        if b > 0 and len(a) * b > MAX_SEQ_LEN:
+            raise CellResourceError(f"List exceeds the {MAX_SEQ_LEN} element limit")
+        a *= b
+        return a
+    return _safe_mul(a, b)
 
 
 def _safe_add(a: Any, b: Any) -> Any:
@@ -728,45 +708,37 @@ def _safe_add(a: Any, b: Any) -> Any:
         if max(a.bit_length(), b.bit_length()) + 1 > MAX_INT_BITS:
             _check_int_bits(a)
             _check_int_bits(b)
-            res = a + b
-            return _check_int_bits(res)
     res = a + b
     if type(res) is int:
         _check_int_bits(res)
     return res
 
 
-def _guarded_set_dict_op(op: Callable[[Any, Any], Any], a: Any, b: Any) -> Any:
-    res = op(a, b)
-    if isinstance(res, (dict, set)):
-        _check_seq_len(res)
-    return res
-
-
-def _safe_bitor(a: Any, b: Any) -> Any:
-    return _guarded_set_dict_op(lambda x, y: x | y, a, b)
-
-
-def _safe_bitand(a: Any, b: Any) -> Any:
-    return _guarded_set_dict_op(lambda x, y: x & y, a, b)
-
-
-def _safe_bitxor(a: Any, b: Any) -> Any:
-    return _guarded_set_dict_op(lambda x, y: x ^ y, a, b)
+def _safe_iadd(a: Any, b: Any) -> Any:
+    if isinstance(a, list):
+        items = list(b)
+        if len(a) + len(items) > MAX_SEQ_LEN:
+            raise CellResourceError(f"List exceeds the {MAX_SEQ_LEN} element limit")
+        a.extend(items)
+        return a
+    return _safe_add(a, b)
 
 
 def _safe_sub(a: Any, b: Any) -> Any:
-    return _guarded_set_dict_op(lambda x, y: x - y, a, b)
+    if isinstance(a, int) and isinstance(b, int):
+        if max(a.bit_length(), b.bit_length()) + 1 > MAX_INT_BITS:
+            _check_int_bits(a)
+            _check_int_bits(b)
+    res = a - b
+    if type(res) is int:
+        _check_int_bits(res)
+    return res
 
 
 _AUG_OPS: dict[str, Callable[[Any, Any], Any]] = {
     "__rpent_pow__": _safe_pow,
-    "__rpent_mul__": _safe_mul,
-    "__rpent_lshift__": _safe_lshift,
-    "__rpent_add__": _safe_add,
-    "__rpent_bitor__": _safe_bitor,
-    "__rpent_bitand__": _safe_bitand,
-    "__rpent_bitxor__": _safe_bitxor,
+    "__rpent_imul__": _safe_imul,
+    "__rpent_iadd__": _safe_iadd,
     "__rpent_sub__": _safe_sub,
 }
 
@@ -775,24 +747,45 @@ def _aug_sub(container: Any, key: Any, op_name: str, value: Any) -> None:
     container[key] = _AUG_OPS[op_name](container[key], value)
 
 
+def _safe_repr(obj: Any) -> str:
+    if isinstance(obj, str):
+        out = repr(obj)
+        if len(out) > MAX_SEQ_LEN:
+            return out[:MAX_SEQ_LEN] + "..."
+        return out
+    return _BOUNDED_REPR.repr(obj)
+
+
+def _safe_str(obj: Any = "") -> str:
+    if isinstance(obj, str):
+        return obj[:MAX_SEQ_LEN] if len(obj) > MAX_SEQ_LEN else obj
+    if isinstance(obj, (int, float, bool)) or obj is None:
+        return str(obj)
+    return _BOUNDED_REPR.repr(obj)
+
+
 def _safe_fmt(value: Any, conversion: int, spec: str) -> str:
     if conversion == 114:  # !r
-        rendered: Any = repr(value)
-    elif conversion == 115:  # !s
-        rendered = str(value)
-    elif conversion == 97:  # !a
-        rendered = ascii(value)
-    else:
+        rendered: Any = _safe_repr(value)
+    elif conversion in (115, 97):  # !s / !a
+        rendered = _safe_str(value)
+    elif isinstance(value, (int, float, bool, str)) or value is None:
         rendered = value
-    out = format(rendered, spec) if spec else str(rendered)
+    else:
+        rendered = _safe_str(value)
+    out = format(rendered, spec) if spec else _safe_str(rendered)
     if len(out) > MAX_SEQ_LEN:
-        raise CellResourceError(f"Formatted string exceeds the {MAX_SEQ_LEN} char limit")
+        raise CellResourceError(
+            f"Formatted string exceeds the {MAX_SEQ_LEN} char limit"
+        )
     return out
 
 
 def _safe_fstr(value: str) -> str:
     if len(value) > MAX_SEQ_LEN:
-        raise CellResourceError(f"Formatted string exceeds the {MAX_SEQ_LEN} char limit")
+        raise CellResourceError(
+            f"Formatted string exceeds the {MAX_SEQ_LEN} char limit"
+        )
     return value
 
 
@@ -803,15 +796,6 @@ def _guarded_list_append(lst: list[Any]) -> Callable[[Any], None]:
         lst.append(item)
 
     return append
-
-
-def _guarded_list_insert(lst: list[Any]) -> Callable[[int, Any], None]:
-    def insert(index: int, item: Any) -> None:
-        if len(lst) >= MAX_SEQ_LEN:
-            raise CellResourceError(f"List exceeds the {MAX_SEQ_LEN} element limit")
-        lst.insert(index, item)
-
-    return insert
 
 
 def _guarded_list_extend(lst: list[Any]) -> Callable[[Any], None]:
@@ -841,45 +825,38 @@ def _guarded_dict_setdefault(d: dict[Any, Any]) -> Callable[..., Any]:
     return setdefault
 
 
-def _guarded_set_add(s: set[Any]) -> Callable[[Any], None]:
-    def add(item: Any) -> None:
-        if item not in s and len(s) >= MAX_SEQ_LEN:
-            raise CellResourceError(f"Set exceeds the {MAX_SEQ_LEN} element limit")
-        s.add(item)
-
-    return add
-
-
-def _guarded_set_update(s: set[Any]) -> Callable[..., None]:
-    def update(*others: Any) -> None:
-        for other in others:
-            s.update(other)
-            _check_seq_len(s)
-
-    return update
-
-
-def _guarded_set_union(s: set[Any]) -> Callable[..., set[Any]]:
-    def union(*others: Any) -> set[Any]:
-        res = s.union(*others)
-        _check_seq_len(res)
-        return res
-
-    return union
-
-
 def _guarded_str_join(sep: str) -> Callable[[Any], str]:
     def join(items: Any) -> str:
-        res = sep.join(items)
-        if len(res) > MAX_SEQ_LEN:
-            raise CellResourceError(f"Joined string exceeds the {MAX_SEQ_LEN} char limit")
-        return res
+        materialized: list[str] = []
+        total_len = 0
+        sep_len = len(sep)
+        for item in items:
+            if not isinstance(item, str):
+                raise TypeError("sequence item: expected str instance")
+            total_len += len(item) + (sep_len if materialized else 0)
+            if total_len > MAX_SEQ_LEN:
+                raise CellResourceError(
+                    f"Joined string exceeds the {MAX_SEQ_LEN} char limit"
+                )
+            materialized.append(item)
+        return sep.join(materialized)
 
     return join
 
 
 def _guarded_str_replace(s: str) -> Callable[..., str]:
     def replace(old: str, new: str, count: int = -1) -> str:
+        if not isinstance(old, str) or not isinstance(new, str):
+            raise TypeError("replace() arguments must be str")
+        if len(new) > len(old):
+            occurrences = s.count(old)
+            if count >= 0:
+                occurrences = min(occurrences, count)
+            estimated = len(s) + occurrences * (len(new) - len(old))
+            if estimated > MAX_SEQ_LEN:
+                raise CellResourceError(
+                    f"Replaced string exceeds the {MAX_SEQ_LEN} char limit"
+                )
         res = s.replace(old, new, count)
         if len(res) > MAX_SEQ_LEN:
             raise CellResourceError(
@@ -890,48 +867,21 @@ def _guarded_str_replace(s: str) -> Callable[..., str]:
     return replace
 
 
-_DICT_METHODS = frozenset({"clear", "copy", "get", "items", "keys", "pop", "popitem", "values"})
-_LIST_METHODS = frozenset({"clear", "copy", "count", "index", "pop", "remove", "reverse", "sort"})
-_SET_METHODS = frozenset(
-    {"clear", "copy", "difference", "discard", "intersection", "isdisjoint", "issubset", "issuperset", "pop", "remove", "symmetric_difference"}
-)
+_DICT_METHODS = frozenset({"copy", "get", "items", "keys", "pop", "values"})
+_LIST_METHODS = frozenset({"copy", "index", "pop", "reverse", "sort"})
 _TUPLE_METHODS = frozenset({"count", "index"})
 _STR_METHODS = frozenset(
     {
-        "capitalize",
-        "casefold",
-        "count",
         "endswith",
         "find",
-        "index",
-        "isalnum",
-        "isalpha",
-        "isascii",
-        "isdecimal",
-        "isdigit",
-        "isidentifier",
-        "islower",
-        "isnumeric",
-        "isprintable",
-        "isspace",
-        "istitle",
-        "isupper",
         "lower",
         "lstrip",
-        "partition",
-        "removeprefix",
-        "removesuffix",
         "rfind",
-        "rindex",
-        "rpartition",
         "rsplit",
         "rstrip",
         "split",
-        "splitlines",
         "startswith",
         "strip",
-        "swapcase",
-        "title",
         "upper",
     }
 )
@@ -973,20 +923,9 @@ def _safe_getattr(obj: Any, name: str, *default: Any) -> Any:
     elif obj_type is list:
         if name == "append":
             return _guarded_list_append(obj)
-        if name == "insert":
-            return _guarded_list_insert(obj)
         if name == "extend":
             return _guarded_list_extend(obj)
         if name in _LIST_METHODS:
-            return getattr(obj, name)
-    elif obj_type is set:
-        if name == "add":
-            return _guarded_set_add(obj)
-        if name == "update":
-            return _guarded_set_update(obj)
-        if name == "union":
-            return _guarded_set_union(obj)
-        if name in _SET_METHODS:
             return getattr(obj, name)
     elif obj_type is tuple:
         if name in _TUPLE_METHODS:
@@ -1009,7 +948,9 @@ def _safe_range(*args: int) -> range:
     try:
         length = len(r)
     except OverflowError as exc:
-        raise CellResourceError(f"range exceeds the {MAX_SEQ_LEN} element limit") from exc
+        raise CellResourceError(
+            f"range exceeds the {MAX_SEQ_LEN} element limit"
+        ) from exc
     if length > MAX_SEQ_LEN:
         raise CellResourceError(f"range exceeds the {MAX_SEQ_LEN} element limit")
     return r
@@ -1018,13 +959,6 @@ def _safe_range(*args: int) -> range:
 def _safe_int(*args: Any, **kwargs: Any) -> int:
     res = int(*args, **kwargs)
     return _check_int_bits(res)
-
-
-def _safe_repr(obj: Any) -> str:
-    res = repr(obj)
-    if len(res) > MAX_SEQ_LEN:
-        return res[:MAX_SEQ_LEN] + "..."
-    return res
 
 
 def _safe_isinstance(obj: Any, class_or_tuple: Any) -> bool:
@@ -1055,7 +989,9 @@ def build_execution_namespace(
             raise _CellAborted()
         steps += 1
         if steps > MAX_STEPS:
-            raise CellResourceError(f"Cell exceeded the {MAX_STEPS} execution step limit")
+            raise CellResourceError(
+                f"Cell exceeded the {MAX_STEPS} execution step limit"
+            )
 
     def _enter() -> None:
         nonlocal call_depth
@@ -1080,10 +1016,17 @@ def build_execution_namespace(
 
         return wrapped
 
-    def _safe_print(*args: Any, sep: str = " ", end: str = "\n", file: Any = None, flush: bool = False) -> None:
+    def _safe_print(
+        *args: Any,
+        sep: str = " ",
+        end: str = "\n",
+        file: Any = None,
+        flush: bool = False,
+    ) -> None:
+        del flush
         if file is not None:
             raise CellPolicyError("print(..., file=...) is forbidden")
-        text = sep.join(str(arg) for arg in args) + end
+        text = sep.join(_safe_str(arg) for arg in args) + end
         output.write(text)
 
     def _safe_sleep(seconds: float) -> None:
@@ -1104,11 +1047,9 @@ def build_execution_namespace(
         "all": all,
         "any": any,
         "bool": bool,
-        "chr": chr,
         "dict": dict,
         "divmod": divmod,
         "enumerate": enumerate,
-        "filter": filter,
         "float": float,
         "getattr": _safe_getattr,
         "int": _safe_int,
@@ -1118,16 +1059,14 @@ def build_execution_namespace(
         "map": map,
         "max": max,
         "min": min,
-        "ord": ord,
         "print": _safe_print,
         "range": _safe_range,
         "repr": _safe_repr,
         "reversed": reversed,
         "round": round,
-        "set": set,
         "sleep": _safe_sleep,
         "sorted": sorted,
-        "str": str,
+        "str": _safe_str,
         "sum": sum,
         "tuple": tuple,
         "zip": zip,
@@ -1148,11 +1087,9 @@ def build_execution_namespace(
         "__rpent_getattr__": _safe_getattr,
         "__rpent_pow__": _safe_pow,
         "__rpent_mul__": _safe_mul,
-        "__rpent_lshift__": _safe_lshift,
+        "__rpent_imul__": _safe_imul,
         "__rpent_add__": _safe_add,
-        "__rpent_bitor__": _safe_bitor,
-        "__rpent_bitand__": _safe_bitand,
-        "__rpent_bitxor__": _safe_bitxor,
+        "__rpent_iadd__": _safe_iadd,
         "__rpent_sub__": _safe_sub,
         "__rpent_aug_sub__": _aug_sub,
         "__rpent_slice__": slice,

@@ -3,7 +3,7 @@ Testing and CI
 
 RPent separates verification into offline CPU unit tests, repository layout checks,
 and declarative GPU end-to-end suites. Offline unit tests and layout checks
-run on Linux without a GPU; GPU end-to-end suites require a dedicated NVIDIA
+run on Linux and macOS without a GPU; GPU end-to-end suites require a dedicated NVIDIA
 GPU host with EGL and target assets.
 
 Run Tests Locally
@@ -12,9 +12,9 @@ Run Tests Locally
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The full offline suite (including Code as Policy AST-sandbox tests) runs
-natively on Linux and macOS without external sandbox binaries. Single-robot
-offline subsets (such as ``tests/unit_tests/robots/<name>``) also run standalone.
+The full offline suite (including Code as Policy tests) runs natively on Linux
+and macOS with no external sandbox setup. You can also run single-robot offline
+subsets (such as ``tests/unit_tests/robots/<name>``) standalone.
 
 Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 
