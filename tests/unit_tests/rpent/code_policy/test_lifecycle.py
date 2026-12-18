@@ -16,9 +16,8 @@ import pytest
 from rpent.cli.policy import planner_policy
 from rpent.code_policy.runtime import (
     _CLOSE_WAIT_TIMEOUT_S,
-    CancelReason,
     CellCancelHandle,
-    CellOutput,
+    _BoundedOutput,
 )
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
@@ -313,14 +312,12 @@ def test_cancellation_drains_robot_and_external_stop_requires_resume(policy, ext
 def test_cell_cancel_handle_lifecycle():
     handle = CellCancelHandle()
     assert not handle.cancelled
-    assert handle.reason is None
     assert handle.message is None
     assert not handle.timed_out
 
-    assert handle.cancel("timed out", reason=CancelReason.TIMEOUT) is True
-    assert handle.cancel("second cancel", reason=CancelReason.EXTERNAL) is False
+    assert handle.cancel("timed out", timed_out=True) is True
+    assert handle.cancel("second cancel", timed_out=False) is False
     assert handle.cancelled is True
-    assert handle.reason is CancelReason.TIMEOUT
     assert handle.message == "timed out"
     assert handle.timed_out is True
 
@@ -780,7 +777,7 @@ def test_cancel_active_and_wait_redrains_toolkit_after_timeout(
         robot.release.set()
         provider.close()
         robot.close()
-    output = CellOutput()
+    output = _BoundedOutput()
     with ThreadPoolExecutor(max_workers=4) as pool:
         log_futs = [pool.submit(output.write, f"line-{idx}\n") for idx in range(20)]
         for fut in log_futs:

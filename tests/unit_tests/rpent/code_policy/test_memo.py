@@ -25,7 +25,6 @@ import pytest
 
 from rpent.code_policy.runtime import (
     MAX_MEMO_BYTES,
-    CancelReason,
     CellCancelHandle,
     CellOutcome,
     CellRunner,
@@ -376,7 +375,7 @@ def test_cell_runner_outcome_classification(tmp_path: Path) -> None:
 
     # Cancelled externally
     handle = CellCancelHandle()
-    handle.cancel("stopped by caller", reason=CancelReason.EXTERNAL)
+    handle.cancel("stopped by caller")
     cancelled = runner.execute("print(1)", timeout_s=5.0, cancel_handle=handle)
     assert cancelled.outcome is CellOutcome.CANCELLED
     assert cancelled.interrupted is True

@@ -25,7 +25,6 @@ import pytest
 
 from rpent.code_policy.runtime import (
     TERMINATE_CELL,
-    CancelReason,
     CellCallLimitError,
     CellCancelHandle,
     CellOutcome,
@@ -174,7 +173,7 @@ def test_monty_external_sigkill_cancellation(tmp_path: Path) -> None:
 
         def cancel_soon() -> None:
             if entered.wait(timeout=3.0):
-                handle.cancel("operator stop", reason=CancelReason.EXTERNAL)
+                handle.cancel("operator stop")
 
         t = threading.Thread(target=cancel_soon, daemon=True)
         t.start()

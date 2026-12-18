@@ -73,13 +73,6 @@ class CellCallLimitError(RuntimeError):
     """Raised by dispatch when a Python cell exhausts its primitive call budget."""
 
 
-class CancelReason(str, Enum):
-    """Why a cell execution handle was cancelled."""
-
-    EXTERNAL = "external"
-    TIMEOUT = "timeout"
-
-
 class CellOutcome(str, Enum):
     """Mutually exclusive terminal outcome of a single Python cell."""
 
@@ -158,7 +151,7 @@ class CellResult:
         return payload
 
 
-class CellOutput:
+class _BoundedOutput:
     """Thread-safe bounded text buffer for cell ``print`` output."""
 
     def __init__(self) -> None:
@@ -222,10 +215,9 @@ class CellCancelHandle:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._event = threading.Event()
         self._pid: int | None = None
         self._cancelled = False
-        self._reason: CancelReason | None = None
+        self._timed_out = False
         self._message: str | None = None
 
     def attach_pid(self, pid: int) -> None:
@@ -240,36 +232,29 @@ class CellCancelHandle:
         self,
         message: str = "Python execution cancelled",
         *,
-        reason: CancelReason = CancelReason.EXTERNAL,
+        timed_out: bool = False,
     ) -> bool:
         """Cancel the cell once, killing its Monty worker if attached."""
         with self._lock:
             if self._cancelled:
                 return False
             self._cancelled = True
-            self._reason = reason
+            self._timed_out = timed_out
             self._message = message
-            self._event.set()
             pid = self._pid
         _kill_pid(pid)
         return True
 
-    def status(self) -> tuple[bool, CancelReason | None, str | None]:
-        """Atomically return ``(cancelled, reason, message)``."""
+    def status(self) -> tuple[bool, bool, str | None]:
+        """Atomically return ``(cancelled, timed_out, message)``."""
         with self._lock:
-            return self._cancelled, self._reason, self._message
+            return self._cancelled, self._timed_out, self._message
 
     @property
     def cancelled(self) -> bool:
         """Return whether cancellation has been requested."""
         with self._lock:
             return self._cancelled
-
-    @property
-    def reason(self) -> CancelReason | None:
-        """Return the cancellation reason, if cancelled."""
-        with self._lock:
-            return self._reason
 
     @property
     def message(self) -> str | None:
@@ -281,7 +266,127 @@ class CellCancelHandle:
     def timed_out(self) -> bool:
         """Return whether cancellation was triggered by a cell timeout."""
         with self._lock:
-            return self._reason is CancelReason.TIMEOUT
+            return self._timed_out
+
+
+@contextlib.contextmanager
+def _cell_timer(
+    timeout_s: float,
+    handle: CellCancelHandle,
+    on_timeout: Callable[[CellCancelHandle], None] | None,
+):
+    done_lock = threading.Lock()
+    finished = False
+
+    def _on_fire() -> None:
+        with done_lock:
+            if finished:
+                return
+        if (
+            handle.cancel(
+                f"Python cell exceeded {timeout_s:g} seconds",
+                timed_out=True,
+            )
+            and on_timeout is not None
+        ):
+            on_timeout(handle)
+
+    timer = threading.Timer(timeout_s, _on_fire)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        with done_lock:
+            finished = True
+        timer.cancel()
+        timer.join(timeout=CLOSE_WAIT_TIMEOUT_S)
+
+
+def _extract_memo(
+    session: Any,
+    *,
+    terminated: bool,
+) -> tuple[dict[str, Any] | None, str | None, CellException | None]:
+    import pydantic_monty as pm
+
+    try:
+        raw_memo = session.feed_run(_MEMO_EXTRACT_SOURCE)
+        return validate_memo(raw_memo), None, None
+    except (pm.MontyError, TypeError, ValueError) as exc:
+        inner = exc.exception() if hasattr(exc, "exception") else exc
+        if terminated:
+            return None, f"{type(inner).__name__}: {inner}", None
+        return (
+            None,
+            None,
+            CellException(
+                type=type(inner).__name__,
+                message=str(inner)[:8000],
+            ),
+        )
+
+
+def _build_result(
+    *,
+    cell_id: int,
+    filename: str,
+    started: float,
+    stdout: str,
+    handle: CellCancelHandle,
+    terminated: bool = False,
+    call_limit_hit: bool = False,
+    cell_exc: CellException | None = None,
+    memo: dict[str, Any] | None = None,
+    memo_error: str | None = None,
+) -> CellResult:
+    elapsed_s = time.monotonic() - started
+    cancelled, timed_out, cancel_msg = handle.status()
+    if terminated and not cancelled:
+        return CellResult(
+            cell_id=cell_id,
+            outcome=CellOutcome.TERMINATED,
+            stdout=stdout,
+            stderr="",
+            elapsed_s=elapsed_s,
+            source_file=filename,
+            memo=memo,
+            memo_error=memo_error,
+        )
+    if cancelled:
+        return CellResult(
+            cell_id=cell_id,
+            outcome=CellOutcome.TIMED_OUT if timed_out else CellOutcome.CANCELLED,
+            stdout=stdout,
+            stderr="",
+            elapsed_s=elapsed_s,
+            source_file=filename,
+            exception=CellException(
+                type="TimeoutError" if timed_out else "InterruptedError",
+                message=cancel_msg or "Python execution cancelled",
+            ),
+        )
+    if cell_exc is not None:
+        return CellResult(
+            cell_id=cell_id,
+            outcome=(
+                CellOutcome.CALL_LIMIT if call_limit_hit else CellOutcome.EXCEPTION
+            ),
+            stdout=stdout,
+            stderr="",
+            elapsed_s=elapsed_s,
+            source_file=filename,
+            exception=cell_exc,
+        )
+    return CellResult(
+        cell_id=cell_id,
+        outcome=CellOutcome.COMPLETED,
+        stdout=stdout,
+        stderr="",
+        elapsed_s=elapsed_s,
+        source_file=filename,
+        memo=memo,
+    )
 
 
 class CellRunner:
@@ -331,6 +436,79 @@ class CellRunner:
             with contextlib.suppress(Exception):
                 pool.__exit__(None, None, None)
 
+    def _drive_session(
+        self,
+        session: Any,
+        code: str,
+        *,
+        handle: CellCancelHandle,
+        output: _BoundedOutput,
+    ) -> tuple[bool, bool, CellException | None, bool]:
+        import pydantic_monty as pm
+
+        prog = session.feed_start(
+            code,
+            external_lookup={"__rpent_call": None},
+            print_callback=lambda _stream, text: output.write(text),
+        )
+        while isinstance(prog, (pm.FunctionSnapshot, pm.NameLookupSnapshot)):
+            if isinstance(prog, pm.NameLookupSnapshot):
+                prog = prog.resume()
+                continue
+            if (
+                getattr(prog, "is_os_function", False)
+                or prog.function_name != "__rpent_call"
+            ):
+                if prog.function_name == "import":
+                    mod_name = prog.args[0] if prog.args else "unknown"
+                    err: BaseException = ModuleNotFoundError(
+                        f"No module named {mod_name!r}"
+                    )
+                else:
+                    err = PermissionError(
+                        f"{prog.function_name} is disabled in the sandbox"
+                    )
+                prog = prog.resume({"exception": err})
+                continue
+            tool_name = prog.args[0]
+            if not isinstance(tool_name, str) or tool_name not in self._tools_set:
+                prog = prog.resume(
+                    {"exception": AttributeError(f"Unknown robot tool: {tool_name}")}
+                )
+                continue
+            if handle.cancelled:
+                return False, False, None, False
+            try:
+                wire_args = json.loads(
+                    json.dumps(prog.args[1], allow_nan=False, default=json_value)
+                )
+            except (TypeError, ValueError) as exc:
+                prog = prog.resume({"exception": exc})
+                continue
+            try:
+                raw = self._dispatch(tool_name, wire_args)
+            except CellCallLimitError as exc:
+                return (
+                    False,
+                    True,
+                    CellException(type="CellCallLimitError", message=str(exc)[:8000]),
+                    False,
+                )
+            except Exception as exc:
+                prog = prog.resume(
+                    {"exception": RuntimeError(f"{type(exc).__name__}: {exc}")}
+                )
+                continue
+            if raw is TERMINATE_CELL:
+                with contextlib.suppress(pm.MontyRuntimeError):
+                    prog = prog.resume({"exception": SystemExit(0)})
+                return True, False, None, False
+            if handle.cancelled:
+                return False, False, None, False
+            wire_result = json.loads(json.dumps(raw, default=str))
+            prog = prog.resume({"return_value": wire_result})
+        return False, False, None, isinstance(prog, pm.MontyComplete)
+
     def execute(
         self,
         code: str,
@@ -353,269 +531,94 @@ class CellRunner:
         (self._workspace / filename).write_text(code, encoding="utf-8")
 
         handle = cancel_handle if cancel_handle is not None else CellCancelHandle()
-        cancelled, reason, cancel_msg = handle.status()
-        if cancelled:
-            timed_out = reason is CancelReason.TIMEOUT
-            return CellResult(
+        if handle.cancelled:
+            return _build_result(
                 cell_id=cell,
-                outcome=CellOutcome.TIMED_OUT if timed_out else CellOutcome.CANCELLED,
+                filename=filename,
+                started=started,
                 stdout="",
-                stderr="",
-                elapsed_s=time.monotonic() - started,
-                source_file=filename,
-                memo=None,
-                exception=CellException(
-                    type="TimeoutError" if timed_out else "InterruptedError",
-                    message=cancel_msg or "Python execution cancelled",
-                ),
+                handle=handle,
             )
 
         import pydantic_monty as pm
 
         pool = self._ensure_pool()
-        output = CellOutput()
-        done_lock = threading.Lock()
-        finished = False
-
-        def _handle_timeout() -> None:
-            with done_lock:
-                if finished:
-                    return
-            if (
-                handle.cancel(
-                    f"Python cell exceeded {timeout_s:g} seconds",
-                    reason=CancelReason.TIMEOUT,
-                )
-                and self._on_timeout is not None
-            ):
-                self._on_timeout(handle)
-
-        timer = threading.Timer(timeout_s, _handle_timeout)
-        timer.daemon = True
-        timer.start()
-
-        terminated = False
-        call_limit_hit = False
+        output = _BoundedOutput()
+        terminated = call_limit_hit = False
         cell_exc: CellException | None = None
         validated_memo: dict[str, Any] | None = None
         memo_error: str | None = None
 
-        try:
-            limits = pm.ResourceLimits(
-                max_memory=MAX_MEMORY_BYTES,
-                max_feed_duration_secs=timeout_s,
-                max_recursion_depth=MAX_RECURSION_DEPTH,
-                max_total_sleep_secs=min(timeout_s, MAX_SLEEP_S),
-            )
-            with pool.checkout(
-                script_name=filename,
-                limits=limits,
-                type_check=False,
-            ) as session:
-                handle.attach_pid(session.worker_pid)
-                session.feed_run(
-                    _PRELUDE_SOURCE,
-                    inputs={
-                        "__rpent_tools": self._tools,
-                        "memo": deepcopy(dict(memo or {})),
-                    },
-                    external_lookup={"__rpent_call": None},
+        with _cell_timer(timeout_s, handle, self._on_timeout):
+            try:
+                limits = pm.ResourceLimits(
+                    max_memory=MAX_MEMORY_BYTES,
+                    max_feed_duration_secs=timeout_s,
+                    max_recursion_depth=MAX_RECURSION_DEPTH,
+                    max_total_sleep_secs=min(timeout_s, MAX_SLEEP_S),
                 )
-                prog = session.feed_start(
-                    code,
-                    external_lookup={"__rpent_call": None},
-                    print_callback=lambda _stream, text: output.write(text),
-                )
-                while isinstance(prog, (pm.FunctionSnapshot, pm.NameLookupSnapshot)):
-                    if isinstance(prog, pm.NameLookupSnapshot):
-                        prog = prog.resume()
-                        continue
+                with pool.checkout(
+                    script_name=filename, limits=limits, type_check=False
+                ) as session:
+                    handle.attach_pid(session.worker_pid)
+                    session.feed_run(
+                        _PRELUDE_SOURCE,
+                        inputs={
+                            "__rpent_tools": self._tools,
+                            "memo": deepcopy(dict(memo or {})),
+                        },
+                        external_lookup={"__rpent_call": None},
+                    )
+                    terminated, call_limit_hit, cell_exc, completed = (
+                        self._drive_session(session, code, handle=handle, output=output)
+                    )
                     if (
-                        getattr(prog, "is_os_function", False)
-                        or prog.function_name != "__rpent_call"
+                        cell_exc is None
+                        and not call_limit_hit
+                        and not handle.cancelled
+                        and (terminated or completed)
                     ):
-                        if prog.function_name == "import":
-                            mod_name = prog.args[0] if prog.args else "unknown"
-                            prog = prog.resume(
-                                {
-                                    "exception": ModuleNotFoundError(
-                                        f"No module named {mod_name!r}"
-                                    )
-                                }
-                            )
-                        else:
-                            prog = prog.resume(
-                                {
-                                    "exception": PermissionError(
-                                        f"{prog.function_name} is disabled in the sandbox"
-                                    )
-                                }
-                            )
-                        continue
-                    tool_name = prog.args[0]
-                    if (
-                        not isinstance(tool_name, str)
-                        or tool_name not in self._tools_set
-                    ):
-                        prog = prog.resume(
-                            {
-                                "exception": AttributeError(
-                                    f"Unknown robot tool: {tool_name}"
-                                )
-                            }
+                        validated_memo, memo_error, cell_exc = _extract_memo(
+                            session, terminated=terminated
                         )
-                        continue
-                    tool_kwargs = prog.args[1]
-                    if handle.cancelled:
-                        break
-                    try:
-                        wire_args = json.loads(
-                            json.dumps(tool_kwargs, allow_nan=False, default=json_value)
-                        )
-                    except (TypeError, ValueError) as exc:
-                        prog = prog.resume({"exception": exc})
-                        continue
-                    try:
-                        raw = self._dispatch(tool_name, wire_args)
-                    except CellCallLimitError as exc:
-                        call_limit_hit = True
-                        cell_exc = CellException(
-                            type="CellCallLimitError",
-                            message=str(exc)[:8000],
-                            traceback="",
-                        )
-                        break
-                    except Exception as exc:
-                        prog = prog.resume(
-                            {"exception": RuntimeError(f"{type(exc).__name__}: {exc}")}
-                        )
-                        continue
-                    if raw is TERMINATE_CELL:
-                        terminated = True
-                        with contextlib.suppress(pm.MontyRuntimeError):
-                            prog = prog.resume({"exception": SystemExit(0)})
-                        break
-                    if handle.cancelled:
-                        break
-                    wire_result = json.loads(json.dumps(raw, default=str))
-                    prog = prog.resume({"return_value": wire_result})
+            except (pm.MontySyntaxError, pm.MontyRuntimeError) as exc:
+                inner = exc.exception() if hasattr(exc, "exception") else exc
+                if isinstance(inner, TimeoutError):
+                    handle.cancel(
+                        f"Python cell exceeded {timeout_s:g} seconds",
+                        timed_out=True,
+                    )
+                else:
+                    tb = (
+                        exc.display("traceback")
+                        if hasattr(exc, "display")
+                        else str(exc)
+                    )
+                    cell_exc = CellException(
+                        type=type(inner).__name__,
+                        message=str(inner)[:8000],
+                        traceback=tb[-16000:],
+                    )
+            except pm.MontyCrashedError as exc:
+                if not handle.cancelled:
+                    cell_exc = CellException(
+                        type="RuntimeError", message=str(exc)[:8000]
+                    )
+            except Exception as exc:
+                if not handle.cancelled:
+                    cell_exc = CellException(
+                        type=type(exc).__name__, message=str(exc)[:8000]
+                    )
 
-                if (
-                    cell_exc is None
-                    and not call_limit_hit
-                    and not handle.cancelled
-                    and (terminated or isinstance(prog, pm.MontyComplete))
-                ):
-                    try:
-                        raw_memo = session.feed_run(_MEMO_EXTRACT_SOURCE)
-                        validated_memo = validate_memo(raw_memo)
-                    except pm.MontyError as exc:
-                        inner = exc.exception() if hasattr(exc, "exception") else exc
-                        if terminated:
-                            memo_error = f"{type(inner).__name__}: {inner}"
-                        else:
-                            cell_exc = CellException(
-                                type=type(inner).__name__,
-                                message=str(inner)[:8000],
-                                traceback="",
-                            )
-                    except (TypeError, ValueError) as exc:
-                        if terminated:
-                            memo_error = f"{type(exc).__name__}: {exc}"
-                        else:
-                            cell_exc = CellException(
-                                type=type(exc).__name__,
-                                message=str(exc)[:8000],
-                                traceback="",
-                            )
-        except (pm.MontySyntaxError, pm.MontyRuntimeError) as exc:
-            inner = exc.exception() if hasattr(exc, "exception") else exc
-            if isinstance(inner, TimeoutError):
-                handle.cancel(
-                    f"Python cell exceeded {timeout_s:g} seconds",
-                    reason=CancelReason.TIMEOUT,
-                )
-            else:
-                tb = exc.display("traceback") if hasattr(exc, "display") else str(exc)
-                cell_exc = CellException(
-                    type=type(inner).__name__,
-                    message=str(inner)[:8000],
-                    traceback=tb[-16000:],
-                )
-        except pm.MontyCrashedError as exc:
-            if not handle.cancelled:
-                cell_exc = CellException(
-                    type="RuntimeError",
-                    message=str(exc)[:8000],
-                    traceback="",
-                )
-        except Exception as exc:
-            if not handle.cancelled:
-                cell_exc = CellException(
-                    type=type(exc).__name__,
-                    message=str(exc)[:8000],
-                    traceback="",
-                )
-        finally:
-            with done_lock:
-                finished = True
-            timer.cancel()
-            timer.join(timeout=CLOSE_WAIT_TIMEOUT_S)
-
-        elapsed_s = time.monotonic() - started
-        stdout = output.getvalue()
-        cancelled, reason, cancel_msg = handle.status()
-
-        if terminated and not cancelled:
-            return CellResult(
-                cell_id=cell,
-                outcome=CellOutcome.TERMINATED,
-                stdout=stdout,
-                stderr="",
-                elapsed_s=elapsed_s,
-                source_file=filename,
-                memo=validated_memo,
-                memo_error=memo_error,
-                exception=None,
-            )
-
-        if cancelled:
-            timed_out = reason is CancelReason.TIMEOUT
-            return CellResult(
-                cell_id=cell,
-                outcome=CellOutcome.TIMED_OUT if timed_out else CellOutcome.CANCELLED,
-                stdout=stdout,
-                stderr="",
-                elapsed_s=elapsed_s,
-                source_file=filename,
-                memo=None,
-                exception=CellException(
-                    type="TimeoutError" if timed_out else "InterruptedError",
-                    message=cancel_msg or "Python execution cancelled",
-                ),
-            )
-
-        if cell_exc is not None:
-            return CellResult(
-                cell_id=cell,
-                outcome=(
-                    CellOutcome.CALL_LIMIT if call_limit_hit else CellOutcome.EXCEPTION
-                ),
-                stdout=stdout,
-                stderr="",
-                elapsed_s=elapsed_s,
-                source_file=filename,
-                memo=None,
-                exception=cell_exc,
-            )
-
-        return CellResult(
+        return _build_result(
             cell_id=cell,
-            outcome=CellOutcome.COMPLETED,
-            stdout=stdout,
-            stderr="",
-            elapsed_s=elapsed_s,
-            source_file=filename,
+            filename=filename,
+            started=started,
+            stdout=output.getvalue(),
+            handle=handle,
+            terminated=terminated,
+            call_limit_hit=call_limit_hit,
+            cell_exc=cell_exc,
             memo=validated_memo,
-            exception=None,
+            memo_error=memo_error,
         )
