@@ -4,13 +4,16 @@
 Code as Policy 模式
 ===================
 
-**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；Python 变量会跨轮保留，直到超时或任务取消时才清空。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但没有持久化状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；Python 变量会跨轮保留，直到超时、崩溃或任务取消时才清空。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但没有持久化状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
-命令行和 :doc:`Dashboard <dashboard>` 均支持 Code as Policy 模式，适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode`` 规划器。
+``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
-Code as Policy 模式不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
+- ``--context-strategy default``\ （默认）：规划器自管理对话循环，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。
+- ``--context-strategy reconstructed_history``\ ：每轮执行一个 Python 代码单元，并按结构化执行历史重建提示词，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api`` 和 ``codex``\ （详见 :ref:`code-as-policy-stateless`\ ）。
 
-代码执行结果默认附带工具返回的图像，传入 ``--no-images`` 可关闭；完整参数见 :doc:`命令行参考 <cli>`\ 。
+``--policy-mode code``\ （无论搭配哪种 ``--context-strategy``\ ）均不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
+
+``--context-strategy default`` 下工具返回的图像会随代码执行结果一并返回；``reconstructed_history`` 下仅附带最新观测图像。两种策略均可传入 ``--no-images`` 关闭图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
 
 .. _pyrua-sandbox:
 .. _code-as-policy-sandbox:
@@ -76,13 +79,80 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
       if result.get("terminated"):
           robo.finish(status="success", summary="Task completed.")
 
+如需记录模型请求、回复与工具调用，可使用 ``--record-trajectory``\ 。
+
+.. _code-as-policy-stateless:
+
+重建历史上下文策略
+------------------
+
+在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache，同时 ``nono`` 沙箱内的 Python 命名空间仍跨轮保留。
+
+与默认的规划器自管理对话循环（``--context-strategy default``）相比，``reconstructed_history`` 的主要差异如下：
+
+- **适用规划器与交互模式：** 支持 ``api`` 和 ``codex``\ （不支持 ``claude_code``\ 、``gemini_cli``\ 、``opencode``\ 、``flash`` 及需人工确认的真机任务）。可搭配 ``--tui`` 和 ``--dashboard`` 启动并中断初始任务，但不支持运行中追加消息或任务结束后的多轮追问。
+- **每轮单个 Python 代码单元：** 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。使用 ``codex`` 时，每轮在临时线程中运行，并禁用客户端内置工具与宿主机 skills，详见 :ref:`planner-codex-isolation`\ 。
+- **按结构化历史重建提示词与上下文预算：** 每轮按任务说明、历史 Python 代码单元与结构化工具调用结果、最新观测从零拼装提示词，不携带原始 ``stdout``/``stderr`` 日志和历史图像。传入 ``--no-images`` 还会跳过每轮附带的当前观测图像，预算规则见下方“提示词结构与上下文预算”。
+
+在 LIBERO-PRO 上使用 Codex 的示例命令：
+
+.. code-block:: bash
+
+   rpent --robot libero --libero-type pro \
+     --suite libero_object_swap --task 2 --seed 0 \
+     --planner codex --policy-mode code --context-strategy reconstructed_history \
+     --output-dir ./runs/reconstructed-history
+
+.. dropdown:: ``reconstructed_history`` 默认参数覆盖
+
+   ``--context-strategy reconstructed_history`` 会调整以下默认参数（用户显式传入的 CLI 参数始终优先）：
+
+   .. list-table:: ``reconstructed_history`` 默认参数覆盖
+      :header-rows: 1
+      :widths: 30 25 45
+
+      * - 参数
+        - ``default``
+        - ``reconstructed_history``
+      * - ``--max-turns``
+        - ``100``
+        - ``120``
+      * - ``--code-timeout-s``
+        - ``120``
+        - ``600``
+      * - ``--code-max-calls``
+        - ``100``
+        - ``32``
+      * - ``--planner-timeout-s``
+        - 整回合超时：``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``CELL_TIMEOUT_S`` 或 ``1200``
+        - 整回合墙钟上限保持不变。单轮超时默认 ``api`` 为 ``180`` 秒、``codex`` 为 ``300`` 秒，可通过 ``RPENT_TURN_TIMEOUT_S`` 覆盖。
+      * - ``--reasoning-effort``
+        - ``high``\ （``api``），``none``\ （``codex``）
+        - ``high``\ （``api`` 与 ``codex`` 均为 ``high``）
+      * - ``--codex-sandbox``
+        - ``full-access``
+        - ``read-only``
+      * - ``--context-window``
+        - 模型上下文长度，无法获取时回退至 200K（仅 ``api``）
+        - ``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``；``codex`` 默认 ``300000``
+
+.. dropdown:: 提示词结构与上下文预算
+
+   每轮从零拼装提示词，按顺序包含以下三部分：
+
+   - ``TASK``\ ：当前任务说明。
+   - 历史代码单元与结果摘要：按执行顺序保留所有历史 Python 代码单元，以及每次 ``robo.*`` 工具调用的结构化返回结果（不含图像）。历史记录不重复写入环境状态，也不附带原始 ``stdout``/``stderr`` 日志。
+   - ``CURRENT_CONTEXT``\ ：最新环境观测、当前 Python 命名空间重置计数、执行限制、剩余代码单元额度，以及未指定 ``--no-images`` 时的当前观测图像。
+
+   ``reconstructed_history`` 策略每轮重建提示词时不截断历史。一旦超出 ``--context-window``\ （``codex`` 默认 ``300000``\ ，``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``），运行即直接以 ``token_window_exceeded`` 中止，确保提示词前缀与 KV cache 保持不变。
+
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:
 
 不使用动作模型运行任务
 ----------------------
 
-加上 ``--policy-mode code --no-am`` 后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
+加上 ``--policy-mode code --no-am``\ （也可搭配 ``--context-strategy reconstructed_history``）后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
 
 ``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知、操作员与安全说明请见对应指南）：
 
@@ -113,9 +183,12 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 常见问题排查如下：
 
 - **Python 沙箱启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上执行 ``nono --version``\ ，确认 ``nono`` 已正确安装且在 ``PATH`` 中。
-- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json``\ 。每段代码默认限时 120 秒（包含工具调用耗时），最多调用 100 次机器人工具，可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
+- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``default`` 代码模式下每个 Python 代码单元默认限时 120 秒、最多调用 100 次机器人工具，``--context-strategy reconstructed_history`` 下默认限时 600 秒、最多调用 32 次机器人工具（均包含工具调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
+- **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
+- **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
+- **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``reconstructed_history`` 策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
 
-代码执行超时或被取消后，RPent 会终止 Python 进程、清空所有变量，并等待正在执行中的机器人工具调用返回。已完成的动作仍然生效，继续操作前请先检查机器人当前状态。
+普通 Python 异常不会清空命名空间，变量会在下一轮继续保留。若代码单元超时、进程崩溃或被取消，RPent 会等待正在执行中的机器人工具调用返回，并重启 worker 以重建 Python 命名空间（清空已有变量，但已执行的机器人动作不会回滚）；继续操作前请先检查机器人当前状态。
 
 .. warning::
 
@@ -124,7 +197,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 LIBERO-PRO 评测结果
 -------------------
 
-Code as Policy 模式在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%），更多对比见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
+Code as Policy 模式（``--policy-mode code``）在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%），更多对比见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
 
 .. dropdown:: 评测协议与各套件明细
 
@@ -134,7 +207,7 @@ Code as Policy 模式在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.5
 
    平均耗时与平均总 Token 数基于 795 条完整记录计算（668 条成功、127 条失败）；另有 5 个回合因达到单回合超时上限而未生成完整统计，不纳入这两项均值。耗时从服务就绪后开始计时，包含结束清理时间；输入 Token 已包含缓存命中部分。
 
-   评测配置：API 规划器搭配 DeepSeek V4.1 Flash（``deepseek-v4.1-flash-1017``，推理强度 ``high``，不加载任务记忆），动作模型使用冻结的 Pi0.5 权重 ``RLinf-Pi05-LIBERO-130-fullshot-SFT``\ 。单回合上限为 100 轮规划、1800 秒超时（``--planner-timeout-s 1800``）；每段 Python 代码限时 120 秒，最多调用 100 次机器人工具。
+   评测配置：API 规划器搭配 DeepSeek V4.1 Flash（``deepseek-v4.1-flash-1017``，推理强度 ``high``，不加载任务记忆），动作模型使用冻结的 Pi0.5 权重 ``RLinf-Pi05-LIBERO-130-fullshot-SFT``\ 。单回合上限为 100 轮规划、1800 秒超时（``--planner-timeout-s 1800``）；每个 Python 代码单元限时 120 秒，最多调用 100 次机器人工具。
 
    说明：本次评测未记录精确复跑所需的 RPent commit 和 Pi0.5 权重版本。
 
