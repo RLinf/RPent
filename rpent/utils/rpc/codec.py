@@ -46,54 +46,53 @@ def _encode_leaf(obj: Any) -> Any:
     return _UNHANDLED
 
 
+def _msgpack_default(obj: Any) -> Any:
+    if isinstance(obj, np.ndarray):
+        arr = np.ascontiguousarray(obj)
+        return {
+            "__ndarray__": True,
+            "dtype": str(arr.dtype),
+            "shape": list(arr.shape),
+            "data": arr.tobytes(),
+        }
+    if isinstance(obj, memoryview):
+        return bytes(obj)
+    if (leaf := _encode_leaf(obj)) is not _UNHANDLED:
+        return leaf
+    if isinstance(obj, Mapping):
+        return {str(k): v for k, v in obj.items()}
+    raise TypeError(f"Object of type {type(obj).__name__} is not msgpack-serializable")
+
+
 def restore_wire_value(value: Any) -> Any:
-    """Restore tagged wire structures back into NumPy arrays, scalars, and bytes.
-
-    Args:
-        value: Decoded JSON or msgpack object tree.
-
-    Returns:
-        Value tree with ``__ndarray__``, ``__npscalar__``, and ``__bytes__``
-        tags materialized as writable NumPy arrays, scalars, or ``bytes``.
-    """
-
-    def _walk(item: Any) -> Any:
-        if isinstance(item, Mapping):
-            if "__ndarray__" in item:
-                marker = item["__ndarray__"]
-                payload = item["data"] if marker is True else marker
-                raw = (
-                    bytes(payload)
-                    if isinstance(payload, (bytes, bytearray))
-                    else base64.b64decode(payload)
-                )
-                return (
-                    np.frombuffer(raw, dtype=np.dtype(item["dtype"]))
-                    .reshape(item["shape"])
-                    .copy()
-                )
-            if "__npscalar__" in item:
-                return np.dtype(item["dtype"]).type(item["__npscalar__"])
-            if item.get("__bytes__") is True:
-                return base64.b64decode(item["data"])
-            return {str(k): _walk(v) for k, v in item.items()}
-        return [_walk(v) for v in item] if isinstance(item, list) else item
-
-    return _walk(value)
+    """Restore tagged wire dicts into writable NumPy arrays, scalars, and bytes."""
+    if isinstance(value, Mapping):
+        if "__ndarray__" in value:
+            marker = value["__ndarray__"]
+            payload = value["data"] if marker is True else marker
+            raw = (
+                bytes(payload)
+                if isinstance(payload, (bytes, bytearray))
+                else base64.b64decode(payload)
+            )
+            return (
+                np.frombuffer(raw, dtype=np.dtype(value["dtype"]))
+                .reshape(value["shape"])
+                .copy()
+            )
+        if "__npscalar__" in value:
+            return np.dtype(value["dtype"]).type(value["__npscalar__"])
+        if value.get("__bytes__") is True:
+            return base64.b64decode(value["data"])
+        return {str(k): restore_wire_value(v) for k, v in value.items()}
+    return [restore_wire_value(v) for v in value] if isinstance(value, list) else value
 
 
 class NumpyJsonEncoder(json.JSONEncoder):
     """JSON encoder that tags NumPy arrays, raw bytes, scalars, Enums, and Paths."""
 
     def default(self, obj: Any) -> Any:
-        """Encode NumPy and path/enum leaf types into JSON-safe markers.
-
-        Args:
-            obj: Object encountered during JSON serialization.
-
-        Returns:
-            JSON-serializable dict or primitive for *obj*.
-        """
+        """Encode NumPy and path/enum leaf types into JSON-safe markers."""
         if isinstance(obj, np.ndarray):
             arr = np.ascontiguousarray(obj)
             return {
@@ -112,52 +111,15 @@ class NumpyJsonEncoder(json.JSONEncoder):
 
 
 def encode_payload(payload: Any, *, binary: bool) -> bytes:
-    """Serialize an RPC payload into msgpack or UTF-8 JSON bytes.
-
-    Args:
-        payload: RPC request or response structure.
-        binary: When ``True``, use binary msgpack; otherwise encode UTF-8 JSON.
-
-    Returns:
-        Encoded wire bytes ready for HTTP transport.
-    """
-    if not binary:
-        return json.dumps(payload, cls=NumpyJsonEncoder).encode("utf-8")
-
-    def _prepare(item: Any) -> Any:
-        if isinstance(item, np.ndarray):
-            arr = np.ascontiguousarray(item)
-            return {
-                "__ndarray__": True,
-                "dtype": str(arr.dtype),
-                "shape": list(arr.shape),
-                "data": arr.tobytes(),
-            }
-        if isinstance(item, (bytes, bytearray, memoryview)):
-            return bytes(item)
-        if (leaf := _encode_leaf(item)) is not _UNHANDLED:
-            return leaf
-        if isinstance(item, Mapping):
-            return {str(k): _prepare(v) for k, v in item.items()}
-        if isinstance(item, (list, tuple)):
-            return [_prepare(v) for v in item]
-        return item
-
-    return bytes(msgpack.packb(_prepare(payload), use_bin_type=True))
+    """Serialize an RPC payload into msgpack (``binary=True``) or UTF-8 JSON bytes."""
+    if binary:
+        return bytes(
+            msgpack.packb(payload, use_bin_type=True, default=_msgpack_default)
+        )
+    return json.dumps(payload, cls=NumpyJsonEncoder).encode("utf-8")
 
 
 def decode_payload(raw: bytes, *, binary: bool) -> Any:
-    """Deserialize msgpack or UTF-8 JSON wire bytes and restore NumPy values.
-
-    Args:
-        raw: Wire bytes received over HTTP.
-        binary: When ``True``, decode msgpack; otherwise decode UTF-8 JSON.
-
-    Returns:
-        Decoded Python/NumPy object tree.
-    """
-    if binary:
-        obj = msgpack.unpackb(raw, raw=False)
-    else:
-        obj = json.loads(raw.decode("utf-8"))
+    """Deserialize msgpack or UTF-8 JSON wire bytes and restore NumPy values."""
+    obj = msgpack.unpackb(raw, raw=False) if binary else json.loads(raw.decode("utf-8"))
     return restore_wire_value(obj)

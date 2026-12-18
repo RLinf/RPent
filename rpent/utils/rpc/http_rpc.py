@@ -70,14 +70,7 @@ class HttpRpcClient(RpcClient):
         enable_sessions: bool = False,
         prefer_msgpack: bool = True,
     ) -> None:
-        """Initialize an HTTP RPC client targeting *base_url*.
-
-        Args:
-            base_url: Base HTTP/HTTPS server URL (with optional path prefix).
-            enable_sessions: Whether to attach an auto-generated ``session_id``.
-            prefer_msgpack: Start with binary msgpack and auto-fallback to JSON
-                if the server rejects it or returns a legacy JSON decode error.
-        """
+        """Initialize a 2-tier HTTP/HTTPS RPC client targeting *base_url*."""
         super().__init__(enable_sessions=enable_sessions)
         self._base_url = base_url.strip().rstrip("/")
         self._call_target = f"{self._base_url}/call"
@@ -144,17 +137,7 @@ class HttpRpcClient(RpcClient):
         *,
         timeout_s: float | None = None,
     ) -> Any:
-        """Invoke a remote RPC method via ``POST /call`` and return its result.
-
-        Args:
-            method: Registered server RPC method name.
-            args: Positional arguments forwarded to the server method.
-            kwargs: Keyword arguments forwarded to the server method.
-            timeout_s: Optional per-call HTTP timeout in seconds.
-
-        Returns:
-            Decoded return value from the remote method.
-        """
+        """Invoke a remote RPC method via ``POST /call`` and return its result."""
         payload: dict[str, Any] = {
             "method": method,
             "args": list(args),
@@ -321,13 +304,7 @@ class HttpRpcServer(ThreadingHTTPServer):
         *,
         request_queue_size: int | None = None,
     ) -> None:
-        """Bind a threaded HTTP RPC server and attach *dispatch*.
-
-        Args:
-            server_address: ``(host, port)`` tuple to bind.
-            dispatch: Callable handling ``(method, args, kwargs, [session_id])``.
-            request_queue_size: Optional positive socket listen backlog override.
-        """
+        """Bind a threaded HTTP RPC server with *dispatch* and optional backlog."""
         if request_queue_size is not None:
             if type(request_queue_size) is not int or request_queue_size <= 0:
                 raise ValueError("request_queue_size must be a positive integer")
