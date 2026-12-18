@@ -892,12 +892,6 @@ class StatelessCodeLoop(Planner):
                         break
 
                     if self.async_observer is not None:
-                        if last_executed_cell is not None:
-                            await_fn = getattr(
-                                self.async_observer, "await_cell_pending", None
-                            )
-                            if callable(await_fn):
-                                await_fn(last_executed_cell, timeout_s=0.6)
                         newly_arrived = [
                             item.to_planner_alert()
                             for item in self.async_observer.consume_pending_anomalies()
