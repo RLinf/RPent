@@ -1,0 +1,11 @@
+schema = 2
+name = "tool-mapping_lingbot"
+probe = "mdm.model.v2"
+python = ">=3.10,<3.13"
+# mdm requires opencv-python, which shares cv2 with tool-mapping's headless wheel.
+env_conflicts = ["tool-mapping"]
+
+dependencies = [
+  "mdm @ git+https://github.com/Robbyant/lingbot-depth.git@f3a237e434ae987bc38281476d6cfb5df3e4d739",
+  "opencv-python>=4.10,<5",
+]
