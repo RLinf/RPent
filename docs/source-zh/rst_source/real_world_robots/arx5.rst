@@ -106,7 +106,7 @@ ARX5 双臂
 
    启动服务会初始化机械臂，并允许运动和复位。启动前清空双臂工作区，安排现场操作员守在急停装置旁。
 
-在机器人主机上用两个终端分别启动左臂和右臂。每只臂只启动一个服务，两个服务使用相同的锁目录。保持服务运行，后续复位和演示都使用这两个服务。
+默认由右臂服务采集三路图像。如果配置了 ``camera_endpoint``，请用下方独立相机小节中的命令替换默认右臂启动命令。在机器人主机上用两个终端分别启动左臂和右臂。每只臂只启动一个服务，两个服务使用相同的锁目录。保持服务运行，后续复位和演示都使用这两个服务。
 
 先在两个终端中分别运行以下命令。
 
@@ -131,6 +131,32 @@ ARX5 双臂
      --port 59295 --lock-dir "$HOME" --station-config station.yaml \
      --enable-motion --enable-joint-home
 
+两臂服务默认开启提前复核。笛卡尔运动结束后，如果机械臂已停稳，J6 的位置误差不超过 5 mm、姿态误差不超过 6°，且位姿持续稳定 0.6 秒，RPent 可以提前复核，无需等满 4 秒。要让某一臂在未到位时等满 4 秒再复核，启动该臂服务时加上 ``--no-early-recheck``。
+
+最终复核使用停稳后的最新反馈。夹爪中心和 J6 的位置误差都不能超过 15 mm，姿态误差不能超过 18°。这组阈值只用于笛卡尔运动的最终复核。关节复位和轨迹跟踪仍按各自的标准检查。
+
+开启提前复核后，若直线动作 ``move_delta`` 或 ``move_pose`` 停在距 J6 目标超过 15 mm 的途中，只有确认机械臂沿路径前进、夹爪开度稳定且控制器已保持当前位置，才会返回 ``stationary_partial``、``goal_reached=false`` 和 ``replan_required=true``。此时结束当前单元，在下一轮查看新图像和实测位姿。继续沿原方向移动或闭爪前，先规划回撤。保持或路径检查失败时停止执行。
+
+要限制任务只操作一只手臂，在规划命令中加上 ``--arx-only-arm left`` 或 ``--arx-only-arm right``。三路画面仍然可用。给机械臂服务加上 ``--tracking-config station.yaml`` 可记录轨迹跟踪误差。额外启用 ``--adaptive-lift`` 后，控制器只对张爪、沿桌面正 Z 方向上移 2–15 cm 的 ``move_delta`` 根据跟踪滞后减速。请仅在空爪且路径已清空时测试。
+
+独立运行相机服务（可选）
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+若需在重启机械臂服务时保持相机采集，请在启动右臂前选择此方式。在 ``station.yaml`` 顶层添加 ``camera_endpoint: http://127.0.0.1:55284``。左臂启动命令不变，右臂改用以下命令。
+
+.. code-block:: bash
+
+   python -m robots.arx5.env_server --arm right --can-port can3 \
+     --port 59295 --lock-dir "$HOME" --enable-motion --enable-joint-home
+
+在机器人主机上打开第三个终端，激活相同环境，在仓库根目录启动相机服务。
+
+.. code-block:: bash
+
+   python -m robots.arx5.camera_server --station-config station.yaml
+
+规划器使用同一份配置。若相机驱动没有带时间戳的帧缓存，将 ``live_observation.enabled`` 设为 ``false``，观察器将改用完整快照。
+
 .. _arx5-reset:
 
 双臂复位
@@ -138,7 +164,7 @@ ARX5 双臂
 
 在机器人主机上直接调用控制器，无需规划器。示例中，每侧 J6 的目标位置在各自基座原点前方 5 cm，横向偏移为 0，距桌面 35 cm。夹爪向下倾斜 45°。
 
-确认两臂服务均已就绪。首次复位前，在机器人主机的第三个终端进入 ``~/RPent``，激活 ``.venv-arx5`` 并按上文设置 ``PYTHONPATH``。先预检双臂，预检不会张爪或移动机械臂。
+确认两臂服务均已就绪。首次复位前，在机器人主机另开一个终端，进入 ``~/RPent``，激活 ``.venv-arx5`` 并按上文设置 ``PYTHONPATH``。先预检双臂，预检不会张爪或移动机械臂。
 
 ``--tabletop`` 依次指定前伸量、横向偏移、J6 离桌高度（前三项单位为米）和夹爪下倾角（度）。每只臂以自身基座原点在桌面上的投影为起点，以基座 +X 在桌面上的投影为前方。两臂分别使用各自的 ``table_from_base`` 求解关节角。
 
@@ -181,6 +207,8 @@ ARX5 双臂
 .. dropdown:: 可选：从独立的规划器主机连接工作站
 
    如果规划器单独部署在另一台 Linux x86_64 主机上，请按上文安装相同版本的 RPent 和 PyRUA 沙箱。机械臂服务只监听机器人主机的回环地址。在规划器主机的 RPent 目录下，替换 SSH 用户名和主机名，复制标定文件并转发两个端口。
+
+   如果相机服务独立运行，在下方 SSH 命令末尾的 ``"$ROBOT_HOST"`` 前加上 ``-L 127.0.0.1:55284:127.0.0.1:55284``。端口应与 ``camera_endpoint`` 一致。
 
    .. code-block:: bash
 
@@ -274,7 +302,7 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 
 .. warning::
 
-   本任务只要求右臂运动，但双臂都能接收运动指令。确认两爪为空，清空双臂运动路径，并安排现场操作员守在急停装置旁。
+   ``--arx-only-arm right`` 将此任务的动作限制在右臂和右爪。两臂控制器仍处于启用状态。确认两爪为空，清空双臂运动路径，并安排现场操作员守在急停装置旁。
 
 在刚才检查推理服务的同一终端设置任务提示词。可以根据实际场景替换目标描述。
 
@@ -288,8 +316,8 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 
 .. code-block:: bash
 
-   rpent --robot arx5 --arx-config station.yaml \
-     --planner stateless --stateless-backend api --stateless-tool-choice python \
+   rpent --robot arx5 --arx-config station.yaml --arx-only-arm right \
+     --planner stateless --stateless-backend api --stateless-tool-choice auto \
      --no-async-observer \
      --planner-url "$QWEN_URL" --planner-model "$QWEN_MODEL_ID" \
      --planner-api-key "$RUAINFER_API_KEY" \
@@ -299,10 +327,14 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 
    在桌面坐标系下，``move_pose`` 指定夹爪中心的位置，``move_delta`` 指定位移，``move_path`` 指定一系列夹爪中心路点，单位都是米。需要旋转时，``move_pose`` 可传入单位四元数 ``quaternion_xyzw``，``move_delta`` 可传入桌面坐标系下的旋转向量 ``rotation_vector_world``，单位为弧度。两者省略姿态参数时均保持实测腕姿。``move_path`` 全程保持腕姿。默认最小平移量为 2 mm。
 
+.. _arx5-results:
+
 查看结果
 --------
 
 规划器调用 ``finish`` 表示规划结束。抓取是否成功，还需结合现场情况和 ``runs/arx5-pick/`` 中的记录判断。
+
+如果 ``code_policy/calls.jsonl`` 中的 ``result.status`` 为 ``partial``，说明原目标尚未完成。查看 ``result.tool_result.status``。遇到 ``stationary_partial`` 时应先回撤或停止，遇到 ``completed_ik_half_step`` 时从实测中间位姿重新规划。两种情况下，``result.replan_required`` 都会阻止当前代码单元继续调用工具。
 
 #. 在 ``code_policy/calls.jsonl`` 中确认抬升动作的 ``result.tool_result.goal_reached`` 为 ``true``。对比抬升前后右臂的 ``tcp_xyz``，桌面坐标系下的 Z 应增加约 0.05 m。
 #. 核对 ``result.state.observation_id`` 与下一轮 ``stateless/turn_*.json`` 中三路图像的观测编号。按 ``result.step`` 查看 ``head.png/`` 和 ``right_wrist.png/`` 中的对应画面，确认小熊随夹爪离开桌面并保持在两指之间。

@@ -208,6 +208,18 @@ def test_env_state_run_level_artifact_round_trips(tmp_path: Path) -> None:
     assert env_state.load_bytes("episode.mp4", step=None) == b"offline-mp4-bytes"
 
 
+def test_env_state_preserves_encoded_png_bytes(tmp_path: Path) -> None:
+    state = EnvState(tmp_path)
+    image = np.arange(36, dtype=np.uint8).reshape(3, 4, 3)
+    state.save("source.png", image, step=None)
+    encoded = state.load_bytes("source.png", step=None)
+    with state.record_step(state={}):
+        assert state.save("frame.png", encoded) == "frame.png"
+        assert state.save("frame.png", b"not a PNG") is None
+    assert state.load_bytes("frame.png") == encoded
+    np.testing.assert_array_equal(state.load("frame.png"), image)
+
+
 def test_env_state_per_step_paths_save_load_and_exists(tmp_path: Path) -> None:
     env_state = EnvState(tmp_path)
 

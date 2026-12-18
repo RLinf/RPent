@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from robots.arx5.thresholds import from_observation
 from rpent.tools.toolkit import current_tool_operation
 from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.rpc_client import RpcError
@@ -130,6 +131,7 @@ class Arx5EnvClient:
         gripper_mode: str | None,
         opening_before: float,
         gripper_limits: tuple[float, float],
+        stationary_partial: Callable[[dict], bool] | None = None,
     ) -> dict:
         """Confirm a known timeout using stationary, continuous hardware feedback."""
         feedback = result.get("feedback")
@@ -146,14 +148,19 @@ class Arx5EnvClient:
         state = current["state"]
         if (
             current["control"] != result["control"]
-            or state["observed_at_s"] <= feedback["observed_at_s"]
+            or not state["observed_at_s"] > feedback["observed_at_s"]
         ):
             return result
 
         open_rad, closed_rad = gripper_limits
 
+        limits = from_observation(current)
+
         def settled_status(reading: dict) -> str | None:
-            if not np.max(np.abs(reading["joint_velocities_rad_s"])) <= 0.08:
+            if (
+                not np.max(np.abs(reading["joint_velocities_rad_s"]))
+                <= limits.stationary_rad_s
+            ):
                 return None
             if pose_reached is not None:
                 return "completed_within_tolerance" if pose_reached(reading) else None
@@ -161,15 +168,14 @@ class Arx5EnvClient:
             if gripper_mode == "open":
                 return (
                     "opened_after_stationary_recheck"
-                    if abs(opening - open_rad) <= 0.10
+                    if abs(opening - open_rad) <= limits.gripper_endpoint_rad
                     else None
                 )
             if gripper_mode == "close":
-                if abs(opening - closed_rad) <= 0.10:
+                if abs(opening - closed_rad) <= limits.gripper_endpoint_rad:
                     return "closed_grasp_unconfirmed"
-                if (
-                    closed_rad + 0.10 < opening < open_rad - 0.30
-                    and opening_before - opening >= 0.15
+                if limits.contact_candidate(
+                    opening, opening_before, open_rad, closed_rad
                 ):
                     return "stationary_contact"
                 return None
@@ -181,13 +187,27 @@ class Arx5EnvClient:
             and abs(opening - feedback["gripper_position_rad"]) > 0.15
         ):
             return result
-        status = settled_status(state)
-        if status is None:
-            return result
+        partial = result.get("hold_sent") is True
+        if partial:
+            # Never promote a held shortfall to a completed move after rebound.
+            if (
+                stationary_partial is None
+                or not result.get("motion_id")
+                or current["control"]["ready"]
+                or not stationary_partial(feedback)
+                or not stationary_partial(state)
+            ):
+                return result
+            status = "stationary_partial"
+        else:
+            status = settled_status(state)
+            if status is None:
+                return result
         # Once the unlock RPC leaves, only a verified post-unlock read clears this latch.
         self._uncertain = True
         try:
-            rearmed = self.call("acknowledge_unsettled")
+            kwargs = {"motion_id": result["motion_id"]} if partial else {}
+            rearmed = self.call("acknowledge_unsettled", **kwargs)
             verified = self.observe()
         except (OSError, RpcError, ValueError) as exc:
             return {
@@ -200,8 +220,12 @@ class Arx5EnvClient:
         if (
             verified["control"] != rearmed
             or not rearmed["ready"]
-            or settled["observed_at_s"] <= state["observed_at_s"]
-            or settled_status(settled) != status
+            or not settled["observed_at_s"] > state["observed_at_s"]
+            or (
+                not stationary_partial(settled)
+                if partial
+                else settled_status(settled) != status
+            )
             or (
                 gripper_mode is not None
                 and abs(settled["gripper_position_rad"] - opening) > 0.15
@@ -211,7 +235,7 @@ class Arx5EnvClient:
         self._uncertain = False
         return {
             **result,
-            "ok": True,
+            "ok": not partial,
             "status": status,
             "feedback": settled,
             "control": rearmed,

@@ -27,6 +27,7 @@ from scipy.spatial.transform import Rotation
 from robots.arx5.env_client import Arx5EnvClient
 from robots.arx5.motion import make_kinematics
 from robots.arx5.observation import ARMS, ArxConfig, PoseError
+from robots.arx5.thresholds import BASELINE
 from rpent.utils.logging import get_logger
 
 logger = get_logger("arx5.reset")
@@ -86,7 +87,8 @@ def _recheck_home(
         residual = np.abs(state["joint_positions_rad"] - home)
         return (
             np.max(residual) <= np.deg2rad(1)
-            and abs(state["gripper_position_rad"] - before["gripper_open_rad"]) <= 0.10
+            and abs(state["gripper_position_rad"] - before["gripper_open_rad"])
+            <= BASELINE.gripper_endpoint_rad
             and PoseError.measure(state, target, orientation, offset).within_tolerance
         )
 
@@ -160,7 +162,7 @@ def main() -> None:
                         )
                     )
                 )
-                > 0.01
+                > BASELINE.home_start_rad
             ):
                 raise RuntimeError(f"{side} moved since its reset preview")
             opened = client.command("set_gripper", before, mode="open")

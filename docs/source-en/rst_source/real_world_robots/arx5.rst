@@ -106,7 +106,7 @@ Start the Arm Services on the Robot Host
 
    Starting these services initializes both arms and enables motion and reset commands. Clear the workspace around both arms and keep an operator at the hardware stop.
 
-Use two terminals on the robot host. Run one service per arm with the same lock directory. Leave both services running for resets and the demo.
+By default, the right arm service also runs the cameras. If you set ``camera_endpoint``, use the separate camera instructions below in place of the default right arm command. Use two terminals on the robot host for the arms. Run one service per arm with the same lock directory. Leave both services running for resets and the demo.
 
 Run the following commands in both terminals.
 
@@ -131,6 +131,32 @@ Start the right arm service in the second terminal. It also collects all three R
      --port 59295 --lock-dir "$HOME" --station-config station.yaml \
      --enable-motion --enable-joint-home
 
+Both arm services enable early rechecks by default. After a Cartesian move, if the arm stops within 5 mm and 6° of the J6 target and stays stable for 0.6 s, RPent can recheck the pose before the 4 s timeout. Pass ``--no-early-recheck`` to either arm service to wait for the timeout on a near miss.
+
+The final recheck requires fresh, stationary feedback. The gripper center and J6 must each be within 15 mm of their targets, and the orientation error must be at most 18°. These limits apply only to the final Cartesian recheck. Joint resets and trajectory tracking keep their own limits.
+
+With early rechecks enabled, a straight ``move_delta`` or ``move_pose`` can stop more than 15 mm short of the J6 target. If the arm made progress along the path, the gripper remained stable and the controller verified a stationary hold, the receipt reports ``stationary_partial``, ``goal_reached=false`` and ``replan_required=true``. End the cell and inspect the new images and measured pose. Plan a retreat before moving farther in the same direction or closing the gripper. If the hold or path check fails, execution stops.
+
+To limit a task to one arm, add ``--arx-only-arm left`` or ``--arx-only-arm right`` to the planner command. All three views remain available. To record tracking errors, add ``--tracking-config station.yaml`` to the arm service. With ``--adaptive-lift`` also enabled, the controller can slow down a 2–15 cm vertical ``move_delta`` along table +Z when the open gripper lags. Test this option only with an empty gripper and a clear path.
+
+Run the cameras separately (optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To keep cameras running when an arm service restarts, choose this layout **before starting the right arm**. Set the top-level field ``camera_endpoint`` to ``http://127.0.0.1:55284`` in ``station.yaml``. Keep the left arm command unchanged. Replace the right arm command above with the following command.
+
+.. code-block:: bash
+
+   python -m robots.arx5.env_server --arm right --can-port can3 \
+     --port 59295 --lock-dir "$HOME" --enable-motion --enable-joint-home
+
+Open a third terminal on the robot host, activate the same environment and run the camera service from the repository root.
+
+.. code-block:: bash
+
+   python -m robots.arx5.camera_server --station-config station.yaml
+
+Use the same station file for the planner. If the camera driver lacks a timestamped frame cache, set ``live_observation.enabled`` to ``false`` to use full snapshots for observer polling.
+
 .. _arx5-reset:
 
 Reset Both Arms
@@ -138,7 +164,7 @@ Reset Both Arms
 
 Run the reset on the robot host without a planner. This example positions each J6 5 cm forward of its own base origin, with zero lateral offset and a height of 35 cm above the table. Both grippers tilt 45° down.
 
-Check that both services are ready. Before the first reset, open a third terminal on the robot host, enter ``~/RPent``, activate ``.venv-arx5`` and set ``PYTHONPATH`` as above. Preview both paths. The preview leaves the arms and grippers stationary.
+Check that both services are ready. Before the first reset, open a new terminal on the robot host, enter ``~/RPent``, activate ``.venv-arx5`` and set ``PYTHONPATH`` as above. Preview both paths. The preview leaves the arms and grippers stationary.
 
 ``--tabletop`` takes the forward offset, lateral offset and J6 height above the table in meters, followed by the downward tilt in degrees. Each arm uses its own ``table_from_base`` to solve for joint angles. The base origin and +X axis projected onto the table define the origin and forward direction for that arm.
 
@@ -181,6 +207,8 @@ Leave both arm services running. Open an interactive planner terminal (use ``ssh
 .. dropdown:: Optional: Connect from a Separate Planner Host
 
    On a separate Linux x86_64 planner host, install the same RPent revision and the PyRUA sandbox as described above. The arm services listen on the robot host’s loopback interface. From the planner host’s RPent checkout, replace the SSH destination, copy the calibration file and forward both ports.
+
+   If you run the camera service separately, insert ``-L 127.0.0.1:55284:127.0.0.1:55284`` just before ``"$ROBOT_HOST"`` in the SSH command. Use the port in ``camera_endpoint``.
 
    .. code-block:: bash
 
@@ -274,7 +302,7 @@ Run the Pick
 
 .. warning::
 
-   The task requests motion only from the right arm, but both arms can accept commands. Empty both grippers, clear both arms’ paths and keep an operator at the hardware stop.
+   ``--arx-only-arm right`` restricts this task to the right arm and its gripper. Both controllers remain enabled. Empty both grippers, clear both arms’ paths and keep an operator at the hardware stop.
 
 Set the task in the same shell you used to check the inference services. You can change the object description to match your scene.
 
@@ -288,8 +316,8 @@ The command below uses ``--no-async-observer`` to run the pick synchronously. Ch
 
 .. code-block:: bash
 
-   rpent --robot arx5 --arx-config station.yaml \
-     --planner stateless --stateless-backend api --stateless-tool-choice python \
+   rpent --robot arx5 --arx-config station.yaml --arx-only-arm right \
+     --planner stateless --stateless-backend api --stateless-tool-choice auto \
      --no-async-observer \
      --planner-url "$QWEN_URL" --planner-model "$QWEN_MODEL_ID" \
      --planner-api-key "$RUAINFER_API_KEY" \
@@ -299,10 +327,14 @@ The command below uses ``--no-async-observer`` to run the pick synchronously. Ch
 
    In table coordinates, ``move_pose`` takes a gripper-center position, ``move_delta`` takes a displacement, and ``move_path`` takes a sequence of gripper-center positions, all in meters. For rotation, ``move_pose`` accepts a unit quaternion (``quaternion_xyzw``), and ``move_delta`` accepts a table-frame rotation vector in radians (``rotation_vector_world``). Both hold the measured wrist orientation when rotation is omitted. ``move_path`` holds it throughout the path. The default minimum translation is 2 mm.
 
+.. _arx5-results:
+
 View Results
 ------------
 
 The planner calls ``finish`` to end the run. Verify the physical outcome separately in the workspace and in ``runs/arx5-pick/``.
+
+If ``result.status`` is ``partial`` in ``code_policy/calls.jsonl``, the original goal is still pending. Check ``result.tool_result.status``. A ``stationary_partial`` requires a retreat or a stop. After ``completed_ik_half_step``, replan from the measured midpoint. In both cases, ``result.replan_required`` ends further tool calls in that cell.
 
 #. In ``code_policy/calls.jsonl``, check that ``result.tool_result.goal_reached`` is ``true`` for the lift and compare the right arm’s ``tcp_xyz`` before and after it. Table-frame Z should increase by about 0.05 m.
 #. Match ``result.state.observation_id`` with the three image IDs in the next ``stateless/turn_*.json``. Use ``result.step`` to find the corresponding frames in ``head.png/`` and ``right_wrist.png/``. Confirm that the bear rose with the gripper and stayed between the fingers.

@@ -33,7 +33,8 @@ def main() -> None:
     args = parser.parse_args()
     config = ArxConfig.load(args.config)
     with closing(Arx5EnvClient("right", config.arms["right"])) as right:
-        snapshot = SnapshotClient(config, right).capture()
+        with closing(SnapshotClient(config, right)) as snapshots:
+            snapshot = snapshots.capture()
     with closing(MolmoClient(config.molmo_endpoint)) as molmo:
         result = ground_surface(snapshot, molmo, args.query, args.camera)
     print(json.dumps(result, allow_nan=False))

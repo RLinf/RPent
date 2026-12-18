@@ -8,6 +8,9 @@ arms:
     endpoint: http://127.0.0.1:59295
     table_from_base:
     home_joints_rad:
+# For a separate camera process, uncomment this field and omit
+# --station-config from the right arm service.
+# camera_endpoint: http://127.0.0.1:55284
 cameras:
   head:
     serial:
@@ -23,3 +26,17 @@ cameras:
     parent_from_camera: # Right J6 from right wrist optical coordinates.
 molmo_endpoint: http://127.0.0.1:33683
 j6_to_tcp_m: [0.12, 0.0, 0.0]
+
+# Use the same file on the camera service and planner. For live polling, pass
+# --async-observer --observer-mid-act-poll-interval-s 0.1 --observer-mid-act-min-steps 1
+# to the stateless planner. These settings only affect the observer's video stream.
+# Calibrated observations always retain full RGB-D and both poses.
+# history_size counts live samples retained for get_depth_by_frame_id.
+# Motion servers recheck stable near misses early by default.
+# Pass --no-early-recheck to an arm service to wait for the full timeout.
+live_observation:
+  enabled: true
+  max_width: 640
+  jpeg_quality: 80
+  max_age_s: 0.25
+  history_size: 4
