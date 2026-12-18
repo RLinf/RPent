@@ -104,13 +104,24 @@ def _prepare_prompt_vars(
     network.
     """
     from robots.efe.toolkit import tool_capabilities
+    from rpent.planner.base import resolve_codex_sandbox
+    from rpent.planner.context.strategy import load_strategy
 
     variables = tool_capabilities(
         runtime_kwargs["client"],
         enable_skills=config.prompt_vars["skills"],
     )
+    raw_strategy = getattr(args, "context_strategy", None)
+    strategy = load_strategy(
+        raw_strategy.strip() if isinstance(raw_strategy, str) else "default"
+    )
+    effective_sandbox = resolve_codex_sandbox(
+        args.planner,
+        args.codex_sandbox,
+        strategy,
+    )
     variables["restricted_shell"] = (
-        args.planner == "codex" and args.codex_sandbox != "full-access"
+        args.planner == "codex" and effective_sandbox != "full-access"
     )
     return variables
 

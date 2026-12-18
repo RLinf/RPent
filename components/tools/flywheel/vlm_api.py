@@ -188,6 +188,8 @@ def _request_message(part: dict[str, Any]) -> VLMMessage:
         item_kind = item.get("kind") if isinstance(item, dict) else None
         if item_kind == "binary":
             message.content.append(_image(item))
+        elif item_kind == "cache-point":
+            continue
         elif isinstance(item, str):
             message.content.append({"type": "text", "text": item})
         elif item_kind == "text-content" and kind == "user-prompt":

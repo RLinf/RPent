@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections.abc import Collection
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
@@ -37,6 +39,10 @@ MEMORY_TOOLS = frozenset({"read_text_file", "write_text_file", "list_dir"})
 OPERATOR_TOOLS = frozenset({"request_scene_reset", "request_operator_verdict"})
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
+
+
+class CodePolicyCallLimitError(RuntimeError):
+    """Raised when a single Python cell exceeds its per-cell primitive call budget."""
 
 
 class CodePolicyTools(Toolkit):
@@ -60,16 +66,20 @@ class CodePolicyTools(Toolkit):
         timeout_s: float = 120.0,
         max_calls: int = 100,
         include_images: bool = True,
+        exclude_tools: Collection[str] = (),
+        include_operator_tools: bool = True,
     ) -> None:
         if not math.isfinite(timeout_s) or timeout_s <= 0:
             raise ValueError("code timeout must be finite and positive")
         if type(max_calls) is not int or max_calls <= 0:
             raise ValueError("code call budget must be a positive integer")
         self._toolkit = toolkit
+        self._include_operator_tools = include_operator_tools
+        excluded = MEMORY_TOOLS | frozenset(exclude_tools)
         self._declarations = {
             item.name: item
             for item in toolkit.list_tools()
-            if item.name not in MEMORY_TOOLS
+            if item.name not in excluded
         }
         if "python" in self._declarations:
             raise ValueError("Robot tools conflict with the code-policy API")
@@ -81,12 +91,14 @@ class CodePolicyTools(Toolkit):
         self._stop: Literal["internal", "external"] | None = None
         self._cancel_error: Exception | None = None
         self._calls = 0
+        self._cell_calls: list[dict[str, Any]] = []
+        self._act_call_limit_reached = False
         self._images: list[bytes] = []
         self._last_result: dict[str, Any] | None = None
         self._finish_result: dict[str, Any] | None = None
         super().__init__(
             dashboard_events=NullDashboardEventSink(),
-            state=toolkit.state,
+            state=toolkit.optional_state,
             memory=None,
         )
         self._session = CodeSession(
@@ -98,9 +110,74 @@ class CodePolicyTools(Toolkit):
 
     def _register_common_tools(self) -> None:
         self.add_tool(self.python)
+        if not self._include_operator_tools:
+            return
         for declaration in self._declarations.values():
             if declaration.name in OPERATOR_TOOLS:
                 self.add_tool(replace(declaration, readonly=False))
+
+    @property
+    def execution_limits(self) -> dict[str, Any]:
+        """Return the configured per-cell execution limits."""
+        return {
+            "timeout_s": self._timeout_s,
+            "max_act_calls": self._max_calls,
+        }
+
+    @property
+    def namespace_epoch(self) -> int:
+        """Return the active Python worker's monotonic namespace epoch."""
+        return self._session.namespace_epoch
+
+    @property
+    def finish_result(self) -> dict[str, Any] | None:
+        """Return the latched finish verdict, if any."""
+        return dict(self._finish_result) if self._finish_result is not None else None
+
+    def has_readonly_underlying_tool(self, name: str) -> bool:
+        """Return whether ``name`` is registered on the robot toolkit as readonly."""
+        declaration = self._toolkit.get_tool(name)
+        return declaration is not None and declaration.readonly
+
+    def execute_host_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
+        """Invoke a readonly host observation tool without consuming planner budget."""
+        declaration = self._toolkit.get_tool(name)
+        if declaration is None:
+            return ToolResult(data={"error": f"unknown tool: {name}"})
+        if not declaration.readonly:
+            raise ValueError(
+                f"execute_host_tool only permits readonly tools, got {name!r}"
+            )
+        try:
+            with self.tool_operation(readonly=True, count_tool_call=False):
+                self.raise_if_cancelled()
+                result = self._toolkit.execute_tool(name, input_dict)
+        except ToolCancelled as exc:
+            return ToolResult(
+                data={
+                    "error": str(exc),
+                    "code": "tool_cancelled",
+                    "interrupted": True,
+                }
+            )
+        return result if self._include_images else replace(result, images=[])
+
+    def _snapshot_cell_calls(self) -> list[dict[str, Any]]:
+        """Return a detached copy of robot calls executed in the current cell."""
+        return deepcopy(self._cell_calls)
+
+    def _after_python_cell(
+        self,
+        code: str,
+        result: dict[str, Any],
+        verdict: dict[str, Any] | None,
+    ) -> None:
+        """Hook invoked after each Python cell finishes and before returning."""
+
+    def _on_python_cell_exception(
+        self, code: str, cell_before: int, exc: BaseException
+    ) -> None:
+        """Hook invoked when ``CodeSession.execute`` raises an unexpected error."""
 
     def robot_tools(self) -> tuple[Tool, ...]:
         """Return the original declarations available through the Python proxy."""
@@ -118,17 +195,26 @@ class CodePolicyTools(Toolkit):
             code: Python source. Prefer bounded loops with explicit feedback checks.
         """
         self._calls = 0
+        self._cell_calls = []
+        self._act_call_limit_reached = False
         self._images = []
         self._last_result = None
         self._finish_result = None
-        result = self._session.execute(code, timeout_s=self._timeout_s)
+        cell_before = self._session.cell
+        try:
+            result = self._session.execute(code, timeout_s=self._timeout_s)
+        except BaseException as exc:
+            self._on_python_cell_exception(code, cell_before, exc)
+            raise
         verdict = None if result["interrupted"] else self._finish_result
         self._finish_result = verdict
         result.update(
             primitive_call_count=self._calls,
             last_tool_result=self._last_result,
             finished=verdict is not None,
+            namespace_epoch=self.namespace_epoch,
         )
+        self._after_python_cell(code, result, verdict)
         result_path = self._output_dir / f"cell_{result['cell']:06d}.json"
         result_path.write_text(
             json.dumps(result, indent=2, ensure_ascii=False, default=str) + "\n",
@@ -180,7 +266,10 @@ class CodePolicyTools(Toolkit):
         if not self._declarations[name].readonly:
             self._images = []
         if self._calls >= self._max_calls:
-            raise RuntimeError("Primitive call budget exhausted for this cell")
+            self._act_call_limit_reached = True
+            raise CodePolicyCallLimitError(
+                "Primitive call budget exhausted for this cell"
+            )
         self._calls += 1
         started = time.perf_counter()
         entry: dict[str, Any] = {
@@ -216,6 +305,7 @@ class CodePolicyTools(Toolkit):
             raise
         finally:
             entry["elapsed_s"] = time.perf_counter() - started
+            self._cell_calls.append(dict(entry))
             with (self._output_dir / "calls.jsonl").open("a", encoding="utf-8") as file:
                 file.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
 
