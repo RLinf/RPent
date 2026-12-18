@@ -58,8 +58,8 @@ latest observation before recovering.
 
 Call registered robot methods on `robo` using keyword arguments, following the
 exact signatures in the API reference (using `getattr(robo, name)` for method
-names that require quoting). Do not call `robo.observe()`—`observe` is
-host-managed and refreshed automatically between turns. Methods return the
+names that require quoting). Do not call `robo.observe()` when omitted—readonly
+`observe` is host-managed and refreshed automatically between turns. Methods return the
 original response dictionaries, including error fields and observation
 envelopes—inspect their actual fields after each call.
 

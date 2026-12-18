@@ -245,3 +245,37 @@ def test_monty_rejects_cyclic_memo(tmp_path: Path) -> None:
         assert res.memo is None
     finally:
         runner.close()
+
+
+def test_monty_blocks_unregistered_rpent_call_tool(tmp_path: Path) -> None:
+    called: list[str] = []
+
+    def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        called.append(name)
+        return {"ok": True}
+
+    runner = _make_runner(tmp_path, tools=["move"], dispatch=dispatch)
+    try:
+        res = runner.execute(
+            "__rpent_call('request_operator_verdict', {})", timeout_s=5.0
+        )
+        assert res.outcome is CellOutcome.EXCEPTION
+        assert res.exception is not None
+        assert res.exception.type == "AttributeError"
+        assert "Unknown robot tool" in res.exception.message
+        assert called == []
+    finally:
+        runner.close()
+
+
+def test_cell_runner_rejects_python_before_311(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.code_policy import runtime as runtime_mod
+
+    runner = _make_runner(tmp_path)
+    monkeypatch.setattr(runtime_mod.sys, "version_info", (3, 10, 14))
+    with pytest.raises(
+        RuntimeError, match="--policy-mode code requires Python 3.11 or newer"
+    ):
+        runner._ensure_pool()

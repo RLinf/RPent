@@ -106,8 +106,9 @@ network, or third-party packages such as NumPy.
      constructs (functions, lambdas, classes, sets, comprehensions, f-strings,
      and ``try/except/finally``) are supported; ``del`` is unsupported (use
      ``dict.pop(...)`` or slicing instead).
-   - **Resource caps**: Each cell enforces wall-clock timeout, primitive call
-     budget, memory, and recursion-depth limits.
+   - **Resource caps**: Each cell enforces a 64 KiB source limit, wall-clock
+     timeout, cumulative ``sleep`` cap (up to 10s per cell), primitive call
+     budget, memory limit, and recursion-depth limit.
    - **State rollback**: ``memo`` commits atomically on clean completion or
      ``robo.finish(...)`` and rolls back on uncaught errors, invalid ``memo``
      values (such as ``NaN``/``Inf``), timeouts, or cancellation; completed
@@ -263,8 +264,10 @@ Troubleshoot a Run
 
 - **A cell is rejected or fails due to sandbox or resource limits.**
   Cells run in an isolated Python sandbox without host filesystem, network, or
-  third-party package access (such as NumPy), and enforce wall-clock timeout,
-  memory, and recursion-depth caps (see :ref:`code-as-policy-sandbox`).
+  third-party package access (such as NumPy), and enforce source-size,
+  wall-clock timeout, cumulative ``sleep``, memory, and recursion-depth caps
+  (see :ref:`code-as-policy-sandbox`). Check ``code_policy/cell_*.json`` for
+  sandbox or resource error details.
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``
   and ``code_policy/calls.jsonl``. The
   defaults are 120 seconds and 100 robot calls per cell in ``default`` code mode,
@@ -302,7 +305,7 @@ before continuing.
 LIBERO-PRO Evaluation
 ---------------------
 
-With Code as Policy (``--policy-mode code``), LIBERO-PRO recorded 668 successes in 800 episodes (83.50%; measured under the prior persistent-process runtime with NumPy and standard library access). See
+With Code as Policy (``--policy-mode code``), LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). This figure was measured under the prior persistent-process runtime with NumPy and standard library access. See
 :doc:`Performance <../leaderboard/performance>` and
 :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 

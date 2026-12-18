@@ -810,8 +810,12 @@ class CodePolicyTools(Toolkit):
                 else CLOSE_WAIT_TIMEOUT_S
             )
             try:
-                _run_bounded(self._toolkit.cancel_active_and_wait, repause_timeout)
+                if not _run_bounded(
+                    self._toolkit.cancel_active_and_wait, repause_timeout
+                ):
+                    self.mark_drain_incomplete()
             except Exception:
+                self.mark_drain_incomplete()
                 logger.warning(
                     "Underlying toolkit cancel_active_and_wait() raised during repause",
                     exc_info=True,

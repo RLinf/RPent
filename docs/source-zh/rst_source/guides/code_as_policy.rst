@@ -4,7 +4,9 @@
 Code as Policy 模式
 ===================
 
-**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码单元（cell），连续调用多个机器人工具并直接根据返回结果做判断或循环；每个代码单元在独立的沙箱化 Python 环境（需 Python 3.11+）中执行，并预加载 ``robo`` 与事务性 ``memo`` 字典（支持有限 JSON 值，上限 64 KiB）。跨轮传递状态时须显式写入 ``memo``\ ：仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交，发生异常、超时或被取消时自动回滚。相比之下，默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但无法保留状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码单元（cell），连续调用多个机器人工具并直接根据返回结果做判断或循环。
+
+每个代码单元在独立的沙箱化 Python 环境（``pydantic-monty``\ ，需 Python 3.11+）中执行，预加载 ``robo`` 与 ``memo`` 两个对象。跨轮传递状态时须显式写入 ``memo``\ （支持有限 JSON 值，上限 64 KiB）：仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交，发生异常、超时或被取消时自动回滚。相比之下，默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但无法保留状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
@@ -68,7 +70,7 @@ Code as Policy 模式在独立 Python 沙箱（``pydantic-monty``\ ，需 Python
 
    - **预加载对象**：``robo`` 与 ``memo``\ 。
    - **标准库与语法支持**：支持导入 ``math``\ 、``json``\ 、``re``\ 、``statistics``\ 、``collections``\ 、``itertools``\ 、``time``\ 、``random``\ 、``functools``\ 、``datetime``\ 、``copy``\ 、``bisect``\ 、``pathlib`` 等标准库模块；支持函数、lambda、类、集合、推导式、f-string 及 ``try/except/finally`` 等常规 Python 语法，暂不支持 ``del``\ （可改用 ``dict.pop(...)`` 或切片）。
-   - **资源上限**：每个代码单元受墙钟超时、机器人工具调用次数、内存与递归深度上限约束。
+   - **资源上限**：每个代码单元受 64 KiB 源码长度、墙钟超时、单单元累计 ``sleep`` 时长（最多 10 秒）、机器人工具调用次数、内存与递归深度上限约束。
    - **状态回滚**：``memo`` 仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交；若发生未捕获异常、非法 ``memo`` 值（如 ``NaN``/``Inf``）、超时或取消则回滚本次修改，已执行的机器人动作不会回滚。
 
 .. _code-as-policy-stateless:
@@ -172,7 +174,7 @@ Code as Policy 模式在独立 Python 沙箱（``pydantic-monty``\ ，需 Python
 
 常见问题排查如下：
 
-- **代码因沙箱或资源限制被拦截或失败。** 代码单元运行在独立 Python 沙箱中，无法访问宿主机文件、网络或第三方库（如 NumPy），并受墙钟超时、内存与递归深度上限约束，详见 :ref:`code-as-policy-sandbox`\ 。
+- **代码因沙箱或资源限制被拦截或失败。** 代码单元运行在独立 Python 沙箱中，无法访问宿主机文件、网络或第三方库（如 NumPy），并受源码长度、墙钟超时、累计 ``sleep``\ 、内存与递归深度上限约束（详见 :ref:`code-as-policy-sandbox`\ ）。具体报错信息可查看 ``code_policy/cell_*.json``\ 。
 - **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``default`` 代码模式下每个 Python 代码单元默认限时 120 秒、最多调用 100 次机器人工具，``--context-strategy reconstructed_history`` 下默认限时 600 秒、最多调用 32 次机器人工具（均包含工具调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
 - **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
@@ -187,7 +189,7 @@ Code as Policy 模式在独立 Python 沙箱（``pydantic-monty``\ ，需 Python
 LIBERO-PRO 评测结果
 -------------------
 
-Code as Policy 模式（``--policy-mode code``）在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%；基于旧版持久化进程运行时含 NumPy 与完整标准库测得），更多对比见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
+Code as Policy 模式（``--policy-mode code``）在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%）。该成绩基于旧版持久化进程运行时测得（含 NumPy 与完整标准库）。更多对比见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
 
 .. dropdown:: 评测协议与各套件明细
 

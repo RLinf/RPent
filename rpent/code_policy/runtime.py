@@ -296,6 +296,7 @@ class CellRunner:
         on_timeout: Callable[[CellCancelHandle], None] | None = None,
     ) -> None:
         self._tools = sorted(set(tools))
+        self._tools_set = frozenset(self._tools)
         self._dispatch = dispatch
         self._workspace = Path(workspace).resolve()
         self._workspace.mkdir(parents=True, exist_ok=True)
@@ -452,6 +453,18 @@ class CellRunner:
                             )
                         continue
                     tool_name = prog.args[0]
+                    if (
+                        not isinstance(tool_name, str)
+                        or tool_name not in self._tools_set
+                    ):
+                        prog = prog.resume(
+                            {
+                                "exception": AttributeError(
+                                    f"Unknown robot tool: {tool_name}"
+                                )
+                            }
+                        )
+                        continue
                     tool_kwargs = prog.args[1]
                     if handle.cancelled:
                         break

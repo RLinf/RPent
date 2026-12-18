@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -450,6 +451,9 @@ def test_dashboard_task_rejects_exploration_in_code_policy_mode(tmp_path: Path) 
         )
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_dashboard_task_executes_python_and_records_finish(tmp_path, monkeypatch):
     from rpent.cli import dashboard as dashboard_cli
     from rpent.cli.main import _build_argparser

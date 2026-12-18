@@ -22,6 +22,7 @@ import json
 import logging
 import math
 import queue
+import sys
 import threading
 import time
 from datetime import datetime
@@ -256,6 +257,9 @@ def test_persistent_finish_refusal_stops_at_request_budget(tmp_path):
     assert len(toolkit.calls) == 3
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 @pytest.mark.parametrize(
     ("first_code", "expected_requests"),
     [

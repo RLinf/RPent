@@ -36,8 +36,9 @@ classes, sets, comprehensions, f-strings, and `try/except/finally`—are support
 Isolated capabilities: host filesystem access, host environment variables,
 network access, and external packages such as NumPy are unavailable. Keep `memo`
 values finite JSON (`NaN`/`Inf` are rejected; up to 64 KiB serialized). Each
-cell enforces wall-clock timeout, memory, and recursion-depth caps, and
-exhausting `max_act_calls` terminates the cell immediately.
+cell enforces a 64 KiB source limit, wall-clock timeout, cumulative `sleep` cap
+(up to 10s per cell), memory limit, and recursion-depth cap, and exhausting
+`max_act_calls` terminates the cell immediately.
 """.strip()
 
 CONTROL = """
