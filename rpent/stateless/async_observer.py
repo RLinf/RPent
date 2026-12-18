@@ -380,6 +380,8 @@ class AsyncEnvironmentObserver:
         self._mid_act_mailbox: MidActStepSnapshot | None = None
         self._mid_act_in_flight = False
         self._mid_act_in_flight_cell: int | None = None
+        self._mid_act_in_flight_act: tuple[int, int] | None = None
+        self._mid_act_req_seq = 0
         self._mid_act_thread: threading.Thread | None = None
         self._mid_act_poll_stop_event: threading.Event | None = None
         self._mid_act_poll_threads: set[threading.Thread] = set()
@@ -577,6 +579,12 @@ class AsyncEnvironmentObserver:
             self._active_act_key = None
             self._active_act_before_images = []
             self._mid_act_mailbox = None
+            if self._pending_anomalies:
+                self._pending_anomalies = [
+                    item
+                    for item in self._pending_anomalies
+                    if item.cell_index >= cell_index
+                ]
             self._mid_act_cond.notify_all()
         if stopped_monitor or stopped_poller:
             with self._capture_inflight_lock:
@@ -585,7 +593,7 @@ class AsyncEnvironmentObserver:
     def end_cell(self, cell_index: int) -> None:
         """Mark that Python ``cell_index`` has finished executing."""
         stopped_poller = False
-        should_abort_mid_act = False
+        abort_req_seq: int | None = None
         with self._mid_act_cond:
             if self._phase == "executing" and self._active_cell == cell_index:
                 self._phase = "idle"
@@ -608,9 +616,9 @@ class AsyncEnvironmentObserver:
                 self._mid_act_cond.notify_all()
             if self._mid_act_in_flight and self._mid_act_in_flight_cell == cell_index:
                 self._mid_act_abort_seq += 1
-                should_abort_mid_act = True
-        if should_abort_mid_act:
-            self._abort_mid_act_http()
+                abort_req_seq = self._mid_act_req_seq
+        if abort_req_seq is not None:
+            self._abort_mid_act_http(expected_req_seq=abort_req_seq)
         if stopped_poller:
             with self._capture_inflight_lock:
                 pass
@@ -730,7 +738,7 @@ class AsyncEnvironmentObserver:
         """Clear active mid-ACT context and discard un-dispatched step frames."""
         act_key = (cell_index, act_index)
         stopped_poller = False
-        should_abort_mid_act = False
+        abort_req_seq: int | None = None
         with self._mid_act_cond:
             self._ended_acts.add(act_key)
             if self._active_act_key == act_key:
@@ -740,9 +748,9 @@ class AsyncEnvironmentObserver:
                 self._active_act_step_driven = False
             if not self._mid_act_in_flight:
                 self._mid_act_windows.pop(act_key, None)
-            elif self._mid_act_in_flight_cell == cell_index:
+            elif self._mid_act_in_flight_act == act_key:
                 self._mid_act_abort_seq += 1
-                should_abort_mid_act = True
+                abort_req_seq = self._mid_act_req_seq
             if (
                 self._mid_act_mailbox is not None
                 and self._mid_act_mailbox.cell_index == cell_index
@@ -750,8 +758,8 @@ class AsyncEnvironmentObserver:
             ):
                 self._mid_act_mailbox = None
                 self._mid_act_cond.notify_all()
-        if should_abort_mid_act:
-            self._abort_mid_act_http()
+        if abort_req_seq is not None:
+            self._abort_mid_act_http(expected_req_seq=abort_req_seq)
         if stopped_poller:
             with self._capture_inflight_lock:
                 pass
@@ -1114,8 +1122,15 @@ class AsyncEnvironmentObserver:
                     pass
                 self._mid_act_http_client = None
 
-    def _abort_mid_act_http(self) -> None:
+    def _abort_mid_act_http(self, *, expected_req_seq: int | None = None) -> None:
         """Immediately close active TCP socket(s) of the dedicated mid-ACT client."""
+        if expected_req_seq is not None:
+            with self._lock:
+                if (
+                    not self._mid_act_in_flight
+                    or self._mid_act_req_seq != expected_req_seq
+                ):
+                    return
         with self._mid_act_client_lock:
             http_client = self._mid_act_http_client
         if http_client is None:
@@ -1123,6 +1138,13 @@ class AsyncEnvironmentObserver:
         pool = getattr(getattr(http_client, "_transport", None), "_pool", None)
         conns = list(getattr(pool, "connections", ()) or ())
         for conn in conns:
+            if expected_req_seq is not None:
+                with self._lock:
+                    if (
+                        not self._mid_act_in_flight
+                        or self._mid_act_req_seq != expected_req_seq
+                    ):
+                        return
             stream = getattr(
                 getattr(conn, "_connection", None), "_network_stream", None
             )
@@ -1569,7 +1591,11 @@ class AsyncEnvironmentObserver:
                         self._stats["suppressed_planner_interrupts"] += 1
                 elif allow_planner_interrupt:
                     with self._lock:
-                        if self._phase == "planning" and self._planning_allow_interrupt:
+                        if (
+                            self._phase == "planning"
+                            and self._planning_allow_interrupt
+                            and verdict.cell_index >= self._last_executed_cell
+                        ):
                             planner_cb = self._planner_interrupt_cb
                     if planner_cb is not None and planner_cb(verdict):
                         verdict.triggered_interrupt = True
@@ -1963,6 +1989,8 @@ class AsyncEnvironmentObserver:
                     continue
                 self._mid_act_in_flight = True
                 self._mid_act_in_flight_cell = snapshot.cell_index
+                self._mid_act_in_flight_act = act_key
+                self._mid_act_req_seq += 1
 
             try:
                 cur_images = self._materialize_mid_act_images(snapshot)
@@ -2046,6 +2074,9 @@ class AsyncEnvironmentObserver:
                 with self._mid_act_cond:
                     self._mid_act_in_flight = False
                     self._mid_act_in_flight_cell = None
+                    self._mid_act_in_flight_act = None
+                    if act_key in self._ended_acts:
+                        self._mid_act_windows.pop(act_key, None)
                     self._mid_act_cond.notify_all()
 
     def _handle_mid_act_verdict(
@@ -2060,7 +2091,18 @@ class AsyncEnvironmentObserver:
         if not verdict.anomaly:
             with self._mid_act_cond:
                 self._stats["completed"] += 1
-                if self._closed or event.cell_index < self._last_executed_cell:
+                stale_act = self._phase == "executing" and (
+                    act_key in self._ended_acts
+                    or (
+                        self._active_act_key is not None
+                        and self._active_act_key != act_key
+                    )
+                )
+                if (
+                    self._closed
+                    or event.cell_index < self._last_executed_cell
+                    or stale_act
+                ):
                     verdict.status = "stale"
                     self._stats["stale"] += 1
                 else:
@@ -2080,7 +2122,13 @@ class AsyncEnvironmentObserver:
         planner_cb: Callable[[ObserverVerdict], bool] | None = None
         with self._mid_act_cond:
             self._stats["completed"] += 1
-            if self._closed or event.cell_index < self._last_executed_cell:
+            stale_act = self._phase == "executing" and (
+                act_key in self._ended_acts
+                or (
+                    self._active_act_key is not None and self._active_act_key != act_key
+                )
+            )
+            if self._closed or event.cell_index < self._last_executed_cell or stale_act:
                 verdict.status = "stale"
                 self._stats["stale"] += 1
             elif event.cell_index in self._interrupted_cells:

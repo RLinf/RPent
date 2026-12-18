@@ -3330,3 +3330,183 @@ def test_end_act_aborts_in_flight_mid_act_request_as_stale(tmp_path: Path) -> No
         finally:
             release.set()
             observer.close()
+
+
+def test_stale_mid_act_verdict_after_act1_end_does_not_interrupt_act2(
+    tmp_path: Path,
+) -> None:
+    """A late mid-ACT anomaly from ended ACT 1 must be stale and not interrupt ACT 2."""
+    act1_entered = threading.Event()
+    release_act1 = threading.Event()
+    cell_interrupts: list[tuple[int, int]] = []
+
+    def _infer(event: Any) -> str:
+        if event.cell_index == 1 and event.act_index == 1:
+            act1_entered.set()
+            release_act1.wait(timeout=5.0)
+            return json.dumps(
+                {
+                    "anomaly": True,
+                    "severity": "critical",
+                    "summary": "stale anomaly from act 1",
+                    "recommended_action": "replan",
+                }
+            )
+        return json.dumps(
+            {
+                "anomaly": True,
+                "severity": "critical",
+                "summary": "real anomaly during act 2",
+                "recommended_action": "replan",
+            }
+        )
+
+    observer = AsyncEnvironmentObserver(
+        AsyncObserverConfig(
+            base_url="http://127.0.0.1:9999/v1",
+            model="Qwen3.8-27B-observer",
+            include_images=False,
+            planning_poll_interval_s=0.0,
+            mid_act_min_steps=1,
+            mid_act_confirm_count=1,
+            mid_act_min_interval_s=0.0,
+        ),
+        output_dir=tmp_path,
+        infer_fn=_infer,
+    )
+    try:
+        observer.bind_session(
+            task_description="Multi-act cell handoff",
+            on_cell_interrupt=lambda v: (
+                cell_interrupts.append((v.cell_index, v.act_index)) or True
+            ),
+            on_planner_interrupt=lambda _v: False,
+        )
+        observer.begin_cell(
+            1,
+            "robo.move_pose([0.1, 0.2, 0.3])\nrobo.move_delta([0.0, 0.0, -0.05])",
+        )
+        observer.begin_act(
+            cell_index=1, act_index=1, tool_name="move_pose", arguments={}
+        )
+        assert observer.submit_act_step(
+            cell_index=1,
+            act_index=1,
+            tool_name="move_pose",
+            arguments={},
+            step_index=1,
+        )
+        assert act1_entered.wait(timeout=5.0)
+
+        # ACT 1 finishes and ACT 2 begins before ACT 1's mid-ACT verdict returns.
+        observer.end_act(cell_index=1, act_index=1)
+        observer.begin_act(
+            cell_index=1, act_index=2, tool_name="move_delta", arguments={}
+        )
+        release_act1.set()
+        observer.wait_pending(timeout_s=5.0)
+
+        # Stale ACT 1 mid-ACT verdict must NOT interrupt ACT 2 or queue an alert.
+        assert cell_interrupts == []
+        assert observer.consume_pending_anomalies() == []
+        stats_mid = observer.stats()
+        assert stats_mid["stale"] == 1
+        assert stats_mid["cell_interrupts"] == 0
+        assert stats_mid["mid_act_anomalies"] == 0
+
+        # A real anomaly during active ACT 2 still interrupts the cell normally.
+        assert observer.submit_act_step(
+            cell_index=1,
+            act_index=2,
+            tool_name="move_delta",
+            arguments={},
+            step_index=1,
+        )
+        observer.wait_pending(timeout_s=5.0)
+        observer.end_act(cell_index=1, act_index=2)
+        observer.end_cell(1)
+
+        assert cell_interrupts == [(1, 2)]
+        alerts = observer.consume_pending_anomalies()
+        assert len(alerts) == 1
+        assert alerts[0].act_index == 2
+        assert alerts[0].summary == "real anomaly during act 2"
+    finally:
+        release_act1.set()
+        observer.close()
+
+
+def test_begin_cell_prunes_stale_older_cell_alerts_and_end_act_scopes_abort(
+    tmp_path: Path,
+) -> None:
+    """begin_cell drops stale alerts from earlier cells; end_act(1,1) ignores act(1,2)."""
+    act2_entered = threading.Event()
+    release_act2 = threading.Event()
+
+    def _infer(event: Any) -> str:
+        if event.mode == "mid_act" and event.cell_index == 1 and event.act_index == 2:
+            act2_entered.set()
+            release_act2.wait(timeout=5.0)
+            return json.dumps({"anomaly": False})
+        return json.dumps(
+            {
+                "anomaly": True,
+                "severity": "warning",
+                "summary": f"late alert cell {event.cell_index}",
+                "recommended_action": "replan",
+            }
+        )
+
+    observer = AsyncEnvironmentObserver(
+        AsyncObserverConfig(
+            base_url="http://127.0.0.1:9999/v1",
+            model="Qwen3.8-27B-observer",
+            include_images=False,
+            planning_poll_interval_s=0.0,
+            mid_act_min_steps=1,
+            mid_act_confirm_count=1,
+            mid_act_min_interval_s=0.0,
+        ),
+        output_dir=tmp_path,
+        infer_fn=_infer,
+    )
+    try:
+        observer.begin_cell(1, "robo.move_pose(...)\nrobo.move_delta(...)")
+        observer.begin_act(
+            cell_index=1, act_index=2, tool_name="move_delta", arguments={}
+        )
+        assert observer.submit_act_step(
+            cell_index=1,
+            act_index=2,
+            tool_name="move_delta",
+            arguments={},
+            step_index=1,
+        )
+        assert act2_entered.wait(timeout=5.0)
+
+        abort_seq_before = observer._mid_act_abort_seq
+        # Ending ACT 1 must not bump abort seq for in-flight ACT 2.
+        observer.end_act(cell_index=1, act_index=1)
+        assert observer._mid_act_abort_seq == abort_seq_before
+
+        release_act2.set()
+        observer.wait_pending(timeout_s=5.0)
+        observer.end_act(cell_index=1, act_index=2)
+        observer.end_cell(1)
+
+        # Late post-ACT alert from cell 1 arriving in idle before begin_cell(2) is pruned.
+        fut = observer.submit_act(
+            cell_index=1,
+            act_index=1,
+            tool_name="move_pose",
+            arguments={},
+            receipt={"status": "completed", "ok": True},
+        )
+        assert fut is not None
+        fut.result(timeout=5.0)
+        observer.begin_cell(2, "robo.move_delta(...)")
+        observer.end_cell(2)
+        assert observer.consume_pending_anomalies() == []
+    finally:
+        release_act2.set()
+        observer.close()
