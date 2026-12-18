@@ -47,6 +47,16 @@ def _encode_leaf(obj: Any) -> Any:
 
 
 def restore_wire_value(value: Any) -> Any:
+    """Restore tagged wire structures back into NumPy arrays, scalars, and bytes.
+
+    Args:
+        value: Decoded JSON or msgpack object tree.
+
+    Returns:
+        Value tree with ``__ndarray__``, ``__npscalar__``, and ``__bytes__``
+        tags materialized as writable NumPy arrays, scalars, or ``bytes``.
+    """
+
     def _walk(item: Any) -> Any:
         if isinstance(item, Mapping):
             if "__ndarray__" in item:
@@ -73,7 +83,17 @@ def restore_wire_value(value: Any) -> Any:
 
 
 class NumpyJsonEncoder(json.JSONEncoder):
+    """JSON encoder that tags NumPy arrays, raw bytes, scalars, Enums, and Paths."""
+
     def default(self, obj: Any) -> Any:
+        """Encode NumPy and path/enum leaf types into JSON-safe markers.
+
+        Args:
+            obj: Object encountered during JSON serialization.
+
+        Returns:
+            JSON-serializable dict or primitive for *obj*.
+        """
         if isinstance(obj, np.ndarray):
             arr = np.ascontiguousarray(obj)
             return {
@@ -92,6 +112,15 @@ class NumpyJsonEncoder(json.JSONEncoder):
 
 
 def encode_payload(payload: Any, *, binary: bool) -> bytes:
+    """Serialize an RPC payload into msgpack or UTF-8 JSON bytes.
+
+    Args:
+        payload: RPC request or response structure.
+        binary: When ``True``, use binary msgpack; otherwise encode UTF-8 JSON.
+
+    Returns:
+        Encoded wire bytes ready for HTTP transport.
+    """
     if not binary:
         return json.dumps(payload, cls=NumpyJsonEncoder).encode("utf-8")
 
@@ -118,6 +147,15 @@ def encode_payload(payload: Any, *, binary: bool) -> bytes:
 
 
 def decode_payload(raw: bytes, *, binary: bool) -> Any:
+    """Deserialize msgpack or UTF-8 JSON wire bytes and restore NumPy values.
+
+    Args:
+        raw: Wire bytes received over HTTP.
+        binary: When ``True``, decode msgpack; otherwise decode UTF-8 JSON.
+
+    Returns:
+        Decoded Python/NumPy object tree.
+    """
     if binary:
         obj = msgpack.unpackb(raw, raw=False)
     else:

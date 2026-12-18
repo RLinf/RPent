@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import time
+import urllib.parse
 from typing import TYPE_CHECKING
 
 from rpent.utils.logging import get_logger
@@ -49,30 +50,40 @@ def make_rpc_client(
     enable_sessions: bool = False,
     prefer_msgpack: bool = True,
 ) -> "RpcClient":
-    """Build an HTTP/HTTPS or socket client for ``endpoint``."""
+    """Build an HTTP/HTTPS or socket RPC client for ``endpoint``."""
     from rpent.utils.rpc.http_rpc import HttpRpcClient
     from rpent.utils.rpc.socket_rpc import SocketRpcClient
 
     cleaned = endpoint.strip()
-    if cleaned.startswith("https://") or (
-        cleaned.startswith("http://") and "/" in cleaned[len("http://") :]
-    ):
+    scheme, sep, rest = cleaned.partition("://")
+    lower_scheme = scheme.lower()
+    if sep and lower_scheme in {"http", "https"}:
+        normalized = f"{lower_scheme}://{rest}"
+        try:
+            parsed = urllib.parse.urlsplit(normalized)
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError(f"invalid endpoint {endpoint!r}: {exc}") from exc
+        if not parsed.hostname or (port is not None and port <= 0):
+            raise ValueError(f"invalid endpoint URL: {endpoint!r}")
         return HttpRpcClient(
-            cleaned,
+            normalized,
             enable_sessions=enable_sessions,
             prefer_msgpack=prefer_msgpack,
         )
 
     protocol, host, port = parse_endpoint(cleaned)
-    if protocol == "http":
+    if protocol.lower() == "http":
         return HttpRpcClient(
             f"http://{host}:{port}",
             enable_sessions=enable_sessions,
             prefer_msgpack=prefer_msgpack,
         )
-    if protocol == "socket":
+    if protocol.lower() == "socket":
         return SocketRpcClient(host, port, enable_sessions=enable_sessions)
-    raise ValueError(f"endpoint protocol must be http or socket, got {protocol!r}")
+    raise ValueError(
+        f"endpoint protocol must be http, https, or socket, got {protocol!r}"
+    )
 
 
 def wait_for_ready(

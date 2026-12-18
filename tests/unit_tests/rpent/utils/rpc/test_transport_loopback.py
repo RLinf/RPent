@@ -427,9 +427,9 @@ def test_http_rpc_server_handles_concurrent_connection_burst() -> None:
     barrier = threading.Barrier(concurrency)
 
     def invoke(idx: int) -> int:
-        client = HttpRpcClient(f"http://127.0.0.1:{port}")
-        barrier.wait(timeout=15.0)
-        return client.call("slow_echo", args=(idx,), timeout_s=15.0)
+        with HttpRpcClient(f"http://127.0.0.1:{port}") as client:
+            barrier.wait(timeout=15.0)
+            return client.call("slow_echo", args=(idx,), timeout_s=15.0)
 
     try:
         with ThreadPoolExecutor(max_workers=concurrency) as pool:

@@ -36,6 +36,8 @@ except ImportError:  # pragma: no cover - optional in core-only envs
 
 DEFAULT_TIMEOUT_S = 30.0
 _DIRECT_HOSTS = frozenset({"127.0.0.1", "localhost"})
+_DRAIN_CHUNK_BYTES = 65536
+_MAX_DRAIN_BYTES = 16 * 1024 * 1024
 logger = get_logger("http_rpc")
 _NumpyEncoder = codec.NumpyJsonEncoder
 _from_json = codec.restore_wire_value
@@ -49,6 +51,15 @@ def _media_type(header_value: str | None) -> str:
     return header_value.split(";", 1)[0].strip().lower() if header_value else ""
 
 
+def _is_legacy_json_decode_error(response: dict[str, Any]) -> bool:
+    text = f"{response.get('error', '')}\n{response.get('traceback', '')}"
+    return (
+        "UnicodeDecodeError" in text
+        or "JSONDecodeError" in text
+        or "codec can't decode" in text
+    )
+
+
 class HttpRpcClient(RpcClient):
     """2-tier HTTP RPC client talking to ``POST /call``."""
 
@@ -59,40 +70,50 @@ class HttpRpcClient(RpcClient):
         enable_sessions: bool = False,
         prefer_msgpack: bool = True,
     ) -> None:
+        """Initialize an HTTP RPC client targeting *base_url*.
+
+        Args:
+            base_url: Base HTTP/HTTPS server URL (with optional path prefix).
+            enable_sessions: Whether to attach an auto-generated ``session_id``.
+            prefer_msgpack: Start with binary msgpack and auto-fallback to JSON
+                if the server rejects it or returns a legacy JSON decode error.
+        """
         super().__init__(enable_sessions=enable_sessions)
         self._base_url = base_url.strip().rstrip("/")
         self._call_target = f"{self._base_url}/call"
         self._same_host = _is_direct_url(self._base_url)
         self._lock = threading.Lock()
         self._use_msgpack = bool(prefer_msgpack)
+        self._msgpack_confirmed = False
         self._httpx_client: Any = None
         self._transport_closed = False
 
     def _send_once(
         self, body: bytes, headers: dict[str, str], *, method: str, timeout_s: float
     ) -> tuple[int, str, bytes]:
-        if _httpx is not None:
-            with self._lock:
-                if not self._transport_closed and self._httpx_client is None:
-                    self._httpx_client = _httpx.Client(
-                        trust_env=not self._same_host, timeout=DEFAULT_TIMEOUT_S
-                    )
-                client = self._httpx_client
-            if client is not None:
-                try:
-                    resp = client.post(
-                        self._call_target,
-                        content=body,
-                        headers=headers,
-                        timeout=timeout_s,
-                    )
-                except Exception as exc:
-                    raise RpcError(method, f"HTTP request failed: {exc}") from exc
-                return (
-                    int(resp.status_code),
-                    resp.headers.get("content-type", ""),
-                    bytes(resp.content),
+        with self._lock:
+            if self._transport_closed:
+                raise RpcError(method, "HTTP RPC client is closed")
+            if _httpx is not None and self._httpx_client is None:
+                self._httpx_client = _httpx.Client(
+                    trust_env=not self._same_host, timeout=DEFAULT_TIMEOUT_S
                 )
+            client = self._httpx_client
+        if client is not None:
+            try:
+                resp = client.post(
+                    self._call_target,
+                    content=body,
+                    headers=headers,
+                    timeout=timeout_s,
+                )
+            except Exception as exc:
+                raise RpcError(method, f"HTTP request failed: {exc}") from exc
+            return (
+                int(resp.status_code),
+                resp.headers.get("content-type", ""),
+                bytes(resp.content),
+            )
         req = urllib.request.Request(
             self._call_target, data=body, headers=headers, method="POST"
         )
@@ -123,6 +144,17 @@ class HttpRpcClient(RpcClient):
         *,
         timeout_s: float | None = None,
     ) -> Any:
+        """Invoke a remote RPC method via ``POST /call`` and return its result.
+
+        Args:
+            method: Registered server RPC method name.
+            args: Positional arguments forwarded to the server method.
+            kwargs: Keyword arguments forwarded to the server method.
+            timeout_s: Optional per-call HTTP timeout in seconds.
+
+        Returns:
+            Decoded return value from the remote method.
+        """
         payload: dict[str, Any] = {
             "method": method,
             "args": list(args),
@@ -144,23 +176,35 @@ class HttpRpcClient(RpcClient):
             status, resp_ctype, raw = self._send_once(
                 body, headers, method=method, timeout_s=effective_timeout
             )
+            resp_is_binary = _media_type(resp_ctype) == codec.MSGPACK_V1_MEDIA_TYPE
             if status == 415 and use_msgpack:
                 self._use_msgpack = use_msgpack = False
                 continue
+            try:
+                response = codec.decode_payload(raw, binary=resp_is_binary)
+            except Exception as exc:
+                raise RpcError(
+                    method, f"invalid RPC response (HTTP {status}): {exc}"
+                ) from exc
+            if (
+                use_msgpack
+                and not self._msgpack_confirmed
+                and status == 200
+                and not resp_is_binary
+                and isinstance(response, dict)
+                and not response.get("ok")
+                and _is_legacy_json_decode_error(response)
+            ):
+                self._use_msgpack = use_msgpack = False
+                continue
+            if use_msgpack and resp_is_binary:
+                self._msgpack_confirmed = True
             break
 
-        try:
-            response = codec.decode_payload(
-                raw,
-                binary=_media_type(resp_ctype) == codec.MSGPACK_V1_MEDIA_TYPE,
-            )
-        except Exception as exc:
-            raise RpcError(
-                method, f"invalid RPC response (HTTP {status}): {exc}"
-            ) from exc
         return check_response(response, method)
 
     def close(self) -> None:
+        """Close the RPC session (if any) and tear down the pooled HTTP client."""
         super().close()
         with self._lock:
             self._transport_closed = True
@@ -176,6 +220,7 @@ class HttpRpcClient(RpcClient):
 class _HttpRpcHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
+    timeout = 60.0
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         logger.debug("rpc http: " + format, *args)
@@ -192,7 +237,8 @@ class _HttpRpcHandler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError) as exc:
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError) as exc:
+            self.close_connection = True
             logger.debug("rpc http write failed: %s", exc)
 
     def _fail(self, status: int, message: str) -> None:
@@ -203,21 +249,36 @@ class _HttpRpcHandler(BaseHTTPRequestHandler):
             close=True,
         )
 
+    def _drain_body(self, remaining: int) -> None:
+        left = min(remaining, _MAX_DRAIN_BYTES)
+        while left > 0:
+            chunk = self.rfile.read(min(left, _DRAIN_CHUNK_BYTES))
+            if not chunk:
+                break
+            left -= len(chunk)
+
     def do_POST(self) -> None:
         if self.path != "/call":
             return self._fail(404, f"unknown path: {self.path}")
         raw_len = self.headers.get("Content-Length")
         if raw_len is None:
             return self._fail(411, "Content-Length header is required")
+        try:
+            content_len = int(raw_len)
+            if content_len < 0:
+                raise ValueError("negative Content-Length")
+        except ValueError:
+            return self._fail(400, f"invalid Content-Length: {raw_len!r}")
         ctype = _media_type(self.headers.get("Content-Type"))
         if ctype in {"", codec.JSON_MEDIA_TYPE}:
             is_binary = False
         elif ctype == codec.MSGPACK_V1_MEDIA_TYPE:
             is_binary = True
         else:
+            self._drain_body(content_len)
             return self._fail(415, f"unsupported Content-Type: {ctype!r}")
 
-        body = self.rfile.read(int(raw_len))
+        body = self.rfile.read(content_len) if content_len > 0 else b""
         try:
             req = codec.decode_payload(body, binary=is_binary)
             extra = (
@@ -260,6 +321,13 @@ class HttpRpcServer(ThreadingHTTPServer):
         *,
         request_queue_size: int | None = None,
     ) -> None:
+        """Bind a threaded HTTP RPC server and attach *dispatch*.
+
+        Args:
+            server_address: ``(host, port)`` tuple to bind.
+            dispatch: Callable handling ``(method, args, kwargs, [session_id])``.
+            request_queue_size: Optional positive socket listen backlog override.
+        """
         if request_queue_size is not None:
             if type(request_queue_size) is not int or request_queue_size <= 0:
                 raise ValueError("request_queue_size must be a positive integer")

@@ -127,16 +127,19 @@ normal-CLI or Dashboard runtime hook:
 
 .. code-block:: text
 
-   [protocol://]host:port    # defaults to http when protocol is omitted
+   [protocol://]host:port[/prefix]    # defaults to http when protocol is omitted
 
-Common flags: ``--env-endpoint``, ``--am-endpoint``. The default ``http`` sends
-JSON over ``POST /call``, encoding NumPy arrays as
-``{"__ndarray__": <base64>, "dtype": ..., "shape": ...}`` and NumPy scalars as
-``{"__npscalar__": <value>, "dtype": ...}`` so dtypes survive the round trip;
-switch to ``socket``
-for large or history-stacked nested-NumPy observations to move length-prefixed
-pickle frames and skip repeated JSON encoding. Pickle is unsafe on untrusted
-input, so only point ``socket`` at trusted endpoints.
+Common flags: ``--env-endpoint``, ``--am-endpoint``. Both ``http://`` and
+``https://`` endpoints (including optional path prefixes) are supported. The
+default ``http`` transport uses HTTP/1.1 keep-alive with a 2-tier ``POST /call``
+wire format: Tier 1 sends binary ``msgpack``
+(``application/vnd.rpent.msgpack.v1``) with raw NumPy bytes by default, and
+clients automatically fall back to Tier 2 JSON (with base64 ``__ndarray__``
+and ``__npscalar__`` markers) when talking to legacy or JSON-only servers.
+Switch to ``socket`` when transferring arbitrary Python objects or large
+history-stacked nested-NumPy observations via length-prefixed pickle frames
+with zero payload re-encoding. Pickle is unsafe on untrusted input, so only
+point ``socket`` at trusted endpoints.
 
 Environment and VLA clients should normally subclass ``BaseEnvClient`` and
 ``BaseVLAClient``; their servers should subclass ``BaseEnvFacade`` and

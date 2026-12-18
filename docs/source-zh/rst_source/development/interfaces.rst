@@ -96,9 +96,9 @@ Planner
 
 .. code-block:: text
 
-   [protocol://]host:port    # 未写协议时默认为 http
+   [protocol://]host:port[/prefix]    # 未写协议时默认为 http
 
-常见：``--env-endpoint``、``--am-endpoint``。``http`` 为默认，走 ``POST /call`` 传 JSON，其中 NumPy 数组编码为 ``{"__ndarray__": <base64>, "dtype": ..., "shape": ...}``； NumPy 标量编码为 ``{"__npscalar__": <value>, "dtype": ...}`` 以保留精确 dtype；观测数据很大、或是多帧堆叠的嵌套 NumPy 字典时可改 ``socket``，用带长度前缀的 pickle 数据帧传输，省掉反复的 JSON 编解码。pickle 不适合不可信输入，socket 只应连接可信端点。
+常见：``--env-endpoint``、``--am-endpoint``，同时支持 ``http://`` 与 ``https://``\ （含可选路径前缀）。``http`` 为默认传输，基于 HTTP/1.1 keep-alive 与两级 ``POST /call`` 协议：Tier 1 默认发送带原始 NumPy 字节的二进制 ``msgpack``\ （``application/vnd.rpent.msgpack.v1``）；对接旧版或仅支持 JSON 的服务端时，客户端会自动降级为 Tier 2 JSON（以 base64 ``__ndarray__`` 和 ``__npscalar__`` 保留 dtype）。当需要传输任意 Python 对象，或希望用带长度前缀的 pickle 帧零重编码传输大体积历史堆叠 NumPy 字典时，可切换到 ``socket``。pickle 不适合不可信输入，socket 只应连接可信端点。
 
 环境和 VLA client 通常应分别继承 ``BaseEnvClient``、``BaseVLAClient``；服务端分别继承 ``BaseEnvFacade``、``BaseVLAFacade``，并通过 ``_register_rpc`` 注册扩展路由。这些基类在 ``RpcFacade`` 之上提供公共路由和锁。只有尚无专用基类的服务类型才直接继承 ``RpcFacade``。业务子类不必实现 ``healthz`` / ``shutdown``。
 

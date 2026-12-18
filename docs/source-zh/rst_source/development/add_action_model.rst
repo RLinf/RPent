@@ -85,10 +85,8 @@ VLA 启动函数也使用 ``AMConfig.spawn_worker()``。平台保留各自的服
 
 1. **编写模型服务端**\ （``components/models/<name>/server.py``）：该进程只持有模型权重和 CUDA 上下文。模型包同时需要 ``component.toml`` 清单。继承 :class:`rpent.components.models.facade.BaseVLAFacade`，实现 ``predict``，并通过扩展 ``_register_rpc`` 注册其他模型 RPC：
 
-   - 默认传输方式为 **HTTP**，通过 ``POST /call`` 传输 JSON，适合
-     LIBERO/Pi0.5 使用的扁平 ``image + state`` 数据。
-   - 当观测数据包含多帧历史信息或采用嵌套数据结构时，可以切换到
-     **socket RPC**\ （``--transport socket``），避免重复进行 JSON 编码。
+   - 默认传输方式为 **HTTP**\ （基于 HTTP/1.1 keep-alive 的两级 ``POST /call`` 传输：默认发送带原始 NumPy 字节的二进制 ``msgpack``，对接旧版服务端时自动降级为 JSON），兼顾图像/数组性能与远程 HTTP/HTTPS 兼容性。
+   - 当观测数据依赖任意 Python 对象，或是多帧历史堆叠的大体积嵌套 NumPy 字典且仅在可信本地端点间通信时，可以切换到 **socket RPC**\ （``--transport socket``）。
 
    ``BaseVLAFacade`` 会注册 ``vla.predict`` 并串行化模型调用。构造时传入 ``model_meta=...`` 还会注册只读的 ``vla.get_model_meta`` 路由，元数据字段由具体模型定义。继承的 ``RpcFacade.serve`` 负责绑定传输层、处理 ``healthz`` 和 ``shutdown``、检测父进程退出并清理资源。
 
