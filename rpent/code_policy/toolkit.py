@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Planner tools for a Python session borrowing an existing robot toolkit."""
+"""Planner tools that run one-shot Python cells borrowing an existing robot toolkit."""
 
 from __future__ import annotations
 
@@ -844,6 +844,7 @@ class CodePolicyTools(Toolkit):
             else:
                 self.cancel_active_and_wait(timeout_s=timeout_s)
         finally:
+            self._runner.close()
             # The original toolkit remains available to operator verdict/recipe hooks.
             resume_timeout = (
                 min(0.5, max(0.0, timeout_s))

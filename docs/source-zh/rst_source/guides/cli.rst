@@ -39,7 +39,7 @@
      - 搭配 ``--policy-mode code`` 使用的上下文构建策略：``default``\ （由规划器自行维护对话历史）或 ``reconstructed_history``\ （每轮执行一个 Python 代码单元，由 RPent 按结构化历史重建提示词；仅支持 ``api`` 与 ``codex``）。详见 :ref:`code-as-policy-stateless`\ 。
    * - ``--policy-mode``
      - ``tools``
-     - 可选 ``tools``\ （直接调用工具）或 ``code``\ （进程内受限一次性 Python 代码单元，搭配事务性 ``memo`` 状态与 ``--context-strategy``）。``code`` 不支持与 ``--explore`` 或 ``--planner flash`` 同用。支持的规划器与执行限制见 :doc:`code_as_policy`\ 。
+     - 可选 ``tools``\ （直接调用工具）或 ``code``\ （沙箱化一次性 Python 代码单元，需 Python 3.11+，搭配事务性 ``memo`` 状态与 ``--context-strategy``）。``code`` 不支持与 ``--explore`` 或 ``--planner flash`` 同用。支持的规划器与执行限制见 :doc:`code_as_policy`\ 。
    * - ``--no-am``
      - ``false``
      - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`code_as_policy`\ 。

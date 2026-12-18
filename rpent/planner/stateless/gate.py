@@ -19,7 +19,6 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from rpent.code_policy.executor import CellPolicyError, compile_cell
 from rpent.code_policy.runtime import MAX_SOURCE_BYTES
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.planner.context.types import (
@@ -69,7 +68,7 @@ def validate_program(value: Any) -> str:
         raise ValueError("code must be a non-empty string")
     if len(code.encode("utf-8")) > MAX_SOURCE_BYTES:
         raise ValueError("Python source must be no larger than 64 KiB")
-    compile_cell(code, "<python_cell>")
+    compile(code, "<python_cell>", "exec")
     return code
 
 
@@ -157,7 +156,7 @@ class _ToolGate:
                 }
             try:
                 validate_program(value)
-            except (ValueError, TypeError, SyntaxError, CellPolicyError) as exc:
+            except (ValueError, TypeError, SyntaxError) as exc:
                 self.rejected_submissions += 1
                 return {
                     "accepted": False,

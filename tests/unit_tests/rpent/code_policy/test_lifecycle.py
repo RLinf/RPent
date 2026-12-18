@@ -4,6 +4,7 @@
 """One-shot in-process Python cell execution and cancellation."""
 
 import json
+import sys
 import threading
 import time
 from argparse import Namespace
@@ -13,11 +14,11 @@ from pathlib import Path
 import pytest
 
 from rpent.cli.policy import planner_policy
-from rpent.code_policy.executor import CellOutput
 from rpent.code_policy.runtime import (
     _CLOSE_WAIT_TIMEOUT_S,
     CancelReason,
     CellCancelHandle,
+    CellOutput,
 )
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
@@ -28,6 +29,10 @@ from rpent.session import EnvState, Payload
 from rpent.session.env_capture import ToolCallCapture
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.utils import logging as logging_module
+
+pytestmark = pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 
 
 class _BlockingToolkit(Toolkit):
@@ -125,7 +130,7 @@ def test_default_code_prompt_and_dispatch_without_model(tmp_path, monkeypatch):
     ):
         prompt = bundle.render("system", variables=variables)
         assert "python(code)" in prompt
-        assert "AST-restricted Python namespace" in prompt
+        assert "sandboxed Python namespace" in prompt
         assert "memo" in prompt
         assert "persistent Python session" not in prompt
         assert "robo.native_status" in prompt
@@ -175,17 +180,29 @@ def test_one_shot_isolation_does_not_persist_locals_or_functions(
     assert robot.cancel_count == 0
 
 
-def test_ast_executor_blocks_files_environment_network_and_dunder(policy):
+def test_sandbox_blocks_files_environment_network_and_private_attrs(
+    policy, monkeypatch
+):
     provider, _ = policy
+    monkeypatch.setenv("RPENT_TEST_SECRET_ENV", "top_secret_value")
     for bad in (
-        "import os",
         "import socket",
         "open('/etc/passwd')",
-        "(1).__class__",
+        "getattr(robo, '_tools')",
     ):
         res = _run(provider, bad)
         assert res["exception"] is not None
-        assert res["exception"]["type"] in ("CellPolicyError", "NameError")
+        assert res["exception"]["type"] in (
+            "ModuleNotFoundError",
+            "PermissionError",
+            "RuntimeError",
+            "AttributeError",
+        )
+    env_probe = _run(
+        provider, "import os; print(os.environ.get('RPENT_TEST_SECRET_ENV'))"
+    )
+    assert env_probe["exception"] is not None
+    assert env_probe["exception"]["type"] == "PermissionError"
     ok = _run(provider, "print(robo.move(distance=2)['distance'])")
     assert ok["exception"] is None
     assert ok["stdout"] == "2\n"
@@ -245,16 +262,16 @@ def test_nested_call_cancelled_before_admission_has_no_execution_times(policy):
     assert robot.observations == []
 
 
-@pytest.mark.parametrize("code", ["sleep(5)", "import os"])
+@pytest.mark.parametrize("code", ["while True: pass", "open('/etc/passwd')"])
 def test_failure_or_timeout_allows_a_fresh_cell(policy, code):
     provider, robot = policy
     provider._timeout_s = 0.2
     result = _run(provider, "x = 41\n" + code)
-    if code.startswith("sleep"):
+    if code.startswith("while"):
         assert result["interrupted"]
         assert result["timed_out"] is True
     else:
-        assert result["exception"]["type"] == "CellPolicyError"
+        assert result["exception"]["type"] in ("PermissionError", "RuntimeError")
     assert robot.cancel_count == 0
     assert _run(provider, "print(x)")["exception"]["type"] == "NameError"
     assert _run(provider, "print(6 * 7)")["stdout"] == "42\n"
@@ -299,7 +316,6 @@ def test_cell_cancel_handle_lifecycle():
     assert handle.reason is None
     assert handle.message is None
     assert not handle.timed_out
-    assert handle.wait(0.01) is False
 
     assert handle.cancel("timed out", reason=CancelReason.TIMEOUT) is True
     assert handle.cancel("second cancel", reason=CancelReason.EXTERNAL) is False
@@ -307,7 +323,6 @@ def test_cell_cancel_handle_lifecycle():
     assert handle.reason is CancelReason.TIMEOUT
     assert handle.message == "timed out"
     assert handle.timed_out is True
-    assert handle.wait(0.01) is True
 
 
 def test_timeout_discards_already_queued_cells(policy):

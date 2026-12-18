@@ -12,7 +12,8 @@ Run Tests Locally
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The full offline suite (including Code as Policy tests) runs natively on Linux
+The full offline suite (including Code as Policy tests on Python 3.11+;
+Code as Policy tests are skipped on Python 3.10) runs natively on Linux
 and macOS with no external sandbox setup. You can also run single-robot offline
 subsets (such as ``tests/unit_tests/robots/<name>``) standalone.
 

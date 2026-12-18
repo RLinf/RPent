@@ -44,10 +44,9 @@ context (`observe` is host-managed, not a `robo.*` method).
 
 
 NAMESPACE_AND_ROBOT_API = """
-Each cell runs in a fresh, AST-restricted Python namespace with `robo`, `memo`,
-and `math` preloaded. Helper functions and local variables do not persist across
-cells (use mutable containers like lists or dicts for closure state instead of
-`nonlocal`).
+Each cell runs in a fresh, sandboxed Python namespace with `robo` and `memo`
+preloaded (standard-library modules such as `math`, `json`, and `time` can be
+imported). Helper functions and local variables do not persist across cells.
 
 `memo` is a finite JSON-serializable `dict[str, Any]` (`NaN`/`Inf` rejected,
 up to 64 KiB serialized) used to carry small structured values across turns.

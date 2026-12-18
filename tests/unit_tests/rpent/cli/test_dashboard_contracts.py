@@ -15,6 +15,7 @@
 """Dashboard startup memory requirements before shared robot services."""
 
 import argparse
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -128,6 +129,9 @@ def test_shared_runtime_gets_memory_before_startup(
         assert args.memory_dir == str(root)
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     tmp_path, monkeypatch
 ):
@@ -310,6 +314,9 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     assert stateless_args.context_strategy == "reconstructed_history"
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_validate_policy_options_rejects_flash_code_and_invalid_context_window():
     from rpent.cli import policy as cli_policy
 
@@ -392,6 +399,9 @@ def test_task_config_snapshot_excludes_private_underscore_keys(tmp_path):
     assert "_internal_flag" not in snapshot["arguments"]
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_planner_policy_scopes_output_dir_for_subdirectory_runs(
     tmp_path, monkeypatch
 ) -> None:

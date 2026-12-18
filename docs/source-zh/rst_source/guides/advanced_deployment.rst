@@ -175,7 +175,7 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 用 Code as Policy 模式连接远程服务
 ----------------------------------
 
-Code as Policy 模式在 RPent 主机进程内执行受限 Python 代码单元，无需额外配置外部沙箱（详见 :ref:`code-as-policy-sandbox`\ ）。给 :ref:`remote-connect-rpent` 中的客户端命令或上文的 Dashboard 启动命令加上 ``--policy-mode code``\ （使用 ``api`` 或 ``codex`` 规划器时还可同时追加 ``--context-strategy reconstructed_history``\ ，详见 :ref:`code-as-policy-stateless`\ ）。
+Code as Policy 模式在 RPent 主机沙箱中执行一次性 Python 代码单元（需 Python 3.11+），无需额外配置外部沙箱（详见 :ref:`code-as-policy-sandbox`\ ）。给 :ref:`remote-connect-rpent` 中的客户端命令或上文的 Dashboard 启动命令加上 ``--policy-mode code``\ （使用 ``api`` 或 ``codex`` 规划器时还可同时追加 ``--context-strategy reconstructed_history``\ ，详见 :ref:`code-as-policy-stateless`\ ）。
 
 使用 Dashboard 时，Code as Policy 模式仍使用本地环境服务（仅 ``--am-endpoint`` 和 ``--sam3-endpoint`` 可指向远程）；需要连接远程 ``--env-endpoint`` 时请使用 CLI。
 

@@ -495,26 +495,46 @@ def test_robot_and_env_aliases_are_mutually_exclusive(
             "cannot be used together",
         ),
         (["--robot", "robocasa", "--explore"], "not supported for robot"),
-        (
+        pytest.param(
             ["--robot", "libero", "--policy-mode", "code", "--explore"],
             "cannot be used with --explore",
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 11),
+                reason="Code as Policy requires Python 3.11+",
+            ),
         ),
         (["--robot", "libero", "--no-am"], "--no-am requires --policy-mode code"),
-        (
+        pytest.param(
             ["--robot", "robocasa", "--policy-mode", "code", "--no-am"],
             "--no-am is not supported for robot",
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 11),
+                reason="Code as Policy requires Python 3.11+",
+            ),
         ),
-        (
+        pytest.param(
             ["--robot", "libero", "--policy-mode", "code", "--planner", "flash"],
             "cannot be used with --planner flash",
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 11),
+                reason="Code as Policy requires Python 3.11+",
+            ),
         ),
-        (
+        pytest.param(
             ["--robot", "libero", "--policy-mode", "code", "--code-timeout-s", "nan"],
             "--code-timeout-s must be finite and greater than 0",
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 11),
+                reason="Code as Policy requires Python 3.11+",
+            ),
         ),
-        (
+        pytest.param(
             ["--robot", "libero", "--policy-mode", "code", "--code-max-calls", "0"],
             "--code-max-calls must be greater than 0",
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 11),
+                reason="Code as Policy requires Python 3.11+",
+            ),
         ),
         (
             ["--robot", "libero", "--explore", "--memory-profile", "hf"],
@@ -1343,6 +1363,9 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
     assert daemon.stopped is True
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_full_cli_renders_code_prompt_with_the_robot_tool_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1702,6 +1725,9 @@ def test_cli_rejects_a_missing_mcp_config(
     assert "MCP config not found" in capsys.readouterr().err
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_main_applies_reconstructed_history_early_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1741,6 +1767,9 @@ def test_main_applies_reconstructed_history_early_defaults(
     assert resolved.codex_sandbox == "read-only"
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_main_forwards_resolved_policy_to_build_planner(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1820,6 +1849,9 @@ def test_main_forwards_resolved_policy_to_build_planner(
     assert captured_build["codex_sandbox"] is None
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

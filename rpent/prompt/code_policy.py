@@ -26,25 +26,24 @@ from rpent.tools.base import Tool
 from rpent.utils.templates import substitute
 
 SANDBOX_CONSTRAINTS = """
-Allowed Python subset: `robo`, `memo`, `math`, and bounded `sleep(seconds)`
-(0 to 5s) are preloaded, and only `math` may be imported. Helper functions,
-lambdas, list/dict/generator comprehensions, standard primitive/container
-operations, and `try/except` with explicit exception classes (`Exception`,
-`ValueError`, `TypeError`, `KeyError`, `IndexError`, `ZeroDivisionError`,
-`RuntimeError`, `AssertionError`, `LookupError`, `ArithmeticError`) are allowed.
+Sandboxed Python environment: `robo` and `memo` are preloaded. Standard-library
+modules available for import include `math`, `json`, `re`, `statistics`,
+`collections`, `itertools`, `time`, `random`, `functools`, `datetime`, `copy`,
+`bisect`, and `pathlib`. Standard Python constructs—helper functions, lambdas,
+classes, sets, comprehensions, f-strings, and `try/except/finally`—are supported
+(`del` is unsupported; use `dict.pop(...)` or slicing instead).
 
-Disallowed syntax and features: `_`-prefixed identifiers or attributes (bare `_`
-is allowed as a throwaway target), `finally:`, bare `except:`, `global`,
-`nonlocal`, `class`, decorators, `set`, `del`, bitwise/shift ops, `str.format()`
-(use f-strings instead), file IO, network access, and external libraries. Keep
-`memo` values finite JSON (`NaN`/`Inf` are rejected; up to 64 KiB serialized).
-Each cell enforces step, call-depth, sequence-length, and integer-bit caps, and
+Isolated capabilities: host filesystem access, host environment variables,
+network access, and external packages such as NumPy are unavailable. Keep `memo`
+values finite JSON (`NaN`/`Inf` are rejected; up to 64 KiB serialized). Each
+cell enforces wall-clock timeout, memory, and recursion-depth caps, and
 exhausting `max_act_calls` terminates the cell immediately.
 """.strip()
 
 CONTROL = """
-Use `python(code)` to run each cell in a fresh, AST-restricted Python namespace
-with `robo`, `memo`, and `math` preloaded. Call the registered tools on `robo`
+Use `python(code)` to run each cell in a fresh, sandboxed Python namespace
+with `robo` and `memo` preloaded (standard-library modules such as `math`,
+`json`, and `time` can be imported). Call the registered tools on `robo`
 with keyword arguments, using the syntax shown in the API reference (which uses
 `getattr` for names that need quoting). Functions and local variables do not
 persist across cells.

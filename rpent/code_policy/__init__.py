@@ -12,18 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""One-shot AST-restricted in-process Python execution for code policies."""
+"""One-shot sandboxed Python execution for code policies."""
 
 from __future__ import annotations
 
 from rpent.code_policy.runtime import (
+    CLOSE_WAIT_TIMEOUT_S,
     CancelReason,
     CellCallLimitError,
     CellCancelHandle,
     CellException,
     CellOutcome,
-    CellPolicyError,
-    CellResourceError,
     CellResult,
     CellRunner,
 )
@@ -31,14 +30,13 @@ from rpent.code_policy.runtime import (
 POLICY_MODES: tuple[str, ...] = ("tools", "code")
 
 __all__ = [
+    "CLOSE_WAIT_TIMEOUT_S",
     "POLICY_MODES",
     "CancelReason",
     "CellCallLimitError",
     "CellCancelHandle",
     "CellException",
     "CellOutcome",
-    "CellPolicyError",
-    "CellResourceError",
     "CellResult",
     "CellRunner",
 ]

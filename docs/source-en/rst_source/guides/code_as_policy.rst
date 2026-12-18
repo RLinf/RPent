@@ -7,7 +7,7 @@ Code as Policy
 Add ``--policy-mode code`` to enable Code as Policy mode
 so the planner can submit a Python cell that calls multiple robot tools,
 inspects each result, and branches or loops before returning. Each cell runs
-in-process in a restricted Python namespace with ``robo``, ``math``, and a
+in a sandboxed Python environment (Python 3.11+) with ``robo`` and a
 transactional ``memo`` dictionary (finite JSON values, up to 64 KiB) preloaded.
 Write values to ``memo`` explicitly to carry state across cells; ``memo``
 commits atomically when a cell completes or calls ``robo.finish(...)`` and
@@ -91,20 +91,23 @@ Use ``--record-trajectory`` to record model requests, replies, and tool calls.
 Execution Limits and Sandbox Rules
 ----------------------------------
 
-Code as Policy runs each cell in-process on Linux and macOS with no external
-sandbox setup. Cells have no access to the filesystem, host network, or
-external libraries; only ``math`` imports and bounded ``sleep(seconds)`` (up to
-5s) are permitted.
+Code as Policy runs each cell in an isolated Python sandbox (``pydantic-monty``,
+requiring Python 3.11+) on Linux and macOS with no external sandbox setup.
+Cells have no access to the host filesystem, host environment variables, host
+network, or third-party packages such as NumPy.
 
-.. dropdown:: Allowed Python subset and resource limits
+.. dropdown:: Sandbox capabilities and resource limits
 
-   - **Preloaded names**: ``robo``, ``memo``, ``math``, and ``sleep``.
-   - **Disallowed syntax**: ``_``-prefixed identifiers or attributes (bare ``_``
-     is allowed as a throwaway target), ``finally:``, bare ``except:``,
-     ``global``, ``nonlocal``, ``class``, decorators, ``set``, ``del``,
-     bitwise/shift operators, and ``str.format()`` (use f-strings instead).
+   - **Preloaded names**: ``robo`` and ``memo``.
+   - **Standard library and syntax**: Standard-library modules available for
+     import include ``math``, ``json``, ``re``, ``statistics``,
+     ``collections``, ``itertools``, ``time``, ``random``, ``functools``,
+     ``datetime``, ``copy``, ``bisect``, and ``pathlib``. Standard Python
+     constructs (functions, lambdas, classes, sets, comprehensions, f-strings,
+     and ``try/except/finally``) are supported; ``del`` is unsupported (use
+     ``dict.pop(...)`` or slicing instead).
    - **Resource caps**: Each cell enforces wall-clock timeout, primitive call
-     budget, execution step, call depth, sequence length, and integer bit limits.
+     budget, memory, and recursion-depth limits.
    - **State rollback**: ``memo`` commits atomically on clean completion or
      ``robo.finish(...)`` and rolls back on uncaught errors, invalid ``memo``
      values (such as ``NaN``/``Inf``), timeouts, or cancellation; completed
@@ -119,7 +122,7 @@ Use ``--policy-mode code --context-strategy reconstructed_history`` for
 long-horizon tasks where raw tool logs and historical images bloat the
 conversation context. On every turn, RPent rebuilds a deterministic prompt from
 structured execution history so the prompt prefix stays stable for KV-cache
-reuse, while each Python cell runs in a restricted in-process namespace with
+reuse, while each Python cell runs in an isolated sandbox with
 transactional ``memo`` state persisted across turns.
 
 How ``reconstructed_history`` differs from the default planner-managed loop
@@ -258,11 +261,10 @@ The planner calls ``view_env_state`` when it needs an image after a move.
 Troubleshoot a Run
 ------------------
 
-- **A cell is rejected for policy or resource limits.**
-  Cells only permit ``math`` imports, standard primitives/containers, and
-  ``robo.*`` calls (no filesystem, network, classes, ``finally``, or private
-  ``_`` attributes), and enforce step, sequence-length, and integer-bit caps
-  (see :ref:`code-as-policy-sandbox`).
+- **A cell is rejected or fails due to sandbox or resource limits.**
+  Cells run in an isolated Python sandbox without host filesystem, network, or
+  third-party package access (such as NumPy), and enforce wall-clock timeout,
+  memory, and recursion-depth caps (see :ref:`code-as-policy-sandbox`).
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``
   and ``code_policy/calls.jsonl``. The
   defaults are 120 seconds and 100 robot calls per cell in ``default`` code mode,

@@ -9,7 +9,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 本地运行离线测试
 ~~~~~~~~~~~~~~~~
 
-全部离线测试（含 Code as Policy 单元测试）均可在 Linux 与 macOS 上直接运行，无需配置外部沙箱。若只需验证单个机器人，也可单独运行对应子集（如 ``tests/unit_tests/robots/<name>``\ ）。
+全部离线测试（含 Python 3.11+ 下的 Code as Policy 单元测试；Python 3.10 会跳过 Code as Policy 相关测试）均可在 Linux 与 macOS 上直接运行，无需配置外部沙箱。若只需验证单个机器人，也可单独运行对应子集（如 ``tests/unit_tests/robots/<name>``\ ）。
 
 安装 ``infra-unit_cpu``\ （包含模型服务单元测试所需的 CPU 版 PyTorch），再运行 pytest：
 

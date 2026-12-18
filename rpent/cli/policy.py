@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from argparse import Namespace
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -217,6 +218,8 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
             raise ValueError("--no-am requires --policy-mode code")
         if not robot.supports_no_am:
             raise ValueError(f"--no-am is not supported for robot {robot.name!r}")
+    if policy_mode == "code" and sys.version_info < (3, 11):
+        raise ValueError("--policy-mode code requires Python 3.11 or newer")
 
     defaults = strategy.defaults if strategy is not None else None
     default_effort = "high" if planner == "api" else "none"

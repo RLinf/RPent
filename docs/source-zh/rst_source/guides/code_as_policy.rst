@@ -4,7 +4,7 @@
 Code as Policy 模式
 ===================
 
-**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码单元（cell），连续调用多个机器人工具并直接根据返回结果做判断或循环；每个代码单元在进程内受限命名空间中执行，并预加载 ``robo``\ 、``math`` 与事务性 ``memo`` 字典（支持有限 JSON 值，上限 64 KiB）。跨轮传递状态时须显式写入 ``memo``\ ：仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交，发生异常、超时或被取消时自动回滚。相比之下，默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但无法保留状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码单元（cell），连续调用多个机器人工具并直接根据返回结果做判断或循环；每个代码单元在独立的沙箱化 Python 环境（需 Python 3.11+）中执行，并预加载 ``robo`` 与事务性 ``memo`` 字典（支持有限 JSON 值，上限 64 KiB）。跨轮传递状态时须显式写入 ``memo``\ ：仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交，发生异常、超时或被取消时自动回滚。相比之下，默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但无法保留状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
@@ -62,13 +62,13 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 执行边界与限制
 --------------
 
-Code as Policy 模式在进程内受限环境中执行代码，可在 Linux 与 macOS 上直接运行，无需配置外部沙箱。代码单元无法访问宿主机文件系统、网络或第三方库，仅允许导入 ``math`` 与调用受限 ``sleep(seconds)``\ （最长 5 秒）。
+Code as Policy 模式在独立 Python 沙箱（``pydantic-monty``\ ，需 Python 3.11+）中执行代码，可在 Linux 与 macOS 上直接运行，无需配置外部沙箱。代码单元无法访问宿主机文件系统、宿主环境变量、网络或第三方库（如 NumPy）。
 
-.. dropdown:: 允许的 Python 子集与资源上限
+.. dropdown:: 沙箱能力与资源上限
 
-   - **预加载对象**：``robo``\ 、``memo``\ 、``math`` 与 ``sleep``\ 。
-   - **禁用语法与特性**：禁止 ``_`` 开头标识符与属性（仅允许单独的 ``_`` 作为丢弃目标）、``finally:``\ 、裸 ``except:``\ 、``global``\ 、``nonlocal``\ 、``class``\ 、装饰器、``set``\ 、``del``\ 、位运算/移位以及 ``str.format()``\ （请改用 f-string）。
-   - **资源上限**：每个代码单元受墙钟超时、机器人工具调用次数、执行步数、调用深度、序列长度与整数位宽上限约束。
+   - **预加载对象**：``robo`` 与 ``memo``\ 。
+   - **标准库与语法支持**：支持导入 ``math``\ 、``json``\ 、``re``\ 、``statistics``\ 、``collections``\ 、``itertools``\ 、``time``\ 、``random``\ 、``functools``\ 、``datetime``\ 、``copy``\ 、``bisect``\ 、``pathlib`` 等标准库模块；支持函数、lambda、类、集合、推导式、f-string 及 ``try/except/finally`` 等常规 Python 语法，暂不支持 ``del``\ （可改用 ``dict.pop(...)`` 或切片）。
+   - **资源上限**：每个代码单元受墙钟超时、机器人工具调用次数、内存与递归深度上限约束。
    - **状态回滚**：``memo`` 仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交；若发生未捕获异常、非法 ``memo`` 值（如 ``NaN``/``Inf``）、超时或取消则回滚本次修改，已执行的机器人动作不会回滚。
 
 .. _code-as-policy-stateless:
@@ -76,7 +76,7 @@ Code as Policy 模式在进程内受限环境中执行代码，可在 Linux 与 
 重建历史上下文策略
 ------------------
 
-在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache；同时每个代码单元仍在进程内受限命名空间中独立执行，并通过事务性 ``memo`` 跨轮传递状态。
+在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache；同时每个代码单元仍在独立沙箱中执行，并通过事务性 ``memo`` 跨轮传递状态。
 
 与默认的规划器自管理对话循环（``--context-strategy default``）相比，``reconstructed_history`` 的主要差异如下：
 
@@ -172,7 +172,7 @@ Code as Policy 模式在进程内受限环境中执行代码，可在 Linux 与 
 
 常见问题排查如下：
 
-- **代码因策略或资源限制被拦截。** 代码单元仅允许导入 ``math``\ 、使用基础内置类型及调用 ``robo.*``\ （禁止文件/网络访问、自定义类、``finally`` 与 ``_`` 私有属性），并受步数、容器长度与整数位数上限约束，详见 :ref:`code-as-policy-sandbox`\ 。
+- **代码因沙箱或资源限制被拦截或失败。** 代码单元运行在独立 Python 沙箱中，无法访问宿主机文件、网络或第三方库（如 NumPy），并受墙钟超时、内存与递归深度上限约束，详见 :ref:`code-as-policy-sandbox`\ 。
 - **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``default`` 代码模式下每个 Python 代码单元默认限时 120 秒、最多调用 100 次机器人工具，``--context-strategy reconstructed_history`` 下默认限时 600 秒、最多调用 32 次机器人工具（均包含工具调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
 - **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from pathlib import Path
 
@@ -34,6 +35,10 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.utils import logging as logging_module
+
+pytestmark = pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 
 
 def _make_provider(
@@ -167,7 +172,7 @@ def test_memo_rolls_back_on_timeout_and_cancel(
 
         timed_out = provider.execute_tool(
             "python",
-            {"code": "memo['kept'] = 999\nsleep(5)\n"},
+            {"code": "memo['kept'] = 999\nwhile True:\n    pass\n"},
         )
         assert timed_out.data["timed_out"] is True
         assert timed_out.data["interrupted"] is True
@@ -377,13 +382,13 @@ def test_cell_runner_outcome_classification(tmp_path: Path) -> None:
     assert cancelled.interrupted is True
     assert cancelled.timed_out is False
 
-    # Policy violation -> EXCEPTION
-    policy_err = runner.execute("import os", timeout_s=5.0)
+    # Isolated host access -> EXCEPTION
+    policy_err = runner.execute("open('/etc/passwd')", timeout_s=5.0)
     assert policy_err.outcome is CellOutcome.EXCEPTION
     assert policy_err.interrupted is False
     assert policy_err.timed_out is False
     assert policy_err.exception is not None
-    assert policy_err.exception.type == "CellPolicyError"
+    assert policy_err.exception.type in ("PermissionError", "RuntimeError")
 
 
 def test_cancel_active_and_wait_bounds_hanging_toolkit(
