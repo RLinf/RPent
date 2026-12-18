@@ -30,6 +30,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationEr
 
 from components.tools.lento import state_format as sf
 from components.tools.lento.semantic_map import SemanticMap, format_semantic_map_view
+from robots.robocasa import task_feedback
 from robots.robocasa.lento import observation
 from robots.robocasa.lento.motion import MobileArmControl, Motion
 from robots.robocasa.lento.prompts import MOTION_ROLES, PARALLEL_DESCRIPTION, PRIMITIVES
@@ -136,6 +137,15 @@ class LentoRoboCasaToolkit(Toolkit):
         self._input = ContextVar("robocasa_input", default=None)
         self._map_error = None
         self._map_refresh_pending = False
+        task_name = getattr(self._env, "task_name", None)
+        self._task_feedback_enabled = bool(
+            task_name
+            and task_name in task_feedback.registry()
+            and callable(getattr(self._env, "get_task_feedback", None))
+        )
+        self._task_feedback_obs_id = None
+        self._task_feedback_value = None
+        self._task_feedback_previous = None
         frontend = runtime_kwargs.get("semantic_map_frontend")
         self._semantic_map = SemanticMap(frontend) if frontend is not None else None
         super().__init__(
@@ -215,7 +225,7 @@ class LentoRoboCasaToolkit(Toolkit):
     def _snapshot_state(self) -> dict:
         rec = self._record
         state = rec.state
-        return {
+        out = {
             "schema": sf.STATE_SCHEMA,
             "task": self._task_language,
             "available_primitives": list(PRIMITIVES),
@@ -232,6 +242,20 @@ class LentoRoboCasaToolkit(Toolkit):
             "observation_refs": self._refs.refs_for_step(rec, observation.CAMERA_NAMES),
             "environment_terminal": state["environment_terminal"],
         }
+        if self._task_feedback_enabled:
+            obs_id = state["observation_id"]
+            if self._task_feedback_obs_id != obs_id:
+                snapshot = self._env.get_task_feedback()
+                self._task_feedback_value = task_feedback.render_feedback(
+                    snapshot, state["task_success"], self._task_feedback_previous
+                )
+                self._task_feedback_previous = snapshot
+                self._task_feedback_obs_id = obs_id
+            out["task_feedback"] = deepcopy(self._task_feedback_value)
+            out["task_progress"] = task_feedback.progress_values(
+                self._task_feedback_value
+            )
+        return out
 
     def _blocked(self, *, diagnostic: bool = False) -> ToolResult | None:
         if self._closed:

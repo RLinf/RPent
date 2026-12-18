@@ -16,12 +16,19 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from components.sim.motion_stall import PlanarStallDetector, PoseStallDetector
+from components.tools.lento.gripper_symmetry import (
+    FRANKA_WRIST_JOINT_INDEX,
+    FRANKA_WRIST_LIMITS_RAD,
+    canonicalize_parallel_jaw_goal,
+)
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.lento.kinematics_utils import (
     native_base_velocity_action,
@@ -144,21 +151,57 @@ def _arm_pose(env: RoboCasaEnvClient) -> tuple[np.ndarray, dict]:
     return np.array(model["probes"][0]["world_from_tcp"]), model
 
 
-def _goal(act: Any, xyz: np.ndarray | None, pose: np.ndarray) -> np.ndarray:
+def _wrist_joint_rad(model: dict | None) -> float | None:
+    if not isinstance(model, dict):
+        return None
+    qpos = model.get("arm_qpos") or model.get("q")
+    if qpos is None:
+        probes = model.get("probes")
+        if isinstance(probes, list) and probes and isinstance(probes[0], dict):
+            qpos = probes[0].get("q")
+    if qpos is not None and len(qpos) > FRANKA_WRIST_JOINT_INDEX:
+        return float(qpos[FRANKA_WRIST_JOINT_INDEX])
+    return None
+
+
+def _goal(
+    act: Any, xyz: np.ndarray | None, pose: np.ndarray, model: dict | None = None
+) -> tuple[np.ndarray, bool]:
     goal = pose.copy()
-    if act is not None and act.primitive == "move_delta":
+    if act is None or act.primitive not in {"move_delta", "move_pose"}:
+        return goal, False
+    start_rot = Rotation.from_matrix(pose[:3, :3])
+    gripper_cmd = getattr(act, "gripper", "hold")
+    # Only apply 180-degree parallel-jaw local-Z symmetry when the gripper is
+    # commanded open (unloaded) AND the wrist joint would otherwise approach or
+    # exceed its physical joint limit; otherwise preserve exact model orientation.
+    allow_sym = isinstance(gripper_cmd, (int, float)) and float(gripper_cmd) < 0.0
+    if act.primitive == "move_delta":
         goal[:3, 3] += act.dxyz
         if act.rotation_vector_world is not None:
-            goal[:3, :3] = (
-                Rotation.from_rotvec(act.rotation_vector_world).as_matrix()
-                @ pose[:3, :3]
+            raw_goal_rot = (
+                Rotation.from_rotvec(np.asarray(act.rotation_vector_world, dtype=float))
+                * start_rot
             )
-    elif act is not None and act.primitive == "move_pose":
+        else:
+            raw_goal_rot = start_rot
+    else:
         if xyz is not None:
             goal[:3, 3] = xyz
-        if act.quaternion_xyzw is not None:
-            goal[:3, :3] = Rotation.from_quat(act.quaternion_xyzw).as_matrix()
-    return goal
+        raw_goal_rot = (
+            Rotation.from_quat(act.quaternion_xyzw)
+            if act.quaternion_xyzw is not None
+            else start_rot
+        )
+    canon_rot, sym_flipped = canonicalize_parallel_jaw_goal(
+        start_rot,
+        raw_goal_rot,
+        wrist_joint_rad=_wrist_joint_rad(model),
+        wrist_limits_rad=FRANKA_WRIST_LIMITS_RAD,
+        allow_flip=allow_sym,
+    )
+    goal[:3, :3] = canon_rot.as_matrix()
+    return goal, sym_flipped
 
 
 def _arm_error(goal: np.ndarray, pose: np.ndarray) -> tuple[float, float]:
@@ -195,9 +238,13 @@ class Motion:
         limit = act.steps if grip else act.max_steps or 150
         progress["requested_actions"] = limit
         width = float(env.gripper_qpos[0])
+        sym_flipped = False
+        arm_stalled = False
+        stall_det = PoseStallDetector()
         if not grip:
             pose, model = _arm_pose(env)
-            goal = _goal(act, xyz, pose)
+            goal, sym_flipped = _goal(act, xyz, pose, model)
+            stall_det.record(pose[:3, 3], pose[:3, :3])
         while progress["executed_actions"] < limit and not env.motion_stopped:
             action = np.zeros(12)
             action[11] = -1
@@ -210,12 +257,16 @@ class Motion:
                 distance, angle = _arm_error(goal, pose)
                 if distance <= act.tol and angle <= (act.ori_tol or 0.05):
                     break
+                if stall_det.is_stalled():
+                    arm_stalled = True
+                    break
                 action[:6] = arm_command(
                     pose, goal, model, step_clip=act.step_clip or 0.02
                 )
             self._step(action, progress)
             if not grip:
                 pose, model = _arm_pose(env)
+                stall_det.record(pose[:3, 3], pose[:3, :3])
         steps = progress["executed_actions"]
         if grip:
             return {
@@ -236,25 +287,59 @@ class Motion:
                 else "completed",
             }
         distance, angle = _arm_error(goal, pose)
-        return {
-            "native_arguments": {
-                "arm": "right",
-                "xyz": goal[:3, 3].tolist(),
-                "quaternion_xyzw": Rotation.from_matrix(goal[:3, :3])
-                .as_quat()
-                .tolist(),
-                "gripper": act.gripper,
-                "max_steps": limit,
-                "tol": act.tol,
-                "ori_tol": act.ori_tol or 0.05,
-            },
-            "ok": distance <= act.tol and angle <= (act.ori_tol or 0.05),
+        native_args: dict[str, Any] = {
+            "arm": "right",
+            "xyz": goal[:3, 3].tolist(),
+            "quaternion_xyzw": Rotation.from_matrix(goal[:3, :3]).as_quat().tolist(),
+            "gripper": act.gripper,
+            "max_steps": limit,
+            "tol": act.tol,
+            "ori_tol": act.ori_tol or 0.05,
+        }
+        if sym_flipped:
+            native_args["orientation_symmetry_flip_z_pi"] = True
+        ok = distance <= act.tol and angle <= (act.ori_tol or 0.05)
+        out: dict[str, Any] = {
+            "native_arguments": native_args,
+            "ok": ok,
             "control_steps": steps,
             "controller": "native_robocasa_osc",
             "base_held": True,
             "final_dist_m": distance,
             "orientation_error_rad": angle,
         }
+        if sym_flipped:
+            out["orientation_symmetry_flip_z_pi"] = True
+        if not ok:
+            out["stalled"] = bool(arm_stalled)
+            out["stop_reason"] = (
+                "episode_terminal"
+                if env.motion_stopped
+                else "arm_stalled_or_unreachable"
+                if arm_stalled
+                else "control_budget_exhausted"
+            )
+            try:
+                mount_pos = np.asarray(model["world_from_base"], dtype=float)[:3, 3]
+                out["target_dist_from_arm_mount_m"] = round(
+                    float(np.linalg.norm(goal[:3, 3] - mount_pos)), 4
+                )
+                mob = env.mobile_model_state()
+                base_xyyaw = planar_coordinates(mob, mob["world_from_base"])
+                base_z = float(np.asarray(mob["world_from_base"], dtype=float)[2, 3])
+                dxy = goal[:2, 3] - base_xyyaw[:2]
+                cy, sy = math.cos(base_xyyaw[2]), math.sin(base_xyyaw[2])
+                fwd = float(cy * dxy[0] + sy * dxy[1])
+                lat = float(-sy * dxy[0] + cy * dxy[1])
+                dz = float(goal[2, 3] - base_z)
+                out["target_in_base_frame_xyz"] = [
+                    round(fwd, 4),
+                    round(lat, 4),
+                    round(dz, 4),
+                ]
+            except Exception:
+                pass
+        return out
 
     def _base_position(self) -> np.ndarray:
         return np.asarray(self.env.current_raw_obs["robot0_base_pos"], float)
@@ -347,7 +432,9 @@ class MobileArmControl:
         self.arm_act, self.base_act = arm_act, base_act
         if not self.base_only:
             self.pose, self.model = _arm_pose(self.env)
-            self.goal = _goal(arm_act, positions.get("arm"), self.pose)
+            self.goal, self.symmetry_flipped = _goal(
+                arm_act, positions.get("arm"), self.pose, self.model
+            )
             if arm_act is None:
                 self.mount_from_tcp = (
                     np.linalg.inv(self.model["world_from_base"]) @ self.pose
@@ -428,10 +515,17 @@ class MobileArmControl:
         duration_grip = (
             self.arm_act is not None and self.arm_act.primitive == "set_gripper"
         )
+        base_stalled = False
+        base_stall = PlanarStallDetector()
         for index in range(self.limit):
             if self.env.motion_stopped:
                 break
             error, measured = self.measure()
+            if self.base_only:
+                base_stall.record(self.final[0], self.final[1], self.travelled_yaw)
+                if not measured["base"]["reached"] and base_stall.is_stalled():
+                    base_stalled = True
+                    break
             hold_ok = (
                 self.base_only or self.arm_act is not None or self.arm_hold["reached"]
             )
@@ -481,6 +575,13 @@ class MobileArmControl:
             ok = base.pop("reached")
             steps = progress["executed_actions"]
             delta = self.base_act.relative_delta
+            dxy_world = self.final[:2] - self.start[:2]
+            cy, sy = math.cos(float(self.start[2])), math.sin(float(self.start[2]))
+            actual_delta = [
+                round(float(cy * dxy_world[0] + sy * dxy_world[1]), 4),
+                round(float(-sy * dxy_world[0] + cy * dxy_world[1]), 4),
+                round(float(self.travelled_yaw), 4),
+            ]
             base.update(
                 ok=ok,
                 metric_goal_reached=ok,
@@ -491,6 +592,8 @@ class MobileArmControl:
                 goal_world_xyyaw=self.base_goal.tolist(),
                 final_world_xyyaw=self.final.tolist(),
                 relative_delta=list(delta),
+                actual_delta_in_start_frame=actual_delta,
+                stalled=bool(base_stalled),
                 steps=steps,
                 controls=steps,
                 control_steps=steps,
@@ -503,6 +606,8 @@ class MobileArmControl:
                 if ok
                 else "episode_terminal"
                 if self.env.motion_stopped
+                else "base_blocked_or_stalled"
+                if base_stalled
                 else "control_budget_exhausted",
             )
         elif self.arm_act is None:

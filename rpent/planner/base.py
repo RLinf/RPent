@@ -356,6 +356,9 @@ def build_planner(
     observer_mid_act_confirm_count: int | None = None,
     observer_planning_poll_interval_s: float | None = None,
     inference_context: Any | None = None,
+    working_memory_mode: str | None = None,
+    working_memory_soft_cells: int | None = None,
+    working_memory_hard_cells: int | None = None,
 ) -> Planner:
     """Build a planner and optional subagent sharing its model and credentials."""
     from rpent.planner.subagents import validate_subagent
@@ -476,6 +479,9 @@ def build_planner(
                 output_dir=stateless_dir,
                 inference_context=inference_context,
             )
+        resolved_wm_mode = working_memory_mode
+        if resolved_wm_mode is None and os.environ.get("RPENT_WORKING_MEMORY_MODE") is None:
+            resolved_wm_mode = "v19_hybrid" if stateless_backend == "api" else "off"
         return StatelessCodeLoop(
             backend=backend,
             output_dir=output_dir,
@@ -493,6 +499,10 @@ def build_planner(
             async_observer=observer_instance,
             auto_bind_observer=async_observer,
             inference_context=inference_context,
+            robot_name=robot_name,
+            working_memory_mode=resolved_wm_mode,
+            working_memory_soft_cells=working_memory_soft_cells,
+            working_memory_hard_cells=working_memory_hard_cells,
         )
     if planner_type == "claude_code":
         from rpent.planner.claude_code import ClaudeCodePlanner

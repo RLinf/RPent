@@ -1882,6 +1882,47 @@ class ApiStatelessBackend:
         self._run_lock = threading.Lock()
         self._submission_loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
+        self._completion_seed: int | None = None
+
+    def set_completion_seed(self, seed: int | None) -> None:
+        """Set an epoch-level completion seed override when no explicit seed was configured."""
+        self._completion_seed = int(seed) if seed is not None else None
+
+    def endpoint_info(
+        self,
+    ) -> tuple[str | None, str | None, str | None, dict[str, Any] | None]:
+        """Return ``(base_url, api_key, model_name, chat_template_kwargs)`` if available."""
+        base_url: str | None = None
+        api_key: str | None = None
+        if self.planner_endpoint is not None:
+            base_url = getattr(self.planner_endpoint, "url", None)
+            api_key = getattr(self.planner_endpoint, "api_key", None)
+        if not base_url:
+            provider = getattr(self.model, "_provider", None) or getattr(
+                self.model, "provider", None
+            )
+            client = getattr(provider, "client", None) or getattr(
+                self.model, "client", None
+            )
+            raw_url = getattr(provider, "base_url", None) or getattr(
+                client, "base_url", None
+            )
+            if raw_url is not None:
+                base_url = str(raw_url).rstrip("/")
+            if not api_key:
+                api_key = getattr(client, "api_key", None)
+        if not api_key:
+            api_key = os.environ.get("OPENAI_API_KEY") or "EMPTY"
+        ctk = None
+        if (
+            self.model_overrides is not None
+            and isinstance(self.model_overrides.extra_body, dict)
+            and isinstance(
+                self.model_overrides.extra_body.get("chat_template_kwargs"), dict
+            )
+        ):
+            ctk = dict(self.model_overrides.extra_body["chat_template_kwargs"])
+        return base_url, api_key, self.model_name or None, ctk
 
     def attach_capture(self, state: EnvState | None, conversation_id: str) -> None:
         """Wrap the underlying model in ``CapturingModel`` for ``planners.jsonl``."""
@@ -2097,6 +2138,15 @@ class ApiStatelessBackend:
             parallel_tool_calls=False,
             overrides=effective_overrides,
         )
+        if (
+            self._completion_seed is not None
+            and "seed" not in model_settings
+            and (
+                self.model_overrides is None
+                or self.model_overrides.seed is None
+            )
+        ):
+            model_settings["seed"] = self._completion_seed
         if (
             self._session_id
             and self._inference_context is not None

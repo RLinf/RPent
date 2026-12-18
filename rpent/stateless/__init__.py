@@ -75,6 +75,7 @@ from rpent.stateless.history import (
     project_step_feedback,
 )
 from rpent.stateless.loop import StatelessCodeLoop
+from rpent.stateless.working_memory import WorkingMemoryManager
 from rpent.stateless.map_input import (
     MAP_INPUT_GUIDANCE,
     MAP_INPUT_POLICY,
@@ -131,6 +132,7 @@ __all__ = [
     "StatelessLimits",
     "TurnImage",
     "VIEW_COLUMNS",
+    "WorkingMemoryManager",
     "build_turn_context",
     "check_input_budget",
     "compact_map",

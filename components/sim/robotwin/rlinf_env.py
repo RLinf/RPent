@@ -167,6 +167,37 @@ class RoboTwinAgentEnv(RoboTwinEnv):
             }
         )
 
+    defer_control_render: bool = False
+
+    @staticmethod
+    def _take_action(
+        task: Any, action: np.ndarray, action_type: RoboTwinActionType, defer_render: bool
+    ) -> None:
+        if not defer_render or not hasattr(task, "_update_render"):
+            task.take_action(action, action_type=action_type)
+            return
+
+        update_render = task._update_render
+        get_obs = task.get_obs
+
+        def capture() -> Any:
+            task._update_render = update_render
+            try:
+                return get_obs()
+            finally:
+                task._update_render = skip_render
+
+        def skip_render() -> None:
+            pass
+
+        task._update_render = skip_render
+        task.get_obs = capture
+        try:
+            task.take_action(action, action_type=action_type)
+        finally:
+            task._update_render = update_render
+            task.get_obs = get_obs
+
     def chunk_step(
         self,
         actions: Any,
@@ -185,17 +216,26 @@ class RoboTwinAgentEnv(RoboTwinEnv):
         frames: list[dict[str, Any]] = []
         executed = 0
         with sub_env.lock:
+            task = sub_env.task
+            defer_render = (
+                self.defer_control_render
+                and action_type == "qpos"
+                and not return_all_frames
+                and not getattr(task, "crazy_random_light", False)
+                and not getattr(task, "render_freq", 0)
+                and getattr(task, "eval_video_path", None) is None
+            )
             if return_all_frames:
                 before_observation = self._snapshot_observation(
-                    sub_env, sub_env.task.get_obs()
+                    sub_env, task.get_obs()
                 )
             for action in array:
                 status = self._episode_status(sub_env)
                 if _execution_should_stop(status):
                     break
                 before = status["take_action_cnt"]
-                sub_env.task.take_action(action, action_type=action_type)
-                after = int(getattr(sub_env.task, "take_action_cnt", 0))
+                self._take_action(task, action, action_type, defer_render)
+                after = int(getattr(task, "take_action_cnt", 0))
                 if after <= before:
                     break
                 executed += 1
@@ -215,14 +255,16 @@ class RoboTwinAgentEnv(RoboTwinEnv):
                 )
                 if return_all_frames:
                     frames.append(
-                        self._snapshot_observation(sub_env, sub_env.task.get_obs())
+                        self._snapshot_observation(sub_env, task.get_obs())
                     )
             episode_status = self._episode_status(sub_env)
             robot_state = self._robot_state(sub_env)
             if self.record_metrics:
                 self._elapsed_steps[env_id] = int(episode_status["take_action_cnt"])
         # venv.get_obs() re-acquires sub_env.lock; read it outside the lock.
-        observation = self._extract_obs_image(self.venv.get_obs())
+        observation = (
+            {} if defer_render else self._extract_obs_image(self.venv.get_obs())
+        )
         if return_all_frames:
             observation = {"frames": frames, "final": observation}
         info = {

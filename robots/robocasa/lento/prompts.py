@@ -319,8 +319,24 @@ Stop further actions on native task_success or an environment terminal state."""
 
 def render_lento_system(v: Mapping) -> str:
     """Render the banner-delimited student prompt before transport adaptation."""
+    success_criteria = v.get("success_criteria") or ""
+    core_sections = dict(_CORE_SECTIONS)
+    if success_criteria:
+        core_sections["Execution feedback"] = (
+            core_sections["Execution feedback"]
+            + "\nRead the success requirements before acting. After each cell, inspect\n"
+            + "state.task_feedback and state.task_progress for satisfied, unmet and unknown\n"
+            + "conditions. Preserve satisfied conditions while addressing unmet requirements.\n"
+            + "Unknown does not mean false; a partial condition is not whole-task success.\n"
+            + "When move_base returns stop_reason='base_blocked_or_stalled', inspect\n"
+            + "actual_delta_in_start_frame to see which direction hit an obstacle and detour\n"
+            + "around it rather than repeating the blocked delta. When move_pose/move_delta\n"
+            + "fails or stalls, inspect target_dist_from_arm_mount_m (arm reach ~0.78 m) and\n"
+            + "target_in_base_frame_xyz ([forward, lateral, height] in current base frame) to\n"
+            + "reposition the base or torso cleanly."
+        )
     sections = {
-        **_CORE_SECTIONS,
+        **core_sections,
         "Semantic map": """Semantic map enabled: coarse segmented regions, category guesses and surface
 bounds are estimates, not verified object identities or complete geometry.
 IDs can change after motion; overlapping regions can duplicate one object.
@@ -334,16 +350,21 @@ The model-visible semantic_map is a compact JSON table: zip columns with each ob
         "Capabilities": "Enabled ACT primitives: " + ", ".join(sorted(PRIMITIVES)),
         "Access boundaries": """Do not use shell, filesystem, hidden simulator object state or expert scripts.""",
         "Task": "{{task}}",
+        **(
+            {"Success requirements": "{{success_criteria}}"}
+            if success_criteria
+            else {}
+        ),
         "API reference": "{{api}}",
         "Execution limits": "{{limits}}",
         "Coordinate frame": move_delta_guidance(),
         "Environment guide": _ENVIRONMENT_GUIDE,
     }
-    return format_prompt(
-        sections,
-        variables={
-            "task": v.get("task_language") or v["task_name"],
-            "api": _api(v),
-            "limits": json.dumps(v["_stateless_limits"], separators=(",", ":")),
-        },
-    )
+    variables = {
+        "task": v.get("task_language") or v["task_name"],
+        "api": _api(v),
+        "limits": json.dumps(v["_stateless_limits"], separators=(",", ":")),
+    }
+    if success_criteria:
+        variables["success_criteria"] = str(success_criteria)
+    return format_prompt(sections, variables=variables)

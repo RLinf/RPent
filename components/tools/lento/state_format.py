@@ -104,6 +104,54 @@ def move_delta_guidance(
     return guidance
 
 
+def snap_foreground_depth_pixel(
+    depth_meters: np.ndarray,
+    col: int,
+    row: int,
+    *,
+    radius_px: int = 3,
+    min_image_dim: int = 64,
+    edge_jump_m: float = 0.04,
+    center_offset_m: float = 0.025,
+    fg_band_m: float = 0.015,
+    candidate_valid: Callable[[int, int], bool] | None = None,
+) -> tuple[int, int, bool]:
+    """Snap a pixel near a sharp foreground/background depth jump onto the foreground.
+
+    If a ``±radius_px`` neighborhood has a depth discontinuity larger than
+    ``edge_jump_m`` and the pointed pixel is invalid or falls behind the near
+    foreground by more than ``center_offset_m``, snap to the nearest valid
+    foreground pixel within ``fg_band_m`` of the patch minimum.
+    """
+    h, w = depth_meters.shape[:2]
+    if min(h, w) < min_image_dim or not (0 <= col < w and 0 <= row < h):
+        return col, row, False
+    center_d = float(depth_meters[row, col])
+    r0, r1 = max(0, row - radius_px), min(h, row + radius_px + 1)
+    c0, c1 = max(0, col - radius_px), min(w, col + radius_px + 1)
+    patch_d = depth_meters[r0:r1, c0:c1]
+    valid_mask = np.isfinite(patch_d) & (patch_d > 0)
+    if not np.any(valid_mask):
+        return col, row, False
+    min_d = float(np.min(patch_d[valid_mask]))
+    max_d = float(np.max(patch_d[valid_mask]))
+    if (max_d - min_d) <= edge_jump_m:
+        return col, row, False
+    if np.isfinite(center_d) and center_d > 0 and center_d <= min_d + center_offset_m:
+        return col, row, False
+    fg_rows, fg_cols = np.nonzero(valid_mask & (patch_d <= min_d + fg_band_m))
+    if len(fg_rows) == 0:
+        return col, row, False
+    abs_r = r0 + fg_rows
+    abs_c = c0 + fg_cols
+    d2 = (abs_r - row) ** 2 + (abs_c - col) ** 2
+    for idx in np.argsort(d2, kind="stable"):
+        cand_r, cand_c = int(abs_r[idx]), int(abs_c[idx])
+        if candidate_valid is None or candidate_valid(cand_c, cand_r):
+            return cand_c, cand_r, True
+    return col, row, False
+
+
 def backproject_pixel_to_world(
     depth_meters: np.ndarray,
     intrinsics: np.ndarray,
@@ -267,17 +315,34 @@ def ground_on_step(
             "error": "invalid Molmo pixel or image dimensions",
         }
     col, row = (int(v) for v in np.rint(pt).astype(int))
+    depth = refs.get_array(step, camera, "depth")
+    intrinsics = refs.get_array(step, camera, "intrinsics")
+    world_from_camera = refs.get_array(step, camera, "world_from_camera")
+    snapped_col, snapped_row, depth_snapped = snap_foreground_depth_pixel(
+        depth,
+        col,
+        row,
+        candidate_valid=lambda c, r: backproject_pixel_to_world(
+            depth, intrinsics, world_from_camera, c, r, out_dtype=out_dtype
+        )[1]
+        is None,
+    )
+    if depth_snapped:
+        col, row = snapped_col, snapped_row
     xyz, err = backproject_pixel_to_world(
-        refs.get_array(step, camera, "depth"),
-        refs.get_array(step, camera, "intrinsics"),
-        refs.get_array(step, camera, "world_from_camera"),
+        depth,
+        intrinsics,
+        world_from_camera,
         col,
         row,
         out_dtype=out_dtype,
     )
     if err is not None:
         return {**res, "found": False, "error": err}
-    return {**res, "found": True, "pixel_xy": [col, row], "world_xyz": xyz}
+    out = {**res, "found": True, "pixel_xy": [col, row], "world_xyz": xyz}
+    if depth_snapped:
+        out["depth_edge_snapped"] = True
+    return out
 
 
 def format_terminal_record(

@@ -89,6 +89,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         camera_w=256,
         cameras=None,
         use_camera_obs=False,
+        horizon=None,
     ):
         super().__init__()
         import robocasa  # noqa: F401 — registers robocasa envs
@@ -123,6 +124,8 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             seed=seed,
             **_split_kwargs(split),
         )
+        if horizon is not None:
+            env_kwargs["horizon"] = int(horizon)
         self.env = robosuite.make(**env_kwargs)
         self._meta = {
             "task_name": self.task_name,
@@ -141,6 +144,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         self._rpc["env.reassemble_env_action"] = self.reassemble_env_action
         self._rpc["env.get_success_criteria_text"] = self.get_success_criteria_text
         self._rpc["env.get_task_progress"] = self.get_task_progress
+        self._rpc["env.get_task_feedback"] = self.get_task_feedback
         for method in (
             self.robot_model_state,
             self.mobile_model_state,
@@ -158,6 +162,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 "env.grasp_contact",
                 "env.get_success_criteria_text",
                 "env.get_task_progress",
+                "env.get_task_feedback",
             ]
         )
 
@@ -419,10 +424,22 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             env_action.append(a)
         return np.concatenate(env_action)
 
+    def get_task_feedback(self):
+        """Read reviewed native conditions without invoking _check_success."""
+        from robots.robocasa.task_feedback import inspect_task
+
+        return inspect_task(self.task_name, self.env)
+
     def get_success_criteria_text(self):
         """Return the success_criteria.md text for this task."""
+        from robots.robocasa.task_feedback import registry, render_rules
+
         env = self.env
-        out = []
+        out = (
+            [render_rules(self.get_task_feedback())]
+            if self.task_name in registry()
+            else []
+        )
         try:
             src = inspect.getsource(type(env)._check_success)
             out.append(
@@ -551,6 +568,7 @@ def main():
     p.add_argument("--task-name", default="OpenDrawer")
     p.add_argument("--split", default="target")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--max-episode-steps", type=int, default=None)
     p.add_argument("--deterministic-reset", action="store_true")
     args = p.parse_args()
 
@@ -591,6 +609,7 @@ def main():
         args.task_name,
         split=args.split,
         seed=args.seed,
+        horizon=args.max_episode_steps,
     )
     facade.serve(
         transport=args.transport,

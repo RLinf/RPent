@@ -38,6 +38,7 @@ DEFAULT_CODEX_STREAM_MAX_RETRIES = 0
 
 STATELESS_BACKENDS = ("codex", "api")
 STATELESS_TOOL_CHOICES = ("auto", "required", "python")
+WORKING_MEMORY_MODES = ("off", "v16_deterministic", "v19_hybrid")
 
 
 def _flag_was_passed(argv: Sequence[str], flag: str) -> bool:
@@ -228,6 +229,29 @@ def add_stateless_cli_args(parser: argparse.ArgumentParser) -> None:
             "to match a 1.5s real-robot camera stream; 0 disables planning polling)."
         ),
     )
+    parser.add_argument(
+        "--working-memory-mode",
+        choices=WORKING_MEMORY_MODES,
+        default=None,
+        help=(
+            "Working-memory compaction mode for --planner stateless "
+            "(off, v16_deterministic, or v19_hybrid). Defaults to v19_hybrid "
+            "for --stateless-backend api and off otherwise unless overridden "
+            "by RPENT_WORKING_MEMORY_MODE."
+        ),
+    )
+    parser.add_argument(
+        "--working-memory-soft-cells",
+        type=int,
+        default=None,
+        help="Optional soft cell-count threshold for working-memory compaction.",
+    )
+    parser.add_argument(
+        "--working-memory-hard-cells",
+        type=int,
+        default=None,
+        help="Optional hard cell-count ceiling for working-memory compaction.",
+    )
 
 
 def resolve_code_explanation(
@@ -296,6 +320,9 @@ _STATELESS_ONLY_FLAGS = (
     "--observer-mid-act-min-steps",
     "--observer-mid-act-confirm-count",
     "--observer-planning-poll-interval-s",
+    "--working-memory-mode",
+    "--working-memory-soft-cells",
+    "--working-memory-hard-cells",
 )
 
 
@@ -354,6 +381,12 @@ def validate_stateless_args(
         raise ValueError(
             "--observer-planning-poll-interval-s must be a finite number >= 0"
         )
+    wm_soft = getattr(args, "working_memory_soft_cells", None)
+    if wm_soft is not None and wm_soft <= 0:
+        raise ValueError("--working-memory-soft-cells must be greater than 0")
+    wm_hard = getattr(args, "working_memory_hard_cells", None)
+    if wm_hard is not None and wm_hard <= 0:
+        raise ValueError("--working-memory-hard-cells must be greater than 0")
     mid_act_min_steps = getattr(args, "observer_mid_act_min_steps", None)
     if mid_act_min_steps is not None and mid_act_min_steps < 1:
         raise ValueError("--observer-mid-act-min-steps must be >= 1")

@@ -140,10 +140,15 @@ _NO_GROUNDING = (
 )
 
 _MOTION_GUIDANCE = """move_pose uses an absolute WORLD EEF target under the active Grounding rules.
-quaternion_xyzw=[x,y,z,w] is world-from-EEF orientation; omit it to hold orientation.
-Omit position for orientation-only movement. move_delta uses WORLD dxyz meters
-and rotation_vector_world radians composed onto the measured starting orientation.
-Pure rotation can omit dxyz. Legacy pitch/yaw fields are unavailable.
+quaternion_xyzw=[x,y,z,w] is world-from-EEF orientation; for standard top-down
+grasps omit quaternion_xyzw (keep null) to preserve the current orientation
+instead of hardcoding [1,0,0,0] or [0,1,0,0]. Omit position for orientation-only
+movement. move_delta uses WORLD dxyz meters and rotation_vector_world radians
+composed onto the measured starting orientation. Because parallel jaws are
+180-degree symmetric around TCP +Z, yaw alignment only ever needs
+rotation_vector_world Z in (-pi/2, +pi/2] ([-1.57, +1.57] rad); never command
++/-180-degree wrist spins. Pure rotation can omit dxyz.
+Legacy pitch/yaw fields are unavailable.
 Native Franka IK applies gravity-compensated joint position control with bounded
 substep/damped fallback near kinematic limits. It is not an obstacle-aware
 trajectory planner. Use visible clearance and intermediate waypoints. Inspect
@@ -158,12 +163,13 @@ move_pose/move_delta also accept gripper='hold', or an explicit numeric grip com
 executed with the arm motion. Hold preserves the last explicit gripper target
 (including closure preload after set_gripper(+1)), falling back to initial measured
 finger width before any explicit gripper command. The robot state exposes two
-measured finger joint positions in meters (and gripper_target_m when commanded).
-Finger-pad contact telemetry is unavailable as a force sensor; any raw MuJoCo
-contacts exposed are geometric only and never prove holding. Issuing a close command,
-narrow fingers or reaching an arm goal does not prove possession. Use current images
-and subsequent object motion to assess grasping. Approach, close and lift using the
-advertised ACTs.
+measured finger joint positions in meters (and gripper_target_m when commanded)
+plus anonymized finger-pad contact readings when available. Pad readings cover
+finger pads, not every robot contact, use opaque per-episode tokens rather than
+object names, and never prove stable holding. Issuing a close command, narrow
+fingers or reaching an arm goal does not prove possession. Use current images,
+finger positions, raw pad contacts and subsequent object motion to assess
+grasping. Approach, close and lift using the advertised ACTs.
 """
 
 _FEEDBACK_GUIDANCE = """Use current images, measured state and actual execution receipts.
@@ -229,16 +235,49 @@ orientation, contact part and approach clearance separately. offset_xyz is a
 WORLD-meter displacement from the localized point, not a camera-axis displacement.
 Use it for a physically motivated clearance, not to smuggle in an unrelated
 absolute coordinate. Align the fingers with the intended grasp or contact surface.
-For transparent glassware or thin tubes, depth rays may pass through to a lower
-surface (such as a rack base or table); verify visible height across views and
-confirm any printed labels before selecting and approaching the target.
+For transparent glassware or thin tubes, depth rays pass straight through clear
+glass or plastic surfaces (such as transparent tube tops/rims) and also through
+dark hollow container openings, returning the background table surface 15-35 cm
+behind the object (e.g., near table height z~0.76 m). Never ground a transparent
+cap/rim or an empty dark hole interior directly: for transparent tubes or bottles,
+ground the OPAQUE colored liquid or solid opaque body/label along the vertical
+axis and apply a positive world-Z offset_xyz (e.g., [0, 0, 0.10] to [0, 0, 0.15])
+to center the open fingers around the protruding upper neck; for a hollow vase or
+narrow container mouth, ground the SOLID top rim and cross-check XY across views.
 
 For pick-and-place, consider an approach above or beside the object, a short final
 approach, closure, and a modest lift before transport. These are optional patterns,
 not a fixed task program. Inspect whether the object follows the fingers; closure
 alone does not certify grasping. Maintain the intended grip during transport and
-verify visible placement after release. No finger-pad force sensor is exposed;
-inspect raw contacts, finger width and current images together.
+verify visible placement after release. Finger-pad contacts are anonymized raw
+readings and never certify holding; inspect them with finger width and current images.
+Check symmetry of the two measured finger widths after closing: if one finger closes
+near zero while the other remains wide, or if downward approach stalled well above
+the target, one finger is likely hitting an adjacent rim, holder or divider rather
+than centering the object—retract upward and re-align XY/yaw across side and wrist
+views instead of repeating the same descent.
+
+In the default top-down pose (seen in agentview), the two open fingers span
+left-to-right (world +/-X). For thin upright objects (cards, tiles, standing books)
+arranged in a left-to-right row whose flat face faces the camera (thin thickness
+along world +/-Y), FIRST rotate gripper yaw by +/-90 degrees
+(rotation_vector_world=[0, 0, 1.57]) above the object so the open fingers span
+front-to-back (world +/-Y) across the thin thickness before descending—this avoids
+bumping neighbors, knocking upright items flat, or wedging a wide face inside the
+jaws. Lift vertically clear of any rack, shelf or holder before translating
+laterally. When inserting a tall slender object held near its top end into a narrow
+upright container, lift high above the rim (offset_xyz Z >= 0.22-0.28 m) so the
+hanging lower tip clears the rim vertically, center the lower tip directly over the
+opening across top and side views without arbitrary lateral offsets, then descend
+slowly straight down before releasing. When choosing among visually similar items
+distinguished by small markings, symbols, suits or text, inspect both the
+high-resolution agentview and close-up wrist views before grasping. If the scene
+includes a prominent destination mat, coaster, tray or container alongside the
+objects, a pick/select instruction may require moving the selected item onto that
+destination surface rather than setting it back on the bare table. Never repeat the
+same failed move_pose/move_delta pair more than twice: if progress stalls or a
+grounding measurement lands on the background table, switch to an opaque landmark,
+adjust gripper yaw, or reconsider whether a different item is required.
 
 For pressing, pulling or articulated contact, first identify the actual moving
 part and its observed direction of travel. Approach deliberately and use bounded
@@ -269,7 +308,7 @@ _EPISODE_STATUS_RETURNS = (
     "state.episode_status is the post-ACT budget. Motion result.execution also "
     "provides episode_status, requested_steps, steps_used and stop_reason. "
     "Inspect final_dist_m and orientation_error_rad for tracking error. "
-    "stop_reason is reached, max_steps, ik_failed, completed, native_success, "
+    "stop_reason is reached, max_steps, ik_failed, stalled, completed, native_success, "
     "budget_exhausted, environment_terminal or cancelled. interrupted=true "
     "means the server stopped this motion between native control steps; "
     "steps_used records the controls already executed. Never replay the whole "

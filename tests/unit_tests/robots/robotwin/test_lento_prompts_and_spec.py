@@ -57,8 +57,8 @@ def _args(tmp_path, *extra):
 @pytest.mark.parametrize(
     "map_on,expected",
     [
-        (False, "1473f946e42b3579f9a3513021b694562ec7accfd0db7f88cce3c0a12e0ed3fa"),
-        (True, "384a6f3b153b6d34f8147219fe0e14faf4da7332fde3265cb09e6be1e0c3b6d4"),
+        (False, "3ecff12eb0891b9c54cc661e9db18f1dc9322fe6d407009cda076323bcb6cb8a"),
+        (True, "3a6dbae8edbe501dacd1dac7f82223136fc5b4630e1f13e571cc94f3ebf71091"),
     ],
 )
 def test_student_prompt_and_composition(tmp_path, map_on, expected):

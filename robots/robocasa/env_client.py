@@ -47,6 +47,7 @@ class RoboCasaEnvClient(BaseEnvClient):
 
     def __init__(self, client: RpcClient, *, expected_meta: dict):
         super().__init__(client, expected_meta=expected_meta)
+        self.task_name = expected_meta.get("task_name")
         self.camera_h = expected_meta["camera_h"]
         self.camera_w = expected_meta["camera_w"]
 
@@ -104,6 +105,11 @@ class RoboCasaEnvClient(BaseEnvClient):
     def get_task_progress(self):
         return self._client.call(
             "env.get_task_progress", timeout_s=self._TIMEOUT_S["default"]
+        )
+
+    def get_task_feedback(self):
+        return self._client.call(
+            "env.get_task_feedback", timeout_s=self._TIMEOUT_S["default"]
         )
 
     # ---- rendering / perception ----
