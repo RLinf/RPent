@@ -67,6 +67,8 @@
 
 云端仓库位置、配置和推理地址分别由 ``--worker-root``、``--worker-config``、``--ruainfer-url`` 指定。仓库路径使用绝对路径或相对远端登录目录的路径。
 
+默认开启观测预取，可通过 ``--no-franka-observation-overlap`` 关闭。
+
 查看结果
 ------------------------
 

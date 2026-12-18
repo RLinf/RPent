@@ -14,7 +14,10 @@
 
 """Offline checks for the robot-initiated Lento worker."""
 
+import io
+import json
 import shlex
+import struct
 import subprocess
 import sys
 import threading
@@ -24,6 +27,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from robots.franka.native import cloud, wire
 from robots.franka.native.cloud import parse_args, serve, ssh, worker_command
 from robots.franka.native.server import NativeFacade
 from robots.franka.native.stream import WorkerClient
@@ -78,7 +82,7 @@ def test_live_channel(disconnect):
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
     ) as channel:
-        path = channel.stdout.readline().decode().strip()
+        path = channel.stdout.readline().decode().strip().split(" ", 1)[1]
         rpc = WorkerClient(path)
         with ThreadPoolExecutor(2) as pool:
             running = pool.submit(serve, channel, worker, NativeFacade(arm))
@@ -141,6 +145,9 @@ def test_worker_client_close_ignores_enotconn_and_call_handles_future_timeout():
     client.lock = threading.Lock()
     client.pending = {}
     client.seq = 0
+    client.generation = 0
+    client.preview = None
+    client.calibration = None
 
     with patch("robots.franka.native.stream.Future") as mock_future_cls:
         mock_future = MagicMock()
@@ -153,3 +160,164 @@ def test_worker_client_close_ignores_enotconn_and_call_handles_future_timeout():
     assert client.sock.closed is True
     assert client.pending == {}
     mock_future.set_exception.assert_called_once()
+
+
+def test_rgbd_wire():
+    """Depth stays bit-exact, including invalid values. Only live RGB shrinks."""
+
+    rgb = np.full((512, 512, 3), [213, 80, 41], np.uint8)
+    depth = np.arange(640 * 480, dtype=np.float32).reshape(480, 640)
+    depth[0, :4] = [np.nan, np.inf, -np.inf, -0.0]
+    obs = {
+        "main_images": rgb,
+        "extra_view_images": rgb[None],
+        "main_depths": depth,
+        "extra_view_depths": depth[None],
+    }
+    frame = wire.FULL.encode(7, {"ok": True, "result": obs})
+    assert b"__ndarray__" not in frame
+    assert len(frame) < depth.nbytes
+    seq, response = wire.FULL.receive(io.BytesIO(frame))
+    assert seq == 7
+    for name, original in obs.items():
+        value = response["result"][name]
+        assert value.shape == original.shape and value.dtype == original.dtype
+        if "depth" in name:
+            assert value.tobytes() == original.tobytes()
+        else:
+            np.testing.assert_allclose(value, original, atol=3)
+    _, live = wire.FULL.receive(
+        io.BytesIO(wire.LIVE.encode(8, {"result": {"extra_view_images": rgb[None]}}))
+    )
+    assert live["result"]["extra_view_images"].shape == (1, 336, 336, 3)
+    with pytest.raises(EOFError):
+        wire.FULL.receive(io.BytesIO(frame[:-1]))
+
+
+@pytest.mark.parametrize(
+    "overlap,success", [(True, True), (False, True), (True, False)]
+)
+def test_endpoint_preview(overlap, success):
+    """Prefetch once per confirmed action and refresh calibration on change."""
+    ready = threading.Event()
+    arm = Mock()
+    arm.move_delta.return_value = {
+        "ok": True,
+        "command_completed": True,
+        "target_reached": success,
+    }
+    arm.get_camera_meta.return_value = {"fx": 503}
+
+    def capture():
+        ready.set()
+        return {"main_depths": np.ones((4, 5), np.float32)}
+
+    arm.get_observation.side_effect = capture
+    worker = Mock()
+    worker.poll.return_value = None
+    worker.wait.return_value = 0
+    with subprocess.Popen(
+        [sys.executable, "-m", "robots.franka.native.stream"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as channel:
+        path = channel.stdout.readline().decode().strip().split(" ", 1)[1]
+        rpc = WorkerClient(path)
+        with ThreadPoolExecutor(1) as executor:
+            job = executor.submit(
+                serve, channel, worker, NativeFacade(arm), overlap=overlap
+            )
+            try:
+                rpc.call("env.move_delta", kwargs={"delta_xyz": [0, 0, 0]}, timeout_s=3)
+                if overlap and success:
+                    assert ready.wait(2)
+                else:
+                    assert not ready.is_set()
+                assert rpc.call("env.get_observation", timeout_s=3)[
+                    "main_depths"
+                ].shape == (4, 5)
+                assert arm.get_observation.call_count == 1
+                assert rpc.call("env.get_camera_meta") == {"fx": 503}
+                assert arm.get_camera_meta.call_count == 1
+                rpc.call("env.get_observation")
+                assert rpc.call("env.get_camera_meta") == {"fx": 503}
+                arm.get_camera_meta.return_value = {"fx": 511}
+                rpc.call("env.get_observation")
+                assert rpc.call("env.get_camera_meta") == {"fx": 511}
+                assert arm.get_observation.call_count == 3
+                assert arm.get_camera_meta.call_count == 3
+                if overlap and success:
+                    ready.clear()
+                    rpc.call(
+                        "env.move_delta", kwargs={"delta_xyz": [0, 0, 0]}, timeout_s=3
+                    )
+                    assert ready.wait(2)
+                    rpc.call("env.abort_motion", timeout_s=3)
+                    rpc.call("env.get_observation", timeout_s=3)
+                    assert arm.get_observation.call_count == 5
+            finally:
+                rpc.close()
+            assert job.result(timeout=5) == 0
+
+
+def test_close_during_prefetch():
+    """A completed action may leave an unread preview when the worker exits."""
+    started, release, stopping = threading.Event(), threading.Event(), threading.Event()
+
+    def capture():
+        started.set()
+        release.wait(5)
+        return {"main_depths": np.ones((4, 5), np.float32)}
+
+    arm = Mock()
+    arm.move_delta.return_value = {"ok": True, "command_completed": True}
+    arm.get_camera_meta.return_value = {}
+    arm.get_observation.side_effect = capture
+    arm.shutdown.side_effect = stopping.set
+    worker = Mock()
+    worker.poll.return_value = None
+    worker.wait.return_value = 0
+    with (
+        subprocess.Popen(
+            [sys.executable, "-m", "robots.franka.native.stream"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as channel,
+        ThreadPoolExecutor(1) as executor,
+    ):
+        path = channel.stdout.readline().decode().strip().split(" ", 1)[1]
+        rpc = WorkerClient(path)
+        job = executor.submit(serve, channel, worker, NativeFacade(arm), overlap=True)
+        try:
+            rpc.call("env.move_delta", kwargs={"delta_xyz": [0, 0, 0]}, timeout_s=3)
+            assert started.wait(2)
+            rpc.close()
+            assert stopping.wait(2)
+            assert channel.wait(timeout=2) == 0
+        finally:
+            release.set()
+            rpc.close()
+        assert job.result(timeout=5) == 0
+
+
+def test_invalid_camera_attachments():
+    with pytest.raises(ValueError, match="RGB"):
+        wire.FULL.encode(1, {"result": {"main_images": np.zeros((4, 3), np.uint8)}})
+
+    for key, shape, error in [
+        ("main_images", [4, 3], "RGB"),
+        ("main_images", [4, 5, 1], "RGB"),
+        ("main_depths", [4, 5], "Invalid compressed array"),
+    ]:
+        header = json.dumps([1, {"result": {}}, [[key, shape, "uint8", 3]]]).encode()
+        frame = struct.pack(">I", len(header)) + header + b"bad"
+        with pytest.raises(ValueError, match=error):
+            wire.FULL.receive(io.BytesIO(frame))
+
+
+@pytest.mark.parametrize("hello", ["", "old-version /tmp/env.sock"])
+def test_relay_handshake_error(hello):
+    with pytest.raises(ConnectionError) as exc:
+        cloud._relay_path(hello)
+    assert wire.VERSION in str(exc.value)
+    assert (hello or "EOF") in str(exc.value)

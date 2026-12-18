@@ -24,6 +24,7 @@ from typing import Any
 
 import numpy as np
 
+START_HOLD_MS = 20
 DEFAULT_DURATION_S = 5.0
 DEFAULT_STATIONARY_TIMEOUT_S = 2.0
 OBSERVER_STOP_MIN_DYNAMICS = 0.15
@@ -210,10 +211,20 @@ def move_cartesian(
     stop_dynamics = make_relative_dynamics(
         api, stop_vel, accel_factor=stop_vel, jerk_factor=stop_vel
     )
-    motion = api.CartesianMotion(
-        api.CartesianState(api.RobotPose(api.Affine(command))),
-        api.ReferenceType.Absolute,
-        dynamics,
+    # Keep the initial setpoint constant while FCI starts accepting commands.
+    # A relative identity holds the current pose within the same native motion.
+    start = api.CartesianState(api.RobotPose(api.Affine(np.eye(4))))
+    target = api.CartesianState(api.RobotPose(api.Affine(command)))
+    motion = api.CartesianWaypointMotion(
+        [
+            api.CartesianWaypoint(
+                start,
+                api.ReferenceType.Relative,
+                hold_target_duration=api.Duration(START_HOLD_MS),
+            ),
+            api.CartesianWaypoint(target, api.ReferenceType.Absolute),
+        ],
+        relative_dynamics_factor=dynamics,
     )
 
     def execute(check_state):

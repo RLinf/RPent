@@ -729,19 +729,10 @@ def test_driver_type_error_does_not_repeat_motion():
     assert len(commands) == 1
 
 
-def test_observer_stop_dynamics(monkeypatch):
-    from robots.franka.native import cartesian
-
-    created_dynamics = []
-
+def _waypoint_api(target):
     class FakeFranky:
         RobotMode = SimpleNamespace(Idle="idle", Move="move")
-        ReferenceType = SimpleNamespace(Absolute="abs")
-
-        @staticmethod
-        def RelativeDynamicsFactor(val):
-            created_dynamics.append(val)
-            return val
+        ReferenceType = SimpleNamespace(Absolute="abs", Relative="rel")
 
         @staticmethod
         def Affine(mat):
@@ -755,13 +746,40 @@ def test_observer_stop_dynamics(monkeypatch):
         def CartesianState(pose):
             return pose
 
+        Duration = int
+
         @staticmethod
-        def CartesianMotion(state, ref, dyn):
-            return ("move", dyn)
+        def CartesianWaypoint(state, ref, hold_target_duration=0):
+            return state, ref, hold_target_duration
+
+        @staticmethod
+        def CartesianWaypointMotion(points, relative_dynamics_factor):
+            first, last = points
+            np.testing.assert_array_equal(first[0], np.eye(4))
+            assert first[1:] == ("rel", 20)
+            np.testing.assert_array_equal(last[0], target)
+            assert last[1:] == ("abs", 0)
+            return ("move", relative_dynamics_factor)
 
         @staticmethod
         def CartesianStopMotion(dyn):
             return ("stop", dyn)
+
+    return FakeFranky
+
+
+def test_observer_stop_dynamics():
+    from robots.franka.native import cartesian
+
+    target = np.eye(4)
+    target[0, 3] = 0.4
+    created_dynamics = []
+
+    class FakeFranky(_waypoint_api(target)):
+        @staticmethod
+        def RelativeDynamicsFactor(val):
+            created_dynamics.append(val)
+            return val
 
     moves = []
     raw = SimpleNamespace(robot_mode="idle", dq=[0] * 7)
@@ -775,7 +793,7 @@ def test_observer_stop_dynamics(monkeypatch):
             raise ObserverStop("mid-act stop")
 
     with pytest.raises(ObserverStop):
-        cartesian.move_cartesian(arm, np.eye(4), 5.0, stop_immediately)
+        cartesian.move_cartesian(arm, target, 5.0, stop_immediately)
 
     # Normal motion uses 0.05; observer stop uses crisper >= 0.15 dynamics.
     assert created_dynamics == [0.05, 0.15]
@@ -787,34 +805,14 @@ def test_decoupled_vel_acc_jerk_and_holding_dynamics():
 
     captured = []
 
-    class FakeFranky3:
-        RobotMode = SimpleNamespace(Idle="idle", Move="move")
-        ReferenceType = SimpleNamespace(Absolute="abs")
+    target = np.eye(4)
+    target[1, 3] = 0.1
 
+    class FakeFranky3(_waypoint_api(target)):
         @staticmethod
         def RelativeDynamicsFactor(vel, acc, jerk):
             captured.append((vel, acc, jerk))
             return (vel, acc, jerk)
-
-        @staticmethod
-        def Affine(mat):
-            return mat
-
-        @staticmethod
-        def RobotPose(aff):
-            return aff
-
-        @staticmethod
-        def CartesianState(pose):
-            return pose
-
-        @staticmethod
-        def CartesianMotion(state, ref, dyn):
-            return ("move", dyn)
-
-        @staticmethod
-        def CartesianStopMotion(dyn):
-            return ("stop", dyn)
 
     raw = SimpleNamespace(robot_mode="idle", dq=[0] * 7)
     robot = SimpleNamespace(
@@ -825,11 +823,11 @@ def test_decoupled_vel_acc_jerk_and_holding_dynamics():
     )
     arm = SimpleNamespace(_franky=FakeFranky3, _robot=robot)
 
-    cartesian.move_cartesian(arm, np.eye(4), 5.0, lambda _: None, holding=False)
+    cartesian.move_cartesian(arm, target, 5.0, lambda _: None, holding=False)
     empty_vel, empty_acc, empty_jerk = captured[0]
     assert empty_acc < empty_vel and empty_jerk < empty_acc
 
     captured.clear()
-    cartesian.move_cartesian(arm, np.eye(4), 5.0, lambda _: None, holding=True)
+    cartesian.move_cartesian(arm, target, 5.0, lambda _: None, holding=True)
     hold_vel, hold_acc, hold_jerk = captured[0]
     assert hold_vel < empty_vel and hold_acc < empty_acc and hold_jerk < empty_jerk
