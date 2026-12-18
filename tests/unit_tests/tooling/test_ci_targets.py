@@ -16,11 +16,13 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
-from tests.e2e_tests.suite import component_cache_hash, resolve_value
+from tests.e2e_tests.runner import run_sidecar
+from tests.e2e_tests.suite import component_cache_hash, resolve_case, resolve_value
 from tests.tooling.ci_targets import plan_ci
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -187,3 +189,33 @@ def test_component_cache_hash_tracks_cli_install_runner_and_root_suites(
     )
     h3 = component_cache_hash("robot-demo", tmp_path)
     assert h3 != h2
+
+
+def test_sidecar_http_ready_path_and_python_placeholder(tmp_path: Path) -> None:
+    srv = (
+        "import sys; from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200 if self.path == '/spec' else 404); self.end_headers()\n"
+        "    def log_message(self, *a): pass\n"
+        "HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n"
+    )
+    case = {
+        "name": "http",
+        "sidecar": {
+            "cmd": ["{python}", "-u", "-c", srv, "{port}"],
+            "ready_path": "/spec",
+            "ready_timeout_s": 10,
+        },
+    }
+    resolved = resolve_case(
+        {"robot": "demo", "env": {}, "base_args": []},
+        case,
+        output_dir=tmp_path / "out",
+        gpu="0",
+        environ={},
+    )
+    assert resolved["sidecar"]["cmd"][0] == sys.executable
+    assert resolved["sidecar"]["ready_path"] == "/spec"
+    with run_sidecar(resolved["sidecar"], output_dir=tmp_path / "run") as endpoint:
+        assert endpoint.startswith("http://127.0.0.1:")

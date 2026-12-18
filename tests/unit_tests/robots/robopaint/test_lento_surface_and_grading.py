@@ -258,7 +258,7 @@ def test_r1_rounded_extrinsics_survive_capture_and_post_cancel_recapture(
 
 
 def _parse_cli(
-    tmp_path: Path, extra: list[str], pl: str = "stateless"
+    tmp_path: Path, extra: list[str], pl: str = "stateless", pm: str = "code"
 ) -> argparse.Namespace:
     spec = get_robot_spec("robopaint")
     p = argparse.ArgumentParser()
@@ -267,18 +267,26 @@ def _parse_cli(
     spec.add_cli_args(p, use_dashboard=False)
     argv = ["--env-endpoint", _EP, "--target-image", str(_target(tmp_path)), *extra]
     a = p.parse_args(argv)
-    a.planner, a.policy_mode, a.output_dir = pl, "code", str(tmp_path / "run")
+    a.planner, a.policy_mode, a.output_dir = pl, pm, str(tmp_path / "run")
     return a
 
 
 def test_cli_init_runtime_and_prompt_contract(tmp_path: Path) -> None:
     spec = get_robot_spec("robopaint")
-    for extra, pl, msg in (
-        (["--grounder-url", _GURL, "--map"], "stateless", "--no-map"),
-        (["--pointing-mode", "none"], "api", "only supports --planner stateless"),
+    for extra, pl, pm, msg in (
+        (["--grounder-url", _GURL, "--map"], "stateless", "code", "--no-map"),
+        (["--pointing-mode", "none"], "api", "code", r"got \('api', 'code'\)"),
+        (
+            ["--pointing-mode", "none"],
+            "stateless",
+            "tools",
+            r"got \('stateless', 'tools'\)",
+        ),
     ):
         with pytest.raises(ValueError, match=msg):
-            spec.validate_args(_parse_cli(tmp_path, extra, pl))
+            spec.validate_args(_parse_cli(tmp_path, extra, pl, pm))
+    for pl, pm in (("stateless", "code"), ("api", "tools")):
+        spec.validate_args(_parse_cli(tmp_path, ["--pointing-mode", "none"], pl, pm))
 
 
 def test_rejects_pixel_pointing_mode(tmp_path: Path) -> None:

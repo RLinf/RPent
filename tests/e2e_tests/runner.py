@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -348,7 +349,23 @@ def run_sidecar(
         env_overrides=sidecar.get("env") or None,
         log_path=str(output_dir / "sidecar-server.log"),
     )
-    client = make_rpc_client(endpoint)
+    ready_path = str(sidecar.get("ready_path") or "").strip()
+    if ready_path:
+        ready_url = f"{endpoint.rstrip('/')}/{ready_path.lstrip('/')}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        class _HttpReadyClient:
+            def call(self, _method: str, *, timeout_s: float = 1.0) -> None:
+                with opener.open(ready_url, timeout=timeout_s) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f"HTTP {resp.status} from {ready_url}")
+
+            def close(self) -> None:
+                return
+
+        client: Any = _HttpReadyClient()
+    else:
+        client = make_rpc_client(endpoint)
     try:
         daemon.start()
         wait_for_ready(
