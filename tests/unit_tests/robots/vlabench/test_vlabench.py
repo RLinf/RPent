@@ -373,8 +373,10 @@ def test_env_client_loopback_identity_and_cancel(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("ov", "match"),
     [
-        ({"policy_mode": "tools"}, "policy-mode code"),
-        ({"planner": "api"}, "planner stateless"),
+        ({"policy_mode": "tools"}, r"got \('stateless', 'tools'\)"),
+        ({"planner": "api"}, r"got \('api', 'code'\)"),
+        ({"planner": "codex", "policy_mode": "tools"}, r"got \('codex', 'tools'\)"),
+        ({"explore": True}, r"got \('stateless', 'code'\)"),
         ({"ruainfer_url": None}, "ruainfer-url or --grounder-url"),
         ({"pointing_mode": "none", "grounder_url": "http://127.0.0.1:1"}, "molmo"),
         ({"map": False, "segmenter_perceive_url": "http://127.0.0.1:2"}, "--no-map"),
@@ -385,6 +387,15 @@ def test_env_client_loopback_identity_and_cancel(tmp_path: Path) -> None:
 def test_validate_args_rejects_bad_cli(ov: dict[str, Any], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         validate_args(_args(**ov))
+
+
+@pytest.mark.parametrize(
+    ("planner", "policy_mode"), [("stateless", "code"), ("api", "tools")]
+)
+def test_validate_args_accepts_supported_planner_modes(
+    planner: str, policy_mode: str
+) -> None:
+    validate_args(_args(planner=planner, policy_mode=policy_mode))
 
 
 def test_parse_config_dashboard_spawn_and_injected_ctx(

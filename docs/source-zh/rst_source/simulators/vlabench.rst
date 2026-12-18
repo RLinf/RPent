@@ -63,7 +63,19 @@ VLABench
    ./rpent-install.sh install robot-vlabench --venv .venv-vlabench
    source .venv-vlabench/bin/activate
 
-按 `VLABench 安装说明 <https://github.com/OpenMOSS/VLABench#installation>`_ 克隆仓库，在已激活的环境中安装仿真依赖并下载资源。再设置两个路径：``VLABENCH_ROOT`` 指向包含 ``configs/`` 的内层包目录，``VLABENCH_ASSET_ROOT`` 指向其中的 ``assets/``。
+``rpent-install`` 已装好仿真运行所需的依赖。接着在同一环境中，从固定版本的源码安装 VLABench 及其运动规划库 rrt-algorithms，再把 VLABench 资源下载到源码目录：
+
+.. code-block:: bash
+
+   git clone https://github.com/OpenMOSS/VLABench.git /path/to/VLABench
+   git -C /path/to/VLABench checkout cf588fe60c0c7282174fe979f5913170cfe69017
+   git clone https://github.com/motion-planning/rrt-algorithms.git /path/to/rrt-algorithms
+   git -C /path/to/rrt-algorithms checkout 14e47963780affe3ff3bb9fc33a4b14e1a733e85
+   uv pip install --no-deps -e /path/to/VLABench -e /path/to/rrt-algorithms
+   uv pip install gdown
+   (cd /path/to/VLABench && python scripts/download_assets.py)
+
+这两个包的打包配置漏掉了部分子包，所以要用 editable 方式安装。安装后保留这两个源码目录，运行时仍会使用。再设置两个路径：``VLABENCH_ROOT`` 指向包含 ``configs/`` 的内层包目录，``VLABENCH_ASSET_ROOT`` 指向其中的 ``assets/``。
 
 .. code-block:: bash
 
