@@ -298,7 +298,8 @@ LIBERO 工具分为物理动作工具和只读工具。
 - ``pi0_pick(prompt, ...)`` —— 调用 Pi0.5 执行闭环抓取。
 - ``pi0_doubled(prompt, ...)`` —— 调用 Pi0.5 执行非抓取类接触动作。
 - ``move_to(xyz, ...)`` —— 将末端执行器移动到世界坐标系中的目标位置。
-- ``move_pose(xyz, target_pitch=..., target_yaw=..., ...)`` —— 同时调整末端位置和姿态。
+- ``move_pose(xyz=None, ...)`` —— 同时调整位置和姿态，支持 pitch/yaw 或 xyzw 四元数；省略 ``xyz`` 可原地旋转。
+- ``move_delta(dxyz=None, ...)`` —— 以执行开始时的位姿为基准，在世界坐标系中平移、旋转，或同时完成两者。
 - ``rotate_wrist(target_yaw=... / delta_yaw=..., ...)`` —— 按绝对或相对 yaw 旋转腕部。
 - ``rotate_pitch(target_pitch=... / delta_pitch=..., ...)`` —— 按绝对或相对 pitch 倾斜夹爪。
 - ``set_gripper(gripper=..., steps=...)`` —— 保持末端姿态，并在指定步数内控制夹爪。

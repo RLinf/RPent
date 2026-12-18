@@ -207,6 +207,40 @@ def execute(toolkit: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any
     return result.data
 
 
+def _motion_retry(
+    name: str, arguments: dict[str, Any], result: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    """Freeze relative targets so an approach retry cannot accumulate increments."""
+    retry = dict(arguments)
+    if name == "move_delta":
+        for key in ("dxyz", "rotation_vector_world", "delta_pitch", "delta_yaw"):
+            retry.pop(key, None)
+        retry.update(
+            xyz=result["target_xyz"],
+            gripper=arguments.get("gripper", "hold"),
+            max_steps=result["max_steps"],
+            step_clip=arguments.get("step_clip", 0.008),
+            tol=arguments.get("tol", 0.003),
+        )
+        orientation = {
+            argument: result[field]
+            for field, argument in (
+                ("target_quaternion_xyzw", "quaternion_xyzw"),
+                ("target_pitch", "target_pitch"),
+                ("target_yaw", "target_yaw"),
+            )
+            if field in result
+        }
+        retry.update(orientation)
+        for key in ("pitch_step", "yaw_step", "ori_tol"):
+            if retry.get(key) is None:
+                retry.pop(key, None)
+        name = "move_pose" if orientation else "move_to"
+    elif name == "move_pose" and arguments.get("xyz") is None:
+        retry["xyz"] = result["target_xyz"]
+    return name, retry
+
+
 def plans(root: Path) -> Path:
     """Require Flash plans in the selected memory; synchronization belongs to the CLI."""
     if not any(root.glob("*_plan.json")):
@@ -350,6 +384,7 @@ def replay(
         live[phrase] = close["xy"]
 
     offset = np.zeros(2)
+    gripper_closed = False
     held_phrase = "object"
     recent: list[tuple[str, dict]] = []
     skip_suffix = False
@@ -369,32 +404,36 @@ def replay(
             if name != "pi0_pick":
                 continue
             skip_suffix = False
-        if name in {"move_to", "move_pose"}:
-            xyz = arguments.get("xyz") or []
-            if len(xyz) != 3:
-                continue
-            target = np.array(xyz[:2], dtype=float)
-            phrase = entry.get("anchor")
-            attached = (
-                phrase is not None and entry.get("anchor_distance", 9) <= MAX_ATTACH
-            )
-            if attached and phrase not in live:
-                note(f"      {phrase[:26]!r} unavailable; stopping replay")
-                break
-            if attached:
-                target = live[phrase] + np.array(entry["offset"])
-            held = arguments.get("gripper", -1) == 1
-            if held:
-                target = target - offset
-            if max(abs(target[0]), abs(target[1])) > REACH:
-                continue
-            arguments["xyz"] = [
-                round(float(target[0]), 4),
-                round(float(target[1]), 4),
-                float(xyz[2]),
-            ]
+        if name in {"move_to", "move_pose", "move_delta"}:
+            grip = arguments.get("gripper", "hold" if name == "move_delta" else -1)
+            closed = gripper_closed if grip in ("hold", 0) else grip > 0
+            xyz = arguments.get("xyz")
+            if name == "move_to" or (name == "move_pose" and xyz is not None):
+                if xyz is None or len(xyz) != 3:
+                    continue
+                target = np.array(xyz[:2], dtype=float)
+                phrase = entry.get("anchor")
+                attached = (
+                    phrase is not None and entry.get("anchor_distance", 9) <= MAX_ATTACH
+                )
+                if attached and phrase not in live:
+                    note(f"      {phrase[:26]!r} unavailable; stopping replay")
+                    break
+                if attached:
+                    target = live[phrase] + np.array(entry["offset"])
+                if closed:
+                    target = target - offset
+                if max(abs(target[0]), abs(target[1])) > REACH:
+                    continue
+                arguments["xyz"] = [
+                    round(float(target[0]), 4),
+                    round(float(target[1]), 4),
+                    float(xyz[2]),
+                ]
             execute(toolkit, name, arguments)
-            look()
+            motion = state.get(look()).result or {}
+            if motion.get("steps_used", 0) > 0:
+                gripper_closed = closed
         elif name in {"segment", "segment_point"}:
             continue
         elif name in {"pi0_pick", "pi0_doubled"}:
@@ -420,9 +459,13 @@ def replay(
                 if not pick_succeeded(raw):
                     note("      pick unconfirmed, skipping its carry")
                     skip_suffix = True
+            gripper_closed = name == "pi0_pick" and pick_succeeded(raw)
         elif name == "set_gripper":
             execute(toolkit, name, arguments)
             held_step = look()
+            grip = arguments.get("gripper", -1.0)
+            if arguments.get("steps", 5) > 0 and grip != 0:
+                gripper_closed = grip > 0
             body = held_body(molmo, state, held_step, prompt_for("held", held_phrase))
             eef = np.asarray(state.get(held_step).state["robot0_eef_pos"][:2])
             candidate = body["xy"] - eef if body is not None else None
@@ -434,14 +477,32 @@ def replay(
         elif name == "release":
             execute(toolkit, name, arguments)
             offset = np.zeros(2)
+            gripper_closed = False
             look()
+        elif name in {"rotate_wrist", "rotate_pitch"}:
+            frame_start = toolkit.primitives.recorded_frame_count()
+            execute(toolkit, name, arguments)
+            look()
+            # Rotation receipts count convergence checks; frames count env steps.
+            if toolkit.primitives.recorded_frame_count() > frame_start:
+                grip = arguments.get("gripper", 1)
+                if grip != 0:
+                    gripper_closed = grip > 0
         else:
             execute(toolkit, name, arguments)
             look()
         if name in {"release", "pi0_pick", "pi0_doubled"}:
             recent.clear()
-        elif name in {"move_to", "move_pose", "set_gripper", "rotate_wrist"}:
-            recent.append((name, dict(arguments)))
+        elif name in {
+            "move_to",
+            "move_pose",
+            "move_delta",
+            "set_gripper",
+            "rotate_wrist",
+        }:
+            recent.append(
+                _motion_retry(name, arguments, state.get(look()).result or {})
+            )
             recent = recent[-6:]
 
     return {"done": finished(), "anchors": len(live), "plan": len(plan)}
