@@ -54,53 +54,14 @@ MAX_PRIOR_EPOCH_SUMMARIES = 4
 
 VALID_MODES = frozenset({"off", "v16_deterministic", "v19_hybrid"})
 
-BENCH_DEFAULT_THRESHOLDS: dict[str, tuple[int, int]] = {
-    "vlabench": (18, 24),
-    "robolab": (18, 24),
-    "robodojo": (16, 22),
-    "robocasa": (16, 22),
-    "robotwin": (14, 20),
-    "robocoliseum": (14, 20),
-    "libero": (12, 16),
-    "robopaint": (16, 22),
-}
-
-BENCH_COMPACTION_HINTS: dict[str, str] = {
-    "vlabench": (
-        "Scene focus: distinguish similar candidate items by color, shape, label, "
-        "or symbol, and check beside/around any unmoved target for a nearby "
-        "interactive button, switch, or lever."
-    ),
-    "robolab": (
-        "Scene focus: distinguish tabletop candidates and target zones clearly, "
-        "and check around any immovable part for an interactive switch, button, "
-        "handle, or lever."
-    ),
-    "robodojo": (
-        "Scene focus: report left-arm and right-arm object positions and tabletop "
-        "target zones separately, noting which target objects/parts remain untouched."
-    ),
-    "robocasa": (
-        "Scene focus: note mobile base position relative to counters/appliances "
-        "and whether doors, drawers, knobs, or faucets visually changed state."
-    ),
-    "robotwin": (
-        "Scene focus: report left-arm and right-arm object positions and handoff "
-        "progress separately, noting which target objects/parts remain untouched."
-    ),
-    "libero": (
-        "Scene focus: distinguish similar objects and containers visually, and "
-        "note the open/closed state of drawers, microwaves, or stoves and goal alignment."
-    ),
-    "robocoliseum": (
-        "Scene focus: distinguish candidate objects robustly across lighting or "
-        "texture variation, and note whether the target visibly entered the goal zone."
-    ),
-    "robopaint": (
-        "Scene focus: compare the painted strokes on the canvas against the target "
-        "image; note which strokes or regions are already painted vs still missing or misaligned."
-    ),
-}
+try:
+    from components.tools.lento.working_memory_profiles import (
+        BENCH_COMPACTION_HINTS,
+        BENCH_DEFAULT_THRESHOLDS,
+    )
+except ImportError:  # pragma: no cover - optional benchmark profiles
+    BENCH_DEFAULT_THRESHOLDS: dict[str, tuple[int, int]] = {}
+    BENCH_COMPACTION_HINTS: dict[str, str] = {}
 
 VISUAL_DIFF_SYSTEM_PROMPT = (
     "You are a strictly factual visual-diff memory summarizer for a robotic "
