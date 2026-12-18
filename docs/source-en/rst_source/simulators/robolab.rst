@@ -14,11 +14,11 @@ Overview
 
    .. grid-item-card:: Action Models
 
-      Pi0.5 DROID joint-position policy, or native actions without a model.
+      Pi0.5 DROID joint-position policy, native actions without a model, or no action model in Lento mode (Python primitives with Molmo grounding).
 
    .. grid-item-card:: Planners
 
-      ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``.
+      ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``, and ``stateless`` for Lento.
 
    .. grid-item-card:: Tasks
 
@@ -65,6 +65,8 @@ Installation and Resources
 --------------------------
 
 Use two Python 3.11 environments on Linux. RPent and Pi0.5 run in the policy environment. Isaac Sim 5.0 and Isaac Lab 2.2.0 run in the simulator environment because they require a different PyTorch version.
+
+The simulator environment needs RLinf ``main`` with Ray. RPent starts a local Ray instance with the simulator and stops it on exit.
 
 Install RPent and the policy
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -175,6 +177,43 @@ Read the last ``view_env_state`` result: ``state.success`` is ``true`` only
 when RoboLab reports success. It remains ``null`` before a native terminal
 result; a step-limit episode is not a success.
 
+Run with Lento
+--------------
+
+With ``--code-api lento``, the ``stateless`` planner runs Python cells without Pi0.5 or task memory, so skip the checkpoint download.
+
+Lento runs the cells in a sandbox; install ``nono`` first (:ref:`pyrua-sandbox`). Start the inference services as described in `RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_.
+
+Molmo's dependencies conflict with OpenPI in the policy environment. Deploy Molmo and FastPerception each in its own environment, as RUAInfer does. This example assumes RUAInfer on port 18080 provides the Lento planner, observer, Molmo grounder and FastPerception segmenter.
+
+.. code-block:: bash
+
+   source .venv-robolab-policy/bin/activate
+   rpent --robot robolab --task BananaInBowlTask --seed 0 \
+     --sim-python "$SIM_PYTHON" --env-cuda-device 0 \
+     --planner stateless --stateless-backend api --policy-mode code \
+     --code-api lento --no-am --max-episode-steps 6000 --max-cells 60 \
+     --ruainfer-url http://127.0.0.1:18080 --map --async-observer \
+     --output-dir ./logs/robolab-lento
+
+Adjust the Lento run with these options:
+
+- **Semantic map**: pass ``--no-map`` instead of ``--map`` to disable the semantic map and skip FastPerception.
+- **Observer**: pass ``--no-async-observer`` instead of ``--async-observer`` to keep RUAInfer without the async observer.
+- **Direct endpoints (without RUAInfer)**: replace ``--ruainfer-url`` and ``--async-observer`` with ``--planner-url``, ``--planner-model``, ``--grounder-url``, and (with ``--map``) ``--segmenter-url``.
+- **Budgets**: ``--max-episode-steps`` defaults to ``6000`` in Lento mode; ``--max-cells`` caps Python cells per episode (default ``120``, set to ``60`` above).
+- **Reused environment**: pass ``--env-endpoint <url>`` only to a RoboLab server started with ``--lento-extensions`` and the same task, seed, and step limit.
+
+The external shoulder (``agentview``) and wrist (``wrist``) cameras supply 512 × 288 RGB-D frames. Lento provides these primitives:
+
+- ``ground`` measures a point on a visible surface.
+- ``move_pose`` moves the grasp point to a surface that Molmo locates from a text query, plus an optional world offset. Add an absolute quaternion to set the orientation, or pass only the quaternion to rotate in place.
+- ``move_delta`` moves the grasp point in world coordinates.
+- ``set_gripper`` opens or closes the fingers and reports the measured finger angle in radians.
+- ``finish`` ends the run. RPent accepts ``finish(status="success")`` only after RoboLab confirms success.
+
+In ``logs/robolab-lento/result.json``, check ``environment_result_available`` first. If the run was interrupted or an action's outcome is uncertain, ``success`` is ``null``. When the result is available, ``native_task_success`` keeps RoboLab's verdict and is ``null`` while RoboLab has not decided. Only a native ``true`` counts as success. ``stop_info`` gives the reason the run ended.
+
 Task Memory
 -----------
 
@@ -202,3 +241,5 @@ If a wheel download times out, rerun the RLinf installer with the same
 ``--venv`` path and cache. For dependency conflicts, inspect ``uv pip check`` in
 each environment separately. A clean process exit alone does not establish
 native task success.
+
+If Lento startup reports a native step limit that differs from ``--max-episode-steps``, the simulator's RLinf revision does not match this RPent version. Reinstall the simulator from RLinf ``main`` as in *Install a new simulator* above. If the mismatch remains, report both revisions in an issue.
