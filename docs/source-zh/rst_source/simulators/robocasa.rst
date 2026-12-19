@@ -94,10 +94,6 @@ Target50 包含以下任务类别，完整任务、seed 和运行限制见本页
 
 该命令会安装 RoboCasa、RLDX 和 Robosuite 的 ``rpent_v0.2`` 分支源码。不要另装提供同一导入包的 ``rlinf-robocasa365``。
 
-.. note::
-
-   ``robot-robocasa`` 锁定 Python 3.10，而 ``--policy-mode code`` 需要 Python 3.11+，因此单个 ``.venv-robocasa`` 环境无法直接运行 ``--policy-mode code``\ （包括本地单环境 ``--dashboard``\ ）。请按 :ref:`code-as-policy-robocasa` 在 Python 3.11+ 客户端环境中采用双环境拆分 CLI 流程。
-
 检查依赖后，将约 10 GB 的厨房资源放到 Python 包目录之外，并在启动 RPent 的终端设置资源路径：
 
 .. code-block:: bash

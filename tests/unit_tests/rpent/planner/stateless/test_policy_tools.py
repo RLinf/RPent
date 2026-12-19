@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -34,9 +33,6 @@ from rpent.tools.base import ToolResult
 from .conftest import DummyRobotToolkit, make_policy_tools
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_stateless_policy_tools_excludes_observe_and_records_cells(
     unsandboxed_worker: Path,
 ) -> None:
@@ -86,9 +82,6 @@ def test_stateless_policy_tools_excludes_observe_and_records_cells(
         tools.close()
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_interrupted_call_rolls_back_memo_and_tracks_uncertain(
     unsandboxed_worker: Path,
 ) -> None:
@@ -108,9 +101,6 @@ def test_interrupted_call_rolls_back_memo_and_tracks_uncertain(
         tools.close()
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_execute_python_cell_safely_and_summary_fallback(
     unsandboxed_worker: Path,
 ) -> None:

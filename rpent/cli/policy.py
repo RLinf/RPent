@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import importlib.util
 import math
-import sys
 from argparse import Namespace
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -220,8 +219,6 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         if not robot.supports_no_am:
             raise ValueError(f"--no-am is not supported for robot {robot.name!r}")
     if policy_mode == "code":
-        if sys.version_info < (3, 11):
-            raise ValueError("--policy-mode code requires Python 3.11 or newer")
         if importlib.util.find_spec("pydantic_monty") is None:
             raise ValueError(
                 "--policy-mode code requires pydantic-monty; "
@@ -242,11 +239,11 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
                 parsed_version = None
             if (
                 parsed_version is None
-                or parsed_version < Version("1.7.0")
+                or parsed_version < Version("1.6.0")
                 or parsed_version >= Version("2.0.0")
             ):
                 raise ValueError(
-                    f"--policy-mode code requires pydantic-monty>=1.7.0,<2, "
+                    f"--policy-mode code requires pydantic-monty>=1.6.0,<2, "
                     f"found {monty_version}"
                 )
 

@@ -748,3 +748,40 @@ def test_env_server_reassemble_env_action_coerces_and_preserves_inputs(
     )
     with pytest.raises(ValueError, match="Invalid raw_action keys"):
         facade.reassemble_env_action({"robot0_right": [0.0]})
+
+
+@pytest.mark.parametrize(
+    ("initial_gl", "expected_gl"),
+    [(None, "egl"), ("osmesa", "osmesa")],
+)
+def test_env_server_main_defaults_mujoco_gl_to_egl(
+    monkeypatch: pytest.MonkeyPatch,
+    initial_gl: str | None,
+    expected_gl: str,
+) -> None:
+    import os
+    import sys
+
+    from components.sim.robocasa import env_server
+
+    seen_gl: list[str | None] = []
+
+    class _StubFacade:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+            seen_gl.append(os.environ.get("MUJOCO_GL"))
+
+        def serve(self, **kwargs: Any) -> None:
+            del kwargs
+
+    if initial_gl is None:
+        monkeypatch.delenv("MUJOCO_GL", raising=False)
+    else:
+        monkeypatch.setenv("MUJOCO_GL", initial_gl)
+    monkeypatch.setattr(env_server, "RoboCasaEnvFacade", _StubFacade)
+    monkeypatch.setattr(sys, "argv", ["env_server"])
+
+    env_server.main()
+
+    assert seen_gl == [expected_gl]
+    assert os.environ.get("MUJOCO_GL") == expected_gl

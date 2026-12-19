@@ -17,12 +17,10 @@
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -33,10 +31,6 @@ from rpent.code_policy.runtime import (
     CellCallLimitError,
     CellOutcome,
     CellRunner,
-)
-
-pytestmark = pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
 )
 
 
@@ -100,7 +94,7 @@ def test_monty_supports_stdlib_classes_sets_finally_and_hyphenated_tools(
 
     runner = _make_runner(tmp_path)
     code = """
-import math, json, re, statistics, collections, itertools, time, random, functools, datetime, copy, bisect, pathlib
+import math, json, re, collections, itertools, time, random, functools, datetime, copy, bisect, pathlib
 
 class Tracker:
     def __init__(self):
@@ -114,7 +108,7 @@ t.record("b")
 cleaned = []
 try:
     vals = [1, 2, 3, 4]
-    mean_v = statistics.mean(vals)
+    mean_v = sum(vals) / len(vals)
     r1 = robo.move(x=math.sqrt(9))
     r2 = getattr(robo, "3d-dock__read")(sensor="front")
     std_ok = (
@@ -654,19 +648,6 @@ def test_monty_blocks_unregistered_rpent_call_tool(tmp_path: Path) -> None:
     assert res.exception.type == "AttributeError"
     assert "Unknown robot tool" in res.exception.message
     assert called == []
-
-
-def test_cell_runner_rejects_python_before_311(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from rpent.code_policy import runtime as runtime_mod
-
-    runner = _make_runner(tmp_path)
-    monkeypatch.setattr(runtime_mod, "sys", SimpleNamespace(version_info=(3, 10, 14)))
-    with pytest.raises(
-        RuntimeError, match="--policy-mode code requires Python 3.11 or newer"
-    ):
-        runner.execute("1", dispatch=_default_dispatch, timeout_s=5.0, max_calls=10)
 
 
 @pytest.mark.parametrize("bad_max_calls", [0, -1, True, False, 1.5, "10"])

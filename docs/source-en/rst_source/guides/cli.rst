@@ -39,13 +39,13 @@ These options control the planner, memory, output directory, and Dashboard.
      - Context construction strategy for ``--policy-mode code``: ``default`` (planner-managed conversation loop) or ``reconstructed_history`` (one Python cell per turn, rebuilding each turn's prompt from structured history; ``api`` and ``codex`` only). See :ref:`code-as-policy-stateless`.
    * - ``--policy-mode``
      - ``tools``
-     - ``tools`` (direct tool calls) or ``code`` (sandboxed Python cells with transactional ``memo``; requires Python 3.11+, pair with ``--context-strategy``). ``code`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`code_as_policy` for supported planners and execution limits.
+     - ``tools`` (direct tool calls) or ``code`` (sandboxed Python cells with transactional ``memo``; pair with ``--context-strategy``). ``code`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`code_as_policy` for supported planners and execution limits.
    * - ``--no-am``
      - ``false``
      - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` (errors if passed alone). See :doc:`code_as_policy` for supported robots and simulators.
    * - ``--code-timeout-s``
      - ``120``
-     - With ``--policy-mode code``, per-cell timeout in seconds for pure Python execution and ``robo.*`` call boundaries (an already-started ``robo.*`` call finishes normally or via its own timeout or external cancellation; defaults to ``600`` with ``--context-strategy reconstructed_history``).
+     - With ``--policy-mode code``, per-cell wall-clock timeout in seconds (defaults to ``600`` with ``--context-strategy reconstructed_history``). Pure Python stops at the limit. The deadline includes in-flight ``robo.*`` time and is checked at ``robo.*`` boundaries and before committing ``memo``; an already-started ``robo.*`` call finishes normally or via its own timeout/external cancel before the cell ends as ``outcome: "timed_out"``.
    * - ``--code-max-calls``
      - ``100``
      - With ``--policy-mode code``, maximum number of robot tool calls per Python cell (defaults to ``32`` with ``--context-strategy reconstructed_history``).

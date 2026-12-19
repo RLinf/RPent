@@ -53,7 +53,7 @@ MEMORY_TOOLS = frozenset({"read_text_file", "write_text_file", "list_dir"})
 OPERATOR_TOOLS = frozenset({"request_scene_reset", "request_operator_verdict"})
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
-_FINISHED_ERROR = "finish has already been called; no further python cells are allowed"
+FINISHED_ERROR = "Task already finished; no further python cells allowed"
 _FINISHED_LOCK_CODE = "already_finished"
 _CODE_FINISH_DESCRIPTION = (
     "Call when the task is complete or unrecoverable. A successful call "
@@ -335,7 +335,7 @@ class CodePolicyTools(Toolkit):
             with self._scheduler.condition:
                 if self._finish_result is not None:
                     return ToolResult(
-                        data={"error": _FINISHED_ERROR, "code": _FINISHED_LOCK_CODE}
+                        data={"error": FINISHED_ERROR, "code": _FINISHED_LOCK_CODE}
                     )
         if name in OPERATOR_TOOLS and name in self._tools:
             return self._run_operator_tool(name, input_dict)
@@ -540,7 +540,7 @@ class CodePolicyTools(Toolkit):
         self.wait_for_calls()
         with self._scheduler.condition:
             if self._scheduler.closed:
-                raise RuntimeError("Code-policy toolkit is closed")
+                return
             should_resume_underlying = self._paused_underlying
         if should_resume_underlying:
             self._toolkit.resume_calls()

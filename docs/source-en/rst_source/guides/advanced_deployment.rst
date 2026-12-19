@@ -231,16 +231,14 @@ Run Code as Policy with Remote Services
 ---------------------------------------
 
 Code as Policy runs each cell in the built-in ``pydantic-monty`` sandbox on
-the RPent host (Python 3.11+; see :ref:`code-as-policy-sandbox`). Add
+the RPent host (see :ref:`code-as-policy-sandbox`). Add
 ``--policy-mode code`` (and optionally ``--context-strategy reconstructed_history``
 with ``api`` or ``codex``; see :ref:`code-as-policy-stateless`) to the client command in
 :ref:`remote-connect-rpent` or to the Dashboard launch command above.
 
 In Dashboard mode with Code as Policy, ``--env-endpoint`` follows the rule in
-:doc:`dashboard`; for a remote ``--env-endpoint`` on standard local-simulation
-robots (including RoboCasa365, which requires Python 3.10 servers paired with a
-Python 3.11+ client for ``--policy-mode code`` and ``--no-am``), use the CLI
-(see :ref:`code-as-policy-robocasa`).
+:doc:`dashboard`. For a remote ``--env-endpoint`` on standard local-simulation
+robots, use the CLI.
 
 To skip the action model:
 

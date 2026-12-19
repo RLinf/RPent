@@ -5,7 +5,6 @@
 
 import json
 import logging
-import sys
 import threading
 import time
 from argparse import Namespace
@@ -25,10 +24,6 @@ from rpent.session import EnvState, Payload
 from rpent.session.env_capture import ToolCallCapture
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.utils import logging as logging_module
-
-pytestmark = pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 
 
 class _BlockingToolkit(Toolkit):
@@ -613,10 +608,11 @@ def test_resume_calls_waits_for_active_calls_and_only_resumes_when_paused_by_us(
         assert robot.resume_count == 1
         assert robot._scheduler.paused is True
 
-        # 3. resume_calls() after close() raises.
+        # 3. resume_calls() after close() is an idempotent no-op.
         provider.close()
-        with pytest.raises(RuntimeError, match="closed"):
-            provider.resume_calls()
+        provider.resume_calls()
+        assert robot.resume_count == 1
+        assert _run(provider, "42")["code"] == "tool_cancelled"
     finally:
         robot.release.set()
         provider.close()

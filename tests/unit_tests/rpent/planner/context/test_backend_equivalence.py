@@ -40,10 +40,6 @@ from rpent.tools.base import ToolResult, tool
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import init_output_dir
 
-pytestmark = pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
-
 
 class _EquivRobotToolkit(Toolkit):
     _capture_observations = False

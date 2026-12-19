@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -20,10 +19,6 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.utils import logging as logging_module
-
-pytestmark = pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 
 _SHADOW_BUILTINS = (
     'str = "mug"\ndict = {}\ntype = 1\nisinstance = None\njson = 123\nTypeError = 999\n'

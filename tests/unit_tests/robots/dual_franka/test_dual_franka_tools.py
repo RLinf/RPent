@@ -940,9 +940,6 @@ def test_named_vla_uses_configured_instruction_and_semantic_boundary():
     assert len(env.chunks) == 3
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_code_policy_preserves_dual_franka_operator_gates(
     tmp_path, dual_franka_robot_config, monkeypatch
 ):

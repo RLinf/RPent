@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import sys
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -80,9 +79,6 @@ def _robot(
     )
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_resolve_policy_options_defaults_and_overrides() -> None:
     # Default strategy defaults.
     default_cfg = resolve_policy_options(
@@ -132,9 +128,6 @@ def test_resolve_policy_options_defaults_and_overrides() -> None:
     assert over.codex_sandbox == "workspace-write"
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_resolve_policy_options_validation_errors() -> None:
     bad_cases = [
         (
@@ -206,11 +199,8 @@ def test_resolve_policy_options_validation_errors() -> None:
 def test_resolve_policy_options_rejects_missing_pydantic_monty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from types import SimpleNamespace
-
     from rpent.cli import policy as cli_policy
 
-    monkeypatch.setattr(cli_policy, "sys", SimpleNamespace(version_info=(3, 11, 0)))
     orig_find_spec = cli_policy.importlib.util.find_spec
 
     def _missing_monty(name: str, package: str | None = None):
@@ -226,12 +216,12 @@ def test_resolve_policy_options_rejects_missing_pydantic_monty(
 @pytest.mark.parametrize(
     ("installed_version", "should_pass"),
     [
-        ("1.6.9", False),
-        ("1.7.0a1", False),
+        ("1.5.9", False),
+        ("1.6.0a1", False),
         ("2.0.0", False),
         ("invalid", False),
+        ("1.6.0", True),
         ("1.7.0", True),
-        ("1.7.1", True),
         (None, True),  # PackageNotFoundError pass-through when find_spec succeeds
     ],
 )
@@ -241,11 +231,9 @@ def test_resolve_policy_options_validates_pydantic_monty_version_range(
     should_pass: bool,
 ) -> None:
     import importlib.metadata
-    from types import SimpleNamespace
 
     from rpent.cli import policy as cli_policy
 
-    monkeypatch.setattr(cli_policy, "sys", SimpleNamespace(version_info=(3, 11, 0)))
     orig_find_spec = cli_policy.importlib.util.find_spec
     monkeypatch.setattr(
         cli_policy.importlib.util,
@@ -265,13 +253,10 @@ def test_resolve_policy_options_validates_pydantic_monty_version_range(
     if should_pass:
         assert resolve_policy_options(_args(policy_mode="code"), _robot()) is not None
     else:
-        with pytest.raises(ValueError, match="pydantic-monty>=1.7.0,<2"):
+        with pytest.raises(ValueError, match="pydantic-monty>=1.6.0,<2"):
             resolve_policy_options(_args(policy_mode="code"), _robot())
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_configure_policy_and_planner_policy_select_stateless_tools(
     tmp_path: Path,
 ) -> None:

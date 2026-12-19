@@ -175,9 +175,9 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 用 Code as Policy 模式连接远程服务
 ----------------------------------
 
-Code as Policy 模式在 RPent 主机内置的 ``pydantic-monty`` 沙箱中执行独立沙箱化的 Python 代码单元（需 Python 3.11+，详见 :ref:`code-as-policy-sandbox`\ ）。给 :ref:`remote-connect-rpent` 中的客户端命令或上文的 Dashboard 启动命令加上 ``--policy-mode code``\ （使用 ``api`` 或 ``codex`` 规划器时还可同时追加 ``--context-strategy reconstructed_history``\ ，详见 :ref:`code-as-policy-stateless`\ ）。
+Code as Policy 模式在 RPent 主机内置的 ``pydantic-monty`` 沙箱中执行独立的 Python 代码单元（详见 :ref:`code-as-policy-sandbox`\ ）。给 :ref:`remote-connect-rpent` 中的客户端命令或上文的 Dashboard 启动命令加上 ``--policy-mode code``\ （使用 ``api`` 或 ``codex`` 规划器时还可同时追加 ``--context-strategy reconstructed_history``\ ，详见 :ref:`code-as-policy-stateless`\ ）。
 
-在 Dashboard 模式下使用 Code as Policy 时，``--env-endpoint`` 遵循 :doc:`dashboard` 中的规则；标准本地仿真机器人如需连接远程 ``--env-endpoint``\ （含须采用 Python 3.10 服务端与 3.11+ 客户端分离部署的 RoboCasa365 ``--policy-mode code`` / ``--no-am``），请使用 CLI（见 :ref:`code-as-policy-robocasa`\ ）。
+在 Dashboard 模式下使用 Code as Policy 时，``--env-endpoint`` 遵循 :doc:`dashboard` 中的规则。标准本地仿真机器人如需连接远程 ``--env-endpoint``\ ，请使用 CLI。
 
 要跳过动作模型：
 

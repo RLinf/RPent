@@ -27,7 +27,7 @@ from rpent.utils.templates import substitute
 
 SANDBOX_CONSTRAINTS = """
 Sandboxed Python environment: `robo` and `memo` are preloaded. Standard-library
-modules available for import include `math`, `json`, `re`, `statistics`,
+modules available for import include `math`, `json`, `re`,
 `collections`, `itertools`, `time`, `random`, `functools`, `datetime`, `copy`,
 `bisect`, and `pathlib` (pure path manipulation only; no filesystem I/O).
 Standard Python constructs—helper functions, lambdas, classes, sets,
@@ -37,10 +37,12 @@ unsupported; use `dict.pop(...)` or slicing instead).
 Isolated capabilities: host filesystem access, host environment variables,
 network access, and external packages such as NumPy are unavailable. Keep `memo`
 values finite JSON (`NaN`/`Inf` are rejected; up to 64 KiB serialized). Each
-cell enforces a 64 KiB source limit, a per-cell timeout (bounds pure Python
-execution and `robo.*` call boundaries, including before committing `memo`; an
+cell enforces a 64 KiB source limit, a per-cell wall-clock timeout (pure Python
+stops at the limit; the wall-clock deadline includes in-flight `robo.*` calls
+and is checked at `robo.*` boundaries and before committing `memo`, while an
 already-started `robo.*` call finishes normally or via its own timeout or
-external cancellation), cumulative `time.sleep` cap of `min(cell timeout, 10 s)`,
+external cancellation before the cell ends as timed out), cumulative
+`time.sleep` cap of `min(cell timeout, 10 s)`,
 memory limit, recursion-depth cap, and per-stream `stdout`/`stderr` cap of 24 KiB
 each (excess is marked `\\n[output truncated]`). Exhausting the per-cell robot
 call budget terminates the cell immediately.

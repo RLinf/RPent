@@ -481,6 +481,7 @@ def main():
     p.add_argument("--split", default="target")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
+    os.environ.setdefault("MUJOCO_GL", "egl")
 
     if args.cuda_device is not None:
         # Deliberately do NOT set CUDA_VISIBLE_DEVICES. robosuite (imported

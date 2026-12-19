@@ -21,7 +21,6 @@ import json
 import math
 import os
 import signal
-import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -539,8 +538,6 @@ class CellRunner:
         is_cancelled: Callable[[], bool] | None = None,
     ) -> CellResult:
         """Execute a single cell in a fresh ``pydantic-monty`` session."""
-        if sys.version_info < (3, 11):
-            raise RuntimeError("--policy-mode code requires Python 3.11 or newer")
         if not isinstance(code, str) or len(code.encode("utf-8")) > MAX_SOURCE_BYTES:
             raise ValueError("Python source must be a string no larger than 64 KiB")
         if not math.isfinite(timeout_s) or timeout_s <= 0:

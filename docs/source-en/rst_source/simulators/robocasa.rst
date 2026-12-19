@@ -103,13 +103,6 @@ The command installs the ``rpent_v0.2`` source branches of RoboCasa, RLDX, and
 Robosuite. Do not also install ``rlinf-robocasa365``, which provides the same
 import package.
 
-.. note::
-
-   Because ``robot-robocasa`` pins Python 3.10, a single ``.venv-robocasa``
-   environment cannot run ``--policy-mode code`` directly (including local
-   single-environment ``--dashboard``). Use the split-environment CLI workflow
-   in :ref:`code-as-policy-robocasa` from a Python 3.11+ client environment.
-
 Check dependencies, download the kitchen assets (~10 GB) outside the Python
 package directory, and set their path in the shell used to launch RPent:
 

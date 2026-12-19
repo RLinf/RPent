@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import queue
-import sys
 from contextlib import contextmanager as _contextmanager
 from pathlib import Path
 from typing import Any
@@ -87,9 +86,6 @@ def test_validate_program_and_tool_gate_single_cell_invariants(
         tools.close()
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_driver_multi_turn_finish_usage_events_and_stats(
     unsandboxed_worker: Path,
 ) -> None:
@@ -147,9 +143,6 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
     assert any(isinstance(e, TranscriptEvent) for e in sink.events)
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     unsandboxed_worker: Path,
 ) -> None:
@@ -207,9 +200,6 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     assert res4.stop_info["allow_new_session"] is False
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_driver_handles_native_finish_uncertain_state_and_cancellations(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -288,9 +278,6 @@ def test_driver_rejects_non_stateless_toolkit(unsandboxed_worker: Path) -> None:
         )
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     unsandboxed_worker: Path,
 ) -> None:

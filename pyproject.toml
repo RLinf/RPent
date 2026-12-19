@@ -63,7 +63,7 @@ planner = [
     "scipy",
     # Required by core `--mcp-config` `${oc.env:...}` interpolation.
     "omegaconf>=2.3,<3",
-    "pydantic-monty>=1.7.0,<2; python_version >= '3.11'",
+    "pydantic-monty>=1.6.0,<2",
 ]
 
 [project.scripts]

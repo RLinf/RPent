@@ -495,46 +495,26 @@ def test_robot_and_env_aliases_are_mutually_exclusive(
             "cannot be used together",
         ),
         (["--robot", "robocasa", "--explore"], "not supported for robot"),
-        pytest.param(
+        (
             ["--robot", "libero", "--policy-mode", "code", "--explore"],
             "cannot be used with --explore",
-            marks=pytest.mark.skipif(
-                sys.version_info < (3, 11),
-                reason="Code as Policy requires Python 3.11+",
-            ),
         ),
         (["--robot", "libero", "--no-am"], "--no-am requires --policy-mode code"),
-        pytest.param(
+        (
             ["--robot", "robocasa", "--policy-mode", "code", "--no-am"],
             "--no-am is not supported for robot",
-            marks=pytest.mark.skipif(
-                sys.version_info < (3, 11),
-                reason="Code as Policy requires Python 3.11+",
-            ),
         ),
-        pytest.param(
+        (
             ["--robot", "libero", "--policy-mode", "code", "--planner", "flash"],
             "cannot be used with --planner flash",
-            marks=pytest.mark.skipif(
-                sys.version_info < (3, 11),
-                reason="Code as Policy requires Python 3.11+",
-            ),
         ),
-        pytest.param(
+        (
             ["--robot", "libero", "--policy-mode", "code", "--code-timeout-s", "nan"],
             "--code-timeout-s must be finite and greater than 0",
-            marks=pytest.mark.skipif(
-                sys.version_info < (3, 11),
-                reason="Code as Policy requires Python 3.11+",
-            ),
         ),
-        pytest.param(
+        (
             ["--robot", "libero", "--policy-mode", "code", "--code-max-calls", "0"],
             "--code-max-calls must be greater than 0",
-            marks=pytest.mark.skipif(
-                sys.version_info < (3, 11),
-                reason="Code as Policy requires Python 3.11+",
-            ),
         ),
         (
             ["--robot", "libero", "--explore", "--memory-profile", "hf"],
@@ -1363,9 +1343,6 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
     assert daemon.stopped is True
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_full_cli_renders_code_prompt_with_the_robot_tool_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1725,9 +1702,6 @@ def test_cli_rejects_a_missing_mcp_config(
     assert "MCP config not found" in capsys.readouterr().err
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_main_applies_reconstructed_history_early_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1767,9 +1741,6 @@ def test_main_applies_reconstructed_history_early_defaults(
     assert resolved.codex_sandbox == "read-only"
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_main_forwards_resolved_policy_to_build_planner(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1849,9 +1820,6 @@ def test_main_forwards_resolved_policy_to_build_planner(
     assert captured_build["codex_sandbox"] is None
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
-)
 def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1973,78 +1941,3 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
         == "reconstructed_history"
     )
     assert captured_task["config"]["arguments"]["codex_sandbox"] == "read-only"
-
-
-def test_resolve_policy_options_rejects_code_mode_before_python_311(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import argparse
-
-    from rpent.cli import policy as cli_policy
-
-    monkeypatch.setattr(cli_policy, "sys", SimpleNamespace(version_info=(3, 10, 14)))
-    with pytest.raises(
-        ValueError, match="--policy-mode code requires Python 3.11 or newer"
-    ):
-        cli_policy.resolve_policy_options(
-            argparse.Namespace(policy_mode="code"),
-            SimpleNamespace(
-                name="libero",
-                supports_no_am=True,
-                supports_human_interactive_exploration=False,
-            ),
-        )
-
-
-def test_main_rejects_code_mode_before_python_311(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    from rpent.cli import policy as cli_policy
-
-    cli = _cli_module()
-    parse_called = False
-    init_called = False
-
-    def add_cli_args(parser, use_dashboard: bool) -> None:
-        del use_dashboard, parser
-
-    def parse_config(args) -> None:
-        nonlocal parse_called
-        del args
-        parse_called = True
-
-    def init_runtime(*args: Any, **kwargs: Any) -> Any:
-        nonlocal init_called
-        del args, kwargs
-        init_called = True
-        return ([], {})
-
-    monkeypatch.setattr(cli_policy, "sys", SimpleNamespace(version_info=(3, 10, 14)))
-    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
-    monkeypatch.setattr(
-        cli,
-        "get_robot_spec",
-        lambda name: SimpleNamespace(
-            name=name,
-            add_cli_args=add_cli_args,
-            parse_config=parse_config,
-            init_runtime=init_runtime,
-            supports_exploration=False,
-            supports_no_am=True,
-            supports_human_interactive_exploration=False,
-            is_real_robot=False,
-        ),
-    )
-    monkeypatch.setattr(
-        sys, "argv", ["rpent", "--robot", "libero", "--policy-mode", "code"]
-    )
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main()
-
-    assert exc_info.value.code == 2
-    assert "--policy-mode code requires Python 3.11 or newer" in capsys.readouterr().err
-    assert parse_called is False
-    assert init_called is False

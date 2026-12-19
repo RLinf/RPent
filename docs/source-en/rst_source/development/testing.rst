@@ -13,7 +13,7 @@ Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The offline suite (including Code as Policy tests, which use the built-in
-``pydantic-monty`` sandbox on Python 3.11+ and are skipped on Python 3.10) runs
+``pydantic-monty`` sandbox across Python 3.10–3.12) runs
 natively on Linux and macOS (CI runs on Linux). You can also run single-robot
 offline subsets (such as ``tests/unit_tests/robots/<name>``) standalone.
 
