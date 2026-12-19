@@ -396,3 +396,37 @@ def test_monty_separates_and_truncates_stdout_and_stderr_per_stream(
     assert len(stderr_body.encode("utf-8")) == MAX_OUTPUT_BYTES
     assert set(stdout_body) == {"a"}
     assert set(stderr_body) == {"b"}
+
+
+def test_monty_preserves_user_timeout_error_and_sleep_limit_as_exception(
+    tmp_path: Path,
+) -> None:
+    runner = _make_runner(tmp_path)
+
+    user_err = runner.execute(
+        'raise TimeoutError("gripper wait timed out")',
+        timeout_s=2.0,
+    )
+    assert user_err.outcome is CellOutcome.EXCEPTION
+    assert user_err.timed_out is False
+    assert user_err.exception is not None
+    assert user_err.exception.type == "TimeoutError"
+    assert user_err.exception.message == "gripper wait timed out"
+    assert "gripper wait timed out" in user_err.exception.traceback
+
+    sleep_err = runner.execute(
+        "import time\ntime.sleep(2.0)",
+        timeout_s=1.0,
+    )
+    assert sleep_err.outcome is CellOutcome.EXCEPTION
+    assert sleep_err.timed_out is False
+    assert sleep_err.exception is not None
+    assert sleep_err.exception.type == "TimeoutError"
+    assert "sleep limit exceeded" in sleep_err.exception.message
+    assert "sleep limit exceeded" in sleep_err.exception.traceback
+
+
+def test_sandbox_constraints_escape_truncation_marker() -> None:
+    from rpent.prompt.code_policy import SANDBOX_CONSTRAINTS
+
+    assert "`\\n[output truncated]`" in SANDBOX_CONSTRAINTS

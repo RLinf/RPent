@@ -40,7 +40,7 @@ values finite JSON (`NaN`/`Inf` are rejected; up to 64 KiB serialized). Each
 cell enforces a 64 KiB source limit, a per-cell wall-clock timeout,
 cumulative `time.sleep` cap of `min(cell timeout, 10 s)`, memory limit,
 recursion-depth cap, and per-stream `stdout`/`stderr` cap of 24 KiB each
-(excess is marked `\n[output truncated]`). Exhausting the per-cell robot call
+(excess is marked `\\n[output truncated]`). Exhausting the per-cell robot call
 budget terminates the cell immediately.
 """.strip()
 
@@ -56,10 +56,10 @@ Store small structured values you want to carry across cells in `memo`, a
 preloaded finite JSON-serializable `dict[str, Any]` (up to 64 KiB serialized).
 Updates to `memo` are committed atomically only when a cell finishes cleanly
 (or calls `robo.finish(...)`); uncaught exceptions, exhausting the per-cell
-robot call budget (`CALL_LIMIT`), timeouts, or cancellation fail the cell and
+robot call budget (`call_limit`), timeouts, or cancellation fail the cell and
 roll back any `memo` changes from that cell. Invalid `memo` values follow two
 paths: on a normal completed cell, an invalid `memo` fails the cell
-(`EXCEPTION`) and rolls back `memo`; on `robo.finish(...)`, the finish result
+(`exception`) and rolls back `memo`; on `robo.finish(...)`, the finish result
 stands, the previous `memo` is kept, and `memo_error` is recorded in the cell
 artifact/log.
 
@@ -98,7 +98,7 @@ EXECUTION_LIMITS = (
     SANDBOX_CONSTRAINTS
     + """
 
-Uncaught exceptions, exhausting the per-cell robot call budget (`CALL_LIMIT`),
+Uncaught exceptions, exhausting the per-cell robot call budget (`call_limit`),
 timeouts, or cancellation roll back any `memo` updates from that cell, while
 physical actions already performed are not rolled back.
 Inspect the current state before recovering; never automatically replay an

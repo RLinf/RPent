@@ -43,17 +43,27 @@ TERMINATE_CELL: Any = object()
 
 _PRELUDE_SOURCE = """
 def _init_robo(names):
-    def _snapshot_memo():
+    import json as __rpent_json
+
+    def _snapshot_memo(
+        _isinstance=isinstance,
+        _dict=dict,
+        _str=str,
+        _type=type,
+        _type_error=TypeError,
+        _json_dumps=__rpent_json.dumps,
+        _memo_errors=(TypeError, ValueError, RecursionError, MemoryError),
+    ):
         try:
-            import json as __rpent_json
-            if not isinstance(memo, dict):
-                raise TypeError("memo must be a dict with string keys")
+            if not _isinstance(memo, _dict):
+                raise _type_error("memo must be a dict with string keys")
             for __rpent_k in memo:
-                if not isinstance(__rpent_k, str):
-                    raise TypeError("memo must be a dict with string keys")
-            return (True, __rpent_json.dumps(memo, allow_nan=False))
-        except (TypeError, ValueError, RecursionError, MemoryError) as __exc:
-            return (False, f"{type(__exc).__name__}: {__exc}")
+                if not _isinstance(__rpent_k, _str):
+                    raise _type_error("memo must be a dict with string keys")
+            return (True, _json_dumps(memo, allow_nan=False))
+        except _memo_errors as __exc:
+            return (False, f"{_type(__exc).__name__}: {__exc}")
+
     class _Robo:
         pass
     r = _Robo()
@@ -67,13 +77,12 @@ def _init_robo(names):
 robo = _init_robo(__rpent_tools)
 """
 
+# Run json.dumps inside Monty because Monty stringifies functions and cyclic
+# containers across the feed_run return boundary; host validate_memo() remains
+# authoritative for dict shape, string keys, and byte limits without relying on
+# builtins like isinstance/dict/str that user code may shadow.
 _MEMO_EXTRACT_SOURCE = """
 import json as __rpent_json
-if not isinstance(memo, dict):
-    raise TypeError("memo must be a dict with string keys")
-for __rpent_k in memo:
-    if not isinstance(__rpent_k, str):
-        raise TypeError("memo must be a dict with string keys")
 __rpent_json.dumps(memo, allow_nan=False)
 memo
 """
@@ -134,11 +143,6 @@ class CellResult:
     def timed_out(self) -> bool:
         """Return whether the cell ended due to a cell timeout."""
         return self.outcome is CellOutcome.TIMED_OUT
-
-    @property
-    def terminated(self) -> bool:
-        """Return whether the host terminated the cell after a terminal tool call."""
-        return self.outcome is CellOutcome.TERMINATED
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-friendly dictionary for planner and artifact logs."""
@@ -590,7 +594,8 @@ class CellRunner:
             try:
                 limits = pm.ResourceLimits(
                     max_memory=MAX_MEMORY_BYTES,
-                    max_feed_duration_secs=timeout_s,
+                    # Host _cell_timer is the single wall-clock authority for CellOutcome.TIMED_OUT.
+                    max_feed_duration_secs=timeout_s + 1.0,
                     max_recursion_depth=MAX_RECURSION_DEPTH,
                     max_total_sleep_secs=min(timeout_s, MAX_SLEEP_S),
                 )
@@ -633,7 +638,7 @@ class CellRunner:
                             handle.detach_pid()
             except (pm.MontySyntaxError, pm.MontyRuntimeError) as exc:
                 inner = exc.exception() if hasattr(exc, "exception") else exc
-                if isinstance(inner, TimeoutError):
+                if isinstance(inner, TimeoutError) and handle.timed_out:
                     handle.cancel(
                         f"Python cell exceeded {timeout_s:g} seconds",
                         timed_out=True,

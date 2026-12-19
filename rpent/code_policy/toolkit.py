@@ -310,7 +310,7 @@ class CodePolicyTools(Toolkit):
 
     @tool(uncertain_on_error=False)
     def python(self, code: str) -> ToolResult:
-        """Execute Python with the robot API `robo` in a stateless cell.
+        """Execute a one-shot Python cell with the robot API `robo` and transactional JSON `memo`.
 
         Args:
             code: Python source. Prefer bounded loops with explicit feedback checks.
@@ -362,9 +362,16 @@ class CodePolicyTools(Toolkit):
                         and self._cancel_epoch == start_cancel_epoch
                     )
                 if can_auto_resume:
-                    resumed = _run_bounded(
-                        self._toolkit.resume_calls, CLOSE_WAIT_TIMEOUT_S
-                    )
+                    try:
+                        resumed = _run_bounded(
+                            self._toolkit.resume_calls, CLOSE_WAIT_TIMEOUT_S
+                        )
+                    except Exception:
+                        resumed = False
+                        logger.warning(
+                            "Underlying toolkit resume_calls() raised during auto-resume",
+                            exc_info=True,
+                        )
                     repause = False
                     with self._scheduler.condition:
                         if (
@@ -507,6 +514,13 @@ class CodePolicyTools(Toolkit):
                     "interrupted": True,
                 }
             )
+        except Exception:
+            with self._scheduler.condition:
+                self._execution_uncertain = True
+            raise
+        if result.execution_uncertain:
+            with self._scheduler.condition:
+                self._execution_uncertain = True
         return result if self._include_images else replace(result, images=[])
 
     def _dispatch(self, name: str, arguments: dict[str, Any]) -> Any:
@@ -725,6 +739,7 @@ class CodePolicyTools(Toolkit):
                 self._toolkit_drained = toolkit_drained
                 if not toolkit_drained:
                     self._drain_incomplete = True
+                    self._execution_uncertain = True
         except Exception as exc:
             with self._scheduler.condition:
                 self._toolkit_drained = False
@@ -735,6 +750,7 @@ class CodePolicyTools(Toolkit):
         if not drained:
             with self._scheduler.condition:
                 self._drain_incomplete = True
+                self._execution_uncertain = True
         with self._scheduler.condition:
             cancel_error = self._cancel_error
             toolkit_drained = self._toolkit_drained
@@ -773,7 +789,24 @@ class CodePolicyTools(Toolkit):
             was_paused = self._scheduler.paused
             epoch = self._cancel_epoch
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-        if not _run_bounded(self._toolkit.resume_calls, remaining):
+        try:
+            resumed = _run_bounded(self._toolkit.resume_calls, remaining)
+        except Exception as exc:
+            if (
+                isinstance(exc, RuntimeError)
+                and str(exc) == "Wait for tool cleanup before resuming."
+            ):
+                raise
+            logger.warning(
+                "Underlying toolkit resume_calls() raised during resume",
+                exc_info=True,
+            )
+            with self._scheduler.condition:
+                self._toolkit_drained = False
+                self._drain_incomplete = True
+                self._execution_uncertain = True
+            return False
+        if not resumed:
             with self._scheduler.condition:
                 self._toolkit_drained = False
                 self._drain_incomplete = True

@@ -293,11 +293,23 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             pass
         return False, None
 
-    def reassemble_env_action(self, unmap_result):
-        """Reassemble the unmap result into a flat action using the env's robots."""
+    def reassemble_env_action(self, raw_action):
+        """Assemble the native robosuite action EXACTLY like the EVAL gym wrapper
+        (robocasa365 wrappers/gym_wrapper.py: PandaOmronKeyConverter.unmap_action +
+        composite-controller split-index assembly). We route the VLA through the eval's
+        OWN conversion instead of a hand-written 12-d concat so the policy sees the
+        IDENTICAL action mode it was trained/evaluated with. This is where gripper_close
+        and control_mode get binarized to +-1 (raw [0,1] -> -1 if <0.5 else +1)."""
+        from robocasa.wrappers.gym_wrapper import PandaOmronKeyConverter
         from robosuite.controllers.composite.composite_controller import (
             HybridMobileBase,
         )
+
+        normalized = {
+            key: np.asarray(value, np.float64).reshape(-1)
+            for key, value in raw_action.items()
+        }
+        unmap_result = dict(PandaOmronKeyConverter.unmap_action(normalized))
 
         env_action = []
         for robot in self.env.robots:

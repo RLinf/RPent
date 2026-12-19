@@ -913,15 +913,15 @@ class StatelessPlanner(Planner):
                                 detail=f"robot toolkit resume failed: {type(exc).__name__}: {exc}",
                             )
                         break
+                    if state.stop_event.is_set() or cancellation.requested:
+                        self._halt(state, "cancelled", detail="cancelled")
+                        break
                     if not resumed:
                         self._halt(
                             state,
                             "execution_state_unknown",
                             detail="robot toolkit failed to drain or resume",
                         )
-                        break
-                    if state.stop_event.is_set() or cancellation.requested:
-                        self._halt(state, "cancelled", detail="cancelled")
                         break
 
                     snapshot = await self._collect_observation(state, policy_tools)

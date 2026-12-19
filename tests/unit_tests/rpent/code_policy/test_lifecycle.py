@@ -1,7 +1,7 @@
 # Copyright 2026 The RPent Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-"""One-shot in-process Python cell execution and cancellation."""
+"""One-shot sandboxed Python cell execution via ``pydantic-monty`` and cancellation."""
 
 import json
 import sys
@@ -1108,3 +1108,94 @@ def test_code_policy_finish_description_replaces_tools_mode_artifacts(
         if provider is not None:
             provider.close()
         robot.close()
+
+
+def test_auto_resume_exception_marks_incomplete_and_writes_cell_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot_auto_exc")
+
+    def _raising_resume(timeout_s=None):
+        del timeout_s
+        raise RuntimeError("auto resume boom")
+
+    robot.resume_calls = _raising_resume
+    provider = CodePolicyTools(robot, output_dir=tmp_path / "auto_exc", timeout_s=0.15)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(_run, provider, "robo.block()")
+            try:
+                assert robot.entered.wait(timeout=3.0)
+                assert robot.stopping.wait(timeout=3.0)
+            finally:
+                robot.release.set()
+            res = fut.result(timeout=3.0)
+        assert res["timed_out"] is True
+        assert provider._toolkit_drained is False
+        assert provider.drain_incomplete is True
+        assert provider.execution_uncertain is True
+        artifact_path = tmp_path / "auto_exc" / "code_policy" / "cell_000001.json"
+        assert artifact_path.is_file()
+        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+        assert artifact["timed_out"] is True
+    finally:
+        provider.close(timeout_s=0.3)
+        robot.close()
+
+
+def test_resume_calls_exception_marks_incomplete_and_returns_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot_res_exc")
+
+    def _raising_resume(timeout_s=None):
+        del timeout_s
+        raise RuntimeError("resume boom")
+
+    robot.resume_calls = _raising_resume
+    provider = CodePolicyTools(robot, output_dir=tmp_path / "res_exc")
+    try:
+        assert provider.cancel_active_and_wait(timeout_s=1.0) is True
+        assert provider.resume_calls(timeout_s=1.0) is False
+        assert provider._toolkit_drained is False
+        assert provider.drain_incomplete is True
+        assert provider.execution_uncertain is True
+    finally:
+        provider.close(timeout_s=0.3)
+        robot.close()
+
+
+def test_cancel_drain_failure_and_operator_tool_mark_execution_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    release = threading.Event()
+    robot = _BlockingToolkit(tmp_path / "robot_uncertain")
+    robot.cancel_active_and_wait = lambda: release.wait(timeout=2.0)
+    provider = CodePolicyTools(robot, output_dir=tmp_path / "uncertain")
+    try:
+        assert provider.cancel_active_and_wait(timeout_s=0.05) is False
+        assert provider.drain_incomplete is True
+        assert provider.execution_uncertain is True
+    finally:
+        release.set()
+        provider.close(timeout_s=0.3)
+        robot.close()
+
+    op_robot = _BlockingToolkit(tmp_path / "robot_op_uncertain")
+
+    @tool
+    def request_scene_reset(reason: str) -> ToolResult:
+        """Reset scene."""
+        return ToolResult(data={"reason": reason}, execution_uncertain=True)
+
+    op_robot.add_tool(request_scene_reset)
+    op_provider = CodePolicyTools(op_robot, output_dir=tmp_path / "op_uncertain")
+    try:
+        op_provider.execute_tool("request_scene_reset", {"reason": "stuck"})
+        assert op_provider.execution_uncertain is True
+    finally:
+        op_provider.close(timeout_s=0.3)
+        op_robot.close()

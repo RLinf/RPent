@@ -1994,3 +1994,57 @@ def test_resolve_policy_options_rejects_code_mode_before_python_311(
                 supports_human_interactive_exploration=False,
             ),
         )
+
+
+def test_main_rejects_code_mode_before_python_311(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from rpent.cli import policy as cli_policy
+
+    cli = _cli_module()
+    parse_called = False
+    init_called = False
+
+    def add_cli_args(parser, use_dashboard: bool) -> None:
+        del use_dashboard, parser
+
+    def parse_config(args) -> None:
+        nonlocal parse_called
+        del args
+        parse_called = True
+
+    def init_runtime(*args: Any, **kwargs: Any) -> Any:
+        nonlocal init_called
+        del args, kwargs
+        init_called = True
+        return ([], {})
+
+    monkeypatch.setattr(cli_policy, "sys", SimpleNamespace(version_info=(3, 10, 14)))
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
+    monkeypatch.setattr(
+        cli,
+        "get_robot_spec",
+        lambda name: SimpleNamespace(
+            name=name,
+            add_cli_args=add_cli_args,
+            parse_config=parse_config,
+            init_runtime=init_runtime,
+            supports_exploration=False,
+            supports_no_am=True,
+            supports_human_interactive_exploration=False,
+            is_real_robot=False,
+        ),
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["rpent", "--robot", "libero", "--policy-mode", "code"]
+    )
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main()
+
+    assert exc_info.value.code == 2
+    assert "--policy-mode code requires Python 3.11 or newer" in capsys.readouterr().err
+    assert parse_called is False
+    assert init_called is False

@@ -53,9 +53,9 @@ imported). Helper functions and local variables do not persist across cells.
 up to 64 KiB serialized) used to carry small structured values across turns.
 Updates to `memo` are committed atomically only when a cell finishes cleanly
 (or calls `robo.finish(...)`); uncaught exceptions, exhausting `max_act_calls`
-(`CALL_LIMIT`), timeouts, or cancellation roll back any `memo` changes from
+(`call_limit`; reported as `stop_reason: "act_call_limit"`), timeouts, or cancellation roll back any `memo` changes from
 that cell. Invalid `memo` values follow two paths: on a normal completed cell,
-an invalid `memo` fails the cell (`EXCEPTION`) and rolls back `memo`; on
+an invalid `memo` fails the cell (`exception`) and rolls back `memo`; on
 `robo.finish(...)`, the finish result stands, the previous `memo` is kept, and
 `memo_error` is recorded in the cell artifact/log. Physical actions already
 performed are not rolled back. Always inspect the latest observation before

@@ -323,7 +323,6 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         assert res.stats["total_cached_input_tokens"] == 22
         assert res.stats["total_output_tokens"] == 33
         assert res.stats["turns_used"] == 1
-        assert "namespace_epoch" not in res.stats
 
         # 2. attach_accepted_capture cancels stale handle immediately after abort.
         gate = _ToolGate(tools)
@@ -539,6 +538,75 @@ def test_resume_calls_exception_halts_unknown_or_cancelled(
         assert tools_cancel.drain_incomplete is False
     finally:
         tools_cancel.close()
+
+
+def test_cancel_racing_with_resume_calls_false_reports_cancelled(
+    unsandboxed_worker: Path,
+) -> None:
+    # (a) Clean repause: resume_calls() returns False with drain_incomplete=False.
+    tools_clean = make_policy_tools(unsandboxed_worker / "resume_false_clean")
+    try:
+        cancellation_clean = PlannerCancellation()
+
+        def _cancelling_false_resume(timeout_s: float | None = None) -> bool:
+            del timeout_s
+            cancellation_clean.cancel()
+            return False
+
+        tools_clean.resume_calls = _cancelling_false_resume  # type: ignore[method-assign]
+        res_clean = StatelessPlanner(ScriptedBackend([])).solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools_clean,
+            max_turns=2,
+            cancellation=cancellation_clean,
+        )
+        assert res_clean.stop_reason == "cancelled"
+        assert res_clean.stop_info["execution_certain"] is True
+        assert tools_clean.drain_incomplete is False
+    finally:
+        tools_clean.close()
+
+    # (b) Real drain_incomplete + execution_uncertain from underlying resume failure.
+    robot_dirty = DummyRobotToolkit()
+    orig_robot_resume = robot_dirty.resume_calls
+    cancellation_dirty = PlannerCancellation()
+
+    def _failing_robot_resume(timeout_s: float | None = None) -> None:
+        del timeout_s
+        raise RuntimeError("robot resume failed")
+
+    robot_dirty.resume_calls = _failing_robot_resume  # type: ignore[method-assign]
+    tools_dirty = make_policy_tools(
+        unsandboxed_worker / "resume_false_dirty", robot=robot_dirty
+    )
+    orig_policy_resume = tools_dirty.resume_calls
+
+    def _dirty_resume_then_cancel(timeout_s: float | None = None) -> bool:
+        # Commit drain_incomplete/execution_uncertain before triggering cancel so
+        # the test deterministically exercises the post-resume branch order.
+        resumed = orig_policy_resume(timeout_s=timeout_s)
+        cancellation_dirty.cancel()
+        return resumed
+
+    tools_dirty.resume_calls = _dirty_resume_then_cancel  # type: ignore[method-assign]
+    try:
+        res_dirty = StatelessPlanner(ScriptedBackend([])).solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools_dirty,
+            max_turns=2,
+            cancellation=cancellation_dirty,
+        )
+        assert res_dirty.stop_reason == "cancelled"
+        assert tools_dirty.drain_incomplete is True
+        assert tools_dirty.execution_uncertain is True
+        assert res_dirty.stop_info["execution_certain"] is False
+        assert res_dirty.stop_info["cleanup_complete"] is False
+        assert res_dirty.stop_info["allow_new_session"] is False
+    finally:
+        robot_dirty.resume_calls = orig_robot_resume  # type: ignore[method-assign]
+        tools_dirty.close()
 
 
 def test_cleanup_solve_marks_incomplete_when_drain_incomplete(

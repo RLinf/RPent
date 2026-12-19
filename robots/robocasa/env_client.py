@@ -157,9 +157,10 @@ class RoboCasaEnvClient(BaseEnvClient):
             "env.grasp_contact", timeout_s=self._TIMEOUT_S["env.grasp_contact"]
         )
 
-    def reassemble_env_action(self, unmap_result):
+    def reassemble_env_action(self, raw_action):
+        """Convert a raw VLA action dict into a flat native env action on the server."""
         return self._client.call(
             "env.reassemble_env_action",
-            args=(unmap_result,),
+            args=(raw_action,),
             timeout_s=self._TIMEOUT_S["default"],
         )

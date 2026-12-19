@@ -14,7 +14,7 @@
 
 """RLDX-1 closed-loop grasp/contact skill for the RoboCasa agent.
 
-Loads RLDX-1 once (in the sim venv) and drives it for a few action chunks against
+Drives the remote RLDX-1 VLA server over RPC for a few action chunks against
 the live cameras — the equivalent of LIBERO's pi0_pick: a reusable VLA "delivery
 service" for the grasp, after which the LLM scripts the carry+place.
 
@@ -51,7 +51,6 @@ class RLDXSkill:
         )
         self._vdi = None  # video delta indices, e.g. [-6,-4,-2,0]
         self._hist = None  # deque of raw frame dicts
-        self._unmap = None  # lazy: eval's PandaOmronKeyConverter.unmap_action
         self._last_prompt = None
         # OPTIONAL per-sim-step video capture. OFF by default (env RLDX_VIDEO_DIR unset):
         # the VLA rollout is closed-loop over 100s of sim-steps but the primitives only dump
@@ -181,33 +180,15 @@ class RLDXSkill:
     def _build_env_action(
         self, eef_pos, eef_rot, gripper_close, base_motion, control_mode
     ):
-        """Assemble the native robosuite action EXACTLY like the EVAL gym wrapper
-        (robocasa365 wrappers/gym_wrapper.py: PandaOmronKeyConverter.unmap_action +
-        composite-controller split-index assembly). We route the VLA through the eval's
-        OWN conversion instead of a hand-written 12-d concat so the policy sees the
-        IDENTICAL action mode it was trained/evaluated with. This is where gripper_close
-        and control_mode get binarized to +-1 (raw [0,1] -> -1 if <0.5 else +1);
-        re-implementing that by hand and getting it wrong was the original no-grasp bug."""
-        if self._unmap is None:
-            from robocasa.wrappers.gym_wrapper import PandaOmronKeyConverter
-
-            self._unmap = PandaOmronKeyConverter.unmap_action
-        ad = self._unmap(
-            {
-                "action.end_effector_position": np.asarray(eef_pos, np.float64).reshape(
-                    -1
-                ),
-                "action.end_effector_rotation": np.asarray(eef_rot, np.float64).reshape(
-                    -1
-                ),
-                "action.gripper_close": np.asarray(gripper_close, np.float64).reshape(
-                    -1
-                ),
-                "action.base_motion": np.asarray(base_motion, np.float64).reshape(-1),
-                "action.control_mode": np.asarray(control_mode, np.float64).reshape(-1),
-            }
-        )
-        return self.env.reassemble_env_action(ad)
+        """Build the raw VLA action dict and assemble the native action on the env server."""
+        raw_action = {
+            "action.end_effector_position": np.asarray(eef_pos, np.float64).reshape(-1),
+            "action.end_effector_rotation": np.asarray(eef_rot, np.float64).reshape(-1),
+            "action.gripper_close": np.asarray(gripper_close, np.float64).reshape(-1),
+            "action.base_motion": np.asarray(base_motion, np.float64).reshape(-1),
+            "action.control_mode": np.asarray(control_mode, np.float64).reshape(-1),
+        }
+        return self.env.reassemble_env_action(raw_action)
 
     def _grasp_contact(self):
         """Direction-AGNOSTIC grasp check: True iff BOTH gripper fingerpads are in

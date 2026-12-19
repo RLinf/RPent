@@ -445,3 +445,65 @@ def test_planner_policy_scopes_output_dir_for_subdirectory_runs(
         assert f"under {sub_dir}." in prompt_vars["code_policy_api"]
         assert f"under {outer_dir}." not in prompt_vars["code_policy_api"]
     assert rpent_logging.get_output_dir() == outer_dir
+
+
+def test_dashboard_task_rejects_code_mode_before_python_311(
+    tmp_path, monkeypatch
+) -> None:
+    from rpent.cli import policy as cli_policy
+
+    monkeypatch.setattr(cli_policy, "sys", SimpleNamespace(version_info=(3, 10, 14)))
+    parse_called = False
+
+    def _parse_config(args):
+        nonlocal parse_called
+        parse_called = True
+        raise AssertionError("parse_config should not run on Python 3.10 code mode")
+
+    args = argparse.Namespace(
+        robot_name="demo",
+        planner="api",
+        policy_mode="tools",
+        context_strategy="default",
+        explore=False,
+        no_am=False,
+        no_images=True,
+        code_timeout_s=120.0,
+        code_max_calls=100,
+        max_turns=50,
+        max_tokens=1024,
+        context_window=None,
+        planner_timeout_s=None,
+        reasoning_effort="low",
+        codex_sandbox=None,
+        claude_code_max_budget_usd=None,
+        base_url=None,
+        model="openai:gpt-5.4",
+        verbose=False,
+        record_trajectory=False,
+        shared_mcp_servers=(),
+    )
+    spec = SimpleNamespace(
+        name="demo",
+        is_real_robot=False,
+        supports_exploration=False,
+        supports_human_interactive_exploration=False,
+        supports_no_am=False,
+        parse_config=_parse_config,
+    )
+    claimed = SimpleNamespace(
+        number=1,
+        request={"policy_mode": "code"},
+        output_dir=tmp_path / "ep_py310",
+    )
+    with pytest.raises(ValueError, match="--policy-mode code requires Python 3.11"):
+        dashboard._run_dashboard_task(
+            args=args,
+            robot_spec=spec,
+            state=SimpleNamespace(),
+            claimed=claimed,
+            shared_runtime_kwargs={},
+            unique_components=set(),
+            session_root=tmp_path,
+        )
+    assert parse_called is False

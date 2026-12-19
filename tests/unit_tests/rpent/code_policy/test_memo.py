@@ -420,3 +420,110 @@ def test_cancel_active_and_wait_bounds_hanging_toolkit(
         release.set()
         provider.close(timeout_s=0.2)
         robot.close()
+
+
+def test_shadowed_builtins_do_not_break_memo_snapshot_or_extract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shadow = (
+        'str = "mug"\n'
+        "dict = {}\n"
+        "type = 1\n"
+        "isinstance = None\n"
+        "json = 123\n"
+        "TypeError = 999\n"
+    )
+
+    provider, robot = _make_provider(tmp_path / "normal", monkeypatch)
+    try:
+        # Normal completion with shadowed builtins and valid memo.
+        ok = provider.execute_tool(
+            "python",
+            {
+                "code": (
+                    shadow
+                    + "memo['target'] = str\n"
+                    + "try:\n"
+                    + "    _snapshot_memo\n"
+                    + "    memo['has_helper'] = True\n"
+                    + "except NameError:\n"
+                    + "    memo['has_helper'] = False\n"
+                )
+            },
+        )
+        assert ok.data["outcome"] == CellOutcome.COMPLETED.value
+        assert ok.data["exception"] is None
+        assert ok.data["memo"] == {"target": "mug", "has_helper": False}
+        assert provider.memo == {"target": "mug", "has_helper": False}
+
+        # Normal completion with invalid memo under shadowing still fails closed.
+        bad = provider.execute_tool(
+            "python",
+            {"code": shadow + "memo['fn'] = lambda: 1\n"},
+        )
+        assert bad.data["outcome"] == CellOutcome.EXCEPTION.value
+        assert bad.data["exception"] is not None
+        assert bad.data["exception"]["type"] == "TypeError"
+        assert bad.data["memo"] == {"target": "mug", "has_helper": False}
+        assert provider.memo == {"target": "mug", "has_helper": False}
+    finally:
+        provider.close()
+        robot.close()
+
+    # robo.finish(...) with shadowed builtins and valid memo.
+    finish_ok_provider, finish_ok_robot = _make_provider(
+        tmp_path / "finish_ok", monkeypatch
+    )
+    try:
+        finished = finish_ok_provider.execute_tool(
+            "python",
+            {
+                "code": (
+                    shadow
+                    + "memo['done'] = str\n"
+                    + "robo.finish(status='success', summary='ok')\n"
+                )
+            },
+        )
+        assert finished.data == {
+            "_finish": True,
+            "status": "success",
+            "summary": "ok",
+        }
+        assert finish_ok_provider.memo == {"done": "mug"}
+    finally:
+        finish_ok_provider.close()
+        finish_ok_robot.close()
+
+    # robo.finish(...) with shadowed builtins and invalid memo keeps baseline and records memo_error.
+    finish_bad_provider, finish_bad_robot = _make_provider(
+        tmp_path / "finish_bad", monkeypatch
+    )
+    try:
+        finish_bad_provider.execute_tool("python", {"code": "memo['kept'] = 1"})
+        finished_bad = finish_bad_provider.execute_tool(
+            "python",
+            {
+                "code": (
+                    shadow
+                    + "memo['fn'] = lambda: 1\n"
+                    + "robo.finish(status='success', summary='ok')\n"
+                )
+            },
+        )
+        assert finished_bad.data == {
+            "_finish": True,
+            "status": "success",
+            "summary": "ok",
+        }
+        assert finish_bad_provider.memo == {"kept": 1}
+        cell_2 = json.loads(
+            (tmp_path / "finish_bad" / "code_policy" / "cell_000002.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert cell_2["memo"] == {"kept": 1}
+        assert cell_2["memo_error"].startswith("TypeError:")
+    finally:
+        finish_bad_provider.close()
+        finish_bad_robot.close()
