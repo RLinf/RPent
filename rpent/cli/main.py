@@ -206,8 +206,10 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--code-timeout-s",
         type=float,
         default=None,
-        help="Wall-clock limit in seconds for each Python cell in code policy "
-        "mode (default: 120; 600 with --context-strategy reconstructed_history).",
+        help="Timeout in seconds for pure Python execution and robo.* call "
+        "boundaries per cell in code policy mode (an already-started robo.* "
+        "call finishes normally or via its own timeout/external cancellation; "
+        "default: 120; 600 with --context-strategy reconstructed_history).",
     )
     ap.add_argument(
         "--code-max-calls",

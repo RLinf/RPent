@@ -147,7 +147,6 @@ def test_execute_python_cell_safely_drains_worker_on_cancel_and_hook_error() -> 
             self.release = threading.Event()
             self.cancel_called = False
             self.drained = False
-            self.drain_incomplete = False
             self.fail_cancel = fail_cancel
 
         def execute_tool(self, name: str, args: dict[str, Any]) -> ToolResult:
@@ -156,24 +155,22 @@ def test_execute_python_cell_safely_drains_worker_on_cancel_and_hook_error() -> 
             self.drained = True
             return ToolResult(data={"ok": True})
 
-        def cancel_active_and_wait(self, timeout_s: float | None = None) -> None:
-            del timeout_s
+        def cancel_active_and_wait(self) -> None:
             self.cancel_called = True
             self.release.set()
             if self.fail_cancel:
                 raise RuntimeError("cancel_hook_boom")
 
-        def mark_drain_incomplete(self) -> None:
-            self.drain_incomplete = True
-
     async def _run(fail_cancel: bool) -> tuple[bool, bool, bool, bool]:
         tools = _StubPolicyTools(fail_cancel=fail_cancel)
         capture = _StubCapture()
+        cleanup_errors: list[bool] = []
         task = asyncio.create_task(
             _execute_python_cell_safely(
                 tools,  # type: ignore[arg-type]
                 "x = 1",
                 tool_capture=capture,
+                on_cleanup_error=lambda: cleanup_errors.append(True),
             )
         )
         while not tools.started.is_set():
@@ -185,7 +182,7 @@ def test_execute_python_cell_safely_drains_worker_on_cancel_and_hook_error() -> 
             tools.cancel_called,
             tools.drained,
             capture.finished,
-            tools.drain_incomplete,
+            bool(cleanup_errors),
         )
 
     assert asyncio.run(_run(fail_cancel=False)) == (True, True, True, False)

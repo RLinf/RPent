@@ -17,9 +17,7 @@
 from __future__ import annotations
 
 from rpent.code_policy.runtime import (
-    CLOSE_WAIT_TIMEOUT_S,
     CellCallLimitError,
-    CellCancelHandle,
     CellException,
     CellOutcome,
     CellResult,
@@ -29,10 +27,8 @@ from rpent.code_policy.runtime import (
 POLICY_MODES: tuple[str, ...] = ("tools", "code")
 
 __all__ = [
-    "CLOSE_WAIT_TIMEOUT_S",
     "POLICY_MODES",
     "CellCallLimitError",
-    "CellCancelHandle",
     "CellException",
     "CellOutcome",
     "CellResult",

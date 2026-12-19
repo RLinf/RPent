@@ -125,7 +125,7 @@ environment variables, host network, or third-party packages such as NumPy.
      - Cumulative ``sleep``: up to ``10 s`` per cell (capped at ``--code-timeout-s`` if shorter)
      - Output capture: ``24 KiB`` per stream (``stdout`` and ``stderr`` each; excess is marked ``\n[output truncated]``)
      - ``memo`` size: ``64 KiB`` (dict with string keys and standard JSON values, no ``NaN``/``Inf``)
-     - Wall-clock timeout: ``--code-timeout-s`` (default ``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``; includes robot call duration)
+     - Cell timeout: ``--code-timeout-s`` (default ``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``; bounds pure Python execution and is checked at ``robo.*`` call boundaries and before committing ``memo`` at completion; an already-started ``robo.*`` call finishes normally or via its own timeout or external cancellation, then the cell ends as ``outcome: "timed_out"``. External interrupts such as Dashboard Stop cancel pure Python immediately and interrupt in-flight ``robo.*`` calls via the robot toolkit)
      - Robot call budget: ``--code-max-calls`` (default ``100`` robot calls in ``default``, ``32`` robot calls in ``reconstructed_history``)
 
    - **State rollback**: ``memo`` commits atomically on clean completion or
@@ -312,7 +312,8 @@ cannot run ``--policy-mode code`` directly (including ``--no-am``).
       uv venv --python 3.11 .venv-client
       uv pip install --python .venv-client/bin/python -e ".[planner]"
 
-   Choose any free ports for ``ENV_PORT`` and ``VLA_PORT``; the same port
+   Set free ports for ``ENV_PORT`` and ``VLA_PORT`` first (for example,
+   ``export ENV_PORT=8100 VLA_PORT=8101`` in each terminal); the same port
    numbers must match between the server and client commands.
 
    1. In **terminal 1**, activate the Python 3.10 RoboCasa environment (with
@@ -322,10 +323,11 @@ cannot run ``--policy-mode code`` directly (including ``--no-am``).
       .. code-block:: bash
 
          source .venv-robocasa/bin/activate
+         export ENV_PORT=8100
          python -m components.sim.robocasa.env_server \
            --task-name OpenDrawer --split target --seed 0 \
            --cuda-device 0 \
-           --transport http --host 127.0.0.1 --port ENV_PORT
+           --transport http --host 127.0.0.1 --port "$ENV_PORT"
 
    2. In **terminal 2**, activate the same Python 3.10 environment and start
       the RLDX server (stays in the foreground; skip this step if running with
@@ -335,10 +337,11 @@ cannot run ``--policy-mode code`` directly (including ``--no-am``).
       .. code-block:: bash
 
          source .venv-robocasa/bin/activate
+         export VLA_PORT=8101
          python -m components.models.rldx.server \
            --model-path /path/to/rldx-1-ft-rc365 \
            --cuda-device 0 \
-           --transport http --host 127.0.0.1 --port VLA_PORT
+           --transport http --host 127.0.0.1 --port "$VLA_PORT"
 
    3. Wait until each running server prints ``RPC server listening on ...``.
       Then, in **terminal 3**, from the RPent repository root, activate
@@ -348,10 +351,11 @@ cannot run ``--policy-mode code`` directly (including ``--no-am``).
       .. code-block:: bash
 
          source .venv-client/bin/activate
+         export ENV_PORT=8100 VLA_PORT=8101
          rpent --robot robocasa \
            --task-name OpenDrawer --split target --seed 0 \
-           --env-endpoint http://127.0.0.1:ENV_PORT \
-           --am-endpoint http://127.0.0.1:VLA_PORT \
+           --env-endpoint "http://127.0.0.1:$ENV_PORT" \
+           --am-endpoint "http://127.0.0.1:$VLA_PORT" \
            --planner codex --policy-mode code
 
       Omit ``--am-endpoint`` and add ``--no-am`` to run without the RLDX action
@@ -370,9 +374,11 @@ Troubleshoot a Run
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``
   and ``code_policy/calls.jsonl``. The
   defaults are ``120 s`` and ``100`` robot calls per cell in ``default`` code mode,
-  or ``600 s`` and ``32`` robot calls per cell with ``--context-strategy reconstructed_history``
-  (cell timeouts include robot call duration). Set ``--code-timeout-s`` or ``--code-max-calls``
-  to adjust them.
+  or ``600 s`` and ``32`` robot calls per cell with ``--context-strategy reconstructed_history``.
+  Cell timeouts bound pure Python execution and are checked at ``robo.*`` call boundaries
+  and before committing ``memo``; an already-started ``robo.*`` call finishes normally
+  (or via its own timeout or external cancellation) before the cell ends as ``outcome: "timed_out"``.
+  Set ``--code-timeout-s`` or ``--code-max-calls`` to adjust them.
 - **Codex refuses to start due to host MCP servers** (``reconstructed_history``).
   Remove ``[mcp_servers.rpent]`` and disable or remove any active extra
   ``mcp_servers`` from your Codex config, or isolate user config with a clean

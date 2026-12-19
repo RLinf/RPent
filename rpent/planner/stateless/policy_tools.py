@@ -17,12 +17,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
 from rpent.code_policy.runtime import (
-    CLOSE_WAIT_TIMEOUT_S,
     CellException,
     CellOutcome,
     CellResult,
@@ -62,18 +61,6 @@ def _format_exception(exc: CellException | None) -> str | None:
     tb = exc.traceback.strip()
     header = f"{exc.type}: {message}" if message else exc.type
     return f"{header}\n{tb}" if tb else header
-
-
-def drain_policy_tools_bounded(
-    policy_tools: CodePolicyTools, *, timeout_s: float = CLOSE_WAIT_TIMEOUT_S
-) -> None:
-    """Cancel active cells/calls with a bounded wait, marking incomplete drains."""
-    try:
-        if policy_tools.cancel_active_and_wait(timeout_s=timeout_s) is False:
-            policy_tools.mark_drain_incomplete()
-    except Exception:
-        policy_tools.mark_drain_incomplete()
-        raise
 
 
 class StatelessCodePolicyTools(CodePolicyTools):
@@ -184,6 +171,7 @@ async def _execute_python_cell_safely(
     code: str,
     *,
     tool_capture: Any = None,
+    on_cleanup_error: Callable[[], None] | None = None,
 ) -> Any:
     """Execute one ``python`` cell in a worker thread, draining cleanly on cancel."""
 
@@ -210,21 +198,20 @@ async def _execute_python_cell_safely(
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
-        drained = True
         try:
             try:
-                await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
+                await cancel_and_wait(policy_tools.cancel_active_and_wait)
             except Exception as exc:
-                drained = False
                 logger.warning("Stateless policy tools drain failed: %s", exc)
+                if on_cleanup_error is not None:
+                    on_cleanup_error()
             except BaseException:
-                drained = False
+                if on_cleanup_error is not None:
+                    on_cleanup_error()
                 raise
             finally:
                 await _wait_for_cleanup(worker)
         finally:
-            if not drained:
-                policy_tools.mark_drain_incomplete()
             if tool_capture is not None and not tool_capture.finished:
                 tool_capture.finish(
                     "cancelled", "Cancelled during Python cell execution."

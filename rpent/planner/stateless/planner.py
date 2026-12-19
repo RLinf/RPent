@@ -27,7 +27,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from rpent.code_policy.runtime import CLOSE_WAIT_TIMEOUT_S
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import (
     DashboardEventSink,
@@ -81,7 +80,6 @@ from rpent.planner.stateless.observation import collect_observation
 from rpent.planner.stateless.policy_tools import (
     StatelessCodePolicyTools,
     _execute_python_cell_safely,
-    drain_policy_tools_bounded,
     summarize_cell_tool_result,
 )
 from rpent.planner.stateless.retry import (
@@ -294,16 +292,14 @@ class StatelessPlanner(Planner):
         except (asyncio.TimeoutError, TimeoutError):
             drain_cancelled = False
             try:
-                await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
+                await cancel_and_wait(policy_tools.cancel_active_and_wait)
             except asyncio.CancelledError:
                 drain_cancelled = True
-                policy_tools.mark_drain_incomplete()
                 state.cleanup_complete = False
                 if state.stop_event.is_set():
                     uncancel_current_task()
             except Exception as exc:
                 logger.warning("Observation timeout drain failed: %s", exc)
-                policy_tools.mark_drain_incomplete()
                 state.cleanup_complete = False
             finally:
                 try:
@@ -327,14 +323,12 @@ class StatelessPlanner(Planner):
             return None
         except asyncio.CancelledError:
             try:
-                await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
+                await cancel_and_wait(policy_tools.cancel_active_and_wait)
             except asyncio.CancelledError:
-                policy_tools.mark_drain_incomplete()
                 state.cleanup_complete = False
                 raise
             except Exception as exc:
                 logger.warning("Observation cancellation drain failed: %s", exc)
-                policy_tools.mark_drain_incomplete()
                 state.cleanup_complete = False
             finally:
                 with contextlib.suppress(BaseException):
@@ -542,7 +536,10 @@ class StatelessPlanner(Planner):
         halt_detail: str | None = None
         try:
             coro = _execute_python_cell_safely(
-                policy_tools, code, tool_capture=state.gate.accepted_tool_capture
+                policy_tools,
+                code,
+                tool_capture=state.gate.accepted_tool_capture,
+                on_cleanup_error=lambda: setattr(state, "cleanup_complete", False),
             )
             tool_result = await (
                 asyncio.wait_for(coro, timeout=remaining)
@@ -643,7 +640,14 @@ class StatelessPlanner(Planner):
             return
         if policy_tools.finish_result is not None:
             self._halt(state, "finish", finish_result=policy_tools.finish_result)
-        elif policy_tools.execution_uncertain or policy_tools.drain_incomplete:
+        elif record is not None and record.stop_reason == "interrupted":
+            self._halt(
+                state,
+                "cancelled",
+                detail=record.error or "interrupted during cell execution",
+                execution_certain=False if policy_tools.execution_uncertain else None,
+            )
+        elif policy_tools.execution_uncertain:
             detail = (
                 record.error if record is not None and record.error else None
             ) or "robot execution state became uncertain"
@@ -684,8 +688,6 @@ class StatelessPlanner(Planner):
             state.finish_result = dict(policy_tools.finish_result)
         if policy_tools.execution_uncertain:
             state.execution_certain = False
-        if policy_tools.drain_incomplete:
-            state.cleanup_complete = False
         if not state.execution_certain or not state.cleanup_complete:
             state.allow_new_session = False
 
@@ -743,28 +745,19 @@ class StatelessPlanner(Planner):
         cleanup_external_cancel = False
         state.gate.abort_accepted_capture()
 
-        if policy_tools.drain_incomplete:
-            logger.warning(
-                "Skipping policy tools drain in cleanup because drain_incomplete is already set"
-            )
+        try:
+            await cancel_and_wait(policy_tools.cancel_active_and_wait)
+        except asyncio.CancelledError:
             state.cleanup_complete = False
-            cleanup_error = "policy tools drain incomplete"
-        else:
-            try:
-                await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
-            except asyncio.CancelledError:
-                policy_tools.mark_drain_incomplete()
-                state.cleanup_complete = False
-                cleanup_error = "policy tools drain cancelled"
-                if state.stop_event.is_set():
-                    uncancel_current_task()
-                else:
-                    cleanup_external_cancel = True
-            except Exception as exc:
-                logger.warning("Stateless policy tools drain failed: %s", exc)
-                policy_tools.mark_drain_incomplete()
-                state.cleanup_complete = False
-                cleanup_error = f"{type(exc).__name__}: {exc}"
+            cleanup_error = "policy tools drain cancelled"
+            if state.stop_event.is_set():
+                uncancel_current_task()
+            else:
+                cleanup_external_cancel = True
+        except Exception as exc:
+            logger.warning("Stateless policy tools drain failed: %s", exc)
+            state.cleanup_complete = False
+            cleanup_error = f"{type(exc).__name__}: {exc}"
 
         if policy_tools.last_cell_record is not None and not any(
             existing is policy_tools.last_cell_record
@@ -891,27 +884,12 @@ class StatelessPlanner(Planner):
                         self._halt(state, "wall_budget_exhausted", detail=wall_detail)
                         break
 
-                    if policy_tools.drain_incomplete:
+                    if policy_tools.execution_uncertain:
                         self._halt(
                             state,
                             "execution_state_unknown",
-                            detail="robot toolkit failed to drain or resume",
+                            detail="robot execution state became uncertain",
                         )
-                        break
-                    try:
-                        await asyncio.to_thread(
-                            policy_tools.resume_calls, CLOSE_WAIT_TIMEOUT_S
-                        )
-                    except Exception as exc:
-                        if state.stop_event.is_set() or cancellation.requested:
-                            self._halt(state, "cancelled", detail="cancelled")
-                        else:
-                            policy_tools.mark_drain_incomplete()
-                            self._halt(
-                                state,
-                                "execution_state_unknown",
-                                detail=f"robot toolkit resume failed: {type(exc).__name__}: {exc}",
-                            )
                         break
                     if state.stop_event.is_set() or cancellation.requested:
                         self._halt(state, "cancelled", detail="cancelled")

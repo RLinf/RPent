@@ -96,7 +96,7 @@ Target50 包含以下任务类别，完整任务、seed 和运行限制见本页
 
 .. note::
 
-   ``robot-robocasa`` 锁定 Python 3.10，而 ``--policy-mode code`` 需要 Python 3.11+，因此单个 ``.venv-robocasa`` 环境无法直接运行 Code as Policy 模式。请按 :ref:`code-as-policy-robocasa` 采用双环境拆分 CLI 部署；在 RoboCasa365 上，``--dashboard`` 不能与 ``--policy-mode code`` 同时使用。
+   ``robot-robocasa`` 锁定 Python 3.10，而 ``--policy-mode code`` 需要 Python 3.11+，因此单个 ``.venv-robocasa`` 环境无法直接运行 ``--policy-mode code``\ （包括本地单环境 ``--dashboard``\ ）。请按 :ref:`code-as-policy-robocasa` 在 Python 3.11+ 客户端环境中采用双环境拆分 CLI 流程。
 
 检查依赖后，将约 10 GB 的厨房资源放到 Python 包目录之外，并在启动 RPent 的终端设置资源路径：
 

@@ -82,7 +82,7 @@ Code as Policy 模式在内置的 Python 沙箱（``pydantic-monty``）中执行
      - 单单元累计 ``sleep``：最多 ``10 s``\ （若 ``--code-timeout-s`` 更短，则以其为上限）
      - 输出截断上限：``stdout`` 与 ``stderr`` 各 ``24 KiB``\ （超出部分标记为 ``\n[output truncated]``\ ）
      - ``memo`` 大小：``64 KiB``\ （键为字符串、值为标准 JSON 值的字典，不含 ``NaN``/``Inf``）
-     - 墙钟超时：``--code-timeout-s``\ （``default`` 下默认 ``120 s``\ ，``reconstructed_history`` 下默认 ``600 s``\ ，包含机器人调用耗时）
+     - 单元超时：``--code-timeout-s``\ （``default`` 下默认 ``120 s``\ ，``reconstructed_history`` 下默认 ``600 s``\ ；限制纯 Python 执行耗时，并在每次 ``robo.*`` 调用边界及结束提交 ``memo`` 前检查；已开始的 ``robo.*`` 调用会正常完成，或由其自身超时/外部取消终止，随后代码单元立即以 ``outcome: "timed_out"`` 结束。Dashboard Stop 等外部中断会立即取消纯 Python 执行，并通过机器人工具包中断进行中的 ``robo.*`` 调用）
      - 机器人调用次数上限：``--code-max-calls``\ （``default`` 下默认 ``100`` 次机器人调用，``reconstructed_history`` 下默认 ``32`` 次机器人调用）
 
    - **状态回滚**：``memo`` 仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交。若发生未捕获异常、耗尽 ``--code-max-calls``\ 、超时或取消，``memo`` 会回滚，但已执行的机器人动作不会回滚。在 ``code_policy/cell_*.json`` 中，耗尽调用额度会记录为 ``outcome: "call_limit"``\ ；若 ``memo`` 值非法或超限，普通单元会以 ``outcome: "exception"`` 失败并回滚 ``memo``\ ，而调用 ``robo.finish(...)`` 会保留结束结果与上一份有效 ``memo``\ ，同时写入 ``memo_error``\ 。
@@ -201,37 +201,40 @@ RoboCasa365：双环境拆分部署（Python 3.10 与 3.11+）
       uv venv --python 3.11 .venv-client
       uv pip install --python .venv-client/bin/python -e ".[planner]"
 
-   ``ENV_PORT`` 与 ``VLA_PORT`` 为自定义空闲端口，服务端与客户端命令中的端口号须保持一致。
+   请先在各终端设置空闲端口 ``ENV_PORT`` 与 ``VLA_PORT``\ （例如 ``export ENV_PORT=8100 VLA_PORT=8101``\ ），并确保服务端与客户端命令中的端口号一致。
 
    1. 在\ **终端 1**\ 中激活 Python 3.10 的 RoboCasa 环境（已设置 ``ROBOCASA_ASSETS_PATH``）并启动环境服务（在前台持续运行）：
 
       .. code-block:: bash
 
          source .venv-robocasa/bin/activate
+         export ENV_PORT=8100
          python -m components.sim.robocasa.env_server \
            --task-name OpenDrawer --split target --seed 0 \
            --cuda-device 0 \
-           --transport http --host 127.0.0.1 --port ENV_PORT
+           --transport http --host 127.0.0.1 --port "$ENV_PORT"
 
    2. 在\ **终端 2**\ 中激活同一个 Python 3.10 环境并启动 RLDX 服务（在前台持续运行；使用 ``--no-am`` 时可跳过此步）。请将 ``/path/to/rldx-1-ft-rc365`` 替换为按 :doc:`../simulators/robocasa` 下载的本地 RLDX 权重路径：
 
       .. code-block:: bash
 
          source .venv-robocasa/bin/activate
+         export VLA_PORT=8101
          python -m components.models.rldx.server \
            --model-path /path/to/rldx-1-ft-rc365 \
            --cuda-device 0 \
-           --transport http --host 127.0.0.1 --port VLA_PORT
+           --transport http --host 127.0.0.1 --port "$VLA_PORT"
 
    3. 等待每个已启动的服务输出 ``RPC server listening on ...``\ 。随后在\ **终端 3**\ 中（RPent 仓库根目录）激活 ``.venv-client``\ ，传入与服务端一致的 ``--task-name``\ 、``--split`` 和 ``--seed`` 连接 endpoint：
 
       .. code-block:: bash
 
          source .venv-client/bin/activate
+         export ENV_PORT=8100 VLA_PORT=8101
          rpent --robot robocasa \
            --task-name OpenDrawer --split target --seed 0 \
-           --env-endpoint http://127.0.0.1:ENV_PORT \
-           --am-endpoint http://127.0.0.1:VLA_PORT \
+           --env-endpoint "http://127.0.0.1:$ENV_PORT" \
+           --am-endpoint "http://127.0.0.1:$VLA_PORT" \
            --planner codex --policy-mode code
 
       省略 ``--am-endpoint`` 并加上 ``--no-am`` 即可在不启动 RLDX 动作模型的情况下运行。
@@ -245,7 +248,7 @@ RoboCasa365：双环境拆分部署（Python 3.10 与 3.11+）
 常见问题排查如下：
 
 - **代码因沙箱或资源限制被拦截或失败。** 可查看 ``code_policy/cell_*.json`` 获取具体报错信息；允许导入的模块、``memo`` 规则与资源上限见 :ref:`code-as-policy-sandbox`\ 。
-- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``default`` 代码模式下每个 Python 代码单元默认限时 ``120 s``\ 、最多 ``100`` 次机器人调用，``--context-strategy reconstructed_history`` 下默认限时 ``600 s``\ 、最多 ``32`` 次机器人调用（均包含机器人调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
+- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``default`` 代码模式下每个 Python 代码单元默认限时 ``120 s``\ 、最多 ``100`` 次机器人调用，``--context-strategy reconstructed_history`` 下默认限时 ``600 s``\ 、最多 ``32`` 次机器人调用。单元超时限制纯 Python 执行耗时，并在 ``robo.*`` 调用边界及提交 ``memo`` 前检查；已开始的 ``robo.*`` 调用会正常完成（或由其自身超时/外部取消终止），随后代码单元以 ``outcome: "timed_out"`` 结束。可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
 - **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
 - **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``reconstructed_history`` 策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。

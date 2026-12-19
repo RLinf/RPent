@@ -37,11 +37,13 @@ unsupported; use `dict.pop(...)` or slicing instead).
 Isolated capabilities: host filesystem access, host environment variables,
 network access, and external packages such as NumPy are unavailable. Keep `memo`
 values finite JSON (`NaN`/`Inf` are rejected; up to 64 KiB serialized). Each
-cell enforces a 64 KiB source limit, a per-cell wall-clock timeout,
-cumulative `time.sleep` cap of `min(cell timeout, 10 s)`, memory limit,
-recursion-depth cap, and per-stream `stdout`/`stderr` cap of 24 KiB each
-(excess is marked `\\n[output truncated]`). Exhausting the per-cell robot call
-budget terminates the cell immediately.
+cell enforces a 64 KiB source limit, a per-cell timeout (bounds pure Python
+execution and `robo.*` call boundaries, including before committing `memo`; an
+already-started `robo.*` call finishes normally or via its own timeout or
+external cancellation), cumulative `time.sleep` cap of `min(cell timeout, 10 s)`,
+memory limit, recursion-depth cap, and per-stream `stdout`/`stderr` cap of 24 KiB
+each (excess is marked `\\n[output truncated]`). Exhausting the per-cell robot
+call budget terminates the cell immediately.
 """.strip()
 
 CONTROL = """

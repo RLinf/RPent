@@ -100,8 +100,11 @@ WORKSPACE_AND_LIMITS = (
     _BASE_EXECUTION_LIMITS.strip()
     + """
 
-Each cell is bounded by both a wall-clock timeout and a per-cell primitive call
-budget (`timeout_s` and `max_act_calls`), which reset for every cell. The
+Each cell is bounded by both a per-cell timeout and a primitive call budget
+(`timeout_s` and `max_act_calls`), which reset for every cell; `timeout_s`
+bounds pure Python execution and `robo.*` call boundaries (including before
+committing `memo`), while an already-started `robo.*` call finishes normally or
+via its own timeout or external cancellation. The
 task-level cell budget (`max_cells`) does not reset across turns. Cumulative
 `robo.*` calls across prior turns exceeding per-cell `max_act_calls` does NOT
 mean the task budget is exhausted—`max_act_calls` resets at the start of every
@@ -124,7 +127,7 @@ def _format_execution_limits(execution_limits: Mapping[str, Any] | None) -> str:
     lines: list[str] = []
     if (timeout_s := execution_limits.get("timeout_s")) is not None:
         lines.append(
-            f"- Per-cell wall-clock timeout (`timeout_s`): {float(timeout_s):g}s"
+            f"- Per-cell timeout (`timeout_s`, pure Python and `robo.*` call boundaries): {float(timeout_s):g}s"
         )
     if (max_act_calls := execution_limits.get("max_act_calls")) is not None:
         lines.append(

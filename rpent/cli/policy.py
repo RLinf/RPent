@@ -227,6 +227,24 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
                 "--policy-mode code requires pydantic-monty; "
                 "reinstall the planner environment"
             )
+        try:
+            from importlib.metadata import PackageNotFoundError, version
+
+            monty_version = version("pydantic-monty")
+        except PackageNotFoundError:
+            pass
+        else:
+            parts = []
+            for part in monty_version.split(".")[:2]:
+                digits = "".join(ch for ch in part if ch.isdigit())
+                parts.append(int(digits) if digits else 0)
+            while len(parts) < 2:
+                parts.append(0)
+            if (parts[0], parts[1]) < (1, 7) or parts[0] >= 2:
+                raise ValueError(
+                    f"--policy-mode code requires pydantic-monty>=1.7.0,<2, "
+                    f"found {monty_version}"
+                )
 
     defaults = strategy.defaults if strategy is not None else None
     default_effort = "high" if planner == "api" else "none"

@@ -25,7 +25,6 @@ import pytest
 
 from rpent.code_policy.runtime import (
     MAX_MEMO_BYTES,
-    CellCancelHandle,
     CellOutcome,
     CellRunner,
 )
@@ -195,7 +194,7 @@ def test_memo_rolls_back_on_timeout_and_cancel(
         cancel_timer.daemon = True
         cancel_timer.start()
         try:
-            assert provider.cancel_active_and_wait(timeout_s=5.0) is True
+            provider.cancel_active_and_wait()
         finally:
             cancel_timer.cancel()
             release.set()
@@ -205,7 +204,7 @@ def test_memo_rolls_back_on_timeout_and_cancel(
         assert result_holder["res"].data["memo"] == {"kept": 123}
         assert provider.memo == {"kept": 123}
 
-        provider.resume_calls(timeout_s=2.0)
+        provider.resume_calls()
         resumed = provider.execute_tool("python", {"code": "print(memo['kept'])"})
         assert resumed.data["exception"] is None
         assert resumed.data["stdout"] == "123\n"
@@ -271,68 +270,17 @@ def test_code_policy_tools_memo_returns_defensive_copy_and_runner_returns_memo(
         provider.close()
         robot.close()
 
-    runner = CellRunner(tools=[], dispatch=lambda *_: {}, workspace=tmp_path / "runner")
-    runner_res = runner.execute("memo['x'] = 10", memo={"prev": 1}, timeout_s=5.0)
+    runner = CellRunner(tools=[], workspace=tmp_path / "runner")
+    runner_res = runner.execute(
+        "memo['x'] = 10",
+        dispatch=lambda *_: {},
+        memo={"prev": 1},
+        timeout_s=5.0,
+        max_calls=10,
+    )
     assert runner_res.outcome is CellOutcome.COMPLETED
     assert runner_res.exception is None
     assert runner_res.memo == {"prev": 1, "x": 10}
-
-
-def test_internal_timeout_auto_resumes_parameterless_toolkit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
-    entered = threading.Event()
-    release = threading.Event()
-
-    class _ParameterlessBlockingToolkit(Toolkit):
-        _capture_observations = False
-
-        def __init__(self) -> None:
-            super().__init__(
-                dashboard_events=NullDashboardEventSink(),
-                state=EnvState(tmp_path / "state"),
-                memory=None,
-                action_model_available=False,
-            )
-            self.add_tool(self.block)
-            self.add_tool(self.ping)
-
-        @tool(readonly=True)
-        def block(self) -> ToolResult:
-            entered.set()
-            release.wait(5.0)
-            self.raise_if_cancelled()
-            return ToolResult(data={"ok": True})
-
-        @tool(readonly=True)
-        def ping(self) -> ToolResult:
-            return ToolResult(data={"pong": True})
-
-    robot = _ParameterlessBlockingToolkit()
-    provider = CodePolicyTools(robot, output_dir=tmp_path, timeout_s=0.25)
-    try:
-        timer = threading.Timer(0.4, release.set)
-        timer.daemon = True
-        timer.start()
-        try:
-            timed_out = provider.execute_tool("python", {"code": "robo.block()"})
-        finally:
-            timer.cancel()
-            release.set()
-        assert entered.is_set()
-        assert timed_out.data["outcome"] == CellOutcome.TIMED_OUT.value
-        assert timed_out.data["timed_out"] is True
-        assert timed_out.data["interrupted"] is True
-
-        next_cell = provider.execute_tool(
-            "python", {"code": "print(robo.ping()['pong'])"}
-        )
-        assert next_cell.data["outcome"] == CellOutcome.COMPLETED.value
-        assert next_cell.data["stdout"] == "True\n"
-    finally:
-        provider.close()
-        robot.close()
 
 
 def test_terminate_frame_cannot_be_caught_and_invalid_memo_is_recorded(
@@ -369,57 +317,32 @@ def test_terminate_frame_cannot_be_caught_and_invalid_memo_is_recorded(
 
 
 def test_cell_runner_outcome_classification(tmp_path: Path) -> None:
-    runner = CellRunner(
-        tools=["ping"], dispatch=lambda *_: {"ok": True}, workspace=tmp_path
-    )
+    runner = CellRunner(tools=["ping"], workspace=tmp_path)
 
     # Cancelled externally
-    handle = CellCancelHandle()
-    handle.cancel("stopped by caller")
-    cancelled = runner.execute("print(1)", timeout_s=5.0, cancel_handle=handle)
+    cancelled = runner.execute(
+        "print(1)",
+        dispatch=lambda *_: {"ok": True},
+        timeout_s=5.0,
+        max_calls=10,
+        is_cancelled=lambda: True,
+    )
     assert cancelled.outcome is CellOutcome.CANCELLED
     assert cancelled.interrupted is True
     assert cancelled.timed_out is False
 
     # Isolated host access -> EXCEPTION
-    policy_err = runner.execute("open('/etc/passwd')", timeout_s=5.0)
+    policy_err = runner.execute(
+        "open('/etc/passwd')",
+        dispatch=lambda *_: {"ok": True},
+        timeout_s=5.0,
+        max_calls=10,
+    )
     assert policy_err.outcome is CellOutcome.EXCEPTION
     assert policy_err.interrupted is False
     assert policy_err.timed_out is False
     assert policy_err.exception is not None
     assert policy_err.exception.type in ("PermissionError", "RuntimeError")
-
-
-def test_cancel_active_and_wait_bounds_hanging_toolkit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
-    release = threading.Event()
-
-    class _HangingToolkit(Toolkit):
-        _capture_observations = False
-
-        def __init__(self) -> None:
-            super().__init__(
-                dashboard_events=NullDashboardEventSink(),
-                state=EnvState(tmp_path / "state"),
-                memory=None,
-                action_model_available=False,
-            )
-
-        def cancel_active_and_wait(self) -> None:
-            release.wait(5.0)
-
-    robot = _HangingToolkit()
-    provider = CodePolicyTools(robot, output_dir=tmp_path)
-    try:
-        drained = provider.cancel_active_and_wait(timeout_s=0.1)
-        assert drained is False
-        assert provider.drain_incomplete is True
-    finally:
-        release.set()
-        provider.close(timeout_s=0.2)
-        robot.close()
 
 
 def test_shadowed_builtins_do_not_break_memo_snapshot_or_extract(

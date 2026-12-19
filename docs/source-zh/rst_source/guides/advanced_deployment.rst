@@ -5,7 +5,7 @@
 
 三个参数分别设置对应服务的 endpoint：LIBERO 环境用 ``--env-endpoint``，所选动作模型用 ``--am-endpoint``，SAM3 用 ``--sam3-endpoint``。每个都取 ``[protocol://]HOST:PORT``，省略 protocol 时默认 HTTP，也可用 ``socket://`` 改走 socket RPC。
 
-在 Dashboard 模式下，``--env-endpoint`` 遵循 :doc:`dashboard` 中的三分规则：标准本地仿真 Dashboard 拒绝该参数，外部环境 Dashboard（如 YAM）必须传入，交互式真机 Dashboard（如 Dual Franka）也接受该参数。``--am-endpoint`` 和 ``--sam3-endpoint`` 在 Dashboard 模式下仍可使用。
+在 Dashboard 模式下，``--env-endpoint`` 遵循 :doc:`dashboard` 中的三种情形：标准本地仿真环境的 Dashboard 拒绝该参数，外部环境 Dashboard（如 YAM）必须传入，交互式真机 Dashboard（如 Dual Franka）也接受该参数。``--am-endpoint`` 和 ``--sam3-endpoint`` 在 Dashboard 模式下仍可使用。
 
 .. _remote-libero-environment:
 
