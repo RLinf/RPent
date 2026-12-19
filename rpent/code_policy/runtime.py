@@ -26,7 +26,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -369,58 +369,40 @@ def _build_result(
     stdout: str,
     stderr: str = "",
     handle: CellCancelHandle,
-    terminated: bool = False,
-    call_limit_hit: bool = False,
-    cell_exc: CellException | None = None,
-    memo: dict[str, Any] | None = None,
-    memo_error: str | None = None,
+    outcome: _DriveOutcome = _DriveOutcome(),
 ) -> CellResult:
-    elapsed_s = time.monotonic() - started
     cancelled, timed_out, cancel_msg = handle.status()
-    if terminated and not cancelled:
-        return CellResult(
-            cell_id=cell_id,
-            outcome=CellOutcome.TERMINATED,
-            stdout=stdout,
-            stderr=stderr,
-            elapsed_s=elapsed_s,
-            source_file=filename,
-            memo=memo,
-            memo_error=memo_error,
+    memo: dict[str, Any] | None = None
+    memo_error: str | None = None
+    exception: CellException | None = None
+    if outcome.terminated and not cancelled:
+        cell_outcome = CellOutcome.TERMINATED
+        memo = outcome.memo
+        memo_error = outcome.memo_error
+    elif cancelled:
+        cell_outcome = CellOutcome.TIMED_OUT if timed_out else CellOutcome.CANCELLED
+        exception = CellException(
+            type="TimeoutError" if timed_out else "InterruptedError",
+            message=cancel_msg or "Python execution cancelled",
         )
-    if cancelled:
-        return CellResult(
-            cell_id=cell_id,
-            outcome=CellOutcome.TIMED_OUT if timed_out else CellOutcome.CANCELLED,
-            stdout=stdout,
-            stderr=stderr,
-            elapsed_s=elapsed_s,
-            source_file=filename,
-            exception=CellException(
-                type="TimeoutError" if timed_out else "InterruptedError",
-                message=cancel_msg or "Python execution cancelled",
-            ),
+    elif outcome.exception is not None:
+        cell_outcome = (
+            CellOutcome.CALL_LIMIT if outcome.call_limit_hit else CellOutcome.EXCEPTION
         )
-    if cell_exc is not None:
-        return CellResult(
-            cell_id=cell_id,
-            outcome=(
-                CellOutcome.CALL_LIMIT if call_limit_hit else CellOutcome.EXCEPTION
-            ),
-            stdout=stdout,
-            stderr=stderr,
-            elapsed_s=elapsed_s,
-            source_file=filename,
-            exception=cell_exc,
-        )
+        exception = outcome.exception
+    else:
+        cell_outcome = CellOutcome.COMPLETED
+        memo = outcome.memo
     return CellResult(
         cell_id=cell_id,
-        outcome=CellOutcome.COMPLETED,
+        outcome=cell_outcome,
         stdout=stdout,
         stderr=stderr,
-        elapsed_s=elapsed_s,
+        elapsed_s=time.monotonic() - started,
         source_file=filename,
         memo=memo,
+        memo_error=memo_error,
+        exception=exception,
     )
 
 
@@ -531,6 +513,8 @@ class CellRunner:
                     ),
                 )
             except Exception as exc:
+                if handle.cancelled:
+                    return _DriveOutcome()
                 prog = prog.resume(
                     {"exception": RuntimeError(f"{type(exc).__name__}: {exc}")}
                 )
@@ -585,10 +569,7 @@ class CellRunner:
 
         stdout_output = _BoundedOutput()
         stderr_output = _BoundedOutput()
-        terminated = call_limit_hit = False
-        cell_exc: CellException | None = None
-        validated_memo: dict[str, Any] | None = None
-        memo_error: str | None = None
+        outcome = _DriveOutcome()
 
         with _cell_timer(timeout_s, handle, self._on_timeout):
             try:
@@ -620,20 +601,18 @@ class CellRunner:
                                 stdout=stdout_output,
                                 stderr=stderr_output,
                             )
-                            terminated = outcome.terminated
-                            call_limit_hit = outcome.call_limit_hit
-                            cell_exc = outcome.exception
-                            if outcome.terminated and not handle.cancelled:
-                                validated_memo = outcome.memo
-                                memo_error = outcome.memo_error
-                            elif (
-                                outcome.completed
+                            if (
+                                not outcome.terminated
+                                and outcome.completed
                                 and outcome.exception is None
                                 and not outcome.call_limit_hit
                                 and not handle.cancelled
                             ):
                                 # Terminated cells use the prelude snapshot; completed cells use _MEMO_EXTRACT_SOURCE.
-                                validated_memo, cell_exc = _extract_memo(session)
+                                validated_memo, memo_exc = _extract_memo(session)
+                                outcome = replace(
+                                    outcome, memo=validated_memo, exception=memo_exc
+                                )
                         finally:
                             handle.detach_pid()
             except (pm.MontySyntaxError, pm.MontyRuntimeError) as exc:
@@ -649,20 +628,26 @@ class CellRunner:
                         if hasattr(exc, "display")
                         else str(exc)
                     )
-                    cell_exc = CellException(
-                        type=type(inner).__name__,
-                        message=str(inner)[:8000],
-                        traceback=tb[-16000:],
+                    outcome = _DriveOutcome(
+                        exception=CellException(
+                            type=type(inner).__name__,
+                            message=str(inner)[:8000],
+                            traceback=tb[-16000:],
+                        )
                     )
             except pm.MontyCrashedError as exc:
                 if not handle.cancelled:
-                    cell_exc = CellException(
-                        type="RuntimeError", message=str(exc)[:8000]
+                    outcome = _DriveOutcome(
+                        exception=CellException(
+                            type="RuntimeError", message=str(exc)[:8000]
+                        )
                     )
             except Exception as exc:
                 if not handle.cancelled:
-                    cell_exc = CellException(
-                        type=type(exc).__name__, message=str(exc)[:8000]
+                    outcome = _DriveOutcome(
+                        exception=CellException(
+                            type=type(exc).__name__, message=str(exc)[:8000]
+                        )
                     )
 
         return _build_result(
@@ -672,9 +657,5 @@ class CellRunner:
             stdout=stdout_output.getvalue(),
             stderr=stderr_output.getvalue(),
             handle=handle,
-            terminated=terminated,
-            call_limit_hit=call_limit_hit,
-            cell_exc=cell_exc,
-            memo=validated_memo,
-            memo_error=memo_error,
+            outcome=outcome,
         )

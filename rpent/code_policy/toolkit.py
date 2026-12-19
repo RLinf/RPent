@@ -66,18 +66,38 @@ def _run_bounded(fn: Callable[[], Any], timeout_s: float | None) -> bool:
         fn()
         return True
     done = threading.Event()
+    lock = threading.Lock()
+    timed_out = False
+    logged = False
     errors: list[BaseException] = []
 
+    def _log_late(exc: BaseException) -> None:
+        logger.warning("Bounded call %r raised after timeout", fn, exc_info=exc)
+
     def _target() -> None:
+        nonlocal logged
         try:
             fn()
         except BaseException as exc:
-            errors.append(exc)
+            with lock:
+                errors.append(exc)
+                should_log = timed_out and not logged
+                if should_log:
+                    logged = True
+            if should_log:
+                _log_late(exc)
         finally:
             done.set()
 
     threading.Thread(target=_target, daemon=True).start()
     if not done.wait(max(0.0, timeout_s)):
+        with lock:
+            timed_out = True
+            late_exc = errors[0] if (errors and not logged) else None
+            if late_exc is not None:
+                logged = True
+        if late_exc is not None:
+            _log_late(late_exc)
         return False
     if errors:
         raise errors[0]
@@ -138,12 +158,10 @@ class CodePolicyTools(Toolkit):
         self._memo: dict[str, Any] = {}
         self._active_handle: CellCancelHandle | None = None
         self._cell_epoch: int = 0
-        self._in_flight_robot_call: bool = False
         self._in_flight_epoch: int | None = None
         self._timeout_draining: bool = False
         self._internal_timeout_cancelled_robot: bool = False
         self._drain_incomplete: bool = False
-        self._toolkit_drained: bool = True
         self._cancel_error: Exception | None = None
         self._cancel_epoch: int = 0
         self._calls = 0
@@ -215,38 +233,13 @@ class CodePolicyTools(Toolkit):
             raise ValueError(
                 f"execute_host_tool only permits readonly tools, got {name!r}"
             )
-        try:
-            operation = self._scheduler.acquire(
-                readonly=True,
-                count_tool_call=False,
-            )
-        except ToolLimitExceeded as exc:
-            return ToolResult(data={"error": str(exc), "code": "tool_limit"})
-        except ToolCancelled as exc:
-            return ToolResult(
-                data={
-                    "error": str(exc),
-                    "code": "tool_cancelled",
-                    "interrupted": True,
-                }
-            )
-        try:
-            self.raise_if_cancelled()
-            result = self._toolkit.execute_tool(name, dict(arguments))
-            if result.execution_uncertain:
-                with self._scheduler.condition:
-                    self._execution_uncertain = True
-            return result if self._include_images else replace(result, images=[])
-        except ToolCancelled as exc:
-            return ToolResult(
-                data={
-                    "error": str(exc),
-                    "code": "tool_cancelled",
-                    "interrupted": True,
-                }
-            )
-        finally:
-            self._scheduler.release(operation)
+        return self._run_delegated_tool(
+            name,
+            dict(arguments),
+            readonly=True,
+            count_tool_call=False,
+            mark_uncertain_on_exception=False,
+        )
 
     @property
     def finish_result(self) -> dict[str, Any] | None:
@@ -344,13 +337,11 @@ class CodePolicyTools(Toolkit):
                 with self._scheduler.condition:
                     self._active_handle = None
                     if self._timeout_draining:
-                        # Do not rely on _toolkit_drained=False; _on_cell_timeout() can overwrite it.
                         if not self._scheduler.condition.wait_for(
                             lambda: not self._timeout_draining,
                             timeout=CLOSE_WAIT_TIMEOUT_S,
                         ):
-                            self._drain_incomplete = True
-                            self._execution_uncertain = True
+                            self._mark_drain_failed()
                     internal_timeout_robot = self._internal_timeout_cancelled_robot
                     self._internal_timeout_cancelled_robot = False
                     can_auto_resume = (
@@ -362,54 +353,13 @@ class CodePolicyTools(Toolkit):
                         and self._cancel_epoch == start_cancel_epoch
                     )
                 if can_auto_resume:
-                    try:
-                        resumed = _run_bounded(
-                            self._toolkit.resume_calls, CLOSE_WAIT_TIMEOUT_S
-                        )
-                    except Exception:
-                        resumed = False
-                        logger.warning(
-                            "Underlying toolkit resume_calls() raised during auto-resume",
-                            exc_info=True,
-                        )
-                    repause = False
-                    with self._scheduler.condition:
-                        if (
-                            resumed
-                            and not self._drain_incomplete
-                            and not self._timeout_draining
-                            and not self._scheduler.closed
-                            and self._cancel_error is None
-                            and self._cancel_epoch == start_cancel_epoch
-                        ):
-                            self._scheduler.paused = False
-                            self._toolkit_drained = True
-                        else:
-                            self._toolkit_drained = False
-                            if not resumed:
-                                self._drain_incomplete = True
-                                self._execution_uncertain = True
-                            if resumed and self._cancel_epoch != start_cancel_epoch:
-                                repause = True
-                    if repause:
-                        try:
-                            if not _run_bounded(
-                                self._toolkit.cancel_active_and_wait,
-                                CLOSE_WAIT_TIMEOUT_S,
-                            ):
-                                with self._scheduler.condition:
-                                    self._toolkit_drained = False
-                                    self._drain_incomplete = True
-                                    self._execution_uncertain = True
-                        except Exception:
-                            with self._scheduler.condition:
-                                self._toolkit_drained = False
-                                self._drain_incomplete = True
-                                self._execution_uncertain = True
-                            logger.warning(
-                                "Underlying toolkit cancel_active_and_wait() raised during auto-resume repause",
-                                exc_info=True,
-                            )
+                    self._resume_underlying(
+                        epoch=start_cancel_epoch,
+                        timeout_s=CLOSE_WAIT_TIMEOUT_S,
+                        auto_resume=True,
+                        was_paused=True,
+                        context="auto-resume",
+                    )
 
             if cell_result.memo_error:
                 logger.warning(
@@ -488,6 +438,41 @@ class CodePolicyTools(Toolkit):
                 self._execution_uncertain = True
         return result
 
+    def _run_delegated_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        readonly: bool,
+        count_tool_call: bool,
+        mark_uncertain_on_exception: bool,
+    ) -> ToolResult:
+        try:
+            with self.tool_operation(
+                readonly=readonly, count_tool_call=count_tool_call
+            ):
+                self.raise_if_cancelled()
+                result = self._toolkit.execute_tool(name, arguments)
+        except ToolLimitExceeded as exc:
+            return ToolResult(data={"error": str(exc), "code": "tool_limit"})
+        except ToolCancelled as exc:
+            return ToolResult(
+                data={
+                    "error": str(exc),
+                    "code": "tool_cancelled",
+                    "interrupted": True,
+                }
+            )
+        except Exception:
+            if mark_uncertain_on_exception:
+                with self._scheduler.condition:
+                    self._execution_uncertain = True
+            raise
+        if result.execution_uncertain:
+            with self._scheduler.condition:
+                self._execution_uncertain = True
+        return result if self._include_images else replace(result, images=[])
+
     def _run_operator_tool(
         self,
         name: str,
@@ -500,28 +485,13 @@ class CodePolicyTools(Toolkit):
                 declaration.args_schema.model_validate(input_dict, strict=True)
             except ValidationError:
                 valid_args = False
-        try:
-            with self.tool_operation(readonly=False, count_tool_call=valid_args):
-                self.raise_if_cancelled()
-                result = self._toolkit.execute_tool(name, input_dict)
-        except ToolLimitExceeded as exc:
-            return ToolResult(data={"error": str(exc), "code": "tool_limit"})
-        except ToolCancelled as exc:
-            return ToolResult(
-                data={
-                    "error": str(exc),
-                    "code": "tool_cancelled",
-                    "interrupted": True,
-                }
-            )
-        except Exception:
-            with self._scheduler.condition:
-                self._execution_uncertain = True
-            raise
-        if result.execution_uncertain:
-            with self._scheduler.condition:
-                self._execution_uncertain = True
-        return result if self._include_images else replace(result, images=[])
+        return self._run_delegated_tool(
+            name,
+            input_dict,
+            readonly=False,
+            count_tool_call=valid_args,
+            mark_uncertain_on_exception=True,
+        )
 
     def _dispatch(self, name: str, arguments: dict[str, Any]) -> Any:
         with self._scheduler.condition:
@@ -554,14 +524,12 @@ class CodePolicyTools(Toolkit):
                     raise RuntimeError("Code-policy execution was cancelled")
                 if call_epoch != self._cell_epoch:
                     raise RuntimeError("Code-policy execution was cancelled")
-                self._in_flight_robot_call = True
                 self._in_flight_epoch = call_epoch
             try:
                 result = self._execute_robot_call(name, arguments)
             finally:
                 with self._scheduler.condition:
                     if self._in_flight_epoch == call_epoch:
-                        self._in_flight_robot_call = False
                         self._in_flight_epoch = None
             result_dict = result.to_dict()
             entry["result"] = result_dict
@@ -691,13 +659,90 @@ class CodePolicyTools(Toolkit):
                 _ready, timeout=max(0.0, timeout_s)
             )
 
+    def _mark_drain_failed(self) -> None:
+        self._drain_incomplete = True
+        self._execution_uncertain = True
+
+    def _repause_underlying(self, timeout_s: float | None, context: str) -> None:
+        try:
+            if not _run_bounded(self._toolkit.cancel_active_and_wait, timeout_s):
+                with self._scheduler.condition:
+                    self._mark_drain_failed()
+        except Exception:
+            with self._scheduler.condition:
+                self._mark_drain_failed()
+            logger.warning(
+                "Underlying toolkit cancel_active_and_wait() raised during %s",
+                context,
+                exc_info=True,
+            )
+
+    def _resume_underlying(
+        self,
+        *,
+        epoch: int,
+        timeout_s: float | None,
+        auto_resume: bool,
+        was_paused: bool,
+        context: str,
+    ) -> tuple[bool, Exception | None]:
+        try:
+            resumed = _run_bounded(self._toolkit.resume_calls, timeout_s)
+        except Exception as exc:
+            if (
+                not auto_resume
+                and isinstance(exc, RuntimeError)
+                and str(exc) == "Wait for tool cleanup before resuming."
+            ):
+                raise
+            logger.warning(
+                "Underlying toolkit resume_calls() raised during %s",
+                context,
+                exc_info=True,
+            )
+            with self._scheduler.condition:
+                self._mark_drain_failed()
+            return False, exc
+        if not resumed:
+            with self._scheduler.condition:
+                self._mark_drain_failed()
+            return False, TimeoutError("Underlying toolkit resume_calls() timed out")
+        cancel_error: Exception | None = None
+        with self._scheduler.condition:
+            invalidated = (
+                self._drain_incomplete
+                or self._timeout_draining
+                or self._scheduler.closed
+                or self._cancel_epoch != epoch
+                or self._cancel_error is not None
+                or (
+                    not auto_resume
+                    and was_paused
+                    and (self._scheduler.active or self._scheduler.pending)
+                )
+            )
+            if not invalidated:
+                if auto_resume:
+                    # The python() tool call is still active on self._scheduler.
+                    self._scheduler.paused = False
+                elif was_paused:
+                    super().resume_calls()
+                return True, None
+            cancel_error = self._cancel_error
+        repause_timeout = (
+            timeout_s
+            if timeout_s is not None and timeout_s > 0
+            else CLOSE_WAIT_TIMEOUT_S
+        )
+        self._repause_underlying(repause_timeout, f"{context} repause")
+        return False, cancel_error
+
     def _on_cell_timeout(self, handle: CellCancelHandle) -> None:
         """Cancel queued cells and the underlying robot toolkit when a robot call is in flight."""
         with self._scheduler.condition:
-            if self._active_handle is not handle or not self._in_flight_robot_call:
+            if self._active_handle is not handle or self._in_flight_epoch is None:
                 return
             self._internal_timeout_cancelled_robot = True
-            self._toolkit_drained = False
             self._timeout_draining = True
         self._scheduler.cancel()
         try:
@@ -707,17 +752,13 @@ class CodePolicyTools(Toolkit):
         except Exception as exc:
             with self._scheduler.condition:
                 self._cancel_error = exc
-                self._toolkit_drained = False
-                self._drain_incomplete = True
-                self._execution_uncertain = True
+                self._mark_drain_failed()
                 self._timeout_draining = False
                 self._scheduler.condition.notify_all()
         else:
             with self._scheduler.condition:
-                self._toolkit_drained = drained
                 if not drained:
-                    self._drain_incomplete = True
-                    self._execution_uncertain = True
+                    self._mark_drain_failed()
                 self._timeout_draining = False
                 self._scheduler.condition.notify_all()
 
@@ -730,134 +771,78 @@ class CodePolicyTools(Toolkit):
         if handle is not None:
             handle.cancel("Python execution cancelled")
         calls = self._scheduler.cancel()
+        toolkit_drained = False
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
         try:
             toolkit_drained = _run_bounded(
                 self._toolkit.cancel_active_and_wait, remaining
             )
-            with self._scheduler.condition:
-                self._toolkit_drained = toolkit_drained
-                if not toolkit_drained:
-                    self._drain_incomplete = True
-                    self._execution_uncertain = True
+            if not toolkit_drained:
+                with self._scheduler.condition:
+                    self._mark_drain_failed()
         except Exception as exc:
             with self._scheduler.condition:
-                self._toolkit_drained = False
                 self._cancel_error = exc
                 self._execution_uncertain = True
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
         drained = self._wait_calls_bounded(calls, timeout_s=remaining)
         if not drained:
             with self._scheduler.condition:
-                self._drain_incomplete = True
-                self._execution_uncertain = True
+                self._mark_drain_failed()
         with self._scheduler.condition:
             cancel_error = self._cancel_error
-            toolkit_drained = self._toolkit_drained
         if cancel_error is not None:
             raise RuntimeError("Code-policy robot cancellation failed") from (
                 cancel_error
             )
         return drained and toolkit_drained
 
-    def resume_calls(self, timeout_s: float | None = None) -> bool:
-        """Resume a drained session."""
+    def resume_calls(self, timeout_s: float | None = None) -> None:
+        """Resume a drained session, raising on failure per ``Toolkit`` contract."""
         with self._scheduler.condition:
+            if self._cancel_error is not None:
+                raise RuntimeError("Robot cancellation failed") from self._cancel_error
             if self._drain_incomplete or self._timeout_draining:
-                return False
+                raise RuntimeError("Robot toolkit drain did not complete cleanly")
         if timeout_s is not None:
             deadline: float | None = time.monotonic() + timeout_s
             if not self._wait_calls_bounded(timeout_s=timeout_s):
-                # Align with post-resume timeout below: sticky _drain_incomplete routes close() to unreaped (unlike cancel_active_and_wait).
+                # Sticky _drain_incomplete routes close() to unreaped.
                 with self._scheduler.condition:
-                    self._toolkit_drained = False
-                    self._drain_incomplete = True
-                    self._execution_uncertain = True
-                return False
+                    self._mark_drain_failed()
+                raise RuntimeError(
+                    "Timed out waiting for active calls to drain before resume"
+                )
         else:
             deadline = None
             self.wait_for_calls()
         with self._scheduler.condition:
-            if (
-                self._drain_incomplete
-                or self._timeout_draining
-                or self._scheduler.closed
-            ):
-                return False
             if self._cancel_error is not None:
                 raise RuntimeError("Robot cancellation failed") from self._cancel_error
+            if self._drain_incomplete or self._timeout_draining:
+                raise RuntimeError("Robot toolkit drain did not complete cleanly")
+            if self._scheduler.closed:
+                raise RuntimeError("Code-policy toolkit is closed")
             was_paused = self._scheduler.paused
             epoch = self._cancel_epoch
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-        try:
-            resumed = _run_bounded(self._toolkit.resume_calls, remaining)
-        except Exception as exc:
-            if (
-                isinstance(exc, RuntimeError)
-                and str(exc) == "Wait for tool cleanup before resuming."
-            ):
-                raise
-            logger.warning(
-                "Underlying toolkit resume_calls() raised during resume",
-                exc_info=True,
-            )
-            with self._scheduler.condition:
-                self._toolkit_drained = False
-                self._drain_incomplete = True
-                self._execution_uncertain = True
-            return False
+        resumed, cause = self._resume_underlying(
+            epoch=epoch,
+            timeout_s=remaining,
+            auto_resume=False,
+            was_paused=was_paused,
+            context="resume",
+        )
         if not resumed:
             with self._scheduler.condition:
-                self._toolkit_drained = False
-                self._drain_incomplete = True
-                self._execution_uncertain = True
-            return False
-        repause = False
-        cancel_error: Exception | None = None
-        with self._scheduler.condition:
-            if (
-                self._drain_incomplete
-                or self._timeout_draining
-                or self._scheduler.closed
-                or self._cancel_epoch != epoch
-            ):
-                repause = True
-            elif self._cancel_error is not None:
-                repause = True
                 cancel_error = self._cancel_error
-            elif was_paused and (self._scheduler.active or self._scheduler.pending):
-                repause = True
-            else:
-                if was_paused:
-                    super().resume_calls()
-                self._toolkit_drained = True
-                return True
-        if repause:
-            repause_timeout = (
-                remaining
-                if remaining is not None and remaining > 0
-                else CLOSE_WAIT_TIMEOUT_S
+            if cause is not None and cause is cancel_error:
+                raise RuntimeError("Robot cancellation failed") from cause
+            if cause is not None:
+                raise RuntimeError("Robot toolkit resume failed") from cause
+            raise RuntimeError(
+                "Robot toolkit resume aborted by concurrent cancellation or close"
             )
-            try:
-                if not _run_bounded(
-                    self._toolkit.cancel_active_and_wait, repause_timeout
-                ):
-                    with self._scheduler.condition:
-                        self._toolkit_drained = False
-                        self._drain_incomplete = True
-                        self._execution_uncertain = True
-            except Exception:
-                with self._scheduler.condition:
-                    self._toolkit_drained = False
-                    self._drain_incomplete = True
-                    self._execution_uncertain = True
-                logger.warning(
-                    "Underlying toolkit cancel_active_and_wait() raised during repause",
-                    exc_info=True,
-                )
-            if cancel_error is not None:
-                raise RuntimeError("Robot cancellation failed") from cancel_error
-        return False
 
     def close(self, timeout_s: float = CLOSE_WAIT_TIMEOUT_S) -> None:
         """Release code resources, leaving robot finalization to the run owner."""
@@ -884,10 +869,11 @@ class CodePolicyTools(Toolkit):
                 self.cancel_active_and_wait(timeout_s=timeout_s)
         finally:
             # The original toolkit remains available to operator verdict/recipe hooks.
+            remaining = max(0.0, deadline - time.monotonic())
             resume_timeout = (
                 min(0.5, max(0.0, timeout_s))
-                if unreaped
-                else max(0.0, deadline - time.monotonic())
+                if (unreaped or remaining <= 0.0)
+                else remaining
             )
             try:
                 _run_bounded(self._toolkit.resume_calls, resume_timeout)

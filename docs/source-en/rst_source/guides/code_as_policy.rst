@@ -4,20 +4,18 @@
 Code as Policy
 ==============
 
-Add ``--policy-mode code`` to enable Code as Policy mode
-so the planner can submit a Python cell that calls multiple robot tools,
-inspects each result, and branches or loops before returning. Each cell runs
-in a sandboxed Python environment (``pydantic-monty``, Python 3.11+) with ``robo`` and a
-transactional ``memo`` dictionary preloaded. Write standard JSON values (without
-``NaN``/``Inf``) to ``memo`` explicitly to carry state across cells; ``memo``
-commits atomically when a cell completes or calls ``robo.finish(...)`` and
-rolls back on errors, timeouts, or cancellation. In contrast, the default ``tools`` mode
-can issue multiple calls in one turn and keeps conversation history, but does
-not provide ``memo`` and cannot branch on one call's result before issuing the
-next. See
-:ref:`code-as-policy-sandbox` for sandbox rules, resource caps, and Python
-environment requirements. For a related code-as-policy
-approach, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
+Add ``--policy-mode code`` to enable Code as Policy mode so the planner can
+submit an isolated sandboxed Python cell that calls multiple robot tools,
+inspects each result, and branches or loops before returning. Each cell runs in
+a built-in sandbox (``pydantic-monty``, Python 3.11+) with ``robo`` (the robot
+tool proxy) and a transactional ``memo`` dictionary preloaded. Local variables
+and functions do not persist across cells; to carry state forward, the planner
+stores standard JSON values in ``memo`` (details in
+:ref:`code-as-policy-sandbox`). In contrast, the default ``tools`` mode can
+issue multiple calls in one turn and keeps conversation history, but does not
+provide ``memo`` and cannot branch on one call's result before issuing the next.
+For a related code-as-policy approach, see the
+`PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
 You can pair ``--policy-mode code`` with ``--context-strategy``:
 
@@ -45,10 +43,9 @@ Code as Policy mode works with any RPent robot or simulator—add ``--policy-mod
 its usual command (on RoboCasa365, see :ref:`code-as-policy-robocasa` for the
 required split-environment setup). The walkthrough below uses LIBERO-PRO as an example.
 
-Check the GPU requirements in :doc:`../get_started/quickstart` and follow
+Ensure the environment runs Python 3.11+ (required by ``--policy-mode code``),
+then check the GPU requirements in :doc:`../get_started/quickstart` and follow
 steps 1 and 2 to install LIBERO-PRO and download assets and checkpoints.
-The environment must run Python 3.11+ because ``--policy-mode code`` requires
-``pydantic-monty``.
 In the same environment, configure :ref:`Codex <planner-codex>` and run
 ``rpent-check-llm --planner codex``.
 
@@ -89,7 +86,8 @@ The ``code_policy/`` directory contains the Python execution records.
       if result.get("terminated"):
           robo.finish(status="success", summary="Task completed.")
 
-Use ``--record-trajectory`` to record model requests, replies, and tool calls.
+Use ``--record-trajectory`` to record model requests, replies, and tool calls
+(see :doc:`flywheel`).
 
 .. _pyrua-sandbox:
 .. _code-as-policy-sandbox:
@@ -97,25 +95,28 @@ Use ``--record-trajectory`` to record model requests, replies, and tool calls.
 Execution Limits and Sandbox Rules
 ----------------------------------
 
-Code as Policy runs each cell in a built-in Python sandbox (``pydantic-monty``,
-installed automatically by the planner/robot setup via ``rpent[planner]`` on
-Python 3.11+) on Linux and macOS. Cells
-have no access to the host filesystem, host environment variables, host network,
-or third-party packages such as NumPy.
+Code as Policy runs each cell in a built-in Python sandbox (``pydantic-monty``)
+on Linux and macOS. It is installed automatically on Python 3.11+ with no
+manual sandbox setup required. Cells have no access to the host filesystem, host
+environment variables, host network, or third-party packages such as NumPy.
+
+.. warning::
+
+   A physical robot can keep moving after Python stops. Use the hardware
+   emergency stop when motion must stop immediately.
 
 .. dropdown:: Sandbox capabilities and resource limits
 
-   - **Preloaded names**: ``robo`` and ``memo``.
-   - **Standard library and syntax**: Standard-library modules available for
-     import include ``math``, ``json``, ``re``, ``statistics``,
-     ``collections``, ``itertools``, ``time``, ``random``, ``functools``,
-     ``datetime``, ``copy``, ``bisect``, and ``pathlib`` (pure path
-     manipulation only; no filesystem I/O). Standard Python
-     constructs (functions, lambdas, classes, sets, comprehensions, f-strings,
-     and ``try/except/finally``) are supported; ``del`` is unsupported (use
-     ``dict.pop(...)`` or slicing instead). Calling ``robo.finish(...)`` ends
-     the cell and task immediately, skipping remaining code including
-     ``except``/``finally`` blocks.
+   - **Preloaded names**: ``robo`` (robot tool proxy) and ``memo`` (persistent JSON dictionary).
+   - **Standard library and syntax**: Available standard-library modules include
+     ``math``, ``json``, ``re``, ``statistics``, ``collections``, ``itertools``,
+     ``time``, ``random``, ``functools``, ``datetime``, ``copy``, ``bisect``,
+     and ``pathlib`` (pure path manipulation only; no filesystem I/O). Standard
+     Python constructs (functions, lambdas, classes, sets, comprehensions,
+     f-strings, and ``try/except/finally``) are supported; ``del`` is
+     unsupported (``dict.pop(...)`` or slicing works instead). Calling
+     ``robo.finish(...)`` ends the cell and task immediately, skipping remaining
+     code including ``except``/``finally`` blocks.
    - **Resource caps**:
 
      - Source size: ``64 KiB``
@@ -243,28 +244,30 @@ skip starting the action model and hide action-model tools (such as
 controls available.
 
 ``--no-am`` works across RPent simulators and real robots—follow each
-backend's guide for environment, perception, operator, and safety setup:
+backend's guide for environment, perception, operator, and safety setup.
 
-- **Simulators**: :doc:`standard LIBERO <../simulators/libero>`, :doc:`RoboDojo <../simulators/robodojo>`,
-  :doc:`RoboCasa365 <../simulators/robocasa>`, :doc:`RoboTwin <../simulators/robotwin>`,
-  :doc:`RoboLab <../simulators/robolab>`, and :doc:`EFE <../simulators/efe>`.
-  On LIBERO, ``--no-am`` supports standard LIBERO only (pass
-  ``--libero-type standard`` or omit ``--libero-type`` with a standard suite;
-  ``pro`` and ``plus`` raise an error). On RoboCasa365, a split-environment
-  setup is required for ``--policy-mode code``, including ``--no-am``
-  (see :ref:`code-as-policy-robocasa`).
-- **Real robots**: :doc:`Franka <../real_world_robots/franka>`,
-  :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
-  :doc:`YAM <../real_world_robots/yam>` all support task 0 for verifying direct
-  control. Franka task 1 and Dual Franka task 1 reject ``--no-am`` at startup;
-  Dual Franka task 2 remains available without an action model because its task
-  instructions allow direct control; YAM tasks 1–2 start without raising an
-  error under ``--no-am`` but depend on an action model to complete in practice.
+.. dropdown:: Supported simulators and real robots for ``--no-am``
 
-.. warning::
+   - **Simulators**: :doc:`standard LIBERO <../simulators/libero>`,
+     :doc:`RoboDojo <../simulators/robodojo>`,
+     :doc:`RoboCasa365 <../simulators/robocasa>`,
+     :doc:`RoboTwin <../simulators/robotwin>`,
+     :doc:`RoboLab <../simulators/robolab>`, and :doc:`EFE <../simulators/efe>`.
+     On LIBERO, ``--no-am`` supports standard LIBERO only (pass
+     ``--libero-type standard`` or omit ``--libero-type`` with a standard suite;
+     ``pro`` and ``plus`` raise an error). On RoboCasa365, a split-environment
+     CLI setup is required for ``--policy-mode code``, including ``--no-am``
+     (see :ref:`code-as-policy-robocasa`).
+   - **Real robots**:
 
-   A physical robot can keep moving after Python stops. Use the hardware
-   emergency stop when motion must stop immediately.
+     - *Supported for task 0*: :doc:`Franka <../real_world_robots/franka>`,
+       :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
+       :doc:`YAM <../real_world_robots/yam>` all allow direct-control
+       verification on task 0.
+     - *Higher tasks*: Franka task 1 and Dual Franka task 1 reject ``--no-am``
+       at startup; Dual Franka task 2 allows direct control without an action
+       model; YAM tasks 1–2 start without error under ``--no-am`` but depend on
+       an action model to complete in practice.
 
 The walkthrough below uses standard LIBERO as an example. If you already
 installed ``robot-libero`` for LIBERO-PRO above, reuse that environment. For a
@@ -291,60 +294,68 @@ The planner calls ``view_env_state`` when it needs an image after a move.
 RoboCasa365: Split-Environment Setup (Python 3.10 vs. 3.11+)
 ------------------------------------------------------------
 
-Only ``robot-robocasa`` users need this setup. ``robot-robocasa`` pins Python
-3.10 (``>=3.10,<3.11``), while ``--policy-mode code`` requires Python 3.11+ for
-``pydantic-monty``. A single virtualenv created with
-``./rpent-install.sh install robot-robocasa`` therefore cannot run
-``--policy-mode code`` directly (including ``--no-am``).
+Only ``robot-robocasa`` users need this setup. Because ``robot-robocasa`` pins
+Python 3.10 (``>=3.10,<3.11``) while ``--policy-mode code`` requires Python
+3.11+, a single ``./rpent-install.sh install robot-robocasa`` environment
+cannot run ``--policy-mode code`` directly (including ``--no-am``).
 
-First follow :doc:`../simulators/robocasa` to create ``.venv-robocasa``, set
-``ROBOCASA_ASSETS_PATH``, and download the RLDX checkpoint. Then start the
-RoboCasa servers in the Python 3.10 environment and connect a Python 3.11+
-RPent client via ``--env-endpoint`` (and ``--am-endpoint`` unless using
-``--no-am``). Choose any free ports for ``ENV_PORT`` and ``VLA_PORT``; the same
-port numbers must match between the server and client commands.
+.. dropdown:: Step-by-step split-environment commands (3 terminals)
 
-1. In **terminal 1**, activate the Python 3.10 RoboCasa environment (with
-   ``ROBOCASA_ASSETS_PATH`` set) and start the environment server (stays in the
-   foreground):
+   First follow :doc:`../simulators/robocasa` to create ``.venv-robocasa``, set
+   ``ROBOCASA_ASSETS_PATH``, and download the RLDX checkpoint. Then create a
+   Python 3.11+ planner client environment from the RPent repository root and
+   configure your planner (for example, :ref:`Codex <planner-codex>` with
+   ``rpent-check-llm --planner codex``):
 
    .. code-block:: bash
 
-      source .venv-robocasa/bin/activate
-      python -m components.sim.robocasa.env_server \
-        --task-name OpenDrawer --split target --seed 0 \
-        --cuda-device 0 \
-        --transport http --host 127.0.0.1 --port ENV_PORT
+      uv venv --python 3.11 .venv-client
+      uv pip install --python .venv-client/bin/python -e ".[planner]"
 
-2. In **terminal 2**, activate the same Python 3.10 environment and start the
-   RLDX server (stays in the foreground; skip this step if running with
-   ``--no-am``):
+   Choose any free ports for ``ENV_PORT`` and ``VLA_PORT``; the same port
+   numbers must match between the server and client commands.
 
-   .. code-block:: bash
+   1. In **terminal 1**, activate the Python 3.10 RoboCasa environment (with
+      ``ROBOCASA_ASSETS_PATH`` set) and start the environment server (stays in
+      the foreground):
 
-      source .venv-robocasa/bin/activate
-      python -m components.models.rldx.server \
-        --model-path /path/to/rldx-1-ft-rc365 \
-        --cuda-device 0 \
-        --transport http --host 127.0.0.1 --port VLA_PORT
+      .. code-block:: bash
 
-3. Wait until each running server prints ``RPC server listening on ...``. Then,
-   in **terminal 3**, from the RPent repository root, use a Python 3.11+ RPent
-   planner environment (for example,
-   ``uv venv --python 3.11 .venv-client && uv pip install --python .venv-client/bin/python -e ".[planner]"``)
-   to connect with matching ``--task-name``, ``--split``, and ``--seed``:
+         source .venv-robocasa/bin/activate
+         python -m components.sim.robocasa.env_server \
+           --task-name OpenDrawer --split target --seed 0 \
+           --cuda-device 0 \
+           --transport http --host 127.0.0.1 --port ENV_PORT
 
-   .. code-block:: bash
+   2. In **terminal 2**, activate the same Python 3.10 environment and start
+      the RLDX server (stays in the foreground; skip this step if running with
+      ``--no-am``). Replace ``/path/to/rldx-1-ft-rc365`` with the local path to
+      the RLDX checkpoint downloaded in :doc:`../simulators/robocasa`:
 
-      source .venv-client/bin/activate
-      rpent --robot robocasa \
-        --task-name OpenDrawer --split target --seed 0 \
-        --env-endpoint http://127.0.0.1:ENV_PORT \
-        --am-endpoint http://127.0.0.1:VLA_PORT \
-        --planner codex --policy-mode code
+      .. code-block:: bash
 
-   Omit ``--am-endpoint`` and add ``--no-am`` to run without the RLDX action
-   model.
+         source .venv-robocasa/bin/activate
+         python -m components.models.rldx.server \
+           --model-path /path/to/rldx-1-ft-rc365 \
+           --cuda-device 0 \
+           --transport http --host 127.0.0.1 --port VLA_PORT
+
+   3. Wait until each running server prints ``RPC server listening on ...``.
+      Then, in **terminal 3**, from the RPent repository root, activate
+      ``.venv-client`` and connect with matching ``--task-name``, ``--split``,
+      and ``--seed``:
+
+      .. code-block:: bash
+
+         source .venv-client/bin/activate
+         rpent --robot robocasa \
+           --task-name OpenDrawer --split target --seed 0 \
+           --env-endpoint http://127.0.0.1:ENV_PORT \
+           --am-endpoint http://127.0.0.1:VLA_PORT \
+           --planner codex --policy-mode code
+
+      Omit ``--am-endpoint`` and add ``--no-am`` to run without the RLDX action
+      model.
 
 .. _pyrua-troubleshooting:
 .. _code-as-policy-troubleshooting:
@@ -381,9 +392,9 @@ Troubleshoot a Run
   consecutive plain-text replies without a tool call end with
   ``no_code_budget``.
 
-Uncaught exceptions, timeouts, or cancellation roll back that cell's ``memo``
-updates, while completed robot actions remain in effect; check the robot state
-before continuing.
+Completed robot actions never roll back—check the robot state before
+continuing. Only that cell's ``memo`` updates are rolled back on uncaught
+exceptions, exhausting ``--code-max-calls``, timeouts, or cancellation.
 
 LIBERO-PRO Evaluation
 ---------------------

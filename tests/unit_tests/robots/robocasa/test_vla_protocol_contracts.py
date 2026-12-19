@@ -746,3 +746,5 @@ def test_env_server_reassemble_env_action_coerces_and_preserves_inputs(
             dtype=np.float64,
         ),
     )
+    with pytest.raises(ValueError, match="Invalid raw_action keys"):
+        facade.reassemble_env_action({"robot0_right": [0.0]})

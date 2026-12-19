@@ -19,6 +19,7 @@ import inspect
 import os
 import re
 import sys
+from collections.abc import Mapping
 
 import numpy as np
 
@@ -28,6 +29,16 @@ from rpent.utils.logging import get_logger
 from rpent.utils.rpc.main_thread_serve import MainThreadServeMixin
 
 logger = get_logger("robocasa_env_server")
+
+_RAW_ACTION_KEYS = frozenset(
+    {
+        "action.end_effector_position",
+        "action.end_effector_rotation",
+        "action.gripper_close",
+        "action.base_motion",
+        "action.control_mode",
+    }
+)
 
 
 DEFAULT_CAMS = [
@@ -304,6 +315,18 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         from robosuite.controllers.composite.composite_controller import (
             HybridMobileBase,
         )
+
+        if not isinstance(raw_action, Mapping):
+            raise ValueError(
+                f"raw_action must be a mapping with keys {sorted(_RAW_ACTION_KEYS)}"
+            )
+        keys = frozenset(raw_action.keys())
+        if keys != _RAW_ACTION_KEYS:
+            missing = sorted(_RAW_ACTION_KEYS - keys)
+            unexpected = sorted(keys - _RAW_ACTION_KEYS)
+            raise ValueError(
+                f"Invalid raw_action keys (missing={missing}, unexpected={unexpected})"
+            )
 
         normalized = {
             key: np.asarray(value, np.float64).reshape(-1)

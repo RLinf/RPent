@@ -548,10 +548,10 @@ def test_cancel_racing_with_resume_calls_false_reports_cancelled(
     try:
         cancellation_clean = PlannerCancellation()
 
-        def _cancelling_false_resume(timeout_s: float | None = None) -> bool:
+        def _cancelling_false_resume(timeout_s: float | None = None) -> None:
             del timeout_s
             cancellation_clean.cancel()
-            return False
+            raise RuntimeError("cancelled during resume")
 
         tools_clean.resume_calls = _cancelling_false_resume  # type: ignore[method-assign]
         res_clean = StatelessPlanner(ScriptedBackend([])).solve(
@@ -582,12 +582,14 @@ def test_cancel_racing_with_resume_calls_false_reports_cancelled(
     )
     orig_policy_resume = tools_dirty.resume_calls
 
-    def _dirty_resume_then_cancel(timeout_s: float | None = None) -> bool:
+    def _dirty_resume_then_cancel(timeout_s: float | None = None) -> None:
         # Commit drain_incomplete/execution_uncertain before triggering cancel so
         # the test deterministically exercises the post-resume branch order.
-        resumed = orig_policy_resume(timeout_s=timeout_s)
-        cancellation_dirty.cancel()
-        return resumed
+        try:
+            orig_policy_resume(timeout_s=timeout_s)
+        except Exception:
+            cancellation_dirty.cancel()
+            raise
 
     tools_dirty.resume_calls = _dirty_resume_then_cancel  # type: ignore[method-assign]
     try:

@@ -195,7 +195,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         choices=POLICY_MODES,
         default="tools",
         help="Policy execution: 'tools' (direct tool calls) or 'code' "
-        "(sandboxed one-shot Python cells with memo state; requires Python 3.11+).",
+        "(isolated sandboxed Python cells with memo state; requires Python 3.11+).",
     )
     ap.add_argument(
         "--no-am",

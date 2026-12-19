@@ -205,7 +205,7 @@ def test_memo_rolls_back_on_timeout_and_cancel(
         assert result_holder["res"].data["memo"] == {"kept": 123}
         assert provider.memo == {"kept": 123}
 
-        assert provider.resume_calls(timeout_s=2.0) is True
+        provider.resume_calls(timeout_s=2.0)
         resumed = provider.execute_tool("python", {"code": "print(memo['kept'])"})
         assert resumed.data["exception"] is None
         assert resumed.data["stdout"] == "123\n"

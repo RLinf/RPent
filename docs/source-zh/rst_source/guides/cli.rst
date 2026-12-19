@@ -39,7 +39,7 @@
      - 搭配 ``--policy-mode code`` 使用的上下文构建策略：``default``\ （由规划器自行维护对话历史）或 ``reconstructed_history``\ （每轮执行一个 Python 代码单元，由 RPent 按结构化历史重建提示词；仅支持 ``api`` 与 ``codex``）。详见 :ref:`code-as-policy-stateless`\ 。
    * - ``--policy-mode``
      - ``tools``
-     - 可选 ``tools``\ （直接调用工具）或 ``code``\ （沙箱化一次性 Python 代码单元，内置事务性 ``memo`` 状态；需 Python 3.11+，可搭配 ``--context-strategy`` 使用）。``code`` 不支持与 ``--explore`` 或 ``--planner flash`` 同用。支持的规划器与执行限制见 :doc:`code_as_policy`\ 。
+     - 可选 ``tools``\ （直接调用工具）或 ``code``\ （独立沙箱化的 Python 代码单元，内置事务性 ``memo`` 状态；需 Python 3.11+，可搭配 ``--context-strategy`` 使用）。``code`` 不支持与 ``--explore`` 或 ``--planner flash`` 同用。支持的规划器与执行限制见 :doc:`code_as_policy`\ 。
    * - ``--no-am``
      - ``false``
      - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`code_as_policy`\ 。
@@ -238,7 +238,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
    * - ``transcript_*.json``
      - 规划器对话、工具调用及结束信息。
    * - ``code_policy/``
-     - Code as Policy 模式保存的代码（``cell_*.py``）、执行结果（``cell_*.json``）与调用日志（``calls.jsonl``）（``--policy-mode code``）。详见 :ref:`code-as-policy-run-records`。
+     - Code as Policy 模式（``--policy-mode code``）保存的代码（``cell_*.py``）、执行结果（``cell_*.json``）与调用日志（``calls.jsonl``）。详见 :ref:`code-as-policy-run-records`。
    * - ``trajectories/<task_id>/``
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
    * - ``episode.mp4``

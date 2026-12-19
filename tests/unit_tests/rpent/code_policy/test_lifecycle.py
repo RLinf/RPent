@@ -611,7 +611,8 @@ def test_close_unreaped_and_close_error_still_restore_underlying_toolkit(
         assert provider_unreaped.cancel_active_and_wait(timeout_s=1.0) is True
         provider_unreaped.mark_drain_incomplete()
         assert provider_unreaped.drain_incomplete is True
-        assert provider_unreaped.resume_calls(timeout_s=0.1) is False
+        with pytest.raises(RuntimeError):
+            provider_unreaped.resume_calls(timeout_s=0.1)
         assert unreaped_resume_timeouts == []
 
         def _fail_cancel(*_args, **_kwargs):
@@ -740,7 +741,8 @@ def test_resume_ordering_and_repause_on_cancel_epoch_change(tmp_path, monkeypatc
             return Toolkit.resume_calls(robot)
 
         robot.resume_calls = _epoch_bumping_resume
-        assert provider.resume_calls(timeout_s=1.0) is False
+        with pytest.raises(RuntimeError):
+            provider.resume_calls(timeout_s=1.0)
         assert lock_free.is_set()
         assert len(repause_timeouts) == 1
         assert provider._scheduler.paused
@@ -761,10 +763,8 @@ def test_cancel_active_and_wait_redrains_toolkit_after_timeout(
             fut = pool.submit(robot.execute_tool, "block", {})
             assert robot.entered.wait(timeout=2.0)
             assert provider.cancel_active_and_wait(timeout_s=0.05) is False
-            assert provider._toolkit_drained is False
             robot.release.set()
             assert provider.cancel_active_and_wait(timeout_s=1.0) is True
-            assert provider._toolkit_drained is True
             fut.result(timeout=2.0)
     finally:
         robot.release.set()
@@ -795,7 +795,7 @@ def test_stale_handle_on_cell_timeout_does_not_cancel_robot(
         active_handle = CellCancelHandle()
         with provider._scheduler.condition:
             provider._active_handle = active_handle
-            provider._in_flight_robot_call = True
+            provider._in_flight_epoch = 1
         provider._on_cell_timeout(stale_handle)
         assert robot.cancel_count == 0
         assert not robot._scheduler.paused
@@ -896,7 +896,6 @@ def test_resume_calls_when_unpaused_repauses_on_epoch_change_and_ignores_active_
     provider1 = CodePolicyTools(robot1, output_dir=tmp_path / "p1")
     try:
         assert provider1._scheduler.paused is False
-        provider1._toolkit_drained = False
         orig_cancel = robot1.cancel_active_and_wait
         repause_calls = 0
 
@@ -915,7 +914,8 @@ def test_resume_calls_when_unpaused_repauses_on_epoch_change_and_ignores_active_
             return Toolkit.resume_calls(robot1)
 
         robot1.resume_calls = _bump_epoch_resume
-        assert provider1.resume_calls(timeout_s=1.0) is False
+        with pytest.raises(RuntimeError):
+            provider1.resume_calls(timeout_s=1.0)
         assert repause_calls == 1
         assert robot1._scheduler.paused is True
     finally:
@@ -928,7 +928,6 @@ def test_resume_calls_when_unpaused_repauses_on_epoch_change_and_ignores_active_
     sentinel = object()
     try:
         assert provider2._scheduler.paused is False
-        provider2._toolkit_drained = False
         orig_cancel2 = robot2.cancel_active_and_wait
         cancel2_calls = 0
 
@@ -948,9 +947,8 @@ def test_resume_calls_when_unpaused_repauses_on_epoch_change_and_ignores_active_
 
         robot2.resume_calls = _add_active_resume
         try:
-            assert provider2.resume_calls(timeout_s=1.0) is True
+            provider2.resume_calls(timeout_s=1.0)
             assert cancel2_calls == 0
-            assert provider2._toolkit_drained is True
         finally:
             with provider2._scheduler.condition:
                 provider2._scheduler.active.discard(sentinel)  # type: ignore[arg-type]
@@ -979,8 +977,8 @@ def test_resume_and_auto_resume_timeouts_mark_drain_incomplete_and_uncertain(
     provider1 = CodePolicyTools(robot1, output_dir=tmp_path / "r1")
     try:
         assert provider1.cancel_active_and_wait(timeout_s=1.0) is True
-        assert provider1.resume_calls(timeout_s=0.05) is False
-        assert provider1._toolkit_drained is False
+        with pytest.raises(RuntimeError):
+            provider1.resume_calls(timeout_s=0.05)
         assert provider1.drain_incomplete is True
         assert provider1.execution_uncertain is True
     finally:
@@ -1013,7 +1011,6 @@ def test_resume_and_auto_resume_timeouts_mark_drain_incomplete_and_uncertain(
             res = fut.result(timeout=3.0)
         assert res["timed_out"] is True
         assert resume_entered2.is_set()
-        assert provider2._toolkit_drained is False
         assert provider2.drain_incomplete is True
         assert provider2.execution_uncertain is True
     finally:
@@ -1058,7 +1055,8 @@ def test_resume_calls_wait_timeout_marks_incomplete_and_uncertain(
         with provider._scheduler.condition:
             provider._scheduler.active.add(sentinel)
         try:
-            assert provider.resume_calls(timeout_s=0.05) is False
+            with pytest.raises(RuntimeError):
+                provider.resume_calls(timeout_s=0.05)
             assert provider.drain_incomplete is True
             assert provider.execution_uncertain is True
         finally:
@@ -1132,7 +1130,6 @@ def test_auto_resume_exception_marks_incomplete_and_writes_cell_artifact(
                 robot.release.set()
             res = fut.result(timeout=3.0)
         assert res["timed_out"] is True
-        assert provider._toolkit_drained is False
         assert provider.drain_incomplete is True
         assert provider.execution_uncertain is True
         artifact_path = tmp_path / "auto_exc" / "code_policy" / "cell_000001.json"
@@ -1158,13 +1155,30 @@ def test_resume_calls_exception_marks_incomplete_and_returns_false(
     provider = CodePolicyTools(robot, output_dir=tmp_path / "res_exc")
     try:
         assert provider.cancel_active_and_wait(timeout_s=1.0) is True
-        assert provider.resume_calls(timeout_s=1.0) is False
-        assert provider._toolkit_drained is False
+        with pytest.raises(RuntimeError, match="Robot toolkit resume failed"):
+            provider.resume_calls(timeout_s=1.0)
         assert provider.drain_incomplete is True
         assert provider.execution_uncertain is True
     finally:
         provider.close(timeout_s=0.3)
         robot.close()
+
+    # AM F1: _cancel_error takes precedence over _drain_incomplete in resume_calls().
+    robot_ce = _BlockingToolkit(tmp_path / "robot_cancel_err")
+    provider_ce = CodePolicyTools(robot_ce, output_dir=tmp_path / "cancel_err")
+    try:
+        cause = RuntimeError("underlying cancel exploded")
+        with provider_ce._scheduler.condition:
+            provider_ce._cancel_error = cause
+            provider_ce._drain_incomplete = True
+        with pytest.raises(RuntimeError, match="Robot cancellation failed") as exc_info:
+            provider_ce.resume_calls(timeout_s=1.0)
+        assert exc_info.value.__cause__ is cause
+    finally:
+        with provider_ce._scheduler.condition:
+            provider_ce._cancel_error = None
+        provider_ce.close(timeout_s=0.3)
+        robot_ce.close()
 
 
 def test_cancel_drain_failure_and_operator_tool_mark_execution_uncertain(

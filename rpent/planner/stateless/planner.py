@@ -899,7 +899,7 @@ class StatelessPlanner(Planner):
                         )
                         break
                     try:
-                        resumed = await asyncio.to_thread(
+                        await asyncio.to_thread(
                             policy_tools.resume_calls, CLOSE_WAIT_TIMEOUT_S
                         )
                     except Exception as exc:
@@ -915,13 +915,6 @@ class StatelessPlanner(Planner):
                         break
                     if state.stop_event.is_set() or cancellation.requested:
                         self._halt(state, "cancelled", detail="cancelled")
-                        break
-                    if not resumed:
-                        self._halt(
-                            state,
-                            "execution_state_unknown",
-                            detail="robot toolkit failed to drain or resume",
-                        )
                         break
 
                     snapshot = await self._collect_observation(state, policy_tools)
