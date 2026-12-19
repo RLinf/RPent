@@ -5,7 +5,7 @@
 
 三个参数分别设置对应服务的 endpoint：LIBERO 环境用 ``--env-endpoint``，所选动作模型用 ``--am-endpoint``，SAM3 用 ``--sam3-endpoint``。每个都取 ``[protocol://]HOST:PORT``，省略 protocol 时默认 HTTP，也可用 ``socket://`` 改走 socket RPC。
 
-Dashboard Session 不支持 ``--env-endpoint``，因为每个 TaskRun 都需要使用新的环境服务；Dashboard 模式仍可使用 ``--am-endpoint`` 和 ``--sam3-endpoint``。
+在 Dashboard 模式下，``--env-endpoint`` 遵循 :doc:`dashboard` 中的三种情形：标准本地仿真环境的 Dashboard 拒绝该参数，外部环境 Dashboard（如 YAM）必须传入，交互式真机 Dashboard（如 Dual Franka）也接受该参数。``--am-endpoint`` 和 ``--sam3-endpoint`` 在 Dashboard 模式下仍可使用。
 
 .. _remote-libero-environment:
 
@@ -175,9 +175,9 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 用 Code as Policy 模式连接远程服务
 ----------------------------------
 
-Code as Policy 模式在 RPent 主机上执行 Python 代码。先在这台主机上配置 :ref:`Code as Policy 沙箱 <code-as-policy-sandbox>`\ ，再给 :ref:`remote-connect-rpent` 中的客户端命令或上文的 Dashboard 启动命令加上 ``--policy-mode code``\ （使用 ``api`` 或 ``codex`` 规划器时还可同时追加 ``--context-strategy reconstructed_history``\ ，详见 :ref:`code-as-policy-stateless`\ ）。
+Code as Policy 模式在 RPent 主机内置的 ``pydantic-monty`` 沙箱中执行独立的 Python 代码单元（详见 :ref:`code-as-policy-sandbox`\ ）。给 :ref:`remote-connect-rpent` 中的客户端命令或上文的 Dashboard 启动命令加上 ``--policy-mode code``\ （使用 ``api`` 或 ``codex`` 规划器时还可同时追加 ``--context-strategy reconstructed_history``\ ，详见 :ref:`code-as-policy-stateless`\ ）。
 
-使用 Dashboard 时，Code as Policy 模式仍使用本地环境服务（仅 ``--am-endpoint`` 和 ``--sam3-endpoint`` 可指向远程）；需要连接远程 ``--env-endpoint`` 时请使用 CLI。
+在 Dashboard 模式下使用 Code as Policy 时，``--env-endpoint`` 遵循 :doc:`dashboard` 中的规则。标准本地仿真机器人如需连接远程 ``--env-endpoint``\ ，请使用 CLI。
 
 要跳过动作模型：
 

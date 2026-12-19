@@ -19,6 +19,7 @@ import inspect
 import os
 import re
 import sys
+from collections.abc import Mapping
 
 import numpy as np
 
@@ -28,6 +29,16 @@ from rpent.utils.logging import get_logger
 from rpent.utils.rpc.main_thread_serve import MainThreadServeMixin
 
 logger = get_logger("robocasa_env_server")
+
+_RAW_ACTION_KEYS = frozenset(
+    {
+        "action.end_effector_position",
+        "action.end_effector_rotation",
+        "action.gripper_close",
+        "action.base_motion",
+        "action.control_mode",
+    }
+)
 
 
 DEFAULT_CAMS = [
@@ -293,11 +304,36 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             pass
         return False, None
 
-    def reassemble_env_action(self, unmap_result):
-        """Reassemble the unmap result into a flat action using the env's robots."""
+    def reassemble_env_action(self, raw_action):
+        """Convert a 5-key raw action dict into a native robosuite action array.
+
+        Validates ``raw_action`` keys against ``_RAW_ACTION_KEYS``, maps them via
+        ``PandaOmronKeyConverter.unmap_action`` (binarizing ``gripper_close`` and
+        ``control_mode``: ``[0, 1]`` -> ``-1`` if ``< 0.5`` else ``+1``), and packs
+        each part according to the composite controller's split indices.
+        """
+        from robocasa.wrappers.gym_wrapper import PandaOmronKeyConverter
         from robosuite.controllers.composite.composite_controller import (
             HybridMobileBase,
         )
+
+        if not isinstance(raw_action, Mapping):
+            raise ValueError(
+                f"raw_action must be a mapping with keys {sorted(_RAW_ACTION_KEYS)}"
+            )
+        keys = frozenset(raw_action.keys())
+        if keys != _RAW_ACTION_KEYS:
+            missing = sorted(_RAW_ACTION_KEYS - keys)
+            unexpected = sorted(keys - _RAW_ACTION_KEYS)
+            raise ValueError(
+                f"Invalid raw_action keys (missing={missing}, unexpected={unexpected})"
+            )
+
+        normalized = {
+            key: np.asarray(value, np.float64).reshape(-1)
+            for key, value in raw_action.items()
+        }
+        unmap_result = dict(PandaOmronKeyConverter.unmap_action(normalized))
 
         env_action = []
         for robot in self.env.robots:
@@ -445,6 +481,7 @@ def main():
     p.add_argument("--split", default="target")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
+    os.environ.setdefault("MUJOCO_GL", "egl")
 
     if args.cuda_device is not None:
         # Deliberately do NOT set CUDA_VISIBLE_DEVICES. robosuite (imported

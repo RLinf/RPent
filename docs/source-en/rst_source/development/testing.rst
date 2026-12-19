@@ -3,7 +3,7 @@ Testing and CI
 
 RPent separates verification into offline CPU unit tests, repository layout checks,
 and declarative GPU end-to-end suites. Offline unit tests and layout checks
-run on Linux without a GPU; GPU end-to-end suites require a dedicated NVIDIA
+run on Linux and macOS without a GPU; GPU end-to-end suites require a dedicated NVIDIA
 GPU host with EGL and target assets.
 
 Run Tests Locally
@@ -12,10 +12,10 @@ Run Tests Locally
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Set up the :ref:`Code as Policy sandbox <code-as-policy-sandbox>` before running the full
-offline suite; Code as Policy unit tests require Linux with ``nono`` and fail if
-``nono`` is missing. Single-robot offline subsets (such as
-``tests/unit_tests/robots/<name>``) run without ``nono``.
+The offline suite (including Code as Policy tests, which use the built-in
+``pydantic-monty`` sandbox across Python 3.10–3.12) runs
+natively on Linux and macOS (CI runs on Linux). You can also run single-robot
+offline subsets (such as ``tests/unit_tests/robots/<name>``) standalone.
 
 Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 
@@ -54,13 +54,13 @@ To debug a single suite or case inside an existing virtual environment, install
 the target robot together with ``infra-dev`` (for example,
 ``./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev``).
 Then set the GPU and EGL variables (plus ``RPENT_SHARED_ROOT`` if assets live
-outside ``/mnt/public/rpent_shared``) and filter with ``pytest -k`` (such as
+outside ``/mnt/public/rpent_shared``) and filter with ``.venv-libero-dev/bin/python -m pytest -k`` (such as
 ``pi05`` or ``rldx``):
 
 .. code-block:: bash
 
    CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
-     RPENT_E2E_SUITE=<target> pytest tests/e2e_tests/test_suites.py -v -k <expression>
+     RPENT_E2E_SUITE=<target> .venv-libero-dev/bin/python -m pytest tests/e2e_tests/test_suites.py -v -k <expression>
 
 Tests Required for a New Robot or Model
 ---------------------------------------

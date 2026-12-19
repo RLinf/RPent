@@ -52,7 +52,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
      --record-trajectory \
      --output-dir /path/to/run
 
-下面的 Codex 示例采用 :doc:`code_as_policy`。请先在 Linux 主机上完成\ :ref:`沙箱配置 <code-as-policy-sandbox>`，再运行以下命令：
+下面的 Codex 示例采用 :doc:`code_as_policy`\ （执行约束见 :ref:`code-as-policy-sandbox`\ ）：
 
 .. code-block:: bash
 
@@ -173,7 +173,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
    2. 若仍超过阈值，从旧到新替换这 6 轮中的工具结果，保留当前监督目标之前最近一轮历史的完整内容。
    3. 若仍超过阈值，从最早的历史轮次开始整轮删除，至少保留最近一轮历史。
 
-   Code as Policy 模式下，Python 变量、函数和导入的模块可跨轮次使用。第 3 步可能删掉后续代码依赖的定义或导入语句。``samples.jsonl`` 中 ``metadata.dropped_turns`` 为 ``true`` 的样本表示压缩时删除过整轮历史。
+   Code as Policy 模式下，每个代码单元独立执行，局部变量与函数不会跨单元保留，后续代码单元需依赖 ``memo`` 与对话历史中的前序轮次；因此第 3 步可能删掉后续代码参考的早期上下文。``samples.jsonl`` 中 ``metadata.dropped_turns`` 为 ``true`` 表示压缩时删除过整轮历史。
 
    系统提示词和任务指令始终保留。即使压缩后估算的输入长度仍超过窗口，样本也会导出。训练前，请用目标模型的分词器和图像处理器检查完整样本的长度。
 

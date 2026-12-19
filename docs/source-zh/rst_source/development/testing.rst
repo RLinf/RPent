@@ -1,7 +1,7 @@
 测试与 CI
 =========
 
-RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明式 GPU 端到端套件三层。离线单元测试与布局检查可在 Linux 上无 GPU 运行；GPU 端到端套件需要具备独立 NVIDIA GPU、EGL 及对应资产的主机。
+RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明式 GPU 端到端套件三层。离线单元测试与布局检查可在 Linux 与 macOS 上无 GPU 运行；GPU 端到端套件需要具备独立 NVIDIA GPU、EGL 及对应资产的主机。
 
 本地运行测试
 ------------
@@ -9,7 +9,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 本地运行离线测试
 ~~~~~~~~~~~~~~~~
 
-运行全部离线测试前，先配置 :ref:`Code as Policy 沙箱 <code-as-policy-sandbox>`\ ；Code as Policy 模式相关单元测试需要 Linux 与 ``nono``\ ，缺少 ``nono`` 时会失败。仅运行单机器人离线测试子集（如 ``tests/unit_tests/robots/<name>``\ ）无需安装 ``nono``\ 。
+离线测试均可在 Linux 与 macOS 上直接运行（CI 在 Linux 上执行）。其中，Code as Policy 单元测试使用内置的 ``pydantic-monty`` 沙箱，覆盖 Python 3.10–3.12。若只需验证单个机器人，也可单独运行对应子集（如 ``tests/unit_tests/robots/<name>``\ ）。
 
 安装 ``infra-unit_cpu``\ （包含模型服务单元测试所需的 CPU 版 PyTorch），再运行 pytest：
 
@@ -44,12 +44,12 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 套件失败时，可在 ``/path/to/new-output-dir`` 下查看各套件的 JUnit XML 报告、每个用例目录内的 ``env_server.log`` / 模型服务日志，以及 ``*-daemon-cleanup.txt`` 进程清理记录。
 
-若需直接调试单个套件或用例，可先在同一个虚拟环境中同时安装目标机器人与 ``infra-dev``\ （例如 ``./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev``）。随后设置 GPU 与 EGL 环境变量（资源不在默认 ``/mnt/public/rpent_shared`` 时另设 ``RPENT_SHARED_ROOT``），并通过 ``pytest -k`` 过滤表达式（如 ``pi05``、``rldx``）运行：
+若需直接调试单个套件或用例，可先在同一个虚拟环境中同时安装目标机器人与 ``infra-dev``\ （例如 ``./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev``）。随后设置 GPU 与 EGL 环境变量（资源不在默认 ``/mnt/public/rpent_shared`` 时另设 ``RPENT_SHARED_ROOT``），并通过 ``.venv-libero-dev/bin/python -m pytest -k`` 过滤表达式（如 ``pi05``、``rldx``）运行：
 
 .. code-block:: bash
 
    CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
-     RPENT_E2E_SUITE=<target> pytest tests/e2e_tests/test_suites.py -v -k <expression>
+     RPENT_E2E_SUITE=<target> .venv-libero-dev/bin/python -m pytest tests/e2e_tests/test_suites.py -v -k <expression>
 
 新增机器人或模型所需测试
 ------------------------

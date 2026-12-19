@@ -46,17 +46,17 @@ Input format (`{FULL_FEEDBACK_LAYOUT}`) and feedback policy (`{FEEDBACK_POLICY}`
 - `TASK`: the task instruction.
 - Prior cells and their complete structured `robo.*` ACT receipts (`act` and
   stripped `result` payloads), in execution order, along with `cell_id`,
-  `act_range`, `elapsed_s`, `stop_reason`, `namespace_reset`, and `error`.
-- `CURRENT_CONTEXT`: the latest environment observation, current
-  `namespace_epoch`, execution `limits`, remaining `budget` (including
+  `act_range`, `elapsed_s`, `stop_reason`, and `error`.
+- `CURRENT_CONTEXT`: the latest environment observation, current `memo`
+  state, execution `limits`, remaining `budget` (including
   `task_cells_remaining`), and attached current camera images when images are
   enabled.
 
 Under `{FEEDBACK_POLICY}`, raw process logs (`stdout` / `stderr`) are NOT
-included in the history. Do NOT rely on `print(...)` to carry state or values
-across turns. Persist intermediate Python state in variables inside the
-persistent Python namespace (while `namespace_epoch` is unchanged), and rely on
-structured `robo.*` calls and their returned receipts for execution feedback.
+included in the history. Do NOT rely on `print(...)` or local variables to
+carry state or values across turns. Store intermediate structured values in
+`memo` (up to 64 KiB serialized, JSON-serializable), and rely on structured
+`robo.*` calls and their returned receipts for execution feedback.
 """.strip()
 
 BUDGET_SCOPE_NOTE = (
@@ -117,11 +117,9 @@ def _format_cell_event(
         "cell_id": f"cell_{record.cell_id:06d}",
         "cell": record.cell_id,
         "turn": record.turn,
-        "epoch": record.epoch,
         "code": record.code,
         "error": record.error,
         "finished": record.finished,
-        "namespace_reset": record.namespace_reset,
         "stop_reason": record.stop_reason,
         "primitive_call_count": len(record.calls),
         "elapsed_s": round(float(record.elapsed_s), 4),
@@ -216,7 +214,7 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
 
         current_context: dict[str, Any] = {
             "turn": ctx.turn,
-            "namespace_epoch": ctx.namespace_epoch,
+            "memo": sanitize_json_value(ctx.memo),
             "limits": limits_dict,
             "budget": {
                 "task_cells_limit": max_cells,

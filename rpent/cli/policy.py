@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import math
 from argparse import Namespace
 from collections.abc import Iterator
@@ -25,7 +26,6 @@ from pathlib import Path
 from typing import Any
 
 from rpent.code_policy import POLICY_MODES as POLICY_MODES
-from rpent.code_policy.sandbox import nono
 from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
     CONTEXT_PLANNERS,
@@ -219,7 +219,33 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         if not robot.supports_no_am:
             raise ValueError(f"--no-am is not supported for robot {robot.name!r}")
     if policy_mode == "code":
-        nono()
+        if importlib.util.find_spec("pydantic_monty") is None:
+            raise ValueError(
+                "--policy-mode code requires pydantic-monty; "
+                "reinstall the planner environment"
+            )
+        try:
+            from importlib.metadata import PackageNotFoundError, version
+
+            monty_version = version("pydantic-monty")
+        except PackageNotFoundError:
+            pass
+        else:
+            from packaging.version import InvalidVersion, Version
+
+            try:
+                parsed_version = Version(monty_version)
+            except InvalidVersion:
+                parsed_version = None
+            if (
+                parsed_version is None
+                or parsed_version < Version("1.6.0")
+                or parsed_version >= Version("2.0.0")
+            ):
+                raise ValueError(
+                    f"--policy-mode code requires pydantic-monty>=1.6.0,<2, "
+                    f"found {monty_version}"
+                )
 
     defaults = strategy.defaults if strategy is not None else None
     default_effort = "high" if planner == "api" else "none"

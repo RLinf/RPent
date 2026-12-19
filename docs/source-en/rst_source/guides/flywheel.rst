@@ -79,8 +79,8 @@ Enable recording and choose a run directory (``api`` planner):
      --record-trajectory \
      --output-dir /path/to/run
 
-The Codex example below uses :doc:`code_as_policy` mode. Set up the
-:ref:`sandbox <code-as-policy-sandbox>` on a Linux host before running it:
+The Codex example below uses :doc:`code_as_policy` mode (see
+:ref:`code-as-policy-sandbox` for execution limits):
 
 .. code-block:: bash
 
@@ -253,10 +253,11 @@ Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
    3. If still above the threshold, drop whole turns starting with the oldest,
       retaining at least the most recent prior turn.
 
-   In Code as Policy mode, Python variables, functions, and imports persist
-   across turns. Step 3 can remove definitions or imports that later code uses.
-   To find samples that lost whole turns, filter ``samples.jsonl`` for records
-   where ``metadata.dropped_turns`` is ``true``.
+   In Code as Policy mode, each cell runs standalone without preserving local
+   variables across turns, so later cells rely on ``memo`` and prior turns in
+   the conversation history. Step 3 can still remove earlier turn context that
+   later code references. To find samples that lost whole turns, filter ``samples.jsonl``
+   for records where ``metadata.dropped_turns`` is ``true``.
 
    The exporter also keeps the system prompt and task instruction intact.
    It writes the sample even if the estimated input still exceeds the
