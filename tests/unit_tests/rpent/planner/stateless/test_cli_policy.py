@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import sys
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,6 +80,9 @@ def _robot(
     )
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_resolve_policy_options_defaults_and_overrides() -> None:
     # Default strategy defaults.
     default_cfg = resolve_policy_options(
@@ -128,6 +132,9 @@ def test_resolve_policy_options_defaults_and_overrides() -> None:
     assert over.codex_sandbox == "workspace-write"
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_resolve_policy_options_validation_errors() -> None:
     bad_cases = [
         (
@@ -196,6 +203,27 @@ def test_resolve_policy_options_validation_errors() -> None:
     }
 
 
+def test_resolve_policy_options_rejects_missing_pydantic_monty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rpent.cli import policy as cli_policy
+
+    monkeypatch.setattr(cli_policy.sys, "version_info", (3, 11, 0))
+    orig_find_spec = cli_policy.importlib.util.find_spec
+
+    def _missing_monty(name: str, package: str | None = None):
+        if name == "pydantic_monty":
+            return None
+        return orig_find_spec(name, package)
+
+    monkeypatch.setattr(cli_policy.importlib.util, "find_spec", _missing_monty)
+    with pytest.raises(ValueError, match="pydantic-monty"):
+        resolve_policy_options(_args(policy_mode="code"), _robot())
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_configure_policy_and_planner_policy_select_stateless_tools(
     tmp_path: Path,
 ) -> None:

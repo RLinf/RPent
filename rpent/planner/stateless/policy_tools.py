@@ -217,6 +217,9 @@ async def _execute_python_cell_safely(
             except Exception as exc:
                 drained = False
                 logger.warning("Stateless policy tools drain failed: %s", exc)
+            except BaseException:
+                drained = False
+                raise
             finally:
                 await _wait_for_cleanup(worker)
         finally:

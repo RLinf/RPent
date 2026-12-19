@@ -11,9 +11,11 @@ environment, ``--am-endpoint`` for the selected action model, and ``--sam3-endpo
 for SAM3. Each takes ``[protocol://]HOST:PORT`` — HTTP when the protocol is
 omitted, or ``socket://`` for socket RPC.
 
-Dashboard Sessions do not support ``--env-endpoint`` because every TaskRun
-uses a fresh environment service. ``--am-endpoint`` and ``--sam3-endpoint``
-remain available in Dashboard mode.
+Standard local-simulation Dashboard Sessions run a local ``env_server`` for each
+TaskRun and reject ``--env-endpoint``; external-environment Dashboards (such as
+YAM) require ``--env-endpoint``, and interactive real-robot Dashboards
+(``supports_human_interactive_exploration``) accept it. ``--am-endpoint`` and
+``--sam3-endpoint`` remain available in Dashboard mode.
 
 .. _remote-libero-environment:
 
@@ -228,15 +230,26 @@ Open ``http://127.0.0.1:8000`` in your local browser. Keep the SSH connection an
 Run Code as Policy with Remote Services
 ---------------------------------------
 
-Code as Policy runs sandboxed Python cells (Python 3.11+) on the RPent host, so
-no external sandbox setup is required (see :ref:`code-as-policy-sandbox`). Add
+Code as Policy runs each cell in the built-in ``pydantic-monty`` sandbox on
+the RPent host (Python 3.11+; see :ref:`code-as-policy-sandbox`). Add
 ``--policy-mode code`` (and optionally ``--context-strategy reconstructed_history``
 with ``api`` or ``codex``; see :ref:`code-as-policy-stateless`) to the client command in
 :ref:`remote-connect-rpent` or to the Dashboard launch command above.
 
-In Dashboard mode, Code as Policy still uses a local environment service (only
-``--am-endpoint`` and ``--sam3-endpoint`` can be remote); use the CLI for a
-remote ``--env-endpoint``.
+This split-environment setup is also required for RoboCasa365: because
+``robot-robocasa`` pins Python 3.10 while ``--policy-mode code`` requires
+Python 3.11+, a single ``./rpent-install.sh install robot-robocasa``
+environment cannot run ``--policy-mode code`` directly (including ``--no-am``).
+Run the RoboCasa environment and optional RLDX servers in Python 3.10 and
+connect a Python 3.11+ RPent client via ``--env-endpoint`` and
+``--am-endpoint`` (see :ref:`code-as-policy-robocasa`).
+
+In Dashboard mode with Code as Policy, standard local-simulation Dashboards
+still run a local ``env_server`` and reject ``--env-endpoint`` (only
+``--am-endpoint`` and ``--sam3-endpoint`` can be remote). External-environment
+Dashboards (such as YAM) require ``--env-endpoint``, and interactive real-robot
+Dashboards (``supports_human_interactive_exploration``) accept it; for a remote
+``--env-endpoint`` on other robots (including RoboCasa365), use the CLI.
 
 To skip the action model:
 

@@ -16,14 +16,17 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from rpent.code_policy.runtime import (
+    MAX_OUTPUT_BYTES,
     TERMINATE_CELL,
     CellCallLimitError,
     CellCancelHandle,
@@ -59,9 +62,8 @@ def test_monty_supports_stdlib_classes_sets_finally_and_hyphenated_tools(
         return {"ok": True, "name": name}
 
     runner = _make_runner(tmp_path, dispatch=dispatch)
-    try:
-        code = """
-import math, json, re, statistics, collections, itertools, time
+    code = """
+import math, json, re, statistics, collections, itertools, time, random, functools, datetime, copy, bisect, pathlib
 
 class Tracker:
     def __init__(self):
@@ -78,25 +80,36 @@ try:
     mean_v = statistics.mean(vals)
     r1 = robo.move(x=math.sqrt(9))
     r2 = getattr(robo, "3d-dock__read")(sensor="front")
+    std_ok = (
+        re.search(r"\\d+", "v2").group(0) == "2"
+        and collections.Counter(["a", "a", "b"])["a"] == 2
+        and list(itertools.chain([1], [2])) == [1, 2]
+        and isinstance(time.monotonic(), float)
+        and 1 <= random.randint(1, 3) <= 3
+        and functools.reduce(lambda a, b: a + b, [1, 2, 3]) == 6
+        and datetime.date(2026, 1, 1).year == 2026
+        and copy.deepcopy({"k": [1]}) == {"k": [1]}
+        and bisect.bisect_left([1, 2, 3], 2) == 1
+        and pathlib.Path("a/b").name == "b"
+    )
 finally:
     cleaned.append("done")
 
 memo["count"] = len(t.seen)
 memo["count"] += 1
-print(json.dumps({"mean": mean_v, "cleaned": cleaned, "count": memo["count"]}))
+print(json.dumps({"mean": mean_v, "cleaned": cleaned, "count": memo["count"], "std_ok": std_ok}))
 """
-        result = runner.execute(code, timeout_s=5.0)
-        assert result.outcome is CellOutcome.COMPLETED
-        assert result.exception is None
-        assert result.memo == {"count": 3}
-        assert '"mean": 2.5' in result.stdout
-        assert '"cleaned": ["done"]' in result.stdout
-        assert calls == [
-            ("move", {"x": 3.0}),
-            ("3d-dock__read", {"sensor": "front"}),
-        ]
-    finally:
-        runner.close()
+    result = runner.execute(code, timeout_s=5.0)
+    assert result.outcome is CellOutcome.COMPLETED
+    assert result.exception is None
+    assert result.memo == {"count": 3}
+    assert '"mean": 2.5' in result.stdout
+    assert '"cleaned": ["done"]' in result.stdout
+    assert '"std_ok": true' in result.stdout
+    assert calls == [
+        ("move", {"x": 3.0}),
+        ("3d-dock__read", {"sensor": "front"}),
+    ]
 
 
 def test_monty_isolates_filesystem_network_and_host_env(
@@ -104,27 +117,24 @@ def test_monty_isolates_filesystem_network_and_host_env(
 ) -> None:
     monkeypatch.setenv("RPENT_HOST_SECRET", "do-not-leak")
     runner = _make_runner(tmp_path)
-    try:
-        fs_res = runner.execute("open('/etc/passwd')", timeout_s=5.0)
-        assert fs_res.outcome is CellOutcome.EXCEPTION
-        assert fs_res.exception is not None
-        assert fs_res.exception.type in ("PermissionError", "RuntimeError")
+    fs_res = runner.execute("open('/etc/passwd')", timeout_s=5.0)
+    assert fs_res.outcome is CellOutcome.EXCEPTION
+    assert fs_res.exception is not None
+    assert fs_res.exception.type in ("PermissionError", "RuntimeError")
 
-        for mod in ("socket", "urllib.request"):
-            net_res = runner.execute(f"import {mod}", timeout_s=5.0)
-            assert net_res.outcome is CellOutcome.EXCEPTION
-            assert net_res.exception is not None
-            assert net_res.exception.type == "ModuleNotFoundError"
+    for mod in ("socket", "urllib.request"):
+        net_res = runner.execute(f"import {mod}", timeout_s=5.0)
+        assert net_res.outcome is CellOutcome.EXCEPTION
+        assert net_res.exception is not None
+        assert net_res.exception.type == "ModuleNotFoundError"
 
-        env_res = runner.execute(
-            "import os; print(os.environ.get('RPENT_HOST_SECRET'))",
-            timeout_s=5.0,
-        )
-        assert env_res.outcome is CellOutcome.EXCEPTION
-        assert env_res.exception is not None
-        assert env_res.exception.type == "PermissionError"
-    finally:
-        runner.close()
+    env_res = runner.execute(
+        "import os; print(os.environ.get('RPENT_HOST_SECRET'))",
+        timeout_s=5.0,
+    )
+    assert env_res.outcome is CellOutcome.EXCEPTION
+    assert env_res.exception is not None
+    assert env_res.exception.type == "PermissionError"
 
 
 @pytest.mark.parametrize(
@@ -139,24 +149,18 @@ def test_monty_enforces_memory_and_recursion_limits(
     tmp_path: Path, code: str, expected_exc: str
 ) -> None:
     runner = _make_runner(tmp_path)
-    try:
-        result = runner.execute(code, timeout_s=5.0)
-        assert result.outcome is CellOutcome.EXCEPTION
-        assert result.exception is not None
-        assert result.exception.type == expected_exc
-    finally:
-        runner.close()
+    result = runner.execute(code, timeout_s=5.0)
+    assert result.outcome is CellOutcome.EXCEPTION
+    assert result.exception is not None
+    assert result.exception.type == expected_exc
 
 
 def test_monty_enforces_wall_clock_timeout(tmp_path: Path) -> None:
     runner = _make_runner(tmp_path)
-    try:
-        result = runner.execute("while True:\n    pass", timeout_s=0.3)
-        assert result.outcome is CellOutcome.TIMED_OUT
-        assert result.exception is not None
-        assert result.exception.type == "TimeoutError"
-    finally:
-        runner.close()
+    result = runner.execute("while True:\n    pass", timeout_s=0.3)
+    assert result.outcome is CellOutcome.TIMED_OUT
+    assert result.exception is not None
+    assert result.exception.type == "TimeoutError"
 
 
 def test_monty_external_sigkill_cancellation(tmp_path: Path) -> None:
@@ -169,24 +173,21 @@ def test_monty_external_sigkill_cancellation(tmp_path: Path) -> None:
 
     runner = _make_runner(tmp_path, dispatch=dispatch)
     handle = CellCancelHandle()
-    try:
 
-        def cancel_soon() -> None:
-            if entered.wait(timeout=3.0):
-                handle.cancel("operator stop")
+    def cancel_soon() -> None:
+        if entered.wait(timeout=3.0):
+            handle.cancel("operator stop")
 
-        t = threading.Thread(target=cancel_soon, daemon=True)
-        t.start()
-        result = runner.execute(
-            "robo.move(x=1)\nprint('after')",
-            timeout_s=5.0,
-            cancel_handle=handle,
-        )
-        t.join(timeout=2.0)
-        assert result.outcome is CellOutcome.CANCELLED
-        assert "after" not in result.stdout
-    finally:
-        runner.close()
+    t = threading.Thread(target=cancel_soon, daemon=True)
+    t.start()
+    result = runner.execute(
+        "robo.move(x=1)\nprint('after')",
+        timeout_s=5.0,
+        cancel_handle=handle,
+    )
+    t.join(timeout=2.0)
+    assert result.outcome is CellOutcome.CANCELLED
+    assert "after" not in result.stdout
 
 
 def test_monty_terminate_cell_and_call_limit_are_uncatchable(tmp_path: Path) -> None:
@@ -194,8 +195,7 @@ def test_monty_terminate_cell_and_call_limit_are_uncatchable(tmp_path: Path) -> 
         return TERMINATE_CELL
 
     runner = _make_runner(tmp_path, dispatch=dispatch_terminate)
-    try:
-        code = """
+    code = """
 memo["before"] = 1
 try:
     robo.finish(status="success")
@@ -205,20 +205,18 @@ except Exception:
 finally:
     print("unreachable-finally")
 """
-        res = runner.execute(code, timeout_s=5.0)
-        assert res.outcome is CellOutcome.TERMINATED
-        assert res.memo == {"before": 1}
-        assert "unreachable-after" not in res.stdout
-        assert "unreachable-except" not in res.stdout
-    finally:
-        runner.close()
+    res = runner.execute(code, timeout_s=5.0)
+    assert res.outcome is CellOutcome.TERMINATED
+    assert res.memo == {"before": 1}
+    assert "unreachable-after" not in res.stdout
+    assert "unreachable-except" not in res.stdout
+    assert "unreachable-finally" not in res.stdout
 
     def dispatch_limit(name: str, args: dict[str, Any]) -> Any:
         raise CellCallLimitError("call limit reached")
 
     runner2 = _make_runner(tmp_path, dispatch=dispatch_limit)
-    try:
-        code = """
+    code2 = """
 memo["before"] = 1
 try:
     robo.move(x=1)
@@ -227,23 +225,120 @@ except Exception:
 finally:
     print("unreachable-finally")
 """
-        res2 = runner2.execute(code, timeout_s=5.0)
-        assert res2.outcome is CellOutcome.CALL_LIMIT
-        assert res2.memo is None
-        assert res2.stdout == ""
-    finally:
-        runner2.close()
+    res2 = runner2.execute(code2, timeout_s=5.0)
+    assert res2.outcome is CellOutcome.CALL_LIMIT
+    assert res2.memo is None
+    assert res2.stdout == ""
+
+
+def test_monty_terminate_cell_skips_base_exception_and_finally(tmp_path: Path) -> None:
+    runner = _make_runner(tmp_path, dispatch=lambda name, args: TERMINATE_CELL)
+    code = """
+memo["before"] = 1
+try:
+    robo.finish(status="success")
+    print("unreachable-after")
+except BaseException:
+    print("unreachable-base-except")
+finally:
+    print("unreachable-finally")
+"""
+    res = runner.execute(code, timeout_s=5.0)
+    assert res.outcome is CellOutcome.TERMINATED
+    assert res.memo == {"before": 1}
+    assert "unreachable-after" not in res.stdout
+    assert "unreachable-base-except" not in res.stdout
+    assert "unreachable-finally" not in res.stdout
+
+
+@pytest.mark.parametrize("mode", ["terminate", "call_limit"])
+def test_monty_suspended_exit_leaves_no_lingering_worker(
+    tmp_path: Path, mode: str
+) -> None:
+    class _RecordingCancelHandle(CellCancelHandle):
+        def __init__(self) -> None:
+            super().__init__()
+            self.pids: list[int] = []
+
+        def attach_pid(self, pid: int | None) -> None:
+            if isinstance(pid, int) and pid > 0:
+                self.pids.append(pid)
+            super().attach_pid(pid)
+
+    def dispatch(name: str, args: dict[str, Any]) -> Any:
+        if mode == "terminate":
+            return TERMINATE_CELL
+        raise CellCallLimitError("call limit reached")
+
+    runner = _make_runner(tmp_path, dispatch=dispatch)
+    handle = _RecordingCancelHandle()
+    res = runner.execute(
+        "robo.finish(status='success')", timeout_s=5.0, cancel_handle=handle
+    )
+    expected = CellOutcome.TERMINATED if mode == "terminate" else CellOutcome.CALL_LIMIT
+    assert res.outcome is expected
+    assert handle.pids
+
+    deadline = time.monotonic() + 2.0
+    for pid in handle.pids:
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            if time.monotonic() >= deadline:
+                pytest.fail(f"Worker process {pid} still alive after {mode} exit")
+            time.sleep(0.02)
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "__rpent_call()",
+        "__rpent_call('move')",
+        "__rpent_call('move', 'not-a-dict')",
+        "__rpent_call(123, {})",
+        "__rpent_call('move', {}, extra=1)",
+    ],
+)
+def test_monty_rpent_call_validates_arity_types_and_kwargs(
+    tmp_path: Path, expr: str
+) -> None:
+    called: list[str] = []
+
+    def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        called.append(name)
+        return {"ok": True}
+
+    runner = _make_runner(tmp_path, tools=["move"], dispatch=dispatch)
+    res = runner.execute(expr, timeout_s=5.0)
+    assert res.outcome is CellOutcome.EXCEPTION
+    assert res.exception is not None
+    assert res.exception.type == "TypeError"
+    assert called == []
+
+
+def test_monty_direct_two_arg_terminate_rolls_back_memo(tmp_path: Path) -> None:
+    runner = _make_runner(
+        tmp_path,
+        tools=["finish"],
+        dispatch=lambda name, args: TERMINATE_CELL,
+    )
+    res = runner.execute(
+        "memo['before'] = 1\n__rpent_call('finish', {})", timeout_s=5.0
+    )
+    assert res.outcome is CellOutcome.TERMINATED
+    assert res.memo is None
+    assert res.memo_error is not None
+    assert "memo snapshot unavailable" in res.memo_error
 
 
 def test_monty_rejects_cyclic_memo(tmp_path: Path) -> None:
     runner = _make_runner(tmp_path)
-    try:
-        res = runner.execute("memo['self'] = memo", timeout_s=5.0)
-        assert res.outcome is CellOutcome.EXCEPTION
-        assert res.exception is not None
-        assert res.memo is None
-    finally:
-        runner.close()
+    res = runner.execute("memo['self'] = memo", timeout_s=5.0)
+    assert res.outcome is CellOutcome.EXCEPTION
+    assert res.exception is not None
+    assert res.memo is None
 
 
 def test_monty_blocks_unregistered_rpent_call_tool(tmp_path: Path) -> None:
@@ -254,17 +349,12 @@ def test_monty_blocks_unregistered_rpent_call_tool(tmp_path: Path) -> None:
         return {"ok": True}
 
     runner = _make_runner(tmp_path, tools=["move"], dispatch=dispatch)
-    try:
-        res = runner.execute(
-            "__rpent_call('request_operator_verdict', {})", timeout_s=5.0
-        )
-        assert res.outcome is CellOutcome.EXCEPTION
-        assert res.exception is not None
-        assert res.exception.type == "AttributeError"
-        assert "Unknown robot tool" in res.exception.message
-        assert called == []
-    finally:
-        runner.close()
+    res = runner.execute("__rpent_call('request_operator_verdict', {})", timeout_s=5.0)
+    assert res.outcome is CellOutcome.EXCEPTION
+    assert res.exception is not None
+    assert res.exception.type == "AttributeError"
+    assert "Unknown robot tool" in res.exception.message
+    assert called == []
 
 
 def test_cell_runner_rejects_python_before_311(
@@ -277,4 +367,32 @@ def test_cell_runner_rejects_python_before_311(
     with pytest.raises(
         RuntimeError, match="--policy-mode code requires Python 3.11 or newer"
     ):
-        runner._ensure_pool()
+        runner.execute("1", timeout_s=5.0)
+
+
+def test_monty_separates_and_truncates_stdout_and_stderr_per_stream(
+    tmp_path: Path,
+) -> None:
+    runner = _make_runner(tmp_path)
+    res = runner.execute(
+        'import sys\nprint("out")\nprint("err", file=sys.stderr)',
+        timeout_s=5.0,
+    )
+    assert res.outcome is CellOutcome.COMPLETED
+    assert res.stdout == "out\n"
+    assert res.stderr == "err\n"
+
+    pad = MAX_OUTPUT_BYTES + 128
+    trunc_res = runner.execute(
+        f'import sys\nprint("a" * {pad})\nprint("b" * {pad}, file=sys.stderr)',
+        timeout_s=5.0,
+    )
+    assert trunc_res.outcome is CellOutcome.COMPLETED
+    assert trunc_res.stdout.endswith("\n[output truncated]")
+    assert trunc_res.stderr.endswith("\n[output truncated]")
+    stdout_body = trunc_res.stdout.removesuffix("\n[output truncated]")
+    stderr_body = trunc_res.stderr.removesuffix("\n[output truncated]")
+    assert len(stdout_body.encode("utf-8")) == MAX_OUTPUT_BYTES
+    assert len(stderr_body.encode("utf-8")) == MAX_OUTPUT_BYTES
+    assert set(stdout_body) == {"a"}
+    assert set(stderr_body) == {"b"}

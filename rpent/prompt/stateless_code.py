@@ -39,7 +39,8 @@ prior execution history, and the latest environment observation and budgets.
 Submit at most one `python(code)` tool call per turn; any extra `python` tool
 call in the same turn is rejected. After your single cell finishes, the host
 automatically captures fresh observations and starts the next turn with updated
-context (`observe` is host-managed, not a `robo.*` method).
+context (when `observe` is readonly, it is host-managed and omitted from
+`robo`; a non-readonly `observe` remains callable on `robo`).
 """.strip()
 
 
@@ -51,10 +52,14 @@ imported). Helper functions and local variables do not persist across cells.
 `memo` is a finite JSON-serializable `dict[str, Any]` (`NaN`/`Inf` rejected,
 up to 64 KiB serialized) used to carry small structured values across turns.
 Updates to `memo` are committed atomically only when a cell finishes cleanly
-(or calls `robo.finish(...)`); uncaught exceptions, invalid `memo` values,
-timeouts, or cancellation roll back any `memo` changes from that cell, while
-physical actions already performed are not rolled back. Always inspect the
-latest observation before recovering.
+(or calls `robo.finish(...)`); uncaught exceptions, exhausting `max_act_calls`
+(`CALL_LIMIT`), timeouts, or cancellation roll back any `memo` changes from
+that cell. Invalid `memo` values follow two paths: on a normal completed cell,
+an invalid `memo` fails the cell (`EXCEPTION`) and rolls back `memo`; on
+`robo.finish(...)`, the finish result stands, the previous `memo` is kept, and
+`memo_error` is recorded in the cell artifact/log. Physical actions already
+performed are not rolled back. Always inspect the latest observation before
+recovering.
 
 Call registered robot methods on `robo` using keyword arguments, following the
 exact signatures in the API reference (using `getattr(robo, name)` for method
@@ -82,8 +87,8 @@ Stop actions when the episode ends.
 
 Call `robo.finish(...)` inside Python when the task is complete or when you
 determine that no further progress can be made. A successful `robo.finish(...)`
-call immediately terminates the cell and the episode, so subsequent lines in
-that cell do not run.
+call immediately terminates the cell and the episode, skipping any remaining
+code including any `except`/`finally` blocks.
 
 Do not call `robo.finish(status="stuck", summary="...")` prematurely after a
 single failed grasp, transient primitive error, or recoverable misalignment;

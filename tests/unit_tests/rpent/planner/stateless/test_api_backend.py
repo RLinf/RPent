@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -203,6 +204,9 @@ def test_api_backend_timeout_cancel_and_anthropic_thinking_tool_choice(
     )
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_api_backend_validation_capture_and_finish_reason_errors(
     unsandboxed_worker: Path,
 ) -> None:

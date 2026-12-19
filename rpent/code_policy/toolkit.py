@@ -53,8 +53,11 @@ MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
 _FINISHED_ERROR = "finish has already been called; no further python cells are allowed"
 _FINISHED_LOCK_CODE = "already_finished"
-
-CodePolicyCallLimitError = CellCallLimitError
+_CODE_FINISH_DESCRIPTION = (
+    "Call when the task is complete or unrecoverable. A successful call "
+    "immediately ends the cell and task, skipping any remaining code "
+    "including except/finally blocks."
+)
 
 
 def _run_bounded(fn: Callable[[], Any], timeout_s: float | None) -> bool:
@@ -118,6 +121,11 @@ class CodePolicyTools(Toolkit):
             for item in toolkit.list_tools()
             if item.name not in excluded
         }
+        if "finish" in self._declarations:
+            self._declarations["finish"] = replace(
+                self._declarations["finish"],
+                description=_CODE_FINISH_DESCRIPTION,
+            )
         if "python" in self._declarations:
             raise ValueError("Robot tools conflict with the code-policy API")
         self._include_images = include_images
@@ -279,35 +287,6 @@ class CodePolicyTools(Toolkit):
         with self._scheduler.condition:
             self._drain_incomplete = True
 
-    def operator_tool_names(self) -> tuple[str, ...]:
-        """Return sorted names of operator tools registered on the wrapped toolkit."""
-        return tuple(
-            sorted(
-                item.name
-                for item in self._toolkit.list_tools()
-                if item.name in OPERATOR_TOOLS
-            )
-        )
-
-    def operator_tools(self) -> list[Tool]:
-        """Return Tool declarations from the wrapped toolkit for available operator tools."""
-        by_name = {
-            item.name: item
-            for item in self._toolkit.list_tools()
-            if item.name in OPERATOR_TOOLS
-        }
-        return [by_name[name] for name in sorted(by_name)]
-
-    def execute_operator_tool(self, name: str, arguments: dict[str, Any]) -> ToolResult:
-        """Validate and execute one operator tool directly on the wrapped toolkit."""
-        if name not in OPERATOR_TOOLS:
-            raise ValueError(f"{name!r} is not an operator tool")
-        if self._underlying_tool(name) is None:
-            raise ValueError(
-                f"Operator tool {name!r} is not registered on the wrapped toolkit"
-            )
-        return self._run_operator_tool(name, dict(arguments), count_tool_call=False)
-
     def _on_cell_started(self) -> None:
         """Hook invoked at the start of each Python cell."""
 
@@ -365,10 +344,13 @@ class CodePolicyTools(Toolkit):
                 with self._scheduler.condition:
                     self._active_handle = None
                     if self._timeout_draining:
-                        self._scheduler.condition.wait_for(
+                        # Do not rely on _toolkit_drained=False; _on_cell_timeout() can overwrite it.
+                        if not self._scheduler.condition.wait_for(
                             lambda: not self._timeout_draining,
                             timeout=CLOSE_WAIT_TIMEOUT_S,
-                        )
+                        ):
+                            self._drain_incomplete = True
+                            self._execution_uncertain = True
                     internal_timeout_robot = self._internal_timeout_cancelled_robot
                     self._internal_timeout_cancelled_robot = False
                     can_auto_resume = (
@@ -399,15 +381,24 @@ class CodePolicyTools(Toolkit):
                             self._toolkit_drained = False
                             if not resumed:
                                 self._drain_incomplete = True
+                                self._execution_uncertain = True
                             if resumed and self._cancel_epoch != start_cancel_epoch:
                                 repause = True
                     if repause:
                         try:
-                            _run_bounded(
+                            if not _run_bounded(
                                 self._toolkit.cancel_active_and_wait,
                                 CLOSE_WAIT_TIMEOUT_S,
-                            )
+                            ):
+                                with self._scheduler.condition:
+                                    self._toolkit_drained = False
+                                    self._drain_incomplete = True
+                                    self._execution_uncertain = True
                         except Exception:
+                            with self._scheduler.condition:
+                                self._toolkit_drained = False
+                                self._drain_incomplete = True
+                                self._execution_uncertain = True
                             logger.warning(
                                 "Underlying toolkit cancel_active_and_wait() raised during auto-resume repause",
                                 exc_info=True,
@@ -483,7 +474,7 @@ class CodePolicyTools(Toolkit):
                         data={"error": _FINISHED_ERROR, "code": _FINISHED_LOCK_CODE}
                     )
         if name in OPERATOR_TOOLS and name in self._tools:
-            return self._execute_operator_tool(name, input_dict)
+            return self._run_operator_tool(name, input_dict)
         result = super().execute_tool(name, input_dict)
         if name == "python" and result.execution_uncertain:
             with self._scheduler.condition:
@@ -494,10 +485,8 @@ class CodePolicyTools(Toolkit):
         self,
         name: str,
         input_dict: dict[str, Any],
-        *,
-        count_tool_call: bool,
     ) -> ToolResult:
-        declaration = self._tools.get(name) or self._underlying_tool(name)
+        declaration = self._tools.get(name)
         valid_args = True
         if declaration is not None:
             try:
@@ -505,9 +494,7 @@ class CodePolicyTools(Toolkit):
             except ValidationError:
                 valid_args = False
         try:
-            with self.tool_operation(
-                readonly=False, count_tool_call=count_tool_call and valid_args
-            ):
+            with self.tool_operation(readonly=False, count_tool_call=valid_args):
                 self.raise_if_cancelled()
                 result = self._toolkit.execute_tool(name, input_dict)
         except ToolLimitExceeded as exc:
@@ -522,11 +509,6 @@ class CodePolicyTools(Toolkit):
             )
         return result if self._include_images else replace(result, images=[])
 
-    def _execute_operator_tool(
-        self, name: str, input_dict: dict[str, Any]
-    ) -> ToolResult:
-        return self._run_operator_tool(name, input_dict, count_tool_call=True)
-
     def _dispatch(self, name: str, arguments: dict[str, Any]) -> Any:
         with self._scheduler.condition:
             if self._scheduler.paused or self._scheduler.closed:
@@ -535,7 +517,7 @@ class CodePolicyTools(Toolkit):
             if call_handle is not None and call_handle.cancelled:
                 raise RuntimeError("Code-policy execution was cancelled")
             if self._calls >= self._max_calls:
-                raise CodePolicyCallLimitError(
+                raise CellCallLimitError(
                     "Primitive call budget exhausted for this cell"
                 )
             if not self._declarations[name].readonly:
@@ -764,17 +746,27 @@ class CodePolicyTools(Toolkit):
 
     def resume_calls(self, timeout_s: float | None = None) -> bool:
         """Resume a drained session."""
-        if self.drain_incomplete:
-            return False
+        with self._scheduler.condition:
+            if self._drain_incomplete or self._timeout_draining:
+                return False
         if timeout_s is not None:
             deadline: float | None = time.monotonic() + timeout_s
             if not self._wait_calls_bounded(timeout_s=timeout_s):
+                # Align with post-resume timeout below: sticky _drain_incomplete routes close() to unreaped (unlike cancel_active_and_wait).
+                with self._scheduler.condition:
+                    self._toolkit_drained = False
+                    self._drain_incomplete = True
+                    self._execution_uncertain = True
                 return False
         else:
             deadline = None
             self.wait_for_calls()
         with self._scheduler.condition:
-            if self._drain_incomplete or self._scheduler.closed:
+            if (
+                self._drain_incomplete
+                or self._timeout_draining
+                or self._scheduler.closed
+            ):
                 return False
             if self._cancel_error is not None:
                 raise RuntimeError("Robot cancellation failed") from self._cancel_error
@@ -782,14 +774,17 @@ class CodePolicyTools(Toolkit):
             epoch = self._cancel_epoch
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
         if not _run_bounded(self._toolkit.resume_calls, remaining):
+            with self._scheduler.condition:
+                self._toolkit_drained = False
+                self._drain_incomplete = True
+                self._execution_uncertain = True
             return False
-        if not was_paused:
-            return True
         repause = False
         cancel_error: Exception | None = None
         with self._scheduler.condition:
             if (
                 self._drain_incomplete
+                or self._timeout_draining
                 or self._scheduler.closed
                 or self._cancel_epoch != epoch
             ):
@@ -797,10 +792,11 @@ class CodePolicyTools(Toolkit):
             elif self._cancel_error is not None:
                 repause = True
                 cancel_error = self._cancel_error
-            elif self._scheduler.active or self._scheduler.pending:
+            elif was_paused and (self._scheduler.active or self._scheduler.pending):
                 repause = True
             else:
-                super().resume_calls()
+                if was_paused:
+                    super().resume_calls()
                 self._toolkit_drained = True
                 return True
         if repause:
@@ -813,9 +809,15 @@ class CodePolicyTools(Toolkit):
                 if not _run_bounded(
                     self._toolkit.cancel_active_and_wait, repause_timeout
                 ):
-                    self.mark_drain_incomplete()
+                    with self._scheduler.condition:
+                        self._toolkit_drained = False
+                        self._drain_incomplete = True
+                        self._execution_uncertain = True
             except Exception:
-                self.mark_drain_incomplete()
+                with self._scheduler.condition:
+                    self._toolkit_drained = False
+                    self._drain_incomplete = True
+                    self._execution_uncertain = True
                 logger.warning(
                     "Underlying toolkit cancel_active_and_wait() raised during repause",
                     exc_info=True,
@@ -848,7 +850,6 @@ class CodePolicyTools(Toolkit):
             else:
                 self.cancel_active_and_wait(timeout_s=timeout_s)
         finally:
-            self._runner.close()
             # The original toolkit remains available to operator verdict/recipe hooks.
             resume_timeout = (
                 min(0.5, max(0.0, timeout_s))

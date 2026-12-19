@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import queue
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +86,9 @@ def test_validate_program_and_tool_gate_single_cell_invariants(
         tools.close()
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_driver_multi_turn_finish_usage_events_and_stats(
     unsandboxed_worker: Path,
 ) -> None:
@@ -142,6 +146,9 @@ def test_driver_multi_turn_finish_usage_events_and_stats(
     assert any(isinstance(e, TranscriptEvent) for e in sink.events)
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     unsandboxed_worker: Path,
 ) -> None:
@@ -199,6 +206,9 @@ def test_driver_stop_reasons_budget_no_code_overflow_and_errors(
     assert res4.stop_info["allow_new_session"] is False
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_driver_handles_native_finish_uncertain_state_and_cancellations(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -277,6 +287,9 @@ def test_driver_rejects_non_stateless_toolkit(unsandboxed_worker: Path) -> None:
         )
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
+)
 def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     unsandboxed_worker: Path,
 ) -> None:
@@ -451,8 +464,13 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
                 await task
 
         asyncio.run(_run_ext_cancel())
+    finally:
+        dash_tools.close()
 
-        # 7. Truncated no-code retries propagate stop_reason='response_truncated'.
+    # 7. Truncated no-code retries propagate stop_reason='response_truncated'
+    # using fresh policy_tools so subtests 5/6 cannot contaminate drain_incomplete.
+    trunc_tools = make_policy_tools(unsandboxed_worker / "trunc_retry")
+    try:
         trunc_res = StatelessPlanner(
             ScriptedBackend(
                 [
@@ -466,8 +484,145 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
             ),
             max_no_code_retries=1,
         ).solve(
-            system_prompt="Rules.", user_message="Go.", toolkit=dash_tools, max_turns=3
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=trunc_tools,
+            max_turns=3,
         )
         assert trunc_res.stop_reason == "response_truncated"
     finally:
-        dash_tools.close()
+        trunc_tools.close()
+
+
+def test_resume_calls_exception_halts_unknown_or_cancelled(
+    unsandboxed_worker: Path,
+) -> None:
+    tools_err = make_policy_tools(unsandboxed_worker / "resume_err")
+    try:
+
+        def _raising_resume(timeout_s: float | None = None) -> bool:
+            del timeout_s
+            raise RuntimeError("boom")
+
+        tools_err.resume_calls = _raising_resume  # type: ignore[method-assign]
+        res_err = StatelessPlanner(ScriptedBackend([])).solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools_err,
+            max_turns=2,
+        )
+        assert res_err.stop_reason == "execution_state_unknown"
+        assert res_err.stop_info["cleanup_complete"] is False
+        assert "RuntimeError: boom" in (res_err.stop_info["detail"] or "")
+        assert tools_err.drain_incomplete is True
+    finally:
+        tools_err.close()
+
+    tools_cancel = make_policy_tools(unsandboxed_worker / "resume_cancel")
+    try:
+        cancellation = PlannerCancellation()
+
+        def _cancelling_resume(timeout_s: float | None = None) -> bool:
+            del timeout_s
+            cancellation.cancel()
+            raise RuntimeError("cancelled mid-resume")
+
+        tools_cancel.resume_calls = _cancelling_resume  # type: ignore[method-assign]
+        res_cancel = StatelessPlanner(ScriptedBackend([])).solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools_cancel,
+            max_turns=2,
+            cancellation=cancellation,
+        )
+        assert res_cancel.stop_reason == "cancelled"
+        assert tools_cancel.drain_incomplete is False
+    finally:
+        tools_cancel.close()
+
+
+def test_cleanup_solve_marks_incomplete_when_drain_incomplete(
+    unsandboxed_worker: Path,
+) -> None:
+    dash_errors: list[tuple[str, str | None]] = []
+
+    class _RecordingDashboard:
+        planner_activity = "busy"
+        task_replacement_requested = True
+
+        def complete_interrupt(self, *, error: str | None = None) -> None:
+            dash_errors.append(("interrupt", error))
+
+        def complete_task_replacement(self, *, error: str | None = None) -> None:
+            dash_errors.append(("replacement", error))
+
+        def seal_interaction(self) -> None:
+            dash_errors.append(("seal", None))
+
+    tools = make_policy_tools(unsandboxed_worker / "cleanup_incomplete")
+    try:
+        tools.mark_drain_incomplete()
+        planner = StatelessPlanner(ScriptedBackend([]))
+        state = planner._prepare_solve(policy_tools=tools, system_prompt="Rules.")
+        state.interrupt_claimed = True
+        asyncio.run(
+            planner._cleanup_solve(
+                state,
+                tools,
+                _RecordingDashboard(),  # type: ignore[arg-type]
+            )
+        )
+        assert state.cleanup_complete is False
+        assert dash_errors == [
+            ("interrupt", "policy tools drain incomplete"),
+            ("replacement", "policy tools drain incomplete"),
+        ]
+    finally:
+        tools.close()
+
+
+def test_execute_python_cell_safely_marks_drain_incomplete_on_cancel_error(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from rpent.planner.stateless import policy_tools as policy_tools_mod
+
+    tools = make_policy_tools(unsandboxed_worker / "cell_drain_cancel")
+    orig_execute = tools.execute_tool
+    cell_entered = asyncio.Event()
+    release_cell = threading.Event()
+
+    def _blocking_execute(name: str, args: dict[str, Any]) -> ToolResult:
+        del name, args
+        loop.call_soon_threadsafe(cell_entered.set)
+        release_cell.wait(timeout=2.0)
+        return ToolResult(data={})
+
+    async def _cancelling_drain(drain_fn: Any) -> None:
+        del drain_fn
+        release_cell.set()
+        raise asyncio.CancelledError
+
+    loop: asyncio.AbstractEventLoop
+
+    async def _run() -> None:
+        nonlocal loop
+        loop = asyncio.get_running_loop()
+        tools.execute_tool = _blocking_execute  # type: ignore[method-assign]
+        monkeypatch.setattr(policy_tools_mod, "cancel_and_wait", _cancelling_drain)
+        task = asyncio.create_task(
+            policy_tools_mod._execute_python_cell_safely(tools, "x = 1")
+        )
+        await cell_entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    try:
+        asyncio.run(_run())
+        assert tools.drain_incomplete is True
+    finally:
+        release_cell.set()
+        tools.execute_tool = orig_execute  # type: ignore[method-assign]
+        tools.close()

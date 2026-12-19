@@ -15,9 +15,10 @@ import pytest
 
 from rpent.cli.policy import planner_policy
 from rpent.code_policy.runtime import (
-    _CLOSE_WAIT_TIMEOUT_S,
+    CLOSE_WAIT_TIMEOUT_S,
     CellCancelHandle,
     _BoundedOutput,
+    _cell_timer,
 )
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
@@ -74,9 +75,6 @@ class _BlockingToolkit(Toolkit):
         self.cancel_count += 1
         self.stopping.set()
         super().cancel_active_and_wait()
-
-    def resume_calls(self) -> None:
-        super().resume_calls()
 
 
 @pytest.fixture
@@ -184,19 +182,14 @@ def test_sandbox_blocks_files_environment_network_and_private_attrs(
 ):
     provider, _ = policy
     monkeypatch.setenv("RPENT_TEST_SECRET_ENV", "top_secret_value")
-    for bad in (
-        "import socket",
-        "open('/etc/passwd')",
-        "getattr(robo, '_tools')",
+    for bad, allowed_types in (
+        ("import socket", ("ModuleNotFoundError",)),
+        ("open('/etc/passwd')", ("PermissionError", "RuntimeError")),
+        ("getattr(robo, '_tools')", ("AttributeError",)),
     ):
         res = _run(provider, bad)
         assert res["exception"] is not None
-        assert res["exception"]["type"] in (
-            "ModuleNotFoundError",
-            "PermissionError",
-            "RuntimeError",
-            "AttributeError",
-        )
+        assert res["exception"]["type"] in allowed_types
     env_probe = _run(
         provider, "import os; print(os.environ.get('RPENT_TEST_SECRET_ENV'))"
     )
@@ -656,7 +649,7 @@ def test_close_unreaped_and_close_error_still_restore_underlying_toolkit(
 
         provider_timeout.cancel_active_and_wait = _timeout_cancel
         provider_timeout.close()
-        assert seen_timeouts == [_CLOSE_WAIT_TIMEOUT_S]
+        assert seen_timeouts == [CLOSE_WAIT_TIMEOUT_S]
         assert len(timeout_resume_waits) == 1
         assert not robot_timeout._scheduler.paused
     finally:
@@ -777,6 +770,9 @@ def test_cancel_active_and_wait_redrains_toolkit_after_timeout(
         robot.release.set()
         provider.close()
         robot.close()
+
+
+def test_bounded_output_is_thread_safe() -> None:
     output = _BoundedOutput()
     with ThreadPoolExecutor(max_workers=4) as pool:
         log_futs = [pool.submit(output.write, f"line-{idx}\n") for idx in range(20)]
@@ -808,4 +804,307 @@ def test_stale_handle_on_cell_timeout_does_not_cancel_robot(
         assert robot._scheduler.paused
     finally:
         provider.close()
+        robot.close()
+
+
+def test_cell_timer_cancels_under_done_lock_and_skips_pre_cancelled_handle() -> None:
+    # 1. Pre-cancelled handle skips on_timeout callback.
+    pre_cancelled = CellCancelHandle()
+    assert pre_cancelled.cancel("already stopped") is True
+    callbacks: list[CellCancelHandle] = []
+    with _cell_timer(0.01, pre_cancelled, callbacks.append):
+        time.sleep(0.05)
+    assert callbacks == []
+
+    # 2. Normal exit before deadline leaves handle uncancelled.
+    quick = CellCancelHandle()
+    with _cell_timer(5.0, quick, callbacks.append):
+        pass
+    assert quick.cancelled is False
+    assert callbacks == []
+
+    # 3. Handle cancel runs strictly before __exit__ completes (under done_lock).
+    cancel_entered = threading.Event()
+    release_cancel = threading.Event()
+    exited = threading.Event()
+    timeout_seen: list[CellCancelHandle] = []
+
+    class _SyncHandle(CellCancelHandle):
+        def cancel(
+            self,
+            message: str = "Python execution cancelled",
+            *,
+            timed_out: bool = False,
+        ) -> bool:
+            cancel_entered.set()
+            release_cancel.wait(timeout=2.0)
+            return super().cancel(message, timed_out=timed_out)
+
+    racy = _SyncHandle()
+
+    def _run_body() -> None:
+        with _cell_timer(0.01, racy, timeout_seen.append):
+            assert cancel_entered.wait(timeout=2.0)
+        exited.set()
+
+    t = threading.Thread(target=_run_body)
+    t.start()
+    try:
+        assert cancel_entered.wait(timeout=2.0)
+        time.sleep(0.05)
+        assert not exited.is_set()
+    finally:
+        release_cancel.set()
+        t.join(timeout=2.0)
+    assert exited.is_set()
+    assert racy.cancelled is True
+    assert racy.timed_out is True
+    assert timeout_seen == [racy]
+
+
+def test_cell_cancel_handle_detach_pid_and_attach_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rpent.code_policy import runtime as runtime_mod
+
+    killed: list[int | None] = []
+    monkeypatch.setattr(runtime_mod, "_kill_pid", killed.append)
+
+    handle = CellCancelHandle()
+    handle.attach_pid(None)
+    handle.attach_pid(424242)
+    handle.detach_pid()
+    assert handle.cancel("late cancel") is True
+    assert [pid for pid in killed if pid is not None] == []
+
+    # attach_pid(None) on an already-cancelled handle is a safe no-op.
+    handle.attach_pid(None)
+    assert [pid for pid in killed if pid is not None] == []
+
+    # attach_pid(int) on an already-cancelled handle kills immediately.
+    handle.attach_pid(12345)
+    assert killed[-1] == 12345
+
+
+def test_resume_calls_when_unpaused_repauses_on_epoch_change_and_ignores_active_without_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+
+    # 1. was_paused=False + _cancel_epoch change during toolkit.resume_calls() -> repause.
+    robot1 = _BlockingToolkit(tmp_path / "robot1")
+    provider1 = CodePolicyTools(robot1, output_dir=tmp_path / "p1")
+    try:
+        assert provider1._scheduler.paused is False
+        provider1._toolkit_drained = False
+        orig_cancel = robot1.cancel_active_and_wait
+        repause_calls = 0
+
+        def _track_cancel(timeout_s=None):
+            nonlocal repause_calls
+            del timeout_s
+            repause_calls += 1
+            return orig_cancel()
+
+        robot1.cancel_active_and_wait = _track_cancel
+
+        def _bump_epoch_resume(timeout_s=None):
+            del timeout_s
+            with provider1._scheduler.condition:
+                provider1._cancel_epoch += 1
+            return Toolkit.resume_calls(robot1)
+
+        robot1.resume_calls = _bump_epoch_resume
+        assert provider1.resume_calls(timeout_s=1.0) is False
+        assert repause_calls == 1
+        assert robot1._scheduler.paused is True
+    finally:
+        provider1.close()
+        robot1.close()
+
+    # 2. was_paused=False + active call appears with no cancel -> does NOT repause.
+    robot2 = _BlockingToolkit(tmp_path / "robot2")
+    provider2 = CodePolicyTools(robot2, output_dir=tmp_path / "p2")
+    sentinel = object()
+    try:
+        assert provider2._scheduler.paused is False
+        provider2._toolkit_drained = False
+        orig_cancel2 = robot2.cancel_active_and_wait
+        cancel2_calls = 0
+
+        def _track_cancel2(timeout_s=None):
+            nonlocal cancel2_calls
+            del timeout_s
+            cancel2_calls += 1
+            return orig_cancel2()
+
+        robot2.cancel_active_and_wait = _track_cancel2
+
+        def _add_active_resume(timeout_s=None):
+            del timeout_s
+            with provider2._scheduler.condition:
+                provider2._scheduler.active.add(sentinel)  # type: ignore[arg-type]
+            return Toolkit.resume_calls(robot2)
+
+        robot2.resume_calls = _add_active_resume
+        try:
+            assert provider2.resume_calls(timeout_s=1.0) is True
+            assert cancel2_calls == 0
+            assert provider2._toolkit_drained is True
+        finally:
+            with provider2._scheduler.condition:
+                provider2._scheduler.active.discard(sentinel)  # type: ignore[arg-type]
+    finally:
+        provider2.close()
+        robot2.close()
+
+
+def test_resume_and_auto_resume_timeouts_mark_drain_incomplete_and_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.code_policy import toolkit as toolkit_mod
+
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+
+    # 1. Explicit resume_calls() timeout sets drain_incomplete and execution_uncertain.
+    robot1 = _BlockingToolkit(tmp_path / "robot_r1")
+    release1 = threading.Event()
+
+    def _hanging_resume1(timeout_s=None):
+        del timeout_s
+        release1.wait(timeout=5.0)
+        return True
+
+    robot1.resume_calls = _hanging_resume1
+    provider1 = CodePolicyTools(robot1, output_dir=tmp_path / "r1")
+    try:
+        assert provider1.cancel_active_and_wait(timeout_s=1.0) is True
+        assert provider1.resume_calls(timeout_s=0.05) is False
+        assert provider1._toolkit_drained is False
+        assert provider1.drain_incomplete is True
+        assert provider1.execution_uncertain is True
+    finally:
+        release1.set()
+        provider1.close()
+        robot1.close()
+
+    # 2. Auto-resume timeout after internal cell timeout sets execution_uncertain.
+    monkeypatch.setattr(toolkit_mod, "CLOSE_WAIT_TIMEOUT_S", 0.3)
+    robot2 = _BlockingToolkit(tmp_path / "robot_r2")
+    resume_entered2 = threading.Event()
+    release2 = threading.Event()
+
+    def _hanging_resume2(timeout_s=None):
+        del timeout_s
+        resume_entered2.set()
+        release2.wait(timeout=5.0)
+        return True
+
+    robot2.resume_calls = _hanging_resume2
+    provider2 = CodePolicyTools(robot2, output_dir=tmp_path / "r2", timeout_s=0.15)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(_run, provider2, "robo.block()")
+            try:
+                assert robot2.entered.wait(timeout=3.0)
+                assert robot2.stopping.wait(timeout=3.0)
+            finally:
+                robot2.release.set()
+            res = fut.result(timeout=3.0)
+        assert res["timed_out"] is True
+        assert resume_entered2.is_set()
+        assert provider2._toolkit_drained is False
+        assert provider2.drain_incomplete is True
+        assert provider2.execution_uncertain is True
+    finally:
+        release2.set()
+        provider2.close(timeout_s=0.3)
+        robot2.close()
+
+
+def test_python_timeout_draining_wait_timeout_marks_incomplete_and_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.code_policy import toolkit as toolkit_mod
+
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    monkeypatch.setattr(toolkit_mod, "CLOSE_WAIT_TIMEOUT_S", 0.05)
+    robot = _BlockingToolkit(tmp_path / "robot_td")
+    provider = CodePolicyTools(robot, output_dir=tmp_path / "td")
+    try:
+        with provider._scheduler.condition:
+            provider._timeout_draining = True
+        _run(provider, "x = 1")
+        assert provider._timeout_draining is True
+        assert provider.drain_incomplete is True
+        assert provider.execution_uncertain is True
+    finally:
+        with provider._scheduler.condition:
+            provider._timeout_draining = False
+            provider._scheduler.condition.notify_all()
+        provider.close(timeout_s=0.3)
+        robot.close()
+
+
+def test_resume_calls_wait_timeout_marks_incomplete_and_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot_rw")
+    provider = CodePolicyTools(robot, output_dir=tmp_path / "rw")
+    sentinel = object()
+    cancel_wait_called = False
+    try:
+        with provider._scheduler.condition:
+            provider._scheduler.active.add(sentinel)
+        try:
+            assert provider.resume_calls(timeout_s=0.05) is False
+            assert provider.drain_incomplete is True
+            assert provider.execution_uncertain is True
+        finally:
+            with provider._scheduler.condition:
+                provider._scheduler.active.discard(sentinel)
+                provider._scheduler.condition.notify_all()
+
+        def _spy_cancel(*_args, **_kwargs):
+            nonlocal cancel_wait_called
+            cancel_wait_called = True
+            return True
+
+        monkeypatch.setattr(provider, "cancel_active_and_wait", _spy_cancel)
+        provider.close()
+        assert cancel_wait_called is False
+    finally:
+        provider.close()
+        robot.close()
+
+
+def test_code_policy_finish_description_replaces_tools_mode_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+
+    class _RealFinishToolkit(Toolkit):
+        def __init__(self) -> None:
+            super().__init__(dashboard_events=NullDashboardEventSink(), memory=None)
+
+    robot = _RealFinishToolkit()
+    provider = None
+    try:
+        underlying_finish = robot.get_tool("finish")
+        assert underlying_finish is not None
+        assert "recipe" in underlying_finish.description
+        assert "audit" in underlying_finish.description
+
+        provider = CodePolicyTools(robot, output_dir=tmp_path / "finish")
+        rendered = code_policy_api_reference(provider.robot_tools())
+        assert "recipe" not in rendered
+        assert "audit" not in rendered
+        assert "except/finally" in rendered
+
+        code_finish = next(t for t in provider.robot_tools() if t.name == "finish")
+        assert code_finish.input_schema == underlying_finish.input_schema
+    finally:
+        if provider is not None:
+            provider.close()
         robot.close()

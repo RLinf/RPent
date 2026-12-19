@@ -7,13 +7,15 @@ Code as Policy
 Add ``--policy-mode code`` to enable Code as Policy mode
 so the planner can submit a Python cell that calls multiple robot tools,
 inspects each result, and branches or loops before returning. Each cell runs
-in a sandboxed Python environment (Python 3.11+) with ``robo`` and a
-transactional ``memo`` dictionary (finite JSON values, up to 64 KiB) preloaded.
-Write values to ``memo`` explicitly to carry state across cells; ``memo``
+in a sandboxed Python environment (``pydantic-monty``, Python 3.11+) with ``robo`` and a
+transactional ``memo`` dictionary preloaded. Write standard JSON values (without
+``NaN``/``Inf``) to ``memo`` explicitly to carry state across cells; ``memo``
 commits atomically when a cell completes or calls ``robo.finish(...)`` and
 rolls back on errors, timeouts, or cancellation. In contrast, the default ``tools`` mode
-can issue multiple calls in one turn, but cannot keep ``memo`` state or branch
-on one call's result before issuing the next. For a related code-as-policy
+can issue multiple calls in one turn, but is stateless (it does not provide
+``memo``) and cannot branch on one call's result before issuing the next. See
+:ref:`code-as-policy-sandbox` for sandbox rules, resource caps, and Python
+environment requirements. For a related code-as-policy
 approach, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
 You can pair ``--policy-mode code`` with ``--context-strategy``:
@@ -39,14 +41,18 @@ Run a Task (LIBERO-PRO Example)
 -------------------------------
 
 Code as Policy mode works with any RPent robot or simulator—add ``--policy-mode code`` to
-its usual command. The walkthrough below uses LIBERO-PRO as an example.
+its usual command (on RoboCasa365, see :ref:`code-as-policy-robocasa` for the
+required split-environment setup). The walkthrough below uses LIBERO-PRO as an example.
 
 Check the GPU requirements in :doc:`../get_started/quickstart` and follow
 steps 1 and 2 to install LIBERO-PRO and download assets and checkpoints.
+The environment must run Python 3.11+ because ``--policy-mode code`` requires
+``pydantic-monty`` (for Python 3.10 environments, see
+:ref:`code-as-policy-robocasa`).
 In the same environment, configure :ref:`Codex <planner-codex>` and run
 ``rpent-check-llm --planner codex``.
 
-This command runs Object Swap task 2 with seed 0. RPent starts the
+The command below runs Object Swap task 2 with seed 0. RPent starts the
 LIBERO-PRO, Pi0.5, and SAM3 services automatically and writes submitted
 Python cells and tool calls under ``./runs/code-as-policy/code_policy/``. Choose a
 new ``--output-dir`` for each run.
@@ -91,10 +97,10 @@ Use ``--record-trajectory`` to record model requests, replies, and tool calls.
 Execution Limits and Sandbox Rules
 ----------------------------------
 
-Code as Policy runs each cell in an isolated Python sandbox (``pydantic-monty``,
-requiring Python 3.11+) on Linux and macOS with no external sandbox setup.
-Cells have no access to the host filesystem, host environment variables, host
-network, or third-party packages such as NumPy.
+Code as Policy runs each cell in a built-in Python sandbox (``pydantic-monty``,
+installed with ``rpent[planner]`` on Python 3.11+) on Linux and macOS. Cells
+have no access to the host filesystem, host environment variables, host network,
+or third-party packages such as NumPy.
 
 .. dropdown:: Sandbox capabilities and resource limits
 
@@ -106,13 +112,24 @@ network, or third-party packages such as NumPy.
      constructs (functions, lambdas, classes, sets, comprehensions, f-strings,
      and ``try/except/finally``) are supported; ``del`` is unsupported (use
      ``dict.pop(...)`` or slicing instead).
-   - **Resource caps**: Each cell enforces a 64 KiB source limit, wall-clock
-     timeout, cumulative ``sleep`` cap (up to 10s per cell), primitive call
-     budget, memory limit, and recursion-depth limit.
+   - **Resource caps**:
+
+     - Source size: ``64 KiB``
+     - Memory: ``64 MiB``
+     - Recursion depth: ``200``
+     - Cumulative ``sleep``: up to ``10 s`` per cell (capped at ``--code-timeout-s`` if shorter)
+     - Output capture: ``24 KiB`` per stream (``stdout`` and ``stderr`` each; excess is marked ``\n[output truncated]``)
+     - ``memo`` size: ``64 KiB`` (dict with string keys and standard JSON values, no ``NaN``/``Inf``)
+     - Wall-clock timeout: ``--code-timeout-s`` (default ``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``; includes robot call duration)
+     - Robot call budget: ``--code-max-calls`` (default ``100`` robot calls in ``default``, ``32`` robot calls in ``reconstructed_history``)
+
    - **State rollback**: ``memo`` commits atomically on clean completion or
-     ``robo.finish(...)`` and rolls back on uncaught errors, invalid ``memo``
-     values (such as ``NaN``/``Inf``), timeouts, or cancellation; completed
-     robot actions remain in effect.
+     ``robo.finish(...)`` and rolls back on uncaught errors, exhausting
+     ``--code-max-calls`` (``CALL_LIMIT``), timeouts, or cancellation;
+     completed robot actions remain in effect. For invalid or oversized ``memo``
+     values, a normal completed cell fails with ``EXCEPTION`` and rolls back
+     ``memo``, whereas ``robo.finish(...)`` keeps the finish result and the
+     previous ``memo`` while recording ``memo_error`` in the cell record.
 
 .. _code-as-policy-stateless:
 
@@ -222,12 +239,19 @@ controls available.
 ``--no-am`` works across RPent simulators and real robots—follow each
 backend's guide for environment, perception, operator, and safety setup:
 
+.. warning::
+
+   A physical robot can keep moving after Python stops. Use the hardware
+   emergency stop when motion must stop immediately.
+
 - **Simulators**: :doc:`standard LIBERO <../simulators/libero>`, :doc:`RoboDojo <../simulators/robodojo>`,
   :doc:`RoboCasa365 <../simulators/robocasa>`, :doc:`RoboTwin <../simulators/robotwin>`,
   :doc:`RoboLab <../simulators/robolab>`, and :doc:`EFE <../simulators/efe>`.
   On LIBERO, ``--no-am`` supports standard LIBERO only (pass
   ``--libero-type standard`` or omit ``--libero-type`` with a standard suite;
-  ``pro`` and ``plus`` raise an error).
+  ``pro`` and ``plus`` raise an error). On RoboCasa365, a split-environment
+  setup is required for ``--policy-mode code``, including ``--no-am``
+  (see :ref:`code-as-policy-robocasa`).
 - **Real robots**: :doc:`Franka <../real_world_robots/franka>`,
   :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
   :doc:`YAM <../real_world_robots/yam>` all support task 0 for verifying direct
@@ -256,6 +280,56 @@ Download the standard LIBERO assets, then run Object task 0 with seed 0:
 With ``--no-am``, standard LIBERO actions return state without images.
 The planner calls ``view_env_state`` when it needs an image after a move.
 
+.. _code-as-policy-robocasa:
+
+RoboCasa365: Split-Environment Setup (Python 3.10 vs. 3.11+)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``robot-robocasa`` pins Python 3.10 (``>=3.10,<3.11``), while
+``--policy-mode code`` requires Python 3.11+ for ``pydantic-monty``. A single
+virtualenv created with ``./rpent-install.sh install robot-robocasa`` therefore
+cannot run ``--policy-mode code`` directly (including ``--no-am``).
+
+To run Code as Policy on RoboCasa365, start the RoboCasa servers in the
+Python 3.10 environment and connect a Python 3.11+ RPent client via
+``--env-endpoint`` (and ``--am-endpoint`` unless using ``--no-am``). Choose
+any free ports for ``ENV_PORT`` and ``VLA_PORT``; the same port numbers must
+match between the server and client commands.
+
+1. In the Python 3.10 RoboCasa environment (with ``ROBOCASA_ASSETS_PATH``
+   set), start the environment server (and optionally the RLDX server):
+
+   .. code-block:: bash
+
+      source .venv-robocasa/bin/activate
+      python -m components.sim.robocasa.env_server \
+        --task-name OpenDrawer --split target --seed 0 \
+        --cuda-device 0 \
+        --transport http --host 127.0.0.1 --port ENV_PORT
+
+      # Skip this command if running with --no-am
+      python -m components.models.rldx.server \
+        --model-path /path/to/rldx-1-ft-rc365 \
+        --cuda-device 0 \
+        --transport http --host 127.0.0.1 --port VLA_PORT
+
+2. In a Python 3.11+ RPent planner environment (for example,
+   ``uv venv --python 3.11 .venv-client && uv pip install --python .venv-client/bin/python -e ".[planner]"``),
+   connect to the endpoints with matching ``--task-name``, ``--split``, and
+   ``--seed``:
+
+   .. code-block:: bash
+
+      source .venv-client/bin/activate
+      rpent --robot robocasa \
+        --task-name OpenDrawer --split target --seed 0 \
+        --env-endpoint http://127.0.0.1:ENV_PORT \
+        --am-endpoint http://127.0.0.1:VLA_PORT \
+        --planner codex --policy-mode code
+
+   Omit ``--am-endpoint`` and add ``--no-am`` to run without the RLDX action
+   model.
+
 .. _pyrua-troubleshooting:
 .. _code-as-policy-troubleshooting:
 
@@ -263,16 +337,14 @@ Troubleshoot a Run
 ------------------
 
 - **A cell is rejected or fails due to sandbox or resource limits.**
-  Cells run in an isolated Python sandbox without host filesystem, network, or
-  third-party package access (such as NumPy), and enforce source-size,
-  wall-clock timeout, cumulative ``sleep``, memory, and recursion-depth caps
-  (see :ref:`code-as-policy-sandbox`). Check ``code_policy/cell_*.json`` for
-  sandbox or resource error details.
+  Check ``code_policy/cell_*.json`` for the exact error details, and see
+  :ref:`code-as-policy-sandbox` for allowed imports, ``memo`` rules, and
+  resource caps.
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``
   and ``code_policy/calls.jsonl``. The
-  defaults are 120 seconds and 100 robot calls per cell in ``default`` code mode,
-  or 600 seconds and 32 robot calls per cell with ``--context-strategy reconstructed_history``
-  (cell timeouts include tool-call duration). Set ``--code-timeout-s`` or ``--code-max-calls``
+  defaults are ``120 s`` and ``100`` robot calls per cell in ``default`` code mode,
+  or ``600 s`` and ``32`` robot calls per cell with ``--context-strategy reconstructed_history``
+  (cell timeouts include robot call duration). Set ``--code-timeout-s`` or ``--code-max-calls``
   to adjust them.
 - **Codex refuses to start due to host MCP servers** (``reconstructed_history``).
   Remove ``[mcp_servers.rpent]`` and disable or remove any active extra
@@ -297,15 +369,10 @@ Uncaught exceptions, timeouts, or cancellation roll back that cell's ``memo``
 updates, while completed robot actions remain in effect; check the robot state
 before continuing.
 
-.. warning::
-
-   A physical robot can keep moving after Python stops. Use the hardware
-   emergency stop when motion must stop immediately.
-
 LIBERO-PRO Evaluation
 ---------------------
 
-With Code as Policy (``--policy-mode code``), LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). This figure was measured under the prior persistent-process runtime with NumPy and standard library access. See
+With Code as Policy (``--policy-mode code``), LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). This figure was measured under the prior persistent-process runtime with NumPy and full standard-library access; equivalent benchmark numbers under the new ``pydantic-monty`` sandboxed runtime are not yet available. See
 :doc:`Performance <../leaderboard/performance>` and
 :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 

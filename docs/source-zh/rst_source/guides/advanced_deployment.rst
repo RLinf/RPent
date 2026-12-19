@@ -5,7 +5,7 @@
 
 三个参数分别设置对应服务的 endpoint：LIBERO 环境用 ``--env-endpoint``，所选动作模型用 ``--am-endpoint``，SAM3 用 ``--sam3-endpoint``。每个都取 ``[protocol://]HOST:PORT``，省略 protocol 时默认 HTTP，也可用 ``socket://`` 改走 socket RPC。
 
-Dashboard Session 不支持 ``--env-endpoint``，因为每个 TaskRun 都需要使用新的环境服务；Dashboard 模式仍可使用 ``--am-endpoint`` 和 ``--sam3-endpoint``。
+标准本地仿真 Dashboard Session 会为每个 TaskRun 启动本地 ``env_server`` 并拒绝 ``--env-endpoint``；外部环境 Dashboard（如 YAM）必须传入 ``--env-endpoint``，交互式真机 Dashboard（``supports_human_interactive_exploration``）也接受该参数。Dashboard 模式仍可使用 ``--am-endpoint`` 和 ``--sam3-endpoint``。
 
 .. _remote-libero-environment:
 
@@ -175,9 +175,11 @@ SAM3 服务只加载一次模型，可以由多个 RPent 运行复用。
 用 Code as Policy 模式连接远程服务
 ----------------------------------
 
-Code as Policy 模式在 RPent 主机沙箱中执行一次性 Python 代码单元（需 Python 3.11+），无需额外配置外部沙箱（详见 :ref:`code-as-policy-sandbox`\ ）。给 :ref:`remote-connect-rpent` 中的客户端命令或上文的 Dashboard 启动命令加上 ``--policy-mode code``\ （使用 ``api`` 或 ``codex`` 规划器时还可同时追加 ``--context-strategy reconstructed_history``\ ，详见 :ref:`code-as-policy-stateless`\ ）。
+Code as Policy 模式在 RPent 主机内置的 ``pydantic-monty`` 沙箱中执行一次性 Python 代码单元（需 Python 3.11+，详见 :ref:`code-as-policy-sandbox`\ ）。给 :ref:`remote-connect-rpent` 中的客户端命令或上文的 Dashboard 启动命令加上 ``--policy-mode code``\ （使用 ``api`` 或 ``codex`` 规划器时还可同时追加 ``--context-strategy reconstructed_history``\ ，详见 :ref:`code-as-policy-stateless`\ ）。
 
-使用 Dashboard 时，Code as Policy 模式仍使用本地环境服务（仅 ``--am-endpoint`` 和 ``--sam3-endpoint`` 可指向远程）；需要连接远程 ``--env-endpoint`` 时请使用 CLI。
+RoboCasa365 也需要采用这种双环境拆分部署：``robot-robocasa`` 锁定 Python 3.10，而 ``--policy-mode code`` 需要 Python 3.11+，因此单个 ``./rpent-install.sh install robot-robocasa`` 环境无法直接运行 ``--policy-mode code``\ （含 ``--no-am``）。请在 Python 3.10 环境中启动 RoboCasa 环境服务及可选的 RLDX 服务，再用 Python 3.11+ 的 RPent 客户端通过 ``--env-endpoint`` 与 ``--am-endpoint`` 连接（详见 :ref:`code-as-policy-robocasa`\ ）。
+
+在 Dashboard 模式下使用 Code as Policy 时，标准本地仿真 Dashboard 仍会运行本地 ``env_server`` 并拒绝 ``--env-endpoint``\ （仅 ``--am-endpoint`` 和 ``--sam3-endpoint`` 可指向远程）。外部环境 Dashboard（如 YAM）必须传入 ``--env-endpoint``\ ，交互式真机 Dashboard（``supports_human_interactive_exploration``\ ）也接受该参数；其他机器人（包括 RoboCasa365）如需连接远程 ``--env-endpoint``\ ，请使用 CLI。
 
 要跳过动作模型：
 

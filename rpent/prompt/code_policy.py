@@ -29,16 +29,19 @@ SANDBOX_CONSTRAINTS = """
 Sandboxed Python environment: `robo` and `memo` are preloaded. Standard-library
 modules available for import include `math`, `json`, `re`, `statistics`,
 `collections`, `itertools`, `time`, `random`, `functools`, `datetime`, `copy`,
-`bisect`, and `pathlib`. Standard Python constructs—helper functions, lambdas,
-classes, sets, comprehensions, f-strings, and `try/except/finally`—are supported
-(`del` is unsupported; use `dict.pop(...)` or slicing instead).
+`bisect`, and `pathlib` (pure path manipulation only; no filesystem I/O).
+Standard Python constructs—helper functions, lambdas, classes, sets,
+comprehensions, f-strings, and `try/except/finally`—are supported (`del` is
+unsupported; use `dict.pop(...)` or slicing instead).
 
 Isolated capabilities: host filesystem access, host environment variables,
 network access, and external packages such as NumPy are unavailable. Keep `memo`
 values finite JSON (`NaN`/`Inf` are rejected; up to 64 KiB serialized). Each
-cell enforces a 64 KiB source limit, wall-clock timeout, cumulative `sleep` cap
-(up to 10s per cell), memory limit, and recursion-depth cap, and exhausting
-`max_act_calls` terminates the cell immediately.
+cell enforces a 64 KiB source limit, a per-cell wall-clock timeout,
+cumulative `time.sleep` cap of `min(cell timeout, 10 s)`, memory limit,
+recursion-depth cap, and per-stream `stdout`/`stderr` cap of 24 KiB each
+(excess is marked `\n[output truncated]`). Exhausting the per-cell robot call
+budget terminates the cell immediately.
 """.strip()
 
 CONTROL = """
@@ -52,9 +55,13 @@ persist across cells.
 Store small structured values you want to carry across cells in `memo`, a
 preloaded finite JSON-serializable `dict[str, Any]` (up to 64 KiB serialized).
 Updates to `memo` are committed atomically only when a cell finishes cleanly
-(or calls `robo.finish(...)`); uncaught exceptions, invalid `memo` values,
-timeouts, or cancellation fail the cell and roll back any `memo` changes from
-that cell.
+(or calls `robo.finish(...)`); uncaught exceptions, exhausting the per-cell
+robot call budget (`CALL_LIMIT`), timeouts, or cancellation fail the cell and
+roll back any `memo` changes from that cell. Invalid `memo` values follow two
+paths: on a normal completed cell, an invalid `memo` fails the cell
+(`EXCEPTION`) and rolls back `memo`; on `robo.finish(...)`, the finish result
+stands, the previous `memo` is kept, and `memo_error` is recorded in the cell
+artifact/log.
 
 Calls return the original dictionaries, including error fields and observation
 envelopes. A state-changing result may contain both the observation and the action
@@ -78,8 +85,9 @@ Follow the task instruction from the environment or operator verbatim. Use only
 the environment's public success flags, final-scene judgment or operator verdict,
 as specified in the operating knowledge. Primitive success is not task success.
 Stop actions when the episode ends. Call `robo.finish(...)` when complete or unable
-to make progress; a successful finish ends the cell and the task, so later code in
-the cell does not run. When registered, call `request_scene_reset` and
+to make progress; a successful `robo.finish(...)` call immediately ends the cell
+and the task, skipping any remaining code including any `except`/`finally`
+blocks. When registered, call `request_scene_reset` and
 `request_operator_verdict` as separate top-level tools, not methods on `robo`,
 because they wait for the operator. Confirm the scene before motion and obtain the
 required verdict before finish. Never infer operator approval from code execution
@@ -90,8 +98,9 @@ EXECUTION_LIMITS = (
     SANDBOX_CONSTRAINTS
     + """
 
-Uncaught exceptions, timeouts, or cancellation roll back any `memo` updates
-from that cell, while physical actions already performed are not rolled back.
+Uncaught exceptions, exhausting the per-cell robot call budget (`CALL_LIMIT`),
+timeouts, or cancellation roll back any `memo` updates from that cell, while
+physical actions already performed are not rolled back.
 Inspect the current state before recovering; never automatically replay an
 interrupted cell.
 """

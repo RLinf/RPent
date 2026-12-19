@@ -12,9 +12,9 @@ Run Tests Locally
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The full offline suite (including Code as Policy tests on Python 3.11+;
-Code as Policy tests are skipped on Python 3.10) runs natively on Linux
-and macOS with no external sandbox setup. You can also run single-robot offline
+The full offline suite (including Code as Policy tests, which use the built-in
+``pydantic-monty`` sandbox on Python 3.11+ and are skipped on Python 3.10) runs
+natively on Linux and macOS. You can also run single-robot offline
 subsets (such as ``tests/unit_tests/robots/<name>``) standalone.
 
 Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
@@ -54,13 +54,13 @@ To debug a single suite or case inside an existing virtual environment, install
 the target robot together with ``infra-dev`` (for example,
 ``./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev``).
 Then set the GPU and EGL variables (plus ``RPENT_SHARED_ROOT`` if assets live
-outside ``/mnt/public/rpent_shared``) and filter with ``pytest -k`` (such as
+outside ``/mnt/public/rpent_shared``) and filter with ``.venv-libero-dev/bin/python -m pytest -k`` (such as
 ``pi05`` or ``rldx``):
 
 .. code-block:: bash
 
    CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
-     RPENT_E2E_SUITE=<target> pytest tests/e2e_tests/test_suites.py -v -k <expression>
+     RPENT_E2E_SUITE=<target> .venv-libero-dev/bin/python -m pytest tests/e2e_tests/test_suites.py -v -k <expression>
 
 Tests Required for a New Robot or Model
 ---------------------------------------

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import sys
 from argparse import Namespace
@@ -218,8 +219,14 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
             raise ValueError("--no-am requires --policy-mode code")
         if not robot.supports_no_am:
             raise ValueError(f"--no-am is not supported for robot {robot.name!r}")
-    if policy_mode == "code" and sys.version_info < (3, 11):
-        raise ValueError("--policy-mode code requires Python 3.11 or newer")
+    if policy_mode == "code":
+        if sys.version_info < (3, 11):
+            raise ValueError("--policy-mode code requires Python 3.11 or newer")
+        if importlib.util.find_spec("pydantic_monty") is None:
+            raise ValueError(
+                "--policy-mode code requires pydantic-monty; "
+                "reinstall the planner environment"
+            )
 
     defaults = strategy.defaults if strategy is not None else None
     default_effort = "high" if planner == "api" else "none"

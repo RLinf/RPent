@@ -297,6 +297,8 @@ class StatelessPlanner(Planner):
                 await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
             except asyncio.CancelledError:
                 drain_cancelled = True
+                policy_tools.mark_drain_incomplete()
+                state.cleanup_complete = False
                 if state.stop_event.is_set():
                     uncancel_current_task()
             except Exception as exc:
@@ -326,6 +328,10 @@ class StatelessPlanner(Planner):
         except asyncio.CancelledError:
             try:
                 await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
+            except asyncio.CancelledError:
+                policy_tools.mark_drain_incomplete()
+                state.cleanup_complete = False
+                raise
             except Exception as exc:
                 logger.warning("Observation cancellation drain failed: %s", exc)
                 policy_tools.mark_drain_incomplete()
@@ -741,10 +747,15 @@ class StatelessPlanner(Planner):
             logger.warning(
                 "Skipping policy tools drain in cleanup because drain_incomplete is already set"
             )
+            state.cleanup_complete = False
+            cleanup_error = "policy tools drain incomplete"
         else:
             try:
                 await cancel_and_wait(lambda: drain_policy_tools_bounded(policy_tools))
             except asyncio.CancelledError:
+                policy_tools.mark_drain_incomplete()
+                state.cleanup_complete = False
+                cleanup_error = "policy tools drain cancelled"
                 if state.stop_event.is_set():
                     uncancel_current_task()
                 else:
@@ -880,9 +891,29 @@ class StatelessPlanner(Planner):
                         self._halt(state, "wall_budget_exhausted", detail=wall_detail)
                         break
 
-                    if policy_tools.drain_incomplete or not await asyncio.to_thread(
-                        policy_tools.resume_calls, CLOSE_WAIT_TIMEOUT_S
-                    ):
+                    if policy_tools.drain_incomplete:
+                        self._halt(
+                            state,
+                            "execution_state_unknown",
+                            detail="robot toolkit failed to drain or resume",
+                        )
+                        break
+                    try:
+                        resumed = await asyncio.to_thread(
+                            policy_tools.resume_calls, CLOSE_WAIT_TIMEOUT_S
+                        )
+                    except Exception as exc:
+                        if state.stop_event.is_set() or cancellation.requested:
+                            self._halt(state, "cancelled", detail="cancelled")
+                        else:
+                            policy_tools.mark_drain_incomplete()
+                            self._halt(
+                                state,
+                                "execution_state_unknown",
+                                detail=f"robot toolkit resume failed: {type(exc).__name__}: {exc}",
+                            )
+                        break
+                    if not resumed:
                         self._halt(
                             state,
                             "execution_state_unknown",
