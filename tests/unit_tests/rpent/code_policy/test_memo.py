@@ -1,16 +1,5 @@
 # Copyright 2026 The RPent Authors.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     https://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# SPDX-License-Identifier: Apache-2.0
 
 """Unit tests for transactional cross-cell ``memo`` persistence in code policy."""
 
@@ -19,15 +8,13 @@ from __future__ import annotations
 import json
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from rpent.code_policy.runtime import (
-    MAX_MEMO_BYTES,
-    CellOutcome,
-    CellRunner,
-)
+from rpent.code_policy.runtime import MAX_MEMO_BYTES, CellOutcome, CellRunner
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
@@ -38,14 +25,19 @@ pytestmark = pytest.mark.skipif(
     sys.version_info < (3, 11), reason="Code as Policy requires Python 3.11+"
 )
 
+_SHADOW_BUILTINS = (
+    'str = "mug"\ndict = {}\ntype = 1\nisinstance = None\njson = 123\nTypeError = 999\n'
+)
 
-def _make_provider(
+
+@contextmanager
+def _provider_ctx(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
     timeout_s: float = 5.0,
     extra_tools: tuple = (),
-) -> tuple[CodePolicyTools, Toolkit]:
+) -> Iterator[tuple[CodePolicyTools, Toolkit]]:
     monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
     robot = Toolkit(
         dashboard_events=NullDashboardEventSink(),
@@ -62,21 +54,27 @@ def _make_provider(
     if extra_tools:
         robot.add_tools(extra_tools)
     provider = CodePolicyTools(robot, output_dir=tmp_path, timeout_s=timeout_s)
-    return provider, robot
+    try:
+        yield provider, robot
+    finally:
+        provider.close()
+        robot.close()
+
+
+def _cell_json(root: Path, cell_id: int) -> dict:
+    return json.loads(
+        (root / "code_policy" / f"cell_{cell_id:06d}.json").read_text(encoding="utf-8")
+    )
 
 
 def test_memo_persists_across_cells_with_mutation_reassignment_and_math(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    provider, robot = _make_provider(tmp_path, monkeypatch)
-    try:
+    with _provider_ctx(tmp_path, monkeypatch) as (provider, _):
         assert provider.memo == {}
-
-        first = provider.execute_tool("python", {"code": "memo['a'] = 1"})
-        assert first.data["exception"] is None
-        assert first.data["memo"] == {"a": 1}
-        assert provider.memo == {"a": 1}
-
+        assert provider.execute_tool("python", {"code": "memo['a'] = 1"}).data[
+            "memo"
+        ] == {"a": 1}
         second = provider.execute_tool(
             "python",
             {
@@ -87,21 +85,16 @@ def test_memo_persists_across_cells_with_mutation_reassignment_and_math(
                 )
             },
         )
-        assert second.data["exception"] is None
         expected = {"a": 2, "root": 7, "arr": [1, 2]}
+        assert second.data["exception"] is None
         assert second.data["memo"] == expected
         assert provider.memo == expected
 
         third = provider.execute_tool(
-            "python",
-            {"code": "print(memo['a'], memo['root'], memo['arr'])"},
+            "python", {"code": "print(memo['a'], memo['root'], memo['arr'])"}
         )
-        assert third.data["exception"] is None
         assert third.data["stdout"] == "2 7 [1, 2]\n"
         assert third.data["memo"] == expected
-    finally:
-        provider.close()
-        robot.close()
 
 
 @pytest.mark.parametrize(
@@ -121,32 +114,20 @@ def test_memo_rolls_back_on_exception_and_invalid_values(
     bad_code: str,
     expected_exception: str,
 ) -> None:
-    provider, robot = _make_provider(tmp_path, monkeypatch)
-    try:
-        seed = provider.execute_tool(
+    baseline = {"a": 1, "nested": {"k": 2}}
+    with _provider_ctx(tmp_path, monkeypatch) as (provider, _):
+        provider.execute_tool(
             "python", {"code": "memo['a'] = 1\nmemo['nested'] = {'k': 2}"}
         )
-        assert seed.data["exception"] is None
-        baseline = {"a": 1, "nested": {"k": 2}}
-        assert provider.memo == baseline
-
         failed = provider.execute_tool("python", {"code": bad_code})
-        assert failed.data["exception"] is not None
         assert failed.data["exception"]["type"] == expected_exception
         assert failed.data["memo"] == baseline
         assert provider.memo == baseline
-
-        cell_2 = json.loads(
-            (tmp_path / "code_policy" / "cell_000002.json").read_text(encoding="utf-8")
+        assert _cell_json(tmp_path, 2)["memo"] == baseline
+        assert (
+            provider.execute_tool("python", {"code": "print(memo)"}).data["stdout"]
+            == f"{baseline!r}\n"
         )
-        assert cell_2["memo"] == baseline
-
-        follow = provider.execute_tool("python", {"code": "print(memo)"})
-        assert follow.data["exception"] is None
-        assert follow.data["stdout"] == f"{baseline!r}\n"
-    finally:
-        provider.close()
-        robot.close()
 
 
 def test_memo_rolls_back_on_timeout_and_cancel(
@@ -161,64 +142,60 @@ def test_memo_rolls_back_on_timeout_and_cancel(
         release.wait(timeout=5.0)
         return ToolResult(data={"ok": True})
 
-    provider, robot = _make_provider(
-        tmp_path, monkeypatch, timeout_s=0.15, extra_tools=(slow,)
-    )
-    try:
-        provider.execute_tool("python", {"code": "memo['kept'] = 123"})
-        assert provider.memo == {"kept": 123}
-
-        timed_out = provider.execute_tool(
-            "python",
-            {"code": "memo['kept'] = 999\nwhile True:\n    pass\n"},
-        )
-        assert timed_out.data["timed_out"] is True
-        assert timed_out.data["interrupted"] is True
-        assert timed_out.data["memo"] == {"kept": 123}
-        assert provider.memo == {"kept": 123}
-
-        provider._timeout_s = 5.0
-        result_holder: dict = {}
-
-        def _run_cancel() -> None:
-            result_holder["res"] = provider.execute_tool(
-                "python",
-                {"code": "memo['kept'] = 777\nrobo.slow()\n"},
-            )
-
-        worker_thread = threading.Thread(target=_run_cancel)
-        worker_thread.start()
-        assert entered.wait(timeout=5.0)
-
-        cancel_timer = threading.Timer(0.1, release.set)
-        cancel_timer.daemon = True
-        cancel_timer.start()
+    with _provider_ctx(tmp_path, monkeypatch, timeout_s=0.15, extra_tools=(slow,)) as (
+        provider,
+        _,
+    ):
         try:
-            provider.cancel_active_and_wait()
+            provider.execute_tool("python", {"code": "memo['kept'] = 123"})
+            timed_out = provider.execute_tool(
+                "python", {"code": "memo['kept'] = 999\nwhile True:\n    pass\n"}
+            )
+            assert timed_out.data["timed_out"] is True
+            assert timed_out.data["memo"] == {"kept": 123}
+            assert provider.memo == {"kept": 123}
+
+            provider._timeout_s = 5.0
+            holder: dict = {}
+            worker = threading.Thread(
+                target=lambda: holder.setdefault(
+                    "res",
+                    provider.execute_tool(
+                        "python", {"code": "memo['kept'] = 777\nrobo.slow()\n"}
+                    ),
+                )
+            )
+            worker.start()
+            assert entered.wait(timeout=5.0)
+            timer = threading.Timer(0.1, release.set)
+            timer.daemon = True
+            timer.start()
+            try:
+                provider.cancel_active_and_wait()
+            finally:
+                timer.cancel()
+                release.set()
+            worker.join(timeout=5.0)
+
+            assert holder["res"].data["interrupted"] is True
+            assert holder["res"].data["memo"] == {"kept": 123}
+            assert provider.memo == {"kept": 123}
+
+            provider.resume_calls()
+            assert (
+                provider.execute_tool("python", {"code": "print(memo['kept'])"}).data[
+                    "stdout"
+                ]
+                == "123\n"
+            )
         finally:
-            cancel_timer.cancel()
             release.set()
-        worker_thread.join(timeout=5.0)
-
-        assert result_holder["res"].data["interrupted"] is True
-        assert result_holder["res"].data["memo"] == {"kept": 123}
-        assert provider.memo == {"kept": 123}
-
-        provider.resume_calls()
-        resumed = provider.execute_tool("python", {"code": "print(memo['kept'])"})
-        assert resumed.data["exception"] is None
-        assert resumed.data["stdout"] == "123\n"
-    finally:
-        release.set()
-        provider.close()
-        robot.close()
 
 
-def test_memo_commits_when_finish_is_called_in_same_cell(
+def test_memo_commits_on_finish_and_records_memo_error_when_invalid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    provider, robot = _make_provider(tmp_path, monkeypatch)
-    try:
+    with _provider_ctx(tmp_path / "ok", monkeypatch) as (provider, _):
         provider.execute_tool("python", {"code": "memo['step'] = 1"})
         finished = provider.execute_tool(
             "python",
@@ -236,58 +213,13 @@ def test_memo_commits_when_finish_is_called_in_same_cell(
             "summary": "done",
         }
         assert provider.memo == {"step": 2, "done": True}
+        cell_2 = _cell_json(tmp_path / "ok", 2)
+        assert cell_2["finished"] is True and cell_2["memo"] == {
+            "step": 2,
+            "done": True,
+        }
 
-        cell_2 = json.loads(
-            (tmp_path / "code_policy" / "cell_000002.json").read_text(encoding="utf-8")
-        )
-        assert cell_2["finished"] is True
-        assert cell_2["memo"] == {"step": 2, "done": True}
-    finally:
-        provider.close()
-        robot.close()
-
-
-def test_code_policy_tools_memo_returns_defensive_copy_and_runner_returns_memo(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    provider, robot = _make_provider(tmp_path, monkeypatch)
-    try:
-        provider.execute_tool(
-            "python",
-            {"code": "memo['items'] = [1, {'nested': 2}]"},
-        )
-        snapshot = provider.memo
-        snapshot["injected"] = "bad"
-        snapshot["items"].append(999)
-        snapshot["items"][1]["nested"] = 999
-
-        assert provider.memo == {"items": [1, {"nested": 2}]}
-        cell_1 = json.loads(
-            (tmp_path / "code_policy" / "cell_000001.json").read_text(encoding="utf-8")
-        )
-        assert cell_1["memo"] == {"items": [1, {"nested": 2}]}
-    finally:
-        provider.close()
-        robot.close()
-
-    runner = CellRunner(tools=[], workspace=tmp_path / "runner")
-    runner_res = runner.execute(
-        "memo['x'] = 10",
-        dispatch=lambda *_: {},
-        memo={"prev": 1},
-        timeout_s=5.0,
-        max_calls=10,
-    )
-    assert runner_res.outcome is CellOutcome.COMPLETED
-    assert runner_res.exception is None
-    assert runner_res.memo == {"prev": 1, "x": 10}
-
-
-def test_terminate_frame_cannot_be_caught_and_invalid_memo_is_recorded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    provider, robot = _make_provider(tmp_path, monkeypatch)
-    try:
+    with _provider_ctx(tmp_path / "bad", monkeypatch) as (provider, _):
         provider.execute_tool("python", {"code": "memo['kept'] = 1"})
         res = provider.execute_tool(
             "python",
@@ -303,150 +235,90 @@ def test_terminate_frame_cannot_be_caught_and_invalid_memo_is_recorded(
         )
         assert res.data == {"_finish": True, "status": "success", "summary": "done"}
         assert provider.memo == {"kept": 1}
-
-        cell_2 = json.loads(
-            (tmp_path / "code_policy" / "cell_000002.json").read_text(encoding="utf-8")
-        )
+        cell_2 = _cell_json(tmp_path / "bad", 2)
         assert cell_2["outcome"] == CellOutcome.TERMINATED.value
-        assert cell_2["finished"] is True
         assert cell_2["memo"] == {"kept": 1}
         assert "memo_error" in cell_2
-    finally:
-        provider.close()
-        robot.close()
 
 
-def test_cell_runner_outcome_classification(tmp_path: Path) -> None:
-    runner = CellRunner(tools=["ping"], workspace=tmp_path)
-
-    # Cancelled externally
-    cancelled = runner.execute(
-        "print(1)",
-        dispatch=lambda *_: {"ok": True},
-        timeout_s=5.0,
-        max_calls=10,
-        is_cancelled=lambda: True,
-    )
-    assert cancelled.outcome is CellOutcome.CANCELLED
-    assert cancelled.interrupted is True
-    assert cancelled.timed_out is False
-
-    # Isolated host access -> EXCEPTION
-    policy_err = runner.execute(
-        "open('/etc/passwd')",
-        dispatch=lambda *_: {"ok": True},
-        timeout_s=5.0,
-        max_calls=10,
-    )
-    assert policy_err.outcome is CellOutcome.EXCEPTION
-    assert policy_err.interrupted is False
-    assert policy_err.timed_out is False
-    assert policy_err.exception is not None
-    assert policy_err.exception.type in ("PermissionError", "RuntimeError")
-
-
-def test_shadowed_builtins_do_not_break_memo_snapshot_or_extract(
+def test_code_policy_tools_memo_returns_defensive_copy_and_runner_returns_memo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    shadow = (
-        'str = "mug"\n'
-        "dict = {}\n"
-        "type = 1\n"
-        "isinstance = None\n"
-        "json = 123\n"
-        "TypeError = 999\n"
+    with _provider_ctx(tmp_path, monkeypatch) as (provider, _):
+        provider.execute_tool("python", {"code": "memo['items'] = [1, {'nested': 2}]"})
+        snapshot = provider.memo
+        snapshot["injected"] = "bad"
+        snapshot["items"].append(999)
+        snapshot["items"][1]["nested"] = 999
+        assert provider.memo == {"items": [1, {"nested": 2}]}
+        assert _cell_json(tmp_path, 1)["memo"] == {"items": [1, {"nested": 2}]}
+
+    runner = CellRunner(tools=[], workspace=tmp_path / "runner")
+    res = runner.execute(
+        "memo['x'] = 10",
+        dispatch=lambda *_: {},
+        memo={"prev": 1},
+        timeout_s=5.0,
+        max_calls=10,
     )
+    assert res.outcome is CellOutcome.COMPLETED
+    assert res.memo == {"prev": 1, "x": 10}
 
-    provider, robot = _make_provider(tmp_path / "normal", monkeypatch)
-    try:
-        # Normal completion with shadowed builtins and valid memo.
-        ok = provider.execute_tool(
-            "python",
-            {
-                "code": (
-                    shadow
-                    + "memo['target'] = str\n"
-                    + "try:\n"
-                    + "    _snapshot_memo\n"
-                    + "    memo['has_helper'] = True\n"
-                    + "except NameError:\n"
-                    + "    memo['has_helper'] = False\n"
-                )
-            },
-        )
-        assert ok.data["outcome"] == CellOutcome.COMPLETED.value
-        assert ok.data["exception"] is None
-        assert ok.data["memo"] == {"target": "mug", "has_helper": False}
-        assert provider.memo == {"target": "mug", "has_helper": False}
 
-        # Normal completion with invalid memo under shadowing still fails closed.
-        bad = provider.execute_tool(
-            "python",
-            {"code": shadow + "memo['fn'] = lambda: 1\n"},
-        )
-        assert bad.data["outcome"] == CellOutcome.EXCEPTION.value
-        assert bad.data["exception"] is not None
-        assert bad.data["exception"]["type"] == "TypeError"
-        assert bad.data["memo"] == {"target": "mug", "has_helper": False}
-        assert provider.memo == {"target": "mug", "has_helper": False}
-    finally:
-        provider.close()
-        robot.close()
-
-    # robo.finish(...) with shadowed builtins and valid memo.
-    finish_ok_provider, finish_ok_robot = _make_provider(
-        tmp_path / "finish_ok", monkeypatch
-    )
-    try:
-        finished = finish_ok_provider.execute_tool(
-            "python",
-            {
-                "code": (
-                    shadow
-                    + "memo['done'] = str\n"
-                    + "robo.finish(status='success', summary='ok')\n"
-                )
-            },
-        )
-        assert finished.data == {
-            "_finish": True,
-            "status": "success",
-            "summary": "ok",
-        }
-        assert finish_ok_provider.memo == {"done": "mug"}
-    finally:
-        finish_ok_provider.close()
-        finish_ok_robot.close()
-
-    # robo.finish(...) with shadowed builtins and invalid memo keeps baseline and records memo_error.
-    finish_bad_provider, finish_bad_robot = _make_provider(
-        tmp_path / "finish_bad", monkeypatch
-    )
-    try:
-        finish_bad_provider.execute_tool("python", {"code": "memo['kept'] = 1"})
-        finished_bad = finish_bad_provider.execute_tool(
-            "python",
-            {
-                "code": (
-                    shadow
-                    + "memo['fn'] = lambda: 1\n"
-                    + "robo.finish(status='success', summary='ok')\n"
-                )
-            },
-        )
-        assert finished_bad.data == {
-            "_finish": True,
-            "status": "success",
-            "summary": "ok",
-        }
-        assert finish_bad_provider.memo == {"kept": 1}
-        cell_2 = json.loads(
-            (tmp_path / "finish_bad" / "code_policy" / "cell_000002.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        assert cell_2["memo"] == {"kept": 1}
-        assert cell_2["memo_error"].startswith("TypeError:")
-    finally:
-        finish_bad_provider.close()
-        finish_bad_robot.close()
+@pytest.mark.parametrize(
+    ("code", "expected_outcome", "expected_memo", "expect_exc_type", "memo_err"),
+    [
+        (
+            "memo['target'] = str\n"
+            "try:\n    _snapshot_memo\n    memo['has_helper'] = True\n"
+            "except NameError:\n    memo['has_helper'] = False\n",
+            CellOutcome.COMPLETED,
+            {"kept": 1, "target": "mug", "has_helper": False},
+            None,
+            False,
+        ),
+        (
+            "memo['fn'] = lambda: 1\n",
+            CellOutcome.EXCEPTION,
+            {"kept": 1},
+            "TypeError",
+            False,
+        ),
+        (
+            "memo['done'] = str\nrobo.finish(status='success', summary='ok')\n",
+            CellOutcome.TERMINATED,
+            {"kept": 1, "done": "mug"},
+            None,
+            False,
+        ),
+        (
+            "memo['fn'] = lambda: 1\nrobo.finish(status='success', summary='ok')\n",
+            CellOutcome.TERMINATED,
+            {"kept": 1},
+            None,
+            True,
+        ),
+    ],
+)
+def test_shadowed_builtins_do_not_break_memo_snapshot_or_extract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    expected_outcome: CellOutcome,
+    expected_memo: dict,
+    expect_exc_type: str | None,
+    memo_err: bool,
+) -> None:
+    with _provider_ctx(tmp_path, monkeypatch) as (provider, _):
+        provider.execute_tool("python", {"code": "memo['kept'] = 1"})
+        res = provider.execute_tool("python", {"code": _SHADOW_BUILTINS + code})
+        assert provider.memo == expected_memo
+        cell_2 = _cell_json(tmp_path, 2)
+        assert cell_2["outcome"] == expected_outcome.value
+        assert cell_2["memo"] == expected_memo
+        if expect_exc_type is not None:
+            assert res.data["exception"]["type"] == expect_exc_type
+        if memo_err:
+            assert cell_2["memo_error"].startswith("TypeError:")
+        elif expected_outcome is CellOutcome.TERMINATED:
+            assert res.data == {"_finish": True, "status": "success", "summary": "ok"}

@@ -128,10 +128,13 @@ class StatelessCodePolicyTools(CodePolicyTools):
             if verdict is not None
             else _OUTCOME_TO_STOP_REASON.get(cell_result.outcome, "completed")
         )
+        cell_id = (
+            cell_result.cell_id if cell_result.cell_id > 0 else self._runner.cell + 1
+        )
         with self._scheduler.condition:
             self._cell_recorded = True
             self._last_cell_record = CellRecord(
-                cell_id=cell_result.cell_id,
+                cell_id=cell_id,
                 turn=self._turn,
                 code=code,
                 calls=calls,

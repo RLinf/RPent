@@ -22,6 +22,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -184,6 +185,16 @@ def test_monty_isolates_filesystem_network_and_host_env(
     assert env_res.exception is not None
     assert env_res.exception.type == "PermissionError"
 
+    priv_res = runner.execute(
+        "getattr(robo, '_tools')",
+        dispatch=_default_dispatch,
+        timeout_s=5.0,
+        max_calls=10,
+    )
+    assert priv_res.outcome is CellOutcome.EXCEPTION
+    assert priv_res.exception is not None
+    assert priv_res.exception.type == "AttributeError"
+
 
 @pytest.mark.parametrize(
     ("code", "expected_exc"),
@@ -302,6 +313,25 @@ def test_monty_pre_cancelled_leaves_no_orphan_file_or_cell_bump(tmp_path: Path) 
     assert runner.cell == 0
     assert list(tmp_path.glob("cell_*.py")) == []
 
+    first = runner.execute(
+        "memo['ok'] = True", dispatch=_default_dispatch, timeout_s=5.0, max_calls=10
+    )
+    assert first.cell_id == 1
+    assert runner.cell == 1
+
+    res2 = runner.execute(
+        "robo.move(x=2)",
+        dispatch=_default_dispatch,
+        timeout_s=5.0,
+        max_calls=10,
+        is_cancelled=lambda: True,
+    )
+    assert res2.outcome is CellOutcome.CANCELLED
+    assert res2.source_file == ""
+    assert res2.cell_id == 0
+    assert runner.cell == 1
+    assert [p.name for p in sorted(tmp_path.glob("cell_*.py"))] == ["cell_000001.py"]
+
 
 def test_monty_cancel_before_attach_skips_execution(tmp_path: Path) -> None:
     calls: list[str] = []
@@ -337,48 +367,6 @@ memo["before"] = 1
 try:
     robo.finish(status="success")
     print("unreachable-after")
-except Exception:
-    print("unreachable-except")
-finally:
-    print("unreachable-finally")
-"""
-    res = runner.execute(
-        code,
-        dispatch=lambda name, args: TERMINATE_CELL,
-        timeout_s=5.0,
-        max_calls=10,
-    )
-    assert res.outcome is CellOutcome.TERMINATED
-    assert res.memo == {"before": 1}
-    assert "unreachable-after" not in res.stdout
-    assert "unreachable-except" not in res.stdout
-    assert "unreachable-finally" not in res.stdout
-
-    def dispatch_limit(name: str, args: dict[str, Any]) -> Any:
-        raise CellCallLimitError("call limit reached")
-
-    code2 = """
-memo["before"] = 1
-try:
-    robo.move(x=1)
-except Exception:
-    print("unreachable-except")
-finally:
-    print("unreachable-finally")
-"""
-    res2 = runner.execute(code2, dispatch=dispatch_limit, timeout_s=5.0, max_calls=10)
-    assert res2.outcome is CellOutcome.CALL_LIMIT
-    assert res2.memo is None
-    assert res2.stdout == ""
-
-
-def test_monty_terminate_cell_skips_base_exception_and_finally(tmp_path: Path) -> None:
-    runner = _make_runner(tmp_path)
-    code = """
-memo["before"] = 1
-try:
-    robo.finish(status="success")
-    print("unreachable-after")
 except BaseException:
     print("unreachable-base-except")
 finally:
@@ -392,40 +380,68 @@ finally:
     )
     assert res.outcome is CellOutcome.TERMINATED
     assert res.memo == {"before": 1}
-    assert "unreachable-after" not in res.stdout
-    assert "unreachable-base-except" not in res.stdout
-    assert "unreachable-finally" not in res.stdout
+    assert res.stdout == ""
+
+    def dispatch_limit(name: str, args: dict[str, Any]) -> Any:
+        raise CellCallLimitError("call limit reached")
+
+    code2 = """
+memo["before"] = 1
+try:
+    robo.move(x=1)
+except BaseException:
+    print("unreachable-except")
+finally:
+    print("unreachable-finally")
+"""
+    res2 = runner.execute(code2, dispatch=dispatch_limit, timeout_s=5.0, max_calls=10)
+    assert res2.outcome is CellOutcome.CALL_LIMIT
+    assert res2.memo is None
+    assert res2.stdout == ""
 
 
-def test_monty_terminate_cell_takes_precedence_over_deadline(tmp_path: Path) -> None:
-    def slow_finish(name: str, args: dict[str, Any]) -> Any:
-        time.sleep(0.35)
+def test_monty_terminate_cell_takes_precedence_over_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.code_policy import runtime as runtime_mod
+
+    clock = [0.0]
+    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: clock[0])
+
+    def late_finish(name: str, args: dict[str, Any]) -> Any:
+        clock[0] = 10.0
         return TERMINATE_CELL
 
     runner = _make_runner(tmp_path)
     res = runner.execute(
         "memo['done'] = True\nrobo.finish(status='success')",
-        dispatch=slow_finish,
-        timeout_s=0.15,
+        dispatch=late_finish,
+        timeout_s=5.0,
         max_calls=5,
     )
     assert res.outcome is CellOutcome.TERMINATED
     assert res.memo == {"done": True}
 
 
-def test_monty_cross_robo_deadline_cutoff(tmp_path: Path) -> None:
+def test_monty_cross_robo_deadline_cutoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.code_policy import runtime as runtime_mod
+
+    clock = [0.0]
+    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: clock[0])
     calls: list[str] = []
 
-    def slow_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    def late_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         calls.append(name)
-        time.sleep(0.35)
+        clock[0] = 10.0
         return {"ok": True}
 
     runner = _make_runner(tmp_path)
     res = runner.execute(
         "memo['a'] = 1\nrobo.move(step=1)\nrobo.move(step=2)",
-        dispatch=slow_dispatch,
-        timeout_s=0.2,
+        dispatch=late_dispatch,
+        timeout_s=5.0,
         max_calls=5,
     )
     assert res.outcome is CellOutcome.TIMED_OUT
@@ -433,7 +449,21 @@ def test_monty_cross_robo_deadline_cutoff(tmp_path: Path) -> None:
     assert calls == ["move"]
 
 
-def test_monty_post_complete_deadline_cutoff(tmp_path: Path) -> None:
+def test_monty_post_complete_deadline_cutoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.code_policy import runtime as runtime_mod
+
+    clock = [0.0]
+    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: clock[0])
+    orig_write = runtime_mod._BoundedOutput.write
+
+    def advancing_write(self: Any, text: str) -> int:
+        if "done" in text:
+            clock[0] = 10.0
+        return orig_write(self, text)
+
+    monkeypatch.setattr(runtime_mod._BoundedOutput, "write", advancing_write)
     calls: list[str] = []
 
     def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -441,15 +471,12 @@ def test_monty_post_complete_deadline_cutoff(tmp_path: Path) -> None:
         return {"ok": True}
 
     runner = _make_runner(tmp_path)
-    code = """
-import time
-memo["a"] = 1
-robo.move(step=1)
-deadline_spin = time.monotonic() + 0.35
-while time.monotonic() < deadline_spin:
-    pass
-"""
-    res = runner.execute(code, dispatch=dispatch, timeout_s=0.25, max_calls=5)
+    res = runner.execute(
+        'memo["a"] = 1\nrobo.move(step=1)\nprint("done")',
+        dispatch=dispatch,
+        timeout_s=5.0,
+        max_calls=5,
+    )
     assert res.outcome is CellOutcome.TIMED_OUT
     assert res.memo is None
     assert calls == ["move"]
@@ -635,7 +662,7 @@ def test_cell_runner_rejects_python_before_311(
     from rpent.code_policy import runtime as runtime_mod
 
     runner = _make_runner(tmp_path)
-    monkeypatch.setattr(runtime_mod.sys, "version_info", (3, 10, 14))
+    monkeypatch.setattr(runtime_mod, "sys", SimpleNamespace(version_info=(3, 10, 14)))
     with pytest.raises(
         RuntimeError, match="--policy-mode code requires Python 3.11 or newer"
     ):

@@ -236,13 +236,11 @@ the RPent host (Python 3.11+; see :ref:`code-as-policy-sandbox`). Add
 with ``api`` or ``codex``; see :ref:`code-as-policy-stateless`) to the client command in
 :ref:`remote-connect-rpent` or to the Dashboard launch command above.
 
-RoboCasa365 requires a split-environment CLI setup (Python 3.10 servers with a
-Python 3.11+ client) for ``--policy-mode code``, including ``--no-am``; see
-:ref:`code-as-policy-robocasa` for step-by-step commands.
-
-In Dashboard mode with Code as Policy, the same ``--env-endpoint`` rule in
-:doc:`dashboard` applies; for a remote ``--env-endpoint`` on standard
-local-simulation robots (including RoboCasa365), use the CLI.
+In Dashboard mode with Code as Policy, ``--env-endpoint`` follows the rule in
+:doc:`dashboard`; for a remote ``--env-endpoint`` on standard local-simulation
+robots (including RoboCasa365, which requires Python 3.10 servers paired with a
+Python 3.11+ client for ``--policy-mode code`` and ``--no-am``), use the CLI
+(see :ref:`code-as-policy-robocasa`).
 
 To skip the action model:
 

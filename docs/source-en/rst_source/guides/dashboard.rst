@@ -124,10 +124,10 @@ If interruption fails, no new message is sent until a successful interrupt
 retry. A successful ``finish`` ends the task without sending pending messages.
 
 ``--dashboard`` cannot be combined with ``--tui``. For ``--env-endpoint``,
-standard local-simulation Dashboards launch a local ``env_server`` per TaskRun
-and reject ``--env-endpoint``, external-environment Dashboards (such as YAM)
-require it, and interactive real-robot Dashboards (such as Dual Franka) accept
-it. External ``--am-endpoint`` and ``--sam3-endpoint`` services remain
+standard local-simulation Dashboards launch a local environment service per
+TaskRun and reject ``--env-endpoint``, external-environment Dashboards (such as
+YAM) require it, and interactive real-robot Dashboards (such as Dual Franka)
+accept it. External ``--am-endpoint`` and ``--sam3-endpoint`` services remain
 supported. Use ``--dashboard-language zh-cn`` for the Chinese UI.
 
 Inspect Results and End the Session

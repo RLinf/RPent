@@ -96,8 +96,9 @@ Execution Limits and Sandbox Rules
 ----------------------------------
 
 Code as Policy runs each cell in a built-in Python sandbox (``pydantic-monty``)
-on Linux and macOS. It is installed automatically on Python 3.11+ with no
-manual sandbox setup required. Cells have no access to the host filesystem, host
+on Linux and macOS. It is included in the ``[planner]`` extra on Python 3.11+
+with no manual sandbox setup required. Isolation runs at the Python
+interpreter level: cells have no access to the host filesystem, host
 environment variables, host network, or third-party packages such as NumPy.
 
 .. warning::
@@ -108,15 +109,16 @@ environment variables, host network, or third-party packages such as NumPy.
 .. dropdown:: Sandbox capabilities and resource limits
 
    - **Preloaded names**: ``robo`` (robot tool proxy) and ``memo`` (persistent JSON dictionary).
-   - **Standard library and syntax**: Available standard-library modules include
+   - **Standard library and syntax**: Available modules include
      ``math``, ``json``, ``re``, ``statistics``, ``collections``, ``itertools``,
      ``time``, ``random``, ``functools``, ``datetime``, ``copy``, ``bisect``,
-     and ``pathlib`` (pure path manipulation only; no filesystem I/O). Standard
-     Python constructs (functions, lambdas, classes, sets, comprehensions,
-     f-strings, and ``try/except/finally``) are supported; ``del`` is
-     unsupported (``dict.pop(...)`` or slicing works instead). Calling
-     ``robo.finish(...)`` ends the cell and task immediately, skipping remaining
-     code including ``except``/``finally`` blocks.
+     and ``pathlib`` (pure path manipulation only; no filesystem I/O). Functions,
+     lambdas, classes, sets, comprehensions, f-strings, and
+     ``try/except/finally`` are supported; ``del`` is unsupported (use
+     ``dict.pop(...)`` or slicing instead).
+   - **Early termination**: Calling ``robo.finish(...)`` ends the cell and task
+     immediately, skipping remaining code including ``except``/``finally``
+     blocks.
    - **Resource caps**:
 
      - Source size: ``64 KiB``
@@ -125,18 +127,16 @@ environment variables, host network, or third-party packages such as NumPy.
      - Cumulative ``sleep``: up to ``10 s`` per cell (capped at ``--code-timeout-s`` if shorter)
      - Output capture: ``24 KiB`` per stream (``stdout`` and ``stderr`` each; excess is marked ``\n[output truncated]``)
      - ``memo`` size: ``64 KiB`` (dict with string keys and standard JSON values, no ``NaN``/``Inf``)
-     - Cell timeout: ``--code-timeout-s`` (default ``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``; bounds pure Python execution and is checked at ``robo.*`` call boundaries and before committing ``memo`` at completion; an already-started ``robo.*`` call finishes normally or via its own timeout or external cancellation, then the cell ends as ``outcome: "timed_out"``. External interrupts such as Dashboard Stop cancel pure Python immediately and interrupt in-flight ``robo.*`` calls via the robot toolkit)
-     - Robot call budget: ``--code-max-calls`` (default ``100`` robot calls in ``default``, ``32`` robot calls in ``reconstructed_history``)
+     - Cell timeout: ``--code-timeout-s`` (default ``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``). Bounds pure Python execution and is checked at ``robo.*`` call boundaries and before committing ``memo``; an in-flight ``robo.*`` call finishes normally (or via its own timeout/external cancel) before the cell ends as ``outcome: "timed_out"``. External interrupts (e.g., Dashboard Stop) cancel pure Python immediately and interrupt in-flight ``robo.*`` calls through the robot toolkit.
+     - Robot call budget: ``--code-max-calls`` (default ``100`` in ``default``, ``32`` in ``reconstructed_history``)
 
    - **State rollback**: ``memo`` commits atomically on clean completion or
      ``robo.finish(...)`` and rolls back on uncaught errors, exhausting
-     ``--code-max-calls``, timeouts, or cancellation; completed robot actions
-     remain in effect. In ``code_policy/cell_*.json``, exhausting
-     ``--code-max-calls`` is recorded as ``outcome: "call_limit"``; for
-     invalid or oversized ``memo`` values, a normal completed cell fails with
-     ``outcome: "exception"`` and rolls back ``memo``, whereas
-     ``robo.finish(...)`` keeps the finish result and the previous ``memo``
-     while recording ``memo_error``.
+     ``--code-max-calls`` (recorded as ``outcome: "call_limit"``), timeouts, or
+     cancellation; completed robot actions remain in effect. For invalid or
+     oversized ``memo`` values, a normal cell fails with
+     ``outcome: "exception"`` and rolls back ``memo``; ``robo.finish(...)``
+     keeps the finish result and prior ``memo`` while recording ``memo_error``.
 
 .. _code-as-policy-stateless:
 
@@ -299,67 +299,68 @@ Python 3.10 (``>=3.10,<3.11``) while ``--policy-mode code`` requires Python
 3.11+, a single ``./rpent-install.sh install robot-robocasa`` environment
 cannot run ``--policy-mode code`` directly (including ``--no-am``).
 
-.. dropdown:: Step-by-step split-environment commands (3 terminals)
+First follow :doc:`../simulators/robocasa` to prepare the prerequisites:
 
-   First follow :doc:`../simulators/robocasa` to create ``.venv-robocasa``, set
-   ``ROBOCASA_ASSETS_PATH``, and download the RLDX checkpoint. Then create a
-   Python 3.11+ planner client environment from the RPent repository root and
-   configure your planner (for example, :ref:`Codex <planner-codex>` with
-   ``rpent-check-llm --planner codex``):
+- ``.venv-robocasa`` (Python 3.10) with ``ROBOCASA_ASSETS_PATH`` set.
+- The local RLDX checkpoint and its required base-model support files (set
+  ``HF_HOME`` / ``HF_HUB_CACHE`` if loading cached or offline Hugging Face
+  weights). Skip this prerequisite when running with ``--no-am``.
+
+Then create a Python 3.11+ planner client environment from the RPent repository
+root and configure your planner (for example, :ref:`Codex <planner-codex>` with
+``rpent-check-llm --planner codex``):
+
+.. code-block:: bash
+
+   uv venv --python 3.11 .venv-client
+   uv pip install --python .venv-client/bin/python -e ".[planner]"
+
+Use matching free ports for ``ENV_PORT`` and ``VLA_PORT`` across all terminals
+(the commands below default to ``8100`` and ``8101`` only if unset, keeping any
+custom values you already exported):
+
+1. In **terminal 1**, activate ``.venv-robocasa`` (with
+   ``ROBOCASA_ASSETS_PATH`` set) and start the environment server (stays in the
+   foreground):
 
    .. code-block:: bash
 
-      uv venv --python 3.11 .venv-client
-      uv pip install --python .venv-client/bin/python -e ".[planner]"
+      source .venv-robocasa/bin/activate
+      export ENV_PORT="${ENV_PORT:-8100}"
+      python -m components.sim.robocasa.env_server \
+        --task-name OpenDrawer --split target --seed 0 \
+        --cuda-device 0 \
+        --transport http --host 127.0.0.1 --port "$ENV_PORT"
 
-   Set free ports for ``ENV_PORT`` and ``VLA_PORT`` first (for example,
-   ``export ENV_PORT=8100 VLA_PORT=8101`` in each terminal); the same port
-   numbers must match between the server and client commands.
+2. In **terminal 2**, activate ``.venv-robocasa`` and start the RLDX server
+   (stays in the foreground; skip when running with ``--no-am``). Replace
+   ``/path/to/rldx-1-ft-rc365`` with your local RLDX checkpoint path:
 
-   1. In **terminal 1**, activate the Python 3.10 RoboCasa environment (with
-      ``ROBOCASA_ASSETS_PATH`` set) and start the environment server (stays in
-      the foreground):
+   .. code-block:: bash
 
-      .. code-block:: bash
+      source .venv-robocasa/bin/activate
+      export VLA_PORT="${VLA_PORT:-8101}"
+      python -m components.models.rldx.server \
+        --model-path /path/to/rldx-1-ft-rc365 \
+        --cuda-device 0 \
+        --transport http --host 127.0.0.1 --port "$VLA_PORT"
 
-         source .venv-robocasa/bin/activate
-         export ENV_PORT=8100
-         python -m components.sim.robocasa.env_server \
-           --task-name OpenDrawer --split target --seed 0 \
-           --cuda-device 0 \
-           --transport http --host 127.0.0.1 --port "$ENV_PORT"
+3. Wait until each running server prints ``RPC server listening on ...``. Then,
+   in **terminal 3** from the RPent repository root, activate ``.venv-client``
+   and connect with matching ``--task-name``, ``--split``, and ``--seed``:
 
-   2. In **terminal 2**, activate the same Python 3.10 environment and start
-      the RLDX server (stays in the foreground; skip this step if running with
-      ``--no-am``). Replace ``/path/to/rldx-1-ft-rc365`` with the local path to
-      the RLDX checkpoint downloaded in :doc:`../simulators/robocasa`:
+   .. code-block:: bash
 
-      .. code-block:: bash
+      source .venv-client/bin/activate
+      export ENV_PORT="${ENV_PORT:-8100}" VLA_PORT="${VLA_PORT:-8101}"
+      rpent --robot robocasa \
+        --task-name OpenDrawer --split target --seed 0 \
+        --env-endpoint "http://127.0.0.1:$ENV_PORT" \
+        --am-endpoint "http://127.0.0.1:$VLA_PORT" \
+        --planner codex --policy-mode code
 
-         source .venv-robocasa/bin/activate
-         export VLA_PORT=8101
-         python -m components.models.rldx.server \
-           --model-path /path/to/rldx-1-ft-rc365 \
-           --cuda-device 0 \
-           --transport http --host 127.0.0.1 --port "$VLA_PORT"
-
-   3. Wait until each running server prints ``RPC server listening on ...``.
-      Then, in **terminal 3**, from the RPent repository root, activate
-      ``.venv-client`` and connect with matching ``--task-name``, ``--split``,
-      and ``--seed``:
-
-      .. code-block:: bash
-
-         source .venv-client/bin/activate
-         export ENV_PORT=8100 VLA_PORT=8101
-         rpent --robot robocasa \
-           --task-name OpenDrawer --split target --seed 0 \
-           --env-endpoint "http://127.0.0.1:$ENV_PORT" \
-           --am-endpoint "http://127.0.0.1:$VLA_PORT" \
-           --planner codex --policy-mode code
-
-      Omit ``--am-endpoint`` and add ``--no-am`` to run without the RLDX action
-      model.
+   Omit ``--am-endpoint`` and add ``--no-am`` to run without the RLDX action
+   model.
 
 .. _pyrua-troubleshooting:
 .. _code-as-policy-troubleshooting:
@@ -372,13 +373,9 @@ Troubleshoot a Run
   :ref:`code-as-policy-sandbox` for allowed imports, ``memo`` rules, and
   resource caps.
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``
-  and ``code_policy/calls.jsonl``. The
-  defaults are ``120 s`` and ``100`` robot calls per cell in ``default`` code mode,
-  or ``600 s`` and ``32`` robot calls per cell with ``--context-strategy reconstructed_history``.
-  Cell timeouts bound pure Python execution and are checked at ``robo.*`` call boundaries
-  and before committing ``memo``; an already-started ``robo.*`` call finishes normally
-  (or via its own timeout or external cancellation) before the cell ends as ``outcome: "timed_out"``.
-  Set ``--code-timeout-s`` or ``--code-max-calls`` to adjust them.
+  and ``code_policy/calls.jsonl``. Adjust limits with ``--code-timeout-s`` and
+  ``--code-max-calls``; see :ref:`code-as-policy-sandbox` for defaults and
+  timeout boundary behavior.
 - **Codex refuses to start due to host MCP servers** (``reconstructed_history``).
   Remove ``[mcp_servers.rpent]`` and disable or remove any active extra
   ``mcp_servers`` from your Codex config, or isolate user config with a clean
@@ -399,8 +396,8 @@ Troubleshoot a Run
   ``no_code_budget``.
 
 Completed robot actions never roll back—check the robot state before
-continuing. Only that cell's ``memo`` updates are rolled back on uncaught
-exceptions, exhausting ``--code-max-calls``, timeouts, or cancellation.
+continuing. Only that cell's ``memo`` updates roll back on failure or
+interruption.
 
 LIBERO-PRO Evaluation
 ---------------------

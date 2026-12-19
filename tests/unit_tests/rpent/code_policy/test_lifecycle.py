@@ -178,27 +178,40 @@ def test_one_shot_isolation_does_not_persist_locals_or_functions(policy):
     assert robot.cancel_count == 0
 
 
-def test_sandbox_blocks_files_environment_network_and_private_attrs(
-    policy, monkeypatch
+def test_pre_cancelled_cell_does_not_overwrite_prior_artifact_or_duplicate_id(
+    tmp_path, monkeypatch
 ):
-    provider, _ = policy
-    monkeypatch.setenv("RPENT_TEST_SECRET_ENV", "top_secret_value")
-    for bad, allowed_types in (
-        ("import socket", ("ModuleNotFoundError",)),
-        ("open('/etc/passwd')", ("PermissionError", "RuntimeError")),
-        ("getattr(robo, '_tools')", ("AttributeError",)),
-    ):
-        res = _run(provider, bad)
-        assert res["exception"] is not None
-        assert res["exception"]["type"] in allowed_types
-    env_probe = _run(
-        provider, "import os; print(os.environ.get('RPENT_TEST_SECRET_ENV'))"
-    )
-    assert env_probe["exception"] is not None
-    assert env_probe["exception"]["type"] == "PermissionError"
-    ok = _run(provider, "print(robo.move(distance=2)['distance'])")
-    assert ok["exception"] is None
-    assert ok["stdout"] == "2\n"
+    from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
+
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _BlockingToolkit(tmp_path / "robot")
+    provider = StatelessCodePolicyTools(robot, output_dir=tmp_path)
+    try:
+        provider.begin_turn(1)
+        assert _run(provider, "memo['k'] = 'first'")["outcome"] == "completed"
+        cell1_path = tmp_path / "code_policy" / "cell_000001.json"
+        cell1_before = cell1_path.read_text(encoding="utf-8")
+
+        provider.begin_turn(2)
+        cancel_ev = threading.Event()
+        cancel_ev.set()
+        from types import SimpleNamespace
+
+        from rpent.code_policy import toolkit as cp_toolkit
+
+        op = SimpleNamespace(on_cancel=lambda _cb: lambda: None, cancel_event=cancel_ev)
+        monkeypatch.setattr(cp_toolkit, "current_tool_operation", lambda: op)
+        res = _run(provider, "robo.move(distance=99)")
+        assert res["outcome"] == CellOutcome.CANCELLED.value
+        assert res["cell"] == 0
+        assert cell1_path.read_text(encoding="utf-8") == cell1_before
+        assert not (tmp_path / "code_policy" / "cell_000000.json").exists()
+        assert provider.last_cell_record is not None
+        assert provider.last_cell_record.cell_id == 2
+        assert provider.last_cell_record.stop_reason == "interrupted"
+    finally:
+        provider.close()
+        robot.close()
 
 
 def test_cell_captures_each_primitive_once_and_returns_latest_feedback(policy):
@@ -850,12 +863,7 @@ def test_code_policy_finish_description_replaces_tools_mode_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
-
-    class _RealFinishToolkit(Toolkit):
-        def __init__(self) -> None:
-            super().__init__(dashboard_events=NullDashboardEventSink(), memory=None)
-
-    robot = _RealFinishToolkit()
+    robot = Toolkit(dashboard_events=NullDashboardEventSink(), memory=None)
     provider = None
     try:
         underlying_finish = robot.get_tool("finish")

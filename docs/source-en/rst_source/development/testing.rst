@@ -12,10 +12,10 @@ Run Tests Locally
 Run Offline Tests Locally
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The full offline suite (including Code as Policy tests, which use the built-in
+The offline suite (including Code as Policy tests, which use the built-in
 ``pydantic-monty`` sandbox on Python 3.11+ and are skipped on Python 3.10) runs
-natively on Linux and macOS. You can also run single-robot offline
-subsets (such as ``tests/unit_tests/robots/<name>``) standalone.
+natively on Linux and macOS (CI runs on Linux). You can also run single-robot
+offline subsets (such as ``tests/unit_tests/robots/<name>``) standalone.
 
 Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 

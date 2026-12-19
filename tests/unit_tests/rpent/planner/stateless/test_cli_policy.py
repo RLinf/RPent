@@ -206,9 +206,11 @@ def test_resolve_policy_options_validation_errors() -> None:
 def test_resolve_policy_options_rejects_missing_pydantic_monty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from types import SimpleNamespace
+
     from rpent.cli import policy as cli_policy
 
-    monkeypatch.setattr(cli_policy.sys, "version_info", (3, 11, 0))
+    monkeypatch.setattr(cli_policy, "sys", SimpleNamespace(version_info=(3, 11, 0)))
     orig_find_spec = cli_policy.importlib.util.find_spec
 
     def _missing_monty(name: str, package: str | None = None):
@@ -219,6 +221,52 @@ def test_resolve_policy_options_rejects_missing_pydantic_monty(
     monkeypatch.setattr(cli_policy.importlib.util, "find_spec", _missing_monty)
     with pytest.raises(ValueError, match="pydantic-monty"):
         resolve_policy_options(_args(policy_mode="code"), _robot())
+
+
+@pytest.mark.parametrize(
+    ("installed_version", "should_pass"),
+    [
+        ("1.6.9", False),
+        ("1.7.0a1", False),
+        ("2.0.0", False),
+        ("invalid", False),
+        ("1.7.0", True),
+        ("1.7.1", True),
+        (None, True),  # PackageNotFoundError pass-through when find_spec succeeds
+    ],
+)
+def test_resolve_policy_options_validates_pydantic_monty_version_range(
+    monkeypatch: pytest.MonkeyPatch,
+    installed_version: str | None,
+    should_pass: bool,
+) -> None:
+    import importlib.metadata
+    from types import SimpleNamespace
+
+    from rpent.cli import policy as cli_policy
+
+    monkeypatch.setattr(cli_policy, "sys", SimpleNamespace(version_info=(3, 11, 0)))
+    orig_find_spec = cli_policy.importlib.util.find_spec
+    monkeypatch.setattr(
+        cli_policy.importlib.util,
+        "find_spec",
+        lambda name, package=None: (
+            object() if name == "pydantic_monty" else orig_find_spec(name, package)
+        ),
+    )
+
+    def _fake_version(dist: str) -> str:
+        assert dist == "pydantic-monty"
+        if installed_version is None:
+            raise importlib.metadata.PackageNotFoundError(dist)
+        return installed_version
+
+    monkeypatch.setattr(importlib.metadata, "version", _fake_version)
+    if should_pass:
+        assert resolve_policy_options(_args(policy_mode="code"), _robot()) is not None
+    else:
+        with pytest.raises(ValueError, match="pydantic-monty>=1.7.0,<2"):
+            resolve_policy_options(_args(policy_mode="code"), _robot())
 
 
 @pytest.mark.skipif(

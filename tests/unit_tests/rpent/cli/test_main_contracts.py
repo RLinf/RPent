@@ -1982,7 +1982,7 @@ def test_resolve_policy_options_rejects_code_mode_before_python_311(
 
     from rpent.cli import policy as cli_policy
 
-    monkeypatch.setattr(cli_policy.sys, "version_info", (3, 10, 14))
+    monkeypatch.setattr(cli_policy, "sys", SimpleNamespace(version_info=(3, 10, 14)))
     with pytest.raises(
         ValueError, match="--policy-mode code requires Python 3.11 or newer"
     ):

@@ -62,6 +62,13 @@ _CODE_FINISH_DESCRIPTION = (
 )
 
 
+def _is_interrupted_result(result: ToolResult) -> bool:
+    return (
+        bool(result.data.get("interrupted"))
+        or result.data.get("code") == "tool_cancelled"
+    )
+
+
 @dataclass
 class _CellRun:
     calls: list[dict[str, Any]] = field(default_factory=list)
@@ -295,11 +302,13 @@ class CodePolicyTools(Toolkit):
                 last_tool_result=last_result,
                 finished=verdict is not None,
             )
-            result_path = self._output_dir / f"cell_{cell_result.cell_id:06d}.json"
-            result_path.write_text(
-                json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n",
-                encoding="utf-8",
-            )
+            if cell_result.cell_id > 0:
+                result_path = self._output_dir / f"cell_{cell_result.cell_id:06d}.json"
+                result_path.write_text(
+                    json.dumps(payload, indent=2, ensure_ascii=False, default=str)
+                    + "\n",
+                    encoding="utf-8",
+                )
             self._on_cell_completed(code, cell_result, calls_snapshot, verdict)
             if verdict is not None:
                 # Planners end on the finish payload; later cells are rejected.
@@ -427,11 +436,7 @@ class CodePolicyTools(Toolkit):
                 with self._scheduler.condition:
                     self._finish_result = verdict
                 return TERMINATE_CELL
-            interrupted_call = (
-                bool(result.data.get("interrupted"))
-                or result.data.get("code") == "tool_cancelled"
-            )
-            if interrupted_call:
+            if _is_interrupted_result(result):
                 self._scheduler.cancel()
                 raise ToolCancelled(
                     str(result.data.get("error") or "tool operation interrupted")
@@ -465,11 +470,7 @@ class CodePolicyTools(Toolkit):
                     self._execution_uncertain = True
             raise
         if result.execution_uncertain or (
-            uncertain_on_error
-            and (
-                bool(result.data.get("interrupted"))
-                or result.data.get("code") == "tool_cancelled"
-            )
+            uncertain_on_error and _is_interrupted_result(result)
         ):
             with self._scheduler.condition:
                 self._execution_uncertain = True

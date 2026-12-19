@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import queue
 import sys
+from contextlib import contextmanager as _contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -497,25 +498,29 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         trunc_tools.close()
 
 
-def test_loop_top_execution_uncertain_halts_unknown(
-    unsandboxed_worker: Path,
-) -> None:
-    tools = make_policy_tools(unsandboxed_worker / "loop_top_uncertain")
+@_contextmanager
+def _patched_tools(root: Path):
+    tools = make_policy_tools(root)
+    orig_exec, orig_cancel = tools.execute_tool, tools.cancel_active_and_wait
     try:
+        yield tools
+    finally:
+        tools.execute_tool = orig_exec  # type: ignore[method-assign]
+        tools.cancel_active_and_wait = orig_cancel  # type: ignore[method-assign]
+        tools.close()
+
+
+def test_loop_top_execution_uncertain_halts_unknown(unsandboxed_worker: Path) -> None:
+    with _patched_tools(unsandboxed_worker / "loop_top_uncertain") as tools:
         tools._execution_uncertain = True
         backend = ScriptedBackend([BackendTurnResult(code="x = 1")])
         res = StatelessPlanner(backend).solve(
-            system_prompt="Rules.",
-            user_message="Go.",
-            toolkit=tools,
-            max_turns=3,
+            system_prompt="Rules.", user_message="Go.", toolkit=tools, max_turns=3
         )
         assert res.stop_reason == "execution_state_unknown"
         assert res.stop_info["execution_certain"] is False
         assert res.stop_info["allow_new_session"] is False
         assert backend.requests_seen == []
-    finally:
-        tools.close()
 
 
 def test_cancel_drain_error_during_cell_preserves_cancelled(
@@ -523,54 +528,44 @@ def test_cancel_drain_error_during_cell_preserves_cancelled(
 ) -> None:
     import threading
 
-    tools = make_policy_tools(unsandboxed_worker / "cell_cancel_drain_err")
-    orig_execute = tools.execute_tool
-    orig_cancel = tools.cancel_active_and_wait
-    cell_entered = threading.Event()
-    release_cell = threading.Event()
+    with _patched_tools(unsandboxed_worker / "cell_cancel_drain_err") as tools:
+        entered, release = threading.Event(), threading.Event()
+        cancellation = PlannerCancellation()
 
-    def _blocking_execute(name: str, args: dict[str, Any]) -> ToolResult:
-        del name, args
-        cell_entered.set()
-        release_cell.wait(timeout=5.0)
-        return ToolResult(data={})
+        def _blocking_exec(name: str, args: dict[str, Any]) -> ToolResult:
+            entered.set()
+            release.wait(timeout=5.0)
+            return ToolResult(data={})
 
-    def _failing_cancel() -> None:
-        release_cell.set()
-        tools._execution_uncertain = True
-        raise RuntimeError("drain boom")
+        def _failing_cancel() -> None:
+            release.set()
+            tools._execution_uncertain = True
+            raise RuntimeError("drain boom")
 
-    cancellation = PlannerCancellation()
-
-    def _cancel_when_cell_enters() -> None:
-        if cell_entered.wait(timeout=5.0):
-            cancellation.cancel()
-
-    canceller = threading.Thread(target=_cancel_when_cell_enters, daemon=True)
-    try:
-        tools.execute_tool = _blocking_execute  # type: ignore[method-assign]
-        tools.cancel_active_and_wait = _failing_cancel  # type: ignore[method-assign]
-        canceller.start()
-        res = StatelessPlanner(
-            ScriptedBackend([BackendTurnResult(code="x = 1")])
-        ).solve(
-            system_prompt="Rules.",
-            user_message="Go.",
-            toolkit=tools,
-            max_turns=2,
-            cancellation=cancellation,
+        canceller = threading.Thread(
+            target=lambda: entered.wait(timeout=5.0) and cancellation.cancel(),
+            daemon=True,
         )
-        canceller.join(timeout=2.0)
-        assert res.stop_reason == "cancelled"
-        assert res.stop_info["cleanup_complete"] is False
-        assert res.stop_info["execution_certain"] is False
-        assert res.stop_info["allow_new_session"] is False
-    finally:
-        release_cell.set()
-        canceller.join(timeout=2.0)
-        tools.execute_tool = orig_execute  # type: ignore[method-assign]
-        tools.cancel_active_and_wait = orig_cancel  # type: ignore[method-assign]
-        tools.close()
+        try:
+            tools.execute_tool = _blocking_exec  # type: ignore[method-assign]
+            tools.cancel_active_and_wait = _failing_cancel  # type: ignore[method-assign]
+            canceller.start()
+            res = StatelessPlanner(
+                ScriptedBackend([BackendTurnResult(code="x = 1")])
+            ).solve(
+                system_prompt="Rules.",
+                user_message="Go.",
+                toolkit=tools,
+                max_turns=2,
+                cancellation=cancellation,
+            )
+            assert res.stop_reason == "cancelled"
+            assert res.stop_info["cleanup_complete"] is False
+            assert res.stop_info["execution_certain"] is False
+            assert res.stop_info["allow_new_session"] is False
+        finally:
+            release.set()
+            canceller.join(timeout=2.0)
 
 
 def test_cleanup_solve_marks_incomplete_when_cancel_active_and_wait_fails(
@@ -578,22 +573,21 @@ def test_cleanup_solve_marks_incomplete_when_cancel_active_and_wait_fails(
 ) -> None:
     dash_errors: list[tuple[str, str | None]] = []
 
-    class _RecordingDashboard:
-        planner_activity = "busy"
-        task_replacement_requested = True
+    from types import SimpleNamespace
 
-        def complete_interrupt(self, *, error: str | None = None) -> None:
-            dash_errors.append(("interrupt", error))
+    dash = SimpleNamespace(
+        planner_activity="busy",
+        task_replacement_requested=True,
+        complete_interrupt=lambda *, error=None: dash_errors.append(
+            ("interrupt", error)
+        ),
+        complete_task_replacement=lambda *, error=None: dash_errors.append(
+            ("replacement", error)
+        ),
+        seal_interaction=lambda: dash_errors.append(("seal", None)),
+    )
 
-        def complete_task_replacement(self, *, error: str | None = None) -> None:
-            dash_errors.append(("replacement", error))
-
-        def seal_interaction(self) -> None:
-            dash_errors.append(("seal", None))
-
-    tools = make_policy_tools(unsandboxed_worker / "cleanup_incomplete")
-    orig_cancel = tools.cancel_active_and_wait
-    try:
+    with _patched_tools(unsandboxed_worker / "cleanup_incomplete") as tools:
 
         def _failing_cancel() -> None:
             raise RuntimeError("drain boom")
@@ -602,13 +596,7 @@ def test_cleanup_solve_marks_incomplete_when_cancel_active_and_wait_fails(
         planner = StatelessPlanner(ScriptedBackend([]))
         state = planner._prepare_solve(policy_tools=tools, system_prompt="Rules.")
         state.interrupt_claimed = True
-        asyncio.run(
-            planner._cleanup_solve(
-                state,
-                tools,
-                _RecordingDashboard(),  # type: ignore[arg-type]
-            )
-        )
+        asyncio.run(planner._cleanup_solve(state, tools, dash))  # type: ignore[arg-type]
         assert state.cleanup_complete is False
         assert dash_errors == [
             ("interrupt", "RuntimeError: drain boom"),
@@ -617,9 +605,6 @@ def test_cleanup_solve_marks_incomplete_when_cancel_active_and_wait_fails(
         res = planner._finalize_result(state, tools)
         assert res.stop_info["cleanup_complete"] is False
         assert res.stop_info["allow_new_session"] is False
-    finally:
-        tools.cancel_active_and_wait = orig_cancel  # type: ignore[method-assign]
-        tools.close()
 
 
 def test_execute_python_cell_safely_calls_on_cleanup_error_on_cancel_error(
@@ -629,49 +614,38 @@ def test_execute_python_cell_safely_calls_on_cleanup_error_on_cancel_error(
 
     from rpent.planner.stateless import policy_tools as policy_tools_mod
 
-    tools = make_policy_tools(unsandboxed_worker / "cell_drain_cancel")
-    orig_execute = tools.execute_tool
-    cell_entered = asyncio.Event()
-    release_cell = threading.Event()
-    cleanup_errors: list[bool] = []
+    with _patched_tools(unsandboxed_worker / "cell_drain_cancel") as tools:
+        entered, release, errors = asyncio.Event(), threading.Event(), []
+        loop: asyncio.AbstractEventLoop
 
-    def _blocking_execute(name: str, args: dict[str, Any]) -> ToolResult:
-        del name, args
-        loop.call_soon_threadsafe(cell_entered.set)
-        release_cell.wait(timeout=2.0)
-        return ToolResult(data={})
+        async def _cancelling_drain(_fn: Any) -> None:
+            release.set()
+            raise asyncio.CancelledError
 
-    async def _cancelling_drain(drain_fn: Any) -> None:
-        del drain_fn
-        release_cell.set()
-        raise asyncio.CancelledError
-
-    loop: asyncio.AbstractEventLoop
-
-    async def _run() -> None:
-        nonlocal loop
-        loop = asyncio.get_running_loop()
-        tools.execute_tool = _blocking_execute  # type: ignore[method-assign]
-        monkeypatch.setattr(policy_tools_mod, "cancel_and_wait", _cancelling_drain)
-        task = asyncio.create_task(
-            policy_tools_mod._execute_python_cell_safely(
-                tools,
-                "x = 1",
-                on_cleanup_error=lambda: cleanup_errors.append(True),
+        async def _run() -> None:
+            nonlocal loop
+            loop = asyncio.get_running_loop()
+            tools.execute_tool = lambda _n, _a: (
+                loop.call_soon_threadsafe(entered.set),
+                release.wait(timeout=2.0),
+                ToolResult(data={}),
+            )[2]  # type: ignore[method-assign]
+            monkeypatch.setattr(policy_tools_mod, "cancel_and_wait", _cancelling_drain)
+            task = asyncio.create_task(
+                policy_tools_mod._execute_python_cell_safely(
+                    tools, "x = 1", on_cleanup_error=lambda: errors.append(True)
+                )
             )
-        )
-        await cell_entered.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+            await entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
 
-    try:
-        asyncio.run(_run())
-        assert cleanup_errors == [True]
-    finally:
-        release_cell.set()
-        tools.execute_tool = orig_execute  # type: ignore[method-assign]
-        tools.close()
+        try:
+            asyncio.run(_run())
+            assert errors == [True]
+        finally:
+            release.set()
 
 
 def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
@@ -680,36 +654,29 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
     """When a cell ends with stop_reason='interrupted' and execution_uncertain=False, halt cleanly."""
     from rpent.planner.context.types import CellRecord
 
-    tools = make_policy_tools(unsandboxed_worker / "ro_interrupt")
-    planner = StatelessPlanner(ScriptedBackend([BackendTurnResult(code="x = 1")]))
-    state = planner._prepare_solve(
-        policy_tools=tools,
-        system_prompt="Rules.",
-    )
-    record = CellRecord(
-        cell_id=1,
-        turn=1,
-        code="robo.view_env_state()",
-        calls=(),
-        elapsed_s=0.1,
-        stop_reason="interrupted",
-        error="tool operation interrupted",
-        finished=False,
-    )
+    with _patched_tools(unsandboxed_worker / "ro_interrupt") as tools:
+        planner = StatelessPlanner(ScriptedBackend([BackendTurnResult(code="x = 1")]))
+        state = planner._prepare_solve(policy_tools=tools, system_prompt="Rules.")
+        record = CellRecord(
+            cell_id=1,
+            turn=1,
+            code="robo.view_env_state()",
+            calls=(),
+            elapsed_s=0.1,
+            stop_reason="interrupted",
+            error="tool operation interrupted",
+            finished=False,
+        )
 
-    def _fake_exec(name: str, args: dict[str, Any]) -> ToolResult:
-        del name, args
-        with tools._scheduler.condition:
-            tools._last_cell_record = record
-        return ToolResult(data={"outcome": "cancelled", "interrupted": True})
+        def _fake_exec(_n: str, _a: dict[str, Any]) -> ToolResult:
+            with tools._scheduler.condition:
+                tools._last_cell_record = record
+            return ToolResult(data={"outcome": "cancelled", "interrupted": True})
 
-    tools.execute_tool = _fake_exec  # type: ignore[method-assign]
-    try:
+        tools.execute_tool = _fake_exec  # type: ignore[method-assign]
         asyncio.run(
             planner._execute_accepted_cell(
-                state,
-                tools,
-                BackendTurnResult(code="robo.view_env_state()"),
+                state, tools, BackendTurnResult(code="robo.view_env_state()")
             )
         )
         assert tools.execution_uncertain is False
@@ -717,5 +684,3 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
         assert result.stop_reason == "cancelled"
         assert result.stop_info is not None
         assert result.stop_info["execution_certain"] is True
-    finally:
-        tools.close()
