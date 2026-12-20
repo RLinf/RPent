@@ -17,39 +17,47 @@ Requirements
 Install an Environment
 ----------------------
 
-From a fresh checkout, run ``./rpent-install.sh`` to create and activate a
+From a fresh checkout, run ``requirements/install.sh`` to create and activate a
 virtual environment (using LIBERO as an example):
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-libero --venv .venv-libero
+   bash requirements/install.sh --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-Once activated, ``rpent-install`` is available directly inside the environment:
+``--env`` is an alias for ``--robot`` (matching RLinf), and
+``./rpent-install.sh install robot-libero --venv .venv-libero`` invokes the
+same installer with prefixed component IDs. Once activated, ``rpent-install``
+is available directly inside the environment:
 
-- **Compose components:** Pass multiple names to share one environment (for
-  example, ``model-openpi infra-rlinf`` for a standalone Pi0.5 VLA host, or
-  ``robot-libero infra-dev`` for development with test tools).
+- **Compose components:** Combine repeatable selectors (``--robot``/``--env``,
+  ``--sim``, ``--model``, ``--tool``, ``--infra``) or pass prefixed component
+  IDs to share one environment (for example, ``--model openpi --infra rlinf``
+  for a standalone Pi0.5 VLA host, or ``--robot libero --infra dev`` for
+  development with test tools).
 - **Select Python:** Pass ``--python <version>`` (such as ``3.11``) to choose a
   specific supported Python version.
 - **Preview requirements:** Pass ``--dry-run`` to inspect the generated
   requirements without installing.
 
-PyPI Mirrors and CUDA PyTorch Backends
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Mirrors and CUDA PyTorch Backends
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Pass ``--index-url`` to install through a PyPI mirror, or ``--torch-backend``
-to select a PyTorch wheel index (``auto``, ``cpu``, ``cu124``, ``cu126``,
-``cu128``):
+Pass ``--use-mirror`` to route PyPI packages, standalone Python downloads,
+GitHub Git clones, and Hugging Face downloads through China mirrors without
+modifying ``~/.gitconfig`` (set ``GITHUB_PREFIX`` to override the default
+``https://gh-proxy.com/`` proxy). Pass ``--index-url`` to override the PyPI
+index, or ``--torch-backend`` to select a PyTorch wheel index (``auto``,
+``cpu``, ``cu124``, ``cu126``, ``cu128``):
 
 .. code-block:: bash
 
-   ./rpent-install.sh install <component> --venv <venv-dir> \
-     --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-     --torch-backend cu126
+   bash requirements/install.sh --robot libero --venv .venv-libero \
+     --use-mirror --torch-backend cu126
 
-You can also set ``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or
-``UV_TORCH_BACKEND`` in the shell environment before invoking the installer.
+You can also pass ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple`` or
+set ``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or ``UV_TORCH_BACKEND`` in the
+shell environment before invoking the installer.
 
 Common Environments
 -------------------
@@ -123,6 +131,10 @@ platform's guide for extra system prerequisites or asset downloads.
       * - Full unit test suite
         - ``./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu``
         - 3.12 · Adds CPU Torch for CI tests
+
+   Model components marked ``[external runtime]`` in
+   ``bash requirements/install.sh list`` install only the RPent RPC adapter;
+   their model runtime and weights run in a separate service environment.
 
 Verify an Environment
 ---------------------
@@ -269,16 +281,11 @@ Slow Installs, GitHub Clone Stalls, or Cache Lock Timeouts
   against a shared cache at the same time can hit cache lock timeouts. Run them
   sequentially and raise ``UV_LOCK_TIMEOUT`` (for example,
   ``UV_LOCK_TIMEOUT=1200``).
-- **Slow GitHub clones:** Pass Git's temporary ``insteadOf`` environment
-  variables before running the installer to route Git fetches through a mirror
-  without changing global Git config. Include ``https://`` in
-  ``<mirror-prefix>`` and omit any trailing slash (for example,
-  ``https://gh-proxy.com``; a trailing slash produces an invalid
-  ``//https://github.com/`` URL):
+- **Slow GitHub clones:** Pass ``--use-mirror`` to route Git fetches, PyPI
+  wheels, and Python downloads through China mirrors without modifying global
+  Git config. To use a custom GitHub proxy, export ``GITHUB_PREFIX``:
 
   .. code-block:: bash
 
-     GIT_CONFIG_COUNT=1 \
-     GIT_CONFIG_KEY_0="url.<mirror-prefix>/https://github.com/.insteadOf" \
-     GIT_CONFIG_VALUE_0="https://github.com/" \
-     ./rpent-install.sh install robot-libero --venv .venv-libero
+     GITHUB_PREFIX=https://gh-proxy.com \
+     bash requirements/install.sh --robot libero --venv .venv-libero --use-mirror

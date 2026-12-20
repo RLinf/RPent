@@ -843,3 +843,118 @@ def test_install_no_probe_skips_import_probes_but_writes_fingerprint(
     assert any(c[:3] == ["uv", "pip", "check"] for c in commands)
     fp = installer.read_fingerprint(venv)
     assert fp is not None and fp["targets"] == ["infra-a"]
+
+
+def test_cli_orthogonal_flags_use_mirror_and_external_runtime_note(
+    tmp_path, monkeypatch, capsys
+):
+    repo = _write_repo(tmp_path / "repo")
+    (repo / "robots/demo").mkdir(parents=True)
+    (repo / "robots/demo/component.toml").write_text(
+        'schema = 2\nname = "robot-demo"\nprobe = "json"\ndependencies = []\n',
+        encoding="utf-8",
+    )
+    (repo / "components/models/remote").mkdir(parents=True)
+    (repo / "components/models/remote/component.toml").write_text(
+        'schema = 2\nname = "model-remote"\nprobe = "json"\n'
+        "external_runtime = true\ndependencies = []\n",
+        encoding="utf-8",
+    )
+
+    assert install_cli.main(["--root", str(repo), "list"]) == 0
+    listed = capsys.readouterr().out
+    assert "model-remote" in listed and "[external runtime]" in listed
+
+    # Empty install without positional or orthogonal selectors returns exit code 2.
+    assert install_cli.main(["--root", str(repo), "install"]) == 2
+    assert "name at least one component" in capsys.readouterr().err
+
+    # Check supports orthogonal selectors and bare/prefixed deduplication.
+    assert (
+        install_cli.main(
+            [
+                "--root",
+                str(repo),
+                "check",
+                "--env",
+                "demo",
+                "--robot",
+                "robot-demo",
+                "--model",
+                "remote",
+            ]
+        )
+        == 0
+    )
+    assert "robot-demo model-remote: ok" in capsys.readouterr().out
+
+    venv = tmp_path / ".venv-mirror"
+    seen_envs: list[dict[str, str]] = []
+
+    def fake_run(cmd, *, env=None, capture=False, cwd=None, timeout=3600.0):
+        if env is not None and cmd[0] == "uv":
+            seen_envs.append(dict(env))
+        if cmd[:2] == ["uv", "venv"]:
+            _fake_venv(Path(cmd[-1]))
+        elif "platform.python_version()" in " ".join(cmd):
+            return "3.11.9\n"
+        elif cmd[:3] == ["uv", "pip", "freeze"]:
+            return "numpy==1.26.4\n"
+        return ""
+
+    monkeypatch.setattr(installer, "find_uv", lambda: "uv")
+    monkeypatch.setattr(installer, "run_command", fake_run)
+    monkeypatch.delenv("UV_DEFAULT_INDEX", raising=False)
+    monkeypatch.delenv("UV_INDEX_URL", raising=False)
+    monkeypatch.delenv("GITHUB_PREFIX", raising=False)
+
+    assert (
+        install_cli.main(
+            [
+                "--root",
+                str(repo),
+                "install",
+                "--env",
+                "demo",
+                "--model",
+                "remote",
+                "--venv",
+                str(venv),
+                "--use-mirror",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "model-remote install(s) the RPent RPC adapter only" in out
+    fp = installer.read_fingerprint(venv)
+    assert fp is not None and fp["targets"] == ["model-remote", "robot-demo"]
+    assert seen_envs and all(
+        env.get("UV_DEFAULT_INDEX") == "https://mirrors.aliyun.com/pypi/simple"
+        and env.get("GIT_CONFIG_VALUE_0") == "https://github.com/"
+        for env in seen_envs
+    )
+
+
+def test_requirements_install_sh_help_and_forwarding() -> None:
+    repo_root = Path(__file__).resolve().parents[4]
+    script = repo_root / "requirements" / "install.sh"
+    assert script.is_file()
+    for candidate in (script, repo_root / "rpent-install.sh"):
+        syntax = subprocess.run(
+            ["bash", "-n", str(candidate)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert syntax.returncode == 0, syntax.stderr
+
+    help_proc = subprocess.run(
+        ["bash", str(script), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_proc.returncode == 0
+    assert "--robot, --env" in help_proc.stdout
+    assert "--use-mirror" in help_proc.stdout
