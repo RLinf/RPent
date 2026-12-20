@@ -30,6 +30,7 @@ export RPENT_DEFAULT_ROOT="$repo_root"
 export RPENT_INSTALL_BOOTSTRAP=1
 export RPENT_CALLER_VENV="${VIRTUAL_ENV:-}"
 uv_index_args=()
+use_mirror=0
 if (($# > 0)); then
   args=("$@")
   for ((i = 0; i < ${#args[@]}; i++)); do
@@ -42,14 +43,33 @@ if (($# > 0)); then
       --index-url=*)
         uv_index_args=(--index-url "${args[i]#--index-url=}")
         ;;
+      --use-mirror)
+        use_mirror=1
+        ;;
     esac
   done
 fi
 
+if ((use_mirror == 1)); then
+  github_prefix="${GITHUB_PREFIX:-https://gh-proxy.com/}"
+  github_prefix="${github_prefix%/}/"
+  export GITHUB_PREFIX="$github_prefix"
+  export UV_PYTHON_INSTALL_MIRROR="${UV_PYTHON_INSTALL_MIRROR:-${github_prefix}https://github.com/astral-sh/python-build-standalone/releases/download}"
+  if ((${#uv_index_args[@]} == 0)) && [[ -z "${UV_DEFAULT_INDEX:-}" && -z "${UV_INDEX_URL:-}" ]]; then
+    export UV_DEFAULT_INDEX="https://mirrors.aliyun.com/pypi/simple"
+  fi
+fi
+
+uv_bootstrap_args=(
+  --no-project
+  --python ">=3.10,<3.13"
+  --with packaging
+  --with "tomli>=2; python_version < '3.11'"
+)
 if ((${#uv_index_args[@]} > 0)); then
-  exec uv run --no-project --python 3.11 "${uv_index_args[@]}" --with packaging -- \
+  exec uv run "${uv_bootstrap_args[@]}" "${uv_index_args[@]}" -- \
     python -P -m rpent.cli.install "$@"
 else
-  exec uv run --no-project --python 3.11 --with packaging -- \
+  exec uv run "${uv_bootstrap_args[@]}" -- \
     python -P -m rpent.cli.install "$@"
 fi

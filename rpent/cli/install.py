@@ -31,7 +31,8 @@ from rpent.install.installer import (
     install,
     resolve_targets,
 )
-from rpent.install.manifest import discover
+from rpent.install.manifest import discover, prefix
+from rpent.install.mirrors import apply_mirror_env
 from rpent.install.resolve import (
     Resolution,
     choose_python,
@@ -72,13 +73,93 @@ def command_list(args: argparse.Namespace) -> int:
         print(heading)
         for component in components:
             requires = ", ".join(component.requires) or "-"
-            print(f"  {component.name:<20} requires {requires}")
+            tag = " [external runtime]" if component.external_runtime else ""
+            print(f"  {component.name:<20} requires {requires}{tag}")
         print()
     return 0
 
 
+def _normalize_target(kind: str, value: str) -> str:
+    cleaned = value.strip()
+    kind_prefix = prefix(kind)
+    return cleaned if cleaned.startswith(kind_prefix) else f"{kind_prefix}{cleaned}"
+
+
+def _collect_targets(args: argparse.Namespace) -> list[str]:
+    """Collect deduplicated targets from positional names and orthogonal flags."""
+    collected: list[str] = list(args.targets)
+    for attr, kind in (
+        ("robots", "robot"),
+        ("sims", "sim"),
+        ("models", "model"),
+        ("tools", "tool"),
+        ("infras", "infra"),
+    ):
+        for raw in getattr(args, attr, ()):
+            collected.append(_normalize_target(kind, raw))
+    return list(dict.fromkeys(collected))
+
+
+def _add_target_flags(subparser: argparse.ArgumentParser) -> None:
+    """Attach RLinf-style orthogonal component selectors to a subparser."""
+    subparser.add_argument(
+        "--robot",
+        "--env",
+        dest="robots",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="select a robot component (e.g. libero -> robot-libero); repeatable",
+    )
+    subparser.add_argument(
+        "--sim",
+        dest="sims",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="select a simulator component (e.g. libero -> sim-libero); repeatable",
+    )
+    subparser.add_argument(
+        "--model",
+        dest="models",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="select a model component (e.g. openpi -> model-openpi); repeatable",
+    )
+    subparser.add_argument(
+        "--tool",
+        dest="tools",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="select a tool component (e.g. flywheel -> tool-flywheel); repeatable",
+    )
+    subparser.add_argument(
+        "--infra",
+        dest="infras",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="select an infra component (e.g. dev -> infra-dev); repeatable",
+    )
+    subparser.add_argument(
+        "--use-mirror",
+        action="store_true",
+        help=(
+            "use China mirrors for PyPI, Python downloads, GitHub clones, and "
+            "HuggingFace (respects GITHUB_PREFIX and --index-url)"
+        ),
+    )
+
+
 def _report_resolution(
-    label: str, resolution: Resolution, *, root: Path, uv: str | None
+    label: str,
+    resolution: Resolution,
+    *,
+    root: Path,
+    uv: str | None,
+    env: dict[str, str] | None = None,
 ) -> bool:
     if not resolution.ok:
         print(f"{label}: FAIL")
@@ -99,6 +180,7 @@ def _report_resolution(
             python=python,
             core_dependencies=read_core_dependencies(root),
             planner_dependencies=read_planner_dependencies(root),
+            env=env,
         )
     except InstallError as exc:
         print(f"{label}: FAIL")
@@ -116,17 +198,19 @@ def _report_resolution(
 def command_check(args: argparse.Namespace) -> int:
     """Validate component manifests and resolutions without installing."""
     catalog = discover(args.root)
-    if args.all and args.targets:
+    requested = _collect_targets(args)
+    if args.all and requested:
         print(
             "--all checks every component; do not name components with it",
             file=sys.stderr,
         )
         return 2
-    names = (
-        sorted(catalog.components) if args.all else list(dict.fromkeys(args.targets))
-    )
+    names = sorted(catalog.components) if args.all else requested
     if not names:
-        print("pass a component name or --all", file=sys.stderr)
+        print(
+            "pass a component name, --robot/--model/--sim/--tool/--infra, or --all",
+            file=sys.stderr,
+        )
         return 2
     unknown = [name for name in names if name not in catalog.components]
     for name in unknown:
@@ -134,12 +218,17 @@ def command_check(args: argparse.Namespace) -> int:
         print(f"unknown component {name!r}; known components: {known}", file=sys.stderr)
     failed = bool(unknown)
     uv = find_uv() if args.resolve else None
+    resolve_env = (
+        apply_mirror_env(os.environ, use_mirror=args.use_mirror)
+        if args.resolve and args.use_mirror
+        else None
+    )
     targets = [name for name in names if name in catalog.components]
 
     if len(targets) > 1 and not args.all:
         resolution = resolve_targets(targets, catalog, root=args.root)
         failed |= _report_resolution(
-            " ".join(targets), resolution, root=args.root, uv=uv
+            " ".join(targets), resolution, root=args.root, uv=uv, env=resolve_env
         )
         if not resolution.ok:
             for name in targets:
@@ -148,6 +237,7 @@ def command_check(args: argparse.Namespace) -> int:
                     resolve_targets([name], catalog, root=args.root),
                     root=args.root,
                     uv=uv,
+                    env=resolve_env,
                 )
         return 1 if failed else 0
 
@@ -157,14 +247,22 @@ def command_check(args: argparse.Namespace) -> int:
             resolve_targets([name], catalog, root=args.root),
             root=args.root,
             uv=uv,
+            env=resolve_env,
         )
     return 1 if failed else 0
 
 
 def command_install(args: argparse.Namespace) -> int:
     """Create or update a virtualenv for the named components."""
+    targets = _collect_targets(args)
+    if not targets:
+        print(
+            "name at least one component or pass --robot/--model/--sim/--tool/--infra",
+            file=sys.stderr,
+        )
+        return 2
     install(
-        args.targets,
+        targets,
         root=args.root,
         venv=args.venv,
         python_version=args.python,
@@ -172,6 +270,7 @@ def command_install(args: argparse.Namespace) -> int:
         force=args.force,
         index_url=args.index_url,
         torch_backend=args.torch_backend,
+        use_mirror=args.use_mirror,
         probe=not args.no_probe,
         verbose=True,
     )
@@ -225,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = subcommands.add_parser("check", help="check components without installing")
     check.add_argument("targets", nargs="*", metavar="COMPONENT")
+    _add_target_flags(check)
     check.add_argument(
         "--all", action="store_true", help="check every component individually"
     )
@@ -238,7 +338,8 @@ def build_parser() -> argparse.ArgumentParser:
     installer = subcommands.add_parser(
         "install", help="install components and their requirements into a virtualenv"
     )
-    installer.add_argument("targets", nargs="+", metavar="COMPONENT")
+    installer.add_argument("targets", nargs="*", metavar="COMPONENT")
+    _add_target_flags(installer)
     installer.add_argument("--venv", type=Path, help="target virtualenv path")
     installer.add_argument(
         "--python",
