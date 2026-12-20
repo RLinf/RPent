@@ -127,7 +127,7 @@ retry. A successful ``finish`` ends the task without sending pending messages.
 standard local-simulation Dashboards launch a local environment service per
 TaskRun and reject ``--env-endpoint``, external-environment Dashboards (such as
 YAM) require it, and interactive real-robot Dashboards (such as Dual Franka)
-accept it. External ``--am-endpoint`` and ``--sam3-endpoint`` services remain
+optionally accept it. External ``--am-endpoint`` and ``--sam3-endpoint`` services remain
 supported. Use ``--dashboard-language zh-cn`` for the Chinese UI.
 
 Inspect Results and End the Session

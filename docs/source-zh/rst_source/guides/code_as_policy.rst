@@ -43,7 +43,7 @@ Code as Policy 模式适用于 RPent 支持的任意仿真环境或真实机器�
 
 Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
-- ``cell_*.py`` 保存规划器提交的源码；``cell_*.json`` 记录对应的输出、提交后的 ``memo``\ 、异常信息与耗时。
+- ``cell_*.py`` 保存规划器提交的源码；``cell_*.json`` 记录对应的执行结果（``outcome``\ ）、输出、提交后的 ``memo``\ 、``memo_error``\ 、异常信息与耗时。
 - ``calls.jsonl`` 记录每次机器人工具调用、返回结果和耗时。
 
 .. dropdown:: 代码示例（\ ``code_policy/cell_000001.py``\ ）
@@ -73,7 +73,7 @@ Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 
 .. dropdown:: 沙箱能力与资源上限
 
    - **预加载对象**：``robo``\ （机器人工具代理）与 ``memo``\ （事务性 JSON 字典）。
-   - **标准库与语法支持**：支持导入 ``math``\ 、``json``\ 、``re``\ 、``collections``\ 、``itertools``\ 、``time``\ 、``random``\ 、``functools``\ 、``datetime``\ 、``copy``\ 、``bisect``\ 、``pathlib``\ （仅纯路径操作，不支持文件系统读写）等标准库模块；支持函数、lambda、类、集合、推导式、f-string 及 ``try/except/finally`` 等常规 Python 语法，暂不支持 ``del``\ （可用 ``dict.pop(...)`` 或切片替代）。
+   - **标准库与语法支持**：支持导入 ``math``\ 、``json``\ 、``re``\ 、``collections``\ 、``itertools``\ 、``time``\ 、``random``\ 、``functools``\ 、``datetime``\ 、``copy``\ 、``bisect``\ 、``pathlib``\ （仅纯路径操作，不支持文件系统读写）等标准库模块；支持函数、lambda、类、集合、推导式、f-string 及 ``try/except/finally`` 等常规 Python 语法，不支持 ``del``\ （可用 ``dict.pop(...)`` 或切片替代）。
    - **提前结束**：调用 ``robo.finish(...)`` 会立即结束当前单元与任务，并跳过剩余代码（含 ``except``/``finally`` 块）。
    - **资源上限**：
 
@@ -83,7 +83,7 @@ Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 
      - 单单元累计 ``sleep``：最多 ``10 s``\ （若 ``--code-timeout-s`` 更短，则以其为上限）
      - 输出截断上限：``stdout`` 与 ``stderr`` 各 ``24 KiB``\ （超出部分标记为 ``\n[output truncated]``\ ）
      - ``memo`` 大小：``64 KiB``\ （键为字符串、值为标准 JSON 值的字典，不含 ``NaN``/``Inf``）
-     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，``reconstructed_history`` 下 ``600 s``\ ）。RPent 对每个单元施加墙钟时间上限（包含执行中的 ``robo.*`` 耗时）：纯 Python 执行到达上限时立即停止，并在 ``robo.*`` 调用边界及提交 ``memo`` 前检查墙钟期限；已开始的 ``robo.*`` 调用会正常完成（或由自身超时/外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
+     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，``reconstructed_history`` 下 ``600 s``\ ）。RPent 对每个单元施加墙钟时间上限，计入执行中的 ``robo.*`` 耗时。纯 Python 代码到达上限时立即停止；RPent 还会在每次 ``robo.*`` 调用边界及提交 ``memo`` 前检查墙钟期限。已开始的 ``robo.*`` 调用会正常完成（或由自身超时、外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
      - 机器人调用次数上限：``--code-max-calls``\ （``default`` 策略下 ``100`` 次，``reconstructed_history`` 下 ``32`` 次）
 
    - **外部中断**：Dashboard Stop 等外部中断会立即取消纯 Python 执行，并通过机器人工具包中断执行中的 ``robo.*`` 调用。
@@ -166,8 +166,8 @@ Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 
 
 .. dropdown:: ``--no-am`` 支持的仿真环境与真实机器人
 
-   - **仿真环境：** :doc:`标准 LIBERO <../simulators/libero>`\ 、:doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。其中 LIBERO 仅标准版支持 ``--no-am``\ （可显式指定 ``--libero-type standard``\ ，或省略该参数并配合标准套件自动识别；``pro`` 和 ``plus`` 会报错）。
-   - **真实机器人：**
+   - **仿真环境**：\ :doc:`标准 LIBERO <../simulators/libero>`\ 、:doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。其中 LIBERO 仅标准版支持 ``--no-am``\ （可显式指定 ``--libero-type standard``\ ，或省略该参数并配合标准套件自动识别；``pro`` 和 ``plus`` 会报错）。
+   - **真实机器人**：
 
      - **任务 0**：\ :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。
      - **任务 1–2**：单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 在 ``--no-am`` 下启动不报错，但实际完成任务仍需依赖动作模型。
@@ -206,7 +206,7 @@ Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 
 LIBERO-PRO 评测结果
 -------------------
 
-Code as Policy 模式（``--policy-mode code``）在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%）。该成绩来自旧版持久化进程运行时（含 NumPy 与完整标准库），基于 ``pydantic-monty`` 沙箱运行时的同等基准成绩暂未提供。更多对比见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
+Code as Policy 模式（``--policy-mode code``）在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%）。该成绩测自旧版持久化进程运行时（含 NumPy 与完整标准库），``pydantic-monty`` 沙箱运行时下的同口径评测尚未发布。更多对比见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
 
 .. dropdown:: 评测协议与各套件明细
 

@@ -12,9 +12,9 @@ for SAM3. Each takes ``[protocol://]HOST:PORT`` — HTTP when the protocol is
 omitted, or ``socket://`` for socket RPC.
 
 In Dashboard mode, ``--env-endpoint`` follows the three-way rule described in
-:doc:`dashboard`: local-simulation Dashboards reject it, external-environment
+:doc:`dashboard`: standard local-simulation Dashboards reject it, external-environment
 Dashboards (such as YAM) require it, and interactive real-robot Dashboards
-(such as Dual Franka) accept it. ``--am-endpoint`` and ``--sam3-endpoint``
+(such as Dual Franka) optionally accept it. ``--am-endpoint`` and ``--sam3-endpoint``
 remain available in Dashboard mode.
 
 .. _remote-libero-environment:
