@@ -73,6 +73,7 @@ def test_tier1_msgpack_roundtrip_12_masks_bytes_and_scalars() -> None:
         "flag": np.bool_(True),
         "mode": _Mode.FAST,
         "path": Path("/tmp/demo.png"),
+        "items": {0: "obj_a", 1: "obj_b"},
     }
 
     with _running_server(lambda _m, _a, kw: kw) as (_srv, url):
@@ -91,6 +92,7 @@ def test_tier1_msgpack_roundtrip_12_masks_bytes_and_scalars() -> None:
         assert isinstance(res["flag"], np.bool_) and bool(res["flag"]) is True
         assert res["mode"] == "fast"
         assert res["path"] == "/tmp/demo.png"
+        assert res["items"] == {"0": "obj_a", "1": "obj_b"}
 
         # Verify raw msgpack wire format carries raw ndarray bytes (not base64).
         body = codec.encode_payload(
@@ -343,6 +345,7 @@ def test_http_rpc_client_post_close_raises(
     ("endpoint", "expected_target"),
     [
         ("127.0.0.1:8080", "http://127.0.0.1:8080/call"),
+        ("127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1/call"),
         ("http://127.0.0.1:8080", "http://127.0.0.1:8080/call"),
         ("http://example.com", "http://example.com/call"),
         ("http://127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1/call"),
@@ -374,6 +377,7 @@ def test_make_rpc_client_socket_and_invalid_urls() -> None:
         "http://:8080",
         "http://127.0.0.1:notaport/prefix",
         "http://127.0.0.1:0/prefix",
+        "127.0.0.1:0",
         "ftp://127.0.0.1:21",
     ):
         with pytest.raises(ValueError):

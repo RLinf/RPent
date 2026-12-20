@@ -56,15 +56,19 @@ def make_rpc_client(
 
     cleaned = endpoint.strip()
     scheme, sep, rest = cleaned.partition("://")
-    lower_scheme = scheme.lower()
-    if sep and lower_scheme in {"http", "https"}:
-        normalized = f"{lower_scheme}://{rest}"
+    lower_scheme = scheme.lower() if sep else "http"
+    if lower_scheme in {"http", "https"}:
+        normalized = f"{lower_scheme}://{rest if sep else cleaned}"
         try:
             parsed = urllib.parse.urlsplit(normalized)
             port = parsed.port
         except ValueError as exc:
             raise ValueError(f"invalid endpoint {endpoint!r}: {exc}") from exc
-        if not parsed.hostname or (port is not None and port <= 0):
+        if (
+            not parsed.hostname
+            or (port is not None and port <= 0)
+            or (not sep and port is None)
+        ):
             raise ValueError(f"invalid endpoint URL: {endpoint!r}")
         return HttpRpcClient(
             normalized,
@@ -73,12 +77,6 @@ def make_rpc_client(
         )
 
     protocol, host, port = parse_endpoint(cleaned)
-    if protocol.lower() == "http":
-        return HttpRpcClient(
-            f"http://{host}:{port}",
-            enable_sessions=enable_sessions,
-            prefer_msgpack=prefer_msgpack,
-        )
     if protocol.lower() == "socket":
         return SocketRpcClient(host, port, enable_sessions=enable_sessions)
     raise ValueError(

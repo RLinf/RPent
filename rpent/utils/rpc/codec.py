@@ -121,5 +121,9 @@ def encode_payload(payload: Any, *, binary: bool) -> bytes:
 
 def decode_payload(raw: bytes, *, binary: bool) -> Any:
     """Deserialize msgpack or UTF-8 JSON wire bytes and restore NumPy values."""
-    obj = msgpack.unpackb(raw, raw=False) if binary else json.loads(raw.decode("utf-8"))
+    obj = (
+        msgpack.unpackb(raw, raw=False, strict_map_key=False)
+        if binary
+        else json.loads(raw.decode("utf-8"))
+    )
     return restore_wire_value(obj)
