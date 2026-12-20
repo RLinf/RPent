@@ -10,7 +10,7 @@ Requirements
 ------------
 
 - Linux ``x86_64`` and `uv <https://docs.astral.sh/uv/getting-started/installation/>`_.
-- Python 3.10–3.12. ``rpent-install`` automatically selects the newest supported
+- Python 3.10–3.12. ``rpent install`` automatically selects the newest supported
   minor accepted by all requested components and asks ``uv`` to provision it.
 - An NVIDIA GPU and driver compatible with the selected component's PyTorch build.
 
@@ -62,8 +62,8 @@ Pass ``--torch-backend`` to select a PyTorch wheel index (``auto``, ``cpu``,
 
 To use a custom PyPI mirror, pass
 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple`` or set
-``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or ``UV_TORCH_BACKEND`` before running
-the installer.
+``UV_DEFAULT_INDEX`` / ``UV_INDEX_URL`` before installing. You can also set
+``UV_TORCH_BACKEND`` instead of passing ``--torch-backend``.
 
 Common Environments
 -------------------
@@ -179,14 +179,14 @@ passes dependency checks, and can import every installed component:
    custom CUDA PyTorch wheel) and both ``uv pip check`` and all component
    probes succeed, ``doctor`` reports a ``warn`` line instead of failing.
 
-   In CI or scripts that run ``rpent-install doctor`` right after ``install``,
+   In CI or scripts that run ``rpent doctor`` right after ``install``,
    pass ``--no-probe`` to ``install`` to skip redundant post-install component
    import probes.
 
 .. dropdown:: Migrating from Legacy ``pyproject.toml`` Extras
 
    Per-robot ``pyproject.toml`` extras (``uv pip install -e ".[...]"``) are
-   replaced by ``rpent-install`` components:
+   replaced by ``rpent install`` components:
 
    .. list-table::
       :header-rows: 1
@@ -195,33 +195,33 @@ passes dependency checks, and can import every installed component:
       * - Former extra
         - Current command
       * - ``.[libero]``, ``.[libero-pro]``
-        - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+        - ``rpent install --robot libero --venv .venv-libero``
       * - ``.[libero-plus]``
-        - ``./rpent-install.sh install robot-libero_plus --venv .venv-libero-plus``
+        - ``rpent install --robot libero_plus --venv .venv-libero-plus``
       * - ``.[robocasa]``
-        - ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa``
+        - ``rpent install --robot robocasa --venv .venv-robocasa``
       * - ``.[robotwin]``
-        - ``./rpent-install.sh install robot-robotwin --venv .venv-robotwin``
+        - ``rpent install --robot robotwin --venv .venv-robotwin``
       * - ``.[robolab]``
-        - ``./rpent-install.sh install robot-robolab --venv .venv-robolab-policy``
+        - ``rpent install --robot robolab --venv .venv-robolab-policy``
       * - ``.[robodojo]``
-        - ``./rpent-install.sh install robot-robodojo --venv .venv-robodojo``
+        - ``rpent install --robot robodojo --venv .venv-robodojo``
       * - ``.[robodojo-sim]``
-        - ``./rpent-install.sh install sim-robodojo --venv .venv-robodojo-sim``
+        - ``rpent install --sim robodojo --venv .venv-robodojo-sim``
       * - ``.[franka]``
-        - ``./rpent-install.sh install robot-franka --venv .venv-franka-real``
+        - ``rpent install --robot franka --venv .venv-franka-real``
       * - ``.[yam]``
-        - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
+        - ``rpent install --robot yam --venv .venv-yam-real``
       * - ``.[flywheel]``
-        - ``./rpent-install.sh install tool-flywheel --venv .venv-flywheel``
+        - ``rpent install --tool flywheel --venv .venv-flywheel``
       * - ``.[molmo]``
-        - ``./rpent-install.sh install model-molmo --venv .venv-molmo``
+        - ``rpent install --model molmo --venv .venv-molmo``
       * - ``.[sam3]``
-        - ``./rpent-install.sh install model-sam3 --venv .venv-sam3``
+        - ``rpent install --model sam3 --venv .venv-sam3``
       * - ``.[rlinf]``
-        - ``./rpent-install.sh install infra-rlinf --venv .venv-rlinf``
+        - ``rpent install --infra rlinf --venv .venv-rlinf``
       * - ``.[test]``
-        - ``./rpent-install.sh install infra-dev --venv .venv-dev``
+        - ``rpent install --infra dev --venv .venv-dev``
 
 .. dropdown:: Environment Reuse, Extra Packages, and Wheel Scope
 
@@ -232,7 +232,7 @@ passes dependency checks, and can import every installed component:
      packages (such as ``modelscope``, ``pre-commit``, or editable RLinf
      checkouts). Pass ``--force`` to recreate the virtual environment cleanly;
      if recreation fails, the previous environment is restored.
-   - **Foreign virtual environments:** ``rpent-install`` refuses to overwrite a
+   - **Foreign virtual environments:** ``rpent install`` refuses to overwrite a
      non-empty non-venv directory, and it will not write into a virtualenv
      created by another tool unless ``--force`` is passed. For externally
      managed environments, run ``uv pip install -e .`` on service-only hosts
@@ -242,7 +242,8 @@ passes dependency checks, and can import every installed component:
    - **PyPI wheel vs. checkout:** ``pip install rpent`` installs the core
      runtime only (``rpent[planner]`` adds planner adapters and the dashboard)
      without robot integrations or simulator/model components. Run robots from a
-     source checkout built with ``./rpent-install.sh``.
+     source checkout built with ``rpent install`` (or
+     ``bash requirements/install.sh``).
 
 For contributor manifest checks (``list``, ``check --all``, ``--resolve``), see
 :doc:`../development/testing`.

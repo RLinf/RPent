@@ -87,6 +87,17 @@ def _venv_python(venv: Path) -> Path:
     return venv / "Scripts" / "python.exe"
 
 
+def _has_option(args: Sequence[str], flag: str) -> bool:
+    """Return whether ``flag`` appears in ``args`` before any ``--`` terminator."""
+    prefix = f"{flag}="
+    for token in args:
+        if token == "--":
+            return False
+        if token == flag or token.startswith(prefix):
+            return True
+    return False
+
+
 def _peel_leading_options(
     args: Sequence[str],
 ) -> tuple[list[str], Path | None, list[str]]:
@@ -103,15 +114,25 @@ def _peel_leading_options(
             root_args = ["--root", items[idx + 1]]
             idx += 2
         elif token.startswith("--root="):
+            raw_root = token.split("=", 1)[1]
+            if not raw_root:
+                raise ValueError("--root requires a directory argument")
             root_args = [token]
             idx += 1
         elif token == "--venv":
             if idx + 1 >= len(items):
                 raise ValueError("--venv requires a directory argument")
+            if venv_path is not None:
+                raise ValueError("--venv specified more than once")
             venv_path = Path(items[idx + 1])
             idx += 2
         elif token.startswith("--venv="):
-            venv_path = Path(token.split("=", 1)[1])
+            raw_venv = token.split("=", 1)[1]
+            if not raw_venv:
+                raise ValueError("--venv requires a directory argument")
+            if venv_path is not None:
+                raise ValueError("--venv specified more than once")
+            venv_path = Path(raw_venv)
             idx += 1
         else:
             break
@@ -145,6 +166,22 @@ def _find_checkout_root(repo_root: Path | None) -> Path | None:
     return None
 
 
+def _exec_process(cmd: Sequence[str], *, env: dict[str, str] | None = None) -> int:
+    """Replace the current process on POSIX, or wait for the child cleanly."""
+    argv = list(cmd)
+    if os.name == "posix":
+        if env is None:
+            os.execvp(argv[0], argv)
+        os.execvpe(argv[0], argv, env)
+    proc = subprocess.Popen(argv, env=env)
+    while True:
+        try:
+            return int(proc.wait())
+        except KeyboardInterrupt:
+            # Wait for the foreground child to finish its own teardown on Ctrl+C.
+            continue
+
+
 def _dispatch_install(
     command: str,
     rest: list[str],
@@ -158,6 +195,12 @@ def _dispatch_install(
         forwarded_root = ["--root", str(repo_root)]
     forwarded_rest = list(rest)
     if venv_path is not None:
+        if command not in {"install", "doctor"}:
+            sys.stderr.write(f"rpent: --venv is not supported by {command!r}\n")
+            return 2
+        if _has_option(rest, "--venv"):
+            sys.stderr.write("rpent: --venv specified more than once\n")
+            return 2
         forwarded_rest.extend(["--venv", str(venv_path)])
     cli_args = [*forwarded_root, command, *forwarded_rest]
 
@@ -174,8 +217,7 @@ def _dispatch_install(
         )
         return 1
     script = checkout / "rpent-install.sh"
-    proc = subprocess.run(["bash", str(script), *cli_args], check=False)
-    return int(proc.returncode)
+    return _exec_process(["bash", str(script), *cli_args])
 
 
 def _reexec_in_venv(venv: Path, args: Sequence[str], *, repo_root: Path | None) -> int:
@@ -190,14 +232,14 @@ def _reexec_in_venv(venv: Path, args: Sequence[str], *, repo_root: Path | None) 
     env = dict(os.environ)
     env["VIRTUAL_ENV"] = str(resolved_venv)
     env[_REEXEC_ENV] = str(resolved_venv)
+    venv_bin = str(python.parent)
+    existing_path = env.get("PATH", "")
+    env["PATH"] = (
+        f"{venv_bin}{os.pathsep}{existing_path}" if existing_path else venv_bin
+    )
     if repo_root is not None:
         env.setdefault("RPENT_REPO_ROOT", str(repo_root))
-    proc = subprocess.run(
-        [str(python), "-m", "rpent.cli.entry", *args],
-        env=env,
-        check=False,
-    )
-    return int(proc.returncode)
+    return _exec_process([str(python), "-m", "rpent.cli.entry", *args], env=env)
 
 
 def _target_runtime_venv(explicit_venv: Path | None) -> Path | None:
@@ -237,8 +279,12 @@ def _dispatch_runtime(
     repo_root: Path | None,
 ) -> int:
     if command == "run":
-        _, run_venv, run_rest = _peel_leading_options(rest)
-        if explicit_venv is None and run_venv is not None:
+        run_root, run_venv, run_rest = _peel_leading_options(rest)
+        if run_root:
+            raise ValueError("--root applies only to install, list, check, and doctor")
+        if run_venv is not None:
+            if explicit_venv is not None:
+                raise ValueError("--venv specified more than once")
             explicit_venv = run_venv
             rest = run_rest
 

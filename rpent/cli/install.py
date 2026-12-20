@@ -159,7 +159,7 @@ def _report_resolution(
     *,
     root: Path,
     uv: str | None,
-    env: dict[str, str] | None = None,
+    use_mirror: bool = False,
 ) -> bool:
     if not resolution.ok:
         print(f"{label}: FAIL")
@@ -172,6 +172,15 @@ def _report_resolution(
         print(f"{label}: ok, {count} {noun}")
         return False
     python = choose_python(resolution.components.values())
+    env = (
+        apply_mirror_env(
+            os.environ,
+            use_mirror=True,
+            index_url=resolution.index_url,
+        )
+        if use_mirror
+        else None
+    )
     try:
         resolved_text = resolve_resolution(
             resolution,
@@ -218,17 +227,17 @@ def command_check(args: argparse.Namespace) -> int:
         print(f"unknown component {name!r}; known components: {known}", file=sys.stderr)
     failed = bool(unknown)
     uv = find_uv() if args.resolve else None
-    resolve_env = (
-        apply_mirror_env(os.environ, use_mirror=args.use_mirror)
-        if args.resolve and args.use_mirror
-        else None
-    )
+    use_mirror = bool(args.resolve and args.use_mirror)
     targets = [name for name in names if name in catalog.components]
 
     if len(targets) > 1 and not args.all:
         resolution = resolve_targets(targets, catalog, root=args.root)
         failed |= _report_resolution(
-            " ".join(targets), resolution, root=args.root, uv=uv, env=resolve_env
+            " ".join(targets),
+            resolution,
+            root=args.root,
+            uv=uv,
+            use_mirror=use_mirror,
         )
         if not resolution.ok:
             for name in targets:
@@ -237,7 +246,7 @@ def command_check(args: argparse.Namespace) -> int:
                     resolve_targets([name], catalog, root=args.root),
                     root=args.root,
                     uv=uv,
-                    env=resolve_env,
+                    use_mirror=use_mirror,
                 )
         return 1 if failed else 0
 
@@ -247,7 +256,7 @@ def command_check(args: argparse.Namespace) -> int:
             resolve_targets([name], catalog, root=args.root),
             root=args.root,
             uv=uv,
-            env=resolve_env,
+            use_mirror=use_mirror,
         )
     return 1 if failed else 0
 

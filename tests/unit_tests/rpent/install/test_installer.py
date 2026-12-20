@@ -128,7 +128,9 @@ def test_install_preserves_overlays_on_rerun_and_forwards_index_and_torch_backen
     pip_cmds = [c for c in commands if c[0][:3] == ["uv", "pip", "install"]]
     assert len(pip_cmds) == 2
     for pip_cmd, pip_env in pip_cmds:
-        assert "--index-url" in pip_cmd and "https://mirror.example/simple" in pip_cmd
+        assert (
+            "--default-index" in pip_cmd and "https://mirror.example/simple" in pip_cmd
+        )
         assert pip_env is not None and pip_env["UV_TORCH_BACKEND"] == "cu126"
 
     # Re-running the same closure updates in place without nuking overlaid files.
@@ -994,6 +996,52 @@ def test_cli_orthogonal_flags_use_mirror_and_external_runtime_note(
         for env in seen_envs
     )
 
+    # A manifest-declared index-url emits --default-index and is not shadowed by
+    # UV_DEFAULT_INDEX when --use-mirror is enabled.
+    (repo / "components/infra/custom_idx").mkdir(parents=True)
+    (repo / "components/infra/custom_idx/component.toml").write_text(
+        'schema = 2\nname = "infra-custom_idx"\nprobe = "json"\n'
+        'index-url = "https://manifest.example/simple"\ndependencies = []\n',
+        encoding="utf-8",
+    )
+    seen_manifest_cmds: list[tuple[list[str], dict[str, str] | None]] = []
+
+    def fake_run_manifest(cmd, *, env=None, capture=False, cwd=None, timeout=3600.0):
+        seen_manifest_cmds.append((list(cmd), dict(env) if env is not None else None))
+        if cmd[:2] == ["uv", "venv"]:
+            _fake_venv(Path(cmd[-1]))
+        elif "platform.python_version()" in " ".join(cmd):
+            return "3.11.9\n"
+        elif cmd[:3] == ["uv", "pip", "freeze"]:
+            return "numpy==1.26.4\n"
+        return ""
+
+    monkeypatch.setattr(installer, "run_command", fake_run_manifest)
+    assert (
+        install_cli.main(
+            [
+                "--root",
+                str(repo),
+                "install",
+                "--infra",
+                "custom_idx",
+                "--venv",
+                str(tmp_path / ".venv-custom-idx"),
+                "--use-mirror",
+            ]
+        )
+        == 0
+    )
+    manifest_pip = [
+        (c, e) for c, e in seen_manifest_cmds if c[:3] == ["uv", "pip", "install"]
+    ]
+    assert manifest_pip and all(
+        "--default-index" in c
+        and "https://manifest.example/simple" in c
+        and (e is None or "UV_DEFAULT_INDEX" not in e)
+        for c, e in manifest_pip
+    )
+
 
 def test_requirements_install_sh_help_and_forwarding(tmp_path: Path) -> None:
     import json
@@ -1088,3 +1136,20 @@ def test_requirements_install_sh_help_and_forwarding(tmp_path: Path) -> None:
     ]
     rec_root_list = _run_install_sh(["--root=/tmp/repo", "list"])
     assert rec_root_list["argv"][-2:] == ["--root=/tmp/repo", "list"]
+
+    # Explicit --index-url under --use-mirror emits --default-index and skips UV_DEFAULT_INDEX.
+    rec_custom_idx = _run_install_sh(
+        [
+            "--robot",
+            "libero",
+            "--use-mirror",
+            "--index-url",
+            "https://custom.example/simple",
+        ]
+    )
+    assert "--default-index" in rec_custom_idx["argv"]
+    assert (
+        rec_custom_idx["argv"][rec_custom_idx["argv"].index("--default-index") + 1]
+        == "https://custom.example/simple"
+    )
+    assert rec_custom_idx["env"]["UV_DEFAULT_INDEX"] is None

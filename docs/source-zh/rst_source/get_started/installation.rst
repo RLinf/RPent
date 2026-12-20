@@ -7,7 +7,7 @@
 --------
 
 - Linux ``x86_64`` 与 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_。
-- Python 3.10–3.12。``rpent-install`` 会自动选择所选组件共同支持的最新 Python 版本，并由 ``uv`` 准备对应解释器。
+- Python 3.10–3.12。``rpent install`` 会自动选择所选组件共同支持的最新 Python 版本，并由 ``uv`` 准备对应解释器。
 - 与所选组件 PyTorch 构建兼容的 NVIDIA GPU 与驱动。
 
 安装环境
@@ -40,7 +40,7 @@
    rpent install --robot libero --venv .venv-libero \
      --use-mirror --torch-backend cu126
 
-如需自定义 PyPI 镜像，可传入 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple``，或在运行安装命令前设置 ``UV_INDEX_URL``、``UV_DEFAULT_INDEX`` 或 ``UV_TORCH_BACKEND``。
+如需自定义 PyPI 镜像，可传入 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple``，或在安装前设置 ``UV_DEFAULT_INDEX`` / ``UV_INDEX_URL``；PyTorch 后端也可通过 ``UV_TORCH_BACKEND`` 配置。
 
 常用环境
 --------
@@ -147,11 +147,11 @@
 
    如果在环境中额外安装了其他包（例如 ``modelscope`` 或自定义 CUDA 版本的 PyTorch），只要 ``uv pip check`` 与全部组件导入检查均通过，``doctor`` 只输出 ``warn`` 提示，不会判定失败。
 
-   如果 CI 或脚本在 ``install`` 后直接运行 ``rpent-install doctor``，可在 ``install`` 时加上 ``--no-probe`` 跳过末尾的组件导入检查，避免重复检查。
+   如果 CI 或脚本在 ``install`` 后直接运行 ``rpent doctor``，可在 ``install`` 时加上 ``--no-probe`` 跳过末尾的组件导入检查，避免重复检查。
 
 .. dropdown:: 从旧版 ``pyproject.toml`` Extras 迁移
 
-   原有的各机器人 extras（``uv pip install -e ".[...]"``）已统一由 ``rpent-install`` 组件替代：
+   原有的各机器人 extras（``uv pip install -e ".[...]"``）已统一由 ``rpent install`` 组件替代：
 
    .. list-table::
       :header-rows: 1
@@ -160,40 +160,40 @@
       * - 旧 extra
         - 当前命令
       * - ``.[libero]``、``.[libero-pro]``
-        - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+        - ``rpent install --robot libero --venv .venv-libero``
       * - ``.[libero-plus]``
-        - ``./rpent-install.sh install robot-libero_plus --venv .venv-libero-plus``
+        - ``rpent install --robot libero_plus --venv .venv-libero-plus``
       * - ``.[robocasa]``
-        - ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa``
+        - ``rpent install --robot robocasa --venv .venv-robocasa``
       * - ``.[robotwin]``
-        - ``./rpent-install.sh install robot-robotwin --venv .venv-robotwin``
+        - ``rpent install --robot robotwin --venv .venv-robotwin``
       * - ``.[robolab]``
-        - ``./rpent-install.sh install robot-robolab --venv .venv-robolab-policy``
+        - ``rpent install --robot robolab --venv .venv-robolab-policy``
       * - ``.[robodojo]``
-        - ``./rpent-install.sh install robot-robodojo --venv .venv-robodojo``
+        - ``rpent install --robot robodojo --venv .venv-robodojo``
       * - ``.[robodojo-sim]``
-        - ``./rpent-install.sh install sim-robodojo --venv .venv-robodojo-sim``
+        - ``rpent install --sim robodojo --venv .venv-robodojo-sim``
       * - ``.[franka]``
-        - ``./rpent-install.sh install robot-franka --venv .venv-franka-real``
+        - ``rpent install --robot franka --venv .venv-franka-real``
       * - ``.[yam]``
-        - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
+        - ``rpent install --robot yam --venv .venv-yam-real``
       * - ``.[flywheel]``
-        - ``./rpent-install.sh install tool-flywheel --venv .venv-flywheel``
+        - ``rpent install --tool flywheel --venv .venv-flywheel``
       * - ``.[molmo]``
-        - ``./rpent-install.sh install model-molmo --venv .venv-molmo``
+        - ``rpent install --model molmo --venv .venv-molmo``
       * - ``.[sam3]``
-        - ``./rpent-install.sh install model-sam3 --venv .venv-sam3``
+        - ``rpent install --model sam3 --venv .venv-sam3``
       * - ``.[rlinf]``
-        - ``./rpent-install.sh install infra-rlinf --venv .venv-rlinf``
+        - ``rpent install --infra rlinf --venv .venv-rlinf``
       * - ``.[test]``
-        - ``./rpent-install.sh install infra-dev --venv .venv-dev``
+        - ``rpent install --infra dev --venv .venv-dev``
 
 .. dropdown:: 环境复用、额外安装包与 Wheel 范围
 
    - **默认路径**：省略 ``--venv`` 时，环境创建在源码目录的 ``.rpent/venvs/<组件名以 + 连接>`` 下。
    - **复用与额外安装包**：对相同组件集合重复执行 ``install`` 会在原环境中原地更新依赖，并保留用户额外安装的包（如 ``modelscope``、``pre-commit`` 或可编辑安装的 RLinf）。需要彻底重建时传入 ``--force``；若重建失败，原有环境会被恢复。
-   - **外部管理的虚拟环境**：``rpent-install`` 不会覆盖非空普通目录；对非本工具创建的已有虚拟环境，未传 ``--force`` 时也会拒绝写入。若环境由外部工具维护，只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）请执行 ``uv pip install -e .``；还需运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）请执行 ``uv pip install -e ".[planner]"``。
-   - **PyPI wheel 与源码目录**：``pip install rpent`` 只包含核心运行时（``rpent[planner]`` 额外包含规划器适配器与 Dashboard），不含机器人集成与仿真/模型组件。运行机器人请在源码目录中通过 ``./rpent-install.sh`` 创建环境。
+   - **外部管理的虚拟环境**：``rpent install`` 不会覆盖非空普通目录；对非本工具创建的已有虚拟环境，未传 ``--force`` 时也会拒绝写入。若环境由外部工具维护，只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）请执行 ``uv pip install -e .``；还需运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）请执行 ``uv pip install -e ".[planner]"``。
+   - **PyPI wheel 与源码目录**：``pip install rpent`` 只包含核心运行时（``rpent[planner]`` 额外包含规划器适配器与 Dashboard），不含机器人集成与仿真/模型组件。运行机器人请在源码目录中通过 ``rpent install``\ （或 ``bash requirements/install.sh``）创建环境。
 
 开发者用于校验组件清单的命令（``list``、``check --all``、``--resolve``）见 :doc:`../development/testing`。
 

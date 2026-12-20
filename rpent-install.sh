@@ -37,11 +37,11 @@ if (($# > 0)); then
     case "${args[i]}" in
       --index-url)
         if ((i + 1 < ${#args[@]})); then
-          uv_index_args=(--index-url "${args[i + 1]}")
+          uv_index_args=(--default-index "${args[i + 1]}")
         fi
         ;;
       --index-url=*)
-        uv_index_args=(--index-url "${args[i]#--index-url=}")
+        uv_index_args=(--default-index "${args[i]#--index-url=}")
         ;;
       --use-mirror)
         use_mirror=1
