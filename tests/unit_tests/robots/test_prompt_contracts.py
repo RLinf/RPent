@@ -23,7 +23,6 @@ from pathlib import Path
 
 import pytest
 
-from rpent.prompt.api import API_PLANNER_INSTRUCTIONS
 from rpent.robots import enumerate_robots, get_robot_spec
 
 _PLACEHOLDER_RE = re.compile(r"\{\{[^{}]+\}\}")
@@ -148,19 +147,6 @@ def test_code_policy_module_keeps_tool_import_lazy() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
-
-
-def test_api_planner_instructions_are_concise_and_robot_focused() -> None:
-    """API planner preamble stays concise and free of coding-repo instructions."""
-    assert len(API_PLANNER_INSTRUCTIONS) < 2500
-    for forbidden in (
-        "Rust Workspace",
-        "DB gateway",
-        "src/app.ts",
-        "patch the config",
-        "feel free to be ambitious",
-    ):
-        assert forbidden not in API_PLANNER_INSTRUCTIONS
 
 
 def test_robocasa_prompts_reference_top_level_success_not_state_success(

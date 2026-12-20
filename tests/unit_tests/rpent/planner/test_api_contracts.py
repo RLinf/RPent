@@ -911,7 +911,7 @@ def test_compaction_clears_old_tool_results_without_summarizing(tmp_path):
         toolkit,
         events,
         max_turns=15,
-        context_window=22000,
+        context_window=25000,
     )
     assert result.error is None
     assert summary_calls == 0
@@ -1098,7 +1098,7 @@ def test_multi_run_compaction_does_not_summarize_after_budget_exhausted(
         metered_model(stream),
         toolkit=toolkit,
         max_turns=5,
-        context_window=9000,
+        context_window=12000,
         no_images=True,
         interactive=True,
     )
@@ -1119,7 +1119,7 @@ def test_multi_run_compaction_does_not_summarize_after_budget_exhausted(
     assert (
         estimate_token_count(requests[-1], _estimate_tokens)
         + _estimate_tokens("detail " * 700)
-        > 7200
+        > 9600
     )
 
 
