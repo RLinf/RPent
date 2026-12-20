@@ -436,7 +436,11 @@ def install(
     )
     uv = find_uv()
     replaced = _prepare_destination(destination, resolution, force=force)
-    cmd_env = apply_mirror_env(os.environ, use_mirror=use_mirror, index_url=index_url)
+    cmd_env = apply_mirror_env(
+        os.environ,
+        use_mirror=use_mirror,
+        index_url=index_url or resolution.index_url,
+    )
     if torch_backend:
         cmd_env["UV_TORCH_BACKEND"] = torch_backend
 

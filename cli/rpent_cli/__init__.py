@@ -76,12 +76,32 @@ class CheckoutLauncher:
             "or set RPENT_REPO_ROOT."
         )
 
-    @classmethod
-    def _try_find_checkout_root(cls) -> Path | None:
-        try:
-            return cls.find_checkout_root()
-        except FileNotFoundError:
-            return None
+    @staticmethod
+    def _peel_root_hint(args: Sequence[str]) -> Path | None:
+        """Extract an optional leading ``--root`` directory hint before dispatch."""
+        idx = 0
+        root_hint: Path | None = None
+        while idx < len(args):
+            token = args[idx]
+            if token == "--root":
+                if idx + 1 >= len(args):
+                    break
+                root_hint = Path(args[idx + 1]).expanduser()
+                idx += 2
+            elif token.startswith("--root="):
+                raw = token.split("=", 1)[1]
+                if raw:
+                    root_hint = Path(raw).expanduser()
+                idx += 1
+            elif token == "--venv":
+                if idx + 1 >= len(args):
+                    break
+                idx += 2
+            elif token.startswith("--venv="):
+                idx += 1
+            else:
+                break
+        return root_hint
 
     @classmethod
     def _print_standalone_help(cls) -> None:
@@ -100,31 +120,27 @@ class CheckoutLauncher:
     def run(cls, argv: Sequence[str] | None = None) -> int:
         """Delegate ``rpent`` CLI invocations to the active RPent checkout."""
         raw_args = list(sys.argv[1:] if argv is None else argv)
-        if raw_args in (["-V"], ["--version"]):
-            sys.stdout.write(f"rpent-cli {cls.version()}\n")
-            sys.stdout.flush()
-            return 0
-
-        repo_root = cls._try_find_checkout_root()
-        if repo_root is not None:
-            root_str = str(repo_root)
-            if root_str not in sys.path:
-                sys.path.insert(0, root_str)
-
-            from rpent.cli.entry import main as checkout_main
-
-            return checkout_main(raw_args, repo_root=repo_root)
-
-        if not raw_args or raw_args in (["-h"], ["--help"]):
-            cls._print_standalone_help()
-            return 0
-
         try:
-            cls.find_checkout_root()
+            repo_root = cls.find_checkout_root(start=cls._peel_root_hint(raw_args))
         except FileNotFoundError as exc:
+            if raw_args in (["-V"], ["--version"]):
+                sys.stdout.write(f"rpent-cli {cls.version()}\n")
+                sys.stdout.flush()
+                return 0
+            if not raw_args or raw_args in (["-h"], ["--help"]):
+                cls._print_standalone_help()
+                return 0
             sys.stderr.write(f"error: {exc}\n")
             sys.stderr.flush()
-        return 2
+            return 2
+
+        root_str = str(repo_root)
+        if root_str not in sys.path:
+            sys.path.insert(0, root_str)
+
+        from rpent.cli.entry import main as checkout_main
+
+        return checkout_main(raw_args, repo_root=repo_root)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

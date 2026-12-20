@@ -506,7 +506,7 @@ def index_options(
     options: list[str] = []
     index_url = index_url_override or resolution.index_url
     if index_url:
-        options.extend(["--index-url", index_url])
+        options.extend(["--default-index", index_url])
     for url in resolution.extra_index_urls:
         options.extend(["--extra-index-url", url])
     if resolution.index_strategy:

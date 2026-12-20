@@ -163,12 +163,12 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
-uv tool install ./cli      # or: pip install ./cli (zero-dependency launcher)
+uv tool install ./cli      # install the zero-dependency rpent-cli launcher (or: pip install ./cli)
 rpent install --robot libero --venv .venv-libero
-# Add --use-mirror for China mirrors (PyPI, Python downloads, GitHub clones)
-# Without rpent-cli: bash requirements/install.sh --robot libero --venv .venv-libero
 source .venv-libero/bin/activate
 ```
+
+> 💡 Need China mirrors? Add `--use-mirror` to `rpent install`. Without `rpent-cli`, run `bash requirements/install.sh --robot libero --venv .venv-libero` directly.
 
 Other simulators and real-robot stacks install into dedicated environments the same way; see the [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html) for all component targets and diagnostics.
 
