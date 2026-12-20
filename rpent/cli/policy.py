@@ -239,7 +239,7 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
             except InvalidVersion:
                 parsed_version = None
             if parsed_version is None or not SpecifierSet(">=1.6.0,<2").contains(
-                parsed_version, prereleases=False
+                parsed_version, prereleases=True
             ):
                 raise ValueError(
                     f"--policy-mode code requires pydantic-monty>=1.6.0,<2, "
