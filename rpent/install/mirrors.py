@@ -22,7 +22,6 @@ from rpent.install.errors import InstallConfigError
 
 DEFAULT_PYPI_MIRROR = "https://mirrors.aliyun.com/pypi/simple"
 DEFAULT_GITHUB_PREFIX = "https://gh-proxy.com/"
-DEFAULT_HF_ENDPOINT = "https://hf-mirror.com"
 PYTHON_BUILD_STANDALONE_RELEASES = (
     "https://github.com/astral-sh/python-build-standalone/releases/download"
 )
@@ -31,10 +30,12 @@ _GITHUB_ORIGIN = "https://github.com/"
 
 def normalize_github_prefix(prefix: str) -> str:
     """Normalize a GitHub mirror prefix so it always ends with a single ``/``."""
-    cleaned = prefix.strip()
-    if not cleaned:
-        raise InstallConfigError("GITHUB_PREFIX must be a non-empty URL prefix")
-    return cleaned.rstrip("/") + "/"
+    cleaned = prefix.strip().rstrip("/")
+    if not cleaned or not cleaned.startswith(("http://", "https://")):
+        raise InstallConfigError(
+            "GITHUB_PREFIX must be an http:// or https:// URL prefix"
+        )
+    return f"{cleaned}/"
 
 
 def _append_git_instead_of(env: dict[str, str], *, key: str, value: str) -> None:
@@ -75,11 +76,10 @@ def apply_mirror_env(
     raw_prefix = updated.get("GITHUB_PREFIX", "").strip()
     github_prefix = normalize_github_prefix(raw_prefix or DEFAULT_GITHUB_PREFIX)
     updated["GITHUB_PREFIX"] = github_prefix
-    updated.setdefault(
-        "UV_PYTHON_INSTALL_MIRROR",
-        f"{github_prefix}{PYTHON_BUILD_STANDALONE_RELEASES}",
-    )
-    updated.setdefault("HF_ENDPOINT", DEFAULT_HF_ENDPOINT)
+    if not updated.get("UV_PYTHON_INSTALL_MIRROR"):
+        updated["UV_PYTHON_INSTALL_MIRROR"] = (
+            f"{github_prefix}{PYTHON_BUILD_STANDALONE_RELEASES}"
+        )
     if (
         index_url is None
         and not updated.get("UV_DEFAULT_INDEX")

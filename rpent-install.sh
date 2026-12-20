@@ -51,10 +51,23 @@ if (($# > 0)); then
 fi
 
 if ((use_mirror == 1)); then
-  github_prefix="${GITHUB_PREFIX:-https://gh-proxy.com/}"
-  github_prefix="${github_prefix%/}/"
-  export GITHUB_PREFIX="$github_prefix"
-  export UV_PYTHON_INSTALL_MIRROR="${UV_PYTHON_INSTALL_MIRROR:-${github_prefix}https://github.com/astral-sh/python-build-standalone/releases/download}"
+  # Trim leading/trailing whitespace and any trailing slashes in pure bash.
+  github_prefix="${GITHUB_PREFIX:-}"
+  github_prefix="${github_prefix#"${github_prefix%%[![:space:]]*}"}"
+  github_prefix="${github_prefix%"${github_prefix##*[![:space:]]}"}"
+  if [[ -z "$github_prefix" ]]; then
+    github_prefix="https://gh-proxy.com"
+  fi
+  while [[ "$github_prefix" == */ ]]; do
+    github_prefix="${github_prefix%/}"
+  done
+  if [[ "$github_prefix" == http://* || "$github_prefix" == https://* ]]; then
+    github_prefix="${github_prefix}/"
+    export GITHUB_PREFIX="$github_prefix"
+    if [[ -z "${UV_PYTHON_INSTALL_MIRROR:-}" ]]; then
+      export UV_PYTHON_INSTALL_MIRROR="${github_prefix}https://github.com/astral-sh/python-build-standalone/releases/download"
+    fi
+  fi
   if ((${#uv_index_args[@]} == 0)) && [[ -z "${UV_DEFAULT_INDEX:-}" && -z "${UV_INDEX_URL:-}" ]]; then
     export UV_DEFAULT_INDEX="https://mirrors.aliyun.com/pypi/simple"
   fi
@@ -66,10 +79,12 @@ uv_bootstrap_args=(
   --with packaging
   --with "tomli>=2; python_version < '3.11'"
 )
+# Strip CWD from sys.path in Python 3.10+ without requiring Python 3.11's -P flag.
+bootstrap_py='import runpy, sys; sys.path[:1] == [""] and sys.path.pop(0); runpy.run_module("rpent.cli.install", run_name="__main__", alter_sys=True)'
 if ((${#uv_index_args[@]} > 0)); then
   exec uv run "${uv_bootstrap_args[@]}" "${uv_index_args[@]}" -- \
-    python -P -m rpent.cli.install "$@"
+    python -c "$bootstrap_py" "$@"
 else
   exec uv run "${uv_bootstrap_args[@]}" -- \
-    python -P -m rpent.cli.install "$@"
+    python -c "$bootstrap_py" "$@"
 fi
