@@ -56,6 +56,9 @@ def format_prompt(
 ) -> str:
     """Render a Python prompt tree into final prompt text."""
     vars_ = {k: str(v) for k, v in (variables or {}).items()}
+    vars_.setdefault(
+        "tool_prefix", "robo." if vars_.get("policy_mode") == "code" else ""
+    )
     return _render(prompt, vars_, depth=0).strip() + "\n"
 
 

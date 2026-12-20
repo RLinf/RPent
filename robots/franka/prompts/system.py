@@ -23,16 +23,8 @@ restart robot, Ray, ROS, camera, or VLA services. Use only the structured tools
 shown by the runtime."""
 
 RULES = (
-    "Inspect view_env_state before motion and after every mutating tool call.",
-    "Express move_delta and rotate_delta in the fixed robot base frame.",
-    "Use small purposeful corrections and compare both camera views.",
-    "Never use a VLA trained for another embodiment or action normalization.",
-    "If state, cameras, or motion results are inconsistent, stop instead of guessing.",
-)
-
-CODE_RULES = (
-    "Inspect `robo.view_env_state(step=-1)` before motion and after mutating calls.",
-    "Express `robo.move_delta` and `robo.rotate_delta` in the fixed robot base frame.",
+    "Inspect {{tool_prefix}}view_env_state before motion and after every mutating tool call.",
+    "Express {{tool_prefix}}move_delta and {{tool_prefix}}rotate_delta in the fixed robot base frame.",
     "Use small purposeful corrections and compare both camera views.",
     "Never use a VLA trained for another embodiment or action normalization.",
     "If state, cameras, or motion results are inconsistent, stop instead of guessing.",

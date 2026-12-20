@@ -217,7 +217,10 @@ def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
     assert "robo.back_project" in mw_sys
     assert "robo.move_to" in mw_sys
     assert "robo.finish" in mw_sys
-    assert "robo.view_env_state()" in mw_user
+    assert "robo.view_env_state" in mw_user and "step=-1" not in mw_user
+    # Non-code mode renders tool names without the robo. prefix.
+    mw_tools_sys = metaworld.render("system", variables=_vars(policy_mode="tools"))
+    assert "robo." not in mw_tools_sys and "back_project" in mw_tools_sys
 
     franka_sys = get_robot_spec("franka").prompts.render(
         "system", variables=_vars(policy_mode="code")

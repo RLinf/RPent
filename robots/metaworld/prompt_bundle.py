@@ -16,8 +16,8 @@
 
 from collections.abc import Mapping
 
-from robots.metaworld.prompts.system import CODE_SYSTEM, SYSTEM
-from robots.metaworld.prompts.user import USER, USER_CODE
+from robots.metaworld.prompts.system import SYSTEM
+from robots.metaworld.prompts.user import USER, USER_CORE
 
 
 def system_prompt(variables: Mapping[str, object] | None = None) -> str:
@@ -27,11 +27,11 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> str:
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> str:
     """Return MetaWorld operating guidance for Python cells."""
-    return CODE_SYSTEM
+    return SYSTEM
 
 
 def user_prompt(variables: Mapping[str, object] | None = None) -> str:
     """Return the task-specific user prompt template."""
     if (variables or {}).get("policy_mode") == "code":
-        return USER_CODE
+        return USER_CORE
     return USER

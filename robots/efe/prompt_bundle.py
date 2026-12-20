@@ -29,7 +29,7 @@ ROLE_RESET_BUDGET = "You get one graded episode and a limited number of resets."
 
 EPISODE_END = "The episode ends at success, at the time limit, or on a simulator error."
 EPISODE_END_BY_AGENT = (
-    "The service never reports success, so `efe_end_episode` ends the episode; "
+    "The service never reports success, so `{{tool_prefix}}efe_end_episode` ends the episode; "
     "it also ends at the time limit or on a simulator error."
 )
 
@@ -60,17 +60,17 @@ GOAL_REACHED_BY_SERVICE = (
     "If the goal is reached, stop acting: the episode may already be over."
 )
 GOAL_REACHED_BY_AGENT = (
-    "If the goal is reached, call `efe_end_episode`; the verifier grades the "
+    "If the goal is reached, call `{{tool_prefix}}efe_end_episode`; the verifier grades the "
     "state it ended in."
 )
 
 RULES = BulletList(
     [
-        "Look before you move: call `efe_observe` and read the frames.",
+        "Look before you move: call `{{tool_prefix}}efe_observe` and read the frames.",
         "Use the action layout the service reports. Never assume a fixed width.",
         "A rejected call does not advance the simulator; read the error and correct it.",
-        "After a connection error, call `efe_recover` and read the status. Never resend a command that may have executed.",
-        "The EFE verifier decides success. `finish` ends your session and is not a score.",
+        "After a connection error, call `{{tool_prefix}}efe_recover` and read the status. Never resend a command that may have executed.",
+        "The EFE verifier decides success. `{{tool_prefix}}finish` ends your session and is not a score.",
         GOAL_REACHED_BY_SERVICE,
     ]
 )
@@ -89,50 +89,21 @@ OUTPUT = BulletList(
 )
 
 
-def role(
-    *, reset: bool = False, end_episode: bool = False, code_mode: bool = False
-) -> str:
+def role(*, reset: bool = False, end_episode: bool = False) -> str:
     """Render the episode rules that match the task's declared capabilities.
 
     The service spec decides both facts, so a static line would contradict the
     tools registered for the same task.
     """
     episode = ROLE_RESET_BUDGET if reset else ROLE_ONE_EPISODE
-    if end_episode:
-        ending = (
-            "The service never reports success, so `robo.efe_end_episode` ends the episode; "
-            "it also ends at the time limit or on a simulator error."
-            if code_mode
-            else EPISODE_END_BY_AGENT
-        )
-    else:
-        ending = EPISODE_END
+    ending = EPISODE_END_BY_AGENT if end_episode else EPISODE_END
     return f"{ROLE_INTRO}\n{episode} {ending}"
 
 
-def _episode_rules(
-    *,
-    end_episode: bool,
-    restricted_shell: bool = False,
-    code_mode: bool = False,
-) -> BulletList:
-    if code_mode:
-        rule_items = [
-            "Look before you move: call `robo.efe_observe` and read the frames.",
-            "Use the action layout the service reports. Never assume a fixed width.",
-            "A rejected call does not advance the simulator; read the error and correct it.",
-            "After a connection error, call `robo.efe_recover` and read the status. Never resend a command that may have executed.",
-            "The EFE verifier decides success. `robo.finish` ends your session and is not a score.",
-            (
-                "If the goal is reached, call `robo.efe_end_episode`; the verifier grades the state it ended in."
-                if end_episode
-                else GOAL_REACHED_BY_SERVICE
-            ),
-        ]
-    else:
-        rule_items = list(RULES.items)
-        if end_episode:
-            rule_items[-1] = GOAL_REACHED_BY_AGENT
+def _episode_rules(*, end_episode: bool, restricted_shell: bool = False) -> BulletList:
+    rule_items = list(RULES.items)
+    if end_episode:
+        rule_items[-1] = GOAL_REACHED_BY_AGENT
     if restricted_shell:
         rule_items.append(SHELL_RULE)
     return BulletList(rule_items)
@@ -171,12 +142,8 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
     values = variables or {}
     end_episode = bool(values.get("end_episode", False))
     return {
-        "ROLE": role(
-            reset=bool(values.get("reset", False)),
-            end_episode=end_episode,
-            code_mode=True,
-        ),
-        "RULES": _episode_rules(end_episode=end_episode, code_mode=True),
+        "ROLE": role(reset=bool(values.get("reset", False)), end_episode=end_episode),
+        "RULES": _episode_rules(end_episode=end_episode),
     }
 
 
