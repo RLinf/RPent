@@ -37,7 +37,7 @@ Common options:
   --python <version>      Python version (e.g. 3.11 or 3.12)
   --torch-backend <name>  Set UV_TORCH_BACKEND (auto, cpu, cu124, cu126, cu128)
   --index-url <url>       Override the primary Python package index URL
-  --use-mirror            Use China mirrors (PyPI, Python, GitHub, HuggingFace)
+  --use-mirror            Use China mirrors (PyPI, Python downloads, GitHub)
   --dry-run               Print generated requirements without installing
   --force                 Recreate an existing virtualenv at --venv
   --no-probe              Skip post-install import probes
@@ -57,13 +57,34 @@ if (($# == 0)); then
   exit 0
 fi
 
+root_args=()
+case "$1" in
+  --root)
+    if (($# >= 2)); then
+      root_args=("$1" "$2")
+      shift 2
+    else
+      exec "$repo_root/rpent-install.sh" "$@"
+    fi
+    ;;
+  --root=*)
+    root_args=("$1")
+    shift
+    ;;
+esac
+
+if (($# == 0)); then
+  print_help
+  exit 0
+fi
+
 case "$1" in
   -h|--help)
     print_help
     exit 0
     ;;
-  list|check|install|doctor|--root)
-    exec "$repo_root/rpent-install.sh" "$@"
+  list|check|install|doctor)
+    exec "$repo_root/rpent-install.sh" ${root_args[@]+"${root_args[@]}"} "$@"
     ;;
   embodied)
     shift
@@ -71,9 +92,9 @@ case "$1" in
       print_help
       exit 0
     fi
-    exec "$repo_root/rpent-install.sh" install "$@"
+    exec "$repo_root/rpent-install.sh" ${root_args[@]+"${root_args[@]}"} install "$@"
     ;;
   *)
-    exec "$repo_root/rpent-install.sh" install "$@"
+    exec "$repo_root/rpent-install.sh" ${root_args[@]+"${root_args[@]}"} install "$@"
     ;;
 esac

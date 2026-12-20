@@ -20,23 +20,25 @@
    bash requirements/install.sh --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-``--env`` 与 ``--robot`` 等价（与 RLinf 习惯一致），原有的 ``./rpent-install.sh install robot-libero --venv .venv-libero`` 仍可直接使用。激活环境后即可直接运行 ``rpent-install``：
+``--env`` 与 ``--robot`` 等价（与 RLinf 习惯一致），也可以用 ``./rpent-install.sh install robot-libero --venv .venv-libero`` 直接传入带前缀的组件名。激活环境后，即可直接运行 ``rpent-install``。
 
-- **组合安装**：可组合多个参数（``--robot``/``--env``、``--sim``、``--model``、``--tool``、``--infra``）或直接传入带前缀组件名共用同一环境（例如 ``--model openpi --infra rlinf`` 用于独立 VLA 主机，``--robot libero --infra dev`` 用于开发测试）。
+常用安装选项：
+
+- **组合安装**：可组合多个参数（``--robot``/``--env``、``--sim``、``--model``、``--tool``、``--infra``）或带前缀组件名共用同一环境（例如 ``--model openpi --infra rlinf`` 用于独立 Pi0.5 VLA 主机，``--robot libero --infra dev`` 用于开发测试）。
 - **指定 Python 版本**：传入 ``--python <版本>``\ （如 ``3.11``）选择目标组件支持的 Python 版本。
 - **预览依赖**：加上 ``--dry-run`` 只输出解析后的依赖清单，不执行安装。
 
-国内镜像与 CUDA PyTorch 后端
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+镜像与 CUDA PyTorch 后端
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-加上 ``--use-mirror`` 可自动将 PyPI、独立 Python 解释器下载、GitHub 克隆与 Hugging Face 切换至国内镜像，且不修改 ``~/.gitconfig``\ （可设置 ``GITHUB_PREFIX`` 替换默认的 ``https://gh-proxy.com/`` 代理）。也可传入 ``--index-url`` 指定 PyPI 镜像，或通过 ``--torch-backend`` 选择 PyTorch 构建后端（``auto``、``cpu``、``cu124``、``cu126``、``cu128``）：
+加上 ``--use-mirror`` 可自动将 PyPI、Python 解释器下载与 GitHub 克隆切换至国内镜像，且不修改 ``~/.gitconfig``\ （可设置 ``GITHUB_PREFIX`` 替换默认的 ``https://gh-proxy.com/`` 代理）。传入 ``--torch-backend`` 可选择 PyTorch 构建后端（``auto``、``cpu``、``cu124``、``cu126``、``cu128``）：
 
 .. code-block:: bash
 
    bash requirements/install.sh --robot libero --venv .venv-libero \
      --use-mirror --torch-backend cu126
 
-也可以传入 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple``，或在运行安装命令前通过环境变量 ``UV_INDEX_URL``、``UV_DEFAULT_INDEX`` 或 ``UV_TORCH_BACKEND`` 配置。
+如需自定义 PyPI 镜像，可传入 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple``，或在运行安装命令前设置 ``UV_INDEX_URL``、``UV_DEFAULT_INDEX`` 或 ``UV_TORCH_BACKEND``。
 
 常用环境
 --------
@@ -51,37 +53,37 @@
      - 安装命令
      - Python 与对应指南
    * - LIBERO / LIBERO-PRO
-     - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+     - ``bash requirements/install.sh --robot libero --venv .venv-libero``
      - 3.12 · :doc:`../simulators/libero`
    * - LIBERO-plus
-     - ``./rpent-install.sh install robot-libero_plus --venv .venv-libero-plus``
+     - ``bash requirements/install.sh --robot libero_plus --venv .venv-libero-plus``
      - 3.12 · :doc:`../simulators/libero`
    * - RoboCasa365
-     - ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa``
+     - ``bash requirements/install.sh --robot robocasa --venv .venv-robocasa``
      - 3.10 · :doc:`../simulators/robocasa`
    * - RoboTwin
-     - ``./rpent-install.sh install robot-robotwin --venv .venv-robotwin``
+     - ``bash requirements/install.sh --robot robotwin --venv .venv-robotwin``
      - 3.11 · :doc:`../simulators/robotwin`
    * - MetaWorld
-     - ``./rpent-install.sh install robot-metaworld --venv .venv-metaworld``
+     - ``bash requirements/install.sh --robot metaworld --venv .venv-metaworld``
      - 3.12 · :doc:`../simulators/metaworld`
    * - RoboLab
-     - ``./rpent-install.sh install robot-robolab --venv .venv-robolab-policy``
+     - ``bash requirements/install.sh --robot robolab --venv .venv-robolab-policy``
      - 3.11 · :doc:`../simulators/robolab`
    * - RoboDojo
-     - ``./rpent-install.sh install robot-robodojo --venv .venv-robodojo``
+     - ``bash requirements/install.sh --robot robodojo --venv .venv-robodojo``
      - 3.11 · :doc:`../simulators/robodojo`
    * - EFE（宿主机调试）
-     - ``./rpent-install.sh install robot-efe --venv .venv-efe``
+     - ``bash requirements/install.sh --robot efe --venv .venv-efe``
      - 3.12 · :doc:`../simulators/efe`\ （Harbor Trial 使用 ``$EFE_ROOT/.venv``）
    * - 单臂 Franka
-     - ``./rpent-install.sh install robot-franka --venv .venv-franka-real``
+     - ``bash requirements/install.sh --robot franka --venv .venv-franka-real``
      - 3.12 · :doc:`../real_world_robots/franka`
    * - 双臂 Franka
-     - ``./rpent-install.sh install robot-dual_franka --venv .venv-dual-franka-real``
+     - ``bash requirements/install.sh --robot dual_franka --venv .venv-dual-franka-real``
      - 3.12 · :doc:`../real_world_robots/dual_franka`
    * - YAM（控制机）
-     - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
+     - ``bash requirements/install.sh --robot yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
 
 .. dropdown:: 独立模型服务与开发环境
@@ -94,22 +96,22 @@
         - 安装命令
         - Python 与对应指南
       * - 独立 Pi0.5 VLA 服务
-        - ``./rpent-install.sh install model-openpi infra-rlinf --venv .venv-openpi``
+        - ``bash requirements/install.sh --model openpi --infra rlinf --venv .venv-openpi``
         - 3.12 · :doc:`../guides/advanced_deployment`
       * - 独立 Molmo 服务
-        - ``./rpent-install.sh install model-molmo --venv .venv-molmo``
+        - ``bash requirements/install.sh --model molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
       * - 最小核心环境
-        - ``./rpent-install.sh install infra-minimal --venv .venv-minimal``
+        - ``bash requirements/install.sh --infra minimal --venv .venv-minimal``
         - 3.12 · CLI 与机器人发现检查
       * - 开发工具
-        - ``./rpent-install.sh install infra-dev --venv .venv-dev``
+        - ``bash requirements/install.sh --infra dev --venv .venv-dev``
         - 3.12 · Lint 与测试工具
       * - 完整单元测试套件
-        - ``./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu``
+        - ``bash requirements/install.sh --infra unit_cpu --venv .venv-unit-cpu``
         - 3.12 · 额外包含 CPU Torch
 
-   在 ``bash requirements/install.sh list`` 中标注 ``[external runtime]`` 的模型组件只安装 RPent RPC 适配层，其模型推理服务与权重需运行在独立环境中。
+   在 ``bash requirements/install.sh list`` 中标注 ``[external runtime]`` 的模型组件只安装 RPent RPC 适配层，模型服务和权重需部署在独立环境中。
 
 环境检查
 --------
@@ -118,7 +120,7 @@
 
 .. code-block:: bash
 
-   ./rpent-install.sh doctor --venv .venv-libero
+   bash requirements/install.sh doctor --venv .venv-libero
 
 .. dropdown:: 诊断输出说明与 ``--fingerprint``
 
@@ -126,7 +128,7 @@
 
    .. code-block:: bash
 
-      ./rpent-install.sh doctor --venv .venv-libero --fingerprint
+      bash requirements/install.sh doctor --venv .venv-libero --fingerprint
 
    健康环境会在目标组件、清单配置、已安装包集合、``uv pip check`` 与各组件导入检查上均输出 ``ok``：
 
@@ -209,7 +211,7 @@
 .. code-block:: bash
 
    # 方式一：以 copy 模式重建环境
-   UV_LINK_MODE=copy ./rpent-install.sh install robot-libero --venv .venv-libero --force
+   UV_LINK_MODE=copy bash requirements/install.sh --robot libero --venv .venv-libero --force
 
    # 方式二：仅将对应包以 copy 模式写入虚拟环境
    uv pip install --link-mode copy --reinstall-package <包名> --no-deps "<依赖行>"
@@ -219,9 +221,9 @@
 
 - **共用缓存变慢**：多人或多任务共享同一个 ``uv`` 缓存目录时，请保持使用同一个 PyPI 镜像源；随意切换镜像源会错失缓存，重新下载大体积依赖包。
 - **并发安装超时**：同一个 Python 版本的多个安装任务同时写入共享缓存容易抢锁超时，建议顺序安装，并适当调大 ``UV_LOCK_TIMEOUT``\ （如 ``UV_LOCK_TIMEOUT=1200``）。
-- **拉取 GitHub 很慢**：加上 ``--use-mirror`` 即可在不修改全局 Git 配置的前提下走国内镜像加速 GitHub 克隆、PyPI 与 Python 下载。如需自定义 GitHub 代理，设置 ``GITHUB_PREFIX``：
+- **拉取 GitHub 很慢**：加上 ``--use-mirror`` 即可走国内镜像加速（见上文）。如需替换为自定义 GitHub 代理，设置 ``GITHUB_PREFIX``：
 
   .. code-block:: bash
 
-     GITHUB_PREFIX=https://gh-proxy.com \
+     GITHUB_PREFIX=https://<你的-github-代理>/ \
      bash requirements/install.sh --robot libero --venv .venv-libero --use-mirror

@@ -21,7 +21,6 @@ import pytest
 from rpent.install.errors import InstallConfigError
 from rpent.install.mirrors import (
     DEFAULT_GITHUB_PREFIX,
-    DEFAULT_HF_ENDPOINT,
     DEFAULT_PYPI_MIRROR,
     PYTHON_BUILD_STANDALONE_RELEASES,
     apply_mirror_env,
@@ -37,13 +36,14 @@ def test_apply_mirror_env_noop_when_disabled() -> None:
 
 
 def test_apply_mirror_env_sets_rlinf_defaults_and_scoped_git_rewrite() -> None:
-    result = apply_mirror_env({"PATH": "/usr/bin"}, use_mirror=True)
+    result = apply_mirror_env(
+        {"PATH": "/usr/bin", "UV_PYTHON_INSTALL_MIRROR": ""}, use_mirror=True
+    )
     assert result["GITHUB_PREFIX"] == DEFAULT_GITHUB_PREFIX
     assert (
         result["UV_PYTHON_INSTALL_MIRROR"]
         == f"{DEFAULT_GITHUB_PREFIX}{PYTHON_BUILD_STANDALONE_RELEASES}"
     )
-    assert result["HF_ENDPOINT"] == DEFAULT_HF_ENDPOINT
     assert result["UV_DEFAULT_INDEX"] == DEFAULT_PYPI_MIRROR
     assert result["GIT_CONFIG_COUNT"] == "1"
     assert (
@@ -55,8 +55,8 @@ def test_apply_mirror_env_sets_rlinf_defaults_and_scoped_git_rewrite() -> None:
 
 def test_apply_mirror_env_respects_overrides_and_existing_git_config() -> None:
     base = {
-        "GITHUB_PREFIX": "https://mirror.example.org/gh",
-        "HF_ENDPOINT": "https://custom-hf.example.org",
+        "GITHUB_PREFIX": "https://mirror.example.org/gh///",
+        "UV_PYTHON_INSTALL_MIRROR": "https://custom-python.example.org",
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": "http.sslVerify",
         "GIT_CONFIG_VALUE_0": "true",
@@ -66,7 +66,7 @@ def test_apply_mirror_env_respects_overrides_and_existing_git_config() -> None:
     )
     assert with_index["GITHUB_PREFIX"] == "https://mirror.example.org/gh/"
     assert "UV_DEFAULT_INDEX" not in with_index
-    assert with_index["HF_ENDPOINT"] == "https://custom-hf.example.org"
+    assert with_index["UV_PYTHON_INSTALL_MIRROR"] == "https://custom-python.example.org"
     assert with_index["GIT_CONFIG_COUNT"] == "2"
     assert (
         with_index["GIT_CONFIG_KEY_1"]
@@ -80,9 +80,10 @@ def test_apply_mirror_env_respects_overrides_and_existing_git_config() -> None:
     assert reapplied["GIT_CONFIG_COUNT"] == "2"
 
 
-def test_mirror_validation_rejects_blank_prefix_and_bad_git_count() -> None:
+@pytest.mark.parametrize("bad_prefix", ["   ", "///", "gh-proxy.com"])
+def test_mirror_validation_rejects_bad_prefix_and_git_count(bad_prefix: str) -> None:
     with pytest.raises(InstallConfigError, match="GITHUB_PREFIX"):
-        normalize_github_prefix("   ")
+        normalize_github_prefix(bad_prefix)
     with pytest.raises(InstallConfigError, match="GIT_CONFIG_COUNT"):
         apply_mirror_env({"GIT_CONFIG_COUNT": "abc"}, use_mirror=True)
     with pytest.raises(InstallConfigError, match="GIT_CONFIG_COUNT"):

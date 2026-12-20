@@ -28,7 +28,9 @@ virtual environment (using LIBERO as an example):
 ``--env`` is an alias for ``--robot`` (matching RLinf), and
 ``./rpent-install.sh install robot-libero --venv .venv-libero`` invokes the
 same installer with prefixed component IDs. Once activated, ``rpent-install``
-is available directly inside the environment:
+is available directly inside the environment.
+
+Common installer options:
 
 - **Compose components:** Combine repeatable selectors (``--robot``/``--env``,
   ``--sim``, ``--model``, ``--tool``, ``--infra``) or pass prefixed component
@@ -43,21 +45,21 @@ is available directly inside the environment:
 Mirrors and CUDA PyTorch Backends
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Pass ``--use-mirror`` to route PyPI packages, standalone Python downloads,
-GitHub Git clones, and Hugging Face downloads through China mirrors without
-modifying ``~/.gitconfig`` (set ``GITHUB_PREFIX`` to override the default
-``https://gh-proxy.com/`` proxy). Pass ``--index-url`` to override the PyPI
-index, or ``--torch-backend`` to select a PyTorch wheel index (``auto``,
-``cpu``, ``cu124``, ``cu126``, ``cu128``):
+Pass ``--use-mirror`` to route PyPI packages, Python downloads, and GitHub
+clones through China mirrors without modifying ``~/.gitconfig`` (set
+``GITHUB_PREFIX`` to override the default ``https://gh-proxy.com/`` proxy).
+Pass ``--torch-backend`` to select a PyTorch wheel index (``auto``, ``cpu``,
+``cu124``, ``cu126``, ``cu128``):
 
 .. code-block:: bash
 
    bash requirements/install.sh --robot libero --venv .venv-libero \
      --use-mirror --torch-backend cu126
 
-You can also pass ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple`` or
-set ``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or ``UV_TORCH_BACKEND`` in the
-shell environment before invoking the installer.
+To use a custom PyPI mirror, pass
+``--index-url https://pypi.tuna.tsinghua.edu.cn/simple`` or set
+``UV_INDEX_URL``, ``UV_DEFAULT_INDEX``, or ``UV_TORCH_BACKEND`` before running
+the installer.
 
 Common Environments
 -------------------
@@ -74,37 +76,37 @@ platform's guide for extra system prerequisites or asset downloads.
      - Install command
      - Python & guide
    * - LIBERO / LIBERO-PRO
-     - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+     - ``bash requirements/install.sh --robot libero --venv .venv-libero``
      - 3.12 · :doc:`../simulators/libero`
    * - LIBERO-plus
-     - ``./rpent-install.sh install robot-libero_plus --venv .venv-libero-plus``
+     - ``bash requirements/install.sh --robot libero_plus --venv .venv-libero-plus``
      - 3.12 · :doc:`../simulators/libero`
    * - RoboCasa365
-     - ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa``
+     - ``bash requirements/install.sh --robot robocasa --venv .venv-robocasa``
      - 3.10 · :doc:`../simulators/robocasa`
    * - RoboTwin
-     - ``./rpent-install.sh install robot-robotwin --venv .venv-robotwin``
+     - ``bash requirements/install.sh --robot robotwin --venv .venv-robotwin``
      - 3.11 · :doc:`../simulators/robotwin`
    * - MetaWorld
-     - ``./rpent-install.sh install robot-metaworld --venv .venv-metaworld``
+     - ``bash requirements/install.sh --robot metaworld --venv .venv-metaworld``
      - 3.12 · :doc:`../simulators/metaworld`
    * - RoboLab
-     - ``./rpent-install.sh install robot-robolab --venv .venv-robolab-policy``
+     - ``bash requirements/install.sh --robot robolab --venv .venv-robolab-policy``
      - 3.11 · :doc:`../simulators/robolab`
    * - RoboDojo
-     - ``./rpent-install.sh install robot-robodojo --venv .venv-robodojo``
+     - ``bash requirements/install.sh --robot robodojo --venv .venv-robodojo``
      - 3.11 · :doc:`../simulators/robodojo`
    * - EFE (host debug)
-     - ``./rpent-install.sh install robot-efe --venv .venv-efe``
+     - ``bash requirements/install.sh --robot efe --venv .venv-efe``
      - 3.12 · :doc:`../simulators/efe` (Harbor trials use ``$EFE_ROOT/.venv``)
    * - Single-Arm Franka
-     - ``./rpent-install.sh install robot-franka --venv .venv-franka-real``
+     - ``bash requirements/install.sh --robot franka --venv .venv-franka-real``
      - 3.12 · :doc:`../real_world_robots/franka`
    * - Dual-Arm Franka
-     - ``./rpent-install.sh install robot-dual_franka --venv .venv-dual-franka-real``
+     - ``bash requirements/install.sh --robot dual_franka --venv .venv-dual-franka-real``
      - 3.12 · :doc:`../real_world_robots/dual_franka`
    * - YAM (control machine)
-     - ``./rpent-install.sh install robot-yam --venv .venv-yam-real``
+     - ``bash requirements/install.sh --robot yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
 
 .. dropdown:: Standalone Model and Developer Environments
@@ -117,24 +119,24 @@ platform's guide for extra system prerequisites or asset downloads.
         - Install command
         - Python & guide
       * - Standalone Pi0.5 VLA
-        - ``./rpent-install.sh install model-openpi infra-rlinf --venv .venv-openpi``
+        - ``bash requirements/install.sh --model openpi --infra rlinf --venv .venv-openpi``
         - 3.12 · :doc:`../guides/advanced_deployment`
       * - Standalone Molmo
-        - ``./rpent-install.sh install model-molmo --venv .venv-molmo``
+        - ``bash requirements/install.sh --model molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
       * - Minimal core
-        - ``./rpent-install.sh install infra-minimal --venv .venv-minimal``
+        - ``bash requirements/install.sh --infra minimal --venv .venv-minimal``
         - 3.12 · CLI & discovery check
       * - Development tools
-        - ``./rpent-install.sh install infra-dev --venv .venv-dev``
+        - ``bash requirements/install.sh --infra dev --venv .venv-dev``
         - 3.12 · Lint & test tools
       * - Full unit test suite
-        - ``./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu``
+        - ``bash requirements/install.sh --infra unit_cpu --venv .venv-unit-cpu``
         - 3.12 · Adds CPU Torch for CI tests
 
    Model components marked ``[external runtime]`` in
    ``bash requirements/install.sh list`` install only the RPent RPC adapter;
-   their model runtime and weights run in a separate service environment.
+   run the model service with its weights in a separate environment.
 
 Verify an Environment
 ---------------------
@@ -144,7 +146,7 @@ passes dependency checks, and can import every installed component:
 
 .. code-block:: bash
 
-   ./rpent-install.sh doctor --venv .venv-libero
+   bash requirements/install.sh doctor --venv .venv-libero
 
 .. dropdown:: Diagnostic Details and ``--fingerprint``
 
@@ -153,7 +155,7 @@ passes dependency checks, and can import every installed component:
 
    .. code-block:: bash
 
-      ./rpent-install.sh doctor --venv .venv-libero --fingerprint
+      bash requirements/install.sh doctor --venv .venv-libero --fingerprint
 
    A healthy environment prints ``ok`` lines for targets, installation inputs,
    package set, ``uv pip check``, and each component import probe:
@@ -266,7 +268,7 @@ mode, or materialize just the affected package from its ``uv pip freeze`` line:
 .. code-block:: bash
 
    # Option 1: recreate the environment without symlink mode
-   UV_LINK_MODE=copy ./rpent-install.sh install robot-libero --venv .venv-libero --force
+   UV_LINK_MODE=copy bash requirements/install.sh --robot libero --venv .venv-libero --force
 
    # Option 2: reinstall only the affected package in copy mode
    uv pip install --link-mode copy --reinstall-package <package> --no-deps "<requirement>"
@@ -281,11 +283,10 @@ Slow Installs, GitHub Clone Stalls, or Cache Lock Timeouts
   against a shared cache at the same time can hit cache lock timeouts. Run them
   sequentially and raise ``UV_LOCK_TIMEOUT`` (for example,
   ``UV_LOCK_TIMEOUT=1200``).
-- **Slow GitHub clones:** Pass ``--use-mirror`` to route Git fetches, PyPI
-  wheels, and Python downloads through China mirrors without modifying global
-  Git config. To use a custom GitHub proxy, export ``GITHUB_PREFIX``:
+- **Slow GitHub clones:** Pass ``--use-mirror`` (see above). To use a custom
+  GitHub proxy instead of the default, set ``GITHUB_PREFIX``:
 
   .. code-block:: bash
 
-     GITHUB_PREFIX=https://gh-proxy.com \
+     GITHUB_PREFIX=https://<your-github-proxy>/ \
      bash requirements/install.sh --robot libero --venv .venv-libero --use-mirror

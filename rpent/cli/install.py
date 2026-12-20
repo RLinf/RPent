@@ -147,8 +147,8 @@ def _add_target_flags(subparser: argparse.ArgumentParser) -> None:
         "--use-mirror",
         action="store_true",
         help=(
-            "use China mirrors for PyPI, Python downloads, GitHub clones, and "
-            "HuggingFace (respects GITHUB_PREFIX and --index-url)"
+            "use China mirrors for PyPI, Python downloads, and GitHub clones "
+            "(respects GITHUB_PREFIX and --index-url)"
         ),
     )
 
