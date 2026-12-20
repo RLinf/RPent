@@ -1,7 +1,10 @@
 Command-Line Reference
 ======================
 
-Run ``rpent --robot <name> --help`` for the full options of an environment. RPent supplies shared options; each environment adds task selection, resource paths, and service settings.
+``rpent`` is the unified command-line entry point for environment management,
+task execution, and maintenance utilities. Run ``rpent --help`` for top-level
+subcommands or ``rpent --robot <name> --help`` for an environment's full task
+options.
 
 .. code-block:: bash
 
@@ -9,6 +12,35 @@ Run ``rpent --robot <name> --help`` for the full options of an environment. RPen
    rpent --robot libero --help
    rpent --robot robocasa --help
    rpent --robot robotwin --help
+
+Subcommands
+-----------
+
+Pass ``--venv <dir>`` before a runtime command to execute inside a specific
+virtual environment without manual activation. Standalone aliases
+(``rpent-install``, ``rpent-check-llm``, ``rpent-memory``, ``rpent-flywheel``)
+and direct ``rpent --robot <name> ...`` calls remain supported.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Command
+     - Purpose
+   * - ``rpent install``
+     - Install robot, simulator, model, tool, or infra components (see :doc:`../get_started/installation`).
+   * - ``rpent list`` / ``rpent check``
+     - List available components or validate manifests and dependency resolutions.
+   * - ``rpent doctor``
+     - Diagnose an installed virtual environment against its manifests.
+   * - ``rpent run``
+     - Run a robot task or Dashboard (equivalent to ``rpent --robot <name> ...``).
+   * - ``rpent check-llm``
+     - Verify planner LLM connectivity and credentials (see :doc:`configure_planner`).
+   * - ``rpent memory``
+     - Validate, merge, or reindex local task memory (see :doc:`memory`).
+   * - ``rpent flywheel``
+     - Export recorded trajectories for VLA or VLM training (see :doc:`flywheel`).
 
 Common Options
 --------------

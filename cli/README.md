@@ -1,0 +1,19 @@
+# rpent-cli
+
+Zero-dependency global CLI launcher for [RPent](https://github.com/RLinf/RPent).
+
+Install once outside your robot virtual environments so `rpent` is available
+before any `.venv-*` exists and stays in sync with your current checkout:
+
+```bash
+uv tool install ./cli      # or: pip install ./cli
+```
+
+Then run RPent commands inside a checkout (or with `RPENT_REPO_ROOT` set):
+
+```bash
+rpent install --robot libero --venv .venv-libero
+rpent doctor --venv .venv-libero
+rpent --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
+rpent check-llm --planner api --model anthropic:claude-opus-4-8
+```

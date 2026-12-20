@@ -17,18 +17,22 @@ Requirements
 Install an Environment
 ----------------------
 
-From a fresh checkout, run ``requirements/install.sh`` to create and activate a
-virtual environment (using LIBERO as an example):
+Clone the repository and install the zero-dependency ``rpent-cli`` launcher
+once outside your robot virtual environments (so ``rpent`` is available before
+any ``.venv-*`` exists):
 
 .. code-block:: bash
 
-   bash requirements/install.sh --robot libero --venv .venv-libero
+   git clone https://github.com/RLinf/RPent rpent && cd rpent
+   uv tool install ./cli      # or: pip install ./cli
+   rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-``--env`` is an alias for ``--robot`` (matching RLinf), and
-``./rpent-install.sh install robot-libero --venv .venv-libero`` invokes the
-same installer with prefixed component IDs. Once activated, ``rpent-install``
-is available directly inside the environment.
+``--env`` is an alias for ``--robot`` (matching RLinf). Without ``rpent-cli``,
+every ``rpent install`` / ``list`` / ``check`` / ``doctor`` command also works
+directly via ``bash requirements/install.sh`` (or ``./rpent-install.sh`` with
+prefixed component IDs). You can also run tasks without manually activating the
+environment by passing ``rpent --venv .venv-libero --robot libero ...``.
 
 Common installer options:
 
@@ -53,7 +57,7 @@ Pass ``--torch-backend`` to select a PyTorch wheel index (``auto``, ``cpu``,
 
 .. code-block:: bash
 
-   bash requirements/install.sh --robot libero --venv .venv-libero \
+   rpent install --robot libero --venv .venv-libero \
      --use-mirror --torch-backend cu126
 
 To use a custom PyPI mirror, pass
@@ -76,37 +80,37 @@ platform's guide for extra system prerequisites or asset downloads.
      - Install command
      - Python & guide
    * - LIBERO / LIBERO-PRO
-     - ``bash requirements/install.sh --robot libero --venv .venv-libero``
+     - ``rpent install --robot libero --venv .venv-libero``
      - 3.12 · :doc:`../simulators/libero`
    * - LIBERO-plus
-     - ``bash requirements/install.sh --robot libero_plus --venv .venv-libero-plus``
+     - ``rpent install --robot libero_plus --venv .venv-libero-plus``
      - 3.12 · :doc:`../simulators/libero`
    * - RoboCasa365
-     - ``bash requirements/install.sh --robot robocasa --venv .venv-robocasa``
+     - ``rpent install --robot robocasa --venv .venv-robocasa``
      - 3.10 · :doc:`../simulators/robocasa`
    * - RoboTwin
-     - ``bash requirements/install.sh --robot robotwin --venv .venv-robotwin``
+     - ``rpent install --robot robotwin --venv .venv-robotwin``
      - 3.11 · :doc:`../simulators/robotwin`
    * - MetaWorld
-     - ``bash requirements/install.sh --robot metaworld --venv .venv-metaworld``
+     - ``rpent install --robot metaworld --venv .venv-metaworld``
      - 3.12 · :doc:`../simulators/metaworld`
    * - RoboLab
-     - ``bash requirements/install.sh --robot robolab --venv .venv-robolab-policy``
+     - ``rpent install --robot robolab --venv .venv-robolab-policy``
      - 3.11 · :doc:`../simulators/robolab`
    * - RoboDojo
-     - ``bash requirements/install.sh --robot robodojo --venv .venv-robodojo``
+     - ``rpent install --robot robodojo --venv .venv-robodojo``
      - 3.11 · :doc:`../simulators/robodojo`
    * - EFE (host debug)
-     - ``bash requirements/install.sh --robot efe --venv .venv-efe``
+     - ``rpent install --robot efe --venv .venv-efe``
      - 3.12 · :doc:`../simulators/efe` (Harbor trials use ``$EFE_ROOT/.venv``)
    * - Single-Arm Franka
-     - ``bash requirements/install.sh --robot franka --venv .venv-franka-real``
+     - ``rpent install --robot franka --venv .venv-franka-real``
      - 3.12 · :doc:`../real_world_robots/franka`
    * - Dual-Arm Franka
-     - ``bash requirements/install.sh --robot dual_franka --venv .venv-dual-franka-real``
+     - ``rpent install --robot dual_franka --venv .venv-dual-franka-real``
      - 3.12 · :doc:`../real_world_robots/dual_franka`
    * - YAM (control machine)
-     - ``bash requirements/install.sh --robot yam --venv .venv-yam-real``
+     - ``rpent install --robot yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
 
 .. dropdown:: Standalone Model and Developer Environments
@@ -119,24 +123,24 @@ platform's guide for extra system prerequisites or asset downloads.
         - Install command
         - Python & guide
       * - Standalone Pi0.5 VLA
-        - ``bash requirements/install.sh --model openpi --infra rlinf --venv .venv-openpi``
+        - ``rpent install --model openpi --infra rlinf --venv .venv-openpi``
         - 3.12 · :doc:`../guides/advanced_deployment`
       * - Standalone Molmo
-        - ``bash requirements/install.sh --model molmo --venv .venv-molmo``
+        - ``rpent install --model molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
       * - Minimal core
-        - ``bash requirements/install.sh --infra minimal --venv .venv-minimal``
+        - ``rpent install --infra minimal --venv .venv-minimal``
         - 3.12 · CLI & discovery check
       * - Development tools
-        - ``bash requirements/install.sh --infra dev --venv .venv-dev``
+        - ``rpent install --infra dev --venv .venv-dev``
         - 3.12 · Lint & test tools
       * - Full unit test suite
-        - ``bash requirements/install.sh --infra unit_cpu --venv .venv-unit-cpu``
+        - ``rpent install --infra unit_cpu --venv .venv-unit-cpu``
         - 3.12 · Adds CPU Torch for CI tests
 
-   Model components marked ``[external runtime]`` in
-   ``bash requirements/install.sh list`` install only the RPent RPC adapter;
-   run the model service with its weights in a separate environment.
+   Model components marked ``[external runtime]`` in ``rpent list`` install
+   only the RPent RPC adapter; run the model service with its weights in a
+   separate environment.
 
 Verify an Environment
 ---------------------
@@ -146,7 +150,7 @@ passes dependency checks, and can import every installed component:
 
 .. code-block:: bash
 
-   bash requirements/install.sh doctor --venv .venv-libero
+   rpent doctor --venv .venv-libero
 
 .. dropdown:: Diagnostic Details and ``--fingerprint``
 
@@ -155,7 +159,7 @@ passes dependency checks, and can import every installed component:
 
    .. code-block:: bash
 
-      bash requirements/install.sh doctor --venv .venv-libero --fingerprint
+      rpent doctor --venv .venv-libero --fingerprint
 
    A healthy environment prints ``ok`` lines for targets, installation inputs,
    package set, ``uv pip check``, and each component import probe:
@@ -268,7 +272,7 @@ mode, or materialize just the affected package from its ``uv pip freeze`` line:
 .. code-block:: bash
 
    # Option 1: recreate the environment without symlink mode
-   UV_LINK_MODE=copy bash requirements/install.sh --robot libero --venv .venv-libero --force
+   UV_LINK_MODE=copy rpent install --robot libero --venv .venv-libero --force
 
    # Option 2: reinstall only the affected package in copy mode
    uv pip install --link-mode copy --reinstall-package <package> --no-deps "<requirement>"
@@ -289,4 +293,4 @@ Slow Installs, GitHub Clone Stalls, or Cache Lock Timeouts
   .. code-block:: bash
 
      GITHUB_PREFIX=https://<your-github-proxy>/ \
-     bash requirements/install.sh --robot libero --venv .venv-libero --use-mirror
+     rpent install --robot libero --venv .venv-libero --use-mirror

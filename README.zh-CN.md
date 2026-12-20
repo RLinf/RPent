@@ -163,8 +163,10 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
-bash requirements/install.sh --robot libero --venv .venv-libero
+uv tool install ./cli      # 或：pip install ./cli（零依赖全局启动器）
+rpent install --robot libero --venv .venv-libero
 # 国内网络可加 --use-mirror 启用 PyPI、Python 与 GitHub 镜像
+# 未装 rpent-cli 可直接运行：bash requirements/install.sh --robot libero --venv .venv-libero
 source .venv-libero/bin/activate
 ```
 

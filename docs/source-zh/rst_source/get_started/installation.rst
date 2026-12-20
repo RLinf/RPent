@@ -13,14 +13,16 @@
 安装环境
 --------
 
-在刚克隆的源码目录中，运行 ``requirements/install.sh`` 创建并激活虚拟环境（以 LIBERO 为例）：
+克隆仓库后，先在机器人虚拟环境外部安装零依赖的 ``rpent-cli`` 启动器（只需装一次，即可在任意 ``.venv-*`` 创建前直接使用 ``rpent`` 命令）：
 
 .. code-block:: bash
 
-   bash requirements/install.sh --robot libero --venv .venv-libero
+   git clone https://github.com/RLinf/RPent rpent && cd rpent
+   uv tool install ./cli      # 或：pip install ./cli
+   rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-``--env`` 与 ``--robot`` 等价（与 RLinf 习惯一致），也可以用 ``./rpent-install.sh install robot-libero --venv .venv-libero`` 直接传入带前缀的组件名。激活环境后，即可直接运行 ``rpent-install``。
+``--env`` 与 ``--robot`` 等价（与 RLinf 习惯一致）。未安装 ``rpent-cli`` 时，所有 ``rpent install`` / ``list`` / ``check`` / ``doctor`` 命令也可直接通过 ``bash requirements/install.sh``\ （或 ``./rpent-install.sh``）运行。运行任务时也可免手动激活，直接传入 ``rpent --venv .venv-libero --robot libero ...``。
 
 常用安装选项：
 
@@ -35,7 +37,7 @@
 
 .. code-block:: bash
 
-   bash requirements/install.sh --robot libero --venv .venv-libero \
+   rpent install --robot libero --venv .venv-libero \
      --use-mirror --torch-backend cu126
 
 如需自定义 PyPI 镜像，可传入 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple``，或在运行安装命令前设置 ``UV_INDEX_URL``、``UV_DEFAULT_INDEX`` 或 ``UV_TORCH_BACKEND``。
@@ -53,37 +55,37 @@
      - 安装命令
      - Python 与对应指南
    * - LIBERO / LIBERO-PRO
-     - ``bash requirements/install.sh --robot libero --venv .venv-libero``
+     - ``rpent install --robot libero --venv .venv-libero``
      - 3.12 · :doc:`../simulators/libero`
    * - LIBERO-plus
-     - ``bash requirements/install.sh --robot libero_plus --venv .venv-libero-plus``
+     - ``rpent install --robot libero_plus --venv .venv-libero-plus``
      - 3.12 · :doc:`../simulators/libero`
    * - RoboCasa365
-     - ``bash requirements/install.sh --robot robocasa --venv .venv-robocasa``
+     - ``rpent install --robot robocasa --venv .venv-robocasa``
      - 3.10 · :doc:`../simulators/robocasa`
    * - RoboTwin
-     - ``bash requirements/install.sh --robot robotwin --venv .venv-robotwin``
+     - ``rpent install --robot robotwin --venv .venv-robotwin``
      - 3.11 · :doc:`../simulators/robotwin`
    * - MetaWorld
-     - ``bash requirements/install.sh --robot metaworld --venv .venv-metaworld``
+     - ``rpent install --robot metaworld --venv .venv-metaworld``
      - 3.12 · :doc:`../simulators/metaworld`
    * - RoboLab
-     - ``bash requirements/install.sh --robot robolab --venv .venv-robolab-policy``
+     - ``rpent install --robot robolab --venv .venv-robolab-policy``
      - 3.11 · :doc:`../simulators/robolab`
    * - RoboDojo
-     - ``bash requirements/install.sh --robot robodojo --venv .venv-robodojo``
+     - ``rpent install --robot robodojo --venv .venv-robodojo``
      - 3.11 · :doc:`../simulators/robodojo`
    * - EFE（宿主机调试）
-     - ``bash requirements/install.sh --robot efe --venv .venv-efe``
+     - ``rpent install --robot efe --venv .venv-efe``
      - 3.12 · :doc:`../simulators/efe`\ （Harbor Trial 使用 ``$EFE_ROOT/.venv``）
    * - 单臂 Franka
-     - ``bash requirements/install.sh --robot franka --venv .venv-franka-real``
+     - ``rpent install --robot franka --venv .venv-franka-real``
      - 3.12 · :doc:`../real_world_robots/franka`
    * - 双臂 Franka
-     - ``bash requirements/install.sh --robot dual_franka --venv .venv-dual-franka-real``
+     - ``rpent install --robot dual_franka --venv .venv-dual-franka-real``
      - 3.12 · :doc:`../real_world_robots/dual_franka`
    * - YAM（控制机）
-     - ``bash requirements/install.sh --robot yam --venv .venv-yam-real``
+     - ``rpent install --robot yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
 
 .. dropdown:: 独立模型服务与开发环境
@@ -96,22 +98,22 @@
         - 安装命令
         - Python 与对应指南
       * - 独立 Pi0.5 VLA 服务
-        - ``bash requirements/install.sh --model openpi --infra rlinf --venv .venv-openpi``
+        - ``rpent install --model openpi --infra rlinf --venv .venv-openpi``
         - 3.12 · :doc:`../guides/advanced_deployment`
       * - 独立 Molmo 服务
-        - ``bash requirements/install.sh --model molmo --venv .venv-molmo``
+        - ``rpent install --model molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
       * - 最小核心环境
-        - ``bash requirements/install.sh --infra minimal --venv .venv-minimal``
+        - ``rpent install --infra minimal --venv .venv-minimal``
         - 3.12 · CLI 与机器人发现检查
       * - 开发工具
-        - ``bash requirements/install.sh --infra dev --venv .venv-dev``
+        - ``rpent install --infra dev --venv .venv-dev``
         - 3.12 · Lint 与测试工具
       * - 完整单元测试套件
-        - ``bash requirements/install.sh --infra unit_cpu --venv .venv-unit-cpu``
+        - ``rpent install --infra unit_cpu --venv .venv-unit-cpu``
         - 3.12 · 额外包含 CPU Torch
 
-   在 ``bash requirements/install.sh list`` 中标注 ``[external runtime]`` 的模型组件只安装 RPent RPC 适配层，模型服务和权重需部署在独立环境中。
+   在 ``rpent list`` 中标注 ``[external runtime]`` 的模型组件只安装 RPent RPC 适配层，模型服务和权重需部署在独立环境中。
 
 环境检查
 --------
@@ -120,7 +122,7 @@
 
 .. code-block:: bash
 
-   bash requirements/install.sh doctor --venv .venv-libero
+   rpent doctor --venv .venv-libero
 
 .. dropdown:: 诊断输出说明与 ``--fingerprint``
 
@@ -128,7 +130,7 @@
 
    .. code-block:: bash
 
-      bash requirements/install.sh doctor --venv .venv-libero --fingerprint
+      rpent doctor --venv .venv-libero --fingerprint
 
    健康环境会在目标组件、清单配置、已安装包集合、``uv pip check`` 与各组件导入检查上均输出 ``ok``：
 
@@ -211,7 +213,7 @@
 .. code-block:: bash
 
    # 方式一：以 copy 模式重建环境
-   UV_LINK_MODE=copy bash requirements/install.sh --robot libero --venv .venv-libero --force
+   UV_LINK_MODE=copy rpent install --robot libero --venv .venv-libero --force
 
    # 方式二：仅将对应包以 copy 模式写入虚拟环境
    uv pip install --link-mode copy --reinstall-package <包名> --no-deps "<依赖行>"
@@ -226,4 +228,4 @@
   .. code-block:: bash
 
      GITHUB_PREFIX=https://<你的-github-代理>/ \
-     bash requirements/install.sh --robot libero --venv .venv-libero --use-mirror
+     rpent install --robot libero --venv .venv-libero --use-mirror

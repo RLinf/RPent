@@ -67,7 +67,7 @@ planner = [
 ]
 
 [project.scripts]
-rpent = "rpent.cli.main:main"
+rpent = "rpent.cli.entry:main"
 rpent-install = "rpent.cli.install:main"
 rpent-memory = "rpent.cli.memory:main"
 rpent-check-llm = "rpent.cli.check_llm:main"

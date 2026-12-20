@@ -1,7 +1,7 @@
 命令行参考
 ==========
 
-使用 ``rpent --robot <name> --help`` 查看所选环境的完整参数。共享参数由 RPent 提供，任务选择、资源路径和服务参数由各环境补充。
+``rpent`` 统一提供环境管理、任务运行与配套工具子命令。运行 ``rpent --help`` 查看全部子命令，运行 ``rpent --robot <name> --help`` 查看所选环境的完整任务参数。
 
 .. code-block:: bash
 
@@ -9,6 +9,32 @@
    rpent --robot libero --help
    rpent --robot robocasa --help
    rpent --robot robotwin --help
+
+子命令
+------
+
+在运行期子命令前传入 ``--venv <目录>``，即可免手动激活并在目标虚拟环境中执行。原有的 ``rpent --robot <name> ...`` 直接调用以及 ``rpent-install``、``rpent-check-llm``、``rpent-memory``、``rpent-flywheel`` 独立命令均继续兼容。
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - 命令
+     - 用途
+   * - ``rpent install``
+     - 安装机器人、仿真器、模型、工具或基础环境（见 :doc:`../get_started/installation`）。
+   * - ``rpent list`` / ``rpent check``
+     - 列出可用组件，或校验组件清单与依赖解析。
+   * - ``rpent doctor``
+     - 检查已安装虚拟环境的依赖与清单一致性。
+   * - ``rpent run``
+     - 运行机器人任务或 Dashboard（与 ``rpent --robot <name> ...`` 等价）。
+   * - ``rpent check-llm``
+     - 检查规划器 LLM 连通性与凭据（见 :doc:`configure_planner`）。
+   * - ``rpent memory``
+     - 校验、合并或重建本地任务记忆索引（见 :doc:`memory`）。
+   * - ``rpent flywheel``
+     - 导出采集轨迹用于 VLA 或 VLM 训练（见 :doc:`flywheel`）。
 
 常用参数
 ------------
