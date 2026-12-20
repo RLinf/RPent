@@ -211,7 +211,9 @@ class ApiAgentLoop(Planner):
             no_images=self.no_images,
             capture=capture,
         )
-        session = _Session(adapter, conversation_id, interactive=self.interactive)
+        session = _Session(
+            adapter, conversation_id, max_turns=max_turns, interactive=self.interactive
+        )
         agent = Agent(
             capture if capture is not None else self.model,
             name="rpent_api",
@@ -220,8 +222,8 @@ class ApiAgentLoop(Planner):
             toolsets=[adapter],
             # Accepted finish skips sibling tool calls in the same response.
             end_strategy="early",
-            # Finish refusals consume tool budget too.
-            retries={"output": max_turns},
+            # Let the session bound retries across tool names, including finish.
+            retries=max_turns,
             model_settings=build_model_settings(
                 self.model, self.max_tokens, self.reasoning_effort
             ),
@@ -746,9 +748,11 @@ class _Session(AbstractCapability):
         toolkit: _HarnessToolkit,
         conversation_id: str,
         *,
+        max_turns: int,
         interactive: bool = False,
     ) -> None:
         self.toolkit = toolkit
+        self.tool_rounds_left = max_turns
         self.conversation_id = conversation_id
         self.limits = UsageLimits(request_limit=None)
         self.usage = RunUsage()
@@ -833,10 +837,13 @@ class _Session(AbstractCapability):
                     ctx.run_id, "SDK run ended before dispatch."
                 )
 
+    def _tool_limit_reached(self) -> bool:
+        return self.tool_rounds_left <= 0 or self.toolkit.toolkit.tool_limit_reached
+
     async def before_model_request(
         self, ctx: RunContext, request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        if self.toolkit.toolkit.tool_limit_reached:
+        if self._tool_limit_reached():
             message = "RPent tool-call budget exhausted."
             if self.interactive:
                 message += " Use /exit to close the session."
@@ -887,12 +894,16 @@ class _Session(AbstractCapability):
                         }
                     )
             self.toolkit.messages.append({"role": "assistant", "content": content})
-        if isinstance(node, CallToolsNode) and self.toolkit.capture is not None:
-            self.toolkit.capture.settle(
-                ctx.run_id,
-                "SDK rejected the call or skipped it after final output.",
-                ctx.run_step,
-            )
+        if isinstance(node, CallToolsNode):
+            # Rejected calls bypass Toolkit admission and SDK retries are per name.
+            if node.model_response.tool_calls:
+                self.tool_rounds_left -= 1
+            if self.toolkit.capture is not None:
+                self.toolkit.capture.settle(
+                    ctx.run_id,
+                    "SDK rejected the call or skipped it after final output.",
+                    ctx.run_step,
+                )
         if isinstance(node, (ModelRequestNode, CallToolsNode)):
             self.emit_usage(self.usage + ctx.usage)
         if (
@@ -1066,7 +1077,7 @@ class _Session(AbstractCapability):
                 or self.control is None
             ):
                 return
-            if self.toolkit.toolkit.tool_limit_reached:
+            if self._tool_limit_reached():
                 self.stop_reason = "tool_limit"
                 return
             for _ in range(self.completions):
