@@ -126,9 +126,9 @@ host network, or third-party packages such as NumPy.
      - Output capture: ``24 KiB`` per stream (``stdout`` and ``stderr`` each; excess is marked ``\n[output truncated]``)
      - ``memo`` size: ``64 KiB`` (dict with string keys and standard JSON values, no ``NaN``/``Inf``)
      - Cell timeout: ``--code-timeout-s`` (default ``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``). Enforces a per-cell wall-clock deadline that includes in-flight ``robo.*`` time. Pure Python stops at the limit; the deadline is checked at ``robo.*`` call boundaries and before committing ``memo``. An already-started ``robo.*`` call finishes normally (or via its own timeout/external cancel) before the cell ends as ``outcome: "timed_out"``.
-     - External interruption: Interrupts such as Dashboard Stop cancel pure Python immediately and interrupt in-flight ``robo.*`` calls through the robot toolkit.
      - Robot call budget: ``--code-max-calls`` (default ``100`` in ``default``, ``32`` in ``reconstructed_history``)
 
+   - **External interruption**: Interrupts such as Dashboard Stop cancel pure Python immediately and interrupt in-flight ``robo.*`` calls through the robot toolkit.
    - **State rollback**: ``memo`` commits atomically on clean completion or
      ``robo.finish(...)`` and rolls back on uncaught errors, exhausting
      ``--code-max-calls`` (recorded as ``outcome: "call_limit"``), timeouts, or

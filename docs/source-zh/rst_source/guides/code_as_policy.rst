@@ -83,10 +83,10 @@ Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 
      - 单单元累计 ``sleep``：最多 ``10 s``\ （若 ``--code-timeout-s`` 更短，则以其为上限）
      - 输出截断上限：``stdout`` 与 ``stderr`` 各 ``24 KiB``\ （超出部分标记为 ``\n[output truncated]``\ ）
      - ``memo`` 大小：``64 KiB``\ （键为字符串、值为标准 JSON 值的字典，不含 ``NaN``/``Inf``）
-     - 单元超时：``--code-timeout-s``\ （``default`` 默认 ``120 s``\ ，``reconstructed_history`` 默认 ``600 s``\ ）。对每个单元施加墙钟时间上限（包含进行中的 ``robo.*`` 耗时）。纯 Python 执行到达上限时立即停止，并在 ``robo.*`` 调用边界及提交 ``memo`` 前检查墙钟期限；已开始的 ``robo.*`` 调用会正常完成（或由自身超时/外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
-     - 外部中断：Dashboard Stop 等外部中断会立即取消纯 Python 执行，并通过机器人工具包中断进行中的 ``robo.*`` 调用。
+     - 单元超时：``--code-timeout-s``\ （``default`` 默认 ``120 s``\ ，``reconstructed_history`` 默认 ``600 s``\ ）。对每个单元施加墙钟时间上限（包含执行中的 ``robo.*`` 耗时）。纯 Python 执行到达上限时立即停止，并在 ``robo.*`` 调用边界及提交 ``memo`` 前检查墙钟期限；已开始的 ``robo.*`` 调用会正常完成（或由自身超时/外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
      - 机器人调用次数上限：``--code-max-calls``\ （``default`` 默认 ``100`` 次，``reconstructed_history`` 默认 ``32`` 次）
 
+   - **外部中断**：Dashboard Stop 等外部中断会立即取消纯 Python 执行，并通过机器人工具包中断执行中的 ``robo.*`` 调用。
    - **状态回滚**：``memo`` 仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交。若发生未捕获异常、耗尽 ``--code-max-calls``\ （记录为 ``outcome: "call_limit"``\ ）、超时或取消，``memo`` 会回滚，但已执行的机器人动作不会回滚。若 ``memo`` 值非法或超限，普通单元会以 ``outcome: "exception"`` 失败并回滚 ``memo``\ ；调用 ``robo.finish(...)`` 会保留结束结果与上一份有效 ``memo``\ ，并写入 ``memo_error``\ 。
 
 .. _code-as-policy-stateless:

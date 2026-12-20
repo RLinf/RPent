@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -400,7 +401,9 @@ def test_monty_terminate_cell_takes_precedence_over_deadline(
     from rpent.code_policy import runtime as runtime_mod
 
     clock = [0.0]
-    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        runtime_mod, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
 
     def late_finish(name: str, args: dict[str, Any]) -> Any:
         clock[0] = 10.0
@@ -423,7 +426,9 @@ def test_monty_cross_robo_deadline_cutoff(
     from rpent.code_policy import runtime as runtime_mod
 
     clock = [0.0]
-    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        runtime_mod, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
     calls: list[str] = []
 
     def late_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -449,7 +454,9 @@ def test_monty_post_complete_deadline_cutoff(
     from rpent.code_policy import runtime as runtime_mod
 
     clock = [0.0]
-    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        runtime_mod, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
     orig_write = runtime_mod._BoundedOutput.write
 
     def advancing_write(self: Any, text: str) -> int:
@@ -729,3 +736,147 @@ def test_sandbox_constraints_escape_truncation_marker() -> None:
     from rpent.prompt.code_policy import SANDBOX_CONSTRAINTS
 
     assert "`\\n[output truncated]`" in SANDBOX_CONSTRAINTS
+
+
+def test_monty_wall_clock_deadline_stops_pure_python_after_slow_robo_call(
+    tmp_path: Path,
+) -> None:
+    calls: list[str] = []
+
+    def slow_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append(name)
+        time.sleep(0.3)
+        return {"ok": True}
+
+    runner = _make_runner(tmp_path)
+    started = time.monotonic()
+    res = runner.execute(
+        "memo['a'] = 1\nrobo.move(step=1)\nwhile True:\n    pass",
+        dispatch=slow_dispatch,
+        timeout_s=0.5,
+        max_calls=5,
+    )
+    elapsed = time.monotonic() - started
+    assert res.outcome is CellOutcome.TIMED_OUT
+    assert res.timed_out is True
+    assert res.memo is None
+    assert calls == ["move"]
+    assert elapsed < 0.75
+
+    finished_dispatch = False
+
+    def over_deadline_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        nonlocal finished_dispatch
+        time.sleep(0.4)
+        finished_dispatch = True
+        return {"ok": True}
+
+    res2 = runner.execute(
+        "memo['b'] = 2\nrobo.move(step=1)\nprint('after')",
+        dispatch=over_deadline_dispatch,
+        timeout_s=0.2,
+        max_calls=5,
+    )
+    assert finished_dispatch is True
+    assert res2.outcome is CellOutcome.TIMED_OUT
+    assert res2.memo is None
+    assert "after" not in res2.stdout
+
+
+def test_monty_extract_memo_propagates_timeout_cancel_and_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+
+    import pydantic_monty as pm
+
+    from rpent.code_policy import runtime as runtime_mod
+
+    with pm.Monty(min_processes=1, max_processes=1) as pool:
+        with pool.checkout(
+            script_name="cap_timeout.py",
+            limits=pm.ResourceLimits(max_feed_duration_secs=0.05),
+            type_check=False,
+        ) as s:
+            try:
+                s.feed_run("while True:\n    pass")
+            except pm.MontyRuntimeError as exc:
+                native_timeout_exc: Exception = exc
+            else:  # pragma: no cover
+                raise AssertionError("Expected native timeout")
+        with pool.checkout(
+            script_name="cap_boom.py",
+            limits=pm.ResourceLimits(max_feed_duration_secs=5.0),
+            type_check=False,
+        ) as s:
+            try:
+                s.feed_run("raise RuntimeError('boom')")
+            except pm.MontyRuntimeError as exc:
+                runtime_exc: Exception = exc
+            else:  # pragma: no cover
+                raise AssertionError("Expected runtime error")
+
+    orig_checkout = pm.Monty.checkout
+    runner = _make_runner(tmp_path)
+    cases: list[tuple[str, float, CellOutcome, str]] = [
+        ("native_timeout", 5.0, CellOutcome.TIMED_OUT, "TimeoutError"),
+        ("cancel", 5.0, CellOutcome.CANCELLED, "InterruptedError"),
+        ("crash", 5.0, CellOutcome.EXCEPTION, "RuntimeError"),
+        ("deadline_crash", 0.15, CellOutcome.TIMED_OUT, "TimeoutError"),
+    ]
+
+    for mode, timeout_s, expected_outcome, expected_type in cases:
+        cancel_flag = {"on": False}
+
+        def patched_checkout(
+            self: Any,
+            *args: Any,
+            _mode: str = mode,
+            _flag: dict[str, bool] = cancel_flag,
+            **kwargs: Any,
+        ) -> Any:
+            cm = orig_checkout(self, *args, **kwargs)
+
+            class _Proxy:
+                def __enter__(self) -> Any:
+                    session = cm.__enter__()
+                    orig_feed_run = session.feed_run
+
+                    def wrapped_feed_run(code: str, *fa: Any, **fkw: Any) -> Any:
+                        if code == runtime_mod._MEMO_EXTRACT_SOURCE:
+                            if _mode == "native_timeout":
+                                raise native_timeout_exc
+                            if _mode == "cancel":
+                                _flag["on"] = True
+                                raise runtime_exc
+                            if _mode == "crash":
+                                os.kill(session.worker_pid, signal.SIGKILL)
+                                return orig_feed_run(code, *fa, **fkw)
+                            if _mode == "deadline_crash":
+                                time.sleep(0.35)
+                                return orig_feed_run(code, *fa, **fkw)
+                        return orig_feed_run(code, *fa, **fkw)
+
+                    return SimpleNamespace(
+                        worker_pid=session.worker_pid,
+                        feed_run=wrapped_feed_run,
+                        feed_start=session.feed_start,
+                    )
+
+                def __exit__(self, *exc: Any) -> Any:
+                    return cm.__exit__(*exc)
+
+            return _Proxy()
+
+        monkeypatch.setattr(pm.Monty, "checkout", patched_checkout)
+        res = runner.execute(
+            'memo["k"] = 1',
+            dispatch=_default_dispatch,
+            timeout_s=timeout_s,
+            max_calls=5,
+            is_cancelled=lambda _flag=cancel_flag: _flag["on"],
+        )
+        assert res.outcome is expected_outcome, mode
+        assert res.exception is not None, mode
+        assert res.exception.type == expected_type, mode
+        assert res.memo is None, mode

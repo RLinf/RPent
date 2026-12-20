@@ -273,13 +273,23 @@ def _parse_memo_snapshot(args: Any) -> tuple[dict[str, Any] | None, str | None]:
 
 def _extract_memo(
     session: Any,
+    *,
+    cancelled: Callable[[], bool],
+    deadline_exceeded: Callable[[], bool],
 ) -> tuple[dict[str, Any] | None, CellException | None]:
     import pydantic_monty as pm
 
     try:
         raw_memo = session.feed_run(_MEMO_EXTRACT_SOURCE)
         return validate_memo(raw_memo), None
-    except (pm.MontyError, TypeError, ValueError) as exc:
+    except (
+        pm.MontyRuntimeError,
+        pm.MontyConversionError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        if cancelled() or deadline_exceeded() or _is_native_timeout(exc):
+            raise
         inner = exc.exception() if hasattr(exc, "exception") else exc
         return (
             None,
@@ -313,24 +323,31 @@ def _timed_out_state(timeout_s: float) -> _OutcomeState:
 
 
 def _check_stop(
-    cancelled: Callable[[], bool], deadline: float, timeout_s: float
+    cancelled: Callable[[], bool],
+    deadline: float,
+    timeout_s: float,
+    deadline_exceeded: Callable[[], bool],
 ) -> _OutcomeState | None:
     if cancelled():
         return _cancelled_state()
-    if time.monotonic() >= deadline:
+    if deadline_exceeded() or time.monotonic() >= deadline:
         return _timed_out_state(timeout_s)
     return None
 
 
 def _classify_runtime_exception(
-    exc: Exception, *, cancelled: Callable[[], bool], timeout_s: float
+    exc: Exception,
+    *,
+    cancelled: Callable[[], bool],
+    deadline_exceeded: Callable[[], bool],
+    timeout_s: float,
 ) -> _OutcomeState:
     import pydantic_monty as pm
 
     if cancelled():
         return _cancelled_state()
     if isinstance(exc, (pm.MontySyntaxError, pm.MontyRuntimeError)):
-        if _is_native_timeout(exc):
+        if _is_native_timeout(exc) or deadline_exceeded():
             return _timed_out_state(timeout_s)
         inner = exc.exception() if hasattr(exc, "exception") else exc
         tb = exc.display("traceback") if hasattr(exc, "display") else str(exc)
@@ -343,12 +360,14 @@ def _classify_runtime_exception(
             ),
         )
     if isinstance(exc, pm.MontyCrashedError):
-        if getattr(exc, "timed_out", False):
+        if getattr(exc, "timed_out", False) or deadline_exceeded():
             return _timed_out_state(timeout_s)
         return _OutcomeState(
             outcome=CellOutcome.EXCEPTION,
             exception=CellException(type="RuntimeError", message=str(exc)[:8000]),
         )
+    if deadline_exceeded():
+        return _timed_out_state(timeout_s)
     return _OutcomeState(
         outcome=CellOutcome.EXCEPTION,
         exception=CellException(type=type(exc).__name__, message=str(exc)[:8000]),
@@ -401,6 +420,7 @@ class CellRunner:
         *,
         dispatch: Callable[[str, dict[str, Any]], Any],
         deadline: float,
+        deadline_exceeded: Callable[[], bool],
         max_calls: int,
         timeout_s: float,
         cancelled: Callable[[], bool],
@@ -462,7 +482,7 @@ class CellRunner:
                     {"exception": AttributeError(f"Unknown robot tool: {tool_name}")}
                 )
                 continue
-            stop = _check_stop(cancelled, deadline, timeout_s)
+            stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
             if stop is not None:
                 return stop
             if calls >= max_calls:
@@ -490,8 +510,9 @@ class CellRunner:
                     ),
                 )
             except Exception as exc:
-                if cancelled():
-                    return _cancelled_state()
+                stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
+                if stop is not None:
+                    return stop
                 prog = prog.resume(
                     {"exception": RuntimeError(f"{type(exc).__name__}: {exc}")}
                 )
@@ -503,7 +524,7 @@ class CellRunner:
                     memo=memo,
                     memo_error=memo_error,
                 )
-            stop = _check_stop(cancelled, deadline, timeout_s)
+            stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
             if stop is not None:
                 return stop
             wire_result = json.loads(json.dumps(raw, default=str))
@@ -517,10 +538,14 @@ class CellRunner:
                     message=f"Unexpected sandbox state: {type(prog).__name__}",
                 ),
             )
-        stop = _check_stop(cancelled, deadline, timeout_s)
+        stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
         if stop is not None:
             return stop
-        validated_memo, memo_exc = _extract_memo(session)
+        validated_memo, memo_exc = _extract_memo(
+            session,
+            cancelled=cancelled,
+            deadline_exceeded=deadline_exceeded,
+        )
         if memo_exc is not None:
             return _OutcomeState(outcome=CellOutcome.EXCEPTION, exception=memo_exc)
         return _OutcomeState(outcome=CellOutcome.COMPLETED, memo=validated_memo)
@@ -567,6 +592,7 @@ class CellRunner:
         stdout_output = _BoundedOutput()
         stderr_output = _BoundedOutput()
         state = _OutcomeState(outcome=CellOutcome.COMPLETED)
+        deadline_exceeded = threading.Event()
 
         try:
             # * 8 headroom covers NameLookupSnapshot and sleep suspensions alongside
@@ -583,6 +609,15 @@ class CellRunner:
                     script_name=filename, limits=limits, type_check=False
                 ) as session:
                     guard = _WorkerKillGuard(session.worker_pid)
+
+                    def _on_deadline() -> None:
+                        deadline_exceeded.set()
+                        guard.kill()
+
+                    deadline_timer = threading.Timer(
+                        max(0.0, deadline - time.monotonic()), _on_deadline
+                    )
+                    deadline_timer.daemon = True
                     unregister: Callable[[], None] | None = None
                     try:
                         if register_cancel is not None:
@@ -591,6 +626,7 @@ class CellRunner:
                             guard.kill()
                             state = _cancelled_state()
                         else:
+                            deadline_timer.start()
                             session.feed_run(
                                 _PRELUDE_SOURCE,
                                 inputs={
@@ -604,6 +640,7 @@ class CellRunner:
                                 code,
                                 dispatch=dispatch,
                                 deadline=deadline,
+                                deadline_exceeded=deadline_exceeded.is_set,
                                 max_calls=max_calls,
                                 timeout_s=timeout_s,
                                 cancelled=cancelled,
@@ -611,6 +648,7 @@ class CellRunner:
                                 stderr=stderr_output,
                             )
                     finally:
+                        deadline_timer.cancel()
                         try:
                             if unregister is not None:
                                 unregister()
@@ -618,7 +656,10 @@ class CellRunner:
                             guard.detach()
         except Exception as exc:
             state = _classify_runtime_exception(
-                exc, cancelled=cancelled, timeout_s=timeout_s
+                exc,
+                cancelled=cancelled,
+                deadline_exceeded=deadline_exceeded.is_set,
+                timeout_s=timeout_s,
             )
 
         return _make_result(

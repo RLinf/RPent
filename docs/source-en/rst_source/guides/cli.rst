@@ -45,7 +45,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` (errors if passed alone). See :doc:`code_as_policy` for supported robots and simulators.
    * - ``--code-timeout-s``
      - ``120``
-     - With ``--policy-mode code``, per-cell wall-clock timeout in seconds (defaults to ``600`` with ``--context-strategy reconstructed_history``). Pure Python stops at the limit. The deadline includes in-flight ``robo.*`` time and is checked at ``robo.*`` boundaries and before committing ``memo``; an already-started ``robo.*`` call finishes normally or via its own timeout/external cancel before the cell ends as ``outcome: "timed_out"``.
+     - With ``--policy-mode code``, per-cell wall-clock timeout in seconds, including in-flight ``robo.*`` time (defaults to ``600`` with ``--context-strategy reconstructed_history``). See :ref:`code-as-policy-sandbox` for deadline and rollback semantics.
    * - ``--code-max-calls``
      - ``100``
      - With ``--policy-mode code``, maximum number of robot tool calls per Python cell (defaults to ``32`` with ``--context-strategy reconstructed_history``).

@@ -262,8 +262,6 @@ class CodePolicyTools(Toolkit):
         self._on_cell_started()
         try:
             with self._scheduler.condition:
-                if not self._latch_finish:
-                    self._finish_result = None
                 memo_in = deepcopy(self._memo)
             cell_result = self._runner.execute(
                 code,
