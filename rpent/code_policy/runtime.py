@@ -495,7 +495,7 @@ class CellRunner:
                 )
             try:
                 wire_args = json.loads(json.dumps(args[1], allow_nan=False))
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, RecursionError) as exc:
                 prog = prog.resume({"exception": exc})
                 continue
             calls += 1

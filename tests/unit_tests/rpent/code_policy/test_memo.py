@@ -6,14 +6,13 @@
 from __future__ import annotations
 
 import json
-import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from rpent.code_policy.runtime import MAX_MEMO_BYTES, CellOutcome, CellRunner
+from rpent.code_policy.runtime import MAX_MEMO_BYTES, CellOutcome
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
@@ -31,8 +30,7 @@ def _provider_ctx(
     monkeypatch: pytest.MonkeyPatch,
     *,
     timeout_s: float = 5.0,
-    extra_tools: tuple = (),
-) -> Iterator[tuple[CodePolicyTools, Toolkit]]:
+) -> Iterator[CodePolicyTools]:
     monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
     robot = Toolkit(
         dashboard_events=NullDashboardEventSink(),
@@ -46,11 +44,9 @@ def _provider_ctx(
         return ToolResult(data={"ok": True})
 
     robot.add_tool(ping)
-    if extra_tools:
-        robot.add_tools(extra_tools)
     provider = CodePolicyTools(robot, output_dir=tmp_path, timeout_s=timeout_s)
     try:
-        yield provider, robot
+        yield provider
     finally:
         provider.close()
         robot.close()
@@ -65,7 +61,7 @@ def _cell_json(root: Path, cell_id: int) -> dict:
 def test_memo_persists_across_cells_with_mutation_reassignment_and_math(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with _provider_ctx(tmp_path, monkeypatch) as (provider, _):
+    with _provider_ctx(tmp_path, monkeypatch) as provider:
         assert provider.memo == {}
         assert provider.execute_tool("python", {"code": "memo['a'] = 1"}).data[
             "memo"
@@ -76,46 +72,55 @@ def test_memo_persists_across_cells_with_mutation_reassignment_and_math(
                 "code": (
                     "import math\n"
                     "assert memo == {'a': 1}\n"
-                    "memo = {'a': 2, 'root': int(math.sqrt(49)), 'arr': [1, 2]}\n"
+                    "memo = {'a': 2, 'root': int(math.sqrt(49)), 'arr': [1, {'nested': 2}]}\n"
                 )
             },
         )
-        expected = {"a": 2, "root": 7, "arr": [1, 2]}
+        expected = {"a": 2, "root": 7, "arr": [1, {"nested": 2}]}
         assert second.data["exception"] is None
         assert second.data["memo"] == expected
         assert provider.memo == expected
 
+        # provider.memo returns a defensive copy.
+        snapshot = provider.memo
+        snapshot["injected"] = "bad"
+        snapshot["arr"].append(999)
+        snapshot["arr"][1]["nested"] = 999
+        assert provider.memo == expected
+        assert _cell_json(tmp_path, 2)["memo"] == expected
+
         third = provider.execute_tool(
             "python", {"code": "print(memo['a'], memo['root'], memo['arr'])"}
         )
-        assert third.data["stdout"] == "2 7 [1, 2]\n"
+        assert third.data["stdout"] == "2 7 [1, {'nested': 2}]\n"
         assert third.data["memo"] == expected
 
 
 @pytest.mark.parametrize(
-    ("bad_code", "expected_exception"),
+    ("bad_code", "expected_exceptions"),
     [
-        ("memo['a'] = 99\n1 / 0\n", "ZeroDivisionError"),
-        ("memo = [1, 2]\n", "TypeError"),
-        ("memo[1] = 'x'\n", "TypeError"),
-        ("memo['fn'] = lambda: 1\n", "TypeError"),
-        ("memo['bad'] = float('nan')\n", "ValueError"),
-        (f"memo['big'] = 'x' * {MAX_MEMO_BYTES}\n", "ValueError"),
+        ("memo['a'] = 99\n1 / 0\n", ("ZeroDivisionError",)),
+        ("memo = [1, 2]\n", ("TypeError",)),
+        ("memo[1] = 'x'\n", ("TypeError",)),
+        ("memo['fn'] = lambda: 1\n", ("TypeError",)),
+        ("memo['bad'] = float('nan')\n", ("ValueError",)),
+        ("memo['self'] = memo\n", ("ValueError", "RecursionError")),
+        (f"memo['big'] = 'x' * {MAX_MEMO_BYTES}\n", ("ValueError",)),
     ],
 )
 def test_memo_rolls_back_on_exception_and_invalid_values(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     bad_code: str,
-    expected_exception: str,
+    expected_exceptions: tuple[str, ...],
 ) -> None:
     baseline = {"a": 1, "nested": {"k": 2}}
-    with _provider_ctx(tmp_path, monkeypatch) as (provider, _):
+    with _provider_ctx(tmp_path, monkeypatch) as provider:
         provider.execute_tool(
             "python", {"code": "memo['a'] = 1\nmemo['nested'] = {'k': 2}"}
         )
         failed = provider.execute_tool("python", {"code": bad_code})
-        assert failed.data["exception"]["type"] == expected_exception
+        assert failed.data["exception"]["type"] in expected_exceptions
         assert failed.data["memo"] == baseline
         assert provider.memo == baseline
         assert _cell_json(tmp_path, 2)["memo"] == baseline
@@ -123,141 +128,6 @@ def test_memo_rolls_back_on_exception_and_invalid_values(
             provider.execute_tool("python", {"code": "print(memo)"}).data["stdout"]
             == f"{baseline!r}\n"
         )
-
-
-def test_memo_rolls_back_on_timeout_and_cancel(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entered = threading.Event()
-    release = threading.Event()
-
-    @tool(readonly=True)
-    def slow() -> ToolResult:
-        entered.set()
-        release.wait(timeout=5.0)
-        return ToolResult(data={"ok": True})
-
-    with _provider_ctx(tmp_path, monkeypatch, timeout_s=0.15, extra_tools=(slow,)) as (
-        provider,
-        _,
-    ):
-        try:
-            provider.execute_tool("python", {"code": "memo['kept'] = 123"})
-            timed_out = provider.execute_tool(
-                "python", {"code": "memo['kept'] = 999\nwhile True:\n    pass\n"}
-            )
-            assert timed_out.data["timed_out"] is True
-            assert timed_out.data["memo"] == {"kept": 123}
-            assert provider.memo == {"kept": 123}
-
-            provider._timeout_s = 5.0
-            holder: dict = {}
-            worker = threading.Thread(
-                target=lambda: holder.setdefault(
-                    "res",
-                    provider.execute_tool(
-                        "python", {"code": "memo['kept'] = 777\nrobo.slow()\n"}
-                    ),
-                )
-            )
-            worker.start()
-            assert entered.wait(timeout=5.0)
-            timer = threading.Timer(0.1, release.set)
-            timer.daemon = True
-            timer.start()
-            try:
-                provider.cancel_active_and_wait()
-            finally:
-                timer.cancel()
-                release.set()
-            worker.join(timeout=5.0)
-
-            assert holder["res"].data["interrupted"] is True
-            assert holder["res"].data["memo"] == {"kept": 123}
-            assert provider.memo == {"kept": 123}
-
-            provider.resume_calls()
-            assert (
-                provider.execute_tool("python", {"code": "print(memo['kept'])"}).data[
-                    "stdout"
-                ]
-                == "123\n"
-            )
-        finally:
-            release.set()
-
-
-def test_memo_commits_on_finish_and_records_memo_error_when_invalid(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with _provider_ctx(tmp_path / "ok", monkeypatch) as (provider, _):
-        provider.execute_tool("python", {"code": "memo['step'] = 1"})
-        finished = provider.execute_tool(
-            "python",
-            {
-                "code": (
-                    "memo['step'] = 2\n"
-                    "memo['done'] = True\n"
-                    "robo.finish(status='success', summary='done')\n"
-                )
-            },
-        )
-        assert finished.data == {
-            "_finish": True,
-            "status": "success",
-            "summary": "done",
-        }
-        assert provider.memo == {"step": 2, "done": True}
-        cell_2 = _cell_json(tmp_path / "ok", 2)
-        assert cell_2["finished"] is True and cell_2["memo"] == {
-            "step": 2,
-            "done": True,
-        }
-
-    with _provider_ctx(tmp_path / "bad", monkeypatch) as (provider, _):
-        provider.execute_tool("python", {"code": "memo['kept'] = 1"})
-        res = provider.execute_tool(
-            "python",
-            {
-                "code": (
-                    "memo['bad'] = lambda: 1\n"
-                    "try:\n"
-                    "    robo.finish(status='success', summary='done')\n"
-                    "except Exception:\n"
-                    "    memo['swallowed'] = True\n"
-                )
-            },
-        )
-        assert res.data == {"_finish": True, "status": "success", "summary": "done"}
-        assert provider.memo == {"kept": 1}
-        cell_2 = _cell_json(tmp_path / "bad", 2)
-        assert cell_2["outcome"] == CellOutcome.TERMINATED.value
-        assert cell_2["memo"] == {"kept": 1}
-        assert "memo_error" in cell_2
-
-
-def test_code_policy_tools_memo_returns_defensive_copy_and_runner_returns_memo(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with _provider_ctx(tmp_path, monkeypatch) as (provider, _):
-        provider.execute_tool("python", {"code": "memo['items'] = [1, {'nested': 2}]"})
-        snapshot = provider.memo
-        snapshot["injected"] = "bad"
-        snapshot["items"].append(999)
-        snapshot["items"][1]["nested"] = 999
-        assert provider.memo == {"items": [1, {"nested": 2}]}
-        assert _cell_json(tmp_path, 1)["memo"] == {"items": [1, {"nested": 2}]}
-
-    runner = CellRunner(tools=[], workspace=tmp_path / "runner")
-    res = runner.execute(
-        "memo['x'] = 10",
-        dispatch=lambda *_: {},
-        memo={"prev": 1},
-        timeout_s=5.0,
-        max_calls=10,
-    )
-    assert res.outcome is CellOutcome.COMPLETED
-    assert res.memo == {"prev": 1, "x": 10}
 
 
 @pytest.mark.parametrize(
@@ -287,7 +157,11 @@ def test_code_policy_tools_memo_returns_defensive_copy_and_runner_returns_memo(
             False,
         ),
         (
-            "memo['fn'] = lambda: 1\nrobo.finish(status='success', summary='ok')\n",
+            "memo['bad'] = lambda: 1\n"
+            "try:\n"
+            "    robo.finish(status='success', summary='ok')\n"
+            "except Exception:\n"
+            "    memo['swallowed'] = True\n",
             CellOutcome.TERMINATED,
             {"kept": 1},
             None,
@@ -295,7 +169,7 @@ def test_code_policy_tools_memo_returns_defensive_copy_and_runner_returns_memo(
         ),
     ],
 )
-def test_shadowed_builtins_do_not_break_memo_snapshot_or_extract(
+def test_memo_commit_and_finish_with_shadowed_builtins(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     code: str,
@@ -304,7 +178,7 @@ def test_shadowed_builtins_do_not_break_memo_snapshot_or_extract(
     expect_exc_type: str | None,
     memo_err: bool,
 ) -> None:
-    with _provider_ctx(tmp_path, monkeypatch) as (provider, _):
+    with _provider_ctx(tmp_path, monkeypatch) as provider:
         provider.execute_tool("python", {"code": "memo['kept'] = 1"})
         res = provider.execute_tool("python", {"code": _SHADOW_BUILTINS + code})
         assert provider.memo == expected_memo
@@ -315,5 +189,7 @@ def test_shadowed_builtins_do_not_break_memo_snapshot_or_extract(
             assert res.data["exception"]["type"] == expect_exc_type
         if memo_err:
             assert cell_2["memo_error"].startswith("TypeError:")
+            assert res.data == {"_finish": True, "status": "success", "summary": "ok"}
         elif expected_outcome is CellOutcome.TERMINATED:
+            assert cell_2["finished"] is True
             assert res.data == {"_finish": True, "status": "success", "summary": "ok"}

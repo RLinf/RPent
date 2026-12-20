@@ -101,11 +101,7 @@ WORKSPACE_AND_LIMITS = (
     + """
 
 Each cell is bounded by both a per-cell wall-clock timeout and a primitive call
-budget (`timeout_s` and `max_act_calls`), which reset for every cell. Pure
-Python execution stops at `timeout_s`; the wall-clock deadline includes
-in-flight `robo.*` calls and is checked at `robo.*` boundaries and before
-committing `memo`, while an already-started `robo.*` call finishes normally or
-via its own timeout or external cancellation before the cell ends as timed out. The
+budget (`timeout_s` and `max_act_calls`), which reset for every cell. The
 task-level cell budget (`max_cells`) does not reset across turns. Cumulative
 `robo.*` calls across prior turns exceeding per-cell `max_act_calls` does NOT
 mean the task budget is exhausted—`max_act_calls` resets at the start of every

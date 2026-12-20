@@ -218,6 +218,7 @@ def test_resolve_policy_options_rejects_missing_pydantic_monty(
     [
         ("1.5.9", False),
         ("1.6.0a1", False),
+        ("2.0.0a1", False),
         ("2.0.0", False),
         ("invalid", False),
         ("1.6.0", True),

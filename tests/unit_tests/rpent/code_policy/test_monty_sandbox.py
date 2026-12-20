@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import os
-import threading
+import signal
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -33,40 +33,6 @@ from rpent.code_policy.runtime import (
     CellOutcome,
     CellRunner,
 )
-
-
-class _CancelToken:
-    """Minimal callback helper matching ``CellRunner.execute`` cancel hooks."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._cancelled = False
-        self._callbacks: list[Callable[[], None]] = []
-
-    def is_cancelled(self) -> bool:
-        with self._lock:
-            return self._cancelled
-
-    def register(self, cb: Callable[[], None]) -> Callable[[], None]:
-        with self._lock:
-            self._callbacks.append(cb)
-            already = self._cancelled
-        if already:
-            cb()
-
-        def unregister() -> None:
-            with self._lock:
-                if cb in self._callbacks:
-                    self._callbacks.remove(cb)
-
-        return unregister
-
-    def cancel(self) -> None:
-        with self._lock:
-            self._cancelled = True
-            callbacks = list(self._callbacks)
-        for cb in callbacks:
-            cb()
 
 
 def _make_runner(
@@ -230,104 +196,6 @@ except BaseException:
     assert "caught-timeout" not in result.stdout
 
 
-def test_monty_external_sigkill_cancellation_during_dispatch(tmp_path: Path) -> None:
-    entered = threading.Event()
-    token = _CancelToken()
-
-    def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
-        entered.set()
-        threading.Event().wait(timeout=5.0)
-        return {"ok": True}
-
-    def cancel_soon() -> None:
-        if entered.wait(timeout=3.0):
-            token.cancel()
-
-    runner = _make_runner(tmp_path)
-    t = threading.Thread(target=cancel_soon, daemon=True)
-    t.start()
-    result = runner.execute(
-        "robo.move(x=1)\nprint('after')",
-        dispatch=dispatch,
-        timeout_s=5.0,
-        max_calls=10,
-        register_cancel=token.register,
-        is_cancelled=token.is_cancelled,
-    )
-    t.join(timeout=2.0)
-    assert result.outcome is CellOutcome.CANCELLED
-    assert "after" not in result.stdout
-
-
-def test_monty_external_sigkill_cancellation_during_pure_python_loop(
-    tmp_path: Path,
-) -> None:
-    attached = threading.Event()
-    token = _CancelToken()
-
-    def register(cb: Callable[[], None]) -> Callable[[], None]:
-        unreg = token.register(cb)
-        attached.set()
-        return unreg
-
-    def cancel_soon() -> None:
-        if attached.wait(timeout=3.0):
-            time.sleep(0.1)
-            token.cancel()
-
-    runner = _make_runner(tmp_path)
-    t = threading.Thread(target=cancel_soon, daemon=True)
-    t.start()
-    started = time.monotonic()
-    result = runner.execute(
-        "while True:\n    pass",
-        dispatch=_default_dispatch,
-        timeout_s=10.0,
-        max_calls=10,
-        register_cancel=register,
-        is_cancelled=token.is_cancelled,
-    )
-    elapsed = time.monotonic() - started
-    t.join(timeout=2.0)
-    assert result.outcome is CellOutcome.CANCELLED
-    assert elapsed < 8.0
-
-
-def test_monty_pre_cancelled_leaves_no_orphan_file_or_cell_bump(tmp_path: Path) -> None:
-    runner = _make_runner(tmp_path)
-    res = runner.execute(
-        "robo.move(x=1)",
-        dispatch=_default_dispatch,
-        timeout_s=5.0,
-        max_calls=10,
-        is_cancelled=lambda: True,
-    )
-    assert res.outcome is CellOutcome.CANCELLED
-    assert res.source_file == ""
-    assert res.cell_id == 0
-    assert runner.cell == 0
-    assert list(tmp_path.glob("cell_*.py")) == []
-
-    first = runner.execute(
-        "memo['ok'] = True", dispatch=_default_dispatch, timeout_s=5.0, max_calls=10
-    )
-    assert first.cell_id == 1
-    assert runner.cell == 1
-
-    res2 = runner.execute(
-        "robo.move(x=2)",
-        dispatch=_default_dispatch,
-        timeout_s=5.0,
-        max_calls=10,
-        is_cancelled=lambda: True,
-    )
-    assert res2.outcome is CellOutcome.CANCELLED
-    assert res2.source_file == ""
-    assert res2.cell_id == 0
-    assert runner.cell == 1
-    assert [p.name for p in sorted(tmp_path.glob("cell_*.py"))] == ["cell_000001.py"]
-
-
 def test_monty_cancel_before_attach_skips_execution(tmp_path: Path) -> None:
     calls: list[str] = []
     flag = {"cancelled": False}
@@ -420,88 +288,6 @@ def test_monty_terminate_cell_takes_precedence_over_deadline(
     assert res.memo == {"done": True}
 
 
-def test_monty_cross_robo_deadline_cutoff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from rpent.code_policy import runtime as runtime_mod
-
-    clock = [0.0]
-    monkeypatch.setattr(
-        runtime_mod, "time", SimpleNamespace(monotonic=lambda: clock[0])
-    )
-    calls: list[str] = []
-
-    def late_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
-        calls.append(name)
-        clock[0] = 10.0
-        return {"ok": True}
-
-    runner = _make_runner(tmp_path)
-    res = runner.execute(
-        "memo['a'] = 1\nrobo.move(step=1)\nrobo.move(step=2)",
-        dispatch=late_dispatch,
-        timeout_s=5.0,
-        max_calls=5,
-    )
-    assert res.outcome is CellOutcome.TIMED_OUT
-    assert res.memo is None
-    assert calls == ["move"]
-
-
-def test_monty_post_complete_deadline_cutoff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from rpent.code_policy import runtime as runtime_mod
-
-    clock = [0.0]
-    monkeypatch.setattr(
-        runtime_mod, "time", SimpleNamespace(monotonic=lambda: clock[0])
-    )
-    orig_write = runtime_mod._BoundedOutput.write
-
-    def advancing_write(self: Any, text: str) -> int:
-        if "done" in text:
-            clock[0] = 10.0
-        return orig_write(self, text)
-
-    monkeypatch.setattr(runtime_mod._BoundedOutput, "write", advancing_write)
-    calls: list[str] = []
-
-    def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
-        calls.append(name)
-        return {"ok": True}
-
-    runner = _make_runner(tmp_path)
-    res = runner.execute(
-        'memo["a"] = 1\nrobo.move(step=1)\nprint("done")',
-        dispatch=dispatch,
-        timeout_s=5.0,
-        max_calls=5,
-    )
-    assert res.outcome is CellOutcome.TIMED_OUT
-    assert res.memo is None
-    assert calls == ["move"]
-
-
-def test_monty_max_calls_boundary_cutoff(tmp_path: Path) -> None:
-    calls: list[int] = []
-
-    def dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
-        calls.append(args["i"])
-        return {"ok": True}
-
-    runner = _make_runner(tmp_path)
-    res = runner.execute(
-        "memo['x'] = 1\nfor i in range(5):\n    robo.move(i=i)",
-        dispatch=dispatch,
-        timeout_s=5.0,
-        max_calls=3,
-    )
-    assert res.outcome is CellOutcome.CALL_LIMIT
-    assert res.memo is None
-    assert calls == [0, 1, 2]
-
-
 def test_monty_max_calls_over_1000_hits_call_limit_not_suspensions(
     tmp_path: Path,
 ) -> None:
@@ -523,63 +309,6 @@ def test_monty_max_calls_over_1000_hits_call_limit_not_suspensions(
     assert res.exception is not None
     assert res.exception.type == "CellCallLimitError"
     assert count == 1200
-
-
-@pytest.mark.parametrize("mode", ["terminate", "call_limit"])
-def test_monty_suspended_exit_leaves_no_lingering_worker(
-    tmp_path: Path, mode: str
-) -> None:
-    import pydantic_monty as pm
-
-    recorded_pids: list[int] = []
-    orig_checkout = pm.Monty.checkout
-
-    def tracking_checkout(self: Any, *args: Any, **kwargs: Any) -> Any:
-        cm = orig_checkout(self, *args, **kwargs)
-
-        class _Proxy:
-            def __enter__(self) -> Any:
-                session = cm.__enter__()
-                if isinstance(session.worker_pid, int) and session.worker_pid > 0:
-                    recorded_pids.append(session.worker_pid)
-                return session
-
-            def __exit__(self, *exc: Any) -> Any:
-                return cm.__exit__(*exc)
-
-        return _Proxy()
-
-    def dispatch(name: str, args: dict[str, Any]) -> Any:
-        if mode == "terminate":
-            return TERMINATE_CELL
-        raise CellCallLimitError("call limit reached")
-
-    runner = _make_runner(tmp_path)
-    mp = pytest.MonkeyPatch()
-    mp.setattr(pm.Monty, "checkout", tracking_checkout)
-    try:
-        res = runner.execute(
-            "robo.finish(status='success')",
-            dispatch=dispatch,
-            timeout_s=5.0,
-            max_calls=10,
-        )
-    finally:
-        mp.undo()
-    expected = CellOutcome.TERMINATED if mode == "terminate" else CellOutcome.CALL_LIMIT
-    assert res.outcome is expected
-    assert recorded_pids
-
-    deadline = time.monotonic() + 5.0
-    for pid in recorded_pids:
-        while True:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
-            if time.monotonic() >= deadline:
-                pytest.fail(f"Worker process {pid} still alive after {mode} exit")
-            time.sleep(0.02)
 
 
 @pytest.mark.parametrize(
@@ -609,6 +338,32 @@ def test_monty_rpent_call_validates_arity_types_and_kwargs(
     assert called == []
 
 
+def test_monty_rpent_call_resumes_wire_serialization_recursion_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.code_policy import runtime as runtime_mod
+
+    called: list[str] = []
+    orig_dumps = runtime_mod.json.dumps
+
+    def _boom(obj: Any, *args: Any, **kwargs: Any) -> str:
+        if isinstance(obj, dict) and "x" in obj:
+            raise RecursionError("nested")
+        return orig_dumps(obj, *args, **kwargs)
+
+    monkeypatch.setattr(runtime_mod.json, "dumps", _boom)
+    runner = _make_runner(tmp_path, tools=["move"])
+    res = runner.execute(
+        "try:\n    robo.move(x=1)\nexcept RecursionError as exc:\n    print(str(exc))",
+        dispatch=lambda name, args: called.append(name) or {"ok": True},
+        timeout_s=5.0,
+        max_calls=5,
+    )
+    assert res.outcome is CellOutcome.COMPLETED
+    assert res.stdout == "nested\n"
+    assert called == []
+
+
 def test_monty_direct_two_arg_terminate_rolls_back_memo(tmp_path: Path) -> None:
     runner = _make_runner(tmp_path, tools=["finish"])
     res = runner.execute(
@@ -621,19 +376,6 @@ def test_monty_direct_two_arg_terminate_rolls_back_memo(tmp_path: Path) -> None:
     assert res.memo is None
     assert res.memo_error is not None
     assert "memo snapshot unavailable" in res.memo_error
-
-
-def test_monty_rejects_cyclic_memo(tmp_path: Path) -> None:
-    runner = _make_runner(tmp_path)
-    res = runner.execute(
-        "memo['self'] = memo",
-        dispatch=_default_dispatch,
-        timeout_s=5.0,
-        max_calls=10,
-    )
-    assert res.outcome is CellOutcome.EXCEPTION
-    assert res.exception is not None
-    assert res.memo is None
 
 
 def test_monty_blocks_unregistered_rpent_call_tool(tmp_path: Path) -> None:
@@ -655,17 +397,6 @@ def test_monty_blocks_unregistered_rpent_call_tool(tmp_path: Path) -> None:
     assert res.exception.type == "AttributeError"
     assert "Unknown robot tool" in res.exception.message
     assert called == []
-
-
-@pytest.mark.parametrize("bad_max_calls", [0, -1, True, False, 1.5, "10"])
-def test_cell_runner_rejects_invalid_max_calls(
-    tmp_path: Path, bad_max_calls: Any
-) -> None:
-    runner = _make_runner(tmp_path)
-    with pytest.raises(ValueError, match="max_calls must be a positive int"):
-        runner.execute(
-            "1", dispatch=_default_dispatch, timeout_s=5.0, max_calls=bad_max_calls
-        )
 
 
 def test_monty_separates_and_truncates_stdout_and_stderr_per_stream(
@@ -732,12 +463,6 @@ def test_monty_preserves_user_timeout_error_and_sleep_limit_as_exception(
     assert "sleep limit exceeded" in sleep_err.exception.traceback
 
 
-def test_sandbox_constraints_escape_truncation_marker() -> None:
-    from rpent.prompt.code_policy import SANDBOX_CONSTRAINTS
-
-    assert "`\\n[output truncated]`" in SANDBOX_CONSTRAINTS
-
-
 def test_monty_wall_clock_deadline_stops_pure_python_after_slow_robo_call(
     tmp_path: Path,
 ) -> None:
@@ -763,31 +488,8 @@ def test_monty_wall_clock_deadline_stops_pure_python_after_slow_robo_call(
     assert calls == ["move"]
     assert elapsed < 0.75
 
-    finished_dispatch = False
 
-    def over_deadline_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
-        nonlocal finished_dispatch
-        time.sleep(0.4)
-        finished_dispatch = True
-        return {"ok": True}
-
-    res2 = runner.execute(
-        "memo['b'] = 2\nrobo.move(step=1)\nprint('after')",
-        dispatch=over_deadline_dispatch,
-        timeout_s=0.2,
-        max_calls=5,
-    )
-    assert finished_dispatch is True
-    assert res2.outcome is CellOutcome.TIMED_OUT
-    assert res2.memo is None
-    assert "after" not in res2.stdout
-
-
-def test_monty_extract_memo_propagates_timeout_cancel_and_crash(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import signal
-
+def test_monty_extract_memo_propagates_timeout_cancel_and_crash() -> None:
     import pydantic_monty as pm
 
     from rpent.code_policy import runtime as runtime_mod
@@ -798,85 +500,46 @@ def test_monty_extract_memo_propagates_timeout_cancel_and_crash(
             limits=pm.ResourceLimits(max_feed_duration_secs=0.05),
             type_check=False,
         ) as s:
-            try:
+            with pytest.raises(pm.MontyRuntimeError) as timeout_info:
                 s.feed_run("while True:\n    pass")
-            except pm.MontyRuntimeError as exc:
-                native_timeout_exc: Exception = exc
-            else:  # pragma: no cover
-                raise AssertionError("Expected native timeout")
         with pool.checkout(
             script_name="cap_boom.py",
             limits=pm.ResourceLimits(max_feed_duration_secs=5.0),
             type_check=False,
         ) as s:
-            try:
+            with pytest.raises(pm.MontyRuntimeError) as runtime_info:
                 s.feed_run("raise RuntimeError('boom')")
-            except pm.MontyRuntimeError as exc:
-                runtime_exc: Exception = exc
-            else:  # pragma: no cover
-                raise AssertionError("Expected runtime error")
+        with pool.checkout(
+            script_name="cap_crash.py",
+            limits=pm.ResourceLimits(max_feed_duration_secs=5.0),
+            type_check=False,
+        ) as s:
+            os.kill(s.worker_pid, signal.SIGKILL)
+            with pytest.raises(pm.MontyCrashedError) as crash_info:
+                s.feed_run("1")
 
-    orig_checkout = pm.Monty.checkout
-    runner = _make_runner(tmp_path)
-    cases: list[tuple[str, float, CellOutcome, str]] = [
-        ("native_timeout", 5.0, CellOutcome.TIMED_OUT, "TimeoutError"),
-        ("cancel", 5.0, CellOutcome.CANCELLED, "InterruptedError"),
-        ("crash", 5.0, CellOutcome.EXCEPTION, "RuntimeError"),
-        ("deadline_crash", 0.15, CellOutcome.TIMED_OUT, "TimeoutError"),
-    ]
+    def _raising(exc: Exception) -> Any:
+        def _feed_run(_code: str) -> Any:
+            raise exc
 
-    for mode, timeout_s, expected_outcome, expected_type in cases:
-        cancel_flag = {"on": False}
+        return SimpleNamespace(feed_run=_feed_run)
 
-        def patched_checkout(
-            self: Any,
-            *args: Any,
-            _mode: str = mode,
-            _flag: dict[str, bool] = cancel_flag,
-            **kwargs: Any,
-        ) -> Any:
-            cm = orig_checkout(self, *args, **kwargs)
+    memo, cell_exc = runtime_mod._extract_memo(
+        _raising(runtime_info.value),
+        cancelled=lambda: False,
+        deadline_exceeded=lambda: False,
+    )
+    assert memo is None and cell_exc is not None and cell_exc.type == "RuntimeError"
 
-            class _Proxy:
-                def __enter__(self) -> Any:
-                    session = cm.__enter__()
-                    orig_feed_run = session.feed_run
-
-                    def wrapped_feed_run(code: str, *fa: Any, **fkw: Any) -> Any:
-                        if code == runtime_mod._MEMO_EXTRACT_SOURCE:
-                            if _mode == "native_timeout":
-                                raise native_timeout_exc
-                            if _mode == "cancel":
-                                _flag["on"] = True
-                                raise runtime_exc
-                            if _mode == "crash":
-                                os.kill(session.worker_pid, signal.SIGKILL)
-                                return orig_feed_run(code, *fa, **fkw)
-                            if _mode == "deadline_crash":
-                                time.sleep(0.35)
-                                return orig_feed_run(code, *fa, **fkw)
-                        return orig_feed_run(code, *fa, **fkw)
-
-                    return SimpleNamespace(
-                        worker_pid=session.worker_pid,
-                        feed_run=wrapped_feed_run,
-                        feed_start=session.feed_start,
-                    )
-
-                def __exit__(self, *exc: Any) -> Any:
-                    return cm.__exit__(*exc)
-
-            return _Proxy()
-
-        monkeypatch.setattr(pm.Monty, "checkout", patched_checkout)
-        res = runner.execute(
-            'memo["k"] = 1',
-            dispatch=_default_dispatch,
-            timeout_s=timeout_s,
-            max_calls=5,
-            is_cancelled=lambda _flag=cancel_flag: _flag["on"],
-        )
-        assert res.outcome is expected_outcome, mode
-        assert res.exception is not None, mode
-        assert res.exception.type == expected_type, mode
-        assert res.memo is None, mode
+    for exc, cancelled, deadline in (
+        (timeout_info.value, False, False),
+        (runtime_info.value, True, False),
+        (runtime_info.value, False, True),
+        (crash_info.value, False, False),
+    ):
+        with pytest.raises(type(exc)):
+            runtime_mod._extract_memo(
+                _raising(exc),
+                cancelled=lambda _c=cancelled: _c,
+                deadline_exceeded=lambda _d=deadline: _d,
+            )

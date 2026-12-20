@@ -6,7 +6,7 @@ Code as Policy 模式
 
 **Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码单元（cell），连续调用多个机器人工具并直接根据返回结果做判断或循环。
 
-每个代码单元在内置沙箱（``pydantic-monty``）中独立执行，预加载机器人工具代理 ``robo`` 与事务性字典 ``memo``\ 。局部变量与函数不会跨单元保留，规划器可通过在 ``memo`` 中写入标准 JSON 值来跨单元传递状态（详情见 :ref:`code-as-policy-sandbox`\ ）。相比之下，默认的 ``tools`` 模式也能在一轮里发出多个工具调用并保留对话历史，但不提供 ``memo``\ ，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+每个代码单元在内置沙箱（``pydantic-monty``）中独立执行，预加载机器人工具代理 ``robo`` 与事务性字典 ``memo``\ 。局部变量与函数不会跨单元保留，规划器可通过在 ``memo`` 中写入标准 JSON 值来跨单元传递状态（详情见 :ref:`code-as-policy-sandbox`\ ）。相比之下，默认的 ``tools`` 模式也能在一轮里发出多个工具调用，但不提供 ``memo``\ ，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
@@ -61,8 +61,8 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 .. _pyrua-sandbox:
 .. _code-as-policy-sandbox:
 
-执行边界与限制
---------------
+执行限制与沙箱规则
+------------------
 
 Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 沙箱中执行，可在 Linux 与 macOS 上直接运行（随 RPent 自动安装，无需手动配置）。该沙箱提供解释器级隔离：代码单元无法访问宿主机文件系统、宿主环境变量、网络或第三方库（如 NumPy）。
 
@@ -83,8 +83,8 @@ Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 
      - 单单元累计 ``sleep``：最多 ``10 s``\ （若 ``--code-timeout-s`` 更短，则以其为上限）
      - 输出截断上限：``stdout`` 与 ``stderr`` 各 ``24 KiB``\ （超出部分标记为 ``\n[output truncated]``\ ）
      - ``memo`` 大小：``64 KiB``\ （键为字符串、值为标准 JSON 值的字典，不含 ``NaN``/``Inf``）
-     - 单元超时：``--code-timeout-s``\ （``default`` 默认 ``120 s``\ ，``reconstructed_history`` 默认 ``600 s``\ ）。对每个单元施加墙钟时间上限（包含执行中的 ``robo.*`` 耗时）。纯 Python 执行到达上限时立即停止，并在 ``robo.*`` 调用边界及提交 ``memo`` 前检查墙钟期限；已开始的 ``robo.*`` 调用会正常完成（或由自身超时/外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
-     - 机器人调用次数上限：``--code-max-calls``\ （``default`` 默认 ``100`` 次，``reconstructed_history`` 默认 ``32`` 次）
+     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，``reconstructed_history`` 下 ``600 s``\ ）。RPent 对每个单元施加墙钟时间上限（包含执行中的 ``robo.*`` 耗时）：纯 Python 执行到达上限时立即停止，并在 ``robo.*`` 调用边界及提交 ``memo`` 前检查墙钟期限；已开始的 ``robo.*`` 调用会正常完成（或由自身超时/外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
+     - 机器人调用次数上限：``--code-max-calls``\ （``default`` 策略下 ``100`` 次，``reconstructed_history`` 下 ``32`` 次）
 
    - **外部中断**：Dashboard Stop 等外部中断会立即取消纯 Python 执行，并通过机器人工具包中断执行中的 ``robo.*`` 调用。
    - **状态回滚**：``memo`` 仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交。若发生未捕获异常、耗尽 ``--code-max-calls``\ （记录为 ``outcome: "call_limit"``\ ）、超时或取消，``memo`` 会回滚，但已执行的机器人动作不会回滚。若 ``memo`` 值非法或超限，普通单元会以 ``outcome: "exception"`` 失败并回滚 ``memo``\ ；调用 ``robo.finish(...)`` 会保留结束结果与上一份有效 ``memo``\ ，并写入 ``memo_error``\ 。
@@ -169,8 +169,8 @@ Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 
    - **仿真环境：** :doc:`标准 LIBERO <../simulators/libero>`\ 、:doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。其中 LIBERO 仅标准版支持 ``--no-am``\ （可显式指定 ``--libero-type standard``\ ，或省略该参数并配合标准套件自动识别；``pro`` 和 ``plus`` 会报错）。
    - **真实机器人：**
 
-     - *任务 0 验证*：\ :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。
-     - *更高任务*：单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 在 ``--no-am`` 下启动不报错，但实际完成任务仍需依赖动作模型。
+     - **任务 0**：\ :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。
+     - **任务 1–2**：单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 在 ``--no-am`` 下启动不报错，但实际完成任务仍需依赖动作模型。
 
 下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文为 LIBERO-PRO 安装了 ``robot-libero``\ ，直接沿用该环境即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步安装 ``robot-libero``\ ，再完成 :ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
 

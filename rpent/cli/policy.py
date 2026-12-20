@@ -231,16 +231,15 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         except PackageNotFoundError:
             pass
         else:
+            from packaging.specifiers import SpecifierSet
             from packaging.version import InvalidVersion, Version
 
             try:
                 parsed_version = Version(monty_version)
             except InvalidVersion:
                 parsed_version = None
-            if (
-                parsed_version is None
-                or parsed_version < Version("1.6.0")
-                or parsed_version >= Version("2.0.0")
+            if parsed_version is None or not SpecifierSet(">=1.6.0,<2").contains(
+                parsed_version, prereleases=False
             ):
                 raise ValueError(
                     f"--policy-mode code requires pydantic-monty>=1.6.0,<2, "

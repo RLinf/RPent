@@ -12,7 +12,7 @@ tool proxy) and a transactional ``memo`` dictionary preloaded. Local variables
 and functions do not persist across cells; to carry state forward, the planner
 stores standard JSON values in ``memo`` (details in
 :ref:`code-as-policy-sandbox`). In contrast, the default ``tools`` mode can
-issue multiple calls in one turn and keeps conversation history, but does not
+issue multiple calls in one turn, but does not
 provide ``memo`` and cannot branch on one call's result before issuing the next.
 For a related code-as-policy approach, see the
 `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
@@ -125,8 +125,8 @@ host network, or third-party packages such as NumPy.
      - Cumulative ``sleep``: up to ``10 s`` per cell (capped at ``--code-timeout-s`` if shorter)
      - Output capture: ``24 KiB`` per stream (``stdout`` and ``stderr`` each; excess is marked ``\n[output truncated]``)
      - ``memo`` size: ``64 KiB`` (dict with string keys and standard JSON values, no ``NaN``/``Inf``)
-     - Cell timeout: ``--code-timeout-s`` (default ``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``). Enforces a per-cell wall-clock deadline that includes in-flight ``robo.*`` time. Pure Python stops at the limit; the deadline is checked at ``robo.*`` call boundaries and before committing ``memo``. An already-started ``robo.*`` call finishes normally (or via its own timeout/external cancel) before the cell ends as ``outcome: "timed_out"``.
-     - Robot call budget: ``--code-max-calls`` (default ``100`` in ``default``, ``32`` in ``reconstructed_history``)
+     - Cell timeout: ``--code-timeout-s`` (``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``). Enforces a per-cell wall-clock deadline that includes in-flight ``robo.*`` time. Pure Python stops at the limit; the deadline is checked at ``robo.*`` call boundaries and before committing ``memo``. An already-started ``robo.*`` call finishes normally (or via its own timeout/external cancel) before the cell ends as ``outcome: "timed_out"``.
+     - Robot call budget: ``--code-max-calls`` (``100`` in ``default``, ``32`` in ``reconstructed_history``)
 
    - **External interruption**: Interrupts such as Dashboard Stop cancel pure Python immediately and interrupt in-flight ``robo.*`` calls through the robot toolkit.
    - **State rollback**: ``memo`` commits atomically on clean completion or
@@ -257,11 +257,11 @@ backend's guide for environment, perception, operator, and safety setup.
      ``pro`` and ``plus`` raise an error).
    - **Real robots**:
 
-     - *Supported for task 0*: :doc:`Franka <../real_world_robots/franka>`,
+     - **Task 0**: :doc:`Franka <../real_world_robots/franka>`,
        :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
        :doc:`YAM <../real_world_robots/yam>` all allow direct-control
        verification on task 0.
-     - *Higher tasks*: Franka task 1 and Dual Franka task 1 reject ``--no-am``
+     - **Tasks 1–2**: Franka task 1 and Dual Franka task 1 reject ``--no-am``
        at startup; Dual Franka task 2 allows direct control without an action
        model; YAM tasks 1–2 start without error under ``--no-am`` but depend on
        an action model to complete in practice.
