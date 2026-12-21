@@ -66,7 +66,6 @@ BUDGET_SCOPE_NOTE = (
 )
 
 _BULKY_RESULT_KEYS = frozenset({"images", "image"})
-_HEADER_PREFIX = "FULL_FEEDBACK\n"
 _HISTORY_SECTION = "Prior cells and their complete ACT receipts, in execution order:\n"
 _CURRENT_SECTION = "CURRENT_CONTEXT (latest state, limits and budget):\n"
 
@@ -75,7 +74,9 @@ def _strip_bulky_fields(value: Any) -> Any:
     return sanitize_json_value(value, strip_keys=_BULKY_RESULT_KEYS)
 
 
-def _project_call_result(call: Mapping[str, Any]) -> dict[str, Any]:
+def _project_call_result(
+    call: Mapping[str, Any], *, include_state: bool = False
+) -> dict[str, Any]:
     """Project one raw ``robo.*`` call record into a structured ACT receipt."""
     act: dict[str, Any] = {"primitive": call.get("tool")}
     arguments = call.get("arguments")
@@ -87,7 +88,11 @@ def _project_call_result(call: Mapping[str, Any]) -> dict[str, Any]:
 
     if "result" in call:
         raw = call["result"]
-        if isinstance(raw, Mapping) and set(raw) == {"result", "state"}:
+        if (
+            not include_state
+            and isinstance(raw, Mapping)
+            and set(raw) == {"result", "state"}
+        ):
             projected_result = _strip_bulky_fields(raw["result"])
         else:
             projected_result = _strip_bulky_fields(raw)
@@ -111,6 +116,7 @@ def _format_cell_event(
     record: CellRecord,
     *,
     act_range: tuple[int, int],
+    include_state: bool = False,
 ) -> dict[str, Any]:
     start, end = act_range
     cell_payload: dict[str, Any] = {
@@ -131,7 +137,10 @@ def _format_cell_event(
         cell_payload["assistant_note"] = record.assistant_note
     return {
         "cell": cell_payload,
-        "act_feedback": [_project_call_result(call) for call in record.calls],
+        "act_feedback": [
+            _project_call_result(call, include_state=include_state)
+            for call in record.calls
+        ],
     }
 
 
@@ -139,6 +148,9 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
     """Prompt-only strategy rebuilding deterministic JSONL history each turn."""
 
     name: str = "reconstructed_history"
+    _format_prompt = RECONSTRUCTED_HISTORY_FORMAT_PROMPT
+    _header_prefix = "FULL_FEEDBACK\n"
+    _history_section = _HISTORY_SECTION
     defaults: StrategyDefaults = StrategyDefaults(
         max_turns=DEFAULT_MAX_CELLS,
         code_timeout_s=DEFAULT_STATELESS_CODE_TIMEOUT_S,
@@ -148,18 +160,15 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
     )
 
     def adapt_system_prompt(self, system_prompt: str) -> str:
-        """Inject the reconstructed-history wire-format prompt idempotently."""
-        if (
-            not system_prompt.strip()
-            or RECONSTRUCTED_HISTORY_FORMAT_PROMPT in system_prompt
-        ):
+        """Inject the history format prompt idempotently."""
+        if not system_prompt.strip() or self._format_prompt in system_prompt:
             return system_prompt
         match = PROTECTED_SECTION_RE.search(system_prompt)
         if match is not None:
             head = system_prompt[: match.start()].rstrip()
             tail = system_prompt[match.start() :]
-            return f"{head}\n\n{RECONSTRUCTED_HISTORY_FORMAT_PROMPT}\n\n{tail}"
-        return f"{system_prompt.rstrip()}\n\n{RECONSTRUCTED_HISTORY_FORMAT_PROMPT}\n"
+            return f"{head}\n\n{self._format_prompt}\n\n{tail}"
+        return f"{system_prompt.rstrip()}\n\n{self._format_prompt}\n"
 
     def _render_timeline_lines(self, ctx: TurnContext) -> list[str]:
         offset = 0
@@ -184,11 +193,10 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
                 )
         return lines
 
-    def _render_parts(
+    def _render_sections(
         self,
         ctx: TurnContext,
     ) -> tuple[str, str, tuple[Any, ...]]:
-        lines = self._render_timeline_lines(ctx)
         limits_dict: dict[str, Any] = {
             "max_cells": ctx.limits.max_turns,
             "timeout_s": ctx.limits.code_timeout_s,
@@ -240,13 +248,15 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
             if ctx.extra_instruction and ctx.extra_instruction.strip()
             else ""
         )
-        static_header = _HEADER_PREFIX + task_section + _HISTORY_SECTION
-        body = "".join(f"{line}\n" for line in lines)
-        return static_header + body, current_blob + instruction_suffix, valid_images
+        static_header = self._header_prefix + task_section + self._history_section
+        return static_header, current_blob + instruction_suffix, valid_images
 
     def build_request(self, ctx: TurnContext) -> Request:
         """Build a prompt-only Request with cache-split text and valid images."""
-        static_prefix, dynamic_suffix, valid_images = self._render_parts(ctx)
+        header, dynamic_suffix, valid_images = self._render_sections(ctx)
+        static_prefix = header + "".join(
+            f"{line}\n" for line in self._render_timeline_lines(ctx)
+        )
         parts: list[Part] = [TextPart(text=static_prefix, cache_boundary=True)]
         if dynamic_suffix:
             parts.append(TextPart(text=dynamic_suffix, cache_boundary=False))

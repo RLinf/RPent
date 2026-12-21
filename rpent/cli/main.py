@@ -185,10 +185,11 @@ def _build_argparser() -> argparse.ArgumentParser:
         choices=BUILTIN_CONTEXT_STRATEGIES,
         default="default",
         help="Context construction strategy: 'default' (planner-managed "
-        "conversation history) or 'reconstructed_history' (one Python cell per "
-        "turn with structured history rebuilt each turn; defaults: "
+        "conversation history), 'reconstructed_history' (full structured history) "
+        "or 'adaptive_history' (state changes and recent cells). Both stateless "
+        "strategies use one Python cell per turn with api or codex. Defaults: "
         "max_turns=120, code_timeout_s=600s, code_max_calls=32, "
-        "reasoning_effort=high, codex_sandbox=read-only).",
+        "reasoning_effort=high, codex_sandbox=read-only.",
     )
     ap.add_argument(
         "--policy-mode",
@@ -207,14 +208,14 @@ def _build_argparser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Wall-clock limit in seconds for each Python cell in code policy "
-        "mode (default: 120; 600 with --context-strategy reconstructed_history).",
+        "mode (default: 120; 600 with stateless strategies).",
     )
     ap.add_argument(
         "--code-max-calls",
         type=int,
         default=None,
         help="Maximum robot tool calls per Python cell in code policy mode "
-        "(default: 100; 32 with --context-strategy reconstructed_history).",
+        "(default: 100; 32 with stateless strategies).",
     )
     ap.add_argument(
         "--model",
@@ -239,7 +240,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="RPent tool-call budget for the whole task; follow-up input does not "
-        "reset it (default: 100; 120 with --context-strategy reconstructed_history).",
+        "reset it (default: 100; 120 with stateless strategies).",
     )
     ap.add_argument("--max-tokens", type=int, default=8192)
     ap.add_argument(
@@ -247,8 +248,8 @@ def _build_argparser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Context window override in tokens (api, or codex with "
-        "--context-strategy reconstructed_history). Use when the model registry "
-        "is missing or inaccurate for your endpoint. With reconstructed_history, "
+        "a stateless strategy). Use when the model registry "
+        "is missing or inaccurate for your endpoint. With stateless strategies, "
         "history budget is estimated via UTF-8 bytes // 3 + 1200 tokens/image; "
         "api uses the model's context length when known (falling back to 300000) "
         "and codex defaults to 300000.",
@@ -260,7 +261,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="Planner reasoning effort; supported levels depend on the backend and model. "
         "Gemini CLI supports up to high. For Gemini CLI and OpenCode, none keeps the CLI configuration. Higher effort may improve "
         "task success rate but increases runtime. Defaults to high for api, "
-        "high for --context-strategy reconstructed_history (api, codex), "
+        "high for stateless strategies (api, codex), "
         "and none for other CLI/SDK planners.",
     )
     ap.add_argument(
@@ -268,7 +269,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         action="store_true",
         help="Omit images from API planner requests. With --policy-mode code, "
         "omit tool images from Python cell replies for every supported planner. "
-        "With --context-strategy reconstructed_history, also skip attaching "
+        "With stateless strategies, also skip attaching "
         "per-turn observation images. Use for text-only models. The API "
         "planner's read_image then returns the image name with a notice.",
     )
@@ -279,8 +280,8 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="Wall-clock cap in seconds for online planner runs. "
         "Default terminal interactive API/Claude sessions are exempt. "
         "Defaults to CODEX_TIMEOUT_S (codex only), GEMINI_CLI_TIMEOUT_S "
-        "(gemini_cli only), CELL_TIMEOUT_S, or 1200. With --context-strategy "
-        "reconstructed_history, per-turn timeouts default to 180s for api and "
+        "(gemini_cli only), CELL_TIMEOUT_S, or 1200. With stateless strategies, "
+        "per-turn timeouts default to 180s for api and "
         "300s for codex (overridable via RPENT_TURN_TIMEOUT_S).",
     )
     ap.add_argument(
@@ -288,7 +289,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         choices=CODEX_SANDBOX_CHOICES,
         default=None,
         help="Shell sandbox for the Codex planner (default: full-access; "
-        "read-only with --context-strategy reconstructed_history). Ignored by "
+        "read-only with stateless strategies). Ignored by "
         "other planners.",
     )
     ap.add_argument(

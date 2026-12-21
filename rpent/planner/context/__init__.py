@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from rpent.planner.context.adapters import request_to_pydantic_ai
+from rpent.planner.context.adaptive_history import AdaptiveHistoryStrategy
 from rpent.planner.context.reconstructed_history import (
     BUDGET_SCOPE_NOTE,
     ReconstructedHistoryStrategy,
@@ -66,6 +67,7 @@ __all__ = [
     "DEFAULT_STATELESS_CODE_TIMEOUT_S",
     "IMAGE_TOKEN_ESTIMATE",
     "PYTHON_TOOL_NAME",
+    "AdaptiveHistoryStrategy",
     "BaseContextStrategy",
     "CellRecord",
     "ContextError",

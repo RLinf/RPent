@@ -208,7 +208,7 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         if planner != "api" and not (planner == "codex" and strategy is not None):
             raise ValueError(
                 "--context-window is only supported for the 'api' planner or for "
-                "'codex' with --context-strategy reconstructed_history; "
+                "'codex' with --context-strategy reconstructed_history or adaptive_history; "
                 f"{planner} uses its own context configuration instead"
             )
     if policy_mode == "code" and getattr(args, "explore", False):

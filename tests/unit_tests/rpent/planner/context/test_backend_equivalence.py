@@ -32,7 +32,7 @@ from pydantic_ai.messages import ToolCallPart as PydanticToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
+from rpent.planner.context import load_strategy
 from rpent.planner.stateless.model_backends.api import ApiBackend
 from rpent.planner.stateless.model_backends.codex import CodexTextBackend
 from rpent.planner.stateless.planner import StatelessPlanner
@@ -223,8 +223,9 @@ def _install_scripted_codex(
     monkeypatch.setitem(sys.modules, "openai_codex.generated.v2_all", fake_v2)
 
 
-def test_reconstructed_history_equivalence_across_api_and_codex(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("strategy", ["reconstructed_history", "adaptive_history"])
+def test_history_equivalence_across_api_and_codex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strategy: str
 ) -> None:
     init_output_dir(tmp_path)
     monkeypatch.setattr(
@@ -260,7 +261,7 @@ def test_reconstructed_history_equivalence_across_api_and_codex(
                 model=_make_scripted_api_model(cells, api_prompts),
                 reasoning_effort="none",
             ),
-            strategy=ReconstructedHistoryStrategy(),
+            strategy=load_strategy(strategy),
         )
         api_res = api_driver.solve(
             system_prompt="System.",
@@ -277,9 +278,7 @@ def test_reconstructed_history_equivalence_across_api_and_codex(
     codex_backend = CodexTextBackend(cwd=tmp_path / "codex_cwd")
     _install_scripted_codex(monkeypatch, cells, codex_backend, codex_prompts)
     try:
-        codex_driver = StatelessPlanner(
-            codex_backend, strategy=ReconstructedHistoryStrategy()
-        )
+        codex_driver = StatelessPlanner(codex_backend, strategy=load_strategy(strategy))
         codex_res = codex_driver.solve(
             system_prompt="System.",
             user_message="Add 2 and finish.",
