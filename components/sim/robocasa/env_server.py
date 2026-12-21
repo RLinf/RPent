@@ -19,6 +19,7 @@ import inspect
 import os
 import re
 import sys
+from typing import Any, Literal
 
 import numpy as np
 
@@ -132,6 +133,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         super()._register_rpc()
         self._rpc["env.check_success"] = self.check_success
         self._rpc["env.get_arm_control_state"] = self.get_arm_control_state
+        self._rpc["env.get_motion_state"] = self.get_motion_state
         self._rpc["env.get_camera_transform"] = self.get_camera_transform
         self._rpc["env.grasp_contact"] = self.grasp_contact
         self._rpc["env.reassemble_env_action"] = self.reassemble_env_action
@@ -142,6 +144,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             [
                 "env.check_success",
                 "env.get_arm_control_state",
+                "env.get_motion_state",
                 "env.get_camera_transform",
                 "env.grasp_contact",
                 "env.get_success_criteria_text",
@@ -196,20 +199,23 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             )
         }
 
-    def _read_arm_pose(self) -> dict:
-        """Measure the TCP after the last integration without changing the live sim."""
+    def _motion_data(self) -> Any:
+        """Evaluate all requested transforms at the last integrated joint state."""
         import mujoco
 
         sim = self.env.sim
-        robot = self.env.robots[0]
-        arm = robot.composite_controller.part_controllers["right"]
-        site = robot.eef_site_id["right"]
         # The live site transforms can still reflect the last pre-integration qpos.
         model = sim.model._model
         data = mujoco.MjData(model)
         data.qpos[:] = sim.data.qpos
         data.qvel[:] = sim.data.qvel
         mujoco.mj_forward(model, data)
+        return data
+
+    def _read_arm_pose(self, data: Any) -> dict:
+        robot = self.env.robots[0]
+        arm = robot.composite_controller.part_controllers["right"]
+        site = robot.eef_site_id["right"]
         origin = arm.origin_ori if arm.input_ref_frame == "base" else np.eye(3)
         return {
             "tcp_pos": data.site_xpos[site].tolist(),
@@ -217,8 +223,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             "origin_ori": origin.tolist(),
         }
 
-    def get_arm_control_state(self) -> dict:
-        """Return the initial TCP pose and native per-axis delta scales."""
+    def _motion_controllers(self) -> dict:
         controller = self.env.robots[0].composite_controller
         layout = controller._action_split_indexes
         expected_layout = {
@@ -236,7 +241,10 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 f"Expected PandaOmron 12-channel layout, got {controller.name} "
                 f"with {self.env.action_dim} channels and {layout}"
             )
-        arm = controller.part_controllers["right"]
+        return controller.part_controllers
+
+    @staticmethod
+    def _arm_scale(arm: Any) -> list[float]:
         if arm.name != "OSC_POSE":
             raise ValueError(f"Expected OSC_POSE for the right arm, got {arm.name}")
         if (
@@ -261,7 +269,176 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 f"Expected normalized OSC inputs and symmetric outputs, got "
                 f"{arm.input_min} to {arm.input_max} and {arm.output_min} to {scale}"
             )
-        return {"pose": self._read_arm_pose(), "output_max": scale.tolist()}
+        return scale.tolist()
+
+    def get_arm_control_state(self) -> dict:
+        """Return the initial TCP pose and native per-axis delta scales."""
+        scale = self._arm_scale(self._motion_controllers()["right"])
+        return {"pose": self._read_arm_pose(self._motion_data()), "output_max": scale}
+
+    def _torso_limits(self, controller: Any) -> list[float]:
+        import mujoco
+
+        prefix = self.env.robots[0].robot_model.base.naming_prefix
+        joint = self.env.sim.model._model.joint(prefix + "joint_torso_height")
+        if joint.type[0] != mujoco.mjtJoint.mjJNT_SLIDE or not joint.limited[0]:
+            raise ValueError(f"Expected a limited torso slide, got {joint.name}")
+        lo, hi = joint.range
+        if controller.position_limits is not None:
+            lower, upper = np.asarray(controller.position_limits).reshape(2)
+            lo, hi = max(lo, lower), min(hi, upper)
+        if not np.isfinite([lo, hi]).all() or lo >= hi:
+            raise ValueError(f"Expected overlapping torso limits, got [{lo}, {hi}]")
+        return [float(lo), float(hi)]
+
+    def _torso_state(self, data: Any) -> dict:
+        robot = self.env.robots[0].robot_model
+        mount = data.body(robot.naming_prefix + "link0")
+        joint = data.joint(robot.base.naming_prefix + "joint_torso_height")
+        return {
+            "position_m": float(joint.qpos[0]),
+            "mount_pos": mount.xpos.tolist(),
+            "mount_ori": mount.xmat.reshape(3, 3).tolist(),
+            "pose": self._read_arm_pose(data),
+        }
+
+    def _base_state(self, data: Any) -> dict:
+        prefix = self.env.robots[0].robot_model.base.naming_prefix
+        forward, side, yaw = (
+            data.joint(prefix + "joint_mobile_" + name)
+            for name in ("forward", "side", "yaw")
+        )
+        rotation = data.body(prefix + "base").xmat.reshape(3, 3)
+        # The center site travels in an arc even when the yaw pivot stays put.
+        return {
+            "xyyaw": [
+                *yaw.xanchor[:2].tolist(),
+                float(np.arctan2(rotation[1, 0], rotation[0, 0])),
+            ],
+            "qvel": [float(j.qvel[0]) for j in (forward, side, yaw)],
+        }
+
+    def _base_parameters(self, data: Any, controller: Any) -> dict:
+        """Qualify the Omron drive and measure its two world slide directions."""
+        import mujoco
+
+        robot = self.env.robots[0].robot_model
+        model = self.env.sim.model._model
+        if (
+            type(controller).__name__ != "LegacyMobileBaseJointVelocityController"
+            or controller.impedance_mode != "fixed"
+            or not np.allclose(controller.input_min, -1)
+            or not np.allclose(controller.input_max, 1)
+            or not np.isfinite(controller.control_freq)
+            or controller.control_freq <= 0
+        ):
+            raise ValueError(
+                f"Expected a fixed normalized Omron velocity controller, got {controller!r}"
+            )
+        names = [
+            robot.base.naming_prefix + "joint_mobile_" + axis
+            for axis in ("forward", "side", "yaw")
+        ]
+        joints = [model.joint(name).id for name in names]
+        axes = data.xaxis[joints]
+        slide = mujoco.mjtJoint.mjJNT_SLIDE
+        if (
+            controller.joint_names != names
+            or not np.array_equal(
+                model.jnt_type[joints], [slide, slide, mujoco.mjtJoint.mjJNT_HINGE]
+            )
+            or not np.allclose(model.jnt_axis[joints], np.eye(3))
+            or not np.allclose(axes @ axes.T, np.eye(3))
+            or not np.allclose(axes[2], [0, 0, 1])
+        ):
+            raise ValueError(
+                f"Expected Omron forward, side and yaw axes, got {controller.joint_names} with {axes}"
+            )
+        actuators = [model.actuator(name).id for name in robot.base_actuators]
+        dofs = model.jnt_dofadr[joints]
+        gain = model.actuator_gainprm[actuators, 0]
+        bias = model.actuator_biasprm[actuators]
+        bounds = model.actuator_ctrlrange[actuators]
+        damping = model.dof_damping[dofs]
+        friction = model.dof_frictionloss[dofs]
+        if (
+            not np.array_equal(model.actuator_trnid[actuators, 0], joints)
+            or not np.all(
+                model.actuator_trntype[actuators] == mujoco.mjtTrn.mjTRN_JOINT
+            )
+            or not np.allclose(model.actuator_gear[actuators], [1, 0, 0, 0, 0, 0])
+            or not np.isfinite([gain, damping, friction, *bounds.T]).all()
+            or np.any(gain <= 0)
+            or np.any(damping < 0)
+            or np.any(friction < 0)
+            or not np.allclose(bias[:, 2], -gain)
+            or not np.allclose(np.delete(bias, 2, axis=1), 0)
+            or np.any(bounds[:, 0] >= bounds[:, 1])
+        ):
+            raise ValueError(
+                f"Expected one velocity drive per mobile joint, got {robot.base_actuators}"
+            )
+        initial = controller.init_ori
+        return {
+            "slide_axes": axes[:2, :2].tolist(),
+            "init_yaw": float(np.arctan2(initial[1, 0], initial[0, 0])),
+            "control_freq": float(controller.control_freq),
+            "gain": gain.tolist(),
+            "damping": damping.tolist(),
+            "frictionloss": friction.tolist(),
+            "ctrlrange": bounds.tolist(),
+        }
+
+    def get_motion_state(self, part: Literal["base", "torso", "snapshot"]) -> dict:
+        """Read robot kinematics and the requested part's control parameters."""
+        from scipy.spatial.transform import Rotation
+
+        parts = self._motion_controllers()
+        data = self._motion_data()
+        if part == "base":
+            return {
+                "state": self._base_state(data),
+                **self._base_parameters(data, parts["base"]),
+            }
+        if part not in ("torso", "snapshot"):
+            raise ValueError(f"Expected base, torso or snapshot, got {part!r}")
+        torso = parts["torso"]
+        limits = self._torso_limits(torso)
+        state = self._torso_state(data)
+        if part == "snapshot":
+            pose = state["pose"]
+            return {
+                "tcp_position_world_m": pose["tcp_pos"],
+                "tcp_quaternion_xyzw": Rotation.from_matrix(pose["tcp_ori"])
+                .as_quat()
+                .tolist(),
+                "torso_position_m": state["position_m"],
+                "torso_limits_m": limits,
+            }
+        if (torso.name, torso.input_type, torso.impedance_mode) != (
+            "JOINT_POSITION",
+            "delta",
+            "fixed",
+        ):
+            raise ValueError(
+                f"Expected fixed delta torso joint position control, got "
+                f"{torso.impedance_mode} {torso.input_type} {torso.name}"
+            )
+        inputs = [float(torso.input_min.item()), float(torso.input_max.item())]
+        outputs = [float(torso.output_min.item()), float(torso.output_max.item())]
+        if not np.isfinite([inputs, outputs]).all() or not (
+            inputs[0] < inputs[1] and outputs[0] < 0 < outputs[1]
+        ):
+            raise ValueError(
+                f"Expected bidirectional torso scaling, got {inputs} to {outputs}"
+            )
+        return {
+            "state": state,
+            "limits_m": limits,
+            "input_range": inputs,
+            "output_range": outputs,
+            "output_max": self._arm_scale(parts["right"]),
+        }
 
     def get_env_meta(self):
         return self._meta
@@ -292,6 +469,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         *,
         motion_feedback: bool = False,
         pose_feedback: bool = False,
+        mobile_feedback: Literal["base", "torso"] | None = None,
     ) -> tuple[dict, float, bool, dict]:
         """flat_action: np.ndarray[12] = [eef_pos(3), eef_rot(3), gripper(1),
         base_motion(4), control_mode(1)] in the PandaOmron composite layout."""
@@ -299,12 +477,24 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         assert a.shape[0] == self.env.action_dim, (
             f"action dim {a.shape[0]} != env.action_dim {self.env.action_dim}"
         )
+        if mobile_feedback not in (None, "base", "torso"):
+            raise ValueError(
+                f"Expected base or torso feedback, got {mobile_feedback!r}"
+            )
         obs, reward, done, info = self.env.step(a)
         if motion_feedback:
             # Kitchen updates task state after computing the reward.
             info = {**info, "task_success": self.check_success()}
-        if pose_feedback:
-            info = {**info, "arm_pose": self._read_arm_pose()}
+        if pose_feedback or mobile_feedback:
+            data = self._motion_data()
+            if pose_feedback:
+                info["arm_pose"] = self._read_arm_pose(data)
+            if mobile_feedback:
+                info["mobile_state"] = (
+                    self._base_state(data)
+                    if mobile_feedback == "base"
+                    else self._torso_state(data)
+                )
         return obs, reward, done, info
 
     def check_success(self):

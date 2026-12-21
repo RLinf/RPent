@@ -72,7 +72,14 @@ class _FakeRoboCasaEnv:
         self.arm_reads += 1
         return {"pose": self._arm_pose(), "output_max": self.output_max.tolist()}
 
-    def step(self, action: np.ndarray, *, motion_feedback=False, pose_feedback=False):
+    def step(
+        self,
+        action: np.ndarray,
+        *,
+        motion_feedback=False,
+        pose_feedback=False,
+        mobile_feedback=None,
+    ):
         arr = np.asarray(action, dtype=np.float64).copy()
         self.actions.append(arr)
         base_rot = Rotation.from_quat(self.base_quat).as_matrix()
@@ -211,6 +218,57 @@ def test_move_delta_rotates_about_world_axis_and_corrects_drift(tmp_path: Path):
     measured = Rotation.from_quat(result["target_quaternion_xyzw"])
     assert (measured * target.inv()).magnitude() < 1e-12
     assert (env.tcp_rotation * target.inv()).magnitude() < 1e-12
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_absolute_pose_matches_world_delta_on_last_step(tmp_path, sign):
+    absolute, relative = _FakeRoboCasaEnv(), _FakeRoboCasaEnv()
+    target = Rotation.from_rotvec([0.12, 0, 0]) * absolute.tcp_rotation
+    xyz = [0.03, 0, 0.8]
+    absolute.stop_after = 2
+    result = (
+        RoboCasaPrimitives(absolute, tmp_path, False)
+        .move_pose(
+            (sign * target.as_quat()).tolist(),
+            xyz=xyz,
+            tol=0.001,
+            ori_tol=0.001,
+            max_steps=2,
+        )
+        .data
+    )
+    RoboCasaPrimitives(relative, tmp_path, False).move_delta(
+        [0.03, 0, 0], rotation_vector_world=[0.12, 0, 0], tol=0.001, ori_tol=0.001
+    )
+    assert result["reached"] and result["episode_terminal"]
+    assert result["steps"] == 2 and absolute.arm_reads == 1
+    assert result["target_xyz"] == xyz
+    np.testing.assert_allclose(result["eef"], xyz, atol=1e-12)
+    np.testing.assert_allclose(absolute.actions, relative.actions, atol=1e-12)
+    final = Rotation.from_quat(result["final_quaternion_xyzw"])
+    assert (final * target.inv()).magnitude() < 1e-12
+
+
+def test_absolute_orientation_holds_initial_position_during_drift(tmp_path):
+    env = _FakeRoboCasaEnv(step0_rebound=np.array([0, 0, 0.01]))
+    prim = RoboCasaPrimitives(env, tmp_path, False)
+    prim._vla_desync = False
+    assert prim.move_pose(env.tcp_rotation.as_quat().tolist()).data["steps"] == 0
+    assert not prim._vla_desync
+    target = Rotation.from_euler("z", 0.06) * env.tcp_rotation
+    result = prim.move_pose(target.as_quat().tolist(), tol=0.001, max_steps=2).data
+    assert result["reached"] and result["steps"] == 2
+    assert result["target_xyz"] == [0, 0, 0.8]
+    assert env.actions[1][2] < 0
+
+
+@pytest.mark.parametrize("q", [[1], [0, 0, 0, 0], [0, 0, 0, 2], [0, 0, 0, np.nan]])
+def test_invalid_absolute_orientation_never_steps(tmp_path, q):
+    env = _FakeRoboCasaEnv()
+    prim = RoboCasaPrimitives(env, tmp_path, False)
+    with pytest.raises(ValueError, match="unit quaternion"):
+        prim.move_pose(q)
+    assert not env.actions and env.arm_reads == 0
 
 
 def test_move_delta_tracks_both_errors_and_limits_native_commands(tmp_path: Path):
@@ -481,9 +539,183 @@ def test_invalid_navigation_does_not_probe(tmp_path: Path, arguments: dict):
     assert not env.actions
 
 
-@pytest.mark.parametrize("motion", ["navigate_to", "move_delta"])
+class _MobileEnv(_FakeRoboCasaEnv):
+    """A moving arm mount and a base with a nonzero reset heading."""
+
+    def __init__(self):
+        super().__init__()
+        self.height = 0.1
+        self.mount = Rotation.from_euler("z", 0.7)
+        self.pivot = np.array([1.0, 2.0, np.pi / 2])
+        self.reads = []
+        self.brake_drift = 0.0
+        self.arm_drift = 0.0
+
+    def _torso(self):
+        return {
+            "position_m": self.height,
+            "mount_pos": [0.2, 0.1, self.height],
+            "mount_ori": self.mount.as_matrix().tolist(),
+            "pose": self._arm_pose(),
+        }
+
+    def _base(self):
+        return {"xyyaw": self.pivot.tolist(), "qvel": [0.0] * 3}
+
+    def get_motion_state(self, part):
+        self.reads.append(part)
+        if part == "torso":
+            return {
+                "state": self._torso(),
+                "limits_m": [0.0, 0.3],
+                "input_range": [-1, 1],
+                "output_range": [-0.02, 0.04],
+                "output_max": self.output_max.tolist(),
+            }
+        assert part == "base"
+        return {
+            "state": self._base(),
+            "slide_axes": [[0.0, 1.0], [-1.0, 0.0]],
+            "init_yaw": np.pi / 2,
+            "control_freq": 20,
+            "gain": [1000, 1000, 1500],
+            "damping": [0.0] * 3,
+            "frictionloss": [250.0] * 3,
+            "ctrlrange": [[-1, 1], [-1, 1], [-1.5, 1.5]],
+        }
+
+    def step(self, action, *, motion_feedback, pose_feedback, mobile_feedback):
+        assert motion_feedback and not pose_feedback and not self.motion_stopped
+        self.actions.append(action.copy())
+        if mobile_feedback == "torso":
+            dz = (action[10] + 1) * 0.03 - 0.02
+            self.height += dz
+            self.eef_pos[2] += dz
+            self.eef_pos += self.arm_frame.apply(action[:3] * self.output_max[:3])
+            if len(self.actions) == 1:
+                self.eef_pos[0] += self.arm_drift
+            state = self._torso()
+        else:
+            assert mobile_feedback == "base"
+            if np.allclose(action[7:10], 0):
+                self.pivot[0] += self.brake_drift
+            else:
+                self.pivot[1] += 0.01 * np.sign(action[7])
+                yaw = self.pivot[2] + 0.025 * np.sign(action[9])
+                self.pivot[2] = (yaw + np.pi) % (2 * np.pi) - np.pi
+            state = self._base()
+        return {}, 0.0, self.motion_stopped, {"mobile_state": state}
+
+
+@pytest.mark.parametrize("target", [{"position_m": 0.12}, {"delta_m": 0.02}])
+def test_torso_moves_with_mount_and_inverts_asymmetric_range(tmp_path, target):
+    env = _MobileEnv()
+    prim = RoboCasaPrimitives(env, tmp_path, False)
+    result = prim.move_torso(**target, max_steps=2).data
+    assert result["reached"] and result["steps"] == 2
+    assert env.reads == ["torso"]
+    assert result["position_m"] == pytest.approx(0.12)
+    assert result["displacement_m"] == pytest.approx(0.02)
+    assert result["arm_mount_hold"]["reached"]
+    # A zero input is a +1 cm delta for this asymmetric controller.
+    for action in env.actions:
+        np.testing.assert_allclose(action[:11], 0, atol=1e-12)
+        assert action[11] == -1
+    assert prim.move_torso(position_m=0.12).data["steps"] == 0
+    assert prim.move_torso(delta_m=-0.01).data["reached"]
+    assert env.actions[-1][10] == pytest.approx(-2 / 3)
+
+
+@pytest.mark.parametrize("budget", [1, 2])
+def test_torso_requires_mount_hold_even_after_joint_reaches(tmp_path, budget):
+    env = _MobileEnv()
+    env.arm_drift = 0.015
+    result = (
+        RoboCasaPrimitives(env, tmp_path, False)
+        .move_torso(delta_m=0.01, max_steps=budget)
+        .data
+    )
+    assert result["position_error_m"] < 1e-12
+    assert result["reached"] is result["arm_mount_hold"]["reached"] is (budget == 2)
+    if budget == 2:
+        assert env.actions[1][10] == pytest.approx(-1 / 3)
+        assert env.actions[1][1] > 0
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {},
+        {"position_m": 0, "delta_m": 0},
+        {"position_m": 0.31},
+        {"delta_m": -0.11},
+        {"delta_m": np.nan},
+    ],
+)
+def test_torso_rejects_invalid_goal_without_moving(tmp_path, target):
+    env = _MobileEnv()
+    result = RoboCasaPrimitives(env, tmp_path, False).move_torso(**target)
+    assert "error" in result.data and not env.actions
+
+
+@pytest.mark.parametrize("drift", [0.0, 0.01])
+def test_relative_base_remeasures_after_braking(tmp_path, drift):
+    env = _MobileEnv()
+    env.brake_drift = drift
+    result = (
+        RoboCasaPrimitives(env, tmp_path, False).move_base_relative([0.02, 0, 0]).data
+    )
+    assert env.reads == ["base"]
+    assert result["steps"] == len(env.actions) == 3
+    assert result["ok"] is (drift == 0)
+    assert result["position_error_m"] == pytest.approx(drift)
+    np.testing.assert_allclose(result["goal_world_xyyaw"], [1, 2.02, np.pi / 2])
+    assert env.actions[0][7] == pytest.approx(0.25 + 0.041)
+    np.testing.assert_array_equal(env.actions[-1][7:10], 0)
+    for action in env.actions:
+        np.testing.assert_array_equal(action[:7], 0)
+        assert action[10] == 0 and action[11] == 1
+
+
+def test_relative_base_preserves_requested_turn_across_pi(tmp_path):
+    env = _MobileEnv()
+    env.pivot[2] = np.pi - 0.01
+    prim = RoboCasaPrimitives(env, tmp_path, False)
+    result = prim.move_base_relative([0, 0, 0.05], steps=3).data
+    assert result["reached"] and result["final_world_xyyaw"][2] < 0
+    assert abs(result["yaw_error_rad"]) < 1e-12
+    assert env.actions[0][9] > 0 and env.actions[-1][9] == 0
+    result = prim.move_base_relative([0, 0, 2 * np.pi], steps=2).data
+    assert result["move_status"] == "not_reached"
+    assert env.actions[-2][9] == pytest.approx((0.6 + 250 / 1500) / 1.5)
+
+
+def test_relative_base_distinguishes_reset_and_start_heading(tmp_path):
+    env = _MobileEnv()
+    env.pivot[2] = np.pi
+    prim = RoboCasaPrimitives(env, tmp_path, False)
+    result = prim.move_base_relative([0.1, 0, 0], steps=2).data
+    np.testing.assert_allclose(result["goal_world_xyyaw"], [0.9, 2, np.pi])
+    np.testing.assert_allclose(env.actions[0][7:10], [0.4, 0, 0], atol=1e-12)
+    assert not result["reached"]
+    assert prim.move_base_relative([0, 0.1, 0], steps=1).data["steps"] == 1
+    np.testing.assert_array_equal(env.actions[-1][7:10], 0)
+    env.stop_after = len(env.actions)
+    assert prim.move_base_relative([0.1, 0, 0]).data["steps"] == 0
+    assert prim.move_torso(delta_m=0.1).data["steps"] == 0
+    assert len(env.actions) == 3
+
+
+@pytest.mark.parametrize(
+    "motion",
+    ["navigate_to", "move_delta", "move_pose", "move_torso", "move_base_relative"],
+)
 def test_motion_cancellation_stops_before_next_step(tmp_path: Path, motion: str):
-    env = _FakeRoboCasaEnv()
+    env = (
+        _MobileEnv()
+        if motion in {"move_torso", "move_base_relative"}
+        else _FakeRoboCasaEnv()
+    )
 
     def cancel_after_one_step():
         if env.actions:
@@ -495,6 +727,12 @@ def test_motion_cancellation_stops_before_next_step(tmp_path: Path, motion: str)
     with pytest.raises(InterruptedError):
         if motion == "move_delta":
             prim.move_delta(rotation_vector_world=[0.2, 0, 0])
+        elif motion == "move_pose":
+            prim.move_pose([0, 0, 0, 1])
+        elif motion == "move_torso":
+            prim.move_torso(delta_m=0.05)
+        elif motion == "move_base_relative":
+            prim.move_base_relative([0.1, 0, 0])
         else:
             prim.navigate_to([1, 0])
     assert len(env.actions) == 1

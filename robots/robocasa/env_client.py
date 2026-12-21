@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
@@ -68,12 +68,19 @@ class RoboCasaEnvClient(BaseEnvClient):
             "env.get_arm_control_state", timeout_s=self._TIMEOUT_S["default"]
         )
 
+    def get_motion_state(self, part: Literal["base", "torso", "snapshot"]) -> dict:
+        """Read the robot snapshot or initialize a mobile control loop."""
+        return self._client.call(
+            "env.get_motion_state", args=(part,), timeout_s=self._TIMEOUT_S["default"]
+        )
+
     def step(
         self,
         flat_action: np.ndarray,
         *,
         motion_feedback: bool = False,
         pose_feedback: bool = False,
+        mobile_feedback: Literal["base", "torso"] | None = None,
     ) -> tuple[dict, float, bool, dict]:
         """Advance the simulator with optional task success and TCP feedback."""
         self._step_success = None
@@ -82,6 +89,8 @@ class RoboCasaEnvClient(BaseEnvClient):
             kwargs["motion_feedback"] = True
         if pose_feedback:
             kwargs["pose_feedback"] = True
+        if mobile_feedback is not None:
+            kwargs["mobile_feedback"] = mobile_feedback
         result = self._client.call(
             "env.step",
             args=(flat_action,),

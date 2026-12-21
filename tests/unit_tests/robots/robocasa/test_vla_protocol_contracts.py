@@ -99,6 +99,9 @@ def test_prompt_requires_live_task_language_and_fresh_geometry(tmp_path: Path) -
     assert "never shorten/paraphrase" in rendered
     assert "only after two consecutive zero-contact" in rendered
     assert "rldx_skill" in rendered
+    assert all(
+        name in rendered for name in ("move_pose", "move_torso", "move_base_relative")
+    )
     assert "previous episode" in rendered
     assert "{{" not in rendered
 
@@ -569,6 +572,98 @@ def _install_arm_backend(env, monkeypatch):
     return arm
 
 
+def _install_mobile_backend(env, monkeypatch):
+    """Supply Omron joint and actuator data at the simulator boundary."""
+    _install_arm_backend(env, monkeypatch)
+    mj = sys.modules["mujoco"]
+    mj.mjtJoint = SimpleNamespace(mjJNT_SLIDE=2, mjJNT_HINGE=3)
+    mj.mjtTrn = SimpleNamespace(mjTRN_JOINT=0)
+    robot = env.robots[0]
+    names = ["joint_mobile_forward", "joint_mobile_side", "joint_mobile_yaw"]
+    robot.robot_model = SimpleNamespace(
+        naming_prefix="robot0_",
+        base=SimpleNamespace(naming_prefix=""),
+        base_actuators=names,
+    )
+
+    class LegacyMobileBaseJointVelocityController:
+        impedance_mode = "fixed"
+        input_min, input_max = -1, 1
+        control_freq = 20
+        init_ori = np.eye(3)
+        joint_names = names
+
+    parts = robot.composite_controller.part_controllers
+    parts["base"] = LegacyMobileBaseJointVelocityController()
+    parts["torso"] = SimpleNamespace(
+        name="JOINT_POSITION",
+        input_type="delta",
+        impedance_mode="fixed",
+        position_limits=np.array([[0.02], [0.36]]),
+        input_min=np.array([-1]),
+        input_max=np.array([1]),
+        output_min=np.array([-0.05]),
+        output_max=np.array([0.05]),
+    )
+    joints = {name: SimpleNamespace(id=i) for i, name in enumerate(names)}
+    joints["joint_torso_height"] = SimpleNamespace(
+        name="joint_torso_height", type=[2], limited=[True], range=[0.0, 0.34]
+    )
+    bias = np.zeros((3, 10))
+    bias[:, 2] = -1000
+    env.sim.model._model = SimpleNamespace(
+        joint=joints.__getitem__,
+        actuator=joints.__getitem__,
+        jnt_axis=np.eye(3),
+        jnt_type=np.array([2, 2, 3]),
+        jnt_dofadr=np.arange(3),
+        dof_damping=np.zeros(3),
+        dof_frictionloss=np.full(3, 250.0),
+        actuator_trnid=np.arange(3)[:, None],
+        actuator_trntype=np.zeros(3),
+        actuator_biasprm=bias,
+        actuator_gainprm=-bias[:, 2:3],
+        actuator_gear=np.tile([1, 0, 0, 0, 0, 0], (3, 1)),
+        actuator_ctrlrange=np.tile([-1.0, 1.0], (3, 1)),
+    )
+    arm_forward = mj.mj_forward
+
+    def forward(model, data):
+        arm_forward(model, data)
+        data.xaxis = np.eye(3)
+        height = 0.1 + 0.005 * data.qpos[0]
+        data.body = {
+            "base": SimpleNamespace(xmat=np.eye(3)),
+            "robot0_link0": SimpleNamespace(
+                xpos=np.array([0, 0, height]), xmat=np.eye(3)
+            ),
+        }.__getitem__
+        measured = {name: SimpleNamespace(qvel=[0.0]) for name in names}
+        measured["joint_mobile_yaw"].xanchor = np.array([data.qpos[0] * 0.01, 0, 0])
+        measured["joint_torso_height"] = SimpleNamespace(qpos=[height])
+        data.joint = measured.__getitem__
+
+    mj.mj_forward = forward
+    return parts
+
+
+def test_mobile_state_limits_and_drive_validation_precede_execution(
+    facade, monkeypatch
+):
+    parts = _install_mobile_backend(facade.env, monkeypatch)
+    original = facade.env.sim.data.qpos.copy()
+    assert facade.get_motion_state("torso")["limits_m"] == [0.02, 0.34]
+    assert facade.get_motion_state("base")["state"]["xyyaw"] == [0, 0, 0]
+    parts["torso"].input_type = "absolute"
+    with pytest.raises(ValueError, match="fixed delta torso"):
+        facade.get_motion_state("torso")
+    facade.env.sim.model._model.actuator_gear[0, 0] = -1
+    with pytest.raises(ValueError, match="velocity drive"):
+        facade.get_motion_state("base")
+    np.testing.assert_array_equal(facade.env.sim.data.qpos, original)
+    assert not facade.env.executed
+
+
 def test_arm_state_requires_qualified_osc_scaling_and_layout(facade, monkeypatch):
     arm = _install_arm_backend(facade.env, monkeypatch)
     arm.output_max[4] = 0.0
@@ -612,13 +707,18 @@ def test_pose_motion_reads_fresh_frame_and_last_step_over_http(
         ("move_base", {"forward": 0.4, "steps": 15}),
         ("rotate_pitch", {"n": 12}),
         ("move_delta", {"rotation_vector_world": [0.2, 0, 0]}),
+        (
+            "move_pose",
+            {"quaternion_xyzw": Rotation.from_euler("x", 0.2).as_quat().tolist()},
+        ),
+        ("move_torso", {"delta_m": 0.04}),
+        ("move_base_relative", {"relative_delta": [0.1, 0, 0]}),
     ],
 )
 def test_manual_motion_separates_episode_end_from_task_success(
     facade, make_server_and_client, tmp_path, monkeypatch, signal, tool_name, arguments
 ):
-    if tool_name == "move_delta":
-        _install_arm_backend(facade.env, monkeypatch)
+    _install_mobile_backend(facade.env, monkeypatch)
     native_step = facade.env.step
 
     def step(action):
@@ -655,10 +755,24 @@ def test_manual_motion_separates_episode_end_from_task_success(
         result = observation["log"]["result"]
         assert result["episode_terminal"]
         actions = state.action_records()
-        if tool_name == "move_delta":
+        snapshot = observation["state"]
+        assert snapshot["torso_position_m"] == pytest.approx(0.11)
+        assert snapshot["torso_limits_m"] == [0.02, 0.34]
+        assert snapshot["tcp_position_world_m"] == [0, 0, 0.8]
+        np.testing.assert_allclose(
+            snapshot["tcp_quaternion_xyzw"], Rotation.from_euler("x", 0.08).as_quat()
+        )
+        if tool_name in {"move_delta", "move_pose"}:
             assert not result["reached"] and result["move_status"] == "episode_ended"
             assert result["orientation_error_rad"] == pytest.approx(0.12)
             assert all("arm_pose" in a.result.data["info"] for a in actions)
+        elif tool_name in {"move_torso", "move_base_relative"}:
+            assert not result["reached"] and result["move_status"] == "episode_ended"
+            assert all("mobile_state" in a.result.data["info"] for a in actions)
+            if tool_name == "move_torso":
+                assert result["position_error_m"] == pytest.approx(0.03)
+            else:
+                assert result["position_error_m"] == pytest.approx(0.08)
         else:
             assert not result["completed"]
             assert all("arm_pose" not in a.result.data["info"] for a in actions)
@@ -678,7 +792,7 @@ def test_manual_motion_separates_episode_end_from_task_success(
         client.reset()
         assert not client.motion_stopped
         _, _, _, info = client.step(np.zeros(12))
-        assert "task_success" not in info and "arm_pose" not in info
+        assert not {"task_success", "arm_pose", "mobile_state"}.intersection(info)
 
 
 @pytest.mark.parametrize("pose", [False, True])

@@ -145,6 +145,8 @@ ROBOCASA_DASHBOARD_SPEC: DashboardSpec = {
     "primitives": (
         "move_to",
         "move_delta",
+        "move_pose",
+        "move_torso",
         "rotate_pitch",
         "set_gripper",
         "release",
@@ -153,6 +155,7 @@ ROBOCASA_DASHBOARD_SPEC: DashboardSpec = {
         "rldx_arm",
         "navigate_to",
         "move_base",
+        "move_base_relative",
     ),
 }
 

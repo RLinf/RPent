@@ -163,6 +163,8 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
     }
     assert len(actual) == len(declarations)
     added = {"wam_act"} if group in {"libero", "robotwin"} else set()
+    if group == "robocasa":
+        added = {"move_pose", "move_base_relative", "move_torso"}
     assert actual.keys() == expected.keys() | added
     for name in expected:
         assert actual[name] == expected[name], f"{group}/{name}"
@@ -180,6 +182,52 @@ def test_robot_tool_schemas_have_valid_object_inputs(robot_name: str) -> None:
         assert isinstance(properties, dict)
         assert len(required) == len(set(required))
         assert set(required) <= set(properties)
+
+
+def test_robocasa_motion_schemas_match_dashboard_controls() -> None:
+    from robots.robocasa.robot_spec import ROBOCASA_DASHBOARD_SPEC
+
+    schemas = {item.name: item.input_schema for item in TOOL_DECLARATIONS["robocasa"]}
+    for name, required, fields in (
+        (
+            "move_pose",
+            ["quaternion_xyzw"],
+            {
+                "quaternion_xyzw",
+                "xyz",
+                "gripper",
+                "max_steps",
+                "tol",
+                "ori_tol",
+                "step_clip",
+            },
+        ),
+        (
+            "move_base_relative",
+            ["relative_delta"],
+            {"relative_delta", "steps", "gripper"},
+        ),
+        ("move_torso", [], {"position_m", "delta_m", "tol", "max_steps"}),
+    ):
+        assert name in ROBOCASA_DASHBOARD_SPEC["primitives"]
+        schema = schemas[name]
+        assert schema.get("required", []) == required
+        props = schema["properties"]
+        assert props.keys() == fields
+        for key in fields & {"steps", "max_steps"}:
+            assert props[key]["minimum"] == 1 and props[key]["type"] == "integer"
+        for key in fields & {"tol", "ori_tol", "step_clip"}:
+            assert props[key]["exclusiveMinimum"] == 0
+        for key in fields & {"position_m", "delta_m"}:
+            assert props[key]["type"] == ["number", "null"]
+        for key in fields & {"relative_delta", "quaternion_xyzw", "xyz"}:
+            field = props[key]
+            assert field["items"] == {"type": "number"}
+            assert (
+                field["minItems"]
+                == field["maxItems"]
+                == (4 if key == "quaternion_xyzw" else 3)
+            )
 
 
 def test_robot_action_schemas_keep_bounded_vector_shapes() -> None:

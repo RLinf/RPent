@@ -15,7 +15,7 @@
 """RoboCasaPrimitives — action primitives, perception, and VLA execution for RoboCasa."""
 
 import os
-from typing import Annotated
+from typing import Annotated, Literal
 
 import numpy as np
 from pydantic import Field
@@ -23,11 +23,18 @@ from pydantic import Field
 from robots.robocasa.rldx_skill import RLDXSkill
 from rpent.tools import ToolResult, tool
 from rpent.tools.move_to.controller import positive_finite, servo_move_to
-from rpent.tools.move_to.orientation import quat_to_rotmat, to_wxyz
+from rpent.tools.move_to.orientation import quat_to_rotmat, to_wxyz, wrap_angle_rad
 
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad
 _Vector3 = Annotated[list[float], Field(min_length=3, max_length=3)]
+_Quaternion = Annotated[list[float], Field(min_length=4, max_length=4)]
 _Positive = Annotated[float, Field(gt=0)]
+_Steps = Annotated[int, Field(ge=1)]
+
+
+def _positive_steps(value: int, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
 
 
 def _vector3(values: list[float], name: str) -> np.ndarray:
@@ -35,6 +42,16 @@ def _vector3(values: list[float], name: str) -> np.ndarray:
     if vector.shape != (3,) or not np.isfinite(vector).all():
         raise ValueError(f"{name} must contain three finite numbers, got {values!r}")
     return vector
+
+
+def _arm_pose_error(
+    pose: dict, goal_pos: np.ndarray, goal_ori: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the world displacement and rotation from the measured TCP to the goal."""
+    from scipy.spatial.transform import Rotation
+
+    relative = goal_ori @ np.asarray(pose["tcp_ori"]).T
+    return goal_pos - pose["tcp_pos"], Rotation.from_matrix(relative).as_rotvec()
 
 
 def _arm_pose_action(
@@ -50,6 +67,27 @@ def _arm_pose_action(
     rotation = np.clip(origin_ori.T @ rotation_vector, -0.08, 0.08)
     delta = np.concatenate((origin_ori.T @ translation, rotation))
     return np.clip(delta / output_max, -1.0, 1.0)
+
+
+def _planar_rotation(yaw: float) -> np.ndarray:
+    c, s = np.cos(yaw), np.sin(yaw)
+    return np.array([[c, -s], [s, c]])
+
+
+def _base_velocity_action(config: dict, yaw: float, velocity: np.ndarray) -> np.ndarray:
+    """Convert a world pivot velocity to the current frame's native drive inputs."""
+    joint = velocity.copy()
+    joint[:2] = np.asarray(config["slide_axes"]) @ velocity[:2]
+    gain = np.asarray(config["gain"])
+    direction = np.where(np.abs(joint) > 1e-5, np.sign(joint), 0.0)
+    command = (
+        joint + (joint * config["damping"] + direction * config["frictionloss"]) / gain
+    )
+    low, high = np.asarray(config["ctrlrange"]).T
+    action = (2 * command - high - low) / (high - low)
+    # Invert the Legacy controller's rotation from current to reset heading.
+    action[:2] = _planar_rotation(config["init_yaw"] - yaw) @ action[:2]
+    return np.clip(action, -1, 1)
 
 
 class RoboCasaPrimitives:
@@ -141,13 +179,22 @@ class RoboCasaPrimitives:
             self.record_frame()
         return ToolResult(data={"executed_steps": 1})
 
-    def _step_motion(self, action: np.ndarray, *, pose_feedback: bool = False) -> dict:
+    def _step_motion(
+        self,
+        action: np.ndarray,
+        *,
+        pose_feedback: bool = False,
+        mobile_feedback: Literal["base", "torso"] | None = None,
+    ) -> dict:
         """Send one manual control through the same capture path as native actions."""
         if self._check_cancelled is not None:
             self._check_cancelled()
         self._vla_desync = True
         _, _, _, info = self.env.step(
-            action, motion_feedback=True, pose_feedback=pose_feedback
+            action,
+            motion_feedback=True,
+            pose_feedback=pose_feedback,
+            mobile_feedback=mobile_feedback,
         )
         if self._recording:
             self.record_frame()
@@ -312,20 +359,86 @@ class RoboCasaPrimitives:
                 max_steps,
                 tol=tol,
             )
-        return self._move_delta_pose(
-            np.zeros(3) if dxyz is None else _vector3(dxyz, "dxyz"),
-            _vector3(rotation_vector_world, "rotation_vector_world"),
+        from scipy.spatial.transform import Rotation
+
+        delta = np.zeros(3) if dxyz is None else _vector3(dxyz, "dxyz")
+        rotation = Rotation.from_rotvec(
+            _vector3(rotation_vector_world, "rotation_vector_world")
+        )
+        if (
+            isinstance(max_steps, bool)
+            or not isinstance(max_steps, (int, np.integer))
+            or max_steps < 0
+        ):
+            raise ValueError(
+                f"max_steps must be a non-negative integer, got {max_steps!r}"
+            )
+        state = self.env.get_arm_control_state()
+        pose = state["pose"]
+        return self._servo_arm_pose(
+            state,
+            np.asarray(pose["tcp_pos"]) + delta,
+            rotation.as_matrix() @ pose["tcp_ori"],
             gripper=gripper,
-            step_clip=positive_finite(step_clip, "step_clip"),
+            step_clip=step_clip,
             max_steps=max_steps,
-            tol=positive_finite(tol, "tol"),
-            ori_tol=0.05 if ori_tol is None else positive_finite(ori_tol, "ori_tol"),
+            tol=tol,
+            ori_tol=0.05 if ori_tol is None else ori_tol,
         )
 
-    def _move_delta_pose(
+    @tool
+    def move_pose(
         self,
-        dxyz: np.ndarray,
-        rotation_vector_world: np.ndarray,
+        quaternion_xyzw: _Quaternion,
+        *,
+        xyz: _Vector3 | None = None,
+        gripper: float | str = "hold",
+        max_steps: _Steps = 150,
+        tol: _Positive = 0.012,
+        ori_tol: _Positive = 0.05,
+        step_clip: _Positive = 0.02,
+    ) -> ToolResult:
+        """Track an absolute world TCP orientation and optionally a world position.
+
+        Args:
+            quaternion_xyzw: Unit quaternion [x, y, z, w] rotating TCP axes into world axes.
+            xyz: World TCP position in meters. Omit to rotate in place.
+            gripper: +1 close, -1 open, or 'hold' to maintain the starting width.
+            max_steps: Control step budget (default 150).
+            tol: Position tolerance in meters (default 0.012).
+            ori_tol: Angular tolerance in radians (default 0.05).
+            step_clip: Maximum translation per step in meters (default 0.02).
+        """
+        from scipy.spatial.transform import Rotation
+
+        _positive_steps(max_steps, "max_steps")
+        q = np.asarray(quaternion_xyzw, dtype=float)
+        if (
+            q.shape != (4,)
+            or not np.isfinite(q).all()
+            or abs(np.linalg.norm(q) - 1) > 0.01
+        ):
+            raise ValueError(
+                f"Expected a unit quaternion_xyzw, got {quaternion_xyzw!r}"
+            )
+        goal = None if xyz is None else _vector3(xyz, "xyz")
+        state = self.env.get_arm_control_state()
+        return self._servo_arm_pose(
+            state,
+            np.asarray(state["pose"]["tcp_pos"]) if goal is None else goal,
+            Rotation.from_quat(q).as_matrix(),
+            gripper=gripper,
+            step_clip=step_clip,
+            max_steps=max_steps,
+            tol=tol,
+            ori_tol=ori_tol,
+        )
+
+    def _servo_arm_pose(
+        self,
+        state: dict,
+        goal_pos: np.ndarray,
+        goal_ori: np.ndarray,
         *,
         gripper: float | str,
         step_clip: float,
@@ -336,31 +449,18 @@ class RoboCasaPrimitives:
         """Track a fixed world pose and check both errors after the final action."""
         from scipy.spatial.transform import Rotation
 
-        if (
-            isinstance(max_steps, bool)
-            or not isinstance(max_steps, (int, np.integer))
-            or max_steps < 0
-        ):
-            raise ValueError(
-                f"max_steps must be a non-negative integer, got {max_steps!r}"
-            )
+        tol = positive_finite(tol, "tol")
+        ori_tol = positive_finite(ori_tol, "ori_tol")
+        step_clip = positive_finite(step_clip, "step_clip")
         target_q = float(self.env.gripper_qpos[0])
         if gripper is not None and not isinstance(gripper, str):
             gripper = self._hold_gripper_val(gripper)
-        state = self.env.get_arm_control_state()
         pose = state["pose"]
         scale = np.asarray(state["output_max"])
-        goal_pos = np.asarray(pose["tcp_pos"]) + dxyz
-        goal_ori = Rotation.from_rotvec(rotation_vector_world) * Rotation.from_matrix(
-            pose["tcp_ori"]
-        )
 
         steps = 0
         while True:
-            error = goal_pos - pose["tcp_pos"]
-            rotation_error = (
-                goal_ori * Rotation.from_matrix(pose["tcp_ori"]).inv()
-            ).as_rotvec()
+            error, rotation_error = _arm_pose_error(pose, goal_pos, goal_ori)
             distance = float(np.linalg.norm(error))
             angle = float(np.linalg.norm(rotation_error))
             if distance <= tol and angle <= ori_tol:
@@ -384,9 +484,111 @@ class RoboCasaPrimitives:
         result = self._move_result(status, steps, distance, pose["tcp_pos"])
         result.data.update(
             orientation_error_rad=angle,
-            target_quaternion_xyzw=goal_ori.as_quat().tolist(),
+            target_quaternion_xyzw=Rotation.from_matrix(goal_ori).as_quat().tolist(),
+            target_xyz=goal_pos.tolist(),
+            final_quaternion_xyzw=Rotation.from_matrix(pose["tcp_ori"])
+            .as_quat()
+            .tolist(),
         )
         return result
+
+    @tool
+    def move_torso(
+        self,
+        *,
+        position_m: float | None = None,
+        delta_m: float | None = None,
+        tol: _Positive = 0.003,
+        max_steps: _Steps = 120,
+    ) -> ToolResult:
+        """Raise or lower the torso while keeping the TCP pose relative to the arm mount. Supply exactly one joint target.
+
+        Args:
+            position_m: Absolute joint coordinate in meters within torso_limits_m.
+            delta_m: Joint displacement in meters from the start. Positive raises the torso.
+            tol: Joint position tolerance in meters (default 0.003).
+            max_steps: Control step budget (default 120).
+        """
+        if (position_m is None) == (delta_m is None):
+            return ToolResult(
+                data={"error": "Provide exactly one of position_m or delta_m."}
+            )
+        tol = positive_finite(tol, "tol")
+        _positive_steps(max_steps, "max_steps")
+        config = self.env.get_motion_state("torso")
+        state = config["state"]
+        start = state["position_m"]
+        goal = start + delta_m if delta_m is not None else position_m
+        limits = config["limits_m"]
+        if not limits[0] <= goal <= limits[1]:
+            return ToolResult(
+                data={
+                    "error": f"Torso target {goal} m outside joint limits {limits} m."
+                }
+            )
+
+        # Keep the initial TCP transform in link0 coordinates as the torso moves.
+        pose = state["pose"]
+        inverse = np.asarray(state["mount_ori"]).T
+        local_pos = inverse @ (np.asarray(pose["tcp_pos"]) - state["mount_pos"])
+        local_ori = inverse @ pose["tcp_ori"]
+        scale = np.asarray(config["output_max"])
+        lo, hi = config["input_range"]
+        out_lo, out_hi = config["output_range"]
+        target_q = float(self.env.gripper_qpos[0])
+        steps = 0
+        while True:
+            mount = np.asarray(state["mount_ori"])
+            pose = state["pose"]
+            dp, dr = _arm_pose_error(
+                pose, mount @ local_pos + state["mount_pos"], mount @ local_ori
+            )
+            distance, angle = float(np.linalg.norm(dp)), float(np.linalg.norm(dr))
+            hold = distance <= 0.01 and angle <= 0.05
+            error = goal - state["position_m"]
+            reached = abs(error) <= tol and hold
+            if reached or self.env.motion_stopped or steps == max_steps:
+                break
+            action = self._zero()
+            action[:6] = _arm_pose_action(
+                dp, dr, np.asarray(pose["origin_ori"]), scale, 0.02
+            )
+            action[6] = self._resolve_grip("hold", target_q)
+            delta = np.clip(error, max(out_lo, -0.01), min(out_hi, 0.01))
+            action[10] = lo + (delta - out_lo) * (hi - lo) / (out_hi - out_lo)
+            state = self._step_motion(action, mobile_feedback="torso")["mobile_state"]
+            steps += 1
+
+        return ToolResult(
+            data={
+                **self._mobile_outcome(reached, steps),
+                "start_position_m": start,
+                "target_position_m": goal,
+                "position_m": state["position_m"],
+                "displacement_m": state["position_m"] - start,
+                "position_error_m": abs(error),
+                "limits_m": limits,
+                "arm_mount_hold": {
+                    "reached": hold,
+                    "final_dist_m": distance,
+                    "orientation_error_rad": angle,
+                },
+            }
+        )
+
+    def _mobile_outcome(self, reached: bool, steps: int) -> dict:
+        terminal = self.env.motion_stopped
+        return {
+            "ok": reached,
+            "reached": reached,
+            "move_status": "reached"
+            if reached
+            else "episode_ended"
+            if terminal
+            else "not_reached",
+            "steps": steps,
+            "episode_terminal": terminal,
+        }
 
     @tool
     def rotate_pitch(
@@ -415,12 +617,7 @@ class RoboCasaPrimitives:
             gripper: Gripper command: +1 close, -1 open (default +1)
             steps: Number of env steps to hold (default 10)
         """
-        if (
-            isinstance(steps, bool)
-            or not isinstance(steps, (int, np.integer))
-            or steps <= 0
-        ):
-            raise ValueError(f"steps must be a positive integer, got {steps!r}")
+        _positive_steps(steps, "steps")
         feedback = self._run_motion_steps(self._zero(), steps, gripper)
         return ToolResult(
             data={**feedback, "gripper_qpos": self.env.gripper_qpos.tolist()}
@@ -518,6 +715,72 @@ class RoboCasaPrimitives:
                 **feedback,
                 "base_moved": (position - start).tolist(),
                 "base_pos": position.tolist(),
+            }
+        )
+
+    @tool
+    def move_base_relative(
+        self,
+        relative_delta: _Vector3,
+        steps: _Steps = 80,
+        gripper: float | str = "hold",
+    ) -> ToolResult:
+        """Move the yaw pivot in the starting base frame. Check the final errors after braking.
+
+        Args:
+            relative_delta: [forward meters, lateral (+Y) meters, counterclockwise yaw radians].
+            steps: Control budget including the final stop command (default 80, 1 only brakes).
+            gripper: +1 close, -1 open, or 'hold' to maintain the starting width.
+        """
+        delta = _vector3(relative_delta, "relative_delta")
+        _positive_steps(steps, "steps")
+        config = self.env.get_motion_state("base")
+        state = config["state"]
+        start = np.asarray(state["xyyaw"])
+        goal = start + np.r_[_planar_rotation(start[2]) @ delta[:2], delta[2]]
+        target_q = float(self.env.gripper_qpos[0])
+        integral = np.zeros(3)
+        bounds = np.array([0.1, 0.1, 0.2])
+        previous_yaw = start[2]
+        travelled_yaw = 0.0
+        used = 0
+        braking = False
+        while True:
+            current = np.asarray(state["xyyaw"])
+            travelled_yaw += wrap_angle_rad(current[2] - previous_yaw)
+            previous_yaw = current[2]
+            error = goal - current
+            error[2] = delta[2] - travelled_yaw
+            distance = float(np.linalg.norm(error[:2]))
+            reached = distance <= 0.005 and abs(float(error[2])) <= 0.02
+            if braking or self.env.motion_stopped:
+                break
+            # Reserve one command for braking, then measure the actual final pose.
+            braking = reached or used == steps - 1
+            velocity = np.zeros(3)
+            if not braking:
+                integral = np.clip(
+                    integral + error / config["control_freq"], -bounds, bounds
+                )
+                velocity = 2 * error + integral
+                velocity[:2] /= max(1.0, np.linalg.norm(velocity[:2]) / 0.15)
+                velocity[2] = np.clip(velocity[2], -0.6, 0.6)
+            action = self._zero(base_mode=1.0)
+            action[6] = self._resolve_grip(gripper, target_q)
+            action[7:10] = _base_velocity_action(config, current[2], velocity)
+            state = self._step_motion(action, mobile_feedback="base")["mobile_state"]
+            used += 1
+
+        return ToolResult(
+            data={
+                **self._mobile_outcome(reached, used),
+                "relative_delta": delta.tolist(),
+                "start_world_xyyaw": start.tolist(),
+                "goal_world_xyyaw": goal.tolist(),
+                "final_world_xyyaw": current.tolist(),
+                "position_error_m": distance,
+                "yaw_error_rad": float(error[2]),
+                "final_joint_velocity": state["qvel"],
             }
         )
 
@@ -687,6 +950,7 @@ class RoboCasaPrimitives:
                 "robot0_gripper_qpos": self.env.gripper_qpos.tolist(),
                 "robot0_base_pos": np.asarray(o["robot0_base_pos"]).tolist(),
                 "robot0_base_quat": np.asarray(o["robot0_base_quat"]).tolist(),
+                **self.env.get_motion_state("snapshot"),
             },
         }
 

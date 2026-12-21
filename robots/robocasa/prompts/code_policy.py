@@ -43,6 +43,8 @@ If the base starts within tol it stays still. Check heading before reaching.
 
 Use move_base for fine adjustments (small turns, short forward/backward nudges).
 Keep each move_base modest: forward ≤ 0.4, turn ≤ 0.3, steps ≤ 20.
+For measured travel use move_base_relative([forward_m, lateral_m, yaw_rad])
+in the starting base frame. The last step brakes.
 
 Use the navview camera to check if the path ahead is clear. The navview world map
 shows floor pixels at z≈0; query_world_map(z_min=0.0, z_max=0.12, camera='navview')
@@ -88,6 +90,10 @@ moves longer than 0.30 m. Near contact, approach vertically in 5–10 mm
 increments with `move_delta`, `step_clip=0.012` and `tol=0.003`.
 To also rotate by 0.1 rad about world X, pass `rotation_vector_world=[0.1, 0, 0]`
 and check `orientation_error_rad` against `ori_tol` (default 0.05 rad).
+Use `move_pose(quaternion_xyzw=q, xyz=p)` for an absolute world TCP pose.
+Read `state.tcp_quaternion_xyzw` for the TCP orientation. Omit xyz to rotate in place.
+`move_torso(delta_m=0.03)` raises the mount 3 cm and keeps the arm pose relative
+to it. Check `state.torso_position_m` and `state.torso_limits_m`, then re-localize.
 On a stall, change the approach or move the base closer. `rotate_pitch` is relative. Confirm
 that a grasp moves the target during a small lift before carrying it.
 Use task progress to verify articulation and control changes. Preserve

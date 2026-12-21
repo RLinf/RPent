@@ -49,11 +49,15 @@ PERCEPTION = """Kitchen `xy` spans `0-6 m` (counters `z ≈ 0.9 m`), arm reach `
   (`z_min=0.85, z_max=0.95` for counters).
 - `wrist`: close-range (`< 20 cm`) refinement.
 - `navview`: floor clearance (`query_world_map(camera="navview", z_min=0.0, z_max=0.12)`).
-Re-localize after every `navigate_to` or `move_base` because base motion shifts the arm frame."""
+Re-localize after driving the base or changing torso height because the arm frame moves."""
 
 ACTION = """- Base (`navigate_to`, `move_base`): beyond `~0.8 m` reach, drive with
   `navigate_to(xy, tol)` (`tol ≈ 0.6 m`, check heading) and `move_base`
   (`forward <= 0.4`, `turn <= 0.3`, `steps <= 20`) for fine alignment.
+  Use `move_base_relative([forward_m, lateral_m, yaw_rad])` for measured
+  travel in the starting base frame. The last step brakes.
+- `move_torso(delta_m=0.03)` raises the arm mount 3 cm while preserving the
+  arm pose relative to it. Check `state.torso_position_m` and `state.torso_limits_m`.
 - RLDX VLA (`rldx_skill` full-body, `rldx_arm` base-clamped): pass the complete
   live `task_language` verbatim (never shorten/paraphrase) and omit `max_chunks`
   / `settle_patience`. While contact, hold, fixture motion, or `task_progress`
@@ -64,7 +68,9 @@ ACTION = """- Base (`navigate_to`, `move_base`): beyond `~0.8 m` reach, drive wi
   defaults to `'hold'` (`+1` close, `-1` open, `release(steps)` drop).
   For a 5 mm adjustment along world x, use `move_delta([0.005, 0, 0], tol=0.003)`.
   To rotate in place by 0.1 rad about world Z, use
-  `move_delta(rotation_vector_world=[0, 0, 0.1], ori_tol=0.02)`."""
+  `move_delta(rotation_vector_world=[0, 0, 0.1], ori_tol=0.02)`.
+  Use `move_pose(quaternion_xyzw=q, xyz=p)` for an absolute world TCP pose.
+  Read `state.tcp_quaternion_xyzw` for the TCP orientation. Omit xyz to rotate in place."""
 
 RECOVERY = """A VLA `'cap'` alone is not failure: after one no-contact, no-progress call,
 repeat the identical VLA call once; only after two consecutive zero-contact,
