@@ -16,10 +16,11 @@ options.
 Subcommands
 -----------
 
-Pass ``--venv <dir>`` before a runtime command to execute inside a specific
-virtual environment without manual activation. Standalone aliases
-(``rpent-install``, ``rpent-check-llm``, ``rpent-memory``, ``rpent-flywheel``)
-and direct ``rpent --robot <name> ...`` calls remain supported.
+Pass ``--venv <dir>`` before ``run``, ``check-llm``, ``memory``, ``flywheel``,
+or ``--robot <name>`` to run inside a specific virtual environment without
+manual activation. Standalone aliases (``rpent-install``, ``rpent-check-llm``,
+``rpent-memory``, ``rpent-flywheel``) and direct ``rpent --robot <name> ...``
+calls remain supported.
 
 .. list-table::
    :header-rows: 1

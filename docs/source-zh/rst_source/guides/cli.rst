@@ -13,7 +13,7 @@
 子命令
 ------
 
-在运行期子命令前传入 ``--venv <目录>``，即可免手动激活并在目标虚拟环境中执行。原有的 ``rpent --robot <name> ...`` 直接调用以及 ``rpent-install``、``rpent-check-llm``、``rpent-memory``、``rpent-flywheel`` 独立命令均继续兼容。
+在 ``run``、``check-llm``、``memory``、``flywheel`` 或 ``--robot <name>`` 前传入 ``--venv <目录>``，即可免手动激活，直接在目标虚拟环境中执行。原有的 ``rpent --robot <name> ...`` 直接调用以及 ``rpent-install``、``rpent-check-llm``、``rpent-memory``、``rpent-flywheel`` 独立命令均继续兼容。
 
 .. list-table::
    :header-rows: 1
@@ -22,7 +22,7 @@
    * - 命令
      - 用途
    * - ``rpent install``
-     - 安装机器人、仿真器、模型、工具或基础环境（见 :doc:`../get_started/installation`）。
+     - 安装机器人、仿真环境、模型、工具或基础环境（见 :doc:`../get_started/installation`）。
    * - ``rpent list`` / ``rpent check``
      - 列出可用组件，或校验组件清单与依赖解析。
    * - ``rpent doctor``

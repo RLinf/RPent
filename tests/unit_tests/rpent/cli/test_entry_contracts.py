@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 import types
+import venv as stdlib_venv
 from pathlib import Path
 
 import pytest
@@ -216,6 +217,19 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
         entry.main(
             ["run", "--venv", str(venv), "--robot", "libero"], repo_root=tmp_path
         )
+    cmd = calls[-1][0]
+    assert cmd[:2] == [str(py.resolve()), "-c"]
+    assert f"sys.path.append({str(tmp_path.resolve())!r})" in cmd[2]
+    assert cmd[3:] == ["run", "--robot", "libero"]
+    assert calls[-1][1]["VIRTUAL_ENV"] == str(venv.resolve())
+    assert calls[-1][1][entry._REEXEC_ENV] == str(venv.resolve())
+    path_entries = calls[-1][1]["PATH"].split(os.pathsep)
+    assert path_entries[0] == str(py.resolve().parent)
+
+    # Without a known checkout root, re-exec falls back to `-m rpent.cli.entry`.
+    monkeypatch.setattr(entry, "_find_checkout_root", lambda _r: None)
+    with pytest.raises(_ExecCalled):
+        entry.main(["run", "--venv", str(venv), "--robot", "libero"])
     assert calls[-1][0] == [
         str(py.resolve()),
         "-m",
@@ -224,10 +238,6 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
         "--robot",
         "libero",
     ]
-    assert calls[-1][1]["VIRTUAL_ENV"] == str(venv.resolve())
-    assert calls[-1][1][entry._REEXEC_ENV] == str(venv.resolve())
-    path_entries = calls[-1][1]["PATH"].split(os.pathsep)
-    assert path_entries[0] == str(py.resolve().parent)
 
     # Non-POSIX fallback waits through KeyboardInterrupt so child teardown completes.
     class _FakeProc:
@@ -243,6 +253,46 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
     monkeypatch.setattr(entry.os, "name", "nt")
     monkeypatch.setattr(entry.subprocess, "Popen", lambda cmd, env=None: _FakeProc())
     assert entry._exec_process(["python", "-V"]) == 130
+
+
+def test_entry_reexec_into_bare_venv_outside_checkout_reports_friendly_error(
+    tmp_path: Path,
+) -> None:
+    bare_venv = tmp_path / "bare-venv"
+    stdlib_venv.create(bare_venv, with_pip=False, symlinks=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", str(tmp_path)),
+        "RPENT_REPO_ROOT": str(REPO_ROOT),
+    }
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                f"sys.path.insert(0, {str(REPO_ROOT / 'cli')!r}); "
+                "from rpent_cli import main; "
+                "raise SystemExit(main(sys.argv[1:]))"
+            ),
+            "--venv",
+            str(bare_venv),
+            "run",
+            "--robot",
+            "libero",
+        ],
+        cwd=outside,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "No module named 'rpent'" not in proc.stderr
+    assert "cannot run `rpent run` in this Python environment" in proc.stderr
 
 
 def test_rpent_cli_launcher_checkout_discovery_and_zero_deps(
