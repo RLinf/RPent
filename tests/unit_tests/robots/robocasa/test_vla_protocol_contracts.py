@@ -34,7 +34,7 @@ from components.tools.flywheel.flywheel import select_vla_segments
 from components.tools.flywheel.reader import iter_trajectories, read_array
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
-from robots.robocasa.prompt_bundle import system_prompt
+from robots.robocasa.prompt_bundle import code_system_prompt, system_prompt
 from robots.robocasa.toolkit import RoboCasaToolkit, _capture_robocasa_call
 from rpent.components.env.action_spec import box_action_spec
 from rpent.components.env.facade import BaseEnvFacade
@@ -104,6 +104,8 @@ def test_prompt_requires_live_task_language_and_fresh_geometry(tmp_path: Path) -
     )
     assert "previous episode" in rendered
     assert "{{" not in rendered
+    for prompt in (rendered, format_prompt(code_system_prompt())):
+        assert "positive lateral moves left (+Y)" in prompt
 
 
 def test_vla_tool_schema_hides_historical_prompt_override() -> None:

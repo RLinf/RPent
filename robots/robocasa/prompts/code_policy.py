@@ -45,6 +45,7 @@ Use move_base for fine adjustments (small turns, short forward/backward nudges).
 Keep each move_base modest: forward ≤ 0.4, turn ≤ 0.3, steps ≤ 20.
 For measured travel use move_base_relative([forward_m, lateral_m, yaw_rad])
 in the starting base frame. The last step brakes.
+For both tools, positive lateral moves left (+Y) and positive yaw turns counterclockwise.
 
 Use the navview camera to check if the path ahead is clear. The navview world map
 shows floor pixels at z≈0; query_world_map(z_min=0.0, z_max=0.12, camera='navview')
@@ -80,8 +81,7 @@ contact or a VLA run. Use wrist refinement for the same agentview target.
         "Navigation": NAVIGATION
         + """
 The arm reaches about 0.8 m from the base. Navigation has no path planner.
-On `stuck`, back off and try a clear approach. Positive raw lateral moves
-right and positive turn rotates counter-clockwise in the base frame.
+On `stuck`, back off and try a clear approach.
 """,
         "Gripper": GRIPPER_RULES,
         "Arm": """

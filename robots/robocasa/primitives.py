@@ -692,11 +692,11 @@ class RoboCasaPrimitives:
         steps: int = 10,
         gripper: float | str = "hold",
     ) -> ToolResult:
-        """Raw base velocity commands in the robot's LOCAL frame. +forward = drive forward, +lateral = strafe right, +turn = rotate CCW (yaw). All values clamped [-1, 1]. Use move_base for fine base adjustments near a target; use navigate_to for long-range navigation. gripper='hold' (DEFAULT) maintains finger width while driving.
+        """Drive the base with local velocity commands clamped to [-1, 1]. Positive forward moves ahead, positive lateral moves left (+Y), and positive turn rotates counterclockwise. Use move_base for fine adjustments and navigate_to for longer trips. The gripper holds its starting width by default.
 
         Args:
             forward: Forward velocity, [-1, 1] (default 0)
-            lateral: Lateral / strafe velocity, [-1, 1] (default 0)
+            lateral: Lateral velocity in [-1, 1] (default 0). Positive moves left (+Y), negative moves right.
             turn: Yaw rotation velocity, [-1, 1] (default 0)
             steps: Number of env steps (default 10)
             gripper: Gripper while driving: +1 close, -1 open, or 'hold' (default 'hold')
@@ -728,7 +728,7 @@ class RoboCasaPrimitives:
         """Move the yaw pivot in the starting base frame. Check the final errors after braking.
 
         Args:
-            relative_delta: [forward meters, lateral (+Y) meters, counterclockwise yaw radians].
+            relative_delta: [forward meters, lateral meters, counterclockwise yaw radians]. In the starting base frame, positive lateral moves left (+Y).
             steps: Control budget including the final stop command (default 80, 1 only brakes).
             gripper: +1 close, -1 open, or 'hold' to maintain the starting width.
         """

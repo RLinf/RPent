@@ -51,11 +51,13 @@ PERCEPTION = """Kitchen `xy` spans `0-6 m` (counters `z ≈ 0.9 m`), arm reach `
 - `navview`: floor clearance (`query_world_map(camera="navview", z_min=0.0, z_max=0.12)`).
 Re-localize after driving the base or changing torso height because the arm frame moves."""
 
-ACTION = """- Base (`navigate_to`, `move_base`): beyond `~0.8 m` reach, drive with
+ACTION = """- Base (`navigate_to`, `move_base`, `move_base_relative`): beyond `~0.8 m` reach, drive with
   `navigate_to(xy, tol)` (`tol ≈ 0.6 m`, check heading) and `move_base`
   (`forward <= 0.4`, `turn <= 0.3`, `steps <= 20`) for fine alignment.
   Use `move_base_relative([forward_m, lateral_m, yaw_rad])` for measured
   travel in the starting base frame. The last step brakes.
+  In `move_base` and `move_base_relative`, positive lateral moves left (+Y)
+  and positive yaw turns counterclockwise.
 - `move_torso(delta_m=0.03)` raises the arm mount 3 cm while preserving the
   arm pose relative to it. Check `state.torso_position_m` and `state.torso_limits_m`.
 - RLDX VLA (`rldx_skill` full-body, `rldx_arm` base-clamped): pass the complete

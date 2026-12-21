@@ -658,6 +658,27 @@ def test_torso_rejects_invalid_goal_without_moving(tmp_path, target):
     assert "error" in result.data and not env.actions
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("yaw, left_xy", [(0.0, [0, 1]), (np.pi / 2, [-1, 0])])
+def test_base_tools_share_positive_left_direction(tmp_path, sign, yaw, left_xy):
+    raw = _FakeRoboCasaEnv(base_yaw=yaw)
+    RoboCasaPrimitives(raw, tmp_path, False).move_base(lateral=sign * 0.4, steps=1)
+    assert raw.actions[0][8] == pytest.approx(sign * 0.4)
+
+    relative = _MobileEnv()
+    relative.pivot[2] = yaw
+    start_xy = relative.pivot[:2].copy()
+    result = (
+        RoboCasaPrimitives(relative, tmp_path, False)
+        .move_base_relative([0, sign * 0.05, 0], steps=2)
+        .data
+    )
+    np.testing.assert_allclose(
+        result["goal_world_xyyaw"][:2], start_xy + sign * 0.05 * np.asarray(left_xy)
+    )
+    assert np.sign(relative.actions[0][8]) == sign
+
+
 @pytest.mark.parametrize("drift", [0.0, 0.01])
 def test_relative_base_remeasures_after_braking(tmp_path, drift):
     env = _MobileEnv()

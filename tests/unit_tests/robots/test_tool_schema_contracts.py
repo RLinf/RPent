@@ -133,6 +133,17 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
         )
         for name in ("set_gripper", "release"):
             expected[name]["input_schema"]["properties"]["steps"]["minimum"] = 1
+        base = expected["move_base"]
+        base["description"] = (
+            "Drive the base with local velocity commands clamped to [-1, 1]. "
+            "Positive forward moves ahead, positive lateral moves left (+Y), "
+            "and positive turn rotates counterclockwise. Use move_base for fine "
+            "adjustments and navigate_to for longer trips. The gripper holds its "
+            "starting width by default."
+        )
+        base["input_schema"]["properties"]["lateral"]["description"] = (
+            "Lateral velocity in [-1, 1] (default 0). Positive moves left (+Y), negative moves right."
+        )
         nav = expected["navigate_to"]
         nav["description"] = (
             "Drive toward a world-frame XY target. The base stops within tol of the "
@@ -188,6 +199,8 @@ def test_robocasa_motion_schemas_match_dashboard_controls() -> None:
     from robots.robocasa.robot_spec import ROBOCASA_DASHBOARD_SPEC
 
     schemas = {item.name: item.input_schema for item in TOOL_DECLARATIONS["robocasa"]}
+    delta = schemas["move_base_relative"]["properties"]["relative_delta"]
+    assert "positive lateral moves left (+Y)" in delta["description"]
     for name, required, fields in (
         (
             "move_pose",
