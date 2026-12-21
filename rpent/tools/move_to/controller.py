@@ -130,7 +130,27 @@ def _extract_target_xyz(
 
 @dataclass(frozen=True)
 class PoseServoConfig:
-    """Convergence, settle, and stall settings for ``pose_servo_move_to``."""
+    """Convergence, settle, and stall settings for ``pose_servo_move_to``.
+
+    Attributes:
+        max_steps: Maximum ``step_towards`` invocations before stopping with
+            ``stop_reason="max_steps"`` (non-negative integer).
+        pos_tol: Position convergence tolerance in metres (``distance < pos_tol``).
+        rot_tol: Orientation convergence tolerance in radians (``angle < rot_tol``).
+        settle_pos_speed: Optional maximum per-step linear displacement in
+            ``m/step`` required to count as settled once within tolerance.
+        settle_rot_speed: Optional maximum per-step angular displacement in
+            ``rad/step`` required to count as settled once within tolerance.
+        stall_steps: Optional lookback window in steps for stall detection;
+            ``None`` disables stall stopping.
+        stall_pos_progress: Minimum position error reduction in metres over
+            ``stall_steps`` (stalled when reduction ``<= stall_pos_progress``
+            and rotational reduction ``<= stall_rot_progress``).
+        stall_rot_progress: Minimum orientation error reduction in radians over
+            ``stall_steps``.
+        check_ended_first: When ``True``, check ``is_done()`` before reporting
+            ``status="reached"`` on the same step.
+    """
 
     max_steps: int = 300
     pos_tol: float = 0.004
@@ -263,8 +283,8 @@ def _is_stalled(
     old_d, old_a = errors[-1 - config.stall_steps]
     cur_d, cur_a = errors[-1]
     return (
-        old_d - cur_d < config.stall_pos_progress
-        and old_a - cur_a < config.stall_rot_progress
+        old_d - cur_d <= config.stall_pos_progress
+        and old_a - cur_a <= config.stall_rot_progress
     )
 
 

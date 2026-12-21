@@ -545,11 +545,11 @@ and yaw helpers.
    1. In your robot's ``move_to`` method, call the controller with the
       callbacks it needs.
 
-      **Closed-loop servoing**
+      **Position and yaw servoing**
 
-      Pass the world-frame target ``xyz``, step limit ``max_steps`` and
-      position tolerance ``pos_tol`` to ``servo_move_to``. Use meters for
-      both ``xyz`` and ``pos_tol``.
+      Pass the world-frame target ``xyz`` (or a ``MoveTarget`` subclass with
+      ``xyz`` set), step limit ``max_steps`` and position tolerance ``pos_tol``
+      to ``servo_move_to``. Use meters for both ``xyz`` and ``pos_tol``.
 
       .. list-table::
          :header-rows: 1
@@ -608,20 +608,45 @@ and yaw helpers.
 
       **6-DoF pose servoing**
 
-      For full 3D position and orientation control, or settle and stall checks,
-      call ``pose_servo_move_to`` with a ``MoveTarget`` and ``PoseServoConfig``.
-      Omit ``xyz`` or ``quat_wxyz`` to hold the current position or orientation.
-      Your callbacks operate in the same frame as the target, returning
-      position and a 3x3 rotation matrix and stepping from position and
-      rotation-vector errors. The returned ``PoseServoResult`` matches
-      ``ServoResult`` on ``reached`` and ``status`` and records the cause in
-      ``stop_reason``.
+      For full 3D position and orientation control, or velocity-settle and stall
+      checks, call ``pose_servo_move_to`` with a ``MoveTarget`` (or subclass)
+      and ``PoseServoConfig``. Omit ``xyz`` or ``quat_wxyz`` on ``MoveTarget``
+      to hold the current position or orientation. In ``PoseServoConfig``,
+      ``pos_tol`` and ``stall_pos_progress`` are in meters, ``rot_tol`` and
+      ``stall_rot_progress`` are in radians, and ``settle_pos_speed`` /
+      ``settle_rot_speed`` are per-step limits in ``m/step`` and ``rad/step``.
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 38 62
+
+         * - Callback
+           - Contract
+         * - ``read_pose()``
+           - Return ``(xyz, rotation_matrix)`` in the controller's target frame:
+             3D position in meters and a 3x3 proper rotation matrix.
+         * - ``step_towards(pos_error, rot_error)``
+           - Execute one control step from the unclipped position error (meters)
+             and shortest-arc rotation vector ``goal_rot @ cur_rot.T``
+             (radians). Handle step clipping, frame transforms, cancellation
+             checks, and ``env.step`` here.
+         * - ``is_done()`` (optional)
+           - Return ``True`` if the episode has ended. Set
+             ``check_ended_first=True`` in ``PoseServoConfig`` to check
+             ``is_done()`` before reporting arrival on the same step.
+
+      The returned ``PoseServoResult`` matches ``ServoResult`` on ``reached``
+      and ``status`` (``"reached"``, ``"not_reached"``, or ``"episode_ended"``),
+      reports ``final_xyz`` (meters) and ``final_quat_wxyz``
+      (``[qw, qx, qy, qz]``), and records why motion stopped in ``stop_reason``
+      (``"max_steps"``, ``"stalled"``, ``"episode_ended"``, or ``None``).
 
       **Motion planning**
 
-      Call ``planned_move_to`` with the world-frame target ``xyz`` in meters
-      and orientation ``quat`` in ``[qw, qx, qy, qz]`` order. Pass ``None``
-      for ``quat`` to keep the current orientation.
+      Call ``planned_move_to`` with either a ``MoveTarget`` (or subclass with
+      ``xyz`` and optional ``quat_wxyz``) or a world-frame target ``xyz`` in
+      meters and orientation ``quat`` in ``[qw, qx, qy, qz]`` order. Pass
+      ``None`` for ``quat`` to keep the current orientation.
 
       The required keyword argument ``substeps`` limits the number of
       waypoints passed to ``execute_path``. Set it to ``0`` to keep the full path.
@@ -660,7 +685,8 @@ and yaw helpers.
 
    2. Add offline unit tests under ``tests/unit_tests/robots/<name>/`` for
       arrival, episode termination and cancellation through ``move_to``.
-      Test the step limit for servoing or the waypoint limit for planning.
+      Test the step limit (plus settle and stall stopping for
+      ``pose_servo_move_to``) for servoing, or the waypoint limit for planning.
       See ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
       ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``.
 

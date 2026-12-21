@@ -553,3 +553,103 @@ def test_pose_servo_move_to_handles_stall_budget_and_episode_end() -> None:
         PoseServoConfig(stall_steps=0)
     with pytest.raises(ValueError, match="settle_pos_speed"):
         PoseServoConfig(settle_pos_speed=0.0)
+
+
+def test_pose_servo_reorthogonalizes_drifted_matrices_and_handles_zero_stall() -> None:
+    # Slightly drifted valid matrices (within atol=1e-4) must not crash when
+    # composed in goal_rot @ cur_rot.T or cur_rot @ prev_rot.T.
+    drifted = 1.00003 * np.eye(3)
+    res = pose_servo_move_to(
+        MoveTarget.from_rotmat([0.0, 0.0, 0.0], drifted),
+        read_pose=lambda: (np.zeros(3), drifted),
+        step_towards=pytest.fail,
+        config=PoseServoConfig(
+            max_steps=5,
+            pos_tol=0.01,
+            rot_tol=0.01,
+            settle_rot_speed=0.01,
+        ),
+    )
+    assert res.reached and res.status == "reached" and res.steps_used == 0
+
+    # Zero stall thresholds still trigger on a frozen robot.
+    zero_stall = pose_servo_move_to(
+        MoveTarget.from_rotmat([0.5, 0.0, 0.0], np.eye(3)),
+        read_pose=lambda: (np.zeros(3), np.eye(3)),
+        step_towards=lambda pos_err, rot_err: None,
+        config=PoseServoConfig(
+            max_steps=10,
+            stall_steps=2,
+            stall_pos_progress=0.0,
+            stall_rot_progress=0.0,
+        ),
+    )
+    assert not zero_stall.reached and zero_stall.stop_reason == "stalled"
+    assert zero_stall.steps_used == 2
+
+
+def test_pose_servo_move_to_remaining_contract_paths() -> None:
+    # Position-only MoveTarget preserves initial orientation.
+    cur_xyz = np.array([0.0, 0.0, 0.0])
+    init_rot = Rotation.from_euler("xyz", [0.2, -0.3, 0.4]).as_matrix()
+
+    def step_pos(pos_err: np.ndarray, rot_err: np.ndarray) -> None:
+        assert np.allclose(rot_err, 0.0, atol=1e-12)
+        cur_xyz[:] += 0.5 * pos_err
+
+    pos_only = pose_servo_move_to(
+        MoveTarget(xyz=(0.1, -0.05, 0.02)),
+        read_pose=lambda: (cur_xyz, init_rot),
+        step_towards=step_pos,
+        config=PoseServoConfig(max_steps=30, pos_tol=1e-3, rot_tol=1e-2),
+    )
+    assert pos_only.reached and pos_only.stop_reason is None
+    np.testing.assert_allclose(
+        pos_only.final_quat_wxyz, rotmat_to_wxyz(init_rot), atol=1e-9
+    )
+
+    # settle_rot_speed delays exit until angular step speed settles below threshold.
+    buf_rot = np.eye(3)
+    rot_steps = 0
+    rot_goal = Rotation.from_euler("z", 0.2).as_matrix()
+
+    def fast_rot_jump(pos_err: np.ndarray, rot_err: np.ndarray) -> None:
+        nonlocal rot_steps
+        rot_steps += 1
+        if rot_steps == 1:
+            buf_rot[:] = rot_goal
+
+    rot_settle = pose_servo_move_to(
+        MoveTarget.from_rotmat(None, rot_goal),
+        read_pose=lambda: (np.zeros(3), buf_rot),
+        step_towards=fast_rot_jump,
+        config=PoseServoConfig(
+            max_steps=5, pos_tol=0.01, rot_tol=0.02, settle_rot_speed=0.01
+        ),
+    )
+    assert rot_settle.reached and rot_settle.steps_used == 2
+
+    # Default check_ended_first=False prefers reached when already at target and is_done() is True.
+    reached_first = pose_servo_move_to(
+        MoveTarget.from_rotmat([0.0, 0.0, 0.0], np.eye(3)),
+        read_pose=lambda: (np.zeros(3), np.eye(3)),
+        step_towards=pytest.fail,
+        config=PoseServoConfig(max_steps=5, check_ended_first=False),
+        is_done=lambda: True,
+    )
+    assert reached_first.reached and reached_first.status == "reached"
+    assert reached_first.stop_reason is None
+
+    # Non-MoveTarget input and empty MoveTarget raise TypeError / ValueError.
+    with pytest.raises(TypeError, match="MoveTarget"):
+        pose_servo_move_to(
+            [0.0, 0.0, 0.0],  # type: ignore[arg-type]
+            read_pose=lambda: (np.zeros(3), np.eye(3)),
+            step_towards=lambda *_: None,
+        )
+    with pytest.raises(ValueError, match="xyz, quat_wxyz, or both"):
+        pose_servo_move_to(
+            MoveTarget(),
+            read_pose=lambda: (np.zeros(3), np.eye(3)),
+            step_towards=lambda *_: None,
+        )

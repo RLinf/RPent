@@ -382,15 +382,15 @@ toolkit 模块通常包含四部分：
 
 ``rpent/tools/move_to/`` 中的控制器校验输入参数并判断末端执行器是否到位。机器人的 ``move_to`` 工具通过 ``ToolResult.data`` 中的 ``reached`` 和 ``move_status`` 字段报告结果。
 
-闭环控制使用 ``servo_move_to``\ （位置与可选偏航角）或 ``pose_servo_move_to``\ （6-DoF 末端位姿），关节空间运动规划使用 ``planned_move_to``。三者均支持传入 ``MoveTarget``\ （可继承扩展臂别、夹爪等字段）。``rpent/tools/move_to/orientation.py`` 提供四元数、旋转矩阵和偏航角的 NumPy 计算函数。
+闭环伺服使用 ``servo_move_to``\ （位置与可选偏航角）或 ``pose_servo_move_to``\ （6-DoF 末端位姿），关节空间运动规划使用 ``planned_move_to``。三者均支持传入 ``MoveTarget``，机器人适配器可继承它以携带机械臂名称、夹爪状态等扩展字段。``rpent/tools/move_to/orientation.py`` 提供四元数、旋转矩阵和偏航角的 NumPy 计算函数。
 
 .. dropdown:: 实现和测试 ``move_to``
 
    1. 在机器人的 ``move_to`` 方法中调用对应的控制器，传入所需的回调函数。
 
-      **闭环伺服**
+      **位置与偏航角闭环伺服**
 
-      调用 ``servo_move_to`` 时，传入世界坐标系下的目标位置 ``xyz``、最大步数 ``max_steps`` 和位置容差 ``pos_tol``。位置和容差均以米为单位。
+      调用 ``servo_move_to`` 时，传入世界坐标系下的目标位置 ``xyz``\ （或带 ``xyz`` 的 ``MoveTarget`` 子类）、最大步数 ``max_steps`` 和位置容差 ``pos_tol``。位置和容差均以米为单位。
 
       .. list-table::
          :header-rows: 1
@@ -441,13 +441,28 @@ toolkit 模块通常包含四部分：
                      }
                  )
 
-      **6-DoF 位姿闭环控制**
+      **6-DoF 位姿闭环伺服**
 
-      需要同时控制三维位置和姿态，或需要停稳与停滞早停时，调用 ``pose_servo_move_to`` 并传入 ``MoveTarget`` 和 ``PoseServoConfig``。省略 ``xyz`` 或 ``quat_wxyz`` 可保持当前位置或姿态；回调需与目标处于同一坐标系，返回位置与 3x3 旋转矩阵，并按位置误差和旋转向量误差单步推进。返回结果与 ``ServoResult`` 保持一致的 ``reached`` 和 ``status``，并在 ``stop_reason`` 中记录停止原因。
+      需要同时控制三维位置和姿态，或需要速度停稳与停滞提前停止时，调用 ``pose_servo_move_to`` 并传入 ``MoveTarget``\ （或其子类）与 ``PoseServoConfig``。省略 ``MoveTarget`` 中的 ``xyz`` 或 ``quat_wxyz`` 可保持当前位置或姿态。``PoseServoConfig`` 中，``pos_tol`` 与 ``stall_pos_progress`` 的单位为米，``rot_tol`` 与 ``stall_rot_progress`` 的单位为弧度，``settle_pos_speed`` 与 ``settle_rot_speed`` 为单步速度上限（单位分别为 ``m/step`` 和 ``rad/step``）。
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 38 62
+
+         * - 回调函数
+           - 说明
+         * - ``read_pose()``
+           - 返回与目标处于同一坐标系下的 ``(xyz, rotation_matrix)``：三维位置（米）与 3x3 正交旋转矩阵。
+         * - ``step_towards(pos_error, rot_error)``
+           - 根据未裁剪的位置误差（米）和 ``goal_rot @ cur_rot.T`` 对应的最短弧旋转向量（弧度）执行一步控制。在此处理步长裁剪、坐标系转换、取消检查并调用 ``env.step``。
+         * - ``is_done()``\ （可选）
+           - 回合已结束时返回 ``True``。若在 ``PoseServoConfig`` 中设置 ``check_ended_first=True``，会在判定到达前先检查 ``is_done()``。
+
+      返回的 ``PoseServoResult`` 与 ``ServoResult`` 一致地提供 ``reached`` 和 ``status``\ （``"reached"``、``"not_reached"`` 或 ``"episode_ended"``），包含 ``final_xyz``\ （米）与 ``final_quat_wxyz``\ （``[qw, qx, qy, qz]``），并在 ``stop_reason`` 中记录停止原因（``"max_steps"``、``"stalled"``、``"episode_ended"`` 或 ``None``）。
 
       **运动规划**
 
-      调用 ``planned_move_to`` 时，传入世界坐标系下的目标位置 ``xyz`` 和目标姿态 ``quat``。位置以米为单位，四元数按 ``[qw, qx, qy, qz]`` 排列。要保持当前姿态，将 ``quat`` 设为 ``None``。
+      调用 ``planned_move_to`` 时，可传入 ``MoveTarget``\ （或其子类，携带 ``xyz`` 与可选 ``quat_wxyz``），或直接传入世界坐标系下的目标位置 ``xyz``\ （米）与目标姿态 ``quat``\ （按 ``[qw, qx, qy, qz]`` 排列）。要保持当前姿态，将 ``quat`` 设为 ``None``。
 
       必填的关键字参数 ``substeps`` 限制传给 ``execute_path`` 的路点数量，设为 ``0`` 时保留全部路点。
 
@@ -470,7 +485,7 @@ toolkit 模块通常包含四部分：
 
       位置容差 ``pos_tol`` 默认为 0.02 m，姿态容差 ``rot_tol`` 默认为 0.1 rad，两者都必须是有限正数。只有整条路径执行完毕，且最终位置和姿态误差均在各自的容差范围内，``reached`` 才为 ``True``。参考 ``robots/robotwin/primitives.py`` 和 ``robots/robodojo/primitives.py``。
 
-   2. 在 ``tests/unit_tests/robots/<name>/`` 下添加离线单元测试，覆盖 ``move_to`` 的到达判定、回合结束和取消操作。闭环伺服还需测试步数上限，运动规划还需测试路点数量上限。参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 和 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``。
+   2. 在 ``tests/unit_tests/robots/<name>/`` 下添加离线单元测试，覆盖 ``move_to`` 的到达判定、回合结束和取消操作。闭环伺服还需测试步数上限（``pose_servo_move_to`` 另需覆盖速度停稳与停滞停止），运动规划还需测试路点数量上限。参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 和 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``。
 
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~

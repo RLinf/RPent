@@ -103,7 +103,8 @@ def _normalize_rotmat(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndar
         and np.isclose(float(np.linalg.det(arr)), 1.0, atol=1e-4)
     ):
         raise ValueError("rotation matrix must be a proper 3x3 orthogonal matrix")
-    return arr
+    u, _, vt = np.linalg.svd(arr)
+    return u @ vt
 
 
 def rotmat_to_wxyz(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
