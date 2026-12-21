@@ -91,7 +91,7 @@ Molmo grounding (``--pointing-mode molmo``) and the semantic map (``--map``) are
 
    - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with ``--planner-url``, ``--planner-model``, ``--grounder-url`` and ``--segmenter-url``. With ``--async-observer``, also pass ``--observer-url`` and ``--observer-model``. Omit ``--grounder-url`` with ``--pointing-mode none``.
    - **Separate planner environment**: if the planner runs on Python 3.11 or 3.12, set ``--vlabench-python`` to the Python 3.10 interpreter of the environment prepared above. RPent launches the environment server with that interpreter.
-   - **Local VLABench checkout**: pass ``--vlabench-root /path/to/VLABench/VLABench`` (or set ``VLABENCH_ROOT``) to load configs and code from a local checkout of the `RLinf fork <https://github.com/RLinf/VLABench>`_ (``rpent`` branch) instead of the installed package.
+   - **Local VLABench checkout**: pass ``--vlabench-root /path/to/VLABench/VLABench`` to use a local checkout of `RLinf/VLABench <https://github.com/RLinf/VLABench>`_ instead of the installed package.
    - **Running environment server**: pass ``--env-endpoint <url>`` to connect to a VLABench environment server that is already running at ``<url>``, and omit ``--vlabench-asset-root``. RPent stops at startup unless the server was launched with the same task, track, episode, seed and seen or unseen split.
 
 View Results

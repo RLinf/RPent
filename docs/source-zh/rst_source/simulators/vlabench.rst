@@ -91,7 +91,7 @@ Molmo 定位（``--pointing-mode molmo``）和语义地图（``--map``）默认�
 
    - **直连服务**：用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``。保留 ``--async-observer`` 时，还要传入 ``--observer-url`` 和 ``--observer-model``。使用 ``--pointing-mode none`` 时不要传 ``--grounder-url``。
    - **独立规划器环境**：规划器运行在 Python 3.11 或 3.12 环境中时，用 ``--vlabench-python`` 指定上面准备的 Python 3.10 解释器，RPent 会用它启动仿真服务。
-   - **本地 VLABench 源码**：需要用 `RLinf fork <https://github.com/RLinf/VLABench>`_\ （``rpent`` 分支）的本地源码覆盖已安装包时，传入 ``--vlabench-root /path/to/VLABench/VLABench``\ （或设置 ``VLABENCH_ROOT``）。
+   - **本地 VLABench 源码**：传入 ``--vlabench-root /path/to/VLABench/VLABench``\ ，用 `RLinf/VLABench <https://github.com/RLinf/VLABench>`_ 的本地源码代替已安装的包。
    - **连接已有仿真服务**：VLABench 仿真服务已在 ``<url>`` 运行时，传入 ``--env-endpoint <url>``，不再需要 ``--vlabench-asset-root``。该服务启动时的任务、赛道、回合、种子和已见/未见物体划分必须与本次运行一致，否则 RPent 在启动阶段报错。
 
 查看结果
