@@ -1,0 +1,23 @@
+schema = 2
+name = "sim-robopaint"
+probe = "rcb_client"
+python = ">=3.10,<3.13"
+# Packages the Embodied First Exam RoboPaint eai-standard/2.2 client and
+# ManiSkill/SAPIEN simulation server from RLinf's fork (rpent-robopaint);
+# task configs and target images stay external.
+requires = []
+# rpent-robopaint pins matplotlib==3.10.5 and scipy==1.15.3.
+# model-rldx (rlinf-rldx) pins matplotlib==3.10.1; sim-robodojo
+# (isaacsim-core) pins matplotlib==3.10.3; sim-robotwin
+# (rlinf-robotwin-runtime) pins scipy==1.10.1; sim-vlabench (rpent-vlabench)
+# pins scipy==1.14.0.
+env_conflicts = [
+  "model-rldx",
+  "sim-robodojo",
+  "sim-robotwin",
+  "sim-vlabench",
+]
+
+dependencies = [
+  "rpent-robopaint @ git+https://github.com/RLinf/embodied-first-exam.git@rpent",
+]
