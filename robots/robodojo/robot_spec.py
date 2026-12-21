@@ -37,7 +37,7 @@ from rpent.dashboard.spec import DashboardSpec
 from rpent.evaluation import RunFinalizationContext, write_json_atomic
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import RobotSpec, RunConfig, episode_provider
 from rpent.robots.runtime import (
     select_runtime_components,
     stop_owned_daemons,
@@ -196,6 +196,7 @@ FLYWHEEL_CONFIG = {
 def get_robot_spec() -> RobotSpec:
     """Return the RoboDojo robot identity, prompt bundle, and runner hooks."""
     return RobotSpec(
+        open_episode=episode_provider(__package__),
         name="robodojo",
         prompts=PromptBundle(
             system=system_prompt, user=user_prompt, code_system=code_system_prompt

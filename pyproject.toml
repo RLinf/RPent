@@ -96,6 +96,12 @@ include-package-data = true
 # Ship component manifests, dashboard assets, robot configs/guides, eval manifests, and overrides.
 "*" = ["component.toml"]
 "components.tools.rollout" = ["prompts/*.md"]
+"robots.libero.prompts" = ["*.md"]
+"robots.robodojo.prompts" = ["*.md"]
+"robots.robocasa.prompts" = ["*.md"]
+"robots.robolab" = ["prompts/*.md"]
+"robots.robotwin.prompts" = ["*.md"]
+"robots.metaworld.prompts" = ["*.md"]
 "components.sim.robodojo" = ["requirements/*.txt"]
 "components.sim.robotwin" = ["eval/*.json"]
 "robots.dual_franka" = ["config/*.yaml"]
