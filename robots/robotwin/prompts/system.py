@@ -34,13 +34,23 @@ relations; wrist views refine local contact/grasp/release geometry for that
 same candidate. Query `sample_world_xyz` / `query_world_map` at `[row, col]` on
 the matching step, view, and resolution (returns world `[x, y, z]` m; may be `NaN`)."""
 
+
+def motion_guidance(default_arm: str) -> str:
+    """Describe TCP targets and the two gripper conventions."""
+    return f"""Use `move_delta` for TCP motion in world coordinates. Give `dxyz` in
+metres and `rotation_vector_world` in radians. Omit `dxyz` to rotate about
+the TCP. Check `completed` for execution and `reached` for TCP accuracy.
+For `set_gripper(arm=..., val=...)` and `move_to`, 0 closes and 1 opens.
+For `set_gripper(gripper=...)` and `move_delta`, -1 opens, +1 closes and
+0 holds. These two calls default to the {default_arm} arm."""
+
+
 CONTROL = """Prefer the action model for contact-rich grasps, handovers, bimanual
 coordination, insertion, hanging, and tool use without speculative primitive
 interruptions.
 
-Analytic primitives (`move_to`, `rotate_wrist`, `set_gripper`, `release`) handle
-verified free-space staging, transport, retreat, release, or one small shaping
-step (re-observe after each):
+Use analytic primitives for verified free-space staging, transport, retreat,
+`release`, or one small adjustment. Re-observe after each step.
 - `move_to` commands EEF `[x, y, z]` m + `[qw, qx, qy, qz]`; EEF != TCP, so
   offset EEF targets from raw surface points and preserve grip/orientation while holding.
 - Guarded low approaches: near tables, rims, buttons, hinges, stacks, or the

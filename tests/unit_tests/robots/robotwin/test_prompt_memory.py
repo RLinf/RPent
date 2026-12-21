@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-from robots.robotwin.prompt_bundle import system_prompt, user_prompt
+from robots.robotwin.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.prompt.utils import format_prompt
 
 
@@ -136,3 +136,20 @@ def test_lingbot_explore_prompt_uses_exploration_closeout_and_memory():
     assert "Stop acting on native success or step exhaustion" not in system
     assert "task: beat_block_hammer" in user
     assert "{{" not in system + user
+
+
+@pytest.mark.parametrize("backend", ["lingbot", "fast-wam", "uniwam"])
+def test_motion_prompts_explain_signed_grip_and_default_arm(backend):
+    variables = {
+        "policy_backend": backend,
+        "policy_kind": "vla" if backend == "lingbot" else "wam",
+        "default_arm": "left",
+        "task_config": "demo_randomized",
+        "memory_dir": "memory",
+        "reference_tag": "test",
+    }
+    for prompt in (system_prompt, code_system_prompt):
+        rendered = format_prompt(prompt(variables), variables=variables)
+        assert "move_delta" in rendered and "rotation_vector_world" in rendered
+        assert "0 closes and 1 opens" in rendered
+        assert "0 holds" in rendered and "left arm" in rendered

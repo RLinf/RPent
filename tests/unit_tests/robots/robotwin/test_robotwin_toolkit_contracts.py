@@ -55,6 +55,7 @@ EXPECTED_TOOLS = COMMON_TOOLS | {
     "query_world_map",
     "lingbot_act",
     "move_to",
+    "move_delta",
     "rotate_wrist",
     "set_gripper",
     "release",
@@ -69,6 +70,7 @@ PRIMITIVE_METHODS = {
     "finish",
     "lingbot_act",
     "move_to",
+    "move_delta",
     "rotate_wrist",
     "set_gripper",
     "release",
@@ -123,6 +125,9 @@ class FakeRoboTwinPrimitives:
 
     def move_to(self, **kwargs: Any) -> dict[str, Any]:
         return self._operation("move_to", **kwargs)
+
+    def move_delta(self, **kwargs: Any) -> dict[str, Any]:
+        return self._operation("move_delta", **kwargs)
 
     def rotate_wrist(self, **kwargs: Any) -> dict[str, Any]:
         return self._operation("rotate_wrist", **kwargs)

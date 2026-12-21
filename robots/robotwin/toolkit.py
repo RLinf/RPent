@@ -45,6 +45,7 @@ _RECIPE_ACTIONS = {
     "lingbot_act",
     "execute_action",
     "move_to",
+    "move_delta",
     "rotate_wrist",
     "set_gripper",
     "release",
@@ -100,6 +101,7 @@ class RoboTwinToolkit(Toolkit):
         dashboard_events: DashboardEventSink,
         memory: MemoryManager | None,
         enable_direct_action: bool = False,
+        default_arm: Literal["left", "right"] = "right",
         mode: str = "evaluation",
         attempts_per_session: int = 0,
         state_output_dir: Path | str | None = None,
@@ -130,6 +132,7 @@ class RoboTwinToolkit(Toolkit):
             }
         self._primitives = RoboTwinPrimitives(
             check_cancelled=self.raise_if_cancelled,
+            default_arm=default_arm,
             **runtime_kwargs,
         )
         if self._mode == "exploration":
@@ -283,6 +286,12 @@ class RoboTwinToolkit(Toolkit):
         result: dict[str, Any],
         elapsed_s: float,
     ) -> ToolResult:
+        # A saved recipe must use the same arm even with a different CLI default.
+        if (
+            command["action"] in ("move_delta", "set_gripper")
+            and command.get("arm") is None
+        ):
+            command = {**command, "arm": self._primitives.default_arm}
         frame_start = self._action_frame_cursor
         self._action_frame_cursor = self._primitives.recorded_frame_count()
         status = self._primitives.status()

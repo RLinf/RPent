@@ -14,6 +14,7 @@
 
 """RoboTwin operating knowledge for code policies."""
 
+from robots.robotwin.prompts.system import motion_guidance
 from rpent.prompt.utils import PromptNode
 
 PERCEPTION = """Use the head view as semantic authority for identity,
@@ -69,7 +70,9 @@ observe and change the staging variable that blocks the next phase.
 """
 
 
-def system_prompt(*, policy_kind: str | None) -> dict[str, PromptNode]:
+def system_prompt(
+    *, policy_kind: str | None, default_arm: str = "right"
+) -> dict[str, PromptNode]:
     """Return RoboTwin's observation and control conventions."""
     return {
         "State and success": """
@@ -79,14 +82,15 @@ commands from `state["robot_state"]`, and success and budget from
 Check `log.result` after actions. Stop motion on native success or truncation.
 There is no reset.
 """,
-        "Frames and motion": """
+        "Frames and motion": f"""
 World x runs across the table (left arm at negative x), y away from the
 robot, z up. Use metres and [w, x, y, z] quaternions. Sample the scene's table
 height. `move_to` targets the wrist link, 0.12 m behind the TCP along the
 observed approach axis. `rotate_wrist` sweeps that same offset, so rotate
 a held object in small increments at clearance height and verify the hold.
 
-Gripper 1.0 opens, 0.0 closes. Motion preserves the command by default.
+{motion_guidance(default_arm)}
+Motion preserves the gripper command by default.
 Gripper state is a command. Confirm that the target moves with the TCP
 during a small lift. Check `stop_reason` and `final_dist_m`; a plan can fail
 or stop early. Near contact, change z by 5–10 mm with at most 8 substeps per

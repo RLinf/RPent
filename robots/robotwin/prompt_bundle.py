@@ -43,6 +43,7 @@ def system_prompt(
     variables = variables or {}
     backend = _backend(variables)
     guidance = _guidance(backend, variables)
+    motion = system.motion_guidance(variables.get("default_arm", "right"))
     if backend not in {"lingbot", "uniwam"}:
         # Preserve a compact 2-section prompt for non-UniWAM WAM adapters.
         return {
@@ -50,13 +51,13 @@ def system_prompt(
                 f"{system.ROLE}\n\n{workflow.RUNTIME}\n\n"
                 f"{system.WAM_ACCESS}\n\n{system.SUCCESS}"
             ),
-            "ACTION AND VERIFICATION": guidance,
+            "ACTION AND VERIFICATION": f"{motion}\n\n{guidance}",
         }
 
     exploring = variables.get("mode") == "explore"
     mode_workflow = explore if exploring else evaluate
     read_order = exploration.READ_ORDER if exploring else system.READ_ORDER
-    action = f"{system.CONTROL}\n\n{guidance}" if guidance else system.CONTROL
+    action = "\n\n".join(filter(None, (system.CONTROL, motion, guidance)))
     extra = {"proposal": exploration.PROPOSAL} if exploring else {}
     return mode_workflow.system_prompt(
         role=system.ROLE,
@@ -73,7 +74,8 @@ def system_prompt(
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Return operating guidance for Python cells."""
     return code_parts.system_prompt(
-        policy_kind=(variables or {}).get("policy_kind", "vla")
+        policy_kind=(variables or {}).get("policy_kind", "vla"),
+        default_arm=(variables or {}).get("default_arm", "right"),
     )
 
 

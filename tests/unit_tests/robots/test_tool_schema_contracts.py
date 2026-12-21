@@ -61,6 +61,9 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
     )
     path = "rpent/tools/common.py" if group == "common" else f"robots/{group}/tools.py"
     expected = {item["name"]: item for item in baseline["tools"][path]}
+    if group == "robotwin":
+        motion = Path(__file__).parent / "fixtures" / "robotwin_motion_schemas.json"
+        expected.update(json.loads(motion.read_text()))
     if group == "robodojo":
         # Full-pose motion and saved-frame queries intentionally replace the
         # older tool API; keep a separate fixed snapshot of the new contract.

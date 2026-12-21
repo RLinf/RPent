@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from typing import Annotated, Any, Literal
 
@@ -31,6 +31,19 @@ from robots.robotwin.env_client import RoboTwinEnvClient
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
 from rpent.tools.move_to import planned_move_to
+from rpent.tools.move_to.orientation import to_wxyz
+
+Arm = Literal["left", "right"]
+Vector3 = Annotated[Sequence[float], Field(min_length=3, max_length=3)]
+SignedGrip = Annotated[float, Field(ge=-1, le=1)]
+
+
+def _native_gripper(command: float | Literal["hold"], current: float) -> float:
+    if command == "hold" or command == 0:
+        return current
+    if not -1 <= command <= 1:
+        raise ValueError(f"gripper must be in [-1, 1], got {command!r}")
+    return (1.0 - command) / 2.0
 
 
 def _qmult(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -57,6 +70,7 @@ class RoboTwinPrimitives:
         model: LingBotVLAClient | RoboTwinWAMClient | None = None,
         seed: int,
         check_cancelled: Callable[[], None],
+        default_arm: Arm = "right",
         seed_mode: str = "exact",
         policy_kind: str = "vla",
         policy_backend: str = "lingbot",
@@ -68,6 +82,7 @@ class RoboTwinPrimitives:
         self.policy_kind = policy_kind
         self.policy_backend = policy_backend
         self.seed = int(seed)
+        self.default_arm = default_arm
         self._check_cancelled = check_cancelled
         self.policy_actions = 0
         self.native_actions = 0
@@ -358,11 +373,27 @@ class RoboTwinPrimitives:
             }
         )
 
+    def _execute_path(
+        self, arm: Arm, gripper: float | None, waypoints: np.ndarray
+    ) -> tuple[ToolResult, bool]:
+        execution = self.apply_qpos_updates(
+            [{"arm": arm, "arm_qpos": q, "gripper": gripper} for q in waypoints]
+        )
+        execution.update(
+            self._completion(
+                requested=len(waypoints),
+                executed=execution["executed_actions"],
+                status=execution["episode_status"],
+            ),
+            success=True,
+        )
+        return ToolResult(data=execution), self.env.terminated or self.env.truncated
+
     @tool
     def move_to(
         self,
         *,
-        arm: Literal["left", "right"],
+        arm: Arm,
         xyz: Annotated[list[float], Field(min_length=3, max_length=3)],
         quat: Annotated[list[float], Field(min_length=4, max_length=4)] | None = None,
         gripper: float | None = None,
@@ -377,27 +408,13 @@ class RoboTwinPrimitives:
                 self.env.last_info["robot_state"][f"{arm}_eef_pose"], dtype=np.float64
             )
 
-        def execute_path(waypoints: np.ndarray) -> tuple[ToolResult, bool]:
-            execution = self.apply_qpos_updates(
-                [{"arm": arm, "arm_qpos": q, "gripper": gripper} for q in waypoints]
-            )
-            execution.update(
-                self._completion(
-                    requested=len(waypoints),
-                    executed=execution["executed_actions"],
-                    status=execution["episode_status"],
-                ),
-                success=True,
-            )
-            return ToolResult(data=execution), self.env.terminated or self.env.truncated
-
         result = planned_move_to(
             xyz,
             quat,
             substeps=substeps,
             read_pose=read_pose,
             plan_path=lambda pose: self.env.plan_arm_path(arm, pose),
-            execute_path=execute_path,
+            execute_path=lambda path: self._execute_path(arm, gripper, path),
             check_cancelled=self._check_cancelled,
         )
         if result.data["move_status"] == "plan_failed":
@@ -407,10 +424,103 @@ class RoboTwinPrimitives:
         return result
 
     @tool
+    def move_delta(
+        self,
+        *,
+        arm: Arm | None = None,
+        dxyz: Vector3 = (0.0, 0.0, 0.0),
+        rotation_vector_world: Vector3 | None = None,
+        gripper: SignedGrip | Literal["hold"] = "hold",
+        max_steps: Annotated[
+            int, Field(ge=1, json_schema_extra={"default": 120})
+        ] = 120,
+        tol: Annotated[
+            float, Field(gt=0, json_schema_extra={"default": 0.003})
+        ] = 0.003,
+        ori_tol: Annotated[float, Field(gt=0)] | None = None,
+    ) -> ToolResult:
+        """Move one TCP relative to its measured world pose.
+
+        Args:
+            arm: Select left or right. Omit to use the configured default arm.
+            dxyz: World translation in metres. Omit for rotation about the TCP.
+            rotation_vector_world: World-axis rotation vector in radians.
+            gripper: -1 opens, +1 closes, 0 or "hold" keeps the current target.
+            max_steps: Waypoint budget, capped at 25.
+            tol: TCP position tolerance in metres.
+            ori_tol: Angular tolerance in radians for a rotation (default 0.05).
+        """
+        from scipy.spatial.transform import Rotation
+
+        if len(dxyz) != 3:
+            raise ValueError(f"dxyz must have three elements, got {dxyz!r}")
+        if max_steps < 1:
+            raise ValueError(f"max_steps must be positive, got {max_steps}")
+        if ori_tol is not None and rotation_vector_world is None:
+            return ToolResult(data={"error": "ori_tol requires rotation_vector_world"})
+        arm = arm or self.default_arm
+        state = self.env.last_info["robot_state"]
+        tcp = np.asarray(state[f"{arm}_tcp_pose"], dtype=np.float64)
+        eef = np.asarray(state[f"{arm}_eef_pose"], dtype=np.float64)
+        grip = _native_gripper(gripper, state[f"{arm}_gripper"])
+        joints = np.asarray(state["arm_qpos_real12"], dtype=np.float64)
+        start = joints[:6] if arm == "left" else joints[6:]
+        if start.shape != (6,) or not np.isfinite(start).all():
+            raise ValueError(f"expected six finite {arm} arm joints, got {start!r}")
+        rotation = (
+            Rotation.identity()
+            if rotation_vector_world is None
+            else Rotation.from_rotvec(rotation_vector_world)
+        )
+        delta = to_wxyz(rotation.as_quat(), "xyzw")
+        # The native planner targets the wrist. Rotate its offset about the TCP.
+        offset = rotation.apply(eef[:3] - tcp[:3])
+        eef_quat = to_wxyz(_qmult(delta, eef[3:]))
+        mismatch: dict[str, Any] = {}
+
+        def plan_path(goal: np.ndarray) -> dict[str, Any]:
+            target = np.r_[goal[:3] + offset, eef_quat]
+            plan = self.env.plan_arm_path(arm, target)
+            if plan["status"] != "Success" or plan.get("position") is None:
+                return plan
+            path = np.asarray(plan["position"], dtype=np.float64)
+            if (
+                path.ndim != 2
+                or path.shape[1] != 6
+                or not len(path)
+                or not np.isfinite(path).all()
+            ):
+                return {"status": "invalid_path"}
+            start_error = float(np.max(np.abs(path[0] - start)))
+            if start_error > 1e-3:
+                mismatch.update(
+                    stop_reason="plan_start_mismatch", start_error_rad=start_error
+                )
+                return {"status": "invalid_start"}
+            return plan
+
+        result = planned_move_to(
+            tcp[:3] + dxyz,
+            _qmult(delta, tcp[3:]),
+            substeps=min(max_steps, 25),
+            read_pose=lambda: self.env.last_info["robot_state"][f"{arm}_tcp_pose"],
+            plan_path=plan_path,
+            execute_path=lambda path: self._execute_path(arm, grip, path),
+            check_cancelled=self._check_cancelled,
+            pos_tol=tol,
+            rot_tol=0.05 if ori_tol is None else ori_tol,
+        )
+        data = result.data
+        data.update(mismatch)
+        if "final_eef_xyz" in data:
+            data["final_tcp_xyz"] = data.pop("final_eef_xyz")
+        return result
+
+    @tool
     def rotate_wrist(
         self,
         *,
-        arm: Literal["left", "right"],
+        arm: Arm,
         delta_yaw_deg: float,
         gripper: float | None = None,
         substeps: Annotated[int, Field(ge=0, json_schema_extra={"default": 25})] = 25,
@@ -435,18 +545,34 @@ class RoboTwinPrimitives:
     def set_gripper(
         self,
         *,
-        arm: Literal["left", "right"],
-        val: Annotated[float, Field(ge=0, le=1)],
-        steps: Annotated[int, Field(ge=1, json_schema_extra={"default": 10})] = 10,
+        arm: Arm | None = None,
+        val: Annotated[float, Field(ge=0, le=1)] | None = None,
+        gripper: SignedGrip | None = None,
+        steps: Annotated[int, Field(ge=1)] | None = None,
     ) -> ToolResult:
-        """Linearly move one normalized gripper to val over 10 actions."""
-        if int(steps) < 1:
-            raise ValueError("steps must be at least 1")
+        """Linearly change one gripper. Supply exactly one of val and gripper.
+
+        Args:
+            arm: Required with val. With gripper, defaults to the configured arm.
+            val: Native opening from 0 (closed) to 1 (open).
+            gripper: Signed command from -1 (open) to +1 (closed). Zero holds.
+            steps: Number of actions. Defaults to 10 for val and 5 for gripper.
+        """
+        if (val is None) == (gripper is None):
+            return ToolResult(data={"error": "supply exactly one of val and gripper"})
+        if val is not None and arm is None:
+            return ToolResult(data={"error": "val requires an explicit arm"})
+        if steps is not None and steps < 1:
+            raise ValueError(f"steps must be positive, got {steps}")
         self._check_cancelled()
-        state = self.env.last_info["robot_state"]
-        current = float(state[f"{arm}_gripper"])
-        step_count = int(steps)
-        target = float(val)
+        arm = arm or self.default_arm
+        current = float(self.env.last_info["robot_state"][f"{arm}_gripper"])
+        if gripper is not None:
+            target = _native_gripper(gripper, current)
+            step_count = 5 if steps is None else steps
+        else:
+            target = float(val)
+            step_count = 10 if steps is None else steps
         values = [
             current + (target - current) * index / step_count
             for index in range(1, step_count + 1)
@@ -472,7 +598,7 @@ class RoboTwinPrimitives:
     def release(
         self,
         *,
-        arm: Literal["left", "right"],
+        arm: Arm,
         val: Annotated[float, Field(json_schema_extra={"default": 1.0})] = 1.0,
         steps: Annotated[int, Field(ge=1, json_schema_extra={"default": 10})] = 10,
     ) -> ToolResult:

@@ -156,6 +156,7 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
         "primitives": (
             "wam_act" if kind == "wam" else "lingbot_act",
             "move_to",
+            "move_delta",
             "rotate_wrist",
             "set_gripper",
             "release",
@@ -205,6 +206,7 @@ def get_toolkit(
         dashboard_events=dashboard_events,
         memory=memory,
         enable_direct_action=config.enable_direct_action,
+        default_arm=config.prompt_vars.get("default_arm", "right"),
         mode=mode,
         attempts_per_session=attempts_per_session,
         state_output_dir=state_output_dir,
@@ -225,6 +227,12 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         help="Expose execute_action for one native environment action alongside existing primitives.",
     )
     parser.add_argument("--task-name", required=required)
+    parser.add_argument(
+        "--default-arm",
+        choices=("left", "right"),
+        default="right",
+        help="Default arm for move_delta and signed set_gripper commands.",
+    )
     parser.add_argument(
         "--seed",
         type=int,
@@ -336,6 +344,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         "task_name": args.task_name,
         "seed": args.seed,
         "task_config": task_config,
+        "default_arm": args.default_arm,
         "instruction": "<native task_language from state_00>",
         "memory_dir": str(memory_dir),
         "mode": "explore" if explore else "eval",
