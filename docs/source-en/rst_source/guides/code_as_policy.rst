@@ -93,16 +93,11 @@ Use ``--record-trajectory`` to record model requests, replies, and tool calls
 Execution Limits and Sandbox Rules
 ----------------------------------
 
-Each Code as Policy cell runs in the built-in ``pydantic-monty`` sandbox on
-Linux and macOS, installed automatically with RPent with no
-manual sandbox setup required. Isolation operates at the Python interpreter
-level: cells have no access to the host filesystem, host environment variables,
-host network, or third-party packages such as NumPy.
-
-.. warning::
-
-   A physical robot can keep moving after Python stops. Use the hardware
-   emergency stop when motion must stop immediately.
+Each Code as Policy cell runs on Linux and macOS in the built-in
+``pydantic-monty`` sandbox, which RPent installs automatically. Isolation
+operates at the Python interpreter level: cells have no access to the host
+filesystem, host environment variables, host network, or third-party packages
+such as NumPy.
 
 .. dropdown:: Sandbox capabilities and resource limits
 
@@ -322,6 +317,11 @@ Troubleshoot a Run
 On failure or interruption, only that cell's ``memo`` updates roll back.
 Completed robot actions never roll back—check the robot state before
 continuing.
+
+.. warning::
+
+   A physical robot can keep moving after Python stops. Use the hardware
+   emergency stop when motion must stop immediately.
 
 LIBERO-PRO Evaluation
 ---------------------

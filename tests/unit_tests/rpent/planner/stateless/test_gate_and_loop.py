@@ -342,9 +342,8 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
     uncertain_tools = make_policy_tools(unsandboxed_worker / "uncertain")
     try:
         uncertain_tools._execution_uncertain = True
-        res_u = StatelessPlanner(
-            ScriptedBackend([BackendTurnResult(code="x = 1")])
-        ).solve(
+        uncertain_backend = ScriptedBackend([BackendTurnResult(code="x = 1")])
+        res_u = StatelessPlanner(uncertain_backend).solve(
             system_prompt="Rules.",
             user_message="Go.",
             toolkit=uncertain_tools,
@@ -353,6 +352,7 @@ def test_driver_stats_parity_clean_epoch_gate_capture_and_watcher_prefix(
         assert res_u.stop_reason == "execution_state_unknown"
         assert res_u.stop_info["execution_certain"] is False
         assert res_u.stop_info["allow_new_session"] is False
+        assert uncertain_backend.requests_seen == []
     finally:
         uncertain_tools.close()
 
@@ -497,19 +497,6 @@ def _patched_tools(root: Path):
         tools.close()
 
 
-def test_loop_top_execution_uncertain_halts_unknown(unsandboxed_worker: Path) -> None:
-    with _patched_tools(unsandboxed_worker / "loop_top_uncertain") as tools:
-        tools._execution_uncertain = True
-        backend = ScriptedBackend([BackendTurnResult(code="x = 1")])
-        res = StatelessPlanner(backend).solve(
-            system_prompt="Rules.", user_message="Go.", toolkit=tools, max_turns=3
-        )
-        assert res.stop_reason == "execution_state_unknown"
-        assert res.stop_info["execution_certain"] is False
-        assert res.stop_info["allow_new_session"] is False
-        assert backend.requests_seen == []
-
-
 def test_cancel_drain_error_during_cell_preserves_cancelled(
     unsandboxed_worker: Path,
 ) -> None:
@@ -638,36 +625,56 @@ def test_execute_python_cell_safely_calls_on_cleanup_error_on_cancel_error(
 def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
     unsandboxed_worker: Path,
 ) -> None:
-    """When a cell ends with stop_reason='interrupted' and execution_uncertain=False, halt cleanly."""
-    from rpent.planner.context.types import CellRecord
+    """A readonly-interrupted cell halts cleanly via solve() without a second turn."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
 
-    with _patched_tools(unsandboxed_worker / "ro_interrupt") as tools:
-        planner = StatelessPlanner(ScriptedBackend([BackendTurnResult(code="x = 1")]))
-        state = planner._prepare_solve(policy_tools=tools, system_prompt="Rules.")
-        record = CellRecord(
-            cell_id=1,
-            turn=1,
-            code="robo.view_env_state()",
-            calls=(),
-            elapsed_s=0.1,
-            stop_reason="interrupted",
-            error="tool operation interrupted",
-            finished=False,
-        )
+    from rpent.tools.base import tool
 
-        def _fake_exec(_n: str, _a: dict[str, Any]) -> ToolResult:
-            with tools._scheduler.condition:
-                tools._last_cell_record = record
-            return ToolResult(data={"outcome": "cancelled", "interrupted": True})
+    class _BlockingReadonlyRobot(DummyRobotToolkit):
+        def __init__(self) -> None:
+            self.entered = threading.Event()
+            super().__init__()
+            self.add_tool(self.wait_state)
 
-        tools.execute_tool = _fake_exec  # type: ignore[method-assign]
-        asyncio.run(
-            planner._execute_accepted_cell(
-                state, tools, BackendTurnResult(code="robo.view_env_state()")
+        @tool(readonly=True)
+        def wait_state(self) -> ToolResult:
+            self.entered.set()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                self.raise_if_cancelled()
+                time.sleep(0.01)
+            raise RuntimeError("wait_state was not cancelled")
+
+    robot = _BlockingReadonlyRobot()
+    tools = make_policy_tools(unsandboxed_worker / "ro_interrupt", robot)
+    backend = ScriptedBackend(
+        [
+            BackendTurnResult(code="robo.wait_state()"),
+            BackendTurnResult(
+                code="robo.finish(status='done', summary='should not run')"
+            ),
+        ]
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(
+                StatelessPlanner(backend).solve,
+                system_prompt="Rules.",
+                user_message="Go.",
+                toolkit=tools,
+                max_turns=3,
             )
-        )
+            assert robot.entered.wait(timeout=5.0)
+            tools.cancel_active_and_wait()
+            result = fut.result(timeout=10.0)
+
         assert tools.execution_uncertain is False
-        result = planner._finalize_result(state, tools)
         assert result.stop_reason == "cancelled"
         assert result.stop_info is not None
         assert result.stop_info["execution_certain"] is True
+        assert len(backend.requests_seen) == 1
+        assert tools.finish_result is None
+    finally:
+        tools.close()

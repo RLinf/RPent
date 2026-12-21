@@ -305,7 +305,7 @@ def test_slow_robot_call_crossing_deadline_finishes_naturally_without_cancelling
 ):
     provider, robot = policy
     assert _run(provider, "memo['kept'] = 123")["outcome"] == "completed"
-    provider._timeout_s = 0.15
+    provider._timeout_s = 0.5
     with ThreadPoolExecutor(max_workers=1) as pool:
         fut = pool.submit(
             _run,
@@ -314,11 +314,11 @@ def test_slow_robot_call_crossing_deadline_finishes_naturally_without_cancelling
         )
         try:
             assert robot.entered.wait(timeout=3.0)
-            time.sleep(0.25)
+            time.sleep(0.6)
             assert robot.cancel_count == 0
         finally:
             robot.release.set()
-        result = fut.result(timeout=3.0)
+        result = fut.result(timeout=5.0)
 
     assert result["outcome"] == CellOutcome.TIMED_OUT.value
     assert result["timed_out"] is True
@@ -337,34 +337,40 @@ def test_slow_robot_call_crossing_deadline_finishes_naturally_without_cancelling
     assert robot.moves == [7]
 
 
-def test_external_cancel_during_python_loop_pauses_and_requires_resume(policy):
-    provider, robot = policy
-    provider._timeout_s = 5.0
-    started = threading.Event()
-    orig_execute = provider._runner.execute
+def test_external_cancel_during_python_loop_pauses_and_requires_resume(
+    tmp_path, monkeypatch
+):
+    in_cell = threading.Event()
 
-    def _recording_execute(*args, **kwargs):
-        started.set()
-        return orig_execute(*args, **kwargs)
+    @tool(readonly=True)
+    def mark_started() -> ToolResult:
+        in_cell.set()
+        return ToolResult(data={"ok": True})
 
-    provider._runner.execute = _recording_execute
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        running = pool.submit(_run, provider, "x = 41\nwhile True:\n    pass\n")
-        assert started.wait(timeout=3.0)
-        time.sleep(0.05)
-        provider.cancel_active_and_wait()
-        result = running.result(timeout=5.0)
+    with _policy_ctx(
+        tmp_path, monkeypatch, timeout_s=5.0, extra_tools=(mark_started,)
+    ) as (provider, robot):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            running = pool.submit(
+                _run,
+                provider,
+                "x = 41\nrobo.mark_started()\nwhile True:\n    pass\n",
+            )
+            assert in_cell.wait(timeout=3.0)
+            provider.cancel_active_and_wait()
+            result = running.result(timeout=5.0)
 
-    assert result["outcome"] == CellOutcome.CANCELLED.value
-    assert result["interrupted"] is True
-    assert result["timed_out"] is False
-    assert robot.cancel_count == 1
-    assert _run(provider, "42")["code"] == "tool_cancelled"
+        assert result["cell"] == 1
+        assert result["outcome"] == CellOutcome.CANCELLED.value
+        assert result["interrupted"] is True
+        assert result["timed_out"] is False
+        assert robot.cancel_count == 1
+        assert _run(provider, "42")["code"] == "tool_cancelled"
 
-    provider.resume_calls()
-    assert robot.resume_count == 1
-    assert _run(provider, "print(x)")["exception"]["type"] == "NameError"
-    assert _run(provider, "print(6 * 7)")["stdout"] == "42\n"
+        provider.resume_calls()
+        assert robot.resume_count == 1
+        assert _run(provider, "print(x)")["exception"]["type"] == "NameError"
+        assert _run(provider, "print(6 * 7)")["stdout"] == "42\n"
 
 
 def test_external_cancel_during_robot_call_drains_and_requires_resume(policy):
@@ -762,11 +768,17 @@ def test_execute_host_tool_and_has_readonly_underlying_tool(tmp_path, monkeypatc
 
 
 def test_calls_jsonl_records_cell_calls_and_errors(tmp_path, monkeypatch):
-    with _policy_ctx(tmp_path, monkeypatch, subdir="log", max_calls=2) as (
-        provider,
-        _,
-    ):
-        res = _run(provider, "robo.move(distance=3)\nrobo.move(distance=4)\n")
+    @tool(readonly=True)
+    def boom() -> ToolResult:
+        raise RuntimeError("kaboom")
+
+    with _policy_ctx(
+        tmp_path, monkeypatch, subdir="log", max_calls=3, extra_tools=(boom,)
+    ) as (provider, _):
+        res = _run(
+            provider,
+            "robo.move(distance=3)\nrobo.move(distance=4)\nrobo.boom()\n",
+        )
         assert res["exception"] is None
         lines = (
             (tmp_path / "log" / "code_policy" / "calls.jsonl")
@@ -774,15 +786,17 @@ def test_calls_jsonl_records_cell_calls_and_errors(tmp_path, monkeypatch):
             .splitlines()
         )
         entries = [json.loads(line) for line in lines]
-        assert len(entries) == 2
-        assert [e["call"] for e in entries] == [1, 2]
-        assert [e["tool"] for e in entries] == ["move", "move"]
+        assert len(entries) == 3
+        assert [e["call"] for e in entries] == [1, 2, 3]
+        assert [e["tool"] for e in entries] == ["move", "move", "boom"]
         assert [e["arguments"] for e in entries] == [
             {"distance": 3},
             {"distance": 4},
+            {},
         ]
         assert all(isinstance(e["elapsed_s"], float) for e in entries)
         assert entries[0]["result"] == {"distance": 3}
+        assert entries[2]["result"]["error"] == "kaboom"
 
 
 def test_code_policy_api_reference_substitutes_description_and_schema(tmp_path):

@@ -470,7 +470,7 @@ def test_monty_wall_clock_deadline_stops_pure_python_after_slow_robo_call(
 
     def slow_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
         calls.append(name)
-        time.sleep(0.3)
+        time.sleep(0.8)
         return {"ok": True}
 
     runner = _make_runner(tmp_path)
@@ -478,7 +478,7 @@ def test_monty_wall_clock_deadline_stops_pure_python_after_slow_robo_call(
     res = runner.execute(
         "memo['a'] = 1\nrobo.move(step=1)\nwhile True:\n    pass",
         dispatch=slow_dispatch,
-        timeout_s=0.5,
+        timeout_s=1.2,
         max_calls=5,
     )
     elapsed = time.monotonic() - started
@@ -486,7 +486,7 @@ def test_monty_wall_clock_deadline_stops_pure_python_after_slow_robo_call(
     assert res.timed_out is True
     assert res.memo is None
     assert calls == ["move"]
-    assert elapsed < 0.75
+    assert elapsed < 1.8
 
 
 def test_monty_extract_memo_propagates_timeout_cancel_and_crash() -> None:

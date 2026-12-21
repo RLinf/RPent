@@ -66,10 +66,6 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 沙箱中执行，可在 Linux 与 macOS 上直接运行（随 RPent 自动安装，无需手动配置）。该沙箱提供解释器级隔离：代码单元无法访问宿主机文件系统、宿主环境变量、网络或第三方库（如 NumPy）。
 
-.. warning::
-
-   停止代码执行无法立即停住实体机器人。遇紧急情况需要马上停止运动时，请按下硬件急停。
-
 .. dropdown:: 沙箱能力与资源上限
 
    - **预加载对象**：``robo``\ （机器人工具代理）与 ``memo``\ （事务性 JSON 字典）。
@@ -83,11 +79,11 @@ Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 
      - 单单元累计 ``sleep``：最多 ``10 s``\ （若 ``--code-timeout-s`` 更短，则以其为上限）
      - 输出截断上限：``stdout`` 与 ``stderr`` 各 ``24 KiB``\ （超出部分标记为 ``\n[output truncated]``\ ）
      - ``memo`` 大小：``64 KiB``\ （键为字符串、值为标准 JSON 值的字典，不含 ``NaN``/``Inf``）
-     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，``reconstructed_history`` 下 ``600 s``\ ）。RPent 对每个单元施加墙钟时间上限，计入执行中的 ``robo.*`` 耗时。纯 Python 代码到达上限时立即停止；RPent 还会在每次 ``robo.*`` 调用边界及提交 ``memo`` 前检查墙钟期限。已开始的 ``robo.*`` 调用会正常完成（或由自身超时、外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
+     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，``reconstructed_history`` 下 ``600 s``\ ）。RPent 按墙钟时间限制每个单元的总耗时，并计入执行中的 ``robo.*`` 耗时。纯 Python 代码到达上限时立即停止；RPent 还会在每次 ``robo.*`` 调用前后及提交 ``memo`` 前检查是否超时。已开始的 ``robo.*`` 调用会正常完成（或由自身超时、外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
      - 机器人调用次数上限：``--code-max-calls``\ （``default`` 策略下 ``100`` 次，``reconstructed_history`` 下 ``32`` 次）
 
    - **外部中断**：Dashboard Stop 等外部中断会立即取消纯 Python 执行，并通过机器人工具包中断执行中的 ``robo.*`` 调用。
-   - **状态回滚**：``memo`` 仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交。若发生未捕获异常、耗尽 ``--code-max-calls``\ （记录为 ``outcome: "call_limit"``\ ）、超时或取消，``memo`` 会回滚，但已执行的机器人动作不会回滚。若 ``memo`` 值非法或超限，普通单元会以 ``outcome: "exception"`` 失败并回滚 ``memo``\ ；调用 ``robo.finish(...)`` 会保留结束结果与上一份有效 ``memo``\ ，并写入 ``memo_error``\ 。
+   - **状态回滚**：``memo`` 仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交。若发生未捕获异常、触发 ``--code-max-calls`` 上限（记录为 ``outcome: "call_limit"``\ ）、超时或取消，``memo`` 会回滚，但已执行的机器人动作不会回滚。若 ``memo`` 值非法或超限，普通单元会以 ``outcome: "exception"`` 失败并回滚 ``memo``\ ；调用 ``robo.finish(...)`` 会保留结束结果与上一份有效 ``memo``\ ，并写入 ``memo_error``\ 。
 
 .. _code-as-policy-stateless:
 
@@ -196,12 +192,16 @@ Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 
 常见问题排查如下：
 
 - **代码因沙箱或资源限制被拦截或失败。** 可查看 ``code_policy/cell_*.json`` 获取具体报错信息；允许导入的模块、``memo`` 规则与资源上限见 :ref:`code-as-policy-sandbox`\ 。
-- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限；默认值与超时边界语义见 :ref:`code-as-policy-sandbox`\ 。
+- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限；默认值与超时规则见 :ref:`code-as-policy-sandbox`\ 。
 - **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
 - **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``reconstructed_history`` 策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
 
 失败或中断时仅回滚该单元对 ``memo`` 的修改；已执行的机器人动作永不回滚，继续前请先检查机器人当前状态。
+
+.. warning::
+
+   停止代码执行无法立即停住实体机器人。遇紧急情况需要马上停止运动时，请按下硬件急停。
 
 LIBERO-PRO 评测结果
 -------------------
