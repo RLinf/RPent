@@ -255,6 +255,8 @@ def _capture_robocasa_call(
     env: RoboCasaEnvClient,
     method: Literal["step"],
     flat_action: Any,
+    *,
+    motion_feedback: bool = False,
 ) -> dict[str, Any]:
     """Execute a RoboCasa step and collect its action and observations."""
 
@@ -276,7 +278,7 @@ def _capture_robocasa_call(
         }
 
     before = observation_payload(env.last_obs)
-    result = getattr(env, method)(flat_action)
+    result = getattr(env, method)(flat_action, motion_feedback=motion_feedback)
     obs, reward, done, info = result
     return {
         "result": result,

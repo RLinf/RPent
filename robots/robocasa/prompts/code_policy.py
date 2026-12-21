@@ -37,9 +37,9 @@ A single pixel may hit a background gap or edge.
 """
 
 NAVIGATION = """
-Use navigate_to for long-range base movement. The base drives toward the target
-(x,y) and stops facing it. Use tol = desired approach distance + object half-depth:
-navigate_to with tol=0.6m stops about 0.6m in front of the target, facing it.
+Use navigate_to for long-range base movement. Give the target's world (x, y)
+in meters. Set tol to the desired approach distance plus half the object's depth.
+If the base starts within tol it stays still. Check heading before reaching.
 
 Use move_base for fine adjustments (small turns, short forward/backward nudges).
 Keep each move_base modest: forward ≤ 0.4, turn ≤ 0.3, steps ≤ 20.
@@ -56,6 +56,7 @@ GRIPPER RULES:
 - +1 = actively close the gripper.
 - -1 = actively open the gripper.
 - 'hold' = maintain current finger width (safe for carrying).
+- set_gripper reports completed when all steps ran. Verify the grasp before lifting.
 - release(steps) is the safe way to drop an object.
 - Carrying with -1 silently drops the object.
 """
@@ -83,8 +84,8 @@ right and positive turn rotates counter-clockwise in the base frame.
         "Gripper": GRIPPER_RULES,
         "Arm": """
 Read `ok`, `final_dist` and `eef` from `log.result` after a move. Split
-moves longer than 0.30 m. Approach vertically with 5–10 mm increments near
-contact and `step_clip=0.012` for fine moves and retreats. On a stall, change
+moves longer than 0.30 m. Near contact, approach vertically in 5–10 mm
+increments with `move_delta`, `step_clip=0.012` and `tol=0.003`. On a stall, change
 the approach or move the base closer. `rotate_pitch` is relative. Confirm
 that a grasp moves the target during a small lift before carrying it.
 Use task progress to verify articulation and control changes. Preserve

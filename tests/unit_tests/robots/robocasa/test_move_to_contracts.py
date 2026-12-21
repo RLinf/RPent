@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline CPU contracts for RoboCasa Cartesian motion."""
+"""Offline CPU contracts for RoboCasa motion primitives."""
 
 from __future__ import annotations
 
@@ -35,19 +35,33 @@ class _FakeRoboCasaEnv:
         self.eef_pos = np.array([0.0, 0.0, 0.8], dtype=np.float64)
         self.eef_quat = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
         self.gripper_qpos = np.array([0.025, -0.025], dtype=np.float64)
+        self.base_pos = np.zeros(3)
+        self.forward_step = 0.01
+        self.stop_after: int | None = None
         self._step0_rebound = step0_rebound
         self.set_base_yaw(base_yaw)
 
     def set_base_yaw(self, yaw: float) -> None:
         self.base_quat = Rotation.from_euler("z", yaw).as_quat()
 
-    def reset(self):
-        return {}
+    @property
+    def current_raw_obs(self):
+        return {"robot0_base_pos": self.base_pos, "robot0_base_quat": self.base_quat}
 
-    def step(self, action: np.ndarray):
+    @property
+    def motion_stopped(self):
+        return self.stop_after is not None and len(self.actions) >= self.stop_after
+
+    def reset(self):
+        self.actions.clear()
+        self.base_pos.fill(0)
+        return self.current_raw_obs
+
+    def step(self, action: np.ndarray, *, motion_feedback: bool = False):
         arr = np.asarray(action, dtype=np.float64).copy()
         self.actions.append(arr)
         base_rot = Rotation.from_quat(self.base_quat).as_matrix()
+        self.base_pos += base_rot[:, 0] * arr[7] * self.forward_step
         delta = base_rot @ (arr[:3] * 0.015)
         if len(self.actions) == 1 and self._step0_rebound is not None:
             delta = delta + self._step0_rebound
@@ -56,7 +70,7 @@ class _FakeRoboCasaEnv:
         self.gripper_qpos[0] = float(
             np.clip(self.gripper_qpos[0] + 0.0003 - arr[6] * 0.004, 0.0, 0.04)
         )
-        return {}, 0.0, False, {}
+        return self.current_raw_obs, 0.0, self.motion_stopped, {}
 
 
 def test_robocasa_move_to_tracks_live_base_orientation_without_probing(
@@ -133,3 +147,177 @@ def test_invalid_move_to_gripper_sends_no_action(
     with pytest.raises(ValueError, match="gripper must be finite"):
         prim.move_to([target_x, 0, 0.8], gripper=gripper, max_steps=max_steps)
     assert not env.actions
+
+
+def test_move_delta_accepts_tighter_tolerance_for_small_adjustments(tmp_path: Path):
+    env = _FakeRoboCasaEnv()
+    prim = RoboCasaPrimitives(env, str(tmp_path), False)
+    prim._vla_desync = False
+    delta = [0.005, 0, 0]
+    original = prim.move_delta(delta, "hold", 0.02, 80).data
+    assert original["ok"] and original["steps"] == 0
+    assert original["final_dist"] == pytest.approx(0.005)
+    assert not prim._vla_desync
+
+    env.stop_after = 1
+    fine = prim.move_delta(delta, step_clip=0.008, max_steps=120, tol=0.003).data
+    assert fine["reached"] and fine["episode_terminal"]
+    assert fine["steps"] == len(env.actions) == 1
+    np.testing.assert_allclose(fine["eef"], [0.005, 0, 0.8], atol=1e-8)
+    assert prim._vla_desync
+
+
+@pytest.mark.parametrize("stop_after", [2, 5])
+def test_gripper_counts_executed_steps_until_episode_end(
+    tmp_path: Path, stop_after: int
+):
+    env = _FakeRoboCasaEnv()
+    env.stop_after = stop_after
+    prim = RoboCasaPrimitives(env, str(tmp_path), False)
+    result = prim.release(steps=5).data
+    assert result["requested_steps"] == 5
+    assert result["steps"] == len(env.actions) == stop_after
+    assert result["ok"] == result["completed"] == (stop_after == 5)
+    assert result["episode_terminal"] and result["stop_reason"] == "episode_terminal"
+    assert result["gripper_qpos"] == env.gripper_qpos.tolist()
+    assert all(a[6] == -1 and a[11] == -1 for a in env.actions)
+    assert prim.set_gripper().data["steps"] == 0
+    assert prim.move_delta([0.1, 0, 0]).data["move_status"] == "episode_ended"
+    assert prim.navigate_to([1, 0]).data["control_steps"] == 0
+    assert len(env.actions) == stop_after
+
+
+def test_set_gripper_preserves_command_and_rejects_invalid_steps(tmp_path: Path):
+    env = _FakeRoboCasaEnv()
+    prim = RoboCasaPrimitives(env, str(tmp_path), False)
+    with pytest.raises(ValueError, match="steps"):
+        prim.set_gripper(steps=0)
+    with pytest.raises(ValueError, match="gripper"):
+        prim.set_gripper(float("nan"))
+    assert not env.actions
+    result = prim.set_gripper().data
+    assert result["steps"] == result["requested_steps"] == 10
+    assert result["completed"] and result["stop_reason"] == "completed"
+    assert all(a[6] == 1 for a in env.actions)
+    prim.set_gripper(0, 1)
+    assert env.actions[-1][6] == 0
+
+
+@pytest.mark.parametrize(
+    ("stop_after", "stage"), [(2, "open"), (4, "open"), (5, "close"), (18, "close")]
+)
+def test_scripted_grasp_stops_at_interrupted_stage(
+    tmp_path: Path, stop_after: int, stage: str
+):
+    env = _FakeRoboCasaEnv()
+    env.stop_after = stop_after
+    prim = RoboCasaPrimitives(env, str(tmp_path), False)
+    result = prim.scripted_grasp([0, 0, 0.8], approach_z=0).data
+    assert not result["ok"] and result["stage"] == stage
+    assert result["episode_terminal"] and len(env.actions) == stop_after
+
+
+@pytest.mark.parametrize("stop_after", [None, 8])
+def test_navigate_to_measures_last_step_and_tracks_calibration(
+    tmp_path: Path, stop_after: int | None
+):
+    env = _FakeRoboCasaEnv(base_yaw=0)
+    env.stop_after = stop_after
+    prim = RoboCasaPrimitives(env, str(tmp_path), False)
+    result = prim.navigate_to([0.08, 0], tol=0.001, max_steps=2).data
+    assert result["ok"] and not result["stuck"]
+    assert result["stop_reason"] == (
+        "episode_terminal" if stop_after else "goal_reached"
+    )
+    assert result["steps"] == 2 and result["calibration_controls"] == 6
+    assert result["control_steps"] == len(env.actions) == 8
+    assert result["start_pos"] == pytest.approx([0.06, 0])
+    assert result["base_pos"] == pytest.approx([0.08, 0, 0])
+    assert result["moved"] == pytest.approx(0.02)
+    assert result["final_dist"] < 0.001
+    assert env.actions[0][6] == 0 and env.actions[1][6] > 0
+
+
+def test_navigation_stops_when_calibration_reaches_the_target(tmp_path: Path):
+    env = _FakeRoboCasaEnv(base_yaw=0)
+    prim = RoboCasaPrimitives(env, str(tmp_path), False)
+    result = prim.navigate_to([0.03, 0], tol=0.001, max_steps=2).data
+    assert result["ok"] and result["steps"] == 0
+    assert (
+        result["calibration_controls"]
+        == result["control_steps"]
+        == len(env.actions)
+        == 3
+    )
+    assert result["base_pos"] == pytest.approx([0.03, 0, 0])
+
+
+def test_navigate_to_retries_blocked_calibration_and_resets_it(tmp_path: Path):
+    env = _FakeRoboCasaEnv(base_yaw=0)
+    prim = RoboCasaPrimitives(env, str(tmp_path), False, allow_reset=True)
+    env.forward_step = 0.0
+    blocked = prim.navigate_to([0.2, 0], tol=0.2, max_steps=1).data
+    assert not blocked["ok"] and blocked["stuck"]
+    assert blocked["stop_reason"] == "control_budget_exhausted"
+    assert blocked["control_steps"] == 7
+    env.forward_step = 0.01
+    retry = prim.navigate_to([0.07, 0], tol=0.001, max_steps=1).data
+    assert retry["ok"] and retry["calibration_controls"] == 6
+    cached = prim.navigate_to([0.08, 0], tol=0.001, max_steps=1).data
+    assert cached["ok"] and cached["control_steps"] == 1
+    prim.reset()
+    assert prim.navigate_to([1, 0], max_steps=1).data["calibration_controls"] == 6
+
+
+def test_navigate_to_skips_unnecessary_probes_and_stops_during_calibration(
+    tmp_path: Path,
+):
+    env = _FakeRoboCasaEnv(base_yaw=0)
+    prim = RoboCasaPrimitives(env, str(tmp_path), False)
+    assert prim.navigate_to([0, 0], tol=0.001).data["ok"]
+    no_budget = prim.navigate_to([1, 0], max_steps=0).data
+    assert not no_budget["ok"] and not no_budget["stuck"]
+    assert no_budget["control_steps"] == 0 and not env.actions
+
+    env.stop_after = 2
+    result = prim.navigate_to([1, 0]).data
+    assert not result["ok"] and not result["stuck"]
+    assert result["steps"] == 0 and result["episode_terminal"]
+    assert (
+        result["calibration_controls"]
+        == result["control_steps"]
+        == len(env.actions)
+        == 2
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"xy": [np.nan, 0]},
+        {"xy": [1, 0], "tol": 0},
+        {"xy": [1, 0], "max_steps": -1},
+        {"xy": [1, 0], "gripper": np.inf},
+    ],
+)
+def test_invalid_navigation_does_not_probe(tmp_path: Path, arguments: dict):
+    env = _FakeRoboCasaEnv()
+    prim = RoboCasaPrimitives(env, str(tmp_path), False)
+    with pytest.raises(ValueError):
+        prim.navigate_to(**arguments)
+    assert not env.actions
+
+
+def test_motion_cancellation_stops_before_next_step(tmp_path: Path):
+    env = _FakeRoboCasaEnv()
+
+    def cancel_after_one_step():
+        if env.actions:
+            raise InterruptedError
+
+    prim = RoboCasaPrimitives(
+        env, str(tmp_path), False, check_cancelled=cancel_after_one_step
+    )
+    with pytest.raises(InterruptedError):
+        prim.navigate_to([1, 0])
+    assert len(env.actions) == 1

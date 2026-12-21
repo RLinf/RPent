@@ -217,7 +217,9 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 self.env.rng = np.random.default_rng(sd)
         return self.env.reset()
 
-    def step(self, flat_action):
+    def step(
+        self, flat_action: np.ndarray, *, motion_feedback: bool = False
+    ) -> tuple[dict, float, bool, dict]:
         """flat_action: np.ndarray[12] = [eef_pos(3), eef_rot(3), gripper(1),
         base_motion(4), control_mode(1)] in the PandaOmron composite layout."""
         a = np.asarray(flat_action, dtype=np.float64).reshape(-1)
@@ -225,6 +227,9 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             f"action dim {a.shape[0]} != env.action_dim {self.env.action_dim}"
         )
         obs, reward, done, info = self.env.step(a)
+        if motion_feedback:
+            # Kitchen updates task state after computing the reward.
+            info = {**info, "task_success": self.check_success()}
         return obs, reward, done, info
 
     def check_success(self):

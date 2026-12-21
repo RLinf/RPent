@@ -52,7 +52,7 @@ PERCEPTION = """Kitchen `xy` spans `0-6 m` (counters `z ≈ 0.9 m`), arm reach `
 Re-localize after every `navigate_to` or `move_base` because base motion shifts the arm frame."""
 
 ACTION = """- Base (`navigate_to`, `move_base`): beyond `~0.8 m` reach, drive with
-  `navigate_to(xy, tol)` (`tol ≈ 0.6 m` facing target) and `move_base`
+  `navigate_to(xy, tol)` (`tol ≈ 0.6 m`, check heading) and `move_base`
   (`forward <= 0.4`, `turn <= 0.3`, `steps <= 20`) for fine alignment.
 - RLDX VLA (`rldx_skill` full-body, `rldx_arm` base-clamped): pass the complete
   live `task_language` verbatim (never shorten/paraphrase) and omit `max_chunks`
@@ -61,7 +61,8 @@ ACTION = """- Base (`navigate_to`, `move_base`): beyond `~0.8 m` reach, drive wi
   calls reset VLA history and set `vla_desync=true`).
 - Arm primitives (`move_to`, `move_delta`, `rotate_pitch`, `set_gripper`,
   `release`, `scripted_grasp`): omit `gripper` in `move_to` while carrying so it
-  defaults to `'hold'` (`+1` close, `-1` open, `release(steps)` drop)."""
+  defaults to `'hold'` (`+1` close, `-1` open, `release(steps)` drop).
+  For a 5 mm adjustment along world x, use `move_delta([0.005, 0, 0], tol=0.003)`."""
 
 RECOVERY = """A VLA `'cap'` alone is not failure: after one no-contact, no-progress call,
 repeat the identical VLA call once; only after two consecutive zero-contact,

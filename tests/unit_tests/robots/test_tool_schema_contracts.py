@@ -95,6 +95,40 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "description": "Positive finite yaw tolerance, rad (default 0.02)",
         }
     if group == "robocasa":
+        # Manual motion adds an optional position tolerance and explicit step limits.
+        move = expected["move_delta"]
+        move["description"] = (
+            "Move the end effector by a world-frame displacement, holding the current "
+            "finger width by default. For small adjustments choose a tolerance below "
+            "the displacement, e.g. tol=0.003 for a 5 mm move."
+        )
+        move["input_schema"]["properties"]["tol"] = {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Position tolerance in meters (default 0.012)",
+        }
+        expected["set_gripper"]["description"] = (
+            "Drive the gripper while holding the end effector in place. Completion "
+            "means all requested steps ran. Check contact or finger positions to "
+            "assess the grasp."
+        )
+        for name in ("set_gripper", "release"):
+            expected[name]["input_schema"]["properties"]["steps"][
+                "exclusiveMinimum"
+            ] = 0
+        nav = expected["navigate_to"]
+        nav["description"] = (
+            "Drive toward a world-frame XY target. The base stops within tol of the "
+            "target. 'hold' maintains the starting finger width during calibration "
+            "and driving. control_steps includes both phases."
+        )
+        props = nav["input_schema"]["properties"]
+        props["xy"]["description"] = "World-frame target [x, y] in meters"
+        props["tol"]["exclusiveMinimum"] = 0
+        props["max_steps"].update(
+            minimum=0,
+            description="Navigation budget excluding up to 6 calibration steps (default 300)",
+        )
         # Live base_quat framing removes arm Jacobian calibration; only base
         # forward calibration remains invalidated on reset.
         expected["reset"]["description"] = expected["reset"]["description"].replace(

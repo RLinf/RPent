@@ -33,7 +33,7 @@ from components.tools.flywheel.reader import iter_trajectories, read_array
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
 from robots.robocasa.prompt_bundle import system_prompt
-from robots.robocasa.toolkit import _capture_robocasa_call
+from robots.robocasa.toolkit import RoboCasaToolkit, _capture_robocasa_call
 from rpent.components.env.action_spec import box_action_spec
 from rpent.components.env.facade import BaseEnvFacade
 from rpent.dashboard.events import NullDashboardEventSink
@@ -516,6 +516,79 @@ def test_robocasa_tools_capture_executed_actions_and_rldx_history(
     assert first["instruction"] == second["instruction"] == "Open the left drawer."
     assert first["action_ids"] == [a["action_id"] for a in actions[1:3]]
     assert second["action_ids"] == [a["action_id"] for a in actions[3:5]]
+
+
+@pytest.mark.parametrize("signal", ["success", "done", "truncated"])
+def test_manual_motion_separates_episode_end_from_task_success(
+    facade, make_server_and_client, tmp_path, monkeypatch, signal
+):
+    native_step = facade.env.step
+
+    def step(action):
+        obs, reward, _, info = native_step(action)
+        ended = len(facade.env.executed) == 2
+        info["TimeLimit.truncated"] = ended and signal == "truncated"
+        return obs, reward, ended and signal == "done", info
+
+    facade.env.step = step
+    facade.env._check_success = lambda: (
+        signal == "success" and len(facade.env.executed) == 2
+    )
+    monkeypatch.setattr("rpent.utils.templates.get_output_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "robots.robocasa.tools._save_observation_artifacts", lambda *_: None
+    )
+    with make_server_and_client(facade, "socket") as rpc:
+        client = RoboCasaEnvClient(rpc, expected_meta=facade._meta)
+        toolkit = RoboCasaToolkit(
+            runtime_kwargs={"env_client": client, "workdir": tmp_path, "hi_res": False},
+            dashboard_events=NullDashboardEventSink(),
+            memory=MemoryManager(tmp_path / "memory"),
+            state_output_dir=tmp_path,
+        )
+        state = toolkit.state
+        state.start_task(instruction="Open drawer", config=Payload("test", {}))
+        arguments = {"steps": 5}
+        tool_id = state.register_tool_call(
+            planner_id=state.register_planner(backend="api"),
+            name="set_gripper",
+            arguments=Payload("json", arguments),
+        )
+        with ToolCallCapture(state, tool_id).bind():
+            observation = toolkit.execute_tool("set_gripper", arguments).data
+        result = observation["log"]["result"]
+        assert not result["completed"] and result["episode_terminal"]
+        assert (
+            result["steps"]
+            == len(state.action_records())
+            == len(facade.env.executed)
+            == 2
+        )
+        assert toolkit._primitives.recorded_frame_count() == 2
+        assert (
+            observation["success"]
+            is observation["robocasa_terminated"]
+            is (signal == "success")
+        )
+        assert toolkit.execute_tool("release", {}).data["log"]["result"]["steps"] == 0
+        assert len(facade.env.executed) == 2
+        client.reset()
+        assert not client.motion_stopped
+        _, _, _, info = client.step(np.zeros(12))
+        assert "task_success" not in info
+
+
+def test_manual_motion_does_not_retry_a_failed_step(
+    facade, make_server_and_client, tmp_path
+):
+    with make_server_and_client(facade, "http") as rpc:
+        client = RoboCasaEnvClient(rpc, expected_meta=facade._meta)
+        primitives = _primitives(client, tmp_path)
+        facade.env.fail_at = 2
+        with pytest.raises(RpcError, match="native step failed"):
+            primitives.set_gripper(steps=5)
+        assert len(facade.env.executed) == 2
+        np.testing.assert_array_equal(client.eef_pos, [1, 1, 1])
 
 
 def test_robocasa_failed_step_keeps_prior_steps_and_ends_prediction_scope(

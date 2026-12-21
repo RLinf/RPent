@@ -118,6 +118,15 @@ class RoboCasaPrimitives:
             self.record_frame()
         return ToolResult(data={"executed_steps": 1})
 
+    def _step_motion(self, action: np.ndarray) -> None:
+        """Send one manual control through the same capture path as native actions."""
+        if self._check_cancelled is not None:
+            self._check_cancelled()
+        self._vla_desync = True
+        self.env.step(action, motion_feedback=True)
+        if self._recording:
+            self.record_frame()
+
     def _zero(self, base_mode=-1.0):
         a = np.zeros(12)
         a[11] = base_mode
@@ -125,6 +134,8 @@ class RoboCasaPrimitives:
 
     def _hold_gripper_val(self, g):
         # +1 close/hold, -1 open
+        if not np.isfinite(g):
+            raise ValueError(f"gripper must be finite, got {g!r}")
         return float(np.clip(g, -1, 1))
 
     def _resolve_grip(self, gripper: float | str | None, target_q: float) -> float:
@@ -132,10 +143,7 @@ class RoboCasaPrimitives:
         if isinstance(gripper, str) or gripper is None:
             current_q = float(self.env.gripper_qpos[0])
             return float(np.clip(60.0 * (current_q - target_q), -1.0, 1.0))
-        grip_val = float(gripper)
-        if not np.isfinite(grip_val):
-            raise ValueError(f"gripper must be finite, got {gripper!r}")
-        return self._hold_gripper_val(grip_val)
+        return self._hold_gripper_val(float(gripper))
 
     def _step_arm(self, dpos=(0, 0, 0), drot=(0, 0, 0), gripper=-1.0, n=1):
         a = self._zero(base_mode=-1.0)
@@ -169,7 +177,6 @@ class RoboCasaPrimitives:
             max_steps: Step budget (default 200)
             tol: Position tolerance, m (default 0.012)
         """
-        self._vla_desync = True
         step_clip = positive_finite(step_clip, "step_clip")
         target_q = float(self.env.gripper_qpos[0])
         fixed_grip = None
@@ -177,8 +184,6 @@ class RoboCasaPrimitives:
             fixed_grip = self._resolve_grip(gripper, target_q)
 
         def step_towards(error: np.ndarray, _yaw_error: float | None) -> None:
-            if self._check_cancelled is not None:
-                self._check_cancelled()
             distance = float(np.linalg.norm(error))
             delta = error if distance <= step_clip else (error / distance) * step_clip
             # PandaOmron OSC takes base-frame commands and travels about 0.015 m
@@ -192,9 +197,7 @@ class RoboCasaPrimitives:
                 if fixed_grip is not None
                 else self._resolve_grip(gripper, target_q)
             )
-            self.env.step(action)
-            if self._recording:
-                self.record_frame()
+            self._step_motion(action)
 
         outcome = servo_move_to(
             xyz,
@@ -202,6 +205,7 @@ class RoboCasaPrimitives:
             step_towards=step_towards,
             max_steps=max_steps,
             pos_tol=tol,
+            is_done=lambda: self.env.motion_stopped,
         )
         return ToolResult(
             data={
@@ -209,6 +213,7 @@ class RoboCasaPrimitives:
                 "reached": outcome.reached,
                 "move_status": outcome.status,
                 "steps": outcome.steps_used,
+                "episode_terminal": self.env.motion_stopped,
                 "final_dist": outcome.position_error_m,
                 "eef": outcome.final_xyz,
                 "gripper_qpos": round(float(self.env.gripper_qpos[0]), 4),
@@ -222,18 +227,20 @@ class RoboCasaPrimitives:
         gripper: float | str = "hold",
         step_clip: float = 0.02,
         max_steps: int = 80,
+        *,
+        tol: Annotated[float, Field(gt=0)] = 0.012,
     ) -> ToolResult:
-        """Relative EEF displacement from the current position. Computes target = current_eef + dxyz and delegates to move_to. Use for small adjustments (micro-align for grasp, approach). gripper='hold' (DEFAULT) maintains current finger width.
+        """Move the end effector by a world-frame displacement, holding the current finger width by default. For small adjustments choose a tolerance below the displacement, e.g. tol=0.003 for a 5 mm move.
 
         Args:
             dxyz: Relative displacement [dx, dy, dz] in meters
             gripper: Gripper: +1 close, -1 open, or 'hold' (default 'hold')
             step_clip: Per-step dxyz cap, m (default 0.02)
             max_steps: Step budget (default 80)
+            tol: Position tolerance in meters (default 0.012)
         """
-        self._vla_desync = True
         return self.move_to(
-            self.env.eef_pos + np.asarray(dxyz), gripper, step_clip, max_steps
+            self.env.eef_pos + np.asarray(dxyz), gripper, step_clip, max_steps, tol=tol
         )
 
     @tool
@@ -254,29 +261,43 @@ class RoboCasaPrimitives:
         return ToolResult(data={"ok": True, "eef": self.env.eef_pos.tolist()})
 
     @tool
-    def set_gripper(self, gripper: float = 1, steps: int = 10) -> ToolResult:
-        """Hold the current EEF pose and drive the gripper command for `steps` env steps. Use to firm up a grip mid-carry or to actively open/close the gripper.
+    def set_gripper(
+        self, gripper: float = 1, steps: Annotated[int, Field(gt=0)] = 10
+    ) -> ToolResult:
+        """Drive the gripper while holding the end effector in place. Completion means all requested steps ran. Check contact or finger positions to assess the grasp.
 
         Args:
             gripper: Gripper command: +1 close, -1 open (default +1)
             steps: Number of env steps to hold (default 10)
         """
-        self._vla_desync = True
-        g = self._hold_gripper_val(gripper)
-        a = self._zero()
-        a[6] = g
-        for _ in range(steps):
-            if self._check_cancelled is not None:
-                self._check_cancelled()
-            self.env.step(a)
-            if self._recording:
-                self.record_frame()
+        if (
+            isinstance(steps, bool)
+            or not isinstance(steps, (int, np.integer))
+            or steps <= 0
+        ):
+            raise ValueError(f"steps must be a positive integer, got {steps!r}")
+        action = self._zero()
+        action[6] = self._hold_gripper_val(gripper)
+        used = 0
+        while used < steps and not self.env.motion_stopped:
+            self._step_motion(action)
+            used += 1
+        completed = used == steps
+        terminal = self.env.motion_stopped
         return ToolResult(
-            data={"ok": True, "gripper_qpos": self.env.gripper_qpos.tolist()}
+            data={
+                "ok": completed,
+                "completed": completed,
+                "requested_steps": steps,
+                "steps": used,
+                "episode_terminal": terminal,
+                "stop_reason": "episode_terminal" if terminal else "completed",
+                "gripper_qpos": self.env.gripper_qpos.tolist(),
+            }
         )
 
     @tool
-    def release(self, steps: int = 10) -> ToolResult:
+    def release(self, steps: Annotated[int, Field(gt=0)] = 10) -> ToolResult:
         """Open the gripper for `steps` env steps while holding EEF in place. Delegates to set_gripper(-1.0, steps=steps). Use to drop a grasped object.
 
         Args:
@@ -302,16 +323,20 @@ class RoboCasaPrimitives:
             step_clip: Per-step dxyz cap during descent, m (default 0.02)
         """
         t = np.asarray(xyz, dtype=np.float64)
-        self.set_gripper(-1.0, steps=4)
+        r = self.set_gripper(-1.0, steps=4)
+        if not r.data["ok"] or r.data["episode_terminal"]:
+            return ToolResult(data={**r.data, "stage": "open", "ok": False})
         r = self.move_to(t + [0, 0, approach_z], gripper=-1.0, step_clip=step_clip)
-        if not r.data["ok"]:
-            return ToolResult(data={**r.data, "stage": "approach"})
+        if not r.data["ok"] or r.data["episode_terminal"]:
+            return ToolResult(data={**r.data, "stage": "approach", "ok": False})
         r = self.move_to(
             t + [0, 0, grasp_z_offset], gripper=-1.0, step_clip=0.012, tol=0.01
         )
-        if not r.data["ok"]:
-            return ToolResult(data={**r.data, "stage": "descent"})
-        self.set_gripper(+1.0, steps=14)
+        if not r.data["ok"] or r.data["episode_terminal"]:
+            return ToolResult(data={**r.data, "stage": "descent", "ok": False})
+        r = self.set_gripper(+1.0, steps=14)
+        if not r.data["ok"] or r.data["episode_terminal"]:
+            return ToolResult(data={**r.data, "stage": "close", "ok": False})
         r = self.move_to(t + [0, 0, approach_z + 0.05], gripper="hold", step_clip=0.015)
         if not r.data["ok"]:
             return ToolResult(data={**r.data, "stage": "lift"})
@@ -383,68 +408,76 @@ class RoboCasaPrimitives:
             ).as_euler("xyz")[2]
         )
 
-    def _calibrate_forward(self, gripper=1.0):
-        """Drive forward briefly, measure the WORLD direction the base actually goes,
-        so navigate_to can steer regardless of the base->world frame offset."""
-        p0, _ = self._base_pose()
-        y0 = self._yaw()
-        a = self._zero(base_mode=1.0)
-        a[6] = self._hold_gripper_val(gripper)
-        a[7] = 1.0
-        for _ in range(6):
-            if self._check_cancelled is not None:
-                self._check_cancelled()
-            self.env.step(a)
-            if self._recording:
-                self.record_frame()
-        p1, _ = self._base_pose()
-        disp = (p1 - p0)[:2]
-        if np.linalg.norm(disp) > 0.005:
-            self._fwd_offset = np.arctan2(disp[1], disp[0]) - y0
-        else:
-            self._fwd_offset = 0.0
-        return self._fwd_offset
+    def _calibrate_forward(
+        self, target: np.ndarray, tol: float, gripper: float | str, target_q: float
+    ) -> tuple[float, int]:
+        """Measure the heading offset and retry on the next call if blocked."""
+        position = self._base_pose()[0][:2]
+        start = position.copy()
+        yaw = self._yaw()
+        action = self._zero(base_mode=1.0)
+        action[7] = 1.0
+        steps = 0
+        while steps < 6 and not self.env.motion_stopped:
+            action[6] = self._resolve_grip(gripper, target_q)
+            self._step_motion(action)
+            steps += 1
+            position = self._base_pose()[0][:2]
+            if np.linalg.norm(target - position) < tol:
+                break
+        disp = position - start
+        if np.linalg.norm(disp) <= 0.005:
+            return 0.0, steps
+        self._fwd_offset = float(np.arctan2(disp[1], disp[0]) - yaw)
+        return self._fwd_offset, steps
 
     @tool
     def navigate_to(
         self,
         xy: Annotated[list[float], Field(min_length=2, max_length=2)],
-        tol: float = 0.2,
-        max_steps: int = 300,
+        tol: Annotated[float, Field(gt=0)] = 0.2,
+        max_steps: Annotated[int, Field(ge=0)] = 300,
         gripper: float | str = "hold",
     ) -> ToolResult:
-        """Drive the mobile base toward a WORLD (x, y) target. Online-calibrates the base forward-heading, then turns to face + drives forward closed-loop. Holds the arm in place. gripper='hold' (DEFAULT) maintains current finger width while driving (carry-safe). Use tol = expected approach distance + object radius.
+        """Drive toward a world-frame XY target. The base stops within tol of the target. 'hold' maintains the starting finger width during calibration and driving. control_steps includes both phases.
 
         Args:
-            xy: World-frame target [x, y] in meters (z ignored if provided)
+            xy: World-frame target [x, y] in meters
             tol: Distance threshold to stop, m (default 0.20)
-            max_steps: Step budget (default 300)
+            max_steps: Navigation budget excluding up to 6 calibration steps (default 300)
             gripper: Gripper while driving: +1 close, -1 open, or 'hold' (default 'hold')
         """
-        self._vla_desync = True
+        tol = positive_finite(tol, "tol")
         target = np.asarray(xy[:2], dtype=np.float64)
+        if target.shape != (2,) or not np.isfinite(target).all():
+            raise ValueError(f"xy must contain two finite coordinates, got {xy!r}")
+        if (
+            isinstance(max_steps, bool)
+            or not isinstance(max_steps, (int, np.integer))
+            or max_steps < 0
+        ):
+            raise ValueError(
+                f"max_steps must be a non-negative integer, got {max_steps!r}"
+            )
         target_q = float(self.env.gripper_qpos[0])
-        if self._fwd_offset is None:
-            self._calibrate_forward(self._resolve_grip(gripper, target_q))
-        start = self._base_pose()[0][:2].copy()
-        for i in range(max_steps):
-            bp, _ = self._base_pose()
+        offset = self._fwd_offset
+        calibration_controls = steps = 0
+        bp, _ = self._base_pose()
+        start = bp[:2].copy()
+        while steps < max_steps and not self.env.motion_stopped:
             to = target - bp[:2]
-            dist = float(np.linalg.norm(to))
-            if dist < tol:
-                moved = float(np.linalg.norm(bp[:2] - start))
-                return ToolResult(
-                    data={
-                        "ok": True,
-                        "steps": i,
-                        "final_dist": dist,
-                        "moved": moved,
-                        "start_pos": start.tolist(),
-                        "base_pos": bp.tolist(),
-                    }
+            if np.linalg.norm(to) < tol:
+                break
+            if offset is None:
+                offset, calibration_controls = self._calibrate_forward(
+                    target, tol, gripper, target_q
                 )
+                bp, _ = self._base_pose()
+                # Navigation displacement excludes the calibration probe.
+                start = bp[:2].copy()
+                continue
             world_dir = np.arctan2(to[1], to[0])
-            cur_forward = self._yaw() + self._fwd_offset
+            cur_forward = self._yaw() + offset
             dyaw = (world_dir - cur_forward + np.pi) % (2 * np.pi) - np.pi
             a = self._zero(base_mode=1.0)
             a[6] = self._resolve_grip(gripper, target_q)
@@ -453,21 +486,31 @@ class RoboCasaPrimitives:
             else:  # drive forward + small steer
                 a[7] = 1.0
                 a[9] = float(np.clip(dyaw * 1.5, -0.4, 0.4))
-            if self._check_cancelled is not None:
-                self._check_cancelled()
-            self.env.step(a)
-            if self._recording:
-                self.record_frame()
-        bp, _ = self._base_pose()
+            self._step_motion(a)
+            steps += 1
+            bp, _ = self._base_pose()
+
+        final_dist = float(np.linalg.norm(target - bp[:2]))
         moved = float(np.linalg.norm(bp[:2] - start))
-        # stuck = ran out of steps having barely moved (rammed a fixture, no path-planning)
+        reached = final_dist < tol
+        terminal = self.env.motion_stopped
+        if terminal:
+            stop_reason = "episode_terminal"
+        elif reached:
+            stop_reason = "goal_reached"
+        else:
+            stop_reason = "control_budget_exhausted"
         return ToolResult(
             data={
-                "ok": False,
-                "steps": max_steps,
-                "final_dist": float(np.linalg.norm(target - bp[:2])),
+                "ok": reached,
+                "steps": steps,
+                "calibration_controls": calibration_controls,
+                "control_steps": calibration_controls + steps,
+                "episode_terminal": terminal,
+                "stop_reason": stop_reason,
+                "final_dist": final_dist,
                 "moved": moved,
-                "stuck": moved < 0.12,
+                "stuck": not reached and not terminal and steps > 0 and moved < 0.12,
                 "start_pos": start.tolist(),
                 "base_pos": bp.tolist(),
             }

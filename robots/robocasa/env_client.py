@@ -58,16 +58,40 @@ class RoboCasaEnvClient(BaseEnvClient):
         self.last_obs = self._client.call(
             "env.reset", timeout_s=self._TIMEOUT_S["env.reset"]
         )
+        self._episode_ended = False
+        self._step_success: bool | None = None
         return self.last_obs
 
-    def step(self, flat_action):
+    def step(
+        self, flat_action: np.ndarray, *, motion_feedback: bool = False
+    ) -> tuple[dict, float, bool, dict]:
+        """Advance the simulator, optionally requesting post-step task success."""
+        self._step_success = None
         result = self._client.call(
-            "env.step", args=(flat_action,), timeout_s=self._TIMEOUT_S["env.step"]
+            "env.step",
+            args=(flat_action,),
+            kwargs={"motion_feedback": True} if motion_feedback else None,
+            timeout_s=self._TIMEOUT_S["env.step"],
         )
-        self.last_obs = result[0]
+        self.last_obs, _, done, info = result
+        self._episode_ended = bool(done or info.get("TimeLimit.truncated", False))
+        if motion_feedback:
+            self._step_success = info["task_success"]
         return result
 
-    def check_success(self):
+    @property
+    def motion_stopped(self) -> bool:
+        """Stop manual control on native success, episode end or truncation."""
+        if self._episode_ended:
+            return True
+        if self._step_success is None:
+            self._step_success = self.check_success()
+        return self._step_success
+
+    def check_success(self) -> bool:
+        """Read native task success for the current observation."""
+        if self._step_success is not None:
+            return self._step_success
         return self._client.call(
             "env.check_success", timeout_s=self._TIMEOUT_S["default"]
         )
