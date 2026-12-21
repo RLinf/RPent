@@ -1,7 +1,7 @@
 RoboPaint
 =========
 
-将 RPent 无状态代码规划器直接连接到已运行的 RoboPaint HTTP 服务，让机械臂持笔临摹目标图（不同于通过 Harbor 调度任务的 :doc:`efe`）。
+将 RPent 无状态代码规划器直接连接到运行中的 RoboPaint HTTP 服务，让机械臂持笔临摹目标图（不同于通过 Harbor 调度任务的 :doc:`efe`）。
 
 概览
 ----
@@ -23,7 +23,7 @@ RoboPaint
 
    .. grid-item-card:: 硬件
 
-      Linux、``nono`` 沙箱、Vulkan RoboPaint 服务及可选 Molmo GPU。
+      Linux、``nono`` 沙箱、支持 Vulkan 的 NVIDIA GPU 及可选 Molmo GPU。
 
 任务
 ~~~~
@@ -56,30 +56,54 @@ RoboPaint
 安装与资源准备
 --------------
 
-在 Linux 上使用 Python 3.10–3.12，按 :ref:`pyrua-sandbox` 安装 ``nono``，按 :doc:`../guides/configure_planner` 配置规划器凭据（或按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务并设置 ``RUAINFER_URL``），并从 `Embodied First Exam <https://github.com/mll-lab-nu/embodied-first-exam>`_ 启动 Vulkan RoboPaint ``eai-standard/2.x`` 服务及全新的回合数据目录。
+需要 Linux、Python 3.10–3.12 和支持 Vulkan 的 NVIDIA GPU。按 :ref:`pyrua-sandbox` 安装 ``nono``，按 :doc:`../guides/configure_planner` 配置规划器凭据或按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务，然后安装 ``robot-robopaint``：
 
 .. code-block:: bash
 
-   export EFE_ROOT=/path/to/embodied-first-exam
-   export ROBOPAINT_URL=http://127.0.0.1:8000
-   export TARGET_IMAGE=/path/to/task/target.png
-   export RCB_DATA=/path/to/fresh-robopaint-data
-   export RUAINFER_URL=http://127.0.0.1:18080
+   ./rpent-install.sh install robot-robopaint --venv .venv-robopaint
+   source .venv-robopaint/bin/activate
 
+从 `RLinf/embodied-first-exam <https://github.com/RLinf/embodied-first-exam/tree/rpent/tasks/robopaint>`_ 下载任务的 ``instance.json``，从 `MLL-Lab/embodied-first-exam-public <https://huggingface.co/datasets/MLL-Lab/embodied-first-exam-public>`_ 下载对应的 ``target.png`` 并放在同一目录：
+
+.. code-block:: bash
+
+   export ROBOPAINT_TASK_DIR=/path/to/robopaint-kaishu-linfengguilong-i00-standard
+   mkdir -p "$ROBOPAINT_TASK_DIR"
+   curl -fsSL https://raw.githubusercontent.com/RLinf/embodied-first-exam/rpent/tasks/robopaint/robopaint-kaishu-linfengguilong-i00-standard/environment/sim/instance.json \
+     -o "$ROBOPAINT_TASK_DIR/instance.json"
+   curl -fsSL https://huggingface.co/datasets/MLL-Lab/embodied-first-exam-public/resolve/main/robopaint/kaishu-linfengguilong-i00/target.png \
+     -o "$ROBOPAINT_TASK_DIR/target.png"
+
+用全新回合数据目录启动本地服务（默认监听 ``8000`` 端口，需改端口时设 ``RCB_PORT``）：
+
+.. code-block:: bash
+
+   export RCB_DATA=/path/to/fresh-robopaint-data
    mkdir -p "$RCB_DATA"
-   ./rpent-install.sh install robot-robopaint --venv .venv-robopaint && source .venv-robopaint/bin/activate
-   export PYTHONPATH="$EFE_ROOT/embodied_first_exam/standard${PYTHONPATH:+:$PYTHONPATH}"
+   RCB_DATA="$RCB_DATA" RCB_TASK=robopaint_kaishu_linfengguilong \
+     RCB_INSTANCE="$ROBOPAINT_TASK_DIR/instance.json" \
+     python -m rpent_robopaint_server
+
+.. note::
+
+   ``rpent_robopaint_server`` 可在本地运行 22 个书法与钢笔任务；其余 21 个 MyPaint 油画与丙烯任务需使用 `tasks/robopaint <https://github.com/RLinf/embodied-first-exam/tree/rpent/tasks/robopaint>`_ 下对应任务的 ``environment/sim/Dockerfile``。
 
 运行一个任务
 ------------
 
-以下命令将 RPent 连接到运行中的 RoboPaint 服务，启用 Molmo 定位、异步观察器与本地判分：
+在另一个激活 ``.venv-robopaint`` 的终端中连接运行中的 RoboPaint 服务：
 
 .. code-block:: bash
 
+   export ROBOPAINT_TASK_DIR=/path/to/robopaint-kaishu-linfengguilong-i00-standard
+   export RCB_DATA=/path/to/fresh-robopaint-data
+   export ROBOPAINT_URL=http://127.0.0.1:8000
+   export RUAINFER_URL=http://127.0.0.1:18080
    rpent --robot robopaint --planner stateless --stateless-backend api --policy-mode code --code-api lento --no-am --no-map \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --env-endpoint "$ROBOPAINT_URL" --target-image "$TARGET_IMAGE" \
-     --robopaint-collect-script "$EFE_ROOT/embodied_first_exam/standard/rcb_limited.py" --robopaint-data-dir "$RCB_DATA"
+     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo \
+     --env-endpoint "$ROBOPAINT_URL" --target-image "$ROBOPAINT_TASK_DIR/target.png" \
+     --robopaint-collect-script "$(python -c 'import rcb_limited; print(rcb_limited.__file__)')" \
+     --robopaint-data-dir "$RCB_DATA"
 
 - **本地判分**：``--robopaint-collect-script`` 与 ``--robopaint-data-dir`` 必须同时传入；``RCB_DATA`` 须已存在且不含上一轮已完结的 ``final.json``。判分需独立虚拟环境时传入 ``--robopaint-collect-python``，不判分则同时省略两个参数。
 - **后端与步数上限**：使用 Codex 后端时改为 ``--stateless-backend codex``；用 ``--max-cells`` 调整代码片段上限（默认 ``800``）。

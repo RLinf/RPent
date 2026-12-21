@@ -23,7 +23,7 @@ Overview
 
    .. grid-item-card:: Hardware
 
-      Linux with ``nono``, a Vulkan RoboPaint service, and optional Molmo GPU.
+      Linux with ``nono``, a Vulkan-capable NVIDIA GPU, and optional Molmo GPU.
 
 Tasks
 ~~~~~
@@ -56,30 +56,54 @@ Observation and Action
 Installation and Resources
 --------------------------
 
-Use Linux with Python 3.10–3.12, install ``nono`` (:ref:`pyrua-sandbox`), configure planner credentials (:doc:`../guides/configure_planner`) or start a RUAInfer server (`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_), and start a Vulkan RoboPaint ``eai-standard/2.x`` service from `Embodied First Exam <https://github.com/mll-lab-nu/embodied-first-exam>`_ with a fresh episode data directory.
+Use Linux with Python 3.10–3.12 and a Vulkan-capable NVIDIA GPU. Install ``nono`` (:ref:`pyrua-sandbox`), configure planner credentials (:doc:`../guides/configure_planner`) or start a RUAInfer server (`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_), and install ``robot-robopaint``:
 
 .. code-block:: bash
 
-   export EFE_ROOT=/path/to/embodied-first-exam
-   export ROBOPAINT_URL=http://127.0.0.1:8000
-   export TARGET_IMAGE=/path/to/task/target.png
-   export RCB_DATA=/path/to/fresh-robopaint-data
-   export RUAINFER_URL=http://127.0.0.1:18080
+   ./rpent-install.sh install robot-robopaint --venv .venv-robopaint
+   source .venv-robopaint/bin/activate
 
+Download a task's ``instance.json`` from `RLinf/embodied-first-exam <https://github.com/RLinf/embodied-first-exam/tree/rpent/tasks/robopaint>`_ and its ``target.png`` from `MLL-Lab/embodied-first-exam-public <https://huggingface.co/datasets/MLL-Lab/embodied-first-exam-public>`_ into the same directory:
+
+.. code-block:: bash
+
+   export ROBOPAINT_TASK_DIR=/path/to/robopaint-kaishu-linfengguilong-i00-standard
+   mkdir -p "$ROBOPAINT_TASK_DIR"
+   curl -fsSL https://raw.githubusercontent.com/RLinf/embodied-first-exam/rpent/tasks/robopaint/robopaint-kaishu-linfengguilong-i00-standard/environment/sim/instance.json \
+     -o "$ROBOPAINT_TASK_DIR/instance.json"
+   curl -fsSL https://huggingface.co/datasets/MLL-Lab/embodied-first-exam-public/resolve/main/robopaint/kaishu-linfengguilong-i00/target.png \
+     -o "$ROBOPAINT_TASK_DIR/target.png"
+
+Start the local server with a fresh episode data directory (listens on port ``8000`` by default; set ``RCB_PORT`` to override):
+
+.. code-block:: bash
+
+   export RCB_DATA=/path/to/fresh-robopaint-data
    mkdir -p "$RCB_DATA"
-   ./rpent-install.sh install robot-robopaint --venv .venv-robopaint && source .venv-robopaint/bin/activate
-   export PYTHONPATH="$EFE_ROOT/embodied_first_exam/standard${PYTHONPATH:+:$PYTHONPATH}"
+   RCB_DATA="$RCB_DATA" RCB_TASK=robopaint_kaishu_linfengguilong \
+     RCB_INSTANCE="$ROBOPAINT_TASK_DIR/instance.json" \
+     python -m rpent_robopaint_server
+
+.. note::
+
+   ``rpent_robopaint_server`` runs the 22 calligraphy and pointed-pen tasks locally. The 21 MyPaint oil and acrylic tasks need the ``environment/sim/Dockerfile`` under `tasks/robopaint <https://github.com/RLinf/embodied-first-exam/tree/rpent/tasks/robopaint>`_.
 
 Run a Task
 ----------
 
-Attach RPent to the running RoboPaint service with Molmo grounding, the async observer, and deferred local grading:
+In a second shell with ``.venv-robopaint`` active, attach RPent to the running RoboPaint service:
 
 .. code-block:: bash
 
+   export ROBOPAINT_TASK_DIR=/path/to/robopaint-kaishu-linfengguilong-i00-standard
+   export RCB_DATA=/path/to/fresh-robopaint-data
+   export ROBOPAINT_URL=http://127.0.0.1:8000
+   export RUAINFER_URL=http://127.0.0.1:18080
    rpent --robot robopaint --planner stateless --stateless-backend api --policy-mode code --code-api lento --no-am --no-map \
-     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --env-endpoint "$ROBOPAINT_URL" --target-image "$TARGET_IMAGE" \
-     --robopaint-collect-script "$EFE_ROOT/embodied_first_exam/standard/rcb_limited.py" --robopaint-data-dir "$RCB_DATA"
+     --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo \
+     --env-endpoint "$ROBOPAINT_URL" --target-image "$ROBOPAINT_TASK_DIR/target.png" \
+     --robopaint-collect-script "$(python -c 'import rcb_limited; print(rcb_limited.__file__)')" \
+     --robopaint-data-dir "$RCB_DATA"
 
 - **Local grading**: pass ``--robopaint-collect-script`` and ``--robopaint-data-dir`` together; ``RCB_DATA`` must exist and contain no finalized ``final.json`` from an earlier run. Pass ``--robopaint-collect-python`` if grading needs a separate venv, or omit both flags to skip local grading.
 - **Backend and budget**: use ``--stateless-backend codex`` for Codex instead of the API backend; adjust the cell cap with ``--max-cells`` (default ``800``).
