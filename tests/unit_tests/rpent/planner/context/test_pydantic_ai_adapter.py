@@ -363,3 +363,30 @@ def test_codex_flattening_preserves_thinking_tool_calls_and_results() -> None:
     no_img_text = no_img_entries[0]["text"]
     assert '[Tool Result: view_env (id=c1)]\n{"step": 1}\nfollow-up note' in no_img_text
     assert "[Tool Result error: segment (id=c2)]\ninvalid point" in no_img_text
+
+
+def test_adapters_preserve_verbatim_tool_call_raw_arguments() -> None:
+    raw = '{"z": 1,  "a": [3, 2]}'
+    req = Request(
+        system="sys",
+        items=(
+            Item(role="user", parts=(TextPart("go"),)),
+            Item(
+                role="assistant",
+                parts=(
+                    ToolCallPart(
+                        "c1", "move_to", {"z": 1, "a": [3, 2]}, raw_arguments=raw
+                    ),
+                ),
+            ),
+            Item(role="tool", parts=(ToolResultPart("c1", "move_to", "{}"),)),
+        ),
+    )
+    openai_msgs = request_to_openai_messages(req)
+    assert openai_msgs[2]["tool_calls"][0]["function"]["arguments"] == raw
+
+    _, pydantic_history = request_to_pydantic_ai(req)
+    assert pydantic_history[2].parts[0].args == raw
+
+    codex_entries = _flatten_request_to_turn_input(req, no_images=True)
+    assert f"[Tool Call: move_to (id=c1)]\n{raw}" in codex_entries[0]["text"]

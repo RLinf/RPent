@@ -20,10 +20,6 @@ from rpent.planner.context.adapters import (
     request_to_openai_messages,
     request_to_pydantic_ai,
 )
-from rpent.planner.context.reconstructed_history import (
-    BUDGET_SCOPE_NOTE,
-    ReconstructedHistoryStrategy,
-)
 from rpent.planner.context.strategy import (
     BaseCompactionStrategy,
     BaseContextStrategy,
@@ -105,3 +101,12 @@ __all__ = [
     "sanitize_json_value",
     "validate_request",
 ]
+
+
+def __getattr__(name: str) -> object:
+    """Lazy-load reconstructed-history symbols so core context imports stay stdlib-only."""
+    if name in ("BUDGET_SCOPE_NOTE", "ReconstructedHistoryStrategy"):
+        from rpent.planner.context import reconstructed_history
+
+        return getattr(reconstructed_history, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

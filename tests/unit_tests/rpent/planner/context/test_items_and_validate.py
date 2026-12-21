@@ -302,3 +302,44 @@ def test_base_compaction_strategy_requires_override() -> None:
     req = _req(Item(role="user", parts=(TextPart("hello"),)))
     with pytest.raises(NotImplementedError):
         BaseCompactionStrategy().compact_request(req, budget=TokenBudget(window=100))
+
+
+def test_validate_request_checks_tool_call_raw_arguments() -> None:
+    raw = '{"z": 1, "a": 2}'
+    req = _req(
+        Item(role="user", parts=(TextPart("hi"),)),
+        Item(
+            role="assistant",
+            parts=(
+                ToolCallPart("c1", "view_env", {"z": 1, "a": 2}, raw_arguments=raw),
+            ),
+        ),
+        Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+    )
+    assert validate_request(req) == estimate_request_tokens(req)
+
+    bad = _req(
+        Item(role="user", parts=(TextPart("hi"),)),
+        Item(
+            role="assistant",
+            parts=(ToolCallPart("c1", "view_env", {}, raw_arguments=123),),  # type: ignore[arg-type]
+        ),
+        Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+    )
+    with pytest.raises(InvalidRequestError, match="raw_arguments"):
+        validate_request(bad)
+
+
+def test_context_package_import_stays_lightweight() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; "
+        "from rpent.planner.context import BaseCompactionStrategy, Request; "
+        "assert 'rpent.tools' not in sys.modules and 'imageio' not in sys.modules; "
+        "from rpent.planner.context import ReconstructedHistoryStrategy; "
+        "assert ReconstructedHistoryStrategy is not None"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr

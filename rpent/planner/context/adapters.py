@@ -95,7 +95,11 @@ def _convert_assistant_item(item: Item) -> ModelResponse:
             parts.append(
                 PydanticToolCallPart(
                     tool_name=part.name,
-                    args=sanitize_json_value(part.arguments),
+                    args=(
+                        part.raw_arguments
+                        if part.raw_arguments is not None
+                        else sanitize_json_value(part.arguments)
+                    ),
                     tool_call_id=part.call_id,
                 )
             )
@@ -324,7 +328,11 @@ def request_to_openai_messages(
                             "type": "function",
                             "function": {
                                 "name": part.name,
-                                "arguments": dump_json_strict(dict(part.arguments)),
+                                "arguments": (
+                                    part.raw_arguments
+                                    if part.raw_arguments is not None
+                                    else dump_json_strict(dict(part.arguments))
+                                ),
                             },
                         }
                     )

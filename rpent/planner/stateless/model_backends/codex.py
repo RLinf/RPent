@@ -106,7 +106,11 @@ def _flatten_request_to_turn_input(
             elif isinstance(part, ToolCallPart):
                 if text_buf and not text_buf[-1].endswith("\n"):
                     text_buf.append("\n")
-                args_json = dump_json_strict(dict(part.arguments))
+                args_json = (
+                    part.raw_arguments
+                    if part.raw_arguments is not None
+                    else dump_json_strict(dict(part.arguments))
+                )
                 text_buf.append(
                     f"[Tool Call: {part.name} (id={part.call_id})]\n{args_json}"
                 )

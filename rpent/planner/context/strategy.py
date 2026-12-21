@@ -157,7 +157,10 @@ def estimate_request_tokens(request: Request) -> int:
                 image_count += 1
             elif isinstance(part, ToolCallPart):
                 text_parts.append(part.name)
-                if part.arguments:
+                if part.raw_arguments is not None:
+                    if part.raw_arguments:
+                        text_parts.append(part.raw_arguments)
+                elif part.arguments:
                     text_parts.append(dump_json_strict(dict(part.arguments)))
             elif isinstance(part, ToolResultPart):
                 text_parts.append(part.name)
@@ -221,6 +224,12 @@ def validate_request(
                 if not part.call_id or not part.name:
                     raise InvalidRequestError(
                         f"Item {idx}: ToolCallPart requires non-empty call_id and name"
+                    )
+                if part.raw_arguments is not None and not isinstance(
+                    part.raw_arguments, str
+                ):
+                    raise InvalidRequestError(
+                        f"Item {idx}: ToolCallPart.raw_arguments must be a string or None"
                     )
                 if part.call_id in seen_assistant_calls:
                     raise InvalidRequestError(

@@ -206,11 +206,16 @@ class ObservationSnapshot:
 
 @dataclass(frozen=True)
 class ToolCallPart:
-    """Model-emitted tool invocation part with immutable arguments."""
+    """Model-emitted tool invocation part with immutable arguments.
+
+    When ``raw_arguments`` is provided, adapters preserve that verbatim JSON
+    string on the wire so multi-turn prompt prefixes and KV caches stay intact.
+    """
 
     call_id: str
     name: str
     arguments: Mapping[str, Any] = field(default_factory=dict)
+    raw_arguments: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "arguments", MappingProxyType(dict(self.arguments)))
