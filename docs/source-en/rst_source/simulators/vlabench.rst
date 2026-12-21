@@ -63,26 +63,11 @@ Use Linux with an NVIDIA GPU that supports EGL and Python 3.10, which VLABench r
    ./rpent-install.sh install robot-vlabench --venv .venv-vlabench
    source .venv-vlabench/bin/activate
 
-``rpent-install`` installs the simulator's runtime dependencies. Install VLABench and its motion planner, rrt-algorithms, from pinned checkouts in the same environment, then download the VLABench assets into the checkout:
+``rpent-install`` installs the ``rpent-vlabench`` package and its runtime dependencies. Download the VLABench object and scene assets (`VLABench <https://github.com/RLinf/VLABench>`_) into a directory containing ``obj/`` and ``scenes/``, then point ``VLABENCH_ASSET_ROOT`` at it:
 
 .. code-block:: bash
 
-   git clone https://github.com/OpenMOSS/VLABench.git /path/to/VLABench
-   git -C /path/to/VLABench checkout cf588fe60c0c7282174fe979f5913170cfe69017
-   git clone https://github.com/motion-planning/rrt-algorithms.git /path/to/rrt-algorithms
-   git -C /path/to/rrt-algorithms checkout 14e47963780affe3ff3bb9fc33a4b14e1a733e85
-   uv pip install --no-deps -e /path/to/VLABench -e /path/to/rrt-algorithms
-   uv pip install gdown
-   (cd /path/to/VLABench && python scripts/download_assets.py)
-
-Both packages need editable installations because their published packaging leaves out subpackages. Keep both checkouts after installation; the runtime still uses them. Then point RPent at the inner package directory that contains ``configs/`` and at its ``assets/`` directory.
-
-.. code-block:: bash
-
-   export VLABENCH_ROOT=/path/to/VLABench/VLABench
-   export VLABENCH_ASSET_ROOT="$VLABENCH_ROOT/assets"
-
-To share one asset copy across checkouts, set ``VLABENCH_ASSET_ROOT`` to the shared directory and replace ``$VLABENCH_ROOT/assets/obj`` and ``$VLABENCH_ROOT/assets/scenes`` with symbolic links to its ``obj/`` and ``scenes/``.
+   export VLABENCH_ASSET_ROOT=/path/to/vlabench-assets
 
 Run a Task
 ----------
@@ -94,7 +79,7 @@ Start a RUAInfer server that serves the API planner, async observer, Molmo groun
    export RUAINFER_URL=http://127.0.0.1:18080
    rpent --robot vlabench --planner stateless --stateless-backend api --policy-mode code --code-api lento \
      --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --map \
-     --task-name select_painting --vlabench-root "$VLABENCH_ROOT" --vlabench-asset-root "$VLABENCH_ASSET_ROOT"
+     --task-name select_painting --vlabench-asset-root "$VLABENCH_ASSET_ROOT"
 
 Molmo grounding (``--pointing-mode molmo``) and the semantic map (``--map``) are on by default, and the run stops at startup if no grounder or segmenter is configured. Adjust the run with these flags:
 
@@ -106,7 +91,8 @@ Molmo grounding (``--pointing-mode molmo``) and the semantic map (``--map``) are
 
    - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with ``--planner-url``, ``--planner-model``, ``--grounder-url`` and ``--segmenter-url``. With ``--async-observer``, also pass ``--observer-url`` and ``--observer-model``. Omit ``--grounder-url`` with ``--pointing-mode none``.
    - **Separate planner environment**: if the planner runs on Python 3.11 or 3.12, set ``--vlabench-python`` to the Python 3.10 interpreter of the environment prepared above. RPent launches the environment server with that interpreter.
-   - **Running environment server**: pass ``--env-endpoint <url>`` to connect to a VLABench environment server that is already running at ``<url>``, and omit ``--vlabench-root`` and ``--vlabench-asset-root``. RPent stops at startup unless the server was launched with the same task, track, episode, seed and seen or unseen split.
+   - **Local VLABench checkout**: pass ``--vlabench-root /path/to/VLABench/VLABench`` (or set ``VLABENCH_ROOT``) to load configs and code from a local checkout instead of the installed package.
+   - **Running environment server**: pass ``--env-endpoint <url>`` to connect to a VLABench environment server that is already running at ``<url>``, and omit ``--vlabench-asset-root``. RPent stops at startup unless the server was launched with the same task, track, episode, seed and seen or unseen split.
 
 View Results
 ------------

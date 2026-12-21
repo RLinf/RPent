@@ -2,25 +2,14 @@ schema = 2
 name = "sim-vlabench"
 probe = "components.sim.vlabench"
 python = ">=3.10,<3.11"
-# VLABench and rrt-algorithms are installed editable with --no-deps from pinned
-# checkouts: their setup.py files skip subpackages without __init__.py, so
-# wheels built from them cannot import. The environment server reads configs
-# and assets from the VLABench checkout through --vlabench-root.
+# VLABench is installed from RLinf's fork (rpent-vlabench); downloaded object
+# and scene assets stay external and reach the environment server through
+# --asset-root / VLABENCH_ASSET_ROOT.
 requires = []
-# LIBERO pins MuJoCo 3.3.0.
+# LIBERO pins MuJoCo 3.3.0; rpent-vlabench pins MuJoCo 3.2.2.
 env_conflicts = ["sim-libero", "sim-libero_plus"]
 
-# Runtime imports of VLABench (pins from its requirements.txt) and of
-# rrt-algorithms (rtree, plotly); env_server.py also uses SciPy.
 dependencies = [
-  "mujoco==3.2.2",
-  "dm_control==1.0.22",
-  "numpy==1.25.0",
-  "scipy==1.14.0",
-  "open3d==0.18.0",
-  "opencv-python",
-  "colorlog",
-  "openai",
-  "rtree==1.2.0",
-  "plotly",
+  "rpent-vlabench @ git+https://github.com/RLinf/VLABench.git@rpent",
+  "scipy",
 ]

@@ -126,13 +126,8 @@ def validate_args(args: argparse.Namespace) -> None:
     if args.max_episode_steps is not None and args.max_episode_steps <= 0:
         raise ValueError("--max-episode-steps must be a positive integer")
     _validate_policy_and_roles(args)
-    if args.env_endpoint is None:
-        req = (
-            ("--vlabench-root", args.vlabench_root),
-            ("--vlabench-asset-root", args.vlabench_asset_root),
-        )
-        if missing := [flag for flag, val in req if not val]:
-            raise ValueError(f"{' and '.join(missing)} required to launch env server")
+    if args.env_endpoint is None and not args.vlabench_asset_root:
+        raise ValueError("--vlabench-asset-root required to launch env server")
 
 
 def parse_config(args: argparse.Namespace) -> RunConfig:
@@ -254,13 +249,14 @@ def spawn_env_server(
         ("--track", args.track),
         ("--episode-index", args.episode_index),
         ("--seed", args.seed),
-        ("--vlabench-root", Path(args.vlabench_root).expanduser()),
         ("--asset-root", Path(args.vlabench_asset_root).expanduser()),
         ("--transport", "http"),
         ("--host", host),
         ("--port", port),
     ):
         cmd.extend((flag, str(val)))
+    if args.vlabench_root:
+        cmd.extend(("--vlabench-root", str(Path(args.vlabench_root).expanduser())))
     if args.max_episode_steps is not None:
         cmd.extend(("--max-episode-steps", str(args.max_episode_steps)))
     cmd.append("--parent-watch")
