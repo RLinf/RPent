@@ -371,12 +371,15 @@ Physical action tools advance the environment and record new state and images.
 
 **Read-only tools:**
 
-- ``back_project(row, col, ...)`` — back-project an image pixel to world
-  coordinates.
+- ``back_project(row, col, ...)`` — back-project a pixel to world coordinates.
+  Match the calibrated image’s camera, step, and resolution. With
+  ``--rgbd-tools`` or ``--geometry``, pass the image dimensions and pixel
+  coordinates in ``selection``.
 - ``segment(prompt=... / point=..., ...)`` — use SAM3 to segment an existing
   image with a text or point prompt.
-- ``view_env_state(step=-1)`` — read a recorded state and its embedded
-  observation images. Step ``0`` is initial; ``-1`` is latest.
+- ``view_env_state(step=-1)`` — read the state and images from any recorded
+  step. Use ``0`` for the initial state and ``-1`` for the latest. Each image
+  lists its camera, dimensions, and role.
 - ``view_camera_meta(camera=..., step=-1)`` — read camera metadata for a
   recorded step. Step ``-1`` is latest.
 - ``finish(status, summary)`` — end the current run.

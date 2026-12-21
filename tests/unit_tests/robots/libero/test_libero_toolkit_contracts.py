@@ -34,6 +34,7 @@ from robots.libero import robot_spec, toolkit
 from robots.libero.observations import LiberoGeometryObservations
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
+from rpent.planner.stateless.observation import extract_observation
 from rpent.robots import RunConfig
 from rpent.robots.runtime import select_runtime_components
 from rpent.session import EnvState
@@ -266,6 +267,23 @@ def test_generic_localization_is_registered_with_libero_observations(
         )
     expected_view = toolkit.libero_tools.view_env_state(step, state=tk.state)
     assert tk.execute_tool("view_env_state", {"step": step}) == expected_view
+    metadata = expected_view.data["images"]
+    assert [(m["camera"], m["role"]) for m in metadata] == [
+        ("agentview", "policy"),
+        ("agentview", "calibration_frame"),
+        ("wrist", "rgb_only"),
+    ]
+    assert expected_view.images == [
+        tk.state.load_bytes(m["artifact"], step=step) for m in metadata
+    ]
+    assert (metadata[2]["width"], metadata[2]["height"]) == (800, 600)
+    _, images, observed_step = extract_observation(expected_view, no_images=False)
+    assert observed_step == step
+    assert "policy" in images[0].label and "do not back-project" in images[0].label
+    assert "agentview 4x4 (high)" in images[1].label
+    assert (
+        "wrist 800x600" in images[2].label and "do not back-project" in images[2].label
+    )
     after_action = tk.get_env_state(
         command={"action": "release"}, result={}, elapsed_s=0.5
     )
@@ -290,6 +308,61 @@ def test_generic_localization_is_registered_with_libero_observations(
         and segmented.data["evidence_status"] == "identity_unchecked"
     )
     assert tk.state.latest_step == step
+
+
+def test_capture_pairs_rgb_and_depth_per_camera(tmp_path):
+    state = EnvState(tmp_path)
+    rgb = np.zeros((4, 6, 3), dtype=np.uint8)
+    depth = np.ones((4, 6), dtype=np.float32)
+
+    def render(camera_name, height, width, depth):
+        # The high-resolution agentview render has a mismatched depth grid.
+        shape = (4, 6) if camera_name == "agentview" else (8, 12)
+        return np.zeros((8, 12, 3), np.uint8), np.ones(shape, np.float32)
+
+    env = SimpleNamespace(
+        terminated=False,
+        truncated=False,
+        get_task_language=lambda: "pick up the cup",
+        raw_obs=lambda: {
+            "robot0_eef_pos": [0, 0, 0],
+            "robot0_eef_quat": [0, 0, 0, 1],
+            "robot0_gripper_qpos": [0, 0],
+            "agentview_image": rgb,
+            "agentview_depth": depth,
+            "robot0_eye_in_hand_image": rgb,
+        },
+        render_camera=render,
+        get_camera_meta=lambda camera_name, height, width: {
+            "height": height,
+            "width": width,
+            "intrinsic_K": np.eye(3).tolist(),
+            "extrinsic_cam2world": np.eye(4).tolist(),
+        },
+    )
+    primitives = toolkit.libero_tools.LiberoPrimitives(
+        env=env, model=None, sam3_client=None, check_cancelled=lambda: None
+    )
+    primitives.set_obs({"states": np.zeros(8), "main_images": rgb})
+    record = toolkit.libero_tools.dump_state(primitives, state)
+    view = toolkit.libero_tools.view_env_state(state=state)
+    assert [m["artifact"] for m in view.data["images"]] == [
+        "agentview_policy.png",
+        "agentview.png",
+        "wrist_high.png",
+    ]
+    assert "agentview_world_high.npz" not in record.artifacts
+    assert toolkit.libero_tools.back_project(row=1, col=2, state=state).is_error
+    point = toolkit.libero_tools.back_project(
+        row=1, col=2, resolution="low", state=state
+    )
+    assert point.data["world_xyz"] == [2, 1, 1]
+    provider = LiberoGeometryObservations(state)
+    agentview = provider.get_observation(camera="agentview", step=record.step_idx)
+    np.testing.assert_allclose(agentview.world_xyz[1, 2], point.data["world_xyz"])
+    wrist = provider.get_observation(camera="wrist", step=record.step_idx)
+    assert "wrist_metadata_high.json" in wrist.source_refs
+    assert wrist.rgb.shape == (8, 12, 3)
 
 
 def test_pinned_wrist_sample_uses_its_own_calibration(tmp_path):
@@ -369,6 +442,19 @@ def test_generic_tools_and_geometry_are_opt_in(
         assert "strict_hybrid_guide.md" not in prompt
         assert "env_calibration.md" not in prompt
         assert "{{" not in prompt
+        code_prompt = spec.prompts.render(
+            "system",
+            variables={
+                **config.prompt_vars,
+                "policy_mode": "code",
+                "context_strategy": "reconstructed_history",
+                "code_policy_api": "",
+            },
+        )
+        assert (
+            "row_range" in code_prompt and "col_range" in code_prompt
+        ) is not generic
+        assert ("points_rc" in code_prompt and "box_rc" in code_prompt) is generic
 
         tk = robot_spec.get_toolkit(
             config=config,

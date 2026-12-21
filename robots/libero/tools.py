@@ -30,6 +30,7 @@ from pydantic import Field
 from components.models.molmo.client import MolmoClient
 from components.models.sam3.client import Sam3Client
 from robots.libero.env_client import LiberoEnvClient
+from robots.libero.observations import rgbd_artifact_pairs, select_rgbd_artifacts
 from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import Tool, ToolResult, tool
@@ -825,12 +826,9 @@ class LiberoPrimitives:
             return ToolResult(
                 data={"error": "segment needs exactly one of prompt or point"}
             )
-        try:
-            image_name, world_name, artifact_pairs = _select_segment_artifacts(
-                state, record, camera
-            )
-        except ValueError as e:
-            return ToolResult(data={"error": str(e)})
+        if camera not in ("agentview", "wrist"):
+            return ToolResult(data={"error": f"unknown segment camera: {camera}"})
+        image_name, world_name = select_rgbd_artifacts(state, record, camera)
         if image_name is None or world_name is None:
             return ToolResult(
                 data={
@@ -838,10 +836,7 @@ class LiberoPrimitives:
                     "step": nn,
                     "camera": camera,
                     "checked_artifacts": [
-                        name
-                        for (image, world) in artifact_pairs
-                        for name in (image, world)
-                        if name
+                        name for pair in rgbd_artifact_pairs(camera) for name in pair
                     ],
                 }
             )
@@ -1048,10 +1043,14 @@ def write_recipe_from_states(
     return recipe_name
 
 
-def _metric_depth(depth: Any, camera_meta: dict) -> np.ndarray:
+def _metric_depth(depth: Any, camera_meta: dict, *, rgb: Any) -> np.ndarray:
     d = np.asarray(depth, dtype=np.float32)
     if d.ndim == 3:
         d = d[..., 0]
+    if rgb is not None and d.shape != np.shape(rgb)[:2]:
+        raise ValueError(
+            f"Expected depth to match RGB {np.shape(rgb)[:2]}, got {d.shape}"
+        )
     near = camera_meta.get("depth_near")
     far = camera_meta.get("depth_far")
     if near is not None and far is not None:
@@ -1119,12 +1118,15 @@ def _save_observation_artifacts(
         step=step_idx,
     )
 
-    # --- camera calibration (static for agentview): fetch metadata as needed ---
+    agentview_rgb = raw.get("agentview_image")
+    height, width = (
+        np.shape(agentview_rgb)[:2] if agentview_rgb is not None else (256, 256)
+    )
     agentview_meta = (
         primitives.env.get_camera_meta(
             camera_name="agentview",
-            height=256,
-            width=256,
+            height=height,
+            width=width,
         )
         or {}
     )
@@ -1149,14 +1151,10 @@ def _save_observation_artifacts(
     # Agentview pixels align with the matching depth and calibration. The policy
     # image uses Pi0 orientation and must not supply back-projection pixels.
     try:
-        ci = raw.get("agentview_image")
-        if ci is not None:
-            ci = np.asarray(ci)
-            if ci.dtype != np.uint8:
-                ci = ci.astype(np.uint8)
+        if agentview_rgb is not None:
             env_state.save(
                 "agentview.png",
-                ci[::-1],
+                np.asarray(agentview_rgb, dtype=np.uint8)[::-1],
                 step=step_idx,
             )
     except Exception as e:
@@ -1173,7 +1171,7 @@ def _save_observation_artifacts(
             # the object's surface depth (plate Δ6mm, cookies Δ14mm). So
             # Pixels in agentview.png align with agentview_depth.npz and the
             # per-step agentview metadata saved with the record artifacts.
-            d = _metric_depth(d, agentview_meta)[::-1]
+            d = _metric_depth(d, agentview_meta, rgb=agentview_rgb)[::-1]
             env_state.save(
                 "agentview_depth.npz",
                 d.astype(np.float32),
@@ -1189,17 +1187,14 @@ def _save_observation_artifacts(
         logger.warning("depth dump failed: %s", e)
 
     # --- per-step wrist camera (robot0_eye_in_hand), calibration frame ---
+    wrist_rgb = raw.get("robot0_eye_in_hand_image")
     try:
-        wimg = raw.get("robot0_eye_in_hand_image")
-        if wimg is None:
+        if wrist_rgb is None:
             logger.warning("wrist image missing from raw_obs")
         else:
-            wimg = np.asarray(wimg)
-            if wimg.dtype != np.uint8:
-                wimg = wimg.astype(np.uint8)
             env_state.save(
                 "wrist.png",
-                wimg[::-1],
+                np.asarray(wrist_rgb, dtype=np.uint8)[::-1],
                 step=step_idx,
             )
     except Exception as e:
@@ -1220,7 +1215,7 @@ def _save_observation_artifacts(
             if wmeta is None:
                 logger.warning("wrist camera meta missing; skipping wrist depth/world")
             else:
-                wdpt_metric = _metric_depth(wdpt_arr, wmeta)[::-1]
+                wdpt_metric = _metric_depth(wdpt_arr, wmeta, rgb=wrist_rgb)[::-1]
                 env_state.save(
                     "wrist_depth.npz",
                     wdpt_metric.astype(np.float32),
@@ -1248,59 +1243,23 @@ def _save_observation_artifacts(
     except Exception as e:
         logger.warning("wrist depth/world dump failed: %s", e)
 
-    try:
-        rgb_hi, depth_hi = primitives.env.render_camera(
-            camera_name="agentview",
-            height=1024,
-            width=1024,
-            depth=True,
-        )
-        meta_hi = primitives.env.get_camera_meta("agentview", 1024, 1024)
-        if meta_hi is None:
-            raise RuntimeError("agentview camera metadata missing")
-        env_state.save(
-            "agentview_high.png",
-            np.asarray(rgb_hi)[::-1],
-            step=step_idx,
-        )
-        world_hi = _world_from_depth(
-            _metric_depth(depth_hi, meta_hi)[::-1],
-            meta_hi,
-        ).astype(np.float16)
-        env_state.save(
-            "agentview_world_high.npz",
-            world_hi,
-            step=step_idx,
-        )
-    except Exception as e:
-        logger.warning("agentview high-res dump failed: %s", e)
-
-    try:
-        rgb_wrist_hi, depth_wrist_hi = primitives.env.render_camera(
-            camera_name="robot0_eye_in_hand",
-            height=1024,
-            width=1024,
-            depth=True,
-        )
-        meta_wrist_hi = primitives.env.get_camera_meta("robot0_eye_in_hand", 1024, 1024)
-        if meta_wrist_hi is None:
-            raise RuntimeError("robot0_eye_in_hand camera metadata missing")
-        env_state.save(
-            "wrist_high.png",
-            np.asarray(rgb_wrist_hi)[::-1],
-            step=step_idx,
-        )
-        world_wrist_hi = _world_from_depth(
-            _metric_depth(depth_wrist_hi, meta_wrist_hi)[::-1],
-            meta_wrist_hi,
-        ).astype(np.float16)
-        env_state.save(
-            "wrist_world_high.npz",
-            world_wrist_hi,
-            step=step_idx,
-        )
-    except Exception as e:
-        logger.warning("wrist high-res dump failed: %s", e)
+    for camera, sensor in (("agentview", "agentview"), ("wrist", "robot0_eye_in_hand")):
+        try:
+            rgb, depth = primitives.env.render_camera(
+                camera_name=sensor, height=1024, width=1024, depth=True
+            )
+            rgb = np.asarray(rgb)
+            env_state.save(f"{camera}_high.png", rgb[::-1], step=step_idx)
+            height, width = rgb.shape[:2]
+            meta = primitives.env.get_camera_meta(sensor, height, width)
+            if meta is None:
+                raise RuntimeError(f"{sensor} camera metadata missing")
+            depth_m = _metric_depth(depth, meta, rgb=rgb)[::-1]
+            world = _world_from_depth(depth_m, meta).astype(np.float16)
+            env_state.save(f"{camera}_metadata_high.json", meta, step=step_idx)
+            env_state.save(f"{camera}_world_high.npz", world, step=step_idx)
+        except Exception as e:
+            logger.warning("%s high-res dump failed: %s", camera, e)
 
 
 # ---------------------------------------------------------------------------
@@ -1343,40 +1302,45 @@ def view_env_state(
     }
     if not include_images:
         return ToolResult(data=out)
-    for names in (
-        ("agentview_policy.png",),
-        ("agentview_high.png", "agentview.png"),
-        ("wrist_high.png", "wrist.png"),
-    ):
-        name = next((name for name in names if name in record.artifacts), None)
-        if name:
-            try:
-                images.append(state.load_bytes(name, step=nn))
-            except FileNotFoundError:
-                pass
+    import imageio.v3 as iio
+
+    out["images"] = []
+
+    def attach(camera: str, name: str, role: str, description: str) -> None:
+        try:
+            png = state.load_bytes(name, step=nn)
+        except FileNotFoundError:
+            return
+        height, width = iio.improps(png, extension=".png").shape[:2]
+        images.append(png)
+        out["images"].append(
+            {
+                "camera": camera,
+                "role": role,
+                "artifact": name,
+                "width": width,
+                "height": height,
+                "label": f"{camera} {width}x{height} ({description})",
+            }
+        )
+
+    if "agentview_policy.png" in record.artifacts:
+        attach(
+            "agentview",
+            "agentview_policy.png",
+            "policy",
+            "policy only, do not back-project",
+        )
+    for camera in ("agentview", "wrist"):
+        name, world = select_rgbd_artifacts(state, record, camera)
+        if name is None:
+            continue
+        if world is None:
+            attach(camera, name, "rgb_only", "RGB only, do not back-project")
+        else:
+            resolution = "high" if name.endswith("_high.png") else "low"
+            attach(camera, name, "calibration_frame", resolution)
     return ToolResult(data=out, images=images)
-
-
-def _select_segment_artifacts(
-    state: EnvState,
-    record: StepRecord,
-    camera: str,
-) -> tuple[str | None, str | None, list[tuple[str | None, str | None]]]:
-    if camera not in ("agentview", "wrist"):
-        raise ValueError(f"unknown segment camera: {camera}")
-    pairs = [
-        (f"{camera}_high.png", f"{camera}_world_high.npz"),
-        (f"{camera}.png", f"{camera}_world.npz"),
-    ]
-    for image_name, world_name in pairs:
-        if (
-            image_name in record.artifacts
-            and world_name in record.artifacts
-            and state.exists(image_name, step=record.step_idx)
-            and state.exists(world_name, step=record.step_idx)
-        ):
-            return image_name, world_name, pairs
-    return None, None, pairs
 
 
 def _mask_to_world(

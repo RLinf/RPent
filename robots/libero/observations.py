@@ -18,12 +18,40 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import numpy as np
 
-from components.tools.rgbd.observation import GeometryObservation
-from rpent.session import EnvState
+from rpent.session import EnvState, StepRecord
+
+if TYPE_CHECKING:
+    from components.tools.rgbd.observation import GeometryObservation
+
+
+def rgbd_artifact_pairs(camera: str) -> tuple[tuple[str, str], ...]:
+    """Return the image and world map names in resolution preference order."""
+    return (
+        (f"{camera}_high.png", f"{camera}_world_high.npz"),
+        (f"{camera}.png", f"{camera}_world.npz"),
+    )
+
+
+def select_rgbd_artifacts(
+    state: EnvState, record: StepRecord, camera: str
+) -> tuple[str | None, str | None]:
+    """Prefer a matched pair. Keep a lone RGB image for viewing if no pair exists."""
+    fallback = None
+    for image, world in rgbd_artifact_pairs(camera):
+        if image not in record.artifacts or not state.exists(
+            image, step=record.step_idx
+        ):
+            continue
+        if world in record.artifacts and state.exists(world, step=record.step_idx):
+            return image, world
+        if fallback is None:
+            fallback = image
+    return fallback, None
 
 
 class LiberoGeometryObservations:
@@ -34,39 +62,40 @@ class LiberoGeometryObservations:
         self.world_frame = f"libero_world/{uuid4().hex}"
 
     def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
+        from components.tools.rgbd.observation import GeometryObservation
+
         if camera not in {"agentview", "wrist"}:
             raise ValueError("LIBERO geometry cameras are agentview and wrist")
         record = self.state.get(step)
         nn = record.step_idx
-        for suffix in ("_high", ""):
-            rgb_name = f"{camera}{suffix}.png"
-            world_name = f"{camera}_world{suffix}.npz"
-            meta_name = f"{camera}_metadata{suffix}.json"
-            if meta_name not in record.artifacts:
-                meta_name = f"{camera}_metadata.json"
-            names = [rgb_name, world_name, meta_name]
-            if not set(names).issubset(record.artifacts):
-                continue
-            rgb = self.state.load(rgb_name, step=nn)
-            meta = self.state.load(meta_name, step=nn)
-            h, w = rgb.shape[:2]
-            if w * meta["height"] != h * meta["width"]:
-                raise ValueError("recorded calibration and RGB aspect ratios differ")
-            scale = np.diag([w / meta["width"], h / meta["height"], 1.0])
-            return GeometryObservation(
-                camera=camera,
-                step=nn,
-                world_frame_id=self.world_frame,
-                rgb=rgb,
-                world_xyz=self.state.load(world_name, step=nn),
-                intrinsics=scale @ meta["intrinsic_K"],
-                camera_to_world=meta["extrinsic_cam2world"],
-                up_direction=np.array([0.0, 0.0, 1.0]),
-                source_refs={
-                    name: str(self.state.artifact_path(name, step=nn)) for name in names
-                },
+        rgb_name, world_name = select_rgbd_artifacts(self.state, record, camera)
+        meta_name = f"{camera}_metadata_high.json"
+        if rgb_name != f"{camera}_high.png" or meta_name not in record.artifacts:
+            meta_name = f"{camera}_metadata.json"
+        if rgb_name is None or world_name is None or meta_name not in record.artifacts:
+            raise ValueError(
+                f"no matching calibrated RGB-D pair for {camera} at step {nn}"
             )
-        raise ValueError(f"no matching calibrated RGB-D pair for {camera} at step {nn}")
+        rgb = self.state.load(rgb_name, step=nn)
+        meta = self.state.load(meta_name, step=nn)
+        h, w = rgb.shape[:2]
+        if w * meta["height"] != h * meta["width"]:
+            raise ValueError("recorded calibration and RGB aspect ratios differ")
+        scale = np.diag([w / meta["width"], h / meta["height"], 1.0])
+        return GeometryObservation(
+            camera=camera,
+            step=nn,
+            world_frame_id=self.world_frame,
+            rgb=rgb,
+            world_xyz=self.state.load(world_name, step=nn),
+            intrinsics=scale @ meta["intrinsic_K"],
+            camera_to_world=meta["extrinsic_cam2world"],
+            up_direction=np.array([0.0, 0.0, 1.0]),
+            source_refs={
+                name: str(self.state.artifact_path(name, step=nn))
+                for name in (rgb_name, world_name, meta_name)
+            },
+        )
 
     def additional_observations(
         self, primary: GeometryObservation

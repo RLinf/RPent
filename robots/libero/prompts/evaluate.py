@@ -50,14 +50,15 @@ local `xy/z` only within `~3-5 cm` of the `agentview` anchor, except one wrist
 check for `basket`/cavity mouth; cloth liners bias interior depth, so anchor
 mouth `xy/rim_z` on rigid outer rim/wall pixels."""
 
-STANDARD_TOOLS = """Sample 3-8 interior top pixels in `agentview_high.png` via
-`back_project({"row": ROW, "col": COL, "step": NN})` (`"resolution": "low"` for
-256x256) and take median `world_xyz`. For SAM3
+STANDARD_TOOLS = """Sample 3-8 interior top pixels on the calibrated `agentview` image via
+`back_project({"row": ROW, "col": COL, "step": NN})` and take median `world_xyz`.
+Pass `"resolution": "low"` when the image label says `low`. For SAM3
 `segment({"prompt": "<color shape and relation>", "camera": "agentview"})` (or
 `"point": [ROW, COL]`, mutually exclusive), use visual appearance + relation
 phrases (never asset names) and check the overlay."""
 
-GENERIC_TOOLS = """Sample 3-8 interior pixels via
+GENERIC_TOOLS = """Use the calibrated image's [height, width] for `image_shape` in
+both examples below. Sample 3-8 interior pixels via
 `back_project({"camera": "agentview", "step": NN, "selection": {"image_shape": [1024, 1024], "points_rc": [[ROW, COL]]}})`
 (or `box_rc` `[top, left, bottom, right]`) and take median `samples_xyz`. For
 `segment({"camera": "agentview", "step": NN, "point": [ROW, COL], "image_shape": [1024, 1024]})`
