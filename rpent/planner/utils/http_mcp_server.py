@@ -96,10 +96,6 @@ def build_mcp_server(
     """
     mcp_app: Server = Server(SERVER_NAME, version="0.1.0")
     finished = False
-    try:
-        state = toolkit.state
-    except RuntimeError:
-        state = None
 
     @mcp_app.list_tools()
     async def _list_tools() -> list[types.Tool]:
@@ -119,6 +115,7 @@ def build_mcp_server(
         nonlocal finished
         lookup = _strip_mcp_prefix(name)
         arguments = arguments or {}
+        state = toolkit.optional_state
         if finished:
             tr = ToolResult(data={"error": "The agent session has already finished."})
             result = types.CallToolResult(**mcp_result(tr))
@@ -154,7 +151,7 @@ def build_mcp_server(
                     tr = await execute_tool(toolkit, lookup, arguments)
                     result = types.CallToolResult(**mcp_result(tr))
                 except BaseException as exc:
-                    if not capture.finished:
+                    if not capture.finished and not capture.deferred:
                         capture.finish(
                             "cancelled"
                             if isinstance(
@@ -172,7 +169,7 @@ def build_mcp_server(
                         },
                     )
                     raise
-                if not capture.finished:
+                if not capture.finished and not capture.deferred:
                     capture.finish("failed", str(tr.data.get("error", "")))
                 state.update_tool_call(
                     tool_id,
@@ -323,7 +320,7 @@ class HttpMcpServer:
         logger.info("HttpMcpServer ready at %s", self.url)
         return self.url
 
-    def stop(self, *, timeout_s: float = 5.0) -> None:
+    def stop(self, *, timeout_s: float = 5.0) -> bool:
         if self._server is not None:
             self._server.should_exit = True
         if self._thread is not None:
@@ -334,5 +331,7 @@ class HttpMcpServer:
                     "leaving references intact",
                     timeout_s,
                 )
+                return False
         self._server = None
         self._thread = None
+        return True
