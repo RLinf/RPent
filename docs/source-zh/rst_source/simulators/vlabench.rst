@@ -90,7 +90,7 @@ Molmo 定位（``--pointing-mode molmo``）和语义地图（``--map``）默认�
 - **观察器**：保留 ``--ruainfer-url`` 又想关闭异步观察器时，要把 ``--async-observer`` 换成 ``--no-async-observer``。只删掉 ``--async-observer`` 不够，只要 RUAInfer 提供观察器，它仍会自动开启。
 - **定位与地图**：不用 Molmo 时，把 ``--pointing-mode molmo`` 换成 ``--pointing-mode none``；不用语义地图时，把 ``--map`` 换成 ``--no-map``。
 
-.. dropdown:: 可选：直连服务、独立规划器环境或连接已有仿真服务
+.. dropdown:: 可选：直连服务、独立规划器环境、本地源码或连接已有仿真服务
 
    - **直连服务**：用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``。保留 ``--async-observer`` 时，还要传入 ``--observer-url`` 和 ``--observer-model``。使用 ``--pointing-mode none`` 时不要传 ``--grounder-url``。
    - **独立规划器环境**：规划器运行在 Python 3.11 或 3.12 环境中时，用 ``--vlabench-python`` 指定上面准备的 Python 3.10 解释器，RPent 会用它启动仿真服务。

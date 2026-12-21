@@ -90,7 +90,7 @@ Molmo grounding (``--pointing-mode molmo``) and the semantic map (``--map``) are
 - **Observer**: to disable the async observer while keeping ``--ruainfer-url``, replace ``--async-observer`` with ``--no-async-observer``. Omitting ``--async-observer`` alone leaves it enabled whenever RUAInfer serves an observer.
 - **Grounding and map**: replace ``--pointing-mode molmo`` with ``--pointing-mode none`` to run without Molmo, and ``--map`` with ``--no-map`` to run without the semantic map.
 
-.. dropdown:: Optional: Direct Endpoints, a Separate Planner Environment, or a Running Server
+.. dropdown:: Optional: Direct Endpoints, a Separate Planner Environment, a Local Checkout, or a Running Server
 
    - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with ``--planner-url``, ``--planner-model``, ``--grounder-url`` and ``--segmenter-url``. With ``--async-observer``, also pass ``--observer-url`` and ``--observer-model``. Omit ``--grounder-url`` with ``--pointing-mode none``.
    - **Separate planner environment**: if the planner runs on Python 3.11 or 3.12, set ``--vlabench-python`` to the Python 3.10 interpreter of the environment prepared above. RPent launches the environment server with that interpreter.
