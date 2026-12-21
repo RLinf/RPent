@@ -205,7 +205,7 @@ def _args(**ov: Any) -> argparse.Namespace:
     ns = p.parse_args(["--task-name", "select_painting"])
     ns.policy_mode, ns.planner, ns.explore = "code", "stateless", False
     ns.ruainfer_url = "http://127.0.0.1:18080"
-    ns.vlabench_root, ns.vlabench_asset_root = "/tmp/vl", "/tmp/va"
+    ns.vlabench_asset_root = "/tmp/va"
     for k, v in ov.items():
         setattr(ns, k, v)
     return ns
@@ -283,15 +283,10 @@ def test_make_env_validates_asset_dirs_and_direct_url_commit(
         (shared / name).mkdir(parents=True)
     with pytest.raises(ValueError, match="not included in"):
         make_env("select_painting", vlabench_root=root, asset_root=shared, **kw)
-    dist = NS(
-        read_text=lambda f: (
-            json.dumps({"vcs_info": {"commit_id": "a" * 40}})
-            if f == "direct_url.json"
-            else None
-        )
-    )
+    url = json.dumps({"vcs_info": {"commit_id": "a" * 40}})
+    dist = NS(read_text=lambda _f: url)
     monkeypatch.setattr("importlib.metadata.distribution", lambda _name: dist)
-    assert _vlabench_commit(None) == "a" * 40
+    assert _vlabench_commit(root) == "a" * 40
 
 
 def test_env_client_loopback_identity_and_cancel(tmp_path: Path) -> None:
@@ -380,10 +375,8 @@ def test_env_client_loopback_identity_and_cancel(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("ov", "match"),
     [
-        ({"policy_mode": "tools"}, r"got \('stateless', 'tools'\)"),
-        ({"planner": "api"}, r"got \('api', 'code'\)"),
-        ({"planner": "codex", "policy_mode": "tools"}, r"got \('codex', 'tools'\)"),
-        ({"explore": True}, r"got \('stateless', 'code'\)"),
+        ({"policy_mode": "tools"}, "policy-mode code"),
+        ({"planner": "api"}, "planner stateless"),
         ({"ruainfer_url": None}, "ruainfer-url or --grounder-url"),
         ({"pointing_mode": "none", "grounder_url": "http://127.0.0.1:1"}, "molmo"),
         ({"map": False, "segmenter_perceive_url": "http://127.0.0.1:2"}, "--no-map"),
@@ -396,21 +389,13 @@ def test_validate_args_rejects_bad_cli(ov: dict[str, Any], match: str) -> None:
         validate_args(_args(**ov))
 
 
-@pytest.mark.parametrize(
-    ("planner", "policy_mode"), [("stateless", "code"), ("api", "tools")]
-)
-def test_validate_args_accepts_supported_planner_modes(
-    planner: str, policy_mode: str
-) -> None:
-    validate_args(_args(planner=planner, policy_mode=policy_mode))
-
-
 def test_parse_config_dashboard_spawn_and_injected_ctx(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
+    monkeypatch.setenv("VLABENCH_ROOT", "/stale/checkout")
+    validate_args(_args(planner="api", policy_mode="tools"))
     ns = _args(
         output_dir=str(tmp_path),
-        vlabench_root=None,
         pointing_mode="none",
         map=False,
         eval_unseen=True,

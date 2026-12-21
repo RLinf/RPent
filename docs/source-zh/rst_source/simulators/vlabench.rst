@@ -63,11 +63,13 @@ VLABench
    ./rpent-install.sh install robot-vlabench --venv .venv-vlabench
    source .venv-vlabench/bin/activate
 
-``rpent-install`` 会一并安装 ``rpent-vlabench`` 及其运行依赖。从 `VLABench <https://github.com/RLinf/VLABench>`_ 下载物体与场景资源，将包含 ``obj/`` 和 ``scenes/`` 的目录路径设为 ``VLABENCH_ASSET_ROOT``\ ：
+``rpent-install`` 会一并安装 ``rpent-vlabench`` 及其运行依赖。物体与场景资源需要另外下载：把 ``VLABENCH_ASSET_ROOT`` 设为存放资源的目录，安装 ``gdown``\ ，再运行 RLinf/VLABench 中的 `scripts/download_assets.py <https://github.com/RLinf/VLABench/blob/rpent/scripts/download_assets.py>`_\ 。脚本会把 ``obj/`` 和 ``scenes/`` 下载到该目录：
 
 .. code-block:: bash
 
    export VLABENCH_ASSET_ROOT=/path/to/vlabench-assets
+   uv pip install gdown
+   python /path/to/VLABench/scripts/download_assets.py
 
 运行一个任务
 ------------

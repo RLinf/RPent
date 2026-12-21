@@ -63,11 +63,13 @@ Use Linux with an NVIDIA GPU that supports EGL and Python 3.10, which VLABench r
    ./rpent-install.sh install robot-vlabench --venv .venv-vlabench
    source .venv-vlabench/bin/activate
 
-``rpent-install`` installs the ``rpent-vlabench`` package and its runtime dependencies. Download the VLABench object and scene assets (`VLABench <https://github.com/RLinf/VLABench>`_) into a directory containing ``obj/`` and ``scenes/``, then point ``VLABENCH_ASSET_ROOT`` at it:
+``rpent-install`` installs the ``rpent-vlabench`` package and its runtime dependencies. The object and scene assets are downloaded separately. Set ``VLABENCH_ASSET_ROOT`` to the directory that should hold them, install ``gdown``, and run `scripts/download_assets.py <https://github.com/RLinf/VLABench/blob/rpent/scripts/download_assets.py>`_ from RLinf/VLABench. The script fills that directory with ``obj/`` and ``scenes/``:
 
 .. code-block:: bash
 
    export VLABENCH_ASSET_ROOT=/path/to/vlabench-assets
+   uv pip install gdown
+   python /path/to/VLABench/scripts/download_assets.py
 
 Run a Task
 ----------

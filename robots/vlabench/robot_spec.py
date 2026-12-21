@@ -59,8 +59,6 @@ if TYPE_CHECKING:
     from rpent.utils.rpc import RpcClient
 
 LAUNCHED_SERVER_TIMEOUT_S, EXTERNAL_SERVER_TIMEOUT_S = 900.0, 300.0
-# (planner, policy_mode): Python cells, or direct tool calls to the same primitives.
-_SUPPORTED_MODES = frozenset((("stateless", "code"), ("api", "tools")))
 _GRADEABLE = frozenset(
     (
         "finish_requested",
@@ -81,7 +79,7 @@ def add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add("--seed", type=int, default=42, help="Run seed.")
     add("--eval-unseen", action="store_true", help="Use the unseen-object split.")
     add("--max-episode-steps", type=int, default=None, help="Episode step budget.")
-    add("--vlabench-root", default=os.environ.get("VLABENCH_ROOT"))
+    add("--vlabench-root", help="Local checkout to use instead of rpent-vlabench.")
     add("--vlabench-asset-root", default=os.environ.get("VLABENCH_ASSET_ROOT"))
     add("--vlabench-python", default=os.environ.get("VLABENCH_PYTHON"))
     add("--env-endpoint", default=None, help="Existing env server URL.")
@@ -94,10 +92,11 @@ def add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
 
 def _validate_policy_and_roles(args: argparse.Namespace) -> None:
     mode = (getattr(args, "planner", None), getattr(args, "policy_mode", "tools"))
-    if getattr(args, "explore", False) or mode not in _SUPPORTED_MODES:
+    # The simulator CI walks the tools with --planner api; such runs are not graded.
+    modes = {("stateless", "code"), ("api", "tools")}
+    if getattr(args, "explore", False) or mode not in modes:
         raise ValueError(
-            "VLABench supports evaluation with --planner stateless --policy-mode "
-            f"code or --planner api --policy-mode tools, got {mode}"
+            "VLABench requires --planner stateless --policy-mode code without exploration"
         )
     cfg = inference_config_from_args(args)
     exp_g = bool(cfg.grounder and cfg.grounder.url)

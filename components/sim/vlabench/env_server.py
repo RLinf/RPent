@@ -712,25 +712,17 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             return self._motion_cancelled
 
 
-def _vlabench_commit(checkout: Path | None) -> str | None:
-    """Return the commit of a VLABench checkout, or of the installed package."""
-    if checkout is None:
-        with suppress(Exception):
-            raw = importlib.metadata.distribution("rpent-vlabench").read_text(
-                "direct_url.json"
-            )
-            return (json.loads(raw or "{}").get("vcs_info") or {}).get("commit_id")
-        return None
-    try:
-        cmd = ["git", "-C", str(checkout), "rev-parse", "HEAD"]
-        return (
-            subprocess.run(
-                cmd, check=False, capture_output=True, text=True
-            ).stdout.strip()
-            or None
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
+def _vlabench_commit(root: Path) -> str | None:
+    """Return the HEAD of a VLABench checkout, or the installed package's commit."""
+    with suppress(OSError, ValueError, importlib.metadata.PackageNotFoundError):
+        if (root.parent / ".git").exists():
+            cmd = ["git", "-C", str(root.parent), "rev-parse", "HEAD"]
+            out = subprocess.run(cmd, check=False, capture_output=True, text=True)
+            return out.stdout.strip() or None
+        dist = importlib.metadata.distribution("rpent-vlabench")
+        raw = dist.read_text("direct_url.json")
+        return (json.loads(raw or "{}").get("vcs_info") or {}).get("commit_id")
+    return None
 
 
 def make_env(
@@ -752,15 +744,11 @@ def make_env(
         path = asset_root / name
         if not path.is_dir():
             raise ValueError(f"missing VLABench asset directory: {path}")
-    os.environ.setdefault("MUJOCO_GL", "egl")
-    os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
-    os.environ["VLABENCH_ASSET_ROOT"] = str(asset_root)
     explicit_root = vlabench_root is not None
-    if vlabench_root is None:
-        os.environ.pop("VLABENCH_ROOT", None)
+    if not explicit_root:
         import VLABench
 
-        vlabench_root = Path(VLABench.__file__).resolve().parent
+        vlabench_root = Path(VLABench.__file__).parent.resolve()
     track_path = vlabench_root / "configs" / "evaluation" / "tracks" / f"{track}.json"
     tracks = json.loads(track_path.read_text())
     if task_name not in tracks:
@@ -768,6 +756,9 @@ def make_env(
     episodes = tracks[task_name]
     if not 0 <= episode_index < len(episodes):
         raise ValueError(f"episode index must be in [0, {len(episodes) - 1}]")
+    os.environ.setdefault("MUJOCO_GL", "egl")
+    os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+    os.environ["VLABENCH_ASSET_ROOT"] = str(asset_root)
     os.environ["VLABENCH_ROOT"] = str(vlabench_root)
     if explicit_root:
         sys.path.insert(0, str(vlabench_root.parent))
@@ -793,9 +784,7 @@ def make_env(
         "max_episode_steps": eff,
         "track_file": track_path.name,
         "track_sha256": hashlib.sha256(track_path.read_bytes()).hexdigest(),
-        "vlabench_commit": _vlabench_commit(
-            vlabench_root.parent if explicit_root else None
-        ),
+        "vlabench_commit": _vlabench_commit(vlabench_root),
     }
     return env, prov
 
