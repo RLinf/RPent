@@ -2,15 +2,8 @@ component = "robot-vlabench"
 base_args = [
   "--task-name", "select_painting", "--episode-index", "0", "--seed", "0",
   "--pointing-mode", "none", "--no-map",
-  "--vlabench-root", "assets/vlabench/VLABench/VLABench",
   "--vlabench-asset-root", "assets/vlabench/assets",
   "--env-cuda-device", "{gpu}",
-]
-
-[setup]
-post_install_cmd = [
-  "uv", "pip", "install", "--python", "{python}", "--no-deps",
-  "-e", "assets/vlabench/VLABench", "-e", "assets/vlabench/rrt-algorithms",
 ]
 
 [[cases]]
