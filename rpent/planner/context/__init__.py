@@ -16,12 +16,16 @@
 
 from __future__ import annotations
 
-from rpent.planner.context.adapters import request_to_pydantic_ai
+from rpent.planner.context.adapters import (
+    request_to_openai_messages,
+    request_to_pydantic_ai,
+)
 from rpent.planner.context.reconstructed_history import (
     BUDGET_SCOPE_NOTE,
     ReconstructedHistoryStrategy,
 )
 from rpent.planner.context.strategy import (
+    BaseCompactionStrategy,
     BaseContextStrategy,
     ExecutionLimits,
     Request,
@@ -50,10 +54,12 @@ from rpent.planner.context.types import (
     Part,
     Role,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     ToolResultPart,
     dump_json_strict,
     estimate_tokens,
+    format_tool_result_content,
     infer_image_media_type,
     sanitize_json_value,
 )
@@ -66,6 +72,7 @@ __all__ = [
     "DEFAULT_STATELESS_CODE_TIMEOUT_S",
     "IMAGE_TOKEN_ESTIMATE",
     "PYTHON_TOOL_NAME",
+    "BaseCompactionStrategy",
     "BaseContextStrategy",
     "CellRecord",
     "ContextError",
@@ -82,6 +89,7 @@ __all__ = [
     "Role",
     "StrategyDefaults",
     "TextPart",
+    "ThinkingPart",
     "TokenBudget",
     "ToolCallPart",
     "ToolResultPart",
@@ -89,8 +97,10 @@ __all__ = [
     "dump_json_strict",
     "estimate_request_tokens",
     "estimate_tokens",
+    "format_tool_result_content",
     "infer_image_media_type",
     "load_strategy",
+    "request_to_openai_messages",
     "request_to_pydantic_ai",
     "sanitize_json_value",
     "validate_request",

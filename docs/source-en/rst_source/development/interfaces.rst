@@ -85,6 +85,68 @@ Contract: adapt the declarations from ``toolkit.list_tools()`` for the model; di
 ``toolkit.execute_tool(name, input_dict)``; feed results back to the model; return
 ``PlannerResult`` on the ``finish`` tool or when the task's tool-call budget is exhausted.
 
+.. _planner-context:
+
+Planner Context
+---------------
+
+Pydantic AI, OpenAI Chat Completions, and Codex (which also lets runs reuse a
+Codex CLI subscription) each expect a different input format. To avoid writing
+the same history construction or compaction logic once per SDK,
+``rpent/planner/context/`` defines a backend-neutral ``Request`` contract
+translated by per-backend adapters. By default, ``--context-strategy default``
+resolves to ``None`` and leaves history management to each planner SDK.
+
+Pick the base class that matches how your planner manages history:
+
+- ``BaseContextStrategy``: rebuilds a fresh ``Request`` from structured
+  execution history each turn via ``build_request``, suited to stateless
+  long-horizon runs (for example, ``ReconstructedHistoryStrategy``, which powers
+  :ref:`code-as-policy-stateless`).
+- ``BaseCompactionStrategy``: compacts an existing multi-turn ``Request`` via
+  ``compact_request`` when approaching a ``TokenBudget``, suited to multi-turn
+  tool-call loops with reasoning traces. It accepts optional server-measured
+  ``current_tokens`` and ``force=True`` for overflow retries, and returns a
+  compacted ``Request`` or ``None`` when unchanged.
+
+Before sending a request, call ``validate_request`` to verify tool pairing and
+``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,
+``request_to_openai_messages``, or ``CodexTextBackend``.
+
+.. dropdown:: Request structure, pairing rules, and adapter details
+
+   A ``Request(system, items)`` carries ordered ``Item`` entries, each with a
+   role and a tuple of typed ``Part`` values:
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 16 38 46
+
+      * - Role
+        - Allowed ``Part`` types
+        - Pairing and structural rules
+      * - ``user``
+        - ``TextPart``, ``ImagePart``
+        - Carries user prompts and observation images.
+      * - ``assistant``
+        - ``TextPart``, ``ThinkingPart``, ``ToolCallPart``
+        - ``call_id`` values must be unique within an ``Item``.
+      * - ``tool``
+        - ``ToolResultPart``, ``TextPart``, ``ImagePart``
+        - Must include at least one ``ToolResultPart``; every ``ToolResultPart`` must match a pending ``ToolCallPart`` (both ``call_id`` and ``name``) from the immediately preceding ``assistant`` ``Item``.
+
+   All pending ``ToolCallPart`` IDs must be answered before the next ``user``
+   or ``assistant`` ``Item``, and ``Request.items`` must end on ``user`` or
+   ``tool``. ``validate_request`` raises ``InvalidRequestError`` on structural
+   or pairing violations and ``InputTokenBudgetExceeded`` when
+   ``estimate_request_tokens`` exceeds ``max_input_tokens``.
+
+   ``request_to_pydantic_ai`` coalesces consecutive ``tool`` items into one
+   ``ModelRequest``. ``request_to_openai_messages`` emits all ``role="tool"``
+   messages for consecutive ``tool`` items before any trailing ``role="user"``
+   image or text message. ``CodexTextBackend`` flattens text, thinking, tool
+   calls, tool results, and images into its turn input.
+
 Toolkit
 -------
 

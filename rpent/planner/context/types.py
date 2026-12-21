@@ -98,6 +98,15 @@ def dump_json_strict(value: Any) -> str:
     )
 
 
+def format_tool_result_content(content: Any) -> str:
+    """Serialize a ``ToolResultPart.content`` value to text without mutating it."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    return dump_json_strict(content)
+
+
 def infer_image_media_type(data: bytes, *, fallback_name: str | None = None) -> str:
     """Infer MIME media type from image header magic bytes or filename suffix."""
     if data.startswith(b"\xff\xd8\xff"):
@@ -144,7 +153,7 @@ class InputTokenBudgetExceeded(ContextError):
         )
 
 
-Role = Literal["user", "assistant"]
+Role = Literal["user", "assistant", "tool"]
 
 
 @dataclass(frozen=True)
@@ -153,6 +162,13 @@ class TextPart:
 
     text: str
     cache_boundary: bool = False
+
+
+@dataclass(frozen=True)
+class ThinkingPart:
+    """Model-emitted reasoning or thinking text part."""
+
+    text: str
 
 
 @dataclass(frozen=True)
@@ -210,7 +226,7 @@ class ToolResultPart:
     is_error: bool = False
 
 
-Part = Union[TextPart, ImagePart]
+Part = Union[TextPart, ImagePart, ThinkingPart, ToolCallPart, ToolResultPart]
 
 
 @dataclass(frozen=True)
