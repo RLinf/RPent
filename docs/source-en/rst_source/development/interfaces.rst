@@ -90,12 +90,12 @@ Contract: adapt the declarations from ``toolkit.list_tools()`` for the model; di
 Planner Context
 ---------------
 
-Pydantic AI, OpenAI Chat Completions, and Codex (which also lets runs reuse a
-Codex CLI subscription) each expect a different input format. To avoid writing
-the same history construction or compaction logic once per SDK,
-``rpent/planner/context/`` defines a backend-neutral ``Request`` contract
-translated by per-backend adapters. By default, ``--context-strategy default``
-resolves to ``None`` and leaves history management to each planner SDK.
+Pydantic AI, OpenAI Chat Completions, and Codex each expect a different input
+format. To avoid writing the same history construction or compaction logic once
+per SDK, ``rpent/planner/context/`` defines a backend-neutral ``Request``
+contract translated by per-backend adapters. By default,
+``--context-strategy default`` resolves to ``None`` and leaves history
+management to each planner SDK.
 
 Pick the base class that matches how your planner manages history:
 
@@ -105,9 +105,9 @@ Pick the base class that matches how your planner manages history:
   :ref:`code-as-policy-stateless`).
 - ``BaseCompactionStrategy``: compacts an existing multi-turn ``Request`` via
   ``compact_request`` when approaching a ``TokenBudget``, suited to multi-turn
-  tool-call loops with reasoning traces. It accepts optional server-measured
-  ``current_tokens`` and ``force=True`` for overflow retries, and returns a
-  compacted ``Request`` or ``None`` when unchanged.
+  tool-call loops with reasoning traces. ``compact_request`` accepts optional
+  server-measured ``current_tokens`` and ``force=True`` for overflow retries,
+  and returns a compacted ``Request`` or ``None`` when unchanged.
 
 Before sending a request, call ``validate_request`` to verify tool pairing and
 ``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,
@@ -133,7 +133,7 @@ Before sending a request, call ``validate_request`` to verify tool pairing and
         - ``call_id`` values must be unique within an ``Item``.
       * - ``tool``
         - ``ToolResultPart``, ``TextPart``, ``ImagePart``
-        - Must include at least one ``ToolResultPart``; every ``ToolResultPart`` must match a pending ``ToolCallPart`` (both ``call_id`` and ``name``) from the immediately preceding ``assistant`` ``Item``.
+        - Must include at least one ``ToolResultPart``; every ``ToolResultPart`` must match a pending ``ToolCallPart`` (both ``call_id`` and ``name``) from the preceding ``assistant`` ``Item``.
 
    All pending ``ToolCallPart`` IDs must be answered before the next ``user``
    or ``assistant`` ``Item``, and ``Request.items`` must end on ``user`` or

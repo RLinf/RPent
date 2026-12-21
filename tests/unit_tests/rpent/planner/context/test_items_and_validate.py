@@ -305,18 +305,29 @@ def test_base_compaction_strategy_requires_override() -> None:
 
 
 def test_validate_request_checks_tool_call_raw_arguments() -> None:
-    raw = '{"z": 1, "a": 2}'
-    req = _req(
+    from rpent.planner.context.types import dump_json_strict, estimate_tokens
+
+    args = {"z": 1, "a": 2}
+    raw = '{\n    "z": 1,\n    "a": 2\n}' + (" " * 80)
+    req_without_raw = _req(
+        Item(role="user", parts=(TextPart("hi"),)),
+        Item(role="assistant", parts=(ToolCallPart("c1", "view_env", args),)),
+        Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+    )
+    req_with_raw = _req(
         Item(role="user", parts=(TextPart("hi"),)),
         Item(
             role="assistant",
-            parts=(
-                ToolCallPart("c1", "view_env", {"z": 1, "a": 2}, raw_arguments=raw),
-            ),
+            parts=(ToolCallPart("c1", "view_env", args, raw_arguments=raw),),
         ),
         Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
     )
-    assert validate_request(req) == estimate_request_tokens(req)
+    tokens_without = validate_request(req_without_raw)
+    tokens_with = validate_request(req_with_raw)
+    assert tokens_with > tokens_without
+    assert tokens_with - tokens_without == (
+        estimate_tokens(raw) - estimate_tokens(dump_json_strict(args))
+    )
 
     bad = _req(
         Item(role="user", parts=(TextPart("hi"),)),

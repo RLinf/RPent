@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from rpent.planner.context.adapters import (
     request_to_openai_messages,
     request_to_pydantic_ai,
@@ -60,6 +62,12 @@ from rpent.planner.context.types import (
     sanitize_json_value,
 )
 
+if TYPE_CHECKING:
+    from rpent.planner.context.reconstructed_history import (
+        BUDGET_SCOPE_NOTE,
+        ReconstructedHistoryStrategy,
+    )
+
 __all__ = [
     "BUDGET_SCOPE_NOTE",
     "DEFAULT_MAX_CELLS",
@@ -103,7 +111,7 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> object:
+def __getattr__(name: str) -> Any:
     """Lazy-load reconstructed-history symbols so core context imports stay stdlib-only."""
     if name in ("BUDGET_SCOPE_NOTE", "ReconstructedHistoryStrategy"):
         from rpent.planner.context import reconstructed_history

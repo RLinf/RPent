@@ -75,7 +75,7 @@ Planner
 规划器上下文
 ------------
 
-Pydantic AI、OpenAI Chat Completions 与 Codex（可复用 Codex CLI 订阅认证）各自接收不同的输入格式。为了避免同一套历史构造或压缩策略按后端重复实现，``rpent/planner/context/`` 定义了与后端无关的 ``Request`` 中间格式，并通过适配器统一转换。默认配置 ``--context-strategy default`` 解析为 ``None``，历史仍由各规划器 SDK 自行管理。
+Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格式。为了避免同一套历史构造或压缩策略按后端重复实现，``rpent/planner/context/`` 定义了与后端无关的 ``Request`` 中间格式，并通过适配器统一转换。默认配置 ``--context-strategy default`` 解析为 ``None``，历史仍由各规划器 SDK 自行管理。
 
 按历史管理方式选择对应基类：
 
@@ -103,11 +103,11 @@ Pydantic AI、OpenAI Chat Completions 与 Codex（可复用 Codex CLI 订阅认�
         - 同一 ``Item`` 内 ``call_id`` 不能重复。
       * - ``tool``
         - ``ToolResultPart``、``TextPart``、``ImagePart``
-        - 至少包含一个 ``ToolResultPart``，且每个 ``ToolResultPart`` 的 ``call_id`` 与 ``name`` 均须匹配紧邻前一条 ``assistant`` ``Item`` 中未返回的 ``ToolCallPart``。
+        - 至少包含一个 ``ToolResultPart``，且每个 ``ToolResultPart`` 的 ``call_id`` 与 ``name`` 均须匹配前一条 ``assistant`` ``Item`` 中未返回的 ``ToolCallPart``。
 
    下一条 ``user`` 或 ``assistant`` ``Item`` 出现前，所有未返回的 ``ToolCallPart`` 必须配对完毕，且 ``Request.items`` 须以 ``user`` 或 ``tool`` 结尾。``validate_request`` 遇到结构或配对错误时抛出 ``InvalidRequestError``，在 ``estimate_request_tokens`` 超过 ``max_input_tokens`` 时抛出 ``InputTokenBudgetExceeded``。
 
-   对于连续的 ``tool`` ``Item``，``request_to_pydantic_ai`` 会将其合并为单个 ``ModelRequest``，``request_to_openai_messages`` 会先输出全部 ``role="tool"`` 消息，再追加附带图像或文本的 ``role="user"`` 消息。``CodexTextBackend`` 则将文本、推理、工具调用、工具结果与图像展平为单轮输入。
+   连续的 ``tool`` ``Item`` 在 ``request_to_pydantic_ai`` 中会合并为单个 ``ModelRequest``；在 ``request_to_openai_messages`` 中则会先输出全部 ``role="tool"`` 消息，再追加附带图像或文本的 ``role="user"`` 消息。``CodexTextBackend`` 则将文本、推理、工具调用、工具结果与图像展平为单轮输入。
 
 工具集
 ------
