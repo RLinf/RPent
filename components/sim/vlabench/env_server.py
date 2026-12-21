@@ -712,13 +712,15 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             return self._motion_cancelled
 
 
-def _vlabench_commit(root: Path) -> str | None:
+def _vlabench_commit(root: Path, installed: bool) -> str | None:
     """Return the HEAD of a VLABench checkout, or the installed package's commit."""
     with suppress(OSError, ValueError, importlib.metadata.PackageNotFoundError):
         if (root.parent / ".git").exists():
             cmd = ["git", "-C", str(root.parent), "rev-parse", "HEAD"]
             out = subprocess.run(cmd, check=False, capture_output=True, text=True)
             return out.stdout.strip() or None
+        if not installed:
+            return None
         dist = importlib.metadata.distribution("rpent-vlabench")
         raw = dist.read_text("direct_url.json")
         return (json.loads(raw or "{}").get("vcs_info") or {}).get("commit_id")
@@ -784,7 +786,7 @@ def make_env(
         "max_episode_steps": eff,
         "track_file": track_path.name,
         "track_sha256": hashlib.sha256(track_path.read_bytes()).hexdigest(),
-        "vlabench_commit": _vlabench_commit(vlabench_root),
+        "vlabench_commit": _vlabench_commit(vlabench_root, not explicit_root),
     }
     return env, prov
 

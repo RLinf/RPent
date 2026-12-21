@@ -286,7 +286,8 @@ def test_make_env_validates_asset_dirs_and_direct_url_commit(
     url = json.dumps({"vcs_info": {"commit_id": "a" * 40}})
     dist = NS(read_text=lambda _f: url)
     monkeypatch.setattr("importlib.metadata.distribution", lambda _name: dist)
-    assert _vlabench_commit(root) == "a" * 40
+    assert _vlabench_commit(root, installed=True) == "a" * 40
+    assert _vlabench_commit(root, installed=False) is None
 
 
 def test_env_client_loopback_identity_and_cancel(tmp_path: Path) -> None:
