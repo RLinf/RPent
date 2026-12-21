@@ -268,7 +268,7 @@ def test_recorded_motion_recipe_replays_through_flash(tmp_path, motion_toolkit):
     assert all(record.result["reached"] for record in records[:2])
     np.testing.assert_allclose(records[1].result["target_xyz"], [0.03, 0, 0])
     assert records[1].result["final_yaw"] == pytest.approx(0.2, abs=0.05)
-    assert records[2].result["steps"] == 5
+    assert records[2].result["steps"] == records[2].result["steps_used"] == 5
     assert sum(action[6] == -1 for action in motion_toolkit.env.actions) == 5
 
 

@@ -995,17 +995,20 @@ class LiberoPrimitives:
         """
         g = float(gripper)
         n = int(steps)
+        steps_used = 0
         for _ in range(n):
+            if self.env.terminated or self.env.truncated:
+                break
             action = np.zeros(7, dtype=np.float32)
             action[6] = g
             self._step_env(action)
-            if self.env.terminated or self.env.truncated:
-                break
+            steps_used += 1
         return ToolResult(
             data={
                 "name": "set_gripper",
                 "gripper": g,
                 "steps": n,
+                "steps_used": steps_used,
                 "terminated": self.env.terminated,
                 "truncated": self.env.truncated,
             }

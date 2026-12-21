@@ -366,7 +366,8 @@ LIBERO tools fall into two groups: physical action tools and read-only tools.
 - ``rotate_pitch(target_pitch=... / delta_pitch=..., ...)`` — tilt the
   gripper to an absolute pitch or by a relative amount.
 - ``set_gripper(gripper=..., steps=...)`` — hold the pose and drive the
-  gripper for a fixed number of steps.
+  gripper. The result reports the requested step count in ``steps`` and
+  the actual count in ``steps_used``.
 - ``release(...)`` — open the gripper.
 
 Physical action tools advance the environment and record new state and images.

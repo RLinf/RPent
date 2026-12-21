@@ -114,6 +114,20 @@ def test_move_to_stops_before_stepping_an_already_terminal_env(terminal):
     assert result["reached"] is False and result["move_status"] == "episode_ended"
 
 
+@pytest.mark.parametrize("terminal", ["terminated", "truncated"])
+def test_set_gripper_counts_only_steps_before_episode_end(terminal):
+    env = MotionEnv(terminal=terminal)
+    driver = primitives(env)
+    result = driver.set_gripper(gripper=1, steps=3).data
+    assert result["steps"] == 3
+    assert result["steps_used"] == len(env.actions) == 1
+    assert result[terminal]
+
+    stopped = driver.set_gripper().data
+    assert stopped["steps_used"] == 0
+    assert len(env.actions) == 1
+
+
 def test_yaw_control_respects_budget_and_requested_tolerance():
     env = MotionEnv()
     miss = primitives(env).move_to([0, 0, 0], target_yaw=0.8, max_steps=2)

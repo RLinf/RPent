@@ -302,7 +302,7 @@ LIBERO 工具分为物理动作工具和只读工具。
 - ``move_delta(dxyz=None, ...)`` —— 以执行开始时的位姿为基准，在世界坐标系中平移、旋转，或同时完成两者。
 - ``rotate_wrist(target_yaw=... / delta_yaw=..., ...)`` —— 按绝对或相对 yaw 旋转腕部。
 - ``rotate_pitch(target_pitch=... / delta_pitch=..., ...)`` —— 按绝对或相对 pitch 倾斜夹爪。
-- ``set_gripper(gripper=..., steps=...)`` —— 保持末端姿态，并在指定步数内控制夹爪。
+- ``set_gripper(gripper=..., steps=...)`` —— 保持末端位姿并控制夹爪。返回结果中的 ``steps`` 是请求步数，``steps_used`` 是实际执行步数。
 - ``release(...)`` —— 打开夹爪。
 
 物理动作工具执行后会推进环境，并记录新的状态和图像。
