@@ -291,7 +291,7 @@ def test_make_env_validates_asset_dirs_and_direct_url_commit(
         )
     )
     monkeypatch.setattr("importlib.metadata.distribution", lambda _name: dist)
-    assert _vlabench_commit(root) == "a" * 40
+    assert _vlabench_commit(None) == "a" * 40
 
 
 def test_env_client_loopback_identity_and_cancel(tmp_path: Path) -> None:

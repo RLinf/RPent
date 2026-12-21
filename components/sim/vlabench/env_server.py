@@ -712,18 +712,17 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             return self._motion_cancelled
 
 
-def _vlabench_commit(vlabench_root: Path) -> str | None:
-    """Return the VLABench commit from package metadata or a git checkout."""
-    with suppress(Exception):
-        raw = importlib.metadata.distribution("rpent-vlabench").read_text(
-            "direct_url.json"
-        )
-        if raw:
-            commit = (json.loads(raw).get("vcs_info") or {}).get("commit_id")
-            if commit:
-                return str(commit)
+def _vlabench_commit(checkout: Path | None) -> str | None:
+    """Return the commit of a VLABench checkout, or of the installed package."""
+    if checkout is None:
+        with suppress(Exception):
+            raw = importlib.metadata.distribution("rpent-vlabench").read_text(
+                "direct_url.json"
+            )
+            return (json.loads(raw or "{}").get("vcs_info") or {}).get("commit_id")
+        return None
     try:
-        cmd = ["git", "-C", str(vlabench_root.parent), "rev-parse", "HEAD"]
+        cmd = ["git", "-C", str(checkout), "rev-parse", "HEAD"]
         return (
             subprocess.run(
                 cmd, check=False, capture_output=True, text=True
@@ -794,7 +793,9 @@ def make_env(
         "max_episode_steps": eff,
         "track_file": track_path.name,
         "track_sha256": hashlib.sha256(track_path.read_bytes()).hexdigest(),
-        "vlabench_commit": _vlabench_commit(vlabench_root),
+        "vlabench_commit": _vlabench_commit(
+            vlabench_root.parent if explicit_root else None
+        ),
     }
     return env, prov
 
