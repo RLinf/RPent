@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from tests.e2e_tests.coverage import inspect_trajectory
@@ -334,7 +336,7 @@ def run_sidecar(
 ) -> Iterator[str]:
     """Launch an ephemeral per-case sidecar via ProcessDaemon and stop it on exit."""
     from rpent.utils.daemon import ProcessDaemon, pick_free_port
-    from rpent.utils.rpc import make_rpc_client, wait_for_ready
+    from rpent.utils.rpc import make_rpc_client, parse_endpoint, wait_for_ready
 
     port = str(pick_free_port())
     cmd = [token.replace("{port}", port) for token in sidecar["cmd"]]
@@ -348,7 +350,19 @@ def run_sidecar(
         env_overrides=sidecar.get("env") or None,
         log_path=str(output_dir / "sidecar-server.log"),
     )
-    client = make_rpc_client(endpoint)
+    ready_check = str(sidecar.get("ready_check", "rpc")).strip()
+    if ready_check == "tcp":
+        addr = parse_endpoint(endpoint)[1:]
+        client: Any = SimpleNamespace(
+            call=lambda _m, *, timeout_s=1.0: socket.create_connection(
+                addr, timeout=timeout_s
+            ).close(),
+            close=lambda: None,
+        )
+    elif ready_check == "rpc":
+        client = make_rpc_client(endpoint)
+    else:
+        raise ValueError(f"unsupported sidecar ready_check: {ready_check!r}")
     try:
         daemon.start()
         wait_for_ready(
