@@ -6,10 +6,19 @@ python = ">=3.10,<3.11"
 # and scene assets stay external and reach the environment server through
 # --asset-root / VLABENCH_ASSET_ROOT.
 requires = []
-# LIBERO pins MuJoCo 3.3.0; rpent-vlabench pins MuJoCo 3.2.2.
-env_conflicts = ["sim-libero", "sim-libero_plus"]
+# rpent-vlabench keeps VLABench's own pins, MuJoCo 3.2.2 and NumPy 1.25.0.
+# LIBERO pins MuJoCo 3.3.0 and RoboCasa's robosuite needs MuJoCo >=3.3.0;
+# openpi needs NumPy >=1.25.2 and RLDX needs NumPy >=1.26.
+env_conflicts = [
+  "sim-libero",
+  "sim-libero_plus",
+  "sim-robocasa",
+  "model-openpi",
+  "model-rldx",
+]
 
 dependencies = [
   "rpent-vlabench @ git+https://github.com/RLinf/VLABench.git@rpent",
+  # env_server.py converts poses with scipy.spatial.transform.Rotation.
   "scipy",
 ]
