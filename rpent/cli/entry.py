@@ -237,8 +237,17 @@ def _reexec_in_venv(venv: Path, args: Sequence[str], *, repo_root: Path | None) 
     env["PATH"] = (
         f"{venv_bin}{os.pathsep}{existing_path}" if existing_path else venv_bin
     )
-    if repo_root is not None:
-        env.setdefault("RPENT_REPO_ROOT", str(repo_root))
+    effective_root = repo_root if repo_root is not None else _find_checkout_root(None)
+    if effective_root is not None:
+        resolved_root = effective_root.expanduser().resolve()
+        env.setdefault("RPENT_REPO_ROOT", str(resolved_root))
+        bootstrap = (
+            "import sys; "
+            f"sys.path.append({str(resolved_root)!r}); "
+            "from rpent.cli.entry import main; "
+            "raise SystemExit(main(sys.argv[1:]))"
+        )
+        return _exec_process([str(python), "-c", bootstrap, *args], env=env)
     return _exec_process([str(python), "-m", "rpent.cli.entry", *args], env=env)
 
 
