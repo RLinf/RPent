@@ -95,14 +95,33 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "description": "Positive finite yaw tolerance, rad (default 0.02)",
         }
     if group == "robocasa":
-        # Manual motion adds an optional position tolerance and explicit step limits.
+        move_to = expected["move_to"]
+        move_to["description"] = move_to["description"].replace(
+            "Holds pitch/yaw orientation (use rotate_pitch to reorient).",
+            "Use move_delta with rotation_vector_world to reorient.",
+        )
         move = expected["move_delta"]
         move["description"] = (
-            "Move the end effector by a world-frame displacement, holding the current "
-            "finger width by default. For small adjustments choose a tolerance below "
-            "the displacement, e.g. tol=0.003 for a 5 mm move."
+            "Translate or rotate the end effector relative to its starting pose. "
+            "Supply dxyz, rotation_vector_world or both. For small moves set "
+            "tolerances below the requested displacement or angle."
         )
-        move["input_schema"]["properties"]["tol"] = {
+        del move["input_schema"]["required"]
+        props = move["input_schema"]["properties"]
+        props["dxyz"].update(
+            type=["array", "null"],
+            description="World displacement [dx, dy, dz] in meters. Omit to rotate in place.",
+        )
+        props["rotation_vector_world"] = {
+            **props["dxyz"],
+            "description": "World-axis rotation vector in radians. Use [0, 0, 0] to hold the starting orientation.",
+        }
+        props["ori_tol"] = {
+            "type": ["number", "null"],
+            "exclusiveMinimum": 0,
+            "description": "Angular tolerance in radians with rotation_vector_world (default 0.05)",
+        }
+        props["tol"] = {
             "type": "number",
             "exclusiveMinimum": 0,
             "description": "Position tolerance in meters (default 0.012)",

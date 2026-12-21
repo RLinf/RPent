@@ -131,6 +131,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         """Register all RPC methods."""
         super()._register_rpc()
         self._rpc["env.check_success"] = self.check_success
+        self._rpc["env.get_arm_control_state"] = self.get_arm_control_state
         self._rpc["env.get_camera_transform"] = self.get_camera_transform
         self._rpc["env.grasp_contact"] = self.grasp_contact
         self._rpc["env.reassemble_env_action"] = self.reassemble_env_action
@@ -140,6 +141,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         self._readonly_methods.update(
             [
                 "env.check_success",
+                "env.get_arm_control_state",
                 "env.get_camera_transform",
                 "env.grasp_contact",
                 "env.get_success_criteria_text",
@@ -194,6 +196,73 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             )
         }
 
+    def _read_arm_pose(self) -> dict:
+        """Measure the TCP after the last integration without changing the live sim."""
+        import mujoco
+
+        sim = self.env.sim
+        robot = self.env.robots[0]
+        arm = robot.composite_controller.part_controllers["right"]
+        site = robot.eef_site_id["right"]
+        # The live site transforms can still reflect the last pre-integration qpos.
+        model = sim.model._model
+        data = mujoco.MjData(model)
+        data.qpos[:] = sim.data.qpos
+        data.qvel[:] = sim.data.qvel
+        mujoco.mj_forward(model, data)
+        origin = arm.origin_ori if arm.input_ref_frame == "base" else np.eye(3)
+        return {
+            "tcp_pos": data.site_xpos[site].tolist(),
+            "tcp_ori": data.site_xmat[site].reshape(3, 3).tolist(),
+            "origin_ori": origin.tolist(),
+        }
+
+    def get_arm_control_state(self) -> dict:
+        """Return the initial TCP pose and native per-axis delta scales."""
+        controller = self.env.robots[0].composite_controller
+        layout = controller._action_split_indexes
+        expected_layout = {
+            "right": (0, 6),
+            "right_gripper": (6, 7),
+            "base": (7, 10),
+            "torso": (10, 11),
+        }
+        if (
+            controller.name != "HYBRID_MOBILE_BASE"
+            or self.env.action_dim != 12
+            or layout != expected_layout
+        ):
+            raise ValueError(
+                f"Expected PandaOmron 12-channel layout, got {controller.name} "
+                f"with {self.env.action_dim} channels and {layout}"
+            )
+        arm = controller.part_controllers["right"]
+        if arm.name != "OSC_POSE":
+            raise ValueError(f"Expected OSC_POSE for the right arm, got {arm.name}")
+        if (
+            arm.input_type != "delta"
+            or arm.impedance_mode != "fixed"
+            or arm.input_ref_frame not in {"base", "world"}
+        ):
+            raise ValueError(
+                f"Expected fixed delta OSC in base or world coordinates, got "
+                f"{arm.impedance_mode} {arm.input_type} {arm.input_ref_frame}"
+            )
+        scale = arm.output_max
+        if (
+            scale.shape != (6,)
+            or not np.allclose(arm.input_min, -1)
+            or not np.allclose(arm.input_max, 1)
+            or not np.isfinite(scale).all()
+            or np.any(scale <= 0)
+            or not np.allclose(arm.output_min, -scale)
+        ):
+            raise ValueError(
+                f"Expected normalized OSC inputs and symmetric outputs, got "
+                f"{arm.input_min} to {arm.input_max} and {arm.output_min} to {scale}"
+            )
+        return {"pose": self._read_arm_pose(), "output_max": scale.tolist()}
+
     def get_env_meta(self):
         return self._meta
 
@@ -218,7 +287,11 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         return self.env.reset()
 
     def step(
-        self, flat_action: np.ndarray, *, motion_feedback: bool = False
+        self,
+        flat_action: np.ndarray,
+        *,
+        motion_feedback: bool = False,
+        pose_feedback: bool = False,
     ) -> tuple[dict, float, bool, dict]:
         """flat_action: np.ndarray[12] = [eef_pos(3), eef_rot(3), gripper(1),
         base_motion(4), control_mode(1)] in the PandaOmron composite layout."""
@@ -230,6 +303,8 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         if motion_feedback:
             # Kitchen updates task state after computing the reward.
             info = {**info, "task_success": self.check_success()}
+        if pose_feedback:
+            info = {**info, "arm_pose": self._read_arm_pose()}
         return obs, reward, done, info
 
     def check_success(self):

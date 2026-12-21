@@ -26,6 +26,30 @@ from rpent.tools.move_to.controller import positive_finite, servo_move_to
 from rpent.tools.move_to.orientation import quat_to_rotmat, to_wxyz
 
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad
+_Vector3 = Annotated[list[float], Field(min_length=3, max_length=3)]
+_Positive = Annotated[float, Field(gt=0)]
+
+
+def _vector3(values: list[float], name: str) -> np.ndarray:
+    vector = np.asarray(values, dtype=np.float64)
+    if vector.shape != (3,) or not np.isfinite(vector).all():
+        raise ValueError(f"{name} must contain three finite numbers, got {values!r}")
+    return vector
+
+
+def _arm_pose_action(
+    displacement: np.ndarray,
+    rotation_vector: np.ndarray,
+    origin_ori: np.ndarray,
+    output_max: np.ndarray,
+    step_clip: float,
+) -> np.ndarray:
+    """Map world errors into a bounded, normalized six-axis OSC command."""
+    translation = displacement / max(1.0, np.linalg.norm(displacement) / step_clip)
+    # OSC left-multiplies the increment in the controller frame.
+    rotation = np.clip(origin_ori.T @ rotation_vector, -0.08, 0.08)
+    delta = np.concatenate((origin_ori.T @ translation, rotation))
+    return np.clip(delta / output_max, -1.0, 1.0)
 
 
 class RoboCasaPrimitives:
@@ -117,14 +141,17 @@ class RoboCasaPrimitives:
             self.record_frame()
         return ToolResult(data={"executed_steps": 1})
 
-    def _step_motion(self, action: np.ndarray) -> None:
+    def _step_motion(self, action: np.ndarray, *, pose_feedback: bool = False) -> dict:
         """Send one manual control through the same capture path as native actions."""
         if self._check_cancelled is not None:
             self._check_cancelled()
         self._vla_desync = True
-        self.env.step(action, motion_feedback=True)
+        _, _, _, info = self.env.step(
+            action, motion_feedback=True, pose_feedback=pose_feedback
+        )
         if self._recording:
             self.record_frame()
+        return info
 
     def _zero(self, base_mode=-1.0):
         a = np.zeros(12)
@@ -178,13 +205,13 @@ class RoboCasaPrimitives:
     @tool
     def move_to(
         self,
-        xyz: Annotated[list[float], Field(min_length=3, max_length=3)],
+        xyz: _Vector3,
         gripper: float | str = "hold",
         step_clip: float = 0.02,
         max_steps: int = 200,
         tol: float = 0.012,
     ) -> ToolResult:
-        """Scripted EEF servo to a world-frame XYZ target via the OSC controller. Holds pitch/yaw orientation (use rotate_pitch to reorient). gripper='hold' (DEFAULT) maintains current finger width — carry-safe without crushing small objects. Pass +1 to close, -1 to open. NEVER command a single move_to with |dxyz| > 0.30 — OSC flips IK; split long traversal into 2-3 mid waypoints at carry z.
+        """Scripted EEF servo to a world-frame XYZ target via the OSC controller. Use move_delta with rotation_vector_world to reorient. gripper='hold' (DEFAULT) maintains current finger width — carry-safe without crushing small objects. Pass +1 to close, -1 to open. NEVER command a single move_to with |dxyz| > 0.30 — OSC flips IK; split long traversal into 2-3 mid waypoints at carry z.
 
         Args:
             xyz: World-frame target [x, y, z] in meters
@@ -223,15 +250,25 @@ class RoboCasaPrimitives:
             pos_tol=tol,
             is_done=lambda: self.env.motion_stopped,
         )
+        return self._move_result(
+            outcome.status,
+            outcome.steps_used,
+            outcome.position_error_m,
+            outcome.final_xyz,
+        )
+
+    def _move_result(
+        self, status: str, steps: int, distance: float, eef: list[float]
+    ) -> ToolResult:
         return ToolResult(
             data={
-                "ok": outcome.reached,
-                "reached": outcome.reached,
-                "move_status": outcome.status,
-                "steps": outcome.steps_used,
+                "ok": status == "reached",
+                "reached": status == "reached",
+                "move_status": status,
+                "steps": steps,
                 "episode_terminal": self.env.motion_stopped,
-                "final_dist": outcome.position_error_m,
-                "eef": outcome.final_xyz,
+                "final_dist": distance,
+                "eef": eef,
                 "gripper_qpos": round(float(self.env.gripper_qpos[0]), 4),
             }
         )
@@ -239,25 +276,117 @@ class RoboCasaPrimitives:
     @tool
     def move_delta(
         self,
-        dxyz: Annotated[list[float], Field(min_length=3, max_length=3)],
+        dxyz: _Vector3 | None = None,
         gripper: float | str = "hold",
         step_clip: float = 0.02,
         max_steps: int = 80,
         *,
-        tol: Annotated[float, Field(gt=0)] = 0.012,
+        tol: _Positive = 0.012,
+        rotation_vector_world: _Vector3 | None = None,
+        ori_tol: _Positive | None = None,
     ) -> ToolResult:
-        """Move the end effector by a world-frame displacement, holding the current finger width by default. For small adjustments choose a tolerance below the displacement, e.g. tol=0.003 for a 5 mm move.
+        """Translate or rotate the end effector relative to its starting pose. Supply dxyz, rotation_vector_world or both. For small moves set tolerances below the requested displacement or angle.
 
         Args:
-            dxyz: Relative displacement [dx, dy, dz] in meters
+            dxyz: World displacement [dx, dy, dz] in meters. Omit to rotate in place.
             gripper: Gripper: +1 close, -1 open, or 'hold' (default 'hold')
             step_clip: Per-step dxyz cap, m (default 0.02)
             max_steps: Step budget (default 80)
             tol: Position tolerance in meters (default 0.012)
+            rotation_vector_world: World-axis rotation vector in radians. Use [0, 0, 0] to hold the starting orientation.
+            ori_tol: Angular tolerance in radians with rotation_vector_world (default 0.05)
         """
-        return self.move_to(
-            self.env.eef_pos + np.asarray(dxyz), gripper, step_clip, max_steps, tol=tol
+        if rotation_vector_world is None:
+            if dxyz is None:
+                return ToolResult(
+                    data={"error": "Provide dxyz or rotation_vector_world."}
+                )
+            if ori_tol is not None:
+                return ToolResult(
+                    data={"error": "ori_tol requires rotation_vector_world."}
+                )
+            return self.move_to(
+                self.env.eef_pos + _vector3(dxyz, "dxyz"),
+                gripper,
+                step_clip,
+                max_steps,
+                tol=tol,
+            )
+        return self._move_delta_pose(
+            np.zeros(3) if dxyz is None else _vector3(dxyz, "dxyz"),
+            _vector3(rotation_vector_world, "rotation_vector_world"),
+            gripper=gripper,
+            step_clip=positive_finite(step_clip, "step_clip"),
+            max_steps=max_steps,
+            tol=positive_finite(tol, "tol"),
+            ori_tol=0.05 if ori_tol is None else positive_finite(ori_tol, "ori_tol"),
         )
+
+    def _move_delta_pose(
+        self,
+        dxyz: np.ndarray,
+        rotation_vector_world: np.ndarray,
+        *,
+        gripper: float | str,
+        step_clip: float,
+        max_steps: int,
+        tol: float,
+        ori_tol: float,
+    ) -> ToolResult:
+        """Track a fixed world pose and check both errors after the final action."""
+        from scipy.spatial.transform import Rotation
+
+        if (
+            isinstance(max_steps, bool)
+            or not isinstance(max_steps, (int, np.integer))
+            or max_steps < 0
+        ):
+            raise ValueError(
+                f"max_steps must be a non-negative integer, got {max_steps!r}"
+            )
+        target_q = float(self.env.gripper_qpos[0])
+        if gripper is not None and not isinstance(gripper, str):
+            gripper = self._hold_gripper_val(gripper)
+        state = self.env.get_arm_control_state()
+        pose = state["pose"]
+        scale = np.asarray(state["output_max"])
+        goal_pos = np.asarray(pose["tcp_pos"]) + dxyz
+        goal_ori = Rotation.from_rotvec(rotation_vector_world) * Rotation.from_matrix(
+            pose["tcp_ori"]
+        )
+
+        steps = 0
+        while True:
+            error = goal_pos - pose["tcp_pos"]
+            rotation_error = (
+                goal_ori * Rotation.from_matrix(pose["tcp_ori"]).inv()
+            ).as_rotvec()
+            distance = float(np.linalg.norm(error))
+            angle = float(np.linalg.norm(rotation_error))
+            if distance <= tol and angle <= ori_tol:
+                status = "reached"
+                break
+            if self.env.motion_stopped:
+                status = "episode_ended"
+                break
+            if steps == max_steps:
+                status = "not_reached"
+                break
+
+            action = self._zero()
+            action[:6] = _arm_pose_action(
+                error, rotation_error, np.asarray(pose["origin_ori"]), scale, step_clip
+            )
+            action[6] = self._resolve_grip(gripper, target_q)
+            pose = self._step_motion(action, pose_feedback=True)["arm_pose"]
+            steps += 1
+
+        result = self._move_result(status, steps, distance, pose["tcp_pos"])
+        result.data.update(
+            orientation_error_rad=angle,
+            target_quaternion_xyzw=goal_ori.as_quat().tolist(),
+        )
+        return result
 
     @tool
     def rotate_pitch(

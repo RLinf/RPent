@@ -62,15 +62,30 @@ class RoboCasaEnvClient(BaseEnvClient):
         self._step_success: bool | None = None
         return self.last_obs
 
+    def get_arm_control_state(self) -> dict:
+        """Read the current TCP pose and OSC scales without stepping the simulator."""
+        return self._client.call(
+            "env.get_arm_control_state", timeout_s=self._TIMEOUT_S["default"]
+        )
+
     def step(
-        self, flat_action: np.ndarray, *, motion_feedback: bool = False
+        self,
+        flat_action: np.ndarray,
+        *,
+        motion_feedback: bool = False,
+        pose_feedback: bool = False,
     ) -> tuple[dict, float, bool, dict]:
-        """Advance the simulator, optionally requesting post-step task success."""
+        """Advance the simulator with optional task success and TCP feedback."""
         self._step_success = None
+        kwargs = {}
+        if motion_feedback:
+            kwargs["motion_feedback"] = True
+        if pose_feedback:
+            kwargs["pose_feedback"] = True
         result = self._client.call(
             "env.step",
             args=(flat_action,),
-            kwargs={"motion_feedback": True} if motion_feedback else None,
+            kwargs=kwargs or None,
             timeout_s=self._TIMEOUT_S["env.step"],
         )
         self.last_obs, _, done, info = result

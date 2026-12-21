@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import sys
 from contextlib import nullcontext
 from copy import deepcopy
 from functools import partial
@@ -25,6 +26,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from components.models.rldx.server import _normalize_legacy_processor_geometry
 from components.sim.robocasa.env_server import DEFAULT_CAMS, RoboCasaEnvFacade
@@ -518,6 +520,90 @@ def test_robocasa_tools_capture_executed_actions_and_rldx_history(
     assert second["action_ids"] == [a["action_id"] for a in actions[3:5]]
 
 
+def _install_arm_backend(env, monkeypatch):
+    """Expose a TCP that rotates by 0.04 rad per step independently of raw observations."""
+    arm = SimpleNamespace(
+        name="OSC_POSE",
+        input_type="delta",
+        input_ref_frame="base",
+        impedance_mode="fixed",
+        origin_ori=Rotation.from_euler("z", np.pi / 2).as_matrix(),
+        input_min=-np.ones(6),
+        input_max=np.ones(6),
+        output_min=-np.array([0.05] * 3 + [0.5] * 3),
+        output_max=np.array([0.05] * 3 + [0.5] * 3),
+    )
+    controller = SimpleNamespace(
+        name="HYBRID_MOBILE_BASE",
+        part_controllers={"right": arm},
+        _action_split_indexes={
+            "right": (0, 6),
+            "right_gripper": (6, 7),
+            "base": (7, 10),
+            "torso": (10, 11),
+        },
+    )
+    env.robots = [
+        SimpleNamespace(composite_controller=controller, eef_site_id={"right": 0})
+    ]
+    env.sim = SimpleNamespace(
+        model=SimpleNamespace(_model=object()),
+        data=SimpleNamespace(qpos=env.obs["robot0_eef_pos"], qvel=np.zeros(3)),
+    )
+
+    def forward(model, data):
+        assert data is not env.sim.data
+        data.site_xpos = np.array([[0, 0, 0.8]])
+        data.site_xmat = (
+            Rotation.from_euler("x", data.qpos[0] * 0.04).as_matrix().reshape(1, 9)
+        )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "mujoco",
+        SimpleNamespace(
+            MjData=lambda model: SimpleNamespace(qpos=np.zeros(3), qvel=np.zeros(3)),
+            mj_forward=forward,
+        ),
+    )
+    return arm
+
+
+def test_arm_state_requires_qualified_osc_scaling_and_layout(facade, monkeypatch):
+    arm = _install_arm_backend(facade.env, monkeypatch)
+    arm.output_max[4] = 0.0
+    with pytest.raises(ValueError, match="symmetric outputs"):
+        facade.get_arm_control_state()
+    facade.env.action_dim = 11
+    with pytest.raises(ValueError, match="12-channel layout"):
+        facade.get_arm_control_state()
+    assert not facade.env.executed
+
+
+def test_pose_motion_reads_fresh_frame_and_last_step_over_http(
+    facade, make_server_and_client, tmp_path, monkeypatch
+):
+    arm = _install_arm_backend(facade.env, monkeypatch)
+    with make_server_and_client(facade, "http") as rpc:
+        client = RoboCasaEnvClient(rpc, expected_meta=facade._meta)
+        prim = _primitives(client, tmp_path)
+        for frame, command in [("base", [0, -0.12, 0]), ("world", [0.12, 0, 0])]:
+            arm.input_ref_frame = frame
+            client.reset()
+            result = prim.move_delta(
+                rotation_vector_world=[0.06, 0, 0], ori_tol=0.025, max_steps=1
+            ).data
+            assert result["reached"] and result["steps"] == 1
+            assert result["orientation_error_rad"] == pytest.approx(0.02)
+            assert result["eef"] == [0, 0, 0.8]
+            np.testing.assert_array_equal(client.eef_pos, [1, 1, 1])
+            np.testing.assert_allclose(facade.env.executed[0][3:6], command, atol=1e-12)
+        arm.input_type = "absolute"
+        with pytest.raises(RpcError, match="fixed delta OSC"):
+            prim.move_delta(rotation_vector_world=[0.1, 0, 0])
+        assert len(facade.env.executed) == 1
+
+
 @pytest.mark.parametrize("signal", ["success", "done", "truncated"])
 @pytest.mark.parametrize(
     ("tool_name", "arguments"),
@@ -525,11 +611,14 @@ def test_robocasa_tools_capture_executed_actions_and_rldx_history(
         ("set_gripper", {"steps": 5}),
         ("move_base", {"forward": 0.4, "steps": 15}),
         ("rotate_pitch", {"n": 12}),
+        ("move_delta", {"rotation_vector_world": [0.2, 0, 0]}),
     ],
 )
 def test_manual_motion_separates_episode_end_from_task_success(
     facade, make_server_and_client, tmp_path, monkeypatch, signal, tool_name, arguments
 ):
+    if tool_name == "move_delta":
+        _install_arm_backend(facade.env, monkeypatch)
     native_step = facade.env.step
 
     def step(action):
@@ -564,8 +653,15 @@ def test_manual_motion_separates_episode_end_from_task_success(
         with ToolCallCapture(state, tool_id).bind():
             observation = toolkit.execute_tool(tool_name, arguments).data
         result = observation["log"]["result"]
-        assert not result["completed"] and result["episode_terminal"]
+        assert result["episode_terminal"]
         actions = state.action_records()
+        if tool_name == "move_delta":
+            assert not result["reached"] and result["move_status"] == "episode_ended"
+            assert result["orientation_error_rad"] == pytest.approx(0.12)
+            assert all("arm_pose" in a.result.data["info"] for a in actions)
+        else:
+            assert not result["completed"]
+            assert all("arm_pose" not in a.result.data["info"] for a in actions)
         assert result["steps"] == len(actions) == len(facade.env.executed) == 2
         assert [a.result.data["info"]["task_success"] for a in actions] == [
             False,
@@ -582,18 +678,24 @@ def test_manual_motion_separates_episode_end_from_task_success(
         client.reset()
         assert not client.motion_stopped
         _, _, _, info = client.step(np.zeros(12))
-        assert "task_success" not in info
+        assert "task_success" not in info and "arm_pose" not in info
 
 
+@pytest.mark.parametrize("pose", [False, True])
 def test_manual_motion_does_not_retry_a_failed_step(
-    facade, make_server_and_client, tmp_path
+    facade, make_server_and_client, tmp_path, monkeypatch, pose
 ):
+    if pose:
+        _install_arm_backend(facade.env, monkeypatch)
     with make_server_and_client(facade, "http") as rpc:
         client = RoboCasaEnvClient(rpc, expected_meta=facade._meta)
         primitives = _primitives(client, tmp_path)
         facade.env.fail_at = 2
         with pytest.raises(RpcError, match="native step failed"):
-            primitives.set_gripper(steps=5)
+            if pose:
+                primitives.move_delta(rotation_vector_world=[0.2, 0, 0])
+            else:
+                primitives.set_gripper(steps=5)
         assert len(facade.env.executed) == 2
         np.testing.assert_array_equal(client.eef_pos, [1, 1, 1])
 

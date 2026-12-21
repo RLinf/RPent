@@ -85,8 +85,10 @@ right and positive turn rotates counter-clockwise in the base frame.
         "Arm": """
 Read `ok`, `final_dist` and `eef` from `log.result` after a move. Split
 moves longer than 0.30 m. Near contact, approach vertically in 5–10 mm
-increments with `move_delta`, `step_clip=0.012` and `tol=0.003`. On a stall, change
-the approach or move the base closer. `rotate_pitch` is relative. Confirm
+increments with `move_delta`, `step_clip=0.012` and `tol=0.003`.
+To also rotate by 0.1 rad about world X, pass `rotation_vector_world=[0.1, 0, 0]`
+and check `orientation_error_rad` against `ori_tol` (default 0.05 rad).
+On a stall, change the approach or move the base closer. `rotate_pitch` is relative. Confirm
 that a grasp moves the target during a small lift before carrying it.
 Use task progress to verify articulation and control changes. Preserve
 completed relations, verify position after release and recover in place.

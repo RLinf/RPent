@@ -62,7 +62,9 @@ ACTION = """- Base (`navigate_to`, `move_base`): beyond `~0.8 m` reach, drive wi
 - Arm primitives (`move_to`, `move_delta`, `rotate_pitch`, `set_gripper`,
   `release`, `scripted_grasp`): omit `gripper` in `move_to` while carrying so it
   defaults to `'hold'` (`+1` close, `-1` open, `release(steps)` drop).
-  For a 5 mm adjustment along world x, use `move_delta([0.005, 0, 0], tol=0.003)`."""
+  For a 5 mm adjustment along world x, use `move_delta([0.005, 0, 0], tol=0.003)`.
+  To rotate in place by 0.1 rad about world Z, use
+  `move_delta(rotation_vector_world=[0, 0, 0.1], ori_tol=0.02)`."""
 
 RECOVERY = """A VLA `'cap'` alone is not failure: after one no-contact, no-progress call,
 repeat the identical VLA call once; only after two consecutive zero-contact,
