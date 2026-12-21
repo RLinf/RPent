@@ -165,10 +165,12 @@ class PoseServoConfig:
     def __post_init__(self) -> None:
         if (
             isinstance(self.max_steps, bool)
-            or int(self.max_steps) != self.max_steps
+            or not isinstance(self.max_steps, int)
             or self.max_steps < 0
         ):
-            raise ValueError(f"max_steps must be non-negative, got {self.max_steps!r}")
+            raise ValueError(
+                f"max_steps must be a non-negative integer, got {self.max_steps!r}"
+            )
         positive_finite(self.pos_tol, "pos_tol")
         positive_finite(self.rot_tol, "rot_tol")
         if self.settle_pos_speed is not None:
@@ -177,7 +179,7 @@ class PoseServoConfig:
             positive_finite(self.settle_rot_speed, "settle_rot_speed")
         if self.stall_steps is not None and (
             isinstance(self.stall_steps, bool)
-            or int(self.stall_steps) != self.stall_steps
+            or not isinstance(self.stall_steps, int)
             or self.stall_steps < 1
         ):
             raise ValueError(
@@ -240,9 +242,12 @@ def servo_move_to(
     """Drive the end effector toward a world-frame target in metres.
 
     Accepts either a ``MoveTarget`` (or subclass) with a non-``None`` ``xyz`` or a
-    3-element sequence. Each step receives the unclipped position error and optional
-    signed yaw error in radians. The caller maps these to one native action and
-    checks cancellation. A yaw reader returns None when yaw is undefined.
+    3-element sequence. ``MoveTarget.quat_wxyz`` is ignored because ``servo_move_to``
+    controls position and optional yaw via ``read_yaw_error`` (use
+    ``pose_servo_move_to`` for 6-DoF quaternion orientation). Each step receives the
+    unclipped position error and optional signed yaw error in radians. The caller
+    maps these to one native action and checks cancellation. A yaw reader returns
+    None when yaw is undefined.
     """
     target = _extract_target_xyz(xyz, "servo_move_to")
     pos_tol = positive_finite(pos_tol, "pos_tol")
@@ -354,7 +359,7 @@ def pose_servo_move_to(
 
         within = distance < config.pos_tol and angle < config.rot_tol
         stalled = _is_stalled(errors, config)
-        reached = within and (settled or stalled or steps_used >= config.max_steps)
+        reached = within and settled
 
         if reached and not config.check_ended_first:
             status, stop_reason = "reached", None

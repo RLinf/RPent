@@ -653,3 +653,57 @@ def test_pose_servo_move_to_remaining_contract_paths() -> None:
             read_pose=lambda: (np.zeros(3), np.eye(3)),
             step_towards=lambda *_: None,
         )
+
+    # Integral floats are rejected for integer step limits.
+    with pytest.raises(ValueError, match="max_steps"):
+        PoseServoConfig(max_steps=3.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="stall_steps"):
+        PoseServoConfig(stall_steps=2.0)  # type: ignore[arg-type]
+
+
+def test_pose_servo_enforces_velocity_settle_on_stall_and_max_steps() -> None:
+    # Flying through tolerance on the final step faster than settle_pos_speed
+    # must report not_reached (max_steps), not reached.
+    fly_xyz = np.array([0.0, 0.0, 0.0])
+
+    def fly_step(pos_err: np.ndarray, rot_err: np.ndarray) -> None:
+        fly_xyz[:] = [0.05, 0.0, 0.0]
+
+    fly_res = pose_servo_move_to(
+        MoveTarget.from_rotmat([0.05, 0.0, 0.0], np.eye(3)),
+        read_pose=lambda: (fly_xyz, np.eye(3)),
+        step_towards=fly_step,
+        config=PoseServoConfig(
+            max_steps=1, pos_tol=0.01, rot_tol=0.02, settle_pos_speed=0.002
+        ),
+    )
+    assert not fly_res.reached
+    assert fly_res.status == "not_reached"
+    assert fly_res.stop_reason == "max_steps"
+    assert fly_res.position_error_m == 0.0
+
+    # Oscillating inside pos_tol faster than settle_pos_speed triggers stall, not reached.
+    osc_xyz = np.array([0.05, 0.0, 0.0])
+    osc_step_idx = 0
+
+    def osc_step(pos_err: np.ndarray, rot_err: np.ndarray) -> None:
+        nonlocal osc_step_idx
+        osc_step_idx += 1
+        osc_xyz[0] = 0.003 if osc_step_idx % 2 == 1 else -0.003
+
+    osc_res = pose_servo_move_to(
+        MoveTarget.from_rotmat([0.0, 0.0, 0.0], np.eye(3)),
+        read_pose=lambda: (osc_xyz, np.eye(3)),
+        step_towards=osc_step,
+        config=PoseServoConfig(
+            max_steps=10,
+            pos_tol=0.01,
+            rot_tol=0.02,
+            settle_pos_speed=0.002,
+            stall_steps=2,
+        ),
+    )
+    assert not osc_res.reached
+    assert osc_res.status == "not_reached"
+    assert osc_res.stop_reason == "stalled"
+    assert osc_res.steps_used == 3

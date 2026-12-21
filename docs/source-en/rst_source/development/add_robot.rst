@@ -547,9 +547,10 @@ and yaw helpers.
 
       **Position and yaw servoing**
 
-      Pass the world-frame target ``xyz`` (or a ``MoveTarget`` subclass with
-      ``xyz`` set), step limit ``max_steps`` and position tolerance ``pos_tol``
-      to ``servo_move_to``. Use meters for both ``xyz`` and ``pos_tol``.
+      Pass a ``MoveTarget`` (or subclass with ``xyz`` set; ``quat_wxyz`` is
+      ignored) or a world-frame target ``xyz``, step limit ``max_steps``, and
+      position tolerance ``pos_tol`` to ``servo_move_to``. Use meters for both
+      ``xyz`` and ``pos_tol``.
 
       .. list-table::
          :header-rows: 1
@@ -614,7 +615,7 @@ and yaw helpers.
       to hold the current position or orientation. In ``PoseServoConfig``,
       ``pos_tol`` and ``stall_pos_progress`` are in meters, ``rot_tol`` and
       ``stall_rot_progress`` are in radians, and ``settle_pos_speed`` /
-      ``settle_rot_speed`` are per-step limits in ``m/step`` and ``rad/step``.
+      ``settle_rot_speed`` are per-step limits in m/step and rad/step.
 
       .. list-table::
          :header-rows: 1
@@ -627,7 +628,7 @@ and yaw helpers.
              3D position in meters and a 3x3 proper rotation matrix.
          * - ``step_towards(pos_error, rot_error)``
            - Execute one control step from the unclipped position error (meters)
-             and shortest-arc rotation vector ``goal_rot @ cur_rot.T``
+             and shortest-arc rotation vector for ``goal_rot @ cur_rot.T``
              (radians). Handle step clipping, frame transforms, cancellation
              checks, and ``env.step`` here.
          * - ``is_done()`` (optional)

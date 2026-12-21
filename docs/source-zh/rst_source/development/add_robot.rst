@@ -390,7 +390,7 @@ toolkit 模块通常包含四部分：
 
       **位置与偏航角闭环伺服**
 
-      调用 ``servo_move_to`` 时，传入世界坐标系下的目标位置 ``xyz``\ （或带 ``xyz`` 的 ``MoveTarget`` 子类）、最大步数 ``max_steps`` 和位置容差 ``pos_tol``。位置和容差均以米为单位。
+      调用 ``servo_move_to`` 时，传入带 ``xyz`` 的 ``MoveTarget``\ （或其子类；``quat_wxyz`` 会被忽略）或世界坐标系下的目标位置 ``xyz``，并指定最大步数 ``max_steps`` 和位置容差 ``pos_tol``。位置和容差均以米为单位。
 
       .. list-table::
          :header-rows: 1
@@ -443,7 +443,7 @@ toolkit 模块通常包含四部分：
 
       **6-DoF 位姿闭环伺服**
 
-      需要同时控制三维位置和姿态，或需要速度停稳与停滞提前停止时，调用 ``pose_servo_move_to`` 并传入 ``MoveTarget``\ （或其子类）与 ``PoseServoConfig``。省略 ``MoveTarget`` 中的 ``xyz`` 或 ``quat_wxyz`` 可保持当前位置或姿态。``PoseServoConfig`` 中，``pos_tol`` 与 ``stall_pos_progress`` 的单位为米，``rot_tol`` 与 ``stall_rot_progress`` 的单位为弧度，``settle_pos_speed`` 与 ``settle_rot_speed`` 为单步速度上限（单位分别为 ``m/step`` 和 ``rad/step``）。
+      需要同时控制三维位置和姿态，或需要速度停稳与停滞提前停止时，调用 ``pose_servo_move_to`` 并传入 ``MoveTarget``\ （或其子类）与 ``PoseServoConfig``。省略 ``MoveTarget`` 中的 ``xyz`` 或 ``quat_wxyz`` 可保持当前位置或姿态。``PoseServoConfig`` 中，``pos_tol`` 与 ``stall_pos_progress`` 以米为单位，``rot_tol`` 与 ``stall_rot_progress`` 以弧度为单位，``settle_pos_speed`` 与 ``settle_rot_speed`` 为单步速度上限（单位分别为 m/step 和 rad/step）。
 
       .. list-table::
          :header-rows: 1
@@ -454,11 +454,11 @@ toolkit 模块通常包含四部分：
          * - ``read_pose()``
            - 返回与目标处于同一坐标系下的 ``(xyz, rotation_matrix)``：三维位置（米）与 3x3 正交旋转矩阵。
          * - ``step_towards(pos_error, rot_error)``
-           - 根据未裁剪的位置误差（米）和 ``goal_rot @ cur_rot.T`` 对应的最短弧旋转向量（弧度）执行一步控制。在此处理步长裁剪、坐标系转换、取消检查并调用 ``env.step``。
+           - 根据未裁剪的位置误差（米）和 ``goal_rot @ cur_rot.T`` 的最短弧旋转向量（弧度）执行一步控制。在这里处理步长裁剪、坐标系转换、取消检查并调用 ``env.step``。
          * - ``is_done()``\ （可选）
            - 回合已结束时返回 ``True``。若在 ``PoseServoConfig`` 中设置 ``check_ended_first=True``，会在判定到达前先检查 ``is_done()``。
 
-      返回的 ``PoseServoResult`` 与 ``ServoResult`` 一致地提供 ``reached`` 和 ``status``\ （``"reached"``、``"not_reached"`` 或 ``"episode_ended"``），包含 ``final_xyz``\ （米）与 ``final_quat_wxyz``\ （``[qw, qx, qy, qz]``），并在 ``stop_reason`` 中记录停止原因（``"max_steps"``、``"stalled"``、``"episode_ended"`` 或 ``None``）。
+      返回的 ``PoseServoResult`` 与 ``ServoResult`` 同样提供 ``reached`` 和 ``status``\ （``"reached"``、``"not_reached"`` 或 ``"episode_ended"``），并包含 ``final_xyz``\ （米）、``final_quat_wxyz``\ （``[qw, qx, qy, qz]``）以及记录停止原因的 ``stop_reason``\ （``"max_steps"``、``"stalled"``、``"episode_ended"`` 或 ``None``）。
 
       **运动规划**
 
