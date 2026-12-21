@@ -371,10 +371,11 @@ Physical action tools advance the environment and record new state and images.
 
 **Read-only tools:**
 
-- ``back_project(row, col, ...)`` — back-project a pixel to world coordinates.
-  Match the calibrated image’s camera, step, and resolution. With
-  ``--rgbd-tools`` or ``--geometry``, pass the image dimensions and pixel
-  coordinates in ``selection``.
+- ``back_project`` — back-project a pixel from a calibrated image to world
+  coordinates. Use the image's camera and step. By default, specify
+  ``row``, ``col``, and ``resolution``. With ``--rgbd-tools`` or
+  ``--geometry``, specify the image dimensions and pixel coordinates in
+  ``selection``. See :doc:`../toolkits/rgbd`.
 - ``segment(prompt=... / point=..., ...)`` — use SAM3 to segment an existing
   image with a text or point prompt.
 - ``view_env_state(step=-1)`` — read the state and images from any recorded
