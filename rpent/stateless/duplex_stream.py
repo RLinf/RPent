@@ -237,7 +237,7 @@ class DuplexTurnExecutor:
             state.last_meta = dict(last_meta)
             state.last_result_data = dict(data)
             state.last_is_error = bool(res.is_error)
-            if (calls := self._toolkit.last_cell_calls):
+            if calls := self._toolkit.last_cell_calls:
                 state.cell_calls.extend(calls)
 
             if stdout := str(last_meta.get("stdout") or data.get("stdout") or ""):
@@ -260,11 +260,7 @@ class DuplexTurnExecutor:
             )
 
             verdict = self._toolkit.finish_result
-            if (
-                verdict is None
-                and data.get("_finish") is True
-                and not res.is_error
-            ):
+            if verdict is None and data.get("_finish") is True and not res.is_error:
                 verdict = dict(data)
             if verdict is not None:
                 state.verdict = dict(verdict)
@@ -314,7 +310,11 @@ class StreamingApiStatelessBackend:
             raise ValueError(f"unsupported reasoning effort: {reasoning_effort}")
         if max_tokens < 1 or not math.isfinite(timeout_s) or timeout_s <= 0:
             raise ValueError("max_tokens and timeout_s must be positive")
-        if tool_choice is not None and tool_choice not in {"auto", "required", "python"}:
+        if tool_choice is not None and tool_choice not in {
+            "auto",
+            "required",
+            "python",
+        }:
             raise ValueError(
                 f"unsupported tool_choice {tool_choice!r}; expected 'auto', 'required', or 'python'"
             )
@@ -486,7 +486,9 @@ class StreamingApiStatelessBackend:
         retryable = False
         status = "completed"
 
-        def _dispatch_stmts(stmts: Sequence[ParsedStatement], *, flush: bool = False) -> None:
+        def _dispatch_stmts(
+            stmts: Sequence[ParsedStatement], *, flush: bool = False
+        ) -> None:
             nonlocal prefetch_count
             hints = parser.drain_prefetch_hints()
             if hints:
@@ -656,7 +658,8 @@ class StreamingApiStatelessBackend:
                 status = "error"
                 error_text = f"{type(exc).__name__}: {exc}"
                 retryable = isinstance(
-                    exc, (TimeoutError, ConnectionError, OSError, http.client.HTTPException)
+                    exc,
+                    (TimeoutError, ConnectionError, OSError, http.client.HTTPException),
                 )
         finally:
             if conn is not None:
@@ -694,7 +697,9 @@ class StreamingApiStatelessBackend:
                 "accepted": True,
                 "cell_id": f"cell_{next_cell_index:06d}",
                 "planner_turn": turn,
-                "motion_attempted": bool(duplex_exec and duplex_exec.statements_executed > 0),
+                "motion_attempted": bool(
+                    duplex_exec and duplex_exec.statements_executed > 0
+                ),
                 "execution": (
                     "streamed_inline"
                     if duplex_exec and duplex_exec.statements_executed > 0
@@ -707,7 +712,8 @@ class StreamingApiStatelessBackend:
         turn_result = BackendTurnResult(
             code=code,
             accepted_cell=accepted_cell,
-            tool_call_id=tool_call_id or (f"stream_t{turn}" if code is not None else None),
+            tool_call_id=tool_call_id
+            or (f"stream_t{turn}" if code is not None else None),
             input_tokens=input_tokens,
             cached_input_tokens=cached_input_tokens,
             output_tokens=output_tokens,
@@ -771,7 +777,10 @@ class StreamingApiStatelessBackend:
         }
         ov = self.model_overrides
         extra_body = dict(ov.extra_body) if ov is not None and ov.extra_body else {}
-        if "qwen" in self.model_name.lower() and "chat_template_kwargs" not in extra_body:
+        if (
+            "qwen" in self.model_name.lower()
+            and "chat_template_kwargs" not in extra_body
+        ):
             extra_body["chat_template_kwargs"] = {"enable_thinking": False}
         if extra_body:
             body.update(extra_body)
@@ -814,6 +823,7 @@ class StreamingApiStatelessBackend:
 # ---------------------------------------------------------------------------
 # 2. Internal records and pure helpers
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class _TurnExecState:

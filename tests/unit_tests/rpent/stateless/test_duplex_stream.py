@@ -18,7 +18,10 @@ import pytest
 from rpent.cli.stateless import apply_stateless_cli_defaults, validate_stateless_args
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.prompt.stateless_code import QWEN_PYTHON_FORMAT, adapt_stateless_system_prompt
+from rpent.prompt.stateless_code import (
+    QWEN_PYTHON_FORMAT,
+    adapt_stateless_system_prompt,
+)
 from rpent.session import EnvState
 from rpent.stateless import (
     PYTHON_TOOL_NAME,
@@ -55,7 +58,14 @@ class _FakeDuplexRobot(Toolkit):
                     "observation_id": "obs_1",
                     "robot": {"eef_pos": [0.0, 0.0, 0.3]},
                 },
-                "images": [{"camera": "agentview", "observation_id": "obs_1", "width": 64, "height": 64}],
+                "images": [
+                    {
+                        "camera": "agentview",
+                        "observation_id": "obs_1",
+                        "width": 64,
+                        "height": 64,
+                    }
+                ],
             },
             images=[_PNG],
         )
@@ -141,14 +151,53 @@ def test_duplex_stateless_loop_overlaps_execution_and_preserves_history(
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            c1 = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "python", "arguments": '{"code": "x = 0.1\\nrobo.move_pose(xyz=[x, 0.2, 0.9])\\n'}}]}}]}
+            c1 = {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_1",
+                                    "function": {
+                                        "name": "python",
+                                        "arguments": '{"code": "x = 0.1\\nrobo.move_pose(xyz=[x, 0.2, 0.9])\\n',
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
             self.wfile.write(f"data: {json.dumps(c1)}\n\n".encode("utf-8"))
             self.wfile.flush()
             # Prove statement 1 starts executing BEFORE statement 2 finishes streaming!
             overlap_confirmed["ok"] = rob.move_started.wait(timeout=3.0)
             time.sleep(0.08)
-            c2 = {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 'robo.finish(status=\\"success\\", summary=\\"duplex\\")\\n"}'}}]}}]}
-            u = {"choices": [], "usage": {"prompt_tokens": 120, "completion_tokens": 30, "prompt_tokens_details": {"cached_tokens": 80}}}
+            c2 = {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "function": {
+                                        "arguments": 'robo.finish(status=\\"success\\", summary=\\"duplex\\")\\n"}'
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+            u = {
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 30,
+                    "prompt_tokens_details": {"cached_tokens": 80},
+                },
+            }
             self.wfile.write(f"data: {json.dumps(c2)}\n\n".encode("utf-8"))
             self.wfile.write(f"data: {json.dumps(u)}\n\n".encode("utf-8"))
             self.wfile.write(b"data: [DONE]\n\n")
@@ -174,13 +223,23 @@ def test_duplex_stateless_loop_overlaps_execution_and_preserves_history(
         )
         assert overlap_confirmed["ok"] is True
         assert res.stop_reason == "finish"
-        assert res.finish_result is not None and res.finish_result["status"] == "success"
+        assert (
+            res.finish_result is not None and res.finish_result["status"] == "success"
+        )
         assert rob.calls == ["move_pose:[0.1, 0.2, 0.9]", "finish:success"]
-        duplex_rep = json.loads((tmp_path / "out" / "stateless" / "duplex_report.json").read_text(encoding="utf-8"))
+        duplex_rep = json.loads(
+            (tmp_path / "out" / "stateless" / "duplex_report.json").read_text(
+                encoding="utf-8"
+            )
+        )
         assert duplex_rep["statements_executed"] == 2
         assert duplex_rep["coalesced_statements"] == 1
         assert duplex_rep["overlap"]["total_overlap_saved_ms"] > 0
-        turn1 = json.loads((tmp_path / "out" / "stateless" / "turn_0001.json").read_text(encoding="utf-8"))
+        turn1 = json.loads(
+            (tmp_path / "out" / "stateless" / "turn_0001.json").read_text(
+                encoding="utf-8"
+            )
+        )
         assert turn1["execution"]["cell_id"] == "cell_000001"
         assert turn1["execution"]["primitive_call_count"] == 2
         assert "x = 0.1" in turn1["code"] and "robo.finish" in turn1["code"]
@@ -212,17 +271,66 @@ def test_duplex_mid_stream_abort_on_exception(
             self.end_headers()
             try:
                 if cur == 0:
-                    c1 = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c0", "function": {"name": "python", "arguments": '{"code": "robo.fail_action(); raise RuntimeError(\\"boom\\")\\n'}}]}}]}
+                    c1 = {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "id": "c0",
+                                            "function": {
+                                                "name": "python",
+                                                "arguments": '{"code": "robo.fail_action(); raise RuntimeError(\\"boom\\")\\n',
+                                            },
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
                     self.wfile.write(f"data: {json.dumps(c1)}\n\n".encode("utf-8"))
                     self.wfile.flush()
                     rob.fail_called.wait(timeout=3.0)
                     time.sleep(0.15)
-                    c2 = {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 'robo.move_pose(xyz=[0.9, 0.9, 0.9])\\n"}'}}]}}]}
+                    c2 = {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "function": {
+                                                "arguments": 'robo.move_pose(xyz=[0.9, 0.9, 0.9])\\n"}'
+                                            },
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
                     self.wfile.write(f"data: {json.dumps(c2)}\n\n".encode("utf-8"))
                     self.wfile.write(b"data: [DONE]\n\n")
                     self.wfile.flush()
                 else:
-                    c1 = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "python", "arguments": '{"code": "robo.finish(status=\\"success\\", summary=\\"recovered\\")\\n"}'}}]}}]}
+                    c1 = {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "id": "c1",
+                                            "function": {
+                                                "name": "python",
+                                                "arguments": '{"code": "robo.finish(status=\\"success\\", summary=\\"recovered\\")\\n"}',
+                                            },
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
                     self.wfile.write(f"data: {json.dumps(c1)}\n\n".encode("utf-8"))
                     self.wfile.write(b"data: [DONE]\n\n")
                     self.wfile.flush()
@@ -240,7 +348,9 @@ def test_duplex_mid_stream_abort_on_exception(
             base_url=f"http://127.0.0.1:{srv.server_port}/v1",
             model_name="RLinf/Lento-1.0-Qwen",
         )
-        loop = StatelessCodeLoop(backend=be, output_dir=tmp_path / "out_abort", max_cells=4)
+        loop = StatelessCodeLoop(
+            backend=be, output_dir=tmp_path / "out_abort", max_cells=4
+        )
         res = loop.solve(
             system_prompt="Use the registered `python(code=...)` tool to submit.",
             user_message="Recover from failure",
@@ -249,7 +359,11 @@ def test_duplex_mid_stream_abort_on_exception(
         )
         assert res.stop_reason == "finish"
         assert rob.calls == ["fail_action", "finish:success"]
-        turn1 = json.loads((tmp_path / "out_abort" / "stateless" / "turn_0001.json").read_text(encoding="utf-8"))
+        turn1 = json.loads(
+            (tmp_path / "out_abort" / "stateless" / "turn_0001.json").read_text(
+                encoding="utf-8"
+            )
+        )
         assert turn1["execution"]["exception"] is not None
         assert turn1["duplex"]["stream_aborted"] is True
     finally:
@@ -313,7 +427,9 @@ def test_duplex_consecutive_turns_no_keepalive_retry(
             self.end_headers()
 
             def _send_chunk(payload: bytes) -> None:
-                self.wfile.write(f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n")
+                self.wfile.write(
+                    f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n"
+                )
                 self.wfile.flush()
 
             if cur == 0:

@@ -782,7 +782,9 @@ class StatelessCodeLoop(Planner):
         total_transient_retries = 0
         total_capacity_fast_retries = 0
         total_timeout_or_other_retries = 0
-        duplex_enabled = callable(getattr(self.backend, "submit_and_execute_turn", None))
+        duplex_enabled = callable(
+            getattr(self.backend, "submit_and_execute_turn", None)
+        )
         duplex_executor: Any = None
         duplex_clock: SessionClock | None = None
         duplex_spans: list[TurnOverlapSpan] = []
@@ -1939,11 +1941,7 @@ class StatelessCodeLoop(Planner):
                     if observer_stats is not None
                     else {}
                 ),
-                **(
-                    {"duplex": duplex_summary}
-                    if duplex_summary is not None
-                    else {}
-                ),
+                **({"duplex": duplex_summary} if duplex_summary is not None else {}),
             }
             (self.output_dir / "report.json").write_text(
                 json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n",
@@ -1971,9 +1969,7 @@ class StatelessCodeLoop(Planner):
             **(
                 {"async_observer": observer_stats} if observer_stats is not None else {}
             ),
-            **(
-                {"duplex": duplex_summary} if duplex_summary is not None else {}
-            ),
+            **({"duplex": duplex_summary} if duplex_summary is not None else {}),
         }
         if stop_reason == "cancelled" and stop_detail:
             stats["stop_detail"] = stop_detail

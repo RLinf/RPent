@@ -90,18 +90,18 @@ class ActionTiming:
         return d
 
 
-def summarize_clocks(timings: Sequence[ActionTiming]) -> dict[str, dict[str, float | None]]:
+def summarize_clocks(
+    timings: Sequence[ActionTiming],
+) -> dict[str, dict[str, float | None]]:
     """Compute median and p95 latency (ms) per clock across ``timings``."""
     med: dict[str, float | None] = {}
     p95: dict[str, float | None] = {}
     for k in _CLOCK_KEYS:
-        vals = sorted(
-            v
-            for tm in timings
-            if (v := tm.clocks_ms().get(k)) is not None
-        )
+        vals = sorted(v for tm in timings if (v := tm.clocks_ms().get(k)) is not None)
         med[k] = round(statistics.median(vals), 2) if vals else None
-        p95[k] = round(vals[min(len(vals) - 1, int(len(vals) * 0.95))], 2) if vals else None
+        p95[k] = (
+            round(vals[min(len(vals) - 1, int(len(vals) * 0.95))], 2) if vals else None
+        )
     return {"median_ms": med, "p95_ms": p95}
 
 
@@ -136,21 +136,19 @@ def summarize_turn_overlap(
 ) -> dict[str, float | None]:
     """Summarize TTFT, TTFA, and decode/action overlap savings across turns."""
     ttfts = [
-        v
-        for sp in spans
-        if (v := _ms(sp.request_t, sp.first_token_t)) is not None
+        v for sp in spans if (v := _ms(sp.request_t, sp.first_token_t)) is not None
     ]
     ttfas = [
-        v
-        for sp in spans
-        if (v := _ms(sp.request_t, sp.first_exec_start_t)) is not None
+        v for sp in spans if (v := _ms(sp.request_t, sp.first_exec_start_t)) is not None
     ]
     overlaps = [sp.overlap_saved_ms() for sp in spans]
     return {
         "mean_ttft_ms": round(statistics.mean(ttfts), 2) if ttfts else None,
         "mean_ttfa_ms": round(statistics.mean(ttfas), 2) if ttfas else None,
         "total_overlap_saved_ms": round(sum(overlaps), 2) if overlaps else 0.0,
-        "mean_overlap_saved_ms": round(statistics.mean(overlaps), 2) if overlaps else 0.0,
+        "mean_overlap_saved_ms": round(statistics.mean(overlaps), 2)
+        if overlaps
+        else 0.0,
     }
 
 

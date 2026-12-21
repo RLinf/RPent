@@ -326,7 +326,9 @@ class IncrementalStatementParser:
         ls, st, self._lines, self._start_t = self._lines, self._start_t, [], None
         return self._emit_many("".join(ls), st, dt)
 
-    def _emit_many(self, src: str, st: float | None, dt: float | None) -> list[ParsedStatement]:
+    def _emit_many(
+        self, src: str, st: float | None, dt: float | None
+    ) -> list[ParsedStatement]:
         inner = _unwrap_tool_call_code(src)
         if inner is None:
             return [self._emit(src, st, dt)]
@@ -601,11 +603,23 @@ def _unwrap_tool_call_code(src: str) -> str | None:
             expr = ast.parse(s, mode="eval").body
         except SyntaxError:
             return None
-        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "python":
+        if (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Name)
+            and expr.func.id == "python"
+        ):
             for kw in expr.keywords:
-                if kw.arg == "code" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                if (
+                    kw.arg == "code"
+                    and isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                ):
                     return kw.value.value
-            if len(expr.args) == 1 and isinstance(expr.args[0], ast.Constant) and isinstance(expr.args[0].value, str):
+            if (
+                len(expr.args) == 1
+                and isinstance(expr.args[0], ast.Constant)
+                and isinstance(expr.args[0].value, str)
+            ):
                 return expr.args[0].value
         return None
     if not (s.startswith("{") and s.endswith("}")):
@@ -623,7 +637,9 @@ def _unwrap_tool_call_code(src: str) -> str | None:
     name = str(obj.get("tool") or obj.get("name") or "").strip().lower()
     if name not in ("python", "code", "run_python"):
         return None
-    payload = obj.get("input") if isinstance(obj.get("input"), dict) else obj.get("arguments")
+    payload = (
+        obj.get("input") if isinstance(obj.get("input"), dict) else obj.get("arguments")
+    )
     if isinstance(payload, dict) and isinstance(payload.get("code"), str):
         return payload["code"]
     return None

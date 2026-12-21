@@ -441,13 +441,19 @@ def build_planner(
             )
             stream_url = (
                 base_url
-                or (getattr(planner_ep, "url", None) if planner_ep is not None else None)
+                or (
+                    getattr(planner_ep, "url", None) if planner_ep is not None else None
+                )
                 or os.environ.get("OPENAI_BASE_URL")
                 or "http://127.0.0.1:8000/v1"
             )
             raw_model = (
                 model
-                or (getattr(planner_ep, "model", None) if planner_ep is not None else None)
+                or (
+                    getattr(planner_ep, "model", None)
+                    if planner_ep is not None
+                    else None
+                )
                 or os.environ.get("OMNI_MODEL")
                 or "default"
             )
@@ -456,7 +462,11 @@ def build_planner(
                     raw_model = raw_model[len(prefix) :]
                     break
             stream_key = (
-                (getattr(planner_ep, "api_key", None) if planner_ep is not None else None)
+                (
+                    getattr(planner_ep, "api_key", None)
+                    if planner_ep is not None
+                    else None
+                )
                 or os.environ.get("OPENAI_API_KEY")
                 or "EMPTY"
             )
