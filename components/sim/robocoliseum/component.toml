@@ -2,9 +2,28 @@ schema = 2
 name = "sim-robocoliseum"
 probe = "components.sim.robocoliseum"
 python = ">=3.12,<3.13"
-# Genie Sim / Isaac Sim 6.2 runs in its own Python 3.12 runtime with external
-# assets supplied through GENIESIM_ASSETS_PATH, so it is not a pip dependency here.
+# Isaac Sim 6.2 wheels are published for glibc 2.35 and newer.
+manylinux = "2_35"
 requires = []
+# Direct dependency conflicts with the Isaac Sim 6.2 / Genie Sim stack:
+# - infra-rlinf: rlinf==0.4.0 -> swanlab>=0.6.11 (wrapt>=1.17.0) vs isaacsim-kernel==6.2.0.0 (wrapt==1.16.0)
+# - model-openpi: rpent-openpi==0.2.2 (torch==2.7.1, numpy>=1.22.4,<2.0.0) vs geniesim_benchmark (torch==2.11.0, numpy==2.3.1)
+# - tool-flywheel: lerobot==0.3.3 (torchvision>=0.21.0,<0.23.0) vs geniesim_benchmark (torchvision==0.26.0)
+# - sim-libero, sim-libero_plus: mujoco==3.3.0 vs isaacsim-core==6.2.0.0 (mujoco==3.12.0)
+# Components that transitively require these (robot-libero*, robot-*franka, infra-unit_cpu) are covered via requires closure.
+env_conflicts = [
+  "infra-rlinf",
+  "model-openpi",
+  "tool-flywheel",
+  "sim-libero",
+  "sim-libero_plus",
+]
+extra-index-urls = ["https://pypi.nvidia.com"]
+index-strategy = "unsafe-first-match"
+overrides = ["requirements/robocoliseum-override.txt"]
 
-# motion_sensors.py and kinematics.py use scipy.spatial.transform.Rotation.
-dependencies = ["scipy"]
+dependencies = [
+  "geniesim_benchmark @ git+https://github.com/RLinf/genie_sim.git@rpent#subdirectory=source/geniesim_benchmark",
+  # motion_sensors.py and kinematics.py use scipy.spatial.transform.Rotation.
+  "scipy",
+]
