@@ -12,8 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared algorithms for robot-owned move_to tools."""
+"""Shared algorithms and target types for robot-owned move_to tools."""
 
-from rpent.tools.move_to.controller import planned_move_to, servo_move_to
+from rpent.tools.move_to.controller import (
+    MoveTarget,
+    PoseServoConfig,
+    PoseServoResult,
+    ServoResult,
+    planned_move_to,
+    pose_servo_move_to,
+    servo_move_to,
+)
 
-__all__ = ["planned_move_to", "servo_move_to"]
+__all__ = [
+    "MoveTarget",
+    "PoseServoConfig",
+    "PoseServoResult",
+    "ServoResult",
+    "planned_move_to",
+    "pose_servo_move_to",
+    "servo_move_to",
+]

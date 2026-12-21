@@ -16,15 +16,25 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
 from rpent.tools import ToolResult
-from rpent.tools.move_to import planned_move_to, servo_move_to
+from rpent.tools.move_to import (
+    MoveTarget,
+    PoseServoConfig,
+    planned_move_to,
+    pose_servo_move_to,
+    servo_move_to,
+)
 from rpent.tools.move_to.orientation import (
     quat_angle_rad,
     quat_to_rotmat,
+    rotmat_to_rotvec,
+    rotmat_to_wxyz,
     to_wxyz,
     wrap_angle_rad,
     yaw_from_quat_wxyz,
@@ -304,3 +314,242 @@ def test_cancellation_during_last_step_preserves_receipt_and_feedback():
     assert result.data["executed_steps"] == 1
     assert result.data["move_status"] == "reached"
     assert result.data["final_eef_xyz"] == [1, 2, 3]
+
+
+def test_rotmat_to_wxyz_and_rotvec_match_scipy_including_pi_and_zero() -> None:
+    rng = np.random.default_rng(19)
+    rotations = [
+        Rotation.identity(),
+        Rotation.from_euler("x", np.pi),
+        Rotation.from_euler("y", np.pi),
+        Rotation.from_euler("z", np.pi),
+        Rotation.from_rotvec([1e-8, -2e-8, 3e-8]),
+        *[Rotation.random(random_state=rng) for _ in range(8)],
+    ]
+    for rot in rotations:
+        mat = rot.as_matrix()
+        q = rotmat_to_wxyz(mat)
+        np.testing.assert_allclose(quat_to_rotmat(q), mat, atol=1e-12)
+        rv = rotmat_to_rotvec(mat)
+        np.testing.assert_allclose(
+            Rotation.from_rotvec(rv).as_matrix(), mat, atol=1e-12
+        )
+        assert np.linalg.norm(rv) == pytest.approx(rot.magnitude(), abs=1e-12)
+
+    for bad_matrix in (
+        np.zeros((3, 3)),
+        2.0 * np.eye(3),
+        np.diag([1.0, 1.0, -1.0]),
+    ):
+        with pytest.raises(ValueError, match="proper 3x3 orthogonal"):
+            rotmat_to_wxyz(bad_matrix)
+        with pytest.raises(ValueError, match="proper 3x3 orthogonal"):
+            rotmat_to_rotvec(bad_matrix)
+
+
+def test_move_target_subclassing_and_controller_integration() -> None:
+    @dataclass(frozen=True)
+    class RobotMoveTarget(MoveTarget):
+        arm: str = "left"
+        gripper: float = -1.0
+
+    rot = Rotation.from_euler("xyz", [0.1, -0.2, 0.3]).as_matrix()
+    target = RobotMoveTarget.from_rotmat([0.1, 0.2, 0.3], rot, arm="right", gripper=1.0)
+    assert isinstance(target, RobotMoveTarget)
+    assert target.arm == "right" and target.gripper == 1.0
+    np.testing.assert_allclose(target.xyz_array(), [0.1, 0.2, 0.3])
+    np.testing.assert_allclose(target.rotation_matrix(), rot, atol=1e-12)
+
+    # servo_move_to accepts MoveTarget subclasses directly.
+    pos = np.zeros(3)
+    res = servo_move_to(
+        target,
+        read_position=lambda: pos,
+        step_towards=lambda err, _: pos.__iadd__(err),
+        max_steps=2,
+        pos_tol=0.01,
+    )
+    assert res.reached and res.steps_used == 1
+
+    # planned_move_to accepts MoveTarget with or without quat_wxyz.
+    planned_poses: list[np.ndarray] = []
+    cur_quat = np.array([1.0, 0.0, 0.0, 0.0])
+
+    def record_plan(pose: np.ndarray) -> dict[str, object]:
+        planned_poses.append(pose)
+        return {"status": "Success", "position": [[1.0]]}
+
+    res_6dof = planned_move_to(
+        target,
+        substeps=1,
+        read_pose=lambda: np.concatenate([[0.1, 0.2, 0.3], target.quat_wxyz]),
+        plan_path=record_plan,
+        execute_path=lambda path: (ToolResult(data={"completed": True}), False),
+        check_cancelled=lambda: None,
+    )
+    assert res_6dof.data["move_status"] == "reached"
+    np.testing.assert_allclose(
+        planned_poses[-1], [0.1, 0.2, 0.3, *target.quat_wxyz], atol=1e-12
+    )
+
+    pos_only = RobotMoveTarget(xyz=(0.1, 0.2, 0.3))
+    res_pos = planned_move_to(
+        pos_only,
+        substeps=1,
+        read_pose=lambda: np.concatenate([[0.1, 0.2, 0.3], cur_quat]),
+        plan_path=record_plan,
+        execute_path=lambda path: (ToolResult(data={"completed": True}), False),
+        check_cancelled=lambda: None,
+    )
+    assert res_pos.data["move_status"] == "reached"
+    np.testing.assert_allclose(
+        planned_poses[-1], [0.1, 0.2, 0.3, *cur_quat], atol=1e-12
+    )
+
+    with pytest.raises(ValueError, match="MoveTarget.xyz is required"):
+        servo_move_to(
+            MoveTarget(xyz=None),
+            read_position=pytest.fail,
+            step_towards=pytest.fail,
+            max_steps=1,
+            pos_tol=0.01,
+        )
+    with pytest.raises(ValueError, match="MoveTarget.xyz is required"):
+        planned_move_to(
+            MoveTarget(quat_wxyz=(1.0, 0.0, 0.0, 0.0)),
+            substeps=1,
+            read_pose=pytest.fail,
+            plan_path=pytest.fail,
+            execute_path=pytest.fail,
+            check_cancelled=pytest.fail,
+        )
+    with pytest.raises(ValueError, match="not both"):
+        planned_move_to(
+            target,
+            [1.0, 0.0, 0.0, 0.0],
+            substeps=1,
+            read_pose=pytest.fail,
+            plan_path=pytest.fail,
+            execute_path=pytest.fail,
+            check_cancelled=pytest.fail,
+        )
+    with pytest.raises(ValueError, match="requires xyz, quat_wxyz, or both"):
+        pose_servo_move_to(
+            MoveTarget(),
+            read_pose=pytest.fail,
+            step_towards=pytest.fail,
+        )
+    with pytest.raises(ValueError, match="proper 3x3 orthogonal"):
+        pose_servo_move_to(
+            MoveTarget(xyz=(0.1, 0.0, 0.0)),
+            read_pose=lambda: (np.zeros(3), np.diag([1.0, 1.0, -1.0])),
+            step_towards=pytest.fail,
+        )
+
+
+def test_pose_servo_move_to_converges_6dof_with_settle_and_rotation_only() -> None:
+    goal_xyz = np.array([0.2, -0.1, 0.3])
+    goal_rot = Rotation.from_euler("xyz", [0.2, -0.15, 0.4]).as_matrix()
+    cur_xyz = np.zeros(3)
+    cur_rot = np.eye(3)
+
+    def step_towards(pos_err: np.ndarray, rot_err: np.ndarray) -> None:
+        nonlocal cur_rot
+        cur_xyz[:] += 0.5 * pos_err
+        cur_rot = Rotation.from_rotvec(0.5 * rot_err).as_matrix() @ cur_rot
+
+    cfg = PoseServoConfig(
+        max_steps=40,
+        pos_tol=0.004,
+        rot_tol=0.02,
+        settle_pos_speed=0.002,
+        settle_rot_speed=0.01,
+    )
+    res = pose_servo_move_to(
+        MoveTarget.from_rotmat(goal_xyz, goal_rot),
+        read_pose=lambda: (cur_xyz, cur_rot),
+        step_towards=step_towards,
+        config=cfg,
+    )
+    assert res.reached and res.status == "reached" and res.stop_reason is None
+    assert res.position_error_m < cfg.pos_tol and res.rotation_error_rad < cfg.rot_tol
+    assert res.steps_used > 1
+
+    # Rotation-only target preserves current xyz.
+    rot_only_goal = Rotation.from_euler("z", 0.5).as_matrix()
+    fixed_xyz = cur_xyz.copy()
+    rot_res = pose_servo_move_to(
+        MoveTarget.from_rotmat(None, rot_only_goal),
+        read_pose=lambda: (cur_xyz, cur_rot),
+        step_towards=step_towards,
+        config=PoseServoConfig(max_steps=30, pos_tol=0.004, rot_tol=0.01),
+    )
+    assert rot_res.reached and rot_res.stop_reason is None
+    np.testing.assert_allclose(rot_res.final_xyz, fixed_xyz, atol=1e-12)
+
+    # Settle speed prevents early exit even when read_pose returns a mutable buffer.
+    buf_xyz = np.array([0.0, 0.0, 0.0])
+    step_count = 0
+
+    def fast_jump(pos_err: np.ndarray, rot_err: np.ndarray) -> None:
+        nonlocal step_count
+        step_count += 1
+        # Jump directly into tolerance on step 1 (speed=0.05 > settle_pos_speed=0.002),
+        # then hold still on step 2 (speed=0 < 0.002) so settle triggers on step 2.
+        if step_count == 1:
+            buf_xyz[:] = [0.05, 0.0, 0.0]
+
+    settle_res = pose_servo_move_to(
+        MoveTarget.from_rotmat([0.05, 0.0, 0.0], np.eye(3)),
+        read_pose=lambda: (buf_xyz, np.eye(3)),
+        step_towards=fast_jump,
+        config=PoseServoConfig(
+            max_steps=5, pos_tol=0.01, rot_tol=0.02, settle_pos_speed=0.002
+        ),
+    )
+    assert settle_res.reached and settle_res.stop_reason is None
+    assert settle_res.steps_used == 2
+
+
+def test_pose_servo_move_to_handles_stall_budget_and_episode_end() -> None:
+    # Stall detection stops before max_steps when progress freezes.
+    stalled_res = pose_servo_move_to(
+        MoveTarget.from_rotmat([0.5, 0.0, 0.0], np.eye(3)),
+        read_pose=lambda: (np.zeros(3), np.eye(3)),
+        step_towards=lambda pos_err, rot_err: None,
+        config=PoseServoConfig(max_steps=20, stall_steps=3),
+    )
+    assert not stalled_res.reached
+    assert stalled_res.status == "not_reached"
+    assert stalled_res.stop_reason == "stalled"
+    assert stalled_res.steps_used == 3
+
+    # max_steps stops when stall detection is disabled.
+    budget_res = pose_servo_move_to(
+        MoveTarget.from_rotmat([0.5, 0.0, 0.0], np.eye(3)),
+        read_pose=lambda: (np.zeros(3), np.eye(3)),
+        step_towards=lambda pos_err, rot_err: None,
+        config=PoseServoConfig(max_steps=2),
+    )
+    assert not budget_res.reached
+    assert budget_res.status == "not_reached"
+    assert budget_res.stop_reason == "max_steps"
+    assert budget_res.steps_used == 2
+
+    # check_ended_first prioritizes episode_ended even if already at target.
+    ended_res = pose_servo_move_to(
+        MoveTarget.from_rotmat([0.0, 0.0, 0.0], np.eye(3)),
+        read_pose=lambda: (np.zeros(3), np.eye(3)),
+        step_towards=pytest.fail,
+        config=PoseServoConfig(max_steps=5, check_ended_first=True),
+        is_done=lambda: True,
+    )
+    assert not ended_res.reached
+    assert ended_res.status == "episode_ended"
+    assert ended_res.stop_reason == "episode_ended"
+    assert ended_res.steps_used == 0
+
+    with pytest.raises(ValueError, match="stall_steps"):
+        PoseServoConfig(stall_steps=0)
+    with pytest.raises(ValueError, match="settle_pos_speed"):
+        PoseServoConfig(settle_pos_speed=0.0)

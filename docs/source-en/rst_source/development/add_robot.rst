@@ -529,14 +529,16 @@ the toolkit passes verbatim to your primitives' ``__init__`` — typically
 Shared ``move_to`` Controllers (Optional)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The controllers in ``rpent/tools/move_to/`` validate the target and check
-whether the end effector reached it. Your robot's ``move_to`` tool reports
-the outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
+The controllers in ``rpent/tools/move_to/`` validate targets and check whether
+the end effector reached them. Your robot's ``move_to`` tool reports the
+outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
 
-Use ``servo_move_to`` for closed-loop Cartesian servoing and
-``planned_move_to`` for joint-space motion planning. See
-``rpent/tools/move_to/orientation.py`` for quaternion and yaw
-calculations in NumPy.
+Use ``servo_move_to`` (position and optional yaw) or ``pose_servo_move_to``
+(6-DoF pose) for closed-loop Cartesian servoing, and ``planned_move_to`` for
+joint-space motion planning. All three accept ``MoveTarget``, which robots can
+subclass for extra fields such as arm or gripper state. See
+``rpent/tools/move_to/orientation.py`` for NumPy quaternion, rotation matrix,
+and yaw helpers.
 
 .. dropdown:: Implement and test ``move_to``
 
@@ -603,6 +605,17 @@ calculations in NumPy.
                          "final_dist_m": outcome.position_error_m,
                      }
                  )
+
+      **6-DoF pose servoing**
+
+      For full 3D position and orientation control, or settle and stall checks,
+      call ``pose_servo_move_to`` with a ``MoveTarget`` and ``PoseServoConfig``.
+      Omit ``xyz`` or ``quat_wxyz`` to hold the current position or orientation.
+      Your callbacks operate in the same frame as the target, returning
+      position and a 3x3 rotation matrix and stepping from position and
+      rotation-vector errors. The returned ``PoseServoResult`` matches
+      ``ServoResult`` on ``reached`` and ``status`` and records the cause in
+      ``stop_reason``.
 
       **Motion planning**
 

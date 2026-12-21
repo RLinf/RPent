@@ -382,7 +382,7 @@ toolkit 模块通常包含四部分：
 
 ``rpent/tools/move_to/`` 中的控制器校验输入参数并判断末端执行器是否到位。机器人的 ``move_to`` 工具通过 ``ToolResult.data`` 中的 ``reached`` 和 ``move_status`` 字段报告结果。
 
-闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。``rpent/tools/move_to/orientation.py`` 提供用 NumPy 计算四元数和偏航角的函数。
+闭环控制使用 ``servo_move_to``\ （位置与可选偏航角）或 ``pose_servo_move_to``\ （6-DoF 末端位姿），关节空间运动规划使用 ``planned_move_to``。三者均支持传入 ``MoveTarget``\ （可继承扩展臂别、夹爪等字段）。``rpent/tools/move_to/orientation.py`` 提供四元数、旋转矩阵和偏航角的 NumPy 计算函数。
 
 .. dropdown:: 实现和测试 ``move_to``
 
@@ -440,6 +440,10 @@ toolkit 模块通常包含四部分：
                          "final_dist_m": outcome.position_error_m,
                      }
                  )
+
+      **6-DoF 位姿闭环控制**
+
+      需要同时控制三维位置和姿态，或需要停稳与停滞早停时，调用 ``pose_servo_move_to`` 并传入 ``MoveTarget`` 和 ``PoseServoConfig``。省略 ``xyz`` 或 ``quat_wxyz`` 可保持当前位置或姿态；回调需与目标处于同一坐标系，返回位置与 3x3 旋转矩阵，并按位置误差和旋转向量误差单步推进。返回结果与 ``ServoResult`` 保持一致的 ``reached`` 和 ``status``，并在 ``stop_reason`` 中记录停止原因。
 
       **运动规划**
 
