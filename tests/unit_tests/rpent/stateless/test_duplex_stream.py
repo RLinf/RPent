@@ -73,7 +73,7 @@ class _FakeDuplexRobot(Toolkit):
         self.calls.append("fail_action")
         raise RuntimeError("boom")
 
-    @tool(readonly=False)
+    @tool(readonly=True)
     def finish(self, status: str = "success", summary: str = "") -> ToolResult:
         """Finish episode."""
         self.calls.append(f"finish:{status}")
@@ -85,6 +85,9 @@ class _FakeDuplexRobot(Toolkit):
                 "stop_reason": "finish",
             }
         )
+
+    def get_env_state(self, *, command, result, elapsed_s) -> ToolResult:
+        return ToolResult(data=result)
 
 
 def test_streaming_backend_wire_parity_with_api() -> None:
