@@ -1,10 +1,18 @@
 const SCALAR_TYPES = new Set(["string", "number", "integer", "boolean"]);
 
 function normalizedTypes(schema) {
-  const declared = schema?.type;
+  const declared = Array.isArray(schema?.anyOf)
+    ? schema.anyOf.map(variant => variant.type)
+    : schema?.type;
   if (typeof declared === "string") return [declared];
   if (!Array.isArray(declared)) return [];
   return declared.filter(type => type !== "null");
+}
+
+function schemaForType(schema, type) {
+  if (!Array.isArray(schema.anyOf)) return schema;
+  const { anyOf, ...shared } = schema;
+  return { ...shared, ...anyOf.find(variant => variant.type === type) };
 }
 
 export function analyzePrimitiveSchema(primitive) {
@@ -21,7 +29,7 @@ export function analyzePrimitiveSchema(primitive) {
       fields.push({
         name,
         type: types[0],
-        schema: fieldSchema,
+        schema: schemaForType(fieldSchema, types[0]),
         required: required.has(name),
       });
       continue;
@@ -138,6 +146,19 @@ export function renderPrimitiveFields(container, fields, copy) {
   container.replaceChildren(...nodes);
 }
 
+function validFieldValue(field, value) {
+  if (Array.isArray(value)) return value.every(Number.isFinite);
+  const schema = schemaForType(field.schema, typeof value);
+  if (schema.const !== undefined && schema.const !== value) return false;
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return false;
+  if (typeof value !== "number") return true;
+  return Number.isFinite(value) &&
+    (field.type !== "integer" || Number.isInteger(value)) &&
+    (!Number.isFinite(schema.minimum) || value >= schema.minimum) &&
+    (!Number.isFinite(schema.maximum) || value <= schema.maximum) &&
+    (!Number.isFinite(schema.exclusiveMinimum) || value > schema.exclusiveMinimum);
+}
+
 export function readPrimitiveArguments(form, fields, copy) {
   const argumentsObject = {};
   const wrappers = [...form.querySelectorAll(".primitive-field")];
@@ -153,34 +174,25 @@ export function readPrimitiveArguments(form, fields, copy) {
       inputs.find(input => input.value.trim() === "")?.focus();
       throw new Error(copy.fieldRequired(field.name));
     }
+    let value;
     if (field.type === "string") {
-      argumentsObject[field.name] = values[0];
+      value = values[0];
     } else if (field.type === "number-or-string") {
       const number = Number(values[0]);
-      argumentsObject[field.name] = Number.isFinite(number) ? number : values[0];
+      value = Number.isFinite(number) ? number : values[0];
     } else if (field.type === "boolean") {
-      argumentsObject[field.name] = values[0] === "true";
+      value = values[0] === "true";
     } else if (field.type === "number-array") {
-      const numbers = values.map(Number);
-      if (numbers.some(value => !Number.isFinite(value))) {
-        wrapper?.classList.add("invalid");
-        inputs[0]?.focus();
-        throw new Error(copy.invalidField(field.name));
-      }
-      argumentsObject[field.name] = numbers;
+      value = values.map(Number);
     } else {
-      const value = Number(values[0]);
-      if (!Number.isFinite(value) ||
-          (field.type === "integer" && !Number.isInteger(value)) ||
-          (Number.isFinite(field.schema.minimum) && value < field.schema.minimum) ||
-          (Number.isFinite(field.schema.maximum) && value > field.schema.maximum) ||
-          (field.schema.const !== undefined && value !== field.schema.const)) {
-        wrapper?.classList.add("invalid");
-        inputs[0]?.focus();
-        throw new Error(copy.invalidField(field.name));
-      }
-      argumentsObject[field.name] = value;
+      value = Number(values[0]);
     }
+    if (!validFieldValue(field, value)) {
+      wrapper?.classList.add("invalid");
+      inputs[0]?.focus();
+      throw new Error(copy.invalidField(field.name));
+    }
+    argumentsObject[field.name] = value;
   }
   return argumentsObject;
 }

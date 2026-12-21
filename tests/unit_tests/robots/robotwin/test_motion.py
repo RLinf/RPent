@@ -293,12 +293,28 @@ def test_toolkit_records_resolved_arm_and_excludes_failed_plans(robot):
         ("set_gripper", {}),
         ("set_gripper", {"val": 0}),
         ("set_gripper", {"arm": "left", "val": 0, "gripper": 0}),
+        ("move_delta", {"ori_tol": 0.01}),
+    ],
+)
+def test_toolkit_preserves_rejected_commands(robot, tmp_path, tool, args):
+    toolkit, env = robot
+    result = toolkit.execute_tool(tool, args)
+    assert result.is_error and not result.execution_uncertain
+    assert not env.actions and not env.plans
+    command = {"action": tool, **args}
+    assert result.data["log"]["command"] == command
+    manifest = json.loads((tmp_path / "states.json").read_text())
+    assert manifest["steps"][-1]["command"] == command
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [
         ("set_gripper", {"gripper": 1.1}),
         ("set_gripper", {"gripper": 1, "steps": 0}),
         ("move_delta", {"target": "red cup"}),
         ("move_delta", {"dxyz": [1, 2]}),
         ("move_delta", {"rotation_vector_world": [0, np.inf, 0]}),
-        ("move_delta", {"ori_tol": 0.01}),
         ("move_delta", {"gripper": -2}),
         ("move_delta", {"max_steps": 0}),
         ("move_delta", {"tol": 0}),

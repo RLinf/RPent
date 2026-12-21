@@ -288,7 +288,8 @@ class RoboTwinToolkit(Toolkit):
     ) -> ToolResult:
         # A saved recipe must use the same arm even with a different CLI default.
         if (
-            command["action"] in ("move_delta", "set_gripper")
+            result.get("error") is None
+            and command["action"] in ("move_delta", "set_gripper")
             and command.get("arm") is None
         ):
             command = {**command, "arm": self._primitives.default_arm}
