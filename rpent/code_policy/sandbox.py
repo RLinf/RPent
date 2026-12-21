@@ -1,15 +1,26 @@
 # Copyright 2026 The RPent Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Prepare the nono capability manifest and Python worker environment."""
+"""Prepare the code-policy Python worker environment with optional nono sandboxing."""
 
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import sysconfig
 from pathlib import Path
+from typing import Literal
+
+from rpent.utils.logging import get_logger
+
+logger = get_logger("code_policy.sandbox")
+
+SandboxMode = Literal["nono", "auto", "direct"]
+SANDBOX_ENV_VAR = "RPENT_CODE_SANDBOX"
+_VALID_SANDBOX_MODES = frozenset({"nono", "auto", "direct"})
+_direct_warning_emitted = False
 
 _ALLOWED_WORKER_PACKAGES: tuple[str, ...] = ("numpy", "scipy")
 _SHARED_PARENT_NAMES: frozenset[str] = frozenset(
@@ -96,6 +107,27 @@ def _grant_package_symlink_targets(name: str, package: Path, read: set[Path]) ->
     read.update(discovered)
 
 
+def landlock_supported() -> bool:
+    """Return whether the active Linux kernel exposes Landlock LSM."""
+    if sys.platform != "linux":
+        return False
+    lsm_path = Path("/sys/kernel/security/lsm")
+    try:
+        if lsm_path.is_file():
+            active = {
+                part.strip()
+                for part in lsm_path.read_text(encoding="utf-8").split(",")
+                if part.strip()
+            }
+            return "landlock" in active
+    except OSError:
+        pass
+    match = re.match(r"(\d+)\.(\d+)", os.uname().release)
+    if not match:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= (5, 13)
+
+
 def nono() -> str:
     """Return the nono launcher for code policy on Linux."""
     executable = shutil.which("nono") if sys.platform == "linux" else None
@@ -104,9 +136,37 @@ def nono() -> str:
     return str(Path(executable).resolve())
 
 
-def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
+def resolve_sandbox_mode(mode: str | None = None) -> Literal["nono", "direct"]:
+    """Resolve explicit, env, or default sandbox mode to ``'nono'`` or ``'direct'``."""
+    global _direct_warning_emitted
+    raw = mode if mode is not None else os.environ.get(SANDBOX_ENV_VAR, "nono")
+    normalized = str(raw).strip().lower()
+    if normalized not in _VALID_SANDBOX_MODES:
+        raise ValueError(
+            f"invalid code sandbox mode {raw!r}; expected one of nono, auto, direct"
+        )
+    if normalized == "nono":
+        nono()
+        return "nono"
+    if normalized == "direct":
+        return "direct"
+    if sys.platform == "linux" and shutil.which("nono") and landlock_supported():
+        return "nono"
+    if not _direct_warning_emitted:
+        _direct_warning_emitted = True
+        logger.warning(
+            "nono Landlock sandbox unavailable on this kernel (%s); "
+            "falling back to isolated direct Python worker",
+            os.uname().release if hasattr(os, "uname") else sys.platform,
+        )
+    return "direct"
+
+
+def worker_command(
+    scratch: Path, *, sandbox_mode: str | None = None
+) -> tuple[list[str], dict[str, str]]:
     """Prepare a worker with read-only Python libraries and writable scratch."""
-    launcher = nono()
+    effective = resolve_sandbox_mode(sandbox_mode)
     workspace = scratch.parent
     python = Path(sys.executable).resolve()
     worker = Path(__file__).with_name("worker.py").resolve()
@@ -173,6 +233,26 @@ def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
                     if target.is_file():
                         read.add(target)
 
+    python_lib = Path(sys.base_prefix).resolve() / "lib"
+    worker_args = [
+        str(python),
+        "-s",
+        "-S",
+        "-u",
+        str(worker),
+        str(os.getpid()),
+        str(packages),
+    ]
+    env = {
+        "HOME": str(workspace),
+        "TMPDIR": str(scratch),
+        "PYTHONHOME": str(python_home),
+        "LD_LIBRARY_PATH": str(python_lib),
+    }
+    if effective == "direct":
+        return worker_args, env
+
+    launcher = nono()
     multiarch = sysconfig.get_config_var("MULTIARCH")
     for root in map(Path, ("/lib", "/lib64", "/usr/lib", "/usr/lib64")):
         read.update(path.resolve() for path in root.glob("*.so*") if path.is_file())
@@ -182,7 +262,6 @@ def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
     if loader_cache.is_file():
         read.add(loader_cache)
     soname = sysconfig.get_config_var("INSTSONAME")
-    python_lib = Path(sys.base_prefix).resolve() / "lib"
     if soname and (python_lib / soname).is_file():
         read.add((python_lib / soname).resolve())
 
@@ -221,17 +300,6 @@ def worker_command(scratch: Path) -> tuple[list[str], dict[str, str]]:
         "--config",
         str(manifest),
         "--",
-        str(python),
-        "-s",
-        "-S",
-        "-u",
-        str(worker),
-        str(os.getpid()),
-        str(packages),
+        *worker_args,
     ]
-    return command, {
-        "HOME": str(workspace),
-        "TMPDIR": str(scratch),
-        "PYTHONHOME": str(python_home),
-        "LD_LIBRARY_PATH": str(python_lib),
-    }
+    return command, env

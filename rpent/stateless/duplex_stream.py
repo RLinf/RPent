@@ -175,12 +175,15 @@ class DuplexTurnExecutor:
             cell_meta["last_tool_result"] = dict(state.last_tool_result)
         if state.last_result_data.get("code") == "tool_cancelled":
             cell_meta["code"] = "tool_cancelled"
+        if state.last_is_error and "error" not in cell_meta:
             if "error" in state.last_result_data:
                 cell_meta["error"] = state.last_result_data["error"]
+            elif state.last_exception is not None:
+                cell_meta["error"] = dict(state.last_exception)
 
         exec_result = ToolResult(
             data=dict(state.verdict) if state.verdict is not None else dict(cell_meta),
-            is_error=state.last_is_error,
+            execution_uncertain=state.execution_uncertain,
         )
         span = TurnOverlapSpan(
             turn=state.turn,
