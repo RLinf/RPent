@@ -459,7 +459,7 @@ class StreamingApiStatelessBackend:
 
         body = self._build_body(system_prompt, user_text, images)
         body_bytes = json.dumps(body).encode("utf-8")
-        headers = {**self._headers, "Connection": "keep-alive"}
+        headers = {**self._headers, "Connection": "close"}
 
         parser = IncrementalStatementParser()
         json_decoder = IncrementalJsonCodeDecoder(parser)
@@ -523,6 +523,7 @@ class StreamingApiStatelessBackend:
                     active_timings.append(tm)
                     executor.submit(st, tm)
 
+        conn: http.client.HTTPConnection | None = None
         try:
             conn = self._get_conn(eff_timeout)
             try:
@@ -624,8 +625,6 @@ class StreamingApiStatelessBackend:
                             prose_parts.append(text_delta)
                     if stmts:
                         _dispatch_stmts(stmts)
-                if stream_aborted or resp.will_close:
-                    self._reset_conn(conn)
 
             stream_done_t = active_clock.now()
             if status == "completed" and not stream_aborted and not abort_ev.is_set():
@@ -660,6 +659,8 @@ class StreamingApiStatelessBackend:
                     exc, (TimeoutError, ConnectionError, OSError, http.client.HTTPException)
                 )
         finally:
+            if conn is not None:
+                self._reset_conn(conn)
             self._turn_abort = None
 
         coalesced_count = coalescer.coalesced_count if coalescer is not None else 0

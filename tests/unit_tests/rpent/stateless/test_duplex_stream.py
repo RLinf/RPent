@@ -288,3 +288,113 @@ def test_cli_stateless_backend_stream_validation() -> None:
             "RLinf/Lento-1.0",
         ],
     )
+
+
+def test_duplex_consecutive_turns_no_keepalive_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    rob = _FakeDuplexRobot(tmp_path / "env_consec")
+    pol = CodePolicyTools(rob, output_dir=tmp_path / "pol_consec", max_calls=32)
+    req_idx = {"n": 0}
+    conn_headers: list[str | None] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            conn_headers.append(self.headers.get("Connection"))
+            cur = req_idx["n"]
+            req_idx["n"] += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+
+            def _send_chunk(payload: bytes) -> None:
+                self.wfile.write(f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n")
+                self.wfile.flush()
+
+            if cur == 0:
+                c1 = {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_t1",
+                                        "function": {
+                                            "name": "python",
+                                            "arguments": '{"code": "robo.move_pose(xyz=[0.1, 0.2, 0.9])\\n"}',
+                                        },
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+                _send_chunk(f"data: {json.dumps(c1)}\n\n".encode("utf-8"))
+                _send_chunk(b"data: [DONE]\n\n")
+            else:
+                c2 = {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_t2",
+                                        "function": {
+                                            "name": "python",
+                                            "arguments": '{"code": "robo.finish(status=\\"success\\", summary=\\"consec\\")\\n"}',
+                                        },
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+                _send_chunk(f"data: {json.dumps(c2)}\n\n".encode("utf-8"))
+                _send_chunk(b"data: [DONE]\n\n")
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            del format, args
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        be = StreamingApiStatelessBackend(
+            base_url=f"http://127.0.0.1:{srv.server_port}/v1",
+            model_name="RLinf/Lento-1.0-Qwen",
+        )
+        loop = StatelessCodeLoop(
+            backend=be,
+            output_dir=tmp_path / "out_consec",
+            max_cells=4,
+            turn_retry_backoff_s=0.0,
+        )
+        res = loop.solve(
+            system_prompt="Use the registered `python(code=...)` tool to submit.",
+            user_message="Two consecutive turns",
+            toolkit=pol,
+            max_turns=4,
+        )
+        assert res.stop_reason == "finish"
+        assert rob.calls == ["move_pose:[0.1, 0.2, 0.9]", "finish:success"]
+        assert conn_headers == ["close", "close"]
+        turn2 = json.loads(
+            (tmp_path / "out_consec" / "stateless" / "turn_0002.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert turn2["transient_retries"] == 0
+        assert len(turn2["turn_attempts"]) == 1
+    finally:
+        pol.close()
+        srv.shutdown()
+        srv.server_close()
