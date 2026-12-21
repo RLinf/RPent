@@ -25,7 +25,6 @@ from rpent.tools import ToolResult, tool
 from rpent.tools.move_to.controller import positive_finite, servo_move_to
 from rpent.tools.move_to.orientation import quat_to_rotmat, to_wxyz
 
-OSC_POS_SCALE = 0.05  # action 1.0 -> 0.05 m target delta
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad
 
 
@@ -145,18 +144,35 @@ class RoboCasaPrimitives:
             return float(np.clip(60.0 * (current_q - target_q), -1.0, 1.0))
         return self._hold_gripper_val(float(gripper))
 
-    def _step_arm(self, dpos=(0, 0, 0), drot=(0, 0, 0), gripper=-1.0, n=1):
-        a = self._zero(base_mode=-1.0)
-        a[0:3] = np.clip(np.asarray(dpos) / OSC_POS_SCALE, -1, 1)
-        a[3:6] = np.clip(np.asarray(drot) / OSC_ROT_SCALE, -1, 1)
-        a[6] = self._hold_gripper_val(gripper)
-        for _ in range(n):
-            if self._check_cancelled is not None:
-                self._check_cancelled()
-            self.env.step(a)
-            if self._recording:
-                self.record_frame()
-        return self.env.eef_pos
+    def _run_motion_steps(
+        self, action: np.ndarray, steps: int, gripper: float | str
+    ) -> dict[str, bool | int | str]:
+        """Repeat a manual command, updating the grip until the episode ends."""
+        target_q = None
+        if isinstance(gripper, str) or gripper is None:
+            target_q = float(self.env.gripper_qpos[0])
+        else:
+            action[6] = self._hold_gripper_val(gripper)
+
+        used = 0
+        for _ in range(steps):
+            if self.env.motion_stopped:
+                break
+            if target_q is not None:
+                action[6] = self._resolve_grip(gripper, target_q)
+            self._step_motion(action)
+            used += 1
+
+        completed = used == steps
+        terminal = self.env.motion_stopped
+        return {
+            "ok": completed,
+            "completed": completed,
+            "requested_steps": steps,
+            "steps": used,
+            "episode_terminal": terminal,
+            "stop_reason": "episode_terminal" if terminal else "completed",
+        }
 
     # ---- Phase 2: move_to ----
     @tool
@@ -254,15 +270,15 @@ class RoboCasaPrimitives:
             gripper: Gripper command held during rotation (default +1)
             n: Number of env steps for the rotation (default 12)
         """
-        self._vla_desync = True
         per = float(np.clip(target_pitch, -1.5, 1.5)) / n
-        for _ in range(n):
-            self._step_arm(drot=(per, 0, 0), gripper=gripper, n=1)
-        return ToolResult(data={"ok": True, "eef": self.env.eef_pos.tolist()})
+        action = self._zero()
+        action[3] = np.clip(per / OSC_ROT_SCALE, -1, 1)
+        feedback = self._run_motion_steps(action, n, gripper)
+        return ToolResult(data={**feedback, "eef": self.env.eef_pos.tolist()})
 
     @tool
     def set_gripper(
-        self, gripper: float = 1, steps: Annotated[int, Field(gt=0)] = 10
+        self, gripper: float = 1, steps: Annotated[int, Field(ge=1)] = 10
     ) -> ToolResult:
         """Drive the gripper while holding the end effector in place. Completion means all requested steps ran. Check contact or finger positions to assess the grasp.
 
@@ -276,28 +292,13 @@ class RoboCasaPrimitives:
             or steps <= 0
         ):
             raise ValueError(f"steps must be a positive integer, got {steps!r}")
-        action = self._zero()
-        action[6] = self._hold_gripper_val(gripper)
-        used = 0
-        while used < steps and not self.env.motion_stopped:
-            self._step_motion(action)
-            used += 1
-        completed = used == steps
-        terminal = self.env.motion_stopped
+        feedback = self._run_motion_steps(self._zero(), steps, gripper)
         return ToolResult(
-            data={
-                "ok": completed,
-                "completed": completed,
-                "requested_steps": steps,
-                "steps": used,
-                "episode_terminal": terminal,
-                "stop_reason": "episode_terminal" if terminal else "completed",
-                "gripper_qpos": self.env.gripper_qpos.tolist(),
-            }
+            data={**feedback, "gripper_qpos": self.env.gripper_qpos.tolist()}
         )
 
     @tool
-    def release(self, steps: Annotated[int, Field(gt=0)] = 10) -> ToolResult:
+    def release(self, steps: Annotated[int, Field(ge=1)] = 10) -> ToolResult:
         """Open the gripper for `steps` env steps while holding EEF in place. Delegates to set_gripper(-1.0, steps=steps). Use to drop a grasped object.
 
         Args:
@@ -374,28 +375,20 @@ class RoboCasaPrimitives:
             steps: Number of env steps (default 10)
             gripper: Gripper while driving: +1 close, -1 open, or 'hold' (default 'hold')
         """
-        self._vla_desync = True
-        target_q = float(self.env.gripper_qpos[0])
         a = self._zero(base_mode=1.0)
         a[7:10] = [
             np.clip(forward, -1, 1),
             np.clip(lateral, -1, 1),
             np.clip(turn, -1, 1),
         ]
-        bp0, _ = self._base_pose()
-        for _ in range(steps):
-            a[6] = self._resolve_grip(gripper, target_q)
-            if self._check_cancelled is not None:
-                self._check_cancelled()
-            self.env.step(a)
-            if self._recording:
-                self.record_frame()
-        bp1, _ = self._base_pose()
+        start = self._base_pose()[0].copy()
+        feedback = self._run_motion_steps(a, steps, gripper)
+        position, _ = self._base_pose()
         return ToolResult(
             data={
-                "ok": True,
-                "base_moved": (bp1 - bp0).tolist(),
-                "base_pos": bp1.tolist(),
+                **feedback,
+                "base_moved": (position - start).tolist(),
+                "base_pos": position.tolist(),
             }
         )
 

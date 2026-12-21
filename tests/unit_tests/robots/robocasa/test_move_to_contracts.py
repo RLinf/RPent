@@ -187,6 +187,43 @@ def test_gripper_counts_executed_steps_until_episode_end(
     assert len(env.actions) == stop_after
 
 
+@pytest.mark.parametrize("motion", ["move_base", "rotate_pitch"])
+@pytest.mark.parametrize("stop_after", [None, 0, 2, 5])
+def test_base_and_pitch_report_executed_steps(
+    tmp_path: Path, motion: str, stop_after: int | None
+):
+    env = _FakeRoboCasaEnv(base_yaw=0)
+    env.stop_after = stop_after
+    prim = RoboCasaPrimitives(env, str(tmp_path), False)
+    prim._vla_desync = False
+    used = 5 if stop_after is None else stop_after
+
+    if motion == "move_base":
+        result = prim.move_base(forward=0.4, lateral=-0.2, turn=0.1, steps=5).data
+        assert result["base_pos"] == pytest.approx([used * 0.004, 0, 0])
+        assert result["base_moved"] == pytest.approx(result["base_pos"])
+        for action in env.actions:
+            np.testing.assert_allclose(action[7:], [0.4, -0.2, 0.1, 0, 1])
+        if used >= 2:
+            assert env.actions[0][6] == 0 and env.actions[1][6] > 0
+    else:
+        result = prim.rotate_pitch(target_pitch=-0.5, gripper=-1, n=5).data
+        assert result["eef"] == env.eef_pos.tolist()
+        for action in env.actions:
+            np.testing.assert_allclose(
+                action, [0, 0, 0, -0.2, 0, 0, -1, 0, 0, 0, 0, -1]
+            )
+
+    assert result["requested_steps"] == 5
+    assert result["steps"] == len(env.actions) == used
+    assert result["ok"] == result["completed"] == (used == 5)
+    assert result["episode_terminal"] == (stop_after is not None)
+    assert result["stop_reason"] == (
+        "completed" if stop_after is None else "episode_terminal"
+    )
+    assert prim._vla_desync == (used > 0)
+
+
 def test_set_gripper_preserves_command_and_rejects_invalid_steps(tmp_path: Path):
     env = _FakeRoboCasaEnv()
     prim = RoboCasaPrimitives(env, str(tmp_path), False)

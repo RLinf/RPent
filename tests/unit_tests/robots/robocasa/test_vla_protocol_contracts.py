@@ -519,8 +519,16 @@ def test_robocasa_tools_capture_executed_actions_and_rldx_history(
 
 
 @pytest.mark.parametrize("signal", ["success", "done", "truncated"])
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        ("set_gripper", {"steps": 5}),
+        ("move_base", {"forward": 0.4, "steps": 15}),
+        ("rotate_pitch", {"n": 12}),
+    ],
+)
 def test_manual_motion_separates_episode_end_from_task_success(
-    facade, make_server_and_client, tmp_path, monkeypatch, signal
+    facade, make_server_and_client, tmp_path, monkeypatch, signal, tool_name, arguments
 ):
     native_step = facade.env.step
 
@@ -548,22 +556,21 @@ def test_manual_motion_separates_episode_end_from_task_success(
         )
         state = toolkit.state
         state.start_task(instruction="Open drawer", config=Payload("test", {}))
-        arguments = {"steps": 5}
         tool_id = state.register_tool_call(
             planner_id=state.register_planner(backend="api"),
-            name="set_gripper",
+            name=tool_name,
             arguments=Payload("json", arguments),
         )
         with ToolCallCapture(state, tool_id).bind():
-            observation = toolkit.execute_tool("set_gripper", arguments).data
+            observation = toolkit.execute_tool(tool_name, arguments).data
         result = observation["log"]["result"]
         assert not result["completed"] and result["episode_terminal"]
-        assert (
-            result["steps"]
-            == len(state.action_records())
-            == len(facade.env.executed)
-            == 2
-        )
+        actions = state.action_records()
+        assert result["steps"] == len(actions) == len(facade.env.executed) == 2
+        assert [a.result.data["info"]["task_success"] for a in actions] == [
+            False,
+            signal == "success",
+        ]
         assert toolkit._primitives.recorded_frame_count() == 2
         assert (
             observation["success"]

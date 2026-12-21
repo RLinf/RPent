@@ -113,9 +113,7 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "assess the grasp."
         )
         for name in ("set_gripper", "release"):
-            expected[name]["input_schema"]["properties"]["steps"][
-                "exclusiveMinimum"
-            ] = 0
+            expected[name]["input_schema"]["properties"]["steps"]["minimum"] = 1
         nav = expected["navigate_to"]
         nav["description"] = (
             "Drive toward a world-frame XY target. The base stops within tol of the "
