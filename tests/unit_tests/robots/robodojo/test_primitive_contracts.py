@@ -341,6 +341,23 @@ def test_rotation_is_world_z_not_local_axis(motion):
     assert env.plans[0][1][:3] == env.pose[:3]
 
 
+def test_robodojo_move_target_subclasses_move_target():
+    from robots.robodojo.primitives import RoboDojoMoveTarget
+    from rpent.tools.move_to import MoveTarget
+
+    target = RoboDojoMoveTarget(
+        xyz=[0.1, 0.2, 0.9], quat_wxyz=[0.0, 0.0, 0.0, 3.0], arm="right", gripper=0.5
+    )
+    assert isinstance(target, MoveTarget)
+    assert target.xyz == (0.1, 0.2, 0.9)
+    assert target.quat_wxyz == (0.0, 0.0, 0.0, 1.0)
+    assert target.arm == "right" and target.gripper == 0.5
+    with pytest.raises(ValueError, match="gripper must be finite"):
+        RoboDojoMoveTarget(xyz=[0.1, 0.2, 0.9], arm="left", gripper=1.5)
+    with pytest.raises(ValueError, match="RoboDojoMoveTarget.xyz is required"):
+        RoboDojoMoveTarget(arm="left")
+
+
 def test_native_state_distinguishes_command_from_measurement(make_native):
     env, _ = make_native()
     state = agent_support._motion_state(env)

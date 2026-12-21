@@ -22,7 +22,8 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from robots.robocasa.primitives import RoboCasaPrimitives
+from robots.robocasa.primitives import RoboCasaMoveTarget, RoboCasaPrimitives
+from rpent.tools.move_to import MoveTarget
 
 
 class _FakeRoboCasaEnv:
@@ -133,3 +134,11 @@ def test_invalid_move_to_gripper_sends_no_action(
     with pytest.raises(ValueError, match="gripper must be finite"):
         prim.move_to([target_x, 0, 0.8], gripper=gripper, max_steps=max_steps)
     assert not env.actions
+
+
+def test_robocasa_move_target_subclasses_move_target() -> None:
+    target = RoboCasaMoveTarget(xyz=[0.1, 0.2, 0.8], gripper="hold")
+    assert isinstance(target, MoveTarget)
+    assert target.xyz == (0.1, 0.2, 0.8) and target.gripper == "hold"
+    with pytest.raises(ValueError, match="RoboCasaMoveTarget.xyz is required"):
+        RoboCasaMoveTarget()

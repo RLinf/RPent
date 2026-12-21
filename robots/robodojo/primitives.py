@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import dataclass
 from threading import Lock
 from typing import Annotated, Any, Literal
 
@@ -29,11 +30,30 @@ from components.sim.robodojo.tasks import validate_instruction
 from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
-from rpent.tools.move_to import planned_move_to
+from rpent.tools.move_to import MoveTarget, planned_move_to
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class RoboDojoMoveTarget(MoveTarget):
+    """RoboDojo ``move_to`` target with arm selection and optional gripper opening."""
+
+    arm: Literal["left", "right"] = "left"
+    gripper: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.arm not in ("left", "right"):
+            raise ValueError(f"arm must be 'left' or 'right', got {self.arm!r}")
+        if self.gripper is not None and (
+            not np.isfinite(self.gripper) or not 0 <= self.gripper <= 1
+        ):
+            raise ValueError("gripper must be finite and in [0,1]")
+        super().__post_init__()
+        if self.xyz is None:
+            raise ValueError("RoboDojoMoveTarget.xyz is required")
 
 
 def _qmult(left, right):
@@ -377,24 +397,25 @@ class RoboDojoPrimitives:
         substeps: Annotated[int, Field(ge=0)] = 25,
     ) -> ToolResult:
         """Plan a world-metre xyz and wxyz orientation. Omitted orientation/opening is held. Use substeps=25 by default; choose only 1, 5, 10 or 25 using the motion guidance. Each executed waypoint consumes one native action step; completion does not guarantee arrival. Sampling can skip detours, and the native planner does not model every scene obstacle."""
-        if arm not in ("left", "right"):
-            raise ValueError(f"arm must be 'left' or 'right', got {arm!r}")
         if type(substeps) is not int or substeps < 0:
             raise ValueError("substeps must be a nonnegative integer")
-        if gripper is not None and (not np.isfinite(gripper) or not 0 <= gripper <= 1):
-            raise ValueError("gripper must be finite and in [0,1]")
+        target = RoboDojoMoveTarget(xyz=xyz, quat_wxyz=quat, arm=arm, gripper=gripper)
         if self._closed:
             raise RuntimeError("Execution was released")
 
         def read_pose() -> np.ndarray:
             return np.asarray(
-                self.env.get_motion_state()[f"{arm}_eef_pose"], dtype=np.float64
+                self.env.get_motion_state()[f"{target.arm}_eef_pose"], dtype=np.float64
             )
 
         def execute_path(waypoints: np.ndarray) -> tuple[ToolResult, bool]:
             data = self._execute(
                 [
-                    {"arm": arm, "arm_qpos": q.tolist(), "gripper": gripper}
+                    {
+                        "arm": target.arm,
+                        "arm_qpos": q.tolist(),
+                        "gripper": target.gripper,
+                    }
                     for q in waypoints
                 ]
             )
@@ -403,11 +424,10 @@ class RoboDojoPrimitives:
             ), data["episode_ended"]
 
         return planned_move_to(
-            xyz,
-            quat,
+            target,
             substeps=substeps,
             read_pose=read_pose,
-            plan_path=lambda pose: self.env.plan_arm_path(arm, pose.tolist()),
+            plan_path=lambda pose: self.env.plan_arm_path(target.arm, pose.tolist()),
             execute_path=execute_path,
             check_cancelled=self._check_cancelled,
         )

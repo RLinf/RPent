@@ -21,6 +21,7 @@ import re
 import threading
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -33,7 +34,7 @@ from robots.libero.env_client import LiberoEnvClient
 from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import Tool, ToolResult, tool
-from rpent.tools.move_to.controller import positive_finite, servo_move_to
+from rpent.tools.move_to.controller import MoveTarget, positive_finite, servo_move_to
 from rpent.tools.move_to.orientation import (
     to_wxyz,
     wrap_angle_rad,
@@ -55,6 +56,28 @@ def _normalize_xyz(xyz):
             'xyz must be a JSON array of three numbers, e.g. "xyz":[-0.05,0,0.3]'
         )
     return [float(v) for v in xyz]
+
+
+@dataclass(frozen=True)
+class LiberoMoveTarget(MoveTarget):
+    """LIBERO ``move_to`` target with gripper command and optional world yaw."""
+
+    gripper: float = -1.0
+    target_yaw: float | None = None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.xyz is None:
+            raise ValueError("LiberoMoveTarget.xyz is required")
+        grip = -1.0 if self.gripper is None else float(self.gripper)
+        if not np.isfinite(grip):
+            raise ValueError(f"gripper must be finite, got {self.gripper!r}")
+        object.__setattr__(self, "gripper", grip)
+        if self.target_yaw is not None:
+            yaw = float(self.target_yaw)
+            if not np.isfinite(yaw):
+                raise ValueError(f"target_yaw must be finite, got {self.target_yaw!r}")
+            object.__setattr__(self, "target_yaw", yaw)
 
 
 class LiberoPrimitives:
@@ -363,20 +386,19 @@ class LiberoPrimitives:
             yaw_step_clip: Per-step yaw clip, rad (default 0.10)
             yaw_tol: Positive finite yaw tolerance, rad (default 0.02)
         """
-        target = _normalize_xyz(xyz)
+        move_target = LiberoMoveTarget(
+            xyz=xyz,
+            gripper=gripper,
+            target_yaw=target_yaw,
+        )
         step_clip = positive_finite(step_clip, "step_clip")
         action_scale = positive_finite(action_scale, "action_scale")
         yaw_step_clip = positive_finite(yaw_step_clip, "yaw_step_clip")
-        grip = -1.0 if gripper is None else float(gripper)
-        if not np.isfinite(grip):
-            raise ValueError(f"gripper must be finite, got {gripper!r}")
 
-        if target_yaw is None:
+        if move_target.target_yaw is None:
             read_yaw_error = None
         else:
-            target_angle = float(target_yaw)
-            if not np.isfinite(target_angle):
-                raise ValueError(f"target_yaw must be finite, got {target_yaw!r}")
+            target_angle = move_target.target_yaw
 
             def read_yaw_error() -> float | None:
                 quat = self.env.raw_obs()["robot0_eef_quat"]
@@ -390,11 +412,11 @@ class LiberoPrimitives:
             if yaw_error is not None:
                 dyaw = np.clip(yaw_error, -yaw_step_clip, yaw_step_clip)
                 action[5] = np.clip(dyaw / 0.10, -1.0, 1.0)
-            action[6] = grip
+            action[6] = move_target.gripper
             self._step_env(action)
 
         outcome = servo_move_to(
-            target,
+            move_target,
             read_position=lambda: self._last_obs_eef_pos,
             step_towards=step_towards,
             max_steps=max_steps,
@@ -420,7 +442,7 @@ class LiberoPrimitives:
             "name": "move_to",
             "reached": outcome.reached,
             "move_status": outcome.status,
-            "target_xyz": target,
+            "target_xyz": list(move_target.xyz),
             "final_eef_pos": [round(x, 4) for x in outcome.final_xyz],
             "final_dist_m": round(outcome.position_error_m, 4),
             "steps_used": outcome.steps_used,

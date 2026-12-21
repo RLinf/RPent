@@ -18,7 +18,8 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from robots.libero.tools import LiberoPrimitives
+from robots.libero.tools import LiberoMoveTarget, LiberoPrimitives
+from rpent.tools.move_to import MoveTarget
 
 
 class MotionEnv:
@@ -213,3 +214,12 @@ def test_yaw_projection_above_threshold_is_accepted():
     assert result["final_yaw_error_rad"] == 0.0
     assert result["steps_used"] == 0
     assert not env.actions
+
+
+def test_libero_move_target_subclasses_move_target_and_validates():
+    target = LiberoMoveTarget(xyz=[0.1, -0.2, 0.3], gripper=1.0, target_yaw=0.5)
+    assert isinstance(target, MoveTarget)
+    assert target.xyz == (0.1, -0.2, 0.3)
+    assert target.gripper == 1.0 and target.target_yaw == 0.5
+    with pytest.raises(ValueError, match="LiberoMoveTarget.xyz is required"):
+        LiberoMoveTarget()

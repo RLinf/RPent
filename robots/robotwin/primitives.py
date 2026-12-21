@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 import numpy as np
@@ -30,7 +31,24 @@ from components.sim.robotwin.wam_client import RoboTwinWAMClient
 from robots.robotwin.env_client import RoboTwinEnvClient
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
-from rpent.tools.move_to import planned_move_to
+from rpent.tools.move_to import MoveTarget, planned_move_to
+
+
+@dataclass(frozen=True)
+class RoboTwinMoveTarget(MoveTarget):
+    """RoboTwin ``move_to`` target with arm selection and optional gripper opening."""
+
+    arm: Literal["left", "right"] = "left"
+    gripper: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.arm not in ("left", "right"):
+            raise ValueError(f"arm must be 'left' or 'right', got {self.arm!r}")
+        if self.gripper is not None and not np.isfinite(float(self.gripper)):
+            raise ValueError(f"gripper must be finite, got {self.gripper!r}")
+        super().__post_init__()
+        if self.xyz is None:
+            raise ValueError("RoboTwinMoveTarget.xyz is required")
 
 
 def _qmult(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -369,17 +387,20 @@ class RoboTwinPrimitives:
         substeps: Annotated[int, Field(ge=0, json_schema_extra={"default": 25})] = 25,
     ) -> ToolResult:
         """Plan and move one arm to a world-frame xyz and wxyz orientation. The native planner returns qpos waypoints executed with fresh state."""
-        if arm not in ("left", "right"):
-            raise ValueError(f"arm must be 'left' or 'right', got {arm!r}")
+        target = RoboTwinMoveTarget(xyz=xyz, quat_wxyz=quat, arm=arm, gripper=gripper)
 
         def read_pose() -> np.ndarray:
             return np.asarray(
-                self.env.last_info["robot_state"][f"{arm}_eef_pose"], dtype=np.float64
+                self.env.last_info["robot_state"][f"{target.arm}_eef_pose"],
+                dtype=np.float64,
             )
 
         def execute_path(waypoints: np.ndarray) -> tuple[ToolResult, bool]:
             execution = self.apply_qpos_updates(
-                [{"arm": arm, "arm_qpos": q, "gripper": gripper} for q in waypoints]
+                [
+                    {"arm": target.arm, "arm_qpos": q, "gripper": target.gripper}
+                    for q in waypoints
+                ]
             )
             execution.update(
                 self._completion(
@@ -392,11 +413,10 @@ class RoboTwinPrimitives:
             return ToolResult(data=execution), self.env.terminated or self.env.truncated
 
         result = planned_move_to(
-            xyz,
-            quat,
+            target,
             substeps=substeps,
             read_pose=read_pose,
-            plan_path=lambda pose: self.env.plan_arm_path(arm, pose),
+            plan_path=lambda pose: self.env.plan_arm_path(target.arm, pose),
             execute_path=execute_path,
             check_cancelled=self._check_cancelled,
         )

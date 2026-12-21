@@ -15,6 +15,7 @@
 """RoboCasaPrimitives — action primitives, perception, and VLA execution for RoboCasa."""
 
 import os
+from dataclasses import dataclass
 from typing import Annotated
 
 import numpy as np
@@ -22,11 +23,29 @@ from pydantic import Field
 
 from robots.robocasa.rldx_skill import RLDXSkill
 from rpent.tools import ToolResult, tool
-from rpent.tools.move_to.controller import positive_finite, servo_move_to
+from rpent.tools.move_to.controller import MoveTarget, positive_finite, servo_move_to
 from rpent.tools.move_to.orientation import quat_to_rotmat, to_wxyz
 
 OSC_POS_SCALE = 0.05  # action 1.0 -> 0.05 m target delta
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad
+
+
+@dataclass(frozen=True)
+class RoboCasaMoveTarget(MoveTarget):
+    """RoboCasa ``move_to`` target with gripper command (float or ``'hold'``)."""
+
+    gripper: float | str = "hold"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.xyz is None:
+            raise ValueError("RoboCasaMoveTarget.xyz is required")
+        if (
+            self.gripper is not None
+            and not isinstance(self.gripper, str)
+            and not np.isfinite(float(self.gripper))
+        ):
+            raise ValueError(f"gripper must be finite, got {self.gripper!r}")
 
 
 class RoboCasaPrimitives:
@@ -169,12 +188,13 @@ class RoboCasaPrimitives:
             max_steps: Step budget (default 200)
             tol: Position tolerance, m (default 0.012)
         """
+        target = RoboCasaMoveTarget(xyz=xyz, gripper=gripper)
         self._vla_desync = True
         step_clip = positive_finite(step_clip, "step_clip")
         target_q = float(self.env.gripper_qpos[0])
         fixed_grip = None
-        if gripper is not None and not isinstance(gripper, str):
-            fixed_grip = self._resolve_grip(gripper, target_q)
+        if target.gripper is not None and not isinstance(target.gripper, str):
+            fixed_grip = self._resolve_grip(target.gripper, target_q)
 
         def step_towards(error: np.ndarray, _yaw_error: float | None) -> None:
             if self._check_cancelled is not None:
@@ -190,14 +210,14 @@ class RoboCasaPrimitives:
             action[6] = (
                 fixed_grip
                 if fixed_grip is not None
-                else self._resolve_grip(gripper, target_q)
+                else self._resolve_grip(target.gripper, target_q)
             )
             self.env.step(action)
             if self._recording:
                 self.record_frame()
 
         outcome = servo_move_to(
-            xyz,
+            target,
             read_position=lambda: self.env.eef_pos,
             step_towards=step_towards,
             max_steps=max_steps,

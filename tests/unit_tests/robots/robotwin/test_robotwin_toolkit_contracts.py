@@ -836,3 +836,20 @@ def test_move_to_refuses_to_step_a_terminal_episode():
     with pytest.raises(RuntimeError, match="terminal"):
         prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6])
     assert not actions
+
+
+def test_robotwin_move_target_subclasses_move_target():
+    from robots.robotwin.primitives import RoboTwinMoveTarget
+    from rpent.tools.move_to import MoveTarget
+
+    target = RoboTwinMoveTarget(
+        xyz=[0.2, -0.1, 0.6], quat_wxyz=[2.0, 0.0, 0.0, 0.0], arm="right", gripper=0.5
+    )
+    assert isinstance(target, MoveTarget)
+    assert target.xyz == (0.2, -0.1, 0.6)
+    assert target.quat_wxyz == (1.0, 0.0, 0.0, 0.0)
+    assert target.arm == "right" and target.gripper == 0.5
+    with pytest.raises(ValueError, match="arm must be"):
+        RoboTwinMoveTarget(xyz=[0.0, 0.0, 0.5], arm="center")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="RoboTwinMoveTarget.xyz is required"):
+        RoboTwinMoveTarget(arm="left")
