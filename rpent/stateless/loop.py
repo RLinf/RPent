@@ -67,6 +67,14 @@ from rpent.stateless.history import build_fitted_turn_context
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
+from rpent.utils.telemetry import (
+    ActionTiming,
+    SessionClock,
+    TurnOverlapSpan,
+    summarize_clocks,
+    summarize_turn_overlap,
+    write_timings_jsonl,
+)
 
 if TYPE_CHECKING:
     from rpent.inference.discovery import InferenceContext
@@ -774,6 +782,20 @@ class StatelessCodeLoop(Planner):
         total_transient_retries = 0
         total_capacity_fast_retries = 0
         total_timeout_or_other_retries = 0
+        duplex_enabled = callable(getattr(self.backend, "submit_and_execute_turn", None))
+        duplex_executor: Any = None
+        duplex_clock: SessionClock | None = None
+        duplex_spans: list[TurnOverlapSpan] = []
+        duplex_timings: list[ActionTiming] = []
+        duplex_stmts = 0
+        duplex_coalesced = 0
+        duplex_aborts = 0
+        duplex_prefetch = 0
+        if duplex_enabled:
+            from rpent.stateless.duplex_stream import DuplexTurnExecutor
+
+            duplex_executor = DuplexTurnExecutor(toolkit, stop_event=stop_event)
+            duplex_clock = SessionClock()
 
         try:
             for turn in range(1, effective_max_cells + 1):
@@ -1024,6 +1046,8 @@ class StatelessCodeLoop(Planner):
                         status="error",
                         error="no submission attempt executed",
                     )
+                    duplex_exec: Any = None
+                    frame_t = duplex_clock.now() if duplex_clock is not None else 0.0
                     cancelled_at_attempt = False
                     attempt_index = 0
                     while True:
@@ -1062,15 +1086,61 @@ class StatelessCodeLoop(Planner):
                             )
 
                         attempt_started = time.monotonic()
+                        duplex_exec = None
                         try:
-                            turn_result = self.backend.submit_turn(
-                                turn=turn,
-                                next_cell_index=cells_executed + 1,
-                                system_prompt=effective_system_prompt,
-                                user_text=user_text,
-                                images=turn_images,
-                                timeout_s=attempt_timeout_s,
-                            )
+                            if duplex_enabled:
+                                predicted_duplex_cell = toolkit.current_cell + 1
+                                if self.async_observer is not None:
+                                    ref_images = (
+                                        _select_observer_reference_images(turn_images)
+                                        if (
+                                            not self.no_images
+                                            and self.async_observer.config.include_images
+                                        )
+                                        else []
+                                    )
+                                    self.async_observer.begin_cell(
+                                        predicted_duplex_cell,
+                                        "",
+                                        reference_images=ref_images,
+                                    )
+                                try:
+                                    turn_result, duplex_exec = (
+                                        self.backend.submit_and_execute_turn(
+                                            turn=turn,
+                                            next_cell_index=cells_executed + 1,
+                                            system_prompt=effective_system_prompt,
+                                            user_text=user_text,
+                                            images=turn_images,
+                                            timeout_s=attempt_timeout_s,
+                                            executor=duplex_executor,
+                                            clock=duplex_clock,
+                                            timings=duplex_timings,
+                                            frame_t=frame_t,
+                                        )
+                                    )
+                                finally:
+                                    if self.async_observer is not None:
+                                        self.async_observer.end_cell(
+                                            predicted_duplex_cell
+                                        )
+                                if duplex_exec is not None:
+                                    duplex_stmts += duplex_exec.statements_executed
+                                    duplex_coalesced += duplex_exec.coalesced_statements
+                                    duplex_prefetch += duplex_exec.prefetch_hints
+                                    if duplex_exec.stream_aborted:
+                                        duplex_aborts += 1
+                                    if duplex_exec.statements_executed > 0:
+                                        duplex_spans.append(duplex_exec.overlap_span)
+                            else:
+                                turn_result = self.backend.submit_turn(
+                                    turn=turn,
+                                    next_cell_index=cells_executed + 1,
+                                    system_prompt=effective_system_prompt,
+                                    user_text=user_text,
+                                    images=turn_images,
+                                    timeout_s=attempt_timeout_s,
+                                )
                             cancelled_at_attempt = stop_event.is_set()
                         except InputTokenBudgetExceeded as exc:
                             budget_exceeded = exc
@@ -1475,31 +1545,41 @@ class StatelessCodeLoop(Planner):
 
                 delivered_observer_alerts = list(active_observer_alerts)
                 active_observer_alerts.clear()
-                predicted_cell = toolkit.current_cell + 1
-                if self.async_observer is not None:
-                    ref_images = (
-                        _select_observer_reference_images(turn_images)
-                        if (
-                            not self.no_images
-                            and self.async_observer.config.include_images
-                        )
-                        else []
-                    )
-                    self.async_observer.begin_cell(
-                        predicted_cell,
-                        code,
-                        reference_images=ref_images,
-                    )
-                exec_started = time.monotonic()
-                try:
-                    exec_result = toolkit.execute_tool("python", {"code": code})
+                used_duplex_inline = (
+                    duplex_exec is not None and duplex_exec.statements_executed > 0
+                )
+                if used_duplex_inline:
+                    exec_result = duplex_exec.exec_result
+                    exec_elapsed = duplex_exec.exec_elapsed_s
                     cancelled_at_cell_return = stop_event.is_set()
-                finally:
+                    if duplex_exec.execution_uncertain:
+                        execution_certain = False
+                else:
+                    predicted_cell = toolkit.current_cell + 1
                     if self.async_observer is not None:
-                        self.async_observer.end_cell(predicted_cell)
-                exec_elapsed = time.monotonic() - exec_started
-                if bool(getattr(exec_result, "execution_uncertain", False)):
-                    execution_certain = False
+                        ref_images = (
+                            _select_observer_reference_images(turn_images)
+                            if (
+                                not self.no_images
+                                and self.async_observer.config.include_images
+                            )
+                            else []
+                        )
+                        self.async_observer.begin_cell(
+                            predicted_cell,
+                            code,
+                            reference_images=ref_images,
+                        )
+                    exec_started = time.monotonic()
+                    try:
+                        exec_result = toolkit.execute_tool("python", {"code": code})
+                        cancelled_at_cell_return = stop_event.is_set()
+                    finally:
+                        if self.async_observer is not None:
+                            self.async_observer.end_cell(predicted_cell)
+                    exec_elapsed = time.monotonic() - exec_started
+                    if bool(getattr(exec_result, "execution_uncertain", False)):
+                        execution_certain = False
 
                 if (
                     isinstance(exec_result.data, Mapping)
@@ -1534,9 +1614,14 @@ class StatelessCodeLoop(Planner):
                     )
                     break
 
-                cell_meta = toolkit.last_cell_result or dict(exec_result.data)
-                cell_calls = toolkit.last_cell_calls
-                verdict = toolkit.finish_result
+                if used_duplex_inline:
+                    cell_meta = duplex_exec.cell_meta
+                    cell_calls = duplex_exec.cell_calls
+                    verdict = duplex_exec.verdict
+                else:
+                    cell_meta = toolkit.last_cell_result or dict(exec_result.data)
+                    cell_calls = toolkit.last_cell_calls
+                    verdict = toolkit.finish_result
                 if (
                     verdict is None
                     and exec_result.data.get("_finish") is True
@@ -1555,16 +1640,25 @@ class StatelessCodeLoop(Planner):
 
                 cells_executed += 1
                 total_tool_calls += len(cell_calls)
-                cell_id = (turn_result.accepted_cell or {}).get(
-                    "cell_id"
-                ) or f"cell_{cell_meta.get('cell', cells_executed):06d}"
+                cell_id = (
+                    f"cell_{cells_executed:06d}"
+                    if used_duplex_inline
+                    else (
+                        (turn_result.accepted_cell or {}).get("cell_id")
+                        or f"cell_{cell_meta.get('cell', cells_executed):06d}"
+                    )
+                )
                 cell_stop = (
                     "cancelled"
                     if host_cancelled
                     else _classify_cell_stop_reason(cell_meta, verdict)
                 )
 
-                current_cell_num = int(cell_meta.get("cell", cells_executed))
+                current_cell_num = (
+                    cells_executed
+                    if used_duplex_inline
+                    else int(cell_meta.get("cell", cells_executed))
+                )
                 last_executed_cell = current_cell_num
                 observer_was_interrupted = bool(
                     cell_meta.get("observer_interrupted", False)
@@ -1686,6 +1780,29 @@ class StatelessCodeLoop(Planner):
                                 else {}
                             ),
                         },
+                        **(
+                            {
+                                "duplex": {
+                                    "statements_executed": duplex_exec.statements_executed,
+                                    "coalesced_statements": duplex_exec.coalesced_statements,
+                                    "stream_aborted": duplex_exec.stream_aborted,
+                                    "prefetch_hints": duplex_exec.prefetch_hints,
+                                    "overlap_saved_ms": round(
+                                        (
+                                            duplex_exec.overlap_span.overlap_saved_s
+                                            * 1000.0
+                                        ),
+                                        2,
+                                    )
+                                    if hasattr(
+                                        duplex_exec.overlap_span, "overlap_saved_s"
+                                    )
+                                    else None,
+                                }
+                            }
+                            if used_duplex_inline
+                            else {}
+                        ),
                         "elapsed_s": round(time.monotonic() - turn_started, 4),
                     },
                 )
@@ -1719,6 +1836,28 @@ class StatelessCodeLoop(Planner):
             watcher_done.set()
             if watcher_thread is not None:
                 watcher_thread.join(timeout=1.0)
+            duplex_summary: dict[str, Any] | None = None
+            if duplex_executor is not None:
+                try:
+                    duplex_executor.close()
+                except Exception:
+                    cleanup_complete = False
+                    logger.exception("Failed to close duplex turn executor")
+                write_timings_jsonl(
+                    self.output_dir / "duplex_timings.jsonl", duplex_timings
+                )
+                duplex_summary = {
+                    "statements_executed": duplex_stmts,
+                    "coalesced_statements": duplex_coalesced,
+                    "stream_aborts": duplex_aborts,
+                    "prefetch_hints": duplex_prefetch,
+                    "clocks": summarize_clocks(duplex_timings),
+                    "overlap": summarize_turn_overlap(duplex_spans),
+                }
+                (self.output_dir / "duplex_report.json").write_text(
+                    json.dumps(duplex_summary, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
             try:
                 toolkit.set_act_completed_hook(None)
                 toolkit.set_act_step_hooks()
@@ -1800,6 +1939,11 @@ class StatelessCodeLoop(Planner):
                     if observer_stats is not None
                     else {}
                 ),
+                **(
+                    {"duplex": duplex_summary}
+                    if duplex_summary is not None
+                    else {}
+                ),
             }
             (self.output_dir / "report.json").write_text(
                 json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n",
@@ -1826,6 +1970,9 @@ class StatelessCodeLoop(Planner):
             ),
             **(
                 {"async_observer": observer_stats} if observer_stats is not None else {}
+            ),
+            **(
+                {"duplex": duplex_summary} if duplex_summary is not None else {}
             ),
         }
         if stop_reason == "cancelled" and stop_detail:

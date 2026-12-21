@@ -56,6 +56,11 @@ from rpent.stateless.contracts import (
     is_transient_turn_error,
     validate_program,
 )
+from rpent.stateless.duplex_stream import (
+    DuplexExecutionResult,
+    DuplexTurnExecutor,
+    StreamingApiStatelessBackend,
+)
 from rpent.stateless.feedback_layout import (
     FULL_FEEDBACK_LAYOUT,
     SUPPORTED_FULL_FEEDBACK_LAYOUTS,
@@ -110,6 +115,8 @@ __all__ = [
     "DEFAULT_TURN_RETRIES",
     "DEFAULT_TURN_RETRY_BACKOFF_S",
     "DEFAULT_TURN_RETRY_MAX_BACKOFF_S",
+    "DuplexExecutionResult",
+    "DuplexTurnExecutor",
     "FEEDBACK_POLICY",
     "FULL_FEEDBACK_LAYOUT",
     "HISTORY_FIRST_INPUT_GUIDANCE",
@@ -129,6 +136,7 @@ __all__ = [
     "StatelessBackend",
     "StatelessCodeLoop",
     "StatelessLimits",
+    "StreamingApiStatelessBackend",
     "TurnImage",
     "VIEW_COLUMNS",
     "build_turn_context",

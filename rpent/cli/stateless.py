@@ -36,7 +36,8 @@ DEFAULT_TURN_RETRY_MAX_BACKOFF_S = 240.0
 DEFAULT_CODEX_STREAM_MAX_RETRIES = 0
 
 
-STATELESS_BACKENDS = ("codex", "api")
+STATELESS_BACKENDS = ("codex", "api", "stream")
+_API_LIKE_BACKENDS = frozenset({"api", "stream"})
 STATELESS_TOOL_CHOICES = ("auto", "required", "python")
 
 
@@ -51,7 +52,7 @@ def add_stateless_cli_args(parser: argparse.ArgumentParser) -> None:
         "--stateless-backend",
         choices=STATELESS_BACKENDS,
         default="codex",
-        help="Model transport for --planner stateless (codex or api). Defaults to codex.",
+        help="Model transport for --planner stateless (codex, api, or stream). Defaults to codex.",
     )
     parser.add_argument(
         "--max-cells",
@@ -376,11 +377,11 @@ def validate_stateless_args(
     if getattr(args, "model_settings", None) is not None:
         if planner not in {"api", "stateless"} or (
             planner == "stateless"
-            and getattr(args, "stateless_backend", "codex") != "api"
+            and getattr(args, "stateless_backend", "codex") not in _API_LIKE_BACKENDS
         ):
             raise ValueError(
                 "--model-settings applies to --planner api or "
-                "--planner stateless --stateless-backend api only"
+                "--planner stateless --stateless-backend api/stream only"
             )
 
     if planner != "stateless":
@@ -391,12 +392,17 @@ def validate_stateless_args(
         raise ValueError("--planner stateless implies and requires --policy-mode code")
     if getattr(args, "explore", False):
         raise ValueError("--planner stateless cannot be used with --explore")
-    if getattr(args, "base_url", None) and backend != "api":
+    if getattr(args, "base_url", None) and backend not in _API_LIKE_BACKENDS:
         raise ValueError(
-            "--base-url with --planner stateless requires --stateless-backend api"
+            "--base-url with --planner stateless requires --stateless-backend api/stream"
         )
-    if getattr(args, "stateless_tool_choice", None) is not None and backend != "api":
-        raise ValueError("--stateless-tool-choice requires --stateless-backend api")
+    if (
+        getattr(args, "stateless_tool_choice", None) is not None
+        and backend not in _API_LIKE_BACKENDS
+    ):
+        raise ValueError(
+            "--stateless-tool-choice requires --stateless-backend api/stream"
+        )
     if (
         argv is not None
         and _flag_was_passed(argv, "--codex-stream-max-retries")
@@ -405,9 +411,9 @@ def validate_stateless_args(
         raise ValueError(
             "--codex-stream-max-retries requires --stateless-backend codex"
         )
-    if backend == "api" and not getattr(args, "model", None):
+    if backend in _API_LIKE_BACKENDS and not getattr(args, "model", None):
         raise ValueError(
-            "--model is required when --planner stateless --stateless-backend api"
+            f"--model is required when --planner stateless --stateless-backend {backend}"
         )
 
     if getattr(args, "async_observer", False):

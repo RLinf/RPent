@@ -433,6 +433,53 @@ def build_planner(
                 output_dir=stateless_dir,
                 inference_context=inference_context,
             )
+        elif stateless_backend == "stream":
+            from rpent.stateless.duplex_stream import StreamingApiStatelessBackend
+
+            planner_ep = (
+                inference_context.planner if inference_context is not None else None
+            )
+            stream_url = (
+                base_url
+                or (getattr(planner_ep, "url", None) if planner_ep is not None else None)
+                or os.environ.get("OPENAI_BASE_URL")
+                or "http://127.0.0.1:8000/v1"
+            )
+            raw_model = (
+                model
+                or (getattr(planner_ep, "model", None) if planner_ep is not None else None)
+                or os.environ.get("OMNI_MODEL")
+                or "default"
+            )
+            for prefix in ("openai-chat:", "openai:"):
+                if raw_model.startswith(prefix):
+                    raw_model = raw_model[len(prefix) :]
+                    break
+            stream_key = (
+                (getattr(planner_ep, "api_key", None) if planner_ep is not None else None)
+                or os.environ.get("OPENAI_API_KEY")
+                or "EMPTY"
+            )
+            turn_timeout_s = (
+                float(planner_timeout_s)
+                if planner_timeout_s is not None
+                else float(os.environ.get("CELL_TIMEOUT_S", "600"))
+            )
+            backend = StreamingApiStatelessBackend(
+                base_url=str(stream_url),
+                model_name=str(raw_model),
+                api_key=stream_key,
+                planner_endpoint=planner_ep,
+                inference_context=inference_context,
+                max_tokens=max_tokens,
+                reasoning_effort=reasoning_effort,
+                tool_choice=stateless_tool_choice,
+                model_overrides=model_overrides,
+                max_input_tokens=max_input_tokens,
+                no_images=no_images,
+                timeout_s=turn_timeout_s,
+                output_dir=stateless_dir,
+            )
         else:
             raise ValueError(f"unknown stateless_backend: {stateless_backend}")
         observer_instance = None
