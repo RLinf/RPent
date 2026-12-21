@@ -37,6 +37,7 @@ class _FakeDuplexRobot(Toolkit):
     def __init__(self, root: Path) -> None:
         self.calls: list[str] = []
         self.move_started = threading.Event()
+        self.fail_called = threading.Event()
         super().__init__(
             dashboard_events=NullDashboardEventSink(),
             state=EnvState(root),
@@ -71,6 +72,7 @@ class _FakeDuplexRobot(Toolkit):
     def fail_action(self) -> ToolResult:
         """Raise an error for mid-stream abort verification."""
         self.calls.append("fail_action")
+        self.fail_called.set()
         raise RuntimeError("boom")
 
     @tool(readonly=True)
@@ -210,10 +212,11 @@ def test_duplex_mid_stream_abort_on_exception(
             self.end_headers()
             try:
                 if cur == 0:
-                    c1 = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c0", "function": {"name": "python", "arguments": '{"code": "robo.fail_action()\\n'}}]}}]}
+                    c1 = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c0", "function": {"name": "python", "arguments": '{"code": "robo.fail_action(); raise RuntimeError(\\"boom\\")\\n'}}]}}]}
                     self.wfile.write(f"data: {json.dumps(c1)}\n\n".encode("utf-8"))
                     self.wfile.flush()
-                    time.sleep(0.25)
+                    rob.fail_called.wait(timeout=3.0)
+                    time.sleep(0.15)
                     c2 = {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 'robo.move_pose(xyz=[0.9, 0.9, 0.9])\\n"}'}}]}}]}
                     self.wfile.write(f"data: {json.dumps(c2)}\n\n".encode("utf-8"))
                     self.wfile.write(b"data: [DONE]\n\n")
