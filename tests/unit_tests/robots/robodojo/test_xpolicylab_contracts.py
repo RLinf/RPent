@@ -953,7 +953,7 @@ def test_set_gripper_target_clips_initial_state_and_rejects_nonfinite():
         def _check_cancelled(self):
             pass
 
-        def _execute(self, actions):
+        def execute_updates(self, actions):
             sent.extend(a["gripper"] for a in actions)
             return {"steps": len(actions)}
 

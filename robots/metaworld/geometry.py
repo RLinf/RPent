@@ -16,18 +16,13 @@
 
 from uuid import uuid4
 
-import numpy as np
-
+from components.sim.metaworld.camera import camera_pose
 from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState
 
 
 def geometry_observation(rgb, depth, meta, step, frame) -> GeometryObservation:
-    # MuJoCo has Y up and Z backward; the shared pinhole convention has Y
-    # down and Z forward. Both use the same pixel-center intrinsics.
-    pose = np.eye(4)
-    pose[:3, :3] = np.asarray(meta["rotation_world_from_camera"]) @ np.diag([1, -1, -1])
-    pose[:3, 3] = meta["position_world"]
+    pose = camera_pose(meta)
     return GeometryObservation(
         camera="primary",
         step=step,

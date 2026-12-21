@@ -941,7 +941,8 @@ for ``mask_id`` projection, and keeps low-level control hyperparameters locked
 on the simulator side. See :ref:`rollout-planner` for how ``RolloutPlanner``
 drives these episodes.
 
-Wire a simulator in three steps:
+Wire a simulator in three steps (see ``robots/libero/rollout.py`` for a minimal
+reference implementation):
 
 1. **Implement a robot adapter** in ``robots/<robot>/rollout.py`` by subclassing
    ``BaseRobotAdapter`` (``components/tools/rollout/adapter.py``). The adapter

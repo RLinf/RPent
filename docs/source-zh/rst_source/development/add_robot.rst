@@ -643,7 +643,7 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 
 在线 RL 训练使用 ``components/tools/rollout/`` 中的 ``RolloutToolkit``\ （``Toolkit`` 子类），与默认 CLI 工具包分离。它对外提供精简的四工具接口（``view_env``、``segment``、``back_project`` 与批量 ``execute_actions``），在内存中跨轮缓存 RGB-D 帧以支持 ``mask_id`` 反投影，并将底层伺服超参锁定在仿真器侧。规划器如何驱动这些回合见 :ref:`rollout-planner`。
 
-按以下三步接入新仿真环境：
+按以下三步接入新仿真环境（最小参考实现见 ``robots/libero/rollout.py``）：
 
 1. **实现机器人适配器**：在 ``robots/<robot>/rollout.py`` 中继承 ``BaseRobotAdapter``\ （``components/tools/rollout/adapter.py``），只负责仿真器状态、图像采集、动作与终局判定；RGB-D 历史帧存储（``components/tools/rollout/store.py`` 中的 ``ObservationStore``）、``PerceptionTools`` 和 JSON Schema 换算由 ``RolloutToolkit`` 组合完成：
 
