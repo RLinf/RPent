@@ -133,6 +133,8 @@ def test_code_system_prompt_emits_robo_calls_and_system_prompt_keeps_tool_names(
     assert "robo.efe_recover()" not in code_default
     short = _render_code(execution_limits={"timeout_s": 10.0})
     assert "call `robo.efe_recover(timeout_s=5)`" in short
+    tiny = _render_code(execution_limits={"timeout_s": 1.5})
+    assert "call `robo.efe_recover(timeout_s=0.75)`" in tiny
     long = _render_code(execution_limits={"timeout_s": 600.0})
     assert "call `robo.efe_recover(timeout_s=30)`" in long
     assert "`robo.finish(...)` ends your session" in code_default

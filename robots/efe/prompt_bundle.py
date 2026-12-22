@@ -77,7 +77,7 @@ SHELL_RULE = "Shell commands have no network access. Act on the robot only throu
 CODE_SHELL_RULE = "Shell commands have no network access. Act on the robot only through the `robo` API."
 
 
-def _recover_timeout_s(variables: Mapping[str, object]) -> int:
+def _recover_timeout_s(variables: Mapping[str, object]) -> float:
     """Bound the recover wait to fit inside the configured Python cell."""
     limits = variables.get("execution_limits")
     if not isinstance(limits, Mapping):
@@ -91,8 +91,10 @@ def _recover_timeout_s(variables: Mapping[str, object]) -> int:
     ):
         return 30
     # Leave at least half the cell budget for setup and tool overhead; cap the
-    # wait at 30 seconds when the cell budget is larger.
-    return min(30, max(1, int(timeout_s // 2)))
+    # wait at 30 seconds when the cell budget is larger. Very small cell budgets
+    # keep a fractional wait instead of rounding above half the budget.
+    half = min(30.0, timeout_s / 2)
+    return int(half) if half >= 1 else half
 
 
 MEMORY = """RPent memory is a corpus. Read it before acting:
@@ -129,7 +131,7 @@ def _episode_rules(
     end_episode: bool,
     restricted_shell: bool = False,
     code_mode: bool = False,
-    recover_timeout_s: int = 30,
+    recover_timeout_s: float = 30,
 ) -> BulletList:
     if code_mode:
         observe = "`robo.efe_observe(...)`"

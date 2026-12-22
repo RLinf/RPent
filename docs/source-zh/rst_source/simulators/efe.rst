@@ -331,16 +331,16 @@ IK 技能（**Skills**）：
 代码模式（调试）
 ~~~~~~~~~~~~~~~~
 
-Harbor Trial 始终使用默认的 ``tools`` 策略模式。手动调试时，在上面的 ``rpent``\
+Harbor Trial 始终使用默认的 ``tools`` 模式。手动调试时，在上面的 ``rpent``\
 命令中加入 ``--policy-mode code`` 即可启用代码模式；配置与用法见\
-:doc:`../guides/code_as_policy`\ 。代码模式不使用任务记忆，因此该命令中的\
-``--memory-*`` 参数会被忽略；同时宿主机需为启用 Landlock 和 seccomp 的 Linux，\
-并安装 ``nono``。
+:doc:`../guides/code_as_policy`\ 。代码模式不使用任务记忆，该命令中的\
+``--memory-*`` 参数会被忽略。此外，宿主机需运行启用了 Landlock 与 seccomp 的\
+Linux，并安装 ``nono``。
 
 代码模式下，在 Python 单元格内，可以把当前会话注册的机器人工具当作 ``robo``\
 对象的方法调用，例如 ``robo.efe_observe()``；启用 skills 时还可使用\
 ``robo.move_to_pose(...)``。Codex 沙箱不是 ``full-access`` 时，提示词会要求\
-只通过这个 ``robo`` API 操作机器人。
+规划器只通过这个 ``robo`` API 操作机器人；``full-access`` 下不会加入这项提示约束。
 
 运行隔离与测量方式
 ------------------

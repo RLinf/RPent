@@ -21,7 +21,7 @@ from argparse import Namespace
 
 from robots.efe.robot_spec import get_robot_spec, get_toolkit
 from robots.efe.toolkit import EfeToolkit, tool_capabilities
-from rpent.cli.policy import configure_policy
+from rpent.cli.policy import configure_policy, planner_policy
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory.manager import MemoryManager
 from rpent.robots.robot_spec import RunConfig
@@ -111,31 +111,36 @@ def test_code_policy_builds_efe_toolkit_without_memory(tmp_path, efe_client):
 
 
 def test_code_prompt_names_only_tools_the_session_registers(tmp_path, efe_client):
-    from rpent.code_policy.toolkit import CodePolicyTools
-    from rpent.prompt.code_policy import code_policy_api_reference
-
     # Hidden success registers ``efe_end_episode``, so the rendered prompt names it.
     efe_client.spec["success_signal"] = "hidden"
-    toolkit = _toolkit(tmp_path, efe_client)
-    policy_tools = CodePolicyTools(toolkit, output_dir=tmp_path)
-    try:
-        api_ref = code_policy_api_reference(
-            policy_tools.robot_tools(), variables={"output_dir": str(tmp_path)}
-        )
+    init_output_dir(tmp_path)
+    args = Namespace(policy_mode="code", no_am=False)
+    config = configure_policy(
+        RunConfig(
+            "test", tmp_path, {"skills": True, "memory_dir": tmp_path / "memory"}, {}
+        ),
+        args,
+    )
+    toolkit = get_toolkit(
+        runtime_kwargs={"client": efe_client},
+        dashboard_events=NullDashboardEventSink(),
+        config=config,
+    )
+    assert toolkit.memory is None
+    with planner_policy(toolkit, args, tmp_path, config.prompt_vars) as (
+        policy_tools,
+        prompt_vars,
+    ):
         prompt = get_robot_spec().prompts.render(
             "system",
             variables={
-                "policy_mode": "code",
-                "code_policy_api": api_ref,
-                "execution_limits": policy_tools.execution_limits,
+                **prompt_vars,
                 **tool_capabilities(efe_client, enable_skills=True),
             },
         )
         # The worker exposes robot tools on ``robo``; memory and operator tools
         # are registered on the toolkit but are not part of the ``robo`` API.
         registered = {declaration.name for declaration in policy_tools.robot_tools()}
-    finally:
-        policy_tools.close()
 
     referenced = set(re.findall(r"robo\.(\w+)", prompt))
     assert {

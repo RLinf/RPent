@@ -349,8 +349,9 @@ It also requires ``nono`` on a Linux host with Landlock and seccomp enabled.
 In code mode, the robot tools registered for the session are available as
 methods on the ``robo`` object inside Python cells, for example
 ``robo.efe_observe()``; when skills are enabled, ``robo.move_to_pose(...)`` is
-also available. When the Codex sandbox is not ``full-access``, the prompt
-restricts robot actions to that ``robo`` API.
+also available. When the Codex sandbox is not ``full-access``, the prompt tells
+the planner to act on the robot only through the ``robo`` API; ``full-access``
+removes that prompt constraint.
 
 Isolation and Measurement Mode
 ------------------------------
