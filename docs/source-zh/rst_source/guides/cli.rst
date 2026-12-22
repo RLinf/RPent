@@ -215,7 +215,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
 
 模型选择、地址优先级和本地服务示例见 :doc:`configure_planner`。环境安装与诊断使用 ``rpent-install``\ （首次在源码目录中运行使用 ``./rpent-install.sh``，见 :doc:`../get_started/installation`）；连接检查使用 ``rpent-check-llm``；记忆管理使用 ``rpent-memory``，操作方法见 :doc:`memory`。
 
-使用 ``rpent-check-llm`` 时可传入 ``--planner``、``--model``、``--base-url``、``--timeout-s`` 和 ``--json``。``--base-url`` 的规则与 ``rpent`` 相同：仅适用于 ``api`` 和 ``codex``，其他规划器会拒绝；对 ``codex``，自定义端点会停用缓存登录认证并要求设置 ``CODEX_API_KEY``。
+使用 ``rpent-check-llm`` 时可传入 ``--planner``、``--model``、``--base-url``、``--timeout-s`` 和 ``--json``。``--base-url`` 的规则与 ``rpent`` 相同：仅适用于 ``api`` 和 ``codex``，其他规划器会拒绝。
 
 模型与资源路径由各环境读取，例如 LIBERO 的 ``PI05_CHECKPOINT_PATH``、``SAM3_CHECKPOINT_PATH``，RoboCasa365 的 ``ROBOCASA_ASSETS_PATH``，以及 RoboTwin 的 ``ROBOTWIN_ASSETS_PATH``、``LINGBOT_MODEL_PATH``。
 

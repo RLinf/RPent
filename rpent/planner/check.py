@@ -45,6 +45,10 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
+from rpent.planner._codex_shared import (
+    CODEX_BASE_URL_ENV,
+    resolve_codex_base_url,
+)
 from rpent.utils.logging import get_logger
 
 logger = get_logger("check")
@@ -159,7 +163,6 @@ _API_BASE_URL_ENV = {
 _CLAUDE_CODE_KEY_ENV = "ANTHROPIC_API_KEY"
 _CLAUDE_CODE_BASE_URL_ENV = "ANTHROPIC_BASE_URL"
 _CODEX_KEY_ENV = "CODEX_API_KEY"
-_CODEX_BASE_URL_ENV = "CODEX_BASE_URL"
 #: Cap on how much provider error text is carried in ``detail``.
 _DETAIL_LIMIT = 2000
 
@@ -393,7 +396,7 @@ def _codex_provider_skips_openai_login() -> bool:
     Returns:
         True when the selected provider does not require OpenAI auth.
     """
-    if (os.environ.get(_CODEX_BASE_URL_ENV) or "").strip():
+    if (os.environ.get(CODEX_BASE_URL_ENV) or "").strip():
         return False
     home = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser()
     try:
@@ -836,8 +839,6 @@ def _classify_claude_outcome(outcome: _ClaudeProbeOutcome) -> str | None:
 
 def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
     """Probe the Codex SDK with one turn and no MCP server attached."""
-    from rpent.planner._codex_shared import resolve_codex_base_url
-
     model = (request.model or "").strip() or os.environ.get("CODEX_MODEL") or None
     key_present = bool(os.environ.get(_CODEX_KEY_ENV))
     base_url = resolve_codex_base_url(request.base_url)
@@ -851,7 +852,7 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
             credential_env=_CODEX_KEY_ENV,
             credential_present=key_present,
             base_url=base_url,
-            base_url_env=_CODEX_BASE_URL_ENV,
+            base_url_env=CODEX_BASE_URL_ENV,
             **kwargs,
         )
 
