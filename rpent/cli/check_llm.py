@@ -72,8 +72,8 @@ def _parser() -> argparse.ArgumentParser:
         help=(
             "API base URL, for the 'api' and 'codex' planners only. Overrides "
             "ANTHROPIC_BASE_URL / GEMINI_BASE_URL / OPENAI_BASE_URL / CODEX_BASE_URL. "
-            "Other planners use their existing backend configuration; passing this "
-            "flag with one of them is an error rather than a silent no-op."
+            "Other planners do not accept --base-url; passing it with one of them "
+            "is an error rather than a silent no-op."
         ),
     )
     parser.add_argument(
@@ -192,7 +192,7 @@ def main() -> int:
     if args.base_url and args.planner not in BASE_URL_PLANNERS:
         parser.error(
             "--base-url applies to the 'api' and 'codex' planners only; "
-            f"{args.planner} uses its existing backend configuration instead"
+            f"{args.planner} does not accept --base-url"
         )
     result = check_llm(
         LlmCheckRequest(

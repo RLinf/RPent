@@ -595,7 +595,10 @@ def test_shared_cli_validation_stops_before_robot_runtime(
 
 @pytest.mark.parametrize(
     "planner",
-    [p for p in EXTERNALLY_CONFIGURED_PLANNERS if p not in BASE_URL_PLANNERS],
+    [
+        *[p for p in EXTERNALLY_CONFIGURED_PLANNERS if p not in BASE_URL_PLANNERS],
+        "flash",
+    ],
 )
 def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
     monkeypatch: pytest.MonkeyPatch,
@@ -630,7 +633,7 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
     with pytest.raises(SystemExit):
         cli.main()
 
-    assert "uses its existing backend configuration" in capsys.readouterr().err
+    assert "does not accept --base-url" in capsys.readouterr().err
 
 
 def test_run_cli_accepts_base_url_for_codex(

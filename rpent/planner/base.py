@@ -564,6 +564,7 @@ def build_context_planner(
         backend = CodexTextBackend(
             model=model,
             reasoning_effort=effective_reasoning,
+            base_url=base_url,
             timeout_s=effective_turn_timeout,
             sandbox=effective_sandbox,
             no_images=no_images,

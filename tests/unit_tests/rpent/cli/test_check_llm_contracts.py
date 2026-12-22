@@ -226,7 +226,7 @@ def test_cli_rejects_base_url_for_the_backends_that_ignore_it(
     with pytest.raises(SystemExit):
         _run(monkeypatch, "--planner", planner, "--base-url", "https://gateway.example")
 
-    assert "uses its existing backend configuration" in capsys.readouterr().err
+    assert "does not accept --base-url" in capsys.readouterr().err
 
 
 def test_cli_keeps_base_url_for_the_api_planner(

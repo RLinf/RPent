@@ -839,9 +839,9 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
     """Probe the Codex SDK with one turn and no MCP server attached."""
     model = (request.model or "").strip() or os.environ.get("CODEX_MODEL") or None
     key_present = bool(os.environ.get(_CODEX_KEY_ENV))
-    base_url = (
-        (request.base_url or "").strip() or os.environ.get(_CODEX_BASE_URL_ENV) or None
-    )
+    base_url = (request.base_url or "").strip() or (
+        os.environ.get(_CODEX_BASE_URL_ENV) or ""
+    ).strip() or None
 
     def _result(status: str, **kwargs: Any) -> LlmCheckResult:
         return LlmCheckResult(

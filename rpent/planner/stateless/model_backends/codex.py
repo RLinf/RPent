@@ -154,7 +154,9 @@ class CodexTextBackend:
         self.model = model or os.environ.get("CODEX_MODEL") or None
         self.model_name = self.model or ""
         self.reasoning_effort = reasoning_effort
-        self.base_url = base_url or os.environ.get("CODEX_BASE_URL") or None
+        self.base_url = (base_url or "").strip() or (
+            os.environ.get("CODEX_BASE_URL") or ""
+        ).strip() or None
         self.api_key = api_key or os.environ.get("CODEX_API_KEY") or None
         self.service_tier = os.environ.get("CODEX_SERVICE_TIER") or None
         self.timeout_s = float(timeout_s)

@@ -114,9 +114,9 @@ class CodexPlanner(Planner):
         self._extra_dirs = extra_dirs or []
         self._output_path = Path(output_path) if output_path else None
         self._model = model or os.environ.get("CODEX_MODEL", None)
-        self._base_url = (base_url or "").strip() or os.environ.get(
-            "CODEX_BASE_URL", None
-        )
+        self._base_url = (base_url or "").strip() or (
+            os.environ.get("CODEX_BASE_URL") or ""
+        ).strip() or None
         self._api_key = os.environ.get("CODEX_API_KEY", None)
         self._service_tier = os.environ.get("CODEX_SERVICE_TIER", None)
         self._dashboard_events = dashboard_events

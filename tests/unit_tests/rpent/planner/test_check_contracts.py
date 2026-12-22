@@ -628,6 +628,28 @@ def test_codex_check_falls_back_to_env_when_request_base_url_is_blank(
     assert result.base_url == "https://env.example"
 
 
+def test_codex_check_ignores_blank_env_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_config(base_url: str | None = None) -> Any:
+        seen["base_url"] = base_url
+        return object()
+
+    monkeypatch.setenv("CODEX_API_KEY", SENTINEL_KEY)
+    monkeypatch.setenv("CODEX_BASE_URL", "   ")
+    monkeypatch.setattr("rpent.planner.codex.build_probe_config", fake_config)
+    monkeypatch.setattr(
+        "rpent.planner.codex.run_probe_turn",
+        lambda config, *, prompt, model, timeout_s: "ok",
+    )
+
+    result = check_mod._check_codex(LlmCheckRequest(planner="codex"))
+
+    assert result.ok is True
+    assert seen["base_url"] is None
+    assert result.base_url is None
+
+
 def test_codex_probe_failure_is_classified_not_raised(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
