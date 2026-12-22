@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext
+from functools import partial
 from typing import Annotated, Any, Literal
 
 import numpy as np
@@ -358,6 +359,31 @@ class RoboTwinPrimitives:
             }
         )
 
+    def _read_pose(self, arm: Literal["left", "right"]) -> np.ndarray:
+        return np.asarray(
+            self.env.last_info["robot_state"][f"{arm}_eef_pose"], dtype=np.float64
+        )
+
+    def _execute_path(
+        self,
+        waypoints: np.ndarray,
+        *,
+        arm: Literal["left", "right"],
+        gripper: float | None,
+    ) -> tuple[ToolResult, bool]:
+        execution = self.apply_qpos_updates(
+            [{"arm": arm, "arm_qpos": q, "gripper": gripper} for q in waypoints]
+        )
+        execution.update(
+            self._completion(
+                requested=len(waypoints),
+                executed=execution["executed_actions"],
+                status=execution["episode_status"],
+            ),
+            success=True,
+        )
+        return ToolResult(data=execution), self.env.terminated or self.env.truncated
+
     @tool
     def move_to(
         self,
@@ -372,32 +398,13 @@ class RoboTwinPrimitives:
         if arm not in ("left", "right"):
             raise ValueError(f"arm must be 'left' or 'right', got {arm!r}")
 
-        def read_pose() -> np.ndarray:
-            return np.asarray(
-                self.env.last_info["robot_state"][f"{arm}_eef_pose"], dtype=np.float64
-            )
-
-        def execute_path(waypoints: np.ndarray) -> tuple[ToolResult, bool]:
-            execution = self.apply_qpos_updates(
-                [{"arm": arm, "arm_qpos": q, "gripper": gripper} for q in waypoints]
-            )
-            execution.update(
-                self._completion(
-                    requested=len(waypoints),
-                    executed=execution["executed_actions"],
-                    status=execution["episode_status"],
-                ),
-                success=True,
-            )
-            return ToolResult(data=execution), self.env.terminated or self.env.truncated
-
         result = planned_move_to(
             xyz,
             quat,
             substeps=substeps,
-            read_pose=read_pose,
-            plan_path=lambda pose: self.env.plan_arm_path(arm, pose),
-            execute_path=execute_path,
+            read_pose=partial(self._read_pose, arm),
+            plan_path=partial(self.env.plan_arm_path, arm),
+            execute_path=partial(self._execute_path, arm=arm, gripper=gripper),
             check_cancelled=self._check_cancelled,
         )
         if result.data["move_status"] == "plan_failed":
