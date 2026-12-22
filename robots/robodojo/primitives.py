@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
+from functools import partial
 from threading import Lock
 from typing import Annotated, Any, Literal
 
@@ -394,11 +395,21 @@ class RoboDojoPrimitives:
             finally:
                 self._awomo05_session_active = False
 
+    def _read_pose(self, arm: Literal["left", "right"]) -> np.ndarray:
+        return np.asarray(
+            self.env.get_motion_state()[f"{arm}_eef_pose"], dtype=np.float64
+        )
+
+    def _plan_path(
+        self, arm: Literal["left", "right"], pose: np.ndarray
+    ) -> dict[str, Any]:
+        return self.env.plan_arm_path(arm, pose.tolist())
+
     def _execute_path(
         self,
         waypoints: np.ndarray,
         *,
-        arm: Arm,
+        arm: Literal["left", "right"],
         gripper: float | None,
     ) -> tuple[ToolResult, bool]:
         data = self._execute(
@@ -431,20 +442,13 @@ class RoboDojoPrimitives:
         if self._closed:
             raise RuntimeError("Execution was released")
 
-        def read_pose() -> np.ndarray:
-            return np.asarray(
-                self.env.get_motion_state()[f"{arm}_eef_pose"], dtype=np.float64
-            )
-
         return planned_move_to(
             xyz,
             quat,
             substeps=substeps,
-            read_pose=read_pose,
-            plan_path=lambda pose: self.env.plan_arm_path(arm, pose.tolist()),
-            execute_path=lambda path: self._execute_path(
-                path, arm=arm, gripper=gripper
-            ),
+            read_pose=partial(self._read_pose, arm),
+            plan_path=partial(self._plan_path, arm),
+            execute_path=partial(self._execute_path, arm=arm, gripper=gripper),
             check_cancelled=self._check_cancelled,
         )
 
