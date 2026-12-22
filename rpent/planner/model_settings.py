@@ -223,8 +223,8 @@ def should_omit_thinking(
 ) -> bool:
     """Return whether RPent should write its own ``Thinking`` / ``thinking``.
 
-    True whenever ``extra_body`` carries a ``thinking`` object, whatever its
-    type: RPent never writes a second ``thinking`` value on top of the
+    True whenever ``extra_body`` contains a ``thinking`` key, whatever its
+    value: RPent never writes a second ``thinking`` value on top of the
     caller's. Use :func:`extra_body_thinking_enabled` to ask whether extended
     thinking is actually on.
     """

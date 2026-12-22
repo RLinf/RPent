@@ -138,18 +138,17 @@ controls:
 - sampling keys also supported at the top level: ``temperature``, ``top_p``,
   ``presence_penalty``, ``seed``.
 
-Pass-through keys such as ``top_k``, ``chat_template_kwargs``, and ``thinking``
-are kept.
+Keys outside that list, such as ``top_k``, ``chat_template_kwargs``, and
+``thinking``, are forwarded unchanged.
 
 Reasoning settings follow three rules:
 
 - ``extra_body.reasoning_effort`` must equal the effort RPent resolves for the
   run: ``--reasoning-effort`` when you pass it, otherwise the planner default
   (``high`` for ``api``). A different value is rejected.
-- ``omit_reasoning_effort`` suppresses RPent's own reasoning parameter, which
-  you want when the server takes reasoning through ``extra_body`` instead.
-  Setting both ``omit_reasoning_effort`` and ``extra_body.reasoning_effort``
-  is rejected.
+- ``omit_reasoning_effort`` suppresses RPent's own reasoning parameter. Use it
+  when the server takes reasoning through ``extra_body`` instead. Setting both
+  ``omit_reasoning_effort`` and ``extra_body.reasoning_effort`` is rejected.
 - RPent also suppresses its own reasoning parameter when
   ``extra_body.chat_template_kwargs.enable_thinking`` is ``false``, when
   ``extra_body.thinking.type`` is ``"disabled"``, or when
@@ -157,14 +156,14 @@ Reasoning settings follow three rules:
   ``thinking`` key in ``extra_body``. Providing ``extra_body.reasoning_effort``
   under any of these conditions is rejected even when the values match.
 
-Whenever ``extra_body`` carries a ``thinking`` object, whatever its ``type``,
-RPent stops writing its own ``thinking`` parameter and sends the object as
-given. When ``extra_body.thinking`` is not ``disabled`` on an Anthropic model,
-any ``budget_tokens`` value must be a finite number less than ``max_tokens``.
+Whenever ``extra_body`` contains a ``thinking`` key, whatever its value, RPent
+stops writing its own ``thinking`` parameter and forwards the value as given.
+When ``extra_body.thinking`` is not ``disabled`` on an Anthropic model, any
+``budget_tokens`` value must be a finite number less than ``max_tokens``.
 
 In ``--context-strategy reconstructed_history`` runs, an Anthropic model with
 extended thinking enabled receives ``tool_choice: auto`` instead of a forced
-Python-tool choice.
+Python-tool choice, so the model decides when to call the Python tool.
 
 Anthropic models do not support top-level ``presence_penalty`` or ``seed``;
 RPent rejects them before sending a request. Sampling values must be finite
