@@ -49,7 +49,7 @@
           ]
         },
         "yaw_step_clip": {
-          "description": "Per-step yaw clip, rad (default 0.10)",
+          "description": "Yaw error limit before 5x gain, in radians (default 0.10).",
           "type": "number"
         },
         "yaw_tol": {
@@ -118,11 +118,11 @@
           "type": "number"
         },
         "pitch_step": {
-          "description": "Pitch cap in radians (default 0.08).",
+          "description": "Pitch error limit before 5x gain, in radians (default 0.08).",
           "type": "number"
         },
         "yaw_step": {
-          "description": "Yaw cap in radians (default 0.08).",
+          "description": "Yaw error limit before 5x gain, in radians (default 0.08).",
           "type": "number"
         },
         "tol": {
@@ -142,7 +142,7 @@
           "type": "integer"
         },
         "quaternion_xyzw": {
-          "description": "Full orientation as a finite unit quaternion, with\nnorm within 0.01 of one; mutually exclusive with pitch/yaw.\nRotation increments use the smaller of pitch_step and yaw_step.",
+          "description": "Full orientation as a finite unit quaternion, with\nnorm within 0.01 of one; mutually exclusive with pitch/yaw.\nThe smaller of pitch_step and yaw_step limits the rotation\nerror magnitude before gain.",
           "items": {
             "type": "number"
           },
@@ -182,7 +182,7 @@
           ]
         },
         "rotation_vector_world": {
-          "description": "World-axis rotation vector in radians;\nR_goal = Exp(vector) @ R_start. Mutually exclusive with pitch/yaw.",
+          "description": "World-axis rotation vector in radians;\nR_goal = Exp(vector) @ R_start. Mutually exclusive with pitch/yaw.\nThe smaller of pitch_step and yaw_step limits the rotation\nerror magnitude before gain.",
           "items": {
             "type": "number"
           },
@@ -208,14 +208,14 @@
           ]
         },
         "pitch_step": {
-          "description": "Rotation-only pitch cap, radians (default 0.08).",
+          "description": "Pitch error limit before 5x gain, in radians (default 0.08).",
           "type": [
             "number",
             "null"
           ]
         },
         "yaw_step": {
-          "description": "Rotation-only yaw cap, radians (default 0.08).",
+          "description": "Yaw error limit before 5x gain, in radians (default 0.08).",
           "type": [
             "number",
             "null"

@@ -33,6 +33,7 @@ from rpent.dashboard.state import DashboardState
 from rpent.memory import MemoryManager
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, iter_tools
+from tests.unit_tests.robots.libero.test_motion_contracts import PoseMotionEnv
 
 
 def test_manual_recipe_replays_through_flash_without_provenance_arguments(
@@ -108,17 +109,10 @@ def test_manual_recipe_replays_through_flash_without_provenance_arguments(
         replay.close()
 
 
-class MotionEnv:
-    """Native OSC (0.5 rad/action) and camera boundary for real primitives."""
+class MotionEnv(PoseMotionEnv):
+    """Pose tracking with the camera and gripper observations Flash needs."""
 
     return_all_frames = False
-
-    def __init__(self):
-        self.xyz = np.zeros(3)
-        self.rotation = Rotation.from_euler("x", np.pi)
-        self.terminated = self.truncated = False
-        self.actions = []
-        self.last_obs = self.observation()
 
     def observation(self):
         return {
@@ -128,20 +122,12 @@ class MotionEnv:
 
     def raw_obs(self):
         return {
-            "robot0_eef_pos": self.xyz.copy(),
-            "robot0_eef_quat": self.rotation.as_quat(),
+            **super().raw_obs(),
             "robot0_gripper_qpos": np.array([0.02, -0.02]),
         }
 
     def get_task_language(self):
         return "pick up the bowl"
-
-    def step(self, action):
-        self.actions.append(action.copy())
-        self.xyz += action[:3] * 0.05
-        self.rotation = Rotation.from_rotvec(action[3:6] * 0.5) * self.rotation
-        self.last_obs = self.observation()
-        return self.last_obs, 0, False, False, {}
 
     def chunk_step(self, actions, *, return_all_frames=False):
         observations = [self.step(action)[0] for action in actions]

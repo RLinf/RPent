@@ -47,6 +47,11 @@ if TYPE_CHECKING:
 
 logger = get_logger("libero_tools")
 
+# With OSC's 0.5 rad/action scale, dividing by 0.10 gives movement tools
+# 5x gain before saturation. At unit gain, large turns can exceed the
+# planner's step budget.
+_MOVE_ROTATION_DIVISOR = 0.10
+
 
 def _normalize_xyz(xyz):
     """Coerce an LLM-supplied xyz into a length-3 list[float]."""
@@ -389,7 +394,7 @@ class LiberoPrimitives:
             max_steps: Step budget (default 80)
             action_scale: OSC action scale (default 0.05)
             target_yaw: Optional world-frame yaw target in radians
-            yaw_step_clip: Per-step yaw clip, rad (default 0.10)
+            yaw_step_clip: Yaw error limit before 5x gain, in radians (default 0.10).
             yaw_tol: Positive finite yaw tolerance, rad (default 0.02)
             coarse_step_clip: Optional larger translation cap beyond 4.5 cm;
                 interpolates to step_clip at 1.5 cm. Omit for a fixed cap.
@@ -423,7 +428,7 @@ class LiberoPrimitives:
             action[:3] = np.clip(delta / action_scale, -1.0, 1.0)
             if yaw_error is not None:
                 dyaw = np.clip(yaw_error, -yaw_step_clip, yaw_step_clip)
-                action[5] = np.clip(dyaw / 0.10, -1.0, 1.0)
+                action[5] = np.clip(dyaw / _MOVE_ROTATION_DIVISOR, -1.0, 1.0)
             action[6] = grip
             self._step_env(action)
 
@@ -702,15 +707,16 @@ class LiberoPrimitives:
             target_yaw: Absolute world-Z yaw in radians.
             gripper: -1 opens, +1 closes, 0 or "hold" preserves preload (default -1).
             step_clip: Per-axis translation cap in meters (default 0.02).
-            pitch_step: Pitch cap in radians (default 0.08).
-            yaw_step: Yaw cap in radians (default 0.08).
+            pitch_step: Pitch error limit before 5x gain, in radians (default 0.08).
+            yaw_step: Yaw error limit before 5x gain, in radians (default 0.08).
             tol: Position tolerance in meters (default 0.012).
             ori_tol: Orientation tolerance in radians (default 0.05).
             action_scale: OSC translation scale (default 0.05).
             max_steps: Non-negative action budget (default 150).
             quaternion_xyzw: Full orientation as a finite unit quaternion, with
                 norm within 0.01 of one; mutually exclusive with pitch/yaw.
-                Rotation increments use the smaller of pitch_step and yaw_step.
+                The smaller of pitch_step and yaw_step limits the rotation
+                error magnitude before gain.
             coarse_step_clip: Optional larger translation cap beyond 4.5 cm;
                 interpolates to step_clip at 1.5 cm. Omit for a fixed cap.
         """
@@ -799,17 +805,15 @@ class LiberoPrimitives:
                 increment = rotation_error
                 if angle > rotation_step:
                     increment = rotation_error * (rotation_step / angle)
-                action[3:6] = np.clip(increment / 0.5, -1.0, 1.0)
             else:
-                # With OSC's 0.5 rad/action scale, dividing by 0.10 gives
-                # 5x gain before saturation. At unit gain, large turns can
-                # exceed the planner's step budget.
-                action[3] = np.clip(
-                    np.clip(pitch_error, -pitch_step, pitch_step) / 0.10, -1.0, 1.0
+                increment = np.array(
+                    [
+                        np.clip(pitch_error, -pitch_step, pitch_step),
+                        0.0,
+                        np.clip(yaw_error, -yaw_step, yaw_step),
+                    ]
                 )
-                action[5] = np.clip(
-                    np.clip(yaw_error, -yaw_step, yaw_step) / 0.10, -1.0, 1.0
-                )
+            action[3:6] = np.clip(increment / _MOVE_ROTATION_DIVISOR, -1.0, 1.0)
             action[6] = grip
             self._step_env(action)
             steps_used += 1
@@ -868,10 +872,12 @@ class LiberoPrimitives:
                 Defaults to zero for rotation; pure translation must be nonzero.
             rotation_vector_world: World-axis rotation vector in radians;
                 R_goal = Exp(vector) @ R_start. Mutually exclusive with pitch/yaw.
+                The smaller of pitch_step and yaw_step limits the rotation
+                error magnitude before gain.
             delta_pitch: Increment in native wrist pitch, radians.
             delta_yaw: Increment in world-Z yaw, radians.
-            pitch_step: Rotation-only pitch cap, radians (default 0.08).
-            yaw_step: Rotation-only yaw cap, radians (default 0.08).
+            pitch_step: Pitch error limit before 5x gain, in radians (default 0.08).
+            yaw_step: Yaw error limit before 5x gain, in radians (default 0.08).
             ori_tol: Rotation-only orientation tolerance, radians (default 0.05).
             gripper: -1 opens, +1 closes, 0 or "hold" preserves preload (default "hold").
             max_steps: Action budget from 1 to 1000 (default 120).

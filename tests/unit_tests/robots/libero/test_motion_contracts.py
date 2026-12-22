@@ -234,7 +234,11 @@ def test_yaw_projection_above_threshold_is_accepted():
 
 
 class PoseMotionEnv(MotionEnv):
-    """Native OSC boundary with 0.5 rad per unit world-axis rotation action."""
+    """Track a fraction of each OSC rotation target per control interval."""
+
+    # Step response from rest for a critically damped Panda axis at 20 Hz.
+    _omega_dt = np.sqrt(150.0) / 20.0
+    rotation_response = 1 - (1 + _omega_dt) * np.exp(-_omega_dt)
 
     def __init__(self, rotation=None, **kwargs):
         self.rotation = (
@@ -249,7 +253,9 @@ class PoseMotionEnv(MotionEnv):
         }
 
     def step(self, action):
-        self.rotation = Rotation.from_rotvec(action[3:6] * 0.5) * self.rotation
+        target = action[3:6] * 0.5
+        delta = Rotation.from_rotvec(target * self.rotation_response)
+        self.rotation = delta * self.rotation
         return super().step(action)
 
 
@@ -323,12 +329,14 @@ def test_full_quaternion_pose_moves_all_axes_and_accepts_both_signs(sign):
     assert (goal * env.rotation.inv()).magnitude() < 0.001
     assert np.linalg.norm(env.xyz - [0.04, -0.02, 0.01]) < 0.003
     assert result["orientation_error_rad"] < 0.001
-    assert all(np.linalg.norm(action[3:6] * 0.5) <= 0.040001 for action in env.actions)
+    commands = np.linalg.norm(np.asarray(env.actions)[:, 3:6], axis=1)
+    assert commands[0] == pytest.approx(0.04 / 0.10)
+    assert commands.max() == pytest.approx(commands[0])
     assert result["steps_used"] == len(env.actions)
 
 
 @pytest.mark.parametrize("method", ["move_pose", "move_delta"])
-def test_quaternion_motion_respects_native_scale_with_default_limits(method):
+def test_quaternion_motion_applies_gain_after_clipping(method):
     env = PoseMotionEnv()
     vector = [0, 0.2, 0]
     goal = Rotation.from_rotvec(vector) * env.rotation
@@ -339,9 +347,20 @@ def test_quaternion_motion_respects_native_scale_with_default_limits(method):
     )
     result = getattr(primitives(env), method)(**arguments).data
     assert result["reached"]
-    assert result["steps_used"] == len(env.actions) == 2
+    assert result["steps_used"] == len(env.actions) == 3
     assert (goal * env.rotation.inv()).magnitude() < 0.05
-    assert all(np.linalg.norm(action[3:6] * 0.5) <= 0.080001 for action in env.actions)
+    np.testing.assert_allclose(np.asarray(env.actions)[:, 4], 0.08 / 0.10)
+
+
+def test_instant_osc_tracking_reports_overshoot_at_budget():
+    env = PoseMotionEnv()
+    env.rotation_response = 1.0
+    result = primitives(env).move_delta(rotation_vector_world=[0, 0.2, 0]).data
+    assert not result["reached"]
+    assert result["move_status"] == "not_reached"
+    assert result["steps_used"] == len(env.actions) == result["max_steps"]
+    assert result["orientation_error_rad"] == pytest.approx(0.2)
+    np.testing.assert_allclose(np.asarray(env.actions[:2])[:, 4] * 0.5, [0.4, -0.4])
 
 
 def test_rotation_only_pose_holds_execution_start_position():
@@ -395,20 +414,27 @@ def test_relative_native_angles_preserve_absolute_pose_commands(
 ):
     initial = Rotation.from_euler(rotation_axis, 0.2) * Rotation.from_euler("x", np.pi)
     env, reference = PoseMotionEnv(initial), PoseMotionEnv(initial)
-    options = {"max_steps": 1, "ori_tol": 0.001}
+    options = {"ori_tol": 0.001}
     result = primitives(env).move_delta(**{axis: 0.3}, **options).data
     expected = (
         primitives(reference)
         .move_pose([0, 0, 0], **{target: 0.5}, gripper="hold", **options)
         .data
     )
+    vector_env = PoseMotionEnv(initial)
+    vector = Rotation.from_euler(rotation_axis, 0.3).as_rotvec().tolist()
+    relative = (
+        primitives(vector_env).move_delta(rotation_vector_world=vector, **options).data
+    )
+    assert result["reached"] and expected["reached"] and relative["reached"]
     assert result[target] == pytest.approx(0.5)
     other = "target_yaw" if target == "target_pitch" else "target_pitch"
     assert other not in result
     np.testing.assert_allclose(env.actions, reference.actions)
+    np.testing.assert_allclose(env.actions, vector_env.actions, atol=1e-7)
     assert env.actions[0][action_axis] == pytest.approx(0.8)
     assert result["move_status"] == expected["move_status"]
-    assert result["steps_used"] == expected["steps_used"] == 1
+    assert result["steps_used"] == expected["steps_used"] == len(env.actions)
 
 
 @pytest.mark.parametrize("terminal", ["terminated", "truncated"])
