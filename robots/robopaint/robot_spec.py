@@ -125,8 +125,13 @@ def _validate_args(args: argparse.Namespace) -> None:
             f"RoboPaint only supports --code-api lento, got {args.code_api!r}"
         )
     planner = getattr(args, "planner", None)
-    # The simulator CI walks the tools with --planner api --policy-mode tools.
-    ci_tools = (planner, getattr(args, "policy_mode", "tools")) == ("api", "tools")
+    # The simulator CI walks tools with --planner api --policy-mode tools
+    # and --pointing-mode none.
+    ci_tools = (
+        planner,
+        getattr(args, "policy_mode", "tools"),
+        args.pointing_mode,
+    ) == ("api", "tools", "none")
     if planner != "stateless" and not ci_tools:
         raise ValueError(
             f"RoboPaint only supports --planner stateless, got {planner!r}"
