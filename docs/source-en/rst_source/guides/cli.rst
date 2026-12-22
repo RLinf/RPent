@@ -56,7 +56,7 @@ environment commands) **after** the subcommand:
      - Notes
    * - ``install``
      - Supported (target env)
-     - Creates or updates ``DIR`` (defaults to ``.rpent/venvs/<components>``). Accepts ``--root DIR``.
+     - Creates or updates ``DIR`` (defaults to ``.rpent/venvs/<sorted unique components joined by +>``). Accepts ``--root DIR``.
    * - ``doctor``
      - Supported (target env)
      - Diagnoses ``DIR`` against its manifests. Accepts ``--root DIR``.
@@ -307,7 +307,7 @@ installer:
    * - Variable
      - Purpose
    * - ``RPENT_REPO_ROOT``
-     - Default RPent checkout root for environment commands (overridden by ``--root``).
+     - Fallback RPent checkout root used during launcher checkout discovery across commands (precedence: ``--root > cwd > RPENT_REPO_ROOT``). Outside a checkout, the launcher delegates only runtime commands (``run``, ``check-llm``, ``memory``, ``flywheel``) via ``--venv`` or ``VIRTUAL_ENV``.
    * - ``GITHUB_PREFIX``
      - Custom GitHub clone proxy URL used with ``--use-mirror`` (defaults to ``https://gh-proxy.com/``).
    * - ``UV_DEFAULT_INDEX``

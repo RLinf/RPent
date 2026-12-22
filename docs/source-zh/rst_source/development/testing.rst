@@ -104,7 +104,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
       rpent list
       rpent check --all
 
-   ``check`` 不下载依赖，仅根据清单计算组件依赖集合，检查 Python 版本范围、固定版本冲突及互斥规则。同时指定多个组件名可检查它们能否共用同一环境。
+   ``check`` 不下载依赖，仅根据清单计算组件依赖集合，检查 Python 版本范围、固定版本冲突及互斥规则。可重复传入选择器参数（例如 ``rpent check --robot libero --sim libero``）检查它们能否共用同一环境（``--all`` 不可与选择器混用）。
 
    添加 ``--resolve`` 会调用 ``uv pip compile`` 验证 Linux ``x86_64`` 依赖能否正常解析，并在检查后清理临时文件。目标平台默认为 ``manylinux_2_31``；若包含 ``sim-robodojo`` 等需要更高 glibc 版本的组件，则自动升至 ``manylinux_2_35``。检查包含 ``nvidia-curobo`` 的环境时，需在已设置 ``CUDA_HOME`` 的 Linux 主机上运行。
 

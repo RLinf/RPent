@@ -1080,7 +1080,7 @@ def test_cli_orthogonal_flags_use_mirror_and_external_runtime_note(
 def test_force_install_invalid_mirror_env_preserves_existing_venv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """F22 regression: invalid mirror env must fail before renaming existing venv."""
+    """Invalid mirror env must fail before renaming an existing venv."""
     from rpent.install.errors import InstallConfigError
 
     repo = _write_repo(tmp_path / "repo")
@@ -1124,7 +1124,7 @@ def test_force_install_invalid_mirror_env_preserves_existing_venv(
 def test_pure_python_bootstrap_mirrors_and_cwd_strip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from rpent.install import bootstrap
+    from rpent.cli import bootstrap
 
     repo = _write_repo(tmp_path / "repo")
 
@@ -1244,3 +1244,70 @@ def test_generated_install_commands_parse_cleanly(
     check_cmds = re.findall(r"`(rpent install [^`]+)`", checks[0].message)
     assert len(check_cmds) == 1
     assert_parses(check_cmds[0])
+
+
+def test_format_install_command_quotes_spaces_and_current_venv_expands_tilde(
+    tmp_path: Path, monkeypatch
+):
+    import shlex
+
+    from rpent.install.manifest import format_install_command
+
+    venv_with_space = tmp_path / "my venv"
+    cmd = format_install_command(["robot-libero"], venv=venv_with_space)
+    tokens = shlex.split(cmd)
+    assert tokens == [
+        "rpent",
+        "install",
+        "--robot",
+        "libero",
+        "--venv",
+        str(venv_with_space),
+    ]
+
+    fake_home = tmp_path / "home"
+    fake_venv = fake_home / "v"
+    fake_venv.mkdir(parents=True)
+    (fake_venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("RPENT_INSTALL_BOOTSTRAP", raising=False)
+    monkeypatch.setenv("VIRTUAL_ENV", "~/v")
+    assert installer.current_venv() == fake_venv
+
+
+def test_bootstrap_py313_upper_bound_and_uv_offline_propagation(
+    tmp_path: Path, monkeypatch
+):
+    from rpent.cli import bootstrap
+
+    monkeypatch.setattr(bootstrap.sys, "version_info", (3, 13, 0, "final", 0))
+    assert bootstrap.can_run_in_process() is False
+
+    captured: dict[str, object] = {}
+
+    def fake_exec(cmd, env=None):
+        captured["cmd"] = list(cmd)
+        captured["env"] = dict(env or {})
+        return 0
+
+    monkeypatch.setattr(bootstrap, "can_run_in_process", lambda: False)
+    monkeypatch.setattr(bootstrap, "_find_uv", lambda: "uv")
+    monkeypatch.setattr(bootstrap, "exec_process", fake_exec)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    rc = bootstrap.run_install_command(["list"])
+    assert rc == 0
+    assert "--offline" in captured["cmd"]
+
+
+def test_check_installation_quotes_venv_with_spaces(tmp_path: Path):
+    import re
+    import shlex
+
+    venv_with_space = tmp_path / "my venv"
+    venv_with_space.mkdir()
+    checks = installer.check_installation(venv_with_space)
+    assert checks[0].status == installer.FAIL
+    match = re.search(r"`(rpent install [^`]+)`", checks[0].message)
+    assert match is not None
+    tokens = shlex.split(match.group(1))
+    assert tokens[-2:] == ["--venv", str(venv_with_space.resolve())]

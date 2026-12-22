@@ -163,11 +163,11 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
-uv tool install ./cli      # offline zero-dependency launcher (only reinstall if cli/ changes)
+uv tool install --offline ./cli      # offline zero-dependency launcher (only reinstall if cli/ changes)
 rpent install --robot libero --venv .venv-libero && source .venv-libero/bin/activate
 ```
 
-> 💡 Need China mirrors? Add `--use-mirror` to `rpent install`. Prefer zero-install? Run `uvx --from ./cli rpent ...`. If `nvidia-smi` shows CUDA < 13, pass `--torch-backend cu126` (or the matching CUDA build) to `rpent install`.
+> 💡 Need China mirrors? Add `--use-mirror` to `rpent install`. Prefer zero-install? Run `uvx --offline --from ./cli rpent ...`. If `nvidia-smi` shows CUDA < 13, pass `--torch-backend cu126` (or the matching CUDA build) to `rpent install`.
 
 Other simulators and real-robot stacks install into dedicated environments the same way; see the [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html) for all component targets and diagnostics.
 

@@ -14,8 +14,6 @@
 
 """Errors raised by the component and environment tooling."""
 
-from __future__ import annotations
-
 
 class InstallError(RuntimeError):
     """A command could not complete; the message names the action to take."""

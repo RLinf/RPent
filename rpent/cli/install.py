@@ -112,7 +112,7 @@ def _collect_targets(args: argparse.Namespace) -> list[str]:
         ("tools", "tool"),
         ("infras", "infra"),
     ):
-        for raw in getattr(args, attr, ()):
+        for raw in getattr(args, attr):
             collected.append(_normalize_target(kind, raw))
     return list(dict.fromkeys(collected))
 

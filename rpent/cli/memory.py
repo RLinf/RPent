@@ -56,7 +56,7 @@ def _parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = _parser()
     args = parser.parse_args()
-    if getattr(args, "venv", None):
+    if args.venv is not None:
         parser.error(
             "--venv is handled by the unified `rpent` CLI; run `rpent memory --venv <dir> ...`"
         )

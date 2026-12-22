@@ -50,7 +50,7 @@
      - 说明
    * - ``install``
      - 支持（目标环境）
-     - 创建或更新 ``DIR``\ （默认为 ``.rpent/venvs/<组件名>``），同时支持 ``--root DIR``。
+     - 创建或更新 ``DIR``\ （默认为 ``.rpent/venvs/<排序去重后的组件名以 + 连接>``），同时支持 ``--root DIR``。
    * - ``doctor``
      - 支持（目标环境）
      - 根据清单检查 ``DIR``，同时支持 ``--root DIR``。
@@ -261,7 +261,7 @@ CLI 与安装器环境变量
    * - 环境变量
      - 用途
    * - ``RPENT_REPO_ROOT``
-     - 环境子命令的默认 RPent 源码根目录（可被 ``--root`` 覆盖）。
+     - 启动器在所有命令查找源码目录时使用的回退根目录（优先级：``--root > cwd > RPENT_REPO_ROOT``）。在源码目录外，启动器仅对运行子命令（``run``、``check-llm``、``memory``、``flywheel``）通过 ``--venv`` 或 ``VIRTUAL_ENV`` 委派执行。
    * - ``GITHUB_PREFIX``
      - 配合 ``--use-mirror`` 使用的自定义 GitHub 克隆代理地址（默认为 ``https://gh-proxy.com/``）。
    * - ``UV_DEFAULT_INDEX``

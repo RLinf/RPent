@@ -80,7 +80,16 @@ def test_apply_mirror_env_respects_overrides_and_existing_git_config() -> None:
     assert reapplied["GIT_CONFIG_COUNT"] == "2"
 
 
-@pytest.mark.parametrize("bad_prefix", ["   ", "///", "gh-proxy.com"])
+@pytest.mark.parametrize(
+    "bad_prefix",
+    [
+        "   ",
+        "///",
+        "gh-proxy.com",
+        "https://gh proxy.com/",
+        "https://gh-proxy.com/\nfoo",
+    ],
+)
 def test_mirror_validation_rejects_bad_prefix_and_git_count(bad_prefix: str) -> None:
     with pytest.raises(InstallConfigError, match="GITHUB_PREFIX"):
         normalize_github_prefix(bad_prefix)

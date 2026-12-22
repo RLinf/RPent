@@ -32,6 +32,7 @@ else:
 _INSTALL_GLOBAL_PREFIXES = ("rpent/install/", "cli/")
 _INSTALL_GLOBAL_FILES = frozenset(
     {
+        "rpent/cli/bootstrap.py",
         "rpent/cli/checkout.py",
         "rpent/cli/entry.py",
         "rpent/cli/install.py",

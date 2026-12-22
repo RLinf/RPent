@@ -18,18 +18,22 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shlex
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from rpent.install.errors import InstallConfigError
-from rpent.utils.config import get_repo_root
 
-try:  # Python 3.11+
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10
-    import tomli as tomllib
+
+def _load_tomllib():
+    try:  # Python 3.11+
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover - Python 3.10
+        import tomli as tomllib
+    return tomllib
+
 
 SCHEMA = 2
 KINDS = ("robot", "sim", "model", "tool", "infra")
@@ -130,7 +134,7 @@ def format_selector(target: str) -> str:
                 raise ValueError(
                     f"component target {target!r} is missing its name after {kind_prefix!r}"
                 )
-            return f"--{kind} {bare}"
+            return f"--{kind} {shlex.quote(bare)}"
     known = ", ".join(prefix(kind) for kind in KINDS)
     raise ValueError(
         f"unknown component prefix in {target!r}; expected one of: {known}"
@@ -146,13 +150,14 @@ def format_install_command(
     """Return a copy-pasteable ``rpent install`` command for ``targets``."""
     parts = ["rpent", "install", *(format_selector(target) for target in targets)]
     if venv is not None:
-        parts.extend(["--venv", str(venv)])
+        parts.extend(["--venv", shlex.quote(str(venv))])
     if force:
         parts.append("--force")
     return " ".join(parts)
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
+    tomllib = _load_tomllib()
     try:
         with path.open("rb") as file:
             return tomllib.load(file)
@@ -364,7 +369,11 @@ def _check_references(components: dict[str, Component]) -> None:
 
 def discover_components(root: Path | None = None) -> dict[str, Component]:
     """Load and validate every component manifest under ``root``."""
-    repo_root = (root or get_repo_root()).resolve()
+    if root is None:
+        from rpent.utils.config import get_repo_root
+
+        root = get_repo_root()
+    repo_root = root.resolve()
     components: dict[str, Component] = {}
     for manifest, kind in _component_manifests(repo_root):
         component = load_component(manifest, kind)
@@ -380,5 +389,9 @@ def discover_components(root: Path | None = None) -> dict[str, Component]:
 
 def discover(root: Path | None = None) -> Catalog:
     """Return every component available in one checkout."""
-    repo_root = (root or get_repo_root()).resolve()
+    if root is None:
+        from rpent.utils.config import get_repo_root
+
+        root = get_repo_root()
+    repo_root = root.resolve()
     return Catalog(root=repo_root, components=discover_components(repo_root))

@@ -1,19 +1,27 @@
 # rpent-cli
 
-Zero-dependency global CLI launcher for [RPent](https://github.com/RLinf/RPent).
+Lightweight, zero-dependency launcher for the unified `rpent` CLI. It locates
+the active RPent repository checkout (`--root > cwd > RPENT_REPO_ROOT`) and
+delegates to `rpent.cli.entry` before any robot virtual environment exists.
 
-Built with an in-tree stdlib-only PEP 517/660 backend (`requires = []`), so
-installation works completely offline without downloading build dependencies.
+## Install
 
-Install once outside your robot virtual environments so `rpent` is available
-before any `.venv-*` exists and stays in sync with your current checkout:
+Requires a local Python `>=3.10` interpreter when run with `--offline`:
 
 ```bash
 uv tool install --offline ./cli      # or: pip install --no-build-isolation ./cli
 ```
 
-Then run RPent commands inside a checkout (or with `RPENT_REPO_ROOT` /
-`--root <dir>`). Prefer placing `--root` and `--venv` after `<command>`:
+## Usage
+
+Place all command options (including `--root` and `--venv`) after `<command>`:
+
+- **Environment commands** (`install`, `list`, `check`, `doctor`) run inside a
+  checkout (or pass `--root <dir>` / set `RPENT_REPO_ROOT`). `--venv` applies
+  only to `install` and `doctor`.
+- **Runtime commands** (`run`, `check-llm`, `memory`, `flywheel`) accept
+  `--venv <dir>` (not `--root`). Outside a checkout, the launcher delegates
+  only runtime commands to `--venv <dir>` or the active `VIRTUAL_ENV`.
 
 ```bash
 rpent install --robot libero --venv .venv-libero
@@ -22,6 +30,3 @@ rpent doctor --venv .venv-libero
 rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
 rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
 ```
-
-Legacy forms (`rpent --venv .venv-libero ...`, `rpent --robot ...`) remain
-supported.

@@ -39,7 +39,7 @@ planner、robot 或 tool 集成，都能帮助项目持续发展。
 
 ```bash
 # 离线安装一次零依赖 CLI 启动器，然后创建并启用开发环境。
-uv tool install ./cli
+uv tool install --offline ./cli
 rpent install --infra dev --venv .venv-dev
 source .venv-dev/bin/activate
 

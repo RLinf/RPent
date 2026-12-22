@@ -22,6 +22,7 @@ Create the LIBERO-PRO environment and activate it:
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
+   uv tool install --offline ./cli
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 

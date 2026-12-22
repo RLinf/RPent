@@ -35,11 +35,6 @@ from rpent.install.manifest import (
 if TYPE_CHECKING:
     from packaging.specifiers import SpecifierSet
 
-try:  # Python 3.11+
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10
-    import tomli as tomllib
-
 #: Python minors RPent supports, newest first; mirrors ``requires-python``.
 SUPPORTED_PYTHONS = ("3.12", "3.11", "3.10")
 PLATFORM_TAG = "x86_64-manylinux_{baseline}"
@@ -78,6 +73,11 @@ class Resolution:
 
 
 def _read_pyproject(root: Path) -> dict[str, Any]:
+    try:  # Python 3.11+
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover - Python 3.10
+        import tomli as tomllib
+
     path = root / "pyproject.toml"
     try:
         with path.open("rb") as file:

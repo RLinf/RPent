@@ -18,10 +18,10 @@
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent rpent && cd rpent
-   uv tool install ./cli
+   uv tool install --offline ./cli
    rpent install --robot libero --venv .venv-libero && source .venv-libero/bin/activate
 
-``uv tool install ./cli`` **无需联网**\ （使用仓内 PEP 517 构建后端），直接委托当前源码检出的 CLI 逻辑，仅在 ``cli/`` 本身变更时才需要重新安装。若不想将 ``rpent`` 安装到 ``PATH``，可直接免安装调用 ``uvx --from ./cli rpent ...``。运行任务时也可免手动激活，直接传入 ``rpent run --venv .venv-libero --robot libero ...``。
+``uv tool install --offline ./cli`` 使用仓内 PEP 517 构建后端和本机 Python ``>=3.10`` **无需联网**\ 安装启动器本身。若本机尚无 Python ``>=3.10``，请先执行 ``uv python install 3.12``\ （国内网络请先设置 ``UV_PYTHON_INSTALL_MIRROR``，因为 ``--use-mirror`` 仅在启动器安装后的 ``rpent install`` / ``check --resolve`` 阶段生效）。若当前 Python 缺少安装器依赖（``packaging``，或 Python 3.10 下的 ``tomli``），``rpent`` 会自动通过 ``uv run`` 引导安装器（设置 ``UV_OFFLINE=1`` 可让内层 ``uv run`` 仅使用本地缓存）。仅在 ``cli/`` 本身变更时才需要重新安装。若不想将 ``rpent`` 安装到 ``PATH``，可直接免安装调用 ``uvx --offline --from ./cli rpent ...``。运行任务时也可免手动激活，直接传入 ``rpent run --venv .venv-libero --robot libero ...``。
 
 常用安装选项：
 
@@ -113,7 +113,7 @@
         - ``rpent install --infra unit_cpu --venv .venv-unit-cpu``
         - 3.12 · 额外包含 CPU Torch
 
-   在 ``rpent list`` 中标注 ``[external runtime]``\ （``component.toml`` 中 ``external_runtime = true``）的模型组件只安装 RPent RPC 适配层，模型服务和权重需部署在独立环境中，再通过 ``--am-endpoint`` 传入服务地址（见 :doc:`../guides/advanced_deployment`）。
+   在 ``rpent list`` 中标注 ``[external runtime]``\ （``component.toml`` 中 ``external_runtime = true``）的模型组件只安装 RPent RPC 适配层，模型服务和权重需部署在独立环境中，再通过 ``--am-endpoint`` 传入服务地址（见 :doc:`../guides/advanced_deployment`）。``rpent list`` 会按类别显示组件标准 ID、选择器提示（例如 ``(--robot libero)``）、依赖项以及 ``[external runtime]`` 图例说明。
 
 环境检查
 --------
@@ -190,9 +190,9 @@
 
 .. dropdown:: 环境复用、额外安装包与 Wheel 范围
 
-   - **默认路径**：省略 ``--venv`` 时，环境创建在源码目录的 ``.rpent/venvs/<组件名以 + 连接>`` 下。
+   - **默认路径**：省略 ``--venv`` 时，环境创建在源码目录的 ``.rpent/venvs/<排序去重后的组件名以 + 连接>`` 下。
    - **复用与额外安装包**：对相同组件集合重复执行 ``install`` 会在原环境中原地更新依赖，并保留用户额外安装的包（如 ``modelscope``、``pre-commit`` 或可编辑安装的 RLinf）。需要彻底重建时传入 ``--force``；若重建失败，原有环境会被恢复。
-   - **外部管理的虚拟环境**：``rpent install`` 不会覆盖非空普通目录；对非本工具创建的已有虚拟环境，未传 ``--force`` 时也会拒绝写入。若环境由外部工具维护，只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）请执行 ``uv pip install -e .``；还需运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）请执行 ``uv pip install -e ".[planner]"``。
+   - **外部管理的虚拟环境**：``rpent install`` 不会覆盖非空普通目录；若已有虚拟环境中除 Python 基线包（``pip``、``setuptools``、``wheel``）外还装有其他包，未传 ``--force`` 时会拒绝写入。若环境由外部工具维护，只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）请执行 ``uv pip install -e .``；还需运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）请执行 ``uv pip install -e ".[planner]"``。
    - **PyPI wheel 与源码目录**：``pip install rpent`` 只包含核心运行时（``rpent[planner]`` 额外包含规划器适配器与 Dashboard），不含机器人集成与仿真/模型组件。运行机器人请在源码目录中通过 ``rpent install`` 创建环境。
 
 开发者用于校验组件清单的命令（``list``、``check --all``、``--resolve``）见 :doc:`../development/testing`。

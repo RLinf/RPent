@@ -15,7 +15,7 @@
 """Zero-dependency in-tree PEP 517 / PEP 660 build backend for ``rpent-cli``.
 
 Uses only the Python standard library (including a quote-aware fallback reader
-for Python 3.9/3.10 where ``tomllib`` is not yet in stdlib) so
+for Python 3.10 where ``tomllib`` is not yet in stdlib) so
 ``uv tool install --offline ./cli`` and ``uv build --offline cli`` succeed
 without fetching ``setuptools`` or any other build requirement.
 """
@@ -25,7 +25,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
-import os
 import re
 import tarfile
 import zipfile
@@ -148,9 +147,79 @@ def _parse_string_array(raw: str) -> list[str]:
     return items
 
 
+def _has_unquoted_close_bracket(text: str) -> bool:
+    """Return whether ``text`` contains a ``]`` outside quoted string literals."""
+    in_quote: str | None = None
+    escaped = False
+    for ch in text:
+        if in_quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and in_quote == '"':
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+        elif ch == "]":
+            return True
+    return False
+
+
+def _extract_inline_license_text(value: str) -> str | None:
+    """Extract ``text = "..."`` from a TOML inline table with escape awareness."""
+    match = re.search(r"\btext\s*=\s*", value)
+    if not match:
+        return None
+    rest = value[match.end() :].lstrip()
+    if not rest or rest[0] not in ('"', "'"):
+        return None
+    quote = rest[0]
+    escaped = False
+    for idx in range(1, len(rest)):
+        ch = rest[idx]
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and quote == '"':
+            escaped = True
+            continue
+        if ch == quote:
+            return _unquote_toml_string(rest[: idx + 1])
+    return None
+
+
+def _extract_author_names(value: str) -> list[str]:
+    """Extract ``name = "..."`` values from a TOML authors array string."""
+    names: list[str] = []
+    for match in re.finditer(r"\bname\s*=\s*", value):
+        rest = value[match.end() :].lstrip()
+        if not rest or rest[0] not in ('"', "'"):
+            continue
+        quote = rest[0]
+        escaped = False
+        for idx in range(1, len(rest)):
+            ch = rest[idx]
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\" and quote == '"':
+                escaped = True
+                continue
+            if ch == quote:
+                parsed = _unquote_toml_string(rest[: idx + 1])
+                if parsed:
+                    names.append(parsed)
+                break
+    return names
+
+
 def _parse_pyproject_fallback(text: str) -> dict[str, Any]:
     """Minimal quote-aware TOML reader for ``cli/pyproject.toml`` on Python <3.11."""
     meta: dict[str, Any] = {
+        "authors": [],
+        "keywords": [],
         "classifiers": [],
         "scripts": {},
         "urls": {},
@@ -165,11 +234,12 @@ def _parse_pyproject_fallback(text: str) -> dict[str, Any]:
             continue
         if pending_array_key is not None:
             pending_array_buf.append(line)
-            if "]" in line:
-                if pending_array_key == "classifiers":
-                    meta["classifiers"] = _parse_string_array(
-                        " ".join(pending_array_buf)
-                    )
+            if _has_unquoted_close_bracket(line):
+                joined = " ".join(pending_array_buf)
+                if pending_array_key in {"classifiers", "keywords"}:
+                    meta[pending_array_key] = _parse_string_array(joined)
+                elif pending_array_key == "authors":
+                    meta["authors"] = _extract_author_names(joined)
                 pending_array_key = None
                 pending_array_buf = []
             continue
@@ -190,16 +260,17 @@ def _parse_pyproject_fallback(text: str) -> dict[str, Any]:
                 if parsed is not None:
                     meta["license"] = parsed
                 else:
-                    match = re.search(r"""text\s*=\s*("[^"]*"|'[^']*')""", val)
-                    if match:
-                        lic = _unquote_toml_string(match.group(1))
-                        if lic is not None:
-                            meta["license"] = lic
-            elif key == "classifiers":
-                if val.startswith("[") and val.endswith("]"):
-                    meta["classifiers"] = _parse_string_array(val)
+                    lic = _extract_inline_license_text(val)
+                    if lic is not None:
+                        meta["license"] = lic
+            elif key in {"classifiers", "keywords", "authors"}:
+                if val.startswith("[") and _has_unquoted_close_bracket(val):
+                    if key == "authors":
+                        meta["authors"] = _extract_author_names(val)
+                    else:
+                        meta[key] = _parse_string_array(val)
                 elif val.startswith("["):
-                    pending_array_key = "classifiers"
+                    pending_array_key = key
                     pending_array_buf = [val]
         elif section == "project.scripts":
             parsed = _unquote_toml_string(val)
@@ -226,12 +297,19 @@ def _parse_pyproject() -> dict[str, Any]:
     lic = proj.get("license", "")
     if isinstance(lic, dict):
         lic = lic.get("text", "")
+    authors = [
+        str(entry["name"])
+        for entry in proj.get("authors", ())
+        if isinstance(entry, dict) and entry.get("name")
+    ]
     return {
         "name": str(proj["name"]),
         "version": str(proj["version"]),
         "description": str(proj.get("description", "")),
         "requires-python": str(proj.get("requires-python", ">=3.10")),
         "license": str(lic),
+        "authors": authors,
+        "keywords": [str(item) for item in proj.get("keywords", ())],
         "classifiers": [str(item) for item in proj.get("classifiers", ())],
         "scripts": {str(k): str(v) for k, v in proj.get("scripts", {}).items()},
         "urls": {str(k): str(v) for k, v in proj.get("urls", {}).items()},
@@ -268,6 +346,10 @@ def _metadata_bytes(meta: dict[str, Any]) -> bytes:
         lines.append(f"Requires-Python: {meta['requires-python']}")
     if meta.get("license"):
         lines.append(f"License: {meta['license']}")
+    if meta.get("authors"):
+        lines.append(f"Author: {', '.join(meta['authors'])}")
+    if meta.get("keywords"):
+        lines.append(f"Keywords: {','.join(meta['keywords'])}")
     for classifier in meta.get("classifiers", ()):
         lines.append(f"Classifier: {classifier}")
     for label, url in meta.get("urls", {}).items():
@@ -317,7 +399,12 @@ def _write_dist_info(target_dir: Path, meta: dict[str, Any]) -> str:
     return dist_info
 
 
-def _build_wheel_impl(wheel_directory: str, *, editable: bool) -> str:
+def _build_wheel_impl(
+    wheel_directory: str,
+    *,
+    editable: bool,
+    metadata_directory: str | None = None,
+) -> str:
     meta = _parse_pyproject()
     wheel_name = _wheel_filename(meta)
     wheel_path = Path(wheel_directory) / wheel_name
@@ -335,15 +422,37 @@ def _build_wheel_impl(wheel_directory: str, *, editable: bool) -> str:
             rel = path.relative_to(ROOT).as_posix()
             files.append((rel, path.read_bytes()))
 
-    files.extend(
-        [
-            (f"{dist_info}/METADATA", _metadata_bytes(meta)),
-            (f"{dist_info}/WHEEL", _wheel_metadata_bytes()),
-        ]
-    )
-    entry_points = _entry_points_bytes(meta)
-    if entry_points:
-        files.append((f"{dist_info}/entry_points.txt", entry_points))
+    if metadata_directory is not None:
+        meta_dir = Path(metadata_directory)
+        source_dir = meta_dir / dist_info
+        if not source_dir.is_dir():
+            candidates = sorted(
+                p
+                for p in meta_dir.iterdir()
+                if p.is_dir() and p.name.endswith(".dist-info")
+            )
+            if candidates:
+                source_dir = candidates[0]
+                dist_info = source_dir.name
+        if source_dir.is_dir():
+            for path in sorted(source_dir.rglob("*")):
+                if not path.is_file() or path.name == "RECORD":
+                    continue
+                rel = path.relative_to(source_dir).as_posix()
+                files.append((f"{dist_info}/{rel}", path.read_bytes()))
+        else:
+            metadata_directory = None
+
+    if metadata_directory is None:
+        files.extend(
+            [
+                (f"{dist_info}/METADATA", _metadata_bytes(meta)),
+                (f"{dist_info}/WHEEL", _wheel_metadata_bytes()),
+            ]
+        )
+        entry_points = _entry_points_bytes(meta)
+        if entry_points:
+            files.append((f"{dist_info}/entry_points.txt", entry_points))
 
     record_entries = [_record_line(arcname, data) for arcname, data in files]
     record_entries.append(f"{dist_info}/RECORD,,")
@@ -389,7 +498,9 @@ def build_wheel(
     config_settings: dict | None = None,
     metadata_directory: str | None = None,
 ) -> str:
-    return _build_wheel_impl(wheel_directory, editable=False)
+    return _build_wheel_impl(
+        wheel_directory, editable=False, metadata_directory=metadata_directory
+    )
 
 
 def build_editable(
@@ -397,7 +508,9 @@ def build_editable(
     config_settings: dict | None = None,
     metadata_directory: str | None = None,
 ) -> str:
-    return _build_wheel_impl(wheel_directory, editable=True)
+    return _build_wheel_impl(
+        wheel_directory, editable=True, metadata_directory=metadata_directory
+    )
 
 
 def build_sdist(sdist_directory: str, config_settings: dict | None = None) -> str:
@@ -432,5 +545,4 @@ def build_sdist(sdist_directory: str, config_settings: dict | None = None) -> st
         info.mode = 0o644
         tf.addfile(info, io.BytesIO(pkg_info))
 
-    _ = os.fspath(sdist_path)
     return sdist_name

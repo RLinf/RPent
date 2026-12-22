@@ -24,14 +24,21 @@ any ``.venv-*`` exists):
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent rpent && cd rpent
-   uv tool install ./cli
+   uv tool install --offline ./cli
    rpent install --robot libero --venv .venv-libero && source .venv-libero/bin/activate
 
-``uv tool install ./cli`` requires **zero network access** (it uses an in-tree
-PEP 517 backend) and delegates directly to your active checkout's CLI logic.
-You only need to reinstall it when ``cli/`` itself
-changes. For zero-install invocation without adding ``rpent`` to your
-``PATH``, use ``uvx --from ./cli rpent ...``. You can also run tasks without
+``uv tool install --offline ./cli`` builds and installs the launcher itself with
+**zero network access** using the in-tree PEP 517 backend and a local Python
+``>=3.10`` interpreter. If no local Python ``>=3.10`` is installed yet, run
+``uv python install 3.12`` first (when using China mirrors, set
+``UV_PYTHON_INSTALL_MIRROR`` before that step because ``--use-mirror`` applies
+after the launcher is installed). When your current interpreter lacks
+installer dependencies (``packaging`` / ``tomli`` on Python 3.10), ``rpent``
+automatically bootstraps the installer via ``uv run`` (set
+``UV_OFFLINE=1`` to keep that inner ``uv run`` offline using cached packages).
+You only need to reinstall the launcher when ``cli/`` itself changes. For
+zero-install invocation without adding ``rpent`` to your ``PATH``, use
+``uvx --offline --from ./cli rpent ...``. You can also run tasks without
 manually activating the environment by passing
 ``rpent run --venv .venv-libero --robot libero ...``.
 
@@ -150,7 +157,9 @@ platform's guide for extra system prerequisites or asset downloads.
    (``external_runtime = true`` in ``component.toml``) install only the RPent
    RPC adapter; run the model service with its weights in a separate
    environment, then pass its address via ``--am-endpoint`` (see
-   :doc:`../guides/advanced_deployment`).
+   :doc:`../guides/advanced_deployment`). ``rpent list`` prints each component's
+   canonical ID, selector hint (for example ``(--robot libero)``), required
+   components, and the ``[external runtime]`` legend.
 
 Verify an Environment
 ---------------------
@@ -236,15 +245,16 @@ passes dependency checks, and can import every installed component:
 .. dropdown:: Environment Reuse, Extra Packages, and Wheel Scope
 
    - **Default path:** omitting ``--venv`` installs into
-     ``.rpent/venvs/<components joined by +>`` inside the checkout.
+     ``.rpent/venvs/<sorted unique components joined by +>`` inside the checkout.
    - **Reuse and extra packages:** re-running ``install`` for the same set of
      components updates packages in place and preserves extra installed
      packages (such as ``modelscope``, ``pre-commit``, or editable RLinf
      checkouts). Pass ``--force`` to recreate the virtual environment cleanly;
      if recreation fails, the previous environment is restored.
    - **Foreign virtual environments:** ``rpent install`` refuses to overwrite a
-     non-empty non-venv directory, and it will not write into a virtualenv
-     created by another tool unless ``--force`` is passed. For externally
+     non-empty non-venv directory, and it refuses to add packages to a
+     virtualenv that already contains anything beyond the Python baseline
+     (``pip``, ``setuptools``, ``wheel``) unless ``--force`` is passed. For externally
      managed environments, run ``uv pip install -e .`` on service-only hosts
      (such as the YAM inference machine in :doc:`../real_world_robots/yam`), or
      ``uv pip install -e ".[planner]"`` when running the ``rpent`` CLI (such as

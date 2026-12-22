@@ -163,11 +163,11 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
-uv tool install ./cli      # 离线零依赖启动器（仅在 cli/ 本身变更时需重装）
+uv tool install --offline ./cli      # 离线零依赖启动器（仅在 cli/ 本身变更时需重装）
 rpent install --robot libero --venv .venv-libero && source .venv-libero/bin/activate
 ```
 
-> 💡 国内网络可在 `rpent install` 后加 `--use-mirror`；免安装可直接运行 `uvx --from ./cli rpent ...`。若 `nvidia-smi` 显示 CUDA < 13，请在 `rpent install` 时传入 `--torch-backend cu126`（或与驱动匹配的 CUDA 构建）。
+> 💡 国内网络可为 `rpent install` 加上 `--use-mirror`；免安装可直接运行 `uvx --offline --from ./cli rpent ...`。若 `nvidia-smi` 显示 CUDA < 13，请在 `rpent install` 时传入 `--torch-backend cu126`（或与驱动匹配的 CUDA 构建）。
 
 其他仿真与真机环境同样按独立虚拟环境安装，全部组件列表与环境诊断见[安装指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 

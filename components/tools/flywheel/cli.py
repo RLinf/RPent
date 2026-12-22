@@ -105,7 +105,7 @@ def main() -> int:
     """Export trajectories and display the resulting counts and paths."""
     parser = _parser()
     args = parser.parse_args()
-    if getattr(args, "venv", None):
+    if args.venv is not None:
         parser.error(
             "--venv is handled by the unified `rpent` CLI; run `rpent flywheel --venv <dir> ...`"
         )

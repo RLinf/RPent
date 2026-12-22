@@ -12,4 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""RPent CLI package. `main()` backs the `rpent` console script."""
+"""RPent CLI package. ``rpent.cli.entry:main`` backs the ``rpent`` console script."""

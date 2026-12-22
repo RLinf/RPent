@@ -23,12 +23,17 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 
 class CheckoutNotFoundError(ValueError):
     """An explicit ``--root`` or ``RPENT_REPO_ROOT`` is not an RPent checkout."""
+
+
+INSTALL_SUBCOMMANDS = frozenset({"install", "list", "check", "doctor"})
+VENV_ALLOWED_SUBCOMMANDS = frozenset({"install", "doctor"})
 
 
 def is_checkout(path: Path) -> bool:
@@ -99,8 +104,8 @@ def extract_flag_value(args: Sequence[str], flag: str) -> tuple[str | None, list
     """Extract a single-valued ``flag`` from ``args`` before any ``--`` terminator.
 
     Accepts both ``--flag value`` and ``--flag=value``. Stops scanning at ``--``
-    so passthrough flags after ``--`` remain untouched. Rejects missing values
-    and duplicate occurrences with :class:`ValueError`.
+    so passthrough flags after ``--`` remain untouched. Rejects missing values,
+    ``--`` used as a flag value, and duplicate occurrences with :class:`ValueError`.
     """
     prefix = f"{flag}="
     found: str | None = None
@@ -113,7 +118,11 @@ def extract_flag_value(args: Sequence[str], flag: str) -> tuple[str | None, list
             rest.extend(items[idx:])
             break
         if token == flag:
-            if idx + 1 >= len(items):
+            if (
+                idx + 1 >= len(items)
+                or items[idx + 1] == "--"
+                or not items[idx + 1].strip()
+            ):
                 raise ValueError(f"{flag} requires a directory argument")
             if found is not None:
                 raise ValueError(f"{flag} specified more than once")
@@ -122,7 +131,7 @@ def extract_flag_value(args: Sequence[str], flag: str) -> tuple[str | None, list
             continue
         if token.startswith(prefix):
             raw = token[len(prefix) :]
-            if not raw:
+            if not raw.strip():
                 raise ValueError(f"{flag} requires a directory argument")
             if found is not None:
                 raise ValueError(f"{flag} specified more than once")
@@ -138,13 +147,32 @@ def exec_process(cmd: Sequence[str], *, env: dict[str, str] | None = None) -> in
     """Replace the current process on POSIX, or wait for the child cleanly."""
     argv = list(cmd)
     if os.name == "posix":
-        if env is None:
-            os.execvp(argv[0], argv)
-        os.execvpe(argv[0], argv, env)
-    proc = subprocess.Popen(argv, env=env)
+        try:
+            if env is None:
+                os.execvp(argv[0], argv)
+            os.execvpe(argv[0], argv, env)
+        except OSError as exc:
+            sys.stderr.write(f"rpent: cannot execute {argv[0]}: {exc}\n")
+            return 1
+    try:
+        proc = subprocess.Popen(argv, env=env)
+    except OSError as exc:
+        sys.stderr.write(f"rpent: cannot execute {argv[0]}: {exc}\n")
+        return 1
+
+    interrupts = 0
     while True:
         try:
             return int(proc.wait())
         except KeyboardInterrupt:
-            # Wait for the foreground child to finish its own teardown on Ctrl+C.
-            continue
+            interrupts += 1
+            if interrupts == 1:
+                # Allow the foreground child one interrupt to finish teardown.
+                continue
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            return 130

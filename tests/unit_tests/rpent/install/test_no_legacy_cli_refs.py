@@ -26,7 +26,18 @@ _SCAN_ROOTS = (
     "robots",
     "components",
     "docs",
+    "cli",
     ".agents",
+    ".github",
+)
+_SCAN_ROOT_FILES = (
+    "README.md",
+    "README.zh-CN.md",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "CONTRIBUTING_zh.md",
+    "pyproject.toml",
+    "MANIFEST.in",
 )
 _EXCLUDED_SUFFIXES = (
     ".pyc",
@@ -49,12 +60,15 @@ _EXCLUDED_PATHS = {
 }
 _LEGACY_PATTERN = re.compile(
     r"(?:"
-    r"rpent-install(?=[ \n`]|$)"
+    r"rpent-install(?=[ \n`:.)\"]|$)"
     r"|rpent-check-llm"
     r"|rpent-memory"
     r"|rpent-flywheel"
     r"|rpent-install\.sh"
     r"|rpent --robot"
+    r"|rpent --venv"
+    r"|rpent --root"
+    r"|rpent --env"
     r")"
 )
 
@@ -75,6 +89,10 @@ def _iter_active_files() -> list[Path]:
                 continue
             if "/__pycache__/" in f"/{rel}/":
                 continue
+            files.append(path)
+    for rel in _SCAN_ROOT_FILES:
+        path = REPO_ROOT / rel
+        if path.is_file():
             files.append(path)
     return files
 

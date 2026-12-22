@@ -140,3 +140,53 @@ def test_build_wheel_editable_and_sdist_zero_requires(tmp_path: Path) -> None:
         assert any(m.endswith("/_build_backend.py") for m in members)
         assert any(m.endswith("/rpent_cli/__init__.py") for m in members)
         assert any(m.endswith("/PKG-INFO") for m in members)
+
+
+def test_build_backend_respects_metadata_directory_and_fallback_edges(
+    tmp_path: Path,
+):
+    backend = _load_backend()
+
+    # Fallback parser must handle ']' inside array string literals, escaped
+    # quotes in inline license tables, authors, and keywords.
+    sample_toml = (
+        "[project]\n"
+        'name = "demo-cli"\n'
+        'version = "1.2.3"\n'
+        'description = "Demo # not a comment"\n'
+        'requires-python = ">=3.10"\n'
+        'license = { text = "Apache \\"2.0\\"" }\n'
+        'authors = [{ name = "RPent Team" }]\n'
+        'keywords = ["cli", "rpent"]\n'
+        "classifiers = [\n"
+        '  "Topic :: Software Development [Beta]",\n'
+        '  "Programming Language :: Python :: 3",\n'
+        "]\n"
+        "[project.scripts]\n"
+        'demo = "demo_pkg:main"\n'
+    )
+    parsed = backend._parse_pyproject_fallback(sample_toml)
+    assert parsed["license"] == 'Apache "2.0"'
+    assert parsed["authors"] == ["RPent Team"]
+    assert parsed["keywords"] == ["cli", "rpent"]
+    assert parsed["classifiers"] == [
+        "Topic :: Software Development [Beta]",
+        "Programming Language :: Python :: 3",
+    ]
+    assert parsed["scripts"] == {"demo": "demo_pkg:main"}
+
+    # build_wheel must reuse caller-supplied metadata_directory instead of regenerating.
+    meta_dir = tmp_path / "prepared_meta"
+    meta_dir.mkdir()
+    dist_info_name = backend.prepare_metadata_for_build_wheel(str(meta_dir))
+    metadata_file = meta_dir / dist_info_name / "METADATA"
+    metadata_file.write_text(
+        metadata_file.read_text(encoding="utf-8") + "\nX-Sentinel: reused\n",
+        encoding="utf-8",
+    )
+    wheel_dir = tmp_path / "wheel_with_meta"
+    wheel_dir.mkdir()
+    wheel_name = backend.build_wheel(str(wheel_dir), metadata_directory=str(meta_dir))
+    with zipfile.ZipFile(wheel_dir / wheel_name) as zf:
+        md = zf.read(f"{dist_info_name}/METADATA").decode("utf-8")
+        assert "X-Sentinel: reused" in md

@@ -117,8 +117,9 @@ Reference Details
 
    ``check`` computes each component's dependency set without downloading
    packages, verifying Python ranges, exact-pin conflicts, and mutual-exclusion
-   rules. Passing several component names checks whether they can share one
-   environment.
+   rules. Pass repeatable selector flags (such as ``rpent check --robot libero
+   --sim libero``) to check whether components can share one environment
+   (``--all`` cannot be combined with selectors).
 
    Add ``--resolve`` to run ``uv pip compile`` against Linux ``x86_64``
    (default ``manylinux_2_31``, or ``manylinux_2_35`` when required by a

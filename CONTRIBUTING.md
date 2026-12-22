@@ -43,7 +43,7 @@ Use a branch name that reflects the change, such as
 ```bash
 # Install the offline zero-dependency CLI launcher once, then create and activate
 # the development environment.
-uv tool install ./cli
+uv tool install --offline ./cli
 rpent install --infra dev --venv .venv-dev
 source .venv-dev/bin/activate
 

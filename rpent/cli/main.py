@@ -16,12 +16,12 @@
 
 # `rpent/cli/`
 #
-# CLI entrypoints for RPent (currently just `main.py`).
+# CLI modules for RPent (`entry.py` dispatches the unified `rpent` console script
+# declared under `[project.scripts]` in `pyproject.toml`).
 #
 # ## Run
 #
-# `main()` is exposed as the `rpent` console script (see `[project.scripts]`
-# in `pyproject.toml`):
+# `main()` implements `rpent run`, dispatched by `rpent.cli.entry:main`:
 #
 # ```bash
 # rpent run --robot <name> --suite <suite> --task 0 --seed 0 [...]
@@ -550,7 +550,7 @@ def main() -> int:
         help="show this help message and exit",
     )
     args = parser.parse_args()
-    if getattr(args, "venv", None):
+    if args.venv is not None:
         parser.error(
             "--venv is handled by the unified `rpent` CLI; run `rpent run --venv <dir> ...`"
         )

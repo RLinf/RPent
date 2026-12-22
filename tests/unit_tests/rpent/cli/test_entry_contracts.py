@@ -92,7 +92,7 @@ def test_direct_robot_flag_rejected_with_migration_hint(
 def test_checkout_resolution_precedence_cwd_beats_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """F20 regression: cwd checkout takes precedence over RPENT_REPO_ROOT."""
+    """cwd checkout takes precedence over RPENT_REPO_ROOT."""
     cwd_repo = _make_fake_checkout(tmp_path / "cwd_repo")
     env_repo = _make_fake_checkout(tmp_path / "env_repo")
     explicit_repo = _make_fake_checkout(tmp_path / "explicit_repo")
@@ -144,7 +144,7 @@ def test_extract_flag_value_respects_double_dash_and_errors() -> None:
 def test_reexec_strips_cwd_and_syncs_repo_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """F19 & P2-2 regression: bootstrap strips CWD '' and unconditionally sets RPENT_REPO_ROOT."""
+    """Bootstrap strips CWD '' and unconditionally sets RPENT_REPO_ROOT."""
     repo = _make_fake_checkout(tmp_path / "repo")
     venv = _make_fake_venv(tmp_path / ".venv-target")
     captured: dict[str, object] = {}
@@ -156,7 +156,7 @@ def test_reexec_strips_cwd_and_syncs_repo_root(
 
     monkeypatch.setattr(entry, "exec_process", fake_exec)
     monkeypatch.setenv("RPENT_REPO_ROOT", str(tmp_path / "stale_root"))
-    monkeypatch.delenv("_RPENT_REEXEC", raising=False)
+    monkeypatch.delenv("RPENT_CLI_REEXEC", raising=False)
 
     assert (
         entry.main(["run", "--venv", str(venv), "--robot", "libero"], repo_root=repo)
@@ -173,7 +173,7 @@ def test_reexec_strips_cwd_and_syncs_repo_root(
 
 
 def test_reexec_behavioral_cwd_shadow_package_isolation(tmp_path: Path) -> None:
-    """F19 behavioral test: decoy CWD rpent/ package cannot shadow target venv."""
+    """Decoy CWD rpent/ package cannot shadow target venv during re-exec."""
     shadow_cwd = tmp_path / "shadow_cwd"
     shadow_pkg = shadow_cwd / "rpent"
     shadow_pkg.mkdir(parents=True)
@@ -282,7 +282,7 @@ def test_launcher_delegates_to_checkout_with_root_after_subcommand(
 def test_reexec_sets_virtual_env_path_and_scoped_reexec_sentinel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Bug 1 & Bug 3 regression: re-exec propagates VIRTUAL_ENV, PATH, and venv-scoped sentinel."""
+    """Re-exec propagates VIRTUAL_ENV, PATH, and a venv-scoped sentinel."""
     venv_a = tmp_path / ".venv-a"
     venv_b = tmp_path / ".venv-b"
     for venv in (venv_a, venv_b):
@@ -292,12 +292,12 @@ def test_reexec_sets_virtual_env_path_and_scoped_reexec_sentinel(
         py.chmod(0o755)
         (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
 
-    # Bug 3: sentinel scoped to venv_a MUST still allow re-exec into venv_b.
+    # Sentinel scoped to venv_a must still allow re-exec into venv_b.
     monkeypatch.setenv("RPENT_CLI_REEXEC", str(venv_a.resolve()))
     assert entry._target_runtime_venv(venv_b) == venv_b.resolve()
     assert entry._target_runtime_venv(venv_a) is None
 
-    # Bug 1: _reexec_in_venv sets VIRTUAL_ENV, prepends <venv>/bin to PATH, and sets sentinel.
+    # _reexec_in_venv sets VIRTUAL_ENV, prepends <venv>/bin to PATH, and sets sentinel.
     captured: dict[str, object] = {}
 
     def fake_exec(cmd, *, env=None):
@@ -318,7 +318,7 @@ def test_reexec_sets_virtual_env_path_and_scoped_reexec_sentinel(
 def test_launcher_outside_checkout_delegates_runtime_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Bug 4 regression: outside a checkout, install/doctor NEVER exec into --venv."""
+    """Outside a checkout, install/doctor never exec into --venv."""
     rpent_cli = _load_launcher()
 
     outside = tmp_path / "outside"
@@ -349,11 +349,17 @@ def test_launcher_outside_checkout_delegates_runtime_only(
     assert exec_calls == []
 
 
-def test_bootstrap_mirrors_validation_and_py39_guard(
+def test_bootstrap_mirrors_validation_and_python_range_guard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Pure-Python bootstrap rejects invalid GITHUB_PREFIX before uv and guards Python <3.10."""
-    from rpent.install import bootstrap
+    """Pure-Python bootstrap rejects invalid GITHUB_PREFIX before uv and guards Python 3.10–3.12."""
+    from rpent.cli import bootstrap
+
+    monkeypatch.setattr(bootstrap.importlib.util, "find_spec", lambda _name: object())
+    monkeypatch.setattr(bootstrap.sys, "version_info", (3, 9, 19, "final", 0))
+    assert bootstrap.can_run_in_process() is False
+    monkeypatch.setattr(bootstrap.sys, "version_info", (3, 13, 0, "final", 0))
+    assert bootstrap.can_run_in_process() is False
 
     repo = _make_fake_checkout(tmp_path / "repo")
     monkeypatch.setattr(bootstrap, "can_run_in_process", lambda: False)
@@ -412,7 +418,8 @@ def test_entry_and_launcher_import_without_third_party_deps() -> None:
     cli_root = repo_root / "cli"
     code = (
         f"import sys; sys.path[:0] = [{str(repo_root)!r}, {str(cli_root)!r}]; "
-        "import rpent.cli.entry, rpent.cli.checkout, rpent_cli; "
+        "import rpent.cli.entry, rpent.cli.checkout, rpent.cli.bootstrap, "
+        "rpent.install, rpent.install.mirrors, rpent.install.errors, rpent_cli; "
         "print('ZERO_DEP_OK')"
     )
     proc = subprocess.run(
@@ -454,3 +461,215 @@ def test_bare_venv_outside_checkout_and_direct_subcli_venv_rejection(
     with pytest.raises(SystemExit) as exc_info:
         memory_cli.main()
     assert exc_info.value.code == 2
+
+
+def test_install_package_root_require_and_resolve_not_shadowed():
+    """Importing submodules must not shadow package-root callables."""
+    code = (
+        "import rpent.install.require, rpent.install.resolve; "
+        "from rpent.install import require, resolve; "
+        "assert callable(require), f'require is {type(require)}'; "
+        "assert callable(resolve), f'resolve is {type(resolve)}'; "
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_duplicate_flags_and_separator_guard(capsys):
+    """install/doctor/run reject duplicate --venv/--root and honor --."""
+    assert (
+        entry.main(["install", "--robot", "libero", "--venv", "a", "--venv", "b"]) == 2
+    )
+    assert "more than once" in capsys.readouterr().err
+
+    assert entry.main(["list", "--root", "a", "--root", "b"]) == 2
+    assert "more than once" in capsys.readouterr().err
+
+    assert entry.main(["list", "--venv", "a"]) == 2
+    assert "not supported" in capsys.readouterr().err
+
+    with pytest.raises(ValueError, match="requires a directory argument"):
+        checkout.extract_flag_value(["--venv", "--", "foo"], "--venv")
+
+    found, rest = checkout.extract_flag_value(["--", "--venv", "foo"], "--venv")
+    assert found is None
+    assert rest == ["--", "--venv", "foo"]
+
+
+def test_exec_process_bounded_interrupt_and_oserror(monkeypatch, capsys):
+    """exec_process reports OSError cleanly and bounds non-POSIX KeyboardInterrupt."""
+    monkeypatch.setattr(checkout.os, "name", "posix")
+
+    def boom_exec(cmd, argv, env=None):
+        raise PermissionError("not executable")
+
+    monkeypatch.setattr(checkout.os, "execvp", boom_exec)
+    assert checkout.exec_process(["/no/such/bin"]) == 1
+    assert "cannot execute" in capsys.readouterr().err
+
+    monkeypatch.setattr(checkout.os, "name", "nt")
+    state = {"waits": 0, "terminated": False}
+
+    class FakeProc:
+        def wait(self, timeout=None):
+            state["waits"] += 1
+            if state["waits"] <= 2:
+                raise KeyboardInterrupt
+            return 0
+
+        def terminate(self):
+            state["terminated"] = True
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(checkout.subprocess, "Popen", lambda argv, env=None: FakeProc())
+    assert checkout.exec_process(["fake"]) == 130
+    assert state["terminated"] is True
+
+
+def test_launcher_outside_checkout_runtime_delegation_and_legacy_rejection(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """Launcher delegates only runtime commands, rejects direct --robot and bad --root."""
+    launcher_mod = _load_launcher()
+    launcher = launcher_mod.CheckoutLauncher
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    monkeypatch.delenv("RPENT_REPO_ROOT", raising=False)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv("RPENT_CLI_REEXEC", raising=False)
+
+    # Leading --root/--venv rejected by launcher too.
+    assert launcher.run(["--root", str(REPO_ROOT), "list"]) == 2
+    assert "after the subcommand" in capsys.readouterr().err
+
+    # Invalid explicit --root fails hard instead of falling back.
+    bad_root = tmp_path / "not-a-repo"
+    bad_root.mkdir()
+    assert launcher.run(["list", "--root", str(bad_root)]) == 2
+    assert "not an RPent checkout" in capsys.readouterr().err
+
+    # Legacy direct --robot is never treated as a runtime delegation.
+    assert launcher._is_runtime_invocation(["--robot", "libero"]) is False
+    assert launcher._is_runtime_invocation(["run", "--robot", "libero"]) is True
+
+    # Positive runtime delegation sets VIRTUAL_ENV, PATH, and RPENT_CLI_REEXEC.
+    venv = tmp_path / "venv"
+    venv_bin = venv / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    py = venv_bin / "python"
+    py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    py.chmod(0o755)
+
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd, capture_output=False):
+        return types.SimpleNamespace(returncode=0)
+
+    def fake_execvpe(file, args, env):
+        captured["file"] = file
+        captured["args"] = args
+        captured["env"] = dict(env)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(launcher_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(launcher_mod.os, "execvpe", fake_execvpe)
+    with pytest.raises(SystemExit):
+        launcher.run(["run", "--venv", str(venv), "--robot", "libero"])
+    assert captured["env"]["VIRTUAL_ENV"] == str(venv.resolve())
+    assert captured["env"]["RPENT_CLI_REEXEC"] == str(venv.resolve())
+    assert captured["env"]["PATH"].startswith(str(venv_bin.resolve()))
+    assert "RPENT_REPO_ROOT" not in captured["env"]
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "rpent.cli.main",
+        "rpent.cli.check_llm",
+        "rpent.cli.memory",
+        "components.tools.flywheel.cli",
+    ],
+)
+@pytest.mark.parametrize("flag_args", [["--venv", "/tmp/x"], ["--venv="]])
+def test_all_direct_subclis_reject_venv_including_empty(
+    module_name: str, flag_args: list[str], monkeypatch
+):
+    mod = importlib.import_module(module_name)
+    monkeypatch.setattr(sys, "argv", [module_name, *flag_args])
+    with pytest.raises(SystemExit) as exc:
+        mod.main()
+    assert exc.value.code == 2
+
+
+def test_launcher_cwd_beats_invalid_env_and_empty_separated_flags_rejected(
+    tmp_path: Path, monkeypatch
+):
+    """cwd beats invalid RPENT_REPO_ROOT; empty separated flag values are rejected."""
+    launcher = _load_launcher().CheckoutLauncher
+    repo = _make_fake_checkout(tmp_path / "repo")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("RPENT_REPO_ROOT", str(tmp_path / "nonexistent"))
+    assert launcher.find_checkout_root() == repo.resolve()
+
+    for bad_args in (
+        ["--venv", ""],
+        ["--venv", "   "],
+        ["--venv="],
+        ["--root", ""],
+        ["--root", "   "],
+        ["--root="],
+    ):
+        flag = bad_args[0].split("=", 1)[0]
+        with pytest.raises(ValueError, match="requires a directory argument"):
+            checkout.extract_flag_value(bad_args, flag)
+        with pytest.raises(ValueError, match="requires a directory argument"):
+            launcher._extract_flag(bad_args, flag)
+
+    assert entry.main(["run", "--venv", ""]) == 2
+    assert entry.main(["list", "--root", "   "]) == 2
+
+
+def test_bootstrap_uv_fallback_rejects_missing_checkout_and_invalid_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """uv bootstrap requires a valid checkout even for doctor --fingerprint."""
+    from rpent.cli import bootstrap
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    bad_root = tmp_path / "bad_root"
+    bad_root.mkdir()
+
+    monkeypatch.chdir(outside)
+    monkeypatch.setattr(
+        bootstrap, "__file__", str(outside / "rpent" / "cli" / "bootstrap.py")
+    )
+    monkeypatch.setattr(bootstrap, "can_run_in_process", lambda: False)
+    monkeypatch.setattr(bootstrap, "_find_uv", lambda: "uv")
+
+    def fail_exec(cmd, *, env=None):
+        raise AssertionError(f"uv should not be invoked: {cmd}")
+
+    monkeypatch.setattr(bootstrap, "exec_process", fail_exec)
+
+    assert bootstrap.run_install_command(["doctor", "--fingerprint"]) == 2
+    assert "checkout" in capsys.readouterr().err.lower()
+
+    assert (
+        bootstrap.run_install_command(
+            ["doctor", "--fingerprint", "--root", str(bad_root)]
+        )
+        == 2
+    )
+    assert str(bad_root) in capsys.readouterr().err

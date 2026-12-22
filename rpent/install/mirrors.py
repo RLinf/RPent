@@ -27,6 +27,14 @@ PYTHON_BUILD_STANDALONE_RELEASES = (
 )
 _GITHUB_ORIGIN = "https://github.com/"
 
+__all__ = [
+    "DEFAULT_GITHUB_PREFIX",
+    "DEFAULT_PYPI_MIRROR",
+    "PYTHON_BUILD_STANDALONE_RELEASES",
+    "apply_mirror_env",
+    "normalize_github_prefix",
+]
+
 
 def normalize_github_prefix(prefix: str) -> str:
     """Normalize a GitHub mirror prefix so it always ends with a single ``/``."""
@@ -34,6 +42,10 @@ def normalize_github_prefix(prefix: str) -> str:
     if not cleaned or not cleaned.startswith(("http://", "https://")):
         raise InstallConfigError(
             "GITHUB_PREFIX must be an http:// or https:// URL prefix"
+        )
+    if any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        raise InstallConfigError(
+            "GITHUB_PREFIX must not contain whitespace or control characters"
         )
     return f"{cleaned}/"
 

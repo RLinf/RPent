@@ -330,6 +330,7 @@ def component_cache_hash(component: str, root: Path = REPO_ROOT) -> str:
         "cli/pyproject.toml",
         "cli/_build_backend.py",
         "cli/rpent_cli/__init__.py",
+        "rpent/cli/bootstrap.py",
         "rpent/cli/checkout.py",
         "rpent/cli/entry.py",
         "rpent/cli/install.py",

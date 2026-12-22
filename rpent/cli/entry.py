@@ -34,14 +34,14 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from rpent.cli.checkout import (
+    INSTALL_SUBCOMMANDS,
+    VENV_ALLOWED_SUBCOMMANDS,
     CheckoutNotFoundError,
     exec_process,
     extract_flag_value,
     resolve_checkout,
 )
-from rpent.install.bootstrap import run_install_command
 
-INSTALL_SUBCOMMANDS = frozenset({"install", "list", "check", "doctor"})
 RUNTIME_SUBCOMMANDS = frozenset({"run", "check-llm", "memory", "flywheel"})
 ALL_SUBCOMMANDS = INSTALL_SUBCOMMANDS | RUNTIME_SUBCOMMANDS
 
@@ -57,7 +57,7 @@ def _package_version() -> str:
         from rpent import __version__
 
         return str(__version__)
-    except Exception:
+    except (ImportError, AttributeError):
         return "unknown"
 
 
@@ -96,8 +96,16 @@ def _venv_python(venv: Path) -> Path:
     return venv / "Scripts" / "python.exe"
 
 
+def _is_executable(path: Path) -> bool:
+    return path.is_file() and (os.name == "nt" or os.access(path, os.X_OK))
+
+
+def _is_venv_dir(path: Path) -> bool:
+    return (path / "pyvenv.cfg").is_file() or (path / "conda-meta").is_dir()
+
+
 def _is_in_venv() -> bool:
-    return (Path(sys.prefix) / "pyvenv.cfg").is_file()
+    return _is_venv_dir(Path(sys.prefix)) or sys.prefix != sys.base_prefix
 
 
 def _target_runtime_venv(explicit_venv: Path | None) -> Path | None:
@@ -110,22 +118,23 @@ def _target_runtime_venv(explicit_venv: Path | None) -> Path | None:
     if candidate is None:
         return None
     resolved = candidate.expanduser().resolve()
-    if os.environ.get(_REEXEC_ENV) == str(resolved):
-        return None
+    python = _venv_python(resolved)
     if explicit_venv is not None:
-        if not (resolved / "pyvenv.cfg").is_file():
+        if not _is_venv_dir(resolved):
             raise ValueError(
                 f"{resolved} is not a virtual environment (missing pyvenv.cfg)"
             )
-        python = _venv_python(resolved)
         if not python.exists():
             raise ValueError(f"{resolved} has no Python interpreter at {python}")
+        if not _is_executable(python):
+            raise ValueError(
+                f"{resolved} Python interpreter is not executable: {python}"
+            )
     else:
-        if (
-            not (resolved / "pyvenv.cfg").is_file()
-            or not _venv_python(resolved).exists()
-        ):
+        if not _is_venv_dir(resolved) or not _is_executable(python):
             return None
+    if os.environ.get(_REEXEC_ENV) == str(resolved):
+        return None
     if resolved == Path(sys.prefix).resolve():
         return None
     return resolved
@@ -140,9 +149,9 @@ def _reexec_in_venv(
     """Re-exec ``rpent`` inside ``venv``'s Python interpreter."""
     resolved_venv = venv.expanduser().resolve()
     python = _venv_python(resolved_venv)
-    if not python.exists():
+    if not _is_executable(python):
         sys.stderr.write(
-            f"rpent: {resolved_venv} has no Python interpreter at {python}\n"
+            f"rpent: {resolved_venv} has no executable Python interpreter at {python}\n"
         )
         return 1
 
@@ -161,6 +170,8 @@ def _reexec_in_venv(
     )
     if resolved_root is not None:
         env["RPENT_REPO_ROOT"] = str(resolved_root)
+    else:
+        env.pop("RPENT_REPO_ROOT", None)
 
     # Strip CWD from sys.path so a shadow `rpent/` directory in CWD cannot
     # hijack imports intended to come from the target virtualenv.
@@ -175,10 +186,17 @@ def _reexec_in_venv(
             "raise SystemExit(main(sys.argv[1:]))"
         )
     else:
+        venv_str = str(resolved_venv)
         bootstrap = (
             "import sys; "
-            "sys.path[:1] == [''] and sys.path.pop(0); "
-            "from rpent.cli.entry import main; "
+            "sys.path[:1] == [''] and sys.path.pop(0)\n"
+            "try:\n"
+            "    from rpent.cli.entry import main\n"
+            "except ModuleNotFoundError as exc:\n"
+            "    sys.stderr.write("
+            f"'rpent: target virtual environment (' + {venv_str!r} "
+            "+ f') does not have rpent installed (missing {{exc.name!r}}).\\n')\n"
+            "    raise SystemExit(1)\n"
             "raise SystemExit(main(sys.argv[1:]))"
         )
     return exec_process([str(python), "-c", bootstrap, *argv], env=env)
@@ -265,6 +283,16 @@ def main(
     rest = raw[1:]
 
     if first in INSTALL_SUBCOMMANDS:
+        try:
+            extract_flag_value(rest, "--root")
+            raw_venv, _ = extract_flag_value(rest, "--venv")
+            if raw_venv is not None and first not in VENV_ALLOWED_SUBCOMMANDS:
+                raise ValueError(f"--venv is not supported by `{first}`")
+        except ValueError as exc:
+            sys.stderr.write(f"rpent: {exc}\n")
+            return 2
+        from rpent.cli.bootstrap import run_install_command
+
         return run_install_command([first, *rest], checkout=repo_root)
 
     if first in RUNTIME_SUBCOMMANDS:
