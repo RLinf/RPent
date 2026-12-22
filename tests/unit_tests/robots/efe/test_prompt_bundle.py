@@ -123,9 +123,12 @@ def test_hidden_success_tells_the_agent_to_end_the_episode():
 def test_code_system_prompt_emits_robo_calls_and_system_prompt_keeps_tool_names():
     code_default = _render_code()
     assert "call `robo.efe_observe(...)`" in code_default
-    assert "call `robo.efe_recover()`" in code_default
+    assert "call `robo.efe_recover(timeout_s=30)`" in code_default
+    # An unbounded recover wait outlasts one Python cell, so the rule bounds it.
+    assert "robo.efe_recover()" not in code_default
     assert "`robo.finish(...)` ends your session" in code_default
     assert "robo.efe_end_episode()" not in code_default
+    assert "no network access" not in code_default
     assert "may already be over" in code_default
 
     code_end = _render_code(end_episode=True, restricted_shell=True)

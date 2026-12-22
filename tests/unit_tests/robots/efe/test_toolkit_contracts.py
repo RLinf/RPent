@@ -16,10 +16,11 @@
 
 from __future__ import annotations
 
+import re
 from argparse import Namespace
 
-from robots.efe.robot_spec import get_toolkit
-from robots.efe.toolkit import EfeToolkit
+from robots.efe.robot_spec import get_robot_spec, get_toolkit
+from robots.efe.toolkit import EfeToolkit, tool_capabilities
 from rpent.cli.policy import configure_policy
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory.manager import MemoryManager
@@ -107,6 +108,27 @@ def test_code_policy_builds_efe_toolkit_without_memory(tmp_path, efe_client):
         *RAW_EFE_TOOLS,
         "view_env_state",
     }
+
+
+def test_code_prompt_names_only_tools_the_session_registers(tmp_path, efe_client):
+    # Hidden success registers ``efe_end_episode``, so the rendered prompt names it.
+    efe_client.spec["success_signal"] = "hidden"
+    toolkit = _toolkit(tmp_path, efe_client)
+
+    prompt = get_robot_spec().prompts.render(
+        "system",
+        variables={
+            "policy_mode": "code",
+            "code_policy_api": "",
+            **tool_capabilities(efe_client, enable_skills=True),
+        },
+    )
+
+    referenced = set(re.findall(r"robo\.(\w+)", prompt))
+    registered = {declaration.name for declaration in toolkit.list_tools()}
+
+    assert referenced
+    assert referenced <= registered
 
 
 def test_incompatible_layout_skips_skills_and_records_the_reason(tmp_path, efe_client):

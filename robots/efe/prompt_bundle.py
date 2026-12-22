@@ -88,7 +88,7 @@ CODE_RULES = BulletList(
         "Look before you move: call `robo.efe_observe(...)` and read the frames.",
         "Use the action layout the service reports. Never assume a fixed width.",
         "A rejected call does not advance the simulator; read the error and correct it.",
-        "After a connection error, call `robo.efe_recover()` and read the status. Never resend a command that may have executed.",
+        "After a connection error, call `robo.efe_recover(timeout_s=30)` and read the status. This waits and reports status without sending an action, so call it again in a new cell if it still times out. Never resend a command that may have executed.",
         "The EFE verifier decides success. `robo.finish(...)` ends your session and is not a score.",
         GOAL_REACHED_BY_SERVICE,
     ]
