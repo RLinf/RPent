@@ -85,6 +85,74 @@ Contract: adapt the declarations from ``toolkit.list_tools()`` for the model; di
 ``toolkit.execute_tool(name, input_dict)``; feed results back to the model; return
 ``PlannerResult`` on the ``finish`` tool or when the task's tool-call budget is exhausted.
 
+.. _planner-context:
+
+Planner Context
+---------------
+
+Pydantic AI, OpenAI Chat Completions, and Codex each expect a different input
+format. To avoid writing the same history construction or compaction logic once
+per SDK, ``rpent/planner/context/`` defines a backend-neutral ``Request``
+contract translated by per-backend adapters. With ``--context-strategy default``,
+``load_strategy`` returns ``None`` and leaves history management to each planner
+SDK.
+
+Pick the base class that matches how your planner manages history:
+
+- ``BaseContextStrategy``: rebuilds a fresh ``Request`` from structured
+  execution history each turn via ``build_request``, suited to stateless
+  long-horizon runs (for example, ``ReconstructedHistoryStrategy``, which powers
+  :ref:`code-as-policy-stateless`).
+- ``BaseCompactionStrategy`` (reserved contract interface with no in-repo
+  implementation): compacts an existing multi-turn ``Request`` via
+  ``compact_request`` when approaching a ``TokenBudget``, suited to multi-turn
+  tool-call loops with reasoning traces. ``compact_request`` accepts optional
+  server-measured ``current_tokens``; when retrying after a backend
+  context-overflow error, pass ``force=True`` to bypass threshold checks and
+  force a compaction pass. ``compact_request`` returns a compacted ``Request``
+  when it trims the input, or ``None`` when no compaction is needed.
+
+Before sending a request, call ``validate_request`` to verify tool pairing and
+``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,
+``request_to_openai_messages`` (reserved adapter contract with no in-repo
+caller), or ``CodexTextBackend``.
+
+.. dropdown:: Request structure, pairing rules, and adapter details
+
+   A ``Request(system, items)`` carries ordered ``Item`` entries, each with a
+   role and a tuple of typed ``Part`` values:
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 16 38 46
+
+      * - Role
+        - Allowed ``Part`` types
+        - Pairing and structural rules
+      * - ``user``
+        - ``TextPart``, ``ImagePart``
+        - Carries user prompts and observation images.
+      * - ``assistant``
+        - ``TextPart``, ``ThinkingPart``, ``ToolCallPart``
+        - ``call_id`` values must be unique within an ``Item``. When setting ``ToolCallPart.raw_arguments`` for verbatim replay, callers are responsible for keeping it valid JSON that matches ``arguments``.
+      * - ``tool``
+        - ``ToolResultPart``, ``TextPart``, ``ImagePart``
+        - Must include at least one ``ToolResultPart``; every ``ToolResultPart`` must match a pending ``ToolCallPart`` (both ``call_id`` and ``name``) from the preceding ``assistant`` ``Item``.
+
+   All pending ``ToolCallPart`` IDs must be answered before the next ``user``
+   or ``assistant`` ``Item``, and ``Request.items`` must end on ``user`` or
+   ``tool``. ``validate_request`` raises ``InvalidRequestError`` on structural
+   or pairing violations and ``InputTokenBudgetExceeded`` when
+   ``estimate_request_tokens`` exceeds ``max_input_tokens``.
+
+   ``request_to_pydantic_ai`` coalesces consecutive ``tool`` items into one
+   ``ModelRequest``. ``request_to_openai_messages`` emits all ``role="tool"``
+   messages for consecutive ``tool`` items before any trailing ``role="user"``
+   image or text message, and serializes ``ThinkingPart`` into
+   ``reasoning_content`` for DeepSeek- and vLLM-style endpoints.
+   ``CodexTextBackend`` flattens text, thinking, tool calls, tool results, and
+   images into its turn input.
+
 Toolkit
 -------
 
@@ -127,16 +195,15 @@ normal-CLI or Dashboard runtime hook:
 
 .. code-block:: text
 
-   [protocol://]host:port    # defaults to http when protocol is omitted
+   [protocol://]host:port[/prefix]    # defaults to http when protocol is omitted
 
-Common flags: ``--env-endpoint``, ``--am-endpoint``. The default ``http`` sends
-JSON over ``POST /call``, encoding NumPy arrays as
-``{"__ndarray__": <base64>, "dtype": ..., "shape": ...}`` and NumPy scalars as
-``{"__npscalar__": <value>, "dtype": ...}`` so dtypes survive the round trip;
-switch to ``socket``
-for large or history-stacked nested-NumPy observations to move length-prefixed
-pickle frames and skip repeated JSON encoding. Pickle is unsafe on untrusted
-input, so only point ``socket`` at trusted endpoints.
+Common flags: ``--env-endpoint``, ``--am-endpoint`` (``http://`` and ``https://``
+are supported). The default ``http`` uses ``msgpack`` over ``POST /call`` to
+transfer NumPy arrays, and automatically falls back to JSON if the server only
+supports JSON. Switch to ``socket`` when transferring arbitrary Python objects or
+large history-stacked nested-NumPy observations via length-prefixed pickle
+frames. Pickle is unsafe on untrusted input, so only point ``socket`` at
+trusted endpoints.
 
 Environment and VLA clients should normally subclass ``BaseEnvClient`` and
 ``BaseVLAClient``; their servers should subclass ``BaseEnvFacade`` and
