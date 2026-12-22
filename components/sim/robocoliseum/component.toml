@@ -10,6 +10,7 @@ requires = []
 # - model-openpi: rpent-openpi==0.2.2 (torch==2.7.1, numpy>=1.22.4,<2.0.0) vs geniesim_benchmark (torch==2.11.0, numpy==2.3.1)
 # - tool-flywheel: lerobot==0.3.3 (torchvision>=0.21.0,<0.23.0) vs geniesim_benchmark (torchvision==0.26.0)
 # - sim-libero, sim-libero_plus: mujoco==3.3.0 vs isaacsim-core==6.2.0.0 (mujoco==3.12.0)
+# - sim-robopaint: rpent-robopaint==0.1.0 (numpy<2) vs isaacsim-kernel==6.2.0.0 (numpy==2.3.1)
 # Components that transitively require these (robot-libero*, robot-*franka, infra-unit_cpu) are covered via requires closure.
 env_conflicts = [
   "infra-rlinf",
@@ -17,6 +18,7 @@ env_conflicts = [
   "tool-flywheel",
   "sim-libero",
   "sim-libero_plus",
+  "sim-robopaint",
 ]
 extra-index-urls = ["https://pypi.nvidia.com"]
 index-strategy = "unsafe-first-match"
