@@ -309,12 +309,14 @@ class ApiBackend:
         base["parallel_tool_calls"] = False
         if isinstance(self.model, AnthropicModel):
             base["anthropic_cache_messages"] = False
-        thinking = False if self.reasoning_effort == "none" else self.reasoning_effort
         if should_omit_thinking(self.reasoning_effort, self.model_overrides):
             # RPent writes no ``thinking`` of its own; the caller's
             # ``extra_body`` object decides whether extended thinking is on.
             thinking_enabled = extra_body_thinking_enabled(self.model_overrides)
         else:
+            thinking = (
+                False if self.reasoning_effort == "none" else self.reasoning_effort
+            )
             base["thinking"] = thinking
             thinking_budget = _min_thinking_budget(self.model, thinking)
             if thinking_budget > 0 and base["max_tokens"] <= thinking_budget:
