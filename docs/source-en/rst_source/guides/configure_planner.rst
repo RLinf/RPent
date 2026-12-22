@@ -113,9 +113,9 @@ JSON object or ``@path/to/file.json``. Supported keys are
 ``parallel_tool_calls``, ``temperature``, ``top_p``, ``presence_penalty``,
 ``seed``, ``omit_reasoning_effort``, and ``extra_body``; unknown keys are
 rejected. An empty object ``{}`` or an input with every field at its default
-leaves the request unchanged, while an empty string is rejected. RPent records
-the overrides in ``task.json`` and the Dashboard task record, so do not put
-secrets in ``extra_body``.
+leaves the request unchanged, while an empty string is rejected. When
+``--record-trajectory`` is set, RPent records the overrides in ``task.json``
+and the Dashboard task record, so do not put secrets in ``extra_body``.
 
 For a local service, start vLLM with ``--served-model-name Qwen/Qwen3-32B``
 and export ``OPENAI_API_KEY=EMPTY`` before running the example below. Use
@@ -160,7 +160,7 @@ Reasoning settings follow three rules:
 Whenever ``extra_body`` carries a ``thinking`` object, whatever its ``type``,
 RPent stops writing its own ``thinking`` parameter and sends the object as
 given. When ``extra_body.thinking`` is not ``disabled`` on an Anthropic model,
-any ``budget_tokens`` present must be less than ``max_tokens``.
+any ``budget_tokens`` value must be a finite number less than ``max_tokens``.
 
 In ``--context-strategy reconstructed_history`` runs, an Anthropic model with
 extended thinking enabled receives ``tool_choice: auto`` instead of a forced

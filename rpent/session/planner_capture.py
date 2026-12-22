@@ -93,15 +93,16 @@ def task_config_snapshot(
 
     The payload is written to ``task.json`` and the Dashboard task record, so
     MCP header values and URL queries/fragments are replaced with a
-    placeholder. Request overrides are recorded as given. Server names,
-    sanitized URLs, ``tools``, and
-    ``sync_with_robot`` are kept. Empty server lists are omitted, so a run
-    without external MCP servers records no server fields.
+    placeholder. Parsed request overrides are recorded once in their normalized
+    form, replacing the raw ``--model-settings`` input. Server names, sanitized
+    URLs, ``tools``, and ``sync_with_robot`` are kept. Empty server lists are
+    omitted, so a run without external MCP servers records no server fields.
     """
     config = {k: v for k, v in arguments.items() if not str(k).startswith("_")}
     overrides = config.get("model_overrides")
     if isinstance(overrides, ModelRequestOverrides):
         config["model_overrides"] = overrides.model_dump(mode="json", exclude_none=True)
+        config.pop("model_settings", None)
     shared_servers = [
         public_spec(spec) for spec in config.get("shared_mcp_servers", ())
     ]

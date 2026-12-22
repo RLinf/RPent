@@ -75,6 +75,7 @@ from rpent.planner.model_settings import (
     model_settings_planner_error,
     parse_model_settings,
     validate_reasoning_overrides,
+    validate_stateless_overrides,
 )
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
@@ -626,6 +627,8 @@ def main() -> int:
             validate_reasoning_overrides(
                 resolved_policy.reasoning_effort, args.model_overrides
             )
+            if resolved_policy.uses_stateless_loop:
+                validate_stateless_overrides(args.model_overrides)
         except ValueError as exc:
             parser.error(str(exc))
     if args.planner == "flash":

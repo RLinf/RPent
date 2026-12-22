@@ -235,7 +235,11 @@ def test_task_config_snapshot_serializes_model_overrides(tmp_path) -> None:
         temperature=0.2, omit_reasoning_effort=True, extra_body={"top_k": 5}
     )
     config = task_config_snapshot(
-        {"planner": "api", "model_overrides": overrides},
+        {
+            "planner": "api",
+            "model_settings": '{"temperature": 0.2, "extra_body": {"top_k": 5}}',
+            "model_overrides": overrides,
+        },
         RunConfig(
             recipe_tag="run",
             output_dir=tmp_path,
@@ -249,7 +253,20 @@ def test_task_config_snapshot_serializes_model_overrides(tmp_path) -> None:
         "omit_reasoning_effort": True,
         "extra_body": {"top_k": 5},
     }
+    assert "model_settings" not in config["arguments"]
     assert json.dumps(to_jsonable_python(config))
+
+    no_overrides = task_config_snapshot(
+        {"planner": "api", "model_settings": "{}", "model_overrides": None},
+        RunConfig(
+            recipe_tag="run",
+            output_dir=tmp_path,
+            prompt_vars={},
+            task_desc={},
+        ),
+    )
+    assert no_overrides["arguments"]["model_settings"] == "{}"
+    assert no_overrides["arguments"]["model_overrides"] is None
 
 
 def test_task_config_snapshot_redacts_mcp_header_values(tmp_path) -> None:

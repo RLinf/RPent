@@ -346,6 +346,33 @@ def test_build_model_settings_applies_overrides_across_providers() -> None:
     assert anthropic_settings["anthropic_cache_messages"] is True
 
 
+def test_build_model_settings_generic_model_fallback() -> None:
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    model = FunctionModel(
+        lambda _messages, _info: ModelResponse(parts=[TextPart("ok")])
+    )
+    settings = build_model_settings(
+        model,
+        1024,
+        "high",
+        overrides=ModelRequestOverrides(
+            temperature=0.3,
+            parallel_tool_calls=False,
+            extra_body={"top_k": 5},
+        ),
+    )
+    assert settings["max_tokens"] == 1024
+    assert settings["parallel_tool_calls"] is False
+    assert settings["temperature"] == 0.3
+    assert settings["extra_body"] == {"top_k": 5}
+    assert "openai_reasoning_effort" not in settings
+
+    default_settings = build_model_settings(model, 2048)
+    assert default_settings["parallel_tool_calls"] is True
+
+
 def test_anthropic_extra_body_thinking_budget_must_be_below_max_tokens() -> None:
     model = AnthropicModel(
         "claude-sonnet-4-5",
@@ -380,6 +407,15 @@ def test_anthropic_extra_body_thinking_budget_must_be_below_max_tokens() -> None
     assert build_model_settings(model, 1024, "high", overrides=disabled)[
         "extra_body"
     ] == {"thinking": {"type": "disabled", "budget_tokens": 4096}}
+
+    for invalid_budget in ("1024", True, float("nan")):
+        malformed = ModelRequestOverrides(
+            extra_body={
+                "thinking": {"type": "enabled", "budget_tokens": invalid_budget}
+            }
+        )
+        with pytest.raises(ValueError, match="budget_tokens must be a finite number"):
+            build_model_settings(model, 1024, "high", overrides=malformed)
 
 
 def test_anthropic_rejects_unsupported_overrides_and_keeps_extra_body() -> None:

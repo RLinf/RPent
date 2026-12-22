@@ -167,14 +167,19 @@ def _validate_anthropic_thinking_budget(
     if _extra_body_thinking_type(overrides.extra_body) == "disabled":
         return
     thinking = overrides.extra_body.get("thinking")
-    if not isinstance(thinking, Mapping):
+    if not isinstance(thinking, Mapping) or "budget_tokens" not in thinking:
         return
-    budget_tokens = thinking.get("budget_tokens")
+    budget_tokens = thinking["budget_tokens"]
     if (
-        isinstance(budget_tokens, (int, float))
-        and not isinstance(budget_tokens, bool)
-        and budget_tokens >= max_tokens
+        isinstance(budget_tokens, bool)
+        or not isinstance(budget_tokens, (int, float))
+        or not math.isfinite(budget_tokens)
     ):
+        raise ValueError(
+            "extra_body.thinking.budget_tokens must be a finite number "
+            "for Anthropic models"
+        )
+    if budget_tokens >= max_tokens:
         raise ValueError(
             "extra_body.thinking.budget_tokens must be less than max_tokens "
             f"for Anthropic models ({budget_tokens} >= {max_tokens})"
@@ -264,6 +269,18 @@ def validate_reasoning_overrides(
         raise ValueError(
             "extra_body.reasoning_effort conflicts with --reasoning-effort "
             f"({extra_effort!r} != {reasoning_effort!r})"
+        )
+
+
+def validate_stateless_overrides(
+    overrides: ModelRequestOverrides | None,
+) -> None:
+    """Reject overrides incompatible with the stateless single-cell protocol."""
+    if overrides is not None and overrides.parallel_tool_calls:
+        raise ValueError(
+            "parallel_tool_calls=True is not supported by the stateless API "
+            "planner: each decision accepts at most one python submission, "
+            "so parallel tool calls drop submissions and consume repair attempts"
         )
 
 

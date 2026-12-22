@@ -87,7 +87,7 @@ API 规划器（直接调用模型 API）
 
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。
 
-如需覆盖采样参数，或向 vLLM、SGLang 这类本地推理服务透传 ``chat_template_kwargs`` 等扩展字段，可通过 ``--model-settings`` 传入 JSON 对象或 ``@path/to/file.json``。支持 ``parallel_tool_calls``、``temperature``、``top_p``、``presence_penalty``、``seed``、``omit_reasoning_effort`` 和 ``extra_body``，未知字段会报错。空对象 ``{}`` 或所有字段均为默认值的输入不会改变请求，空字符串会报错。RPent 会将覆盖项记录到 ``task.json`` 和 Dashboard 任务记录中，因此不要在 ``extra_body`` 中放入密钥。
+如需覆盖采样参数，或向 vLLM、SGLang 这类本地推理服务透传 ``chat_template_kwargs`` 等扩展字段，可通过 ``--model-settings`` 传入 JSON 对象或 ``@path/to/file.json``。支持 ``parallel_tool_calls``、``temperature``、``top_p``、``presence_penalty``、``seed``、``omit_reasoning_effort`` 和 ``extra_body``，未知字段会报错。空对象 ``{}`` 或所有字段均为默认值的输入不会改变请求，空字符串会报错。开启 ``--record-trajectory`` 时，RPent 会将覆盖项记录到 ``task.json`` 和 Dashboard 任务记录中，因此不要在 ``extra_body`` 中放入密钥。
 
 使用本地服务时，请以 ``--served-model-name Qwen/Qwen3-32B`` 启动 vLLM，并在运行下面的示例前导出 ``OPENAI_API_KEY=EMPTY``。``EMPTY`` 仅适用于无需鉴权的本地服务：
 
@@ -113,7 +113,7 @@ API 规划器（直接调用模型 API）
 - ``omit_reasoning_effort`` 表示 RPent 不再下发自己的推理参数，适用于改由 ``extra_body`` 控制推理的服务端。同时设置 ``omit_reasoning_effort`` 和 ``extra_body.reasoning_effort`` 会报错。
 - 以下情况 RPent 也会省略自己下发的推理参数：``extra_body.chat_template_kwargs.enable_thinking`` 为 ``false``、``extra_body.thinking.type`` 为 ``"disabled"``，或 ``--reasoning-effort none`` 下 ``extra_body`` 带有 ``chat_template_kwargs`` / ``thinking`` 键。若这些情况下仍提供 ``extra_body.reasoning_effort``，即使值相同也会报冲突。
 
-``extra_body`` 带有 ``thinking`` 对象时，无论 ``type`` 取何值，RPent 都不再写入自己的 ``thinking`` 参数，而是原样发送该对象。Anthropic 模型的 ``extra_body.thinking`` 未设为 ``disabled`` 时，若设置了 ``budget_tokens``，其值必须小于 ``max_tokens``。
+``extra_body`` 带有 ``thinking`` 对象时，无论 ``type`` 取何值，RPent 都不再写入自己的 ``thinking`` 参数，而是原样发送该对象。Anthropic 模型的 ``extra_body.thinking`` 未设为 ``disabled`` 时，若设置了 ``budget_tokens``，其值必须是小于 ``max_tokens`` 的有限数值。
 
 在 ``--context-strategy reconstructed_history`` 下，开启扩展思考的 Anthropic 模型会收到 ``tool_choice: auto``，不再被强制使用 Python 工具。
 

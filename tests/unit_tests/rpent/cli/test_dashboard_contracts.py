@@ -269,6 +269,7 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     )
     assert captured_build[-1]["context_strategy"] == "reconstructed_history"
     assert captured_build[-1]["reasoning_effort"] == "low"
+    assert captured_build[-1]["model_overrides"] is None
     assert captured_solve[-1]["max_turns"] == 50
     assert captured_configs[-1]["code_timeout_s"] == 120.0
     assert captured_configs[-1]["code_max_calls"] == 100

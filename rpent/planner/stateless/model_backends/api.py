@@ -44,6 +44,7 @@ from rpent.planner.model_settings import (
     build_model_settings,
     extra_body_thinking_enabled,
     should_omit_thinking,
+    validate_stateless_overrides,
 )
 from rpent.planner.stateless._types import (
     BackendTurnResult,
@@ -242,12 +243,7 @@ class ApiBackend:
             or timeout_s <= 0
         ):
             raise ValueError("timeout_s must be finite and positive")
-        if model_overrides is not None and model_overrides.parallel_tool_calls:
-            raise ValueError(
-                "parallel_tool_calls=True is not supported by the stateless API "
-                "planner: each decision accepts at most one python submission, "
-                "so parallel tool calls drop submissions and consume repair attempts"
-            )
+        validate_stateless_overrides(model_overrides)
         self.model = model
         self.model_name = str(model.model_name or "")
         self.max_tokens = int(max_tokens)

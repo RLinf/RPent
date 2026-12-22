@@ -785,6 +785,19 @@ def test_cli_model_settings_allows_extra_body_reasoning_effort_matching_default(
             ],
             "conflicts with --reasoning-effort",
         ),
+        (
+            [
+                "--planner",
+                "api",
+                "--policy-mode",
+                "code",
+                "--context-strategy",
+                "reconstructed_history",
+                "--model-settings",
+                '{"parallel_tool_calls": true}',
+            ],
+            "parallel_tool_calls=True is not supported by the stateless API planner",
+        ),
     ],
 )
 def test_cli_model_settings_rejects_invalid_and_unsupported_inputs(
@@ -793,7 +806,10 @@ def test_cli_model_settings_rejects_invalid_and_unsupported_inputs(
     extra_args: list[str],
     expected_error: str,
 ) -> None:
+    from rpent.cli import policy as cli_policy
+
     cli = _cli_module()
+    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
     monkeypatch.setattr(
         sys,
         "argv",

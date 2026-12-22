@@ -50,6 +50,7 @@ from rpent.planner.base import (
 from rpent.planner.model_settings import (
     model_settings_planner_error,
     validate_reasoning_overrides,
+    validate_stateless_overrides,
 )
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import get_toolkit
@@ -232,6 +233,8 @@ def _run_dashboard_task(
         validate_reasoning_overrides(
             resolved_policy.reasoning_effort, task_model_overrides
         )
+        if resolved_policy.uses_stateless_loop:
+            validate_stateless_overrides(task_model_overrides)
     elif task_model_overrides is not None:
         raise ValueError(model_settings_planner_error(task_args.planner))
     task_args.output_dir = str(claimed.output_dir)
