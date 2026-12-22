@@ -331,19 +331,21 @@ IK 技能（**Skills**）：
 代码模式（调试）
 ~~~~~~~~~~~~~~~~
 
-代码模式允许规划器在 Python 单元格中操作机器人工具，主要用于手动调试；\
-Harbor Trial 始终使用默认的 ``tools`` 模式。该模式要求宿主机运行启用了\
-Landlock 与 seccomp 的 Linux，并安装 ``nono``。手动调试时，在上面的 ``rpent``\
+代码模式让规划器提交 Python 代码单元来调用机器人工具，主要用于手动调试。\
+该模式要求宿主机是启用了 Landlock 与 seccomp 的 Linux，并安装 ``nono``。\
+Harbor Trial 始终使用默认的 ``tools`` 模式。手动调试时，在上面的 ``rpent``\
 命令中加入 ``--policy-mode code`` 即可启用代码模式；配置与用法见\
 :doc:`../guides/code_as_policy`\ 。代码模式不使用任务记忆，因此该命令中的\
 ``--memory-*`` 参数会被忽略。
 
-代码模式下，Python 单元格可以直接调用会话注册的机器人工具，它们都是 ``robo``\
+代码模式下，Python 代码单元可以直接调用会话注册的机器人工具，它们都是 ``robo``\
 对象的方法，例如 ``robo.efe_observe()``；服务支持 skills 且启用后，还会提供\
-``robo.move_to_pose(...)``。提示词把 ``robo.efe_recover(timeout_s=...)`` 的\
-等待值限制为 ``--code-timeout-s`` 的一半，且不超过 30 秒；单元格预算低于\
-2 秒时保留小数等待。Codex 沙箱不是 ``full-access`` 时，提示词会要求规划器\
-只通过 ``robo`` API 操作机器人；沙箱设为 ``full-access`` 时则去掉这项限制。
+``robo.move_to_pose(...)``。
+
+- 代码模式提示词要求规划器调用 ``robo.efe_recover(timeout_s=...)`` 时，等待值取\
+  ``--code-timeout-s`` 的一半，且不超过 30 秒，使单次等待落在单个代码单元内。
+- Codex 沙箱不是 ``full-access`` 时，提示词要求规划器只通过 ``robo`` API 操作\
+  机器人；请保持 ``read-only``，避免 shell 命令直接操作机器人。
 
 运行隔离与测量方式
 ------------------
