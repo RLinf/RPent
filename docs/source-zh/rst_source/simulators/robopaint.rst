@@ -91,7 +91,7 @@ RoboPaint
 运行一个任务
 ------------
 
-在另一个激活 ``.venv-robopaint`` 的终端中，通过 RUAInfer（提供规划模型、异步观察器与 Molmo 定位）连接运行中的 RoboPaint 服务并启用本地判分：
+在另一个已激活 ``.venv-robopaint`` 的终端中，通过 RUAInfer（提供规划器、异步观察器与 Molmo 定位）连接运行中的 RoboPaint 服务并启用本地判分：
 
 .. code-block:: bash
 

@@ -112,7 +112,8 @@ def _load_robot_class() -> Any:
                 if fallback_exc.name != "rcb_client":
                     raise
         raise RuntimeError(
-            "rcb_client unavailable; add embodied_first_exam/standard to PYTHONPATH"
+            "rcb_client unavailable; install robot-robopaint (includes sim-robopaint), "
+            "or add embodied_first_exam/standard to PYTHONPATH"
         ) from exc
 
 
