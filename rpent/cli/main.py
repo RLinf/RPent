@@ -598,7 +598,7 @@ def main() -> int:
     native_cli = (
         args.tui and args.planner == "api" and not resolved_policy.uses_stateless_loop
     )
-    if args.base_url and args.planner not in BASE_URL_PLANNERS:
+    if args.base_url is not None and args.planner not in BASE_URL_PLANNERS:
         parser.error(
             "--base-url applies to the 'api' and 'codex' planners only; "
             f"{args.planner} does not accept --base-url"

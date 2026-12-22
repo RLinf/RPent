@@ -600,16 +600,19 @@ def test_shared_cli_validation_stops_before_robot_runtime(
         "flash",
     ],
 )
+@pytest.mark.parametrize("base_url", ["https://gateway.example", ""])
 def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     planner: str,
+    base_url: str,
 ) -> None:
     """build_planner forwards base_url to api and codex only.
 
     Accepting the flag for other backends would drop it without a word, which is
     how a run ends up talking to an endpoint the user thought they had
-    overridden.
+    overridden. An explicitly empty value counts as passing the flag, not as
+    leaving it out.
     """
     cli = _cli_module()
     monkeypatch.setattr(
@@ -626,7 +629,7 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
             "--planner",
             planner,
             "--base-url",
-            "https://gateway.example",
+            base_url,
         ],
     )
 

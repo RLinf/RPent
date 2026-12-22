@@ -189,7 +189,7 @@ def main() -> int:
     args = parser.parse_args()
     # Mirrors the run CLI: the flag reaches the api and codex planners only, so
     # accepting it for the other backends would test an endpoint the run cannot use.
-    if args.base_url and args.planner not in BASE_URL_PLANNERS:
+    if args.base_url is not None and args.planner not in BASE_URL_PLANNERS:
         parser.error(
             "--base-url applies to the 'api' and 'codex' planners only; "
             f"{args.planner} does not accept --base-url"

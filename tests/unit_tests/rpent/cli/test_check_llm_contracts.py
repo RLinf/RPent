@@ -211,20 +211,23 @@ def test_cli_json_output_is_parseable_and_matches_the_result(
     "planner",
     tuple(p for p in CHECK_PLANNERS if p not in BASE_URL_PLANNERS),
 )
+@pytest.mark.parametrize("base_url", ["https://gateway.example", ""])
 def test_cli_rejects_base_url_for_the_backends_that_ignore_it(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     planner: str,
+    base_url: str,
 ) -> None:
     """A flag the run would drop must not be honoured by the check.
 
     ``build_planner`` forwards ``base_url`` to the api and codex planners
-    only, so accepting it here would test an endpoint the run never uses.
+    only, so accepting it here would test an endpoint the run never uses. An
+    explicitly empty value counts as passing the flag, not as leaving it out.
     """
     _stub_check(monkeypatch, LlmCheckResult(ok=True, status=STATUS_OK, planner=planner))
 
     with pytest.raises(SystemExit):
-        _run(monkeypatch, "--planner", planner, "--base-url", "https://gateway.example")
+        _run(monkeypatch, "--planner", planner, "--base-url", base_url)
 
     assert "does not accept --base-url" in capsys.readouterr().err
 

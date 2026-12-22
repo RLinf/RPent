@@ -36,7 +36,7 @@ from rpent.planner._codex_shared import (
     _codex_mcp_config_overrides,
 )
 from rpent.planner.base import exploration_handoff
-from rpent.planner.codex import CodexPlanner
+from rpent.planner.codex import CodexPlanner, build_probe_config
 from rpent.planner.utils.http_mcp_server import HttpMcpServer
 from rpent.session import EnvState, MissingInfo, Payload, codex_capture
 from rpent.tools import Toolkit, ToolResult
@@ -496,6 +496,46 @@ def test_build_config_constructs_with_the_installed_codex_sdk(
     assert not any(
         entry.startswith("skills.config=") for entry in config.config_overrides
     )
+
+
+@pytest.mark.parametrize(
+    ("base_url", "env_base_url", "expected_provider"),
+    [
+        ("   ", None, []),
+        (None, "   ", []),
+        ("https://provider.invalid", None, ["https://provider.invalid/v1"]),
+    ],
+    ids=["explicit_blank", "blank_env", "explicit_url"],
+)
+def test_build_probe_config_ignores_a_blank_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+    base_url: str | None,
+    env_base_url: str | None,
+    expected_provider: list[str],
+) -> None:
+    """Whitespace on either side is not an endpoint.
+
+    The planner reads a blank base_url as unset, so the probe has to as well:
+    the override builder appends ``/v1`` to whatever it is handed, and a blank
+    would aim the probe at ``"   /v1"`` while a run keeps the provider that
+    ``config.toml`` configures.
+    """
+    monkeypatch.delenv("CODEX_BIN", raising=False)
+    if env_base_url is None:
+        monkeypatch.delenv("CODEX_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("CODEX_BASE_URL", env_base_url)
+
+    overrides = [
+        entry
+        for entry in build_probe_config(base_url).config_overrides
+        if entry.startswith(f"model_providers.{PROVIDER_ID}.base_url=")
+    ]
+
+    assert overrides == [
+        f"model_providers.{PROVIDER_ID}.base_url={json.dumps(url)}"
+        for url in expected_provider
+    ]
 
 
 def test_build_config_disables_symlinked_project_skills(

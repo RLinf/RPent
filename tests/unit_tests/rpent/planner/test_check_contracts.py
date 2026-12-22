@@ -25,6 +25,7 @@ from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 
 from rpent.planner import check as check_mod
+from rpent.planner._codex_shared import PROVIDER_ID
 from rpent.planner.check import (
     CHECK_STATUSES,
     CLI_LOGIN_TIMEOUT_S,
@@ -628,26 +629,34 @@ def test_codex_check_falls_back_to_env_when_request_base_url_is_blank(
     assert result.base_url == "https://env.example"
 
 
-def test_codex_check_ignores_blank_env_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
+def test_codex_check_ignores_blank_env_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A whitespace-only ``CODEX_BASE_URL`` is not an endpoint override.
 
-    def fake_config(base_url: str | None = None) -> Any:
-        seen["base_url"] = base_url
-        return object()
+    The planner reads blank as unset, so a probe that kept the raw value would
+    point at ``"   /v1"`` and report a failure for a run that works. The probe
+    config is built for real here: stubbing it would hide the endpoint the
+    probe actually targets.
+    """
+    seen: dict[str, Any] = {}
 
     monkeypatch.setenv("CODEX_API_KEY", SENTINEL_KEY)
     monkeypatch.setenv("CODEX_BASE_URL", "   ")
-    monkeypatch.setattr("rpent.planner.codex.build_probe_config", fake_config)
-    monkeypatch.setattr(
-        "rpent.planner.codex.run_probe_turn",
-        lambda config, *, prompt, model, timeout_s: "ok",
-    )
 
+    def fake_probe(config: Any, **kwargs: Any) -> str:
+        seen["config"] = config
+        return "ok"
+
+    monkeypatch.setattr("rpent.planner.codex.run_probe_turn", fake_probe)
     result = check_mod._check_codex(LlmCheckRequest(planner="codex"))
 
     assert result.ok is True
-    assert seen["base_url"] is None
     assert result.base_url is None
+    assert not any(
+        entry.startswith(f"model_providers.{PROVIDER_ID}.")
+        for entry in seen["config"].config_overrides
+    )
 
 
 def test_codex_probe_failure_is_classified_not_raised(
