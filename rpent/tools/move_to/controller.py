@@ -110,7 +110,10 @@ class ServoConvergence:
 
 @dataclass(frozen=True)
 class ServoResult:
-    """State measured at the last check, including the check after the final action."""
+    """State measured at the last check, including the check after the final action.
+
+    ``servo_move_to`` leaves ``stop_reason`` unset only when the target is reached.
+    """
 
     status: Literal["reached", "not_reached", "episode_ended", "degenerate_orientation"]
     final_xyz: list[float]
@@ -119,7 +122,10 @@ class ServoResult:
     yaw_error_rad: float | None
     rotation_error_rad: float | None = None
     final_quat_wxyz: list[float] | None = None
-    stop_reason: Literal["max_steps", "stalled", "episode_ended"] | None = None
+    stop_reason: (
+        Literal["max_steps", "stalled", "episode_ended", "degenerate_orientation"]
+        | None
+    ) = None
 
     @property
     def reached(self) -> bool:
@@ -193,10 +199,6 @@ def servo_move_to(
             raise ValueError("read_yaw_error requires read_position")
         if xyz is None and rotation is None:
             raise ValueError("Supply xyz, rotation, or both")
-        if type(max_steps) is not int:
-            raise ValueError(
-                f"max_steps must be a non-negative integer, got {max_steps!r}"
-            )
         angle_tol = positive_finite(rot_tol, "rot_tol")
     else:
         if xyz is None or rotation is not None:
@@ -207,8 +209,8 @@ def servo_move_to(
             raise ValueError("settle_rot_speed requires read_pose or read_yaw_error")
         angle_tol = positive_finite(yaw_tol, "yaw_tol")
 
-    if isinstance(max_steps, bool) or int(max_steps) != max_steps or max_steps < 0:
-        raise ValueError(f"max_steps must be non-negative, got {max_steps!r}")
+    if type(max_steps) is not int or max_steps < 0:
+        raise ValueError(f"max_steps must be a non-negative integer, got {max_steps!r}")
     pos_tol = positive_finite(pos_tol, "pos_tol")
 
     goal_xyz = None if xyz is None else _normalize_xyz(xyz).copy()
@@ -248,7 +250,7 @@ def servo_move_to(
         error = goal_xyz - position
         distance = float(np.linalg.norm(error))
         if read_yaw_error is not None and yaw_error is None:
-            status = "degenerate_orientation"
+            status = stop_reason = "degenerate_orientation"
             break
 
         position_settled = (

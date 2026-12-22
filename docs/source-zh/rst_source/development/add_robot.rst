@@ -386,7 +386,7 @@ toolkit 模块通常包含四部分：
 
 .. dropdown:: 实现和测试 ``move_to``
 
-   1. 在机器人的 ``move_to`` 方法中调用对应的控制器。机械臂选择、夹爪指令等参数在一次移动中保持不变时，可用 ``functools.partial`` 预先绑定。每次执行回调时都读取最新的机器人状态。
+   1. 在机器人的 ``move_to`` 方法中调用对应的控制器，传入所需的回调函数。机械臂选择、夹爪指令等参数在一次移动中保持不变时，可用 ``functools.partial`` 预先绑定。需要机器人状态的回调应在调用时读取最新观测。
 
       **闭环伺服**
 
@@ -407,11 +407,13 @@ toolkit 模块通常包含四部分：
          * - ``read_yaw_error()``\ （可选）
            - 返回带符号的偏航角误差，单位为弧度。无法确定偏航角时返回 ``None``。
 
-      控制完整位姿时，用 ``read_pose`` 代替 ``read_position`` 和 ``read_yaw_error``。``read_pose()`` 从同一次观测中读取位置和姿态，返回 ``(xyz, rotation)``，其中 ``rotation`` 是 3×3 旋转矩阵。用 ``rotation`` 指定目标旋转矩阵。将 ``xyz`` 或 ``rotation`` 设为 ``None`` 可保持对应的初始值。此时 ``step_towards`` 接收位置误差和姿态误差，后者用旋转向量表示，单位为弧度。
+      控制完整位姿时，用 ``read_pose`` 代替 ``read_position`` 和 ``read_yaw_error``。``read_pose()`` 从同一次观测中读取当前位置和 3×3 旋转矩阵，一并返回。调用 ``servo_move_to`` 时，用 ``xyz`` 指定目标位置，用 ``rotation`` 指定目标旋转矩阵。要保持初始位置或姿态，将对应参数设为 ``None``。
 
-      要判断末端执行器是否停稳或停滞，给 ``convergence`` 参数传入 ``ServoConvergence`` 实例。多次移动可复用同一实例。
+      ``step_towards`` 接收位置误差和旋转向量。两者与 ``read_pose()`` 返回的位姿使用同一坐标系。旋转向量的长度表示角度误差，单位为弧度。姿态容差 ``rot_tol`` 默认为 0.02 弧度。
 
-      以下示例将 ``ServoResult`` 中的字段写入 ``ToolResult.data``，假设原语类已定义这三个回调方法。完整实现见 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
+      要判断末端执行器是否停稳或停滞，可从 ``rpent.tools.move_to`` 导入 ``ServoConvergence``，通过 ``convergence`` 参数传入配置。多次移动可复用同一份配置。
+
+      以下示例仅控制位置。请在原语类中实现所需的回调方法。完整实现见 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
 
       .. code-block:: python
 

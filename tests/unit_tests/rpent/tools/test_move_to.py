@@ -111,6 +111,36 @@ def test_position_servo_stops_at_budget_or_episode_end(
     assert result.yaw_error_rad is None
 
 
+@pytest.mark.parametrize("reader", ["read_position", "read_pose"])
+@pytest.mark.parametrize("max_steps", [-1, True, 1.0, np.int64(1), np.nan, np.inf])
+def test_servo_rejects_invalid_step_budget_before_reading_state(
+    reader, max_steps
+) -> None:
+    with pytest.raises(ValueError, match=r"^max_steps\b"):
+        servo_move_to(
+            [0, 0, 0],
+            **{reader: pytest.fail},
+            step_towards=pytest.fail,
+            max_steps=max_steps,
+            pos_tol=0.01,
+        )
+
+
+@pytest.mark.parametrize("steps", [0, 1])
+def test_servo_reports_undefined_yaw_even_at_target(steps: int) -> None:
+    actions = []
+    result = servo_move_to(
+        [0, 0, 0],
+        read_position=lambda: np.zeros(3),
+        read_yaw_error=lambda: 0.2 if len(actions) < steps else None,
+        step_towards=lambda _, yaw: actions.append(yaw),
+        max_steps=steps,
+        pos_tol=0.01,
+    )
+    assert result.status == result.stop_reason == "degenerate_orientation"
+    assert not result.reached and result.steps_used == len(actions) == steps
+
+
 def test_servo_rejects_invalid_pos_tol_before_reading_position() -> None:
     with pytest.raises(ValueError, match=r"^pos_tol\b"):
         servo_move_to(
