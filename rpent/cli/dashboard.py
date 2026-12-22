@@ -445,6 +445,16 @@ def _run_dashboard_task(
                         ),
                         model_overrides=build_model_overrides(task_args),
                         full_feedback_layout=full_feedback_layout,
+                        working_memory_mode=getattr(
+                            task_args, "working_memory_mode", None
+                        ),
+                        working_memory_soft_cells=getattr(
+                            task_args, "working_memory_soft_cells", None
+                        ),
+                        working_memory_hard_cells=getattr(
+                            task_args, "working_memory_hard_cells", None
+                        ),
+                        working_memory_profile=robot_spec.working_memory,
                     )
                     session_prompt_vars = {
                         **prompt_vars,

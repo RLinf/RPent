@@ -1,0 +1,948 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Cross-benchmark hybrid working-memory compaction for stateless code policy.
+
+Division of labor:
+1. Deterministic program layer (benchmark-agnostic, zero ground truth):
+   - Epoch 0 zero-drift guarantee (byte-identical to full-feedback prefix before compaction).
+   - Holding-aware compaction trigger (soft_cells when not holding, hard_cells ceiling,
+     plus projected character-budget guard).
+   - Multi-epoch objective physical ledger across single-arm, bimanual, mobile-base,
+     parallel-jaw, and revolute-gripper robots.
+   - Deterministic recovery guidance derived strictly from measured outcomes.
+2. Multimodal Before-vs-After visual-diff layer (``hybrid``):
+   - Compares the epoch-start overview frame (BEFORE) against the current live
+     overview frame (AFTER) alongside the objective physical ledger via the
+     stateless planner backend's ``summarize_visual_diff`` method.
+   - Emits strictly factual 3-line visual observations (``BEFORE_VS_AFTER``,
+     ``EXCLUDED_CANDIDATES``, ``UNTRIED_IN_SCENE``) without action plans or code.
+   - Gracefully degrades to the deterministic ledger on any endpoint error.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from rpent.stateless.history import project_step_feedback
+from rpent.stateless.observer_prompts import _select_primary_image
+from rpent.utils.logging import get_logger
+
+logger = get_logger("stateless.working_memory")
+
+DEFAULT_SOFT_CELLS = 18
+DEFAULT_HARD_CELLS = 24
+DEFAULT_SOFT_TEXT_CHARS = 90_000
+DEFAULT_HARD_TEXT_CHARS = 120_000
+MAX_PRIOR_EPOCH_SUMMARIES = 4
+
+VALID_MODES = frozenset(("off", "deterministic", "hybrid"))
+
+
+VISUAL_DIFF_SYSTEM_PROMPT = (
+    "You are a strictly factual visual-diff memory summarizer for a robotic "
+    "manipulation agent. The episode is STILL INCOMPLETE (no completion signal "
+    "has been received yet) and the physical scene is NOT reset.\n"
+    "You are given: (1) the task instruction, (2) an OBJECTIVE PHYSICAL LEDGER "
+    "from robot sensors (never contradict these facts), (3) the Epoch-start "
+    "image (BEFORE), and (4) the current live image (AFTER).\n"
+    "Report ONLY factual visual differences and candidate exclusion. "
+    "Do NOT write action plans, hypotheses, coordinates, Python code, tool calls, "
+    "JSON, or markdown code fences.\n"
+    "Strict format: plain English ONLY, <= 85 words total, EXACTLY these 3 lines:\n"
+    "BEFORE_VS_AFTER: Concrete visual changes between BEFORE and AFTER (what "
+    "moved, whether an object is currently held/suspended in the gripper, where "
+    "it landed, door/drawer/switch state, or what did not move).\n"
+    "EXCLUDED_CANDIDATES: Only clearly wrong-identity distractor objects already "
+    "tested in ambiguous multi-candidate scenes, or a specific failing grasp point. "
+    "NEVER exclude any object whose appearance or label matches the specific target "
+    "named in the task instruction (if a grasp slipped, dropped, or knocked it over, "
+    "state that in BEFORE_VS_AFTER rather than excluding it), and NEVER exclude "
+    "the task's required target container/destination (bin/plate/bowl/box).\n"
+    "UNTRIED_IN_SCENE: Other visible candidate objects, graspable parts, or "
+    "nearby interactive controls (buttons/switches/levers/handles) in AFTER not yet tried."
+)
+
+
+def _pair_has_bilateral_contact(contacts: Any) -> bool:
+    if not isinstance(contacts, Mapping):
+        return False
+    left_tokens = {
+        c.get("token")
+        for c in (contacts.get("left") or ())
+        if isinstance(c, Mapping) and c.get("token")
+    }
+    right_tokens = {
+        c.get("token")
+        for c in (contacts.get("right") or ())
+        if isinstance(c, Mapping) and c.get("token")
+    }
+    return bool(left_tokens & right_tokens)
+
+
+def _pair_has_strong_unilateral_contact(
+    contacts: Any, *, min_force_n: float = 1.0
+) -> bool:
+    if not isinstance(contacts, Mapping):
+        return False
+    for side in ("left", "right"):
+        for item in contacts.get(side) or ():
+            if not isinstance(item, Mapping):
+                continue
+            force = item.get("normal_force_n")
+            try:
+                if force is not None and float(force) >= min_force_n:
+                    return True
+            except (TypeError, ValueError):
+                continue
+    return False
+
+
+def _revolute_gripper_holding(arm_state: Mapping[str, Any]) -> bool:
+    """Detect held object on revolute grippers (e.g. Robotiq 2F-85: 0 open, ~0.785 closed)."""
+    jpos = arm_state.get("gripper_joint_positions_rad")
+    if not isinstance(jpos, list) or not jpos:
+        return False
+    try:
+        vals = [float(x) for x in jpos]
+    except (TypeError, ValueError):
+        return False
+    return any(0.04 <= v <= 0.72 for v in vals)
+
+
+def _arm_appears_holding(arm_state: Any) -> bool:
+    if not isinstance(arm_state, Mapping):
+        return False
+    c_info = arm_state.get("contact") or {}
+    if isinstance(c_info, Mapping):
+        contacts = c_info.get("contacts") or {}
+        if _pair_has_bilateral_contact(contacts):
+            return True
+        if _pair_has_strong_unilateral_contact(contacts):
+            return True
+        if c_info.get("available"):
+            return False
+    target = arm_state.get("gripper_target_m")
+    qpos = arm_state.get("gripper_qpos_m")
+    if (
+        isinstance(target, list)
+        and target
+        and isinstance(qpos, list)
+        and qpos
+        and float(target[0]) < 0.015
+        and (sum(abs(float(x)) for x in qpos) / len(qpos)) > 0.003
+    ):
+        return True
+    native_target = arm_state.get("native_gripper_target")
+    if (
+        not isinstance(native_target, bool)
+        and isinstance(native_target, (int, float))
+        and float(native_target) < 0.5
+        and isinstance(qpos, list)
+        and qpos
+        and (sum(abs(float(x)) for x in qpos) / len(qpos)) > 0.003
+    ):
+        return True
+    if (not isinstance(qpos, list) or not qpos) and _revolute_gripper_holding(
+        arm_state
+    ):
+        return True
+    return False
+
+
+def robot_appears_holding(state: Mapping[str, Any] | None) -> bool:
+    """Benchmark-agnostic hold check across single-arm and bimanual schemas."""
+    if not isinstance(state, Mapping):
+        return False
+    # Accept either raw state dict or context envelope {"state": {...}}.
+    root = state.get("state") if isinstance(state.get("state"), Mapping) else state
+    robot = root.get("robot") if isinstance(root, Mapping) else None
+    if not isinstance(robot, Mapping):
+        return False
+    if _arm_appears_holding(robot):
+        return True
+    arms = robot.get("arms")
+    if isinstance(arms, Mapping):
+        for arm_state in arms.values():
+            if _arm_appears_holding(arm_state):
+                return True
+    return False
+
+
+def estimate_window_chars(records_slice: Sequence[Mapping[str, Any]]) -> int:
+    """Estimate actual model-facing prompt chars (projected history + step_feedback)."""
+    if not records_slice:
+        return 0
+    try:
+        projected_history = [
+            {
+                k: v
+                for k, v in (row or {}).items()
+                if k not in ("state", "calls", "last_tool_result", "stdout", "stderr")
+            }
+            for row in records_slice
+        ]
+        projected_steps = project_step_feedback(records_slice)
+        return len(
+            json.dumps(
+                {"h": projected_history, "s": projected_steps},
+                ensure_ascii=False,
+                default=str,
+            )
+        )
+    except Exception:
+        return 0
+
+
+def _extract_query(act: Mapping[str, Any], res: Mapping[str, Any]) -> str | None:
+    target = act.get("target")
+    if isinstance(target, Mapping) and target.get("query"):
+        return " ".join(str(target["query"]).split())[:72]
+    if act.get("query"):
+        return " ".join(str(act["query"]).split())[:72]
+    grounding = res.get("grounding")
+    if isinstance(grounding, Mapping) and grounding.get("query"):
+        return " ".join(str(grounding["query"]).split())[:72]
+    return None
+
+
+def _is_close_cmd(gcmd: Any) -> bool:
+    return gcmd in (1, 1.0, "close", "closed")
+
+
+def _is_open_cmd(gcmd: Any) -> bool:
+    return gcmd in (-1, -1.0, "open", "opened")
+
+
+def _extract_arm_snapshots(
+    rob: Mapping[str, Any], act: Mapping[str, Any]
+) -> list[tuple[str, Any, bool, int, int, bool, Any]]:
+    arms = rob.get("arms")
+    if isinstance(arms, Mapping) and arms:
+        out = []
+        for arm_name, av in sorted(arms.items()):
+            if not isinstance(av, Mapping):
+                continue
+            c_info = av.get("contact") or {}
+            contacts = (
+                c_info.get("contacts") or {} if isinstance(c_info, Mapping) else {}
+            )
+            lc = len(contacts.get("left") or ()) if isinstance(contacts, Mapping) else 0
+            rc = (
+                len(contacts.get("right") or ()) if isinstance(contacts, Mapping) else 0
+            )
+            bilat = _pair_has_bilateral_contact(contacts)
+            c_avail = bool(isinstance(c_info, Mapping) and c_info.get("available"))
+            if not bilat and not c_avail:
+                bilat = _arm_appears_holding(av)
+            out.append(
+                (
+                    str(arm_name),
+                    av.get("eef_position_world_m"),
+                    bilat,
+                    lc,
+                    rc,
+                    c_avail,
+                    av.get("gripper_qpos_m"),
+                )
+            )
+        if out:
+            return out
+    c_info = rob.get("contact") or {}
+    contacts = c_info.get("contacts") or {} if isinstance(c_info, Mapping) else {}
+    lc = len(contacts.get("left") or ()) if isinstance(contacts, Mapping) else 0
+    rc = len(contacts.get("right") or ()) if isinstance(contacts, Mapping) else 0
+    bilat = _pair_has_bilateral_contact(contacts)
+    c_avail = bool(isinstance(c_info, Mapping) and c_info.get("available"))
+    if not bilat and not c_avail:
+        bilat = _arm_appears_holding(rob)
+    arm_key = str(act.get("arm") or rob.get("selected_arm") or "main")
+    return [
+        (
+            arm_key,
+            rob.get("eef_position_world_m"),
+            bilat,
+            lc,
+            rc,
+            c_avail,
+            rob.get("gripper_qpos_m"),
+        )
+    ]
+
+
+def summarize_epoch_facts(
+    records_slice: Sequence[Mapping[str, Any]],
+    *,
+    epoch_index: int,
+    start_cell: int,
+    end_cell: int,
+    max_lines: int = 24,
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """Extract deterministic epoch summary, objective stats, and compact action trace."""
+    query_counts: dict[str, list[Any]] = {}
+    query_order: list[str] = []
+    lines: list[str] = []
+    total_acts = 0
+    close_attempts = 0
+    bilateral_grasps = 0
+    successful_transports = 0
+    releases_after_transport = 0
+    base_moves = 0
+    stalls = 0
+    arm_trackers: dict[str, dict[str, Any]] = {}
+
+    first_cell: int | None = None
+    last_cell: int | None = None
+    for rel_c, row in enumerate(records_slice):
+        raw_cell = row.get("cell")
+        cell_idx = (
+            int(raw_cell)
+            if isinstance(raw_cell, int) and not isinstance(raw_cell, bool)
+            else start_cell + rel_c + 1
+        )
+        if first_cell is None:
+            first_cell = cell_idx
+        last_cell = cell_idx
+        for a_idx, call in enumerate(row.get("calls") or ()):
+            if not isinstance(call, Mapping):
+                continue
+            total_acts += 1
+            raw_act = call.get("act")
+            if isinstance(raw_act, Mapping):
+                act: dict[str, Any] = dict(raw_act)
+            else:
+                args = call.get("arguments")
+                act = {
+                    "primitive": call.get("tool") or "act",
+                    **(dict(args) if isinstance(args, Mapping) else {}),
+                }
+            raw_env = call.get("result")
+            if isinstance(raw_env, Mapping) and isinstance(
+                raw_env.get("result"), Mapping
+            ):
+                res: Mapping[str, Any] = raw_env["result"]
+                rob_cand = res.get("robot")
+                if not isinstance(rob_cand, Mapping) and isinstance(
+                    raw_env.get("state"), Mapping
+                ):
+                    rob_cand = raw_env["state"].get("robot")
+            elif isinstance(raw_env, Mapping):
+                res = raw_env
+                rob_cand = res.get("robot")
+            else:
+                res = {}
+                rob_cand = None
+            rob: Mapping[str, Any] = rob_cand if isinstance(rob_cand, Mapping) else {}
+
+            prim = str(act.get("primitive") or "act")
+            gcmd = act.get("gripper")
+            act_arm = act.get("arm")
+            if prim == "move_base":
+                base_moves += 1
+            q = _extract_query(act, res)
+            if q:
+                qk = q.lower()
+                if qk not in query_counts:
+                    query_counts[qk] = [0, q]
+                    query_order.append(qk)
+                query_counts[qk][0] += 1
+
+            ex = (
+                res.get("execution")
+                if isinstance(res.get("execution"), Mapping)
+                else {}
+            )
+            stop = (
+                (ex.get("stop_reason") if isinstance(ex, Mapping) else None)
+                or res.get("status")
+                or ""
+            )
+            if stop == "stalled" or res.get("status") == "execution_failed":
+                stalls += 1
+            if prim == "set_gripper" and _is_close_cmd(gcmd):
+                close_attempts += 1
+
+            arm_snaps = _extract_arm_snapshots(rob, act)
+            any_bilat = False
+            for arm_key, eef, bilat, _lc, _rc, _c_avail, _qpos in arm_snaps:
+                tr = arm_trackers.setdefault(
+                    arm_key,
+                    {
+                        "holding": False,
+                        "hold_start_xyz": None,
+                        "had_transport_in_hold": False,
+                    },
+                )
+                if bilat:
+                    any_bilat = True
+                    if not tr["holding"]:
+                        tr["holding"] = True
+                        tr["had_transport_in_hold"] = False
+                        tr["hold_start_xyz"] = (
+                            eef if isinstance(eef, list) and len(eef) == 3 else None
+                        )
+                    elif (
+                        tr["hold_start_xyz"] is not None
+                        and isinstance(eef, list)
+                        and len(eef) == 3
+                    ):
+                        dz = float(eef[2]) - float(tr["hold_start_xyz"][2])
+                        dxy = (
+                            (float(eef[0]) - float(tr["hold_start_xyz"][0])) ** 2
+                            + (float(eef[1]) - float(tr["hold_start_xyz"][1])) ** 2
+                        ) ** 0.5
+                        if (dz > 0.04 or dxy > 0.06) and not tr[
+                            "had_transport_in_hold"
+                        ]:
+                            tr["had_transport_in_hold"] = True
+                            successful_transports += 1
+                else:
+                    arm_matches_release = (act_arm is None) or (str(act_arm) == arm_key)
+                    if (
+                        tr["holding"]
+                        and arm_matches_release
+                        and _is_open_cmd(gcmd)
+                        and tr["had_transport_in_hold"]
+                    ):
+                        releases_after_transport += 1
+                    tr["holding"] = False
+                    tr["had_transport_in_hold"] = False
+                    tr["hold_start_xyz"] = None
+            if any_bilat:
+                bilateral_grasps += 1
+
+            parts = [f"c{cell_idx}.{a_idx} {prim}"]
+            if act_arm:
+                parts.append(f"arm={act_arm}")
+            if q:
+                parts.append(f'q="{q}"')
+            elif prim == "move_delta" and act.get("dxyz") is not None:
+                parts.append(f"dxyz={act.get('dxyz')}")
+            if gcmd is not None:
+                parts.append(f"g={gcmd}")
+            if stop:
+                parts.append(f"->{stop}")
+            primary_snap = (
+                next((s for s in arm_snaps if s[0] == str(act_arm)), arm_snaps[0])
+                if act_arm
+                else arm_snaps[0]
+            )
+            if isinstance(primary_snap[1], list) and len(primary_snap[1]) == 3:
+                e = primary_snap[1]
+                parts.append(f"eef=[{e[0]:.2f},{e[1]:.2f},{e[2]:.2f}]")
+            if primary_snap[5]:
+                parts.append(f"pad=({primary_snap[3]},{primary_snap[4]})")
+            elif isinstance(primary_snap[6], list) and primary_snap[6]:
+                mq = sum(abs(float(x)) for x in primary_snap[6]) / len(primary_snap[6])
+                parts.append(f"q={mq:.3f}")
+            lines.append(" ".join(parts))
+
+    if len(lines) > max_lines:
+        keep_head = max_lines // 2
+        keep_tail = max_lines - keep_head
+        lines = (
+            lines[:keep_head]
+            + [f"... ({len(lines) - max_lines} intermediate acts omitted) ..."]
+            + lines[-keep_tail:]
+        )
+
+    ranked = sorted(
+        query_order,
+        key=lambda key: (-query_counts[key][0], query_order.index(key)),
+    )
+    top_queries = [str(query_counts[key][1]) for key in ranked[:3]]
+    if releases_after_transport > 0:
+        outcome = "moved_and_released_without_completion"
+    elif bilateral_grasps > 0:
+        outcome = "grasped_without_completed_placement"
+    else:
+        outcome = "no_movable_grasp_achieved"
+
+    range_start = int(first_cell) if first_cell is not None else int(start_cell) + 1
+    range_end = int(last_cell) if last_cell is not None else int(end_cell)
+    epoch_summary = {
+        "epoch": int(epoch_index),
+        "cells": [range_start, range_end],
+        "targets_tried": top_queries,
+        "outcome": outcome,
+    }
+    stats = {
+        "epoch": int(epoch_index),
+        "cells": [range_start, range_end],
+        "total_acts": total_acts,
+        "close_attempts": close_attempts,
+        "bilateral_contact_acts": bilateral_grasps,
+        "successful_transports": successful_transports,
+        "moved_and_released": releases_after_transport,
+        "base_moves": base_moves,
+        "stalls_or_failures": stalls,
+        "total_queries": sum(int(v[0]) for v in query_counts.values()),
+        "repeated_query_count": sum(
+            max(0, int(v[0]) - 1) for v in query_counts.values()
+        ),
+        "max_query_repeats": max((int(v[0]) for v in query_counts.values()), default=0),
+        "outcome": outcome,
+        "top_queries": top_queries,
+    }
+    digest_text = (
+        f"OBJECTIVE PHYSICAL LEDGER (Epoch {epoch_index}, cells {range_start}-{range_end}, "
+        f"episode incomplete):\n"
+        f"- outcome: {outcome}\n"
+        f"- total_acts={total_acts}, close_attempts={close_attempts}, "
+        f"bilateral_contact_acts={bilateral_grasps}, "
+        f"successful_transports={successful_transports}, "
+        f"moved_and_released={releases_after_transport}, "
+        f"base_moves={base_moves}, stalls_or_failures={stalls}\n"
+        f"- targets_tried: {top_queries}\n"
+        "Action trace:\n" + "\n".join(lines)
+    )
+    return epoch_summary, stats, digest_text
+
+
+def prior_attempts_guidance(summaries: Sequence[Mapping[str, Any]]) -> str:
+    """Select domain-agnostic recovery directive from measured prior outcomes."""
+    outcomes = {item.get("outcome") for item in summaries}
+    if "moved_and_released_without_completion" in outcomes:
+        return (
+            "Prior attempts already moved/placed objects matching targets_tried above, "
+            "yet no completion signal has been received. Do NOT repeat the exact same "
+            "object and placement: re-read the instruction carefully—either try a "
+            "DIFFERENT candidate object in the scene (move any wrong item aside if "
+            "blocking) or verify exact target container/zone alignment and placement height."
+        )
+    if "grasped_without_completed_placement" in outcomes:
+        return (
+            "Prior attempts grasped a target but could not complete transport/placement, "
+            "and no completion signal has been received. Do NOT repeat the exact same "
+            "failing motion: re-inspect the scene freshly, clear obstacles before moving "
+            "horizontally, and adjust grasp point, height, or orientation."
+        )
+    return (
+        "Prior attempts achieved no movable grasp on targets_tried above and no "
+        "completion signal has been received. Do NOT repeat the exact same ungraspable "
+        "or fixed target: re-inspect the entire scene carefully and try a different "
+        "graspable object, part, or nearby interactive control."
+    )
+
+
+def _resize_png_for_summary(
+    png_bytes: bytes | None, max_side: int = 512
+) -> bytes | None:
+    if not png_bytes:
+        return None
+    try:
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(png_bytes))
+        if max(img.size) > max_side:
+            img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        out = io.BytesIO()
+        img.save(out, format="PNG", compress_level=1)
+        return out.getvalue()
+    except Exception:
+        return png_bytes
+
+
+def select_overview_png(turn_images: Sequence[Any]) -> tuple[bytes | None, str | None]:
+    """Select the primary overview camera PNG using the shared observer image selector."""
+    if not turn_images:
+        return None, None
+    non_target = [
+        img
+        for img in turn_images
+        if "target"
+        not in str(
+            (getattr(img, "meta", None) or {}).get("camera")
+            or getattr(img, "label", "")
+            or ""
+        ).lower()
+    ]
+    candidates = non_target or list(turn_images)
+    chosen = _select_primary_image(candidates) or candidates[0]
+    meta = getattr(chosen, "meta", None) or {}
+    return getattr(chosen, "png_bytes", None), str(meta.get("camera") or "overview")
+
+
+def build_visual_diff_prompt(
+    *,
+    task: str,
+    epoch_digest: str,
+    prior_epochs: Sequence[Mapping[str, Any]] | None = None,
+    previous_visual_summary: str | None = None,
+    compaction_hint: str | None = None,
+) -> tuple[str, str]:
+    """Build ``(system_prompt, user_text)`` for factual before-vs-after visual-diff compaction."""
+    sys_prompt = VISUAL_DIFF_SYSTEM_PROMPT
+    bench_hint = str(compaction_hint).strip() if compaction_hint else None
+    if bench_hint:
+        sys_prompt = sys_prompt + "\n" + bench_hint
+
+    user_parts = [f"Task instruction: {task}"]
+    if prior_epochs:
+        user_parts.append(
+            "Cumulative prior epochs: "
+            + json.dumps(list(prior_epochs), ensure_ascii=False)
+        )
+    if previous_visual_summary:
+        user_parts.append(
+            f"Previous visual-diff note (preserve excluded items):\n{previous_visual_summary}"
+        )
+    user_parts.append(epoch_digest)
+    user_parts.append(
+        "Now output ONLY the 3 factual plain-text lines "
+        "(BEFORE_VS_AFTER:, EXCLUDED_CANDIDATES:, UNTRIED_IN_SCENE:), <= 85 words, "
+        "no code, no action plan."
+    )
+    return sys_prompt, "\n\n".join(user_parts)
+
+
+def sanitize_visual_diff_text(text: Any) -> str | None:
+    """Accept only compact, strictly factual 3-line visual summaries without plans/code."""
+    if not isinstance(text, str):
+        return None
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+    if "</think>" in cleaned:
+        cleaned = cleaned.split("</think>", 1)[1].strip()
+    elif "<think>" in cleaned.lower():
+        return None
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if len(lines) >= 2 and lines[-1].strip().startswith("```"):
+            cleaned = "\n".join(lines[1:-1]).strip()
+    lower = cleaned.lower()
+    if (
+        "<tool_call>" in lower
+        or "robo." in lower
+        or "import " in lower
+        or cleaned.startswith("def ")
+    ):
+        return None
+    kept_lines = []
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        upper = line.upper()
+        if upper.startswith(("NEW_HYPOTHESIS:", "NEXT_ACTION:", "PLAN:", "STRATEGY:")):
+            continue
+        kept_lines.append(line)
+    cleaned = "\n".join(kept_lines).strip()
+    if len(cleaned) > 700:
+        cleaned = cleaned[:700].rsplit(" ", 1)[0].rstrip() + "..."
+    return cleaned if len(cleaned) >= 20 else None
+
+
+def _parse_positive_int(value: Any, *, name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}") from exc
+    if parsed <= 0:
+        raise ValueError(f"{name} must be greater than 0, got {parsed}")
+    return parsed
+
+
+def resolve_working_memory_mode(
+    *,
+    explicit_mode: str | None = None,
+    default_mode: str = "off",
+) -> str:
+    """Resolve and validate the working-memory mode (CLI > env > default)."""
+    raw = explicit_mode
+    if raw is None:
+        raw = os.environ.get("RPENT_WORKING_MEMORY_MODE")
+    if raw is None:
+        raw = default_mode
+    mode = str(raw).strip().lower()
+    if mode not in VALID_MODES:
+        raise ValueError(
+            f"Unknown working_memory_mode {mode!r}; expected one of {sorted(VALID_MODES)}"
+        )
+    return mode
+
+
+def resolve_working_memory_thresholds(
+    *,
+    soft_cells: int | None = None,
+    hard_cells: int | None = None,
+    default_soft_cells: int | None = None,
+    default_hard_cells: int | None = None,
+    soft_chars: int | None = None,
+    hard_chars: int | None = None,
+) -> tuple[int, int, int, int]:
+    """Resolve and validate working-memory thresholds (CLI > env > profile > defaults)."""
+    base_soft = (
+        _parse_positive_int(default_soft_cells, name="default_soft_cells")
+        if default_soft_cells is not None
+        else DEFAULT_SOFT_CELLS
+    )
+    base_hard = (
+        _parse_positive_int(default_hard_cells, name="default_hard_cells")
+        if default_hard_cells is not None
+        else DEFAULT_HARD_CELLS
+    )
+    env_soft = os.environ.get("RPENT_WORKING_MEMORY_SOFT_CELLS")
+    env_hard = os.environ.get("RPENT_WORKING_MEMORY_HARD_CELLS")
+    resolved_soft = (
+        _parse_positive_int(soft_cells, name="working_memory_soft_cells")
+        if soft_cells is not None
+        else (
+            _parse_positive_int(env_soft, name="RPENT_WORKING_MEMORY_SOFT_CELLS")
+            if env_soft is not None
+            else base_soft
+        )
+    )
+    resolved_hard = (
+        _parse_positive_int(hard_cells, name="working_memory_hard_cells")
+        if hard_cells is not None
+        else (
+            _parse_positive_int(env_hard, name="RPENT_WORKING_MEMORY_HARD_CELLS")
+            if env_hard is not None
+            else base_hard
+        )
+    )
+    if resolved_hard < resolved_soft:
+        resolved_hard = resolved_soft
+    env_soft_chars = os.environ.get("RPENT_WORKING_MEMORY_SOFT_CHARS")
+    env_hard_chars = os.environ.get("RPENT_WORKING_MEMORY_HARD_CHARS")
+    resolved_soft_chars = (
+        _parse_positive_int(soft_chars, name="working_memory_soft_chars")
+        if soft_chars is not None
+        else (
+            _parse_positive_int(env_soft_chars, name="RPENT_WORKING_MEMORY_SOFT_CHARS")
+            if env_soft_chars is not None
+            else DEFAULT_SOFT_TEXT_CHARS
+        )
+    )
+    resolved_hard_chars = (
+        _parse_positive_int(hard_chars, name="working_memory_hard_chars")
+        if hard_chars is not None
+        else (
+            _parse_positive_int(env_hard_chars, name="RPENT_WORKING_MEMORY_HARD_CHARS")
+            if env_hard_chars is not None
+            else DEFAULT_HARD_TEXT_CHARS
+        )
+    )
+    if resolved_hard_chars < resolved_soft_chars:
+        resolved_hard_chars = resolved_soft_chars
+    return resolved_soft, resolved_hard, resolved_soft_chars, resolved_hard_chars
+
+
+class WorkingMemoryManager:
+    """Stateful cross-benchmark hybrid working-memory controller for ``StatelessCodeLoop``."""
+
+    def __init__(
+        self,
+        *,
+        benchmark: str = "",
+        task: str = "",
+        mode: str | None = None,
+        default_mode: str = "off",
+        soft_cells: int | None = None,
+        hard_cells: int | None = None,
+        default_soft_cells: int | None = None,
+        default_hard_cells: int | None = None,
+        soft_chars: int | None = None,
+        hard_chars: int | None = None,
+        compaction_hint: str | None = None,
+        output_dir: Path | None = None,
+    ) -> None:
+        self.benchmark = str(benchmark or "").lower()
+        self.task = str(task or "")
+        self.compaction_hint = str(compaction_hint).strip() if compaction_hint else None
+        self.mode = resolve_working_memory_mode(
+            explicit_mode=mode,
+            default_mode=default_mode,
+        )
+        (
+            self.soft_cells,
+            self.hard_cells,
+            self.soft_chars,
+            self.hard_chars,
+        ) = resolve_working_memory_thresholds(
+            soft_cells=soft_cells,
+            hard_cells=hard_cells,
+            default_soft_cells=default_soft_cells,
+            default_hard_cells=default_hard_cells,
+            soft_chars=soft_chars,
+            hard_chars=hard_chars,
+        )
+        self.output_dir = Path(output_dir) if output_dir is not None else None
+        self.anchor = 0
+        self.epoch = 0
+        self.prior_epoch_summaries: list[dict[str, Any]] = []
+        self.visual_diff_summary: str | None = None
+        self._epoch_start_png: bytes | None = None
+        self._epoch_start_cam: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.mode != "off" and self.soft_cells > 0
+
+    def maybe_capture_epoch_start(self, turn_images: Sequence[Any]) -> None:
+        if not self.enabled or self._epoch_start_png is not None:
+            return
+        png, cam = select_overview_png(turn_images)
+        if png:
+            self._epoch_start_png = png
+            self._epoch_start_cam = cam
+
+    def prior_attempts_payload(self) -> dict[str, Any] | None:
+        if not self.prior_epoch_summaries:
+            return None
+        payload: dict[str, Any] = {
+            "epochs": list(self.prior_epoch_summaries),
+            "guidance": prior_attempts_guidance(self.prior_epoch_summaries),
+        }
+        if self.visual_diff_summary:
+            payload["visual_diff_summary"] = self.visual_diff_summary
+        return payload
+
+    def maybe_compact(
+        self,
+        *,
+        cell_records: Sequence[Mapping[str, Any]],
+        obs_state: Mapping[str, Any],
+        turn_images: Sequence[Any],
+        summarizer: Callable[..., tuple[str | None, str | None]] | None = None,
+        timeout_s: float | None = None,
+        stop_event: Any | None = None,
+    ) -> bool:
+        """Compact the active window when soft/hard triggers fire; returns True if compacted."""
+        if not self.enabled:
+            return False
+        if stop_event is not None and stop_event.is_set():
+            return False
+        self.maybe_capture_epoch_start(turn_images)
+        if not self.task and isinstance(obs_state.get("task"), str):
+            self.task = str(obs_state["task"])
+        window = cell_records[self.anchor :]
+        since = len(window)
+        if since <= 0:
+            return False
+        min_cells_for_char = max(4, self.soft_cells // 2)
+        window_chars = (
+            estimate_window_chars(window) if since >= min_cells_for_char else 0
+        )
+        soft_hit = (self.soft_cells > 0 and since >= self.soft_cells) or (
+            since >= min_cells_for_char
+            and self.soft_chars > 0
+            and window_chars >= self.soft_chars
+        )
+        hard_hit = (self.hard_cells > 0 and since >= self.hard_cells) or (
+            since >= min_cells_for_char
+            and self.hard_chars > 0
+            and window_chars >= self.hard_chars
+        )
+        if not (hard_hit or (soft_hit and not robot_appears_holding(obs_state))):
+            return False
+
+        start_cell = self.anchor
+        end_cell = len(cell_records)
+        compacted_epoch = self.epoch + 1
+        prior_epochs_before = list(self.prior_epoch_summaries)
+        epoch_summary, stats, digest_text = summarize_epoch_facts(
+            window,
+            epoch_index=compacted_epoch,
+            start_cell=start_cell,
+            end_cell=end_cell,
+        )
+
+        before_png = self._epoch_start_png
+        after_png, after_cam = select_overview_png(turn_images)
+        visual_summary = None
+        visual_error = None
+        if self.mode == "hybrid":
+            img_cam = after_cam or self._epoch_start_cam or "overview"
+            if timeout_s is not None and float(timeout_s) <= 0.0:
+                visual_summary, visual_error = None, "wall_budget_exhausted"
+            elif callable(summarizer):
+                sys_prompt, user_text = build_visual_diff_prompt(
+                    task=self.task,
+                    epoch_digest=digest_text,
+                    prior_epochs=prior_epochs_before,
+                    previous_visual_summary=self.visual_diff_summary,
+                    compaction_hint=self.compaction_hint,
+                )
+                try:
+                    raw_summary, visual_error = summarizer(
+                        system_prompt=sys_prompt,
+                        user_text=user_text,
+                        before_png_bytes=_resize_png_for_summary(before_png),
+                        after_png_bytes=_resize_png_for_summary(after_png),
+                        image_camera=img_cam,
+                        timeout_s=timeout_s,
+                    )
+                    if visual_error == "cancelled" or (
+                        stop_event is not None and stop_event.is_set()
+                    ):
+                        return False
+                    if visual_error is None:
+                        visual_summary = sanitize_visual_diff_text(raw_summary)
+                        if not visual_summary:
+                            visual_error = "sanitized_empty"
+                except Exception as exc:
+                    logger.warning("Visual-diff summarizer failed: %s", exc)
+                    visual_summary = None
+                    visual_error = f"{type(exc).__name__}: {exc}"
+            else:
+                visual_summary, visual_error = None, "missing_summarizer"
+            self.visual_diff_summary = visual_summary if visual_summary else None
+
+        self.prior_epoch_summaries.append(epoch_summary)
+        if len(self.prior_epoch_summaries) > MAX_PRIOR_EPOCH_SUMMARIES:
+            self.prior_epoch_summaries = self.prior_epoch_summaries[
+                -MAX_PRIOR_EPOCH_SUMMARIES:
+            ]
+
+        if after_png:
+            self._epoch_start_png = after_png
+            self._epoch_start_cam = after_cam
+
+        self.anchor = end_cell
+        self.epoch = compacted_epoch
+
+        if self.output_dir is not None:
+            try:
+                comp_dir = self.output_dir / "compactions"
+                comp_dir.mkdir(parents=True, exist_ok=True)
+                audit = {
+                    "mode": self.mode,
+                    "benchmark": self.benchmark,
+                    "epoch": int(compacted_epoch),
+                    "compacted_cells": list(epoch_summary["cells"]),
+                    "epoch_summary": epoch_summary,
+                    "stats": stats,
+                    "visual_diff_summary": visual_summary,
+                    "retained_visual_diff_summary": self.visual_diff_summary,
+                    "visual_error": visual_error,
+                    "had_before_image": before_png is not None,
+                    "had_after_image": after_png is not None,
+                }
+                (comp_dir / f"epoch_{compacted_epoch:02d}.json").write_text(
+                    json.dumps(audit, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception as exc:
+                logger.warning("Failed to write compaction audit record: %s", exc)
+        return True

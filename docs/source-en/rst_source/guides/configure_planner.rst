@@ -119,6 +119,21 @@ See :ref:`Run the stateless planner on a Franka arm <franka-native-lento>` for a
      --stateless-backend api --model "openai-chat:<model-id>" \
      --base-url "http://localhost:8000/v1"
 
+Working-memory compaction is ``off`` by default. For long-horizon episodes that exceed a few dozen Python cells, enable ``--working-memory-mode deterministic`` (sensor-backed epoch ledger only, supported on both ``api`` and ``codex``) or ``--working-memory-mode hybrid`` (adds a factual before/after visual-diff summary; requires ``--stateless-backend api`` and is rejected on ``codex``):
+
+.. code-block:: bash
+
+   rpent --robot "<robot>" --planner stateless --policy-mode code \
+     --stateless-backend api --model "openai-chat:<model-id>" \
+     --base-url "http://localhost:8000/v1" \
+     --working-memory-mode hybrid
+
+.. dropdown:: Working-memory compaction thresholds and audit artifacts
+
+   - Cell-window threshold precedence: CLI flags (``--working-memory-soft-cells``, ``--working-memory-hard-cells``) > environment variables (``RPENT_WORKING_MEMORY_SOFT_CELLS``, ``RPENT_WORKING_MEMORY_HARD_CELLS``) > robot defaults > built-in defaults (``18`` / ``24`` cells).
+   - Character-window guard (evaluated once a window reaches at least half of ``soft-cells``): configured via ``RPENT_WORKING_MEMORY_SOFT_CHARS`` (default ``90000``) and ``RPENT_WORKING_MEMORY_HARD_CHARS`` (default ``120000``).
+   - Compaction audit records are written to ``<output-dir>/stateless/compactions/epoch_NN.json``.
+
 .. _planner-claude-code:
 
 The Claude Code Planner

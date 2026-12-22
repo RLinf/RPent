@@ -102,6 +102,21 @@ API 规划器（直接调用模型 API）
      --stateless-backend api --model "openai-chat:<model-id>" \
      --base-url "http://localhost:8000/v1"
 
+工作记忆压缩默认关闭（``off``）。对于超过数十段 Python 代码的长程任务，可开启 ``--working-memory-mode deterministic``\ （仅保留基于传感器的阶段账本，支持 ``api`` 与 ``codex`` 后端）或 ``--working-memory-mode hybrid``\ （在阶段账本基础上补充前后画面差异摘要，仅支持 ``--stateless-backend api``，在 ``codex`` 后端会被拒绝）：
+
+.. code-block:: bash
+
+   rpent --robot "<robot>" --planner stateless --policy-mode code \
+     --stateless-backend api --model "openai-chat:<model-id>" \
+     --base-url "http://localhost:8000/v1" \
+     --working-memory-mode hybrid
+
+.. dropdown:: 工作记忆压缩阈值与审计产物
+
+   - 代码段阈值优先级：命令行参数（``--working-memory-soft-cells``、``--working-memory-hard-cells``）> 环境变量（``RPENT_WORKING_MEMORY_SOFT_CELLS``、``RPENT_WORKING_MEMORY_HARD_CELLS``）> 机器人默认值 > 内置默认值（``18`` / ``24`` 段代码）。
+   - 字符长度上限保护（窗口达到软阈值一半后生效）：通过 ``RPENT_WORKING_MEMORY_SOFT_CHARS``\ （默认 ``90000``）与 ``RPENT_WORKING_MEMORY_HARD_CHARS``\ （默认 ``120000``）配置。
+   - 每次压缩的审计记录会写入 ``<output-dir>/stateless/compactions/epoch_NN.json``。
+
 .. _planner-claude-code:
 
 Claude Code 规划器
