@@ -279,17 +279,17 @@ Cosmos3 需要转换为 Diffusers 组件格式的任务训练 checkpoint，并�
 .. code-block:: bash
 
    # Cosmos worker already running on port 8116.
-   rpent --robot libero --suite libero_spatial --task 0 \
+   rpent run --robot libero --suite libero_spatial --task 0 \
      --am-backend cosmos-policy --am-endpoint http://127.0.0.1:8116 \
      --memory-profile local --planner api --model openai:gpt-5.5
 
    # Fast-WAM worker already running on port 8117.
-   rpent --robot libero --suite libero_spatial --task 0 \
+   rpent run --robot libero --suite libero_spatial --task 0 \
      --am-backend fast-wam --am-endpoint http://127.0.0.1:8117 \
      --memory-profile local --planner api --model openai:gpt-5.5
 
    # Cosmos3 RPC worker already running on port 8118.
-   rpent --robot libero --suite libero_10 --task 0 \
+   rpent run --robot libero --suite libero_10 --task 0 \
      --am-backend cosmos3 --am-endpoint http://127.0.0.1:8118 \
      --memory-profile local --planner api --model openai:gpt-5.5
 
@@ -302,17 +302,17 @@ Cosmos3 需要转换为 Diffusers 组件格式的任务训练 checkpoint，并�
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_spatial --task 0 \
+   rpent run --robot libero --suite libero_spatial --task 0 \
      --am-backend pi05 --am-checkpoint /path/to/pi05-libero \
      --am-python /path/to/pi05-env/bin/python \
      --planner api --model openai:gpt-5.5
 
-   rpent --robot libero --suite libero_spatial --task 0 \
+   rpent run --robot libero --suite libero_spatial --task 0 \
      --am-backend cosmos-policy --am-checkpoint /path/to/cosmos-libero \
      --am-python /path/to/cosmos/.venv/bin/python --am-root /path/to/cosmos \
      --memory-profile local --planner api --model openai:gpt-5.5
 
-   rpent --robot libero --suite libero_spatial --task 0 \
+   rpent run --robot libero --suite libero_spatial --task 0 \
      --am-backend fast-wam --am-checkpoint /path/to/fast-wam-libero.pt \
      --am-python /path/to/fast-wam/venv/bin/python \
      --fast-wam-config /path/to/worker.yaml \

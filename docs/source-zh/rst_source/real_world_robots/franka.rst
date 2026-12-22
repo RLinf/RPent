@@ -21,7 +21,7 @@ RPent 可以通过 RLinf 的 ``RealWorldEnv`` worker 控制单台 Franka 机械�
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
-   ./rpent-install.sh install robot-franka --venv .venv-franka-real
+   rpent install --robot franka --venv .venv-franka-real
    source .venv-franka-real/bin/activate
 
 该组件包含 RLinf、``rpent-openpi`` 以及 Franka 的相机、夹爪和遥操作依赖。其中的 ``franky-control`` wheel 已打包 libfranka 0.19.0，通常无需单独安装系统库；替换内置 wheel 或使用 ROS 工具时，再按 `libfranka 官方快速安装指南 <https://docs.ros.org/en/humble/p/libfranka/__README.html#quick-install>`_ 安装 0.19.0。
@@ -81,7 +81,7 @@ Ray 在启动时会捕获环境变量，因此必须先设置 node rank 再启�
 .. code-block:: bash
 
    # replace --robot-config with your own config
-   .venv-franka-real/bin/rpent --robot franka --task-id 0 \
+   .venv-franka-real/bin/rpent run --robot franka --task-id 0 \
      --planner claude_code --model claude-opus-4-8 \
      --robot-config robots/franka/config/example.yaml
 
@@ -94,7 +94,7 @@ RPent 提供了一个使用 VLA 抓取物品的演示。任务 ``1`` 提供 ``vl
 
 .. code-block:: bash
 
-   .venv-franka-real/bin/rpent --robot franka --task-id 1 \
+   .venv-franka-real/bin/rpent run --robot franka --task-id 1 \
      --am-endpoint http://VLA_HOST:PORT \
      --planner claude_code --model claude-opus-4-8 \
      --robot-config robots/franka/config/example.yaml
@@ -150,7 +150,7 @@ Franka Flash 任务卡
 
 在独立操作员终端中回放::
 
-   rpent --robot franka --planner flash --task-id 0 \
+   rpent run --robot franka --planner flash --task-id 0 \
      --robot-config /path/to/robot.yaml --flash-plan plan.json \
      --molmo-endpoint http://localhost:9000
 
@@ -185,7 +185,7 @@ Flash 模式加入大模型 Agent 介入选点
 
 .. code-block:: bash
 
-   rpent --robot franka --planner flash --task-id 0 \
+   rpent run --robot franka --planner flash --task-id 0 \
      --robot-config /path/to/robot.yaml --flash-plan plan.json \
      --molmo-endpoint http://localhost:9000 \
      --grounding-agent-model codex:YOUR_MODEL

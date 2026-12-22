@@ -38,11 +38,11 @@ how that memory was generated.
 .. code-block:: bash
 
    # Choose Astra memory automatically.
-   rpent --robot libero --suite libero_goal_swap --task 1 --seed 1 \
+   rpent run --robot libero --suite libero_goal_swap --task 1 --seed 1 \
      --planner codex --model gpt-6-astra --reasoning-effort low
 
    # Use the same model with the GPT-5.5 corpus.
-   rpent --robot libero --suite libero_goal_swap --task 1 --seed 1 \
+   rpent run --robot libero --suite libero_goal_swap --task 1 --seed 1 \
      --planner codex --model gpt-6-astra --reasoning-effort low \
      --memory-version GPT_5.5_xhigh
 
@@ -85,7 +85,7 @@ commit. Replace ``COMMIT_SHA`` with the dataset commit you want to use:
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_goal_swap --task 1 --seed 1 \
+   rpent run --robot libero --suite libero_goal_swap --task 1 --seed 1 \
      --planner codex --model gpt-6-astra --reasoning-effort low \
      --memory-repo RLinf/RPent-memory@COMMIT_SHA \
      --memory-version GPT_6_astra_low
@@ -111,7 +111,7 @@ Standalone Download and Local Evaluation
    python -m robots.libero.memory sync --memory-version GPT_6_astra_low
    python -m robots.libero.memory sync --model gpt-6-astra \
      --revision <release-commit> --output-dir /path/to/new-astra-memory
-   rpent --robot libero --suite libero_goal_swap --task 1 --seed 1 \
+   rpent run --robot libero --suite libero_goal_swap --task 1 --seed 1 \
      --planner codex --model gpt-6-astra --reasoning-effort low \
      --memory-profile local --memory-dir /path/to/new-astra-memory
 
@@ -122,7 +122,7 @@ without downloading memory. Local evaluation and exploration cannot be combined
 with an explicit remote ``--memory-version``. Use a separate empty directory
 for each independent exploration.
 
-Versioned downloads are a LIBERO-specific command. The shared ``rpent-memory``
+Versioned downloads are a LIBERO-specific command. The shared ``rpent memory``
 command continues to provide ``merge``, ``validate`` and ``build-index``.
 
 Release Provenance and Compatibility
@@ -167,7 +167,7 @@ original dataset revision ``21a62795fe3b7e500c8381ac47938f6d713ebe18``:
      --revision 21a62795fe3b7e500c8381ac47938f6d713ebe18 \
      --include 'libero/*' --local-dir /path/to/legacy-download
    # With an older RPent client:
-   rpent --robot libero --suite libero_goal_swap --task 1 --seed 1 \
+   rpent run --robot libero --suite libero_goal_swap --task 1 --seed 1 \
      --planner codex --model gpt-5.5 --memory-profile local \
      --memory-dir /path/to/legacy-download/libero
 
@@ -178,7 +178,7 @@ This command uses a separate local directory, with up to 3 planner sessions and 
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_10_task --task 0 --seed 0 \
+   rpent run --robot libero --suite libero_10_task --task 0 --seed 0 \
      --planner claude_code --model claude-opus-4-8 \
      --explore --explore-sessions 3 --explore-attempts-per-session 5 \
      --memory-dir ./memory/libero-local \
@@ -195,7 +195,7 @@ After exploration, inspect the local corpus and run result, then evaluate anothe
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_10_task --task 0 --seed 1 \
+   rpent run --robot libero --suite libero_10_task --task 0 --seed 1 \
      --planner claude_code --model claude-opus-4-8 \
      --memory-profile local --memory-dir ./memory/libero-local
 
@@ -210,14 +210,14 @@ Check memory file structure and rebuild the index from existing experience:
 
 .. code-block:: bash
 
-   rpent-memory --memory-dir ./memory/libero-local validate
-   rpent-memory --memory-dir ./memory/libero-local build-index
+   rpent memory --memory-dir ./memory/libero-local validate
+   rpent memory --memory-dir ./memory/libero-local build-index
 
 To review drafts before publishing, add ``--no-auto-merge-memory`` to exploration. After review and verification of LIBERO’s success result, merge that cell with the command below. ``--solved`` is a manually supplied success flag; the planner’s summary alone does not justify it:
 
 .. code-block:: bash
 
-   rpent-memory --memory-dir ./memory/libero-local merge \
+   rpent memory --memory-dir ./memory/libero-local merge \
      --cell 10_task_t0_s0 --output-dir logs/explore_10_task_t0_s0 --solved
 
 Structural validation does not prove real task success. See :doc:`../development/memory` for layout, permissions, and publication rules.

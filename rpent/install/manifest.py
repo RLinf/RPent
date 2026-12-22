@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -118,6 +118,38 @@ class Catalog:
 def prefix(kind: str) -> str:
     """Return the name prefix for ``kind``."""
     return f"{kind}-"
+
+
+def format_selector(target: str) -> str:
+    """Return the CLI selector flags for a component ID (e.g. ``--robot libero``)."""
+    for kind in KINDS:
+        kind_prefix = prefix(kind)
+        if target.startswith(kind_prefix):
+            bare = target[len(kind_prefix) :]
+            if not bare:
+                raise ValueError(
+                    f"component target {target!r} is missing its name after {kind_prefix!r}"
+                )
+            return f"--{kind} {bare}"
+    known = ", ".join(prefix(kind) for kind in KINDS)
+    raise ValueError(
+        f"unknown component prefix in {target!r}; expected one of: {known}"
+    )
+
+
+def format_install_command(
+    targets: Sequence[str],
+    *,
+    venv: Path | str | None = None,
+    force: bool = False,
+) -> str:
+    """Return a copy-pasteable ``rpent install`` command for ``targets``."""
+    parts = ["rpent", "install", *(format_selector(target) for target in targets)]
+    if venv is not None:
+        parts.extend(["--venv", str(venv)])
+    if force:
+        parts.append("--force")
+    return " ".join(parts)
 
 
 def _read_toml(path: Path) -> dict[str, Any]:

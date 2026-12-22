@@ -77,13 +77,14 @@ def test_run_preserves_instruction_and_quotes_paths(tmp_path, monkeypatch):
     assert execute.call_args.kwargs["env"]["CODEX_API_KEY"] == "test-key"
     assert execute.call_args.kwargs["timeout_sec"] == 72
     command = shlex.split(execute.call_args.kwargs["command"])
-    assert command[:4] == [
+    assert command[:5] == [
         "/opt/rpent-efe/venv/bin/rpent",
+        "run",
         "--robot",
         "efe",
         "--planner",
     ]
-    assert command[4] == "codex"
+    assert command[5] == "codex"
     assert command[command.index("--model") + 1] == "test-model"
     assert command[command.index("--planner-timeout-s") + 1] == "31"
     assert command[command.index("--efe-connect-timeout-s") + 1] == "10.5"

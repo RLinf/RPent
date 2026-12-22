@@ -94,7 +94,7 @@ MetaWorld
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-metaworld --venv .venv-metaworld
+   rpent install --robot metaworld --venv .venv-metaworld
    source .venv-metaworld/bin/activate
 
 .. note::
@@ -109,7 +109,7 @@ MetaWorld
 .. code-block:: bash
 
    export PLANNER_MODEL=openai:gpt-5.5
-   rpent --robot metaworld --task reach-v3 --seed 0 \
+   rpent run --robot metaworld --task reach-v3 --seed 0 \
      --planner api --model "$PLANNER_MODEL" \
      --output-dir ./runs/metaworld-reach
 
@@ -141,7 +141,7 @@ MetaWorld 只使用本地记忆，初始为空；用 ``--memory-dir`` 指定记�
 
    .. code-block:: bash
 
-      rpent --robot metaworld --task reach-v3 --seed 0 \
+      rpent run --robot metaworld --task reach-v3 --seed 0 \
         --env-endpoint http://127.0.0.1:18765 \
         --planner api --model "$PLANNER_MODEL"
 
@@ -165,7 +165,7 @@ MetaWorld 只使用本地记忆，初始为空；用 ``--memory-dir`` 指定记�
 
 .. code-block:: bash
 
-   rpent --robot metaworld --task reach-v3 --seed 0 \
+   rpent run --robot metaworld --task reach-v3 --seed 0 \
      --planner api --model "$PLANNER_MODEL" \
      --am-endpoint http://HOST:PORT \
      --output-dir ./runs/metaworld-wam

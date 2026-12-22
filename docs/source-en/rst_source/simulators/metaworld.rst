@@ -94,7 +94,7 @@ Install the ``robot-metaworld`` component into its own environment. MetaWorld sh
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-metaworld --venv .venv-metaworld
+   rpent install --robot metaworld --venv .venv-metaworld
    source .venv-metaworld/bin/activate
 
 .. note::
@@ -109,7 +109,7 @@ Configure your planner credentials (see :doc:`../guides/configure_planner`), set
 .. code-block:: bash
 
    export PLANNER_MODEL=openai:gpt-5.5
-   rpent --robot metaworld --task reach-v3 --seed 0 \
+   rpent run --robot metaworld --task reach-v3 --seed 0 \
      --planner api --model "$PLANNER_MODEL" \
      --output-dir ./runs/metaworld-reach
 
@@ -141,7 +141,7 @@ For a Dashboard session, replace ``--task reach-v3 --seed 0`` with ``--dashboard
 
    .. code-block:: bash
 
-      rpent --robot metaworld --task reach-v3 --seed 0 \
+      rpent run --robot metaworld --task reach-v3 --seed 0 \
         --env-endpoint http://127.0.0.1:18765 \
         --planner api --model "$PLANNER_MODEL"
 
@@ -165,7 +165,7 @@ To let the planner call a running WAM worker that supports MetaWorld, add ``--am
 
 .. code-block:: bash
 
-   rpent --robot metaworld --task reach-v3 --seed 0 \
+   rpent run --robot metaworld --task reach-v3 --seed 0 \
      --planner api --model "$PLANNER_MODEL" \
      --am-endpoint http://HOST:PORT \
      --output-dir ./runs/metaworld-wam

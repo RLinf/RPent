@@ -17,7 +17,7 @@
 #   warp-lang (nvidia-curobo, unpinned) resolves CUDA 13.4 wheels (>=1.19) that fail on CUDA 12.4 drivers
 #
 # The robodojo component declares this file as an override, so
-# `rpent-install install robot-robodojo` applies it automatically and the rest of
+# `rpent install --robot robodojo` applies it automatically and the rest of
 # repository keeps resolving the versions the other robots were validated
 # against. Resolving these conflicts does not establish runtime compatibility.
 starlette==0.45.3

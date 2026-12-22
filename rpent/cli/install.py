@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""``rpent-install``: list, check, install, and diagnose component environments."""
+"""Environment management subcommands: ``rpent list/check/install/doctor``."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from rpent.install.installer import (
     install,
     resolve_targets,
 )
-from rpent.install.manifest import discover, prefix
+from rpent.install.manifest import discover, format_selector, prefix
 from rpent.install.mirrors import apply_mirror_env
 from rpent.install.resolve import (
     Resolution,
@@ -71,7 +71,8 @@ def command_list(args: argparse.Namespace) -> int:
                 tag = " [external runtime]"
             else:
                 tag = ""
-            print(f"  {component.name:<20} requires {requires}{tag}")
+            selector = f"({format_selector(component.name)})"
+            print(f"  {component.name:<20} {selector:<22} requires {requires}{tag}")
         print()
     if has_external:
         print(
@@ -102,8 +103,8 @@ def _normalize_target(kind: str, value: str) -> str:
 
 
 def _collect_targets(args: argparse.Namespace) -> list[str]:
-    """Collect deduplicated targets from positional names and orthogonal flags."""
-    collected: list[str] = list(args.targets)
+    """Collect deduplicated targets from orthogonal component selectors."""
+    collected: list[str] = []
     for attr, kind in (
         ("robots", "robot"),
         ("sims", "sim"),
@@ -116,11 +117,24 @@ def _collect_targets(args: argparse.Namespace) -> list[str]:
     return list(dict.fromkeys(collected))
 
 
-def _add_target_flags(subparser: argparse.ArgumentParser) -> None:
-    """Attach RLinf-style orthogonal component selectors to a subparser."""
+def _add_root_flag(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="RPent checkout containing component manifests.",
+    )
+
+
+def _add_target_flags(
+    subparser: argparse.ArgumentParser,
+    *,
+    include_index_url: bool,
+) -> None:
+    """Attach orthogonal component selectors and mirror flags to a subparser."""
     subparser.add_argument(
         "--robot",
-        "--env",
         dest="robots",
         action="append",
         default=[],
@@ -159,14 +173,24 @@ def _add_target_flags(subparser: argparse.ArgumentParser) -> None:
         metavar="NAME",
         help="select an infra component (e.g. dev -> infra-dev); repeatable",
     )
-    subparser.add_argument(
-        "--use-mirror",
-        action="store_true",
-        help=(
-            "use China mirrors for PyPI, Python downloads, and GitHub clones "
-            "(respects GITHUB_PREFIX and --index-url)"
-        ),
-    )
+    if include_index_url:
+        subparser.add_argument(
+            "--use-mirror",
+            action="store_true",
+            help=(
+                "use China mirrors for PyPI, Python downloads, and GitHub clones "
+                "(explicit --index-url overrides only PyPI; respects GITHUB_PREFIX)"
+            ),
+        )
+    else:
+        subparser.add_argument(
+            "--use-mirror",
+            action="store_true",
+            help=(
+                "with --resolve, use China mirrors for PyPI, Python downloads, "
+                "and GitHub clones (respects GITHUB_PREFIX)"
+            ),
+        )
 
 
 def _report_resolution(
@@ -229,14 +253,14 @@ def command_check(args: argparse.Namespace) -> int:
     requested = _collect_targets(args)
     if args.all and requested:
         print(
-            "--all checks every component; do not name components with it",
+            "--all checks every component; do not combine it with selectors",
             file=sys.stderr,
         )
         return 2
     names = sorted(catalog.components) if args.all else requested
     if not names:
         print(
-            "pass a component name, --robot/--model/--sim/--tool/--infra, or --all",
+            "pass at least one selector (--robot/--sim/--model/--tool/--infra) or --all",
             file=sys.stderr,
         )
         return 2
@@ -281,11 +305,11 @@ def command_check(args: argparse.Namespace) -> int:
 
 
 def command_install(args: argparse.Namespace) -> int:
-    """Create or update a virtualenv for the named components."""
+    """Create or update a virtualenv for the selected components."""
     targets = _collect_targets(args)
     if not targets:
         print(
-            "name at least one component or pass --robot/--model/--sim/--tool/--infra",
+            "pass at least one selector (--robot/--sim/--model/--tool/--infra)",
             file=sys.stderr,
         )
         return 2
@@ -333,27 +357,11 @@ def command_doctor(args: argparse.Namespace) -> int:
     return 1 if any(check.status == FAIL for check in checks) else 0
 
 
-def _add_root_flag(subparser: argparse.ArgumentParser) -> None:
-    subparser.add_argument(
-        "--root",
-        dest="subcommand_root",
-        type=Path,
-        default=None,
-        help="RPent checkout containing component manifests.",
-    )
-
-
 def build_parser() -> argparse.ArgumentParser:
-    """Return the argument parser for ``rpent-install``."""
+    """Return the argument parser for ``rpent list/check/install/doctor``."""
     parser = argparse.ArgumentParser(
-        prog="rpent-install",
+        prog="rpent",
         description="Install and diagnose RPent component environments.",
-    )
-    parser.add_argument(
-        "--root",
-        type=Path,
-        default=None,
-        help="RPent checkout containing component manifests.",
     )
     subcommands = parser.add_subparsers(dest="command", required=True)
 
@@ -363,8 +371,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = subcommands.add_parser("check", help="check components without installing")
     _add_root_flag(check)
-    check.add_argument("targets", nargs="*", metavar="COMPONENT")
-    _add_target_flags(check)
+    _add_target_flags(check, include_index_url=False)
     check.add_argument(
         "--all", action="store_true", help="check every component individually"
     )
@@ -379,8 +386,7 @@ def build_parser() -> argparse.ArgumentParser:
         "install", help="install components and their requirements into a virtualenv"
     )
     _add_root_flag(installer)
-    installer.add_argument("targets", nargs="*", metavar="COMPONENT")
-    _add_target_flags(installer)
+    _add_target_flags(installer, include_index_url=True)
     installer.add_argument("--venv", type=Path, help="target virtualenv path")
     installer.add_argument(
         "--python",
@@ -414,7 +420,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = subcommands.add_parser("doctor", help="diagnose an installed virtualenv")
     _add_root_flag(doctor)
-    doctor.add_argument("--venv", type=Path)
+    doctor.add_argument(
+        "--venv",
+        type=Path,
+        help="virtual environment to inspect (runs outside this environment)",
+    )
     doctor.add_argument(
         "--fingerprint",
         action="store_true",
@@ -425,19 +435,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run ``rpent-install`` and return a process exit code."""
+    """Run ``rpent list/check/install/doctor`` and return a process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    sub_root = getattr(args, "subcommand_root", None)
-    if args.root is not None and sub_root is not None:
-        if args.root.expanduser().resolve() != sub_root.expanduser().resolve():
-            parser.error("--root specified more than once with conflicting values")
-    elif sub_root is not None:
-        args.root = sub_root
     needs_checkout = not (args.command == "doctor" and args.fingerprint)
     if needs_checkout:
         try:
-            resolved = resolve_checkout(args.root, package_file=Path(__file__))
+            resolved = resolve_checkout(
+                args.root,
+                package_file=Path(__file__),
+            )
         except CheckoutNotFoundError as exc:
             parser.error(str(exc))
         if resolved is None:

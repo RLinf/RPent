@@ -21,7 +21,7 @@ Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server 
 
 .. code-block:: bash
 
-   ./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu
+   rpent install --infra unit_cpu --venv .venv-unit-cpu
    .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
    # Replace <name> with a robot directory under robots/ (for example: libero, robocasa).
    .venv-unit-cpu/bin/python -m pytest tests/unit_tests/robots/<name> -v
@@ -52,7 +52,7 @@ When a suite fails, inspect ``/path/to/new-output-dir`` for the per-suite JUnit 
 
 To debug a single suite or case inside an existing virtual environment, install
 the target robot together with ``infra-dev`` (for example,
-``./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev``).
+``rpent install --robot libero --infra dev --venv .venv-libero-dev``).
 Then set the GPU and EGL variables (plus ``RPENT_SHARED_ROOT`` if assets live
 outside ``/mnt/public/rpent_shared``) and filter with ``pytest -k`` (such as
 ``pi05`` or ``rldx``):
@@ -112,8 +112,8 @@ Reference Details
 
    .. code-block:: bash
 
-      ./rpent-install.sh list
-      ./rpent-install.sh check --all
+      rpent list
+      rpent check --all
 
    ``check`` computes each component's dependency set without downloading
    packages, verifying Python ranges, exact-pin conflicts, and mutual-exclusion

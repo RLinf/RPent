@@ -1,19 +1,19 @@
 命令行参考
 ==========
 
-``rpent`` 统一提供环境管理、任务运行与配套工具子命令。运行 ``rpent --help`` 查看全部子命令，运行 ``rpent --robot <name> --help`` 查看所选环境的完整任务参数。
+``rpent`` 统一提供环境管理、任务运行与配套工具子命令，所有调用统一遵循 ``rpent <command> [options]`` 格式。运行 ``rpent --help`` 查看全部子命令，运行 ``rpent run --robot <name> --help`` 查看所选环境的完整任务参数。
 
 .. code-block:: bash
 
    rpent --help
-   rpent --robot libero --help
-   rpent --robot robocasa --help
-   rpent --robot robotwin --help
+   rpent run --robot libero --help
+   rpent run --robot robocasa --help
+   rpent run --robot robotwin --help
 
 子命令
 ------
 
-推荐在 ``run``、``check-llm``、``memory``、``flywheel`` 后传入 ``--venv <目录>``\ （或在 ``install``、``list``、``check``、``doctor`` 后传入 ``--root <目录>``），免手动激活即可指定目标虚拟环境或仓库目录。原有的前置 ``--venv`` / ``--root``、``rpent --robot <name> ...`` 直接调用以及 ``rpent-install``、``rpent-check-llm``、``rpent-memory``、``rpent-flywheel`` 独立命令均继续兼容。
+独立命令脚本及顶层命令直接传机器人参数的旧调用方式已移除，请统一使用下方 ``rpent <command> [options]`` 子命令。
 
 .. list-table::
    :header-rows: 1
@@ -22,19 +22,53 @@
    * - 命令
      - 用途
    * - ``rpent install``
-     - 安装机器人、仿真环境、模型、工具或基础环境（见 :doc:`../get_started/installation`）。
+     - 使用正交参数（``--robot``、``--sim``、``--model``、``--tool``、``--infra``）安装组件环境（见 :doc:`../get_started/installation`）。
    * - ``rpent list`` / ``rpent check``
-     - 列出可用组件，或校验组件清单与依赖解析。
+     - 列出可用组件，或校验组件清单与依赖解析（``--use-mirror`` 需配合 ``--resolve`` 使用）。
    * - ``rpent doctor``
      - 检查已安装虚拟环境的依赖与清单一致性。
    * - ``rpent run``
-     - 运行机器人任务或 Dashboard（与 ``rpent --robot <name> ...`` 等价）。
+     - 运行机器人任务或 Dashboard。
    * - ``rpent check-llm``
      - 检查规划器 LLM 连通性与凭据（见 :doc:`configure_planner`）。
    * - ``rpent memory``
      - 校验、合并或重建本地任务记忆索引（见 :doc:`memory`）。
    * - ``rpent flywheel``
      - 导出采集轨迹用于 VLA 或 VLM 训练（见 :doc:`flywheel`）。
+
+``--venv`` 与 ``--root`` 语义
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``--venv <目录>``\ （用于运行/安装子命令）和 ``--root <目录>``\ （用于环境子命令）均须放在子命令\ **之后**：
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 22 54
+
+   * - 子命令
+     - ``--venv DIR``
+     - 说明
+   * - ``install``
+     - 支持（目标环境）
+     - 创建或更新 ``DIR``\ （默认为 ``.rpent/venvs/<组件名>``），同时支持 ``--root DIR``。
+   * - ``doctor``
+     - 支持（目标环境）
+     - 根据清单检查 ``DIR``，同时支持 ``--root DIR``。
+   * - ``list`` / ``check``
+     - 不支持
+     - 仅操作仓库清单，支持 ``--root DIR``。
+   * - ``run``
+     - 支持（执行环境）
+     - 免手动激活，直接在 ``DIR`` 中运行任务。
+   * - ``check-llm``
+     - 支持（执行环境）
+     - 免手动激活，直接在 ``DIR`` 中检查规划器连通性。
+   * - ``memory``
+     - 支持（执行环境）
+     - 免手动激活，直接在 ``DIR`` 中执行记忆操作。
+   * - ``flywheel``
+     - 支持（执行环境）
+     - 免手动激活，直接在 ``DIR`` 中导出轨迹。
 
 常用参数
 ------------
@@ -160,7 +194,7 @@ Cosmos Policy、Cosmos3 和 Fast-WAM 采用 ``local`` 记忆模式并注册记�
 
 RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；各服务专属参数优先，与参数顺序无关，两者均未设置时继承 ``CUDA_VISIBLE_DEVICES``。例如，``--cuda-device 0 --am-cuda-device 1`` 让环境和 SAM3 使用 GPU 0，WAM worker 使用 GPU 1。独立服务的启动命令仍可使用其自身支持的 ``--cuda-device``。
 
-``rpent --robot libero --am-backend fast-wam --help`` 按连接服务、本地部署和所选模型展示参数。模型专属参数保留模型名前缀，传入其他模型的参数会报错。动作模型接入指南分别介绍一次部署模型服务和反复运行任务，并提供连接外部服务、由 RPent 启动服务两种方式的示例。
+``rpent run --robot libero --am-backend fast-wam --help`` 按连接服务、本地部署和所选模型展示参数。模型专属参数保留模型名前缀，传入其他模型的参数会报错。动作模型接入指南分别介绍一次部署模型服务和反复运行任务，并提供连接外部服务、由 RPent 启动服务两种方式的示例。
 
 以下默认值适用于 LIBERO，其他环境以各自的 ``--help`` 为准。
 
@@ -214,6 +248,30 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - ``--wam-config``
    * - ``--fast-wam-dataset-stats``
      - ``--wam-dataset-stats``
+
+CLI 与安装器环境变量
+--------------------
+
+以下公开环境变量用于配置 ``rpent`` 启动器与安装器：
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - 环境变量
+     - 用途
+   * - ``RPENT_REPO_ROOT``
+     - 环境子命令的默认 RPent 源码根目录（可被 ``--root`` 覆盖）。
+   * - ``GITHUB_PREFIX``
+     - 配合 ``--use-mirror`` 使用的自定义 GitHub 克隆代理地址（默认为 ``https://gh-proxy.com/``）。
+   * - ``UV_DEFAULT_INDEX``
+     - 透传给 ``uv`` 的默认 PyPI 镜像源地址（优先级低于 ``UV_INDEX_URL`` 与 ``--index-url``）。
+   * - ``UV_INDEX_URL``
+     - 透传给 ``uv`` 的 PyPI 镜像源地址（覆盖 ``UV_DEFAULT_INDEX``，可被显式 ``--index-url`` 覆盖）。
+   * - ``UV_TORCH_BACKEND``
+     - 默认 PyTorch 构建后端（如 ``cu126``、``cu128``、``cpu``、``auto``；可被 ``--torch-backend`` 覆盖）。
+   * - ``RPENT_UV``
+     - 指定调用的 ``uv`` 可执行文件路径或命令名。
 
 模型服务环境变量
 ------------------------

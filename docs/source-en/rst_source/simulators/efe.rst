@@ -117,7 +117,7 @@ Prerequisites on the Linux host:
       uv run --project "$EFE_ROOT" harbor --version
       test -f "$RPENT_ROOT/robots/efe/harbor_agent.py"
 
-   - ``uv pip install ... -e "$RPENT_ROOT[planner]"`` is only needed for manual host runs (``rpent --robot efe``); Harbor trials build and install RPent inside the task container automatically, including the planner extra.
+   - ``uv pip install ... -e "$RPENT_ROOT[planner]"`` is only needed for manual host runs (``rpent run --robot efe``); Harbor trials build and install RPent inside the task container automatically, including the planner extra.
    - Verify that ``docker info`` succeeds, ``harbor --version`` reports ``0.23.0``, and ``test -f`` exits with ``0``.
 
 3. Select the example AutoBio centrifuge task and configure model credentials:
@@ -132,7 +132,7 @@ Prerequisites on the Linux host:
       test -f "$EFE_TASK/task.toml"
 
    - ``MODEL_HOST``: bare hostname (no ``https://`` or path) passed to ``--allow-agent-host`` so the container can reach your model endpoint. Update both ``OPENAI_BASE_URL`` and ``MODEL_HOST`` when using a custom endpoint.
-   - Optional pre-check: run ``rpent-check-llm --planner codex --model <model> --json`` on the host (requires ``CODEX_API_KEY`` on the host; inside the container, the adapter maps ``OPENAI_*`` to ``CODEX_*`` automatically unless ``CODEX_*`` is already set).
+   - Optional pre-check: run ``rpent check-llm --planner codex --model <model> --json`` on the host (requires ``CODEX_API_KEY`` on the host; inside the container, the adapter maps ``OPENAI_*`` to ``CODEX_*`` automatically unless ``CODEX_*`` is already set).
 
 Run a Task
 ----------
@@ -320,11 +320,11 @@ Connect ``rpent`` directly to an already-running EFE task service to debug
 prompts or tool calls outside Harbor (this does not start a simulator or run
 the verifier). For standalone host debugging outside ``$EFE_ROOT/.venv``, you
 can create a dedicated environment with
-``./rpent-install.sh install robot-efe --venv .venv-efe``:
+``rpent install --robot efe --venv .venv-efe``:
 
 .. code-block:: bash
 
-   rpent --robot efe \
+   rpent run --robot efe \
      --instruction-file "$EFE_TASK/instruction.md" \
      --planner codex --model <model> --reasoning-effort low \
      --codex-sandbox read-only \

@@ -38,7 +38,7 @@ RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :
 .. code-block:: bash
 
    cd /path/to/RPent
-   ./rpent-install.sh install robot-yam --venv .venv-yam-real
+   rpent install --robot yam --venv .venv-yam-real
    source .venv-yam-real/bin/activate
    uv pip install --torch-backend cpu \
      --build-constraints /path/to/RLinf/requirements/embodied/envs/yam-build-constraints.txt \
@@ -164,7 +164,7 @@ Codex 配置
 
 .. warning::
 
-   执行 ``reset_pose``、手动技能测试或 ``rpent --robot yam`` 前，操作员必须值守在硬件急停（E-stop）旁。确认双臂工作空间与复位路径净空、先取下夹爪中的物体再执行复位，并在运行 VLA 前先验证基础动作。若执行状态不确定或出现异常运动，立即触发硬件急停，检查现场并恢复机械臂状态，重启服务后再继续运行。
+   执行 ``reset_pose``、手动技能测试或 ``rpent run --robot yam`` 前，操作员必须值守在硬件急停（E-stop）旁。确认双臂工作空间与复位路径净空、先取下夹爪中的物体再执行复位，并在运行 VLA 前先验证基础动作。若执行状态不确定或出现异常运动，立即触发硬件急停，检查现场并恢复机械臂状态，重启服务后再继续运行。
 
 .. _id3:
 .. _yam-services:
@@ -287,7 +287,7 @@ Codex 配置
 
 .. code-block:: bash
 
-   rpent --robot yam --task-id "$TASK_ID" --seed 0 \
+   rpent run --robot yam --task-id "$TASK_ID" --seed 0 \
      --planner codex --model MODEL_ID --reasoning-effort low \
      --robot-config robots/yam/config/example.yaml \
      --env-endpoint socket://127.0.0.1:8110 \

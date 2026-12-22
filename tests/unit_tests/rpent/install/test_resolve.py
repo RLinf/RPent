@@ -50,7 +50,7 @@ def test_resolve_closure_and_render_requirements(make_component, make_catalog):
     rendered = render_requirements(
         res, core_dependencies=("numpy",), planner_dependencies=("httpx",)
     )
-    assert "# Rerun: rpent-install install robot-r sim-s" in rendered
+    assert "# Rerun: rpent install --robot r --sim s" in rendered
     assert "numpy" in rendered and "httpx" in rendered and "mujoco==3.3.0" in rendered
 
 

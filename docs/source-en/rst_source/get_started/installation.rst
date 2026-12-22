@@ -17,37 +17,38 @@ Requirements
 Install an Environment
 ----------------------
 
-Clone the repository and install the zero-dependency ``rpent-cli`` launcher
+Clone the repository and install the zero-dependency ``rpent`` CLI launcher
 once outside your robot virtual environments (so ``rpent`` is available before
 any ``.venv-*`` exists):
 
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent rpent && cd rpent
-   uv tool install --offline ./cli      # or: pip install --no-build-isolation ./cli
-   rpent install --robot libero --venv .venv-libero
-   source .venv-libero/bin/activate
+   uv tool install ./cli
+   rpent install --robot libero --venv .venv-libero && source .venv-libero/bin/activate
 
-``--env`` is an alias for ``--robot`` (matching RLinf). ``./cli`` uses a
-zero-dependency in-tree build backend so installation works offline. Without
-``rpent-cli``, every ``rpent install`` / ``list`` / ``check`` / ``doctor``
-command also works directly via ``bash requirements/install.sh`` (or
-``./rpent-install.sh`` with prefixed component IDs). You can also run tasks
-without manually activating the environment by passing
-``rpent run --venv .venv-libero --robot libero ...`` (legacy
-``rpent --venv .venv-libero --robot libero ...`` remains supported).
+``uv tool install ./cli`` requires **zero network access** (it uses an in-tree
+PEP 517 backend) and delegates directly to your active checkout's CLI logic.
+You only need to reinstall it when ``cli/`` itself
+changes. For zero-install invocation without adding ``rpent`` to your
+``PATH``, use ``uvx --from ./cli rpent ...``. You can also run tasks without
+manually activating the environment by passing
+``rpent run --venv .venv-libero --robot libero ...``.
 
 Common installer options:
 
-- **Compose components:** Combine repeatable selectors (``--robot``/``--env``,
-  ``--sim``, ``--model``, ``--tool``, ``--infra``) or pass prefixed component
-  IDs to share one environment (for example, ``--model openpi --infra rlinf``
-  for a standalone Pi0.5 VLA host, or ``--robot libero --infra dev`` for
-  development with test tools).
+- **Compose components:** Combine repeatable orthogonal selectors
+  (``--robot``, ``--sim``, ``--model``, ``--tool``, ``--infra``) to share one
+  environment (for example, ``--model openpi --infra rlinf`` for a standalone
+  Pi0.5 VLA host, or ``--robot libero --infra dev`` for development with test
+  tools).
 - **Select Python:** Pass ``--python <version>`` (such as ``3.11``) to choose a
   specific supported Python version.
 - **Preview requirements:** Pass ``--dry-run`` to inspect the generated
   requirements without installing.
+- **Select repo root:** Pass ``--root <dir>`` after ``install``, ``list``,
+  ``check``, or ``doctor`` to operate on a specific checkout (or set
+  ``RPENT_REPO_ROOT`` as the fallback when running outside a checkout).
 
 Mirrors and CUDA PyTorch Backends
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -65,8 +66,12 @@ Pass ``--torch-backend`` to select a PyTorch wheel index (``auto``, ``cpu``,
 
 To use a custom PyPI mirror, pass
 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple`` or set
-``UV_DEFAULT_INDEX`` / ``UV_INDEX_URL`` before installing. You can also set
-``UV_TORCH_BACKEND`` instead of passing ``--torch-backend``.
+``UV_DEFAULT_INDEX`` / ``UV_INDEX_URL`` before installing (if both are set,
+``UV_INDEX_URL`` takes precedence over ``UV_DEFAULT_INDEX``, matching ``uv``).
+When ``--use-mirror`` and ``--index-url`` are passed together, PyPI uses the
+explicit ``--index-url`` while Python downloads and GitHub clones still use
+China mirrors. ``rpent check --use-mirror`` requires ``--resolve``.
+You can also set ``UV_TORCH_BACKEND`` instead of passing ``--torch-backend``.
 
 Common Environments
 -------------------
@@ -141,9 +146,11 @@ platform's guide for extra system prerequisites or asset downloads.
         - ``rpent install --infra unit_cpu --venv .venv-unit-cpu``
         - 3.12 · Adds CPU Torch for CI tests
 
-   Model components marked ``[external runtime]`` in ``rpent list`` install
-   only the RPent RPC adapter; run the model service with its weights in a
-   separate environment.
+   Model components marked ``[external runtime]`` in ``rpent list``
+   (``external_runtime = true`` in ``component.toml``) install only the RPent
+   RPC adapter; run the model service with its weights in a separate
+   environment, then pass its address via ``--am-endpoint`` (see
+   :doc:`../guides/advanced_deployment`).
 
 Verify an Environment
 ---------------------
@@ -157,7 +164,7 @@ passes dependency checks, and can import every installed component:
 
 .. dropdown:: Diagnostic Details and ``--fingerprint``
 
-   Pass ``--fingerprint`` to print the stored ``rpent-install.json`` metadata
+   Pass ``--fingerprint`` to print the stored installation metadata JSON
    and its hash without running checks:
 
    .. code-block:: bash
@@ -245,8 +252,7 @@ passes dependency checks, and can import every installed component:
    - **PyPI wheel vs. checkout:** ``pip install rpent`` installs the core
      runtime only (``rpent[planner]`` adds planner adapters and the dashboard)
      without robot integrations or simulator/model components. Run robots from a
-     source checkout built with ``rpent install`` (or
-     ``bash requirements/install.sh``).
+     source checkout built with ``rpent install``.
 
 For contributor manifest checks (``list``, ``check --all``, ``--resolve``), see
 :doc:`../development/testing`.

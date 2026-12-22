@@ -71,7 +71,7 @@ its usual command. The walkthrough below uses LIBERO-PRO as an example.
 Check the GPU requirements in :doc:`../get_started/quickstart` and follow
 steps 1 and 2 to install LIBERO-PRO and download assets and checkpoints.
 In the same environment, configure :ref:`Codex <planner-codex>` and run
-``rpent-check-llm --planner codex``.
+``rpent check-llm --planner codex``.
 
 This command runs Object Swap task 2 with seed 0. RPent starts the
 LIBERO-PRO, Pi0.5, and SAM3 services automatically and writes submitted
@@ -80,7 +80,7 @@ new ``--output-dir`` for each run.
 
 .. code-block:: bash
 
-   rpent --robot libero --libero-type pro \
+   rpent run --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner codex --reasoning-effort low \
      --policy-mode code --output-dir ./runs/code-as-policy
@@ -148,7 +148,7 @@ Example command on LIBERO-PRO with Codex:
 
 .. code-block:: bash
 
-   rpent --robot libero --libero-type pro \
+   rpent run --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner codex --policy-mode code --context-strategy reconstructed_history \
      --output-dir ./runs/reconstructed-history
@@ -247,7 +247,7 @@ Download the standard LIBERO assets, then run Object task 0 with seed 0:
 
    libero-download-assets --skip-existing
 
-   rpent --robot libero --libero-type standard \
+   rpent run --robot libero --libero-type standard \
      --suite libero_object --task 0 --seed 0 \
      --planner codex --reasoning-effort low \
      --policy-mode code --no-am --output-dir ./runs/code-as-policy-no-am

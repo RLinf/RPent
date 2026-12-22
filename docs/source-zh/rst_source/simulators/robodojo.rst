@@ -85,7 +85,7 @@ RoboDojo 要求 Python 3.11。宿主机需安装兼容 `Isaac Sim 5.1 <https://d
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robodojo --venv .venv-robodojo
+   rpent install --robot robodojo --venv .venv-robodojo
    source .venv-robodojo/bin/activate
 
 .. dropdown:: Blackwell GPU 安装
@@ -225,10 +225,10 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 
 .. code-block:: bash
 
-   rpent-check-llm --planner codex --model gpt-6.2-astra
+   rpent check-llm --planner codex --model gpt-6.2-astra
    export ROBODOJO_PLACEMENT_SETTLE_STEPS=1000  # 推荐：让物体充分稳定；不设置时默认等待 20 步
    export OMNI_KIT_ACCEPT_EULA=YES  # 推荐用于首次非交互启动，提前接受 Kit 许可；已接受时可省略
-   rpent --robot robodojo --am-backend vpp2 \
+   rpent run --robot robodojo --am-backend vpp2 \
      --task put_bottles_into_dustbin --seed 0 --layout 0 \
      --planner codex --model gpt-6.2-astra --reasoning-effort medium \
      --max-turns 10000 --planner-timeout-s 1500 \
@@ -248,7 +248,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 
 用 ``--task`` 选择任务、``--seed`` 选择布局组、``--layout`` 选择组内布局，后两项默认都是 0。使用 ``--random`` 时，RoboDojo 随机生成场景，忽略 ``--layout``。
 
-用 ``--source-root`` 指定本地 RoboDojo 源码，用 ``--sim-python`` 指定独立仿真环境的 Python。子服务继承当前终端的环境变量，CLI 不会自动读取 ``config/runtime.env``。GPU 分配和共享参数见 :doc:`../guides/cli`\ （完整参数可运行 ``rpent --robot robodojo --help``），远程与共享服务见 :doc:`../guides/advanced_deployment`。
+用 ``--source-root`` 指定本地 RoboDojo 源码，用 ``--sim-python`` 指定独立仿真环境的 Python。子服务继承当前终端的环境变量，CLI 不会自动读取 ``config/runtime.env``。GPU 分配和共享参数见 :doc:`../guides/cli`\ （完整参数可运行 ``rpent run --robot robodojo --help``），远程与共享服务见 :doc:`../guides/advanced_deployment`。
 
 任务记忆与探索模式
 ------------------
@@ -257,7 +257,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 
 .. code-block:: bash
 
-   rpent --robot robodojo --task stack_blocks --seed 0 --layout 0 --explore \
+   rpent run --robot robodojo --task stack_blocks --seed 0 --layout 0 --explore \
      --planner codex --model gpt-6.2-astra --memory-dir ./memory/robodojo-local
 
 探索模式需要固定布局，不支持配合 ``--random`` 动态生成场景；若要探索已保存的随机布局变体，请使用 ``--task stack_blocks_random``。要用刚生成的记忆评测同一任务，将 seed 改为 1，并把 ``--explore`` 换成 ``--memory-profile local``。记忆版本和探索次数见 :doc:`../guides/memory`。
@@ -267,7 +267,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 实验复现
 --------
 
-调试单个任务和布局可直接运行 ``rpent --robot robodojo``；若要复现 :doc:`排行榜 <../leaderboard/performance>` 成绩，则使用 XPolicyLab 运行器（``python -m robots.robodojo.xpolicylab``），通过 `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ 策略接口接入 RoboDojo 官方评测客户端，由官方评测客户端推进仿真、判定回合结束并评分。榜单复现仅使用冻结的 VPP2 100k 权重，依赖 SAM3 物体分割，并默认下载固定版本的任务记忆。原实验在 seed 1 的 1,700 个回合中取得 74.44% 总体成功率（四维等权平均；合并计数为 1,236/1,700）和 79.83 平均进度分。
+调试单个任务和布局可直接运行 ``rpent run --robot robodojo``；若要复现 :doc:`排行榜 <../leaderboard/performance>` 成绩，则使用 XPolicyLab 运行器（``python -m robots.robodojo.xpolicylab``），通过 `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ 策略接口接入 RoboDojo 官方评测客户端，由官方评测客户端推进仿真、判定回合结束并评分。榜单复现仅使用冻结的 VPP2 100k 权重，依赖 SAM3 物体分割，并默认下载固定版本的任务记忆。原实验在 seed 1 的 1,700 个回合中取得 74.44% 总体成功率（四维等权平均；合并计数为 1,236/1,700）和 79.83 平均进度分。
 
 榜单成绩
 ~~~~~~~~
@@ -313,7 +313,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 单回合验证
 ~~~~~~~~~~
 
-1. **准备运行环境和规划器。** 在 RPent 的 ``main`` 分支源码目录中按 `安装与资源准备`_ 激活 ``.venv-robodojo`` 环境，确认命令行能运行录制视频所需的 ``ffmpeg``。按 :doc:`../guides/configure_planner` 配置 Codex 凭据，再用 ``rpent-check-llm --planner codex --model gpt-6.2-astra`` 检查连接。首次以非交互方式启动 Isaac Sim 前，运行 ``export OMNI_KIT_ACCEPT_EULA=YES``。
+1. **准备运行环境和规划器。** 在 RPent 的 ``main`` 分支源码目录中按 `安装与资源准备`_ 激活 ``.venv-robodojo`` 环境，确认命令行能运行录制视频所需的 ``ffmpeg``。按 :doc:`../guides/configure_planner` 配置 Codex 凭据，再用 ``rpent check-llm --planner codex --model gpt-6.2-astra`` 检查连接。首次以非交互方式启动 Isaac Sim 前，运行 ``export OMNI_KIT_ACCEPT_EULA=YES``。
 2. **准备仿真资源和官方评测客户端。** 按 `下载仿真资源`_ 下载资源并设置 ``ROBODOJO_ASSETS_ROOT``，然后按下面的说明检出源码、生成 cuRobo 配置并开启相机输出。这些配置只需做一次。
 
    .. dropdown:: 首次运行必做：配置 RoboDojo 官方评测客户端

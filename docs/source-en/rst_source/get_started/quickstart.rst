@@ -22,7 +22,7 @@ Create the LIBERO-PRO environment and activate it:
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
-   ./rpent-install.sh install robot-libero --venv .venv-libero
+   rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
 The components pin Python, the RLinf revision, Pi0.5, SAM3, and the LIBERO
@@ -65,7 +65,7 @@ Replace ``YOUR_API_KEY`` with your key:
 .. code-block:: bash
 
    export ANTHROPIC_API_KEY="YOUR_API_KEY"
-   rpent-check-llm --planner claude_code --model claude-opus-4-8
+   rpent check-llm --planner claude_code --model claude-opus-4-8
 
 The official Anthropic endpoint needs no ``ANTHROPIC_BASE_URL`` setting. See :doc:`../guides/configure_planner` for custom endpoints and other planners. Proceed after the check passes; it verifies model-service authentication and connectivity.
 
@@ -76,7 +76,7 @@ Run task ``2`` in ``libero_object_swap`` with scene seed ``0``:
 
 .. code-block:: bash
 
-   rpent --robot libero --libero-type pro \
+   rpent run --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner claude_code --model claude-opus-4-8 \
      --output-dir ./logs/first-libero-pro
@@ -112,7 +112,7 @@ If a Step Fails
    * - Symptom
      - Action
    * - Model connection fails
-     - Check the key, model access, and endpoint; rerun ``rpent-check-llm``.
+     - Check the key, model access, and endpoint; rerun ``rpent check-llm``.
    * - Asset download fails
      - Rerun the download. If Hugging Face is slow, optionally set ``HF_ENDPOINT=https://hf-mirror.com`` for that command.
    * - Environment or model fails to start

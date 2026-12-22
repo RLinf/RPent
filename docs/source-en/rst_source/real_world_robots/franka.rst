@@ -22,7 +22,7 @@ Install ``robot-franka`` into its own environment from the RPent repository root
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
-   ./rpent-install.sh install robot-franka --venv .venv-franka-real
+   rpent install --robot franka --venv .venv-franka-real
    source .venv-franka-real/bin/activate
 
 It includes RLinf, ``rpent-openpi``, and the Franka camera, gripper, and
@@ -108,7 +108,7 @@ correctly. To run it, launch RPent with task ``0``:
 .. code-block:: bash
 
    # replace --robot-config with your own config
-   .venv-franka-real/bin/rpent --robot franka --task-id 0 \
+   .venv-franka-real/bin/rpent run --robot franka --task-id 0 \
      --planner claude_code --model claude-opus-4-8 \
      --robot-config robots/franka/config/example.yaml
 
@@ -127,7 +127,7 @@ statistics match the current Franka training configuration:
 
 .. code-block:: bash
 
-   .venv-franka-real/bin/rpent --robot franka --task-id 1 \
+   .venv-franka-real/bin/rpent run --robot franka --task-id 1 \
      --am-endpoint http://VLA_HOST:PORT \
      --planner claude_code --model claude-opus-4-8 \
      --robot-config robots/franka/config/example.yaml
@@ -195,7 +195,7 @@ after task actions are rejected to prevent combining attempts. Dual Franka uses 
 
 Replay from a dedicated operator terminal::
 
-   rpent --robot franka --planner flash --task-id 0 \
+   rpent run --robot franka --planner flash --task-id 0 \
      --robot-config /path/to/robot.yaml --flash-plan plan.json \
      --molmo-endpoint http://localhost:9000
 
@@ -235,7 +235,7 @@ To enable it, add ``--grounding-agent-model`` to the replay command:
 
 .. code-block:: bash
 
-   rpent --robot franka --planner flash --task-id 0 \
+   rpent run --robot franka --planner flash --task-id 0 \
      --robot-config /path/to/robot.yaml --flash-plan plan.json \
      --molmo-endpoint http://localhost:9000 \
      --grounding-agent-model codex:YOUR_MODEL

@@ -80,7 +80,7 @@ Install the ``robot-<name>`` component into an isolated virtual environment:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-<name> --venv .venv-<name>
+   uvx --offline --from ./cli rpent install --robot <name> --venv .venv-<name>
    source .venv-<name>/bin/activate
 
 Download the required simulator assets and action-model weights:
@@ -96,7 +96,7 @@ Configure your planner credentials (see :doc:`../guides/configure_planner`), the
 
 .. code-block:: bash
 
-   rpent --robot <robot_id> --planner <planner> <key flags>
+   rpent run --robot <robot_id> --planner <planner> <key flags>
 
 Key options you may adjust:
 

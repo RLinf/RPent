@@ -16,7 +16,7 @@ terminal. Use a terminal with interactive input (TTY).
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_10_task --task 0 --seed 1 \
+   rpent run --robot libero --suite libero_10_task --task 0 --seed 1 \
      --planner claude_code --model claude-opus-4-8 --tui
 
 With ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode``, the first prompt contains the
@@ -55,7 +55,7 @@ conversation history. Use ``/exit`` to close it. For example:
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_10_task --task 0 --seed 1 \
+   rpent run --robot libero --suite libero_10_task --task 0 --seed 1 \
      --planner api --model anthropic:claude-opus-4-8 --tui
 
 With ``--policy-mode code --context-strategy reconstructed_history``, ``--tui`` runs
@@ -92,7 +92,7 @@ selects an available port and prints the URL in the terminal:
 
 .. code-block:: bash
 
-   rpent --robot libero --dashboard \
+   rpent run --robot libero --dashboard \
      --planner claude_code --model claude-opus-4-8
 
 Session configuration comes from the command line, and the URL opens directly

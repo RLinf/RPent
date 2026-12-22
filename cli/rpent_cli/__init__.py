@@ -48,9 +48,11 @@ class CheckoutLauncher:
     @staticmethod
     def is_checkout(path: Path) -> bool:
         """Return whether ``path`` is the root of an RPent repository checkout."""
-        return (path / "rpent" / "cli" / "entry.py").is_file() and (
-            path / "rpent-install.sh"
-        ).is_file()
+        return (
+            (path / "pyproject.toml").is_file()
+            and (path / "rpent" / "cli" / "entry.py").is_file()
+            and (path / "components").is_dir()
+        )
 
     @classmethod
     def find_checkout_root(cls, start: Path | None = None) -> Path:
@@ -62,7 +64,7 @@ class CheckoutLauncher:
             candidates.extend(resolved_start.parents)
         cwd = Path.cwd().resolve()
         candidates.extend([cwd, *cwd.parents])
-        for env_key in ("RPENT_REPO_ROOT", "RPENT_DEFAULT_ROOT"):
+        for env_key in ("RPENT_REPO_ROOT",):
             env_val = os.environ.get(env_key, "").strip()
             if env_val:
                 candidates.append(Path(env_val).expanduser().resolve())

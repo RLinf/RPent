@@ -21,7 +21,7 @@ The reader of a user-facing page is an engineer running tasks with RPent who has
 - Never explain user-facing behavior by touring `rpent/`, `robots/`, or `components/` modules.
 - Rewrite code-tour sentences around observable behavior:
   - Before: "`rpent/cli/main.py` calls `RobotSpec.init_runtime`, which spawns `ProcessDaemon` servers and passes handles to `Toolkit`."
-  - After: "Running `rpent --robot libero` starts the environment, VLA, and perception services, executes tool calls from the planner, and saves step images and run status under `--output-dir`."
+  - After: "Running `rpent run --robot libero` starts the environment, VLA, and perception services, executes tool calls from the planner, and saves step images and run status under `--output-dir`."
 
 ## Lead with the purpose
 

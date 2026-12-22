@@ -19,7 +19,7 @@ Run manually with::
         .venv-molmo/bin/python -m components.models.molmo.server \
         --transport http --host 127.0.0.1 --port 8115
 
-``rpent-install install model-molmo`` installs the core checkout editable, so
+``rpent install --model molmo`` installs the core checkout editable, so
 the interpreter it creates imports both ``rpent`` and ``components``.
 
 The ``molmo.ground`` RPC selects an open-vocabulary point over HTTP or socket.

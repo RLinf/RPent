@@ -31,7 +31,12 @@ from pathlib import Path
 from typing import Any
 
 from rpent.install.errors import InstallError
-from rpent.install.manifest import Catalog, Component, discover
+from rpent.install.manifest import (
+    Catalog,
+    Component,
+    discover,
+    format_install_command,
+)
 from rpent.install.mirrors import apply_mirror_env
 from rpent.install.resolve import (
     Resolution,
@@ -348,7 +353,7 @@ def _prepare_destination(
             shown += f", and {len(foreign) - 5} more"
         raise InstallError(
             f"{destination} already contains packages ({shown}) but has no "
-            f"{FINGERPRINT_NAME} (either it was created outside rpent-install or "
+            f"{FINGERPRINT_NAME} (either it was created outside rpent install or "
             "a previous install was interrupted); choose a different `--venv`, "
             "pass `--force` to replace it, or use `uv pip install -e .` if "
             "adding RPent to an externally managed environment"
@@ -386,8 +391,7 @@ def probe_command(
 
 def repair_command(resolution: Resolution, *, force: bool = False) -> str:
     """Return the command that reinstalls ``resolution``."""
-    command = f"rpent-install install {' '.join(resolution.targets)}"
-    return f"{command} --force" if force else command
+    return format_install_command(resolution.targets, force=force)
 
 
 def install(
@@ -604,7 +608,8 @@ def install(
             joined = ", ".join(external)
             print(
                 f"note: {joined} install(s) the RPent RPC adapter only; "
-                "run the model runtime/server in its own environment"
+                "run the model runtime/server in its own environment "
+                "(see the corresponding model/simulator guide in docs for setup)."
             )
         print(f"installation fingerprint: {written}")
     return fingerprint
@@ -636,7 +641,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
             Check(
                 FAIL,
                 f"{venv} has no {FINGERPRINT_NAME}; install it with "
-                f"`rpent-install install <components> --venv {venv}`",
+                f"`rpent install --robot <name> --venv {venv}`",
             )
         ]
     targets = fingerprint.get("targets")

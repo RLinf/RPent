@@ -41,8 +41,10 @@ Use a branch name that reflects the change, such as
 ### Step 2. Set up the development environment
 
 ```bash
-# Create and activate the development environment.
-./rpent-install.sh install infra-dev --venv .venv-dev
+# Install the offline zero-dependency CLI launcher once, then create and activate
+# the development environment.
+uv tool install ./cli
+rpent install --infra dev --venv .venv-dev
 source .venv-dev/bin/activate
 
 # Install and enable the repository hooks.
@@ -52,9 +54,9 @@ pre-commit install
 # For robot work, install that robot into its own virtualenv together with the
 # test tools (uncomment the one you need). Components with different pins cannot
 # share a virtualenv.
-# ./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev  # LIBERO
-# ./rpent-install.sh install robot-robocasa infra-dev --venv .venv-robocasa-dev
-# ./rpent-install.sh install robot-robotwin infra-dev --venv .venv-robotwin-dev
+# rpent install --robot libero --infra dev --venv .venv-libero-dev  # LIBERO
+# rpent install --robot robocasa --infra dev --venv .venv-robocasa-dev
+# rpent install --robot robotwin --infra dev --venv .venv-robotwin-dev
 ```
 
 The three robot commands are alternatives: install only the robot relevant to
@@ -62,7 +64,7 @@ the change. Its environment replaces `.venv-dev` for that robot's code and
 tests, so activate it with `source .venv-<robot>-dev/bin/activate` before
 running them. The `-dev` suffix keeps this environment apart from the
 robot-only environment the installation guide builds under the same robot name;
-the two hold different component sets, and `rpent-install` refuses to install
+the two hold different component sets, and `rpent install` refuses to install
 one into the other's directory. See the
 [installation guide](docs/source-en/rst_source/get_started/installation.rst) for
 environment-specific setup.
@@ -124,10 +126,10 @@ pre-commit run --all-files
 
 # Verify repository layout, import boundaries, and component manifests.
 ./tests/tooling/run.sh layout
-./rpent-install.sh check --all
+rpent check --all
 
 # Run all unit tests in the infra-unit_cpu environment.
-./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu
+rpent install --infra unit_cpu --venv .venv-unit-cpu
 .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
 
 # Check all documentation pages and build EN/ZH Sphinx docs with warnings as errors.

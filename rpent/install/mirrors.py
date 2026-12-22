@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Mirror environment presets for ``rpent-install`` and ``requirements/install.sh``."""
+"""Mirror environment presets for ``rpent install`` and ``rpent check --resolve``."""
 
 from __future__ import annotations
 

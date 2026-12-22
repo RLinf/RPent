@@ -104,13 +104,13 @@ LIBERO
      - 安装命令
      - 资源下载
    * - ``standard``
-     - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+     - ``rpent install --robot libero --venv .venv-libero``
      - ``libero-download-assets --skip-existing``
    * - ``pro``
-     - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+     - ``rpent install --robot libero --venv .venv-libero``
      - ``liberopro-download-assets --skip-existing``
    * - ``plus``
-     - ``./rpent-install.sh install robot-libero_plus --venv .venv-libero-plus``
+     - ``rpent install --robot libero_plus --venv .venv-libero-plus``
      - ``liberoplus-download-assets --skip-existing``
 
 上述环境均已包含 Pi0.5（``rpent-openpi``）、SAM3 与 RLinf 运行时（``infra-rlinf``）。模型权重需按下文单独下载。
@@ -176,7 +176,7 @@ SAM3 配置
 
    export PI05_CHECKPOINT_PATH=/path/to/rlinf-pi05-libero-130-fullshot-sft
 
-   rpent --robot libero \
+   rpent run --robot libero \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner claude_code --model claude-opus-4-8
 
@@ -189,7 +189,7 @@ WAM 评测
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_spatial --task 0 --seed 0 \
+   rpent run --robot libero --suite libero_spatial --task 0 --seed 0 \
      --libero-type standard --am-backend cosmos-policy \
      --am-endpoint http://127.0.0.1:8116 --memory-profile local \
      --planner api --model <planner-model>
@@ -267,7 +267,7 @@ Long 结果使用 `reproduce/libero <https://github.com/RLinf/RPent/tree/reprodu
 
 .. code-block:: bash
 
-   rpent --robot libero \
+   rpent run --robot libero \
      --suite libero_10_task --task 0 --seed 0 \
      --planner codex \
      --model gpt-5.5 --reasoning-effort xhigh \

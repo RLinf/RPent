@@ -44,9 +44,9 @@ jobs:
           "$GITHUB_WORKSPACE/.venv-wheel/bin/rpent" --help >/dev/null
           # The wheel has no `robots` package, so a user who names a robot must
           # see the planner-layer message rather than an argparse choice error.
-          if "$GITHUB_WORKSPACE/.venv-wheel/bin/rpent" --robot libero \
+          if "$GITHUB_WORKSPACE/.venv-wheel/bin/rpent" run --robot libero \
             2>"$RUNNER_TEMP/robot.err"; then
-            echo "rpent --robot must fail without the planner layer" >&2
+            echo "rpent run --robot must fail without the planner layer" >&2
             exit 1
           fi
           grep -q "needs the planner layer" "$RUNNER_TEMP/robot.err"
@@ -78,8 +78,8 @@ jobs:
           "$venv/bin/rpent" --help >/dev/null
           # The planner layer clears the layer guard, so this layout must explain
           # that robot discovery reads a source checkout.
-          if "$venv/bin/rpent" --robot libero 2>"$RUNNER_TEMP/planner-robot.err"; then
-            echo "rpent --robot must fail without a source checkout" >&2
+          if "$venv/bin/rpent" run --robot libero 2>"$RUNNER_TEMP/planner-robot.err"; then
+            echo "rpent run --robot must fail without a source checkout" >&2
             exit 1
           fi
           grep -q "found no robot components" "$RUNNER_TEMP/planner-robot.err"
@@ -115,7 +115,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sdist-tree"
           tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/sdist-tree"
           cd "$RUNNER_TEMP"/sdist-tree/rpent-*
-          "$GITHUB_WORKSPACE/.venv-sdist/bin/rpent-install" --root "$PWD" list >/dev/null
+          "$GITHUB_WORKSPACE/.venv-sdist/bin/rpent" list --root "$PWD" >/dev/null
       - name: Check source installs outside the checkout
         run: |
           # `uv pip install .` builds the source-scope wheel, so the component
@@ -165,7 +165,7 @@ jobs:
               if importlib.util.find_spec(name) is None:
                   sys.exit(f"the editable install does not expose {name}/")
           PY
-          "$RUNNER_TEMP/venv-editable/bin/rpent-install" list >/dev/null
+          "$RUNNER_TEMP/venv-editable/bin/rpent" list >/dev/null
       - uses: actions/upload-artifact@v4
         with:
           # The publish workflow releases this exact artifact after the checks

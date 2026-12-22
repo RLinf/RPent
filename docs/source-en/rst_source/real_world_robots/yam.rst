@@ -44,7 +44,7 @@ i2rt SDK and the required build dependencies:
 .. code-block:: bash
 
    cd /path/to/RPent
-   ./rpent-install.sh install robot-yam --venv .venv-yam-real
+   rpent install --robot yam --venv .venv-yam-real
    source .venv-yam-real/bin/activate
    uv pip install --torch-backend cpu \
      --build-constraints /path/to/RLinf/requirements/embodied/envs/yam-build-constraints.txt \
@@ -201,7 +201,7 @@ Safety
 .. warning::
 
    Keep an operator at the hardware emergency stop (E-stop) before running
-   ``reset_pose``, manual skill tests, or ``rpent --robot yam``. Confirm both
+   ``reset_pose``, manual skill tests, or ``rpent run --robot yam``. Confirm both
    arms' workspaces and reset paths are clear, remove any objects held in the
    grippers before resetting, and verify basic actions before running VLA
    rollouts. If execution state is uncertain or an unexpected motion occurs,
@@ -351,7 +351,7 @@ run:
 
 .. code-block:: bash
 
-   rpent --robot yam --task-id "$TASK_ID" --seed 0 \
+   rpent run --robot yam --task-id "$TASK_ID" --seed 0 \
      --planner codex --model MODEL_ID --reasoning-effort low \
      --robot-config robots/yam/config/example.yaml \
      --env-endpoint socket://127.0.0.1:8110 \

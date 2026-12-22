@@ -24,7 +24,7 @@
 # in `pyproject.toml`):
 #
 # ```bash
-# rpent --robot <name> --suite <suite> --task 0 --seed 0 [...]
+# rpent run --robot <name> --suite <suite> --task 0 --seed 0 [...]
 # ```
 #
 # ## Note
@@ -148,27 +148,27 @@ def _build_argparser() -> argparse.ArgumentParser:
     known_robots = enumerate_robots()
     known_robots_text = ", ".join(known_robots) if known_robots else "none"
     ap = argparse.ArgumentParser(
+        prog="rpent run",
         description="RPent: Agentic Infrastructure for the Physical World",
         epilog="To verify the LLM backend before starting a run, use "
-        "rpent-check-llm (e.g. rpent-check-llm --planner api "
+        "rpent check-llm (e.g. rpent check-llm --planner api "
         "--model anthropic:claude-opus-4-8).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         add_help=False,
     )
 
     ap.add_argument(
+        "--venv",
+        metavar="DIR",
+        default=None,
+        help="Run inside this RPent virtual environment without manual activation.",
+    )
+    ap.add_argument(
         "--robot",
         dest="robot_name",
         required=False,
         choices=known_robots,
         help=f"Robot backend. Known robots: {known_robots_text}.",
-    )
-    ap.add_argument(
-        "--env",
-        dest="env_name",
-        required=False,
-        choices=known_robots,
-        help="Deprecated alias for --robot; use --robot instead.",
     )
 
     # models
@@ -494,8 +494,7 @@ def main() -> int:
     parser = _build_argparser()
     help_requested = "-h" in sys.argv or "--help" in sys.argv
     robot_requested = any(
-        arg in {"--robot", "--env"} or arg.startswith(("--robot=", "--env="))
-        for arg in sys.argv[1:]
+        arg == "--robot" or arg.startswith("--robot=") for arg in sys.argv[1:]
     )
     # A run needs the planner layer; report it before argument validation runs:
     # a core-only install also discovers no robots, so ``--robot <name>`` would
@@ -507,7 +506,7 @@ def main() -> int:
             "the rpent CLI needs the planner layer, which this environment does "
             f"not provide (missing {missing_planner!r}); install it with "
             '`pip install "rpent[planner]"`, or run inside the environment '
-            "rpent-install created for the robot",
+            "`rpent install` created for the robot",
             file=sys.stderr,
         )
         return 1
@@ -520,22 +519,15 @@ def main() -> int:
             "the rpent CLI found no robot components: robot packages live only "
             "in a source checkout, which an installed wheel does not carry. "
             "From a checkout, build the robot's environment with "
-            "`./rpent-install.sh install robot-<name> --venv <venv>` and run "
+            "`rpent install --robot <name> --venv <venv>` and run "
             "the CLI inside it; RPENT_REPO_ROOT only adds a manual-run path "
-            "that no fingerprint or `doctor` check covers",
+            "that no fingerprint or `rpent doctor` check covers",
             file=sys.stderr,
         )
         return 1
-    # Two-phase argparse: first grab --robot / --env / --dashboard so we know
+    # Two-phase argparse: first grab --robot / --dashboard so we know
     # which robot's flags to add and whether to make its required flags optional.
     early, _ = parser.parse_known_args()
-
-    # --env is a deprecated alias for --robot; resolve it before loading the spec.
-    if early.env_name is not None:
-        if early.robot_name is not None:
-            parser.error("--robot and --env are aliases; provide only one of them")
-        logger.warning("--env is deprecated and will be removed; use --robot instead")
-        early.robot_name = early.env_name
     if early.robot_name is None:
         if not help_requested:
             parser.error("--robot is required")
@@ -558,6 +550,10 @@ def main() -> int:
         help="show this help message and exit",
     )
     args = parser.parse_args()
+    if getattr(args, "venv", None):
+        parser.error(
+            "--venv is handled by the unified `rpent` CLI; run `rpent run --venv <dir> ...`"
+        )
     args.robot_name = early.robot_name
     try:
         resolved_policy = resolve_policy_options(args, robot_spec)

@@ -5,7 +5,7 @@ An English page reads as if one engineer explained RPent to another: direct, con
 ## Voice
 
 - Write in plain, readable English understood on the first read. Prefer concrete verbs over stacked noun phrases or stiff spec-sheet wording.
-- Address the reader as "you" and give instructions in the imperative ("Run `rpent --robot libero`", "Set `PI05_CHECKPOINT_PATH`"). Use "we" sparingly, only when walking through an example on a development page.
+- Address the reader as "you" and give instructions in the imperative ("Run `rpent run --robot libero`", "Set `PI05_CHECKPOINT_PATH`"). Use "we" sparingly, only when walking through an example on a development page.
 - Use present tense and active voice ("The planner calls `move_to`", not "`move_to` is invoked by the planner").
 - Lead with the outcome, then the step.
 - Write "Use X" instead of "Consider using X" or "You may want to use X"; reserve "may" and "might" for real uncertainty.

@@ -13,12 +13,12 @@ RPent is a recursive physical agent framework that coordinates high-level planne
 
 ## Setup and commands
 
-Create an isolated Python 3.10–3.12 environment (3.12 default when unconstrained; per-component newest supported minor) with `./rpent-install.sh` and install only the component your change needs:
+Create an isolated Python 3.10–3.12 environment (3.12 default when unconstrained; per-component newest supported minor) with the offline `cli/` package (`uv tool install --offline ./cli` or `uvx --offline --from ./cli rpent`) and install only the component your change needs:
 
 ```bash
-./rpent-install.sh install infra-dev --venv .venv-dev && source .venv-dev/bin/activate
-./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu  # full CPU unit suite
-./rpent-install.sh install robot-libero --venv .venv-libero  # or robot-robocasa / tool-flywheel
+uvx --offline --from ./cli rpent install --infra dev --venv .venv-dev && source .venv-dev/bin/activate
+uvx --offline --from ./cli rpent install --infra unit_cpu --venv .venv-unit-cpu  # full CPU unit suite
+uvx --offline --from ./cli rpent install --robot libero --venv .venv-libero  # or --robot robocasa / --tool flywheel
 ```
 
 Lint runs through pre-commit: Ruff lint (`--preview --fix`) and format, plus Conventional Commit checks on commit messages:
@@ -56,7 +56,7 @@ python3 .agents/skills/docs/check.py
 - `rpent/cli/`, `rpent/dashboard/`, `rpent/evaluation/`, `rpent/install/`, `rpent/utils/` – CLI entry points, interactive Dashboard, run finalization, component installer (`component.toml` manifests, resolution, fingerprints), and RPC/daemon/logging helpers.
 - `robots/<name>/` – concrete robot integrations (`libero`, `robocasa`, `robotwin`, `robodojo`, `robolab`, `efe`, `franka`, `dual_franka`, `yam`), each owning its `component.toml` and exposing `get_robot_spec` and `get_toolkit` (plus manifest-only dependency variants such as `robots/libero_plus/`).
 - `components/{sim,models,tools,infra}/<name>/` – installable simulator/model services (including manifest-only variants such as `components/sim/libero_plus/`), tools (e.g. `components/tools/flywheel`, RGB-D `components/tools/rgbd`), and manifest-only infrastructure environments (`infra-dev`, `infra-unit_cpu`).
-- `rpent-install.sh`, `tests/` (`unit_tests/`, `e2e_tests/`, `tooling/`), and `docs/` (`source-en/`, `source-zh/`, `STYLE_GUIDE.md`).
+- `cli/`, `tests/` (`unit_tests/`, `e2e_tests/`, `tooling/`), and `docs/` (`source-en/`, `source-zh/`, `STYLE_GUIDE.md`).
 
 The dependency direction is `rpent` ← `components/sim` ← `components/models` ← `robots` (enforced by `tests/tooling/layout.py`): core `rpent/` discovers components dynamically and never imports concrete slices statically, tools depend only on `rpent/` and model clients, and sibling simulators/models/tools do not import each other.
 

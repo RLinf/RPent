@@ -57,7 +57,7 @@ def test_help_works_without_the_component_environment(
         flywheel_cli.main()
 
     assert exit_info.value.code == 0
-    assert "usage: rpent-flywheel" in capsys.readouterr().out
+    assert "usage: rpent flywheel" in capsys.readouterr().out
 
 
 def test_help_survives_a_wheel_without_the_component(
@@ -78,11 +78,10 @@ def test_help_survives_a_wheel_without_the_component(
     assert flywheel_cli.main() == 0
 
     output = capsys.readouterr().out
-    assert "usage: rpent-flywheel" in output
-    # A wheel has no manifests, so the command the help names must be one that
-    # works from a checkout instead of the `rpent-install` script whose
-    # checkout guard rejects a wheel's root.
-    assert "./rpent-install.sh install tool-flywheel" in output
+    assert "usage: rpent flywheel" in output
+    # A wheel has no manifests, so the command the help names must use the
+    # orthogonal selector syntax.
+    assert "rpent install --tool flywheel" in output
 
 
 def test_flywheel_entry_reports_a_missing_component(

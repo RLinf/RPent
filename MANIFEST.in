@@ -7,9 +7,7 @@ recursive-include robots *.py *.toml *.md *.yaml *.yml *.json *.txt *.cpp *.html
 recursive-include components *.py *.toml *.md *.yaml *.yml *.json *.txt
 # The test suite stays out: it reads repository files outside the packages
 # (workflows, skills), so it runs from a checkout rather than the sdist.
-# The bootstrap launcher the installation guide tells a fresh checkout to run.
-include rpent-install.sh
-include requirements/install.sh
+# Offline zero-dependency launcher for the unified `rpent` CLI.
 recursive-include cli *.py *.toml *.md
 # The docs tree ships with the sdist, so its Sphinx inputs go with it: the
 # leaderboard extension renders an HTML template and reads a JSON result file.

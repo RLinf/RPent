@@ -61,7 +61,7 @@ driver needs a specific PyTorch CUDA build; see
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-molmo --venv .venv-molmo
+   rpent install --model molmo --venv .venv-molmo
 
 Download ``allenai/Molmo2-8B`` from `Hugging Face
 <https://huggingface.co/allenai/Molmo2-8B>`_ or `ModelScope
@@ -82,7 +82,7 @@ endpoint to RPent:
 
 .. code-block:: bash
 
-   rpent --robot libero --planner flash \
+   rpent run --robot libero --planner flash \
      --suite libero_object_swap --task 3 --seed 0 \
      --molmo-endpoint http://127.0.0.1:20703
 
@@ -103,7 +103,7 @@ models again for every run:
 .. code-block:: bash
 
    for seed in $(seq 0 9); do
-     rpent --robot libero --planner flash \
+     rpent run --robot libero --planner flash \
        --suite libero_object_swap --task 3 --seed "$seed" \
        --output-dir logs/sweep/swap_t3_s$seed \
        --am-endpoint http://127.0.0.1:20701 \

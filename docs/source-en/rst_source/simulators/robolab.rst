@@ -73,7 +73,7 @@ From the RPent repository root, run:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robolab --venv .venv-robolab-policy
+   rpent install --robot robolab --venv .venv-robolab-policy
    source .venv-robolab-policy/bin/activate
 
 Reuse an existing simulator
@@ -138,8 +138,8 @@ method does not require an API key. From the RPent root, run the following in th
 .. code-block:: bash
 
    source .venv-robolab-policy/bin/activate
-   rpent-check-llm --planner codex
-   rpent --robot robolab --task BananaInBowlTask --seed 0 \
+   rpent check-llm --planner codex
+   rpent run --robot robolab --task BananaInBowlTask --seed 0 \
      --sim-python "$SIM_PYTHON" \
      --cuda-device 0 --planner codex \
      --output-dir ./logs/first-robolab

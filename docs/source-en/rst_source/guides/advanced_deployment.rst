@@ -26,7 +26,7 @@ install ``sim-libero`` in its own environment and start the service:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install sim-libero --venv .venv-sim-libero
+   rpent install --sim libero --venv .venv-sim-libero
    source .venv-sim-libero/bin/activate
    export LIBERO_TYPE=pro
    python -m components.sim.libero.env_server \
@@ -46,7 +46,7 @@ the checkpoint path and start the HTTP service:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-openpi infra-rlinf --venv .venv-openpi
+   rpent install --model openpi --infra rlinf --venv .venv-openpi
    source .venv-openpi/bin/activate
    export PI05_CHECKPOINT_PATH=/path/to/rlinf-pi05-libero-130-fullshot-sft
    python -m components.models.openpi.server \
@@ -112,7 +112,7 @@ checkpoint path, and start the HTTP service:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-sam3 --venv .venv-sam3
+   rpent install --model sam3 --venv .venv-sam3
    source .venv-sam3/bin/activate
    export SAM3_CHECKPOINT_PATH=/path/to/sam3/sam3.pt
    python -m components.models.sam3.server \
@@ -190,7 +190,7 @@ their services do not need to be started again for each run.
    pids=()
 
    for i in $(seq 1 10); do
-     rpent --robot libero --libero-type pro \
+     rpent run --robot libero --libero-type pro \
        --suite libero_object_swap --task 2 --seed 0 \
        --planner claude_code --model claude-opus-4-8 \
        --am-endpoint http://VLA_HOST:VLA_PORT \
@@ -214,7 +214,7 @@ Start the Dashboard on the server with a fixed port:
 
 .. code-block:: bash
 
-   rpent --robot libero --dashboard --dashboard-port 8000 \
+   rpent run --robot libero --dashboard --dashboard-port 8000 \
      --planner claude_code --model claude-opus-4-8
 
 In a local terminal, forward the port, replacing ``USER@HOST`` with the server login:
@@ -254,7 +254,7 @@ Example client command using remote environment and SAM3 services:
 
 .. code-block:: bash
 
-   rpent --robot libero --libero-type standard \
+   rpent run --robot libero --libero-type standard \
      --suite libero_object --task 0 --seed 0 \
      --max-episode-steps 10000 \
      --env-endpoint http://ENV_HOST:ENV_PORT \

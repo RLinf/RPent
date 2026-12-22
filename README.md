@@ -49,7 +49,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 - [2026/12] 🎉 Released **Lento 1.0**, our first open-source System 2 embodied brain built on RPent with the Minimal-Complete Agent-Robot Interface (Min ARI) and the [RUAInfer](https://github.com/RLinf/RUAInfer) serving engine. Fine-tuned solely on simulation trajectories, Lento 1.0 raises Base Qwen from **7.04%** to **52.44%** across 8 simulation benchmarks (10 splits, 3 seeds) while retaining **93.96%** on AIME 2026, and transfers zero-shot to physical Franka, ARX X5, and YAM robots (**82.5%**, 33/40 on single-arm Franka at **0.89 s** steady-state per-action latency excluding network transport, **12.5×** faster than GPT-6 Astra). Resources: [Lento 1.0 Docs](https://rpent.readthedocs.io/en/latest/rst_source/resources/lento.html) · [Project Page](https://lento-1.github.io/) · [Weights](https://huggingface.co/RLinf/Lento-1.0) · [`dev/rpent-lento`](https://github.com/RLinf/RPent/tree/dev/rpent-lento).
 - [2026/12] 🔥 Added `--context-strategy reconstructed_history` for `--policy-mode code` (`api` and `codex`), rebuilding each turn's prompt from structured execution history for long-horizon runs while keeping the sandboxed Python namespace persistent. Doc: [Reconstructed History Context Strategy](https://rpent.readthedocs.io/en/latest/rst_source/guides/code_as_policy.html#code-as-policy-stateless).
 - [2026/12] 🔥 Added tiered context compaction for the API planner (`--planner api`): once context usage reaches 80% of the context window, the planner trims oversized messages, deduplicates repeated file reads, and clears older tool outputs; it summarizes earlier turns only if usage remains above 80%. Doc: [API Planner](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html#planner-api).
-- [2026/12] 🔥 Added VLM training data export (`rpent-flywheel --vlm`) to the data flywheel. Fine-tuning Qwen3.8-27B on exported RoboTwin trajectories raised task success from **16%** (8/50) to **30%** (15/50) overall, and from **7.5%** (3/40) to **17.5%** (7/40) on unseen task-seeds. Doc: [Data Flywheel](https://rpent.readthedocs.io/en/latest/rst_source/guides/flywheel.html).
+- [2026/12] 🔥 Added VLM training data export (`rpent flywheel --vlm`) to the data flywheel. Fine-tuning Qwen3.8-27B on exported RoboTwin trajectories raised task success from **16%** (8/50) to **30%** (15/50) overall, and from **7.5%** (3/40) to **17.5%** (7/40) on unseen task-seeds. Doc: [Data Flywheel](https://rpent.readthedocs.io/en/latest/rst_source/guides/flywheel.html).
 - [2026/12] 🔥 Added sandboxed Python Code as Policy execution (`--policy-mode code`) and action-model-free direct control (`--no-am`) so planners can branch and loop over live tool results within a turn. With DeepSeek V4.1 Flash (1017), the API planner reached **83.50% (668/800)** on LIBERO-PRO. Doc: [Code as Policy](https://rpent.readthedocs.io/en/latest/rst_source/guides/code_as_policy.html).
 - [2026/12] 🔥 Unified RoboTwin 2.0, LIBERO / LIBERO-PRO, and RoboCasa365 onto a shared planner prompt workflow, cutting combined prompt length by **82.5%** and mean solved-episode runtime by **18.5%** while maintaining task success (38/60 vs. 37/60 across 20 cells per benchmark with the API planner and DeepSeek V4.1 Flash). Doc: [Robot Prompt Guide](https://rpent.readthedocs.io/en/latest/rst_source/development/add_robot.html#add-robot-prompts).
 - [2026/12] 🔥 Added RoboDojo dual-arm simulation results to the [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html), achieving **74.44%** overall success (equal-weight mean across four capability dimensions; 1,236/1,700 episodes across 46 ARX X5 task variants) with Codex and GPT-6.2 Astra. Doc: [RoboDojo Reproduction](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html#robodojo-experiment-reproduction).
@@ -57,7 +57,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 <details>
 <summary><b>More updates</b></summary>
 
-- [2026/11] 🎉 Replaced per-robot `pyproject.toml` extras with component-isolated installation and diagnostics via `./rpent-install.sh` (`rpent-install`). Doc: [Installation & Migration](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html).
+- [2026/11] 🎉 Replaced per-robot `pyproject.toml` extras with component-isolated installation and diagnostics via `rpent install`. Doc: [Installation & Migration](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html).
 - [2026/11] 🔥 RPent supports MetaWorld tasks with RGB-D observations and Cartesian motion tools, without a VLA checkpoint. Doc: [MetaWorld](https://rpent.readthedocs.io/en/latest/rst_source/simulators/metaworld.html).
 - [2026/11] 🔥 Improved API planner prompt alignment; with DeepSeek V4.1 Flash (1017), the API planner achieved **65.6% (164/250)** on RoboTwin C2R. See the [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html).
 - [2026/11] 🔥 RPent supports Embodied First Exam (EFE) tasks through Harbor, with Skills or the task's native actions. Doc: [EFE](https://rpent.readthedocs.io/en/latest/rst_source/simulators/efe.html).
@@ -78,7 +78,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 ## Key Features
 
 - **Unified Agent–Robot Harness ([Architecture](https://rpent.readthedocs.io/en/latest/rst_source/development/architecture.html) · [Harness VLA](https://rpent.readthedocs.io/en/latest/rst_source/resources/harnessvla.html))**: Connects arbitrary System 2 planners (`api`, `claude_code`, `codex`, `gemini_cli`, `opencode`, or custom brains) to System 1 VLA/WAM policies, [RGB-D perception tools](https://rpent.readthedocs.io/en/latest/rst_source/toolkits/rgbd.html), sandboxed Python [Code as Policy](https://rpent.readthedocs.io/en/latest/rst_source/guides/code_as_policy.html) (`--policy-mode code`, including deterministic `reconstructed_history` prompt rebuilding for `api`/`codex`), and external [MCP servers](https://rpent.readthedocs.io/en/latest/rst_source/toolkits/mcp.html) over standardized RPC services.
-- **Recursive Memory & Data Flywheel ([Memory](https://rpent.readthedocs.io/en/latest/rst_source/guides/memory.html) · [Data Flywheel](https://rpent.readthedocs.io/en/latest/rst_source/guides/flywheel.html))**: Online exploration distills validated manipulation compositions and failure-recovery strategies into reusable task and global memories, while `rpent-flywheel` exports verified trajectories to fine-tune both System 1 VLAs (**+24 pp** on RoboTwin) and System 2 VLMs with [RLinf](https://github.com/RLinf/RLinf).
+- **Recursive Memory & Data Flywheel ([Memory](https://rpent.readthedocs.io/en/latest/rst_source/guides/memory.html) · [Data Flywheel](https://rpent.readthedocs.io/en/latest/rst_source/guides/flywheel.html))**: Online exploration distills validated manipulation compositions and failure-recovery strategies into reusable task and global memories, while `rpent flywheel` exports verified trajectories to fine-tune both System 1 VLAs (**+24 pp** on RoboTwin) and System 2 VLMs with [RLinf](https://github.com/RLinf/RLinf).
 - **Real-Time Embodied Brain & Sim-to-Real Execution ([Lento 1.0](https://rpent.readthedocs.io/en/latest/rst_source/resources/lento.html) · [RUAInfer](https://github.com/RLinf/RUAInfer))**: Pairing the Minimal-Complete Agent-Robot Interface (Min ARI) with RUAInfer cloud-edge pre-settling overlap enables simulation-trained **Lento 1.0** to deploy zero-shot across physical **Franka**, **Dual-Franka**, **YAM**, and **ARX X5** platforms—reaching **0.89 s** steady-state end-to-end latency on single-arm Franka (excluding network transport, **12.5×** faster than GPT-6 Astra) and live mid-motion disturbance recovery.
 
 <div align="center">
@@ -163,12 +163,11 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
-uv tool install --offline ./cli      # install the zero-dependency rpent-cli launcher offline (or: pip install --no-build-isolation ./cli)
-rpent install --robot libero --venv .venv-libero
-source .venv-libero/bin/activate
+uv tool install ./cli      # offline zero-dependency launcher (only reinstall if cli/ changes)
+rpent install --robot libero --venv .venv-libero && source .venv-libero/bin/activate
 ```
 
-> 💡 Need China mirrors? Add `--use-mirror` to `rpent install`. Without `rpent-cli`, run `bash requirements/install.sh --robot libero --venv .venv-libero` directly.
+> 💡 Need China mirrors? Add `--use-mirror` to `rpent install`. Prefer zero-install? Run `uvx --from ./cli rpent ...`. If `nvidia-smi` shows CUDA < 13, pass `--torch-backend cu126` (or the matching CUDA build) to `rpent install`.
 
 Other simulators and real-robot stacks install into dedicated environments the same way; see the [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html) for all component targets and diagnostics.
 
@@ -197,7 +196,7 @@ modelscope download --model facebook/sam3 sam3.pt --local_dir ./checkpoints/sam3
 export SAM3_CHECKPOINT_PATH=$PWD/checkpoints/sam3/sam3.pt
 
 # Run libero_object_swap, task 2, seed 0 with Claude Code:
-rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
+rpent run --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
   --env-cuda-device 0 --am-cuda-device 0 --sam3-cuda-device 0 \
   --planner claude_code --model claude-opus-4-8
 ```
@@ -209,7 +208,7 @@ See [Planner Configuration](https://rpent.readthedocs.io/en/latest/rst_source/gu
 Pass `--tui` (`-t`) with `claude_code`, `codex`, `gemini_cli`, or `opencode` for interactive terminal control (edit or submit the pre-filled prompt at `you>`, queue follow-ups, or steer mid-run with `/interrupt [message]`; requires a TTY; the `api` planner provides a native interactive CLI):
 
 ```bash
-rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
+rpent run --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
   --planner claude_code --model claude-opus-4-8 --tui
 ```
 
@@ -218,7 +217,7 @@ rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --see
 Pass `--dashboard` to launch the local web monitor streaming agent reasoning, camera views, and the action timeline (start tasks with `/rpent-task <suite> <task> <seed>`; add `--dashboard-language zh-cn` for the Chinese UI):
 
 ```bash
-rpent --robot libero --dashboard --dashboard-language zh-cn \
+rpent run --robot libero --dashboard --dashboard-language zh-cn \
   --planner claude_code --model claude-opus-4-8
 ```
 

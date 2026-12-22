@@ -12,7 +12,7 @@ and their results. Environments that support action recording also capture the
 subtask instructions given to the vision-language-action (VLA) model, the actions
 the robot executes, and the corresponding observations.
 
-``rpent-flywheel`` exports VLA or VLM training data:
+``rpent flywheel`` exports VLA or VLM training data:
 
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
@@ -53,7 +53,7 @@ standalone ``tool-flywheel`` environment:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
+   rpent install --tool flywheel --venv .venv-flywheel
    source .venv-flywheel/bin/activate
 
 Record a Trajectory
@@ -73,7 +73,7 @@ Enable recording and choose a run directory (``api`` planner):
 
 .. code-block:: bash
 
-   rpent --robot libero \
+   rpent run --robot libero \
      --suite libero_goal_swap --task 0 --seed 0 \
      --planner api --model anthropic:claude-opus-4-8 \
      --record-trajectory \
@@ -84,7 +84,7 @@ The Codex example below uses :doc:`code_as_policy` mode. Set up the
 
 .. code-block:: bash
 
-   rpent --robot libero \
+   rpent run --robot libero \
      --suite libero_goal_swap --task 0 --seed 0 \
      --planner codex --policy-mode code \
      --record-trajectory \
@@ -106,7 +106,7 @@ subdirectory. See :ref:`trajectory-data-format` for the file layout and fields.
 Export Training Data
 --------------------
 
-``rpent-flywheel`` runs in either ``--vla`` or ``--vlm`` mode. Both modes share
+``rpent flywheel`` runs in either ``--vla`` or ``--vlm`` mode. Both modes share
 these input and output rules:
 
 - ``--input-root`` accepts a single trajectory directory containing
@@ -132,7 +132,7 @@ Export recorded trajectories from one robot:
 
 .. code-block:: bash
 
-   rpent-flywheel \
+   rpent flywheel \
      --vla \
      --input-root /path/to/run \
      --output-dir /path/to/lerobot/goal-task-00
@@ -145,7 +145,7 @@ To aggregate run directories whose names start with ``run_``:
 
 .. code-block:: bash
 
-   rpent-flywheel \
+   rpent flywheel \
      --vla \
      --input-root /path/to \
      --pattern 'run_*' \
@@ -177,7 +177,7 @@ Export recorded trajectories to ``samples.jsonl`` and deduplicated images:
 
 .. code-block:: bash
 
-   rpent-flywheel \
+   rpent flywheel \
      --vlm \
      --input-root /path/to/run \
      --output-dir /path/to/vlm/goal-task-00
@@ -236,7 +236,7 @@ Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 
    .. code-block:: bash
 
-      rpent-flywheel \
+      rpent flywheel \
         --vlm \
         --context-window 65536 \
         --input-root /path/to/run-codex \
@@ -527,7 +527,7 @@ RoboTwin VLM Fine-Tuning Results
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Successful trajectories collected with RPent and exported with
-``rpent-flywheel --vlm`` were used to fine-tune ``Qwen3.8-27B``. The resulting
+``rpent flywheel --vlm`` were used to fine-tune ``Qwen3.8-27B``. The resulting
 VLM planner was evaluated against the original model within RPent.
 
 Evaluation covered the same 10 tasks used for training in RoboTwin's

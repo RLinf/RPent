@@ -44,13 +44,13 @@ Code as Policy 模式在 RPent 主机上使用 ``nono`` 沙箱，限制 Python �
 
 Code as Policy 模式适用于 RPent 支持的任意仿真环境或真实机器人，在原有运行命令中加上 ``--policy-mode code`` 即可启用。下面以 LIBERO-PRO 为例演示完整流程。
 
-先查看 :doc:`../get_started/quickstart` 中的 GPU 要求，按前两步安装 LIBERO-PRO 并下载仿真资源和模型权重；接着在同一个虚拟环境中配置 :ref:`Codex <planner-codex>`\ ，运行 ``rpent-check-llm --planner codex`` 确认连通。
+先查看 :doc:`../get_started/quickstart` 中的 GPU 要求，按前两步安装 LIBERO-PRO 并下载仿真资源和模型权重；接着在同一个虚拟环境中配置 :ref:`Codex <planner-codex>`\ ，运行 ``rpent check-llm --planner codex`` 确认连通。
 
 以下命令运行 Object Swap 套件的任务 2（seed 0）。运行后，RPent 会自动启动 LIBERO-PRO、Pi0.5 和 SAM3 服务，并把规划器提交的代码与工具调用记录保存到 ``./runs/code-as-policy/code_policy/``\ 。每次运行请用 ``--output-dir`` 指定新的输出目录。
 
 .. code-block:: bash
 
-   rpent --robot libero --libero-type pro \
+   rpent run --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner codex --reasoning-effort low \
      --policy-mode code --output-dir ./runs/code-as-policy
@@ -98,7 +98,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 .. code-block:: bash
 
-   rpent --robot libero --libero-type pro \
+   rpent run --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner codex --policy-mode code --context-strategy reconstructed_history \
      --output-dir ./runs/reconstructed-history
@@ -167,7 +167,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
    libero-download-assets --skip-existing
 
-   rpent --robot libero --libero-type standard \
+   rpent run --robot libero --libero-type standard \
      --suite libero_object --task 0 --seed 0 \
      --planner codex --reasoning-effort low \
      --policy-mode code --no-am --output-dir ./runs/code-as-policy-no-am

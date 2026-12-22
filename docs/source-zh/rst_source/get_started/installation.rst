@@ -13,22 +13,22 @@
 安装环境
 --------
 
-克隆仓库后，先在机器人虚拟环境外部安装零依赖的 ``rpent-cli`` 启动器（只需装一次，即可在任意 ``.venv-*`` 创建前直接使用 ``rpent`` 命令）：
+克隆仓库后，先在机器人虚拟环境外部安装零依赖的 ``rpent`` CLI 启动器（只需装一次，即可在任意 ``.venv-*`` 创建前直接使用 ``rpent`` 命令）：
 
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent rpent && cd rpent
-   uv tool install --offline ./cli      # 或：pip install --no-build-isolation ./cli
-   rpent install --robot libero --venv .venv-libero
-   source .venv-libero/bin/activate
+   uv tool install ./cli
+   rpent install --robot libero --venv .venv-libero && source .venv-libero/bin/activate
 
-``--env`` 与 ``--robot`` 等价（与 RLinf 习惯一致）。``./cli`` 内置零依赖构建后端，支持完全离线安装。未安装 ``rpent-cli`` 时，所有 ``rpent install`` / ``list`` / ``check`` / ``doctor`` 命令也可直接通过 ``bash requirements/install.sh``\ （或 ``./rpent-install.sh``）运行。运行任务时也可免手动激活，推荐在子命令后传入 ``rpent run --venv .venv-libero --robot libero ...``\ （仍兼容 ``rpent --venv .venv-libero --robot libero ...``）。
+``uv tool install ./cli`` **无需联网**\ （使用仓内 PEP 517 构建后端），直接委托当前源码检出的 CLI 逻辑，仅在 ``cli/`` 本身变更时才需要重新安装。若不想将 ``rpent`` 安装到 ``PATH``，可直接免安装调用 ``uvx --from ./cli rpent ...``。运行任务时也可免手动激活，直接传入 ``rpent run --venv .venv-libero --robot libero ...``。
 
 常用安装选项：
 
-- **组合安装**：可组合多个参数（``--robot``/``--env``、``--sim``、``--model``、``--tool``、``--infra``）或带前缀组件名共用同一环境（例如 ``--model openpi --infra rlinf`` 用于独立 Pi0.5 VLA 主机，``--robot libero --infra dev`` 用于开发测试）。
+- **组合安装**：可组合多个可重复的正交参数（``--robot``、``--sim``、``--model``、``--tool``、``--infra``）共用同一环境（例如 ``--model openpi --infra rlinf`` 用于独立 Pi0.5 VLA 主机，``--robot libero --infra dev`` 用于开发测试）。
 - **指定 Python 版本**：传入 ``--python <版本>``\ （如 ``3.11``）选择目标组件支持的 Python 版本。
 - **预览依赖**：加上 ``--dry-run`` 只输出解析后的依赖清单，不执行安装。
+- **指定源码目录**：在 ``install``、``list``、``check`` 或 ``doctor`` 后传入 ``--root <目录>`` 操作指定源码检出（在源码检出外运行时，也可设置 ``RPENT_REPO_ROOT`` 作为回退路径）。
 
 镜像与 CUDA PyTorch 后端
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -40,7 +40,7 @@
    rpent install --robot libero --venv .venv-libero \
      --use-mirror --torch-backend cu126
 
-如需自定义 PyPI 镜像，可传入 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple``，或在安装前设置 ``UV_DEFAULT_INDEX`` / ``UV_INDEX_URL``；PyTorch 后端也可通过 ``UV_TORCH_BACKEND`` 配置。
+如需自定义 PyPI 镜像，可传入 ``--index-url https://pypi.tuna.tsinghua.edu.cn/simple``，或在安装前设置 ``UV_DEFAULT_INDEX`` / ``UV_INDEX_URL``\ （两者同时设置时，与 ``uv`` 行为一致，``UV_INDEX_URL`` 优先于 ``UV_DEFAULT_INDEX``）。同时传入 ``--use-mirror`` 与 ``--index-url`` 时，PyPI 使用显式指定的 ``--index-url``，Python 下载与 GitHub 克隆仍走国内镜像。注意：``rpent check --use-mirror`` 需配合 ``--resolve`` 使用。PyTorch 后端也可通过 ``UV_TORCH_BACKEND`` 配置。
 
 常用环境
 --------
@@ -113,7 +113,7 @@
         - ``rpent install --infra unit_cpu --venv .venv-unit-cpu``
         - 3.12 · 额外包含 CPU Torch
 
-   在 ``rpent list`` 中标注 ``[external runtime]`` 的模型组件只安装 RPent RPC 适配层，模型服务和权重需部署在独立环境中。
+   在 ``rpent list`` 中标注 ``[external runtime]``\ （``component.toml`` 中 ``external_runtime = true``）的模型组件只安装 RPent RPC 适配层，模型服务和权重需部署在独立环境中，再通过 ``--am-endpoint`` 传入服务地址（见 :doc:`../guides/advanced_deployment`）。
 
 环境检查
 --------
@@ -126,7 +126,7 @@
 
 .. dropdown:: 诊断输出说明与 ``--fingerprint``
 
-   传入 ``--fingerprint`` 只打印环境中记录的 ``rpent-install.json`` 元数据与哈希，不执行检查：
+   传入 ``--fingerprint`` 只打印环境中记录的安装元数据 JSON 与哈希，不执行检查：
 
    .. code-block:: bash
 
@@ -193,7 +193,7 @@
    - **默认路径**：省略 ``--venv`` 时，环境创建在源码目录的 ``.rpent/venvs/<组件名以 + 连接>`` 下。
    - **复用与额外安装包**：对相同组件集合重复执行 ``install`` 会在原环境中原地更新依赖，并保留用户额外安装的包（如 ``modelscope``、``pre-commit`` 或可编辑安装的 RLinf）。需要彻底重建时传入 ``--force``；若重建失败，原有环境会被恢复。
    - **外部管理的虚拟环境**：``rpent install`` 不会覆盖非空普通目录；对非本工具创建的已有虚拟环境，未传 ``--force`` 时也会拒绝写入。若环境由外部工具维护，只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）请执行 ``uv pip install -e .``；还需运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）请执行 ``uv pip install -e ".[planner]"``。
-   - **PyPI wheel 与源码目录**：``pip install rpent`` 只包含核心运行时（``rpent[planner]`` 额外包含规划器适配器与 Dashboard），不含机器人集成与仿真/模型组件。运行机器人请在源码目录中通过 ``rpent install``\ （或 ``bash requirements/install.sh``）创建环境。
+   - **PyPI wheel 与源码目录**：``pip install rpent`` 只包含核心运行时（``rpent[planner]`` 额外包含规划器适配器与 Dashboard），不含机器人集成与仿真/模型组件。运行机器人请在源码目录中通过 ``rpent install`` 创建环境。
 
 开发者用于校验组件清单的命令（``list``、``check --all``、``--resolve``）见 :doc:`../development/testing`。
 

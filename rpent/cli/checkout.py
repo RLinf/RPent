@@ -60,8 +60,7 @@ def resolve_checkout(
     1. Explicit ``--root`` argument (must be a valid checkout).
     2. Current working directory walking upward.
     3. ``RPENT_REPO_ROOT`` environment variable (must be a valid checkout if set).
-    4. ``RPENT_DEFAULT_ROOT`` fallback exported by ``rpent-install.sh``.
-    5. Parent tree of ``package_file`` (covers editable installs run outside cwd).
+    4. Parent tree of ``package_file`` (covers editable installs run outside cwd).
     """
     if explicit_root is not None:
         resolved = explicit_root.expanduser().resolve()
@@ -85,12 +84,6 @@ def resolve_checkout(
                 f"RPENT_REPO_ROOT={raw_env!r} is not a valid RPent checkout."
             )
         return candidate
-
-    raw_default = environ.get("RPENT_DEFAULT_ROOT", "").strip()
-    if raw_default:
-        candidate = Path(raw_default).expanduser().resolve()
-        if is_checkout(candidate):
-            return candidate
 
     if package_file is not None:
         resolved_pkg = package_file.resolve()

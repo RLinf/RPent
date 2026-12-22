@@ -7,7 +7,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 使用 ``api``、``claude_code`` 或 ``codex`` 规划器时，开启 ``--record-trajectory`` 可记录视觉语言模型（VLM）的请求、回复、工具调用及其结果。在支持动作采集的环境中，还会记录视觉语言动作模型（VLA）的子任务指令、实际执行的动作及对应的观测。
 
-``rpent-flywheel`` 支持导出 VLA 或 VLM 训练数据：
+``rpent flywheel`` 支持导出 VLA 或 VLM 训练数据：
 
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
 - ``--vlm``：将记录的规划器轮次导出为 VLM 训练样本，保存到 ``samples.jsonl``，图像去重后保存在 ``images/`` 目录中。支持 ``api``\ （Pydantic AI）；``codex`` 仅支持以 :doc:`code_as_policy` 和默认上下文策略（``--policy-mode code --context-strategy default``）采集的轨迹，不支持 ``--context-strategy reconstructed_history``。不支持 ``claude_code``。
@@ -31,7 +31,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 .. code-block:: bash
 
-   ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
+   rpent install --tool flywheel --venv .venv-flywheel
    source .venv-flywheel/bin/activate
 
 采集轨迹
@@ -46,7 +46,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 .. code-block:: bash
 
-   rpent --robot libero \
+   rpent run --robot libero \
      --suite libero_goal_swap --task 0 --seed 0 \
      --planner api --model anthropic:claude-opus-4-8 \
      --record-trajectory \
@@ -56,7 +56,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 .. code-block:: bash
 
-   rpent --robot libero \
+   rpent run --robot libero \
      --suite libero_goal_swap --task 0 --seed 0 \
      --planner codex --policy-mode code \
      --record-trajectory \
@@ -74,7 +74,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 导出训练数据
 ------------
 
-``rpent-flywheel`` 支持 ``--vla`` 和 ``--vlm`` 两种互斥模式，共用以下输入输出约定：
+``rpent flywheel`` 支持 ``--vla`` 和 ``--vlm`` 两种互斥模式，共用以下输入输出约定：
 
 - ``--input-root`` 可指向包含 ``task.json`` 的单条轨迹目录、单次运行目录（如 ``/path/to/run``），或存放多次运行的上级目录。多目录汇总时，用 ``--pattern`` 筛选匹配的运行目录（通配符需加引号，例如 ``--pattern 'run_*'``）：
 
@@ -94,7 +94,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 .. code-block:: bash
 
-   rpent-flywheel \
+   rpent flywheel \
      --vla \
      --input-root /path/to/run \
      --output-dir /path/to/lerobot/goal-task-00
@@ -105,7 +105,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 .. code-block:: bash
 
-   rpent-flywheel \
+   rpent flywheel \
      --vla \
      --input-root /path/to \
      --pattern 'run_*' \
@@ -128,7 +128,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
 .. code-block:: bash
 
-   rpent-flywheel \
+   rpent flywheel \
      --vlm \
      --input-root /path/to/run \
      --output-dir /path/to/vlm/goal-task-00
@@ -161,7 +161,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 
    .. code-block:: bash
 
-      rpent-flywheel \
+      rpent flywheel \
         --vlm \
         --context-window 65536 \
         --input-root /path/to/run-codex \
@@ -387,7 +387,7 @@ RoboTwin VLA 微调结果
 RoboTwin VLM 微调结果
 ~~~~~~~~~~~~~~~~~~~~~
 
-使用 RPent 采集的成功轨迹，经 ``rpent-flywheel --vlm`` 导出后微调 ``Qwen3.8-27B``，并在 RPent 中替换 VLM 规划器与原模型对比评测。
+使用 RPent 采集的成功轨迹，经 ``rpent flywheel --vlm`` 导出后微调 ``Qwen3.8-27B``，并在 RPent 中替换 VLM 规划器与原模型对比评测。
 
 评测覆盖 RoboTwin ``demo_randomized`` 中与训练相同的 10 个任务，每任务 5 个 seed（每个 seed 对应一个固定场景），每组共 50 场；其中 10 个任务与 seed 组合与训练轨迹重合，其余 40 个未出现在训练轨迹中。两组均使用 ``LingBot-VLA-RoboTwin-EEF-ckpt1500`` 作为 VLA 模型，规划器推理强度设为 ``medium``，并加载 Hugging Face 数据集 ``RLinf/RPent-memory`` 中的 ``robotwin/`` 任务记忆。
 

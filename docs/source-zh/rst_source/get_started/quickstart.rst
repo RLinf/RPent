@@ -22,7 +22,7 @@
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
-   ./rpent-install.sh install robot-libero --venv .venv-libero
+   rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
 这些组件会一起锁定 Python、RLinf 版本、Pi0.5、SAM3 和 LIBERO 相关依赖。若显卡驱动需要指定的 PyTorch CUDA 构建，可在安装命令中添加 ``--torch-backend <backend>``\ （例如 ``cu126`` 或 ``cu128``）。全部组件、各自的安装命令和诊断方法见 :doc:`installation`。
@@ -62,7 +62,7 @@ Pi0.5 用于执行机器人动作，SAM3 用于定位图像中的物体。SAM3 �
 .. code-block:: bash
 
    export ANTHROPIC_API_KEY="YOUR_API_KEY"
-   rpent-check-llm --planner claude_code --model claude-opus-4-8
+   rpent check-llm --planner claude_code --model claude-opus-4-8
 
 使用 Anthropic 官方服务时无需设置 ``ANTHROPIC_BASE_URL``。自定义服务地址和其他规划器的配置见 :doc:`../guides/configure_planner`。连接检查通过后再启动任务；它只验证模型服务的认证和连通性。
 
@@ -73,7 +73,7 @@ Pi0.5 用于执行机器人动作，SAM3 用于定位图像中的物体。SAM3 �
 
 .. code-block:: bash
 
-   rpent --robot libero --libero-type pro \
+   rpent run --robot libero --libero-type pro \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner claude_code --model claude-opus-4-8 \
      --output-dir ./logs/first-libero-pro
@@ -107,7 +107,7 @@ LIBERO 的任务成功以最终环境状态的顶层 ``terminated`` 为准，可
    * - 现象
      - 处理方法
    * - 模型服务连接失败
-     - 检查 Key、模型访问权限和服务地址，重新运行 ``rpent-check-llm``。
+     - 检查 Key、模型访问权限和服务地址，重新运行 ``rpent check-llm``。
    * - 资源下载失败
      - 重新运行下载命令。访问 Hugging Face 较慢时，可为相应命令设置 ``HF_ENDPOINT=https://hf-mirror.com``。
    * - 环境或模型启动失败
