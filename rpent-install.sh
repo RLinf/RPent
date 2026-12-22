@@ -15,76 +15,28 @@
 
 set -euo pipefail
 
-# Bootstrap rpent-install from a fresh checkout while preserving the caller's
-# working directory so relative --venv and --root arguments resolve naturally.
+# Thin compatibility wrapper delegating to rpent.install.bootstrap so mirror
+# validation and uv invocation live in one Python implementation.
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+py="${RPENT_PYTHON:-python3}"
 
-if ! command -v uv >/dev/null 2>&1; then
+if command -v "$py" >/dev/null 2>&1 && "$py" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+  exec env \
+    PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}" \
+    RPENT_DEFAULT_ROOT="$repo_root" \
+    "$py" -m rpent.install.bootstrap "$@"
+fi
+
+uv_bin="${RPENT_UV:-uv}"
+if ! command -v "$uv_bin" >/dev/null 2>&1; then
   echo "uv is required to bootstrap rpent-install:" >&2
   echo "https://docs.astral.sh/uv/getting-started/installation/" >&2
   exit 1
 fi
 
-export PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}"
-export RPENT_DEFAULT_ROOT="$repo_root"
-export RPENT_INSTALL_BOOTSTRAP=1
-export RPENT_CALLER_VENV="${VIRTUAL_ENV:-}"
-uv_index_args=()
-use_mirror=0
-if (($# > 0)); then
-  args=("$@")
-  for ((i = 0; i < ${#args[@]}; i++)); do
-    case "${args[i]}" in
-      --index-url)
-        if ((i + 1 < ${#args[@]})); then
-          uv_index_args=(--default-index "${args[i + 1]}")
-        fi
-        ;;
-      --index-url=*)
-        uv_index_args=(--default-index "${args[i]#--index-url=}")
-        ;;
-      --use-mirror)
-        use_mirror=1
-        ;;
-    esac
-  done
-fi
-
-if ((use_mirror == 1)); then
-  # Trim leading/trailing whitespace and any trailing slashes in pure bash.
-  github_prefix="${GITHUB_PREFIX:-}"
-  github_prefix="${github_prefix#"${github_prefix%%[![:space:]]*}"}"
-  github_prefix="${github_prefix%"${github_prefix##*[![:space:]]}"}"
-  if [[ -z "$github_prefix" ]]; then
-    github_prefix="https://gh-proxy.com"
-  fi
-  while [[ "$github_prefix" == */ ]]; do
-    github_prefix="${github_prefix%/}"
-  done
-  if [[ "$github_prefix" == http://* || "$github_prefix" == https://* ]]; then
-    github_prefix="${github_prefix}/"
-    export GITHUB_PREFIX="$github_prefix"
-    if [[ -z "${UV_PYTHON_INSTALL_MIRROR:-}" ]]; then
-      export UV_PYTHON_INSTALL_MIRROR="${github_prefix}https://github.com/astral-sh/python-build-standalone/releases/download"
-    fi
-  fi
-  if ((${#uv_index_args[@]} == 0)) && [[ -z "${UV_DEFAULT_INDEX:-}" && -z "${UV_INDEX_URL:-}" ]]; then
-    export UV_DEFAULT_INDEX="https://mirrors.aliyun.com/pypi/simple"
-  fi
-fi
-
-uv_bootstrap_args=(
-  --no-project
-  --python ">=3.10,<3.13"
-  --with packaging
-  --with "tomli>=2; python_version < '3.11'"
-)
-# Strip CWD from sys.path in Python 3.10+ without requiring Python 3.11's -P flag.
-bootstrap_py='import runpy, sys; sys.path[:1] == [""] and sys.path.pop(0); runpy.run_module("rpent.cli.install", run_name="__main__", alter_sys=True)'
-if ((${#uv_index_args[@]} > 0)); then
-  exec uv run "${uv_bootstrap_args[@]}" "${uv_index_args[@]}" -- \
-    python -c "$bootstrap_py" "$@"
-else
-  exec uv run "${uv_bootstrap_args[@]}" -- \
-    python -c "$bootstrap_py" "$@"
-fi
+exec env \
+  PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}" \
+  RPENT_DEFAULT_ROOT="$repo_root" \
+  "$uv_bin" run --no-project --python ">=3.10,<3.13" -- python -c \
+  'import sys; sys.path[:1] == [""] and sys.path.pop(0); from rpent.install.bootstrap import run_install_command; raise SystemExit(run_install_command(sys.argv[1:]))' \
+  "$@"

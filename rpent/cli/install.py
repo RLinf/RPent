@@ -333,6 +333,16 @@ def command_doctor(args: argparse.Namespace) -> int:
     return 1 if any(check.status == FAIL for check in checks) else 0
 
 
+def _add_root_flag(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--root",
+        dest="subcommand_root",
+        type=Path,
+        default=None,
+        help="RPent checkout containing component manifests.",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return the argument parser for ``rpent-install``."""
     parser = argparse.ArgumentParser(
@@ -348,9 +358,11 @@ def build_parser() -> argparse.ArgumentParser:
     subcommands = parser.add_subparsers(dest="command", required=True)
 
     listing = subcommands.add_parser("list", help="list available components")
+    _add_root_flag(listing)
     listing.set_defaults(handler=command_list)
 
     check = subcommands.add_parser("check", help="check components without installing")
+    _add_root_flag(check)
     check.add_argument("targets", nargs="*", metavar="COMPONENT")
     _add_target_flags(check)
     check.add_argument(
@@ -366,6 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
     installer = subcommands.add_parser(
         "install", help="install components and their requirements into a virtualenv"
     )
+    _add_root_flag(installer)
     installer.add_argument("targets", nargs="*", metavar="COMPONENT")
     _add_target_flags(installer)
     installer.add_argument("--venv", type=Path, help="target virtualenv path")
@@ -400,6 +413,7 @@ def build_parser() -> argparse.ArgumentParser:
     installer.set_defaults(handler=command_install)
 
     doctor = subcommands.add_parser("doctor", help="diagnose an installed virtualenv")
+    _add_root_flag(doctor)
     doctor.add_argument("--venv", type=Path)
     doctor.add_argument(
         "--fingerprint",
@@ -414,6 +428,12 @@ def main(argv: list[str] | None = None) -> int:
     """Run ``rpent-install`` and return a process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    sub_root = getattr(args, "subcommand_root", None)
+    if args.root is not None and sub_root is not None:
+        if args.root.expanduser().resolve() != sub_root.expanduser().resolve():
+            parser.error("--root specified more than once with conflicting values")
+    elif sub_root is not None:
+        args.root = sub_root
     needs_checkout = not (args.command == "doctor" and args.fingerprint)
     if needs_checkout:
         try:

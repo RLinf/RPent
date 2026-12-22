@@ -13,7 +13,7 @@
 子命令
 ------
 
-在 ``run``、``check-llm``、``memory``、``flywheel`` 或 ``--robot <name>`` 前传入 ``--venv <目录>``，即可免手动激活，直接在目标虚拟环境中执行。原有的 ``rpent --robot <name> ...`` 直接调用以及 ``rpent-install``、``rpent-check-llm``、``rpent-memory``、``rpent-flywheel`` 独立命令均继续兼容。
+推荐在 ``run``、``check-llm``、``memory``、``flywheel`` 后传入 ``--venv <目录>``\ （或在 ``install``、``list``、``check``、``doctor`` 后传入 ``--root <目录>``），免手动激活即可指定目标虚拟环境或仓库目录。原有的前置 ``--venv`` / ``--root``、``rpent --robot <name> ...`` 直接调用以及 ``rpent-install``、``rpent-check-llm``、``rpent-memory``、``rpent-flywheel`` 独立命令均继续兼容。
 
 .. list-table::
    :header-rows: 1

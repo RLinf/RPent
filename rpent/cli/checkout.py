@@ -102,6 +102,45 @@ def resolve_checkout(
     return None
 
 
+def extract_flag_value(args: Sequence[str], flag: str) -> tuple[str | None, list[str]]:
+    """Extract a single-valued ``flag`` from ``args`` before any ``--`` terminator.
+
+    Accepts both ``--flag value`` and ``--flag=value``. Stops scanning at ``--``
+    so passthrough flags after ``--`` remain untouched. Rejects missing values
+    and duplicate occurrences with :class:`ValueError`.
+    """
+    prefix = f"{flag}="
+    found: str | None = None
+    rest: list[str] = []
+    idx = 0
+    items = list(args)
+    while idx < len(items):
+        token = items[idx]
+        if token == "--":
+            rest.extend(items[idx:])
+            break
+        if token == flag:
+            if idx + 1 >= len(items):
+                raise ValueError(f"{flag} requires a directory argument")
+            if found is not None:
+                raise ValueError(f"{flag} specified more than once")
+            found = items[idx + 1]
+            idx += 2
+            continue
+        if token.startswith(prefix):
+            raw = token[len(prefix) :]
+            if not raw:
+                raise ValueError(f"{flag} requires a directory argument")
+            if found is not None:
+                raise ValueError(f"{flag} specified more than once")
+            found = raw
+            idx += 1
+            continue
+        rest.append(token)
+        idx += 1
+    return found, rest
+
+
 def exec_process(cmd: Sequence[str], *, env: dict[str, str] | None = None) -> int:
     """Replace the current process on POSIX, or wait for the child cleanly."""
     argv = list(cmd)

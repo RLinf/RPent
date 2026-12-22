@@ -123,31 +123,21 @@ def test_entry_dispatches_install_subcommands_in_process_and_via_script(
         str(tmp_path / ".venv-a"),
     ]
 
-    # When packaging is absent (e.g. bare rpent-cli launcher), falls back to rpent-install.sh.
+    # When packaging is absent (e.g. bare rpent-cli launcher), falls back to
+    # rpent.install.bootstrap.run_install_command (pure Python, no bash wrapper).
     monkeypatch.setattr(entry, "_can_run_install_in_process", lambda: False)
-    fake_checkout = tmp_path / "checkout"
-    (fake_checkout / "components").mkdir(parents=True)
-    (fake_checkout / "pyproject.toml").write_text(
-        "[project]\nname='rpent'\n", encoding="utf-8"
-    )
-    (fake_checkout / "rpent-install.sh").write_text(
-        "#!/usr/bin/env bash\n", encoding="utf-8"
-    )
-    recorded_cmds: list[list[str]] = []
+    bootstrap_calls: list[tuple[list[str], Path | None]] = []
+    fake_bootstrap = types.ModuleType("rpent.install.bootstrap")
 
-    def fake_exec(cmd, *, env=None):
-        recorded_cmds.append(list(cmd))
+    def fake_run_install(argv, *, checkout=None):
+        bootstrap_calls.append((list(argv), checkout))
         return 0
 
-    monkeypatch.setattr(entry, "exec_process", fake_exec)
-    assert entry.main(["list"], repo_root=fake_checkout) == 0
-    assert recorded_cmds[-1] == [
-        "bash",
-        str(fake_checkout / "rpent-install.sh"),
-        "--root",
-        str(fake_checkout),
-        "list",
-    ]
+    fake_bootstrap.run_install_command = fake_run_install  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "rpent.install.bootstrap", fake_bootstrap)
+
+    assert entry.main(["list"], repo_root=tmp_path) == 0
+    assert bootstrap_calls[-1] == (["--root", str(tmp_path), "list"], tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -375,7 +365,7 @@ def test_entry_reexec_into_bare_venv_outside_checkout_reports_friendly_error(
     )
     assert proc.returncode == 1
     assert "No module named 'rpent'" not in proc.stderr
-    assert "cannot run `rpent run` in this Python environment" in proc.stderr
+    assert "cannot run `rpent run` in virtualenv" in proc.stderr
 
 
 def test_rpent_cli_launcher_checkout_discovery_and_zero_deps(
@@ -425,3 +415,164 @@ def test_rpent_cli_launcher_checkout_discovery_and_zero_deps(
         check=False,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_post_command_venv_and_root_and_passthrough(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    venv = tmp_path / ".venv-rt"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    reexec_calls: list[tuple[Path, list[str]]] = []
+
+    def fake_reexec(target: Path, args, *, repo_root=None):
+        reexec_calls.append((target, list(args)))
+        return 0
+
+    monkeypatch.setattr(entry, "_reexec_in_venv", fake_reexec)
+    monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
+
+    for cmd, extra in (
+        ("run", ["--robot", "libero"]),
+        ("check-llm", ["--planner", "api"]),
+        ("memory", ["validate"]),
+        ("flywheel", ["--help"]),
+    ):
+        assert entry.main([cmd, "--venv", str(venv), *extra]) == 0
+        assert reexec_calls[-1] == (venv.resolve(), [cmd, *extra])
+
+    # Direct --robot also supports post-command --venv.
+    assert entry.main(["--robot", "libero", "--venv", str(venv)]) == 0
+    assert reexec_calls[-1] == (venv.resolve(), ["--robot", "libero"])
+
+    # Pre + post --venv conflicts are rejected.
+    assert entry.main(["--venv", str(venv), "check-llm", "--venv", str(venv)]) == 2
+    assert "--venv specified more than once" in capsys.readouterr().err
+
+    # Passthrough `-- --venv foo` is NOT intercepted by entry.py.
+    captured: list[list[str]] = []
+    fake_main = types.ModuleType("rpent.cli.main")
+    fake_main.main = lambda: (captured.append(list(sys.argv)), 0)[1]  # type: ignore[attr-defined]
+    monkeypatch.setattr(entry, "_target_runtime_venv", lambda _v: None)
+    monkeypatch.setattr(entry.importlib, "import_module", lambda _n: fake_main)
+    assert entry.main(["run", "--", "--venv", "foo"]) == 0
+    assert captured[-1] == ["rpent", "--", "--venv", "foo"]
+
+    # Post-command --root works for all install subcommands and rejects pre+post duplicates.
+    seen_install: list[list[str]] = []
+    fake_install = types.ModuleType("rpent.cli.install")
+    fake_install.main = lambda argv=None: (seen_install.append(list(argv or [])), 0)[1]  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "rpent.cli.install", fake_install)
+    monkeypatch.setattr(entry, "_can_run_install_in_process", lambda: True)
+
+    for cmd in ("install", "list", "check", "doctor"):
+        assert entry.main([cmd, "--root", str(tmp_path)]) == 0
+        assert seen_install[-1] == ["--root", str(tmp_path), cmd]
+        assert entry.main(["--root", str(tmp_path), cmd, "--root", str(tmp_path)]) == 2
+        assert "--root specified more than once" in capsys.readouterr().err
+
+
+def test_nested_venv_reexec_switches_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    venv_a = tmp_path / "venv_a"
+    venv_b = tmp_path / "venv_b"
+    for v in (venv_a, venv_b):
+        (v / "bin").mkdir(parents=True)
+        (v / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    monkeypatch.setenv(entry._REEXEC_ENV, str(venv_a.resolve()))
+    assert entry._target_runtime_venv(venv_a) is None
+    assert entry._target_runtime_venv(venv_b) == venv_b.resolve()
+
+
+def test_launcher_outside_checkout_runtime_only_delegation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    rpent_cli = _load_rpent_cli_module()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    venv = tmp_path / "env_with_rpent"
+    (venv / "bin").mkdir(parents=True)
+    py = venv / "bin" / "python"
+    py.write_text("#!/bin/sh\n", encoding="utf-8")
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+
+    monkeypatch.chdir(outside)
+    monkeypatch.delenv("RPENT_REPO_ROOT", raising=False)
+    monkeypatch.delenv("RPENT_DEFAULT_ROOT", raising=False)
+    monkeypatch.delenv(rpent_cli._REEXEC_ENV, raising=False)
+
+    exec_calls: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setattr(
+        rpent_cli.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess([], 0),
+    )
+    monkeypatch.setattr(
+        rpent_cli.os,
+        "execvpe",
+        lambda _f, argv, env: exec_calls.append((list(argv), dict(env))),
+    )
+    monkeypatch.setattr(rpent_cli.os, "name", "posix")
+
+    # Install/doctor NEVER exec into target --venv outside a checkout.
+    assert rpent_cli.main(["install", "--venv", str(venv), "--force"]) == 2
+    assert not exec_calls
+    capsys.readouterr()
+    assert rpent_cli.main(["doctor", "--venv", str(venv)]) == 2
+    assert not exec_calls
+    capsys.readouterr()
+
+    # Runtime command DOES exec with VIRTUAL_ENV, PATH, and RPENT_CLI_REEXEC set.
+    rpent_cli.main(["run", "--venv", str(venv), "--robot", "libero"])
+    assert exec_calls
+    argv, env = exec_calls[-1]
+    assert argv[0] == str(py)
+    assert "sys.path[:1] == [''] and sys.path.pop(0)" in argv[2]
+    assert env["VIRTUAL_ENV"] == str(venv.resolve())
+    assert env[rpent_cli._REEXEC_ENV] == str(venv.resolve())
+    assert env["PATH"].split(os.pathsep)[0] == str(py.parent)
+
+
+def test_bootstrap_mirrors_validation_and_py39_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from rpent.install import bootstrap
+
+    # Python 3.9 must never run rpent.cli.install in-process.
+    monkeypatch.setattr(bootstrap.sys, "version_info", (3, 9, 6))
+    assert bootstrap.can_run_in_process() is False
+
+    # Invalid GITHUB_PREFIX fails BEFORE invoking uv.
+    uv_calls: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setattr(bootstrap, "_find_uv", lambda: "/fake/uv")
+    monkeypatch.setattr(
+        bootstrap,
+        "exec_process",
+        lambda cmd, *, env=None: (uv_calls.append((list(cmd), dict(env or {}))), 0)[1],
+    )
+    monkeypatch.setenv("GITHUB_PREFIX", "ftp://not-valid")
+    rc = bootstrap.run_install_command(["list", "--use-mirror"], checkout=REPO_ROOT)
+    assert rc == 1
+    assert "GITHUB_PREFIX" in capsys.readouterr().err
+    assert not uv_calls
+
+    # Valid mirror + --index-url propagates env and --default-index to uv.
+    monkeypatch.setenv("GITHUB_PREFIX", "https://mirror.example")
+    monkeypatch.delenv("UV_PYTHON_INSTALL_MIRROR", raising=False)
+    monkeypatch.delenv("UV_DEFAULT_INDEX", raising=False)
+    rc = bootstrap.run_install_command(
+        ["list", "--use-mirror", "--index-url", "https://pypi.example/simple"],
+        checkout=REPO_ROOT,
+    )
+    assert rc == 0
+    assert len(uv_calls) == 1
+    cmd, env = uv_calls[0]
+    assert "--default-index" in cmd
+    assert "https://pypi.example/simple" in cmd
+    assert env["GITHUB_PREFIX"] == "https://mirror.example/"
+    assert env["UV_PYTHON_INSTALL_MIRROR"].startswith("https://mirror.example/")
+    assert env["RPENT_INSTALL_BOOTSTRAP"] == "1"
+    assert "RPENT_CALLER_VENV" in env

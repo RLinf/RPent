@@ -1,6 +1,7 @@
 [build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
+requires = []
+build-backend = "_build_backend"
+backend-path = ["."]
 
 [project]
 name = "rpent-cli"
@@ -32,6 +33,3 @@ Documentation = "https://rpent.readthedocs.io/en/latest/"
 
 [project.scripts]
 rpent = "rpent_cli:main"
-
-[tool.setuptools]
-packages = ["rpent_cli"]

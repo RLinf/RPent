@@ -1061,6 +1061,7 @@ def test_cli_orthogonal_flags_use_mirror_and_external_runtime_note(
 
 def test_requirements_install_sh_help_and_forwarding(tmp_path: Path) -> None:
     import json
+    import sys
 
     repo_root = Path(__file__).resolve().parents[4]
     script = repo_root / "requirements" / "install.sh"
@@ -1104,10 +1105,20 @@ def test_requirements_install_sh_help_and_forwarding(tmp_path: Path) -> None:
     )
     uv_stub.chmod(0o755)
 
+    # Run bootstrap under a site-free Python wrapper so packaging is unavailable
+    # even inside a test venv, forcing the real bootstrap -> uv path.
+    py_stub = stub_bin / "python_no_site"
+    py_stub.write_text(
+        f'#!/usr/bin/env bash\nexec "{sys.executable}" -S "$@"\n',
+        encoding="utf-8",
+    )
+    py_stub.chmod(0o755)
+
     def _run_install_sh(args: list[str], extra_env: dict[str, str] | None = None):
         env = {
             "PATH": f"{stub_bin}:{os.environ.get('PATH', '')}",
             "HOME": os.environ.get("HOME", str(tmp_path)),
+            "RPENT_PYTHON": str(py_stub),
         }
         if extra_env:
             env.update(extra_env)
@@ -1142,16 +1153,16 @@ def test_requirements_install_sh_help_and_forwarding(tmp_path: Path) -> None:
     assert rec_custom["env"]["GITHUB_PREFIX"] == "https://mirror.example.org/gh/"
 
     # Leading --root <dir> and --root=<dir> stay ahead of the subcommand.
-    rec_root_install = _run_install_sh(["--root", "/tmp/repo", "--robot", "libero"])
+    rec_root_install = _run_install_sh(["--root", str(repo_root), "--robot", "libero"])
     assert rec_root_install["argv"][-5:] == [
         "--root",
-        "/tmp/repo",
+        str(repo_root),
         "install",
         "--robot",
         "libero",
     ]
-    rec_root_list = _run_install_sh(["--root=/tmp/repo", "list"])
-    assert rec_root_list["argv"][-2:] == ["--root=/tmp/repo", "list"]
+    rec_root_list = _run_install_sh([f"--root={repo_root}", "list"])
+    assert rec_root_list["argv"][-2:] == [f"--root={repo_root}", "list"]
 
     # Explicit --index-url under --use-mirror emits --default-index and skips UV_DEFAULT_INDEX.
     rec_custom_idx = _run_install_sh(

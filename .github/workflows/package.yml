@@ -24,12 +24,13 @@ jobs:
         run: uv build
       - name: Check cli package build and install
         run: |
-          uv build cli
+          uv build --offline cli
           UV_TOOL_DIR="$RUNNER_TEMP/uv-tools" UV_TOOL_BIN_DIR="$RUNNER_TEMP/uv-bin" \
-            uv tool install ./cli
+            uv tool install --offline ./cli
           "$RUNNER_TEMP/uv-bin/rpent" --version >/dev/null
           "$RUNNER_TEMP/uv-bin/rpent" --help >/dev/null
           "$RUNNER_TEMP/uv-bin/rpent" list >/dev/null
+          (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/uv-bin/rpent" list --root "$GITHUB_WORKSPACE" >/dev/null)
           (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/uv-bin/rpent" --root "$GITHUB_WORKSPACE" list >/dev/null)
       - name: Install the wheel into a fresh environment
         run: |

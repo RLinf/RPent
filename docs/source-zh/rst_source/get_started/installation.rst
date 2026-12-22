@@ -18,11 +18,11 @@
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent rpent && cd rpent
-   uv tool install ./cli      # 或：pip install ./cli
+   uv tool install --offline ./cli      # 或：pip install --no-build-isolation ./cli
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-``--env`` 与 ``--robot`` 等价（与 RLinf 习惯一致）。未安装 ``rpent-cli`` 时，所有 ``rpent install`` / ``list`` / ``check`` / ``doctor`` 命令也可直接通过 ``bash requirements/install.sh``\ （或 ``./rpent-install.sh``）运行。运行任务时也可免手动激活，直接传入 ``rpent --venv .venv-libero --robot libero ...``。
+``--env`` 与 ``--robot`` 等价（与 RLinf 习惯一致）。``./cli`` 内置零依赖构建后端，支持完全离线安装。未安装 ``rpent-cli`` 时，所有 ``rpent install`` / ``list`` / ``check`` / ``doctor`` 命令也可直接通过 ``bash requirements/install.sh``\ （或 ``./rpent-install.sh``）运行。运行任务时也可免手动激活，推荐在子命令后传入 ``rpent run --venv .venv-libero --robot libero ...``\ （仍兼容 ``rpent --venv .venv-libero --robot libero ...``）。
 
 常用安装选项：
 

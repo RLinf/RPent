@@ -16,17 +16,22 @@
 
 Locates the active RPent repository checkout and delegates to its
 ``rpent.cli.entry`` module so a globally installed ``rpent`` command (via
-``uv tool install ./cli`` or ``pip install ./cli``) stays in sync with the
-checkout and works before any robot virtual environment exists.
+``uv tool install --offline ./cli`` or ``pip install --no-build-isolation ./cli``)
+stays in sync with the checkout and works before any robot virtual environment
+exists.
 """
 
 from __future__ import annotations
 
 import importlib.metadata
 import os
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+
+_RUNTIME_COMMANDS = frozenset({"run", "check-llm", "memory", "flywheel"})
+_REEXEC_ENV = "RPENT_CLI_REEXEC"
 
 
 class CheckoutLauncher:
@@ -77,36 +82,110 @@ class CheckoutLauncher:
         )
 
     @staticmethod
-    def _peel_root_hint(args: Sequence[str]) -> Path | None:
-        """Extract an optional leading ``--root`` directory hint before dispatch."""
+    def _extract_flag(args: Sequence[str], flag: str) -> str | None:
+        """Extract a single-valued ``flag`` anywhere before ``--``."""
+        prefix = f"{flag}="
+        found: str | None = None
         idx = 0
-        root_hint: Path | None = None
         while idx < len(args):
             token = args[idx]
-            if token == "--root":
-                if idx + 1 >= len(args):
-                    break
-                root_hint = Path(args[idx + 1]).expanduser()
-                idx += 2
-            elif token.startswith("--root="):
-                raw = token.split("=", 1)[1]
-                if raw:
-                    root_hint = Path(raw).expanduser()
-                idx += 1
-            elif token == "--venv":
-                if idx + 1 >= len(args):
-                    break
-                idx += 2
-            elif token.startswith("--venv="):
-                idx += 1
-            else:
+            if token == "--":
                 break
-        return root_hint
+            if token == flag:
+                if idx + 1 >= len(args):
+                    raise ValueError(f"{flag} requires a directory argument")
+                if found is not None:
+                    raise ValueError(f"{flag} specified more than once")
+                found = args[idx + 1]
+                idx += 2
+                continue
+            if token.startswith(prefix):
+                raw = token[len(prefix) :]
+                if not raw:
+                    raise ValueError(f"{flag} requires a directory argument")
+                if found is not None:
+                    raise ValueError(f"{flag} specified more than once")
+                found = raw
+                idx += 1
+                continue
+            idx += 1
+        return found
+
+    @classmethod
+    def _peel_root_hint(cls, args: Sequence[str]) -> Path | None:
+        """Extract an optional ``--root`` directory hint before or after ``<command>``."""
+        try:
+            raw = cls._extract_flag(args, "--root")
+        except ValueError:
+            return None
+        return Path(raw).expanduser() if raw is not None else None
+
+    @staticmethod
+    def _is_runtime_invocation(args: Sequence[str]) -> bool:
+        """Return whether ``args`` targets a runtime command or direct ``--robot``."""
+        idx = 0
+        has_robot = False
+        while idx < len(args):
+            token = args[idx]
+            if token == "--":
+                break
+            if token in {"--root", "--venv"}:
+                idx += 2
+                continue
+            if token.startswith(("--root=", "--venv=")):
+                idx += 1
+                continue
+            if token == "--robot" or token.startswith("--robot="):
+                has_robot = True
+                break
+            if token.startswith("-"):
+                idx += 1
+                continue
+            return token in _RUNTIME_COMMANDS
+        return has_robot
+
+    @staticmethod
+    def _venv_python(venv: Path) -> Path | None:
+        for rel in (("bin", "python"), ("Scripts", "python.exe")):
+            candidate = venv.joinpath(*rel)
+            if candidate.exists():
+                return candidate
+        return None
+
+    @classmethod
+    def _exec_in_venv(
+        cls, target_venv: Path, venv_python: Path, argv: Sequence[str]
+    ) -> int:
+        env = dict(os.environ)
+        env["VIRTUAL_ENV"] = str(target_venv)
+        env[_REEXEC_ENV] = str(target_venv)
+        venv_bin = str(venv_python.parent)
+        existing_path = env.get("PATH", "")
+        env["PATH"] = (
+            f"{venv_bin}{os.pathsep}{existing_path}" if existing_path else venv_bin
+        )
+        bootstrap = (
+            "import sys; "
+            "sys.path[:1] == [''] and sys.path.pop(0); "
+            "from rpent.cli.entry import main; "
+            "raise SystemExit(main(sys.argv[1:]))"
+        )
+        cmd = [str(venv_python), "-c", bootstrap, *argv]
+        if os.name == "nt":
+            proc = subprocess.Popen(cmd, env=env)
+            while True:
+                try:
+                    return proc.wait()
+                except KeyboardInterrupt:
+                    if proc.poll() is not None:
+                        return proc.returncode or 0
+        os.execvpe(cmd[0], cmd, env)
+        return 127
 
     @classmethod
     def _print_standalone_help(cls) -> None:
         sys.stdout.write(
-            f"usage: rpent [--venv DIR] <command> [options]\n\n"
+            "usage: rpent <command> [options]\n\n"
             f"RPent CLI launcher ({cls.version()}).\n\n"
             "Run inside an RPent checkout (or set RPENT_REPO_ROOT) to use:\n"
             "  install, list, check, doctor, run, check-llm, memory, flywheel\n\n"
@@ -123,6 +202,35 @@ class CheckoutLauncher:
         try:
             repo_root = cls.find_checkout_root(start=cls._peel_root_hint(raw_args))
         except FileNotFoundError as exc:
+            # Outside a checkout: only delegate runtime commands (or direct
+            # --robot) to an explicit --venv or active VIRTUAL_ENV. NEVER
+            # delegate install/list/check/doctor to a target virtualenv.
+            if cls._is_runtime_invocation(raw_args):
+                try:
+                    raw_venv = cls._extract_flag(raw_args, "--venv")
+                except ValueError as val_exc:
+                    sys.stderr.write(f"rpent: {val_exc}\n")
+                    return 2
+                env_venv = os.environ.get("VIRTUAL_ENV", "").strip()
+                target_raw = raw_venv if raw_venv is not None else env_venv
+                if target_raw:
+                    target = Path(target_raw).expanduser().resolve()
+                    if os.environ.get(_REEXEC_ENV) != str(target):
+                        python = cls._venv_python(target)
+                        if python is not None and (target / "pyvenv.cfg").is_file():
+                            probe = subprocess.run(
+                                [
+                                    str(python),
+                                    "-I",
+                                    "-c",
+                                    "import importlib.util, sys; "
+                                    "sys.exit(0 if importlib.util.find_spec('rpent.cli.entry') else 1)",
+                                ],
+                                capture_output=True,
+                            )
+                            if probe.returncode == 0:
+                                return cls._exec_in_venv(target, python, raw_args)
+
             if raw_args in (["-V"], ["--version"]):
                 sys.stdout.write(f"rpent-cli {cls.version()}\n")
                 sys.stdout.flush()

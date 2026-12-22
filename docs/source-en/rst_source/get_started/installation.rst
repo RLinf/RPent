@@ -24,15 +24,18 @@ any ``.venv-*`` exists):
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent rpent && cd rpent
-   uv tool install ./cli      # or: pip install ./cli
+   uv tool install --offline ./cli      # or: pip install --no-build-isolation ./cli
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-``--env`` is an alias for ``--robot`` (matching RLinf). Without ``rpent-cli``,
-every ``rpent install`` / ``list`` / ``check`` / ``doctor`` command also works
-directly via ``bash requirements/install.sh`` (or ``./rpent-install.sh`` with
-prefixed component IDs). You can also run tasks without manually activating the
-environment by passing ``rpent --venv .venv-libero --robot libero ...``.
+``--env`` is an alias for ``--robot`` (matching RLinf). ``./cli`` uses a
+zero-dependency in-tree build backend so installation works offline. Without
+``rpent-cli``, every ``rpent install`` / ``list`` / ``check`` / ``doctor``
+command also works directly via ``bash requirements/install.sh`` (or
+``./rpent-install.sh`` with prefixed component IDs). You can also run tasks
+without manually activating the environment by passing
+``rpent run --venv .venv-libero --robot libero ...`` (legacy
+``rpent --venv .venv-libero --robot libero ...`` remains supported).
 
 Common installer options:
 

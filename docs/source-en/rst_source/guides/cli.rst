@@ -16,11 +16,12 @@ options.
 Subcommands
 -----------
 
-Pass ``--venv <dir>`` before ``run``, ``check-llm``, ``memory``, ``flywheel``,
-or ``--robot <name>`` to run inside a specific virtual environment without
-manual activation. Standalone aliases (``rpent-install``, ``rpent-check-llm``,
-``rpent-memory``, ``rpent-flywheel``) and direct ``rpent --robot <name> ...``
-calls remain supported.
+Pass ``--venv <dir>`` after ``run``, ``check-llm``, ``memory``, or
+``flywheel`` (or ``--root <dir>`` after ``install``, ``list``, ``check``, or
+``doctor``) to select the target environment or checkout. Placing ``--venv`` /
+``--root`` before the subcommand, standalone aliases (``rpent-install``,
+``rpent-check-llm``, ``rpent-memory``, ``rpent-flywheel``), and direct
+``rpent --robot <name> ...`` calls remain supported.
 
 .. list-table::
    :header-rows: 1

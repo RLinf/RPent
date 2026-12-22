@@ -17,7 +17,8 @@
 Routes ``rpent <subcommand>`` across environment management (``install``,
 ``list``, ``check``, ``doctor``), task execution (``run``), and utilities
 (``check-llm``, ``memory``, ``flywheel``), while keeping legacy
-``rpent --robot <name> ...`` invocations backward compatible.
+``rpent --robot <name> ...`` and pre-command ``--venv`` / ``--root``
+invocations backward compatible.
 
 This module imports only the Python standard library at top level so it can be
 invoked directly by the zero-dependency ``rpent-cli`` launcher before any
@@ -34,7 +35,12 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from rpent.cli.checkout import CheckoutNotFoundError, exec_process, resolve_checkout
+from rpent.cli.checkout import (
+    CheckoutNotFoundError,
+    exec_process,
+    extract_flag_value,
+    resolve_checkout,
+)
 
 INSTALL_SUBCOMMANDS = frozenset({"install", "list", "check", "doctor"})
 RUNTIME_SUBCOMMANDS = frozenset({"run", "check-llm", "memory", "flywheel"})
@@ -54,8 +60,8 @@ def _package_version() -> str:
 
 def _print_help() -> None:
     sys.stdout.write(
-        "usage: rpent [--venv DIR] <command> [options]\n"
-        "       rpent [--venv DIR] --robot <name> [options]\n"
+        "usage: rpent <command> [options]\n"
+        "       rpent --robot <name> [options]\n"
         "\n"
         "Unified CLI for RPent environment management, task execution, and tools.\n"
         "\n"
@@ -72,7 +78,8 @@ def _print_help() -> None:
         "  flywheel    Export recorded trajectories for VLA or VLM training\n"
         "\n"
         "Options:\n"
-        "  --venv DIR     Target virtual environment (re-execs runtime commands in DIR)\n"
+        "  --venv DIR     Target virtual environment (recommended after <command>)\n"
+        "  --root DIR     RPent checkout directory (install/list/check/doctor only)\n"
         "  -V, --version  Show RPent version and exit\n"
         "  -h, --help     Show this help message and exit\n"
         "\n"
@@ -112,12 +119,16 @@ def _peel_leading_options(
         if token == "--root":
             if idx + 1 >= len(items):
                 raise ValueError("--root requires a directory argument")
+            if root_args:
+                raise ValueError("--root specified more than once")
             root_args = ["--root", items[idx + 1]]
             idx += 2
         elif token.startswith("--root="):
             raw_root = token.split("=", 1)[1]
             if not raw_root:
                 raise ValueError("--root requires a directory argument")
+            if root_args:
+                raise ValueError("--root specified more than once")
             root_args = [token]
             idx += 1
         elif token == "--venv":
@@ -140,23 +151,25 @@ def _peel_leading_options(
     return root_args, venv_path, items[idx:]
 
 
+def _raw_root_value(root_args: Sequence[str]) -> str | None:
+    if not root_args:
+        return None
+    if len(root_args) == 2 and root_args[0] == "--root":
+        return root_args[1]
+    if len(root_args) == 1 and root_args[0].startswith("--root="):
+        return root_args[0].split("=", 1)[1]
+    return None
+
+
 def _can_run_install_in_process() -> bool:
+    if sys.version_info < (3, 10):
+        return False
     if importlib.util.find_spec("packaging") is None:
         return False
     return (
         importlib.util.find_spec("tomllib") is not None
         or importlib.util.find_spec("tomli") is not None
     )
-
-
-def _find_checkout_root(repo_root: Path | None) -> Path | None:
-    try:
-        candidate = resolve_checkout(repo_root, package_file=Path(__file__))
-    except CheckoutNotFoundError:
-        return None
-    if candidate is not None and (candidate / "rpent-install.sh").is_file():
-        return candidate
-    return None
 
 
 def _dispatch_install(
@@ -167,15 +180,30 @@ def _dispatch_install(
     venv_path: Path | None,
     repo_root: Path | None,
 ) -> int:
-    forwarded_root = list(root_args)
-    if not forwarded_root and repo_root is not None:
+    try:
+        post_root, clean_rest = extract_flag_value(rest, "--root")
+    except ValueError as exc:
+        sys.stderr.write(f"rpent: {exc}\n")
+        return 2
+
+    pre_root = _raw_root_value(root_args)
+    if pre_root is not None and post_root is not None:
+        sys.stderr.write("rpent: --root specified more than once\n")
+        return 2
+
+    effective_root = post_root if post_root is not None else pre_root
+    forwarded_root: list[str] = []
+    if effective_root is not None:
+        forwarded_root = ["--root", effective_root]
+    elif repo_root is not None:
         forwarded_root = ["--root", str(repo_root)]
-    forwarded_rest = list(rest)
+
+    forwarded_rest = list(clean_rest)
     if venv_path is not None:
         if command not in {"install", "doctor"}:
             sys.stderr.write(f"rpent: --venv is not supported by {command!r}\n")
             return 2
-        if _has_option(rest, "--venv"):
+        if _has_option(clean_rest, "--venv"):
             sys.stderr.write("rpent: --venv specified more than once\n")
             return 2
         forwarded_rest.extend(["--venv", str(venv_path)])
@@ -186,15 +214,9 @@ def _dispatch_install(
 
         return install_main(cli_args)
 
-    checkout = _find_checkout_root(repo_root)
-    if checkout is None:
-        sys.stderr.write(
-            "rpent install commands need either `packaging` installed in this "
-            "Python environment or an RPent source checkout.\n"
-        )
-        return 1
-    script = checkout / "rpent-install.sh"
-    return exec_process(["bash", str(script), *cli_args])
+    from rpent.install.bootstrap import run_install_command
+
+    return run_install_command(cli_args, checkout=repo_root)
 
 
 def _reexec_in_venv(venv: Path, args: Sequence[str], *, repo_root: Path | None) -> int:
@@ -272,6 +294,10 @@ def _invoke_with_argv(prog: str, args: Sequence[str], fn: Callable[[], int]) -> 
         sys.argv = saved
 
 
+def _in_virtualenv() -> bool:
+    return Path(sys.prefix).resolve() != Path(sys.base_prefix).resolve()
+
+
 def _dispatch_runtime(
     command: str,
     rest: list[str],
@@ -279,15 +305,16 @@ def _dispatch_runtime(
     explicit_venv: Path | None,
     repo_root: Path | None,
 ) -> int:
-    if command == "run":
-        run_root, run_venv, run_rest = _peel_leading_options(rest)
-        if run_root:
-            raise ValueError("--root applies only to install, list, check, and doctor")
-        if run_venv is not None:
-            if explicit_venv is not None:
-                raise ValueError("--venv specified more than once")
-            explicit_venv = run_venv
-            rest = run_rest
+    post_root, _ = extract_flag_value(rest, "--root")
+    if post_root is not None:
+        raise ValueError("--root applies only to install, list, check, and doctor")
+
+    post_venv, clean_rest = extract_flag_value(rest, "--venv")
+    if post_venv is not None:
+        if explicit_venv is not None:
+            raise ValueError("--venv specified more than once")
+        explicit_venv = Path(post_venv)
+        rest = clean_rest
 
     target_venv = _target_runtime_venv(explicit_venv)
     if target_venv is not None:
@@ -302,14 +329,24 @@ def _dispatch_runtime(
         "flywheel": ("rpent.cli.flywheel", "rpent flywheel"),
     }
     module_name, prog = module_map[command]
+    display_cmd = command if command != "direct" else "run"
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
-        sys.stderr.write(
-            f"cannot run `rpent {command if command != 'direct' else 'run'}` in this "
-            f"Python environment (missing {exc.name!r}); activate an RPent virtualenv "
-            "or pass `--venv <dir>` (install one with `rpent install --robot <name>`).\n"
-        )
+        if _in_virtualenv() or os.environ.get(_REEXEC_ENV) == str(
+            Path(sys.prefix).resolve()
+        ):
+            sys.stderr.write(
+                f"cannot run `rpent {display_cmd}` in virtualenv {sys.prefix} "
+                f"(missing {exc.name!r}); install or recreate the component "
+                f"environment with `rpent install --robot <name> --venv {sys.prefix}`.\n"
+            )
+        else:
+            sys.stderr.write(
+                f"cannot run `rpent {display_cmd}` in this Python environment "
+                f"(missing {exc.name!r}); activate an RPent virtualenv or pass "
+                "`--venv <dir>` (install one with `rpent install --robot <name>`).\n"
+            )
         return 1
     return _invoke_with_argv(prog, rest, module.main)
 
@@ -364,12 +401,16 @@ def main(
             sys.stderr.write(f"rpent: {exc}\n")
             return 2
     if first.startswith("-"):
-        return _dispatch_runtime(
-            "direct",
-            remaining,
-            explicit_venv=venv_path,
-            repo_root=repo_root,
-        )
+        try:
+            return _dispatch_runtime(
+                "direct",
+                remaining,
+                explicit_venv=venv_path,
+                repo_root=repo_root,
+            )
+        except ValueError as exc:
+            sys.stderr.write(f"rpent: {exc}\n")
+            return 2
 
     valid = ", ".join(sorted(ALL_SUBCOMMANDS))
     sys.stderr.write(
