@@ -33,7 +33,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
 
 不同后端的配置方式如下：
 
-- ``--base-url`` 适用于 ``api`` 和 ``codex``，传给其他在线规划器会报错。
+- ``--base-url`` 适用于 ``api`` 和 ``codex``；``claude_code``、``gemini_cli``、``opencode`` 和 ``flash`` 会拒绝该参数。
 - 使用 CLI 后端时，RPent 会自动启动并管理对应的 CLI，因此无需手动启动后台进程。
 
 .. _planner-interaction:
@@ -129,7 +129,7 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
 Codex 规划器
 ------------------
 
-Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API，再设置 ``CODEX_API_KEY``，并通过 ``CODEX_BASE_URL`` 或 ``--base-url`` 指定地址（两者同时设置时，以 ``--base-url`` 为准）。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
+Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API，再设置 ``CODEX_API_KEY``，并通过 ``CODEX_BASE_URL`` 或 ``--base-url`` 指定地址（两者同时设置时，以 ``--base-url`` 为准）。使用 ``--base-url`` 时，``rpent-check-llm`` 和 ``rpent`` 两条命令都要传入该参数。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
 
 .. code-block:: bash
 

@@ -72,7 +72,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access`` (defaults to ``read-only`` with ``--context-strategy reconstructed_history``). Other planners ignore this flag.
    * - ``--base-url``
      - ``—``
-     - ``api`` and ``codex`` only: override the model endpoint (takes precedence over ``ANTHROPIC_BASE_URL``, ``GEMINI_BASE_URL``, ``OPENAI_BASE_URL``, or ``CODEX_BASE_URL``). ``claude_code``, ``gemini_cli``, and ``opencode`` use their existing backend configuration; they and ``flash`` reject this flag.
+     - ``api`` and ``codex`` only: override the model endpoint, taking precedence over the endpoint environment variable for the selected planner or API protocol (``ANTHROPIC_BASE_URL``, ``GEMINI_BASE_URL``, or ``OPENAI_BASE_URL`` for ``api``; ``CODEX_BASE_URL`` for ``codex``). ``claude_code``, ``gemini_cli``, ``opencode``, and ``flash`` reject this flag.
    * - ``--mcp-config``
      - ``—``
      - Path to an external MCP YAML file whose ``mcp_servers`` section is registered on the robot's toolkit for every run; supported by online planners (rejected by ``flash``). See :ref:`external-mcp-servers`.

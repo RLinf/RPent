@@ -360,8 +360,8 @@ def _has_cli_login(planner: str, *, base_url: str | None = None) -> bool:
     Args:
         planner: The backend being probed.
         base_url: Optional endpoint override. For ``codex``, a non-blank
-            override replaces the configured provider and disables its
-            ``requires_openai_auth = false`` login skip.
+            override replaces the configured provider, so cached login files
+            and keychain entries no longer authenticate the probe.
 
     Returns:
         True when a known login file is present, or when Codex is configured
@@ -369,6 +369,8 @@ def _has_cli_login(planner: str, *, base_url: str | None = None) -> bool:
         a login", not "not logged in": a backend may keep its credential
         somewhere this module does not look.
     """
+    if planner == "codex" and (base_url or "").strip():
+        return False
     for candidate in _CLI_LOGIN_FILES.get(planner, ()):
         try:
             if Path(candidate).expanduser().is_file():
@@ -839,9 +841,11 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
     """Probe the Codex SDK with one turn and no MCP server attached."""
     model = (request.model or "").strip() or os.environ.get("CODEX_MODEL") or None
     key_present = bool(os.environ.get(_CODEX_KEY_ENV))
-    base_url = (request.base_url or "").strip() or (
-        os.environ.get(_CODEX_BASE_URL_ENV) or ""
-    ).strip() or None
+    base_url = (
+        (request.base_url or "").strip()
+        or (os.environ.get(_CODEX_BASE_URL_ENV) or "").strip()
+        or None
+    )
 
     def _result(status: str, **kwargs: Any) -> LlmCheckResult:
         return LlmCheckResult(

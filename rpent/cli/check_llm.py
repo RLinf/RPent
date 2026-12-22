@@ -70,10 +70,11 @@ def _parser() -> argparse.ArgumentParser:
         "--base-url",
         default=None,
         help=(
-            "API base URL, for the 'api' and 'codex' planners only. Overrides "
-            "ANTHROPIC_BASE_URL / GEMINI_BASE_URL / OPENAI_BASE_URL / CODEX_BASE_URL. "
-            "Other planners do not accept --base-url; passing it with one of them "
-            "is an error rather than a silent no-op."
+            "API base URL, for the 'api' and 'codex' planners only. Overrides the "
+            "endpoint environment variable for the selected planner or API protocol "
+            "(ANTHROPIC_BASE_URL, GEMINI_BASE_URL, or OPENAI_BASE_URL for 'api'; "
+            "CODEX_BASE_URL for 'codex'). Other planners do not accept --base-url; "
+            "passing it with one of them is an error rather than a silent no-op."
         ),
     )
     parser.add_argument(

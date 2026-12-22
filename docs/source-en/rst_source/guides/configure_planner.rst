@@ -39,7 +39,7 @@ Select a backend with ``--planner`` and follow its setup section:
 
 Configuration depends on the backend:
 
-- ``--base-url`` is supported by ``api`` and ``codex``; passing it to another online planner is an error.
+- ``--base-url`` is supported by ``api`` and ``codex``; ``claude_code``, ``gemini_cli``, ``opencode``, and ``flash`` reject it.
 - RPent starts and manages CLI backends automatically, so you do not need to
   start a background process yourself.
 
@@ -156,8 +156,9 @@ The Codex Planner
 The Codex planner reuses an existing login by default. For a custom service,
 first confirm that it supports the OpenAI Responses API, then set
 ``CODEX_API_KEY`` and either ``CODEX_BASE_URL`` or ``--base-url`` (when both
-are set, ``--base-url`` takes precedence). This planner does not read
-``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
+are set, ``--base-url`` takes precedence). Pass ``--base-url`` to both
+``rpent-check-llm`` and ``rpent`` when you use the flag. This planner does not
+read ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
 
 .. code-block:: bash
 

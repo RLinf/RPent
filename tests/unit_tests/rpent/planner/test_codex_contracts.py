@@ -147,6 +147,7 @@ def make_planner(
     *,
     timeout_s: float = 1,
     sandbox: str = "full-access",
+    base_url: str | None = None,
 ):
     return CodexPlanner(
         output_dir=str(tmp_path),
@@ -155,6 +156,7 @@ def make_planner(
         extra_dirs=[str(tmp_path / "memory")],
         output_path=tmp_path / "codex.out",
         model="fake-codex",
+        base_url=base_url,
         dashboard_events=sink,
         sandbox=sandbox,
     )
@@ -471,6 +473,35 @@ def test_build_config_translates_environment_without_contacting_provider(
         str((tmp_path / "trace").resolve()) if trace_enabled else "parent-trace"
     )
     assert os.environ["CODEX_ROLLOUT_TRACE_ROOT"] == "parent-trace"
+    assert f'model_provider="{PROVIDER_ID}"' in config["config_overrides"]
+
+
+def test_build_config_uses_explicit_base_url_without_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CODEX_BASE_URL", raising=False)
+    monkeypatch.delenv("CODEX_API_KEY", raising=False)
+    monkeypatch.delenv("CODEX_BIN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    captured: list[dict[str, Any]] = []
+
+    def codex_config(**kwargs: Any) -> dict[str, Any]:
+        captured.append(kwargs)
+        return kwargs
+
+    monkeypatch.setattr(codex_module.openai_codex, "CodexConfig", codex_config)
+    planner = make_planner(
+        tmp_path, RecordingSink(), base_url="https://explicit.example"
+    )
+
+    config = planner._build_config("http://fake.invalid/mcp/")
+
+    assert config is captured[0]
+    assert (
+        f'model_providers.{PROVIDER_ID}.base_url="https://explicit.example/v1"'
+        in config["config_overrides"]
+    )
     assert f'model_provider="{PROVIDER_ID}"' in config["config_overrides"]
 
 
