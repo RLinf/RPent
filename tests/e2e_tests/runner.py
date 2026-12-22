@@ -28,6 +28,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 from tests.e2e_tests.coverage import inspect_trajectory
 
@@ -336,8 +337,8 @@ def _count_action_steps(
     for step in action_steps:
         value: Any = step.get("result")
         for key in field.split("."):
-            value = value.get(key) if isinstance(value, dict) else None
-        total += int(value or 0)
+            value = value.get(key, 0) if isinstance(value, dict) else 0
+        total += int(value)
     if total <= 0:
         raise RuntimeError(
             f"{robot} action executed no simulator steps ({field}={total})"
@@ -425,10 +426,13 @@ def main(argv: list[str] | None = None) -> int:
 
         def _get_robot_spec(name: str) -> Any:
             spec = get_robot_spec(name)
+            if spec.validate_args is None:
+                return spec
 
             def _validate(args: Namespace) -> None:
-                # Only this copy is overridden; the run keeps its real arguments.
-                spec.validate_args(Namespace(**{**vars(args), **validate_as}))
+                # Restores only the declared fields; other validator writes stay.
+                with patch.multiple(args, create=True, **validate_as):
+                    spec.validate_args(args)
 
             return replace(spec, validate_args=_validate)
 

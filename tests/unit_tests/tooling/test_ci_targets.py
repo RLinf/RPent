@@ -220,17 +220,27 @@ def test_count_action_steps_supports_dotted_path() -> None:
     for bad in ({"execution": {"executed_rows": 0}}, {"execution": "bad"}):
         with pytest.raises(RuntimeError, match="executed no simulator steps"):
             _count_action_steps([{"result": bad}], "execution.executed_rows", "demo")
+    mixed = [{"result": {}}, {"result": {"steps": 2}}]
+    assert _count_action_steps(mixed, "steps", "demo") == 2
+    with pytest.raises(TypeError):
+        _count_action_steps([{"result": {"steps": None}}], "steps", "demo")
 
 
-@pytest.mark.parametrize(("declared", "want"), [({}, "api"), ({"planner": "x"}, "x")])
-def test_validate_as_only_affects_validation(monkeypatch, declared, want) -> None:
-    seen, args = [], Namespace(planner="api")
-    spec = replace(get_robot_spec("robopaint"), validate_args=seen.append)
+@pytest.mark.parametrize(
+    ("declared", "seen"),
+    [({}, "api"), ({"planner": "x", "new": 1}, "x"), ({"planner": "x"}, None)],
+)
+def test_validate_as_only_affects_validation(monkeypatch, declared, seen) -> None:
+    def record(args: Namespace) -> None:
+        args.seen = args.planner
+
+    args = Namespace(planner="api", seen=None)
+    validate = record if seen else None
+    spec = replace(get_robot_spec("robopaint"), validate_args=validate)
     monkeypatch.setattr(sys, "argv", [])
     monkeypatch.setattr(planner_base, "build_api_model", None)
     monkeypatch.setattr(rpent_main, "get_robot_spec", lambda _name: spec)
-    monkeypatch.setattr(
-        rpent_main, "main", lambda: rpent_main.get_robot_spec("x").validate_args(args)
-    )
+    run = lambda: (rpent_main.get_robot_spec("x").validate_args or bool)(args)  # noqa: E731
+    monkeypatch.setattr(rpent_main, "main", run)
     runner_main(["out", json.dumps({"examples": {}, "validate_as": declared}), "--"])
-    assert (seen[0].planner, args.planner) == (want, "api")
+    assert vars(args) == {"planner": "api", "seen": seen}
