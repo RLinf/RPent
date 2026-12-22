@@ -79,7 +79,7 @@ def add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add("--seed", type=int, default=42, help="Run seed.")
     add("--eval-unseen", action="store_true", help="Use the unseen-object split.")
     add("--max-episode-steps", type=int, default=None, help="Episode step budget.")
-    add("--vlabench-root", default=os.environ.get("VLABENCH_ROOT"))
+    add("--vlabench-root", help="Local checkout to use instead of rpent-vlabench.")
     add("--vlabench-asset-root", default=os.environ.get("VLABENCH_ASSET_ROOT"))
     add("--vlabench-python", default=os.environ.get("VLABENCH_PYTHON"))
     add("--env-endpoint", default=None, help="Existing env server URL.")
@@ -91,11 +91,12 @@ def add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
 
 
 def _validate_policy_and_roles(args: argparse.Namespace) -> None:
-    if getattr(args, "policy_mode", "tools") != "code":
-        raise ValueError("--code-api lento requires --policy-mode code")
-    if getattr(args, "explore", False) or getattr(args, "planner", None) != "stateless":
+    mode = (getattr(args, "planner", None), getattr(args, "policy_mode", "tools"))
+    # The simulator CI walks the tools with --planner api; such runs are not graded.
+    modes = {("stateless", "code"), ("api", "tools")}
+    if getattr(args, "explore", False) or mode not in modes:
         raise ValueError(
-            "--code-api lento supports evaluation with --planner stateless"
+            "VLABench requires --planner stateless --policy-mode code without exploration"
         )
     cfg = inference_config_from_args(args)
     exp_g = bool(cfg.grounder and cfg.grounder.url)
@@ -124,13 +125,8 @@ def validate_args(args: argparse.Namespace) -> None:
     if args.max_episode_steps is not None and args.max_episode_steps <= 0:
         raise ValueError("--max-episode-steps must be a positive integer")
     _validate_policy_and_roles(args)
-    if args.env_endpoint is None:
-        req = (
-            ("--vlabench-root", args.vlabench_root),
-            ("--vlabench-asset-root", args.vlabench_asset_root),
-        )
-        if missing := [flag for flag, val in req if not val]:
-            raise ValueError(f"{' and '.join(missing)} required to launch env server")
+    if args.env_endpoint is None and not args.vlabench_asset_root:
+        raise ValueError("--vlabench-asset-root required to launch env server")
 
 
 def parse_config(args: argparse.Namespace) -> RunConfig:
@@ -252,13 +248,14 @@ def spawn_env_server(
         ("--track", args.track),
         ("--episode-index", args.episode_index),
         ("--seed", args.seed),
-        ("--vlabench-root", Path(args.vlabench_root).expanduser()),
         ("--asset-root", Path(args.vlabench_asset_root).expanduser()),
         ("--transport", "http"),
         ("--host", host),
         ("--port", port),
     ):
         cmd.extend((flag, str(val)))
+    if args.vlabench_root:
+        cmd.extend(("--vlabench-root", str(Path(args.vlabench_root).expanduser())))
     if args.max_episode_steps is not None:
         cmd.extend(("--max-episode-steps", str(args.max_episode_steps)))
     cmd.append("--parent-watch")

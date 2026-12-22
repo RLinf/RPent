@@ -33,7 +33,11 @@ from components.sim.vlabench.contracts import (
     VLABENCH_NATIVE_CAMERAS,
     env_identity,
 )
-from components.sim.vlabench.env_server import VLABenchEnvFacade, make_env
+from components.sim.vlabench.env_server import (
+    VLABenchEnvFacade,
+    _vlabench_commit,
+    make_env,
+)
 from components.tools.lento.runtime import connect_role_client
 from robots.vlabench.env_client import VLABenchEnvClient
 from robots.vlabench.lento.prompts import build_vlabench_prompt_bundle
@@ -201,7 +205,7 @@ def _args(**ov: Any) -> argparse.Namespace:
     ns = p.parse_args(["--task-name", "select_painting"])
     ns.policy_mode, ns.planner, ns.explore = "code", "stateless", False
     ns.ruainfer_url = "http://127.0.0.1:18080"
-    ns.vlabench_root, ns.vlabench_asset_root = "/tmp/vl", "/tmp/va"
+    ns.vlabench_asset_root = "/tmp/va"
     for k, v in ov.items():
         setattr(ns, k, v)
     return ns
@@ -265,26 +269,25 @@ def test_env_server_step_limits(tmp_path: Path) -> None:
             )
 
 
-def test_make_env_accepts_in_place_and_linked_asset_dirs(tmp_path: Path) -> None:
+def test_make_env_validates_asset_dirs_and_direct_url_commit(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
     root, shared = tmp_path / "VLABench", tmp_path / "shared"
     tracks = root / "configs" / "evaluation" / "tracks"
     tracks.mkdir(parents=True)
     (tracks / f"{DEFAULT_TRACK}.json").write_text("{}")
-    for name in ("obj", "scenes"):
-        (root / "assets" / name).mkdir(parents=True)
-        (shared / name).mkdir(parents=True)
     kw = {"track": DEFAULT_TRACK, "episode_index": 0, "seed": 42, "eval_unseen": False}
-
-    def check(asset_root: Path, match: str) -> None:
-        with pytest.raises(ValueError, match=match):
-            make_env("select_painting", vlabench_root=root, asset_root=asset_root, **kw)
-
-    check(root / "assets", "not included in")
-    check(shared, "must resolve to existing directory")
+    with pytest.raises(ValueError, match="missing VLABench asset directory"):
+        make_env("select_painting", vlabench_root=root, asset_root=shared, **kw)
     for name in ("obj", "scenes"):
-        (root / "assets" / name).rmdir()
-        (root / "assets" / name).symlink_to(shared / name, target_is_directory=True)
-    check(shared, "not included in")
+        (shared / name).mkdir(parents=True)
+    with pytest.raises(ValueError, match="not included in"):
+        make_env("select_painting", vlabench_root=root, asset_root=shared, **kw)
+    url = json.dumps({"vcs_info": {"commit_id": "a" * 40}})
+    dist = NS(read_text=lambda _f: url)
+    monkeypatch.setattr("importlib.metadata.distribution", lambda _name: dist)
+    assert _vlabench_commit(root, installed=True) == "a" * 40
+    assert _vlabench_commit(root, installed=False) is None
 
 
 def test_env_client_loopback_identity_and_cancel(tmp_path: Path) -> None:
@@ -378,7 +381,7 @@ def test_env_client_loopback_identity_and_cancel(tmp_path: Path) -> None:
         ({"ruainfer_url": None}, "ruainfer-url or --grounder-url"),
         ({"pointing_mode": "none", "grounder_url": "http://127.0.0.1:1"}, "molmo"),
         ({"map": False, "segmenter_perceive_url": "http://127.0.0.1:2"}, "--no-map"),
-        ({"vlabench_root": None}, "required to launch"),
+        ({"vlabench_asset_root": None}, "required to launch"),
         ({"episode_index": -1}, "nonnegative"),
     ],
 )
@@ -390,6 +393,8 @@ def test_validate_args_rejects_bad_cli(ov: dict[str, Any], match: str) -> None:
 def test_parse_config_dashboard_spawn_and_injected_ctx(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
+    monkeypatch.setenv("VLABENCH_ROOT", "/stale/checkout")
+    validate_args(_args(planner="api", policy_mode="tools"))
     ns = _args(
         output_dir=str(tmp_path),
         pointing_mode="none",
@@ -406,6 +411,7 @@ def test_parse_config_dashboard_spawn_and_injected_ctx(
     )
     d, _ = spawn_env_server(ns, tmp_path)
     assert d and "--eval-unseen" in d.cmd and "--max-episode-steps" in d.cmd
+    assert "--vlabench-root" not in d.cmd
     sink = NullDashboardEventSink()
     with pytest.raises(ValueError, match="inference_context not configured"):
         init_runtime(_args(output_dir=str(tmp_path)), tmp_path, sink, {"molmo"})

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.metadata
 import json
 import os
 import random
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -710,10 +712,25 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             return self._motion_cancelled
 
 
+def _vlabench_commit(root: Path, installed: bool) -> str | None:
+    """Return the HEAD of a VLABench checkout, or the installed package's commit."""
+    with suppress(OSError, ValueError, importlib.metadata.PackageNotFoundError):
+        if (root.parent / ".git").exists():
+            cmd = ["git", "-C", str(root.parent), "rev-parse", "HEAD"]
+            out = subprocess.run(cmd, check=False, capture_output=True, text=True)
+            return out.stdout.strip() or None
+        if not installed:
+            return None
+        dist = importlib.metadata.distribution("rpent-vlabench")
+        raw = dist.read_text("direct_url.json")
+        return (json.loads(raw or "{}").get("vcs_info") or {}).get("commit_id")
+    return None
+
+
 def make_env(
     task_name: str,
     *,
-    vlabench_root: Path,
+    vlabench_root: Path | None = None,
     asset_root: Path,
     track: str,
     episode_index: int,
@@ -726,10 +743,14 @@ def make_env(
     if type(eff) is not int or eff <= 0:
         raise ValueError(f"max_episode_steps must be a positive integer, got {eff!r}")
     for name in ("obj", "scenes"):
-        path = vlabench_root / "assets" / name
-        expected = (asset_root / name).resolve()
-        if not path.is_dir() or path.resolve() != expected:
-            raise ValueError(f"{path} must resolve to existing directory {expected}")
+        path = asset_root / name
+        if not path.is_dir():
+            raise ValueError(f"missing VLABench asset directory: {path}")
+    explicit_root = vlabench_root is not None
+    if not explicit_root:
+        import VLABench
+
+        vlabench_root = Path(VLABench.__file__).parent.resolve()
     track_path = vlabench_root / "configs" / "evaluation" / "tracks" / f"{track}.json"
     tracks = json.loads(track_path.read_text())
     if task_name not in tracks:
@@ -739,8 +760,10 @@ def make_env(
         raise ValueError(f"episode index must be in [0, {len(episodes) - 1}]")
     os.environ.setdefault("MUJOCO_GL", "egl")
     os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+    os.environ["VLABENCH_ASSET_ROOT"] = str(asset_root)
     os.environ["VLABENCH_ROOT"] = str(vlabench_root)
-    sys.path.insert(0, str(vlabench_root.parent))
+    if explicit_root:
+        sys.path.insert(0, str(vlabench_root.parent))
     import VLABench  # noqa: F401
 
     os.environ["VLABENCH_ROOT"] = str(vlabench_root)
@@ -759,21 +782,11 @@ def make_env(
         eval=eval_unseen,
         run_mode="eval",
     )
-    try:
-        cmd = ["git", "-C", str(vlabench_root.parent), "rev-parse", "HEAD"]
-        commit = (
-            subprocess.run(
-                cmd, check=False, capture_output=True, text=True
-            ).stdout.strip()
-            or None
-        )
-    except (OSError, subprocess.SubprocessError):
-        commit = None
     prov = {
         "max_episode_steps": eff,
         "track_file": track_path.name,
         "track_sha256": hashlib.sha256(track_path.read_bytes()).hexdigest(),
-        "vlabench_commit": commit,
+        "vlabench_commit": _vlabench_commit(vlabench_root, not explicit_root),
     }
     return env, prov
 
@@ -789,14 +802,14 @@ def main() -> None:
     add("--episode-index", type=int, default=0)
     add("--seed", type=int, default=42)
     add("--eval-unseen", action="store_true")
-    add("--vlabench-root", type=Path, required=True)
+    add("--vlabench-root", type=Path, default=None)
     add("--asset-root", type=Path, required=True)
     add("--max-episode-steps", type=int)
     add("--parent-watch", action="store_true")
     a = p.parse_args()
     env, prov = make_env(
         a.task_name,
-        vlabench_root=a.vlabench_root.resolve(),
+        vlabench_root=a.vlabench_root.resolve() if a.vlabench_root else None,
         asset_root=a.asset_root.resolve(),
         track=a.track,
         episode_index=a.episode_index,
