@@ -108,6 +108,7 @@ ROBODOJO_DASHBOARD_SPEC: DashboardSpec = {
         "sample_world_xyz",
         "query_world_map",
         "move_to",
+        "move_delta",
         "rotate_wrist",
         "set_gripper",
         "release",
@@ -286,7 +287,10 @@ def get_toolkit(
 
         load_plan(memory.root, config.prompt_vars["task"])
     return RoboDojoToolkit(
-        primitives_kwargs=runtime_kwargs,
+        primitives_kwargs={
+            **runtime_kwargs,
+            "default_arm": config.prompt_vars.get("default_arm", "right"),
+        },
         dashboard_events=dashboard_events,
         memory=memory,
         eval_fair=config.prompt_vars.get("mode") == "eval-fair",
@@ -319,6 +323,13 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         default=DEFAULT_TASK,
         required=required,
         help="RoboDojo task name, e.g. put_bottles_into_dustbin",
+    )
+    parser.add_argument(
+        "--default-arm",
+        "--arm",
+        choices=("left", "right"),
+        default="right",
+        help="Default arm for move_delta and signed set_gripper commands.",
     )
     parser.add_argument(
         "--seed",
@@ -418,6 +429,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             "layout": args.layout,
             "seed": seed,
             "env_cfg_type": args.env_cfg_type,
+            "default_arm": args.default_arm,
             "recipe_tag": recipe_tag,
             "reference_tag": f"{args.task}_s0_l0",
             "task_summary": summary,

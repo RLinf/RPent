@@ -114,6 +114,7 @@ def make_agent(agent_module):
         agent._is_start = True
         agent._closed = False
         agent._fresh_reset = fresh_reset
+        agent._x5_calibrated = False
         agent.recorder = recorder or SimpleNamespace(
             record=lambda obs: None, close=lambda: []
         )

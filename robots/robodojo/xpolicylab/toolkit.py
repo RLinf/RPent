@@ -51,6 +51,8 @@ def set_gripper_target(
 class PolicyToolkit(RoboDojoToolkit):
     """Use RoboDojo tool construction and capture with public target feedback."""
 
+    native_motion = False
+
     def _register_robodojo_tools(self, vla_backend: str) -> None:
         super()._register_robodojo_tools(vla_backend)
         release = self._tools["release"].with_handler(self._release)

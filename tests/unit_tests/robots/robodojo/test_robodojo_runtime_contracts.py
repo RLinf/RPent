@@ -28,6 +28,14 @@ from rpent.components.models import backends as runtime
 from rpent.tools import Tool, iter_tools
 
 
+@pytest.mark.parametrize(
+    "flags, arm",
+    [((), "right"), (("--default-arm", "left"), "left"), (("--arm", "left"), "left")],
+)
+def test_default_arm_options(flags, arm):
+    assert _args(*flags).default_arm == arm
+
+
 def _args(*flags):
     parser = argparse.ArgumentParser()
     robot_spec._add_cli_args(parser, False)
@@ -556,6 +564,7 @@ def test_toolkit_exposes_new_primitives_without_legacy_actions(
         "sample_world_xyz",
         "query_world_map",
         "move_to",
+        "move_delta",
         "rotate_wrist",
         "set_gripper",
         "release",

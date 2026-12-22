@@ -54,6 +54,7 @@ def build_xpolicylab_session(
         "memory_dir": str(memory),
         "output_dir": str(output),
         "mode": "dev",
+        "native_motion": PolicyToolkit.native_motion,
         "vla_backend": "vpp2",
     }
     bundle = get_robot_spec().prompts

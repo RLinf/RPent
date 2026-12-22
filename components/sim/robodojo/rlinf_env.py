@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import threading
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
 from rlinf.envs.sim.robodojo.robodojo_env import RoboDojoEnv
 
+from components.sim.robodojo import x5_tcp
 from components.sim.robodojo.agent_support import (
     _arm_target,
     _gripper_value,
@@ -114,6 +116,7 @@ class RoboDojoAgentEnv(RoboDojoEnv):
     def reset(self, env_idx=None, env_seeds=None):
         """Reset through RLinf and reinitialize agent episode diagnostics."""
         result = super().reset(env_idx=env_idx, env_seeds=env_seeds)
+        self._x5_calibrated = False
         self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
         return result
 
@@ -189,8 +192,42 @@ class RoboDojoAgentEnv(RoboDojoEnv):
         """Return measured robot poses/openings and held controller targets."""
         return _motion_state(self.env)
 
-    def plan_arm_path(self, arm: str, target_pose: list[float]) -> dict[str, Any]:
-        return _plan_arm_path(self.env, arm, target_pose)
+    def _check_x5_calibration(self) -> None:
+        if self._x5_calibrated:
+            return
+        roots = set()
+        for side in ("left", "right"):
+            robot = _motion_robot(self.env, side)
+            if robot.ee_link_name != "link6" or len(robot.arm_joint_indices) != 6:
+                raise ValueError(
+                    f"X5 TCP requires six joints and link6 on the {side} arm"
+                )
+            roots.add(Path(robot.robot_file))
+        for root in roots:
+            x5_tcp.validate_assets(root)
+        self._x5_calibrated = True
+
+    def plan_arm_path(
+        self,
+        arm: str,
+        target_pose: list[float],
+        *,
+        pose_reference: str | None = None,
+    ) -> dict[str, Any]:
+        """Plan a native pose or a calibrated X5 TCP goal."""
+        if pose_reference is None:
+            return _plan_arm_path(self.env, arm, target_pose)
+        if pose_reference != x5_tcp.POSE_REFERENCE:
+            return {"status": "unsupported_pose_reference"}
+        try:
+            self._check_x5_calibration()
+        except (OSError, ValueError) as exc:
+            return {"status": f"calibration_failed: {exc}"}
+        try:
+            native = x5_tcp.native_from_tcp(target_pose)
+            return _plan_arm_path(self.env, arm, native, validate_path=True)
+        except (TypeError, ValueError) as exc:
+            return {"status": f"invalid_trajectory: {exc}"}
 
     def step_joint_update(
         self,

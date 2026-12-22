@@ -32,14 +32,21 @@ widths in metres nor gripping forces. Its `steps` argument counts action
 targets, not physics steps. `release` performs the same operation with a
 default target of `1`.
 
-Controller target retention depends on the execution interface. In the native
-RPent environment, `set_gripper` interpolates from measured opening and retains
-other controller targets. With XPolicyLab, `set_gripper` starts from the last
-controller target (or from the reported opening when no target is held), and
+In the native RPent environment, `set_gripper(arm=..., val=...)` interpolates
+from measured opening and retains other controller targets. With XPolicyLab,
+`set_gripper` starts from the last controller target (or from the reported
+opening when no target is held), and
 `gripper_target` is a control target rather than measured opening. In
 XPolicyLab, joint targets are retained between Primitive actions; after VPP2,
 the next Primitive establishes its joint holds from the measured joint
 positions.
+
+Native X5 sessions also accept `set_gripper(gripper=...)`. Supply just one
+of `val` and `gripper`. The signed command starts from the last controller
+target and defaults to five steps. Use -1 to open, +1 to close and 0 to hold
+that target. A hold still consumes the requested steps. Check `gripper_val`
+for measured opening and `gripper_target` for the controller target.
+With `move_to` and `rotate_wrist`, `gripper=0` closes the fingers.
 
 Commanded closure and measured opening are evidence about the gripper, not
 proof that it holds the intended object. Inspect whether that object moves
@@ -81,6 +88,20 @@ Initial observations and motion feedback include `episode_status.step`,
 remaining budget. Read them before planning and after motion. The top-level
 `step` identifies an observation; historical records show the budget at capture
 time. Reading a saved observation does not consume action steps.
+
+Use `move_delta` for relative corrections in native X5 sessions. The nominal
+tool center point (TCP) lies 0.145 m along the local +X axis of link6.
+`dxyz` translates it in metres in the world frame. `rotation_vector_world`
+rotates about the TCP around world axes in radians. A pure rotation holds the TCP position.
+`move_delta` and `set_gripper(gripper=...)` use the same signed gripper
+commands. Both default to the right arm. Start RPent with `--default-arm left`
+to use the left arm by default.
+
+`move_delta` holds the gripper target by default. It samples at most 25
+waypoints within `max_steps`. A budget of one sends only the last waypoint.
+Verify `reached` and inspect `final_tcp_xyz`, `final_dist_m` and
+`orientation_error_rad`. Default tolerances are 0.003 m and 0.05 rad.
+Check clearance for both arms and the held object before moving.
 
 `move_to(arm, xyz, quat=None, gripper=None, substeps=25)` plans a full pose.
 Omitting `quat` preserves the measured end-effector orientation at the call;

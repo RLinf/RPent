@@ -18,10 +18,12 @@ from __future__ import annotations
 
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+
+from pydantic import Field
 
 from robots.robodojo.env_client import ExecutionSyncError
-from robots.robodojo.primitives import RoboDojoPrimitives
+from robots.robodojo.primitives import Arm, Opening, RoboDojoPrimitives
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
@@ -48,6 +50,18 @@ if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
 
 
+@tool(name="set_gripper", exclude=("primitives",))
+def _set_opening(
+    primitives: RoboDojoPrimitives,
+    *,
+    arm: Arm,
+    val: Opening,
+    steps: Annotated[int, Field(ge=1)] = 10,
+) -> ToolResult:
+    """Move one gripper from measured opening to val (0 closed, 1 open). steps counts gradual native action targets, not physics steps. Other controller targets are retained."""
+    return primitives.interpolate_gripper(arm=arm, val=val, steps=steps)
+
+
 class RoboDojoToolkit(Toolkit):
     """Toolkit for the RoboDojo (Isaac Sim) environment.
 
@@ -55,6 +69,8 @@ class RoboDojoToolkit(Toolkit):
     environment, removes file tools, and disables development perception
     recording. Scoring and safety diagnostics are never planner tools.
     """
+
+    native_motion = True
 
     def __init__(
         self,
@@ -135,6 +151,7 @@ class RoboDojoToolkit(Toolkit):
             vla_backend=primitives_kwargs.get("vla_backend", "vpp2"),
             check_cancelled=self.raise_if_cancelled,
             exploration=self._mode == "exploration",
+            default_arm=primitives_kwargs.get("default_arm", "right"),
         )
 
     def solved(self) -> bool:
@@ -171,6 +188,13 @@ class RoboDojoToolkit(Toolkit):
                 bound = bound.with_handler(partial(self._call_robodojo_tool, bound))
             self.add_tool(bound)
         for definition in iter_tools(self._primitives):
+            if self.eval_fair or not self.native_motion:
+                if definition.name == "move_delta":
+                    continue
+                if definition.name == "set_gripper":
+                    definition = _set_opening.with_handler(
+                        partial(_set_opening, self._primitives)
+                    )
             if (
                 definition.name in POLICY_TOOLS.values()
                 and definition.name != policy_tool
@@ -274,7 +298,7 @@ class RoboDojoToolkit(Toolkit):
             recipe.extend(segment_commands(record.extras.get("perception", [])))
             if (
                 (record.command or {}).get("action")
-                in (MOTION_TOOLS | set(POLICY_TOOLS.values()))
+                in (MOTION_TOOLS | {"move_delta"} | set(POLICY_TOOLS.values()))
                 and not (record.result or {}).get("error")
                 and (record.result or {}).get("success") is not False
             ):
@@ -298,6 +322,12 @@ class RoboDojoToolkit(Toolkit):
     ) -> ToolResult:
         from robots.robodojo import tools as robodojo_tools
 
+        if (
+            command["action"] in {"set_gripper", "move_delta"}
+            and command.get("arm") is None
+            and not result.get("error")
+        ):
+            command = {**command, "arm": self._primitives.default_arm}
         record = robodojo_tools.dump_state(
             self._primitives,
             self._state,

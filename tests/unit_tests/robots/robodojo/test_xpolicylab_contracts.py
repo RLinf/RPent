@@ -197,7 +197,12 @@ def test_two_episodes_clear_history_targets_and_use_actual_layout(
             assert toolkit._primitives.env._client.held is None
             tools = {tool.name: tool.description for tool in toolkit.list_tools()}
             assert "reset" not in tools
+            assert "move_delta" not in tools
+            assert "move_delta" not in kwargs["system_prompt"]
             assert "not measured opening" in tools["set_gripper"]
+            schema = toolkit._tools["set_gripper"].input_schema
+            assert set(schema["required"]) == {"arm", "val"}
+            assert set(schema["properties"]) == {"arm", "val", "steps"}
             view = toolkit.execute_tool("view_env_state", {"step": -1})
             assert len(view.images) == 3
             visible = json.dumps(view.data)
@@ -406,6 +411,8 @@ def test_terminal_status_waits_for_cleanup(tmp_path, monkeypatch, reason):
     closing, finish_cleanup = Event(), Event()
 
     class Toolkit:
+        native_motion = False
+
         def __init__(self, **kwargs):
             pass
 
@@ -471,6 +478,8 @@ def test_reset_cancels_planner_waiting_for_provider(tmp_path, monkeypatch):
             raise
 
     class Toolkit:
+        native_motion = False
+
         def __init__(self, **kwargs):
             pass
 

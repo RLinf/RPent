@@ -118,8 +118,15 @@ class RoboDojoEnvFacade(MainThreadServeMixin, BaseEnvFacade):
     def get_motion_state(self) -> dict:
         return self.env.get_motion_state()
 
-    def plan_arm_path(self, arm: str, target_pose: list[float]) -> dict:
-        return self.env.plan_arm_path(arm, target_pose)
+    def plan_arm_path(
+        self,
+        arm: str,
+        target_pose: list[float],
+        *,
+        pose_reference: str | None = None,
+    ) -> dict:
+        """Plan a world-frame arm pose without stepping the environment."""
+        return self.env.plan_arm_path(arm, target_pose, pose_reference=pose_reference)
 
     def step_joint_update(
         self,
