@@ -1882,6 +1882,180 @@ class ApiStatelessBackend:
         self._run_lock = threading.Lock()
         self._submission_loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
+        self._compaction_run_seq = 0
+
+    def summarize_visual_diff(
+        self,
+        *,
+        system_prompt: str,
+        user_text: str,
+        before_png_bytes: bytes | None = None,
+        after_png_bytes: bytes | None = None,
+        image_camera: str = "overview",
+        timeout_s: float | None = None,
+    ) -> tuple[str | None, str | None]:
+        """Run visual-diff compaction through the backend's model client and capture layer."""
+        if self._cancel_event.is_set() or self._closed:
+            return None, "cancelled"
+        if timeout_s is None:
+            effective_timeout_s = min(60.0, float(self.timeout_s))
+        else:
+            raw_timeout = float(timeout_s)
+            if not math.isfinite(raw_timeout) or raw_timeout <= 0.0:
+                return None, "timeout"
+            effective_timeout_s = min(60.0, float(self.timeout_s), raw_timeout)
+        with self._run_lock:
+            if self._cancel_event.is_set() or self._closed:
+                return None, "cancelled"
+            try:
+                if self._submission_loop is None:
+                    self._submission_loop = asyncio.new_event_loop()
+                return self._submission_loop.run_until_complete(
+                    self._summarize_visual_diff_async(
+                        system_prompt=system_prompt,
+                        user_text=user_text,
+                        before_png_bytes=before_png_bytes,
+                        after_png_bytes=after_png_bytes,
+                        image_camera=image_camera,
+                        timeout_s=effective_timeout_s,
+                    )
+                )
+            except Exception as exc:
+                return None, f"{type(exc).__name__}: {exc}"
+
+    async def _summarize_visual_diff_async(
+        self,
+        *,
+        system_prompt: str,
+        user_text: str,
+        before_png_bytes: bytes | None,
+        after_png_bytes: bytes | None,
+        image_camera: str,
+        timeout_s: float,
+    ) -> tuple[str | None, str | None]:
+        from pydantic_ai import BinaryContent, ModelRequest, TextPart
+        from pydantic_ai.messages import ModelMessage, SystemPromptPart, UserPromptPart
+        from pydantic_ai.models import ModelRequestParameters
+
+        loop = asyncio.get_running_loop()
+        current_task = asyncio.current_task()
+        with self._active_lock:
+            self._active_loop = loop
+            self._active_task = current_task
+
+        self._compaction_run_seq += 1
+        run_id = f"stateless_compaction_{self._compaction_run_seq:04d}"
+        user_content: list[Any] = [user_text]
+        if before_png_bytes and after_png_bytes and not self.no_images:
+            user_content.append(f"Image 1 — BEFORE (start of epoch, {image_camera}):")
+            user_content.append(
+                BinaryContent(
+                    data=before_png_bytes,
+                    media_type=_image_media_type(before_png_bytes),
+                )
+            )
+            user_content.append(
+                f"Image 2 — AFTER (current live scene, {image_camera}):"
+            )
+            user_content.append(
+                BinaryContent(
+                    data=after_png_bytes,
+                    media_type=_image_media_type(after_png_bytes),
+                )
+            )
+        elif after_png_bytes and not self.no_images:
+            user_content.append(f"Current live scene ({image_camera}):")
+            user_content.append(
+                BinaryContent(
+                    data=after_png_bytes,
+                    media_type=_image_media_type(after_png_bytes),
+                )
+            )
+
+        messages: list[ModelMessage] = [
+            ModelRequest(
+                parts=[
+                    SystemPromptPart(content=system_prompt),
+                    UserPromptPart(
+                        content=user_content if len(user_content) > 1 else user_text
+                    ),
+                ]
+            )
+        ]
+        effective_overrides = self.model_overrides
+        effective_reasoning_effort: str | None = None
+        if "qwen" in self.model_name.lower():
+            base_extra = (
+                dict(effective_overrides.extra_body)
+                if effective_overrides is not None
+                and isinstance(effective_overrides.extra_body, dict)
+                else {}
+            )
+            base_extra["chat_template_kwargs"] = {"enable_thinking": False}
+            if effective_overrides is None:
+                effective_overrides = ModelRequestOverrides(
+                    extra_body=base_extra,
+                    omit_reasoning_effort=True,
+                )
+            else:
+                effective_overrides = replace(
+                    effective_overrides,
+                    extra_body=base_extra,
+                    omit_reasoning_effort=True,
+                )
+        model_settings = build_model_settings(
+            self.model,
+            160,
+            effective_reasoning_effort,
+            parallel_tool_calls=False,
+            overrides=effective_overrides,
+        )
+        if (
+            self._session_id
+            and self._inference_context is not None
+            and getattr(self._inference_context, "supports_session_control", False)
+        ):
+            existing_headers = dict(model_settings.get("extra_headers") or {})
+            existing_headers.setdefault("X-RUAInfer-Session-Id", self._session_id)
+            model_settings["extra_headers"] = existing_headers
+        model_settings["timeout"] = timeout_s
+        request_params = ModelRequestParameters(
+            function_tools=[],
+            allow_text_output=True,
+        )
+        active_model = self._capture if self._capture is not None else self.model
+        try:
+            if self._cancel_event.is_set() or self._closed:
+                return None, "cancelled"
+            if self._capture is not None:
+                self._capture.run_key = (run_id, 1)
+            response = await asyncio.wait_for(
+                active_model.request(messages, model_settings, request_params),
+                timeout=timeout_s,
+            )
+        except asyncio.CancelledError:
+            return None, "cancelled"
+        except asyncio.TimeoutError:
+            return None, "timeout"
+        except Exception as exc:
+            return None, f"{type(exc).__name__}: {exc}"
+        finally:
+            if self._capture is not None:
+                self._capture.settle(
+                    run_id, "Working-memory visual-diff compaction ended."
+                )
+            with self._active_lock:
+                self._active_loop = None
+                self._active_task = None
+
+        texts = [
+            part.content
+            for part in getattr(response, "parts", ())
+            if isinstance(part, TextPart) and isinstance(part.content, str)
+        ]
+        if not texts:
+            return None, "empty_response"
+        return "\n".join(texts), None
 
     def attach_capture(self, state: EnvState | None, conversation_id: str) -> None:
         """Wrap the underlying model in ``CapturingModel`` for ``planners.jsonl``."""

@@ -85,6 +85,7 @@ from rpent.stateless.map_input import (
     compact_map,
     project_state_map,
 )
+from rpent.stateless.working_memory import WorkingMemoryManager
 
 __all__ = [
     "ApiStatelessBackend",
@@ -131,6 +132,7 @@ __all__ = [
     "StatelessLimits",
     "TurnImage",
     "VIEW_COLUMNS",
+    "WorkingMemoryManager",
     "build_turn_context",
     "check_input_budget",
     "compact_map",

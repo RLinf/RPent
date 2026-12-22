@@ -116,3 +116,6 @@ class RobotSpec:
     flywheel: dict[str, Any] | None = None
     #: This backend can provide robot tools without an action model.
     supports_no_am: bool = False
+    #: Optional default stateless working-memory compaction profile
+    #: (e.g. ``{"soft_cells": 18, "hard_cells": 24, "compaction_hint": "..."}``).
+    working_memory: dict[str, Any] | None = None
