@@ -87,7 +87,7 @@ API 规划器（直接调用模型 API）
 
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。
 
-如需覆盖采样参数，或向 vLLM、SGLang 这类本地推理服务透传 ``chat_template_kwargs`` 等扩展字段，可通过 ``--model-settings`` 传入 JSON 对象或 ``@path/to/file.json``。支持 ``parallel_tool_calls``、``temperature``、``top_p``、``presence_penalty``、``seed``、``omit_reasoning_effort`` 和 ``extra_body``，未知字段会报错。空对象 ``{}`` 或所有字段均为默认值的输入不会改变请求，空字符串会报错。
+如需覆盖采样参数，或向 vLLM、SGLang 这类本地推理服务透传 ``chat_template_kwargs`` 等扩展字段，可通过 ``--model-settings`` 传入 JSON 对象或 ``@path/to/file.json``。支持 ``parallel_tool_calls``、``temperature``、``top_p``、``presence_penalty``、``seed``、``omit_reasoning_effort`` 和 ``extra_body``，未知字段会报错。空对象 ``{}`` 或所有字段均为默认值的输入不会改变请求，空字符串会报错。RPent 会将覆盖项记录到 ``task.json`` 和 Dashboard 任务记录中，因此不要在 ``extra_body`` 中放入密钥。
 
 使用本地服务时，请以 ``--served-model-name Qwen/Qwen3-32B`` 启动 vLLM，并在运行下面的示例前导出 ``OPENAI_API_KEY=EMPTY``。``EMPTY`` 仅适用于无需鉴权的本地服务：
 
@@ -99,21 +99,29 @@ API 规划器（直接调用模型 API）
      --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
      --suite libero_goal_task --task 1 --seed 0
 
-``extra_body`` 会原样发给服务端。RPent 只拒绝自己控制的键：工具选择（``tool_choice``、``tools``、``functions``、``parallel_tool_calls``）、请求上限（``max_tokens``、``max_completion_tokens``），以及顶层同样支持的采样键（``temperature``、``top_p``、``presence_penalty``、``seed``）。``top_k``、``chat_template_kwargs``、``thinking`` 等透传键则原样保留。
+``extra_body`` 会原样发给服务端。RPent 会拒绝其中由自己控制的键：
+
+- 工具选择：``tool_choice``、``tools``、``functions``、``parallel_tool_calls``；
+- 请求上限：``max_tokens``、``max_completion_tokens``；
+- 顶层同样支持的采样键：``temperature``、``top_p``、``presence_penalty``、``seed``。
+
+``top_k``、``chat_template_kwargs``、``thinking`` 等透传键则原样保留。
 
 推理强度规则如下：
 
-- ``extra_body.reasoning_effort`` 必须与本次运行最终生效的强度一致：显式传入 ``--reasoning-effort`` 时以该值为准，未传入时取规划器默认值（``api`` 为 ``high``）。
+- ``extra_body.reasoning_effort`` 必须与本次运行最终生效的强度一致：显式传入 ``--reasoning-effort`` 时以该值为准，未传入时取规划器默认值（``api`` 为 ``high``）；不一致会报错。
 - ``omit_reasoning_effort`` 表示 RPent 不再下发自己的推理参数，适用于改由 ``extra_body`` 控制推理的服务端。同时设置 ``omit_reasoning_effort`` 和 ``extra_body.reasoning_effort`` 会报错。
-- 以下情况 RPent 也会自行省略自己的推理参数：``extra_body.chat_template_kwargs.enable_thinking`` 为 ``false``、``extra_body.thinking.type`` 为 ``"disabled"``，或在 ``--reasoning-effort none`` 下同时带了这两个键之一。
+- 以下情况 RPent 也会省略自己下发的推理参数：``extra_body.chat_template_kwargs.enable_thinking`` 为 ``false``、``extra_body.thinking.type`` 为 ``"disabled"``，或 ``--reasoning-effort none`` 下 ``extra_body`` 带有 ``chat_template_kwargs`` / ``thinking`` 键。若这些情况下仍提供 ``extra_body.reasoning_effort``，即使值相同也会报冲突。
 
 ``extra_body`` 带有 ``thinking`` 对象时，无论 ``type`` 取何值，RPent 都不再写入自己的 ``thinking`` 参数，而是原样发送该对象。Anthropic 模型的 ``extra_body.thinking`` 未设为 ``disabled`` 时，若设置了 ``budget_tokens``，其值必须小于 ``max_tokens``。
 
 在 ``--context-strategy reconstructed_history`` 下，开启扩展思考的 Anthropic 模型会收到 ``tool_choice: auto``，不再被强制使用 Python 工具。
 
-Anthropic 模型不支持顶层 ``presence_penalty`` 和 ``seed``，RPent 会拒绝并在错误信息中列出这些字段。采样值必须是有限数值，``top_p`` 须位于 ``(0, 1]``。传入未知键或推理设置冲突时，CLI 会报参数错误并指出冲突字段。
+Anthropic 模型不支持顶层 ``presence_penalty`` 和 ``seed``，RPent 会在发送请求前拒绝。采样值必须是有限数值（JSON 数字，不能是布尔值或字符串），``top_p`` 须位于 ``(0, 1]``，``seed`` 必须是整数。未知键、非法值或推理设置冲突都会在发送请求前报错，错误信息会指出被拒绝的字段；部分检查发生在解析命令行参数时，另一些发生在构造规划器时。
 
-使用 ``--context-strategy reconstructed_history`` 时，一次决策只接受一个 Python 代码单元，因此该模式下传入 ``parallel_tool_calls: true`` 会报错；默认 ``api`` 规划器会按该值生效。
+这些覆盖作用于规划器请求；自动历史压缩使用独立的请求设置，限制摘要 token 并关闭 thinking。
+
+使用 ``--context-strategy reconstructed_history`` 时，一次决策只接受一个 Python 代码单元，因此该模式下传入 ``parallel_tool_calls: true`` 会报错；默认模式下 ``api`` 规划器会按传入值执行。
 
 .. _planner-claude-code:
 
@@ -307,7 +315,7 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
 
    rpent-check-llm --planner gemini_cli --timeout-s 120 --json
 
-成功退出码为 ``0``，失败为 ``1``。失败时按提示检查认证、模型 ID、服务地址或网络。不过，即使检查通过，也只验证了基本连通性；工具调用、图像输入和机器人任务仍需单独验证。
+成功退出码为 ``0``，失败为 ``1``。失败时按提示检查认证、模型 ID、服务地址或网络。不过，即使检查通过，也只验证了基本连通性；工具调用、图像输入和机器人任务仍需单独验证。``rpent-check-llm`` 不接受 ``--model-settings``，只使用默认请求设置检查连通性。
 
 .. dropdown:: 诊断时限与 JSON 状态值
 

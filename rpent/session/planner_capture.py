@@ -93,7 +93,8 @@ def task_config_snapshot(
 
     The payload is written to ``task.json`` and the Dashboard task record, so
     MCP header values and URL queries/fragments are replaced with a
-    placeholder. Server names, sanitized URLs, ``tools``, and
+    placeholder. Request overrides are recorded as given. Server names,
+    sanitized URLs, ``tools``, and
     ``sync_with_robot`` are kept. Empty server lists are omitted, so a run
     without external MCP servers records no server fields.
     """
