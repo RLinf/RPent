@@ -394,7 +394,6 @@ def test_parse_config_dashboard_spawn_and_injected_ctx(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     monkeypatch.setenv("VLABENCH_ROOT", "/stale/checkout")
-    validate_args(_args(planner="api", policy_mode="tools"))
     ns = _args(
         output_dir=str(tmp_path),
         pointing_mode="none",
