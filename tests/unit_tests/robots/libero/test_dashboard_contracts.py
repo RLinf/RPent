@@ -14,6 +14,8 @@
 
 import argparse
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import Mock
@@ -85,9 +87,15 @@ def test_dashboard_primitives_support_motion_gripper_inputs(dashboard):
     motion_names = {"move_to", "move_pose", "move_delta"}
     assert motion_names <= {spec["name"] for spec in specs}
 
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("Dashboard primitive control tests require Node.js in CI")
+        pytest.skip("Node.js not found on PATH")
+
     result = subprocess.run(
         [
-            "node",
+            node,
             "--input-type=module",
             "-e",
             """

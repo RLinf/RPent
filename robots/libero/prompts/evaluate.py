@@ -91,7 +91,9 @@ ACTION = """- Gripper: `gripper=+1` closes, `-1` opens, and `0` or `"hold"` pres
   `|Δxy| <= 0.30 m` (splitting longer carries into `2-3` mid waypoints at carry
   `z` so OSC IK does not flip; `step_clip <= 0.020`, `0.012-0.015` cans/bottles)
   and keep `move_to`/`move_pose` `max_steps <= 60-80` so stalls do not exhaust
-  the episode step horizon (`truncated=true`)."""
+  the episode step horizon (`truncated=true`). For `move_delta`, keep `max_steps`
+  low for fine adjustments. Allow more steps for larger moves or split them
+  into smaller increments."""
 
 WAM_GUIDANCE = """Use `wam_act` (`max_chunks <= 4`, omit `prompt` for native task or pass a short
 subtask) and inspect new state/images; `gripper=+1` closes/holds, `-1` opens."""

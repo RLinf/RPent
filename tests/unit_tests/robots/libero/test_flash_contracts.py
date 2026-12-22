@@ -245,6 +245,8 @@ def test_recorded_motion_recipe_replays_through_flash(tmp_path, motion_toolkit):
             json.dumps({"libero_terminated": True, "task_language": "open the gripper"})
         )
         generate_flash_plan(audit, recipe, tmp_path / "plan")
+        trace = (tmp_path / "plan" / "goal_task_t0_trace.md").read_text()
+        assert "Anchored waypoints: 0/0" in trace
     finally:
         recording.close()
 

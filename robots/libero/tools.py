@@ -801,6 +801,9 @@ class LiberoPrimitives:
                     increment = rotation_error * (rotation_step / angle)
                 action[3:6] = np.clip(increment / 0.5, -1.0, 1.0)
             else:
+                # With OSC's 0.5 rad/action scale, dividing by 0.10 gives
+                # 5x gain before saturation. At unit gain, large turns can
+                # exceed the planner's step budget.
                 action[3] = np.clip(
                     np.clip(pitch_error, -pitch_step, pitch_step) / 0.10, -1.0, 1.0
                 )
