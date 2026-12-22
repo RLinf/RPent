@@ -138,16 +138,21 @@ def test_shared_runtime_gets_memory_before_startup(
 def test_dashboard_session_forwards_base_url_to_server(
     tmp_path, monkeypatch, planner, base_url
 ):
-    captured: list[str | None] = []
+    captured: list[object] = []
+    original_init = DashboardServer.__init__
+
+    def init(self, *args, **kwargs):
+        captured.append(kwargs.get("base_url"))
+        original_init(self, *args, **kwargs)
 
     def start(server):
-        captured.append(server._llm_check_base_url)
         server._state.request_shutdown()
         return "http://127.0.0.1:12345"
 
     def fail_session(state, error):
         pytest.fail(f"Shared service startup failed: {error}")
 
+    monkeypatch.setattr(DashboardServer, "__init__", init)
     monkeypatch.setattr(DashboardServer, "start", start)
     monkeypatch.setattr(DashboardState, "fail_session", fail_session)
     spec = SimpleNamespace(

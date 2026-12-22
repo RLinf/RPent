@@ -73,10 +73,11 @@ def _parser() -> argparse.ArgumentParser:
             "API base URL, for the 'api' and 'codex' planners only. Overrides the "
             "endpoint environment variable for the selected planner or API protocol "
             "(ANTHROPIC_BASE_URL, GEMINI_BASE_URL, or OPENAI_BASE_URL for 'api'; "
-            "CODEX_BASE_URL for 'codex'). For 'codex', a non-empty --base-url "
-            "disables cached login authentication and requires CODEX_API_KEY. "
-            "Other planners do not accept --base-url; passing it with one of "
-            "them is an error rather than a silent no-op."
+            "CODEX_BASE_URL for 'codex'). For 'codex', a custom endpoint "
+            "(CODEX_BASE_URL or a non-empty --base-url) disables cached login "
+            "authentication and requires CODEX_API_KEY. Other planners do not "
+            "accept --base-url; passing it with one of them is an error rather "
+            "than a silent no-op."
         ),
     )
     parser.add_argument(
@@ -113,10 +114,16 @@ def _remediation(result: LlmCheckResult) -> str:
         else "Configure authentication in the backend configuration, then retry."
     )
     if result.planner == "codex" and result.status == STATUS_MISSING_API_KEY:
-        missing_credential_hint = (
-            "Set CODEX_API_KEY in this shell, then retry. Cached Codex login is "
-            "used only without a custom endpoint (CODEX_BASE_URL or --base-url)."
-        )
+        if result.base_url:
+            missing_credential_hint = (
+                "Set CODEX_API_KEY in this shell, then retry. Cached Codex login "
+                "is not used with a custom endpoint (CODEX_BASE_URL or --base-url)."
+            )
+        else:
+            missing_credential_hint = (
+                "Set CODEX_API_KEY in this shell, or log in with the Codex CLI, "
+                "then retry."
+            )
     hints = {
         STATUS_MISSING_CONFIG: (
             "Pass --model with a provider prefix, e.g. "

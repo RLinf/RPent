@@ -183,6 +183,23 @@ def test_remediation_without_metadata_uses_backend_configuration() -> None:
     assert "--base-url" not in hint
 
 
+def test_codex_missing_key_hint_mentions_login_without_custom_endpoint() -> None:
+    result = LlmCheckResult(
+        ok=False,
+        status=STATUS_MISSING_API_KEY,
+        planner="codex",
+        credential_env="CODEX_API_KEY",
+        credential_present=False,
+    )
+
+    hint = check_cli._remediation(result)
+
+    assert "Set CODEX_API_KEY" in hint
+    assert "Codex CLI" in hint
+    assert "Cached Codex login" not in hint
+    assert "--base-url" not in hint
+
+
 def test_codex_missing_key_hint_explains_endpoint_override_disables_login() -> None:
     result = LlmCheckResult(
         ok=False,
@@ -190,6 +207,7 @@ def test_codex_missing_key_hint_explains_endpoint_override_disables_login() -> N
         planner="codex",
         credential_env="CODEX_API_KEY",
         credential_present=False,
+        base_url="https://codex-gateway.example/v1",
     )
 
     hint = check_cli._remediation(result)

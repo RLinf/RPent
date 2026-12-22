@@ -967,6 +967,29 @@ def test_codex_base_url_ignores_cached_login_files(
     assert result.status == STATUS_MISSING_API_KEY
 
 
+def test_codex_env_base_url_requires_api_key_even_with_cached_login(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """CODEX_BASE_URL alone also replaces the cached login credential."""
+    monkeypatch.undo()  # drop the autouse _has_cli_login stub
+    auth = tmp_path / "auth.json"
+    auth.write_text("{}")
+    monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {"codex": (str(auth),)})
+    monkeypatch.setattr(check_mod, "_KEYCHAIN_SERVICES", {})
+    monkeypatch.delenv("CODEX_API_KEY", raising=False)
+    monkeypatch.setenv("CODEX_BASE_URL", "https://gateway.invalid")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+
+    def explode(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("no request may be sent without a key")
+
+    monkeypatch.setattr("rpent.planner.codex.build_probe_config", explode)
+    result = check_llm(LlmCheckRequest(planner="codex"))
+
+    assert result.status == STATUS_MISSING_API_KEY
+    assert result.base_url == "https://gateway.invalid"
+
+
 @pytest.mark.parametrize(
     ("planner", "key_env"),
     [("claude_code", "ANTHROPIC_API_KEY"), ("codex", "CODEX_API_KEY")],
