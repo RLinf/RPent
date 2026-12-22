@@ -25,7 +25,7 @@ Select a backend with ``--planner`` and follow its setup section:
      - Claude login, or ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``.
    * - :ref:`codex <planner-codex>`
      - Use Codex with an OpenAI Responses-compatible service.
-     - Codex login, or ``CODEX_API_KEY`` with ``CODEX_BASE_URL`` / ``--base-url``.
+     - Codex login for the default endpoint, or ``CODEX_API_KEY`` with a custom endpoint (``CODEX_BASE_URL`` / ``--base-url``).
    * - :ref:`gemini_cli <planner-gemini-cli>`
      - Use an existing Gemini CLI setup.
      - Configure in Gemini CLI.
@@ -157,8 +157,9 @@ The Codex planner reuses an existing login by default. For a custom service,
 first confirm that it supports the OpenAI Responses API. Setting
 ``CODEX_BASE_URL`` or a non-empty ``--base-url`` switches Codex to that
 endpoint, stops using cached Codex login, and requires ``CODEX_API_KEY``. When
-both are set, ``--base-url`` takes precedence. This planner does not read
-``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
+both are set, ``--base-url`` takes precedence. A custom endpoint has a trailing
+slash removed and ``/v1`` appended unless its path already ends in ``/v1``.
+This planner does not read ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
 
 The flag is not stored in configuration, so pass ``--base-url`` to both
 ``rpent-check-llm`` and ``rpent`` when you use it. ``rpent-check-llm`` reports

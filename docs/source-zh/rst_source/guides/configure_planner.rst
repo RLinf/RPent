@@ -20,7 +20,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
      - Claude 登录，或 ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``。
    * - :ref:`codex <planner-codex>`
      - 使用 Codex；支持 OpenAI Responses 兼容服务。
-     - Codex 登录，或使用 ``CODEX_API_KEY`` 搭配 ``CODEX_BASE_URL`` / ``--base-url``。
+     - 默认地址使用 Codex 登录；自定义地址使用 ``CODEX_API_KEY`` 搭配 ``CODEX_BASE_URL`` / ``--base-url``。
    * - :ref:`gemini_cli <planner-gemini-cli>`
      - 使用已配置好的 Gemini CLI。
      - 在 Gemini CLI 中配置。
@@ -129,7 +129,7 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
 Codex 规划器
 ------------------
 
-Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API。设置 ``CODEX_BASE_URL`` 或非空的 ``--base-url`` 后，Codex 改用该地址并停止使用已缓存的 Codex 登录，此时必须设置 ``CODEX_API_KEY``；两者同时设置时，以 ``--base-url`` 为准。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
+Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API。设置 ``CODEX_BASE_URL`` 或非空的 ``--base-url`` 后，Codex 改用该地址并停止使用已缓存的 Codex 登录，此时必须设置 ``CODEX_API_KEY``；两者同时设置时，以 ``--base-url`` 为准。自定义地址会先去掉末尾斜杠，若路径不以 ``/v1`` 结尾则补上 ``/v1``。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
 
 该参数不会写入配置文件，因此使用 ``--base-url`` 时需在 ``rpent-check-llm`` 和 ``rpent`` 两条命令中都传入。``rpent-check-llm`` 会在启动前报告缺少密钥；直接运行 ``rpent`` 时，该错误由 Codex SDK 抛出。
 

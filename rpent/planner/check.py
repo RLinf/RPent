@@ -865,10 +865,14 @@ def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
         # Nothing to authenticate with, so the probe can only time out. The
         # env var alone is not enough to conclude this: both backends accept
         # an interactive CLI login, which is why the login check is here too.
-        return _result(
-            STATUS_MISSING_API_KEY,
-            detail=f"{_CODEX_KEY_ENV} is not set and no CLI login was found.",
-        )
+        if base_url:
+            detail = (
+                f"{_CODEX_KEY_ENV} is not set. A custom endpoint requires "
+                f"{_CODEX_KEY_ENV} and does not use cached Codex login."
+            )
+        else:
+            detail = f"{_CODEX_KEY_ENV} is not set and no CLI login was found."
+        return _result(STATUS_MISSING_API_KEY, detail=detail)
     timeout_s = _sdk_probe_budget(request, cli_login_only=not key_present)
     started = time.monotonic()
     try:

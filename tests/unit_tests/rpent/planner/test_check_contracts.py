@@ -940,6 +940,7 @@ def test_codex_explicit_base_url_disables_provider_login_skip_and_blank_preserve
         LlmCheckRequest(planner="codex", base_url="https://other.invalid")
     )
     assert explicit.status == STATUS_MISSING_API_KEY
+    assert "custom endpoint" in explicit.detail
     assert seen == []
 
     blank = check_llm(LlmCheckRequest(planner="codex", base_url="   "))
