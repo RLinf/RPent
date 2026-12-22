@@ -931,6 +931,7 @@ class EnvState:
         made inside (or right after) a :meth:`record_step` block attach to that
         step without an explicit index. Pass an ``int`` to target a specific
         step, or ``None`` for a session-level artifact such as an episode video.
+        PNG artifacts accept pixel arrays or pre-encoded PNG ``bytes``.
         """
         with self._artifact_lock:
             step = self._resolve_read_step(step)
@@ -942,7 +943,11 @@ class EnvState:
                 self._record_for(step) if step is not None else None
             )
             try:
-                if suffix in _IMAGE_SUFFIXES:
+                if suffix == ".png" and isinstance(value, bytes):
+                    if not value.startswith(b"\x89PNG\r\n\x1a\n"):
+                        raise ValueError(f"Expected PNG signature for {name}")
+                    temporary.write_bytes(value)
+                elif suffix in _IMAGE_SUFFIXES:
                     array = np.asarray(value)
                     if array.dtype != np.uint8:
                         array = array.astype(np.uint8)

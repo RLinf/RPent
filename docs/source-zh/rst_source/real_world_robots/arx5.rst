@@ -55,13 +55,16 @@ ARX5 双臂
 将实测标定值填入 ``station.yaml``。平移量用米，桌面坐标系的 +Z 应指向上方。
 
 * **双臂**：``endpoint`` 填各自的本地服务地址。``table_from_base`` 填该臂从基座坐标系到桌面坐标系的 4×4 刚体变换矩阵。按关节角复位时，在各自的 ``home_joints_rad`` 中填入实测的六个关节角（弧度）。按桌面位姿复位时可留空。
-* **相机**：逐台核对安装位置和序列号，给 ``serial`` 的值加上引号。``size`` 要选彩色和深度流都支持的分辨率。模板中头部为 1280×720，两腕为 640×480。
+* **相机**：在 ``station.yaml`` 中取消顶层字段 ``camera_endpoint`` 的注释。逐台核对安装位置和序列号，给 ``serial`` 的值加上引号。``size`` 要选彩色和深度流都支持的分辨率。模板中头部为 1280×720，两腕为 640×480。
 * **夹爪**：``j6_to_tcp_m`` 填从 J6 到夹爪中心的实测向量，用 J6 坐标表示。模板值沿局部 +X 方向 0.12 m。
 * **定位**：在 ``station.yaml`` 顶层设置 ``molmo_endpoint``，填写规划器访问 Molmo 的地址（例如 ``http://<inference-server>:28320``；若使用下文可选的 SSH 转发则填 ``http://127.0.0.1:33683``）。
 
 .. code-block:: yaml
 
+   camera_endpoint: http://127.0.0.1:55284
    molmo_endpoint: http://<inference-server>:28320
+
+相机服务和规划器共用同一份 ``station.yaml``。若相机驱动没有带时间戳的帧缓存，将 ``live_observation.enabled`` 设为 ``false``，观察器将改用完整快照。
 
 .. _arx5-camera-calibration:
 
@@ -99,16 +102,14 @@ ARX5 双臂
 
 .. _arx5-arm-services:
 
-启动机械臂服务
---------------
+启动双臂和相机服务
+------------------
 
 .. warning::
 
-   启动服务会初始化机械臂，并允许运动和复位。启动前清空双臂工作区，安排现场操作员守在急停装置旁。
+   启动机械臂服务会初始化电机，并允许运动和复位。启动前清空双臂工作区，安排现场操作员守在急停装置旁。
 
-在机器人主机上用两个终端分别启动左臂和右臂。每只臂只启动一个服务，两个服务使用相同的锁目录。保持服务运行，后续复位和演示都使用这两个服务。
-
-先在两个终端中分别运行以下命令。
+在机器人主机上打开三个终端，分别运行左臂、右臂和相机服务。两臂服务使用同一个锁目录。先在每个终端运行以下命令。
 
 .. code-block:: bash
 
@@ -123,13 +124,18 @@ ARX5 双臂
    python -m robots.arx5.env_server --arm left --can-port can1 \
      --port 55283 --lock-dir "$HOME" --enable-motion --enable-joint-home
 
-再在第二个终端启动右臂服务。该服务还负责采集三路 RGB-D 图像和双臂反馈。
+在第二个终端启动右臂服务。
 
 .. code-block:: bash
 
    python -m robots.arx5.env_server --arm right --can-port can3 \
-     --port 59295 --lock-dir "$HOME" --station-config station.yaml \
-     --enable-motion --enable-joint-home
+     --port 59295 --lock-dir "$HOME" --enable-motion --enable-joint-home
+
+在第三个终端启动独立相机服务。它采集头部和双腕的三路 RGB-D 图像，并从左右臂服务读取各自的位姿。只有相机服务使用 ``--station-config``。
+
+.. code-block:: bash
+
+   python -m robots.arx5.camera_server --station-config station.yaml
 
 .. _arx5-reset:
 
@@ -138,7 +144,7 @@ ARX5 双臂
 
 在机器人主机上直接调用控制器，无需规划器。示例中，每侧 J6 的目标位置在各自基座原点前方 5 cm，横向偏移为 0，距桌面 35 cm。夹爪向下倾斜 45°。
 
-确认两臂服务均已就绪。首次复位前，在机器人主机的第三个终端进入 ``~/RPent``，激活 ``.venv-arx5`` 并按上文设置 ``PYTHONPATH``。先预检双臂，预检不会张爪或移动机械臂。
+确认两臂服务均已就绪。首次复位前，在机器人主机另开一个终端，进入 ``~/RPent``，激活 ``.venv-arx5`` 并按上文设置 ``PYTHONPATH``。先预检双臂，预检不会张爪或移动机械臂。
 
 ``--tabletop`` 依次指定前伸量、横向偏移、J6 离桌高度（前三项单位为米）和夹爪下倾角（度）。每只臂以自身基座原点在桌面上的投影为起点，以基座 +X 在桌面上的投影为前方。两臂分别使用各自的 ``table_from_base`` 求解关节角。
 
@@ -169,9 +175,9 @@ ARX5 双臂
 端云部署
 --------
 
-本例将\ **机器人主机**\ （运行 RPent 规划器、双臂控制服务和三路相机采集）连接到\ **推理服务器**\ （运行 Qwen 规划与 Molmo 定位）。
+本例将\ **机器人主机**\ （运行 RPent 规划器、双臂控制服务和独立相机服务）连接到\ **推理服务器**\ （运行 Qwen 规划与 Molmo 定位）。
 
-保持两臂服务运行。另开一个交互终端作为规划器终端，远程登录可用 ``ssh -t``。在此终端激活环境，后续的服务检查、定位和抓取都在这里运行。
+保持双臂和相机服务运行。另开一个交互终端作为规划器终端，远程登录可用 ``ssh -t``。在此终端激活环境，后续的服务检查、定位和抓取都在这里运行。
 
 .. code-block:: bash
 
@@ -180,7 +186,7 @@ ARX5 双臂
 
 .. dropdown:: 可选：从独立的规划器主机连接工作站
 
-   如果规划器单独部署在另一台 Linux x86_64 主机上，请按上文安装相同版本的 RPent 和 PyRUA 沙箱。机械臂服务只监听机器人主机的回环地址。在规划器主机的 RPent 目录下，替换 SSH 用户名和主机名，复制标定文件并转发两个端口。
+   如果规划器单独部署在另一台 Linux x86_64 主机上，请按上文安装相同版本的 RPent 和 PyRUA 沙箱。三个服务都只监听机器人主机的回环地址。在规划器主机的 RPent 目录下，替换 ``<user>`` 和 ``<robot-host>``，复制工作站配置，再按 ``station.yaml`` 中的端口号转发三个服务。
 
    .. code-block:: bash
 
@@ -188,7 +194,8 @@ ARX5 双臂
       scp "$ROBOT_HOST:RPent/station.yaml" station.yaml
       ssh -N -o ExitOnForwardFailure=yes \
         -L 127.0.0.1:55283:127.0.0.1:55283 \
-        -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
+        -L 127.0.0.1:59295:127.0.0.1:59295 \
+        -L 127.0.0.1:55284:127.0.0.1:55284 "$ROBOT_HOST"
 
    保持 SSH 转发运行。在规划器主机另开一个终端，进入 ``~/RPent`` 并激活 ``.venv-arx5``，再继续下文的检查。使用这种部署时，下文的推理服务检查、可选 SSH 转发和规划命令都在这台独立主机上运行。
 
@@ -274,7 +281,7 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 
 .. warning::
 
-   本任务只要求右臂运动，但双臂都能接收运动指令。确认两爪为空，清空双臂运动路径，并安排现场操作员守在急停装置旁。
+   两臂控制器仍处于启用状态。确认两爪为空，清空双臂运动路径，并安排现场操作员守在急停装置旁。
 
 在刚才检查推理服务的同一终端设置任务提示词。可以根据实际场景替换目标描述。
 
@@ -284,12 +291,14 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
    brown teddy bear, grasp it with the right arm, then lift it vertically by \
    5 cm. Stop and hold it in place once the lift is complete."
 
+``--arx-only-arm right`` 只允许任务操作右臂和右爪，规划器仍能看到三路画面。``--stateless-tool-choice auto`` 允许 Qwen 在无法确定目标时直接用文字说明。此选项不强制定位，抓取前仍需核对目标位置。
+
 下方命令使用 ``--no-async-observer`` 以同步模式执行抓取。每次运行请使用新的输出目录。ARX5 不支持 ``--tui`` 或 ``--dashboard``。
 
 .. code-block:: bash
 
-   rpent --robot arx5 --arx-config station.yaml \
-     --planner stateless --stateless-backend api --stateless-tool-choice python \
+   rpent --robot arx5 --arx-config station.yaml --arx-only-arm right \
+     --planner stateless --stateless-backend api --stateless-tool-choice auto \
      --no-async-observer \
      --planner-url "$QWEN_URL" --planner-model "$QWEN_MODEL_ID" \
      --planner-api-key "$RUAINFER_API_KEY" \
@@ -299,14 +308,32 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 
    在桌面坐标系下，``move_pose`` 指定夹爪中心的位置，``move_delta`` 指定位移，``move_path`` 指定一系列夹爪中心路点，单位都是米。需要旋转时，``move_pose`` 可传入单位四元数 ``quaternion_xyzw``，``move_delta`` 可传入桌面坐标系下的旋转向量 ``rotation_vector_world``，单位为弧度。两者省略姿态参数时均保持实测腕姿。``move_path`` 全程保持腕姿。默认最小平移量为 2 mm。
 
+.. _arx5-results:
+
 查看结果
 --------
 
 规划器调用 ``finish`` 表示规划结束。抓取是否成功，还需结合现场情况和 ``runs/arx5-pick/`` 中的记录判断。
 
-#. 在 ``code_policy/calls.jsonl`` 中确认抬升动作的 ``result.tool_result.goal_reached`` 为 ``true``。对比抬升前后右臂的 ``tcp_xyz``，桌面坐标系下的 Z 应增加约 0.05 m。
+#. 在 ``code_policy/calls.jsonl`` 中确认抬升动作的 ``result.tool_result.goal_reached`` 为 ``true``。对比抬升前后的 ``result.state.arms.right.tcp_xyz``，桌面坐标系下的 Z 应增加约 0.05 m。
 #. 核对 ``result.state.observation_id`` 与下一轮 ``stateless/turn_*.json`` 中三路图像的观测编号。按 ``result.step`` 查看 ``head.png/`` 和 ``right_wrist.png/`` 中的对应画面，确认小熊随夹爪离开桌面并保持在两指之间。
 #. 如果缺少回执或图像，先检查 ``run.log`` 和双臂实际位置，再决定是否继续。
+
+.. _arx5-shortfall:
+
+机械臂未到位时如何排查
+~~~~~~~~~~~~~~~~~~~~~~
+
+如果机械臂中途停下或 ``goal_reached`` 为 ``false``，请查看 ``code_policy/calls.jsonl`` 中的 ``result.tool_result.status``。
+
+* ``stationary_partial`` 表示机械臂在途中停稳，控制器已确认能保持当前位置。路径上可能有障碍物。机械臂回撤前，系统会阻止它沿原方向继续移动或闭爪。
+* ``completed_ik_half_step`` 表示逆运动学求解器未能求出直达目标的轨迹，机械臂只走了一半。
+
+这两种情况下，系统会阻止本轮后续的工具调用。下一轮，规划器会根据新图像和实测位姿自动重新规划。
+
+``completed_with_pose_error`` 表示控制器已就绪，但 ``goal_reached`` 仍为 ``false``。到位超时后，若最新反馈确认机械臂已停稳，夹爪中心和 J6 的位置误差均不超过 15 mm，姿态误差不超过 18°，控制器可以恢复就绪。判定到位要求两处位置误差均不超过 5 mm，姿态误差不超过 3°。
+
+抓取前，核对 ``result.state.arms.right.tcp_xyz``，并查看 ``result.tool_result`` 下的 ``tcp_error_mm``、``j6_error_mm`` 和 ``orientation_error_deg``。
 
 可选的异步观察器
 ----------------
@@ -331,3 +358,12 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 夹取任务中的 ``stationary_contact`` 表示夹爪在完全闭合前停止收拢，仍需从相机画面确认物体是否夹稳。
 
 取下小熊、清空两臂回程路径后，在机器人主机上执行\ :ref:`双臂复位 <arx5-reset>`。
+
+控制器选项
+----------
+
+启动各臂服务时，可按需配置提前复核和轨迹跟踪。
+
+* 默认开启提前复核。执行笛卡尔运动时，如果机械臂连续停稳 0.6 秒，且这段时间内 J6 位置误差不超过 5 mm、姿态误差不超过 6°，控制器可在 4 秒超时前开始复核。``--no-early-recheck`` 会关闭提前复核和中途停稳后的保持功能。
+* 启用 ``--tracking-config station.yaml`` 后，可在 ``code_policy/calls.jsonl`` 的 ``result.tool_result.tracking`` 中查看轨迹跟踪误差摘要。调用对应机械臂服务的 ``env.get_last_tracking_trace`` 可获取最近一次记录的笛卡尔轨迹采样数据。
+* 启动机械臂服务时，同时指定 ``--tracking-config station.yaml`` 和 ``--adaptive-lift`` 可启用自适应抬升。夹爪张开且 ``move_delta`` 沿桌面 +Z 方向竖直上移 2–15 cm 时，控制器可在跟踪滞后时减速。请仅在空爪且路径畅通时测试。

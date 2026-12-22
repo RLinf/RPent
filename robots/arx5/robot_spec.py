@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from robots.arx5.prompt_bundle import code_system_prompt
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.robots.runtime import try_wait_server
@@ -38,7 +39,9 @@ def get_robot_spec() -> RobotSpec:
     """Return the ARX5 integration descriptor."""
     return RobotSpec(
         name="arx5",
-        prompts=PromptBundle(system=_system_prompt, user=_user_prompt),
+        prompts=PromptBundle(
+            system=_system_prompt, user=_user_prompt, code_system=code_system_prompt
+        ),
         add_cli_args=_add_cli_args,
         parse_config=_parse_config,
         init_runtime=_init_runtime,
@@ -67,6 +70,7 @@ def get_toolkit(
         molmo=MolmoClient(station.molmo_endpoint),
         config=station,
         task_language=runtime_kwargs.get("task_language", ""),
+        only_arm=runtime_kwargs.get("only_arm"),
         dashboard_events=dashboard_events,
         output_dir=config.output_dir,
     )
@@ -82,6 +86,11 @@ def _user_prompt(_variables: object = None) -> str:
 
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     parser.set_defaults(memory_profile="local")
+    parser.add_argument(
+        "--arx-only-arm",
+        choices=("left", "right"),
+        help="Restrict task commands to one arm.",
+    )
     parser.add_argument(
         "--arx-config",
         type=Path,
@@ -102,7 +111,10 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         output_dir=Path(args.output_dir)
         if args.output_dir
         else get_repo_root() / "logs" / tag,
-        prompt_vars={"task_language": args.task_language or ""},
+        prompt_vars={
+            "task_language": args.task_language or "",
+            "arx_only_arm": args.arx_only_arm,
+        },
         task_desc={"env": "arx5"},
         use_memory=False,
     )
@@ -120,6 +132,11 @@ def _init_runtime(
     if components is not None and "env" not in components:
         return [], {}
     station = ArxConfig.load(args.arx_config)
+    if station.camera_endpoint:
+        from rpent.utils.rpc import make_rpc_client
+
+        with closing(make_rpc_client(station.camera_endpoint)) as camera:
+            try_wait_server({}, dashboard_events, "cameras", camera, None, 5)
     for side, arm in station.arms.items():
         with closing(Arx5EnvClient(side, arm)) as client:
             try_wait_server(
@@ -131,4 +148,8 @@ def _init_runtime(
                 5,
                 post_fn=client.observe,
             )
-    return [], {"station": station, "task_language": args.task_language or ""}
+    return [], {
+        "station": station,
+        "task_language": args.task_language or "",
+        "only_arm": args.arx_only_arm,
+    }

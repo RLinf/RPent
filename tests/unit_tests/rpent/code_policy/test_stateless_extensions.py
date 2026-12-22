@@ -209,6 +209,40 @@ def test_worker_robot_and_data_proxies_in_process():
     assert channel.include_outputs[-1] is True
 
 
+def test_replan_preserves_receipt_and_blocks_calls_until_next_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    robot = _StatelessDemoToolkit(tmp_path / "robot")
+    policy = CodePolicyTools(robot, output_dir=tmp_path)
+
+    def observation(*, command, result, elapsed_s):
+        return ToolResult(data={"replan_required": True}, images=[b"last-frame"])
+
+    monkeypatch.setattr(robot, "get_env_state", observation)
+    try:
+        receipt = policy._dispatch("move_step", {"delta": 0.1})
+        assert receipt["replan_required"] is True
+        for name, args in (("move_step", {"delta": 0.2}), ("data_state", {})):
+            with pytest.raises(RuntimeError, match="Replan"):
+                policy._dispatch(name, args)
+            assert policy._last_result is receipt
+            assert policy._images == [b"last-frame"]
+            assert policy._calls == 1
+        assert robot.step_count == 1
+
+        # Exercise the cell boundary without starting a sandbox worker.
+        monkeypatch.setattr(
+            policy._session, "execute", lambda code, timeout_s: {"cell": 2}
+        )
+        policy.python("pass")
+        assert policy._dispatch("data_state", {})["step"] == 1
+        policy._dispatch("move_step", {"delta": 0.2})
+        assert robot.step_count == 2
+    finally:
+        policy.close()
+
+
 def test_code_policy_exclude_tools_data_budget_and_finish_any_tool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from math import ceil, radians
-from threading import Event
+from threading import Event, Lock
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import uuid4
@@ -28,6 +28,13 @@ from scipy.interpolate import PchipInterpolator
 from scipy.spatial.transform import Rotation, Slerp
 
 from robots.arx5.hardware import read_state
+from robots.arx5.thresholds import (
+    BASELINE,
+    CARTESIAN,
+    CARTESIAN_FINAL,
+    GRIPPER_STABLE_RAD,
+)
+from robots.arx5.tracking import PathTracking, TrackingConfig
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -50,11 +57,11 @@ Matrix = Annotated[
 DEFAULT_MAX_ROTATION_RAD = 0.15
 MAX_ROTATION_RAD = radians(20.0)
 _PATH_SAMPLE_STEP_RAD = 0.02
-_POSE_TOLERANCE_M = 0.0015
-_TCP_COMPLETION_TOLERANCE_M = 0.003
-_ROTATION_TOLERANCE_RAD = 0.025
-_GRIPPER_TOLERANCE_RAD = 0.1
-_SETTLED_SPEED_RAD_S = 0.08
+_POSE_TOLERANCE_M = BASELINE.model_feedback_m
+_TCP_COMPLETION_TOLERANCE_M = BASELINE.cartesian_m
+_ROTATION_TOLERANCE_RAD = BASELINE.rotation_rad
+_GRIPPER_TOLERANCE_RAD = BASELINE.gripper_endpoint_rad
+_SETTLED_SPEED_RAD_S = BASELINE.stationary_rad_s
 _SETTLE_WINDOW_S = 0.6
 _TCP_SETTLE_WINDOW_S = 0.1
 _PATH_COMMAND_INTERVAL_S = 0.05
@@ -67,11 +74,10 @@ _PATH_JOINT_SPEED_RAD_S = 0.23
 _PATH_MAX_DURATION_S = 25.0
 _INTERPOLATED_POSE_MAX_WAYPOINTS = 50
 _INTERPOLATED_POSE_MAX_KNOT_STEP_M = 0.02
-_PATH_TRACKING_LIMIT_RAD = 0.12
 _FEEDBACK_INTERVAL_S = 0.05
 _MAX_SAMPLE_GAP_S = 0.2
 _SETTLE_TIMEOUT_S = 4.0
-HOME_TOLERANCE_RAD = 0.015
+HOME_TOLERANCE_RAD = BASELINE.home_rad
 _HOME_ENCODER_MARGIN_RAD = 0.005
 _HOME_NOMINAL_SPEED_RAD_S = 0.12
 HOME_MAX_SPEED_SCALE = 1.25
@@ -110,16 +116,17 @@ def _pose_matches(
     rotation: Rotation,
     *,
     position_tolerance_m: float = _POSE_TOLERANCE_M,
+    rotation_tolerance_rad: float = _ROTATION_TOLERANCE_RAD,
 ) -> bool:
     measured_rotation = Rotation.from_quat(state["tcp_quaternion_xyzw"])
     return (
         np.linalg.norm(np.asarray(state["tcp_xyz_m"]) - xyz) <= position_tolerance_m
-        and (rotation * measured_rotation.inv()).magnitude() <= _ROTATION_TOLERANCE_RAD
+        and (rotation * measured_rotation.inv()).magnitude() <= rotation_tolerance_rad
     )
 
 
 def _stationary(state: dict[str, Any]) -> bool:
-    return max(map(abs, state["joint_velocities_rad_s"])) <= _SETTLED_SPEED_RAD_S
+    return np.max(np.abs(state["joint_velocities_rad_s"])) <= _SETTLED_SPEED_RAD_S
 
 
 def validate_home_speed_scale(speed_scale: float) -> None:
@@ -135,6 +142,7 @@ def plan_joint_home(
     home,
     *,
     speed_scale=1.0,
+    home_tolerance_rad=HOME_TOLERANCE_RAD,
     table_from_base=None,
     tool_offset=None,
 ):
@@ -186,7 +194,7 @@ def plan_joint_home(
         "home_joints_rad": home.tolist(),
         "max_joint_travel_rad": travel,
         "duration_s": duration,
-        "already_home": travel <= HOME_TOLERANCE_RAD,
+        "already_home": travel <= home_tolerance_rad,
         "tcp_path_m": tcp[np.linspace(0, count - 1, 11, dtype=int)].tolist(),
     }
 
@@ -203,6 +211,8 @@ class Arx5Motion:
         arm: ARX5Arm,
         kinematics: Kinematics,
         *,
+        early_recheck: bool = True,
+        tracking: TrackingConfig | None = None,
         min_step_m: float = 0.0,
         max_rotation_rad: float = DEFAULT_MAX_ROTATION_RAD,
     ) -> None:
@@ -217,9 +227,60 @@ class Arx5Motion:
         self._token = uuid4().hex
         self._blocked: str | None = None
         self.cancel_event = Event()
+        self._tracking = tracking
+        self._last_trace: dict = {}
+        self._early_recheck = early_recheck
+        self._progress_lock = Lock()
+        self._progress = {"phase": "idle", "motion_id": None}
+        self._state = None
 
-    def limits(self) -> dict[str, float]:
+    def publish_feedback(self, state: dict) -> None:
+        """Keep SDK feedback separate from newer joint-only stream samples."""
+        with self._progress_lock:
+            self._state = state
+
+    def cached_state(self) -> dict:
+        """Expose timestamped telemetry without publishing a command token."""
+        with self._progress_lock:
+            return {"state": self._state, **self._progress}
+
+    def progress(self) -> dict:
+        """Return a coherent copy of the current command progress."""
+        with self._progress_lock:
+            return dict(self._progress)
+
+    def _publish(self, **fields) -> None:
+        with self._progress_lock:
+            self._progress.update(fields, updated_at_s=monotonic())
+
+    def begin_motion(self) -> str:
+        """Assign a correlation ID independent of the one-use control token."""
+        motion_id = uuid4().hex
+        with self._progress_lock:
+            self._progress = {
+                "phase": "preparing",
+                "motion_id": motion_id,
+                "updated_at_s": monotonic(),
+            }
+        return motion_id
+
+    def last_tracking_trace(self) -> dict:
+        """Return only the last finished Cartesian stream, with its motion ID."""
+        with self._progress_lock:
+            return self._last_trace.copy()
+
+    def end_motion(self, status: str) -> None:
+        """Finish telemetry even for rejected and interrupted commands."""
+        self._publish(phase=status, remaining_s=0.0)
+
+    def limits(self) -> dict[str, float | bool]:
         return {
+            "arrival_rotation_rad": CARTESIAN.rotation_rad,
+            "final_tcp_m": CARTESIAN_FINAL.final_tcp_m,
+            "final_j6_m": CARTESIAN_FINAL.final_j6_m,
+            "final_angle_deg": CARTESIAN_FINAL.final_angle_deg,
+            "early_recheck": self._early_recheck,
+            "partial_recheck": self._early_recheck,
             "min_step_m": self._min_step_m,
             "max_rotation_rad": self._max_rotation_rad,
             "joint_home_max_speed_scale": HOME_MAX_SPEED_SCALE,
@@ -238,8 +299,10 @@ class Arx5Motion:
             "token": None if self._blocked else self._token,
         }
 
-    def acknowledge_unsettled(self) -> dict[str, Any]:
+    def acknowledge_unsettled(self, *, motion_id: str | None = None) -> dict[str, Any]:
         """Rearm a timed-out move only after observing the arm at rest."""
+        if motion_id is not None and motion_id != self.progress()["motion_id"]:
+            raise RuntimeError("The unsettled command has changed")
         if self._blocked != "not_reached":
             raise RuntimeError("Only a known unsettled command can be acknowledged")
         before = read_state(self._arm)
@@ -258,6 +321,7 @@ class Arx5Motion:
             self._kinematics,
             before["joint_positions_rad"],
             home,
+            home_tolerance_rad=BASELINE.home_rad,
             speed_scale=speed_scale,
             table_from_base=table_from_base,
             tool_offset=tool_offset,
@@ -291,7 +355,7 @@ class Arx5Motion:
     ) -> dict[str, Any]:
         before = self._before_command(token)
         start = np.asarray(before["joint_positions_rad"])
-        if np.max(np.abs(start - expected_start)) > 0.010:
+        if np.max(np.abs(start - expected_start)) > BASELINE.home_start_rad:
             return self._report("start_changed_since_preview", False, before)
         plan = self._home_plan(before, home, speed_scale, table_from_base, tool_offset)
         if plan["already_home"]:
@@ -302,13 +366,15 @@ class Arx5Motion:
             lambda: self._arm.command_joint_position(target, duration),
             lambda state: (
                 np.max(np.abs(np.asarray(state["joint_positions_rad"]) - target))
-                <= HOME_TOLERANCE_RAD
+                <= BASELINE.home_rad
             ),
             duration_s=duration,
         )
 
     @validate_call(config=ConfigDict(strict=True))
-    def move_delta(self, *, token: str, dxyz: Position) -> dict[str, Any]:
+    def move_delta(
+        self, *, token: str, dxyz: Position, partial_recheck: bool = False
+    ) -> dict[str, Any]:
         """Translate the measured TCP while preserving its orientation."""
         delta = np.asarray(dxyz)
         before = self._before_command(token)
@@ -316,7 +382,10 @@ class Arx5Motion:
             return self._report("below_minimum_translation", False, before)
         target = np.asarray(before["tcp_xyz_m"]) + delta
         return self._execute_cartesian_path(
-            before, self._plan_interpolated_pose(before, target, None)
+            before,
+            self._plan_interpolated_pose(before, target, None),
+            delta=delta,
+            partial_recheck=partial_recheck,
         )
 
     @validate_call(config=ConfigDict(strict=True))
@@ -352,12 +421,15 @@ class Arx5Motion:
         xyz: Position,
         quaternion_xyzw: Quaternion | None = None,
         tool_offset: Position | None = None,
+        partial_recheck: bool = False,
     ) -> dict[str, Any]:
         """Stream a checked pose or try the tool-center midpoint after IK rejection."""
         before = self._before_command(token)
         plan = self._plan_interpolated_pose(before, xyz, quaternion_xyzw)
         if plan["status"] != "ik_rejected" or tool_offset is None:
-            return self._execute_cartesian_path(before, plan)
+            return self._execute_cartesian_path(
+                before, plan, partial_recheck=partial_recheck
+            )
 
         offset = np.asarray(tool_offset)
         start = Rotation.from_quat(before["tcp_quaternion_xyzw"])
@@ -518,7 +590,9 @@ class Arx5Motion:
             "rotation": rotations[-1],
         }
 
-    def _execute_cartesian_path(self, before, plan):
+    def _execute_cartesian_path(
+        self, before, plan, *, delta=None, partial_recheck=False
+    ):
         if plan["status"] != "prepared":
             detail = plan.get("error")
             if "failed_segment" in plan:
@@ -533,23 +607,46 @@ class Arx5Motion:
                     - before["joint_positions_rad"]
                 )
             )
-            > 0.004
+            > BASELINE.path_start_rad
         ):
             return self._report("start_changed_after_path_check", False, fresh)
         duration = plan["duration_s"]
-        return self._execute(
-            lambda: self._stream_path(plan),
+        tracking = None
+        if self._tracking is not None:
+            adaptive = all(
+                self._tracking.eligible(
+                    delta, state["gripper_position_rad"] - self._arm.gripper_open
+                )
+                for state in (before, fresh)
+            )
+            tracking = PathTracking(self._tracking, self._kinematics, adaptive)
+        result = self._execute(
+            lambda: self._stream_path(plan, tracking),
             lambda state: _pose_matches(
                 state,
                 plan["xyz"],
                 plan["rotation"],
-                position_tolerance_m=_TCP_COMPLETION_TOLERANCE_M,
+                position_tolerance_m=BASELINE.cartesian_m,
+                rotation_tolerance_rad=CARTESIAN.rotation_rad,
             ),
             duration_s=duration,
             settle_window_s=_TCP_SETTLE_WINDOW_S,
+            goal=(plan["xyz"], plan["rotation"]),
+            partial_recheck=partial_recheck and self._early_recheck,
         )
 
-    def _stream_path(self, plan) -> None:
+        if tracking is not None and tracking.samples:
+            result["tracking"] = tracking.summary()
+            with self._progress_lock:
+                self._last_trace = {
+                    "motion_id": self._progress["motion_id"],
+                    "status": result["status"],
+                    "tracking": result["tracking"],
+                    "samples": tracking.samples,
+                }
+        return result
+
+    def _stream_path(self, plan, tracking: PathTracking | None = None) -> float | None:
         curve, speed_scale = plan["curve"], plan["speed_scale"]
         duration, cruise_time, ramp = (
             plan["duration_s"],
@@ -559,27 +656,59 @@ class Arx5Motion:
         started = monotonic()
         count = ceil(duration / _PATH_STREAM_INTERVAL_S)
         interval = duration / count
-        for index in range(count):
-            elapsed = index * interval
-            delay = started + elapsed - monotonic()
+        adaptive = tracking is not None and tracking.adaptive
+        # Each tick advances at least half an interval, even at maximum slowdown.
+        for index in range(2 * count if adaptive else count):
+            scheduled = index * interval
+            elapsed = scheduled - (tracking.delay_s if adaptive else 0.0)
+            delay = started + scheduled - monotonic()
             if delay > 0:
                 sleep(delay)
             self._check_cancel()
             joints = self._arm.read_joint_positions()
+            sampled = monotonic()
+            if np.shape(joints) != (6,) or not np.isfinite(joints).all():
+                raise RuntimeError("Invalid ARX5 joint feedback")
+            remaining = duration - elapsed
             expected = curve(_path_phase(elapsed, cruise_time, ramp) / speed_scale)
-            if (
-                monotonic() - started - elapsed > 2 * _PATH_COMMAND_INTERVAL_S
-                or np.max(np.abs(joints - expected)) > _PATH_TRACKING_LIMIT_RAD
-            ):
-                self._arm.command_joint_position(joints, _PATH_COMMAND_INTERVAL_S)
-                raise RuntimeError(
-                    "ARX5 path timing or joint tracking exceeded its bound"
+            # Delay may be fractional. Do not issue a sub-tick final command.
+            last = remaining <= interval + 1e-9 or (
+                adaptive and tracking.delay_s > 0 and remaining < 2 * interval
+            )
+            try:
+                sample = (
+                    tracking.sample(sampled - started, elapsed, expected, joints)
+                    if tracking is not None
+                    else None
                 )
+                self._publish(
+                    phase="near_target" if remaining <= 0.25 else "streaming",
+                    progress=elapsed / duration,
+                    remaining_s=remaining,
+                    joint_positions_rad=joints.tolist(),
+                    joint_sample_at_s=sampled,
+                    **({"tracking_sample": sample} if sample is not None else {}),
+                )
+                if (
+                    monotonic() - started - scheduled > BASELINE.lateness_s
+                    or np.max(np.abs(joints - expected)) > BASELINE.tracking_rad
+                ):
+                    raise RuntimeError(
+                        "ARX5 path timing or joint tracking exceeded its bound"
+                    )
+                if adaptive:
+                    tracking.pace(0.0 if last else interval, remaining)
+            except Exception:
+                self._arm.command_joint_position(joints, _PATH_COMMAND_INTERVAL_S)
+                raise
             # Stream a short look-ahead target before the preceding segment settles.
             horizon = min(_PATH_LOOKAHEAD_S, duration - elapsed)
             phase = _path_phase(elapsed + horizon, cruise_time, ramp)
             self._check_cancel()
             self._arm.command_joint_position(curve(phase / speed_scale), horizon)
+            if last:
+                return monotonic() + horizon if adaptive else None
+        raise RuntimeError("ARX5 path exceeded its tick budget")
 
     @validate_call(config=ConfigDict(strict=True))
     def set_gripper(
@@ -591,14 +720,37 @@ class Arx5Motion:
         xyz = np.asarray(before["tcp_xyz_m"])
         rotation = Rotation.from_quat(before["tcp_quaternion_xyzw"])
 
-        def reached(state: dict[str, Any]) -> bool:
-            return abs(
-                state["gripper_position_rad"] - target
-            ) <= _GRIPPER_TOLERANCE_RAD and _pose_matches(state, xyz, rotation)
+        contact_anchor: float | None = None
 
-        return self._execute(
+        def reached(state: dict[str, Any]) -> bool:
+            nonlocal contact_anchor
+            opening = state["gripper_position_rad"]
+            if not _pose_matches(state, xyz, rotation):
+                contact_anchor = None
+                return False
+            if mode == "close" and BASELINE.contact_candidate(
+                opening, before["gripper_position_rad"], self._arm.gripper_open, target
+            ):
+                # A fixed anchor catches slow drift across the settle window.
+                if (
+                    contact_anchor is None
+                    or abs(opening - contact_anchor) > GRIPPER_STABLE_RAD
+                ):
+                    contact_anchor = opening
+                    return False
+                return True
+            if contact_anchor is not None:
+                # Start a fresh dwell when contact gives way to full closure.
+                contact_anchor = None
+                return False
+            return abs(opening - target) <= BASELINE.gripper_endpoint_rad
+
+        result = self._execute(
             lambda: self._arm.command_gripper(np.array([target])), reached, gripper=True
         )
+        if result["ok"] and contact_anchor is not None:
+            result["status"] = "stationary_contact"
+        return result
 
     def _before_command(self, token: str) -> dict[str, Any]:
         if self._blocked:
@@ -608,6 +760,7 @@ class Arx5Motion:
                 "Stale ARX5 command token; observe before issuing a new command"
             )
         before = read_state(self._arm)
+        self.publish_feedback(before)
         if not _stationary(before):
             raise RuntimeError("ARX5 is moving; wait for stationary feedback")
         return before
@@ -645,7 +798,7 @@ class Arx5Motion:
         start_pose = self._kinematics.fk_xyzrpy(joints)
         if (
             not np.isfinite(start_pose).all()
-            or np.linalg.norm(start_pose[:3] - current_xyz) > _POSE_TOLERANCE_M
+            or np.linalg.norm(start_pose[:3] - current_xyz) > BASELINE.model_feedback_m
             or (
                 Rotation.from_euler("xyz", start_pose[3:]) * current_rotation.inv()
             ).magnitude()
@@ -712,41 +865,87 @@ class Arx5Motion:
 
     def _execute(
         self,
-        command: Callable[[], None],
+        command: Callable[[], float | None],
         reached: Callable[[dict[str, Any]], bool],
         *,
         duration_s: float = 0.0,
         settle_window_s: float = _SETTLE_WINDOW_S,
         gripper: bool = False,
+        goal: tuple[np.ndarray, Rotation] | None = None,
+        partial_recheck: bool = False,
     ) -> dict[str, Any]:
         # Invalidate the token before dispatch so a lost reply cannot replay a command.
         self._token = uuid4().hex
-        earliest = monotonic() + duration_s
+        started = monotonic()
+        earliest = started + duration_s
+        self._publish(phase="executing", remaining_s=duration_s)
         try:
             self._check_cancel()
         except _OperatorStop:
             return self._report("operator_cancelled", False)
         try:
-            command()
+            stream_end = command()
+            if goal is not None and stream_end is not None:
+                earliest = max(earliest, stream_end)
         except _OperatorStop:
             return self._hold_after_cancel(gripper=gripper)
         except Exception as error:
             self._blocked = "execution_unknown"
             return self._report("execution_unknown", None, error=str(error))
 
+        streamed = monotonic()
+        self._publish(phase="settling", stream_ms=(streamed - started) * 1000)
         try:
             settled, feedback = self._wait_for_settle(
-                reached, earliest, settle_window_s=settle_window_s
+                reached,
+                earliest,
+                settle_window_s=settle_window_s,
+                goal=goal,
+                partial_recheck=partial_recheck,
             )
+            # A stiff load may still resist the old target. Hold measured joints
+            # before the client considers a stationary shortfall for replanning.
+            held = False
+            if (
+                partial_recheck
+                and not settled
+                and feedback is not None
+                and self.progress().get("plateau")
+                and np.linalg.norm(np.asarray(feedback["tcp_xyz_m"]) - goal[0])
+                > CARTESIAN_FINAL.final_j6_m
+            ):
+                self._check_cancel()
+                joints = np.asarray(feedback["joint_positions_rad"], dtype=float)
+                if joints.shape != (6,) or not np.isfinite(joints).all():
+                    raise ValueError("Invalid joint feedback for partial hold")
+                anchor_xyz = np.asarray(feedback["tcp_xyz_m"])
+                anchor_rot = Rotation.from_quat(feedback["tcp_quaternion_xyzw"])
+                self._arm.command_joint_position(joints, _PATH_COMMAND_INTERVAL_S)
+                held, feedback = self._wait_for_settle(
+                    lambda state: (
+                        np.max(np.abs(state["joint_positions_rad"] - joints))
+                        <= HOME_TOLERANCE_RAD
+                        and _pose_matches(state, anchor_xyz, anchor_rot)
+                    ),
+                    monotonic() + _PATH_COMMAND_INTERVAL_S,
+                    settle_window_s=_TCP_SETTLE_WINDOW_S,
+                    partial_recheck=True,
+                )
+                if not held:
+                    raise RuntimeError("ARX5 partial hold was not confirmed")
         except _OperatorStop:
             return self._hold_after_cancel(gripper=gripper)
         except Exception as error:
             self._blocked = "execution_unknown"
             return self._report("execution_unknown", True, error=str(error))
+        self._publish(settle_ms=(monotonic() - streamed) * 1000)
         if settled:
             return self._report("completed", True, feedback)
         self._blocked = "not_reached"
-        return self._report("not_reached", True, feedback)
+        result = self._report("not_reached", True, feedback)
+        if held:
+            result["hold_sent"] = True
+        return result
 
     def _wait_for_settle(
         self,
@@ -755,8 +954,11 @@ class Arx5Motion:
         *,
         settle_window_s: float = _SETTLE_WINDOW_S,
         check_cancel: bool = True,
+        goal: tuple[np.ndarray, Rotation] | None = None,
+        partial_recheck: bool = False,
     ) -> tuple[bool, dict[str, Any] | None]:
         stable_since = previous = None
+        anchor = None
         feedback = None
         deadline = earliest + _SETTLE_TIMEOUT_S
         while monotonic() < deadline:
@@ -767,7 +969,61 @@ class Arx5Motion:
             continuous = (
                 previous is not None and 0 < stamp - previous <= _MAX_SAMPLE_GAP_S
             )
-            if stamp < earliest or not (_stationary(feedback) and reached(feedback)):
+            if (
+                partial_recheck
+                and not np.isfinite(
+                    [
+                        stamp,
+                        *feedback["tcp_xyz_m"],
+                        *feedback["tcp_quaternion_xyzw"],
+                        *feedback["joint_positions_rad"],
+                        *feedback["joint_velocities_rad_s"],
+                        feedback["gripper_position_rad"],
+                    ]
+                ).all()
+            ):
+                raise ValueError("Non-finite Cartesian motion feedback")
+            self.publish_feedback(feedback)
+            stationary = _stationary(feedback)
+            matched = stamp >= earliest and stationary and reached(feedback)
+            if goal is not None:
+                xyz, rotation = goal
+                pos = np.asarray(feedback["tcp_xyz_m"])
+                rot = Rotation.from_quat(feedback["tcp_quaternion_xyzw"])
+                distance = float(np.linalg.norm(pos - xyz))
+                angle = (rotation * rot.inv()).magnitude()
+                near_goal = distance <= BASELINE.final_j6_m and angle <= radians(
+                    CARTESIAN.final_angle_deg
+                )
+                # A shortfall follows the interpolated wrist arc, not the final angle.
+                shortfall = partial_recheck and distance > CARTESIAN_FINAL.final_j6_m
+                # Compare to a fixed anchor so slow drift resets the dwell.
+                if (
+                    not continuous
+                    or stamp < earliest
+                    or not stationary
+                    or matched
+                    or not (near_goal or shortfall)
+                ):
+                    anchor = None
+                elif (
+                    anchor is None
+                    or np.linalg.norm(pos - anchor[1]) > BASELINE.plateau_m
+                    or (rot * anchor[2].inv()).magnitude() > BASELINE.plateau_rad
+                ):
+                    anchor = (stamp, pos, rot)
+                plateau = anchor is not None and stamp - anchor[0] >= _SETTLE_WINDOW_S
+                self._publish(
+                    remaining_s=max(0.0, earliest - stamp),
+                    stationary=stationary,
+                    tcp_error_mm=distance * 1000,
+                    orientation_error_deg=np.degrees(angle),
+                    plateau=plateau,
+                )
+                if plateau and self._early_recheck:
+                    self._check_cancel()
+                    return False, feedback
+            if not matched:
                 stable_since = None
             elif stable_since is None or not continuous:
                 stable_since = stamp

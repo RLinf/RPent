@@ -87,6 +87,21 @@ action handler raises or if ``get_env_state`` raises after the action.
   partially updated. Use ``@tool(readonly=True, uncertain_on_error=True)``
   for tools like ``write_text_file``.
 
+.. _add-primitive-replan:
+
+Request Replanning After a Partial Move
+---------------------------------------
+
+In Code as Policy mode, a robot may stop at a known intermediate pose.
+If the planner needs a fresh observation before continuing, include
+``"replan_required": True`` at the top level of the final ``ToolResult.data``.
+For stateful tools, copy this entry to the top level in ``get_env_state``.
+A flag nested only under ``tool_result`` has no effect.
+
+``CodePolicyTools`` preserves the receipt and images from that move and
+raises ``RuntimeError`` on any further ``robo.*`` or ``data.*`` call in the
+same Python cell. The planner can call tools again in the next cell.
+
 Observe the Environment Between Calls
 -------------------------------------
 

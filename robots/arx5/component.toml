@@ -2,4 +2,6 @@ schema = 2
 name = "robot-arx5"
 probe = "robots.arx5"
 planner = true
+# Robot host only: live RGB-D reads BaseCamera._latest_frame from RLinf
+# 534de60e5086563db5ffd2b1eecc30d0897bb238 (installed separately in the ARX5 guide).
 dependencies = ["pillow>=10", "python-can>=4; sys_platform == 'linux'", "pyrealsense2>=2.54; sys_platform == 'linux' and platform_machine == 'x86_64'"]
