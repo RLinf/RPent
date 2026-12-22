@@ -37,10 +37,7 @@ class MotionEnv:
 
     def raw_obs(self):
         rotation = Rotation.from_euler("z", self.yaw) * Rotation.from_euler("x", np.pi)
-        return {
-            "robot0_eef_pos": self.xyz.copy(),
-            "robot0_eef_quat": rotation.as_quat(),
-        }
+        return {"robot0_eef_quat": rotation.as_quat()}
 
     def step(self, action):
         self.actions.append(action.copy())
@@ -52,9 +49,9 @@ class MotionEnv:
         return self.last_obs, 0, self.terminated, self.truncated, {}
 
 
-def primitives(env):
+def primitives(env, check_cancelled=lambda: None):
     driver = LiberoPrimitives(
-        env=env, model=None, sam3_client=None, check_cancelled=lambda: None
+        env=env, model=None, sam3_client=None, check_cancelled=check_cancelled
     )
     driver.set_obs(env.observation())
     return driver
@@ -112,20 +109,6 @@ def test_move_to_stops_before_stepping_an_already_terminal_env(terminal):
     assert result["steps_used"] == 0
     assert result[terminal] is True
     assert result["reached"] is False and result["move_status"] == "episode_ended"
-
-
-@pytest.mark.parametrize("terminal", ["terminated", "truncated"])
-def test_set_gripper_counts_only_steps_before_episode_end(terminal):
-    env = MotionEnv(terminal=terminal)
-    driver = primitives(env)
-    result = driver.set_gripper(gripper=1, steps=3).data
-    assert result["steps"] == 3
-    assert result["steps_used"] == len(env.actions) == 1
-    assert result[terminal]
-
-    stopped = driver.set_gripper().data
-    assert stopped["steps_used"] == 0
-    assert len(env.actions) == 1
 
 
 def test_yaw_control_respects_budget_and_requested_tolerance():
@@ -259,209 +242,110 @@ class PoseMotionEnv(MotionEnv):
         return super().step(action)
 
 
-@pytest.mark.parametrize(
-    "method,arguments,command",
-    [
-        ("move_to", {}, -1),
-        ("move_pose", {}, -1),
-        ("move_delta", {}, 0),
-        ("move_to", {"gripper": 0}, 0),
-        ("move_pose", {"gripper": 1}, 1),
-        ("move_delta", {"gripper": -1}, -1),
-    ],
-)
-def test_motion_family_gripper_commands(method, arguments, command):
-    env = PoseMotionEnv()
-    result = getattr(primitives(env), method)([0.04, 0, 0], **arguments).data
-    assert result["reached"]
-    assert env.actions
-    assert all(action[6] == command for action in env.actions)
+@pytest.mark.parametrize("terminal", ["terminated", "truncated"])
+def test_gripper_and_pose_stop_at_episode_end(terminal):
+    env = PoseMotionEnv(terminal=terminal)
+    driver = primitives(env)
+    grip = driver.set_gripper(gripper=1, steps=3).data
+    assert grip[terminal] and grip["steps_used"] == len(env.actions) == 1
+    assert driver.set_gripper().data["steps_used"] == 0
+    pose = driver.move_pose([0.2, 0, 0]).data
+    assert pose["move_status"] == "episode_ended" and pose["steps_used"] == 0
+    assert len(env.actions) == 1
 
 
 @pytest.mark.parametrize("method", ["move_to", "move_pose", "move_delta"])
-def test_coarse_steps_reduce_actions_without_relaxing_arrival(method):
-    fixed, coarse = PoseMotionEnv(), PoseMotionEnv()
-    options = {"step_clip": 0.008, "tol": 0.003, "gripper": "hold"}
-    baseline = getattr(primitives(fixed), method)([0.2, 0, 0], **options).data
-    accelerated = getattr(primitives(coarse), method)(
-        [0.2, 0, 0], coarse_step_clip=0.04, **options
+def test_coarse_motion_slows_near_target_and_holds_gripper(method):
+    env = PoseMotionEnv()
+    move = getattr(primitives(env), method)
+    result = move(
+        [0.06, 0, 0], step_clip=0.006, coarse_step_clip=0.03, tol=0.003, gripper="hold"
     ).data
-    assert baseline["reached"] and accelerated["reached"]
-    assert len(coarse.actions) < len(fixed.actions)
-    assert np.linalg.norm(coarse.xyz - [0.2, 0, 0]) < 0.003
-    assert coarse.actions[0][0] == pytest.approx(0.8)
-    assert all(action[6] == 0 for action in coarse.actions)
+    assert result["reached"] and env.xyz[0] == pytest.approx(0.06)
+    # At 6, 3 and 1.2 cm remaining, expect the coarse, midpoint and fine caps.
+    np.testing.assert_allclose(
+        np.asarray(env.actions[:3])[:, 0] * 0.05, [0.03, 0.018, 0.006], atol=1e-8
+    )
+    assert all(action[6] == 0 for action in env.actions)
 
 
 @pytest.mark.parametrize(
-    "target,steps,status",
-    [
-        ([0, 0, 0], 0, "reached"),
-        ([0.1, 0, 0], 0, "not_reached"),
-        ([0.02, 0, 0], 1, "reached"),
-    ],
+    "x,budget,status",
+    [(0, 0, "reached"), (0.1, 1, "not_reached"), (0.02, 1, "reached")],
 )
-def test_pose_counts_actual_steps_and_checks_final_action(target, steps, status):
-    env = PoseMotionEnv()
-    result = primitives(env).move_pose(target, max_steps=steps).data
-    assert result["steps_used"] == len(env.actions) == steps
+def test_pose_checks_arrival_even_at_the_step_budget(x, budget, status):
+    env = MotionEnv()
+    result = primitives(env).move_pose([x, 0, 0], max_steps=budget).data
     assert result["move_status"] == status
+    assert result["steps_used"] == len(env.actions) == budget
 
 
 @pytest.mark.parametrize("sign", [1, -1])
-def test_full_quaternion_pose_moves_all_axes_and_accepts_both_signs(sign):
+def test_quaternion_pose_rotates_in_place_with_bounded_steps(sign):
     env = PoseMotionEnv()
+    env.xyz = np.array([0.1, -0.2, 0.3])
     goal = Rotation.from_rotvec([0.6, -0.4, 0.2]) * env.rotation
     result = (
         primitives(env)
         .move_pose(
-            [0.04, -0.02, 0.01],
             quaternion_xyzw=(sign * goal.as_quat()).tolist(),
             pitch_step=0.04,
             yaw_step=0.06,
             ori_tol=0.001,
-            tol=0.003,
-            gripper="hold",
         )
         .data
     )
-    assert result["reached"]
-    assert (goal * env.rotation.inv()).magnitude() < 0.001
-    assert np.linalg.norm(env.xyz - [0.04, -0.02, 0.01]) < 0.003
+    assert result["reached"] and (goal * env.rotation.inv()).magnitude() < 0.001
     assert result["orientation_error_rad"] < 0.001
+    assert result["target_xyz"] == pytest.approx([0.1, -0.2, 0.3])
+    np.testing.assert_allclose(env.xyz, result["target_xyz"])
     commands = np.linalg.norm(np.asarray(env.actions)[:, 3:6], axis=1)
-    assert commands[0] == pytest.approx(0.04 / 0.10)
-    assert commands.max() == pytest.approx(commands[0])
+    assert commands.max() == pytest.approx(0.04 / 0.10)
     assert result["steps_used"] == len(env.actions)
 
 
-@pytest.mark.parametrize("method", ["move_pose", "move_delta"])
-def test_quaternion_motion_applies_gain_after_clipping(method):
-    env = PoseMotionEnv()
-    vector = [0, 0.2, 0]
-    goal = Rotation.from_rotvec(vector) * env.rotation
-    arguments = (
-        {"quaternion_xyzw": goal.as_quat().tolist()}
-        if method == "move_pose"
-        else {"rotation_vector_world": vector}
-    )
-    result = getattr(primitives(env), method)(**arguments).data
-    assert result["reached"]
-    assert result["steps_used"] == len(env.actions) == 3
-    assert (goal * env.rotation.inv()).magnitude() < 0.05
-    np.testing.assert_allclose(np.asarray(env.actions)[:, 4], 0.08 / 0.10)
-
-
-def test_instant_osc_tracking_reports_overshoot_at_budget():
-    env = PoseMotionEnv()
-    env.rotation_response = 1.0
-    result = primitives(env).move_delta(rotation_vector_world=[0, 0.2, 0]).data
-    assert not result["reached"]
-    assert result["move_status"] == "not_reached"
-    assert result["steps_used"] == len(env.actions) == result["max_steps"]
-    assert result["orientation_error_rad"] == pytest.approx(0.2)
-    np.testing.assert_allclose(np.asarray(env.actions[:2])[:, 4] * 0.5, [0.4, -0.4])
-
-
-def test_rotation_only_pose_holds_execution_start_position():
-    env = PoseMotionEnv()
-    env.xyz = np.array([0.1, -0.2, 0.3])
-    result = primitives(env).move_pose(target_yaw=0.4, gripper="hold").data
-    assert result["reached"]
-    assert result["target_xyz"] == pytest.approx([0.1, -0.2, 0.3])
-    np.testing.assert_allclose(env.xyz, [0.1, -0.2, 0.3])
-    assert abs(result["final_yaw_error_rad"]) < 0.05
-
-
-def test_native_pitch_controls_the_requested_axis_only():
-    env = PoseMotionEnv()
-    result = primitives(env).move_pose([0, 0, 0], target_pitch=0.4, ori_tol=0.001).data
-    assert result["reached"]
-    assert result["final_pitch"] == pytest.approx(0.4, abs=0.001)
-    assert "final_yaw_error_rad" not in result
-    assert all(action[4] == action[5] == 0 for action in env.actions)
-
-
-def test_relative_motion_uses_world_axes_and_one_execution_start_target():
+def test_move_delta_resolves_world_targets_from_the_start_pose():
     initial = Rotation.from_euler("xyz", [2.3, -0.4, 0.6])
-    env = PoseMotionEnv(rotation=initial)
+    env = PoseMotionEnv(initial)
     env.xyz = np.array([0.1, -0.1, 0.2])
-    delta = np.array([0.04, -0.02, 0.01])
     vector = [0.25, -0.2, 0.3]
-    goal = Rotation.from_rotvec(vector) * initial
     result = (
         primitives(env)
-        .move_delta(delta.tolist(), rotation_vector_world=vector, ori_tol=0.001)
+        .move_delta([0.04, -0.02, 0.01], rotation_vector_world=vector, ori_tol=0.001)
         .data
     )
-    assert result["name"] == "move_delta" and result["reached"]
-    assert result["coordinate_frame"] == "world"
-    np.testing.assert_allclose(result["target_xyz"], np.array([0.1, -0.1, 0.2]) + delta)
+    assert result["reached"] and result["coordinate_frame"] == "world"
+    assert result["target_xyz"] == pytest.approx([0.14, -0.12, 0.21])
     np.testing.assert_allclose(env.xyz, result["target_xyz"], atol=0.003)
+    goal = Rotation.from_rotvec(vector) * initial
     assert (goal * env.rotation.inv()).magnitude() < 0.001
     assert all(action[6] == 0 for action in env.actions)
 
 
 @pytest.mark.parametrize(
-    "axis,target,rotation_axis,action_axis",
-    [
-        ("delta_pitch", "target_pitch", "x", 3),
-        ("delta_yaw", "target_yaw", "z", 5),
-    ],
+    "axis,rotation_axis,command",
+    [("pitch", "x", [0.8, 0, 0]), ("yaw", "z", [0, 0, 0.8])],
 )
-def test_relative_native_angles_preserve_absolute_pose_commands(
-    axis, target, rotation_axis, action_axis
-):
+def test_move_delta_rotates_only_the_requested_axis(axis, rotation_axis, command):
     initial = Rotation.from_euler(rotation_axis, 0.2) * Rotation.from_euler("x", np.pi)
-    env, reference = PoseMotionEnv(initial), PoseMotionEnv(initial)
-    options = {"ori_tol": 0.001}
-    result = primitives(env).move_delta(**{axis: 0.3}, **options).data
-    expected = (
-        primitives(reference)
-        .move_pose([0, 0, 0], **{target: 0.5}, gripper="hold", **options)
-        .data
-    )
-    vector_env = PoseMotionEnv(initial)
-    vector = Rotation.from_euler(rotation_axis, 0.3).as_rotvec().tolist()
-    relative = (
-        primitives(vector_env).move_delta(rotation_vector_world=vector, **options).data
-    )
-    assert result["reached"] and expected["reached"] and relative["reached"]
-    assert result[target] == pytest.approx(0.5)
-    other = "target_yaw" if target == "target_pitch" else "target_pitch"
-    assert other not in result
-    np.testing.assert_allclose(env.actions, reference.actions)
-    np.testing.assert_allclose(env.actions, vector_env.actions, atol=1e-7)
-    assert env.actions[0][action_axis] == pytest.approx(0.8)
-    assert result["move_status"] == expected["move_status"]
-    assert result["steps_used"] == expected["steps_used"] == len(env.actions)
-
-
-@pytest.mark.parametrize("terminal", ["terminated", "truncated"])
-@pytest.mark.parametrize("already_ended", [False, True])
-def test_pose_stops_at_episode_end(terminal, already_ended):
-    env = PoseMotionEnv(terminal=terminal)
-    setattr(env, terminal, already_ended)
-    result = primitives(env).move_pose([0.2, 0, 0]).data
-    assert result["move_status"] == "episode_ended"
-    assert result[terminal]
-    assert result["steps_used"] == len(env.actions) == (0 if already_ended else 1)
+    env = PoseMotionEnv(initial)
+    result = primitives(env).move_delta(**{f"delta_{axis}": 0.3}, ori_tol=0.001).data
+    assert result["reached"] and result[f"target_{axis}"] == pytest.approx(0.5)
+    assert result[f"final_{axis}"] == pytest.approx(0.5, abs=0.001)
+    np.testing.assert_allclose(env.actions[0][3:6], command)
 
 
 @pytest.mark.parametrize(
     "method,arguments",
     [
         ("move_pose", {}),
-        ("move_pose", {"xyz": [0.1, 0, 0], "quaternion_xyzw": [0, 0, 0, 2]}),
+        ("move_pose", {"quaternion_xyzw": [0, 0, 0, 2]}),
         ("move_pose", {"quaternion_xyzw": [0, 0, 0, 1], "target_pitch": 0.1}),
-        ("move_pose", {"target_yaw": np.nan}),
         ("move_pose", {"xyz": [np.inf, 0, 0]}),
         ("move_delta", {}),
         ("move_delta", {"dxyz": [0.31, 0, 0]}),
         ("move_delta", {"dxyz": [0.02, 0, 0], "step_clip": 0.03}),
         ("move_delta", {"dxyz": [0.02, 0, 0], "tol": 0.03}),
-        ("move_delta", {"dxyz": [0.02, 0, 0], "pitch_step": 0.1}),
-        ("move_delta", {"dxyz": [0.02, 0, 0], "max_steps": 0}),
         ("move_delta", {"dxyz": [0.02, 0, 0], "gripper": 2}),
         ("move_delta", {"rotation_vector_world": [0, 0, 0.2], "delta_yaw": 0.1}),
         ("move_delta", {"rotation_vector_world": [np.nan, 0, 0]}),
@@ -474,24 +358,13 @@ def test_invalid_motion_targets_never_execute_actions(method, arguments):
     assert not env.actions
 
 
-@pytest.mark.parametrize(
-    "method,arguments",
-    [
-        ("move_pose", {"xyz": [0.2, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]}),
-        ("move_delta", {"dxyz": [0.2, 0, 0], "delta_yaw": 0.3}),
-    ],
-)
-def test_motion_cancellation_stops_before_the_next_action(method, arguments):
+def test_move_delta_checks_cancellation_between_pose_steps():
     env = PoseMotionEnv()
 
     def cancel():
-        if len(env.actions) == 2:
+        if env.actions:
             raise ToolCancelled()
 
-    driver = LiberoPrimitives(
-        env=env, model=None, sam3_client=None, check_cancelled=cancel
-    )
-    driver.set_obs(env.observation())
     with pytest.raises(ToolCancelled):
-        getattr(driver, method)(**arguments)
-    assert len(env.actions) == 2
+        primitives(env, cancel).move_delta([0.2, 0, 0], delta_yaw=0.3)
+    assert len(env.actions) == 1

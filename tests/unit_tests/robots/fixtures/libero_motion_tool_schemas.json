@@ -4,69 +4,18 @@
     "description": "Scripted EEF servo to a world-frame XYZ target via the OSC controller. Holds orientation unless target_yaw is supplied; then both position and yaw must converge. Use rotate_pitch or move_pose for pitch changes. gripper: -1 = open, +1 = close. NEVER command a single move_to with |Δxy| > 0.30 — OSC flips IK and the run corrupts; split long traversal into 2-3 mid waypoints at carry z.",
     "input_schema": {
       "properties": {
-        "xyz": {
-          "description": "World-frame target [x, y, z] in meters",
-          "items": {
-            "type": "number"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": "array"
-        },
-        "max_steps": {
-          "description": "Step budget (default 80)",
-          "type": "integer"
-        },
-        "gripper": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "const": "hold",
-              "type": "string"
-            }
-          ],
-          "description": "-1 opens, +1 closes, 0 or \"hold\" preserves preload (default -1)"
-        },
-        "step_clip": {
-          "description": "Per-step Δxyz cap before action_scale, m (default 0.025)",
-          "type": "number"
-        },
-        "tol": {
-          "description": "Position tolerance, m (default 0.012)",
-          "type": "number"
-        },
-        "action_scale": {
-          "description": "OSC action scale (default 0.05)",
-          "type": "number"
-        },
-        "target_yaw": {
-          "description": "Optional world-frame yaw target in radians",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "yaw_step_clip": {
-          "description": "Yaw error limit before 5x gain, in radians (default 0.10).",
-          "type": "number"
-        },
-        "yaw_tol": {
-          "description": "Positive finite yaw tolerance, rad (default 0.02)",
-          "type": "number"
-        },
-        "coarse_step_clip": {
-          "description": "Optional larger translation cap beyond 4.5 cm;\ninterpolates to step_clip at 1.5 cm. Omit for a fixed cap.",
-          "type": [
-            "number",
-            "null"
-          ]
-        }
+        "xyz": {"description": "World-frame target [x, y, z] in meters", "items": {"type": "number"}, "maxItems": 3, "minItems": 3, "type": "array"},
+        "max_steps": {"description": "Step budget (default 80)", "type": "integer"},
+        "gripper": {"anyOf": [{"type": "number"}, {"const": "hold", "type": "string"}], "description": "-1 opens, +1 closes, 0 or \"hold\" preserves preload (default -1)"},
+        "step_clip": {"description": "Per-step Δxyz cap before action_scale, m (default 0.025)", "type": "number"},
+        "tol": {"description": "Position tolerance, m (default 0.012)", "type": "number"},
+        "action_scale": {"description": "OSC action scale (default 0.05)", "type": "number"},
+        "target_yaw": {"description": "Optional world-frame yaw target in radians", "type": ["number", "null"]},
+        "yaw_step_clip": {"description": "Yaw error limit before 5x gain, in radians (default 0.10).", "type": "number"},
+        "yaw_tol": {"description": "Positive finite yaw tolerance, rad (default 0.02)", "type": "number"},
+        "coarse_step_clip": {"description": "Optional larger translation cap beyond 4.5 cm;\ninterpolates to step_clip at 1.5 cm. Omit for a fixed cap.", "type": ["number", "null"]}
       },
-      "required": [
-        "xyz"
-      ],
+      "required": ["xyz"],
       "type": "object"
     }
   },
@@ -75,91 +24,19 @@
     "description": "Servo position and orientation together, or rotate at the current position.\n\nUse joint motion for cabinet-front or low-shelf poses where moving and\ntilting separately can stall. Only requested orientation axes must converge.",
     "input_schema": {
       "properties": {
-        "xyz": {
-          "description": "World target [x, y, z] in meters; omit to rotate in place.",
-          "items": {
-            "type": "number"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "target_pitch": {
-          "description": "Absolute native wrist pitch in radians, measured as\natan2(R[1,2], -R[2,2]); this is not Euler Y.",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "target_yaw": {
-          "description": "Absolute world-Z yaw in radians.",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "gripper": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "const": "hold",
-              "type": "string"
-            }
-          ],
-          "description": "-1 opens, +1 closes, 0 or \"hold\" preserves preload (default -1)."
-        },
-        "step_clip": {
-          "description": "Per-axis translation cap in meters (default 0.02).",
-          "type": "number"
-        },
-        "pitch_step": {
-          "description": "Pitch error limit before 5x gain, in radians (default 0.08).",
-          "type": "number"
-        },
-        "yaw_step": {
-          "description": "Yaw error limit before 5x gain, in radians (default 0.08).",
-          "type": "number"
-        },
-        "tol": {
-          "description": "Position tolerance in meters (default 0.012).",
-          "type": "number"
-        },
-        "ori_tol": {
-          "description": "Orientation tolerance in radians (default 0.05).",
-          "type": "number"
-        },
-        "action_scale": {
-          "description": "OSC translation scale (default 0.05).",
-          "type": "number"
-        },
-        "max_steps": {
-          "description": "Non-negative action budget (default 150).",
-          "type": "integer"
-        },
-        "quaternion_xyzw": {
-          "description": "Full orientation as a finite unit quaternion, with\nnorm within 0.01 of one; mutually exclusive with pitch/yaw.\nThe smaller of pitch_step and yaw_step limits the rotation\nerror magnitude before gain.",
-          "items": {
-            "type": "number"
-          },
-          "maxItems": 4,
-          "minItems": 4,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "coarse_step_clip": {
-          "description": "Optional larger translation cap beyond 4.5 cm;\ninterpolates to step_clip at 1.5 cm. Omit for a fixed cap.",
-          "type": [
-            "number",
-            "null"
-          ]
-        }
+        "xyz": {"description": "World target [x, y, z] in meters; omit to rotate in place.", "items": {"type": "number"}, "maxItems": 3, "minItems": 3, "type": ["array", "null"]},
+        "target_pitch": {"description": "Absolute native wrist pitch in radians, measured as\natan2(R[1,2], -R[2,2]); this is not Euler Y.", "type": ["number", "null"]},
+        "target_yaw": {"description": "Absolute world-Z yaw in radians.", "type": ["number", "null"]},
+        "gripper": {"anyOf": [{"type": "number"}, {"const": "hold", "type": "string"}], "description": "-1 opens, +1 closes, 0 or \"hold\" preserves preload (default -1)."},
+        "step_clip": {"description": "Per-axis translation cap in meters (default 0.02).", "type": "number"},
+        "pitch_step": {"description": "Pitch error limit before 5x gain, in radians (default 0.08).", "type": "number"},
+        "yaw_step": {"description": "Yaw error limit before 5x gain, in radians (default 0.08).", "type": "number"},
+        "tol": {"description": "Position tolerance in meters (default 0.012).", "type": "number"},
+        "ori_tol": {"description": "Orientation tolerance in radians (default 0.05).", "type": "number"},
+        "action_scale": {"description": "OSC translation scale (default 0.05).", "type": "number"},
+        "max_steps": {"description": "Non-negative action budget (default 150).", "type": "integer"},
+        "quaternion_xyzw": {"description": "Full orientation as a finite unit quaternion, with\nnorm within 0.01 of one; mutually exclusive with pitch/yaw.\nThe smaller of pitch_step and yaw_step limits the rotation\nerror magnitude before gain.", "items": {"type": "number"}, "maxItems": 4, "minItems": 4, "type": ["array", "null"]},
+        "coarse_step_clip": {"description": "Optional larger translation cap beyond 4.5 cm;\ninterpolates to step_clip at 1.5 cm. Omit for a fixed cap.", "type": ["number", "null"]}
       },
       "type": "object"
     }
@@ -169,98 +46,18 @@
     "description": "Move relative to the execution-start pose in world coordinates.",
     "input_schema": {
       "properties": {
-        "dxyz": {
-          "description": "World-axis displacement in meters, norm at most 0.30.\nDefaults to zero for rotation; pure translation must be nonzero.",
-          "items": {
-            "type": "number"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "rotation_vector_world": {
-          "description": "World-axis rotation vector in radians;\nR_goal = Exp(vector) @ R_start. Mutually exclusive with pitch/yaw.\nThe smaller of pitch_step and yaw_step limits the rotation\nerror magnitude before gain.",
-          "items": {
-            "type": "number"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "delta_pitch": {
-          "description": "Increment in native wrist pitch, radians.",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "delta_yaw": {
-          "description": "Increment in world-Z yaw, radians.",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "pitch_step": {
-          "description": "Pitch error limit before 5x gain, in radians (default 0.08).",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "yaw_step": {
-          "description": "Yaw error limit before 5x gain, in radians (default 0.08).",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "ori_tol": {
-          "description": "Rotation-only orientation tolerance, radians (default 0.05).",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "gripper": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "const": "hold",
-              "type": "string"
-            }
-          ],
-          "description": "-1 opens, +1 closes, 0 or \"hold\" preserves preload (default \"hold\")."
-        },
-        "max_steps": {
-          "description": "Action budget from 1 to 1000 (default 120).",
-          "exclusiveMinimum": 0,
-          "maximum": 1000,
-          "type": "integer"
-        },
-        "step_clip": {
-          "description": "Per-axis translation cap, meters (default 0.008);\nat most 0.025 for pure translation.",
-          "type": "number"
-        },
-        "tol": {
-          "description": "Position tolerance, meters (default 0.003);\nat most 0.02 for pure translation.",
-          "type": "number"
-        },
-        "coarse_step_clip": {
-          "description": "Optional larger translation cap beyond 4.5 cm;\ninterpolates to step_clip at 1.5 cm. Omit for a fixed cap.",
-          "type": [
-            "number",
-            "null"
-          ]
-        }
+        "dxyz": {"description": "World-axis displacement in meters, norm at most 0.30.\nDefaults to zero for rotation; pure translation must be nonzero.", "items": {"type": "number"}, "maxItems": 3, "minItems": 3, "type": ["array", "null"]},
+        "rotation_vector_world": {"description": "World-axis rotation vector in radians;\nR_goal = Exp(vector) @ R_start. Mutually exclusive with pitch/yaw.\nThe smaller of pitch_step and yaw_step limits the rotation\nerror magnitude before gain.", "items": {"type": "number"}, "maxItems": 3, "minItems": 3, "type": ["array", "null"]},
+        "delta_pitch": {"description": "Increment in native wrist pitch, radians.", "type": ["number", "null"]},
+        "delta_yaw": {"description": "Increment in world-Z yaw, radians.", "type": ["number", "null"]},
+        "pitch_step": {"description": "Pitch error limit before 5x gain, in radians (default 0.08).", "type": ["number", "null"]},
+        "yaw_step": {"description": "Yaw error limit before 5x gain, in radians (default 0.08).", "type": ["number", "null"]},
+        "ori_tol": {"description": "Rotation-only orientation tolerance, radians (default 0.05).", "type": ["number", "null"]},
+        "gripper": {"anyOf": [{"type": "number"}, {"const": "hold", "type": "string"}], "description": "-1 opens, +1 closes, 0 or \"hold\" preserves preload (default \"hold\")."},
+        "max_steps": {"description": "Action budget from 1 to 1000 (default 120).", "exclusiveMinimum": 0, "maximum": 1000, "type": "integer"},
+        "step_clip": {"description": "Per-axis translation cap, meters (default 0.008);\nat most 0.025 for pure translation.", "type": "number"},
+        "tol": {"description": "Position tolerance, meters (default 0.003);\nat most 0.02 for pure translation.", "type": "number"},
+        "coarse_step_clip": {"description": "Optional larger translation cap beyond 4.5 cm;\ninterpolates to step_clip at 1.5 cm. Omit for a fixed cap.", "type": ["number", "null"]}
       },
       "type": "object"
     }

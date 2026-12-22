@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
+import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -32,6 +35,7 @@ import pytest
 from components.models.sam3.client import Sam3Result
 from robots.libero import robot_spec, toolkit
 from robots.libero.observations import LiberoGeometryObservations
+from robots.libero.tools import LiberoPrimitives
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.robots import RunConfig
@@ -40,6 +44,7 @@ from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult
 from rpent.tools.common import CommonTools
 from rpent.utils import templates
+from rpent.utils.config import get_repo_root
 
 COMMON_TOOLS = {"read_text_file", "write_text_file", "list_dir", "finish"}
 
@@ -58,6 +63,35 @@ EVALUATION_TOOLS = COMMON_TOOLS | {
     "segment",
     "back_project",
 }
+
+
+def test_dashboard_accepts_numeric_and_hold_gripper_commands():
+    dashboard = robot_spec.get_robot_spec().resolve_dashboard(argparse.Namespace())
+    tools = (
+        LiberoPrimitives.move_to,
+        LiberoPrimitives.move_pose,
+        LiberoPrimitives.move_delta,
+    )
+    schemas = {tool.name: tool.input_schema for tool in tools}
+    assert schemas.keys() <= set(dashboard["primitives"])
+    if not shutil.which("node") and not os.environ.get("CI"):
+        pytest.skip("Node.js not found on PATH")
+
+    controls = get_repo_root() / "rpent/dashboard/static/primitive_controls.js"
+    subprocess.run(
+        ["node", "--input-type=module", "-", json.dumps(schemas)],
+        input=controls.read_text()
+        + """
+import assert from "node:assert/strict";
+for (const [name, input_schema] of Object.entries(JSON.parse(process.argv[2]))) {
+  const result = analyzePrimitiveSchema({input_schema});
+  assert.ok(result.supported, name + ": " + result.reason);
+  assert.equal(result.fields.find(f => f.name === "gripper").type, "number-or-string");
+}
+""",
+        text=True,
+        check=True,
+    )
 
 
 def _record(step_idx: int = 0) -> SimpleNamespace:
