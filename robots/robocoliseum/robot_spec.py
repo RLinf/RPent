@@ -301,7 +301,7 @@ def _env_server_env(python_bin: str, asset_root: Path) -> dict[str, str]:
                 env[key] = os.pathsep.join(
                     dict.fromkeys(p for p in (str(path), *existing) if p)
                 )
-        env["ROS_DISTRO"] = os.environ.get("ROS_DISTRO") or "jazzy"
+        env["ROS_DISTRO"] = "jazzy"
         env["RMW_IMPLEMENTATION"] = (
             os.environ.get("RMW_IMPLEMENTATION") or "rmw_fastrtps_cpp"
         )

@@ -705,8 +705,8 @@ def test_spawn_env_server_command_and_env(
         d.mkdir(parents=True)
     for k in ("SIM_REPO_ROOT", "LD_LIBRARY_PATH", "PYTHONPATH"):
         monkeypatch.setenv(k, f"/{k}")
-    for k in ("ROBOCOLISEUM_PYTHON", "ROS_DISTRO"):
-        monkeypatch.delenv(k, raising=False)
+    monkeypatch.delenv("ROBOCOLISEUM_PYTHON", raising=False)
+    monkeypatch.setenv("ROS_DISTRO", "humble")
     monkeypatch.setattr("robots.robocoliseum.robot_spec.sys.executable", str(py))
     monkeypatch.setattr("rpent.utils.daemon.ProcessDaemon.start", lambda _: None)
     p = argparse.ArgumentParser()
@@ -714,5 +714,6 @@ def test_spawn_env_server_command_and_env(
     args = p.parse_args(["--robocoliseum-asset-root", str(tmp_path)])
     d, _ = spawn_env_server(args, tmp_path / "s")
     assert d and d.cmd[0] == str(py) and "SIM_REPO_ROOT" not in d.subprocess_env
+    assert d.subprocess_env["ROS_DISTRO"] == "jazzy"
     assert d.subprocess_env["LD_LIBRARY_PATH"] == f"{j / 'lib'}:/LD_LIBRARY_PATH"
     assert d.subprocess_env["PYTHONPATH"].endswith(f":{j / 'rclpy'}:/PYTHONPATH")
