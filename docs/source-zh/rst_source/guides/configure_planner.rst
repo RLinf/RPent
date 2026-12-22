@@ -129,7 +129,9 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
 Codex 规划器
 ------------------
 
-Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API。设置 ``CODEX_BASE_URL`` 或非空的 ``--base-url`` 后，Codex 改用该地址并停止使用已缓存的 Codex 登录，此时必须设置 ``CODEX_API_KEY``；两者同时设置时，以 ``--base-url`` 为准。使用 ``--base-url`` 时，``rpent-check-llm`` 和 ``rpent`` 两条命令都要传入该参数。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
+Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API。设置 ``CODEX_BASE_URL`` 或非空的 ``--base-url`` 后，Codex 改用该地址并停止使用已缓存的 Codex 登录，此时必须设置 ``CODEX_API_KEY``；两者同时设置时，以 ``--base-url`` 为准。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
+
+该参数不会写入配置文件，因此使用 ``--base-url`` 时需在 ``rpent-check-llm`` 和 ``rpent`` 两条命令中都传入。``rpent-check-llm`` 会在启动前报告缺少密钥；直接运行 ``rpent`` 时，该错误由 Codex SDK 抛出。
 
 使用已有 Codex 登录时：
 
