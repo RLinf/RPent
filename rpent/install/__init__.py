@@ -14,30 +14,35 @@
 
 """Component manifests, resolution, and the ``rpent install`` installer."""
 
-from rpent.install.errors import InstallConfigError, InstallError
-from rpent.install.installer import (
-    FINGERPRINT_NAME,
-    fingerprint_path,
-    read_fingerprint,
-    write_fingerprint,
-)
-from rpent.install.manifest import Catalog, Component, discover, discover_components
-from rpent.install.require import MissingComponentError, require
-from rpent.install.resolve import Resolution, resolve
+from __future__ import annotations
 
-__all__ = [
-    "FINGERPRINT_NAME",
-    "Catalog",
-    "Component",
-    "InstallConfigError",
-    "InstallError",
-    "MissingComponentError",
-    "Resolution",
-    "discover",
-    "discover_components",
-    "fingerprint_path",
-    "read_fingerprint",
-    "require",
-    "resolve",
-    "write_fingerprint",
-]
+from typing import Any
+
+_EXPORTS = {
+    "Catalog": "rpent.install.manifest",
+    "Component": "rpent.install.manifest",
+    "FINGERPRINT_NAME": "rpent.install.installer",
+    "InstallConfigError": "rpent.install.errors",
+    "InstallError": "rpent.install.errors",
+    "MissingComponentError": "rpent.install.require",
+    "Resolution": "rpent.install.resolve",
+    "discover": "rpent.install.manifest",
+    "discover_components": "rpent.install.manifest",
+    "fingerprint_path": "rpent.install.installer",
+    "read_fingerprint": "rpent.install.installer",
+    "require": "rpent.install.require",
+    "resolve": "rpent.install.resolve",
+    "write_fingerprint": "rpent.install.installer",
+}
+
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    module = importlib.import_module(module_name)
+    return getattr(module, name)
