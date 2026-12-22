@@ -21,8 +21,10 @@ import importlib.resources
 import json
 import logging
 import math
+import struct
 from pathlib import Path
 
+from rpent.install.require import MissingComponentError, require
 from rpent.utils.logging import get_logger
 
 logger = get_logger("mapping")
@@ -33,13 +35,41 @@ _TEMPLATE_FILES = {
 }
 
 
+def _ini_path(path: Path) -> str:
+    """Encode one path as a scalar for RTAB-Map's Qt INI reader."""
+    text = str(path)
+    if not text.isascii() or not text.isprintable():
+        # Qt 5 and 6 use different default codecs but both read escaped UTF-16.
+        units = struct.iter_unpack(">H", text.encode("utf-16-be"))
+        return '"' + "".join(f"\\x{unit:04x}" for (unit,) in units) + '"'
+    if text.endswith(" ") or any(char in text for char in ',;="\\'):
+        return json.dumps(text)
+    return text
+
+
+def _prepared_transform(prepared: Path) -> str:
+    path = prepared.expanduser().resolve() / "stereo.json"
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        pose = metadata["local_transform"]
+        if not isinstance(pose, str):
+            raise ValueError("expected a string")
+        values = pose.split()
+        if len(values) != 6 or not all(math.isfinite(float(v)) for v in values):
+            raise ValueError("expected six finite numbers")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid local_transform in {path}: {exc}") from exc
+    # prepare-stereo has already corrected the rotation and converted it to radians.
+    return " ".join(values)
+
+
 def init_template(
     *,
     kind: str,
     output: Path,
     rgbd: Path | None = None,
     prepared: Path | None = None,
-    local_transform: list[float] | None = None,
+    camera_pose: list[float] | None = None,
 ) -> Path:
     """Write a packaged mapping template, optionally populated for an RGB-D dataset.
 
@@ -49,8 +79,8 @@ def init_template(
         rgbd: Optional RGB-D directory used to populate ``rtabmap.ini`` paths.
         prepared: Optional ``prepare-stereo`` output directory whose
             ``stereo.json`` supplies ``local_transform``.
-        local_transform: Optional six finite floats (``x y z roll pitch yaw``
-            in meters and radians) for ``localTransform`` in ``rtabmap.ini``.
+        camera_pose: Camera mounting pose in the robot frame, with x/y/z
+            in meters and roll/pitch/yaw in degrees.
 
     Returns:
         The written output path.
@@ -58,13 +88,13 @@ def init_template(
     if kind not in _TEMPLATE_FILES:
         raise ValueError(f"Unsupported template kind: {kind}")
     if kind == "stereo" and any(
-        value is not None for value in (rgbd, prepared, local_transform)
+        value is not None for value in (rgbd, prepared, camera_pose)
     ):
         raise ValueError(
-            "--rgbd, --prepared, and --local-transform apply only to --kind rtabmap"
+            "--rgbd, --prepared, and --camera-pose apply only to --kind rtabmap"
         )
-    if prepared is not None and local_transform is not None:
-        raise ValueError("Choose --prepared or --local-transform, not both")
+    if prepared is not None and camera_pose is not None:
+        raise ValueError("Choose --prepared or --camera-pose, not both")
 
     output = output.expanduser()
     if output.exists():
@@ -81,34 +111,20 @@ def init_template(
         if rgbd is not None:
             rgbd_dir = rgbd.expanduser().resolve()
             work_dir = output.resolve().parent
-            replacements[r"Rtabmap\WorkingDirectory="] = str(work_dir)
-            replacements["calibrationName="] = str(rgbd_dir / "camera.yaml")
-            replacements[r"RGBDImages\path_rgb="] = str(rgbd_dir / "rgb")
-            replacements[r"RGBDImages\path_depth="] = str(rgbd_dir / "depth")
+            replacements[r"Rtabmap\WorkingDirectory="] = _ini_path(work_dir)
+            replacements["calibrationName="] = _ini_path(rgbd_dir / "camera.yaml")
+            replacements[r"RGBDImages\path_rgb="] = _ini_path(rgbd_dir / "rgb")
+            replacements[r"RGBDImages\path_depth="] = _ini_path(rgbd_dir / "depth")
 
-        pose_str: str | None = None
         if prepared is not None:
-            meta_path = prepared.expanduser().resolve() / "stereo.json"
-            metadata = json.loads(meta_path.read_text(encoding="utf-8"))
-            if not isinstance(metadata, dict) or not isinstance(
-                metadata.get("local_transform"), str
-            ):
-                raise ValueError(f"Missing string local_transform in {meta_path}")
-            pose_str = metadata["local_transform"].strip()
-            if not pose_str:
-                raise ValueError(f"Empty local_transform in {meta_path}")
-        elif local_transform is not None:
-            if len(local_transform) != 6 or not all(
-                math.isfinite(value) for value in local_transform
-            ):
-                raise ValueError(
-                    "local_transform must contain six finite values "
-                    "(x y z roll pitch yaw)"
-                )
-            pose_str = " ".join(map(str, local_transform))
-
-        if pose_str is not None:
-            replacements["localTransform="] = pose_str
+            replacements["localTransform="] = _prepared_transform(prepared)
+        elif camera_pose is not None:
+            if len(camera_pose) != 6 or not all(map(math.isfinite, camera_pose)):
+                raise ValueError("--camera-pose requires six finite values")
+            angles = [math.radians(angle) for angle in camera_pose[3:]]
+            replacements["localTransform="] = " ".join(
+                map(str, [*camera_pose[:3], *angles])
+            )
 
         if replacements:
             lines = []
@@ -143,8 +159,10 @@ def _parser() -> argparse.ArgumentParser:
     prep.add_argument("--input", dest="source", type=Path, required=True)
     prep.add_argument("--output", type=Path, required=True)
     prep.add_argument("--calibration", type=Path, required=True)
+    pose_fields = ("X", "Y", "Z", "ROLL", "PITCH", "YAW")
     prep.add_argument(
         "--camera-pose",
+        metavar=pose_fields,
         type=float,
         nargs=6,
         required=True,
@@ -217,10 +235,12 @@ def _parser() -> argparse.ArgumentParser:
         help="prepare-stereo output directory supplying local_transform.",
     )
     pose_group.add_argument(
-        "--local-transform",
+        "--camera-pose",
         type=float,
         nargs=6,
-        help="Camera mounting pose for rtabmap.ini (x y z roll pitch yaw, m/rad).",
+        metavar=pose_fields,
+        help="Camera mounting pose in the robot frame: x y z in meters, "
+        "mechanical roll pitch yaw in degrees.",
     )
     return parser
 
@@ -231,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         if args.command == "prepare-stereo":
+            require("tool-mapping", "cv2")
+            require("tool-mapping", "scipy")
             from components.tools.mapping.prepare_stereo import prepare_stereo
 
             prepare_stereo(
@@ -243,6 +265,7 @@ def main(argv: list[str] | None = None) -> int:
                 step=args.step,
             )
         elif args.command == "raft-to-rgbd":
+            require("tool-mapping", "cv2")
             from components.tools.mapping.raft_to_rgbd import convert_depth
 
             convert_depth(
@@ -251,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
                 output=args.output,
             )
         elif args.command == "refine-depth":
+            require("tool-mapping_lingbot", "cv2")
             from components.tools.mapping.refine_depth import refine_depth
 
             refine_depth(source=args.source, output=args.output, model=args.model)
@@ -260,32 +284,9 @@ def main(argv: list[str] | None = None) -> int:
                 output=args.output,
                 rgbd=args.rgbd,
                 prepared=args.prepared,
-                local_transform=args.local_transform,
+                camera_pose=args.camera_pose,
             )
-    except ModuleNotFoundError as exc:
-        if args.command == "refine-depth" and (exc.name or "").split(".")[0] in {
-            "cv2",
-            "mdm",
-            "torch",
-            "xformers",
-        }:
-            logger.error(
-                "Missing %s for LingBot-Depth. Install it separately with "
-                "`./rpent-install.sh install tool-mapping_lingbot "
-                "--venv .venv-mapping-lingbot`.",
-                exc.name,
-            )
-            return 1
-        if exc.name not in {"cv2", "scipy"}:
-            raise
-        logger.error(
-            "Missing %s for `rpent-mapping %s`. Install the component with "
-            "`./rpent-install.sh install tool-mapping --venv .venv-mapping`.",
-            exc.name,
-            args.command,
-        )
-        return 1
-    except (OSError, ValueError) as exc:
+    except (MissingComponentError, OSError, ValueError) as exc:
         logger.error("%s", exc)
         return 1
     return 0

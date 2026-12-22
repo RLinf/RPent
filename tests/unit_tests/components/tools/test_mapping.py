@@ -17,6 +17,10 @@
 
 import json
 import logging
+import os
+import sys
+from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 import pytest
@@ -49,6 +53,35 @@ def dataset(tmp_path):
     calibration = tmp_path / "stereo.yaml"
     calibration.write_text(yaml.safe_dump(raw))
     return source, calibration
+
+
+def test_home_relative_paths_and_output_guards(dataset, tmp_path, monkeypatch):
+    source, calibration = dataset
+    monkeypatch.chdir(tmp_path)
+    root = Path("~") / os.path.relpath(tmp_path, Path.home())
+    prepared = root / "prepared"
+    options = {
+        "source": root / source.name,
+        "calibration": root / calibration.name,
+        "camera_pose": [0, 0, 0.5, 0, 0, 0],
+        "fps": 5,
+    }
+    with pytest.raises(ValueError, match="outside"):
+        prepare_stereo(**options, output=source / "nested")
+    prepare_stereo(**options, output=prepared)
+    meta = json.loads((tmp_path / "prepared/stereo.json").read_text())
+    flows = tmp_path / "flows"
+    flows.mkdir()
+    for name in meta["frames"]:
+        np.save(flows / f"{name}.npy", np.full((48, 64), -4, np.float32))
+    with pytest.raises(ValueError, match="outside"):
+        convert_depth(
+            source=prepared,
+            flow_dir=root / "flows",
+            output=tmp_path / "prepared/nested",
+        )
+    convert_depth(source=prepared, flow_dir=root / "flows", output=root / "rgbd")
+    assert (tmp_path / "rgbd/depth/1.0.png").is_file()
 
 
 def test_prepare_and_convert_official_flow(dataset, tmp_path):
@@ -244,9 +277,9 @@ def test_init_template_and_cli_populate_rtabmap_ini(dataset, tmp_path):
                 "0.1",
                 "0.2",
                 "0.5",
-                "0",
-                "0",
-                "0",
+                "15",
+                "-10",
+                "30",
                 "--fps",
                 "5",
                 "--output",
@@ -282,8 +315,84 @@ def test_init_template_and_cli_populate_rtabmap_ini(dataset, tmp_path):
     assert f"RGBDImages\\path_depth={rgbd.resolve() / 'depth'}" in ini_text
     assert f"localTransform={meta['local_transform']}" in ini_text
 
+    direct = tmp_path / "direct.ini"
+    assert (
+        mapping_cli_main(
+            [
+                "init-template",
+                "--kind",
+                "rtabmap",
+                "--output",
+                str(direct),
+                "--camera-pose",
+                "0.1",
+                "0.2",
+                "0.5",
+                "15",
+                "-10",
+                "30",
+            ]
+        )
+        == 0
+    )
+    pose = direct.read_text().split("localTransform=")[1].splitlines()[0]
+    assert np.fromstring(pose, sep=" ") == pytest.approx(
+        [0.1, 0.2, 0.5, *np.deg2rad([15, -10, 30])]
+    )
+    assert np.fromstring(pose, sep=" ") == pytest.approx(
+        np.fromstring(meta["local_transform"], sep=" ")
+    )
+
     with pytest.raises(FileExistsError):
         init_template(kind="stereo", output=stereo_out)
+
+
+@pytest.mark.parametrize("content", ["image_size: [", "image_size: null"])
+def test_stereo_calibration_cli_names_invalid_file(
+    dataset, tmp_path, monkeypatch, caplog, content
+):
+    source, calibration = dataset
+    calibration.write_text(content)
+    output = tmp_path / "prepared"
+    monkeypatch.setattr(logging.getLogger("rpent"), "propagate", True)
+    assert (
+        mapping_cli_main(
+            [
+                "prepare-stereo",
+                "--input",
+                str(source),
+                "--calibration",
+                str(calibration),
+                "--camera-pose",
+                "0",
+                "0",
+                "0",
+                "0",
+                "0",
+                "0",
+                "--fps",
+                "5",
+                "--output",
+                str(output),
+            ]
+        )
+        == 1
+    )
+    assert str(calibration) in caplog.text
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "data", ["{", '{"frames": [[]], "image_size": [64, 48], "fx_baseline": 6}']
+)
+def test_conversion_names_invalid_metadata(tmp_path, data):
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    (prepared / "stereo.json").write_text(data)
+    output = tmp_path / "rgbd"
+    with pytest.raises(ValueError, match="stereo.json"):
+        convert_depth(source=prepared, flow_dir=tmp_path / "flows", output=output)
+    assert not output.exists()
 
 
 def test_missing_calibration_fields_raise_value_error(dataset, tmp_path):
@@ -321,7 +430,8 @@ def rgbd(tmp_path):
     return source
 
 
-def test_refine_depth_cli_preserves_rgbd_alignment(rgbd, tmp_path, monkeypatch):
+@pytest.mark.parametrize("model", [None, "local/model.pt"])
+def test_refine_depth_cli_preserves_rgbd_alignment(rgbd, tmp_path, monkeypatch, model):
     output = tmp_path / "refined"
     models = []
 
@@ -341,8 +451,10 @@ def test_refine_depth_cli_preserves_rgbd_alignment(rgbd, tmp_path, monkeypatch):
 
     monkeypatch.setattr(refine_depth, "_load_refiner", load)
     args = ["refine-depth", "--input", str(rgbd), "--output", str(output)]
+    if model:
+        args.extend(["--model", model])
     assert mapping_cli_main(args) == 0
-    assert models == ["robbyant/lingbot-depth-pretrain-vitl-14-v0.5"]
+    assert models == [model or "robbyant/lingbot-depth-pretrain-vitl-14-v0.5"]
     assert (output / "camera.yaml").read_bytes() == (rgbd / "camera.yaml").read_bytes()
     for index in (1, 2):
         name = f"{index}.00.png"
@@ -359,12 +471,11 @@ def test_refine_depth_cli_reports_missing_model_dependency(
 ):
     output = tmp_path / "refined"
 
-    def missing(model, intrinsics):
-        assert model == "local/model.pt"
-        raise ModuleNotFoundError(name="mdm")
-
     monkeypatch.setattr(logging.getLogger("rpent"), "propagate", True)
-    monkeypatch.setattr(refine_depth, "_load_refiner", missing)
+    for name in ("torch", "xformers.ops"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setitem(sys.modules, "mdm", None)
+    monkeypatch.delitem(sys.modules, "mdm.model.v2", raising=False)
     args = ["refine-depth", "--input", str(rgbd), "--output", str(output)]
     assert mapping_cli_main([*args, "--model", "local/model.pt"]) == 1
     assert "install tool-mapping_lingbot" in caplog.text

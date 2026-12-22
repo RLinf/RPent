@@ -158,17 +158,17 @@
 
 使用 ``rpent-mapping init-template`` 为新地图目录生成 ``rtabmap.ini``，传入 ``--rgbd /path/to/rgbd``\ （深度优化后改传 ``--rgbd /path/to/refined-rgbd``）填入数据路径：
 
-* **SDK 导出或已有 RGB-D**：通过 ``--local-transform`` 传入 ``rgb/`` 对应相机在机器人坐标系（``x`` 向前、``y`` 向左、``z`` 向上）下的实测安装位姿 ``x y z roll pitch yaw``，单位为\ **米和弧度**：
+* **SDK 导出或已有 RGB-D**：用 ``--camera-pose`` 指定拍摄 ``rgb/`` 图像的相机在机器人坐标系下的实测安装位姿。位置 ``x y z`` 以米为单位（``x`` 向前、``y`` 向左、``z`` 向上），角度 ``roll pitch yaw`` 以度为单位。
 
   .. code-block:: bash
 
      rpent-mapping init-template \
        --kind rtabmap \
        --rgbd /path/to/rgbd \
-       --local-transform 0 0 0.5 0 0 0 \
+       --camera-pose 0 0 0.5 0 15 0 \
        --output /path/to/new-map/rtabmap.ini
 
-* **RAFT-Stereo 输出**：传入 ``--prepared /path/to/prepared``，从 :ref:`方式 B：使用 RAFT-Stereo 从双目估计深度 <mapping-raft-depth>` 生成的 ``stereo.json`` 读取 ``local_transform``：
+* **RAFT-Stereo 输出**：传入 ``--prepared /path/to/prepared``，从 :ref:`方式 B：使用 RAFT-Stereo 从双目估计深度 <mapping-raft-depth>` 生成的 ``stereo.json`` 读取 ``local_transform``。命令直接沿用双目校正后保存的弧度值。
 
   .. code-block:: bash
 
@@ -178,7 +178,7 @@
        --prepared /path/to/prepared \
        --output /path/to/new-map/rtabmap.ini
 
-开始建图前，核对 ``/path/to/new-map/rtabmap.ini`` 中生成的路径与相机安装位姿：
+开始建图前，核对 ``/path/to/new-map/rtabmap.ini`` 中的路径与 ``localTransform``。下例中，``--camera-pose`` 输入的 15 度俯仰角在配置文件中约为 0.262 弧度。
 
 .. code-block:: ini
 
@@ -187,7 +187,7 @@
 
    [Camera]
    calibrationName=/path/to/rgbd/camera.yaml
-   localTransform=0 0 0.5 0 0 0
+   localTransform=0.0 0.0 0.5 0.0 0.2617993877991494 0.0
    RGBDImages\path_rgb=/path/to/rgbd/rgb
    RGBDImages\path_depth=/path/to/rgbd/depth
 

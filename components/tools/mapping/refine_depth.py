@@ -24,6 +24,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import yaml
 
+from rpent.install.require import require
 from rpent.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -31,8 +32,8 @@ logger = get_logger(__name__)
 
 def _read_camera(path: Path) -> tuple[tuple[int, int], np.ndarray]:
     # OpenCV writes a nonstandard YAML directive and an optional matrix tag.
-    text = path.read_text(encoding="utf-8").removeprefix("%YAML:1.0")
     try:
+        text = path.read_text(encoding="utf-8").removeprefix("%YAML:1.0")
         camera = yaml.safe_load(text.replace("!!opencv-matrix", ""))
         width, height = camera["image_width"], camera["image_height"]
         matrix = camera["camera_matrix"]
@@ -58,11 +59,10 @@ def _read_camera(path: Path) -> tuple[tuple[int, int], np.ndarray]:
 def _load_refiner(
     model: str, intrinsics: np.ndarray
 ) -> Callable[[np.ndarray, np.ndarray], np.ndarray]:
-    import torch
-
+    torch = require("tool-mapping_lingbot", "torch")
     # The encoder otherwise suppresses this import error until the first frame.
-    import xformers.ops  # noqa: F401
-    from mdm.model.v2 import MDMModel
+    require("tool-mapping_lingbot", "xformers.ops")
+    mdm = require("tool-mapping_lingbot", "mdm.model.v2")
 
     if not torch.cuda.is_available():
         raise ValueError("LingBot-Depth requires an available CUDA GPU")
@@ -73,7 +73,7 @@ def _load_refiner(
                 f"Expected a LingBot-Depth checkpoint: {checkpoint}"
             )
         model = str(checkpoint)
-    network = MDMModel.from_pretrained(model).to("cuda").eval()
+    network = mdm.MDMModel.from_pretrained(model).to("cuda").eval()
     camera = torch.as_tensor(intrinsics, device="cuda").unsqueeze(0)
 
     def infer(rgb: np.ndarray, meters: np.ndarray) -> np.ndarray:

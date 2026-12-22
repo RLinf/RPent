@@ -160,17 +160,17 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 
 Generate ``rtabmap.ini`` for a new map directory with ``rpent-mapping init-template``. Pass ``--rgbd /path/to/rgbd`` (or ``--rgbd /path/to/refined-rgbd`` if refined above) to populate the dataset paths:
 
-* **SDK or existing RGB-D:** Pass ``--local-transform`` with the ``rgb/`` camera's measured mounting pose in the robot frame (``x y z roll pitch yaw`` in **meters and radians**, ``x`` forward, ``y`` left, ``z`` up):
+* **SDK or existing RGB-D:** Use ``--camera-pose`` to specify the measured mounting pose of the camera that captured ``rgb/``. Enter ``x y z`` in meters in the robot frame (``x`` forward, ``y`` left, ``z`` up) and ``roll pitch yaw`` in degrees.
 
   .. code-block:: bash
 
      rpent-mapping init-template \
        --kind rtabmap \
        --rgbd /path/to/rgbd \
-       --local-transform 0 0 0.5 0 0 0 \
+       --camera-pose 0 0 0.5 0 15 0 \
        --output /path/to/new-map/rtabmap.ini
 
-* **RAFT-Stereo output:** Pass ``--prepared /path/to/prepared`` to read ``local_transform`` directly from ``stereo.json`` produced in :ref:`Option B: Estimate Depth from Stereo with RAFT-Stereo <mapping-raft-depth>`:
+* **RAFT-Stereo output:** Pass ``--prepared /path/to/prepared`` to read ``local_transform`` from the ``stereo.json`` file generated in :ref:`Option B: Estimate Depth from Stereo with RAFT-Stereo <mapping-raft-depth>`. The command uses the rectification-adjusted angles already stored in radians.
 
   .. code-block:: bash
 
@@ -180,7 +180,7 @@ Generate ``rtabmap.ini`` for a new map directory with ``rpent-mapping init-templ
        --prepared /path/to/prepared \
        --output /path/to/new-map/rtabmap.ini
 
-Verify the populated paths and camera mounting pose in ``/path/to/new-map/rtabmap.ini`` before building the map:
+Verify the paths and ``localTransform`` in ``/path/to/new-map/rtabmap.ini`` before building the map. In the ``--camera-pose`` example, the command converts the 15-degree pitch to approximately 0.262 radians.
 
 .. code-block:: ini
 
@@ -189,7 +189,7 @@ Verify the populated paths and camera mounting pose in ``/path/to/new-map/rtabma
 
    [Camera]
    calibrationName=/path/to/rgbd/camera.yaml
-   localTransform=0 0 0.5 0 0 0
+   localTransform=0.0 0.0 0.5 0.0 0.2617993877991494 0.0
    RGBDImages\path_rgb=/path/to/rgbd/rgb
    RGBDImages\path_depth=/path/to/rgbd/depth
 
