@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 from rpent.prompt.utils import BulletList, PromptNode
@@ -72,30 +73,26 @@ CODE_GOAL_REACHED_BY_AGENT = (
     "state it ended in."
 )
 
-RULES = BulletList(
-    [
-        "Look before you move: call `efe_observe` and read the frames.",
-        "Use the action layout the service reports. Never assume a fixed width.",
-        "A rejected call does not advance the simulator; read the error and correct it.",
-        "After a connection error, call `efe_recover` and read the status. Never resend a command that may have executed.",
-        "The EFE verifier decides success. `finish` ends your session and is not a score.",
-        GOAL_REACHED_BY_SERVICE,
-    ]
-)
-
-CODE_RULES = BulletList(
-    [
-        "Look before you move: call `robo.efe_observe(...)` and read the frames.",
-        "Use the action layout the service reports. Never assume a fixed width.",
-        "A rejected call does not advance the simulator; read the error and correct it.",
-        "After a connection error, call `robo.efe_recover(timeout_s=30)` and read the status. This waits and reports status without sending an action, so call it again in a new cell if it still times out. Use a smaller timeout_s when the cell time limit is below 30 seconds. Never resend a command that may have executed.",
-        "The EFE verifier decides success. `robo.finish(...)` ends your session and is not a score.",
-        GOAL_REACHED_BY_SERVICE,
-    ]
-)
-
 SHELL_RULE = "Shell commands have no network access. Act on the robot only through the tools above."
 CODE_SHELL_RULE = "Shell commands have no network access. Act on the robot only through the `robo` API."
+
+
+def _recover_timeout_s(variables: Mapping[str, object]) -> int:
+    """Bound the recover wait to fit inside the configured Python cell."""
+    limits = variables.get("execution_limits")
+    if not isinstance(limits, Mapping):
+        return 30
+    timeout_s = limits.get("timeout_s")
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or timeout_s <= 0
+    ):
+        return 30
+    # Leave at least half the cell budget for setup and tool overhead; cap the
+    # wait at 30 seconds when the cell budget is larger.
+    return min(30, max(1, int(timeout_s // 2)))
 
 MEMORY = """RPent memory is a corpus. Read it before acting:
 `{{memory_dir}}/global/` and `{{memory_dir}}/task-family/` when they exist.
@@ -130,15 +127,35 @@ def _episode_rules(
     end_episode: bool,
     restricted_shell: bool = False,
     code_mode: bool = False,
+    recover_timeout_s: int = 30,
 ) -> BulletList:
-    rules = CODE_RULES if code_mode else RULES
-    rule_items = list(rules.items)
-    if end_episode:
-        rule_items[-1] = (
-            CODE_GOAL_REACHED_BY_AGENT if code_mode else GOAL_REACHED_BY_AGENT
+    if code_mode:
+        observe = "`robo.efe_observe(...)`"
+        recover = (
+            f"`robo.efe_recover(timeout_s={recover_timeout_s})` and read the "
+            "status. This waits and reports status without sending an action, "
+            "so call it again in a new cell if it still times out."
         )
+        finish = "`robo.finish(...)`"
+        shell_rule = CODE_SHELL_RULE
+    else:
+        observe = "`efe_observe`"
+        recover = "`efe_recover` and read the status."
+        finish = "`finish`"
+        shell_rule = SHELL_RULE
+    goal = GOAL_REACHED_BY_SERVICE
+    if end_episode:
+        goal = CODE_GOAL_REACHED_BY_AGENT if code_mode else GOAL_REACHED_BY_AGENT
+    rule_items = [
+        f"Look before you move: call {observe} and read the frames.",
+        "Use the action layout the service reports. Never assume a fixed width.",
+        "A rejected call does not advance the simulator; read the error and correct it.",
+        f"After a connection error, call {recover} Never resend a command that may have executed.",
+        f"The EFE verifier decides success. {finish} ends your session and is not a score.",
+        goal,
+    ]
     if restricted_shell:
-        rule_items.append(CODE_SHELL_RULE if code_mode else SHELL_RULE)
+        rule_items.append(shell_rule)
     return BulletList(rule_items)
 
 
@@ -184,6 +201,7 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
             end_episode=end_episode,
             restricted_shell=bool(values.get("restricted_shell", False)),
             code_mode=True,
+            recover_timeout_s=_recover_timeout_s(values),
         ),
     }
 

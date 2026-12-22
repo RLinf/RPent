@@ -244,9 +244,25 @@ def test_configure_policy_and_planner_policy_select_stateless_tools(
         assert "robo.observe" not in pvars["code_policy_api"]
     assert get_output_dir() == tmp_path / "outer"
 
-    # Default code mode still yields plain CodePolicyTools.
+    # Default code mode still yields plain CodePolicyTools and exposes its cell
+    # timeout to robot prompts.
     default_args = _args(planner="api", policy_mode="code", context_strategy="default")
     default_policy = resolve_policy_options(default_args, _robot())
+    default_cfg = configure_policy(
+        RunConfig(
+            recipe_tag="test",
+            output_dir=tmp_path,
+            task_desc={},
+            prompt_vars={},
+            use_memory=False,
+        ),
+        default_args,
+        policy=default_policy,
+    )
+    assert (
+        default_cfg.prompt_vars["execution_limits"]["timeout_s"]
+        == DEFAULT_CODE_TIMEOUT_S
+    )
     with planner_policy(
         robot, default_args, tmp_path / "default", {}, policy=default_policy
     ) as (wrapped_default, _):

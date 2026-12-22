@@ -287,11 +287,6 @@ against the default IK motion tools (**Skills**):
      - ``efe_reset`` (retry from the start state when the task allows retries), ``efe_end_episode`` (stop and submit the final state when the task does not auto-terminate)
      - Same
 
-With ``--policy-mode code``, every tool in the table is exposed on the ``robo``
-object inside Python cells, for example ``robo.efe_observe()`` and
-``robo.move_to_pose(...)``. When the Codex sandbox blocks shell access to the
-robot, the prompt restricts robot actions to that ``robo`` API.
-
 - **Skills** (``move_to_pose(x, y, z, orientation_wxyz=None)``, ``set_gripper(opening)``): solves inverse kinematics and sends closed-loop joint chunks until position error ``<= 1 cm`` and orientation error ``<= 0.05 rad`` (up to 20 iterations by default, max 50). Requires action columns ordered as ``[*spec.kinematics.joint_names, gripper]`` and a tool frame present in both ``tcp_frames`` and ``ik_targets``; otherwise the toolkit falls back to ``efe_submit`` and records ``skills_error`` in ``efe-result.json``.
 - **Raw** (``efe_submit``): sends joint-target chunks matching the column layout returned by ``efe_spec``.
 
@@ -341,6 +336,18 @@ can create a dedicated environment with
 - ``--efe-base-url``: service URL (probes ``sim:8000`` then ``localhost:8000`` when omitted).
 - ``--efe-connect-timeout-s`` / ``--efe-trial-timeout-s``: connection wait limit (default ``3600`` s) and total trial deadline.
 - ``--efe-no-skills``: register only Raw tools.
+
+Code Mode (Debugging)
+~~~~~~~~~~~~~~~~~~~~~
+
+Harbor trials run the default ``tools`` policy mode. For manual debugging,
+enable code mode by adding ``--policy-mode code`` to the ``rpent`` command above;
+see :doc:`../guides/code_as_policy` for configuration and usage.
+
+In code mode, the robot tools registered for the session are exposed as methods
+on the ``robo`` object inside Python cells, for example ``robo.efe_observe()``
+and ``robo.move_to_pose(...)``. When the Codex sandbox blocks shell access to
+the robot, the prompt restricts robot actions to that ``robo`` API.
 
 Isolation and Measurement Mode
 ------------------------------

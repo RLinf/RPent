@@ -111,30 +111,35 @@ def test_code_policy_builds_efe_toolkit_without_memory(tmp_path, efe_client):
 
 
 def test_code_prompt_names_only_tools_the_session_registers(tmp_path, efe_client):
-    from rpent.code_policy.toolkit import MEMORY_TOOLS, OPERATOR_TOOLS
+    from rpent.code_policy.toolkit import CodePolicyTools
+    from rpent.prompt.code_policy import code_policy_api_reference
 
     # Hidden success registers ``efe_end_episode``, so the rendered prompt names it.
     efe_client.spec["success_signal"] = "hidden"
     toolkit = _toolkit(tmp_path, efe_client)
-
-    prompt = get_robot_spec().prompts.render(
-        "system",
-        variables={
-            "policy_mode": "code",
-            "code_policy_api": "",
-            **tool_capabilities(efe_client, enable_skills=True),
-        },
-    )
+    policy_tools = CodePolicyTools(toolkit, output_dir=tmp_path)
+    try:
+        api_ref = code_policy_api_reference(
+            policy_tools.robot_tools(), variables={"output_dir": str(tmp_path)}
+        )
+        prompt = get_robot_spec().prompts.render(
+            "system",
+            variables={
+                "policy_mode": "code",
+                "code_policy_api": api_ref,
+                "execution_limits": policy_tools.execution_limits,
+                **tool_capabilities(efe_client, enable_skills=True),
+            },
+        )
+        # The worker exposes robot tools on ``robo``; memory and operator tools
+        # are registered on the toolkit but are not part of the ``robo`` API.
+        registered = {
+            declaration.name for declaration in policy_tools.robot_tools()
+        }
+    finally:
+        policy_tools.close()
 
     referenced = set(re.findall(r"robo\.(\w+)", prompt))
-    # The worker exposes robot tools on ``robo``; memory and operator tools are
-    # registered on the toolkit but are not part of the ``robo`` API.
-    registered = {
-        declaration.name
-        for declaration in toolkit.list_tools()
-        if declaration.name not in MEMORY_TOOLS | OPERATOR_TOOLS
-    }
-
     assert referenced
     assert referenced <= registered
 
