@@ -115,6 +115,12 @@ class CameraFrameHub:
     """Sample RLinf's continuously published RGB-D pairs without consuming its queue."""
 
     def __init__(self, cameras: dict[str, RealSenseCamera], config: ArxConfig):
+        for name, camera in cameras.items():
+            if not hasattr(camera, "_latest_frame"):
+                raise RuntimeError(
+                    f"{name}: RLinf camera lacks the timestamped frame cache. "
+                    "Install the documented RLinf revision or disable live_observation.enabled."
+                )
         self._cameras = cameras
         self._config = config
         self._history = deque(maxlen=config.live_observation.history_size)
@@ -126,8 +132,8 @@ class CameraFrameHub:
         # RLinf publishes a new (monotonic timestamp, BGR-Z16 copy) tuple
         # atomically. Its public get_frame discards the timestamp and may reopen
         # a stalled device. Only the formal observation path owns recovery.
-        latest = getattr(camera, "_latest_frame", None)
-        scale = getattr(camera, "depth_scale", None)
+        latest = camera._latest_frame
+        scale = camera.depth_scale
         if latest is None or scale is None or not np.isfinite(scale) or scale <= 0:
             raise RuntimeError(f"{name}: timestamped RGB-D cache unavailable")
         stamp, frame = latest

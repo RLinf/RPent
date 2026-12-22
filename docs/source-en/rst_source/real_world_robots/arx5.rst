@@ -55,13 +55,16 @@ Configure the Station
 Enter the measured calibration in ``station.yaml``. Use meters for translations and verify that table +Z points up.
 
 * **Arms.** Set each ``endpoint`` to its local service address. For each ``table_from_base``, enter the rigid 4×4 transform from that arm's base into table coordinates. For a joint reset, set each arm’s ``home_joints_rad`` to its six measured joint angles in radians. Leave it blank for a tabletop reset.
-* **Cameras.** Match each quoted ``serial`` to its physical camera. Choose a ``size`` supported by both color and depth. The template uses 1280×720 for the head and 640×480 for each wrist.
+* **Cameras.** In ``station.yaml``, uncomment the top-level ``camera_endpoint``. Match each quoted ``serial`` to its physical camera. Choose a ``size`` supported by both color and depth. The template uses 1280×720 for the head and 640×480 for each wrist.
 * **Gripper.** Measure ``j6_to_tcp_m`` from J6 to the gripper center in J6 coordinates (the template uses 0.12 m along local +X).
 * **Grounding.** Set the top-level ``molmo_endpoint`` to the address the planner uses to reach Molmo (for example ``http://<inference-server>:28320``, or ``http://127.0.0.1:33683`` when using the optional SSH tunnel below).
 
 .. code-block:: yaml
 
+   camera_endpoint: http://127.0.0.1:55284
    molmo_endpoint: http://<inference-server>:28320
+
+Use the same ``station.yaml`` for the camera service and the planner. If the camera driver lacks a timestamped frame cache, set ``live_observation.enabled`` to ``false`` to use full snapshots for observer polling.
 
 .. _arx5-camera-calibration:
 
@@ -99,16 +102,14 @@ Before starting the arm services, validate the structure, camera serials and tra
 
 .. _arx5-arm-services:
 
-Start the Arm Services on the Robot Host
-----------------------------------------
+Start the Arm and Camera Services
+---------------------------------
 
 .. warning::
 
-   Starting these services initializes both arms and enables motion and reset commands. Clear the workspace around both arms and keep an operator at the hardware stop.
+   Starting the arm services initializes both arms and enables motion and reset commands. Clear the workspace around both arms and keep an operator at the hardware stop.
 
-By default, the right arm service also runs the cameras. If you set ``camera_endpoint``, use the separate camera instructions below in place of the default right arm command. Use two terminals on the robot host for the arms. Run one service per arm with the same lock directory. Leave both services running for resets and the demo.
-
-Run the following commands in both terminals.
+Open three terminals on the robot host, one for each arm and one for the camera service. Use the same lock directory for both arm services. Run these commands in each terminal.
 
 .. code-block:: bash
 
@@ -123,39 +124,18 @@ Start the left arm service in the first terminal.
    python -m robots.arx5.env_server --arm left --can-port can1 \
      --port 55283 --lock-dir "$HOME" --enable-motion --enable-joint-home
 
-Start the right arm service in the second terminal. It also collects all three RGB-D streams and feedback from both arms.
-
-.. code-block:: bash
-
-   python -m robots.arx5.env_server --arm right --can-port can3 \
-     --port 59295 --lock-dir "$HOME" --station-config station.yaml \
-     --enable-motion --enable-joint-home
-
-Both arm services enable early rechecks by default. After a Cartesian move, if the arm stops within 5 mm and 6° of the J6 target and stays stable for 0.6 s, RPent can recheck the pose before the 4 s timeout. Pass ``--no-early-recheck`` to either arm service to wait for the timeout on a near miss.
-
-The final recheck requires fresh, stationary feedback. The gripper center and J6 must each be within 15 mm of their targets, and the orientation error must be at most 18°. These limits apply only to the final Cartesian recheck. Joint resets and trajectory tracking keep their own limits.
-
-With early rechecks enabled, a straight ``move_delta`` or ``move_pose`` can stop more than 15 mm short of the J6 target. If the arm made progress along the path, the gripper remained stable and the controller verified a stationary hold, the receipt reports ``stationary_partial``, ``goal_reached=false`` and ``replan_required=true``. End the cell and inspect the new images and measured pose. Plan a retreat before moving farther in the same direction or closing the gripper. If the hold or path check fails, execution stops.
-
-To limit a task to one arm, add ``--arx-only-arm left`` or ``--arx-only-arm right`` to the planner command. All three views remain available. To record tracking errors, add ``--tracking-config station.yaml`` to the arm service. With ``--adaptive-lift`` also enabled, the controller can slow down a 2–15 cm vertical ``move_delta`` along table +Z when the open gripper lags. Test this option only with an empty gripper and a clear path.
-
-Run the cameras separately (optional)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-To keep cameras running when an arm service restarts, choose this layout **before starting the right arm**. Set the top-level field ``camera_endpoint`` to ``http://127.0.0.1:55284`` in ``station.yaml``. Keep the left arm command unchanged. Replace the right arm command above with the following command.
+Start the right arm service in the second terminal.
 
 .. code-block:: bash
 
    python -m robots.arx5.env_server --arm right --can-port can3 \
      --port 59295 --lock-dir "$HOME" --enable-motion --enable-joint-home
 
-Open a third terminal on the robot host, activate the same environment and run the camera service from the repository root.
+Start the camera service in the third terminal. It captures RGB-D images from the head and both wrists and reads each arm’s pose from its service. Pass ``--station-config`` only to the camera service.
 
 .. code-block:: bash
 
    python -m robots.arx5.camera_server --station-config station.yaml
-
-Use the same station file for the planner. If the camera driver lacks a timestamped frame cache, set ``live_observation.enabled`` to ``false`` to use full snapshots for observer polling.
 
 .. _arx5-reset:
 
@@ -164,7 +144,7 @@ Reset Both Arms
 
 Run the reset on the robot host without a planner. This example positions each J6 5 cm forward of its own base origin, with zero lateral offset and a height of 35 cm above the table. Both grippers tilt 45° down.
 
-Check that both services are ready. Before the first reset, open a new terminal on the robot host, enter ``~/RPent``, activate ``.venv-arx5`` and set ``PYTHONPATH`` as above. Preview both paths. The preview leaves the arms and grippers stationary.
+Check that both arm services are ready. Before the first reset, open a new terminal on the robot host, enter ``~/RPent``, activate ``.venv-arx5`` and set ``PYTHONPATH`` as above. Preview both paths. The preview leaves the arms and grippers stationary.
 
 ``--tabletop`` takes the forward offset, lateral offset and J6 height above the table in meters, followed by the downward tilt in degrees. Each arm uses its own ``table_from_base`` to solve for joint angles. The base origin and +X axis projected onto the table define the origin and forward direction for that arm.
 
@@ -179,7 +159,7 @@ Check the minimum J6 and gripper center heights, joint travel and duration for b
 
    The preview does not check for collisions between arms or with obstacles. Empty both grippers and clear both paths. Keep everyone outside the range of motion and an operator at the hardware stop.
 
-End any active task before resetting. As long as both services remain ready, **use this command alone for subsequent resets**.
+End any active task before resetting. As long as both arm services remain ready, **use this command alone for subsequent resets**.
 
 .. code-block:: bash
 
@@ -195,9 +175,9 @@ For one arm, replace ``both`` with ``left`` or ``right``. To return to the recor
 Deployment Setup
 ----------------
 
-This guide connects the **robot host** (running the RPent planner, both arm services and camera capture) to an **inference server** (serving Qwen for planning and Molmo for grounding).
+This guide connects the **robot host** (running the RPent planner, both arm services and the camera service) to an **inference server** (serving Qwen for planning and Molmo for grounding).
 
-Leave both arm services running. Open an interactive planner terminal (use ``ssh -t`` for remote login). Activate the environment here and use this shell for service checks, grounding and the pick.
+Leave both arm services and the camera service running. Open an interactive planner terminal (use ``ssh -t`` for remote login). Activate the environment here and use this shell for service checks, grounding and the pick.
 
 .. code-block:: bash
 
@@ -206,9 +186,7 @@ Leave both arm services running. Open an interactive planner terminal (use ``ssh
 
 .. dropdown:: Optional: Connect from a Separate Planner Host
 
-   On a separate Linux x86_64 planner host, install the same RPent revision and the PyRUA sandbox as described above. The arm services listen on the robot host’s loopback interface. From the planner host’s RPent checkout, replace the SSH destination, copy the calibration file and forward both ports.
-
-   If you run the camera service separately, insert ``-L 127.0.0.1:55284:127.0.0.1:55284`` just before ``"$ROBOT_HOST"`` in the SSH command. Use the port in ``camera_endpoint``.
+   On a separate Linux x86_64 planner host, install the same RPent revision and the PyRUA sandbox as described above. All three services listen only on the robot host’s loopback interface. From the planner host’s RPent checkout, replace ``<user>`` and ``<robot-host>``, copy the station file and forward all three ports listed in ``station.yaml``.
 
    .. code-block:: bash
 
@@ -216,7 +194,8 @@ Leave both arm services running. Open an interactive planner terminal (use ``ssh
       scp "$ROBOT_HOST:RPent/station.yaml" station.yaml
       ssh -N -o ExitOnForwardFailure=yes \
         -L 127.0.0.1:55283:127.0.0.1:55283 \
-        -L 127.0.0.1:59295:127.0.0.1:59295 "$ROBOT_HOST"
+        -L 127.0.0.1:59295:127.0.0.1:59295 \
+        -L 127.0.0.1:55284:127.0.0.1:55284 "$ROBOT_HOST"
 
    Keep the tunnel running in this terminal. In a second terminal on the planner host, return to ``~/RPent`` and activate ``.venv-arx5`` before continuing. In this setup, run all planner commands (and any optional inference SSH tunnel) below on that separate host.
 
@@ -302,7 +281,7 @@ Run the Pick
 
 .. warning::
 
-   ``--arx-only-arm right`` restricts this task to the right arm and its gripper. Both controllers remain enabled. Empty both grippers, clear both arms’ paths and keep an operator at the hardware stop.
+   Both controllers remain enabled. Empty both grippers, clear both arms’ paths and keep an operator at the hardware stop.
 
 Set the task in the same shell you used to check the inference services. You can change the object description to match your scene.
 
@@ -311,6 +290,8 @@ Set the task in the same shell you used to check the inference services. You can
    TASK="Keep the right wrist orientation fixed throughout the task. Locate the \
    brown teddy bear, grasp it with the right arm, then lift it vertically by \
    5 cm. Stop and hold it in place once the lift is complete."
+
+Use ``--arx-only-arm right`` to restrict motion to the right arm and gripper. All three camera views remain available. With ``--stateless-tool-choice auto``, Qwen can reply in text if it cannot identify the target. This option does not require localization, so verify the target before the pick.
 
 The command below uses ``--no-async-observer`` to run the pick synchronously. Choose a new output directory for each attempt. ARX5 does not support ``--tui`` or ``--dashboard``.
 
@@ -334,7 +315,13 @@ View Results
 
 The planner calls ``finish`` to end the run. Verify the physical outcome separately in the workspace and in ``runs/arx5-pick/``.
 
-If ``result.status`` is ``partial`` in ``code_policy/calls.jsonl``, the original goal is still pending. Check ``result.tool_result.status``. A ``stationary_partial`` requires a retreat or a stop. After ``completed_ik_half_step``, replan from the measured midpoint. In both cases, ``result.replan_required`` ends further tool calls in that cell.
+In ``code_policy/calls.jsonl``, check ``result.tool_result.status`` if a move stops short.
+
+* ``stationary_partial`` means the arm stopped along the path and the controller verified a hold. The arm must retreat before moving farther in that direction or closing the gripper.
+* ``completed_ik_half_step`` means the arm reached an intermediate pose. The planner can replan from this pose.
+* ``completed_with_pose_error`` means the controller is ready but ``goal_reached`` is false. Check the measured pose before grasping.
+
+For the first two statuses, ``result.status`` is ``partial`` and ``result.replan_required`` blocks further tool calls in the current cell. The next turn receives fresh images and the measured pose.
 
 #. In ``code_policy/calls.jsonl``, check that ``result.tool_result.goal_reached`` is ``true`` for the lift and compare the right arm’s ``tcp_xyz`` before and after it. Table-frame Z should increase by about 0.05 m.
 #. Match ``result.state.observation_id`` with the three image IDs in the next ``stateless/turn_*.json``. Use ``result.step`` to find the corresponding frames in ``head.png/`` and ``right_wrist.png/``. Confirm that the bear rose with the gripper and stayed between the fingers.
@@ -363,3 +350,12 @@ Stop and Recover
 For a gripper task, ``stationary_contact`` means that the gripper stopped closing short of its closed position. Verify the object in the camera views.
 
 Remove the bear and clear both paths, then follow :ref:`Reset Both Arms <arx5-reset>` on the robot host.
+
+Controller Options
+------------------
+
+Configure early checks and tracking when you start each arm service.
+
+* Early rechecks are on by default. For a Cartesian move that settles within 5 mm and 6° of the J6 target for 0.6 s, the controller can start the recheck before the 4 s timeout. ``--no-early-recheck`` disables early checks and partial holds.
+* After a timeout, the controller can resume with fresh, stationary feedback if the gripper center and J6 are each within 15 mm of their targets and the orientation error is at most 18°. For ``goal_reached=true``, both position errors must be at most 5 mm and the orientation error at most 3°.
+* ``--tracking-config station.yaml`` records tracking errors. Add ``--adaptive-lift`` to let the controller slow down when the arm lags during a 2–15 cm vertical ``move_delta`` along table +Z with the gripper open. Test only with an empty gripper and a clear path.

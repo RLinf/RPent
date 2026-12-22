@@ -550,6 +550,8 @@ def test_cancel_holds_active_arm_and_home_preview_sends_nothing(station):
         (0.004, 0.0, 0.0, True),
         (0.005, 0.0, 0.0, True),
         (0.0, 3.0, 0.0, True),
+        (0.0, 3.1, 0.0, True),
+        (0.015, 18.0, 0.0, True),
         (0.006, 0.0, 0.0, True),
         (0.015, 0.0, 0.0, True),
         (0.0151, 0.0, 0.0, False),
@@ -613,7 +615,13 @@ def test_motion_timeout_rechecks_goal_before_unlock(
             orientation=Rotation.from_euler("x", angle_deg, degrees=True),
         )
         assert bool(unlocked) == expected_ok
-        assert receipt.data["goal_reached"] == expected_ok
+        assert receipt.data["ok"] == expected_ok
+        arrived = expected_ok and miss_m <= 0.005 and angle_deg <= 3.0
+        assert receipt.data["goal_reached"] == arrived
+        if expected_ok:
+            assert receipt.data["status"] == (
+                "completed_within_tolerance" if arrived else "completed_with_pose_error"
+            )
         assert receipt.execution_uncertain != expected_ok
         observed = toolkit.get_env_state(
             command={"action": "move_delta"}, result=receipt.to_dict(), elapsed_s=0.0
@@ -880,6 +888,18 @@ def test_stationary_near_miss_stays_blocked(monkeypatch, enabled, expected_time)
     assert clock[0] - 10 == pytest.approx(expected_time, abs=0.11)
 
 
+def test_live_camera_requires_timestamped_cache():
+    with pytest.raises(RuntimeError, match="head: .*timestamped frame cache"):
+        cameras.CameraFrameHub({"head": object()}, SimpleNamespace())
+
+
+def test_rlinf_camera_exposes_timestamped_cache():
+    driver = pytest.importorskip("rlinf.robotics.parts.cameras")
+    info = driver.CameraInfo(name="head", serial_number="offline", enable_depth=True)
+    camera = driver.Camera.of(info)
+    assert camera._latest_frame is None
+
+
 @pytest.mark.parametrize("age", [-1, 1])
 def test_live_camera_rejects_stale_or_future_cache(age):
     camera = StubCamera("head")
@@ -896,7 +916,7 @@ def test_live_camera_rejects_stale_or_future_cache(age):
         cameras.CameraFrameHub({"head": stale}, config).live()
 
 
-@pytest.mark.parametrize("case", ["drift", "moving", "gap", "outside"])
+@pytest.mark.parametrize("case", ["drift", "moving", "gap", "outside", "angle"])
 def test_early_recheck_rejects_unconfirmed_plateau(monkeypatch, case):
     arm = Arm("right")
     controller = motion.Arx5Motion(arm, Model())
@@ -925,7 +945,12 @@ def test_early_recheck_rejects_unconfirmed_plateau(monkeypatch, case):
     )
     monkeypatch.setattr(motion, "_SETTLE_TIMEOUT_S", 1.5)
     settled, _ = controller._wait_for_settle(
-        lambda _: False, 0, goal=(np.zeros(3), Rotation.identity())
+        lambda _: False,
+        0,
+        goal=(
+            np.zeros(3),
+            Rotation.from_euler("x", 7 if case == "angle" else 0, degrees=True),
+        ),
     )
     assert not settled and clock[0] >= 1.5
     assert not controller.progress()["plateau"]
@@ -1289,11 +1314,13 @@ def test_tracking_budget_is_finite():
 
 
 @pytest.mark.parametrize(
-    "use_worker",
+    "use_worker, turn_deg",
     [
-        False,
+        (False, 0),
+        (False, 12.5),
         pytest.param(
             True,
+            0,
             marks=pytest.mark.skipif(
                 sys.platform != "linux" or shutil.which("nono") is None,
                 reason="Linux nono worker required",
@@ -1302,7 +1329,7 @@ def test_tracking_budget_is_finite():
     ],
 )
 def test_shortfall_holds_and_replans_without_replaying(
-    station, tmp_path, monkeypatch, use_worker
+    station, tmp_path, monkeypatch, use_worker, turn_deg
 ):
     monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
     config, arms, clients = station
@@ -1313,6 +1340,9 @@ def test_shortfall_holds_and_replans_without_replaying(
         send(target, duration)
         arm.xyz = arm.xyz.copy()
         arm.xyz[0] = min(arm.xyz[0], 0.02)
+        if turn_deg:
+            arm.xyzrpy = arm.xyzrpy.copy()
+            arm.xyzrpy[0] = min(arm.xyzrpy[0], np.deg2rad(turn_deg / 2))
 
     monkeypatch.setattr(arm, "command_joint_position", obstruct)
     toolkit = Arx5Toolkit(
@@ -1341,9 +1371,10 @@ def test_shortfall_holds_and_replans_without_replaying(
             assert projected["tool_result"]["goal_reached"] is False
             receipt = policy.last_cell_calls[0]["result"]
         else:
-            result = policy.execute_host_tool(
-                "move_delta", {"arm": "left", "dxyz": [0.04, 0.0, 0.0]}
-            )
+            args = {"arm": "left", "dxyz": [0.04, 0.0, 0.0]}
+            if turn_deg:
+                args["rotation_vector_world"] = [np.deg2rad(turn_deg), 0.0, 0.0]
+            result = policy.execute_host_tool("move_delta", args)
             assert not result.execution_uncertain, result.data
             receipt = result.data
         assert receipt["status"] == "partial" and receipt["replan_required"]
@@ -1351,6 +1382,8 @@ def test_shortfall_holds_and_replans_without_replaying(
         assert native["status"] == "stationary_partial" and native["hold_sent"]
         assert not native["ok"] and not native["goal_reached"]
         assert native["tcp_error_mm"] == pytest.approx(20.0)
+        assert native["orientation_error_deg"] == pytest.approx(turn_deg / 2)
+        assert arm.commands[-1][3] == pytest.approx(np.deg2rad(turn_deg / 2))
         assert receipt["state"]["arms"]["left"]["controller_ready"]
         assert (
             initial.data["state"]["observation_id"]
@@ -1387,7 +1420,16 @@ def test_shortfall_holds_and_replans_without_replaying(
 
 @pytest.mark.parametrize(
     "failure",
-    ["no_progress", "off_path", "slip", "missing_hold", "drift", "stale", "after_ack"],
+    [
+        "no_progress",
+        "off_path",
+        "off_arc",
+        "slip",
+        "missing_hold",
+        "drift",
+        "stale",
+        "after_ack",
+    ],
 )
 def test_unverified_shortfall_stops_execution(station, tmp_path, monkeypatch, failure):
     config, arms, clients = station
@@ -1405,6 +1447,8 @@ def test_unverified_shortfall_stops_execution(station, tmp_path, monkeypatch, fa
     arm.xyz[0] = 0 if failure == "no_progress" else 0.02
     if failure == "off_path":
         arm.xyz[1] = 0.013
+    if failure == "off_arc":
+        arm.xyzrpy[0] = np.deg2rad(10)
     if failure == "slip":
         arm.opening -= 0.04
     feedback = client.observe()["state"]

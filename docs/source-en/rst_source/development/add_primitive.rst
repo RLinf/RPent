@@ -87,6 +87,11 @@ action handler raises or if ``get_env_state`` raises after the action.
   partially updated. Use ``@tool(readonly=True, uncertain_on_error=True)``
   for tools like ``write_text_file``.
 
+If a tool stops at a known intermediate pose and the planner needs a new
+observation, set ``replan_required=True`` at the top level of the final
+``ToolResult.data``. The Python tool keeps the result and images and
+blocks further ``robo.*`` and ``data.*`` calls until the next cell.
+
 Observe the Environment Between Calls
 -------------------------------------
 

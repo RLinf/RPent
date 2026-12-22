@@ -14,11 +14,14 @@
 
 """Serve station RGB-D without owning either arm SDK."""
 
+from __future__ import annotations
+
 import argparse
 import signal
 from contextlib import ExitStack, closing
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from robots.arx5.cameras import CameraFrameHub, capture_observation, open_cameras
@@ -26,18 +29,26 @@ from robots.arx5.env_client import Arx5EnvClient
 from robots.arx5.observation import ArxConfig
 from rpent.utils.rpc.rpc_facade import RpcFacade
 
+if TYPE_CHECKING:
+    from rlinf.robotics.parts.cameras import RealSenseCamera
+
 
 class CameraFacade(RpcFacade):
     """Serialize full captures while allowing concurrent cached frame reads."""
 
-    def __init__(self, station, cameras, clients):
+    def __init__(
+        self,
+        station: ArxConfig,
+        cameras: dict[str, RealSenseCamera],
+        clients: dict[str, Arx5EnvClient],
+    ) -> None:
         super().__init__()
         capture_lock = Lock()
 
-        def poses():
+        def poses() -> dict[str, dict]:
             return {side: client.observe() for side, client in clients.items()}
 
-        def capture(*, after_s=None):
+        def capture(*, after_s: float | None = None) -> dict:
             with capture_lock:
                 return capture_observation(cameras, poses, after_s=after_s)
 

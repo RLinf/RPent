@@ -305,7 +305,7 @@ class SnapshotClient:
             return self._right.call(name, timeout_s=timeout_s, **params)
         return self._camera.call(f"env.{name}", kwargs=params, timeout_s=timeout_s)
 
-    def close(self):
+    def close(self) -> None:
         """Close only the dedicated camera transport."""
         if self._camera is not None:
             self._camera.close()

@@ -113,7 +113,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         else get_repo_root() / "logs" / tag,
         prompt_vars={
             "task_language": args.task_language or "",
-            "arx_only_arm": getattr(args, "arx_only_arm", None),
+            "arx_only_arm": args.arx_only_arm,
         },
         task_desc={"env": "arx5"},
         use_memory=False,
@@ -151,5 +151,5 @@ def _init_runtime(
     return [], {
         "station": station,
         "task_language": args.task_language or "",
-        "only_arm": getattr(args, "arx_only_arm", None),
+        "only_arm": args.arx_only_arm,
     }

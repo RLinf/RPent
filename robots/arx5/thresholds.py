@@ -55,7 +55,7 @@ GRIPPER_STABLE_RAD = 0.02
 BASELINE = MotionThresholds()
 # Retain the controller's arrival and plateau criteria during motion.
 CARTESIAN = replace(BASELINE, rotation_rad=0.05, final_angle_deg=6.0)
-# The toolkit checks these residuals only after the arm has stopped.
+# A stationary arm may resume at these limits. Arrival still requires BASELINE.
 CARTESIAN_FINAL = replace(
     CARTESIAN, final_tcp_m=0.015, final_j6_m=0.015, final_angle_deg=18.0
 )

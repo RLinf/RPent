@@ -69,7 +69,7 @@ Check a translation. Apply the same receipt check to robo.move_pose(arm=arm, xyz
 If replan_required is true, end this cell immediately. Inspect the new images and measured pose in the next turn.
 stationary_partial means the arm stopped short. Do not push farther, close the gripper or claim success. Plan a clear retreat or stop.
 completed_ik_half_step reached only a midpoint. Replan from that point before grasping.
-If goal_reached is false, inspect the measured pose before proceeding.
+If goal_reached is false, do not grasp. Inspect the measured pose and replan or stop.
 Check that the measured pose permits the next action. Stop on unexpected contact or resistance.
 
 Check a requested gripper closure. Inspect new images and measured feedback for retention before lifting.

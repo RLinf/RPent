@@ -992,18 +992,18 @@ class Arx5Motion:
                 rot = Rotation.from_quat(feedback["tcp_quaternion_xyzw"])
                 distance = float(np.linalg.norm(pos - xyz))
                 angle = (rotation * rot.inv()).magnitude()
-                # An opted-in straight move may also stop short of the endpoint.
+                near_goal = distance <= BASELINE.final_j6_m and angle <= radians(
+                    CARTESIAN.final_angle_deg
+                )
+                # A shortfall follows the interpolated wrist arc, not the final angle.
+                shortfall = partial_recheck and distance > CARTESIAN_FINAL.final_j6_m
                 # Compare to a fixed anchor so slow drift resets the dwell.
                 if (
                     not continuous
                     or stamp < earliest
                     or not stationary
                     or matched
-                    or not (
-                        distance <= BASELINE.final_j6_m
-                        or (partial_recheck and distance > CARTESIAN_FINAL.final_j6_m)
-                    )
-                    or not angle <= radians(CARTESIAN.final_angle_deg)
+                    or not (near_goal or shortfall)
                 ):
                     anchor = None
                 elif (

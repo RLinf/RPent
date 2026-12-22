@@ -263,7 +263,7 @@ class Arx5Toolkit(Toolkit):
     def _command(self, arm, action, before, *, target=None, orientation=None, **params):
         self.raise_if_cancelled()
         client = self._clients[arm]
-        thresholds = from_observation(before, cartesian=target is not None)
+        recheck_limits = from_observation(before, cartesian=target is not None)
 
         def pose_error(state: dict) -> PoseError:
             return PoseError.measure(state, target, orientation, self._offset)
@@ -307,7 +307,7 @@ class Arx5Toolkit(Toolkit):
             result = client.recheck(
                 result,
                 stationary_partial=partial,
-                pose_reached=(lambda state: pose_error(state).within(thresholds))
+                pose_reached=(lambda state: pose_error(state).within(recheck_limits))
                 if target is not None
                 else None,
                 gripper_mode=params.get("mode"),
@@ -349,12 +349,12 @@ class Arx5Toolkit(Toolkit):
             receipt["goal_reached"] = (
                 result["ok"]
                 and result.get("goal_reached", True)
-                and error.within(thresholds)
+                and error.within_tolerance
             )
             if (
                 result["ok"]
                 and not receipt["goal_reached"]
-                and result["status"] == "completed"
+                and result["status"] in {"completed", "completed_within_tolerance"}
             ):
                 receipt["status"] = "completed_with_pose_error"
         if result["status"] in {"operator_cancelled", "operator_stopped"}:
