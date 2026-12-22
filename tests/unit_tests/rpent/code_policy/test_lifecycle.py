@@ -705,3 +705,97 @@ def test_resume_during_active_drain_keeps_inner_toolkit_paused(tmp_path, monkeyp
     finally:
         provider.close()
         robot.close()
+
+
+def test_code_session_reap_survives_second_timeout_and_clears_process(tmp_path):
+    """A second TimeoutExpired after SIGKILL still closes streams and clears _process."""
+    import subprocess
+
+    from rpent.code_policy.runtime import CodeSession
+
+    closed_streams: list[str] = []
+
+    class _FakeStream:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def close(self) -> None:
+            closed_streams.append(self.label)
+
+    class _StubbornProc:
+        pid = 999999
+        stdin = _FakeStream("stdin")
+        stdout = _FakeStream("stdout")
+        killed = False
+
+        def wait(self, timeout: float | None = None) -> int:
+            raise subprocess.TimeoutExpired(cmd="python", timeout=timeout or 1.0)
+
+        def kill(self) -> None:
+            self.killed = True
+
+    session = CodeSession(
+        workspace=tmp_path / "reap_test",
+        tools=[],
+        dispatch=lambda n, a: None,
+    )
+    proc = _StubbornProc()
+    session._process = proc  # type: ignore[assignment]
+    session._reap(proc)  # type: ignore[arg-type]
+    assert proc.killed is True
+    assert session._process is None
+    assert closed_streams == ["stdin", "stdout"]
+
+
+def test_code_session_restarts_dead_worker_and_marks_finished_namespace_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dead idle workers are reaped/restarted cleanly and finished cells report namespace_reset."""
+    import os
+
+    def _direct_worker(scratch: Path) -> tuple[list[str], dict[str, str]]:
+        return (
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                "import rpent.code_policy.worker as w; w._restrict_worker = lambda _pid: None; w.main()",
+                str(os.getpid()),
+                str(scratch),
+            ],
+            dict(os.environ),
+        )
+
+    monkeypatch.setattr("rpent.code_policy.runtime.worker_command", _direct_worker)
+
+    def _dispatch(name: str, args: dict) -> dict | None:
+        return None if name == "finish" else {"ok": True}
+
+    session = CodeSession(
+        workspace=tmp_path / "dead_and_finish",
+        tools=["finish", "ping"],
+        dispatch=_dispatch,
+    )
+    try:
+        first = session.execute("x = 1", timeout_s=10.0)
+        assert first["exception"] is None
+        assert session.namespace_epoch == 0
+        assert session._process is not None
+
+        # Simulate the idle worker dying silently between cells.
+        session._process.kill()
+        session._process.wait(timeout=5.0)
+        assert session._process.poll() is not None
+
+        second = session.execute("y = 2", timeout_s=10.0)
+        assert second["exception"] is None
+        assert second["namespace_reset"] is True
+        assert session.namespace_epoch == 1
+
+        # A finished cell kills the worker, increments namespace_epoch, and sets namespace_reset.
+        third = session.execute("robo.finish()", timeout_s=10.0)
+        assert third["exception"] is None
+        assert third["namespace_reset"] is True
+        assert session.namespace_epoch == 2
+    finally:
+        session.close()

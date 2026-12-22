@@ -12,23 +12,32 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""rpc utils and implementations"""
+"""RPC utilities and transport implementations (HTTP exports lazy for stdlib tools)."""
 
-from rpent.utils.rpc.client_utils import (
-    make_rpc_client,
-    parse_endpoint,
-    wait_for_ready,
-)
-from rpent.utils.rpc.rpc_client import (
-    RpcClient,
-    RpcError,
-)
-from rpent.utils.rpc.rpc_facade import (
-    RpcFacade,
-)
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from rpent.utils.rpc.client_utils import make_rpc_client, parse_endpoint, wait_for_ready
+from rpent.utils.rpc.rpc_client import RpcClient, RpcError
+from rpent.utils.rpc.rpc_facade import RpcFacade
 from rpent.utils.rpc.socket_rpc import SocketRpcClient, SocketRpcServer
 
+if TYPE_CHECKING:
+    from rpent.utils.rpc.http_rpc import HttpRpcClient, HttpRpcServer
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("HttpRpcClient", "HttpRpcServer"):
+        from rpent.utils.rpc import http_rpc
+
+        return getattr(http_rpc, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
+    "HttpRpcClient",
+    "HttpRpcServer",
     "RpcClient",
     "RpcError",
     "RpcFacade",

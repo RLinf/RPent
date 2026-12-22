@@ -15,6 +15,7 @@
 """RoboCasaPrimitives — action primitives, perception, and VLA execution for RoboCasa."""
 
 import os
+from functools import partial
 from typing import Annotated
 
 import numpy as np
@@ -151,6 +152,37 @@ class RoboCasaPrimitives:
         return self.env.eef_pos
 
     # ---- Phase 2: move_to ----
+    def _read_position(self) -> np.ndarray:
+        return self.env.eef_pos
+
+    def _step_towards(
+        self,
+        error: np.ndarray,
+        _yaw_error: float | None,
+        *,
+        step_clip: float,
+        fixed_grip: float | None,
+        target_q: float,
+    ) -> None:
+        if self._check_cancelled is not None:
+            self._check_cancelled()
+        distance = float(np.linalg.norm(error))
+        delta = error if distance <= step_clip else (error / distance) * step_clip
+        # PandaOmron OSC takes base-frame commands and travels about 0.015 m
+        # per unit action in one control step.
+        base_rot = quat_to_rotmat(to_wxyz(self.env.base_quat, "xyzw"))
+        arm = (base_rot.T @ delta) / 0.015
+        action = self._zero()
+        action[:3] = arm / max(1.0, float(np.max(np.abs(arm))))
+        action[6] = (
+            fixed_grip
+            if fixed_grip is not None
+            else self._resolve_grip("hold", target_q)
+        )
+        self.env.step(action)
+        if self._recording:
+            self.record_frame()
+
     @tool
     def move_to(
         self,
@@ -176,30 +208,15 @@ class RoboCasaPrimitives:
         if gripper is not None and not isinstance(gripper, str):
             fixed_grip = self._resolve_grip(gripper, target_q)
 
-        def step_towards(error: np.ndarray, _yaw_error: float | None) -> None:
-            if self._check_cancelled is not None:
-                self._check_cancelled()
-            distance = float(np.linalg.norm(error))
-            delta = error if distance <= step_clip else (error / distance) * step_clip
-            # PandaOmron OSC takes base-frame commands and travels about 0.015 m
-            # per unit action in one control step.
-            base_rot = quat_to_rotmat(to_wxyz(self.env.base_quat, "xyzw"))
-            arm = (base_rot.T @ delta) / 0.015
-            action = self._zero()
-            action[:3] = arm / max(1.0, float(np.max(np.abs(arm))))
-            action[6] = (
-                fixed_grip
-                if fixed_grip is not None
-                else self._resolve_grip(gripper, target_q)
-            )
-            self.env.step(action)
-            if self._recording:
-                self.record_frame()
-
         outcome = servo_move_to(
             xyz,
-            read_position=lambda: self.env.eef_pos,
-            step_towards=step_towards,
+            read_position=self._read_position,
+            step_towards=partial(
+                self._step_towards,
+                step_clip=step_clip,
+                fixed_grip=fixed_grip,
+                target_q=target_q,
+            ),
             max_steps=max_steps,
             pos_tol=tol,
         )

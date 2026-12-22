@@ -332,7 +332,9 @@ async def run_agent(
                             cleanup_complete = False
                         failures.append(redact(f"{type(outcome).__name__}: {outcome}"))
                 try:
-                    await asyncio.to_thread(server.stop)
+                    if (await asyncio.to_thread(server.stop)) is False:
+                        cleanup_complete = False
+                        failures.append("MCP server thread did not exit")
                 except Exception as exc:
                     cleanup_complete = False
                     failures.append(redact(f"MCP cleanup failed: {exc}"))
