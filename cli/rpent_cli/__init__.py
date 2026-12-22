@@ -49,18 +49,18 @@ class CheckoutLauncher:
 
     @classmethod
     def find_checkout_root(cls, start: Path | None = None) -> Path:
-        """Locate an RPent checkout from env vars or by walking up from ``start``."""
+        """Locate an RPent checkout with ``--root > cwd > RPENT_REPO_ROOT`` precedence."""
         candidates: list[Path] = []
         if start is not None:
-            resolved_start = start.resolve()
+            resolved_start = start.expanduser().resolve()
             candidates.append(resolved_start)
             candidates.extend(resolved_start.parents)
-        for env_key in ("RPENT_REPO_ROOT", "RPENT_DEFAULT_ROOT"):
-            env_val = os.environ.get(env_key)
-            if env_val:
-                candidates.append(Path(env_val).expanduser().resolve())
         cwd = Path.cwd().resolve()
         candidates.extend([cwd, *cwd.parents])
+        for env_key in ("RPENT_REPO_ROOT", "RPENT_DEFAULT_ROOT"):
+            env_val = os.environ.get(env_key, "").strip()
+            if env_val:
+                candidates.append(Path(env_val).expanduser().resolve())
 
         seen: set[Path] = set()
         for candidate in candidates:

@@ -30,10 +30,11 @@ import importlib
 import importlib.metadata
 import importlib.util
 import os
-import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+
+from rpent.cli.checkout import CheckoutNotFoundError, exec_process, resolve_checkout
 
 INSTALL_SUBCOMMANDS = frozenset({"install", "list", "check", "doctor"})
 RUNTIME_SUBCOMMANDS = frozenset({"run", "check-llm", "memory", "flywheel"})
@@ -149,37 +150,13 @@ def _can_run_install_in_process() -> bool:
 
 
 def _find_checkout_root(repo_root: Path | None) -> Path | None:
-    if repo_root is not None:
-        return repo_root.resolve()
-    candidates: list[Path] = []
-    for env_key in ("RPENT_REPO_ROOT", "RPENT_DEFAULT_ROOT"):
-        value = os.environ.get(env_key)
-        if value:
-            candidates.append(Path(value).expanduser().resolve())
-    cwd = Path.cwd().resolve()
-    candidates.extend([cwd, *cwd.parents])
-    for candidate in dict.fromkeys(candidates):
-        if (candidate / "rpent-install.sh").is_file() and (
-            candidate / "pyproject.toml"
-        ).is_file():
-            return candidate
+    try:
+        candidate = resolve_checkout(repo_root, package_file=Path(__file__))
+    except CheckoutNotFoundError:
+        return None
+    if candidate is not None and (candidate / "rpent-install.sh").is_file():
+        return candidate
     return None
-
-
-def _exec_process(cmd: Sequence[str], *, env: dict[str, str] | None = None) -> int:
-    """Replace the current process on POSIX, or wait for the child cleanly."""
-    argv = list(cmd)
-    if os.name == "posix":
-        if env is None:
-            os.execvp(argv[0], argv)
-        os.execvpe(argv[0], argv, env)
-    proc = subprocess.Popen(argv, env=env)
-    while True:
-        try:
-            return int(proc.wait())
-        except KeyboardInterrupt:
-            # Wait for the foreground child to finish its own teardown on Ctrl+C.
-            continue
 
 
 def _dispatch_install(
@@ -217,7 +194,7 @@ def _dispatch_install(
         )
         return 1
     script = checkout / "rpent-install.sh"
-    return _exec_process(["bash", str(script), *cli_args])
+    return exec_process(["bash", str(script), *cli_args])
 
 
 def _reexec_in_venv(venv: Path, args: Sequence[str], *, repo_root: Path | None) -> int:
@@ -237,18 +214,33 @@ def _reexec_in_venv(venv: Path, args: Sequence[str], *, repo_root: Path | None) 
     env["PATH"] = (
         f"{venv_bin}{os.pathsep}{existing_path}" if existing_path else venv_bin
     )
-    effective_root = repo_root if repo_root is not None else _find_checkout_root(None)
+    effective_root = repo_root
+    if effective_root is None:
+        try:
+            effective_root = resolve_checkout(package_file=Path(__file__))
+        except CheckoutNotFoundError:
+            effective_root = None
     if effective_root is not None:
         resolved_root = effective_root.expanduser().resolve()
-        env.setdefault("RPENT_REPO_ROOT", str(resolved_root))
+        env["RPENT_REPO_ROOT"] = str(resolved_root)
+        # Strip CWD from sys.path so a decoy `rpent/` directory in CWD cannot
+        # shadow the target virtualenv, while still falling back to the checkout.
         bootstrap = (
             "import sys; "
-            f"sys.path.append({str(resolved_root)!r}); "
+            "sys.path[:1] == [''] and sys.path.pop(0); "
+            f"root = {str(resolved_root)!r}; "
+            "root not in sys.path and sys.path.append(root); "
             "from rpent.cli.entry import main; "
             "raise SystemExit(main(sys.argv[1:]))"
         )
-        return _exec_process([str(python), "-c", bootstrap, *args], env=env)
-    return _exec_process([str(python), "-m", "rpent.cli.entry", *args], env=env)
+    else:
+        bootstrap = (
+            "import sys; "
+            "sys.path[:1] == [''] and sys.path.pop(0); "
+            "from rpent.cli.entry import main; "
+            "raise SystemExit(main(sys.argv[1:]))"
+        )
+    return exec_process([str(python), "-c", bootstrap, *args], env=env)
 
 
 def _target_runtime_venv(explicit_venv: Path | None) -> Path | None:

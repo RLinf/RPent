@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from rpent.cli import entry
+from rpent.cli import checkout, entry
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -125,12 +125,12 @@ def test_entry_dispatches_install_subcommands_in_process_and_via_script(
 
     # When packaging is absent (e.g. bare rpent-cli launcher), falls back to rpent-install.sh.
     monkeypatch.setattr(entry, "_can_run_install_in_process", lambda: False)
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    (checkout / "pyproject.toml").write_text(
+    fake_checkout = tmp_path / "checkout"
+    (fake_checkout / "components").mkdir(parents=True)
+    (fake_checkout / "pyproject.toml").write_text(
         "[project]\nname='rpent'\n", encoding="utf-8"
     )
-    (checkout / "rpent-install.sh").write_text(
+    (fake_checkout / "rpent-install.sh").write_text(
         "#!/usr/bin/env bash\n", encoding="utf-8"
     )
     recorded_cmds: list[list[str]] = []
@@ -139,13 +139,13 @@ def test_entry_dispatches_install_subcommands_in_process_and_via_script(
         recorded_cmds.append(list(cmd))
         return 0
 
-    monkeypatch.setattr(entry, "_exec_process", fake_exec)
-    assert entry.main(["list"], repo_root=checkout) == 0
+    monkeypatch.setattr(entry, "exec_process", fake_exec)
+    assert entry.main(["list"], repo_root=fake_checkout) == 0
     assert recorded_cmds[-1] == [
         "bash",
-        str(checkout / "rpent-install.sh"),
+        str(fake_checkout / "rpent-install.sh"),
         "--root",
-        str(checkout),
+        str(fake_checkout),
         "list",
     ]
 
@@ -209,9 +209,10 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
         calls.append((list(args), dict(env)))
         raise _ExecCalled
 
-    monkeypatch.setattr(entry.os, "name", "posix")
-    monkeypatch.setattr(entry.os, "execvpe", fake_execvpe)
+    monkeypatch.setattr(checkout.os, "name", "posix")
+    monkeypatch.setattr(checkout.os, "execvpe", fake_execvpe)
     monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
+    monkeypatch.setenv("RPENT_REPO_ROOT", str(tmp_path / "stale_root"))
 
     with pytest.raises(_ExecCalled):
         entry.main(
@@ -219,25 +220,22 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
         )
     cmd = calls[-1][0]
     assert cmd[:2] == [str(py.resolve()), "-c"]
-    assert f"sys.path.append({str(tmp_path.resolve())!r})" in cmd[2]
+    assert "sys.path[:1] == [''] and sys.path.pop(0)" in cmd[2]
+    assert f"root = {str(tmp_path.resolve())!r}" in cmd[2]
     assert cmd[3:] == ["run", "--robot", "libero"]
     assert calls[-1][1]["VIRTUAL_ENV"] == str(venv.resolve())
     assert calls[-1][1][entry._REEXEC_ENV] == str(venv.resolve())
+    assert calls[-1][1]["RPENT_REPO_ROOT"] == str(tmp_path.resolve())
     path_entries = calls[-1][1]["PATH"].split(os.pathsep)
     assert path_entries[0] == str(py.resolve().parent)
 
-    # Without a known checkout root, re-exec falls back to `-m rpent.cli.entry`.
-    monkeypatch.setattr(entry, "_find_checkout_root", lambda _r: None)
+    # Without a known checkout root, re-exec still strips CWD from sys.path.
+    monkeypatch.setattr(entry, "resolve_checkout", lambda **_kw: None)
     with pytest.raises(_ExecCalled):
         entry.main(["run", "--venv", str(venv), "--robot", "libero"])
-    assert calls[-1][0] == [
-        str(py.resolve()),
-        "-m",
-        "rpent.cli.entry",
-        "run",
-        "--robot",
-        "libero",
-    ]
+    assert calls[-1][0][:2] == [str(py.resolve()), "-c"]
+    assert "sys.path[:1] == [''] and sys.path.pop(0)" in calls[-1][0][2]
+    assert calls[-1][0][3:] == ["run", "--robot", "libero"]
 
     # Non-POSIX fallback waits through KeyboardInterrupt so child teardown completes.
     class _FakeProc:
@@ -250,9 +248,94 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
                 raise KeyboardInterrupt
             return 130
 
-    monkeypatch.setattr(entry.os, "name", "nt")
-    monkeypatch.setattr(entry.subprocess, "Popen", lambda cmd, env=None: _FakeProc())
-    assert entry._exec_process(["python", "-V"]) == 130
+    monkeypatch.setattr(checkout.os, "name", "nt")
+    monkeypatch.setattr(checkout.subprocess, "Popen", lambda cmd, env=None: _FakeProc())
+    assert checkout.exec_process(["python", "-V"]) == 130
+
+
+def test_checkout_resolution_precedence_cwd_beats_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _make_checkout(path: Path) -> Path:
+        (path / "rpent" / "cli").mkdir(parents=True)
+        (path / "components").mkdir(parents=True)
+        (path / "pyproject.toml").write_text(
+            '[project]\nname = "rpent"\n', encoding="utf-8"
+        )
+        (path / "rpent" / "cli" / "entry.py").write_text("# stub\n", encoding="utf-8")
+        (path / "rpent-install.sh").write_text(
+            "#!/usr/bin/env bash\n", encoding="utf-8"
+        )
+        return path
+
+    cwd_repo = _make_checkout(tmp_path / "cwd_repo")
+    env_repo = _make_checkout(tmp_path / "env_repo")
+    explicit_repo = _make_checkout(tmp_path / "explicit_repo")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    monkeypatch.setenv("RPENT_REPO_ROOT", str(env_repo))
+    assert checkout.resolve_checkout(cwd=cwd_repo) == cwd_repo.resolve()
+    assert (
+        checkout.resolve_checkout(explicit_repo, cwd=cwd_repo)
+        == explicit_repo.resolve()
+    )
+    assert checkout.resolve_checkout(cwd=outside) == env_repo.resolve()
+
+    rpent_cli = _load_rpent_cli_module()
+    monkeypatch.chdir(cwd_repo)
+    assert rpent_cli.CheckoutLauncher.find_checkout_root() == cwd_repo.resolve()
+    assert (
+        rpent_cli.CheckoutLauncher.find_checkout_root(start=explicit_repo)
+        == explicit_repo.resolve()
+    )
+    monkeypatch.chdir(outside)
+    assert rpent_cli.CheckoutLauncher.find_checkout_root() == env_repo.resolve()
+
+    bad = tmp_path / "not_a_repo"
+    bad.mkdir()
+    with pytest.raises(checkout.CheckoutNotFoundError):
+        checkout.resolve_checkout(bad)
+    monkeypatch.setenv("RPENT_REPO_ROOT", str(bad))
+    with pytest.raises(checkout.CheckoutNotFoundError):
+        checkout.resolve_checkout(cwd=outside)
+
+
+def test_reexec_cwd_shadow_package_isolation(tmp_path: Path) -> None:
+    shadow_cwd = tmp_path / "shadow_cwd"
+    shadow_pkg = shadow_cwd / "rpent"
+    shadow_pkg.mkdir(parents=True)
+    (shadow_pkg / "__init__.py").write_text(
+        'raise RuntimeError("CWD shadow package was imported!")\n',
+        encoding="utf-8",
+    )
+    target_site = tmp_path / "target_site"
+    (target_site / "rpent" / "cli").mkdir(parents=True)
+    (target_site / "rpent" / "__init__.py").write_text("", encoding="utf-8")
+    (target_site / "rpent" / "cli" / "__init__.py").write_text("", encoding="utf-8")
+    (target_site / "rpent" / "cli" / "entry.py").write_text(
+        "def main(_argv=None):\n    import rpent\n    print(rpent.__file__)\n    return 0\n",
+        encoding="utf-8",
+    )
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(target_site)
+    bootstrap = (
+        "import sys; "
+        "sys.path[:1] == [''] and sys.path.pop(0); "
+        "from rpent.cli.entry import main; "
+        "raise SystemExit(main(sys.argv[1:]))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", bootstrap],
+        cwd=shadow_cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert str(target_site / "rpent" / "__init__.py") in proc.stdout
 
 
 def test_entry_reexec_into_bare_venv_outside_checkout_reports_friendly_error(

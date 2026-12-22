@@ -29,9 +29,11 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
-_INSTALL_GLOBAL_PREFIXES = ("rpent/install/",)
+_INSTALL_GLOBAL_PREFIXES = ("rpent/install/", "cli/")
 _INSTALL_GLOBAL_FILES = frozenset(
     {
+        "rpent/cli/checkout.py",
+        "rpent/cli/entry.py",
         "rpent/cli/install.py",
         "rpent-install.sh",
         "pyproject.toml",

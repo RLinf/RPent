@@ -435,7 +435,6 @@ def install(
         planner_dependencies=planner,
     )
     uv = find_uv()
-    replaced = _prepare_destination(destination, resolution, force=force)
     cmd_env = apply_mirror_env(
         os.environ,
         use_mirror=use_mirror,
@@ -443,6 +442,7 @@ def install(
     )
     if torch_backend:
         cmd_env["UV_TORCH_BACKEND"] = torch_backend
+    replaced = _prepare_destination(destination, resolution, force=force)
 
     created = False
     try:
