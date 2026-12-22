@@ -228,6 +228,30 @@ def test_save_failure_is_logged_without_replacing_execution_error(
     assert "disk full" in caplog.text
 
 
+def test_task_config_snapshot_serializes_model_overrides(tmp_path) -> None:
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    overrides = ModelRequestOverrides(
+        temperature=0.2, omit_reasoning_effort=True, extra_body={"top_k": 5}
+    )
+    config = task_config_snapshot(
+        {"planner": "api", "model_overrides": overrides},
+        RunConfig(
+            recipe_tag="run",
+            output_dir=tmp_path,
+            prompt_vars={},
+            task_desc={},
+        ),
+    )
+
+    assert config["arguments"]["model_overrides"] == {
+        "temperature": 0.2,
+        "omit_reasoning_effort": True,
+        "extra_body": {"top_k": 5},
+    }
+    assert json.dumps(to_jsonable_python(config))
+
+
 def test_task_config_snapshot_redacts_mcp_header_values(tmp_path) -> None:
     spec = McpServerSpec(
         name="facility",

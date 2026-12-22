@@ -115,6 +115,9 @@ def test_parse_model_settings_json_file_mapping_and_fail_closed(
     assert parsed_str == ModelRequestOverrides(
         temperature=0.3, seed=7, parallel_tool_calls=False
     )
+    assert parse_model_settings(
+        '{"temperature": 1, "top_p": 1, "presence_penalty": 0}'
+    ) == ModelRequestOverrides(temperature=1.0, top_p=1.0, presence_penalty=0.0)
 
     settings_file = tmp_path / "model_settings.json"
     settings_file.write_text(
@@ -144,6 +147,12 @@ def test_parse_model_settings_json_file_mapping_and_fail_closed(
         parse_model_settings("   ")
     with pytest.raises(ValueError, match="file not found"):
         parse_model_settings(f"@{tmp_path / 'missing.json'}")
+    with pytest.raises(ValueError, match="must not be empty"):
+        parse_model_settings("")
+    bad_utf8 = tmp_path / "bad.json"
+    bad_utf8.write_bytes(b"\xff\xfe")
+    with pytest.raises(ValueError, match="failed to read"):
+        parse_model_settings(f"@{bad_utf8}")
     with pytest.raises(ValueError, match="valid JSON"):
         parse_model_settings("{not valid json")
     with pytest.raises(ValueError, match="JSON object"):
@@ -299,6 +308,16 @@ def test_build_model_settings_applies_overrides_across_providers() -> None:
     assert openai_default["parallel_tool_calls"] is True
     assert openai_default["openai_reasoning_effort"] == "medium"
 
+    # A matching extra_body.reasoning_effort is sent once, not injected again.
+    openai_extra = build_model_settings(
+        openai_model,
+        2048,
+        "medium",
+        overrides=ModelRequestOverrides(extra_body={"reasoning_effort": "medium"}),
+    )
+    assert "openai_reasoning_effort" not in openai_extra
+    assert openai_extra["extra_body"] == {"reasoning_effort": "medium"}
+
     anthropic_model = AnthropicModel(
         "claude-sonnet-4-5",
         provider=AnthropicProvider(api_key="test-key"),
@@ -317,8 +336,8 @@ def test_build_model_settings_applies_overrides_across_providers() -> None:
     assert anthropic_settings["anthropic_cache_messages"] is True
 
 
-def test_anthropic_wire_drops_sampling_settings_and_keeps_extra_body() -> None:
-    """Record what Anthropic does with overrides pydantic-ai cannot map."""
+def test_anthropic_rejects_unsupported_overrides_and_keeps_extra_body() -> None:
+    """Anthropic has no presence_penalty or seed; reject instead of dropping."""
     import httpx2
     from pydantic_ai.messages import ModelRequest, UserPromptPart
     from pydantic_ai.models import ModelRequestParameters
@@ -348,13 +367,26 @@ def test_anthropic_wire_drops_sampling_settings_and_keeps_extra_body() -> None:
             http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
         ),
     )
+    with pytest.raises(ValueError, match="presence_penalty or seed"):
+        build_model_settings(
+            model,
+            1024,
+            "high",
+            overrides=ModelRequestOverrides(presence_penalty=0.5),
+        )
+    with pytest.raises(ValueError, match="presence_penalty or seed"):
+        build_model_settings(
+            model,
+            1024,
+            "high",
+            overrides=ModelRequestOverrides(seed=7),
+        )
+
     settings = build_model_settings(
         model,
         1024,
         "high",
-        overrides=ModelRequestOverrides(
-            presence_penalty=0.5, seed=7, extra_body={"top_k": 20}
-        ),
+        overrides=ModelRequestOverrides(extra_body={"top_k": 20}),
     )
     asyncio.run(
         model.request(
@@ -367,7 +399,5 @@ def test_anthropic_wire_drops_sampling_settings_and_keeps_extra_body() -> None:
     (body,) = bodies
     assert body["max_tokens"] == 1024
     assert body["top_k"] == 20
-    # The Anthropic Messages API has no presence_penalty or seed parameter, so
-    # pydantic-ai drops both instead of raising or forwarding them.
     assert "presence_penalty" not in body
     assert "seed" not in body

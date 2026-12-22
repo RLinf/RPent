@@ -32,6 +32,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_core import to_jsonable_python
 
+from rpent.planner.model_settings import ModelRequestOverrides
 from rpent.planner.stop import resolve_stop_info
 from rpent.session import EnvState, MissingInfo, Payload
 from rpent.session.env_capture import ToolCallCapture
@@ -97,6 +98,9 @@ def task_config_snapshot(
     without external MCP servers records no server fields.
     """
     config = {k: v for k, v in arguments.items() if not str(k).startswith("_")}
+    overrides = config.get("model_overrides")
+    if isinstance(overrides, ModelRequestOverrides):
+        config["model_overrides"] = overrides.model_dump(mode="json", exclude_none=True)
     shared_servers = [
         public_spec(spec) for spec in config.get("shared_mcp_servers", ())
     ]

@@ -87,20 +87,29 @@ API 规划器（直接调用模型 API）
 
 如果模型只支持文本，需加 ``--no-images``。规划器此时只能依赖文本状态，因此可能影响任务表现。
 
-如需覆盖采样参数或向本地推理服务（如 vLLM、SGLang）透传扩展字段（例如 ``chat_template_kwargs``），可通过 ``--model-settings`` 传入 JSON 对象或 ``@path/to/file.json``。支持 ``parallel_tool_calls``、``temperature``、``top_p``、``presence_penalty``、``seed``、``omit_reasoning_effort`` 和 ``extra_body``，未知字段会报错：
+如需覆盖采样参数，或向 vLLM、SGLang 这类本地推理服务透传 ``chat_template_kwargs`` 等扩展字段，可通过 ``--model-settings`` 传入 JSON 对象或 ``@path/to/file.json``。支持 ``parallel_tool_calls``、``temperature``、``top_p``、``presence_penalty``、``seed``、``omit_reasoning_effort`` 和 ``extra_body``，未知字段会报错。空对象 ``{}`` 或所有字段均为默认值的输入不会改变请求，空字符串会报错。
+
+使用本地服务时，请以 ``--served-model-name Qwen/Qwen3-32B`` 启动 vLLM，并在运行下面的示例前导出 ``OPENAI_API_KEY=EMPTY``。``EMPTY`` 仅适用于无需鉴权的本地服务：
 
 .. code-block:: bash
 
+   export OPENAI_API_KEY=EMPTY
    rpent --robot libero --planner api --model openai-chat:Qwen/Qwen3-32B \
      --base-url http://127.0.0.1:8000/v1 \
      --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
      --suite libero_goal_task --task 1 --seed 0
 
-``extra_body`` 会原样发给服务端，因此 RPent 拒绝由自己控制的键——``tool_choice``、``tools``、``functions``、``parallel_tool_calls`` 和 ``max_tokens``——同时保留 ``top_k``、``chat_template_kwargs``、``thinking``、``reasoning_effort`` 等透传键。
+``extra_body`` 会原样发给服务端，因此 RPent 拒绝由自己控制的键——``tool_choice``、``tools``、``functions``、``parallel_tool_calls`` 和 ``max_tokens``——同时保留 ``top_k``、``chat_template_kwargs``、``thinking`` 等透传键。
 
-推理强度有三条相互关联的规则。``extra_body.reasoning_effort`` 必须与本次运行最终生效的强度一致：显式传入 ``--reasoning-effort`` 时以该值为准，未传入时取规划器默认值（``api`` 为 ``high``）。``omit_reasoning_effort`` 表示 RPent 不再下发自己的推理参数，适用于改由 ``extra_body`` 控制推理的服务端。以下三种情况 RPent 也会自行省略：``extra_body.chat_template_kwargs.enable_thinking`` 为 ``false``、``extra_body.thinking.type`` 为 ``"disabled"``，或在 ``--reasoning-effort none`` 下同时带了这两个键之一。
+推理强度规则如下：
 
-使用 ``--context-strategy reconstructed_history`` 时，一次决策只接受一个 Python 代码单元，因此该模式下 ``parallel_tool_calls`` 须保持 ``false``。
+- ``extra_body.reasoning_effort`` 必须与本次运行最终生效的强度一致：显式传入 ``--reasoning-effort`` 时以该值为准，未传入时取规划器默认值（``api`` 为 ``high``）。
+- ``omit_reasoning_effort`` 表示 RPent 不再下发自己的推理参数，适用于改由 ``extra_body`` 控制推理的服务端。同时设置 ``omit_reasoning_effort`` 和 ``extra_body.reasoning_effort`` 会报错。
+- 以下情况 RPent 也会自行省略自己的推理参数：``extra_body.chat_template_kwargs.enable_thinking`` 为 ``false``、``extra_body.thinking.type`` 为 ``"disabled"``，或在 ``--reasoning-effort none`` 下同时带了这两个键之一。
+
+``extra_body`` 带有 ``thinking`` 对象时，无论 ``type`` 取何值，RPent 都不再写入自己的 ``thinking`` 参数，而是原样发送该对象。对于开启扩展思考的 Anthropic 模型，RPent 会把 ``tool_choice`` 降为 ``auto``，不再强制使用 Python 工具。Anthropic 模型不支持顶层 ``presence_penalty`` 和 ``seed``；RPent 会拒绝并在错误信息中列出这些字段。采样值必须是有限数值，``top_p`` 须位于 ``(0, 1]``。传入未知键或推理设置冲突时，CLI 会报参数错误并指出冲突字段。
+
+使用 ``--context-strategy reconstructed_history`` 时，一次决策只接受一个 Python 代码单元，因此该模式下传入 ``parallel_tool_calls: true`` 会报错；默认 ``api`` 规划器会按该值生效。
 
 .. _planner-claude-code:
 

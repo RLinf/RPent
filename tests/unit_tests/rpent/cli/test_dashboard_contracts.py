@@ -364,6 +364,65 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     assert captured_build[-1]["model_overrides"] == resolved_args.model_overrides
 
 
+@pytest.mark.parametrize(
+    ("planner", "overrides", "expected_error"),
+    [
+        (
+            "api",
+            {"extra_body": {"reasoning_effort": "low"}},
+            "conflicts with --reasoning-effort",
+        ),
+        ("codex", {"temperature": 0.2}, "applies to the 'api' planner only"),
+    ],
+)
+def test_dashboard_task_rejects_invalid_model_overrides_before_setup(
+    tmp_path, monkeypatch, planner, overrides, expected_error
+):
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("invalid overrides must fail before task setup")
+
+    monkeypatch.setattr(dashboard, "build_planner", _fail)
+    monkeypatch.setattr(dashboard, "init_output_dir", _fail)
+    args = argparse.Namespace(
+        robot_name="demo_robot",
+        planner=planner,
+        policy_mode="tools",
+        context_strategy="default",
+        explore=False,
+        no_am=False,
+        code_timeout_s=None,
+        code_max_calls=None,
+        max_turns=None,
+        max_tokens=1024,
+        context_window=None,
+        planner_timeout_s=None,
+        reasoning_effort=None,
+        codex_sandbox=None,
+        model_overrides=ModelRequestOverrides(**overrides),
+    )
+    spec = SimpleNamespace(
+        name="demo_robot",
+        is_real_robot=False,
+        supports_exploration=False,
+        supports_human_interactive_exploration=False,
+        supports_no_am=False,
+        parse_config=_fail,
+    )
+
+    with pytest.raises(ValueError, match=expected_error):
+        dashboard._run_dashboard_task(
+            args=args,
+            robot_spec=spec,
+            state=SimpleNamespace(),
+            claimed=SimpleNamespace(request={}, output_dir=tmp_path),
+            shared_runtime_kwargs={},
+            unique_components=set(),
+            session_root=tmp_path,
+        )
+
+
 def test_validate_policy_options_rejects_flash_code_and_invalid_context_window(
     monkeypatch,
 ):

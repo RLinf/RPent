@@ -1936,6 +1936,7 @@ def test_main_forwards_resolved_policy_to_build_planner(
     tmp_path: Path,
 ) -> None:
     from rpent.cli import policy as cli_policy
+    from rpent.planner.model_settings import ModelRequestOverrides
     from rpent.robots.prompt_bundle import PromptBundle
 
     cli = _cli_module()
@@ -2001,6 +2002,8 @@ def test_main_forwards_resolved_policy_to_build_planner(
             "code",
             "--context-strategy",
             "reconstructed_history",
+            "--model-settings",
+            '{"temperature": 0.4, "parallel_tool_calls": false}',
         ],
     )
 
@@ -2010,6 +2013,61 @@ def test_main_forwards_resolved_policy_to_build_planner(
     assert captured_build["planner_type"] == "api"
     assert captured_build["context_strategy"] == "reconstructed_history"
     assert captured_build["codex_sandbox"] is None
+    assert captured_build["model_overrides"] == ModelRequestOverrides(
+        temperature=0.4, parallel_tool_calls=False
+    )
+
+
+def test_exploration_handoff_forwards_model_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from rpent.cli import policy as cli_policy
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    cli = _cli_module()
+    overrides = ModelRequestOverrides(temperature=0.2)
+    captured: dict[str, Any] = {}
+
+    def _build_planner(planner_type: str, **kwargs: Any) -> Any:
+        captured["planner_type"] = planner_type
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
+    monkeypatch.setattr(cli, "build_planner", _build_planner)
+    output_dir = tmp_path / "session"
+    output_dir.mkdir()
+    args = SimpleNamespace(
+        planner="api",
+        robot_name="libero",
+        policy_mode="tools",
+        base_url=None,
+        model="openai:gpt-5.4",
+        max_tokens=1024,
+        context_window=None,
+        planner_timeout_s=None,
+        claude_code_max_budget_usd=None,
+        no_images=False,
+        tui=False,
+        model_overrides=overrides,
+    )
+
+    planner, message = cli._start_continuation_session(
+        args,
+        output_dir=output_dir,
+        recipe_tag="demo",
+        dashboard_events=None,
+        prompt_vars={},
+        session_number=2,
+        session_max=3,
+        reasoning_effort="high",
+    )
+
+    assert planner is not None
+    assert message
+    assert captured["planner_type"] == "api"
+    assert captured["model_overrides"] == overrides
 
 
 def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapshot(

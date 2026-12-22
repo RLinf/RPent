@@ -47,7 +47,10 @@ from rpent.planner.base import (
     build_planner,
     exploration_handoff,
 )
-from rpent.planner.model_settings import validate_reasoning_overrides
+from rpent.planner.model_settings import (
+    model_settings_planner_error,
+    validate_reasoning_overrides,
+)
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import get_toolkit
 from rpent.robots.runtime import select_runtime_components
@@ -223,13 +226,14 @@ def _run_dashboard_task(
     if task_args.explore and not robot_spec.supports_exploration:
         raise ValueError(f"--explore is not supported for robot {robot_spec.name!r}")
     resolved_policy = resolve_policy_options(task_args, robot_spec)
-    task_model_overrides = None
+    task_model_overrides = getattr(task_args, "model_overrides", None)
     if task_args.planner == "api":
-        task_model_overrides = getattr(task_args, "model_overrides", None)
         # Same resolved effort the planner below receives, not the raw flag.
         validate_reasoning_overrides(
             resolved_policy.reasoning_effort, task_model_overrides
         )
+    elif task_model_overrides is not None:
+        raise ValueError(model_settings_planner_error(task_args.planner))
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
         robot_spec.parse_config(task_args),

@@ -53,6 +53,15 @@ class ModelRequestOverrides(BaseModel):
     extra_body: dict[str, Any] | None = None
     omit_reasoning_effort: bool = False
 
+    @field_validator("temperature", "top_p", "presence_penalty", mode="before")
+    @classmethod
+    def _coerce_numeric(cls, v: Any) -> Any:
+        # JSON writes ``1`` rather than ``1.0``; accept it while still rejecting
+        # booleans and strings under ``strict=True``.
+        if isinstance(v, int) and not isinstance(v, bool):
+            return float(v)
+        return v
+
     @field_validator("temperature", "top_p", "presence_penalty")
     @classmethod
     def _check_finite(cls, v: float | None, info: ValidationInfo) -> float | None:
@@ -132,6 +141,18 @@ def parse_model_settings(
     return None if overrides == ModelRequestOverrides() else overrides
 
 
+def _extra_body_thinking_type(extra_body: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(extra_body, Mapping):
+        return None
+    thinking = extra_body.get("thinking")
+    if not isinstance(thinking, Mapping):
+        return None
+    thinking_type = thinking.get("type")
+    if not isinstance(thinking_type, str):
+        return None
+    return thinking_type.strip().lower()
+
+
 def should_omit_reasoning_effort(
     reasoning_effort: str | None, overrides: ModelRequestOverrides | None
 ) -> bool:
@@ -141,7 +162,8 @@ def should_omit_reasoning_effort(
     ``omit_reasoning_effort`` is set, when
     ``extra_body["chat_template_kwargs"]["enable_thinking"]`` is ``False``,
     when ``extra_body["thinking"]["type"]`` is ``"disabled"``, or when
-    ``reasoning_effort == "none"`` alongside ``chat_template_kwargs``.
+    ``--reasoning-effort none`` runs alongside either ``chat_template_kwargs``
+    or ``thinking``.
     """
     if reasoning_effort is None:
         return True
@@ -153,14 +175,8 @@ def should_omit_reasoning_effort(
         ctk = overrides.extra_body.get("chat_template_kwargs")
         if isinstance(ctk, Mapping) and ctk.get("enable_thinking") is False:
             return True
-        thinking = overrides.extra_body.get("thinking")
-        if isinstance(thinking, Mapping):
-            thinking_type = thinking.get("type")
-            if (
-                isinstance(thinking_type, str)
-                and thinking_type.strip().lower() == "disabled"
-            ):
-                return True
+        if _extra_body_thinking_type(overrides.extra_body) == "disabled":
+            return True
         if reasoning_effort == "none" and (
             "chat_template_kwargs" in overrides.extra_body
             or "thinking" in overrides.extra_body
@@ -198,13 +214,8 @@ def extra_body_thinking_enabled(overrides: ModelRequestOverrides | None) -> bool
     """
     if overrides is None or overrides.extra_body is None:
         return False
-    thinking = overrides.extra_body.get("thinking")
-    if not isinstance(thinking, Mapping):
-        return False
-    thinking_type = thinking.get("type")
-    return (
-        isinstance(thinking_type, str) and thinking_type.strip().lower() != "disabled"
-    )
+    thinking_type = _extra_body_thinking_type(overrides.extra_body)
+    return thinking_type is not None and thinking_type != "disabled"
 
 
 def validate_reasoning_overrides(
@@ -266,6 +277,13 @@ def build_model_settings(
     omit_reasoning = should_omit_reasoning_effort(reasoning_effort, overrides)
 
     if isinstance(model, AnthropicModel):
+        if overrides is not None and (
+            overrides.presence_penalty is not None or overrides.seed is not None
+        ):
+            raise ValueError(
+                "Anthropic models do not support presence_penalty or seed; "
+                "pass provider-specific fields through extra_body"
+            )
         return AnthropicModelSettings(
             max_tokens=max_tokens,
             parallel_tool_calls=effective_parallel_tool_calls,
@@ -280,14 +298,18 @@ def build_model_settings(
             "parallel_tool_calls": effective_parallel_tool_calls,
             **extra_kwargs,
         }
-        if not omit_reasoning:
-            # ``should_omit_reasoning_effort`` reports omission for a ``None``
-            # effort, so reaching this point guarantees a concrete level.
-            if reasoning_effort is None:
-                raise ValueError(
-                    "openai_reasoning_effort requires a reasoning effort; "
-                    f"found {reasoning_effort!r} with reasoning omission disabled"
-                )
+        if (
+            not omit_reasoning
+            and reasoning_effort is not None
+            and not (
+                overrides is not None
+                and overrides.extra_body is not None
+                and "reasoning_effort" in overrides.extra_body
+            )
+        ):
+            # ``should_omit_reasoning_effort`` omits a ``None`` effort, and a
+            # matching ``extra_body.reasoning_effort`` is already sent once
+            # through ``extra_body``.
             openai_kwargs["openai_reasoning_effort"] = OPENAI_REASONING_EFFORT_MAP.get(
                 reasoning_effort, reasoning_effort
             )

@@ -112,10 +112,16 @@ To override sampling parameters or pass server-specific fields (for example
 JSON object or ``@path/to/file.json``. Supported keys are
 ``parallel_tool_calls``, ``temperature``, ``top_p``, ``presence_penalty``,
 ``seed``, ``omit_reasoning_effort``, and ``extra_body``; unknown keys are
-rejected:
+rejected. An empty object ``{}`` or an input with every field at its default
+leaves the request unchanged, while an empty string is rejected.
+
+For a local service, start vLLM with ``--served-model-name Qwen/Qwen3-32B``
+and export ``OPENAI_API_KEY=EMPTY`` before running the example below. Use
+``EMPTY`` only for a local service that needs no authentication:
 
 .. code-block:: bash
 
+   export OPENAI_API_KEY=EMPTY
    rpent --robot libero --planner api --model openai-chat:Qwen/Qwen3-32B \
      --base-url http://127.0.0.1:8000/v1 \
      --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
@@ -124,19 +130,34 @@ rejected:
 ``extra_body`` reaches the provider unchanged, so RPent rejects the keys it
 controls — ``tool_choice``, ``tools``, ``functions``, ``parallel_tool_calls``,
 and ``max_tokens`` — and keeps pass-through keys such as ``top_k``,
-``chat_template_kwargs``, ``thinking``, and ``reasoning_effort``.
+``chat_template_kwargs``, and ``thinking``.
 
-Reasoning settings interact in three ways. ``extra_body.reasoning_effort`` must
-equal the effort RPent resolves for the run: ``--reasoning-effort`` when you
-pass it, otherwise the planner default (``high`` for ``api``).
-``omit_reasoning_effort`` suppresses RPent's own reasoning parameter, which you
-want when the server takes reasoning through ``extra_body`` instead. RPent also
-suppresses it on its own when ``extra_body.chat_template_kwargs.enable_thinking``
-is ``false``, when ``extra_body.thinking.type`` is ``"disabled"``, or when
-``--reasoning-effort none`` runs alongside either of those keys.
+Reasoning settings follow three rules:
 
-With ``--context-strategy reconstructed_history``, one decision accepts a single
-Python submission, so ``parallel_tool_calls`` must stay ``false`` there.
+- ``extra_body.reasoning_effort`` must equal the effort RPent resolves for the
+  run: ``--reasoning-effort`` when you pass it, otherwise the planner default
+  (``high`` for ``api``).
+- ``omit_reasoning_effort`` suppresses RPent's own reasoning parameter, which
+  you want when the server takes reasoning through ``extra_body`` instead.
+  Setting both ``omit_reasoning_effort`` and ``extra_body.reasoning_effort``
+  is rejected.
+- RPent also suppresses its own reasoning parameter when
+  ``extra_body.chat_template_kwargs.enable_thinking`` is ``false``, when
+  ``extra_body.thinking.type`` is ``"disabled"``, or when
+  ``--reasoning-effort none`` runs alongside either of those keys.
+
+Whenever ``extra_body`` carries a ``thinking`` object, whatever its ``type``,
+RPent stops writing its own ``thinking`` parameter and sends the object as
+given. For Anthropic models with extended thinking enabled, RPent sends
+``tool_choice: auto`` instead of forcing the Python tool. Anthropic models do
+not support top-level ``presence_penalty`` or ``seed``; RPent rejects them
+and lists them in the error. Sampling values must be finite and ``top_p`` must
+lie in ``(0, 1]``. Invalid keys or conflicting reasoning settings exit with an
+argument error that names the offending field.
+
+With ``--context-strategy reconstructed_history``, each decision accepts a
+single Python submission, so ``parallel_tool_calls: true`` is rejected there;
+the default ``api`` planner honors the override.
 
 .. _planner-claude-code:
 
