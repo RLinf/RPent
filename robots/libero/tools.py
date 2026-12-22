@@ -902,6 +902,8 @@ class LiberoPrimitives:
             value is not None
             for value in (rotation_vector_world, delta_pitch, delta_yaw)
         )
+        # Preserve Lento's translation-only limits. Moves with rotation use
+        # move_pose, which accepts any finite positive step_clip and tol.
         if not has_rotation:
             if any(value is not None for value in (pitch_step, yaw_step, ori_tol)):
                 raise ValueError("rotation servo options require a rotation increment")
