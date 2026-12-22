@@ -291,7 +291,7 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
    brown teddy bear, grasp it with the right arm, then lift it vertically by \
    5 cm. Stop and hold it in place once the lift is complete."
 
-``--arx-only-arm right`` 只允许任务操作右臂和右爪，规划器仍能看到三路画面。使用 ``--stateless-tool-choice auto`` 时，Qwen 无法确定目标时可以直接用文字说明。此选项不强制定位，抓取前仍需核对目标位置。
+``--arx-only-arm right`` 只允许任务操作右臂和右爪，规划器仍能看到三路画面。``--stateless-tool-choice auto`` 允许 Qwen 在无法确定目标时直接用文字说明。此选项不强制定位，抓取前仍需核对目标位置。
 
 下方命令使用 ``--no-async-observer`` 以同步模式执行抓取。每次运行请使用新的输出目录。ARX5 不支持 ``--tui`` 或 ``--dashboard``。
 
@@ -315,17 +315,25 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 
 规划器调用 ``finish`` 表示规划结束。抓取是否成功，还需结合现场情况和 ``runs/arx5-pick/`` 中的记录判断。
 
-如果机械臂中途停下或未到位，查看 ``code_policy/calls.jsonl`` 中的 ``result.tool_result.status``。
-
-* ``stationary_partial`` 表示机械臂在途中停稳，控制器已确认能保持当前位置。机械臂必须先回撤，才能沿原方向继续移动或闭爪。
-* ``completed_ik_half_step`` 表示机械臂只到达了中间位姿。规划器可从实测中间位姿重新规划。
-* ``completed_with_pose_error`` 表示控制器已就绪，但 ``goal_reached`` 为 ``false``。抓取前需核对实际位姿。
-
-前两种情况下，``result.status`` 均为 ``partial``。此时 ``result.replan_required`` 会阻止当前代码单元继续调用工具，下一轮规划器会收到新图像和实测位姿。
-
-#. 在 ``code_policy/calls.jsonl`` 中确认抬升动作的 ``result.tool_result.goal_reached`` 为 ``true``。对比抬升前后右臂的 ``tcp_xyz``，桌面坐标系下的 Z 应增加约 0.05 m。
+#. 在 ``code_policy/calls.jsonl`` 中确认抬升动作的 ``result.tool_result.goal_reached`` 为 ``true``。对比抬升前后的 ``result.state.arms.right.tcp_xyz``，桌面坐标系下的 Z 应增加约 0.05 m。
 #. 核对 ``result.state.observation_id`` 与下一轮 ``stateless/turn_*.json`` 中三路图像的观测编号。按 ``result.step`` 查看 ``head.png/`` 和 ``right_wrist.png/`` 中的对应画面，确认小熊随夹爪离开桌面并保持在两指之间。
 #. 如果缺少回执或图像，先检查 ``run.log`` 和双臂实际位置，再决定是否继续。
+
+.. _arx5-shortfall:
+
+机械臂未到位时如何排查
+~~~~~~~~~~~~~~~~~~~~~~
+
+如果机械臂中途停下或 ``goal_reached`` 为 ``false``，请查看 ``code_policy/calls.jsonl`` 中的 ``result.tool_result.status``。
+
+* ``stationary_partial`` 表示机械臂在途中停稳，控制器已确认能保持当前位置。路径上可能有障碍物。机械臂回撤前，系统会阻止它沿原方向继续移动或闭爪。
+* ``completed_ik_half_step`` 表示逆运动学求解器未能求出直达目标的轨迹，机械臂只走了一半。
+
+这两种情况下，系统会阻止本轮后续的工具调用。下一轮，规划器会根据新图像和实测位姿自动重新规划。
+
+``completed_with_pose_error`` 表示控制器已就绪，但 ``goal_reached`` 仍为 ``false``。到位超时后，若最新反馈确认机械臂已停稳，夹爪中心和 J6 的位置误差均不超过 15 mm，姿态误差不超过 18°，控制器可以恢复就绪。判定到位要求两处位置误差均不超过 5 mm，姿态误差不超过 3°。
+
+抓取前，核对 ``result.state.arms.right.tcp_xyz``，并查看 ``result.tool_result`` 下的 ``tcp_error_mm``、``j6_error_mm`` 和 ``orientation_error_deg``。
 
 可选的异步观察器
 ----------------
@@ -356,6 +364,6 @@ Qwen 需支持兼容 OpenAI Chat Completions 的工具调用，Molmo 需支持 `
 
 启动各臂服务时，可按需配置提前复核和轨迹跟踪。
 
-* 默认开启提前复核。笛卡尔运动结束后，如果 J6 位置误差不超过 5 mm、姿态误差不超过 6°，且机械臂持续停稳 0.6 秒，控制器可在 4 秒超时前开始复核。``--no-early-recheck`` 会关闭提前复核和中途停稳后的保持功能。
-* 到位超时后，若最新反馈确认机械臂已停稳，夹爪中心和 J6 的位置误差均不超过 15 mm，姿态误差不超过 18°，控制器可以恢复就绪。判定 ``goal_reached=true`` 的要求更高，两处位置误差均不得超过 5 mm，姿态误差不得超过 3°。
-* ``--tracking-config station.yaml`` 用于记录轨迹跟踪误差。加上 ``--adaptive-lift`` 后，若夹爪张开，且 ``move_delta`` 沿桌面 +Z 方向竖直上移 2–15 cm，控制器可在跟踪滞后时减速。请仅在空爪且路径畅通时测试。
+* 默认开启提前复核。执行笛卡尔运动时，如果机械臂连续停稳 0.6 秒，且这段时间内 J6 位置误差不超过 5 mm、姿态误差不超过 6°，控制器可在 4 秒超时前开始复核。``--no-early-recheck`` 会关闭提前复核和中途停稳后的保持功能。
+* 启用 ``--tracking-config station.yaml`` 后，可在 ``code_policy/calls.jsonl`` 的 ``result.tool_result.tracking`` 中查看轨迹跟踪误差摘要。调用对应机械臂服务的 ``env.get_last_tracking_trace`` 可获取最近一次记录的笛卡尔轨迹采样数据。
+* 启动机械臂服务时，同时指定 ``--tracking-config station.yaml`` 和 ``--adaptive-lift`` 可启用自适应抬升。夹爪张开且 ``move_delta`` 沿桌面 +Z 方向竖直上移 2–15 cm 时，控制器可在跟踪滞后时减速。请仅在空爪且路径畅通时测试。

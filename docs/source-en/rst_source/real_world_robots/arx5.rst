@@ -315,17 +315,25 @@ View Results
 
 The planner calls ``finish`` to end the run. Verify the physical outcome separately in the workspace and in ``runs/arx5-pick/``.
 
-In ``code_policy/calls.jsonl``, check ``result.tool_result.status`` if a move stops short.
-
-* ``stationary_partial`` means the arm stopped along the path and the controller verified a hold. The arm must retreat before moving farther in that direction or closing the gripper.
-* ``completed_ik_half_step`` means the arm reached an intermediate pose. The planner can replan from this pose.
-* ``completed_with_pose_error`` means the controller is ready but ``goal_reached`` is false. Check the measured pose before grasping.
-
-For the first two statuses, ``result.status`` is ``partial`` and ``result.replan_required`` blocks further tool calls in the current cell. The next turn receives fresh images and the measured pose.
-
-#. In ``code_policy/calls.jsonl``, check that ``result.tool_result.goal_reached`` is ``true`` for the lift and compare the right arm’s ``tcp_xyz`` before and after it. Table-frame Z should increase by about 0.05 m.
+#. In ``code_policy/calls.jsonl``, check that ``result.tool_result.goal_reached`` is ``true`` for the lift and compare ``result.state.arms.right.tcp_xyz`` before and after the lift. Table-frame Z should increase by about 0.05 m.
 #. Match ``result.state.observation_id`` with the three image IDs in the next ``stateless/turn_*.json``. Use ``result.step`` to find the corresponding frames in ``head.png/`` and ``right_wrist.png/``. Confirm that the bear rose with the gripper and stayed between the fingers.
 #. If the receipt or frames are missing, check ``run.log`` and the actual arm positions before issuing another command.
+
+.. _arx5-shortfall:
+
+Troubleshoot a Move That Stops Short
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If the arm stops short or ``goal_reached`` is ``false``, check ``result.tool_result.status`` in ``code_policy/calls.jsonl``.
+
+* ``stationary_partial`` means the arm stopped along the path and the controller verified a hold. An obstacle may be blocking the path. Until the arm retreats, the system blocks further motion in that direction and prevents the gripper from closing.
+* ``completed_ik_half_step`` means inverse kinematics could not find a path to the full target, so the arm moved to the midpoint.
+
+In both cases, the system blocks further tool calls in that turn. On the next turn, the planner automatically replans from fresh images and the measured pose.
+
+For ``completed_with_pose_error``, the controller is ready but ``goal_reached`` is ``false``. After a timeout, the controller can resume if fresh feedback confirms the arm is stationary, the gripper center and J6 are each within 15 mm of their targets and the orientation error is at most 18°. Arrival requires both position errors to be at most 5 mm and the orientation error at most 3°.
+
+Before grasping, check ``result.state.arms.right.tcp_xyz`` and inspect ``tcp_error_mm``, ``j6_error_mm`` and ``orientation_error_deg`` under ``result.tool_result``.
 
 Optional Asynchronous Observer
 ------------------------------
@@ -354,8 +362,8 @@ Remove the bear and clear both paths, then follow :ref:`Reset Both Arms <arx5-re
 Controller Options
 ------------------
 
-Configure early checks and tracking when you start each arm service.
+Configure early rechecks and tracking when you start each arm service.
 
-* Early rechecks are on by default. For a Cartesian move that settles within 5 mm and 6° of the J6 target for 0.6 s, the controller can start the recheck before the 4 s timeout. ``--no-early-recheck`` disables early checks and partial holds.
-* After a timeout, the controller can resume with fresh, stationary feedback if the gripper center and J6 are each within 15 mm of their targets and the orientation error is at most 18°. For ``goal_reached=true``, both position errors must be at most 5 mm and the orientation error at most 3°.
-* ``--tracking-config station.yaml`` records tracking errors. Add ``--adaptive-lift`` to let the controller slow down when the arm lags during a 2–15 cm vertical ``move_delta`` along table +Z with the gripper open. Test only with an empty gripper and a clear path.
+* Early rechecks are on by default. For a Cartesian move that settles within 5 mm and 6° of the J6 target for 0.6 s, the controller can start the recheck before the 4 s timeout. ``--no-early-recheck`` disables early rechecks and partial holds.
+* With ``--tracking-config station.yaml``, check ``result.tool_result.tracking`` in ``code_policy/calls.jsonl`` for a summary of tracking errors. Call ``env.get_last_tracking_trace`` on the arm service for samples from the most recently recorded Cartesian move.
+* To enable adaptive lift, start the arm service with both ``--tracking-config station.yaml`` and ``--adaptive-lift``. The controller can slow down if the arm lags during a 2–15 cm vertical ``move_delta`` along table +Z with the gripper open. Test only with an empty gripper and a clear path.

@@ -67,7 +67,14 @@ VLA/WAM 的服务、客户端、adapter 与会话生命周期见 :doc:`add_actio
 - 如果后端没有抛出异常，却也没能确认夹爪是否执行了指令，可以返回 ``ToolResult(data={"error": "No gripper acknowledgement"}, execution_uncertain=True)``。调用方可以先查看夹爪的位置，再决定是否重试。
 - 有些工具只写文件，不移动机器人。写入中途失败，文件可能已经改了一部分。这类工具可以参照 ``write_text_file``，用 ``@tool(readonly=True, uncertain_on_error=True)`` 声明。
 
-如果动作停在已知的中间位姿，需要规划器根据新观测调整下一步，在最终返回的 ``ToolResult.data`` 顶层设置 ``replan_required=True``。Python 工具会保留本次回执和图像。后续 ``robo.*`` 和 ``data.*`` 调用须等到下一个代码单元。
+.. _add-primitive-replan:
+
+动作只完成一部分时请求重新规划
+------------------------------
+
+在 Code as Policy 模式下，机器人可能停在已知的中间位姿。如果规划器需要根据新观测决定下一步，在最终返回的 ``ToolResult.data`` 字典顶层加入 ``"replan_required": True``。有状态工具需在 ``get_env_state`` 中将该字段复制到返回数据的顶层。只将该字段放在 ``tool_result`` 内不会触发重新规划。
+
+``CodePolicyTools`` 会保留这次动作的回执和图像。在同一个 Python 代码单元中再次调用 ``robo.*`` 或 ``data.*``，系统会抛出 ``RuntimeError`` 并阻止调用。下一个代码单元可以继续调用工具。
 
 在两次调用之间查看环境
 ----------------------
