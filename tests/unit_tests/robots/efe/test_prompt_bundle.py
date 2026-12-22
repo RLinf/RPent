@@ -123,6 +123,9 @@ def test_hidden_success_tells_the_agent_to_end_the_episode():
 def test_code_system_prompt_emits_robo_calls_and_system_prompt_keeps_tool_names():
     code_default = _render_code()
     assert "call `robo.efe_observe(...)`" in code_default
+    assert "Call `robo.efe_spec()` once to read the action layouts and limits." in (
+        code_default
+    )
     assert "call `robo.efe_recover(timeout_s=30)`" in code_default
     assert "smaller timeout_s" not in code_default
     # An unbounded recover wait outlasts one Python cell, so the rule bounds it
@@ -146,6 +149,10 @@ def test_code_system_prompt_emits_robo_calls_and_system_prompt_keeps_tool_names(
 
     tools_end = _render(end_episode=True, restricted_shell=True)
     assert "call `efe_observe`" in tools_end
+    assert "Use the action layout the service reports. Never assume a fixed width." in (
+        tools_end
+    )
+    assert "robo.efe_spec()" not in tools_end
     assert "call `efe_recover`" in tools_end
     assert "`finish` ends your session" in tools_end
     assert "call `efe_end_episode`" in tools_end

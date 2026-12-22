@@ -342,12 +342,15 @@ Code Mode (Debugging)
 
 Harbor trials run the default ``tools`` policy mode. For manual debugging,
 enable code mode by adding ``--policy-mode code`` to the ``rpent`` command above;
-see :doc:`../guides/code_as_policy` for configuration and usage.
+see :doc:`../guides/code_as_policy` for configuration and usage. Code mode does
+not use task memory, so the ``--memory-*`` flags in that command are ignored.
+It also requires ``nono`` on a Linux host with Landlock and seccomp enabled.
 
-In code mode, the robot tools registered for the session are exposed as methods
-on the ``robo`` object inside Python cells, for example ``robo.efe_observe()``
-and ``robo.move_to_pose(...)``. When the Codex sandbox blocks shell access to
-the robot, the prompt restricts robot actions to that ``robo`` API.
+In code mode, the robot tools registered for the session are available as
+methods on the ``robo`` object inside Python cells, for example
+``robo.efe_observe()``; when skills are enabled, ``robo.move_to_pose(...)`` is
+also available. When the Codex sandbox is not ``full-access``, the prompt
+restricts robot actions to that ``robo`` API.
 
 Isolation and Measurement Mode
 ------------------------------

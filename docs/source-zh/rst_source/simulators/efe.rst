@@ -329,11 +329,18 @@ IK 技能（**Skills**）：
 - ``--efe-no-skills``：仅注册 Raw 工具。
 
 代码模式（调试）
-~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~
 
-Harbor Trial 始终使用默认的 ``tools`` 策略模式。手动调试时，在上面的 ``rpent`` 命令中加入 ``--policy-mode code`` 即可启用代码模式；配置与用法见 :doc:`../guides/code_as_policy`。
+Harbor Trial 始终使用默认的 ``tools`` 策略模式。手动调试时，在上面的 ``rpent``\
+命令中加入 ``--policy-mode code`` 即可启用代码模式；配置与用法见\
+:doc:`../guides/code_as_policy`\ 。代码模式不使用任务记忆，因此该命令中的\
+``--memory-*`` 参数会被忽略；同时宿主机需为启用 Landlock 和 seccomp 的 Linux，\
+并安装 ``nono``。
 
-代码模式下，当前会话注册的机器人工具会以 ``robo`` 对象的方法形式提供，例如 ``robo.efe_observe()`` 和 ``robo.move_to_pose(...)``。Codex 沙箱禁止通过 shell 访问机器人时，提示词要求只能通过该 ``robo`` API 操作机器人。
+代码模式下，在 Python 单元格内，可以把当前会话注册的机器人工具当作 ``robo``\
+对象的方法调用，例如 ``robo.efe_observe()``；启用 skills 时还可使用\
+``robo.move_to_pose(...)``。Codex 沙箱不是 ``full-access`` 时，提示词会要求\
+只通过这个 ``robo`` API 操作机器人。
 
 运行隔离与测量方式
 ------------------

@@ -94,6 +94,7 @@ def _recover_timeout_s(variables: Mapping[str, object]) -> int:
     # wait at 30 seconds when the cell budget is larger.
     return min(30, max(1, int(timeout_s // 2)))
 
+
 MEMORY = """RPent memory is a corpus. Read it before acting:
 `{{memory_dir}}/global/` and `{{memory_dir}}/task-family/` when they exist.
 Apply a lesson only when this task matches its stated conditions."""
@@ -112,7 +113,8 @@ def role(
     """Render the episode rules that match the task's declared capabilities.
 
     The service spec decides both facts, so a static line would contradict the
-    tools registered for the same task.
+    tools registered for the same task. In code mode, the ending rule names the
+    ``robo`` method instead of the tool.
     """
     episode = ROLE_RESET_BUDGET if reset else ROLE_ONE_EPISODE
     if end_episode:
@@ -131,6 +133,10 @@ def _episode_rules(
 ) -> BulletList:
     if code_mode:
         observe = "`robo.efe_observe(...)`"
+        layout = (
+            "Call `robo.efe_spec()` once to read the action layouts and limits. "
+            "Never assume a fixed width."
+        )
         recover = (
             f"`robo.efe_recover(timeout_s={recover_timeout_s})` and read the "
             "status. This waits and reports status without sending an action, "
@@ -140,6 +146,9 @@ def _episode_rules(
         shell_rule = CODE_SHELL_RULE
     else:
         observe = "`efe_observe`"
+        layout = (
+            "Use the action layout the service reports. Never assume a fixed width."
+        )
         recover = "`efe_recover` and read the status."
         finish = "`finish`"
         shell_rule = SHELL_RULE
@@ -148,7 +157,7 @@ def _episode_rules(
         goal = CODE_GOAL_REACHED_BY_AGENT if code_mode else GOAL_REACHED_BY_AGENT
     rule_items = [
         f"Look before you move: call {observe} and read the frames.",
-        "Use the action layout the service reports. Never assume a fixed width.",
+        layout,
         "A rejected call does not advance the simulator; read the error and correct it.",
         f"After a connection error, call {recover} Never resend a command that may have executed.",
         f"The EFE verifier decides success. {finish} ends your session and is not a score.",

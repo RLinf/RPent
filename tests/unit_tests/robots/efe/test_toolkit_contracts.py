@@ -133,14 +133,18 @@ def test_code_prompt_names_only_tools_the_session_registers(tmp_path, efe_client
         )
         # The worker exposes robot tools on ``robo``; memory and operator tools
         # are registered on the toolkit but are not part of the ``robo`` API.
-        registered = {
-            declaration.name for declaration in policy_tools.robot_tools()
-        }
+        registered = {declaration.name for declaration in policy_tools.robot_tools()}
     finally:
         policy_tools.close()
 
     referenced = set(re.findall(r"robo\.(\w+)", prompt))
-    assert referenced
+    assert {
+        "efe_spec",
+        "efe_observe",
+        "efe_recover",
+        "finish",
+        "efe_end_episode",
+    } <= referenced
     assert referenced <= registered
 
 
