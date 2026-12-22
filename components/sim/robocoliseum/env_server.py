@@ -522,6 +522,8 @@ def _native_argv(args: argparse.Namespace, config: Path | str) -> list[str]:
         f"--benchmark.instance_ids={args.instance}",
         "--benchmark.record=false",
         "--benchmark.num_episode=1",
+        # Kit's detached telemetry process outlives the server and fails e2e cleanup.
+        "--/telemetry/enableAnonymousData=false",
     ]
     if args.sim_gpu is not None:
         argv.extend(

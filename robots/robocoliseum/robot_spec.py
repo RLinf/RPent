@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
@@ -114,7 +115,16 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add("--max-episode-steps", type=int, default=DEFAULT_MAX_EPISODE_STEPS)
     add("--arm", choices=["left", "right"], default=DEFAULT_ARM)
     add("--env-endpoint", default=None, help="Existing RoboColiseum HTTP RPC URL.")
-    add("--robocoliseum-python", default=os.environ.get("ROBOCOLISEUM_PYTHON"))
+    add(
+        "--robocoliseum-asset-root",
+        default=os.environ.get("GENIESIM_ASSETS_PATH") or os.environ.get("SIM_ASSETS"),
+        help="Genie Sim assets directory.",
+    )
+    add(
+        "--robocoliseum-python",
+        default=os.environ.get("ROBOCOLISEUM_PYTHON"),
+        help="Python interpreter for the env server (default: current Python).",
+    )
     add("--sim-gpu", type=int, default=None, help="Physical GPU index for Kit/PhysX.")
     add("--env-cuda-device", default=None)
     add("--code-api", choices=["lento"], default="lento")
@@ -175,10 +185,10 @@ def _validate_args(args: argparse.Namespace) -> None:
             "RoboColiseum with --map requires --ruainfer-url, --segmenter-url, or --segmenter-perceive-url"
         )
     if not getattr(args, "env_endpoint", None) and not getattr(
-        args, "robocoliseum_python", None
+        args, "robocoliseum_asset_root", None
     ):
         raise ValueError(
-            "Either --env-endpoint or --robocoliseum-python (or ROBOCOLISEUM_PYTHON) is required"
+            "--robocoliseum-asset-root (or GENIESIM_ASSETS_PATH) is required to launch env server"
         )
 
 
@@ -273,6 +283,36 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     }
 
 
+def _bundled_jazzy_dir(python_bin: str) -> Path | None:
+    """Locate Isaac Sim's bundled ROS 2 Jazzy tree when the host lacks /opt/ros/jazzy."""
+    if Path("/opt/ros/jazzy").is_dir():
+        return None
+    rel = "lib/python*/site-packages/isaacsim/exts/isaacsim.ros2.core/jazzy"
+    for base in dict.fromkeys(
+        (Path(python_bin).parent.parent, Path(python_bin).resolve().parent.parent)
+    ):
+        for cand in sorted(base.glob(rel)):
+            if cand.is_dir():
+                return cand
+    return None
+
+
+def _env_server_env(python_bin: str, asset_root: Path) -> dict[str, str]:
+    env = {"GENIESIM_ASSETS_PATH": str(asset_root), "SIM_ASSETS": str(asset_root)}
+    if (jazzy := _bundled_jazzy_dir(python_bin)) is not None:
+        for key, sub in (("LD_LIBRARY_PATH", "lib"), ("PYTHONPATH", "rclpy")):
+            if (path := jazzy / sub).is_dir():
+                existing = os.environ.get(key, "").split(os.pathsep)
+                env[key] = os.pathsep.join(
+                    dict.fromkeys(p for p in (str(path), *existing) if p)
+                )
+        env["ROS_DISTRO"] = os.environ.get("ROS_DISTRO") or "jazzy"
+        env["RMW_IMPLEMENTATION"] = (
+            os.environ.get("RMW_IMPLEMENTATION") or "rmw_fastrtps_cpp"
+        )
+    return env
+
+
 def spawn_env_server(
     args: argparse.Namespace, output_dir: Path
 ) -> tuple[ProcessDaemon | None, RpcClient]:
@@ -283,8 +323,13 @@ def spawn_env_server(
 
     if getattr(args, "env_endpoint", None) is not None:
         return None, make_rpc_client(str(args.env_endpoint))
-    if not (python_bin := getattr(args, "robocoliseum_python", None)):
-        raise ValueError("Either --env-endpoint or --robocoliseum-python is required")
+    raw_assets = getattr(args, "robocoliseum_asset_root", None)
+    if not raw_assets:
+        raise ValueError(
+            "--robocoliseum-asset-root (or GENIESIM_ASSETS_PATH) is required"
+        )
+    python_bin = str(getattr(args, "robocoliseum_python", None) or sys.executable)
+    asset_root = Path(str(raw_assets)).expanduser().resolve()
     host, port = "127.0.0.1", pick_free_port()
     server_out = output_dir / "robocoliseum_env"
     server_out.mkdir(parents=True, exist_ok=True)
@@ -301,7 +346,7 @@ def spawn_env_server(
         ),
     }
     cmd = [
-        str(python_bin),
+        python_bin,
         str(get_repo_root() / "components/sim/robocoliseum/env_server.py"),
         *(
             tok
@@ -310,18 +355,20 @@ def spawn_env_server(
         ),
         "--parent-watch",
     ]
+    env_overrides = _env_server_env(python_bin, asset_root)
     sim_gpu = getattr(args, "sim_gpu", None)
     dev = resolve_cuda_device(args, "env")
+    if dev is not None and sim_gpu is None:
+        env_overrides["CUDA_VISIBLE_DEVICES"] = str(dev)
     daemon = ProcessDaemon(
         "robocoliseum_env_server",
         cmd,
-        env_overrides={"CUDA_VISIBLE_DEVICES": str(dev)}
-        if (dev is not None and sim_gpu is None)
-        else {},
+        env_overrides=env_overrides,
         log_path=str(output_dir / "robocoliseum_env_server.log"),
     )
     if sim_gpu is not None:
         daemon.subprocess_env.pop("CUDA_VISIBLE_DEVICES", None)
+    daemon.subprocess_env.pop("SIM_REPO_ROOT", None)
     rpc = HttpRpcClient(f"http://{host}:{port}")
     daemon.start()
     return daemon, rpc

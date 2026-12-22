@@ -695,7 +695,25 @@ def test_parallel_raw_result_is_json_serializable(tmp_path: Path) -> None:
         assert done.data["result"]["children"][0]["status"] == "completed"
 
 
-def test_ci_none_and_spawn(tmp_path: Path) -> None:
+def test_ci_none_and_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from robots.robocoliseum.robot_spec import spawn_env_server
+
     tk = _make_toolkit(tmp_path / "n", pointing_mode="none", molmo_client=None)[0]
     with closing(tk):
         assert "ground" not in {t.name for t in tk.list_tools()}
+    py = tmp_path / "bin/python"
+    j = tmp_path / "lib/python3.12/site-packages/isaacsim/exts/isaacsim.ros2.core/jazzy"
+    for d in (py.parent, j / "lib", j / "rclpy"):
+        d.mkdir(parents=True)
+    for k in ("SIM_REPO_ROOT", "LD_LIBRARY_PATH", "PYTHONPATH"):
+        monkeypatch.setenv(k, f"/{k}")
+    monkeypatch.delenv("ROBOCOLISEUM_PYTHON", raising=False)
+    monkeypatch.setattr("robots.robocoliseum.robot_spec.sys.executable", str(py))
+    monkeypatch.setattr("rpent.utils.daemon.ProcessDaemon.start", lambda _: None)
+    p = argparse.ArgumentParser()
+    get_robot_spec().add_cli_args(p, False)
+    args = p.parse_args(["--robocoliseum-asset-root", str(tmp_path)])
+    d, _ = spawn_env_server(args, tmp_path / "s")
+    assert d and d.cmd[0] == str(py) and "SIM_REPO_ROOT" not in d.subprocess_env
+    assert d.subprocess_env["LD_LIBRARY_PATH"] == f"{j / 'lib'}:/LD_LIBRARY_PATH"
+    assert d.subprocess_env["PYTHONPATH"].endswith(f":{j / 'rclpy'}:/PYTHONPATH")
