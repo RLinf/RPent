@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from pathlib import Path
@@ -30,6 +31,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from rpent.planner.model_settings import (
     ModelRequestOverrides,
     build_model_settings,
+    extra_body_thinking_enabled,
     parse_model_settings,
     should_omit_reasoning_effort,
     should_omit_thinking,
@@ -81,6 +83,19 @@ def test_model_request_overrides_valid_values_and_validation_errors() -> None:
         ModelRequestOverrides(extra_body=["not", "a", "dict"])  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="extra_body must not set 'tool_choice'"):
         ModelRequestOverrides(extra_body={"tool_choice": "none"})
+    for reserved in ("tools", "functions", "parallel_tool_calls", "max_tokens"):
+        with pytest.raises(ValueError, match=f"extra_body must not set '{reserved}'"):
+            ModelRequestOverrides(extra_body={reserved: 1})
+
+    # Provider passthrough keys stay legal, including the ones the
+    # reasoning heuristics read.
+    passthrough = {
+        "top_k": 20,
+        "chat_template_kwargs": {"enable_thinking": True},
+        "thinking": {"type": "enabled", "budget_tokens": 1024},
+        "reasoning_effort": "high",
+    }
+    assert ModelRequestOverrides(extra_body=passthrough).extra_body == passthrough
 
     with pytest.raises(ValueError, match="omit_reasoning_effort"):
         ModelRequestOverrides(omit_reasoning_effort=1)  # type: ignore[arg-type]
@@ -137,6 +152,50 @@ def test_parse_model_settings_json_file_mapping_and_fail_closed(
         parse_model_settings({"unknown_key": 1})
     with pytest.raises(ValueError, match="extra_body must not set 'tool_choice'"):
         parse_model_settings({"extra_body": {"tool_choice": "none"}})
+    with pytest.raises(ValueError, match="extra_body must not set 'tools'"):
+        parse_model_settings({"extra_body": {"tools": []}})
+
+
+def test_extra_body_thinking_enabled_reads_the_caller_object() -> None:
+    """Omitting RPent's ``thinking`` is not the same as turning thinking off."""
+    assert extra_body_thinking_enabled(None) is False
+    assert extra_body_thinking_enabled(ModelRequestOverrides()) is False
+    assert (
+        extra_body_thinking_enabled(
+            ModelRequestOverrides(extra_body={"chat_template_kwargs": {}})
+        )
+        is False
+    )
+    assert (
+        extra_body_thinking_enabled(
+            ModelRequestOverrides(
+                extra_body={"thinking": {"type": "enabled", "budget_tokens": 1024}}
+            )
+        )
+        is True
+    )
+    assert (
+        extra_body_thinking_enabled(
+            ModelRequestOverrides(extra_body={"thinking": {"type": "disabled"}})
+        )
+        is False
+    )
+    assert (
+        extra_body_thinking_enabled(
+            ModelRequestOverrides(extra_body={"thinking": {"budget_tokens": 1024}})
+        )
+        is False
+    )
+    # RPent still omits its own thinking parameter for a caller-supplied object.
+    assert (
+        should_omit_thinking(
+            "high",
+            ModelRequestOverrides(
+                extra_body={"thinking": {"type": "disabled", "budget_tokens": 0}}
+            ),
+        )
+        is True
+    )
 
 
 def test_reasoning_omission_and_conflict_validation() -> None:
@@ -256,3 +315,59 @@ def test_build_model_settings_applies_overrides_across_providers() -> None:
     assert anthropic_settings["anthropic_cache_instructions"] is True
     assert anthropic_settings["anthropic_cache_tool_definitions"] is True
     assert anthropic_settings["anthropic_cache_messages"] is True
+
+
+def test_anthropic_wire_drops_sampling_settings_and_keeps_extra_body() -> None:
+    """Record what Anthropic does with overrides pydantic-ai cannot map."""
+    import httpx2
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+    from pydantic_ai.models import ModelRequestParameters
+
+    bodies: list[dict[str, Any]] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5",
+                "content": [{"type": "text", "text": "ok"}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+
+    model = AnthropicModel(
+        "claude-sonnet-4-5",
+        provider=AnthropicProvider(
+            api_key="test-key",
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+        ),
+    )
+    settings = build_model_settings(
+        model,
+        1024,
+        "high",
+        overrides=ModelRequestOverrides(
+            presence_penalty=0.5, seed=7, extra_body={"top_k": 20}
+        ),
+    )
+    asyncio.run(
+        model.request(
+            [ModelRequest(parts=[UserPromptPart(content="hello")])],
+            settings,
+            ModelRequestParameters(),
+        )
+    )
+
+    (body,) = bodies
+    assert body["max_tokens"] == 1024
+    assert body["top_k"] == 20
+    # The Anthropic Messages API has no presence_penalty or seed parameter, so
+    # pydantic-ai drops both instead of raising or forwarding them.
+    assert "presence_penalty" not in body
+    assert "seed" not in body

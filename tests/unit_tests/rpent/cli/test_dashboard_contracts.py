@@ -335,7 +335,33 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         unique_components=set(),
         session_root=tmp_path,
     )
-    assert captured_build[-1]["model_overrides"] == ModelRequestOverrides(temperature=0.15)
+    assert captured_build[-1]["model_overrides"] == ModelRequestOverrides(
+        temperature=0.15
+    )
+
+    # 4) Dashboard validates extra_body.reasoning_effort against the resolved
+    # effort, so an omitted --reasoning-effort matching the api default passes.
+    resolved_args = argparse.Namespace(**vars(standard_args))
+    resolved_args.policy_mode = "code"
+    resolved_args.model_overrides = ModelRequestOverrides(
+        extra_body={"reasoning_effort": "high"}
+    )
+    resolved_args.reasoning_effort = None
+    dashboard._run_dashboard_task(
+        args=resolved_args,
+        robot_spec=spec,
+        state=state,
+        claimed=SimpleNamespace(
+            number=4,
+            request={},
+            output_dir=tmp_path / "to_resolved",
+        ),
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+    assert captured_build[-1]["reasoning_effort"] == "high"
+    assert captured_build[-1]["model_overrides"] == resolved_args.model_overrides
 
 
 def test_validate_policy_options_rejects_flash_code_and_invalid_context_window(

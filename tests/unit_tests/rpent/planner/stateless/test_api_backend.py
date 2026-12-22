@@ -216,7 +216,6 @@ def test_api_backend_applies_model_overrides_and_omits_thinking() -> None:
         ),
     )
     overrides = ModelRequestOverrides(
-        parallel_tool_calls=True,
         temperature=0.6,
         top_p=0.9,
         presence_penalty=0.2,
@@ -233,14 +232,12 @@ def test_api_backend_applies_model_overrides_and_omits_thinking() -> None:
     assert backend.model_overrides == overrides
     settings = backend._settings
     assert settings["max_tokens"] == 2048
-    assert settings["parallel_tool_calls"] is True
+    assert settings["parallel_tool_calls"] is False
     assert settings["temperature"] == 0.6
     assert settings["top_p"] == 0.9
     assert settings["presence_penalty"] == 0.2
     assert settings["seed"] == 7
-    assert settings["extra_body"] == {
-        "chat_template_kwargs": {"enable_thinking": True}
-    }
+    assert settings["extra_body"] == {"chat_template_kwargs": {"enable_thinking": True}}
     assert "openai_reasoning_effort" not in settings
     assert "thinking" not in settings
     assert backend._tool_choice == "python"
@@ -249,6 +246,65 @@ def test_api_backend_applies_model_overrides_and_omits_thinking() -> None:
     assert default.model_overrides is None
     assert default._settings["parallel_tool_calls"] is False
     assert default._settings["thinking"] is False
+
+
+def test_api_backend_anthropic_extra_body_thinking_controls_tool_choice() -> None:
+    """A caller-supplied ``extra_body.thinking`` decides Anthropic ``tool_choice``."""
+    from pydantic_ai.providers.anthropic import AnthropicProvider
+
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    model = AnthropicModel(
+        "claude-sonnet-4-5", provider=AnthropicProvider(api_key="test-key")
+    )
+    enabled = ModelRequestOverrides(
+        extra_body={"thinking": {"type": "enabled", "budget_tokens": 2048}}
+    )
+    backend = ApiBackend(model=model, reasoning_effort="high", model_overrides=enabled)
+    # RPent writes no thinking of its own, and forcing tool_choice would be
+    # rejected by Anthropic while extended thinking is on.
+    assert backend._settings["extra_body"] == {
+        "thinking": {"type": "enabled", "budget_tokens": 2048}
+    }
+    assert "thinking" not in backend._settings
+    assert backend._tool_choice == "auto"
+    assert PYTHON_TOOL_FORMAT_GUIDANCE in backend.adapt_system_prompt("Base rules.")
+
+    disabled = ModelRequestOverrides(extra_body={"thinking": {"type": "disabled"}})
+    assert (
+        ApiBackend(
+            model=model, reasoning_effort="high", model_overrides=disabled
+        )._tool_choice
+        == "python"
+    )
+    # ``reasoning_effort='none'`` omits RPent thinking, but the caller still
+    # turns extended thinking on through extra_body.
+    assert (
+        ApiBackend(
+            model=model, reasoning_effort="none", model_overrides=enabled
+        )._tool_choice
+        == "auto"
+    )
+
+
+def test_api_backend_rejects_parallel_tool_calls() -> None:
+    """Parallel tool calls break the one-submission-per-decision protocol."""
+    from pydantic_ai.models.function import FunctionModel
+
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    dummy_model = FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("ok")]))
+    with pytest.raises(ValueError, match="parallel_tool_calls=True is not supported"):
+        ApiBackend(
+            model=dummy_model,
+            model_overrides=ModelRequestOverrides(parallel_tool_calls=True),
+        )
+    # Explicit False stays valid and keeps the stateless default.
+    backend = ApiBackend(
+        model=dummy_model,
+        model_overrides=ModelRequestOverrides(parallel_tool_calls=False),
+    )
+    assert backend._settings["parallel_tool_calls"] is False
 
 
 def test_api_backend_validation_capture_and_finish_reason_errors(

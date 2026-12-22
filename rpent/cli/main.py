@@ -72,6 +72,7 @@ from rpent.planner.check import (
 )
 from rpent.planner.context.strategy import BUILTIN_CONTEXT_STRATEGIES
 from rpent.planner.model_settings import (
+    model_settings_planner_error,
     parse_model_settings,
     validate_reasoning_overrides,
 )
@@ -617,13 +618,14 @@ def main() -> int:
     args.model_overrides = None
     if args.model_settings is not None:
         if args.planner != "api":
-            parser.error(
-                "--model-settings applies to the 'api' planner only; "
-                f"{args.planner} uses its own request configuration instead"
-            )
+            parser.error(model_settings_planner_error(args.planner))
         try:
             args.model_overrides = parse_model_settings(args.model_settings)
-            validate_reasoning_overrides(args.reasoning_effort, args.model_overrides)
+            # Validate the effort RPent actually resolves, not the raw flag:
+            # an omitted --reasoning-effort still lands on the planner default.
+            validate_reasoning_overrides(
+                resolved_policy.reasoning_effort, args.model_overrides
+            )
         except ValueError as exc:
             parser.error(str(exc))
     if args.planner == "flash":
@@ -733,28 +735,33 @@ def main() -> int:
 
     dashboard_events = NullDashboardEventSink()
 
-    planner = build_planner(
-        args.planner,
-        output_dir=output_dir,
-        recipe_tag=recipe_tag,
-        robot_name=robot_name,
-        memory_dir=prompt_vars.get("memory_dir"),
-        use_memory=run_config.use_memory,
-        base_url=args.base_url,
-        model=args.model,
-        max_tokens=args.max_tokens,
-        context_window=args.context_window,
-        planner_timeout_s=args.planner_timeout_s,
-        reasoning_effort=resolved_policy.reasoning_effort,
-        codex_sandbox=resolved_policy.codex_sandbox,
-        claude_code_max_budget_usd=args.claude_code_max_budget_usd,
-        dashboard_events=dashboard_events,
-        no_images=args.no_images,
-        interactive=args.tui,
-        context_strategy=resolved_policy.context_strategy,
-        strategy=resolved_policy.strategy,
-        model_overrides=getattr(args, "model_overrides", None),
-    )
+    try:
+        planner = build_planner(
+            args.planner,
+            output_dir=output_dir,
+            recipe_tag=recipe_tag,
+            robot_name=robot_name,
+            memory_dir=prompt_vars.get("memory_dir"),
+            use_memory=run_config.use_memory,
+            base_url=args.base_url,
+            model=args.model,
+            max_tokens=args.max_tokens,
+            context_window=args.context_window,
+            planner_timeout_s=args.planner_timeout_s,
+            reasoning_effort=resolved_policy.reasoning_effort,
+            codex_sandbox=resolved_policy.codex_sandbox,
+            claude_code_max_budget_usd=args.claude_code_max_budget_usd,
+            dashboard_events=dashboard_events,
+            no_images=args.no_images,
+            interactive=args.tui,
+            context_strategy=resolved_policy.context_strategy,
+            strategy=resolved_policy.strategy,
+            model_overrides=getattr(args, "model_overrides", None),
+        )
+    except ValueError as exc:
+        # Backends reject request combinations the parser cannot see, such as
+        # parallel tool calls under the stateless submission protocol.
+        parser.error(str(exc))
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
     prompt_bundle = robot_spec.prompts
     user_msg = prompt_bundle.render("user", variables=prompt_vars)

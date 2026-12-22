@@ -711,13 +711,52 @@ def test_cli_model_settings_accepts_json_and_file_for_api(
     )
 
 
+def test_cli_model_settings_allows_extra_body_reasoning_effort_matching_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An omitted ``--reasoning-effort`` resolves to the api default ``high``."""
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    _, args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "api",
+            "--model",
+            "anthropic:claude-sonnet-4-5",
+            "--model-settings",
+            '{"extra_body": {"reasoning_effort": "high"}}',
+        ],
+    )
+    assert args.reasoning_effort is None
+    assert args.model_overrides == ModelRequestOverrides(
+        extra_body={"reasoning_effort": "high"}
+    )
+
+
 @pytest.mark.parametrize(
     ("extra_args", "expected_error"),
     [
-        (
-            ["--planner", "codex", "--model-settings", '{"temperature": 0.2}'],
-            "applies to the 'api' planner only",
-        ),
+        *[
+            (
+                [
+                    "--planner",
+                    planner,
+                    "--model-settings",
+                    '{"temperature": 0.2}',
+                ],
+                "applies to the 'api' planner only",
+            )
+            for planner in (
+                "claude_code",
+                "codex",
+                "gemini_cli",
+                "opencode",
+                "flash",
+            )
+        ],
         (
             ["--planner", "api", "--model-settings", "{bad-json"],
             "must be valid JSON",
@@ -772,6 +811,40 @@ def test_cli_model_settings_rejects_invalid_and_unsupported_inputs(
     with pytest.raises(SystemExit):
         cli.main()
     assert expected_error in capsys.readouterr().err
+
+
+def test_cli_reports_planner_build_rejections_as_usage_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """A backend that rejects a request combination must not traceback."""
+    cli = _cli_module()
+
+    def _reject(planner_type: str, **kwargs: Any) -> None:
+        raise ValueError("parallel_tool_calls=True is not supported")
+
+    monkeypatch.setattr(cli, "build_planner", _reject)
+    # Keep the run off the HF memory corpus so it reaches the planner build.
+    monkeypatch.setattr("rpent.memory.loading.prepare_run_memory", lambda *a, **k: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--suite",
+            "libero_object",
+            "--task",
+            "0",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert "parallel_tool_calls=True is not supported" in capsys.readouterr().err
 
 
 def test_transcript_serialization_strips_nested_images_without_mutating_input() -> None:

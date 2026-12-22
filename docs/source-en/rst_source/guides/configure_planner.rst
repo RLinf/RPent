@@ -121,6 +121,23 @@ rejected:
      --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
      --suite libero_goal_task --task 1 --seed 0
 
+``extra_body`` reaches the provider unchanged, so RPent rejects the keys it
+controls — ``tool_choice``, ``tools``, ``functions``, ``parallel_tool_calls``,
+and ``max_tokens`` — and keeps pass-through keys such as ``top_k``,
+``chat_template_kwargs``, ``thinking``, and ``reasoning_effort``.
+
+Reasoning settings interact in three ways. ``extra_body.reasoning_effort`` must
+equal the effort RPent resolves for the run: ``--reasoning-effort`` when you
+pass it, otherwise the planner default (``high`` for ``api``).
+``omit_reasoning_effort`` suppresses RPent's own reasoning parameter, which you
+want when the server takes reasoning through ``extra_body`` instead. RPent also
+suppresses it on its own when ``extra_body.chat_template_kwargs.enable_thinking``
+is ``false``, when ``extra_body.thinking.type`` is ``"disabled"``, or when
+``--reasoning-effort none`` runs alongside either of those keys.
+
+With ``--context-strategy reconstructed_history``, one decision accepts a single
+Python submission, so ``parallel_tool_calls`` must stay ``false`` there.
+
 .. _planner-claude-code:
 
 The Claude Code Planner

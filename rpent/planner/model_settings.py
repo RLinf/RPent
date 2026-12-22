@@ -30,6 +30,16 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
 
+#: ``extra_body`` keys that would shadow a request parameter RPent owns.
+_RESERVED_EXTRA_BODY_KEYS = (
+    "tool_choice",
+    "tools",
+    "functions",
+    "parallel_tool_calls",
+    "max_tokens",
+)
+
+
 class ModelRequestOverrides(BaseModel):
     """Validated request-parameter overrides for API planner requests."""
 
@@ -60,12 +70,24 @@ class ModelRequestOverrides(BaseModel):
     @field_validator("extra_body")
     @classmethod
     def _check_extra_body(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
-        if v is not None and "tool_choice" in v:
+        if v is None:
+            return v
+        reserved = [key for key in _RESERVED_EXTRA_BODY_KEYS if key in v]
+        if reserved:
             raise ValueError(
-                "extra_body must not set 'tool_choice'; the API planner controls "
-                "tool selection"
+                "extra_body must not set "
+                + ", ".join(repr(key) for key in reserved)
+                + "; the API planner owns tool selection and request limits"
             )
         return v
+
+
+def model_settings_planner_error(planner: str) -> str:
+    """Return the rejection message shared by every non-``api`` planner gate."""
+    return (
+        "--model-settings applies to the 'api' planner only; "
+        f"{planner} does not accept API request overrides"
+    )
 
 
 def parse_model_settings(
@@ -150,13 +172,38 @@ def should_omit_reasoning_effort(
 def should_omit_thinking(
     reasoning_effort: str | None, overrides: ModelRequestOverrides | None
 ) -> bool:
-    """Return whether ``Thinking`` / ``thinking`` should be omitted."""
+    """Return whether RPent should write its own ``Thinking`` / ``thinking``.
+
+    True whenever ``extra_body`` carries a ``thinking`` object, whatever its
+    type: RPent never writes a second ``thinking`` value on top of the
+    caller's. Use :func:`extra_body_thinking_enabled` to ask whether extended
+    thinking is actually on.
+    """
     if should_omit_reasoning_effort(reasoning_effort, overrides):
         return True
     return (
         overrides is not None
         and overrides.extra_body is not None
         and "thinking" in overrides.extra_body
+    )
+
+
+def extra_body_thinking_enabled(overrides: ModelRequestOverrides | None) -> bool:
+    """Return whether the caller's ``extra_body`` turns extended thinking on.
+
+    A caller-supplied ``extra_body["thinking"]`` object reaches the provider
+    unchanged, so the value drives ``tool_choice`` independently of whether
+    RPent writes its own ``thinking`` parameter. Only a ``type`` of
+    ``"disabled"`` counts as thinking being off.
+    """
+    if overrides is None or overrides.extra_body is None:
+        return False
+    thinking = overrides.extra_body.get("thinking")
+    if not isinstance(thinking, Mapping):
+        return False
+    thinking_type = thinking.get("type")
+    return (
+        isinstance(thinking_type, str) and thinking_type.strip().lower() != "disabled"
     )
 
 
@@ -234,7 +281,13 @@ def build_model_settings(
             **extra_kwargs,
         }
         if not omit_reasoning:
-            assert reasoning_effort is not None
+            # ``should_omit_reasoning_effort`` reports omission for a ``None``
+            # effort, so reaching this point guarantees a concrete level.
+            if reasoning_effort is None:
+                raise ValueError(
+                    "openai_reasoning_effort requires a reasoning effort; "
+                    f"found {reasoning_effort!r} with reasoning omission disabled"
+                )
             openai_kwargs["openai_reasoning_effort"] = OPENAI_REASONING_EFFORT_MAP.get(
                 reasoning_effort, reasoning_effort
             )

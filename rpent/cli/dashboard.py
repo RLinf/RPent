@@ -226,7 +226,10 @@ def _run_dashboard_task(
     task_model_overrides = None
     if task_args.planner == "api":
         task_model_overrides = getattr(task_args, "model_overrides", None)
-        validate_reasoning_overrides(task_args.reasoning_effort, task_model_overrides)
+        # Same resolved effort the planner below receives, not the raw flag.
+        validate_reasoning_overrides(
+            resolved_policy.reasoning_effort, task_model_overrides
+        )
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
         robot_spec.parse_config(task_args),

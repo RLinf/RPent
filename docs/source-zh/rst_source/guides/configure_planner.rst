@@ -96,6 +96,12 @@ API 规划器（直接调用模型 API）
      --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
      --suite libero_goal_task --task 1 --seed 0
 
+``extra_body`` 会原样发给服务端，因此 RPent 拒绝由自己控制的键——``tool_choice``、``tools``、``functions``、``parallel_tool_calls`` 和 ``max_tokens``——同时保留 ``top_k``、``chat_template_kwargs``、``thinking``、``reasoning_effort`` 等透传键。
+
+推理强度有三条相互关联的规则。``extra_body.reasoning_effort`` 必须与本次运行最终生效的强度一致：显式传入 ``--reasoning-effort`` 时以该值为准，未传入时取规划器默认值（``api`` 为 ``high``）。``omit_reasoning_effort`` 表示 RPent 不再下发自己的推理参数，适用于改由 ``extra_body`` 控制推理的服务端。以下三种情况 RPent 也会自行省略：``extra_body.chat_template_kwargs.enable_thinking`` 为 ``false``、``extra_body.thinking.type`` 为 ``"disabled"``，或在 ``--reasoning-effort none`` 下同时带了这两个键之一。
+
+使用 ``--context-strategy reconstructed_history`` 时，一次决策只接受一个 Python 代码单元，因此该模式下 ``parallel_tool_calls`` 须保持 ``false``。
+
 .. _planner-claude-code:
 
 Claude Code 规划器

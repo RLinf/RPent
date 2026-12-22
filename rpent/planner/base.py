@@ -514,10 +514,9 @@ def build_context_planner(
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
     validated_max_tokens = _validate_max_tokens(max_tokens)
     if model_overrides is not None and planner_type != "api":
-        raise ValueError(
-            "model_overrides applies to the 'api' planner only; "
-            f"{planner_type} does not accept API request overrides"
-        )
+        from rpent.planner.model_settings import model_settings_planner_error
+
+        raise ValueError(model_settings_planner_error(planner_type))
 
     if strategy is None:
         if context_strategy is None:
@@ -632,10 +631,9 @@ def build_planner(
     if strategy is not None and context_strategy == "default":
         context_strategy = strategy.name
     if model_overrides is not None and planner_type != "api":
-        raise ValueError(
-            "model_overrides applies to the 'api' planner only; "
-            f"{planner_type} does not accept API request overrides"
-        )
+        from rpent.planner.model_settings import model_settings_planner_error
+
+        raise ValueError(model_settings_planner_error(planner_type))
     if context_strategy != "default" or strategy is not None:
         return build_context_planner(
             planner_type,

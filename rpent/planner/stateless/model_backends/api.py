@@ -42,6 +42,7 @@ from rpent.planner.context.types import (
 from rpent.planner.model_settings import (
     ModelRequestOverrides,
     build_model_settings,
+    extra_body_thinking_enabled,
     should_omit_thinking,
 )
 from rpent.planner.stateless._types import (
@@ -241,6 +242,12 @@ class ApiBackend:
             or timeout_s <= 0
         ):
             raise ValueError("timeout_s must be finite and positive")
+        if model_overrides is not None and model_overrides.parallel_tool_calls:
+            raise ValueError(
+                "parallel_tool_calls=True is not supported by the stateless API "
+                "planner: each decision accepts at most one python submission, "
+                "so parallel tool calls drop submissions and consume repair attempts"
+            )
         self.model = model
         self.model_name = str(model.model_name or "")
         self.max_tokens = int(max_tokens)
@@ -302,18 +309,15 @@ class ApiBackend:
                 overrides=self.model_overrides,
             )
         )
-        if (
-            self.model_overrides is not None
-            and self.model_overrides.parallel_tool_calls is not None
-        ):
-            base["parallel_tool_calls"] = self.model_overrides.parallel_tool_calls
-        else:
-            base["parallel_tool_calls"] = False
+        # One cell per decision: never let a response fan out into parallel calls.
+        base["parallel_tool_calls"] = False
         if isinstance(self.model, AnthropicModel):
             base["anthropic_cache_messages"] = False
         thinking = False if self.reasoning_effort == "none" else self.reasoning_effort
         if should_omit_thinking(self.reasoning_effort, self.model_overrides):
-            thinking_enabled = False
+            # RPent writes no ``thinking`` of its own; the caller's
+            # ``extra_body`` object decides whether extended thinking is on.
+            thinking_enabled = extra_body_thinking_enabled(self.model_overrides)
         else:
             base["thinking"] = thinking
             thinking_budget = _min_thinking_budget(self.model, thinking)
