@@ -74,13 +74,13 @@ RoboPaint
    curl -fsSL https://huggingface.co/datasets/MLL-Lab/embodied-first-exam-public/resolve/main/robopaint/kaishu-linfengguilong-i00/target.png \
      -o "$ROBOPAINT_TASK_DIR/target.png"
 
-用全新回合数据目录启动本地服务（默认监听 ``8000`` 端口，需改端口时设 ``RCB_PORT``）：
+为本次任务运行创建空数据目录并启动本地服务（默认监听 ``8000`` 端口，需改端口时设 ``RCB_PORT``）：
 
 .. code-block:: bash
 
    export RCB_DATA=/path/to/fresh-robopaint-data
    mkdir -p "$RCB_DATA"
-   RCB_DATA="$RCB_DATA" RCB_TASK=robopaint_kaishu_linfengguilong \
+   RCB_TASK=robopaint_kaishu_linfengguilong \
      RCB_INSTANCE="$ROBOPAINT_TASK_DIR/instance.json" \
      python -m rpent_robopaint_server
 
@@ -91,7 +91,7 @@ RoboPaint
 运行一个任务
 ------------
 
-在另一个激活 ``.venv-robopaint`` 的终端中连接运行中的 RoboPaint 服务：
+在另一个激活 ``.venv-robopaint`` 的终端中，通过 RUAInfer（提供规划模型、异步观察器与 Molmo 定位）连接运行中的 RoboPaint 服务并启用本地判分：
 
 .. code-block:: bash
 
@@ -105,7 +105,7 @@ RoboPaint
      --robopaint-collect-script "$(python -c 'import rcb_limited; print(rcb_limited.__file__)')" \
      --robopaint-data-dir "$RCB_DATA"
 
-- **本地判分**：``--robopaint-collect-script`` 与 ``--robopaint-data-dir`` 必须同时传入；``RCB_DATA`` 须已存在且不含上一轮已完结的 ``final.json``。判分需独立虚拟环境时传入 ``--robopaint-collect-python``，不判分则同时省略两个参数。
+- **本地判分**：``--robopaint-collect-script``\ （其中 ``python -c`` 子命令用于获取随包安装的判分脚本路径）与 ``--robopaint-data-dir`` 必须同时传入；``RCB_DATA`` 须已存在且不含上一轮已完结的 ``final.json``。判分需独立虚拟环境时传入 ``--robopaint-collect-python``，不判分则同时省略两个参数。
 - **后端与步数上限**：使用 Codex 后端时改为 ``--stateless-backend codex``；用 ``--max-cells`` 调整代码片段上限（默认 ``800``）。
 - **观察器与定位**：保持使用 ``--ruainfer-url`` 时，需将 ``--async-observer`` 替换为 ``--no-async-observer`` 才能关闭异步观察器（仅省略 ``--async-observer`` 时，只要 RUAInfer 提供 ``observer`` 角色仍会自动开启）。不通过 RUAInfer 时，可将 ``--ruainfer-url "$RUAINFER_URL"`` 与 ``--async-observer`` 替换为 ``--planner-url``、``--planner-model`` 与 ``--grounder-url``\ （此时省略 ``--async-observer`` 即保持关闭，除非同时配置了 ``--observer-url`` 与 ``--observer-model``）。不用 Molmo 时传入 ``--pointing-mode none`` 并省略 ``--grounder-url``。暂不支持语义地图、探索模式与 Dashboard。
 

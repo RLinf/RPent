@@ -80,7 +80,7 @@ Start the local server with a fresh episode data directory (listens on port ``80
 
    export RCB_DATA=/path/to/fresh-robopaint-data
    mkdir -p "$RCB_DATA"
-   RCB_DATA="$RCB_DATA" RCB_TASK=robopaint_kaishu_linfengguilong \
+   RCB_TASK=robopaint_kaishu_linfengguilong \
      RCB_INSTANCE="$ROBOPAINT_TASK_DIR/instance.json" \
      python -m rpent_robopaint_server
 
@@ -91,7 +91,7 @@ Start the local server with a fresh episode data directory (listens on port ``80
 Run a Task
 ----------
 
-In a second shell with ``.venv-robopaint`` active, attach RPent to the running RoboPaint service:
+In a second shell with ``.venv-robopaint`` active, attach RPent to the running RoboPaint service via RUAInfer (for the planner, async observer, and Molmo grounding) with deferred local grading:
 
 .. code-block:: bash
 
@@ -105,7 +105,7 @@ In a second shell with ``.venv-robopaint`` active, attach RPent to the running R
      --robopaint-collect-script "$(python -c 'import rcb_limited; print(rcb_limited.__file__)')" \
      --robopaint-data-dir "$RCB_DATA"
 
-- **Local grading**: pass ``--robopaint-collect-script`` and ``--robopaint-data-dir`` together; ``RCB_DATA`` must exist and contain no finalized ``final.json`` from an earlier run. Pass ``--robopaint-collect-python`` if grading needs a separate venv, or omit both flags to skip local grading.
+- **Local grading**: pass ``--robopaint-collect-script`` (the inline ``python -c`` command resolves the packaged grader script path) and ``--robopaint-data-dir`` together; ``RCB_DATA`` must exist and contain no finalized ``final.json`` from an earlier run. Pass ``--robopaint-collect-python`` if grading needs a separate venv, or omit both flags to skip local grading.
 - **Backend and budget**: use ``--stateless-backend codex`` for Codex instead of the API backend; adjust the cell cap with ``--max-cells`` (default ``800``).
 - **Observer and grounding**: to disable the async observer while keeping ``--ruainfer-url``, replace ``--async-observer`` with ``--no-async-observer`` (omitting ``--async-observer`` alone leaves it enabled whenever RUAInfer advertises an observer role). To run without RUAInfer, replace ``--ruainfer-url "$RUAINFER_URL"`` and ``--async-observer`` with ``--planner-url``, ``--planner-model``, and ``--grounder-url`` (omitting ``--async-observer`` keeps it disabled unless ``--observer-url`` and ``--observer-model`` are also set). Pass ``--pointing-mode none`` (without ``--grounder-url``) to run without Molmo. Semantic maps, exploration, and Dashboard are unsupported.
 
