@@ -374,3 +374,83 @@ def test_bootstrap_mirrors_validation_and_py39_guard(
     assert rc == 1
     assert not called
     assert "GITHUB_PREFIX" in capsys.readouterr().err
+
+
+def test_runtime_subcommands_dispatch_to_expected_modules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """All four runtime subcommands route to their backing CLI module."""
+    calls: list[tuple[str, list[str]]] = []
+    expected_modules = {
+        "run": "rpent.cli.main",
+        "check-llm": "rpent.cli.check_llm",
+        "memory": "rpent.cli.memory",
+        "flywheel": "rpent.cli.flywheel",
+    }
+
+    def fake_import(name: str):
+        class _Mod:
+            @staticmethod
+            def main() -> int:
+                calls.append((name, list(sys.argv)))
+                return 0
+
+        return _Mod()
+
+    monkeypatch.setattr(entry, "_target_runtime_venv", lambda _v: None)
+    monkeypatch.setattr(entry.importlib, "import_module", fake_import)
+
+    for cmd, mod_name in expected_modules.items():
+        calls.clear()
+        assert entry.main([cmd, "--flag", "value"]) == 0
+        assert calls == [(mod_name, [f"rpent {cmd}", "--flag", "value"])]
+
+
+def test_entry_and_launcher_import_without_third_party_deps() -> None:
+    """Zero-dependency import check under ``python -I``."""
+    repo_root = Path(__file__).resolve().parents[4]
+    cli_root = repo_root / "cli"
+    code = (
+        f"import sys; sys.path[:0] = [{str(repo_root)!r}, {str(cli_root)!r}]; "
+        "import rpent.cli.entry, rpent.cli.checkout, rpent_cli; "
+        "print('ZERO_DEP_OK')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "ZERO_DEP_OK" in proc.stdout
+
+
+def test_bare_venv_outside_checkout_and_direct_subcli_venv_rejection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Outside a checkout, a bare venv reports a clear error; sub-CLIs reject direct --venv."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    monkeypatch.delenv("RPENT_REPO_ROOT", raising=False)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setattr(entry, "_is_in_venv", lambda: True)
+
+    def raise_missing(_name: str):
+        raise ModuleNotFoundError("No module named 'numpy'", name="numpy")
+
+    monkeypatch.setattr(entry, "_target_runtime_venv", lambda _v: None)
+    monkeypatch.setattr(entry.importlib, "import_module", raise_missing)
+    assert entry.main(["run", "--robot", "libero"]) == 1
+    err = capsys.readouterr().err
+    assert "current virtual environment" in err
+    assert "rpent install --robot <name>" in err
+
+    from rpent.cli import memory as memory_cli
+
+    monkeypatch.setattr(sys, "argv", ["rpent memory", "--venv", str(tmp_path)])
+    with pytest.raises(SystemExit) as exc_info:
+        memory_cli.main()
+    assert exc_info.value.code == 2
