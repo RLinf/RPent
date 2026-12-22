@@ -37,7 +37,7 @@ Molmo 需要 ``transformers>=4.57``，与 OpenPI/Pi0.5\ （锁定 ``4.53.2``）�
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-molmo --venv .venv-molmo
+   rpent install --model molmo --venv .venv-molmo
 
 从 `Hugging Face <https://huggingface.co/allenai/Molmo2-8B>`_ 或 `ModelScope <https://modelscope.cn/models/allenai/Molmo2-8B>`_ 下载 ``allenai/Molmo2-8B``，然后启动服务：
 
@@ -54,7 +54,7 @@ Flash Mode 仅用于评测，不能与 ``--explore`` 同用，执行 memory 中�
 
 .. code-block:: bash
 
-   rpent --robot libero --planner flash \
+   rpent run --robot libero --planner flash \
      --suite libero_object_swap --task 3 --seed 0 \
      --molmo-endpoint http://127.0.0.1:20703
 
@@ -70,7 +70,7 @@ VLA 和 SAM3 沿用普通 LIBERO 运行方式。也可以通过 ``--am-endpoint`
 .. code-block:: bash
 
    for seed in $(seq 0 9); do
-     rpent --robot libero --planner flash \
+     rpent run --robot libero --planner flash \
        --suite libero_object_swap --task 3 --seed "$seed" \
        --output-dir logs/sweep/swap_t3_s$seed \
        --am-endpoint http://127.0.0.1:20701 \

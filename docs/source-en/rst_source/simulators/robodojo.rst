@@ -86,7 +86,7 @@ RoboDojo requires Python 3.11, an NVIDIA driver compatible with `Isaac Sim 5.1 <
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robodojo --venv .venv-robodojo
+   rpent install --robot robodojo --venv .venv-robodojo
    source .venv-robodojo/bin/activate
 
 .. dropdown:: Blackwell GPU installation
@@ -247,10 +247,10 @@ Set up VPP2 and SAM3 and configure Codex with :doc:`../guides/configure_planner`
 
 .. code-block:: bash
 
-   rpent-check-llm --planner codex --model gpt-6.2-astra
+   rpent check-llm --planner codex --model gpt-6.2-astra
    export ROBODOJO_PLACEMENT_SETTLE_STEPS=1000  # Recommended: let objects settle; the default is 20 steps
    export OMNI_KIT_ACCEPT_EULA=YES  # Recommended for the first non-interactive start; omit if the Kit license is already accepted
-   rpent --robot robodojo --am-backend vpp2 \
+   rpent run --robot robodojo --am-backend vpp2 \
      --task put_bottles_into_dustbin --seed 0 --layout 0 \
      --planner codex --model gpt-6.2-astra --reasoning-effort medium \
      --max-turns 10000 --planner-timeout-s 1500 \
@@ -270,7 +270,7 @@ Common Options
 
 Use ``--task`` to select the task, ``--seed`` for its layout group and ``--layout`` for a layout within that group. Both numbers default to 0. With ``--random``, RoboDojo generates a new scene and ignores ``--layout``.
 
-Use ``--source-root`` for a local RoboDojo checkout and ``--sim-python`` for a separate simulator environment. Child services inherit the current shell environment (the CLI does not auto-load ``config/runtime.env``). For GPU allocation and full options, see :doc:`../guides/cli` or run ``rpent --robot robodojo --help``; for remote/shared services, see :doc:`../guides/advanced_deployment`.
+Use ``--source-root`` for a local RoboDojo checkout and ``--sim-python`` for a separate simulator environment. Child services inherit the current shell environment (the CLI does not auto-load ``config/runtime.env``). For GPU allocation and full options, see :doc:`../guides/cli` or run ``rpent run --robot robodojo --help``; for remote/shared services, see :doc:`../guides/advanced_deployment`.
 
 Task Memory and Exploration Mode
 --------------------------------
@@ -279,7 +279,7 @@ Evaluation reads Hugging Face memory by default. Standard and ``*_random`` task 
 
 .. code-block:: bash
 
-   rpent --robot robodojo --task stack_blocks --seed 0 --layout 0 --explore \
+   rpent run --robot robodojo --task stack_blocks --seed 0 --layout 0 --explore \
      --planner codex --model gpt-6.2-astra --memory-dir ./memory/robodojo-local
 
 Exploration requires a fixed layout and cannot be combined with ``--random``; to explore a saved randomized layout variant, use ``--task stack_blocks_random``. To evaluate the same task with the saved memory, use seed 1 and replace ``--explore`` with ``--memory-profile local``. See :doc:`../guides/memory` for memory revisions and exploration limits.
@@ -289,7 +289,7 @@ Exploration requires a fixed layout and cannot be combined with ``--random``; to
 Experiment Reproduction
 -----------------------
 
-Use ``rpent --robot robodojo`` to test a single task and layout. To reproduce the :doc:`leaderboard <../leaderboard/performance>`, run the XPolicyLab runner (``python -m robots.robodojo.xpolicylab``), which connects RPent through the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ policy interface to RoboDojo's official evaluation client so the client advances the simulation, ends each episode, and scores it. Leaderboard reproduction uses VPP2 as its only action model with frozen 100k weights, requires SAM3 for segmentation, and downloads the pinned Hugging Face memory by default. The published seed-1 run achieved 74.44% overall success (equal-weight mean across the four dimensions; 1,236/1,700 pooled episodes) and a mean progress score of 79.83 across 1,700 episodes.
+Use ``rpent run --robot robodojo`` to test a single task and layout. To reproduce the :doc:`leaderboard <../leaderboard/performance>`, run the XPolicyLab runner (``python -m robots.robodojo.xpolicylab``), which connects RPent through the `XPolicyLab <https://github.com/XPolicyLab/XPolicyLab>`_ policy interface to RoboDojo's official evaluation client so the client advances the simulation, ends each episode, and scores it. Leaderboard reproduction uses VPP2 as its only action model with frozen 100k weights, requires SAM3 for segmentation, and downloads the pinned Hugging Face memory by default. The published seed-1 run achieved 74.44% overall success (equal-weight mean across the four dimensions; 1,236/1,700 pooled episodes) and a mean progress score of 79.83 across 1,700 episodes.
 
 Leaderboard Results
 ~~~~~~~~~~~~~~~~~~~
@@ -339,7 +339,7 @@ Single-Episode Verification
    `Installation and Resources`_ to activate the ``.venv-robodojo`` environment.
    Make sure ``ffmpeg`` is on ``PATH`` for recording. Follow
    :doc:`../guides/configure_planner` to set up Codex, then run
-   ``rpent-check-llm --planner codex --model gpt-6.2-astra``. Before the first
+   ``rpent check-llm --planner codex --model gpt-6.2-astra``. Before the first
    unattended Isaac Sim launch, run ``export OMNI_KIT_ACCEPT_EULA=YES``.
 2. **Prepare the simulator assets and evaluation client.** Follow
    `Download Simulator Resources`_ to download the assets and set ``ROBODOJO_ASSETS_ROOT``. Complete

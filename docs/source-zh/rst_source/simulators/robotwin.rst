@@ -84,14 +84,14 @@ RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVC
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
-   ./rpent-install.sh install robot-robotwin --venv .venv-robotwin
+   rpent install --robot robotwin --venv .venv-robotwin
    source .venv-robotwin/bin/activate
 
 国内网络可通过 ``--index-url`` 指定 PyPI 镜像（更多镜像与 CUDA 后端参数见 :doc:`../get_started/installation`）：
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robotwin --venv .venv-robotwin \
+   rpent install --robot robotwin --venv .venv-robotwin \
      --index-url https://mirrors.aliyun.com/pypi/simple
 
 .. note::
@@ -136,7 +136,7 @@ UniWAM 后端
 支持 RoboTwin 的评估、探索和记忆配置。
 不传 ``prompt`` 时使用原生任务指令，也可以通过该参数指定本次调用的子任务指令。
 
-在独立的 Python 3.11 模型环境中，按 `UniWAM 官方 RoboTwin 部署说明 <https://github.com/UniWAM/UniWAM/tree/8dcd3401bccda8c002fc558e356b975b1789eecd/inference/robotwin/uniwam>`_ 安装策略依赖，再安装 RPent：``pip install -e /path/to/RPent``。该环境由 UniWAM 部署维护，不由 ``rpent-install`` 组件管理，``rpent-install doctor`` 不覆盖它。已验证的依赖组合为 Torch 2.6.0+cu124、torchvision 0.21.0+cu124、FlashAttention 2.7.4.post1、Transformers 4.57.3、Diffusers 0.35.1、DeepSpeed 0.16.9 和 NumPy 1.26.4。
+在独立的 Python 3.11 模型环境中，按 `UniWAM 官方 RoboTwin 部署说明 <https://github.com/UniWAM/UniWAM/tree/8dcd3401bccda8c002fc558e356b975b1789eecd/inference/robotwin/uniwam>`_ 安装策略依赖，再安装 RPent：``pip install -e /path/to/RPent``。该环境由 UniWAM 部署维护，不由 ``rpent`` 组件管理，``rpent doctor`` 不覆盖它。已验证的依赖组合为 Torch 2.6.0+cu124、torchvision 0.21.0+cu124、FlashAttention 2.7.4.post1、Transformers 4.57.3、Diffusers 0.35.1、DeepSpeed 0.16.9 和 NumPy 1.26.4。
 
 从 `UniWAM 模型集合 <https://huggingface.co/collections/chenpyyy/uniwam>`_
 获取 RoboTwin-clean history-flow checkpoint，并准备
@@ -163,7 +163,7 @@ checkpoint 的 ``config.json`` 中，``flow_source.mode`` 为 ``history``，
 
    export UNIWAM_MODEL_PATH=/path/to/uniwam
    export UNIWAM_PYTHON=/path/to/model-env/bin/python
-   rpent --robot robotwin --am-backend uniwam \
+   rpent run --robot robotwin --am-backend uniwam \
       --am-checkpoint "$UNIWAM_MODEL_PATH" --am-python "$UNIWAM_PYTHON" \
       --task-name beat_block_hammer --task-config demo_randomized --seed 100000 \
       --planner codex --model gpt-5.5
@@ -188,7 +188,7 @@ Fast-WAM 配置
 
 .. code-block:: bash
 
-   rpent --robot robotwin --task-name beat_block_hammer \
+   rpent run --robot robotwin --task-name beat_block_hammer \
      --task-config demo_randomized --seed 100000 \
      --am-backend fast-wam --am-endpoint http://127.0.0.1:8117 \
      --memory-profile local --planner api --model <planner-model>
@@ -198,19 +198,19 @@ Fast-WAM 配置
 运行一个任务
 ------------
 
-先按 :doc:`../guides/configure_planner` 配置模型服务，并用 ``rpent-check-llm`` 检查连接。在已激活的虚拟环境中运行一个任务：
+先按 :doc:`../guides/configure_planner` 配置模型服务，并用 ``rpent check-llm`` 检查连接。在已激活的虚拟环境中运行一个任务：
 
 .. code-block:: bash
 
    # 国内用户可设置 HF_ENDPOINT=https://hf-mirror.com,
    # 因为下面的命令运行过程中会下载相关的memory数据
-   rpent --robot robotwin \
+   rpent run --robot robotwin \
       --task-name beat_block_hammer \
       --seed 100000 \
       --planner codex \
       --model gpt-5.5
 
-修改 ``--task-name`` 可以选择其他任务；标准随机化评测使用的 seed 说明见下方。完整参数请运行 ``rpent --robot robotwin --help`` 查看。
+修改 ``--task-name`` 可以选择其他任务；标准随机化评测使用的 seed 说明见下方。完整参数请运行 ``rpent run --robot robotwin --help`` 查看。
 
 .. note::
 
@@ -266,7 +266,7 @@ RPent 默认使用 RoboTwin 的 ``demo_randomized`` 任务配置，该配置带�
 
 .. code-block:: bash
 
-   rpent --robot robotwin --task-name beat_block_hammer \
+   rpent run --robot robotwin --task-name beat_block_hammer \
      --task-config demo_randomized --seed 100000 \
      --planner codex \
      --explore --explore-sessions 3 --explore-attempts-per-session 5 \
@@ -289,7 +289,7 @@ RPent 默认使用 RoboTwin 的 ``demo_randomized`` 任务配置，该配置带�
 
 .. code-block:: bash
 
-   rpent --robot robotwin \
+   rpent run --robot robotwin \
      --task-name beat_block_hammer \
      --task-config demo_randomized \
      --seed 100000 \

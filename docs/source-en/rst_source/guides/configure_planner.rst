@@ -89,8 +89,8 @@ For example, set an Anthropic key, check the connection, and run a task:
 .. code-block:: bash
 
    export ANTHROPIC_API_KEY="your-api-key"
-   rpent-check-llm --planner api --model anthropic:claude-opus-4-8
-   rpent --robot libero --planner api --model anthropic:claude-opus-4-8 \
+   rpent check-llm --planner api --model anthropic:claude-opus-4-8
+   rpent run --robot libero --planner api --model anthropic:claude-opus-4-8 \
      --suite libero_goal_task --task 1 --seed 0
 
 For a custom service, set the endpoint variable above or add ``--base-url`` to
@@ -117,8 +117,8 @@ needed. Configure a Claude login or ``ANTHROPIC_API_KEY``, then run:
 
 .. code-block:: bash
 
-   rpent-check-llm --planner claude_code --model claude-opus-4-8
-   rpent --robot libero --planner claude_code --model claude-opus-4-8 \
+   rpent check-llm --planner claude_code --model claude-opus-4-8
+   rpent run --robot libero --planner claude_code --model claude-opus-4-8 \
      --suite libero_goal_task --task 1 --seed 0
 
 Use ``--model`` without a provider prefix; omitting it selects ``sonnet``.
@@ -139,7 +139,7 @@ For other authentication options, see the `Claude Agent SDK docs
       export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
       export ANTHROPIC_API_KEY=EMPTY
       export CLAUDE_CODE_EFFORT_LEVEL=medium
-      rpent --robot libero --planner claude_code --model Qwen/Qwen3.8-27B \
+      rpent run --robot libero --planner claude_code --model Qwen/Qwen3.8-27B \
         --suite libero_goal_task --task 1 --seed 0
 
    Use ``EMPTY`` only for a local service that needs no authentication.
@@ -160,8 +160,8 @@ first confirm that it supports the OpenAI Responses API, then set
 
 .. code-block:: bash
 
-   rpent-check-llm --planner codex --model gpt-5.5
-   rpent --robot libero --planner codex --model gpt-5.5 \
+   rpent check-llm --planner codex --model gpt-5.5
+   rpent run --robot libero --planner codex --model gpt-5.5 \
      --suite libero_goal_task --task 1 --seed 0
 
 Model selection follows ``--model``, then ``CODEX_MODEL``, then Codex's default.
@@ -190,7 +190,7 @@ change reasoning effort.
       export CODEX_API_KEY=EMPTY
       export CODEX_MODEL_CONTEXT_WINDOW=262144
       export CODEX_AUTO_COMPACT_TOKEN_LIMIT=230000
-      rpent --robot libero --planner codex --model Qwen/Qwen3.8-27B \
+      rpent run --robot libero --planner codex --model Qwen/Qwen3.8-27B \
         --suite libero_goal_task --task 1 --seed 0
 
    Set the context length manually here because vLLM reports ``max_model_len``,
@@ -294,8 +294,8 @@ Confirm that Gemini CLI can answer a message, exit it, then check and run RPent:
 
 .. code-block:: bash
 
-   rpent-check-llm --planner gemini_cli
-   rpent --robot libero --planner gemini_cli \
+   rpent check-llm --planner gemini_cli
+   rpent run --robot libero --planner gemini_cli \
      --suite libero_goal_task --task 1 --seed 0
 
 Omit ``--model`` to use Gemini CLI's default. To override it, use the service's
@@ -325,8 +325,8 @@ Once the help output confirms ``--pure`` support, check the connection and run a
 
 .. code-block:: bash
 
-   rpent-check-llm --planner opencode
-   rpent --robot libero --planner opencode \
+   rpent check-llm --planner opencode
+   rpent run --robot libero --planner opencode \
      --suite libero_goal_task --task 1 --seed 0
 
 Omit ``--model`` to use OpenCode's default. To switch models, pass a complete
@@ -340,7 +340,7 @@ Set ``OPENCODE_BIN`` if the executable is not on ``PATH``.
 Verify Your Configuration
 -------------------------
 
-Run ``rpent-check-llm`` in a terminal with the same online planner and model before
+Run ``rpent check-llm`` in a terminal with the same online planner and model before
 starting a task or opening ``--dashboard``.
 The check sends a real model request without starting a robot, calling tools, or
 sending images.
@@ -350,7 +350,7 @@ also uses ``--json`` to produce diagnostic output for scripts:
 
 .. code-block:: bash
 
-   rpent-check-llm --planner gemini_cli --timeout-s 120 --json
+   rpent check-llm --planner gemini_cli --timeout-s 120 --json
 
 The exit code is ``0`` on success and ``1`` on failure. If it fails, follow the hints
 to check authentication, the model ID, endpoint, or network. A successful check

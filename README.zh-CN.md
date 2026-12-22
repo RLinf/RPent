@@ -49,7 +49,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 - [2026/12] 🎉 发布我们的首个开源 System 2 具身大脑 **Lento 1.0**，基于 RPent 构建，结合极简完备智能体-机器人接口（Min ARI）与 [RUAInfer](https://github.com/RLinf/RUAInfer) 推理引擎。仅用仿真轨迹微调，Lento 1.0 将 Base Qwen 在 8 个仿真基准（10 个分集、3 组随机种子）上的平均得分从 **7.04%** 提升至 **52.44%**（AIME 2026 保持 **93.96%**），并零样本迁移至 Franka、ARX X5 与 YAM 真机（单臂 Franka 四类套件平均成功率 **82.5%**、33/40，稳态端到端单步延迟 **0.89 s**，不含网络传输，较 GPT-6 Astra 提速 **12.5×**）。资源：[Lento 1.0 文档](https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/lento.html) · [项目主页](https://lento-1.github.io/) · [模型权重](https://huggingface.co/RLinf/Lento-1.0) · [`dev/rpent-lento`](https://github.com/RLinf/RPent/tree/dev/rpent-lento)。
 - [2026/12] 🔥 为 `--policy-mode code` 新增 `--context-strategy reconstructed_history`（支持 `api` 与 `codex`），每轮按结构化执行历史重建提示词以应对长程任务，同时保持沙箱内 Python 命名空间持久化。文档：[重建历史上下文策略](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/code_as_policy.html#code-as-policy-stateless)。
 - [2026/12] 🔥 API 规划器（`--planner api`）新增分级上下文压缩：上下文占用达到窗口上限 80% 时，先截断过长消息、去除重复文件读取并清理早期工具输出，仍高于 80% 时再总结前文。文档：[API 规划器](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html#planner-api)。
-- [2026/12] 🔥 数据飞轮新增 VLM 训练样本导出（`rpent-flywheel --vlm`）。用导出轨迹微调 Qwen3.8-27B 后，RoboTwin 50 个任务-种子组合的成功率从 **16%**（8/50）提升至 **30%**（15/50），未见组合从 **7.5%**（3/40）提升至 **17.5%**（7/40）。文档：[数据飞轮指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/flywheel.html)。
+- [2026/12] 🔥 数据飞轮新增 VLM 训练样本导出（`rpent flywheel --vlm`）。用导出轨迹微调 Qwen3.8-27B 后，RoboTwin 50 个任务-种子组合的成功率从 **16%**（8/50）提升至 **30%**（15/50），未见组合从 **7.5%**（3/40）提升至 **17.5%**（7/40）。文档：[数据飞轮指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/flywheel.html)。
 - [2026/12] 🔥 新增沙箱化 Python Code as Policy 执行（`--policy-mode code`）与无动作模型直控模式（`--no-am`），规划器可在单轮内根据实时工具返回动态分支与循环；搭配 DeepSeek V4.1 Flash (1017) 的 API 规划器在 LIBERO-PRO 上达到 **83.50%（668/800）** 成功率。文档：[Code as Policy 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/code_as_policy.html)。
 - [2026/12] 🔥 统一 RoboTwin 2.0、LIBERO / LIBERO-PRO 与 RoboCasa365 的共享规划器提示词工作流。在每基准 20 cell（共 60 cell，API 规划器 + DeepSeek V4.1 Flash）评测中，任务成功率保持稳定（38/60 vs. 37/60），提示词总长度压缩 **82.5%**，成功回合平均耗时降低 **18.5%**。文档：[机器人提示词开发指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/add_robot.html#add-robot-prompts)。
 - [2026/12] 🔥 [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)新增 RoboDojo 双臂仿真成绩：Codex 搭配 GPT-6.2 Astra 在 46 个 ARX X5 任务变体上取得 **74.44%** 总体成功率（四个能力维度等权平均，1,700 个回合中成功 1,236 次）。文档：[RoboDojo 复现指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robodojo.html#robodojo-experiment-reproduction)。
@@ -57,7 +57,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 <details>
 <summary><b>更多动态</b></summary>
 
-- [2026/11] 🎉 新增按组件隔离的环境安装与诊断工具 `./rpent-install.sh`（`rpent-install`），替代原有的 `pyproject.toml` extras。文档：[安装与迁移指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
+- [2026/11] 🎉 新增按组件隔离的环境安装与诊断工具 `rpent install`，替代原有的 `pyproject.toml` extras。文档：[安装与迁移指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 - [2026/11] 🔥 RPent 支持 MetaWorld 任务，提供 RGB-D 观测和笛卡尔运动工具，无需 VLA 模型权重。文档：[MetaWorld](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/metaworld.html)。
 - [2026/11] 🔥 优化 API 规划器提示词对齐；搭配 DeepSeek V4.1 Flash (1017) 在 RoboTwin C2R 上取得 **65.6%（164/250）** 成功率。见[排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)。
 - [2026/11] 🔥 RPent 支持通过 Harbor 运行 Embodied First Exam（EFE）任务，可使用 Skills 或任务原生动作。文档：[EFE](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/efe.html)。
@@ -78,7 +78,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 ## 核心特性
 
 - **统一的智能体-机器人底座（[架构设计](https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/architecture.html) · [Harness VLA](https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/harnessvla.html)）**：通过标准化服务契约连接各类 System 2 规划器（`api`、`claude_code`、`codex`、`gemini_cli`、`opencode` 及自研大脑）与 System 1 VLA/WAM 动作模型、[具身 RGB-D 感知工具](https://rpent.readthedocs.io/zh-cn/latest/rst_source/toolkits/rgbd.html)、沙箱化 Python [Code as Policy](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/code_as_policy.html)（`--policy-mode code`，支持 `api`/`codex` 的 `reconstructed_history` 上下文重建）及外部 [MCP 服务](https://rpent.readthedocs.io/zh-cn/latest/rst_source/toolkits/mcp.html)。
-- **递归记忆蒸馏与数据飞轮（[记忆与探索](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/memory.html) · [数据飞轮](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/flywheel.html)）**：在线探索将有效原语组合与失败恢复经验沉淀为可复用的任务记忆与全局记忆；`rpent-flywheel` 将高质轨迹清洗回流，与 [RLinf](https://github.com/RLinf/RLinf) 协同微调底层 VLA（RoboTwin **+24 个百分点**）和上层 VLM 大脑。
+- **递归记忆蒸馏与数据飞轮（[记忆与探索](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/memory.html) · [数据飞轮](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/flywheel.html)）**：在线探索将有效原语组合与失败恢复经验沉淀为可复用的任务记忆与全局记忆；`rpent flywheel` 将高质轨迹清洗回流，与 [RLinf](https://github.com/RLinf/RLinf) 协同微调底层 VLA（RoboTwin **+24 个百分点**）和上层 VLM 大脑。
 - **实时具身大脑与真机零样本闭环（[Lento 1.0](https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/lento.html) · [RUAInfer](https://github.com/RLinf/RUAInfer)）**：将极简完备接口（Min ARI）与 RUAInfer 云边预稳态异步重叠相结合，使仅用仿真轨迹微调的 **Lento 1.0** 零样本迁移至 **Franka**、**Dual-Franka**、**YAM** 与 **ARX X5** 真机；在单臂 Franka 上稳态端到端单步延迟降至 **0.89 s**（不含网络传输，较 GPT-6 Astra 提速 **12.5×**），并支持运动途中的实时动态抗干扰恢复。
 
 <div align="center">
@@ -163,9 +163,11 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
-./rpent-install.sh install robot-libero --venv .venv-libero
-source .venv-libero/bin/activate
+uv tool install --offline ./cli      # 离线零依赖启动器（仅在 cli/ 本身变更时需重装）
+rpent install --robot libero --venv .venv-libero && source .venv-libero/bin/activate
 ```
+
+> 💡 国内网络可为 `rpent install` 加上 `--use-mirror`；免安装可直接运行 `uvx --offline --from ./cli rpent ...`。若 `nvidia-smi` 显示 CUDA < 13，请在 `rpent install` 时传入 `--torch-backend cu126`（或与驱动匹配的 CUDA 构建）。
 
 其他仿真与真机环境同样按独立虚拟环境安装，全部组件列表与环境诊断见[安装指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 
@@ -194,7 +196,7 @@ modelscope download --model facebook/sam3 sam3.pt --local_dir ./checkpoints/sam3
 export SAM3_CHECKPOINT_PATH=$PWD/checkpoints/sam3/sam3.pt
 
 # 使用 Claude Code 运行 libero_object_swap（task 2，seed 0）：
-rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
+rpent run --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
   --env-cuda-device 0 --am-cuda-device 0 --sam3-cuda-device 0 \
   --planner claude_code --model claude-opus-4-8
 ```
@@ -206,7 +208,7 @@ rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --see
 使用 `claude_code`、`codex`、`gemini_cli` 或 `opencode` 时，追加 `--tui`（`-t`）进入终端交互（可在 `you>` 提示符处编辑或提交预设任务、排队追加指令，或用 `/interrupt [消息]` 实时打断重规划，需要真实终端 TTY；`api` 规划器提供原生命令行交互）：
 
 ```bash
-rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
+rpent run --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
   --planner claude_code --model claude-opus-4-8 --tui
 ```
 
@@ -215,7 +217,7 @@ rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --see
 追加 `--dashboard` 启动本地 Web 监控面板，实时查看智能体推理轨迹、相机画面与动作时间线（服务就绪后用 `/rpent-task <suite> <task> <seed>` 启动任务，`--dashboard-language zh-cn` 切换中文界面）：
 
 ```bash
-rpent --robot libero --dashboard --dashboard-language zh-cn \
+rpent run --robot libero --dashboard --dashboard-language zh-cn \
   --planner claude_code --model claude-opus-4-8
 ```
 

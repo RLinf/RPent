@@ -110,13 +110,13 @@ in its own virtual environment. Choose the variant at runtime with
      - Install
      - Assets
    * - ``standard``
-     - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+     - ``rpent install --robot libero --venv .venv-libero``
      - ``libero-download-assets --skip-existing``
    * - ``pro``
-     - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+     - ``rpent install --robot libero --venv .venv-libero``
      - ``liberopro-download-assets --skip-existing``
    * - ``plus``
-     - ``./rpent-install.sh install robot-libero_plus --venv .venv-libero-plus``
+     - ``rpent install --robot libero_plus --venv .venv-libero-plus``
      - ``liberoplus-download-assets --skip-existing``
 
 Each environment includes Pi0.5 (``rpent-openpi``), SAM3, and the RLinf runtime
@@ -191,7 +191,7 @@ Complete the model setup above and configure a planner with :doc:`../guides/conf
 
    export PI05_CHECKPOINT_PATH=/path/to/rlinf-pi05-libero-130-fullshot-sft
 
-   rpent --robot libero \
+   rpent run --robot libero \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner claude_code --model claude-opus-4-8
 
@@ -205,7 +205,7 @@ and SAM3 setup above. Pi0.5 weights are not needed for WAM. With Cosmos on port 
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_spatial --task 0 --seed 0 \
+   rpent run --robot libero --suite libero_spatial --task 0 --seed 0 \
      --libero-type standard --am-backend cosmos-policy \
      --am-endpoint http://127.0.0.1:8116 --memory-profile local \
      --planner api --model <planner-model>
@@ -317,7 +317,7 @@ Reproduction command:
 
 .. code-block:: bash
 
-   rpent --robot libero \
+   rpent run --robot libero \
      --suite libero_10_task --task 0 --seed 0 \
      --planner codex \
      --model gpt-5.5 --reasoning-effort xhigh \

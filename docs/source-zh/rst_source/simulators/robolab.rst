@@ -69,7 +69,7 @@ RoboLab
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robolab --venv .venv-robolab-policy
+   rpent install --robot robolab --venv .venv-robolab-policy
    source .venv-robolab-policy/bin/activate
 
 复用已有仿真环境
@@ -123,8 +123,8 @@ RoboLab
 .. code-block:: bash
 
    source .venv-robolab-policy/bin/activate
-   rpent-check-llm --planner codex
-   rpent --robot robolab --task BananaInBowlTask --seed 0 \
+   rpent check-llm --planner codex
+   rpent run --robot robolab --task BananaInBowlTask --seed 0 \
      --sim-python "$SIM_PYTHON" \
      --cuda-device 0 --planner codex \
      --output-dir ./logs/first-robolab

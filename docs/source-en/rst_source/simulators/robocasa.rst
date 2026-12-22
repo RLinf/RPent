@@ -83,14 +83,14 @@ Installation and Resources
 
 Use Linux, an NVIDIA GPU, working CUDA/EGL, ``git``, and
 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_. RoboCasa needs
-Python 3.10, which ``rpent-install`` selects from the component's declared
+Python 3.10, which ``rpent install`` selects from the component's declared
 range:
 
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
-   ./rpent-install.sh install robot-robocasa --venv .venv-robocasa
+   rpent install --robot robocasa --venv .venv-robocasa
    source .venv-robocasa/bin/activate
 
 This command installs a CUDA-enabled Torch and torchvision pair; RLDX
@@ -177,11 +177,11 @@ contains 15 configuration, documentation and image files, about 16.4 MB.
 Run a Task
 ----------
 
-Configure your model service with :doc:`../guides/configure_planner` and check it using ``rpent-check-llm``. Run ``OpenDrawer`` with seed 1:
+Configure your model service with :doc:`../guides/configure_planner` and check it using ``rpent check-llm``. Run ``OpenDrawer`` with seed 1:
 
 .. code-block:: bash
 
-   rpent --robot robocasa \
+   rpent run --robot robocasa \
          --task-name OpenDrawer \
          --split target \
          --seed 1 \
@@ -211,7 +211,7 @@ reasoning effort. Override the corpus with ``--memory-version``:
 
 .. code-block:: bash
 
-   rpent --robot robocasa --task-name OpenDrawer --seed 1 \
+   rpent run --robot robocasa --task-name OpenDrawer --seed 1 \
      --am-checkpoint /path/to/rldx --planner codex --model gpt-6-astra \
      --memory-profile hf --memory-version GPT_5.5_xhigh
 
@@ -306,7 +306,7 @@ at most five attempts per session by default:
 
 .. code-block:: bash
 
-   rpent --robot robocasa --task-name OpenDrawer --split target --seed 0 \
+   rpent run --robot robocasa --task-name OpenDrawer --split target --seed 0 \
      --am-checkpoint /path/to/rldx \
      --planner codex --reasoning-effort high --planner-timeout-s 7200 \
      --explore --explore-sessions 3 --explore-attempts-per-session 5 \
@@ -359,7 +359,7 @@ Start with ``OpenDrawer`` at seed 1:
 
 .. code-block:: bash
 
-   rpent --robot robocasa \
+   rpent run --robot robocasa \
          --task-name OpenDrawer --split target --seed 1 \
          --am-checkpoint ./checkpoints/rldx-1-ft-rc365 \
          --env-cuda-device 0 --am-cuda-device 0 \
@@ -539,7 +539,7 @@ Environment Checks
 Run the end-to-end GPU check to verify both the simulator and VLA inference. It
 needs test tools from ``infra-dev`` and working GPU/EGL; create
 ``.venv-robocasa-dev`` once with
-``./rpent-install.sh install robot-robocasa infra-dev --venv .venv-robocasa-dev``
+``rpent install --robot robocasa --infra dev --venv .venv-robocasa-dev``
 and activate it before running the command below. Skipped tests are not passes,
 and this check does not produce leaderboard scores.
 
@@ -612,11 +612,11 @@ Startup and Inference
 ~~~~~~~~~~~~~~~~~~~~~
 
 - **Missing RLDX interfaces in an old environment:** rebuild the environment
-  with ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa --force``
+  with ``rpent install --robot robocasa --venv .venv-robocasa --force``
   so ``rlinf-rldx`` is reinstalled from the current branch. Older PyPI wheels
   can lack required interfaces even with the same version number.
 - **Missing navigation camera:** if the error names ``mobilebase0_navview``,
-  rebuild with ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa --force``
+  rebuild with ``rpent install --robot robocasa --venv .venv-robocasa --force``
   to update Robosuite rather than patching XML.
 - **Directory permission errors:** use the source dependencies installed by
   ``robot-robocasa``; XML conversion should write temporary files. Set

@@ -113,7 +113,7 @@ Linux 宿主机前置要求：
       uv run --project "$EFE_ROOT" harbor --version
       test -f "$RPENT_ROOT/robots/efe/harbor_agent.py"
 
-   - ``uv pip install ... -e "$RPENT_ROOT[planner]"`` 仅供宿主机手动调试（``rpent --robot efe``）使用；Harbor Trial 会在任务容器内自动打包并安装 RPent，并同时安装 ``planner`` 可选依赖。
+   - ``uv pip install ... -e "$RPENT_ROOT[planner]"`` 仅供宿主机手动调试（``rpent run --robot efe``）使用；Harbor Trial 会在任务容器内自动打包并安装 RPent，并同时安装 ``planner`` 可选依赖。
    - 确认 ``docker info`` 正常输出、``harbor --version`` 显示 ``0.23.0``，且 ``test -f`` 返回 ``0``。
 
 3. 选择 AutoBio 离心机示例任务并配置模型 API：
@@ -128,7 +128,7 @@ Linux 宿主机前置要求：
       test -f "$EFE_TASK/task.toml"
 
    - ``MODEL_HOST``：传给 ``--allow-agent-host`` 的模型 API 纯主机名（不带 ``https://`` 或路径），用于放行容器网络访问。使用自定义端点时需同步修改 ``OPENAI_BASE_URL`` 与 ``MODEL_HOST``。
-   - 可选连通性自检：在宿主机执行 ``rpent-check-llm --planner codex --model <模型> --json``\ （宿主机需设置 ``CODEX_API_KEY``；容器内若未设置 ``CODEX_*``，适配器会自动从 ``OPENAI_*`` 映射）。
+   - 可选连通性自检：在宿主机执行 ``rpent check-llm --planner codex --model <模型> --json``\ （宿主机需设置 ``CODEX_API_KEY``；容器内若未设置 ``CODEX_*``，适配器会自动从 ``OPENAI_*`` 映射）。
 
 运行一个任务
 ------------
@@ -311,11 +311,11 @@ IK 技能（**Skills**）：
 ----------------
 
 不经过 Harbor 时，可直接用 ``rpent`` 连接已启动的 EFE 任务服务以调试 Prompt 或\
-工具调用（该命令不会启动仿真环境，也不运行评分程序）。若需在 ``$EFE_ROOT/.venv`` 之外创建独立的宿主机调试环境，可执行 ``./rpent-install.sh install robot-efe --venv .venv-efe``：
+工具调用（该命令不会启动仿真环境，也不运行评分程序）。若需在 ``$EFE_ROOT/.venv`` 之外创建独立的宿主机调试环境，可执行 ``rpent install --robot efe --venv .venv-efe``：
 
 .. code-block:: bash
 
-   rpent --robot efe \
+   rpent run --robot efe \
      --instruction-file "$EFE_TASK/instruction.md" \
      --planner codex --model <模型> --reasoning-effort low \
      --codex-sandbox read-only \

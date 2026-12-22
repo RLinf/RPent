@@ -59,7 +59,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 - ``components/sim/`` 仅依赖 ``rpent/``；``components/models/`` 仅依赖 ``rpent/`` 与 ``components/sim/``；``components/tools/`` 仅依赖 ``rpent/`` 与 ``components/models/`` 中的模型 client。
 - 仿真器、模型和工具各自禁止同层互导；机器人包之间的跨包导入必须在 ``component.toml`` 的 ``imports`` 中显式声明。
 
-打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent-install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
+打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
 
 .. code-block:: text
 
@@ -94,7 +94,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
      models/         # 模型服务，每个子目录一个可安装组件
      tools/          # 只依赖 rpent 与模型 client 的工具
      infra/          # 基础设施组件：只有清单，没有代码
-   rpent-install.sh  # 在干净源码目录中引导安装器
+   cli/              # 离线零依赖 rpent CLI 启动器
    tests/
      tooling/        # 仓库结构与导入边界检查
 

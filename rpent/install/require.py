@@ -22,6 +22,7 @@ from types import ModuleType
 from typing import Any
 
 from rpent.install.installer import current_venv, read_fingerprint
+from rpent.install.manifest import format_install_command
 
 
 class MissingComponentError(ImportError):
@@ -33,12 +34,12 @@ def _install_hint(
     venv: Path | None,
     fingerprint: dict[str, Any] | None,
 ) -> str:
+    install_one = format_install_command([component])
     if fingerprint is None:
         return (
             f"install component {component!r} from an RPent checkout with "
-            f"`./rpent-install.sh install {component}`"
+            f"`{install_one}`"
         )
-    venv_flag = f" --venv {venv}" if venv is not None else ""
     raw_targets = fingerprint.get("targets")
     targets = (
         [t for t in raw_targets if isinstance(t, str) and t]
@@ -50,16 +51,15 @@ def _install_hint(
     if targets and component in installed_components:
         return (
             f"component {component!r} belongs to this environment; rerun "
-            f"`rpent-install install {' '.join(targets)}{venv_flag}` to "
-            "repair it"
+            f"`{format_install_command(targets, venv=venv)}` to repair it"
         )
     installed = ", ".join(targets) or "no recorded components"
-    combined = " ".join([*targets, component])
+    combined_targets = [*targets, component]
     return (
         f"this environment was installed for {installed}; install {component!r} "
-        f"in its own environment with `rpent-install install {component}`, or "
-        f"rebuild this environment with `rpent-install install {combined}"
-        f"{venv_flag} --force`"
+        f"in its own environment with `{install_one}`, or "
+        f"rebuild this environment with "
+        f"`{format_install_command(combined_targets, venv=venv, force=True)}`"
     )
 
 

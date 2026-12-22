@@ -77,8 +77,8 @@ API 规划器（直接调用模型 API）
 .. code-block:: bash
 
    export ANTHROPIC_API_KEY="your-api-key"
-   rpent-check-llm --planner api --model anthropic:claude-opus-4-8
-   rpent --robot libero --planner api --model anthropic:claude-opus-4-8 \
+   rpent check-llm --planner api --model anthropic:claude-opus-4-8
+   rpent run --robot libero --planner api --model anthropic:claude-opus-4-8 \
      --suite libero_goal_task --task 1 --seed 0
 
 使用自定义服务时，设置表中的地址变量，或在检查和运行命令中都添加 ``--base-url``。两者同时设置时，以 ``--base-url`` 为准。
@@ -96,8 +96,8 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
 
 .. code-block:: bash
 
-   rpent-check-llm --planner claude_code --model claude-opus-4-8
-   rpent --robot libero --planner claude_code --model claude-opus-4-8 \
+   rpent check-llm --planner claude_code --model claude-opus-4-8
+   rpent run --robot libero --planner claude_code --model claude-opus-4-8 \
      --suite libero_goal_task --task 1 --seed 0
 
 ``--model`` 不加提供商前缀，省略时使用 ``sonnet``。
@@ -115,7 +115,7 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
       export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
       export ANTHROPIC_API_KEY=EMPTY
       export CLAUDE_CODE_EFFORT_LEVEL=medium
-      rpent --robot libero --planner claude_code --model Qwen/Qwen3.8-27B \
+      rpent run --robot libero --planner claude_code --model Qwen/Qwen3.8-27B \
         --suite libero_goal_task --task 1 --seed 0
 
    ``EMPTY`` 仅用于无需认证的本地服务。
@@ -133,8 +133,8 @@ Codex 规划器默认复用已有登录。使用自定义服务时，先确认�
 
 .. code-block:: bash
 
-   rpent-check-llm --planner codex --model gpt-5.5
-   rpent --robot libero --planner codex --model gpt-5.5 \
+   rpent check-llm --planner codex --model gpt-5.5
+   rpent run --robot libero --planner codex --model gpt-5.5 \
      --suite libero_goal_task --task 1 --seed 0
 
 模型按 ``--model``、``CODEX_MODEL``、Codex 默认模型的顺序选择。
@@ -162,7 +162,7 @@ Codex 规划器默认复用已有登录。使用自定义服务时，先确认�
       export CODEX_API_KEY=EMPTY
       export CODEX_MODEL_CONTEXT_WINDOW=262144
       export CODEX_AUTO_COMPACT_TOKEN_LIMIT=230000
-      rpent --robot libero --planner codex --model Qwen/Qwen3.8-27B \
+      rpent run --robot libero --planner codex --model Qwen/Qwen3.8-27B \
         --suite libero_goal_task --task 1 --seed 0
 
    这里手动设置上下文长度，是因为 vLLM 返回的字段为 ``max_model_len``，而 Codex 读取的是 ``context_window``。两者不一致，Codex 遇到未知模型 ID 时便会回退到默认元数据。
@@ -232,8 +232,8 @@ RPent 复用 Gemini CLI 的认证和服务地址配置。如果尚未安装，�
 
 .. code-block:: bash
 
-   rpent-check-llm --planner gemini_cli
-   rpent --robot libero --planner gemini_cli \
+   rpent check-llm --planner gemini_cli
+   rpent run --robot libero --planner gemini_cli \
      --suite libero_goal_task --task 1 --seed 0
 
 省略 ``--model`` 时使用 Gemini CLI 默认模型；指定时填写服务支持的原始模型 ID，例如 ``--model Argon``，不加 ``google:``。检查和运行应使用相同模型。
@@ -258,8 +258,8 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
 
 .. code-block:: bash
 
-   rpent-check-llm --planner opencode
-   rpent --robot libero --planner opencode \
+   rpent check-llm --planner opencode
+   rpent run --robot libero --planner opencode \
      --suite libero_goal_task --task 1 --seed 0
 
 省略 ``--model`` 时使用 OpenCode 默认模型；切换模型时，将 ``opencode models`` 列出的完整 ``provider/model`` ID 传给检查和运行命令，先确认所选模型可用。
@@ -271,13 +271,13 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
 验证配置
 ------------
 
-运行任务或打开 ``--dashboard`` 前，先在终端使用相同的在线规划器和模型执行 ``rpent-check-llm``。检查会发送一次真实模型请求，但不启动机器人，也不调用工具或发送图像。
+运行任务或打开 ``--dashboard`` 前，先在终端使用相同的在线规划器和模型执行 ``rpent check-llm``。检查会发送一次真实模型请求，但不启动机器人，也不调用工具或发送图像。
 
 如果服务响应较慢，可用 ``--timeout-s`` 延长等待时间。下面的命令同时用 ``--json`` 输出诊断结果，便于脚本读取：
 
 .. code-block:: bash
 
-   rpent-check-llm --planner gemini_cli --timeout-s 120 --json
+   rpent check-llm --planner gemini_cli --timeout-s 120 --json
 
 成功退出码为 ``0``，失败为 ``1``。失败时按提示检查认证、模型 ID、服务地址或网络。不过，即使检查通过，也只验证了基本连通性；工具调用、图像输入和机器人任务仍需单独验证。
 

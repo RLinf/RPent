@@ -29,11 +29,13 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
-_INSTALL_GLOBAL_PREFIXES = ("rpent/install/",)
+_INSTALL_GLOBAL_PREFIXES = ("rpent/install/", "cli/")
 _INSTALL_GLOBAL_FILES = frozenset(
     {
+        "rpent/cli/bootstrap.py",
+        "rpent/cli/checkout.py",
+        "rpent/cli/entry.py",
         "rpent/cli/install.py",
-        "rpent-install.sh",
         "pyproject.toml",
         "setup.py",
         "MANIFEST.in",
@@ -322,7 +324,7 @@ if __name__ == "__main__":
         )
         paths = [os.fsdecode(path) for path in raw.split(b"\0") if path]
     else:
-        paths = ["rpent-install.sh"]
+        paths = ["cli/pyproject.toml"]
 
     plan = plan_ci(paths, Path.cwd())
     install_jobs = plan["install_jobs"]

@@ -87,7 +87,7 @@ to run the RLinf installer or clone RoboTwin separately:
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
-   ./rpent-install.sh install robot-robotwin --venv .venv-robotwin
+   rpent install --robot robotwin --venv .venv-robotwin
    source .venv-robotwin/bin/activate
 
 For networks closer to Chinese PyPI mirrors, pass ``--index-url`` (see
@@ -95,7 +95,7 @@ For networks closer to Chinese PyPI mirrors, pass ``--index-url`` (see
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robotwin --venv .venv-robotwin \
+   rpent install --robot robotwin --venv .venv-robotwin \
      --index-url https://mirrors.aliyun.com/pypi/simple
 
 .. note::
@@ -150,8 +150,8 @@ In a separate Python 3.11 model environment, install the policy dependencies
 following the official
 `UniWAM RoboTwin deployment guide <https://github.com/UniWAM/UniWAM/tree/8dcd3401bccda8c002fc558e356b975b1789eecd/inference/robotwin/uniwam>`_,
 then install RPent with ``pip install -e /path/to/RPent``. That environment
-belongs to the UniWAM deployment rather than to an ``rpent-install`` component,
-so ``rpent-install doctor`` does not cover it.
+belongs to the UniWAM deployment rather than to an ``rpent`` component,
+so ``rpent doctor`` does not cover it.
 A verified dependency combination is Torch 2.6.0+cu124, torchvision 0.21.0+cu124,
 FlashAttention 2.7.4.post1, Transformers 4.57.3, Diffusers 0.35.1,
 DeepSpeed 0.16.9 and NumPy 1.26.4.
@@ -182,7 +182,7 @@ RoboTwin environment:
 
    export UNIWAM_MODEL_PATH=/path/to/uniwam
    export UNIWAM_PYTHON=/path/to/model-env/bin/python
-   rpent --robot robotwin --am-backend uniwam \
+   rpent run --robot robotwin --am-backend uniwam \
       --am-checkpoint "$UNIWAM_MODEL_PATH" --am-python "$UNIWAM_PYTHON" \
       --task-name beat_block_hammer --task-config demo_randomized --seed 100000 \
       --planner codex --model gpt-5.5
@@ -210,7 +210,7 @@ required. From the simulator environment:
 
 .. code-block:: bash
 
-   rpent --robot robotwin --task-name beat_block_hammer \
+   rpent run --robot robotwin --task-name beat_block_hammer \
      --task-config demo_randomized --seed 100000 \
      --am-backend fast-wam --am-endpoint http://127.0.0.1:8117 \
      --memory-profile local --planner api --model <planner-model>
@@ -231,14 +231,14 @@ Run one episode from the activated environment:
 
    # add HF_ENDPOINT=https://hf-mirror.com for mainland China users,
    # as it will download robotwin task related memory data
-   rpent --robot robotwin \
+   rpent run --robot robotwin \
       --task-name beat_block_hammer \
       --seed 100000 \
       --planner codex \
       --model gpt-5.5
 
 Change ``--task-name`` to run another task. For standard randomized
-evaluation seeds, see the note below. See ``rpent --robot robotwin --help`` for
+evaluation seeds, see the note below. See ``rpent run --robot robotwin --help`` for
 the complete option list.
 
 .. note::
@@ -345,7 +345,7 @@ with at most five attempts per session by default:
 
 .. code-block:: bash
 
-   rpent --robot robotwin --task-name beat_block_hammer \
+   rpent run --robot robotwin --task-name beat_block_hammer \
      --task-config demo_randomized --seed 100000 \
      --planner codex \
      --explore --explore-sessions 3 --explore-attempts-per-session 5 \
@@ -387,7 +387,7 @@ Reproduction command for one episode:
 
 .. code-block:: bash
 
-   rpent --robot robotwin \
+   rpent run --robot robotwin \
      --task-name beat_block_hammer \
      --task-config demo_randomized \
      --seed 100000 \

@@ -24,7 +24,13 @@ from rpent.memory import MemoryManager
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="rpent-memory")
+    parser = argparse.ArgumentParser(prog="rpent memory")
+    parser.add_argument(
+        "--venv",
+        metavar="DIR",
+        default=None,
+        help="Run inside this RPent virtual environment without manual activation.",
+    )
     parser.add_argument(
         "--memory-dir",
         type=Path,
@@ -48,7 +54,12 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    args = _parser().parse_args()
+    parser = _parser()
+    args = parser.parse_args()
+    if args.venv is not None:
+        parser.error(
+            "--venv is handled by the unified `rpent` CLI; run `rpent memory --venv <dir> ...`"
+        )
     manager = MemoryManager(args.memory_dir)
     if args.command == "merge":
         result = manager.merge_memory(

@@ -12,7 +12,7 @@
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_10_task --task 0 --seed 1 \
+   rpent run --robot libero --suite libero_10_task --task 0 --seed 1 \
      --planner claude_code --model claude-opus-4-8 --tui
 
 使用 ``claude_code``、``codex``、``gemini_cli`` 或 ``opencode`` 时，首次输入会预填任务指令，可编辑后按 Enter 提交，也可直接提交。输入 ``/help`` 查看命令，输入 ``/quit``、``/exit`` 或 ``/q`` 结束会话。
@@ -38,7 +38,7 @@
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_10_task --task 0 --seed 1 \
+   rpent run --robot libero --suite libero_10_task --task 0 --seed 1 \
      --planner api --model anthropic:claude-opus-4-8 --tui
 
 在 ``--policy-mode code --context-strategy reconstructed_history`` 下，``--tui`` 仅支持运行与中断初始任务，不支持运行中追加消息或任务结束后的多轮追问（见 :ref:`code-as-policy-stateless`\ ）。与默认 ``api`` 直接开始运行不同，``reconstructed_history`` 下的 ``api`` 在 ``--tui`` 中会先显示预填好初始任务指令的输入框，按 Enter 开始运行，输入 ``/interrupt`` 或 ``/quit`` 可取消。
@@ -61,7 +61,7 @@ Dashboard 支持 ``api``、``claude_code``、``codex``、``gemini_cli`` 和 ``op
 
 .. code-block:: bash
 
-   rpent --robot libero --dashboard \
+   rpent run --robot libero --dashboard \
      --planner claude_code --model claude-opus-4-8
 
 Session 配置全部来自命令行，打开地址后会直接进入实时监控。共享服务就绪后，输入以下命令启动 TaskRun：

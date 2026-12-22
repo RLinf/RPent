@@ -79,7 +79,7 @@ order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``com
 For packaging, the PyPI wheel (``RPENT_WHEEL_SCOPE=core``) ships only
 ``rpent/`` (the core runtime plus the optional ``rpent[planner]`` extra), while
 a source checkout builds isolated environments for ``robots/`` and
-``components/`` from their ``component.toml`` manifests via ``rpent-install``.
+``components/`` from their ``component.toml`` manifests via ``rpent install``.
 
 .. code-block:: text
 
@@ -114,7 +114,7 @@ a source checkout builds isolated environments for ``robots/`` and
      models/         # Model services, one installable component each
      tools/          # Tools that depend only on rpent and model clients
      infra/          # Infrastructure components: a manifest and no code
-   rpent-install.sh  # Bootstrap the installer from a fresh checkout
+   cli/              # Offline zero-dependency rpent CLI launcher
    tests/
      tooling/        # Repository layout and import-boundary checks
 

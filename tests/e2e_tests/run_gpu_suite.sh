@@ -215,12 +215,27 @@ run_gpu_pytest() {
   return "$cleanup_status"
 }
 
+component_selector_args() {
+  local component=$1
+  case "$component" in
+    robot-*) printf '%s\n' "--robot" "${component#robot-}" ;;
+    sim-*) printf '%s\n' "--sim" "${component#sim-}" ;;
+    model-*) printf '%s\n' "--model" "${component#model-}" ;;
+    tool-*) printf '%s\n' "--tool" "${component#tool-}" ;;
+    infra-*) printf '%s\n' "--infra" "${component#infra-}" ;;
+    *)
+      echo "Unknown component prefix for '$component' (expected robot-*, sim-*, model-*, tool-*, or infra-*)" >&2
+      return 1
+      ;;
+  esac
+}
+
 run_rpent_install() {
   # Runners can preload verified wheels alongside the shared uv cache.
   if [[ -z "${UV_FIND_LINKS:-}" && -n "${UV_CACHE_DIR:-}" && -d "$UV_CACHE_DIR/wheelhouse" ]]; then
     export UV_FIND_LINKS="$UV_CACHE_DIR/wheelhouse"
   fi
-  timeout --kill-after=2m "$install_timeout" "$repo_root/rpent-install.sh" "$@"
+  timeout --kill-after=2m "$install_timeout" uvx --offline --from "$repo_root/cli" rpent "$@"
 }
 
 install_test_runner() {
@@ -309,7 +324,12 @@ build_component_venv() {
   mkdir -p "$output_dir" "$(dirname "$venv_dir")"
   rm -rf "$venv_dir"
 
-  run_rpent_install install "$INSTALL_COMPONENT" --venv "$venv_dir" --no-probe
+  local selector_output
+  selector_output=$(component_selector_args "$INSTALL_COMPONENT")
+  local -a selector_args=()
+  mapfile -t selector_args <<<"$selector_output"
+
+  run_rpent_install install "${selector_args[@]}" --venv "$venv_dir" --no-probe
   cp "$venv_dir/rpent-install.json" "$output_dir/"
   run_rpent_install doctor --venv "$venv_dir"
   if [[ -x "$venv_dir/bin/rpent" ]]; then

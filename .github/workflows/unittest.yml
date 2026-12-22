@@ -31,11 +31,11 @@ jobs:
       - name: Check repository layout
         run: ./tests/tooling/run.sh layout
       - name: Check component manifests
-        run: ./rpent-install.sh check --all
+        run: uvx --offline --from ./cli rpent check --all
       - name: Check minimal environment imports
         run: |
           uv python install 3.11
-          ./rpent-install.sh install infra-minimal --venv .venv-minimal
+          uvx --offline --from ./cli rpent install --infra minimal --venv .venv-minimal
           .venv-minimal/bin/python -c "
           import rpent
           from rpent.robots import enumerate_robots
@@ -44,8 +44,8 @@ jobs:
           print(rpent.__version__, sorted(robots))
           "
           .venv-minimal/bin/rpent --help >/dev/null
-          .venv-minimal/bin/rpent-install list >/dev/null
-          ./rpent-install.sh doctor --venv .venv-minimal
+          .venv-minimal/bin/rpent list >/dev/null
+          uvx --offline --from ./cli rpent doctor --venv .venv-minimal
 
   test:
     name: Unit tests (${{ matrix.python-version }})
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
       - name: Install unit test environment (Python ${{ matrix.python-version }})
-        run: ./rpent-install.sh install infra-unit_cpu --python ${{ matrix.python-version }} --venv .venv
+        run: uvx --offline --from ./cli rpent install --infra unit_cpu --python ${{ matrix.python-version }} --venv .venv
       - name: Install Python worker sandbox
         run: |
           sudo apt-get install -y libseccomp2

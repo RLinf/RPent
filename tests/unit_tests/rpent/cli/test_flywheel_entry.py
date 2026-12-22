@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""``rpent-flywheel`` delegates to the ``tool-flywheel`` component."""
+"""``rpent flywheel`` delegates to the ``tool-flywheel`` component."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def test_flywheel_entry_runs_the_component_cli(monkeypatch: pytest.MonkeyPatch):
 def test_help_works_without_the_component_environment(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
-    monkeypatch.setattr(sys, "argv", ["rpent-flywheel", "--help"])
+    monkeypatch.setattr(sys, "argv", ["rpent flywheel", "--help"])
 
     def unexpected(component, module):
         raise AssertionError("help must not consult the environment")
@@ -57,7 +57,7 @@ def test_help_works_without_the_component_environment(
         flywheel_cli.main()
 
     assert exit_info.value.code == 0
-    assert "usage: rpent-flywheel" in capsys.readouterr().out
+    assert "usage: rpent flywheel" in capsys.readouterr().out
 
 
 def test_help_survives_a_wheel_without_the_component(
@@ -73,16 +73,15 @@ def test_help_survives_a_wheel_without_the_component(
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", guarded)
-    monkeypatch.setattr(sys, "argv", ["rpent-flywheel", "--help"])
+    monkeypatch.setattr(sys, "argv", ["rpent flywheel", "--help"])
 
     assert flywheel_cli.main() == 0
 
     output = capsys.readouterr().out
-    assert "usage: rpent-flywheel" in output
-    # A wheel has no manifests, so the command the help names must be one that
-    # works from a checkout instead of the `rpent-install` script whose
-    # checkout guard rejects a wheel's root.
-    assert "./rpent-install.sh install tool-flywheel" in output
+    assert "usage: rpent flywheel" in output
+    # A wheel has no manifests, so the command the help names must use the
+    # orthogonal selector syntax.
+    assert "rpent install --tool flywheel" in output
 
 
 def test_flywheel_entry_reports_a_missing_component(
@@ -118,7 +117,7 @@ def test_flywheel_entry_reports_missing_mode_dependency(
         sys,
         "argv",
         [
-            "rpent-flywheel",
+            "rpent flywheel",
             *mode_args,
             "--input-root",
             str(tmp_path / "in"),

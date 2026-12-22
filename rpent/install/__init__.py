@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Component manifests, resolution, and the ``rpent-install`` installer."""
+"""Component manifests, resolution, and the ``rpent install`` installer."""
 
 from rpent.install.errors import InstallConfigError, InstallError
 from rpent.install.installer import (

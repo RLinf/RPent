@@ -15,7 +15,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 .. code-block:: bash
 
-   ./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu
+   rpent install --infra unit_cpu --venv .venv-unit-cpu
    .venv-unit-cpu/bin/python -m pytest tests/unit_tests -v
    # 将 <name> 替换为 robots/ 下的机器人目录名（例如 libero、robocasa）。
    .venv-unit-cpu/bin/python -m pytest tests/unit_tests/robots/<name> -v
@@ -44,7 +44,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 套件失败时，可在 ``/path/to/new-output-dir`` 下查看各套件的 JUnit XML 报告、每个用例目录内的 ``env_server.log`` / 模型服务日志，以及 ``*-daemon-cleanup.txt`` 进程清理记录。
 
-若需直接调试单个套件或用例，可先在同一个虚拟环境中同时安装目标机器人与 ``infra-dev``\ （例如 ``./rpent-install.sh install robot-libero infra-dev --venv .venv-libero-dev``）。随后设置 GPU 与 EGL 环境变量（资源不在默认 ``/mnt/public/rpent_shared`` 时另设 ``RPENT_SHARED_ROOT``），并通过 ``pytest -k`` 过滤表达式（如 ``pi05``、``rldx``）运行：
+若需直接调试单个套件或用例，可先在同一个虚拟环境中同时安装目标机器人与 ``infra-dev``\ （例如 ``rpent install --robot libero --infra dev --venv .venv-libero-dev``）。随后设置 GPU 与 EGL 环境变量（资源不在默认 ``/mnt/public/rpent_shared`` 时另设 ``RPENT_SHARED_ROOT``），并通过 ``pytest -k`` 过滤表达式（如 ``pi05``、``rldx``）运行：
 
 .. code-block:: bash
 
@@ -101,10 +101,10 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
    .. code-block:: bash
 
-      ./rpent-install.sh list
-      ./rpent-install.sh check --all
+      rpent list
+      rpent check --all
 
-   ``check`` 不下载依赖，仅根据清单计算组件依赖集合，检查 Python 版本范围、固定版本冲突及互斥规则。同时指定多个组件名可检查它们能否共用同一环境。
+   ``check`` 不下载依赖，仅根据清单计算组件依赖集合，检查 Python 版本范围、固定版本冲突及互斥规则。可重复传入选择器参数（例如 ``rpent check --robot libero --sim libero``）检查它们能否共用同一环境（``--all`` 不可与选择器混用）。
 
    添加 ``--resolve`` 会调用 ``uv pip compile`` 验证 Linux ``x86_64`` 依赖能否正常解析，并在检查后清理临时文件。目标平台默认为 ``manylinux_2_31``；若包含 ``sim-robodojo`` 等需要更高 glibc 版本的组件，则自动升至 ``manylinux_2_35``。检查包含 ``nvidia-curobo`` 的环境时，需在已设置 ``CUDA_HOME`` 的 Linux 主机上运行。
 

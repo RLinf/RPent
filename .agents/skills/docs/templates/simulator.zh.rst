@@ -79,7 +79,7 @@
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-<name> --venv .venv-<name>
+   uvx --offline --from ./cli rpent install --robot <name> --venv .venv-<name>
    source .venv-<name>/bin/activate
 
 下载所需的仿真资源和动作模型权重：
@@ -95,7 +95,7 @@
 
 .. code-block:: bash
 
-   rpent --robot <robot_id> --planner <planner> <关键参数>
+   rpent run --robot <robot_id> --planner <planner> <关键参数>
 
 常用可调参数：
 

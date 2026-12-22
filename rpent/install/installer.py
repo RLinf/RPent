@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,13 @@ from pathlib import Path
 from typing import Any
 
 from rpent.install.errors import InstallError
-from rpent.install.manifest import Catalog, Component, discover
+from rpent.install.manifest import (
+    Catalog,
+    Component,
+    discover,
+    format_install_command,
+)
+from rpent.install.mirrors import apply_mirror_env
 from rpent.install.resolve import (
     Resolution,
     choose_python,
@@ -43,7 +50,6 @@ from rpent.install.resolve import (
     requirements_sha256,
     resolve,
 )
-from rpent.utils.config import get_repo_root
 
 STATE_DIR = ".rpent"
 FINGERPRINT_NAME = "rpent-install.json"
@@ -147,12 +153,14 @@ def current_venv() -> Path | None:
     """Return the active virtual environment, or ``None``."""
     if os.environ.get("RPENT_INSTALL_BOOTSTRAP") == "1":
         caller_venv = os.environ.get("RPENT_CALLER_VENV")
-        if caller_venv and (Path(caller_venv) / "pyvenv.cfg").is_file():
-            return Path(caller_venv)
+        if caller_venv:
+            candidate = Path(caller_venv).expanduser()
+            if (candidate / "pyvenv.cfg").is_file():
+                return candidate
         return None
     env_venv = os.environ.get("VIRTUAL_ENV")
     if env_venv:
-        candidate = Path(env_venv)
+        candidate = Path(env_venv).expanduser()
         if (candidate / "pyvenv.cfg").is_file():
             return candidate
     prefix = Path(sys.prefix)
@@ -347,7 +355,7 @@ def _prepare_destination(
             shown += f", and {len(foreign) - 5} more"
         raise InstallError(
             f"{destination} already contains packages ({shown}) but has no "
-            f"{FINGERPRINT_NAME} (either it was created outside rpent-install or "
+            f"{FINGERPRINT_NAME} (either it was created outside rpent install or "
             "a previous install was interrupted); choose a different `--venv`, "
             "pass `--force` to replace it, or use `uv pip install -e .` if "
             "adding RPent to an externally managed environment"
@@ -385,8 +393,7 @@ def probe_command(
 
 def repair_command(resolution: Resolution, *, force: bool = False) -> str:
     """Return the command that reinstalls ``resolution``."""
-    command = f"rpent-install install {' '.join(resolution.targets)}"
-    return f"{command} --force" if force else command
+    return format_install_command(resolution.targets, force=force)
 
 
 def install(
@@ -399,11 +406,16 @@ def install(
     force: bool = False,
     index_url: str | None = None,
     torch_backend: str | None = None,
+    use_mirror: bool = False,
     probe: bool = True,
     verbose: bool = True,
 ) -> dict[str, Any]:
     """Install ``targets`` and their closure into one virtualenv."""
-    repo_root = (root or get_repo_root()).resolve()
+    if root is None:
+        from rpent.utils.config import get_repo_root
+
+        root = get_repo_root()
+    repo_root = root.resolve()
     catalog = discover(repo_root)
     resolution = resolve_targets(
         targets, catalog, root=repo_root, python=python_version
@@ -416,7 +428,11 @@ def install(
     requirements = render_requirements(
         resolution, core_dependencies=core, planner_dependencies=planner
     )
-    destination = (venv or default_venv(repo_root, resolution.targets)).resolve()
+    destination = (
+        Path(venv).expanduser()
+        if venv is not None
+        else default_venv(repo_root, resolution.targets)
+    ).resolve()
 
     if dry_run:
         print(requirements, end="")
@@ -433,10 +449,14 @@ def install(
         planner_dependencies=planner,
     )
     uv = find_uv()
-    replaced = _prepare_destination(destination, resolution, force=force)
-    cmd_env = dict(os.environ)
+    cmd_env = apply_mirror_env(
+        os.environ,
+        use_mirror=use_mirror,
+        index_url=index_url or resolution.index_url,
+    )
     if torch_backend:
         cmd_env["UV_TORCH_BACKEND"] = torch_backend
+    replaced = _prepare_destination(destination, resolution, force=force)
 
     created = False
     try:
@@ -589,6 +609,18 @@ def install(
     if replaced is not None:
         shutil.rmtree(replaced, ignore_errors=True)
     if verbose:
+        external = sorted(
+            name
+            for name, comp in resolution.components.items()
+            if comp.external_runtime
+        )
+        if external:
+            joined = ", ".join(external)
+            print(
+                f"note: {joined} install(s) the RPent RPC adapter only; "
+                "run the model runtime/server in its own environment "
+                "(see the corresponding model/simulator guide in docs for setup)."
+            )
         print(f"installation fingerprint: {written}")
     return fingerprint
 
@@ -611,15 +643,21 @@ def _run_diag(command: list[str]) -> subprocess.CompletedProcess[str]:
 
 def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
     """Diagnose ``venv`` against its recorded fingerprint and current manifests."""
-    repo_root = (root or get_repo_root()).resolve()
+    if root is None:
+        from rpent.utils.config import get_repo_root
+
+        root = get_repo_root()
+    repo_root = root.resolve()
     venv = Path(venv).resolve()
     fingerprint = read_fingerprint(venv)
     if fingerprint is None:
+        quoted_venv = shlex.quote(str(venv))
         return [
             Check(
                 FAIL,
                 f"{venv} has no {FINGERPRINT_NAME}; install it with "
-                f"`rpent-install install <components> --venv {venv}`",
+                f"`rpent install --robot <name> --venv {quoted_venv}` "
+                "(or --sim/--model/--tool/--infra)",
             )
         ]
     targets = fingerprint.get("targets")
@@ -656,7 +694,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
             Check(
                 FAIL,
                 f"fingerprint in {venv} has an invalid components record; rerun "
-                f"`{repair_command(resolution, force=True)} --venv {venv}`",
+                f"`{repair_command(resolution, force=True)} --venv {shlex.quote(str(venv))}`",
             )
         )
     elif recorded != closure(resolution.components):
@@ -664,7 +702,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
             Check(
                 FAIL,
                 "environment holds a different component set; rerun "
-                f"`{repair_command(resolution, force=True)} --venv {venv}`",
+                f"`{repair_command(resolution, force=True)} --venv {shlex.quote(str(venv))}`",
             )
         )
     elif fingerprint.get("requirements_sha256") != expected_inputs:
@@ -672,7 +710,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
             Check(
                 FAIL,
                 "environment is out of date with manifests or overrides; rerun "
-                f"`{repair_command(resolution)} --venv {venv}`",
+                f"`{repair_command(resolution)} --venv {shlex.quote(str(venv))}`",
             )
         )
     else:
@@ -699,7 +737,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
                 FAIL,
                 f"installed for {recorded_platform}, but this machine is "
                 f"{current_platform}; rerun "
-                f"`{repair_command(resolution, force=True)} --venv {venv}`",
+                f"`{repair_command(resolution, force=True)} --venv {shlex.quote(str(venv))}`",
             )
         )
     else:
@@ -720,7 +758,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
                     WARN,
                     "installed packages differ from recorded freeze (e.g. overlaid "
                     f"packages); rerun `{repair_command(resolution, force=True)} "
-                    f"--venv {venv}` to reset",
+                    f"--venv {shlex.quote(str(venv))}` to reset",
                 )
             )
         else:

@@ -23,7 +23,7 @@ arms, local SAM3, and their dependencies:
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
-   ./rpent-install.sh install robot-dual_franka \
+   rpent install --robot dual_franka \
      --venv .venv-dual-franka-real
    source .venv-dual-franka-real/bin/activate
 
@@ -472,7 +472,7 @@ environment and model services automatically; do not start VLA in another termin
 
 .. code-block:: bash
 
-   rpent --robot dual_franka --task-id 2 \
+   rpent run --robot dual_franka --task-id 2 \
      --planner codex --model gpt-6-astra --reasoning-effort xhigh \
      --robot-config robots/dual_franka/config/example.yaml \
      --memory-profile local --memory-dir ./memory/dual_franka

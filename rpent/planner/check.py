@@ -14,8 +14,8 @@
 
 """Connectivity check for the configured planner backend.
 
-This is the single implementation behind both the ``rpent-check-llm`` console
-script and the Dashboard's ``POST /api/llm/check`` route. It sends the smallest
+This is the single implementation behind both ``rpent check-llm`` and the
+Dashboard's ``POST /api/llm/check`` route. It sends the smallest
 real request each backend supports — no tools, no images, no ``Toolkit``, no
 robot runtime, no output directory — and classifies the outcome.
 

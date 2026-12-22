@@ -81,13 +81,13 @@ Target50 包含以下任务类别，完整任务、seed 和运行限制见本页
 安装与资源准备
 ---------------------
 
-需要 Linux、NVIDIA GPU、可用的 CUDA/EGL，以及 ``git`` 和 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_。RoboCasa 使用 Python 3.10，``rpent-install`` 会按组件声明的版本范围选用：
+需要 Linux、NVIDIA GPU、可用的 CUDA/EGL，以及 ``git`` 和 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_。RoboCasa 使用 Python 3.10，``rpent install`` 会按组件声明的版本范围选用：
 
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
-   ./rpent-install.sh install robot-robocasa --venv .venv-robocasa
+   rpent install --robot robocasa --venv .venv-robocasa
    source .venv-robocasa/bin/activate
 
 该命令会安装配套的 CUDA 版 PyTorch 与 torchvision（RLDX 要求 Torch >= 2.7、torchvision >= 0.22）。若驱动需要其他构建，可在安装时传入 ``--torch-backend``\ （见 :doc:`../get_started/installation`），或按 `PyTorch 安装说明 <https://pytorch.org/get-started/locally/>`_ 用 ``uv pip install`` 重新安装匹配的版本；国内可使用 `上海交大 PyTorch 镜像 <https://mirror.sjtu.edu.cn/docs/pytorch-wheels>`_。
@@ -152,11 +152,11 @@ RLDX-1 需要微调权重和基础模型的支持文件，两项都要下载。�
 运行一个任务
 ------------------
 
-先按 :doc:`../guides/configure_planner` 配置模型服务，并用 ``rpent-check-llm`` 检查连接。以下命令运行种子为 1 的 ``OpenDrawer`` 任务：
+先按 :doc:`../guides/configure_planner` 配置模型服务，并用 ``rpent check-llm`` 检查连接。以下命令运行种子为 1 的 ``OpenDrawer`` 任务：
 
 .. code-block:: bash
 
-   rpent --robot robocasa \
+   rpent run --robot robocasa \
          --task-name OpenDrawer \
          --split target \
          --seed 1 \
@@ -184,7 +184,7 @@ HF 默认分支为 ``main``。记忆选择不会改变模型的推理档位。
 
 .. code-block:: bash
 
-   rpent --robot robocasa --task-name OpenDrawer --seed 1 \
+   rpent run --robot robocasa --task-name OpenDrawer --seed 1 \
      --am-checkpoint /path/to/rldx --planner codex --model gpt-6-astra \
      --memory-profile hf --memory-version GPT_5.5_xhigh
 
@@ -242,7 +242,7 @@ global 文件必须存在。任务记录（JSON）与动作序列（recipe）必
 
 .. code-block:: bash
 
-   rpent --robot robocasa --task-name OpenDrawer --split target --seed 0 \
+   rpent run --robot robocasa --task-name OpenDrawer --split target --seed 0 \
      --am-checkpoint /path/to/rldx \
      --planner codex --reasoning-effort high --planner-timeout-s 7200 \
      --explore --explore-sessions 3 --explore-attempts-per-session 5 \
@@ -285,7 +285,7 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
 
 .. code-block:: bash
 
-   rpent --robot robocasa \
+   rpent run --robot robocasa \
          --task-name OpenDrawer --split target --seed 1 \
          --am-checkpoint ./checkpoints/rldx-1-ft-rc365 \
          --env-cuda-device 0 --am-cuda-device 0 \
@@ -408,7 +408,7 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
 环境自检
 ------------
 
-通过端到端 GPU 检查同时验证仿真环境与 VLA 推理。该检查需要 ``infra-dev`` 提供的测试工具与可用的 GPU/EGL；先运行 ``./rpent-install.sh install robot-robocasa infra-dev --venv .venv-robocasa-dev`` 创建环境并激活（``source .venv-robocasa-dev/bin/activate``），再执行下方命令。跳过的测试不算通过，自检也不产生榜单成绩。
+通过端到端 GPU 检查同时验证仿真环境与 VLA 推理。该检查需要 ``infra-dev`` 提供的测试工具与可用的 GPU/EGL；先运行 ``rpent install --robot robocasa --infra dev --venv .venv-robocasa-dev`` 创建环境并激活（``source .venv-robocasa-dev/bin/activate``），再执行下方命令。跳过的测试不算通过，自检也不产生榜单成绩。
 
 端到端 GPU 检查
 ~~~~~~~~~~~~~~~
@@ -463,8 +463,8 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
 启动与推理
 ~~~~~~~~~~~~
 
-- **旧环境缺少 RLDX 接口：** 执行 ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa --force`` 重建环境以重新安装当前分支的 ``rlinf-rldx``。旧 PyPI wheel 即使版本号相同，也可能缺少所需接口。
-- **缺少导航相机：** 若报错包含 ``mobilebase0_navview``，执行 ``./rpent-install.sh install robot-robocasa --venv .venv-robocasa --force`` 重建环境以更新 Robosuite，不要手改 XML。
+- **旧环境缺少 RLDX 接口：** 执行 ``rpent install --robot robocasa --venv .venv-robocasa --force`` 重建环境以重新安装当前分支的 ``rlinf-rldx``。旧 PyPI wheel 即使版本号相同，也可能缺少所需接口。
+- **缺少导航相机：** 若报错包含 ``mobilebase0_navview``，执行 ``rpent install --robot robocasa --venv .venv-robocasa --force`` 重建环境以更新 Robosuite，不要手改 XML。
 - **目录权限错误：** 使用 ``robot-robocasa`` 安装的源码依赖，XML 转换应写入临时目录。将 ``NUMBA_CACHE_DIR`` 指向可写目录，无需修改包权限。
 - **CUDA/EGL 不可用：** 按本机配置选择 Torch/torchvision，再运行 :ref:`环境自检 <environment-smoke-tests>` 验证 GPU 运算和渲染；仅查看驱动版本不足以确认可用。
 - **离线找不到模型文件：** 核对 :ref:`支持文件和缓存路径 <robocasa-vla-configuration>`。``NO_ALBUMENTATIONS_UPDATE=1`` 只关闭更新检查，无需因此修改图像处理或 geometry fallback 参数。

@@ -19,7 +19,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
 
    git clone https://github.com/RLinf/RPent.git
    cd RPent
-   ./rpent-install.sh install robot-dual_franka \
+   rpent install --robot dual_franka \
      --venv .venv-dual-franka-real
    source .venv-dual-franka-real/bin/activate
 
@@ -355,7 +355,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 
 .. code-block:: bash
 
-   rpent --robot dual_franka --task-id 2 \
+   rpent run --robot dual_franka --task-id 2 \
      --planner codex --model gpt-6-astra --reasoning-effort xhigh \
      --robot-config robots/dual_franka/config/example.yaml \
      --memory-profile local --memory-dir ./memory/dual_franka

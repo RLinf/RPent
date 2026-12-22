@@ -54,7 +54,17 @@ _ISOLATED_ENV_VARS = (
     "OPENCODE_BIN",
     "OPENCODE_CONFIG_CONTENT",
     "RPENT_REPO_ROOT",
-    "RPENT_DEFAULT_ROOT",
+    "RPENT_INSTALL_BOOTSTRAP",
+    "RPENT_CALLER_VENV",
+    "RPENT_CLI_REEXEC",
+    "VIRTUAL_ENV",
+    "GITHUB_PREFIX",
+    "UV_INDEX_URL",
+    "UV_DEFAULT_INDEX",
+    "UV_PYTHON_INSTALL_MIRROR",
+    "GIT_CONFIG_COUNT",
+    "RPENT_UV",
+    "UV_OFFLINE",
     "LIBERO_TYPE",
 )
 
@@ -62,12 +72,24 @@ _ISOLATED_ENV_VARS = (
 @pytest.fixture(autouse=True)
 def isolate_ambient_env():
     """Keep host shell env vars and in-test os.environ edits isolated per test."""
-    original = {name: os.environ.get(name) for name in _ISOLATED_ENV_VARS}
-    for name in _ISOLATED_ENV_VARS:
+    dynamic_keys = [
+        key
+        for key in os.environ
+        if key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    ]
+    tracked = (*_ISOLATED_ENV_VARS, *dynamic_keys)
+    original = {name: os.environ.get(name) for name in tracked}
+    for name in tracked:
         os.environ.pop(name, None)
     try:
         yield
     finally:
+        for key in [
+            k
+            for k in os.environ
+            if k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+        ]:
+            os.environ.pop(key, None)
         for name, value in original.items():
             if value is None:
                 os.environ.pop(name, None)

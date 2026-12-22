@@ -14,7 +14,7 @@
 
 """Standalone command-line check for the configured LLM backend.
 
-Backs the ``rpent-check-llm`` console script. The check itself lives in
+Backs the ``rpent check-llm`` subcommand. The check itself lives in
 :mod:`rpent.planner.check`, which the Dashboard shares; this module only parses
 flags and renders the structured result for a terminal.
 """
@@ -47,10 +47,16 @@ def _parser() -> argparse.ArgumentParser:
         f"{planner}: {seconds}s" for planner, seconds in DEFAULT_TIMEOUT_S.items()
     )
     parser = argparse.ArgumentParser(
-        prog="rpent-check-llm",
+        prog="rpent check-llm",
         description=(
             "Check that the configured LLM backend answers a minimal request."
         ),
+    )
+    parser.add_argument(
+        "--venv",
+        metavar="DIR",
+        default=None,
+        help="Run inside this RPent virtual environment without manual activation.",
     )
     parser.add_argument(
         "--planner",
@@ -187,6 +193,10 @@ def main() -> int:
     """Run one connectivity check and report it. Returns 0 on success."""
     parser = _parser()
     args = parser.parse_args()
+    if args.venv is not None:
+        parser.error(
+            "--venv is handled by the unified `rpent` CLI; run `rpent check-llm --venv <dir> ...`"
+        )
     # Mirrors the run CLI: the flag reaches the api model only, so accepting
     # it for the other backends would test an endpoint the run cannot use.
     if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:

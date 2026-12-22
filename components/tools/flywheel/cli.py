@@ -25,8 +25,14 @@ logger = get_logger("flywheel")
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="rpent-flywheel",
+        prog="rpent flywheel",
         description="Export VLA training frames or supported planner turns for VLM training.",
+    )
+    parser.add_argument(
+        "--venv",
+        metavar="DIR",
+        default=None,
+        help="Run inside this RPent virtual environment without manual activation.",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -99,6 +105,10 @@ def main() -> int:
     """Export trajectories and display the resulting counts and paths."""
     parser = _parser()
     args = parser.parse_args()
+    if args.venv is not None:
+        parser.error(
+            "--venv is handled by the unified `rpent` CLI; run `rpent flywheel --venv <dir> ...`"
+        )
     if args.include_unsuccessful and not args.vlm:
         parser.error("--include-unsuccessful requires --vlm")
     if args.context_window is not None:

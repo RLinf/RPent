@@ -266,7 +266,7 @@ def test_a_planner_install_without_a_checkout_reports_the_missing_robots(
     assert "found no robot components" in message
     # The remedy is the installer that builds a robot environment, not an
     # editable install of the core package.
-    assert "rpent-install.sh" in message
+    assert "rpent install --robot <name>" in message
     assert "RPENT_REPO_ROOT" in message
     assert "invalid choice" not in message
 
@@ -292,7 +292,7 @@ def test_robot_help_without_a_checkout_reports_missing_robots_instead_of_invalid
 
     message = capsys.readouterr().err
     assert "found no robot components" in message
-    assert "rpent-install.sh" in message
+    assert "rpent install --robot <name>" in message
     assert "invalid choice" not in message
 
 
@@ -333,8 +333,8 @@ def test_public_cli_help_runs_from_source_checkout_without_a_robot_runtime() -> 
     assert "RPent: Agentic Infrastructure for the Physical World" in result.stdout
     assert "with api, claude_code, or codex" in " ".join(result.stdout.split())
     for option in (
+        "--venv",
         "--robot",
-        "--env",
         "--planner",
         "--output-dir",
         "--record-trajectory",
@@ -342,6 +342,7 @@ def test_public_cli_help_runs_from_source_checkout_without_a_robot_runtime() -> 
         "--tui",
     ):
         assert option in result.stdout
+    assert "--env" not in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -437,17 +438,21 @@ def test_cli_reasoning_effort_defaults_and_explicit_overrides(
     assert resolved.reasoning_effort == expected
 
 
-def test_deprecated_env_alias_routes_to_the_same_robot(
+def test_env_alias_is_removed(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    robot_name, args = _capture_validated_args(
-        monkeypatch,
-        ["--env", "robocasa"],
+    cli = _cli_module()
+    monkeypatch.setattr(
+        cli, "enumerate_robots", lambda: ("libero", "robocasa", "robotwin")
     )
+    monkeypatch.setattr(sys, "argv", ["rpent run", "--env", "robocasa"])
 
-    assert robot_name == "robocasa"
-    assert args.robot_name == "robocasa"
-    assert args.env_name == "robocasa"
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main()
+
+    assert exc_info.value.code == 2
+    assert "--robot is required" in capsys.readouterr().err
 
 
 def test_tui_flag_reaches_args_and_interactive_alias_is_deprecated(
@@ -462,7 +467,7 @@ def test_tui_flag_reaches_args_and_interactive_alias_is_deprecated(
     assert aliased.tui is True
 
 
-def test_robot_and_env_aliases_are_mutually_exclusive(
+def test_robot_and_env_rejected_when_env_removed(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -473,14 +478,14 @@ def test_robot_and_env_aliases_are_mutually_exclusive(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["rpent", "--robot", "libero", "--env", "libero"],
+        ["rpent run", "--robot", "libero", "--env", "libero"],
     )
 
     with pytest.raises(SystemExit) as exc_info:
         cli.main()
 
     assert exc_info.value.code == 2
-    assert "provide only one" in capsys.readouterr().err
+    assert "ambiguous option: --env" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

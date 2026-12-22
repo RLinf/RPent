@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""``rpent-install``: list, check, install, and diagnose component environments."""
+"""Environment management subcommands: ``rpent list/check/install/doctor``."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ import os
 import sys
 from pathlib import Path
 
+from rpent.cli.checkout import CheckoutNotFoundError, resolve_checkout
 from rpent.install.errors import InstallConfigError, InstallError
 from rpent.install.installer import (
     FAIL,
@@ -31,7 +32,8 @@ from rpent.install.installer import (
     install,
     resolve_targets,
 )
-from rpent.install.manifest import discover
+from rpent.install.manifest import discover, format_selector, prefix
+from rpent.install.mirrors import apply_mirror_env
 from rpent.install.resolve import (
     Resolution,
     choose_python,
@@ -39,17 +41,8 @@ from rpent.install.resolve import (
     read_planner_dependencies,
     resolve_resolution,
 )
-from rpent.utils.config import get_repo_root
 
-
-def _checkout_root(start: Path) -> Path | None:
-    """Return the RPent checkout containing ``start``, if any."""
-    for candidate in (start, *start.parents):
-        if (candidate / "pyproject.toml").is_file() and (
-            (candidate / "components").is_dir() or (candidate / "robots").is_dir()
-        ):
-            return candidate
-    return None
+_KINDS = ("robot", "sim", "model", "tool", "infra")
 
 
 def command_list(args: argparse.Namespace) -> int:
@@ -62,6 +55,7 @@ def command_list(args: argparse.Namespace) -> int:
         "tool": "Tools",
         "infra": "Infrastructure",
     }
+    has_external = False
     for kind, heading in headings.items():
         components = sorted(
             (c for c in catalog.components.values() if c.kind == kind),
@@ -72,13 +66,140 @@ def command_list(args: argparse.Namespace) -> int:
         print(heading)
         for component in components:
             requires = ", ".join(component.requires) or "-"
-            print(f"  {component.name:<20} requires {requires}")
+            if component.external_runtime:
+                has_external = True
+                tag = " [external runtime]"
+            else:
+                tag = ""
+            selector = f"({format_selector(component.name)})"
+            print(f"  {component.name:<20} {selector:<22} requires {requires}{tag}")
         print()
+    if has_external:
+        print(
+            "[external runtime] installs the RPent RPC adapter only; "
+            "run the model runtime/server in its own environment."
+        )
     return 0
 
 
+def _normalize_target(kind: str, value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise InstallConfigError(f"--{kind} requires a component name")
+    kind_prefix = prefix(kind)
+    if cleaned.startswith(kind_prefix):
+        return cleaned
+    for other_kind in _KINDS:
+        if other_kind == kind:
+            continue
+        other_prefix = prefix(other_kind)
+        if cleaned.startswith(other_prefix):
+            bare = cleaned[len(other_prefix) :]
+            raise InstallConfigError(
+                f"{cleaned!r} is a {other_kind} component; "
+                f"pass --{other_kind} {bare} instead of --{kind} {cleaned}"
+            )
+    return f"{kind_prefix}{cleaned}"
+
+
+def _collect_targets(args: argparse.Namespace) -> list[str]:
+    """Collect deduplicated targets from orthogonal component selectors."""
+    collected: list[str] = []
+    for attr, kind in (
+        ("robots", "robot"),
+        ("sims", "sim"),
+        ("models", "model"),
+        ("tools", "tool"),
+        ("infras", "infra"),
+    ):
+        for raw in getattr(args, attr):
+            collected.append(_normalize_target(kind, raw))
+    return list(dict.fromkeys(collected))
+
+
+def _add_root_flag(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="RPent checkout containing component manifests.",
+    )
+
+
+def _add_target_flags(
+    subparser: argparse.ArgumentParser,
+    *,
+    include_index_url: bool,
+) -> None:
+    """Attach orthogonal component selectors and mirror flags to a subparser."""
+    subparser.add_argument(
+        "--robot",
+        dest="robots",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="select a robot component (e.g. libero -> robot-libero); repeatable",
+    )
+    subparser.add_argument(
+        "--sim",
+        dest="sims",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="select a simulator component (e.g. libero -> sim-libero); repeatable",
+    )
+    subparser.add_argument(
+        "--model",
+        dest="models",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="select a model component (e.g. openpi -> model-openpi); repeatable",
+    )
+    subparser.add_argument(
+        "--tool",
+        dest="tools",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="select a tool component (e.g. flywheel -> tool-flywheel); repeatable",
+    )
+    subparser.add_argument(
+        "--infra",
+        dest="infras",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="select an infra component (e.g. dev -> infra-dev); repeatable",
+    )
+    if include_index_url:
+        subparser.add_argument(
+            "--use-mirror",
+            action="store_true",
+            help=(
+                "use China mirrors for PyPI, Python downloads, and GitHub clones "
+                "(explicit --index-url overrides only PyPI; respects GITHUB_PREFIX)"
+            ),
+        )
+    else:
+        subparser.add_argument(
+            "--use-mirror",
+            action="store_true",
+            help=(
+                "with --resolve, use China mirrors for PyPI, Python downloads, "
+                "and GitHub clones (respects GITHUB_PREFIX)"
+            ),
+        )
+
+
 def _report_resolution(
-    label: str, resolution: Resolution, *, root: Path, uv: str | None
+    label: str,
+    resolution: Resolution,
+    *,
+    root: Path,
+    uv: str | None,
+    use_mirror: bool = False,
 ) -> bool:
     if not resolution.ok:
         print(f"{label}: FAIL")
@@ -91,6 +212,15 @@ def _report_resolution(
         print(f"{label}: ok, {count} {noun}")
         return False
     python = choose_python(resolution.components.values())
+    env = (
+        apply_mirror_env(
+            os.environ,
+            use_mirror=True,
+            index_url=resolution.index_url,
+        )
+        if use_mirror
+        else None
+    )
     try:
         resolved_text = resolve_resolution(
             resolution,
@@ -99,6 +229,7 @@ def _report_resolution(
             python=python,
             core_dependencies=read_core_dependencies(root),
             planner_dependencies=read_planner_dependencies(root),
+            env=env,
         )
     except InstallError as exc:
         print(f"{label}: FAIL")
@@ -115,18 +246,23 @@ def _report_resolution(
 
 def command_check(args: argparse.Namespace) -> int:
     """Validate component manifests and resolutions without installing."""
+    if args.use_mirror and not args.resolve:
+        print("--use-mirror requires --resolve", file=sys.stderr)
+        return 2
     catalog = discover(args.root)
-    if args.all and args.targets:
+    requested = _collect_targets(args)
+    if args.all and requested:
         print(
-            "--all checks every component; do not name components with it",
+            "--all checks every component; do not combine it with selectors",
             file=sys.stderr,
         )
         return 2
-    names = (
-        sorted(catalog.components) if args.all else list(dict.fromkeys(args.targets))
-    )
+    names = sorted(catalog.components) if args.all else requested
     if not names:
-        print("pass a component name or --all", file=sys.stderr)
+        print(
+            "pass at least one selector (--robot/--sim/--model/--tool/--infra) or --all",
+            file=sys.stderr,
+        )
         return 2
     unknown = [name for name in names if name not in catalog.components]
     for name in unknown:
@@ -134,12 +270,17 @@ def command_check(args: argparse.Namespace) -> int:
         print(f"unknown component {name!r}; known components: {known}", file=sys.stderr)
     failed = bool(unknown)
     uv = find_uv() if args.resolve else None
+    use_mirror = bool(args.resolve and args.use_mirror)
     targets = [name for name in names if name in catalog.components]
 
     if len(targets) > 1 and not args.all:
         resolution = resolve_targets(targets, catalog, root=args.root)
         failed |= _report_resolution(
-            " ".join(targets), resolution, root=args.root, uv=uv
+            " ".join(targets),
+            resolution,
+            root=args.root,
+            uv=uv,
+            use_mirror=use_mirror,
         )
         if not resolution.ok:
             for name in targets:
@@ -148,6 +289,7 @@ def command_check(args: argparse.Namespace) -> int:
                     resolve_targets([name], catalog, root=args.root),
                     root=args.root,
                     uv=uv,
+                    use_mirror=use_mirror,
                 )
         return 1 if failed else 0
 
@@ -157,14 +299,22 @@ def command_check(args: argparse.Namespace) -> int:
             resolve_targets([name], catalog, root=args.root),
             root=args.root,
             uv=uv,
+            use_mirror=use_mirror,
         )
     return 1 if failed else 0
 
 
 def command_install(args: argparse.Namespace) -> int:
-    """Create or update a virtualenv for the named components."""
+    """Create or update a virtualenv for the selected components."""
+    targets = _collect_targets(args)
+    if not targets:
+        print(
+            "pass at least one selector (--robot/--sim/--model/--tool/--infra)",
+            file=sys.stderr,
+        )
+        return 2
     install(
-        args.targets,
+        targets,
         root=args.root,
         venv=args.venv,
         python_version=args.python,
@@ -172,6 +322,7 @@ def command_install(args: argparse.Namespace) -> int:
         force=args.force,
         index_url=args.index_url,
         torch_backend=args.torch_backend,
+        use_mirror=args.use_mirror,
         probe=not args.no_probe,
         verbose=True,
     )
@@ -207,24 +358,20 @@ def command_doctor(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Return the argument parser for ``rpent-install``."""
+    """Return the argument parser for ``rpent list/check/install/doctor``."""
     parser = argparse.ArgumentParser(
-        prog="rpent-install",
+        prog="rpent",
         description="Install and diagnose RPent component environments.",
-    )
-    parser.add_argument(
-        "--root",
-        type=Path,
-        default=None,
-        help="RPent checkout containing component manifests.",
     )
     subcommands = parser.add_subparsers(dest="command", required=True)
 
     listing = subcommands.add_parser("list", help="list available components")
+    _add_root_flag(listing)
     listing.set_defaults(handler=command_list)
 
     check = subcommands.add_parser("check", help="check components without installing")
-    check.add_argument("targets", nargs="*", metavar="COMPONENT")
+    _add_root_flag(check)
+    _add_target_flags(check, include_index_url=False)
     check.add_argument(
         "--all", action="store_true", help="check every component individually"
     )
@@ -238,7 +385,8 @@ def build_parser() -> argparse.ArgumentParser:
     installer = subcommands.add_parser(
         "install", help="install components and their requirements into a virtualenv"
     )
-    installer.add_argument("targets", nargs="+", metavar="COMPONENT")
+    _add_root_flag(installer)
+    _add_target_flags(installer, include_index_url=True)
     installer.add_argument("--venv", type=Path, help="target virtualenv path")
     installer.add_argument(
         "--python",
@@ -271,7 +419,12 @@ def build_parser() -> argparse.ArgumentParser:
     installer.set_defaults(handler=command_install)
 
     doctor = subcommands.add_parser("doctor", help="diagnose an installed virtualenv")
-    doctor.add_argument("--venv", type=Path)
+    _add_root_flag(doctor)
+    doctor.add_argument(
+        "--venv",
+        type=Path,
+        help="virtual environment to inspect (runs outside this environment)",
+    )
     doctor.add_argument(
         "--fingerprint",
         action="store_true",
@@ -282,23 +435,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run ``rpent-install`` and return a process exit code."""
+    """Run ``rpent list/check/install/doctor`` and return a process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
     needs_checkout = not (args.command == "doctor" and args.fingerprint)
     if needs_checkout:
-        if args.root is None:
-            default_root = os.environ.get("RPENT_DEFAULT_ROOT")
-            args.root = (
-                _checkout_root(Path.cwd())
-                or (Path(default_root) if default_root else None)
-                or get_repo_root()
+        try:
+            resolved = resolve_checkout(
+                args.root,
+                package_file=Path(__file__),
             )
-        args.root = args.root.resolve()
-        if _checkout_root(args.root) != args.root:
+        except CheckoutNotFoundError as exc:
+            parser.error(str(exc))
+        if resolved is None:
             parser.error(
-                f"{args.root} is not an RPent checkout; run from a checkout or pass --root"
+                "could not locate an RPent checkout; run from a checkout "
+                "or pass --root <dir>"
             )
+        args.root = resolved
     try:
         return args.handler(args)
     except (InstallError, InstallConfigError) as exc:

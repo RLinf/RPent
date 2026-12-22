@@ -1,14 +1,80 @@
 Command-Line Reference
 ======================
 
-Run ``rpent --robot <name> --help`` for the full options of an environment. RPent supplies shared options; each environment adds task selection, resource paths, and service settings.
+``rpent`` is the unified command-line entry point for environment management,
+task execution, and maintenance utilities. All invocations follow
+``rpent <command> [options]``. Run ``rpent --help`` for top-level subcommands
+or ``rpent run --robot <name> --help`` for an environment's full task options.
 
 .. code-block:: bash
 
    rpent --help
-   rpent --robot libero --help
-   rpent --robot robocasa --help
-   rpent --robot robotwin --help
+   rpent run --robot libero --help
+   rpent run --robot robocasa --help
+   rpent run --robot robotwin --help
+
+Subcommands
+-----------
+
+Standalone console scripts and direct robot-flag invocations on the top-level
+command have been removed; use the unified ``rpent <command> [options]`` form
+below.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Command
+     - Purpose
+   * - ``rpent install``
+     - Install robot, simulator, model, tool, or infra components using orthogonal flags (``--robot``, ``--sim``, ``--model``, ``--tool``, ``--infra``; see :doc:`../get_started/installation`).
+   * - ``rpent list`` / ``rpent check``
+     - List available components or validate manifests and dependency resolutions (``--use-mirror`` requires ``--resolve``).
+   * - ``rpent doctor``
+     - Diagnose an installed virtual environment against its manifests.
+   * - ``rpent run``
+     - Run a robot task or Dashboard.
+   * - ``rpent check-llm``
+     - Verify planner LLM connectivity and credentials (see :doc:`configure_planner`).
+   * - ``rpent memory``
+     - Validate, merge, or reindex local task memory (see :doc:`memory`).
+   * - ``rpent flywheel``
+     - Export recorded trajectories for VLA or VLM training (see :doc:`flywheel`).
+
+``--venv`` and ``--root`` Semantics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Place ``--venv <dir>`` (for runtime/install commands) and ``--root <dir>`` (for
+environment commands) **after** the subcommand:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 22 54
+
+   * - Subcommand
+     - ``--venv DIR``
+     - Notes
+   * - ``install``
+     - Supported (target env)
+     - Creates or updates ``DIR`` (defaults to ``.rpent/venvs/<sorted unique components joined by +>``). Accepts ``--root DIR``.
+   * - ``doctor``
+     - Supported (target env)
+     - Diagnoses ``DIR`` against its manifests. Accepts ``--root DIR``.
+   * - ``list`` / ``check``
+     - Not supported
+     - Operate on repository manifests only. Accept ``--root DIR``.
+   * - ``run``
+     - Supported (exec env)
+     - Runs the task inside ``DIR`` without manual activation.
+   * - ``check-llm``
+     - Supported (exec env)
+     - Runs the connectivity check inside ``DIR`` without manual activation.
+   * - ``memory``
+     - Supported (exec env)
+     - Runs memory operations inside ``DIR`` without manual activation.
+   * - ``flywheel``
+     - Supported (exec env)
+     - Runs trajectory export inside ``DIR`` without manual activation.
 
 Common Options
 --------------
@@ -164,7 +230,7 @@ option, services inherit ``CUDA_VISIBLE_DEVICES``. For example,
 ``--cuda-device 0 --am-cuda-device 1`` starts the environment and SAM3 on GPU 0
 and the WAM worker on GPU 1.
 Standalone service commands retain their own ``--cuda-device`` where supported.
-``rpent --robot libero --am-backend fast-wam --help`` groups connection,
+``rpent run --robot libero --am-backend fast-wam --help`` groups connection,
 local deployment and selected-model options. Model-specific options retain
 their model prefix; options for another model are rejected. The action-model guide separates
 one-time worker deployment from repeated task commands and includes examples
@@ -228,6 +294,31 @@ prefix.
    * - ``--fast-wam-dataset-stats``
      - ``--wam-dataset-stats``
 
+CLI and Installer Environment Variables
+-----------------------------------------
+
+The following public environment variables configure the ``rpent`` launcher and
+installer:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Variable
+     - Purpose
+   * - ``RPENT_REPO_ROOT``
+     - Fallback RPent checkout root used during launcher checkout discovery across commands (precedence: ``--root > cwd > RPENT_REPO_ROOT``). Outside a checkout, the launcher delegates only runtime commands (``run``, ``check-llm``, ``memory``, ``flywheel``) via ``--venv`` or ``VIRTUAL_ENV``.
+   * - ``GITHUB_PREFIX``
+     - Custom GitHub clone proxy URL used with ``--use-mirror`` (defaults to ``https://gh-proxy.com/``).
+   * - ``UV_DEFAULT_INDEX``
+     - Default PyPI index URL passed through to ``uv`` (lower precedence than ``UV_INDEX_URL`` and ``--index-url``).
+   * - ``UV_INDEX_URL``
+     - PyPI index URL passed through to ``uv`` (overrides ``UV_DEFAULT_INDEX``; overridden by explicit ``--index-url``).
+   * - ``UV_TORCH_BACKEND``
+     - Default PyTorch wheel backend (e.g. ``cu126``, ``cu128``, ``cpu``, ``auto``; overridden by ``--torch-backend``).
+   * - ``RPENT_UV``
+     - Path or command name of the ``uv`` executable to invoke.
+
 Model-Service Environment Variables
 -----------------------------------
 
@@ -252,7 +343,7 @@ Set the credentials and endpoint for your chosen planner in the launch shell.
      - ``CODEX_API_KEY``
      - ``CODEX_BASE_URL``
 
-See :doc:`configure_planner` for model selection, endpoint precedence, and local server examples. Use ``rpent-install`` (or ``./rpent-install.sh`` from a fresh checkout) to create and diagnose component environments (see :doc:`../get_started/installation`), ``rpent-check-llm`` for connectivity checks, and ``rpent-memory`` for the operations in :doc:`memory`.
+See :doc:`configure_planner` for model selection, endpoint precedence, and local server examples. Use ``rpent install`` and ``rpent doctor`` to create and diagnose component environments (see :doc:`../get_started/installation`), ``rpent check-llm`` for connectivity checks, and ``rpent memory`` for the operations in :doc:`memory`.
 
 Each environment reads its own resource variables, including LIBERO’s ``PI05_CHECKPOINT_PATH`` and ``SAM3_CHECKPOINT_PATH``, RoboCasa365’s ``ROBOCASA_ASSETS_PATH``, and RoboTwin’s ``ROBOTWIN_ASSETS_PATH`` and ``LINGBOT_MODEL_PATH``.
 

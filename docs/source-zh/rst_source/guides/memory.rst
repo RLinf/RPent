@@ -31,11 +31,11 @@
 .. code-block:: bash
 
    # 自动选择 Astra memory。
-   rpent --robot libero --suite libero_goal_swap --task 1 --seed 1 \
+   rpent run --robot libero --suite libero_goal_swap --task 1 --seed 1 \
      --planner codex --model gpt-6-astra --reasoning-effort low
 
    # 同一模型使用 GPT-5.5 memory。
-   rpent --robot libero --suite libero_goal_swap --task 1 --seed 1 \
+   rpent run --robot libero --suite libero_goal_swap --task 1 --seed 1 \
      --planner codex --model gpt-6-astra --reasoning-effort low \
      --memory-version GPT_5.5_xhigh
 
@@ -62,7 +62,7 @@ CLI 和 Dashboard 评测都可以用 ``--memory-repo`` 指定 Hugging Face 记�
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_goal_swap --task 1 --seed 1 \
+   rpent run --robot libero --suite libero_goal_swap --task 1 --seed 1 \
      --planner codex --model gpt-6-astra --reasoning-effort low \
      --memory-repo RLinf/RPent-memory@COMMIT_SHA \
      --memory-version GPT_6_astra_low
@@ -85,7 +85,7 @@ Dashboard 后续任务也使用这些参数。``main`` 等分支可能在任务�
    python -m robots.libero.memory sync --memory-version GPT_6_astra_low
    python -m robots.libero.memory sync --model gpt-6-astra \
      --revision <release-commit> --output-dir /path/to/new-astra-memory
-   rpent --robot libero --suite libero_goal_swap --task 1 --seed 1 \
+   rpent run --robot libero --suite libero_goal_swap --task 1 --seed 1 \
      --planner codex --model gpt-6-astra --reasoning-effort low \
      --memory-profile local --memory-dir /path/to/new-astra-memory
 
@@ -95,7 +95,7 @@ Dashboard 后续任务也使用这些参数。``main`` 等分支可能在任务�
 本地评测和探索模式均不能显式指定远程 ``--memory-version``。\
 每次独立探索应使用单独的空目录。
 
-分版本下载使用 LIBERO 专用命令；共享的 ``rpent-memory`` 继续提供 ``merge``、 ``validate`` 和 ``build-index`` 三个命令。
+分版本下载使用 LIBERO 专用命令；共享的 ``rpent memory`` 继续提供 ``merge``、 ``validate`` 和 ``build-index`` 三个命令。
 
 发布来源与兼容性
 ~~~~~~~~~~~~~~~~
@@ -114,7 +114,7 @@ Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三�
      --revision 21a62795fe3b7e500c8381ac47938f6d713ebe18 \
      --include 'libero/*' --local-dir /path/to/legacy-download
    # 旧 RPent 客户端使用：
-   rpent --robot libero --suite libero_goal_swap --task 1 --seed 1 \
+   rpent run --robot libero --suite libero_goal_swap --task 1 --seed 1 \
      --planner codex --model gpt-5.5 --memory-profile local \
      --memory-dir /path/to/legacy-download/libero
 
@@ -125,7 +125,7 @@ Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三�
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_10_task --task 0 --seed 0 \
+   rpent run --robot libero --suite libero_10_task --task 0 --seed 0 \
      --planner claude_code --model claude-opus-4-8 \
      --explore --explore-sessions 3 --explore-attempts-per-session 5 \
      --memory-dir ./memory/libero-local \
@@ -142,7 +142,7 @@ Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三�
 
 .. code-block:: bash
 
-   rpent --robot libero --suite libero_10_task --task 0 --seed 1 \
+   rpent run --robot libero --suite libero_10_task --task 0 --seed 1 \
      --planner claude_code --model claude-opus-4-8 \
      --memory-profile local --memory-dir ./memory/libero-local
 
@@ -157,14 +157,14 @@ Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三�
 
 .. code-block:: bash
 
-   rpent-memory --memory-dir ./memory/libero-local validate
-   rpent-memory --memory-dir ./memory/libero-local build-index
+   rpent memory --memory-dir ./memory/libero-local validate
+   rpent memory --memory-dir ./memory/libero-local build-index
 
 如需先审核草稿，在探索命令中加入 ``--no-auto-merge-memory``。审核完成并核实 LIBERO 的成功结果后，可用以下命令合并对应任务；``--solved`` 是人工提供的成功标记，不能仅凭规划器的总结设置：
 
 .. code-block:: bash
 
-   rpent-memory --memory-dir ./memory/libero-local merge \
+   rpent memory --memory-dir ./memory/libero-local merge \
      --cell 10_task_t0_s0 --output-dir logs/explore_10_task_t0_s0 --solved
 
 格式校验不证明任务真实成功。目录、权限和发布规则见 :doc:`../development/memory`。

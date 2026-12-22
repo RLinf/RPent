@@ -366,6 +366,7 @@ class RPentEfeAgent(BaseInstalledAgent):
         model = self.model_name.removeprefix("openai/")
         arguments = [
             "/opt/rpent-efe/venv/bin/rpent",
+            "run",
             "--robot",
             "efe",
             "--planner",

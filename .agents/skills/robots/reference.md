@@ -50,7 +50,7 @@ When `components` (`set[str] | None`) is passed by the Dashboard, start only the
   ```
 - When a component pins incompatible `torch`, `transformers`, `numpy`, or `robosuite` versions, declare mutually exclusive components in `env_conflicts`.
 - If a component needs `uv` resolver overrides that must not affect other components, keep them alongside the component (following `components/sim/robodojo/requirements/robodojo-override.txt`) and list them in `overrides`.
-- Run `rpent-install check --all` and `bash tests/tooling/run.sh layout` to validate manifests, package discovery (`setup.py` / `MANIFEST.in`), and import boundaries.
+- Run `rpent check --all` and `bash tests/tooling/run.sh layout` to validate manifests, package discovery (`setup.py` / `MANIFEST.in`), and import boundaries.
 
 ## 4. Declarative GPU E2E suites
 
