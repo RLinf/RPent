@@ -21,7 +21,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from rpent.tools import ToolResult
-from rpent.tools.move_to import planned_move_to, servo_move_to
+from rpent.tools.move_to import ServoConvergence, planned_move_to, servo_move_to
 from rpent.tools.move_to.orientation import (
     quat_angle_rad,
     quat_to_rotmat,
@@ -217,12 +217,12 @@ def test_servo_requires_settling_even_on_the_last_step(
         {
             "read_pose": lambda: (xyz, rotation),
             "rotation": goal,
-            "settle_rot_speed": 0.01,
+            "convergence": ServoConvergence(settle_rot_speed=0.01),
         }
         if angular
         else {
             "read_position": lambda: xyz,
-            "settle_pos_speed": 0.002,
+            "convergence": ServoConvergence(settle_pos_speed=0.002),
         }
     )
     result = servo_move_to(
@@ -249,9 +249,9 @@ def test_servo_stop_priority_at_stall_window(ended, budget, reason) -> None:
         step_towards=lambda *args: actions.append(args),
         max_steps=budget,
         pos_tol=0.004,
-        stall_steps=2,
-        stall_pos_progress=0,
-        stall_rot_progress=0,
+        convergence=ServoConvergence(
+            stall_steps=2, stall_pos_progress=0, stall_rot_progress=0
+        ),
         is_done=lambda: ended and len(actions) == 2,
     )
     assert result.stop_reason == reason and len(actions) == result.steps_used == 2
@@ -267,9 +267,9 @@ def test_servo_respects_both_custom_progress_thresholds() -> None:
         step_towards=lambda *_: None,
         max_steps=2,
         pos_tol=0.004,
-        stall_steps=1,
-        stall_pos_progress=0.015,
-        stall_rot_progress=0.025,
+        convergence=ServoConvergence(
+            stall_steps=1, stall_pos_progress=0.015, stall_rot_progress=0.025
+        ),
     )
     assert result.stop_reason == "stalled" and result.steps_used == 1
 
@@ -284,7 +284,7 @@ def test_yaw_settling_measures_motion_across_the_target() -> None:
         max_steps=3,
         pos_tol=0.004,
         yaw_tol=0.02,
-        settle_rot_speed=0.015,
+        convergence=ServoConvergence(settle_rot_speed=0.015),
     )
     assert result.reached and result.steps_used == 3
     assert result.yaw_error_rad == 0.01 and result.rotation_error_rad is None
@@ -302,14 +302,13 @@ def test_servo_angular_progress_prevents_stall_until_motion_stops() -> None:
         step_towards=lambda *_: None,
         pos_tol=0.01,
         max_steps=5,
-        stall_steps=2,
+        convergence=ServoConvergence(stall_steps=2),
     )
     assert result.stop_reason == "stalled" and result.steps_used == 4
     assert result.rotation_error_rad == pytest.approx(0.2)
 
 
-@pytest.mark.parametrize("ended_first", [True, False])
-def test_pose_servo_initial_arrival_and_episode_end(ended_first: bool) -> None:
+def test_pose_servo_initial_arrival_takes_priority_over_episode_end() -> None:
     drifted = 1.00003 * np.eye(3)
     result = servo_move_to(
         None,
@@ -319,10 +318,9 @@ def test_pose_servo_initial_arrival_and_episode_end(ended_first: bool) -> None:
         max_steps=0,
         pos_tol=0.01,
         is_done=lambda: True,
-        check_ended_first=ended_first,
-        settle_rot_speed=0.01,
+        convergence=ServoConvergence(settle_rot_speed=0.01),
     )
-    assert result.status == ("episode_ended" if ended_first else "reached")
+    assert result.status == "reached" and result.stop_reason is None
     assert result.steps_used == 0
 
 
@@ -370,17 +368,20 @@ def test_servo_invalid_targets_fail_before_reading_state(xyz, kwargs, message) -
         ("stall_rot_progress", np.inf),
     ],
 )
-def test_servo_rejects_invalid_stop_parameters_before_reading_state(
-    name, value
-) -> None:
+def test_servo_rejects_invalid_convergence_settings(name, value) -> None:
     with pytest.raises(ValueError, match=name):
+        ServoConvergence(**{name: value})
+
+
+def test_position_only_servo_rejects_angular_settling_before_reading_state() -> None:
+    with pytest.raises(ValueError, match="settle_rot_speed"):
         servo_move_to(
             [0, 0, 0],
-            read_pose=pytest.fail,
+            read_position=pytest.fail,
             step_towards=pytest.fail,
             max_steps=1,
             pos_tol=0.01,
-            **{name: value},
+            convergence=ServoConvergence(settle_rot_speed=0.01),
         )
 
 

@@ -576,8 +576,9 @@ calculations in NumPy.
       initial value. ``step_towards`` receives the position error and the
       orientation error as a rotation vector in radians.
 
-      To check for settling, set ``settle_pos_speed``, ``settle_rot_speed``
-      or both. Set ``stall_steps`` to enable stall detection.
+      To check whether the end effector has settled or stalled, pass a
+      ``ServoConvergence`` instance as ``convergence``. You can reuse the same
+      instance across moves.
 
       This example maps the ``ServoResult`` fields to ``ToolResult.data`` and
       assumes your primitives class defines the three callback methods.
