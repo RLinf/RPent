@@ -209,6 +209,8 @@ Example command on LIBERO-PRO with Codex:
    for ``api``), the run stops immediately with ``token_window_exceeded`` so
    the prompt prefix and KV cache stay intact.
 
+To implement a custom context or compaction strategy, see :ref:`planner-context`.
+
 .. _adaptive-history:
 
 Adaptive History

@@ -16,13 +16,14 @@
 
 from __future__ import annotations
 
-from rpent.planner.context.adapters import request_to_pydantic_ai
-from rpent.planner.context.adaptive_history import AdaptiveHistoryStrategy
-from rpent.planner.context.reconstructed_history import (
-    BUDGET_SCOPE_NOTE,
-    ReconstructedHistoryStrategy,
+from typing import TYPE_CHECKING, Any
+
+from rpent.planner.context.adapters import (
+    request_to_openai_messages,
+    request_to_pydantic_ai,
 )
 from rpent.planner.context.strategy import (
+    BaseCompactionStrategy,
     BaseContextStrategy,
     ExecutionLimits,
     Request,
@@ -51,13 +52,22 @@ from rpent.planner.context.types import (
     Part,
     Role,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     ToolResultPart,
     dump_json_strict,
     estimate_tokens,
+    format_tool_result_content,
     infer_image_media_type,
     sanitize_json_value,
 )
+
+if TYPE_CHECKING:
+    from rpent.planner.context.adaptive_history import AdaptiveHistoryStrategy
+    from rpent.planner.context.reconstructed_history import (
+        BUDGET_SCOPE_NOTE,
+        ReconstructedHistoryStrategy,
+    )
 
 __all__ = [
     "BUDGET_SCOPE_NOTE",
@@ -68,6 +78,7 @@ __all__ = [
     "IMAGE_TOKEN_ESTIMATE",
     "PYTHON_TOOL_NAME",
     "AdaptiveHistoryStrategy",
+    "BaseCompactionStrategy",
     "BaseContextStrategy",
     "CellRecord",
     "ContextError",
@@ -84,6 +95,7 @@ __all__ = [
     "Role",
     "StrategyDefaults",
     "TextPart",
+    "ThinkingPart",
     "TokenBudget",
     "ToolCallPart",
     "ToolResultPart",
@@ -91,9 +103,24 @@ __all__ = [
     "dump_json_strict",
     "estimate_request_tokens",
     "estimate_tokens",
+    "format_tool_result_content",
     "infer_image_media_type",
     "load_strategy",
+    "request_to_openai_messages",
     "request_to_pydantic_ai",
     "sanitize_json_value",
     "validate_request",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-load history strategies so core context imports stay stdlib-only."""
+    if name == "AdaptiveHistoryStrategy":
+        from rpent.planner.context.adaptive_history import AdaptiveHistoryStrategy
+
+        return AdaptiveHistoryStrategy
+    if name in ("BUDGET_SCOPE_NOTE", "ReconstructedHistoryStrategy"):
+        from rpent.planner.context import reconstructed_history
+
+        return getattr(reconstructed_history, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
