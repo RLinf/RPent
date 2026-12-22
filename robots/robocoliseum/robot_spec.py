@@ -283,28 +283,19 @@ def _bundled_jazzy_dir(python_bin: str) -> Path | None:
     if os.environ.get("ROS_DISTRO") == "jazzy":
         return None
     rel = "lib/python*/site-packages/isaacsim/exts/isaacsim.ros2.core/jazzy"
-    for base in dict.fromkeys(
-        (Path(python_bin).parent.parent, Path(python_bin).resolve().parent.parent)
-    ):
-        for cand in sorted(base.glob(rel)):
-            if cand.is_dir():
-                return cand
-    return None
+    return next(Path(python_bin).parent.parent.glob(rel), None)
 
 
 def _env_server_env(python_bin: str, asset_root: Path) -> dict[str, str]:
     env = {"GENIESIM_ASSETS_PATH": str(asset_root), "SIM_ASSETS": str(asset_root)}
     if (jazzy := _bundled_jazzy_dir(python_bin)) is not None:
         for key, sub in (("LD_LIBRARY_PATH", "lib"), ("PYTHONPATH", "rclpy")):
-            if (path := jazzy / sub).is_dir():
-                existing = os.environ.get(key, "").split(os.pathsep)
-                env[key] = os.pathsep.join(
-                    dict.fromkeys(p for p in (str(path), *existing) if p)
-                )
+            existing = os.environ.get(key, "").split(os.pathsep)
+            env[key] = os.pathsep.join(
+                dict.fromkeys(p for p in (str(jazzy / sub), *existing) if p)
+            )
+        # Isaac Sim otherwise picks the distro from the Ubuntu version (22.04: humble).
         env["ROS_DISTRO"] = "jazzy"
-        env["RMW_IMPLEMENTATION"] = (
-            os.environ.get("RMW_IMPLEMENTATION") or "rmw_fastrtps_cpp"
-        )
     return env
 
 
