@@ -106,6 +106,7 @@ MOTION_STOP_REASONS = frozenset(
         "reached",
         "max_steps",
         "ik_failed",
+        "stalled",
         "completed",
         "cancelled",
         "native_success",
@@ -196,9 +197,14 @@ def validate_motion_receipt(
             "pose success disagrees with measured error",
         )
     else:
+        diag = result.get("diagnostics")
+        phys_rec = isinstance(diag, dict) and bool(
+            diag.get("physics_instability_recovered")
+        )
         require(
             type(result.get("commands_completed")) is bool
-            and result["commands_completed"] == (used == requested)
+            and result["commands_completed"]
+            == (used == requested and reason != "stalled" and not phys_rec)
             and result["ok"] == result["commands_completed"],
             "commands_completed",
         )
