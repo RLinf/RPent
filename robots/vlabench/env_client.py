@@ -104,6 +104,7 @@ class VLABenchEnvClient(BaseEnvClient):
         tol: float,
         step_clip: float,
         ori_tol: float,
+        allow_ik_symmetry_flip: bool = False,
         check_cancelled: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Servo the end effector toward a finite world pose."""
@@ -115,6 +116,7 @@ class VLABenchEnvClient(BaseEnvClient):
             "tol": float(tol),
             "step_clip": float(step_clip),
             "ori_tol": float(ori_tol),
+            "allow_ik_symmetry_flip": bool(allow_ik_symmetry_flip),
         }
         return self._execute_motion("env.execute_pose", kw, check_cancelled)
 

@@ -140,10 +140,16 @@ _NO_GROUNDING = (
 )
 
 _MOTION_GUIDANCE = """move_pose uses an absolute WORLD EEF target under the active Grounding rules.
-quaternion_xyzw=[x,y,z,w] is world-from-EEF orientation; omit it to hold orientation.
-Omit position for orientation-only movement. move_delta uses WORLD dxyz meters
-and rotation_vector_world radians composed onto the measured starting orientation.
-Pure rotation can omit dxyz. Legacy pitch/yaw fields are unavailable.
+quaternion_xyzw=[x,y,z,w] is world-from-EEF orientation; for standard top-down
+grasps omit quaternion_xyzw (keep null) to preserve the current orientation
+instead of hardcoding [1,0,0,0] or [0,1,0,0]. Omit position for orientation-only
+movement. move_delta uses WORLD dxyz meters and rotation_vector_world radians
+composed onto the measured starting orientation. When the parallel jaws are empty, 180-degree TCP +Z symmetry allows wrist-limit
+folding to avoid unnecessary wrist-stop collisions; keep yaw deltas concise
+(typically within [-1.57, +1.57] rad when approaching with an open gripper),
+while holding an asymmetric object disables symmetry folding so larger yaw
+turns may be needed. Pure rotation can omit dxyz.
+Legacy pitch/yaw fields are unavailable.
 Native Franka IK applies gravity-compensated joint position control with bounded
 substep/damped fallback near kinematic limits. It is not an obstacle-aware
 trajectory planner. Use visible clearance and intermediate waypoints. Inspect
@@ -158,12 +164,13 @@ move_pose/move_delta also accept gripper='hold', or an explicit numeric grip com
 executed with the arm motion. Hold preserves the last explicit gripper target
 (including closure preload after set_gripper(+1)), falling back to initial measured
 finger width before any explicit gripper command. The robot state exposes two
-measured finger joint positions in meters (and gripper_target_m when commanded).
-Finger-pad contact telemetry is unavailable as a force sensor; any raw MuJoCo
-contacts exposed are geometric only and never prove holding. Issuing a close command,
-narrow fingers or reaching an arm goal does not prove possession. Use current images
-and subsequent object motion to assess grasping. Approach, close and lift using the
-advertised ACTs.
+measured finger joint positions in meters (and gripper_target_m when commanded)
+plus anonymized finger-pad contact readings when available. Pad readings cover
+finger pads, not every robot contact, use opaque per-episode tokens rather than
+object names, and never prove stable holding. Issuing a close command, narrow
+fingers or reaching an arm goal does not prove possession. Use current images,
+finger positions, raw pad contacts and subsequent object motion to assess
+grasping. Approach, close and lift using the advertised ACTs.
 """
 
 _FEEDBACK_GUIDANCE = """Use current images, measured state and actual execution receipts.
@@ -229,16 +236,32 @@ orientation, contact part and approach clearance separately. offset_xyz is a
 WORLD-meter displacement from the localized point, not a camera-axis displacement.
 Use it for a physically motivated clearance, not to smuggle in an unrelated
 absolute coordinate. Align the fingers with the intended grasp or contact surface.
-For transparent glassware or thin tubes, depth rays may pass through to a lower
-surface (such as a rack base or table); verify visible height across views and
-confirm any printed labels before selecting and approaching the target.
+For transparent or hollow objects, depth rays can pass through clear surfaces
+or empty dark openings and measure the background surface behind them. Prefer
+grounding an opaque body part or solid rim and cross-check alignment across
+views before descending.
 
 For pick-and-place, consider an approach above or beside the object, a short final
 approach, closure, and a modest lift before transport. These are optional patterns,
 not a fixed task program. Inspect whether the object follows the fingers; closure
 alone does not certify grasping. Maintain the intended grip during transport and
-verify visible placement after release. No finger-pad force sensor is exposed;
-inspect raw contacts, finger width and current images together.
+verify visible placement after release. Finger-pad contacts are anonymized raw
+readings and never certify holding; inspect them with finger width and current images.
+Check symmetry of the two measured finger widths after closing: if one finger closes
+near zero while the other remains wide, or if downward approach stalled well above
+the target, one finger is likely hitting an adjacent rim, holder or divider rather
+than centering the object—retract upward and re-align XY/yaw across side and wrist
+views instead of repeating the same descent.
+
+Align the open jaws across an object's narrower grasp dimension before descending
+so the fingers do not bump adjacent items or wedge on a wide face. Lift vertically
+clear of any holder, shelf, or container rim before translating laterally, and
+confirm alignment across overview and side views before releasing into a narrow
+opening. When choosing among visually similar items distinguished by small
+markings or labels, inspect both the high-resolution overview and close-up wrist
+views before grasping. Never repeat the same failed move_pose/move_delta pair more
+than twice: if progress stalls or a grounding measurement lands on the background,
+switch to an opaque surface, adjust approach orientation, or reconsider the target.
 
 For pressing, pulling or articulated contact, first identify the actual moving
 part and its observed direction of travel. Approach deliberately and use bounded
@@ -269,7 +292,7 @@ _EPISODE_STATUS_RETURNS = (
     "state.episode_status is the post-ACT budget. Motion result.execution also "
     "provides episode_status, requested_steps, steps_used and stop_reason. "
     "Inspect final_dist_m and orientation_error_rad for tracking error. "
-    "stop_reason is reached, max_steps, ik_failed, completed, native_success, "
+    "stop_reason is reached, max_steps, ik_failed, stalled, completed, native_success, "
     "budget_exhausted, environment_terminal or cancelled. interrupted=true "
     "means the server stopped this motion between native control steps; "
     "steps_used records the controls already executed. Never replay the whole "

@@ -45,7 +45,7 @@ VLABench
    * - 项目
      - 说明
    * - 观测
-     - 四路已标定的 512 × 512 RGB-D 图像（``agentview``、``left``、``right``、``wrist``）。用 ``data.state()`` 查看位姿、关节角、步数预算、可选的语义地图和 MuJoCo 原始几何接触（不是指尖力传感器读数），用 ``data.read(ref)`` 读取数组。
+     - 默认四路已标定的 960 × 960 RGB-D 图像（``agentview``、``left``、``right``、``wrist``；发往规划器的图像按视角选择性缩放）。用 ``data.state()`` 查看位姿、关节角、步数预算、可选的语义地图以及匿名化指尖力接触与机械臂障碍接触，用 ``data.read(ref)`` 读取数组。
    * - 动作
      - ``robo.move_pose``、``robo.move_delta``、``robo.set_gripper``、``robo.ground``\ （Molmo）和 ``robo.finish``。
    * - 奖励与成功判定
