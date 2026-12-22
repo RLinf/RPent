@@ -15,8 +15,6 @@ materialize_pkgs = ["isaacsim-kernel"]
 
 [env]
 OMNI_KIT_ACCEPT_EULA = "YES"
-GENIESIM_KIT_RUNTIME_DIR = "{output_dir}/kit_runtime"
-GENIESIM_OMNI_DOCUMENTS_DIR = "{output_dir}/kit_runtime/Documents"
 
 [[cases]]
 name = "lento-tools"

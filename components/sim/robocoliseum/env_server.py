@@ -560,7 +560,12 @@ def main(argv: list[str] | None = None) -> None:
     if not args.task.isidentifier():
         parser.error("task must be a Genie Sim configuration name")
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["GENIESIM_BENCHMARK_OUTPUT_ROOT"] = str(args.output_dir.resolve())
+    output_dir = args.output_dir.resolve()
+    os.environ["GENIESIM_BENCHMARK_OUTPUT_ROOT"] = str(output_dir)
+    # Genie Sim otherwise writes Kit caches, logs and documents under /workspace.
+    kit_dir = output_dir / "kit_runtime"
+    os.environ.setdefault("GENIESIM_KIT_RUNTIME_DIR", str(kit_dir))
+    os.environ.setdefault("GENIESIM_OMNI_DOCUMENTS_DIR", str(kit_dir / "Documents"))
 
     from importlib.util import find_spec
 
