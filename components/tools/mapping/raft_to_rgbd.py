@@ -31,32 +31,41 @@ def convert_depth(*, source: Path, flow_dir: Path, output: Path) -> None:
     """Convert the official demo's negative horizontal flow to millimeter PNGs."""
     import cv2
 
-    metadata = json.loads((source / "stereo.json").read_text())
-    if not isinstance(metadata, dict):
-        raise ValueError("Invalid stereo.json metadata")
+    source = source.expanduser().resolve()
+    flow_dir = flow_dir.expanduser()
+    output = output.expanduser()
+    if output.resolve().is_relative_to(source):
+        raise ValueError("Output must be outside the input directory")
+    metadata_path = source / "stereo.json"
     try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         names = metadata["frames"]
         fx_baseline = float(metadata["fx_baseline"])
-        image_size = tuple(reversed(metadata["image_size"]))
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError(f"Invalid stereo.json metadata: {exc}") from exc
+        width, height = metadata["image_size"]
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Invalid stereo metadata in {metadata_path}: {exc}") from exc
+    if not all(type(n) is int and n > 0 for n in (width, height)):
+        raise ValueError(
+            f"Expected positive image_size [width, height] in {metadata_path}"
+        )
+    if not np.isfinite(fx_baseline) or fx_baseline <= 0:
+        raise ValueError(f"Expected positive finite fx_baseline in {metadata_path}")
     if (
         not isinstance(names, list)
         or not names
-        or len(set(names)) != len(names)
         or any(
-            not isinstance(name, str) or Path(name).name != name or name in (".", "..")
+            not isinstance(name, str)
+            or not name
+            or Path(name).name != name
+            or name in (".", "..")
             for name in names
         )
+        or len(set(names)) != len(names)
     ):
-        raise ValueError("Invalid frame names in stereo.json")
+        raise ValueError(f"Invalid frame names in {metadata_path}")
     flows = {p.stem: p for p in flow_dir.glob("*.npy")}
     if set(names) != flows.keys():
         raise ValueError("Official RAFT output must contain one .npy per prepared pair")
-    if not np.isfinite(fx_baseline) or fx_baseline <= 0:
-        raise ValueError("Invalid focal length times baseline")
-    if output.resolve().is_relative_to(source.resolve()):
-        raise ValueError("Output must be outside the input directory")
     output.mkdir(parents=True, exist_ok=False)
     for side in ("rgb", "depth"):
         (output / side).mkdir()
@@ -66,7 +75,7 @@ def convert_depth(*, source: Path, flow_dir: Path, output: Path) -> None:
         seconds, _, fraction = name.partition(".")
         filename = f"{seconds}.{fraction.ljust(precision, '0')}.png"
         flow = np.load(flows[name], allow_pickle=False)
-        if flow.shape != image_size or not np.issubdtype(flow.dtype, np.floating):
+        if flow.shape != (height, width) or not np.issubdtype(flow.dtype, np.floating):
             raise ValueError(f"Expected floating-point HxW flow: {flows[name]}")
         disparity = -flow
         meters = np.zeros(disparity.shape, dtype=np.float32)

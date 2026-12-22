@@ -165,20 +165,21 @@ class StereoCalibration:
         import cv2
 
         self.size = size
-        raw = yaml.safe_load(path.read_text())
-        if not isinstance(raw, dict) or tuple(raw.get("image_size", ())) != size:
-            raise ValueError(
-                f"Calibration image_size must match native per-eye dimensions {size}"
-            )
+        path = path.expanduser()
         cameras = []
         try:
+            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict) or raw.get("image_size") != list(size):
+                raise ValueError(
+                    f"image_size must match native per-eye dimensions {size}"
+                )
             for side in ("left", "right"):
                 k, d = _intrinsics(raw[side])
                 cameras.append((k, d))
             rotation = np.asarray(raw["R"], dtype=float).reshape(3, 3)
             r_rect = np.asarray(raw.get("R_rect", np.eye(3)), dtype=float).reshape(3, 3)
             translation = np.asarray(raw["T_m"], dtype=float).reshape(3)
-        except (KeyError, TypeError, ValueError) as exc:
+        except (yaml.YAMLError, KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError(
                 f"Invalid stereo calibration fields in {path}: {exc}"
             ) from exc
@@ -194,7 +195,8 @@ class StereoCalibration:
             or np.linalg.norm(translation) <= 0
         ):
             raise ValueError(
-                "R and optional R_rect must be rotations and T_m a nonzero translation in meters"
+                f"Invalid calibration in {path}: R and optional R_rect must be "
+                "rotations and T_m a nonzero translation in meters"
             )
         k1, d1 = cameras[0]
         k2, d2 = cameras[1]
@@ -211,29 +213,36 @@ class StereoCalibration:
             p2 = np.hstack([k2, np.array([[k2[0, 0] * translation[0]], [0.0], [0.0]])])
             self.maps: list[tuple[np.ndarray, np.ndarray]] | None = None
         else:
-            r1, r2, p1, p2, *_ = cv2.stereoRectify(
-                k1,
-                d1,
-                k2,
-                d2,
-                size,
-                rotation,
-                translation,
-                flags=cv2.CALIB_ZERO_DISPARITY,
-                alpha=0,
-            )
-            self.maps = [
-                cv2.initUndistortRectifyMap(k, d, r, p, size, cv2.CV_32FC1)
-                for (k, d), r, p in zip(cameras, (r1, r2), (p1, p2))
-            ]
+            try:
+                r1, r2, p1, p2, *_ = cv2.stereoRectify(
+                    k1,
+                    d1,
+                    k2,
+                    d2,
+                    size,
+                    rotation,
+                    translation,
+                    flags=cv2.CALIB_ZERO_DISPARITY,
+                    alpha=0,
+                )
+                self.maps = [
+                    cv2.initUndistortRectifyMap(k, d, r, p, size, cv2.CV_32FC1)
+                    for (k, d), r, p in zip(cameras, (r1, r2), (p1, p2))
+                ]
+            except cv2.error as exc:
+                raise ValueError(
+                    f"Cannot rectify stereo calibration in {path}: {exc}"
+                ) from exc
         if (
             not np.isfinite(p1).all()
+            or not np.isfinite(p2).all()
             or p1[0, 0] <= 0
             or p2[0, 3] >= 0
             or not np.isclose(p2[1, 3], 0)
         ):
             raise ValueError(
-                "RAFT-Stereo requires horizontal stereo with the right camera to the right of the left camera"
+                f"Invalid calibration in {path}: RAFT-Stereo requires horizontal "
+                "stereo with the right camera to the right of the left camera"
             )
         self.projection = p1
         self.left_rotation = r1 @ r_rect
@@ -314,13 +323,15 @@ def prepare_stereo(
 
     if step < 1 or len(camera_pose) != 6 or not np.isfinite(camera_pose).all():
         raise ValueError("Use a positive step and six finite camera pose values")
+    source = source.expanduser()
+    output = output.expanduser()
+    if output.resolve().is_relative_to(source.resolve()):
+        raise ValueError("Output must be outside the input directory")
     with closing(
         stereo_frames(source, fps=fps, timestamps_from_names=timestamps_from_names)
     ) as frames:
         first = next(frames)
         cal = StereoCalibration(calibration, (first[1].shape[1], first[1].shape[0]))
-        if output.resolve().is_relative_to(source.resolve()):
-            raise ValueError("Output must be outside the input directory")
         output.mkdir(parents=True, exist_ok=False)
         # RTAB-Map adds optical rotation; compensate the left-eye rectification.
         optical = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]])

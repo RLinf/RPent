@@ -107,3 +107,120 @@ def test_mapping_entry_reports_a_missing_component(
 
     assert mapping_cli.main() == 1
     assert f"component {target!r} requires" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("command", "dependency", "component", "options"),
+    [
+        (
+            "prepare-stereo",
+            "scipy",
+            "tool-mapping",
+            ["--calibration", "stereo.yaml", "--camera-pose", *["0"] * 6],
+        ),
+        ("raft-to-rgbd", "cv2", "tool-mapping", ["--flow-dir", "flow"]),
+        ("refine-depth", "cv2", "tool-mapping_lingbot", []),
+    ],
+)
+def test_mapping_dependency_hint_uses_environment_fingerprint(
+    tmp_path, monkeypatch, caplog, command, dependency, component, options
+):
+    import logging
+
+    from rpent.install.installer import write_fingerprint
+
+    (tmp_path / "pyvenv.cfg").touch()
+    write_fingerprint(tmp_path, {"targets": [component], "components": {component: {}}})
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path))
+    monkeypatch.setattr(logging.getLogger("rpent"), "propagate", True)
+    if dependency == "scipy":
+        monkeypatch.setitem(sys.modules, "cv2", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, dependency, None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent-mapping",
+            command,
+            "--input",
+            "source",
+            "--output",
+            "result",
+            *options,
+        ],
+    )
+    assert mapping_cli.main() == 1
+    assert f"requires '{dependency}'" in caplog.text
+    assert f"rpent-install install {component} --venv {tmp_path}" in caplog.text
+
+
+def test_mapping_template_needs_no_vision_dependencies(tmp_path, monkeypatch):
+    for name in ("cv2", "scipy", "torch", "mdm"):
+        monkeypatch.setitem(sys.modules, name, None)
+    output = tmp_path / "map.ini"
+    args = [
+        "rpent-mapping",
+        "init-template",
+        "--kind",
+        "rtabmap",
+        "--output",
+        str(output),
+    ]
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            *args,
+            "--camera-pose",
+            "0",
+            "0",
+            "0.5",
+            "0",
+            "90",
+            "0",
+        ],
+    )
+    assert mapping_cli.main() == 0
+    assert "localTransform=0.0 0.0 0.5 0.0 1.5707963267948966 0.0" in output.read_text()
+
+
+@pytest.mark.parametrize(
+    "pose", ["1 2 3 4 5", "0 0 0 0 inf 0", "0 0 0 0 0 0\nkey=extra"]
+)
+def test_template_rejects_malformed_prepared_pose(tmp_path, pose):
+    import json
+
+    from components.tools.mapping.cli import init_template
+
+    (tmp_path / "stereo.json").write_text(json.dumps({"local_transform": pose}))
+    output = tmp_path / "map.ini"
+    with pytest.raises(ValueError, match="local_transform.*stereo.json"):
+        init_template(kind="rtabmap", output=output, prepared=tmp_path)
+    assert not output.exists()
+
+
+def test_mapping_ini_preserves_special_characters_in_paths(tmp_path):
+    import json
+    import re
+
+    from components.tools.mapping.cli import init_template
+
+    rgbd = tmp_path / 'left, "cam";raw\\frame'
+    output = tmp_path / "相机📷" / "map.ini"
+    init_template(kind="rtabmap", output=output, rgbd=rgbd)
+    settings = dict(
+        line.split("=", 1)
+        for line in output.read_text().splitlines()
+        if line and line[0] not in "#["
+    )
+    for key, child in (
+        ("calibrationName", "camera.yaml"),
+        (r"RGBDImages\path_rgb", "rgb"),
+        (r"RGBDImages\path_depth", "depth"),
+    ):
+        assert json.loads(settings[key]) == str(rgbd.resolve() / child)
+    work_dir = settings[r"Rtabmap\WorkingDirectory"]
+    units = re.findall(r"\\x([0-9a-f]{4})", work_dir)
+    assert bytes.fromhex("".join(units)).decode("utf-16-be") == str(
+        output.parent.resolve()
+    )
