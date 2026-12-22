@@ -130,14 +130,13 @@ def _make_client() -> tuple[RoboColiseumEnvClient, _InProcessRpc]:
 
 
 def _make_toolkit(
-    tmp_path: Path, *, pointing_mode: Any = "molmo", **extra_runtime: Any
+    tmp_path: Path, **extra_runtime: Any
 ) -> tuple[LentoRoboColiseumToolkit, RoboColiseumEnvClient, _InProcessRpc]:
     init_output_dir(tmp_path / "out")
     env, rpc = _make_client()
     tk = LentoRoboColiseumToolkit(
         runtime_kwargs={"env": env, "molmo_client": _FakeMolmo(), **extra_runtime},
         dashboard_events=NullDashboardEventSink(),
-        pointing_mode=pointing_mode,
         state_output_dir=tmp_path / "state",
     )
     return tk, env, rpc
@@ -695,18 +694,11 @@ def test_parallel_raw_result_is_json_serializable(tmp_path: Path) -> None:
         assert done.data["result"]["children"][0]["status"] == "completed"
 
 
-def test_ci_none_and_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_spawn_env_server_command_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from robots.robocoliseum.robot_spec import spawn_env_server
 
-    tk = _make_toolkit(tmp_path / "n", pointing_mode="none", molmo_client=None)[0]
-    with closing(tk):
-        assert "ground" not in {t.name for t in tk.list_tools()}
-        aim = {"primitive": "move_pose", "arm": "left", "target": {"query": "x"}}
-        pair = {"actions": [aim, _parallel_grippers(1, 1)["actions"][1]]}
-        one = tk.execute_tool("move_pose", {"target": {"query": "x"}}).data["result"]
-        two = tk.execute_tool("parallel", pair).data["result"]
-        assert one["status"] == "argument_error" and "disabled" in two["error"]
-        assert not tk.is_state_unknown
     py = tmp_path / "bin/python"
     j = tmp_path / "lib/python3.12/site-packages/isaacsim/exts/isaacsim.ros2.core/jazzy"
     for d in (py.parent, j / "lib", j / "rclpy"):

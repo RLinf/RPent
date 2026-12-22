@@ -100,7 +100,6 @@ def get_toolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
         default_arm=config.task_desc.get("default_arm", DEFAULT_ARM),
-        pointing_mode=config.task_desc.get("pointing_mode", "molmo"),
         state_output_dir=state_output_dir or config.output_dir,
     )
 
@@ -128,7 +127,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add("--sim-gpu", type=int, default=None, help="Physical GPU index for Kit/PhysX.")
     add("--env-cuda-device", default=None)
     add("--code-api", choices=["lento"], default="lento")
-    add("--pointing-mode", default="molmo", help="Only molmo is supported.")
+    add("--pointing-mode", choices=["molmo"], default="molmo")
     add("--map", action=argparse.BooleanOptionalAction, default=True)
     add_cuda_device_arg(parser, device_type=str)
 
@@ -210,7 +209,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     shared = {
         "default_arm": str(getattr(args, "arm", DEFAULT_ARM)),
         "code_api": "lento",
-        "pointing_mode": str(getattr(args, "pointing_mode", "molmo")),
+        "pointing_mode": "molmo",
         "semantic_map_enabled": bool(getattr(args, "map", True)),
     }
     tag = (
@@ -251,11 +250,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
 def _component_specs(args: argparse.Namespace) -> tuple[dict[str, Any], ...]:
     return (
         {"name": "env", "label": "ENV", "scope": "unique"},
-        *(
-            ({"name": "molmo", "label": "Molmo", "scope": "shared"},)
-            if getattr(args, "pointing_mode", "molmo") == "molmo"
-            else ()
-        ),
+        {"name": "molmo", "label": "Molmo", "scope": "shared"},
         *(
             ({"name": "semantic_map", "label": "Map", "scope": "shared"},)
             if getattr(args, "map", True)

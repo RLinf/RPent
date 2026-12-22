@@ -4,9 +4,7 @@ base_args = [
   "--robocoliseum-instance", "0",
   "--robocoliseum-episode", "0",
   "--seed", "1",
-  "--pointing-mode", "none",
-  # Never contacted with --pointing-mode none; the CLI requires a grounder to be set.
-  "--grounder-url", "http://127.0.0.1:9",
+  "--grounder-url", "{sidecar_endpoint}",
   "--no-map",
   "--robocoliseum-asset-root", "assets/robocoliseum/assets",
   "--sim-gpu", "{gpu}",
@@ -25,13 +23,18 @@ name = "lento-tools"
 action_tool = "move_delta"
 action_count_field = "execution.steps_used"
 # The CLI only accepts the graded planner; the tool walk needs --planner api.
-validate_as = { planner = "stateless", policy_mode = "code", pointing_mode = "molmo" }
+validate_as = { planner = "stateless", policy_mode = "code" }
 # Observation refs are per-capture UUID tokens, so no static argument is valid.
 skip_tools = ["data_read"]
 
 [cases.tool_args]
+ground = { query = "the red block" }
 set_gripper = { gripper = -1.0, steps = 2 }
 move_pose = { quaternion_xyzw = [0.1997, 0.7856, 0.5695, 0.1365], max_steps = 5 }
 move_delta = { dxyz = [0.0, 0.0, 0.01], max_steps = 5 }
 move_torso = { delta_yaw_rad = 0.02, max_steps = 5 }
 parallel = { actions = [{ primitive = "set_gripper", arm = "left", gripper = -1.0, steps = 2 }, { primitive = "set_gripper", arm = "right", gripper = -1.0, steps = 2 }] }
+
+[cases.sidecar]
+cmd = ["{python}", "-m", "uvicorn", "tests.e2e_tests.fake_grounder:app", "--port", "{port}"]
+ready_check = "tcp"
