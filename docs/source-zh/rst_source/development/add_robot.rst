@@ -409,7 +409,7 @@ toolkit 模块通常包含四部分：
 
       控制完整位姿时，用 ``read_pose`` 代替 ``read_position`` 和 ``read_yaw_error``。``read_pose()`` 从同一次观测中读取位置和姿态，返回 ``(xyz, rotation)``，其中 ``rotation`` 是 3×3 旋转矩阵。用 ``rotation`` 指定目标旋转矩阵。将 ``xyz`` 或 ``rotation`` 设为 ``None`` 可保持对应的初始值。此时 ``step_towards`` 接收位置误差和姿态误差，后者用旋转向量表示，单位为弧度。
 
-      可通过 ``checks=ServoChecks(...)`` 配置停稳和停滞判定。
+      判断末端是否停稳时，可单独或同时设置 ``settle_pos_speed`` 和 ``settle_rot_speed``。设置 ``stall_steps`` 可启用停滞检测。
 
       以下示例将 ``ServoResult`` 中的字段写入 ``ToolResult.data``，假设原语类已定义这三个回调方法。完整实现见 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
 

@@ -576,7 +576,8 @@ calculations in NumPy.
       initial value. ``step_towards`` receives the position error and the
       orientation error as a rotation vector in radians.
 
-      Use ``checks=ServoChecks(...)`` to configure settling and stall detection.
+      To check for settling, set ``settle_pos_speed``, ``settle_rot_speed``
+      or both. Set ``stall_steps`` to enable stall detection.
 
       This example maps the ``ServoResult`` fields to ``ToolResult.data`` and
       assumes your primitives class defines the three callback methods.

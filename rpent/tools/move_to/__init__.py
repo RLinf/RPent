@@ -14,11 +14,6 @@
 
 """Shared algorithms for robot-owned move_to tools."""
 
-from rpent.tools.move_to.controller import (
-    ServoChecks,
-    ServoResult,
-    planned_move_to,
-    servo_move_to,
-)
+from rpent.tools.move_to.controller import ServoResult, planned_move_to, servo_move_to
 
-__all__ = ["ServoChecks", "ServoResult", "planned_move_to", "servo_move_to"]
+__all__ = ["ServoResult", "planned_move_to", "servo_move_to"]
