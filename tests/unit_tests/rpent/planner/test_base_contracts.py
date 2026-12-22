@@ -23,7 +23,11 @@ import pytest
 from pydantic_ai import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 
-from rpent.planner.base import PlannerCancellation, build_api_model, run_planner_loop
+from rpent.planner.base import (
+    PlannerCancellation,
+    build_api_model,
+    run_planner_loop,
+)
 
 
 @pytest.mark.parametrize("source", ["argument", "environment", "override"])
@@ -141,3 +145,230 @@ def test_planner_cancellation_from_another_thread_finishes_solve():
         with pytest.raises(asyncio.CancelledError):
             result.result(timeout=3)
     assert finished.is_set()
+
+
+def test_planner_cancellation_isolates_callback_errors() -> None:
+    cancellation = PlannerCancellation()
+    called: list[str] = []
+
+    def _first() -> None:
+        called.append("first")
+
+    def _boom() -> None:
+        called.append("boom")
+        raise RuntimeError("callback failure")
+
+    def _third() -> None:
+        called.append("third")
+
+    with cancellation.bind(_first), cancellation.bind(_boom), cancellation.bind(_third):
+        cancellation.cancel()
+
+    assert called == ["first", "boom", "third"]
+    assert cancellation.requested is True
+
+    # Binding a failing callback after cancel isolates the error too.
+    with cancellation.bind(_boom):
+        pass
+    assert called == ["first", "boom", "third", "boom"]
+
+    # Bound callbacks run before the asyncio task is cancelled.
+    order_cancellation = PlannerCancellation()
+    flag_set = Event()
+    entered = Event()
+    saw_flag_on_cancel = False
+
+    async def _ordered_solve():
+        nonlocal saw_flag_on_cancel
+        with order_cancellation.bind(flag_set.set):
+            entered.set()
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                saw_flag_on_cancel = flag_set.is_set()
+                raise
+
+    with ThreadPoolExecutor(1) as pool:
+        fut = pool.submit(run_planner_loop, _ordered_solve(), order_cancellation)
+        assert entered.wait(timeout=3)
+        order_cancellation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            fut.result(timeout=3)
+    assert saw_flag_on_cancel is True
+
+
+def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
+    tmp_path, monkeypatch
+) -> None:
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_planner
+    from rpent.planner.codex import CodexPlanner
+    from rpent.planner.stateless.retry import DEFAULT_TURN_TIMEOUT_S
+
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
+    monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("CODEX_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
+
+    api_default = build_planner(
+        "api",
+        output_dir=tmp_path,
+        recipe_tag="tag",
+        robot_name="demo",
+        model="openai:gpt-5.4",
+        dashboard_events=NullDashboardEventSink(),
+        context_strategy="reconstructed_history",
+    )
+    assert api_default.turn_timeout_s == DEFAULT_TURN_TIMEOUT_S
+    assert api_default.planner_timeout_s == 1200.0
+    assert api_default.turn_timeout_s < api_default.planner_timeout_s
+
+    monkeypatch.setenv("RPENT_TURN_TIMEOUT_S", "420")
+    monkeypatch.setenv("CELL_TIMEOUT_S", "900")
+    api_env = build_planner(
+        "api",
+        output_dir=tmp_path,
+        recipe_tag="tag",
+        robot_name="demo",
+        model="openai:gpt-5.4",
+        dashboard_events=NullDashboardEventSink(),
+        context_strategy="reconstructed_history",
+    )
+    assert api_env.turn_timeout_s == 420.0
+    assert api_env.planner_timeout_s == 900.0
+    monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
+
+    # CodexPlanner defaults reasoning_effort to 'none'; reconstructed_history codex defaults to 'high'.
+    codex_stateful = CodexPlanner(
+        output_dir=str(tmp_path),
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert codex_stateful._turn_options["effort"].name == "none"
+
+    built_codex = build_planner(
+        "codex",
+        output_dir=tmp_path,
+        recipe_tag="tag",
+        robot_name="demo",
+        dashboard_events=NullDashboardEventSink(),
+        context_strategy="reconstructed_history",
+        reasoning_effort=None,
+    )
+    assert built_codex.backend.reasoning_effort == "high"
+    assert built_codex.turn_timeout_s < built_codex.planner_timeout_s
+
+
+def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
+    tmp_path, monkeypatch
+) -> None:
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_planner
+    from rpent.planner.stateless.retry import DEFAULT_TURN_TIMEOUT_S
+
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
+    monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
+
+    # reconstructed_history API defaults reasoning_effort to 'high' when omitted; default uses 'none'.
+    api_stateless = build_planner(
+        "api",
+        output_dir=tmp_path,
+        recipe_tag="tag",
+        robot_name="demo",
+        model="openai:gpt-5.4",
+        dashboard_events=NullDashboardEventSink(),
+        context_strategy="reconstructed_history",
+        reasoning_effort=None,
+    )
+    assert api_stateless.backend.reasoning_effort == "high"
+
+    api_stateful = build_planner(
+        "api",
+        output_dir=tmp_path,
+        recipe_tag="tag",
+        robot_name="demo",
+        model="openai:gpt-5.4",
+        dashboard_events=NullDashboardEventSink(),
+        context_strategy="default",
+        reasoning_effort=None,
+    )
+    assert api_stateful.reasoning_effort == "none"
+
+    # Empty RPENT_TURN_TIMEOUT_S falls back to DEFAULT_TURN_TIMEOUT_S.
+    monkeypatch.setenv("RPENT_TURN_TIMEOUT_S", "")
+    api_empty = build_planner(
+        "api",
+        output_dir=tmp_path,
+        recipe_tag="tag",
+        robot_name="demo",
+        model="openai:gpt-5.4",
+        dashboard_events=NullDashboardEventSink(),
+        context_strategy="reconstructed_history",
+    )
+    assert api_empty.turn_timeout_s == DEFAULT_TURN_TIMEOUT_S
+
+    # Invalid RPENT_TURN_TIMEOUT_S values fail fast with ValueError.
+    for bad_env in ("not-a-number", "0", "-10", "nan", "inf", "-inf"):
+        monkeypatch.setenv("RPENT_TURN_TIMEOUT_S", bad_env)
+        with pytest.raises(
+            ValueError,
+            match="RPENT_TURN_TIMEOUT_S must be a finite positive number",
+        ):
+            build_planner(
+                "api",
+                output_dir=tmp_path,
+                recipe_tag="tag",
+                robot_name="demo",
+                model="openai:gpt-5.4",
+                dashboard_events=NullDashboardEventSink(),
+                context_strategy="reconstructed_history",
+            )
+
+
+def test_planner_cancellation_run_pre_cancelled_leaves_no_stray_task_cancel() -> None:
+    """Pre-cancelled PlannerCancellation._run raises synchronously without scheduling a stray task.cancel()."""
+    import asyncio
+
+    from rpent.planner.base import PlannerCancellation
+
+    cancellation = PlannerCancellation()
+    cancellation.cancel()
+
+    async def _exercise() -> None:
+        async def _dummy_solve() -> None:
+            return None  # pragma: no cover
+
+        coro = _dummy_solve()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await cancellation._run(coro)
+        finally:
+            coro.close()
+
+        # If a stray loop.call_soon_threadsafe(task.cancel) had been enqueued,
+        # the next await on this task would raise CancelledError.
+        await asyncio.sleep(0)
+
+    asyncio.run(_exercise())
+
+
+def test_planner_cancellation_closed_loop_does_not_raise() -> None:
+    import asyncio
+
+    from rpent.planner.base import PlannerCancellation
+
+    cancellation = PlannerCancellation()
+    loop = asyncio.new_event_loop()
+
+    async def _park_and_stop() -> None:
+        loop.call_soon(loop.stop)
+        await asyncio.Future()
+
+    task = loop.create_task(cancellation._run(_park_and_stop()))
+    loop.run_forever()
+    loop.close()
+
+    cancellation.cancel()
+    assert cancellation.requested is True
+    task._log_destroy_pending = False

@@ -30,13 +30,13 @@ import rpent.planner.codex as codex_module
 import rpent.planner.utils.agent_session as interactive_module
 from rpent.dashboard.events import TranscriptEvent, UsageEvent
 from rpent.dashboard.state import DashboardState
-from rpent.planner.base import exploration_handoff
-from rpent.planner.codex import (
+from rpent.planner._codex_shared import (
     PROVIDER_ENV_KEY,
     PROVIDER_ID,
-    CodexPlanner,
     _codex_mcp_config_overrides,
 )
+from rpent.planner.base import exploration_handoff
+from rpent.planner.codex import CodexPlanner
 from rpent.planner.utils.http_mcp_server import HttpMcpServer
 from rpent.session import EnvState, MissingInfo, Payload, codex_capture
 from rpent.tools import Toolkit, ToolResult
@@ -1006,7 +1006,6 @@ def test_dashboard_replacement_drains_the_codex_turn(
 def test_no_active_rpc_without_a_terminal_fails_task_replacement(
     tmp_path, monkeypatch, active_codex_dashboard
 ):
-
     async def stream(self):
         active_codex_dashboard.request_task({})
         await asyncio.Event().wait()

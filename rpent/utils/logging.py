@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from rpent.utils.config import get_repo_root
@@ -28,6 +31,9 @@ _PKG_LOGGER_NAME = "rpent"
 
 _log_initialized = False
 _output_dir: Path | None = None
+_output_dir_override: ContextVar[Path | None] = ContextVar(
+    "_output_dir_override", default=None
+)
 
 
 class _ColourFormatter(logging.Formatter):
@@ -145,8 +151,22 @@ def init_output_dir(log_dir: str | Path | None = None, verbose: bool = False) ->
     return _output_dir
 
 
+@contextmanager
+def scoped_output_dir(output_dir: str | Path) -> Iterator[Path]:
+    """Temporarily override :func:`get_output_dir` for the current thread/task."""
+    path = Path(output_dir)
+    token = _output_dir_override.set(path)
+    try:
+        yield path
+    finally:
+        _output_dir_override.reset(token)
+
+
 def get_output_dir() -> Path:
-    """Return the output directory set by the last ``init_output_dir`` call."""
+    """Return the active scoped output directory or the last ``init_output_dir``."""
+    override = _output_dir_override.get()
+    if override is not None:
+        return override
     assert _output_dir is not None, (
         "init_output_dir must be called before get_output_dir"
     )

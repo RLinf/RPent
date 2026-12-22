@@ -361,6 +361,8 @@ def test_public_robot_specific_help_exits_cleanly_and_includes_extension_options
 def test_shared_cli_defaults_reach_robot_config_parser(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from rpent.cli.policy import resolve_policy_options
+
     robot_name, args = _capture_validated_args(
         monkeypatch,
         ["--robot", "libero"],
@@ -371,15 +373,21 @@ def test_shared_cli_defaults_reach_robot_config_parser(
     assert args.planner == "api"
 
     assert args.model is None
-    assert args.max_turns == 100
+    assert args.max_turns is None
     assert args.max_tokens == 8192
-    assert args.reasoning_effort == "high"
+    assert args.reasoning_effort is None
     assert args.dashboard is False
     assert args.dashboard_host == "127.0.0.1"
     assert args.dashboard_port == 0
     assert args.dashboard_language == "en"
     assert args.memory_profile == "hf"
     assert args.record_trajectory is False
+
+    resolved = resolve_policy_options(
+        args, SimpleNamespace(name="libero", supports_no_am=True)
+    )
+    assert resolved.max_turns == 100
+    assert resolved.reasoning_effort == "high"
 
 
 @pytest.mark.parametrize(
@@ -414,13 +422,19 @@ def test_cli_reasoning_effort_defaults_and_explicit_overrides(
     default_effort: str,
     explicit_effort: str | None,
 ) -> None:
+    from rpent.cli.policy import resolve_policy_options
+
     argv = ["--robot", "libero", "--planner", planner]
     if explicit_effort is not None:
         argv.extend(["--reasoning-effort", explicit_effort])
     _, args = _capture_validated_args(monkeypatch, argv)
 
+    assert args.reasoning_effort == explicit_effort
+    resolved = resolve_policy_options(
+        args, SimpleNamespace(name="libero", supports_no_am=True)
+    )
     expected = default_effort if explicit_effort is None else explicit_effort
-    assert args.reasoning_effort == expected
+    assert resolved.reasoning_effort == expected
 
 
 def test_deprecated_env_alias_routes_to_the_same_robot(
@@ -585,10 +599,10 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
     capsys: pytest.CaptureFixture[str],
     planner: str,
 ) -> None:
-    """build_planner forwards base_url to the api model alone.
+    """build_planner forwards base_url to the api planner alone.
 
-    Accepting the flag for these backends would drop it without a word, which is
-    how a run ends up talking to an endpoint the user thought they had
+    Accepting the flag for these other backends would drop it without a word,
+    which is how a run ends up talking to an endpoint the user thought they had
     overridden.
     """
     cli = _cli_module()
@@ -622,7 +636,7 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
         (["--planner", "api", "--context-window", "0"], "must be positive"),
         (
             ["--planner", "codex", "--context-window", "32768"],
-            "applies to the 'api' planner only",
+            "is only supported for the 'api' planner or for 'codex' with --context-strategy reconstructed_history",
         ),
     ],
 )
@@ -765,7 +779,11 @@ def test_human_operator_main_routes_dashboard_without_tty(
     if error is None:
 
         def run_dashboard_session(args, *a, **kw):
-            assert args.reasoning_effort == expected_effort
+            from rpent.cli.policy import resolve_policy_options
+
+            assert (
+                resolve_policy_options(args, spec).reasoning_effort == expected_effort
+            )
             return 73
 
         monkeypatch.setattr(web, "run_dashboard_session", run_dashboard_session)
@@ -880,6 +898,10 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
             return str(tmp_path / f"{recipe_tag}_recipe.jsonl")
 
     class ScriptedPlanner:
+        def effective_system_prompt(self, base_prompt: str, toolkit: Any = None) -> str:
+            del toolkit
+            return base_prompt
+
         def solve(
             self,
             *,
@@ -1030,7 +1052,7 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
 
     assert cli.main() == 0
     assert calls["build_planner"][1]["interactive"] is interactive
-    assert calls["build_planner"][1]["codex_sandbox"] == "read-only"
+    assert calls["build_planner"][1]["codex_sandbox"] is None
     saved_tasks = {
         data["task_id"]: data
         for path in tmp_path.glob("**/trajectories/*/task.json")
@@ -1178,6 +1200,10 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
             self.closed = True
 
     class FakePlanner:
+        def effective_system_prompt(self, base_prompt: str, toolkit: Any = None) -> str:
+            del toolkit
+            return base_prompt
+
         def solve(self, **kwargs: Any) -> PlannerResult:
             task = robot_toolkit.state.get_task()
             if capture_enabled:
@@ -1684,3 +1710,249 @@ def test_cli_rejects_a_missing_mcp_config(
         cli.main()
 
     assert "MCP config not found" in capsys.readouterr().err
+
+
+def test_main_applies_reconstructed_history_early_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rpent.cli import policy as cli_policy
+
+    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
+    _name, args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "codex",
+            "--policy-mode",
+            "code",
+            "--context-strategy",
+            "reconstructed_history",
+        ],
+    )
+    assert args.max_turns is None
+    assert args.code_timeout_s is None
+    assert args.code_max_calls is None
+    assert args.reasoning_effort is None
+    assert args.codex_sandbox is None
+
+    resolved = cli_policy.resolve_policy_options(
+        args,
+        SimpleNamespace(
+            name="libero",
+            supports_no_am=True,
+            supports_human_interactive_exploration=False,
+        ),
+    )
+    assert resolved.max_turns == 120
+    assert resolved.code_timeout_s == 600.0
+    assert resolved.code_max_calls == 32
+    assert resolved.reasoning_effort == "high"
+    assert resolved.codex_sandbox == "read-only"
+
+
+def test_main_forwards_resolved_policy_to_build_planner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from rpent.cli import policy as cli_policy
+    from rpent.robots.prompt_bundle import PromptBundle
+
+    cli = _cli_module()
+    captured_build: dict[str, Any] = {}
+
+    def _add_cli_args(parser, use_dashboard: bool) -> None:
+        del use_dashboard
+
+    def _parse_config(args) -> RunConfig:
+        return RunConfig(
+            recipe_tag="demo",
+            output_dir=tmp_path / "out",
+            prompt_vars={},
+            task_desc={},
+            use_memory=False,
+        )
+
+    def _build_planner(planner_type: str, **kwargs: Any) -> Any:
+        captured_build["planner_type"] = planner_type
+        captured_build.update(kwargs)
+        raise ConfigCaptured
+
+    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
+    monkeypatch.setattr(
+        cli,
+        "get_robot_spec",
+        lambda name: SimpleNamespace(
+            name=name,
+            add_cli_args=_add_cli_args,
+            parse_config=_parse_config,
+            supports_exploration=False,
+            supports_human_interactive_exploration=False,
+            supports_no_am=True,
+            is_real_robot=False,
+            validate_args=None,
+            resolve_dashboard=None,
+            prompts=PromptBundle(
+                system=lambda _: "sys",
+                user=lambda _: "user",
+                code_system=lambda _: "code_sys",
+            ),
+            prepare_prompt_vars=None,
+            prepare_memory=None,
+            init_runtime=lambda *a, **kw: ([], {}),
+            finalize_run=None,
+        ),
+    )
+    monkeypatch.setattr(cli, "init_output_dir", lambda path, **kw: path)
+    monkeypatch.setattr(cli, "build_planner", _build_planner)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--planner",
+            "api",
+            "--model",
+            "openai:gpt-5.4",
+            "--policy-mode",
+            "code",
+            "--context-strategy",
+            "reconstructed_history",
+        ],
+    )
+
+    with pytest.raises(ConfigCaptured):
+        cli.main()
+
+    assert captured_build["planner_type"] == "api"
+    assert captured_build["context_strategy"] == "reconstructed_history"
+    assert captured_build["codex_sandbox"] is None
+
+
+def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from contextlib import contextmanager
+
+    from rpent.cli import policy as cli_policy
+    from rpent.planner.base import Planner, PlannerResult
+    from rpent.planner.context import ReconstructedHistoryStrategy
+    from rpent.planner.context.reconstructed_history import (
+        RECONSTRUCTED_HISTORY_FORMAT_PROMPT,
+    )
+    from rpent.robots.prompt_bundle import PromptBundle
+
+    cli = _cli_module()
+    captured_task: dict[str, Any] = {}
+
+    def _add_cli_args(parser, use_dashboard: bool) -> None:
+        del use_dashboard
+
+    def _parse_config(args) -> RunConfig:
+        del args
+        return RunConfig(
+            recipe_tag="demo",
+            output_dir=tmp_path / "out",
+            prompt_vars={},
+            task_desc={},
+            use_memory=False,
+        )
+
+    @contextmanager
+    def _planner_policy(
+        toolkit, args, state_dir, prompt_vars, *, policy=None, **kwargs
+    ):
+        del toolkit, args, state_dir, policy, kwargs
+        fake_tools = SimpleNamespace(list_tools=lambda: ())
+        yield fake_tools, {**prompt_vars, "code_policy_api": ""}
+
+    def _start_planner_task(state, **kwargs: Any) -> Any:
+        del state
+        captured_task.update(kwargs)
+        return None
+
+    def _init_output_dir(path: Path, **kw: Any) -> Path:
+        del kw
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
+    monkeypatch.setattr(
+        cli,
+        "get_robot_spec",
+        lambda name: SimpleNamespace(
+            name=name,
+            add_cli_args=_add_cli_args,
+            parse_config=_parse_config,
+            supports_exploration=False,
+            supports_human_interactive_exploration=False,
+            supports_no_am=True,
+            is_real_robot=False,
+            validate_args=None,
+            resolve_dashboard=None,
+            prompts=PromptBundle(
+                system=lambda _: "sys",
+                user=lambda _: "user",
+                code_system=lambda _: "code_sys",
+            ),
+            prepare_prompt_vars=None,
+            prepare_memory=None,
+            init_runtime=lambda *a, **kw: ([], {}),
+            finalize_run=None,
+        ),
+    )
+
+    class _FakePlanner(Planner):
+        def effective_system_prompt(self, system_prompt: str) -> str:
+            return ReconstructedHistoryStrategy().adapt_system_prompt(system_prompt)
+
+        def solve(self, **skw: Any) -> PlannerResult:
+            del skw
+            return PlannerResult(stats={}, error=None, finish_result={"summary": "ok"})
+
+    monkeypatch.setattr(cli, "init_output_dir", _init_output_dir)
+    monkeypatch.setattr(cli, "build_planner", lambda *a, **kw: _FakePlanner())
+    monkeypatch.setattr(
+        cli,
+        "get_toolkit",
+        lambda *a, **kw: SimpleNamespace(
+            memory=None, state=object(), list_tools=lambda: (), close=lambda: None
+        ),
+    )
+    monkeypatch.setattr(cli, "planner_policy", _planner_policy)
+    monkeypatch.setattr(
+        "rpent.session.planner_capture.start_planner_task", _start_planner_task
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--planner",
+            "codex",
+            "--policy-mode",
+            "code",
+            "--context-strategy",
+            "reconstructed_history",
+            "--codex-sandbox",
+            "read-only",
+            "--record-trajectory",
+        ],
+    )
+
+    assert cli.main() == 0
+
+    assert RECONSTRUCTED_HISTORY_FORMAT_PROMPT in captured_task["system_prompt"]
+    assert (
+        captured_task["config"]["arguments"]["context_strategy"]
+        == "reconstructed_history"
+    )
+    assert captured_task["config"]["arguments"]["codex_sandbox"] == "read-only"

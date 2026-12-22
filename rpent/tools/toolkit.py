@@ -325,12 +325,21 @@ class Toolkit:
             raise RuntimeError("toolkit has no environment state")
         return self._state
 
+    @property
+    def optional_state(self) -> "EnvState | None":
+        """Return the run's artifact and step store, or None when absent."""
+        return self._state
+
     def list_tools(self) -> tuple[Tool, ...]:
         """Return the native declarations with run-specific descriptions resolved."""
         return tuple(
             replace(tool, description=substitute(tool.description))
             for tool in self._tools.values()
         )
+
+    def get_tool(self, name: str) -> Tool | None:
+        """Return the registered declaration for ``name``, if any."""
+        return self._tools.get(name)
 
     def set_tool_budget(self, limit: int | None) -> None:
         """Start a task's budget, or clear its limit with None after cleanup."""
@@ -367,9 +376,13 @@ class Toolkit:
             )
 
     @contextmanager
-    def tool_operation(self, *, readonly: bool) -> Iterator[None]:
+    def tool_operation(
+        self, *, readonly: bool, count_tool_call: bool = True
+    ) -> Iterator[None]:
         """Schedule an adapter-owned tool under the same budget and cancellation."""
-        operation = self._scheduler.acquire(readonly=readonly)
+        operation = self._scheduler.acquire(
+            readonly=readonly, count_tool_call=count_tool_call
+        )
         token = _current_operation.set(operation)
         try:
             yield
@@ -518,13 +531,25 @@ class Toolkit:
                     execution_uncertain=native.execution_uncertain,
                 )
             if capture is not None:
+                interrupted = native.data.get("interrupted") is True
+                timed_out = native.data.get("timed_out") is True
+                exc_obj = native.data.get("exception")
+                exc_type = exc_obj.get("type") if isinstance(exc_obj, dict) else None
+                detail = native.data.get("error") or (
+                    exc_obj.get("message", "") if isinstance(exc_obj, dict) else ""
+                )
+                was_cancelled = native.data.get("code") == "tool_cancelled" or (
+                    interrupted
+                    and not timed_out
+                    and exc_type in (None, "InterruptedError")
+                )
                 capture.finish(
                     "cancelled"
-                    if native.data.get("code") == "tool_cancelled"
+                    if was_cancelled
                     else "failed"
-                    if native.is_error
+                    if native.is_error or timed_out or interrupted
                     else "completed",
-                    str(native.data.get("error", "")),
+                    str(detail),
                 )
             return native
         finally:

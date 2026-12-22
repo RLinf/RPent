@@ -87,9 +87,10 @@ html_static_path = ["../_static", "_static"]
 html_css_files = ["css/custom.css"]
 html_js_files = [
     "js/version-switcher.js",
-    "js/lang-switcher.js",
-    "js/sidebar-nav.js",
-    "js/theme-toggle.js",
+    ("js/sidebar-nav.js", {"defer": "defer"}),
+    ("js/lang-switcher.js", {"defer": "defer"}),
+    ("js/theme-toggle.js", {"defer": "defer"}),
+    ("js/github-stars.js", {"defer": "defer"}),
 ]
 html_sidebars = {
     "**": [
@@ -133,3 +134,8 @@ def show_simulator_subsections(app, pagename, templatename, context, doctree):
 
 def setup(app):
     app.connect("html-page-context", show_simulator_subsections, priority=400)
+    return {
+        "version": "0.2",
+        "parallel_read_safe": True,
+        "parallel_write_safe": True,
+    }

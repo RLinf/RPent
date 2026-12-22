@@ -1,3 +1,7 @@
+// Point the sidebar language switcher at the same page in the other language.
+// Read the Docs serves translations under /en/<version>/... and /zh-cn/<version>/...
+// with identical relative paths (EN/ZH parity), so swapping the language segment
+// keeps the reader on the same page. Off Read the Docs, the template's root links stay.
 (function () {
   "use strict";
 
@@ -13,6 +17,8 @@
     if (english) english.setAttribute("href", "/en/" + version + "/" + page);
     if (chinese) chinese.setAttribute("href", "/zh-cn/" + version + "/" + page);
   }
+
+  window.rpentUpdateLanguageSwitcher = init;
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);

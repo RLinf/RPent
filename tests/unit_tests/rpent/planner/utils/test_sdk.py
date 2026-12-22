@@ -17,7 +17,13 @@ from types import SimpleNamespace
 
 from pydantic import BaseModel, Field, RootModel
 
-from rpent.planner.utils.sdk import get_field, int_field, json_object, jsonable
+from rpent.planner.utils.sdk import (
+    get_field,
+    int_field,
+    json_object,
+    jsonable,
+    status_field,
+)
 
 
 def test_field_access_preserves_defaults_and_nullable_counters():
@@ -52,3 +58,16 @@ def test_json_object_rejects_nonobjects_and_malformed_data():
     assert json_object('{"status": "success"}') == data
     for value in ("not JSON", "[]", "null", "true", None, 1):
         assert json_object(value) is None
+
+
+def test_status_field_handles_none_and_enum_values():
+    from enum import Enum
+
+    class _Status(Enum):
+        DONE = "completed"
+
+    assert status_field({"status": None}) == ""
+    assert status_field(SimpleNamespace(status=None)) == ""
+    assert status_field({}) == ""
+    assert status_field({"status": _Status.DONE}) == "completed"
+    assert status_field(SimpleNamespace(status="failed")) == "failed"
