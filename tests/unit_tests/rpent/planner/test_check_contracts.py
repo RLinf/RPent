@@ -66,15 +66,15 @@ def _clear_provider_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _no_cli_login(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_cli_login(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     """Keep the developer's real CLI login out of the no-credential path.
 
-    ``_has_cli_login`` reads files under ``~``, so without this the SDK
-    tests would pass or fail depending on whose machine they run on.
+    ``_has_cli_login`` reads machine-local files and config, so isolate those
+    sources while still exercising the real lookup in tests.
     """
-    monkeypatch.setattr(
-        check_mod, "_has_cli_login", lambda planner, *, base_url=None: False
-    )
+    monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {})
+    monkeypatch.setattr(check_mod, "_KEYCHAIN_SERVICES", {})
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
 
 
 def _reply_model(text: str = "ok") -> FunctionModel:
@@ -788,7 +788,6 @@ def test_gemini_cli_probe_classifies_backend_errors(
 def test_a_login_file_is_detected_as_a_credential(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    monkeypatch.undo()  # drop the autouse _has_cli_login stub
     login = tmp_path / "auth.json"
     login.write_text("{}")
     monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {"codex": (str(login),)})
@@ -806,8 +805,12 @@ def test_the_macos_keychain_counts_as_a_login(
     Without this lookup a logged-in Mac user with no env var would be put on
     the no-credential path and a slow reply misreported as a missing key.
     """
-    monkeypatch.undo()  # drop the autouse _has_cli_login stub
     monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {})
+    monkeypatch.setattr(
+        check_mod,
+        "_KEYCHAIN_SERVICES",
+        {"claude_code": "Claude Code-credentials"},
+    )
     monkeypatch.setattr(check_mod.sys, "platform", "darwin")
     seen: dict[str, Any] = {}
 
@@ -825,8 +828,12 @@ def test_the_macos_keychain_counts_as_a_login(
 def test_the_keychain_is_not_consulted_off_macos(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.undo()  # drop the autouse _has_cli_login stub
     monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {})
+    monkeypatch.setattr(
+        check_mod,
+        "_KEYCHAIN_SERVICES",
+        {"claude_code": "Claude Code-credentials"},
+    )
     monkeypatch.setattr(check_mod.sys, "platform", "linux")
 
     def explode(*args: Any, **kwargs: Any) -> Any:
@@ -840,8 +847,12 @@ def test_the_keychain_is_not_consulted_off_macos(
 def test_a_broken_keychain_lookup_is_not_a_credential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.undo()  # drop the autouse _has_cli_login stub
     monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {})
+    monkeypatch.setattr(
+        check_mod,
+        "_KEYCHAIN_SERVICES",
+        {"claude_code": "Claude Code-credentials"},
+    )
     monkeypatch.setattr(check_mod.sys, "platform", "darwin")
 
     def explode(*args: Any, **kwargs: Any) -> Any:
@@ -882,7 +893,6 @@ def test_a_codex_config_provider_without_openai_login_counts_as_a_login(
     expected: bool,
 ) -> None:
     """Header-authenticated gateways keep their credential in config.toml."""
-    monkeypatch.undo()  # drop the autouse _has_cli_login stub
     monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {})
     monkeypatch.setattr(check_mod, "_KEYCHAIN_SERVICES", {})
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
@@ -902,7 +912,6 @@ def test_codex_explicit_base_url_disables_provider_login_skip_and_blank_preserve
     tmp_path: Any,
 ) -> None:
     """Explicit request.base_url disables requires_openai_auth = false skip; blank keeps it."""
-    monkeypatch.undo()  # drop the autouse _has_cli_login stub
     monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {})
     monkeypatch.setattr(check_mod, "_KEYCHAIN_SERVICES", {})
     monkeypatch.delenv("CODEX_API_KEY", raising=False)
@@ -942,7 +951,6 @@ def test_codex_base_url_ignores_cached_login_files(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """An explicit endpoint needs CODEX_API_KEY even when a CLI login exists."""
-    monkeypatch.undo()  # drop the autouse _has_cli_login stub
     auth = tmp_path / "auth.json"
     auth.write_text("{}")
     monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {"codex": (str(auth),)})
@@ -971,7 +979,6 @@ def test_codex_env_base_url_requires_api_key_even_with_cached_login(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """CODEX_BASE_URL alone also replaces the cached login credential."""
-    monkeypatch.undo()  # drop the autouse _has_cli_login stub
     auth = tmp_path / "auth.json"
     auth.write_text("{}")
     monkeypatch.setattr(check_mod, "_CLI_LOGIN_FILES", {"codex": (str(auth),)})

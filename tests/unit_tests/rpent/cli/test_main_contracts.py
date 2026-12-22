@@ -25,10 +25,6 @@ from typing import Any
 
 import pytest
 
-from rpent.planner.check import (
-    BASE_URL_PLANNERS,
-    EXTERNALLY_CONFIGURED_PLANNERS,
-)
 from rpent.robots import RunConfig
 from rpent.utils.mcp_servers import McpServerSpec
 
@@ -595,10 +591,7 @@ def test_shared_cli_validation_stops_before_robot_runtime(
 
 @pytest.mark.parametrize(
     "planner",
-    [
-        *[p for p in EXTERNALLY_CONFIGURED_PLANNERS if p not in BASE_URL_PLANNERS],
-        "flash",
-    ],
+    ["claude_code", "gemini_cli", "opencode", "flash"],
 )
 @pytest.mark.parametrize("base_url", ["https://gateway.example", ""])
 def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
@@ -659,6 +652,66 @@ def test_run_cli_accepts_base_url_for_codex(
     assert robot_name == "libero"
     assert args.planner == "codex"
     assert args.base_url == "https://codex-gateway.example/v1"
+
+
+@pytest.mark.parametrize(
+    ("env_url", "expected_url"),
+    [
+        ("https://env.example.invalid/v1", "https://env.example.invalid/v1"),
+        (None, None),
+    ],
+)
+def test_run_cli_ignores_blank_base_url_for_codex(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    env_url: str | None,
+    expected_url: str | None,
+) -> None:
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner._codex_shared import PROVIDER_ID
+    from rpent.planner.base import build_planner
+
+    if env_url is None:
+        monkeypatch.delenv("CODEX_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("CODEX_BASE_URL", env_url)
+    _robot_name, args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "codex",
+            "--model",
+            "gpt-5.5",
+            "--base-url",
+            "   ",
+        ],
+    )
+    assert args.base_url == "   "
+
+    planner = build_planner(
+        args.planner,
+        output_dir=tmp_path,
+        recipe_tag="demo",
+        robot_name="libero",
+        base_url=args.base_url,
+        model=args.model,
+        use_memory=False,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    config = planner._build_config("http://fake.invalid/mcp/")
+    overrides = [
+        entry
+        for entry in config.config_overrides
+        if entry.startswith(f"model_providers.{PROVIDER_ID}.base_url=")
+    ]
+    expected = (
+        [f"model_providers.{PROVIDER_ID}.base_url={json.dumps(expected_url)}"]
+        if expected_url is not None
+        else []
+    )
+    assert overrides == expected
 
 
 @pytest.mark.parametrize(

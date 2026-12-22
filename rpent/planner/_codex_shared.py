@@ -28,6 +28,16 @@ from rpent.planner.utils.sdk import get_field
 
 PROVIDER_ID = "rpent_proxy"
 PROVIDER_ENV_KEY = "RPENT_CODEX_PROVIDER_KEY"
+CODEX_BASE_URL_ENV = "CODEX_BASE_URL"
+
+
+def resolve_codex_base_url(base_url: str | None = None) -> str | None:
+    """Resolve an explicit Codex endpoint with ``CODEX_BASE_URL`` fallback."""
+    return (
+        (base_url or "").strip()
+        or (os.environ.get(CODEX_BASE_URL_ENV) or "").strip()
+        or None
+    )
 
 
 def _sandbox_modes() -> dict[str, Any]:

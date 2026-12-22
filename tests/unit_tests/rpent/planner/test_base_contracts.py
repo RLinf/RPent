@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from typing import Any
 
 import httpx
 import pytest
@@ -374,6 +375,18 @@ def test_planner_cancellation_closed_loop_does_not_raise() -> None:
     task._log_destroy_pending = False
 
 
+def _codex_provider_base_urls(planner: Any) -> list[str]:
+    from rpent.planner._codex_shared import PROVIDER_ID
+
+    prefix = f"model_providers.{PROVIDER_ID}.base_url="
+    config = planner._build_config("http://fake.invalid/mcp/")
+    return [
+        entry.removeprefix(prefix).strip('"')
+        for entry in config.config_overrides
+        if entry.startswith(prefix)
+    ]
+
+
 def test_build_planner_forwards_base_url_to_codex(tmp_path, monkeypatch):
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.planner.base import build_planner
@@ -389,7 +402,7 @@ def test_build_planner_forwards_base_url_to_codex(tmp_path, monkeypatch):
         use_memory=False,
         dashboard_events=NullDashboardEventSink(),
     )
-    assert planner._base_url == "https://override.example.invalid/v1"
+    assert _codex_provider_base_urls(planner) == ["https://override.example.invalid/v1"]
 
 
 def test_build_planner_codex_falls_back_to_codex_base_url_env(tmp_path, monkeypatch):
@@ -407,7 +420,7 @@ def test_build_planner_codex_falls_back_to_codex_base_url_env(tmp_path, monkeypa
         use_memory=False,
         dashboard_events=NullDashboardEventSink(),
     )
-    assert planner._base_url == "https://env.example.invalid/v1"
+    assert _codex_provider_base_urls(planner) == ["https://env.example.invalid/v1"]
 
     monkeypatch.setenv("CODEX_BASE_URL", "   ")
     blank_env = build_planner(
@@ -420,7 +433,7 @@ def test_build_planner_codex_falls_back_to_codex_base_url_env(tmp_path, monkeypa
         use_memory=False,
         dashboard_events=NullDashboardEventSink(),
     )
-    assert blank_env._base_url is None
+    assert _codex_provider_base_urls(blank_env) == []
 
 
 @pytest.mark.parametrize(

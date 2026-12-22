@@ -377,26 +377,23 @@ def _has_cli_login(planner: str, *, base_url: str | None = None) -> bool:
                 return True
         except OSError:
             continue
-    if planner == "codex" and _codex_provider_skips_openai_login(base_url=base_url):
+    if planner == "codex" and _codex_provider_skips_openai_login():
         return True
     return _has_keychain_login(planner)
 
 
-def _codex_provider_skips_openai_login(base_url: str | None = None) -> bool:
+def _codex_provider_skips_openai_login() -> bool:
     """Whether Codex's ``config.toml`` selects a provider that needs no OpenAI login.
 
     Such providers carry their credential in the config itself (for example
     ``http_headers``), where this module cannot see it. A non-blank
-    ``base_url`` or ``CODEX_BASE_URL`` replaces the configured provider with
-    RPent's own, so it disables this.
-
-    Args:
-        base_url: Optional endpoint override passed by the caller.
+    ``CODEX_BASE_URL`` replaces the configured provider with RPent's own, so
+    it disables this.
 
     Returns:
         True when the selected provider does not require OpenAI auth.
     """
-    if (base_url or "").strip() or (os.environ.get(_CODEX_BASE_URL_ENV) or "").strip():
+    if (os.environ.get(_CODEX_BASE_URL_ENV) or "").strip():
         return False
     home = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser()
     try:
@@ -839,13 +836,11 @@ def _classify_claude_outcome(outcome: _ClaudeProbeOutcome) -> str | None:
 
 def _check_codex(request: LlmCheckRequest) -> LlmCheckResult:
     """Probe the Codex SDK with one turn and no MCP server attached."""
+    from rpent.planner._codex_shared import resolve_codex_base_url
+
     model = (request.model or "").strip() or os.environ.get("CODEX_MODEL") or None
     key_present = bool(os.environ.get(_CODEX_KEY_ENV))
-    base_url = (
-        (request.base_url or "").strip()
-        or (os.environ.get(_CODEX_BASE_URL_ENV) or "").strip()
-        or None
-    )
+    base_url = resolve_codex_base_url(request.base_url)
 
     def _result(status: str, **kwargs: Any) -> LlmCheckResult:
         return LlmCheckResult(
