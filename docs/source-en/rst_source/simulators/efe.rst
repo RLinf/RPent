@@ -287,6 +287,11 @@ against the default IK motion tools (**Skills**):
      - ``efe_reset`` (retry from the start state when the task allows retries), ``efe_end_episode`` (stop and submit the final state when the task does not auto-terminate)
      - Same
 
+With ``--policy-mode code``, every tool in the table is exposed on the ``robo``
+object inside Python cells, for example ``robo.efe_observe()`` and
+``robo.move_to_pose(...)``. When the Codex sandbox blocks shell access to the
+robot, the prompt restricts robot actions to that ``robo`` API.
+
 - **Skills** (``move_to_pose(x, y, z, orientation_wxyz=None)``, ``set_gripper(opening)``): solves inverse kinematics and sends closed-loop joint chunks until position error ``<= 1 cm`` and orientation error ``<= 0.05 rad`` (up to 20 iterations by default, max 50). Requires action columns ordered as ``[*spec.kinematics.joint_names, gripper]`` and a tool frame present in both ``tcp_frames`` and ``ik_targets``; otherwise the toolkit falls back to ``efe_submit`` and records ``skills_error`` in ``efe-result.json``.
 - **Raw** (``efe_submit``): sends joint-target chunks matching the column layout returned by ``efe_spec``.
 

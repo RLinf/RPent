@@ -281,6 +281,8 @@ IK 技能（**Skills**）：
      - ``efe_reset``\ （在允许重试的任务中复位重来）、``efe_end_episode``\ （在不会自动结束的任务中主动结束并提交评分）
      - 同左
 
+使用 ``--policy-mode code`` 时，表中的工具都会以 ``robo`` 对象的方法暴露在 Python 代码单元中，例如 ``robo.efe_observe()`` 和 ``robo.move_to_pose(...)``。Codex 沙箱禁止通过 shell 访问机器人时，提示词要求只能通过 ``robo`` API 操作机器人。
+
 - **Skills**\ （``move_to_pose(x, y, z, orientation_wxyz=None)``、``set_gripper(opening)``）：通过逆运动学（IK）计算关节目标并闭环发送短动作块，直至位置误差 ``<= 1 cm`` 且朝向误差 ``<= 0.05 rad``\ （默认最多迭代 20 次，上限 50 次）。要求动作列顺序为 ``[*spec.kinematics.joint_names, gripper]`` 且 ``tcp_frames`` 中的工具坐标系包含在 ``ik_targets`` 内；不满足时自动回退保留 ``efe_submit``，并在 ``efe-result.json`` 的 ``skills_error`` 中记录原因。
 - **Raw**\ （``efe_submit``）：按 ``efe_spec`` 返回的列顺序直接提交关节目标动作块。
 

@@ -124,6 +124,7 @@ def test_code_system_prompt_emits_robo_calls_and_system_prompt_keeps_tool_names(
     code_default = _render_code()
     assert "call `robo.efe_observe(...)`" in code_default
     assert "call `robo.efe_recover(timeout_s=30)`" in code_default
+    assert "smaller timeout_s" in code_default
     # An unbounded recover wait outlasts one Python cell, so the rule bounds it.
     assert "robo.efe_recover()" not in code_default
     assert "`robo.finish(...)` ends your session" in code_default

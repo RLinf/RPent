@@ -111,6 +111,8 @@ def test_code_policy_builds_efe_toolkit_without_memory(tmp_path, efe_client):
 
 
 def test_code_prompt_names_only_tools_the_session_registers(tmp_path, efe_client):
+    from rpent.code_policy.toolkit import MEMORY_TOOLS, OPERATOR_TOOLS
+
     # Hidden success registers ``efe_end_episode``, so the rendered prompt names it.
     efe_client.spec["success_signal"] = "hidden"
     toolkit = _toolkit(tmp_path, efe_client)
@@ -125,7 +127,13 @@ def test_code_prompt_names_only_tools_the_session_registers(tmp_path, efe_client
     )
 
     referenced = set(re.findall(r"robo\.(\w+)", prompt))
-    registered = {declaration.name for declaration in toolkit.list_tools()}
+    # The worker exposes robot tools on ``robo``; memory and operator tools are
+    # registered on the toolkit but are not part of the ``robo`` API.
+    registered = {
+        declaration.name
+        for declaration in toolkit.list_tools()
+        if declaration.name not in MEMORY_TOOLS | OPERATOR_TOOLS
+    }
 
     assert referenced
     assert referenced <= registered
