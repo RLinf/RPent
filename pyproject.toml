@@ -93,6 +93,7 @@ include-package-data = true
 [tool.setuptools.package-data]
 # Ship component manifests, dashboard assets, robot configs/guides, eval manifests, and overrides.
 "*" = ["component.toml"]
+"components.sim.robocasa" = ["registry.json"]
 "components.sim.robocoliseum" = ["requirements/*.txt"]
 "components.sim.robodojo" = ["requirements/*.txt"]
 "components.sim.robotwin" = ["eval/*.json"]

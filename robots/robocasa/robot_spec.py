@@ -316,6 +316,12 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
+        "--max-episode-steps",
+        type=int,
+        default=None,
+        help="Optional RoboCasa episode step horizon override (must be >= 1).",
+    )
+    parser.add_argument(
         "--auto-merge-memory",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -380,13 +386,23 @@ def _prepare_prompt_vars(
 ) -> dict:
     if not _lento(args):
         return {}
-    text = runtime_kwargs["env_client"].get_task_language() or args.task_name
+    env_client = runtime_kwargs["env_client"]
+    text = env_client.get_task_language() or args.task_name
     config.task_desc["instruction"] = text
-    return {"task_language": text}
+    out: dict[str, Any] = {"task_language": text}
+    from components.sim.robocasa.task_feedback import registry, render_rules
+
+    task_name = env_client.task_name or args.task_name
+    if task_name in registry():
+        out["success_criteria"] = render_rules(task_name)
+    return out
 
 
 def _validate_args(args: argparse.Namespace) -> None:
     validate_options(args)
+    max_steps = getattr(args, "max_episode_steps", None)
+    if max_steps is not None and (isinstance(max_steps, bool) or max_steps < 1):
+        raise ValueError(f"--max-episode-steps must be >= 1, got {max_steps!r}")
     if not _lento(args):
         return
     from components.tools.lento.runtime import inference_config_from_args
@@ -538,6 +554,11 @@ def _spawn_env_server(
                     if getattr(args, "deterministic_reset", False)
                     else []
                 ),
+                *(
+                    ["--max-episode-steps", str(args.max_episode_steps)]
+                    if getattr(args, "max_episode_steps", None) is not None
+                    else []
+                ),
                 *(["--cuda-device", str(device)] if device is not None else []),
             ],
             env_overrides={
@@ -620,6 +641,11 @@ def _init_runtime(
                     "seed": args.seed,
                     "camera_h": 256,
                     "camera_w": 256,
+                    **(
+                        {"max_episode_steps": args.max_episode_steps}
+                        if getattr(args, "max_episode_steps", None) is not None
+                        else {}
+                    ),
                 },
             ),
             "workdir": str(output_dir),

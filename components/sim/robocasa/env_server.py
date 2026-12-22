@@ -89,6 +89,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         camera_w=256,
         cameras=None,
         use_camera_obs=False,
+        horizon=None,
     ):
         super().__init__()
         import robocasa  # noqa: F401 — registers robocasa envs
@@ -123,6 +124,10 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             seed=seed,
             **_split_kwargs(split),
         )
+        if horizon is not None:
+            if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
+                raise ValueError(f"horizon must be an integer >= 1, got {horizon!r}")
+            env_kwargs["horizon"] = horizon
         self.env = robosuite.make(**env_kwargs)
         self._meta = {
             "task_name": self.task_name,
@@ -131,6 +136,8 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             "camera_h": self.camera_h,
             "camera_w": self.camera_w,
         }
+        if horizon is not None:
+            self._meta["max_episode_steps"] = horizon
 
     def _register_rpc(self):
         """Register all RPC methods."""
@@ -141,6 +148,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         self._rpc["env.reassemble_env_action"] = self.reassemble_env_action
         self._rpc["env.get_success_criteria_text"] = self.get_success_criteria_text
         self._rpc["env.get_task_progress"] = self.get_task_progress
+        self._rpc["env.get_task_feedback"] = self.get_task_feedback
         for method in (
             self.robot_model_state,
             self.mobile_model_state,
@@ -158,6 +166,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 "env.grasp_contact",
                 "env.get_success_criteria_text",
                 "env.get_task_progress",
+                "env.get_task_feedback",
             ]
         )
 
@@ -419,10 +428,18 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             env_action.append(a)
         return np.concatenate(env_action)
 
+    def get_task_feedback(self):
+        """Read reviewed native conditions without invoking _check_success."""
+        from components.sim.robocasa.task_feedback import inspect_task
+
+        return {**self._boundary(), **inspect_task(self.task_name, self.env)}
+
     def get_success_criteria_text(self):
         """Return the success_criteria.md text for this task."""
+        from components.sim.robocasa.task_feedback import registry, render_rules
+
         env = self.env
-        out = []
+        out = [render_rules(self.task_name)] if self.task_name in registry() else []
         try:
             src = inspect.getsource(type(env)._check_success)
             out.append(
@@ -551,8 +568,11 @@ def main():
     p.add_argument("--task-name", default="OpenDrawer")
     p.add_argument("--split", default="target")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--max-episode-steps", type=int, default=None)
     p.add_argument("--deterministic-reset", action="store_true")
     args = p.parse_args()
+    if args.max_episode_steps is not None and args.max_episode_steps < 1:
+        p.error(f"--max-episode-steps must be >= 1, got {args.max_episode_steps!r}")
 
     if args.cuda_device is not None:
         # Deliberately do NOT set CUDA_VISIBLE_DEVICES. robosuite (imported
@@ -591,6 +611,7 @@ def main():
         args.task_name,
         split=args.split,
         seed=args.seed,
+        horizon=args.max_episode_steps,
     )
     facade.serve(
         transport=args.transport,
