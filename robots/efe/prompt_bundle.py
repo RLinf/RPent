@@ -32,6 +32,10 @@ EPISODE_END_BY_AGENT = (
     "The service never reports success, so `efe_end_episode` ends the episode; "
     "it also ends at the time limit or on a simulator error."
 )
+CODE_EPISODE_END_BY_AGENT = (
+    "The service never reports success, so `robo.efe_end_episode()` ends the episode; "
+    "it also ends at the time limit or on a simulator error."
+)
 
 TOOLS = """- `efe_spec`: action layouts, limits, cameras, proprioception, kinematics. Read it once before acting.
 - `efe_observe`: current frames, camera calibration, and proprioception. It never moves the robot.
@@ -105,14 +109,19 @@ OUTPUT = BulletList(
 )
 
 
-def role(*, reset: bool = False, end_episode: bool = False) -> str:
+def role(
+    *, reset: bool = False, end_episode: bool = False, code_mode: bool = False
+) -> str:
     """Render the episode rules that match the task's declared capabilities.
 
     The service spec decides both facts, so a static line would contradict the
     tools registered for the same task.
     """
     episode = ROLE_RESET_BUDGET if reset else ROLE_ONE_EPISODE
-    ending = EPISODE_END_BY_AGENT if end_episode else EPISODE_END
+    if end_episode:
+        ending = CODE_EPISODE_END_BY_AGENT if code_mode else EPISODE_END_BY_AGENT
+    else:
+        ending = EPISODE_END
     return f"{ROLE_INTRO}\n{episode} {ending}"
 
 
@@ -166,7 +175,11 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
     values = variables or {}
     end_episode = bool(values.get("end_episode", False))
     return {
-        "ROLE": role(reset=bool(values.get("reset", False)), end_episode=end_episode),
+        "ROLE": role(
+            reset=bool(values.get("reset", False)),
+            end_episode=end_episode,
+            code_mode=True,
+        ),
         "RULES": _episode_rules(
             end_episode=end_episode,
             restricted_shell=bool(values.get("restricted_shell", False)),

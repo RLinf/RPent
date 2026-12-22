@@ -130,6 +130,8 @@ def test_code_system_prompt_emits_robo_calls_and_system_prompt_keeps_tool_names(
 
     code_end = _render_code(end_episode=True, restricted_shell=True)
     assert "call `robo.efe_end_episode()`" in code_end
+    assert "so `robo.efe_end_episode()` ends the episode" in code_end
+    assert "`efe_end_episode`" not in code_end
     assert "may already be over" not in code_end
     assert "Act on the robot only through the `robo` API." in code_end
 
