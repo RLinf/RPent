@@ -92,6 +92,10 @@ def test_partial_rgb_delivery_is_independent_of_policy_history(
         result = kit.execute_tool("view_env_state", {})
     assert not result.is_error
     assert len(result.images) == 2
+    assert result.data["images"] == [
+        {"camera": "left_wrist", "robot_camera": "cam_left_wrist"},
+        {"camera": "right_wrist", "robot_camera": "cam_right_wrist"},
+    ]
     assert result.data["step"] == kit.state.latest_step
     assert result.data["state"]["cameras"]["cam_left_wrist"]["shape"] == [2, 2, 3]
     assert env.frame == 0 and policy.events == before

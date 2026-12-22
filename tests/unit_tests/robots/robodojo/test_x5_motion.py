@@ -48,6 +48,28 @@ def kit(boundary, tmp_path, monkeypatch):
     toolkit.close()
 
 
+def test_view_env_state_uses_both_recorded_link6_poses(kit, boundary, monkeypatch):
+    obs = boundary.agent.get_native_obs()
+    q = np.sqrt(0.5)
+    # Rotate the left arm 90 degrees about world Z, leaving the right arm still.
+    obs["state"]["left_ee_pose"] = [1, 2, 3, q, 0, 0, q]
+    monkeypatch.setattr(boundary.agent, "get_native_obs", lambda **kwargs: obs)
+    current = kit.execute_tool("render", {}).data["state"]
+    assert current["eef"]["left"] == obs["state"]["left_ee_pose"]
+    np.testing.assert_allclose(current["tcp"]["left"][:3], [1, 2.145, 3])
+    np.testing.assert_allclose(
+        quat_to_rotmat(current["tcp"]["left"][3:]),
+        [[0, -1, 0], [0, 0, 1], [-1, 0, 0]],
+        atol=1e-12,
+    )
+    assert current["tcp"]["right"] == pytest.approx([0.145, 0, 1, q, 0, q, 0])
+
+    boundary.calls.clear()
+    initial = kit.execute_tool("view_env_state", {"step": 0}).data["state"]
+    assert initial["tcp"]["left"] == current["tcp"]["right"]
+    assert not boundary.calls
+
+
 @pytest.mark.parametrize(
     "args,arm,values",
     [

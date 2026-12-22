@@ -426,7 +426,10 @@ def test_mode_tools_state_and_prompt_gate(monkeypatch, tmp_path, eval_fair, fake
     monkeypatch.setattr(logging, "_output_dir", tmp_path)
     env = fake_env(limit=10)
     env.eval_fair = eval_fair
-    env.get_obs = lambda: {"vision": {}, "state": {"object_world_xyz": [9, 9, 9]}}
+    env.get_obs = lambda: {
+        "vision": {},
+        "state": {"object_world_xyz": [9, 9, 9], "left_ee_pose": [0, 0, 1, 1, 0, 0, 0]},
+    }
     env.get_status = lambda: {
         "step": 0,
         "step_limit": 10,
@@ -457,6 +460,7 @@ def test_mode_tools_state_and_prompt_gate(monkeypatch, tmp_path, eval_fair, fake
         assert toolkit.execute_tool(name, {}).data == {"error": f"unknown tool: {name}"}
     state = toolkit.execute_tool("view_env_state", {}).data
     assert "terminated" not in state
+    assert ("tcp" in state["state"]) is not eval_fair
     assert "object_world_xyz" not in state["state"]["state"]
     assert not toolkit._state.latest_record().terminated
     for name in ("get_reward_details", "get_safety_status"):

@@ -205,6 +205,7 @@ def test_two_episodes_clear_history_targets_and_use_actual_layout(
             assert set(schema["properties"]) == {"arm", "val", "steps"}
             view = toolkit.execute_tool("view_env_state", {"step": -1})
             assert len(view.images) == 3
+            assert "tcp" not in view.data["state"]
             visible = json.dumps(view.data)
             assert "Test public feedback" in visible
             assert "Official public task details." not in visible

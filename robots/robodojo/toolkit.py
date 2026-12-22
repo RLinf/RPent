@@ -86,6 +86,7 @@ class RoboDojoToolkit(Toolkit):
         from robots.robodojo import tools as robodojo_tools
 
         self.eval_fair = eval_fair
+        self._x5_motion = self.native_motion and not eval_fair
         if eval_fair and primitives_kwargs.get("vla_backend") == "awomo05":
             raise ValueError("Stateful policy execution is not supported in eval-fair")
 
@@ -114,7 +115,9 @@ class RoboDojoToolkit(Toolkit):
         try:
             self._register_robodojo_tools(primitives_kwargs.get("vla_backend", "vpp2"))
             self._publish_step(
-                robodojo_tools.dump_state(self._primitives, self._state, log=None)
+                robodojo_tools.dump_state(
+                    self._primitives, self._state, include_tcp=self._x5_motion
+                )
             )
         except Exception:
             try:
@@ -188,7 +191,7 @@ class RoboDojoToolkit(Toolkit):
                 bound = bound.with_handler(partial(self._call_robodojo_tool, bound))
             self.add_tool(bound)
         for definition in iter_tools(self._primitives):
-            if self.eval_fair or not self.native_motion:
+            if not self._x5_motion:
                 if definition.name == "move_delta":
                     continue
                 if definition.name == "set_gripper":
@@ -333,6 +336,7 @@ class RoboDojoToolkit(Toolkit):
             self._state,
             log={"command": command, "result": result, "elapsed_s": elapsed_s},
             perception=self._pending_perception,
+            include_tcp=self._x5_motion,
         )
         self._pending_perception = []
         return robodojo_tools.view_env_state(record.step_idx, state=self._state)

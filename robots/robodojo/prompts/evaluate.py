@@ -247,7 +247,13 @@ def x5_motion(variables: Mapping[str, object] | None) -> str | None:
     if config.get("mode") == "eval-fair" or not config.get("native_motion", True):
         return None
     arm = config.get("default_arm", "right")
-    return f"""Use move_delta for small corrections at the point between the fingers.
+    return f"""Use view_env_state to read each arm's state.tcp for move_delta and
+state.eef (link6) for move_to. Both poses use XYZ in metres followed by a
+wxyz quaternion in the same frame. The *_ee_joint_state fields hold gripper
+targets (0 closed, 1 open). For measured opening, check gripper_val from
+set_gripper.
+
+Use move_delta for small corrections at the TCP between the fingers.
 dxyz is a world translation in metres. rotation_vector_world rotates about that
 point in radians around world axes. Check reached and orientation_error_rad.
 move_delta and set_gripper(gripper=...) default to the {arm} arm. Both use
