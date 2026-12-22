@@ -340,20 +340,20 @@ can create a dedicated environment with
 Code Mode (Debugging)
 ~~~~~~~~~~~~~~~~~~~~~
 
-Harbor trials run the default ``tools`` policy mode. For manual debugging,
-enable code mode by adding ``--policy-mode code`` to the ``rpent`` command above;
-see :doc:`../guides/code_as_policy` for configuration and usage. Code mode does
-not use task memory, so the ``--memory-*`` flags in that command are ignored.
-It also requires ``nono`` on a Linux host with Landlock and seccomp enabled.
+Code mode requires ``nono`` on a Linux host with Landlock and seccomp enabled.
+Harbor trials run the default ``tools`` policy mode. For manual debugging, add
+``--policy-mode code`` to the ``rpent`` command above; see
+:doc:`../guides/code_as_policy` for configuration and usage. Code mode does not
+use task memory, so the ``--memory-*`` flags in that command are ignored.
 
-In code mode, the robot tools registered for the session are available as
-methods on the ``robo`` object inside Python cells, for example
-``robo.efe_observe()``; when skills are enabled, ``robo.move_to_pose(...)`` is
-also available. The prompt bounds ``robo.efe_recover(timeout_s=...)`` to half of
-``--code-timeout-s``, capped at 30 seconds; cell budgets below 2 seconds keep a
-fractional wait. When the Codex sandbox is not ``full-access``, the prompt tells
-the planner to act on the robot only through the ``robo`` API; ``full-access``
-removes that prompt constraint.
+In code mode, each Python cell can call the session's registered robot tools as
+methods on ``robo``, for example ``robo.efe_observe()``; enabling skills also
+exposes ``robo.move_to_pose(...)``. The prompt caps
+``robo.efe_recover(timeout_s=...)`` at half of ``--code-timeout-s`` (at most 30
+seconds) and preserves fractional waits when the cell budget is below 2 seconds.
+If the Codex sandbox is not ``full-access``, the prompt tells the planner to make
+robot calls only through the ``robo`` API; with ``full-access``, RPent omits that
+constraint.
 
 Isolation and Measurement Mode
 ------------------------------
