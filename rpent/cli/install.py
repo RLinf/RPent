@@ -21,6 +21,7 @@ import os
 import sys
 from pathlib import Path
 
+from rpent.cli.checkout import CheckoutNotFoundError, resolve_checkout
 from rpent.install.errors import InstallConfigError, InstallError
 from rpent.install.installer import (
     FAIL,
@@ -40,17 +41,8 @@ from rpent.install.resolve import (
     read_planner_dependencies,
     resolve_resolution,
 )
-from rpent.utils.config import get_repo_root
 
-
-def _checkout_root(start: Path) -> Path | None:
-    """Return the RPent checkout containing ``start``, if any."""
-    for candidate in (start, *start.parents):
-        if (candidate / "pyproject.toml").is_file() and (
-            (candidate / "components").is_dir() or (candidate / "robots").is_dir()
-        ):
-            return candidate
-    return None
+_KINDS = ("robot", "sim", "model", "tool", "infra")
 
 
 def command_list(args: argparse.Namespace) -> int:
@@ -63,6 +55,7 @@ def command_list(args: argparse.Namespace) -> int:
         "tool": "Tools",
         "infra": "Infrastructure",
     }
+    has_external = False
     for kind, heading in headings.items():
         components = sorted(
             (c for c in catalog.components.values() if c.kind == kind),
@@ -73,16 +66,39 @@ def command_list(args: argparse.Namespace) -> int:
         print(heading)
         for component in components:
             requires = ", ".join(component.requires) or "-"
-            tag = " [external runtime]" if component.external_runtime else ""
+            if component.external_runtime:
+                has_external = True
+                tag = " [external runtime]"
+            else:
+                tag = ""
             print(f"  {component.name:<20} requires {requires}{tag}")
         print()
+    if has_external:
+        print(
+            "[external runtime] installs the RPent RPC adapter only; "
+            "run the model runtime/server in its own environment."
+        )
     return 0
 
 
 def _normalize_target(kind: str, value: str) -> str:
     cleaned = value.strip()
+    if not cleaned:
+        raise InstallConfigError(f"--{kind} requires a component name")
     kind_prefix = prefix(kind)
-    return cleaned if cleaned.startswith(kind_prefix) else f"{kind_prefix}{cleaned}"
+    if cleaned.startswith(kind_prefix):
+        return cleaned
+    for other_kind in _KINDS:
+        if other_kind == kind:
+            continue
+        other_prefix = prefix(other_kind)
+        if cleaned.startswith(other_prefix):
+            bare = cleaned[len(other_prefix) :]
+            raise InstallConfigError(
+                f"{cleaned!r} is a {other_kind} component; "
+                f"pass --{other_kind} {bare} instead of --{kind} {cleaned}"
+            )
+    return f"{kind_prefix}{cleaned}"
 
 
 def _collect_targets(args: argparse.Namespace) -> list[str]:
@@ -206,6 +222,9 @@ def _report_resolution(
 
 def command_check(args: argparse.Namespace) -> int:
     """Validate component manifests and resolutions without installing."""
+    if args.use_mirror and not args.resolve:
+        print("--use-mirror requires --resolve", file=sys.stderr)
+        return 2
     catalog = discover(args.root)
     requested = _collect_targets(args)
     if args.all and requested:
@@ -397,18 +416,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     needs_checkout = not (args.command == "doctor" and args.fingerprint)
     if needs_checkout:
-        if args.root is None:
-            default_root = os.environ.get("RPENT_DEFAULT_ROOT")
-            args.root = (
-                _checkout_root(Path.cwd())
-                or (Path(default_root) if default_root else None)
-                or get_repo_root()
-            )
-        args.root = args.root.resolve()
-        if _checkout_root(args.root) != args.root:
+        try:
+            resolved = resolve_checkout(args.root, package_file=Path(__file__))
+        except CheckoutNotFoundError as exc:
+            parser.error(str(exc))
+        if resolved is None:
             parser.error(
-                f"{args.root} is not an RPent checkout; run from a checkout or pass --root"
+                "could not locate an RPent checkout; run from a checkout "
+                "or pass --root <dir>"
             )
+        args.root = resolved
     try:
         return args.handler(args)
     except (InstallError, InstallConfigError) as exc:

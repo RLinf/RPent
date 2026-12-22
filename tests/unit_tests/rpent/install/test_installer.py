@@ -866,10 +866,26 @@ def test_cli_orthogonal_flags_use_mirror_and_external_runtime_note(
     assert install_cli.main(["--root", str(repo), "list"]) == 0
     listed = capsys.readouterr().out
     assert "model-remote" in listed and "[external runtime]" in listed
+    assert "[external runtime] installs the RPent RPC adapter only" in listed
 
     # Empty install without positional or orthogonal selectors returns exit code 2.
     assert install_cli.main(["--root", str(repo), "install"]) == 2
     assert "name at least one component" in capsys.readouterr().err
+
+    # Cross-kind prefixed IDs fail loudly instead of silently double-prefixing.
+    assert (
+        install_cli.main(["--root", str(repo), "install", "--robot", "sim-demo"]) == 1
+    )
+    assert "pass --sim demo instead" in capsys.readouterr().err
+
+    # check --use-mirror requires --resolve instead of silently ignoring.
+    assert (
+        install_cli.main(
+            ["--root", str(repo), "check", "--robot", "demo", "--use-mirror"]
+        )
+        == 2
+    )
+    assert "--use-mirror requires --resolve" in capsys.readouterr().err
 
     # Check supports orthogonal selectors, rejects --all combined with selectors,
     # and forwards mirror env when --resolve --use-mirror is passed.
@@ -1153,3 +1169,44 @@ def test_requirements_install_sh_help_and_forwarding(tmp_path: Path) -> None:
         == "https://custom.example/simple"
     )
     assert rec_custom_idx["env"]["UV_DEFAULT_INDEX"] is None
+
+
+def test_force_install_invalid_mirror_env_preserves_existing_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.install.errors import InstallConfigError
+
+    repo = _write_repo(tmp_path / "repo")
+    venv = _fake_venv(tmp_path / ".venv-existing")
+    sentinel = venv / "keep-me.txt"
+    sentinel.write_text("original", encoding="utf-8")
+
+    monkeypatch.setattr(installer, "find_uv", lambda: "uv")
+
+    monkeypatch.setenv("GITHUB_PREFIX", "gh-proxy.com")
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    with pytest.raises(InstallConfigError, match="GITHUB_PREFIX"):
+        installer.install(
+            ["infra-a"],
+            root=repo,
+            venv=venv,
+            force=True,
+            use_mirror=True,
+            verbose=False,
+        )
+    assert sentinel.read_text(encoding="utf-8") == "original"
+    assert not list(tmp_path.glob(f".{venv.name}.replaced-*"))
+
+    monkeypatch.delenv("GITHUB_PREFIX", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "not-an-int")
+    with pytest.raises(InstallConfigError, match="GIT_CONFIG_COUNT"):
+        installer.install(
+            ["infra-a"],
+            root=repo,
+            venv=venv,
+            force=True,
+            use_mirror=True,
+            verbose=False,
+        )
+    assert sentinel.read_text(encoding="utf-8") == "original"
+    assert not list(tmp_path.glob(f".{venv.name}.replaced-*"))
