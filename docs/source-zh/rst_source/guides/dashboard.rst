@@ -80,7 +80,7 @@ Session 配置全部来自命令行，打开地址后会直接进入实时监控
 
 Esc 不改变队列顺序；如果此前已有其他排队消息，会先发送那些消息。中断失败时不会发送新消息，需重试中断。成功执行 ``finish`` 后任务结束，不再发送排队消息。
 
-``--dashboard`` 不能与 ``--tui`` 同时使用。``--env-endpoint`` 因后端而异：标准本地仿真 Dashboard 为每个 TaskRun 启动本地环境服务，拒绝该参数；外部环境 Dashboard（如 YAM）必须传入；交互式真机 Dashboard（如 Dual Franka）可选传入。外部 ``--am-endpoint`` 和 ``--sam3-endpoint`` 服务仍然可用。使用 ``--dashboard-language zh-cn`` 可切换中文 UI。
+``--dashboard`` 不能与 ``--tui`` 或 ``--env-endpoint`` 同时使用；外部 ``--am-endpoint`` 和 ``--sam3-endpoint`` 服务仍然可用。使用 ``--dashboard-language zh-cn`` 可切换中文 UI。
 
 查看结果与结束会话
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

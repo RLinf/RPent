@@ -6,7 +6,7 @@ Code as Policy 模式
 
 **Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码单元（cell），连续调用多个机器人工具并直接根据返回结果做判断或循环。
 
-每个代码单元在内置沙箱（``pydantic-monty``）中独立执行，预加载机器人工具代理 ``robo`` 与事务性字典 ``memo``\ 。局部变量与函数不会跨单元保留，规划器可通过在 ``memo`` 中写入标准 JSON 值来跨单元传递状态（详情见 :ref:`code-as-policy-sandbox`\ ）。相比之下，默认的 ``tools`` 模式也能在一轮里发出多个工具调用，但不提供 ``memo``\ ，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+每个代码单元在内置的 `pydantic-monty <https://github.com/pydantic/monty>`_ 沙箱（轻量级 Python 解释器沙箱）中独立执行，预加载机器人工具代理 ``robo`` 与 JSON 字典 ``memo``\ 。局部变量与函数不会跨单元保留，规划器可通过在 ``memo`` 中写入标准 JSON 值来跨单元传递状态；单元正常结束时保存，失败时回滚（详情见 :ref:`code-as-policy-sandbox`\ ）。相比之下，默认的 ``tools`` 模式也能在一轮里发出多个工具调用，但不提供 ``memo``\ ，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
@@ -43,7 +43,7 @@ Code as Policy 模式适用于 RPent 支持的任意仿真环境或真实机器�
 
 Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
-- ``cell_*.py`` 保存规划器提交的源码；``cell_*.json`` 记录对应的执行结果（``outcome``\ ）、输出、提交后的 ``memo``\ 、``memo_error``\ 、异常信息与耗时。
+- ``cell_*.py`` 保存规划器提交的源码；``cell_*.json`` 记录对应的执行结果（``outcome``\ ）、输出、保存后的 ``memo``\ 、异常信息与耗时。
 - ``calls.jsonl`` 记录每次机器人工具调用、返回结果和耗时。
 
 .. dropdown:: 代码示例（\ ``code_policy/cell_000001.py``\ ）
@@ -64,7 +64,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 执行限制与沙箱规则
 ------------------
 
-Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 沙箱中执行，可在 Linux 与 macOS 上直接运行（随 RPent 自动安装，无需手动配置）。该沙箱提供解释器级隔离：代码单元无法访问宿主机文件系统、宿主环境变量、网络或第三方库（如 NumPy）。
+Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <https://github.com/pydantic/monty>`_ 沙箱中执行（随 RPent 自动安装，无需手动配置）。该沙箱提供解释器级隔离：代码单元无法访问宿主机文件系统、宿主环境变量、网络或第三方库（如 NumPy）。
 
 .. dropdown:: 沙箱能力与资源上限
 
@@ -79,11 +79,11 @@ Code as Policy 模式下，每个代码单元都在内置的 ``pydantic-monty`` 
      - 单单元累计 ``sleep``：最多 ``10 s``\ （若 ``--code-timeout-s`` 更短，则以其为上限）
      - 输出截断上限：``stdout`` 与 ``stderr`` 各 ``24 KiB``\ （超出部分标记为 ``\n[output truncated]``\ ）
      - ``memo`` 大小：``64 KiB``\ （键为字符串、值为标准 JSON 值的字典，不含 ``NaN``/``Inf``）
-     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，``reconstructed_history`` 下 ``600 s``\ ）。RPent 按墙钟时间限制每个单元的总耗时，并计入执行中的 ``robo.*`` 耗时。纯 Python 代码到达上限时立即停止；RPent 还会在每次 ``robo.*`` 调用前后及提交 ``memo`` 前检查是否超时。已开始的 ``robo.*`` 调用会正常完成（或由自身超时、外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
+     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，``reconstructed_history`` 下 ``600 s``\ ）。RPent 按墙钟时间限制每个单元的总耗时，并计入机器人工具调用耗时。纯 Python 代码到达上限时立即停止；已开始的机器人工具调用会正常完成（或由自身超时、外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
      - 机器人调用次数上限：``--code-max-calls``\ （``default`` 策略下 ``100`` 次，``reconstructed_history`` 下 ``32`` 次）
 
-   - **外部中断**：Dashboard Stop 等外部中断会立即取消纯 Python 执行，并通过机器人工具包中断执行中的 ``robo.*`` 调用。
-   - **状态回滚**：``memo`` 仅在单元正常结束或调用 ``robo.finish(...)`` 时原子提交。若发生未捕获异常、触发 ``--code-max-calls`` 上限（记录为 ``outcome: "call_limit"``\ ）、超时或取消，``memo`` 会回滚，但已执行的机器人动作不会回滚。若 ``memo`` 值非法或超限，普通单元会以 ``outcome: "exception"`` 失败并回滚 ``memo``\ ；调用 ``robo.finish(...)`` 会保留结束结果与上一份有效 ``memo``\ ，并写入 ``memo_error``\ 。
+   - **外部中断**：在 :doc:`Dashboard <dashboard>` 中按 ``Esc`` 或在 ``--tui`` 中运行 ``/interrupt`` 会立即取消纯 Python 执行，并中断正在执行的机器人工具调用。
+   - **状态回滚**：``memo`` 仅在单元正常结束时保存。若发生未捕获异常、``memo`` 值非法或超限、触发 ``--code-max-calls`` 上限（记录为 ``outcome: "call_limit"``\ ）、超时、取消或调用 ``robo.finish(...)``\ ，均保留上一份已保存的 ``memo``\ ；已执行的机器人动作不会回滚。
 
 .. _code-as-policy-stateless:
 

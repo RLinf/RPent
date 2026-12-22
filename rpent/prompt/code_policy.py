@@ -58,14 +58,11 @@ persist across cells.
 
 Store small structured values you want to carry across cells in `memo`, a
 preloaded finite JSON-serializable `dict[str, Any]` (up to 64 KiB serialized).
-Updates to `memo` are committed atomically only when a cell finishes cleanly
-(or calls `robo.finish(...)`); uncaught exceptions, exhausting the per-cell
-robot call budget (`call_limit`), timeouts, or cancellation fail the cell and
-roll back any `memo` changes from that cell. Invalid `memo` values follow two
-paths: on a normal completed cell, an invalid `memo` fails the cell
-(`exception`) and rolls back `memo`; on `robo.finish(...)`, the finish result
-stands, the previous `memo` is kept, and `memo_error` is recorded in the cell
-artifact/log.
+Updates to `memo` are committed atomically only when a cell finishes cleanly;
+uncaught exceptions, invalid or oversized `memo` values, exhausting the per-cell
+robot call budget (`call_limit`), timeouts, cancellation, or `robo.finish(...)`
+keep the previous committed `memo`. On `robo.finish(...)`, the finish result
+stands and the task ends immediately.
 
 Calls return the original dictionaries, including error fields and observation
 envelopes. A state-changing result may contain both the observation and the action

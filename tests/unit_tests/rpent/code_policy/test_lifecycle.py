@@ -826,3 +826,20 @@ def test_code_policy_api_reference_substitutes_description_and_schema(tmp_path):
         "{{output_dir}}"
         in save_artifact.input_schema["properties"]["relpath"]["description"]
     )
+
+
+def test_code_policy_preserves_robot_finish_description(tmp_path, monkeypatch):
+    @tool(name="finish")
+    def custom_finish(status: str, summary: str) -> ToolResult:
+        """Stop the run. A fresh native status query is authoritative."""
+        return ToolResult(data={"_finish": True, "status": status, "summary": summary})
+
+    with _policy_ctx(
+        tmp_path, monkeypatch, subdir="custom-finish", replace_tools=(custom_finish,)
+    ) as (provider, _):
+        rendered = code_policy_api_reference(provider.robot_tools())
+        assert "fresh native status query is authoritative" in rendered
+
+    with _policy_ctx(tmp_path, monkeypatch, subdir="default-finish") as (provider, _):
+        rendered = code_policy_api_reference(provider.robot_tools())
+        assert "### robo.finish(" in rendered

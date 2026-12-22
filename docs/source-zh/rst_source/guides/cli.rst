@@ -45,7 +45,7 @@
      - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`code_as_policy`\ 。
    * - ``--code-timeout-s``
      - ``120``
-     - 适用于 ``--policy-mode code``\ ，表示每个 Python 代码单元的墙钟超时上限（秒，含执行中的 ``robo.*`` 耗时；``--context-strategy reconstructed_history`` 下默认 ``600``\ ）。超时与回滚规则见 :ref:`code-as-policy-sandbox`\ 。
+     - 适用于 ``--policy-mode code``\ ，表示每个 Python 代码单元的墙钟超时上限（秒，含机器人工具调用耗时；``--context-strategy reconstructed_history`` 下默认 ``600``\ ）。超时与回滚规则见 :ref:`code-as-policy-sandbox`\ 。
    * - ``--code-max-calls``
      - ``100``
      - 适用于 ``--policy-mode code``\ 。每个 Python 代码单元最多可调用机器人工具的次数（``--context-strategy reconstructed_history`` 下默认为 ``32``\ ）。

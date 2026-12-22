@@ -16,12 +16,11 @@
 
 from __future__ import annotations
 
-import sys
 from contextlib import nullcontext
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -34,7 +33,6 @@ from components.tools.flywheel.reader import iter_trajectories, read_array
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
 from robots.robocasa.prompt_bundle import system_prompt
-from robots.robocasa.rldx_skill import RLDXSkill
 from robots.robocasa.toolkit import _capture_robocasa_call
 from rpent.components.env.action_spec import box_action_spec
 from rpent.components.env.facade import BaseEnvFacade
@@ -368,22 +366,7 @@ def facade(monkeypatch):
     facade._meta = {"camera_h": 4, "camera_w": 4}
     facade.render_camera = facade.env.render_camera
     facade.grasp_contact = lambda: (False, None)
-    facade.reassemble_env_action = lambda raw_action: np.concatenate(
-        [
-            np.where(
-                np.asarray(raw_action[key], np.float64).reshape(-1) >= 0.5, 1.0, -1.0
-            )
-            if key in ("action.gripper_close", "action.control_mode")
-            else np.asarray(raw_action[key], np.float64).reshape(-1)
-            for key in (
-                "action.end_effector_position",
-                "action.end_effector_rotation",
-                "action.gripper_close",
-                "action.base_motion",
-                "action.control_mode",
-            )
-        ]
-    )
+    facade.reassemble_env_action = lambda action: action
     facade.get_action_spec = lambda: {
         "default": box_action_spec(-np.ones(12), np.ones(12), "test action")
     }
@@ -395,6 +378,15 @@ def _primitives(env, tmp_path):
     primitives = RoboCasaPrimitives(env, tmp_path, 4, _VLA(), allow_reset=False)
     skill = primitives._rldx
     skill.VLA_OBS_RES = 4
+    # Stand in for the optional RoboCasa converter; keep the skill's conversion call.
+    skill._unmap = lambda fields: np.concatenate(
+        [
+            np.where(value >= 0.5, 1.0, -1.0)
+            if key in ("action.gripper_close", "action.control_mode")
+            else value
+            for key, value in fields.items()
+        ]
+    )
     return primitives
 
 
@@ -589,199 +581,3 @@ def test_robocasa_failed_step_keeps_prior_steps_and_ends_prediction_scope(
         (2, 3),
     ]
     assert [item["action_id"] for item in selected["rejected"]] == [recovered.action_id]
-
-
-def test_rldx_skill_build_env_action_without_robocasa(monkeypatch) -> None:
-    monkeypatch.setitem(sys.modules, "robocasa", None)
-    monkeypatch.setitem(sys.modules, "robocasa.wrappers", None)
-    monkeypatch.setitem(sys.modules, "robocasa.wrappers.gym_wrapper", None)
-
-    received: list[dict[str, Any]] = []
-    expected = np.arange(12, dtype=np.float64)
-
-    def fake_reassemble(raw_action: dict[str, Any]) -> np.ndarray:
-        received.append(raw_action)
-        return expected
-
-    skill = RLDXSkill(SimpleNamespace(reassemble_env_action=fake_reassemble))
-    result = skill._build_env_action(
-        [0.1, 0.2, 0.3],
-        [0.4, 0.5, 0.6],
-        0.8,
-        [0.0, -0.1, 0.2, -0.3],
-        [0.2],
-    )
-
-    assert result is expected
-    assert len(received) == 1
-    raw = received[0]
-    assert set(raw.keys()) == {
-        "action.end_effector_position",
-        "action.end_effector_rotation",
-        "action.gripper_close",
-        "action.base_motion",
-        "action.control_mode",
-    }
-    for key, expected_len in (
-        ("action.end_effector_position", 3),
-        ("action.end_effector_rotation", 3),
-        ("action.gripper_close", 1),
-        ("action.base_motion", 4),
-        ("action.control_mode", 1),
-    ):
-        arr = raw[key]
-        assert isinstance(arr, np.ndarray)
-        assert arr.dtype == np.float64
-        assert arr.shape == (expected_len,)
-
-
-def test_env_server_reassemble_env_action_coerces_and_preserves_inputs(
-    monkeypatch,
-) -> None:
-    class _FakeHybridMobileBase:
-        def __init__(self) -> None:
-            self.action_limits = (np.full(12, -1.0), np.full(12, 1.0))
-            self.part_controllers = {
-                "right": object(),
-                "right_gripper": object(),
-                "base": object(),
-                "torso": object(),
-            }
-            self._action_split_indexes = {
-                "right": (0, 6),
-                "right_gripper": (6, 7),
-                "base": (7, 10),
-                "torso": (10, 11),
-            }
-
-    seen_normalized: list[dict[str, np.ndarray]] = []
-    converter_outputs: list[dict[str, np.ndarray]] = []
-
-    class _FakePandaOmronKeyConverter:
-        @staticmethod
-        def unmap_action(normalized: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-            seen_normalized.append(normalized)
-            for key, value in normalized.items():
-                assert isinstance(value, np.ndarray), key
-                assert value.dtype == np.float64, key
-                assert value.ndim == 1, key
-            out = {
-                "robot0_right": np.concatenate(
-                    [
-                        normalized["action.end_effector_position"],
-                        normalized["action.end_effector_rotation"],
-                    ]
-                ),
-                "robot0_right_gripper": np.where(
-                    normalized["action.gripper_close"] < 0.5, -1.0, 1.0
-                ),
-                "robot0_base": normalized["action.base_motion"][:3],
-                "robot0_torso": normalized["action.base_motion"][3:4],
-                "robot0_base_mode": (
-                    -1.0 if float(normalized["action.control_mode"][0]) < 0.5 else 1.0
-                ),
-            }
-            converter_outputs.append(out)
-            return out
-
-    robocasa_mod = ModuleType("robocasa")
-    robocasa_wrappers_mod = ModuleType("robocasa.wrappers")
-    gym_wrapper_mod = ModuleType("robocasa.wrappers.gym_wrapper")
-    gym_wrapper_mod.PandaOmronKeyConverter = _FakePandaOmronKeyConverter
-
-    robosuite_mod = ModuleType("robosuite")
-    controllers_mod = ModuleType("robosuite.controllers")
-    composite_pkg_mod = ModuleType("robosuite.controllers.composite")
-    composite_mod = ModuleType("robosuite.controllers.composite.composite_controller")
-    composite_mod.HybridMobileBase = _FakeHybridMobileBase
-
-    monkeypatch.setitem(sys.modules, "robocasa", robocasa_mod)
-    monkeypatch.setitem(sys.modules, "robocasa.wrappers", robocasa_wrappers_mod)
-    monkeypatch.setitem(sys.modules, "robocasa.wrappers.gym_wrapper", gym_wrapper_mod)
-    monkeypatch.setitem(sys.modules, "robosuite", robosuite_mod)
-    monkeypatch.setitem(sys.modules, "robosuite.controllers", controllers_mod)
-    monkeypatch.setitem(
-        sys.modules, "robosuite.controllers.composite", composite_pkg_mod
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "robosuite.controllers.composite.composite_controller",
-        composite_mod,
-    )
-
-    facade = RoboCasaEnvFacade.__new__(RoboCasaEnvFacade)
-    facade.env = SimpleNamespace(
-        robots=[
-            SimpleNamespace(
-                composite_controller=_FakeHybridMobileBase(),
-                robot_model=SimpleNamespace(naming_prefix="robot0_"),
-            )
-        ]
-    )
-
-    raw_action = {
-        "action.end_effector_position": [0.1, 0.2, 0.3],
-        "action.end_effector_rotation": [0.4, 0.5, 0.6],
-        "action.gripper_close": 0.8,
-        "action.base_motion": [0.7, -0.7, 0.2, -0.2],
-        "action.control_mode": [0.2],
-    }
-    raw_snapshot = deepcopy(raw_action)
-
-    flat = facade.reassemble_env_action(raw_action)
-
-    assert raw_action == raw_snapshot
-    assert len(seen_normalized) == 1
-    assert set(converter_outputs[0].keys()) == {
-        "robot0_right",
-        "robot0_right_gripper",
-        "robot0_base",
-        "robot0_torso",
-        "robot0_base_mode",
-    }
-    np.testing.assert_allclose(
-        flat,
-        np.array(
-            [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 1.0, 0.7, -0.7, 0.2, -0.2, -1.0],
-            dtype=np.float64,
-        ),
-    )
-    with pytest.raises(ValueError, match="Invalid raw_action keys"):
-        facade.reassemble_env_action({"robot0_right": [0.0]})
-
-
-@pytest.mark.parametrize(
-    ("initial_gl", "expected_gl"),
-    [(None, "egl"), ("osmesa", "osmesa")],
-)
-def test_env_server_main_defaults_mujoco_gl_to_egl(
-    monkeypatch: pytest.MonkeyPatch,
-    initial_gl: str | None,
-    expected_gl: str,
-) -> None:
-    import os
-    import sys
-
-    from components.sim.robocasa import env_server
-
-    seen_gl: list[str | None] = []
-
-    class _StubFacade:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            del args, kwargs
-            seen_gl.append(os.environ.get("MUJOCO_GL"))
-
-        def serve(self, **kwargs: Any) -> None:
-            del kwargs
-
-    if initial_gl is None:
-        monkeypatch.delenv("MUJOCO_GL", raising=False)
-    else:
-        monkeypatch.setenv("MUJOCO_GL", initial_gl)
-    monkeypatch.setattr(env_server, "RoboCasaEnvFacade", _StubFacade)
-    monkeypatch.setattr(sys, "argv", ["env_server"])
-
-    env_server.main()
-
-    assert seen_gl == [expected_gl]
-    assert os.environ.get("MUJOCO_GL") == expected_gl

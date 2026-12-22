@@ -242,7 +242,7 @@ finally:
         max_calls=10,
     )
     assert res.outcome is CellOutcome.TERMINATED
-    assert res.memo == {"before": 1}
+    assert res.memo is None
     assert res.stdout == ""
 
     def dispatch_limit(name: str, args: dict[str, Any]) -> Any:
@@ -285,7 +285,7 @@ def test_monty_terminate_cell_takes_precedence_over_deadline(
         max_calls=5,
     )
     assert res.outcome is CellOutcome.TERMINATED
-    assert res.memo == {"done": True}
+    assert res.memo is None
 
 
 def test_monty_max_calls_over_1000_hits_call_limit_not_suspensions(
@@ -318,6 +318,7 @@ def test_monty_max_calls_over_1000_hits_call_limit_not_suspensions(
         "__rpent_call('move')",
         "__rpent_call('move', 'not-a-dict')",
         "__rpent_call(123, {})",
+        "__rpent_call('move', {}, None)",
         "__rpent_call('move', {}, extra=1)",
     ],
 )
@@ -362,20 +363,6 @@ def test_monty_rpent_call_resumes_wire_serialization_recursion_error(
     assert res.outcome is CellOutcome.COMPLETED
     assert res.stdout == "nested\n"
     assert called == []
-
-
-def test_monty_direct_two_arg_terminate_rolls_back_memo(tmp_path: Path) -> None:
-    runner = _make_runner(tmp_path, tools=["finish"])
-    res = runner.execute(
-        "memo['before'] = 1\n__rpent_call('finish', {})",
-        dispatch=lambda name, args: TERMINATE_CELL,
-        timeout_s=5.0,
-        max_calls=10,
-    )
-    assert res.outcome is CellOutcome.TERMINATED
-    assert res.memo is None
-    assert res.memo_error is not None
-    assert "memo snapshot unavailable" in res.memo_error
 
 
 def test_monty_blocks_unregistered_rpent_call_tool(tmp_path: Path) -> None:

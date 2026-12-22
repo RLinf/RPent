@@ -7,11 +7,12 @@ Code as Policy
 Add ``--policy-mode code`` to enable Code as Policy mode so the planner can
 submit an isolated sandboxed Python cell that calls multiple robot tools,
 inspects each result, and branches or loops before returning. Each cell runs in
-a built-in sandbox (``pydantic-monty``) with ``robo`` (the robot
-tool proxy) and a transactional ``memo`` dictionary preloaded. Local variables
-and functions do not persist across cells; to carry state forward, the planner
-stores standard JSON values in ``memo`` (details in
-:ref:`code-as-policy-sandbox`). In contrast, the default ``tools`` mode can
+a built-in `pydantic-monty <https://github.com/pydantic/monty>`_ sandbox
+(a lightweight Python interpreter sandbox) with ``robo`` (the robot tool proxy)
+and a JSON ``memo`` dictionary preloaded. Local variables and functions do not
+persist across cells; to carry state forward, the planner writes standard JSON
+values to ``memo``, which saves when a cell finishes cleanly and rolls back on
+failure (details in :ref:`code-as-policy-sandbox`). In contrast, the default ``tools`` mode can
 issue multiple calls in one turn, but does not
 provide ``memo`` and cannot branch on one call's result before issuing the next.
 For a related code-as-policy approach, see the
@@ -71,7 +72,7 @@ as successful when ``environment_success`` in that file is ``true``.
 The ``code_policy/`` directory contains the Python execution records.
 
 - ``cell_*.py`` saves the submitted code; ``cell_*.json`` saves its ``outcome``,
-  output, committed ``memo``, ``memo_error``, exceptions, and timing.
+  output, saved ``memo``, exceptions, and timing.
 - ``calls.jsonl`` lists robot calls, results, and durations.
 
 .. dropdown:: Example saved cell (``code_policy/cell_000001.py``)
@@ -93,8 +94,9 @@ Use ``--record-trajectory`` to record model requests, replies, and tool calls
 Execution Limits and Sandbox Rules
 ----------------------------------
 
-Each Code as Policy cell runs on Linux and macOS in the built-in
-``pydantic-monty`` sandbox, which RPent installs automatically. Isolation
+Each Code as Policy cell runs in the built-in
+`pydantic-monty <https://github.com/pydantic/monty>`_ sandbox, which RPent
+installs automatically. Isolation
 operates at the Python interpreter level: cells have no access to the host
 filesystem, host environment variables, host network, or third-party packages
 such as NumPy.
@@ -120,17 +122,15 @@ such as NumPy.
      - Cumulative ``sleep``: up to ``10 s`` per cell (capped at ``--code-timeout-s`` if shorter)
      - Output capture: ``24 KiB`` per stream (``stdout`` and ``stderr`` each; excess is marked ``\n[output truncated]``)
      - ``memo`` size: ``64 KiB`` (dict with string keys and standard JSON values, no ``NaN``/``Inf``)
-     - Cell timeout: ``--code-timeout-s`` (``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``). RPent enforces a per-cell wall-clock deadline that includes in-flight ``robo.*`` time. Pure Python stops at the limit, and RPent checks the deadline at ``robo.*`` call boundaries and before committing ``memo``. An already-started ``robo.*`` call finishes normally (or via its own timeout/external cancel) before the cell ends as ``outcome: "timed_out"``.
+     - Cell timeout: ``--code-timeout-s`` (``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``). RPent enforces a per-cell wall-clock deadline that includes robot tool calls. Pure Python stops at the limit; an already-started robot tool call finishes normally (or via its own timeout or cancellation) before the cell ends as ``outcome: "timed_out"``.
      - Robot call budget: ``--code-max-calls`` (``100`` in ``default``, ``32`` in ``reconstructed_history``)
 
-   - **External interruption**: Interrupts such as Dashboard Stop cancel pure Python immediately and interrupt in-flight ``robo.*`` calls through the robot toolkit.
-   - **State rollback**: ``memo`` commits atomically on clean completion or
-     ``robo.finish(...)`` and rolls back on uncaught errors, exhausting
-     ``--code-max-calls`` (recorded as ``outcome: "call_limit"``), timeouts, or
-     cancellation; completed robot actions remain in effect. For invalid or
-     oversized ``memo`` values, a normal cell fails with
-     ``outcome: "exception"`` and rolls back ``memo``; ``robo.finish(...)``
-     keeps the finish result and prior ``memo`` while recording ``memo_error``.
+   - **External interruption**: Pressing ``Esc`` in :doc:`Dashboard <dashboard>` or running ``/interrupt`` in ``--tui`` cancels pure Python immediately and interrupts active robot tool calls.
+   - **State rollback**: ``memo`` saves only when a cell finishes cleanly.
+     Uncaught errors, invalid or oversized ``memo`` values, exhausting
+     ``--code-max-calls`` (recorded as ``outcome: "call_limit"``), timeouts,
+     cancellation, or ``robo.finish(...)`` keep the last saved ``memo``;
+     completed robot actions remain in effect.
 
 .. _code-as-policy-stateless:
 

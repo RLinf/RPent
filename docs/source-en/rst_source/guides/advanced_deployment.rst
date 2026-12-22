@@ -11,10 +11,8 @@ environment, ``--am-endpoint`` for the selected action model, and ``--sam3-endpo
 for SAM3. Each takes ``[protocol://]HOST:PORT`` — HTTP when the protocol is
 omitted, or ``socket://`` for socket RPC.
 
-In Dashboard mode, ``--env-endpoint`` follows the three-way rule described in
-:doc:`dashboard`: standard local-simulation Dashboards reject it, external-environment
-Dashboards (such as YAM) require it, and interactive real-robot Dashboards
-(such as Dual Franka) optionally accept it. ``--am-endpoint`` and ``--sam3-endpoint``
+Dashboard Sessions do not support ``--env-endpoint`` because every TaskRun
+uses a fresh environment service. ``--am-endpoint`` and ``--sam3-endpoint``
 remain available in Dashboard mode.
 
 .. _remote-libero-environment:
@@ -236,9 +234,9 @@ the RPent host (see :ref:`code-as-policy-sandbox`). Add
 with ``api`` or ``codex``; see :ref:`code-as-policy-stateless`) to the client command in
 :ref:`remote-connect-rpent` or to the Dashboard launch command above.
 
-In Dashboard mode with Code as Policy, ``--env-endpoint`` follows the rule in
-:doc:`dashboard`. For a remote ``--env-endpoint`` on standard local-simulation
-robots, use the CLI.
+In Dashboard mode, Code as Policy still uses a local environment service (only
+``--am-endpoint`` and ``--sam3-endpoint`` can be remote); use the CLI for a
+remote ``--env-endpoint``.
 
 To skip the action model:
 

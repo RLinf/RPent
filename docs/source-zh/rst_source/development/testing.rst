@@ -1,7 +1,7 @@
 测试与 CI
 =========
 
-RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明式 GPU 端到端套件三层。离线单元测试与布局检查可在 Linux 与 macOS 上无 GPU 运行；GPU 端到端套件需要具备独立 NVIDIA GPU、EGL 及对应资产的主机。
+RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明式 GPU 端到端套件三层。离线单元测试与布局检查可在 Linux 上无 GPU 运行；GPU 端到端套件需要具备独立 NVIDIA GPU、EGL 及对应资产的主机。
 
 本地运行测试
 ------------
@@ -9,7 +9,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 本地运行离线测试
 ~~~~~~~~~~~~~~~~
 
-离线测试均可在 Linux 与 macOS 上直接运行（CI 在 Linux 上执行）。其中，Code as Policy 单元测试使用内置的 ``pydantic-monty`` 沙箱，覆盖 Python 3.10–3.12。若只需验证单个机器人，也可单独运行对应子集（如 ``tests/unit_tests/robots/<name>``\ ）。
+离线测试均在 Linux 上直接运行，无需额外配置（Code as Policy 单元测试使用内置的 :ref:`pydantic-monty 沙箱 <code-as-policy-sandbox>`\ ，覆盖 Python 3.10–3.12）。若只需验证单个机器人，也可单独运行对应子集（如 ``tests/unit_tests/robots/<name>``\ ）。
 
 安装 ``infra-unit_cpu``\ （包含模型服务单元测试所需的 CPU 版 PyTorch），再运行 pytest：
 

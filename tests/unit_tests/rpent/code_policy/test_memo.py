@@ -131,30 +131,25 @@ def test_memo_rolls_back_on_exception_and_invalid_values(
 
 
 @pytest.mark.parametrize(
-    ("code", "expected_outcome", "expected_memo", "expect_exc_type", "memo_err"),
+    ("code", "expected_outcome", "expected_memo", "expect_exc_type"),
     [
         (
-            "memo['target'] = str\n"
-            "try:\n    _snapshot_memo\n    memo['has_helper'] = True\n"
-            "except NameError:\n    memo['has_helper'] = False\n",
+            "memo['target'] = str\n",
             CellOutcome.COMPLETED,
-            {"kept": 1, "target": "mug", "has_helper": False},
+            {"kept": 1, "target": "mug"},
             None,
-            False,
         ),
         (
             "memo['fn'] = lambda: 1\n",
             CellOutcome.EXCEPTION,
             {"kept": 1},
             "TypeError",
-            False,
         ),
         (
             "memo['done'] = str\nrobo.finish(status='success', summary='ok')\n",
             CellOutcome.TERMINATED,
-            {"kept": 1, "done": "mug"},
+            {"kept": 1},
             None,
-            False,
         ),
         (
             "memo['bad'] = lambda: 1\n"
@@ -165,7 +160,6 @@ def test_memo_rolls_back_on_exception_and_invalid_values(
             CellOutcome.TERMINATED,
             {"kept": 1},
             None,
-            True,
         ),
     ],
 )
@@ -176,7 +170,6 @@ def test_memo_commit_and_finish_with_shadowed_builtins(
     expected_outcome: CellOutcome,
     expected_memo: dict,
     expect_exc_type: str | None,
-    memo_err: bool,
 ) -> None:
     with _provider_ctx(tmp_path, monkeypatch) as provider:
         provider.execute_tool("python", {"code": "memo['kept'] = 1"})
@@ -185,11 +178,9 @@ def test_memo_commit_and_finish_with_shadowed_builtins(
         cell_2 = _cell_json(tmp_path, 2)
         assert cell_2["outcome"] == expected_outcome.value
         assert cell_2["memo"] == expected_memo
+        assert "memo_error" not in cell_2
         if expect_exc_type is not None:
             assert res.data["exception"]["type"] == expect_exc_type
-        if memo_err:
-            assert cell_2["memo_error"].startswith("TypeError:")
-            assert res.data == {"_finish": True, "status": "success", "summary": "ok"}
         elif expected_outcome is CellOutcome.TERMINATED:
             assert cell_2["finished"] is True
             assert res.data == {"_finish": True, "status": "success", "summary": "ok"}

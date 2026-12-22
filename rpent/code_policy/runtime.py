@@ -41,35 +41,12 @@ TERMINATE_CELL: Any = object()
 
 _PRELUDE_SOURCE = """
 def _init_robo(names):
-    import json as __rpent_json
-
-    def _snapshot_memo(
-        _isinstance=isinstance,
-        _dict=dict,
-        _str=str,
-        _type=type,
-        _type_error=TypeError,
-        _json_dumps=__rpent_json.dumps,
-        _memo_errors=(TypeError, ValueError, RecursionError, MemoryError),
-    ):
-        try:
-            if not _isinstance(memo, _dict):
-                raise _type_error("memo must be a dict with string keys")
-            for __rpent_k in memo:
-                if not _isinstance(__rpent_k, _str):
-                    raise _type_error("memo must be a dict with string keys")
-            return (True, _json_dumps(memo, allow_nan=False))
-        except _memo_errors as __exc:
-            return (False, f"{_type(__exc).__name__}: {__exc}")
-
     class _Robo:
         pass
     r = _Robo()
     for n in names:
         def _make(tool_name):
             def _call(**kwargs):
-                if tool_name == "finish":
-                    return __rpent_call(tool_name, kwargs, _snapshot_memo())
                 return __rpent_call(tool_name, kwargs)
             return _call
         setattr(r, n, _make(n))
@@ -131,7 +108,6 @@ class CellResult:
     elapsed_s: float
     source_file: str
     memo: dict[str, Any] | None = None
-    memo_error: str | None = None
     exception: CellException | None = None
 
     @property
@@ -160,8 +136,6 @@ class CellResult:
             "source_file": self.source_file,
             "elapsed_s": self.elapsed_s,
         }
-        if self.memo_error is not None:
-            payload["memo_error"] = self.memo_error
         return payload
 
 
@@ -251,26 +225,6 @@ def _is_native_timeout(exc: Any) -> bool:
     )
 
 
-def _parse_memo_snapshot(args: Any) -> tuple[dict[str, Any] | None, str | None]:
-    try:
-        if len(args) < 3:
-            return None, "memo snapshot unavailable"
-        snapshot = args[2]
-        if (
-            not isinstance(snapshot, (tuple, list))
-            or len(snapshot) != 2
-            or not isinstance(snapshot[0], bool)
-            or not isinstance(snapshot[1], str)
-        ):
-            return None, "memo snapshot unavailable"
-        ok, payload = snapshot
-        if not ok:
-            return None, payload
-        return validate_memo(json.loads(payload)), None
-    except Exception as exc:
-        return None, f"{type(exc).__name__}: {exc}"
-
-
 def _extract_memo(
     session: Any,
     *,
@@ -306,7 +260,6 @@ class _OutcomeState:
 
     outcome: CellOutcome
     memo: dict[str, Any] | None = None
-    memo_error: str | None = None
     exception: CellException | None = None
 
 
@@ -391,7 +344,6 @@ def _make_result(
         elapsed_s=time.monotonic() - started,
         source_file=filename,
         memo=state.memo,
-        memo_error=state.memo_error,
         exception=state.exception,
     )
 
@@ -463,7 +415,7 @@ class CellRunner:
                 prog = prog.resume({"exception": exc})
                 continue
             if (
-                len(args) not in (2, 3)
+                len(args) != 2
                 or kwargs
                 or not isinstance(args[0], str)
                 or not isinstance(args[1], dict)
@@ -471,7 +423,7 @@ class CellRunner:
                 prog = prog.resume(
                     {
                         "exception": TypeError(
-                            "__rpent_call expects (tool_name, arguments_dict[, memo_snapshot])"
+                            "__rpent_call expects (tool_name, arguments_dict)"
                         )
                     }
                 )
@@ -518,12 +470,7 @@ class CellRunner:
                 )
                 continue
             if raw is TERMINATE_CELL:
-                memo, memo_error = _parse_memo_snapshot(args)
-                return _OutcomeState(
-                    outcome=CellOutcome.TERMINATED,
-                    memo=memo,
-                    memo_error=memo_error,
-                )
+                return _OutcomeState(outcome=CellOutcome.TERMINATED)
             stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
             if stop is not None:
                 return stop

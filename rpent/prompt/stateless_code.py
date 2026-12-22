@@ -51,15 +51,13 @@ imported). Helper functions and local variables do not persist across cells.
 
 `memo` is a finite JSON-serializable `dict[str, Any]` (`NaN`/`Inf` rejected,
 up to 64 KiB serialized) used to carry small structured values across turns.
-Updates to `memo` are committed atomically only when a cell finishes cleanly
-(or calls `robo.finish(...)`); uncaught exceptions, exhausting `max_act_calls`
-(`call_limit`; reported as `stop_reason: "act_call_limit"`), timeouts, or cancellation roll back any `memo` changes from
-that cell. Invalid `memo` values follow two paths: on a normal completed cell,
-an invalid `memo` fails the cell (`exception`) and rolls back `memo`; on
-`robo.finish(...)`, the finish result stands, the previous `memo` is kept, and
-`memo_error` is recorded in the cell artifact/log. Physical actions already
-performed are not rolled back. Always inspect the latest observation before
-recovering.
+Updates to `memo` are committed atomically only when a cell finishes cleanly;
+uncaught exceptions, invalid or oversized `memo` values, exhausting
+`max_act_calls` (`call_limit`; reported as `stop_reason: "act_call_limit"`),
+timeouts, cancellation, or `robo.finish(...)` keep the previous committed
+`memo`. On `robo.finish(...)`, the finish result stands and the episode ends
+immediately. Physical actions already performed are not rolled back. Always
+inspect the latest observation before recovering.
 
 Call registered robot methods on `robo` using keyword arguments, following the
 exact signatures in the API reference (using `getattr(robo, name)` for method

@@ -55,11 +55,6 @@ MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
 FINISHED_ERROR = "Task already finished; no further python cells allowed"
 _FINISHED_LOCK_CODE = "already_finished"
-_CODE_FINISH_DESCRIPTION = (
-    "Call when the task is complete or unrecoverable. A successful call "
-    "immediately ends the cell and task, skipping any remaining code "
-    "including except/finally blocks."
-)
 
 
 def _is_interrupted_result(result: ToolResult) -> bool:
@@ -114,11 +109,6 @@ class CodePolicyTools(Toolkit):
             for item in toolkit.list_tools()
             if item.name not in excluded
         }
-        if "finish" in self._declarations:
-            self._declarations["finish"] = replace(
-                self._declarations["finish"],
-                description=_CODE_FINISH_DESCRIPTION,
-            )
         if "python" in self._declarations:
             raise ValueError("Robot tools conflict with the code-policy API")
         self._include_images = include_images
@@ -272,21 +262,13 @@ class CodePolicyTools(Toolkit):
                 register_cancel=register_cancel,
                 is_cancelled=is_cancelled,
             )
-            if cell_result.memo_error:
-                logger.warning(
-                    "Cell %d terminated with invalid memo: %s",
-                    cell_result.cell_id,
-                    cell_result.memo_error,
-                )
-
             with self._scheduler.condition:
                 verdict = run.verdict
                 if verdict is not None:
                     self._finish_result = verdict
-                if cell_result.outcome in (
-                    CellOutcome.COMPLETED,
-                    CellOutcome.TERMINATED,
-                ) and isinstance(cell_result.memo, dict):
+                if cell_result.outcome is CellOutcome.COMPLETED and isinstance(
+                    cell_result.memo, dict
+                ):
                     self._memo = deepcopy(cell_result.memo)
                 committed_memo = deepcopy(self._memo)
                 calls_snapshot = tuple(run.calls)
