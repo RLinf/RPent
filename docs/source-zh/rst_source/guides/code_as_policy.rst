@@ -146,6 +146,8 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
    ``reconstructed_history`` 策略每轮重建提示词时不截断历史。一旦超出 ``--context-window``\ （``codex`` 默认 ``300000``\ ，``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``），运行即直接以 ``token_window_exceeded`` 中止，确保提示词前缀与 KV cache 保持不变。
 
+如需开发自定义上下文或压缩策略，见 :ref:`planner-context`\ 。
+
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:
 
