@@ -159,7 +159,8 @@ Reasoning settings follow three rules:
 Whenever ``extra_body`` contains a ``thinking`` key, whatever its value, RPent
 stops writing its own ``thinking`` parameter and forwards the value as given.
 When ``extra_body.thinking`` is not ``disabled`` on an Anthropic model, any
-``budget_tokens`` value must be a finite number less than ``max_tokens``.
+``budget_tokens`` value must be a finite number less than the request
+``max_tokens`` RPent sends (8192 by default, set by ``--max-tokens``).
 
 In ``--context-strategy reconstructed_history`` runs, an Anthropic model with
 extended thinking enabled receives ``tool_choice: auto`` instead of a forced
@@ -167,8 +168,9 @@ Python-tool choice, so the model decides when to call the Python tool.
 
 Anthropic models do not support top-level ``presence_penalty`` or ``seed``;
 RPent rejects them before sending a request. Sampling values must be finite
-numbers (JSON numbers, not booleans or strings), ``top_p`` must lie in
-``(0, 1]``, and ``seed`` must be an integer. Invalid keys or values and
+numbers (JSON numbers, not booleans or strings; integers are accepted for
+float fields), ``top_p`` must lie in ``(0, 1]``, and ``seed`` must be an
+integer. Invalid keys or values and
 conflicting reasoning settings fail before any request is sent, with an error
 that names the rejected fields; some checks run while parsing CLI flags and
 others when the planner is constructed.

@@ -366,31 +366,53 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
 
 
 @pytest.mark.parametrize(
-    ("planner", "overrides", "expected_error"),
+    ("planner", "overrides", "expected_error", "policy_mode", "context_strategy"),
     [
         (
             "api",
             {"extra_body": {"reasoning_effort": "low"}},
             "conflicts with --reasoning-effort",
+            "tools",
+            "default",
         ),
-        ("codex", {"temperature": 0.2}, "applies to the 'api' planner only"),
+        (
+            "api",
+            {"parallel_tool_calls": True},
+            "parallel_tool_calls=True is not supported",
+            "code",
+            "reconstructed_history",
+        ),
+        (
+            "codex",
+            {"temperature": 0.2},
+            "applies to the 'api' planner only",
+            "tools",
+            "default",
+        ),
     ],
 )
 def test_dashboard_task_rejects_invalid_model_overrides_before_setup(
-    tmp_path, monkeypatch, planner, overrides, expected_error
+    tmp_path,
+    monkeypatch,
+    planner,
+    overrides,
+    expected_error,
+    policy_mode,
+    context_strategy,
 ):
     from rpent.planner.model_settings import ModelRequestOverrides
 
     def _fail(*args, **kwargs):
         raise AssertionError("invalid overrides must fail before task setup")
 
+    monkeypatch.setattr("rpent.cli.policy.nono", lambda: "/usr/bin/nono")
     monkeypatch.setattr(dashboard, "build_planner", _fail)
     monkeypatch.setattr(dashboard, "init_output_dir", _fail)
     args = argparse.Namespace(
         robot_name="demo_robot",
         planner=planner,
-        policy_mode="tools",
-        context_strategy="default",
+        policy_mode=policy_mode,
+        context_strategy=context_strategy,
         explore=False,
         no_am=False,
         code_timeout_s=None,

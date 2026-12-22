@@ -113,11 +113,11 @@ API 规划器（直接调用模型 API）
 - ``omit_reasoning_effort`` 表示 RPent 不再下发自己的推理参数，适用于改由 ``extra_body`` 控制推理的服务端。同时设置 ``omit_reasoning_effort`` 和 ``extra_body.reasoning_effort`` 会报错。
 - 以下情况 RPent 也会省略自己下发的推理参数：``extra_body.chat_template_kwargs.enable_thinking`` 为 ``false``、``extra_body.thinking.type`` 为 ``"disabled"``，或 ``--reasoning-effort none`` 下 ``extra_body`` 带有 ``chat_template_kwargs`` / ``thinking`` 键。若这些情况下仍提供 ``extra_body.reasoning_effort``，即使值相同也会报冲突。
 
-``extra_body`` 包含 ``thinking`` 键时，无论其值为何，RPent 都不再写入自己的 ``thinking`` 参数，而是原样发送该值。Anthropic 模型的 ``extra_body.thinking`` 未设为 ``disabled`` 时，若设置了 ``budget_tokens``，其值必须是小于 ``max_tokens`` 的有限数值。
+``extra_body`` 包含 ``thinking`` 键时，无论其值为何，RPent 都不再写入自己的 ``thinking`` 参数，而是原样发送该值。Anthropic 模型的 ``extra_body.thinking`` 未设为 ``disabled`` 时，若设置了 ``budget_tokens``，其值必须是小于 RPent 请求所发 ``max_tokens``\ （默认 8192，可通过 ``--max-tokens`` 设置）的有限数值。
 
 在 ``--context-strategy reconstructed_history`` 下，开启扩展思考的 Anthropic 模型会收到 ``tool_choice: auto``，由模型决定何时调用 Python 工具，而 RPent 不再强制指定该工具。
 
-Anthropic 模型不支持顶层 ``presence_penalty`` 和 ``seed``，RPent 会在发送请求前拒绝。采样值必须是有限数值（JSON 数字，不能是布尔值或字符串），``top_p`` 须位于 ``(0, 1]``，``seed`` 必须是整数。未知键、非法值或推理设置冲突都会在发送请求前报错，错误信息会指出被拒绝的字段；部分检查发生在解析命令行参数时，另一些发生在构造规划器时。
+Anthropic 模型不支持顶层 ``presence_penalty`` 和 ``seed``，RPent 会在发送请求前拒绝。采样值必须是有限数值（JSON 数字，不能是布尔值或字符串；浮点字段接受整数），``top_p`` 须位于 ``(0, 1]``，``seed`` 必须是整数。未知键、非法值或推理设置冲突都会在发送请求前报错，错误信息会指出被拒绝的字段；部分检查发生在解析命令行参数时，另一些发生在构造规划器时。
 
 这些覆盖作用于规划器请求；自动历史压缩使用独立的请求设置，限制摘要 token 并关闭 thinking。
 
