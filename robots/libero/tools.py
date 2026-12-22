@@ -21,6 +21,7 @@ import re
 import threading
 from collections.abc import Callable
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -369,6 +370,40 @@ class LiberoPrimitives:
             }
         )
 
+    def _read_position(self) -> np.ndarray:
+        return self._last_obs_eef_pos
+
+    def _episode_ended(self) -> bool:
+        return self.env.terminated or self.env.truncated
+
+    def _read_yaw_error(self, target_angle: float) -> float | None:
+        quat = self.env.raw_obs()["robot0_eef_quat"]
+        yaw = yaw_from_quat_wxyz(to_wxyz(quat, "xyzw"))
+        return None if yaw is None else wrap_angle_rad(target_angle - yaw)
+
+    def _step_towards(
+        self,
+        error: np.ndarray,
+        yaw_error: float | None,
+        *,
+        step_clip: float,
+        coarse_step_clip: float | None,
+        action_scale: float,
+        yaw_step_clip: float,
+        gripper: float,
+    ) -> None:
+        action = np.zeros(7, dtype=np.float32)
+        limit = _effective_step_clip(
+            float(np.linalg.norm(error)), step_clip, coarse_step_clip
+        )
+        delta = np.clip(error, -limit, limit)
+        action[:3] = np.clip(delta / action_scale, -1.0, 1.0)
+        if yaw_error is not None:
+            dyaw = np.clip(yaw_error, -yaw_step_clip, yaw_step_clip)
+            action[5] = np.clip(dyaw / _MOVE_ROTATION_DIVISOR, -1.0, 1.0)
+        action[6] = gripper
+        self._step_env(action)
+
     @tool
     def move_to(
         self,
@@ -413,32 +448,22 @@ class LiberoPrimitives:
             target_angle = float(target_yaw)
             if not np.isfinite(target_angle):
                 raise ValueError(f"target_yaw must be finite, got {target_yaw!r}")
-
-            def read_yaw_error() -> float | None:
-                quat = self.env.raw_obs()["robot0_eef_quat"]
-                yaw = yaw_from_quat_wxyz(to_wxyz(quat, "xyzw"))
-                return None if yaw is None else wrap_angle_rad(target_angle - yaw)
-
-        def step_towards(error: np.ndarray, yaw_error: float | None) -> None:
-            action = np.zeros(7, dtype=np.float32)
-            limit = _effective_step_clip(
-                float(np.linalg.norm(error)), step_clip, coarse_step_clip
-            )
-            delta = np.clip(error, -limit, limit)
-            action[:3] = np.clip(delta / action_scale, -1.0, 1.0)
-            if yaw_error is not None:
-                dyaw = np.clip(yaw_error, -yaw_step_clip, yaw_step_clip)
-                action[5] = np.clip(dyaw / _MOVE_ROTATION_DIVISOR, -1.0, 1.0)
-            action[6] = grip
-            self._step_env(action)
+            read_yaw_error = partial(self._read_yaw_error, target_angle)
 
         outcome = servo_move_to(
             target,
-            read_position=lambda: self._last_obs_eef_pos,
-            step_towards=step_towards,
+            read_position=self._read_position,
+            step_towards=partial(
+                self._step_towards,
+                step_clip=step_clip,
+                coarse_step_clip=coarse_step_clip,
+                action_scale=action_scale,
+                yaw_step_clip=yaw_step_clip,
+                gripper=grip,
+            ),
             max_steps=max_steps,
             pos_tol=tol,
-            is_done=lambda: self.env.terminated or self.env.truncated,
+            is_done=self._episode_ended,
             read_yaw_error=read_yaw_error,
             yaw_tol=yaw_tol,
         )
