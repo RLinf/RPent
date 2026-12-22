@@ -16,8 +16,7 @@
 
 from pathlib import Path
 
-from robots.rl.server import _WorkerSessionHost
-
+from robots.rl.pool.worker import _WorkerSessionHost
 from robots.robolab import episode_server
 
 

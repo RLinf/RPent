@@ -234,8 +234,8 @@ def test_command_at_the_current_gripper_target_uses_zero_native_steps(tmp_path):
 def test_pool_exposes_two_views_and_consistent_terminal_flags(
     monkeypatch, tmp_path, native_timeout, native_success, configured_limit
 ):
-    from robots.rl.server import (
-        _WorkerSessionHost,
+    from robots.rl.pool.worker import _WorkerSessionHost
+    from robots.rl.protocol.wire import (
         pack_execute_response,
         unpack_execute_response,
     )

@@ -162,6 +162,32 @@ def test_agent_env_init_wires_vector_env_and_seed_manager(agent_module, monkeypa
     assert venv.closed_calls == [True]
 
 
+def test_agent_env_init_expands_curobo_configs_without_rlinf(
+    agent_module, monkeypatch, tmp_path
+):
+    _install_fake_bridge(monkeypatch)
+    robot_dir = tmp_path / "Assets" / "Robots" / "arx_x5"
+    robot_dir.mkdir(parents=True)
+    (robot_dir / "curobo_tmp.yml").write_text(
+        "urdf_path: ${ASSETS_PATH}/Assets/Robots/arx_x5/robot.urdf\n"
+    )
+    monkeypatch.setenv("ROBODOJO_ASSETS_ROOT", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "rlinf.envs.sim.robodojo.assets", None)
+
+    args = env_server.build_parser().parse_args(
+        ["--task", "put_bottles_into_dustbin", "--layout", "1", "--seed", "0"]
+    )
+    cfg = env_server.build_config(args)
+    env = agent_module.RoboDojoAgentEnv(
+        cfg, meta={"task": args.task, "layout": args.layout, "seed": args.seed}
+    )
+    try:
+        rendered = (robot_dir / "curobo.yml").read_text()
+        assert rendered == f"urdf_path: {tmp_path}/Assets/Robots/arx_x5/robot.urdf\n"
+    finally:
+        env.close()
+
+
 @pytest.mark.parametrize("fail_on", ["init_eval", "reset"])
 def test_agent_env_init_closes_on_setup_failure(agent_module, monkeypatch, fail_on):
     events, instances = _install_fake_bridge(monkeypatch, fail_on=fail_on)

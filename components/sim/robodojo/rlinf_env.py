@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import threading
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -40,6 +41,38 @@ from components.sim.robodojo.agent_support import (
 from rpent.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _ensure_curobo_configs(assets_path: str) -> None:
+    """Expand ``curobo_tmp.yml`` -> ``curobo.yml`` without importing curobo or rlinf."""
+    robots_dir = Path(assets_path) / "Assets" / "Robots"
+    if not robots_dir.is_dir():
+        return
+    for robot_dir in sorted(robots_dir.iterdir()):
+        if not robot_dir.is_dir():
+            continue
+        cfg = robot_dir / "curobo.yml"
+        if cfg.is_file():
+            try:
+                text = cfg.read_text()
+                if "${ASSETS_PATH}" not in text and assets_path in text:
+                    continue
+            except OSError:
+                pass
+        tpl = robot_dir / "curobo_tmp.yml"
+        if not tpl.is_file():
+            continue
+        content = tpl.read_text().replace("${ASSETS_PATH}", str(assets_path))
+        tmp = cfg.with_name(f".{cfg.name}.{os.getpid()}.tmp")
+        tmp.write_text(content)
+        try:
+            os.replace(tmp, cfg)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
 
 def _read_robodojo_progress_score(env: Any, slot_id: int) -> float:
@@ -166,10 +199,8 @@ class RoboDojoAgentEnv:
             raise RuntimeError("Isaac construction must run on the main thread")
         assets = cfg.get("assets_path") or os.environ.get("ROBODOJO_ASSETS_ROOT")
         if assets:
-            from rlinf.envs.sim.robodojo.assets import create_curobo_configs
-
             os.environ["ROBODOJO_ASSETS_ROOT"] = str(assets)
-            create_curobo_configs(str(assets))
+            _ensure_curobo_configs(str(assets))
         self._fresh_reset = False
         self._closed = False
         max_steps = int(
