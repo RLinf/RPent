@@ -41,7 +41,7 @@ def _batch_views(views: Any, *, allow_multiple: bool = False) -> np.ndarray | No
         return None
     arr = np.asarray(views)
     valid_ndims = (3, 4) if allow_multiple else (3,)
-    if arr.ndim not in valid_ndims:
+    if arr.ndim not in valid_ndims or arr.shape[-1] != 3:
         expected = "[H,W,3] or [N,H,W,3]" if allow_multiple else "[H,W,3]"
         raise ValueError(f"expected {expected} image, got shape {arr.shape}")
     return arr.astype(np.uint8)[None]
@@ -212,6 +212,37 @@ def _encode_obs_yam(env_obs: dict) -> dict:
     }
 
 
+def _encode_obs_so101(env_obs: dict) -> dict:
+    """Batch the SO-101 views and a six-value joint/gripper state.
+
+    ``main_images`` is the policy camera (the wrist view for the author's
+    checkpoint). Extra cameras arrive as ``extra_view_images``; they are passed
+    through unchanged so a checkpoint trained with a third-person view can use
+    them, and the model's input transform decides which image slot each fills.
+    A single-camera checkpoint ignores them.
+    """
+    main = np.asarray(env_obs["main_images"])
+    states = np.asarray(env_obs["states"], dtype=np.float32)
+    description = env_obs.get("task_descriptions")
+    if main.ndim != 3 or main.shape[-1] != 3 or main.dtype != np.uint8:
+        raise ValueError(
+            f"SO-101 main_images must be uint8 RGB [H,W,3], got {main.dtype} {main.shape}"
+        )
+    if states.shape != (6,) or not np.isfinite(states).all():
+        raise ValueError(f"SO-101 states must be finite [6], got {states.shape}")
+    if not isinstance(description, str) or not description.strip():
+        raise ValueError("SO-101 task_descriptions must be a nonempty instruction")
+    return {
+        "main_images": main[None],
+        "wrist_images": _batch_views(env_obs.get("wrist_images")),
+        "extra_view_images": _batch_views(
+            env_obs.get("extra_view_images"), allow_multiple=True
+        ),
+        "states": states[None],
+        "task_descriptions": [description],
+    }
+
+
 # NOTE: an embodiment registered here must also exist in the server's
 # ``PI05_EMBODIMENTS`` (and ``PI05_ROBOT_PLATFORMS`` if it sets ROBOT_PLATFORM);
 # the two registries are kept in sync manually.
@@ -221,6 +252,7 @@ _ENCODE_OBS: dict[str, Any] = {
     "robodojo": _encode_obs_robodojo,
     "franka": _encode_obs_franka,
     "dual_franka": _encode_obs_dual_franka,
+    "so101": _encode_obs_so101,
     "yam": _encode_obs_yam,
 }
 
@@ -261,5 +293,13 @@ class Pi05VLAClient(BaseVLAClient):
     def predict(self, env_obs: dict, options: dict | None = None) -> np.ndarray:
         """Encode obs, request ``vla.predict``, strip batch dim, return ``[chunk, action_dim]``."""
         openpi_obs = self.encode_obs(env_obs)
-        actions = np.asarray(super().predict(openpi_obs, options))
+        actions = np.asarray(super().predict(openpi_obs, options), dtype=np.float32)
+        if actions.ndim != 3 or actions.shape[0] != 1 or actions.shape[1] < 1:
+            # A 2-D return used to pass actions[0], which turned a whole chunk
+            # into one action; an unexpected chunk length silently changes how
+            # far one "chunk" moves the arm.
+            raise ValueError(
+                "the VLA service must return one batch of at least one action "
+                f"chunk shaped [1, chunk, action_dim], got {actions.shape}"
+            )
         return actions[0]

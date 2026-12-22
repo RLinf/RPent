@@ -84,7 +84,9 @@ def test_vla_prediction_follows_shared_component_rpc_contract(monkeypatch, embod
         facade.close()
 
 
-@pytest.mark.parametrize("embodiment", ["libero", "dual_franka", "robodojo", "yam"])
+@pytest.mark.parametrize(
+    "embodiment", ["libero", "dual_franka", "robodojo", "so101", "yam"]
+)
 def test_cli_forwards_model_configuration(monkeypatch, embodiment):
     import sys
     from types import SimpleNamespace
@@ -263,3 +265,13 @@ def test_shared_pi05_health_and_model_metadata_are_separate(embodiment):
     else:
         with pytest.raises(ValueError, match="unknown RPC method"):
             facade._dispatch("vla.get_model_meta", (), {})
+
+
+def test_so101_preset_matches_the_rlinf_joint_policy_shape():
+    cfg = build_model_cfg("/checkpoint", PI05_EMBODIMENTS["so101"])
+    assert cfg.action_dim == cfg.openpi.action_env_dim == 6
+    assert cfg.num_action_chunks == cfg.openpi.action_chunk == 20
+    assert cfg.openpi.config_name == "pi05_so101_joint"
+    assert cfg.openpi.discrete_state_input is True
+    assert cfg.openpi.model_action_dim == 32
+    assert cfg.openpi.task == "eval"

@@ -42,9 +42,10 @@ PLATFORM_VLA_BACKENDS = {
     "robodojo": ("vpp2", "awomo05"),
     "dual_franka": ("pi05",),
     "franka": ("pi05",),
+    "so101": ("pi05",),
     "yam": ("pi05",),
 }
-REMOTE_ONLY_PLATFORMS = {"franka", "yam"}
+REMOTE_ONLY_PLATFORMS = {"franka", "so101", "yam"}
 
 
 def _maybe_runtime_config(backend: str) -> ModuleType | None:

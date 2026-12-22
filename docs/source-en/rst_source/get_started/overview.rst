@@ -70,7 +70,7 @@ Choose a Platform
    * - :doc:`YAM <../real_world_robots/yam>`
      - Dual-arm two-machine deployment, manual skill checks, and task execution.
    * - :doc:`SO-101 <../real_world_robots/so101>`
-     - Planned (not yet supported).
+     - Joint- and Cartesian-space tools, smoke tests, and Pi0.5 grasping.
 
 Choose ``api``, ``claude_code``, ``codex``, ``gemini_cli``, or ``opencode`` for online planning. For Python control loops and long-horizon tasks, pair them with :doc:`Code as Policy <../guides/code_as_policy>` (``--policy-mode code``). LIBERO also supports :doc:`Flash Mode <../guides/flash>` for executing stored plans. See :doc:`../guides/configure_planner` for model-service configuration.
 

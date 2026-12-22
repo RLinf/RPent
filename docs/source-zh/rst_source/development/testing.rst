@@ -75,6 +75,8 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 完整的机器人接入步骤见 :doc:`add_robot`。
 
+真机无法接入 GPU CI。自动化检查保持在离线层；需要硬件的部分放在 ``tests/e2e_tests/<robot>/`` 下手跑诊断：脚本调用与正式运行相同的 RPC 端点，输出写到新目录，并在模块 docstring 里写清前提条件。pytest 不会收集这些文件，``tests/e2e_tests/dual_franka/`` 和 ``tests/e2e_tests/efe/`` 是现成范例。CI runner 上没有的硬件，不要写进 ``suites/*.toml``。
+
 接入新模型
 ~~~~~~~~~~
 

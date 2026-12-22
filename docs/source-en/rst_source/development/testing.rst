@@ -86,6 +86,14 @@ When adding a robot under ``robots/<name>/`` (and an optional simulator under ``
 
 See :doc:`add_robot` for the full robot integration guide.
 
+A real robot cannot join GPU CI. Keep its automated checks offline and add a
+hand-run diagnostic under ``tests/e2e_tests/<robot>/`` for the parts that need
+hardware: a script that talks to the same RPC endpoints a run uses, writes its
+output under a new directory, and states its prerequisites in the module
+docstring. Pytest does not collect it, so ``tests/e2e_tests/dual_franka/`` and
+``tests/e2e_tests/efe/`` show the shape. Do not add a ``suites/*.toml`` entry
+for hardware a CI runner does not have.
+
 Adding a Model
 ~~~~~~~~~~~~~~
 

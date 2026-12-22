@@ -129,6 +129,11 @@ class HttpRpcClient(RpcClient):
         except (urllib.error.URLError, OSError) as exc:
             raise RpcError(method, f"HTTP request failed: {exc}") from exc
 
+    @property
+    def base_url(self) -> str:
+        """Server address this client posts to."""
+        return self._base_url
+
     def call(
         self,
         method: str,
