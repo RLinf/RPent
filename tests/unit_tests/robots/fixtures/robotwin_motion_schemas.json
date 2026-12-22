@@ -27,5 +27,15 @@
         "ori_tol": {"description": "Angular tolerance in radians for a rotation (default 0.05).", "exclusiveMinimum": 0, "type": ["number", "null"]}
       }
     }
+  },
+  "observe": {
+    "name": "observe",
+    "description": "Read the latest recorded state and labeled head and wrist images without capturing a new step.",
+    "input_schema": {"type": "object", "properties": {}}
+  },
+  "data_state": {
+    "name": "data_state",
+    "description": "Read the latest recorded state without images. Both arms report world TCP positions in metres, XYZW orientations and native gripper targets.",
+    "input_schema": {"type": "object", "properties": {}}
   }
 }

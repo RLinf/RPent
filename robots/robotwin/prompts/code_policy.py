@@ -76,18 +76,21 @@ def system_prompt(
     """Return RoboTwin's observation and control conventions."""
     return {
         "State and success": """
-Follow `task_language` and the named arm. Read TCP poses and gripper
-commands from `state["robot_state"]`, and success and budget from
-`state["episode_status"]` (`eval_success`, `step_lim - take_action_cnt`).
-Check `log.result` after actions. Stop motion on native success or truncation.
-There is no reset.
+Follow the task instruction and the named arm. For the latest recorded state
+without images, use `s = robo.data_state()`. Read `s["robot"]["arms"][arm]` for
+`eef_position_world_m`, `eef_quaternion_xyzw` and `native_gripper_target`.
+Match images by `observation_id`. Check `s["episode_status"]` for
+`eval_success` and remaining steps (`step_lim - take_action_cnt`).
+After actions, check `log.result` and `state["robot_state"]`. Stop motion on
+native success or truncation. There is no reset.
 """,
         "Frames and motion": f"""
 World x runs across the table (left arm at negative x), y away from the
-robot, z up. Use metres and [w, x, y, z] quaternions. Sample the scene's table
-height. `move_to` targets the wrist link, 0.12 m behind the TCP along the
-observed approach axis. `rotate_wrist` sweeps that same offset, so rotate
-a held object in small increments at clearance height and verify the hold.
+robot, z up. Native poses and `move_to` use metres and [w, x, y, z] quaternions.
+Sample the scene's table height. `move_to` targets the wrist link, 0.12 m
+behind the TCP along the observed approach axis. `rotate_wrist` sweeps that
+same offset, so rotate a held object in small increments at clearance height
+and verify the hold.
 
 {motion_guidance(default_arm)}
 Motion preserves the gripper command by default.

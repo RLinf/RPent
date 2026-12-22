@@ -26,7 +26,7 @@ from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
 from robots.robotwin import tools
 from robots.robotwin.primitives import RoboTwinPrimitives
 from rpent.dashboard.events import DashboardEventSink
-from rpent.session import EnvState
+from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, iter_tools, tool
 from rpent.tools.direct_action import direct_action_tool
@@ -188,12 +188,60 @@ class RoboTwinToolkit(Toolkit):
             self.add_tool(
                 definition.with_handler(handler), replace=definition.name == "finish"
             )
-        self.add_tool(self.render)
+        self.add_tools((self.render, self.observe, self.data_state))
         if self._mode == "exploration":
             self.add_tool(
                 self._primitives.finish.with_handler(self._guarded_finish), replace=True
             )
             self.add_tool(self._reset_episode)
+
+    def _snapshot(self, record: StepRecord) -> dict[str, Any]:
+        native = record.state["robot_state"]
+        default_arm = self._primitives.default_arm
+        arms = {}
+        for arm in ("left", "right"):
+            x, y, z, qw, qx, qy, qz = map(float, native[f"{arm}_tcp_pose"])
+            arms[arm] = {
+                "eef_position_world_m": [x, y, z],
+                "eef_quaternion_xyzw": [qx, qy, qz, qw],
+                "native_gripper_target": float(native[f"{arm}_gripper"]),
+            }
+        return {
+            "observation_id": record.state["observation_id"],
+            "step": record.step_idx,
+            "task": record.state["task_language"],
+            "robot": {**arms[default_arm], "selected_arm": default_arm, "arms": arms},
+            "episode_status": record.state["episode_status"],
+            "terminated": record.terminated,
+            "truncated": record.truncated,
+            "task_success": record.terminated,
+            "environment_terminal": record.terminated or record.truncated,
+        }
+
+    @tool(readonly=True)
+    def observe(self) -> ToolResult:
+        """Read the latest recorded state and labeled head and wrist images without capturing a new step."""
+        record = self.state.get(-1)
+        snapshot = self._snapshot(record)
+        images = tools.load_camera_images(self.state, record)
+        metadata = []
+        for camera in images:
+            height, width = record.state["view_specs"][camera]["image_shape"]
+            metadata.append(
+                {
+                    "camera": camera,
+                    "observation_id": snapshot["observation_id"],
+                    "width": width,
+                    "height": height,
+                }
+            )
+        snapshot["images"] = metadata
+        return ToolResult(data=snapshot, images=list(images.values()))
+
+    @tool(readonly=True)
+    def data_state(self) -> ToolResult:
+        """Read the latest recorded state without images. Both arms report world TCP positions in metres, XYZW orientations and native gripper targets."""
+        return ToolResult(data=self._snapshot(self.state.get(-1)))
 
     @tool
     def render(self) -> ToolResult:
@@ -273,6 +321,7 @@ class RoboTwinToolkit(Toolkit):
         return {
             "views": views,
             "robot_state": env.last_info["robot_state"],
+            "truncated": env.truncated,
             "task_name": env.server_meta["task_name"],
             "task_language": env.get_task_language(),
             "depth_unit": "metres",

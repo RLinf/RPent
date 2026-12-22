@@ -49,6 +49,8 @@ from rpent.utils.rpc import RpcError
 COMMON_TOOLS = {"read_text_file", "write_text_file", "list_dir", "finish"}
 
 EXPECTED_TOOLS = COMMON_TOOLS | {
+    "observe",
+    "data_state",
     "view_env_state",
     "render",
     "sample_world_xyz",
@@ -237,6 +239,8 @@ def test_toolkit_constructs_and_captures_an_initial_observation(
         expected, common = EXPECTED_TOOLS, COMMON_TOOLS
     assert _tool_names(robot_toolkit) == expected
     assert _readonly_names(robot_toolkit) == common | {
+        "observe",
+        "data_state",
         "view_env_state",
         "sample_world_xyz",
         "query_world_map",

@@ -153,3 +153,10 @@ def test_motion_prompts_explain_signed_grip_and_default_arm(backend):
         assert "move_delta" in rendered and "rotation_vector_world" in rendered
         assert "0 closes and 1 opens" in rendered
         assert "0 holds" in rendered and "left arm" in rendered
+
+
+def test_code_prompt_distinguishes_cached_tcp_state_from_native_pose_order():
+    rendered = format_prompt(code_system_prompt({"policy_kind": None}))
+    assert "robo.data_state()" in rendered
+    assert "eef_quaternion_xyzw" in rendered
+    assert "robo.observe()" not in rendered

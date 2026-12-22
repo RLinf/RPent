@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Numerical RoboTwin motion contracts without a planner, model or simulator."""
+"""RoboTwin motion and observation contracts without a model or simulator."""
 
 import json
 from argparse import ArgumentParser
@@ -34,6 +34,7 @@ class MotionEnv:
     def __init__(self):
         self.terminated = self.truncated = False
         self.actions = []
+        self.camera_reads = []
         self.plans = []
         self.path = np.linspace(np.zeros(6), np.ones(6), 4)
         self.feedback = None
@@ -82,14 +83,16 @@ class MotionEnv:
         return "Move one arm"
 
     def render_camera(self, name, *, depth):
-        return np.zeros((2, 2, 3), np.uint8), np.ones((2, 2))
+        self.camera_reads.append(name)
+        rgb = np.full((2, 3, 3), len(self.camera_reads), dtype=np.uint8)
+        return rgb, np.ones((2, 3))
 
     def get_camera_meta(self, name):
         return {
             "intrinsic_K": np.eye(3),
             "cam2world_gl": np.eye(4),
             "height": 2,
-            "width": 2,
+            "width": 3,
         }
 
 
@@ -263,6 +266,148 @@ def robot(tmp_path):
         yield toolkit, env
     finally:
         toolkit.close()
+
+
+def test_observe_reads_the_same_record_as_data_state_and_view(robot):
+    toolkit, env = robot
+    names = ["head", "left_wrist", "right_wrist"]
+    state = toolkit.execute_tool("data_state", {})
+    observation = toolkit.execute_tool("observe", {})
+    view = toolkit.execute_tool("view_env_state", {"step": 0})
+    assert not state.is_error and not state.images
+    assert state.data["step"] == 0
+    assert state.data["task"] == "Move one arm"
+    assert state.data["observation_id"] == view.data["state"]["observation_id"]
+    assert observation.data == {
+        **state.data,
+        "images": [
+            {
+                "camera": name,
+                "observation_id": state.data["observation_id"],
+                "width": 3,
+                "height": 2,
+            }
+            for name in names
+        ],
+    }
+    assert (
+        observation.images
+        == view.images
+        == [toolkit.state.load_bytes(f"{name}_rgb.png", step=0) for name in names]
+    )
+    assert env.camera_reads == names
+    assert not env.actions and not env.plans
+    assert toolkit.state.latest_step == 0
+
+
+def test_observe_skips_missing_wrist_image_and_its_label(robot):
+    toolkit, _ = robot
+    toolkit.state.artifact_path("left_wrist_rgb.png", step=0).unlink()
+    observation = toolkit.execute_tool("observe", {})
+    assert [meta["camera"] for meta in observation.data["images"]] == [
+        "head",
+        "right_wrist",
+    ]
+    assert observation.images == [
+        toolkit.state.load_bytes("head_rgb.png"),
+        toolkit.state.load_bytes("right_wrist_rgb.png"),
+    ]
+
+
+def test_data_state_tracks_both_tcps_and_keeps_the_configured_arm(robot):
+    toolkit, env = robot
+    initial = toolkit.execute_tool("data_state", {}).data
+    env.state["right_tcp_pose"] = np.array([0.1, 0.2, 0.6, 0.8, 0.0, 0.36, -0.48])
+    command = {"arm": "right", "gripper": -1, "steps": 1}
+    toolkit.execute_tool("set_gripper", command)
+    current = toolkit.execute_tool("data_state", {}).data
+    assert current["observation_id"] != initial["observation_id"]
+    assert current["step"] == 1 and not current["environment_terminal"]
+    assert current["episode_status"]["take_action_cnt"] == 1
+    assert current["robot"]["selected_arm"] == "left"
+    arms = current["robot"]["arms"]
+    assert arms["left"]["eef_position_world_m"] == [0.2, 0.3, 0.5]
+    for key, value in arms["left"].items():
+        assert current["robot"][key] == value
+    assert arms["right"] == {
+        "eef_position_world_m": [0.1, 0.2, 0.6],
+        "eef_quaternion_xyzw": [0.0, 0.36, -0.48, 0.8],
+        "native_gripper_target": 1.0,
+    }
+    assert json.loads(json.dumps(current, allow_nan=False)) == current
+    arms["right"]["eef_position_world_m"][0] = 99
+    current["episode_status"]["take_action_cnt"] = 99
+    again = toolkit.execute_tool("data_state", {}).data
+    assert again["robot"]["arms"]["right"]["eef_position_world_m"][0] == 0.1
+    assert again["episode_status"]["take_action_cnt"] == 1
+    assert again["observation_id"] == current["observation_id"]
+    assert json.loads(Path(toolkit.write_recipe("readback")).read_text()) == {
+        "action": "set_gripper",
+        **command,
+    }
+
+
+def test_truncation_is_recorded_without_claiming_success(robot, tmp_path):
+    toolkit, env = robot
+    env.status["step_lim"] = 1
+    result = toolkit.execute_tool("set_gripper", {"gripper": 1})
+    assert result.data["log"]["result"]["stop_reason"] == "budget_exhausted"
+    assert result.data["truncated"] and not result.data["terminated"]
+    assert json.loads((tmp_path / "states.json").read_text())["steps"][-1]["truncated"]
+    assert not toolkit.execute_tool("view_env_state", {"step": 0}).data["truncated"]
+    for name in ("observe", "data_state"):
+        data = toolkit.execute_tool(name, {}).data
+        assert data["truncated"] and data["environment_terminal"]
+        assert not data["task_success"]
+
+
+@pytest.mark.parametrize("at_limit", [False, True])
+def test_render_records_native_success_independently_of_truncation(robot, at_limit):
+    toolkit, env = robot
+    initial = toolkit.execute_tool("data_state", {}).data
+    env.status.update(
+        take_action_cnt=1, step_lim=1 if at_limit else 2, eval_success=True
+    )
+    env.terminated = True
+    env.truncated = at_limit
+    toolkit.execute_tool("render", {})
+    current = toolkit.execute_tool("data_state", {}).data
+    assert current["observation_id"] != initial["observation_id"]
+    assert current["task_success"] and current["environment_terminal"]
+    assert current["terminated"] and current["truncated"] is at_limit
+
+
+def test_stateless_host_observes_and_python_queries_state(robot, tmp_path, monkeypatch):
+    from rpent.planner.stateless.observation import collect_observation
+    from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
+    from rpent.utils.logging import scoped_output_dir
+    from tests.unit_tests.rpent.planner.stateless.conftest import (
+        unsandboxed_worker_command,
+    )
+
+    toolkit, env = robot
+    monkeypatch.setattr(
+        "rpent.code_policy.runtime.worker_command", unsandboxed_worker_command
+    )
+    with scoped_output_dir(tmp_path):
+        policy = StatelessCodePolicyTools(toolkit, output_dir=tmp_path, max_calls=1)
+    try:
+        names = {item.name for item in policy.robot_tools()}
+        assert "observe" not in names and "data_state" in names
+        snapshot = collect_observation(policy)
+        assert snapshot.step_index == 0
+        assert snapshot.state == toolkit.execute_tool("data_state", {}).data
+        for image, camera in zip(snapshot.images, env.camera_reads, strict=True):
+            assert camera in image.label
+        assert not collect_observation(policy, no_images=True).images
+        assert policy.tool_calls_used == 0
+        policy.begin_turn()
+        result = policy.execute_tool("python", {"code": "robo.data_state()"})
+        assert result.data["primitive_call_count"] == 1
+        assert result.data["last_tool_result"] == snapshot.state
+        assert toolkit.state.latest_step == 0 and not env.actions
+    finally:
+        policy.close()
 
 
 def test_toolkit_records_resolved_arm_and_excludes_failed_plans(robot):

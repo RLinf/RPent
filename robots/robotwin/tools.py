@@ -17,10 +17,12 @@
 from __future__ import annotations
 
 from typing import Annotated, Any
+from uuid import uuid4
 
 import numpy as np
 from pydantic import Field
 
+from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
@@ -359,6 +361,7 @@ def dump_observation(
 
     state = {
         "step_idx": step_idx,
+        "observation_id": uuid4().hex,
         "task_name": observation["task_name"],
         "task_language": observation["task_language"],
         "robot_state": observation["robot_state"],
@@ -371,7 +374,7 @@ def dump_observation(
     with env_state.record_step(
         state=state,
         terminated=eval_success,
-        truncated=False,
+        truncated=observation["truncated"],
         command=(log or {}).get("command"),
         result=(log or {}).get("result"),
         elapsed_s=(log or {}).get("elapsed_s"),
@@ -388,6 +391,19 @@ def dump_observation(
     return env_state.get(step_idx)
 
 
+def load_camera_images(state: EnvState, record: StepRecord) -> dict[str, bytes]:
+    """Load available RGB images in native camera order for one recorded step."""
+    images = {}
+    for camera in ROBOTWIN_CAMERA_NAMES:
+        name = _artifact_name(camera, "rgb")
+        if name in record.artifacts:
+            try:
+                images[camera] = state.load_bytes(name, step=record.step_idx)
+            except FileNotFoundError:
+                continue
+    return images
+
+
 @tool(readonly=True, exclude=("state",))
 def view_env_state(
     step: Annotated[int, Field(json_schema_extra={"default": -1})] = -1,
@@ -399,7 +415,6 @@ def view_env_state(
     Args:
         step: Step number; 0 = initial, -1 = latest.
     """
-    images: list[bytes] = []
     try:
         record = state.get(step)
     except Exception as error:
@@ -417,11 +432,5 @@ def view_env_state(
         "result": record.result,
         "elapsed_s": record.elapsed_s,
     }
-    for view in ("head", "left_wrist", "right_wrist"):
-        name = _artifact_name(view, "rgb")
-        if name in record.artifacts:
-            try:
-                images.append(state.load_bytes(name, step=record.step_idx))
-            except FileNotFoundError:
-                pass
-    return ToolResult(data=result, images=images)
+    images = load_camera_images(state, record)
+    return ToolResult(data=result, images=list(images.values()))
