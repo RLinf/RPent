@@ -1167,3 +1167,112 @@ def test_unset_policy_backend_uses_same_default_in_all_prompts(mode):
         default = builder({"mode": mode})
         assert builder({"mode": mode, "vla_backend": None}) == default
         assert builder({"mode": mode, "vla_backend": "vpp2"}) == default
+
+
+class ContactLimitedEnv(MotionEnv):
+    """Native RPC edge with a persistent gap between the jaws after closing."""
+
+    def coordinate_calibration(self):
+        return {
+            "coordinate_calibration": {
+                "base_xyz": [0, 0, 0],
+                "base_rotation": np.eye(3),
+                "table_top_xyz": [0, 0, 0],
+            },
+            "tools": {
+                arm: {"offset_in_native_m": [0, 0, 0], "rotation_to_native": np.eye(3)}
+                for arm in ("left", "right")
+            },
+        }
+
+    def get_obs(self):
+        obs = super().get_obs()
+        for camera in ("cam_left_wrist", "cam_right_wrist"):
+            obs["vision"][camera] = obs["vision"]["cam_head"]
+        return obs
+
+    def get_motion_state(self):
+        state = super().get_motion_state()
+        state["left_gripper"] = min(0.8, max(0.4, state["left_gripper"]))
+        return state
+
+
+@pytest.fixture
+def episode_tools():
+    from robots.rl.toolkit import RLToolkit
+
+    env = ContactLimitedEnv()
+    env.path = np.zeros((40, 6))
+    toolkit = RLToolkit(
+        environment="robodojo",
+        runtime_kwargs={"env": env, "max_episode_steps": env.step_limit},
+    )
+    return env, toolkit
+
+
+def test_rl_close_allows_verification_lift_and_preserves_arrival_feedback(
+    episode_tools,
+):
+    env, toolkit = episode_tools
+    result = toolkit.execute_tool(
+        "execute_actions",
+        {
+            "actions": [
+                {"action": "set_gripper", "arm": "left", "opening": 0},
+                {"action": "move_to", "arm": "left", "xyz": [10, 20, 82]},
+            ],
+            "observe": "cam_left_wrist",
+        },
+    )
+    close, lift = result.data["results"]
+    assert (close["status"], close["opening"], close["grasp_status"]) == (
+        "partial",
+        0.4,
+        "unverified",
+    )
+    assert close["reason"] == "opening_differs"
+    assert (lift["status"], lift["position_error_cm"]) == ("partial", 2.0)
+    assert (
+        len(env.updates) == 20
+    )  # Ten close steps and ten verification-lift waypoints.
+    assert len(result.images) == 1
+    assert not result.data["final_state"]["terminated"]
+
+
+def test_rl_tool_exposes_native_budget_at_open_and_after_action(episode_tools):
+    env, toolkit = episode_tools
+    initial = toolkit.initial_observation().data["state"]
+    assert initial["step"] == initial["env_steps"] == 0
+    assert initial["step_limit"] == initial["remaining_steps"] == env.step_limit
+    action = {"action": "set_gripper", "arm": "left", "opening": 1}
+    result = toolkit.execute_tool("execute_actions", {"actions": [action, action]}).data
+    assert result["executed_count"] == 2
+    assert [item["reason"] for item in result["results"]] == ["opening_differs"] * 2
+    final = result["final_state"]
+    assert (final["step"], final["env_steps"], final["remaining_steps"]) == (2, 20, 80)
+    assert "score" not in final and "safety" not in final
+
+
+def test_rl_interrupted_close_cannot_continue_the_batch(episode_tools):
+    env, toolkit = episode_tools
+    env.step_limit = 3
+    action = {"action": "set_gripper", "arm": "left", "opening": 0}
+    result = toolkit.execute_tool("execute_actions", {"actions": [action, action]}).data
+    assert result["executed_count"] == 1
+    assert result["results"][0]["status"] == "partial"
+    assert result["final_state"]["remaining_steps"] == 0
+    assert env.step_count == 3
+
+
+@pytest.mark.parametrize(
+    "target", [{"xyz": [20, 20, 80]}, {"orientation_rpy": [0.3, 0, 0]}]
+)
+def test_rl_larger_or_rotating_motion_keeps_full_path_sampling(episode_tools, target):
+    env, toolkit = episode_tools
+    action = {"action": "move_to", "arm": "right", **target}
+    toolkit.execute_tool("execute_actions", {"actions": [action]})
+    assert env.step_count == 25
+    env.plan_status = "Failed"
+    result = toolkit.execute_tool("execute_actions", {"actions": [action, action]}).data
+    assert result["stop_reason"] == "plan_failed" and result["executed_count"] == 1
+    assert env.step_count == 25

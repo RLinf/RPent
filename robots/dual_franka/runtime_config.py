@@ -170,6 +170,10 @@ def load_runtime_config(
     observation = _require_mapping(cameras.get("observation"), "cameras.observation")
     workspace = _require_mapping(raw.get("workspace"), "workspace")
     joint_health_thresholds = _joint_health_thresholds(raw)
+    right_controller_node = (
+        HARDWARE_NODE if robot.get("single_node", False) else RIGHT_CONTROLLER_NODE
+    )
+    nodes = sorted({HARDWARE_NODE, LEFT_CONTROLLER_NODE, right_controller_node})
 
     base_serials, base_type = _camera_slot(observation, "base")
     left_serials, left_type = _camera_slot(observation, "left_wrist")
@@ -193,35 +197,38 @@ def load_runtime_config(
             "realtime_config": robot.get("realtime_config"),
             "compliance": robot.get("compliance"),
             "left_controller_node_rank": LEFT_CONTROLLER_NODE,
-            "right_controller_node_rank": RIGHT_CONTROLLER_NODE,
+            "right_controller_node_rank": right_controller_node,
             "node_rank": HARDWARE_NODE,
         },
         where="cluster.node_groups[].hardware.configs[]",
     )
+    env_overrides: dict[str, Any] = {
+        "max_num_steps": EPISODE_STEPS,
+        "task_description": task_description,
+        "joint_reset_qpos": list(workspace["joint_reset_qpos"]),
+        "target_ee_pose": list(workspace["target_ee_pose"]),
+        "ee_pose_limit_min": list(workspace["ee_pose_limit_min"]),
+        "ee_pose_limit_max": list(workspace["ee_pose_limit_max"]),
+    }
+    if cameras.get("observation_depth", False):
+        env_overrides["enable_camera_depth"] = True
     override_cfg = strict_mapping(
         DualFrankaTCPEnvConfig,
-        {
-            "max_num_steps": EPISODE_STEPS,
-            "task_description": task_description,
-            "joint_reset_qpos": list(workspace["joint_reset_qpos"]),
-            "target_ee_pose": list(workspace["target_ee_pose"]),
-            "ee_pose_limit_min": list(workspace["ee_pose_limit_min"]),
-            "ee_pose_limit_max": list(workspace["ee_pose_limit_max"]),
-        },
+        env_overrides,
         where="env.eval.override_cfg",
     )
 
     rlinf = OmegaConf.create(
         {
             "cluster": {
-                "num_nodes": max(NODES) + 1,
+                "num_nodes": max(nodes) + 1,
                 "component_placement": {
                     "env": {"node_group": "dual_franka", "placement": 0}
                 },
                 "node_groups": [
                     {
                         "label": "dual_franka",
-                        "node_ranks": ",".join(str(node) for node in NODES),
+                        "node_ranks": ",".join(str(node) for node in nodes),
                         "hardware": {"type": "DualFranka", "configs": [hardware]},
                     }
                 ],

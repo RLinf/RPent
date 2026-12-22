@@ -1,0 +1,67 @@
+host: 127.0.0.1
+log_dir: ${RPENT_EVAL_STAGE}/logs/simpool_robotwin
+
+env:
+  LD_LIBRARY_PATH: /usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+  PYTHONPATH: ${RPENT_EVAL_STAGE}/repos/RPent
+  RPENT_SHM_ROOT: ${RPENT_EVAL_STAGE}
+  CUDA_DEVICE_ORDER: PCI_BUS_ID
+  MALLOC_ARENA_MAX: "2"
+  RPENT_RENDER_QUALITY: fast
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  NO_PROXY: 127.0.0.1,localhost
+  no_proxy: 127.0.0.1,localhost
+  HTTP_PROXY: ""
+  HTTPS_PROXY: ""
+  ALL_PROXY: ""
+  http_proxy: ""
+  https_proxy: ""
+  all_proxy: ""
+
+sam3:
+  python: ${RPENT_EVAL_STAGE}/envs/sam3/bin/python
+  checkpoint: ${RPENT_EVAL_STAGE}/assets/sam3.pt
+  host: 127.0.0.1
+  backend_host: 127.0.0.1
+  gpus: [2, 3]
+  backend_base_port: 28500
+  pool_port: 28520
+  max_pending: 4096
+  timeout_s: 600
+  inst_interactivity: true
+
+curobo:
+  python: ${RPENT_EVAL_STAGE}/envs/robotwin/bin/python
+  host: 127.0.0.1
+  gpus: [0, 1, 2, 3]
+  backend_base_port: 28530
+  assets_path: ${RPENT_EVAL_STAGE}/assets/robotwin
+  timeout_s: 120
+
+simulators:
+  robotwin:
+    python: ${RPENT_EVAL_STAGE}/envs/robotwin/bin/python
+    host: 127.0.0.1
+    port: 28562
+    gpus: [0, 1, 2, 3]
+    workers: 80
+    render_quality: fast
+    assets_path: ${RPENT_EVAL_STAGE}/assets/robotwin
+    sam3_endpoint: http://127.0.0.1:28520
+    sam3_timeout_s: 600
+    max_episodes_per_worker: 20
+    max_concurrent_spawns: 16
+    max_concurrent_opens: 20
+    min_free_vram_gb: 3.0
+    open_est_vram_gb: 2.4
+    open_vram_wait_timeout_s: 60.0
+    sleepable: false
+    env:
+      ROBOTWIN_ASSETS_PATH: ${RPENT_EVAL_STAGE}/assets/robotwin
+      VK_ICD_FILENAMES: /etc/vulkan/icd.d/nvidia_icd.json
+      MUJOCO_GL: egl
+      PYOPENGL_PLATFORM: egl

@@ -1,0 +1,88 @@
+# Real single-arm Franka Panda + Robotiq 2F-85 / Franka Hand configuration for RPent RL-v2.
+# Can connect either to a native single-arm `robots.franka.env_server` OR to one arm
+# (`active_arm: right` or `left`) of a `robots.dual_franka.env_server` RPC service.
+
+mode: single  # "single" -> real_franka (2 RealSense RGB-D: third_person + wrist)
+
+# RPC connection to `robots.{franka,dual_franka}.env_server` (recommended).
+# If `env_endpoint` is omitted and `robot_config` is set, `run_real_franka.py`
+# spawns the matching `env_server` automatically as a managed child process.
+hardware:
+  backend: "rpc"
+  env_endpoint: "http://127.0.0.1:18081"
+  # Optional path to robots/{franka,dual_franka}/config/*.yaml (e.g. rig.yaml):
+  # robot_config: "/path/to/robots/franka/config/example.yaml"
+  # When connecting `mode: single` to a dual-arm `dual_franka.env_server`, select
+  # which arm to control while the other arm stays parked:
+  active_arm: "right"
+  reset_on_connect: false
+
+# Table surface height relative to active arm's panda_link0 (+Z up, metres)
+table_height_above_base_m: -0.060
+
+# End-effector TCP geometry, Franka Desk F_T_EE, and gripper mode
+robotiq:
+  # Supported modes:
+  # - "continuous": maps opening in [0, 1] continuously across max_jaw_mm with jaw_mm feedback
+  # - "binary":     opening < 0.5 -> full close, >= 0.5 -> full open (matches RoboLab DROID)
+  gripper_mode: "continuous"
+  max_jaw_mm: 85.0
+  # Franka Desk factory F_T_EE (T_link8_from_O_T_EE: +0.1034m Z, -45 deg Z yaw).
+  # Set to "identity" only if libfranka O_T_EE reports raw flange panda_link8.
+  f_t_ee_preset: "franka_default"
+  # Jaw closing axis in panda_link8 frame ([1, 0, 0] or [0, 1, 0] depending on mount).
+  closing_axis_in_flange: [1.0, 0.0, 0.0]
+  approach_axis_in_flange: [0.0, 0.0, 1.0]
+  # Four-bar linkage dynamic inner-pad midpoint in panda_link8 frame (metres).
+  pad_offset_open_m: [0.0, 0.0, 0.145]
+  pad_offset_closed_m: [0.0, 0.0, 0.165]
+  # Frame referenced by wrist eye_handeye YAML ("auto" inspects robot_effector_frame).
+  eye_on_hand_frame: "auto"
+
+# RealSense RGB-D cameras (both support segment + back_project)
+cameras:
+  third_person:
+    raw_key: "third_person"
+    # easy_handeye eye-on-base calibration YAML: T_base_from_cam
+    calibration_yaml: "/path/to/calib/third_person_eye_on_base.yaml"
+  wrist:
+    raw_key: "wrist_1"
+    # easy_handeye eye-on-hand calibration YAML: T_O_T_EE_from_cam (or T_flange_from_cam)
+    calibration_yaml: "/path/to/calib/wrist_eye_on_hand.yaml"
+
+# Workspace & force/torque safety guardrails (General Frame, metres & Newtons/Nm)
+safety:
+  workspace_min_m: [0.18, -0.50, -0.052]
+  workspace_max_m: [0.80, 0.50, 0.60]
+  max_step_m: 0.025
+  max_step_rad: 0.14
+  position_tolerance_m: 0.012
+  rotation_tolerance_rad: 0.15
+  opening_tolerance: 0.06
+  max_motion_steps: 80
+  max_force_n: 35.0
+  max_torque_nm: 8.0
+  confirm_before_move: true  # Override with --no-confirm for autonomous runs
+
+# Model & SAM3 inference endpoints (aligned with Qwen3.8-27B RL training & sim eval)
+inference:
+  model_url: "http://127.0.0.1:8000/v1"
+  model_name: "Qwen3.8-27B"
+  sam3_endpoint: "http://127.0.0.1:9000"
+  image_size: 512            # 640x480 -> 512x384 (192 tok/img)
+  max_actions_per_call: 4
+  max_parallel_read_calls: 1
+  max_output_retries: 1
+  include_jaw_mm: true
+  max_turns: 100
+  temperature: 0.6
+  top_p: 0.90
+  top_k: 20
+  seed: null
+  max_tokens: 8192
+  context_window: 131072
+  compaction_max_tokens: 115000
+  keep_messages: 10
+  keep_recent_images: 4
+  keep_recent_thinking: 4
+  preserve_opening_images: true

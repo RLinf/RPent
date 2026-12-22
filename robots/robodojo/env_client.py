@@ -27,13 +27,21 @@ from components.sim.robodojo.access import CAMERAS, validate_rgb
 from rpent.components.env.client import BaseEnvClient
 
 
-def _validate_receipt(feedback: dict, expected_step: int | None) -> None:
+def _validate_receipt(
+    feedback: dict, expected_step: int | None, *, max_actions: int = 1
+) -> None:
     """Validate one server acknowledgement against its native counter."""
     before, after, count = (
         feedback[key] for key in ("step_before", "step_after", "executed_actions")
     )
-    if type(count) is not int or count not in (0, 1):
-        raise ValueError("one action RPC must report zero or one executed action")
+    if type(count) is not int or not (0 <= count <= max_actions):
+        if max_actions == 1:
+            raise ValueError(
+                f"action RPC must report zero or one executed action, got {count}"
+            )
+        raise ValueError(
+            f"action RPC must report 0..{max_actions} executed actions, got {count}"
+        )
     if (
         type(before) is not int
         or type(after) is not int
@@ -108,13 +116,18 @@ class _ExecutionState:
                 "episode ended; explicitly reset before continuing"
             )
 
-    def accept(self, feedback):
+    def accept(self, feedback, *, require_observation: bool = True):
         """Deliver a receipt whose action counts were validated by the client."""
         self.step = feedback["step_after"]
         count = feedback["executed_actions"]
-        if count and not isinstance(feedback.get("observation"), dict):
+        if (
+            require_observation
+            and count
+            and not isinstance(feedback.get("observation"), dict)
+        ):
             raise self.lost("executed action has no observation", feedback=feedback)
-        self.notify("action_feedback", **feedback)
+        if self.policy_observer is not None:
+            self.notify("action_feedback", **feedback)
         self._end_if_needed(
             feedback["episode_status"],
             terminated=feedback["terminated"],
@@ -291,6 +304,9 @@ class RoboDojoEnvClient(BaseEnvClient):
     def get_motion_state(self) -> dict[str, Any]:
         return self._client.call("env.get_motion_state")
 
+    def coordinate_calibration(self) -> dict[str, Any]:
+        return self._client.call("env.coordinate_calibration")
+
     def plan_arm_path(self, arm: str, target_pose: list[float]) -> dict[str, Any]:
         return self._client.call(
             "env.plan_arm_path",
@@ -305,11 +321,33 @@ class RoboDojoEnvClient(BaseEnvClient):
         gripper: float | None = None,
         *,
         capture: bool = False,
+        render: bool = True,
     ) -> dict[str, Any]:
         return self._call_action(
             "env.step_joint_update",
-            kwargs={"arm": arm, "arm_qpos": arm_qpos, "gripper": gripper},
+            kwargs={
+                "arm": arm,
+                "arm_qpos": arm_qpos,
+                "gripper": gripper,
+                "render": render,
+            },
             capture=capture,
+            require_observation=render or capture,
+        )
+
+    def step_joint_trajectory(
+        self,
+        arm: str,
+        updates: list[dict[str, Any]],
+        *,
+        render: bool = False,
+    ) -> dict[str, Any]:
+        """Execute a batch of joint/gripper updates in a single RPC call."""
+        return self._call_action(
+            "env.step_joint_trajectory",
+            kwargs={"arm": arm, "updates": updates, "render": render},
+            max_actions=max(1, len(updates)),
+            require_observation=render,
         )
 
     def get_reward_details(self) -> dict[str, Any]:
@@ -401,7 +439,16 @@ class RoboDojoEnvClient(BaseEnvClient):
                 monitor.closed = True
                 monitor.notify("closed")
 
-    def _call_action(self, method, *, kwargs, tuple_result=False, capture=False):
+    def _call_action(
+        self,
+        method,
+        *,
+        kwargs,
+        tuple_result=False,
+        capture=False,
+        max_actions: int = 1,
+        require_observation: bool = True,
+    ):
         with self._execution_lock:
             monitor = self._execution
             if monitor.step is None:
@@ -429,14 +476,24 @@ class RoboDojoEnvClient(BaseEnvClient):
                     if capture:
                         feedback["observation"] = response["step_result"][0]
                     obs = feedback.get("observation")
-                _validate_receipt(feedback, monitor.step)
+                _validate_receipt(feedback, monitor.step, max_actions=max_actions)
                 # Observation processing or delivery cannot erase confirmed progress.
                 confirmed_feedback = (
                     {**feedback, "capture": response} if capture else feedback
                 )
-                monitor.accept(feedback)
+                need_obs = (
+                    require_observation
+                    or monitor.policy_observer is not None
+                    or self._rgb_history is not None
+                )
+                monitor.accept(feedback, require_observation=need_obs)
                 count = feedback["executed_actions"]
-                self._accept_feedback(obs if count else self.last_obs, count, was_valid)
+                if obs is not None or not count:
+                    self._accept_feedback(
+                        obs if count else self.last_obs, count, was_valid
+                    )
+                else:
+                    self._history_valid = False
             except ExecutionSyncError as exc:
                 if confirmed_feedback is not None:
                     exc.feedback = confirmed_feedback

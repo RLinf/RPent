@@ -21,8 +21,8 @@ import io
 from dataclasses import dataclass
 from typing import Any
 
-import imageio.v2 as imageio
 import numpy as np
+from PIL import Image
 
 from rpent.utils.rpc import RpcClient
 
@@ -45,6 +45,27 @@ class Sam3Client:
     def __init__(self, client: RpcClient, *, timeout_s: float = 120.0) -> None:
         self._client = client
         self._timeout_s = timeout_s
+
+    def segment_queries(
+        self, image: bytes, queries: list[str], *, min_score: float = 0.2
+    ) -> list[list[Sam3Result]]:
+        """Return instances per query, in input order, from the same image features."""
+        payload = self._client.call(
+            "sam3.segment_queries",
+            kwargs={
+                "image_base64": base64.b64encode(image).decode("ascii"),
+                "queries": queries,
+                "min_score": min_score,
+            },
+            timeout_s=self._timeout_s,
+        )
+        if (
+            not isinstance(payload, list)
+            or len(payload) != len(queries)
+            or any(not isinstance(group, list) for group in payload)
+        ):
+            raise RuntimeError("SAM3 returned a different number of query groups")
+        return [[self._decode_result(result) for result in group] for group in payload]
 
     def segment(
         self,
@@ -70,7 +91,9 @@ class Sam3Client:
 
         if isinstance(image, np.ndarray):
             buffer = io.BytesIO()
-            imageio.imwrite(buffer, image, format="png")
+            Image.fromarray(np.asarray(image, dtype=np.uint8)).save(
+                buffer, format="PNG", compress_level=1
+            )
             image_bytes = buffer.getvalue()
         else:
             image_bytes = bytes(image)
@@ -125,7 +148,8 @@ class Sam3Client:
 
         try:
             raw = base64.b64decode(encoded_mask, validate=True)
-            decoded = np.asarray(imageio.imread(io.BytesIO(raw)))
+            with Image.open(io.BytesIO(raw)) as pil_mask:
+                decoded = np.asarray(pil_mask)
         except Exception as exc:
             raise RuntimeError(f"could not decode SAM3 PNG mask: {exc}") from exc
         if decoded.ndim == 3:

@@ -55,6 +55,7 @@ class ToolResult:
 
     data: dict[str, Any] = field(default_factory=dict)
     images: list[bytes] = field(default_factory=list)
+    model_text: str | None = None
     # Internal execution provenance, excluded from the model-facing payload.
     # A failed handler may already have changed the environment or an explicitly
     # declared persistent resource. Post-action capture exceptions are uncertain;
@@ -71,6 +72,8 @@ class ToolResult:
 
     def to_text(self) -> str:
         """Encode the original tool payload without truncating internal state."""
+        if self.model_text is not None:
+            return self.model_text[:MAX_TOOL_TEXT_BYTES]
         # ASCII output makes character counts equal to UTF-8 byte counts.
         text = json.dumps(
             self.to_dict(), indent=2, allow_nan=False, ensure_ascii=True, default=str
@@ -156,11 +159,30 @@ class Tool(Generic[ParamsT]):
     action_source: Literal["tool_computed", "direct"] = "tool_computed"
     requires_action_model: bool = False
     uncertain_on_error: bool | None = None
+    _validator_cache: dict[str, Any] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     @property
     def input_schema(self) -> dict[str, Any]:
         """Return JSON Schema for the same parameters that Toolkit validates."""
         return deepcopy(self._input_schema)
+
+    def validate_arguments(self, arguments: dict[str, Any]) -> BaseModel:
+        """Validate the published JSON contract and the typed runtime parameters."""
+        parameters = self.args_schema.model_validate(arguments, strict=True)
+        validator = self._validator_cache.get("v")
+        if validator is None:
+            from jsonschema import Draft202012Validator
+
+            validator = Draft202012Validator(self._input_schema)
+            self._validator_cache["v"] = validator
+        errors = list(validator.iter_errors(arguments))
+        if errors:
+            error = errors[0]
+            location = ".".join(str(item) for item in error.absolute_path)
+            raise ValueError(f"{location or self.name}: {error.message}")
+        return parameters
 
     def with_handler(self, handler: Callable[..., ToolResult]) -> Tool:
         """Bind resources or an execution guard while retaining the declaration."""

@@ -80,7 +80,6 @@ Documentation = "https://rpent.readthedocs.io/en/latest/"
 
 [tool.uv]
 prerelease = "allow"
-
 [tool.uv.extra-build-dependencies]
 # Build RoboTwin's Torch extensions against its runtime Torch version.
 # RoboDojo's fork skips Torch extension builds by default (CUROBO_USE_PYBIND=0).
@@ -97,6 +96,8 @@ include-package-data = true
 "components.sim.robotwin" = ["eval/*.json"]
 "robots.dual_franka" = ["config/*.yaml"]
 "robots.franka" = ["config/*.yaml"]
+"robots.rl" = ["prompts/*.md", "requirements/*.txt"]
+"robots.rl.robouniverse" = ["models/*.json", "models/*.urdf"]
 "robots.robocasa" = ["eval/*.json"]
 "robots.robodojo" = ["guides/*.md"]
 "robots.robodojo.xpolicylab" = ["deploy.yml"]

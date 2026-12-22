@@ -16,13 +16,13 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from copy import deepcopy
 from typing import Any
 
 import numpy as np
-import torch
-from rlinf.envs.sim.robodojo.robodojo_env import RoboDojoEnv
+from omegaconf import OmegaConf
 
 from components.sim.robodojo.agent_support import (
     _arm_target,
@@ -40,6 +40,23 @@ from components.sim.robodojo.agent_support import (
 from rpent.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _read_robodojo_progress_score(env: Any, slot_id: int) -> float:
+    """Read normalized ``[0.0, 1.0]`` process score for ``slot_id`` (0..100 -> /100)."""
+    if not hasattr(env, "get_score"):
+        return 0.0
+    rm = getattr(env, "reward_manager", None)
+    if rm is None or not hasattr(rm, "get_score"):
+        return 0.0
+    try:
+        scores = rm.get_score()
+        raw = float(scores[slot_id])
+    except Exception:
+        return 0.0
+    if not np.isfinite(raw):
+        return 0.0
+    return float(np.clip(raw / 100.0, 0.0, 1.0))
 
 
 def _infer_action_type(action: dict) -> str:
@@ -68,34 +85,119 @@ def _policy_action(action: Any) -> dict:
     )
 
 
-class RoboDojoAgentEnv(RoboDojoEnv):
-    """Single-scene agent adapter with native RPC observations and diagnostics."""
+def _bind_sorting_demo(
+    scene, eval_seed: int, *, graceful_unstable: bool = False
+) -> None:
+    """Keep native support-arm demonstrations/opponents synchronized with robot actions.
+
+    Covers all RoboDojo ``interact=True`` tasks (``imitate_sorting_sequence``,
+    ``make_kong``, ``play_tic_tac_toe``). Idempotent across warm reuses.
+    """
+    scene.eval_seed = eval_seed
+    scene._rpent_unstable_slots = set()
+    scene._rpent_graceful_unstable = bool(graceful_unstable)
+    if getattr(scene, "_rpent_sorting_bound", False):
+        return
+    native_apply = scene.apply_target
+
+    def apply_target(control, env_idx=0):
+        manager = scene.robot_manager.control_manager
+        native_push = manager.push
+        scene._rpent_active_apply_slot = int(env_idx)
+
+        def push_with_demo(indices, sequences):
+            if hasattr(scene, "support_arm_action"):
+                for index, sequence in zip(indices, sequences, strict=True):
+                    pending = scene.support_arm_action[index]
+                    count = min(len(pending), len(sequence))
+                    for substep, target in zip(
+                        sequence[:count], pending[:count], strict=True
+                    ):
+                        substep.update(target)
+                    del pending[:count]
+            native_push(indices, sequences)
+
+        manager.push = push_with_demo
+        try:
+            native_apply(control, env_idx)
+        finally:
+            manager.push = native_push
+            scene._rpent_active_apply_slot = None
+        if hasattr(scene, "query_support_arm_traj"):
+            scene.query_support_arm_traj(env_idx=env_idx)
+        if hasattr(scene, "check_support_arm_stable"):
+            scene.check_support_arm_stable(env_idx=env_idx)
+
+    def reject_unstable_demo(env_idx):
+        slot = int(env_idx)
+        unstable = getattr(scene, "_rpent_unstable_slots", None)
+        if isinstance(unstable, set):
+            unstable.add(slot)
+        if hasattr(scene, "unstable_envs") and isinstance(scene.unstable_envs, set):
+            scene.unstable_envs.add(slot)
+        if getattr(scene, "_rpent_graceful_unstable", False):
+            # PEAR semantics: an unstable support-arm outcome ends the episode
+            # cleanly as truncated/unstable rather than crashing the worker.
+            scene.end_flag[slot] = True
+            scene.success[slot] = False
+            return
+        active = getattr(scene, "_rpent_active_apply_slot", None)
+        if active is None or active == slot:
+            raise RuntimeError(
+                f"RoboDojo sorting demonstration was unstable in slot {slot}"
+            )
+
+    scene.apply_target = apply_target
+    scene.mark_env_unstable = reject_unstable_demo
+    scene._rpent_sorting_bound = True
+
+
+class RoboDojoAgentEnv:
+    """Own RLinf's single-scene runtime directly on the RPC server main thread."""
 
     def __init__(self, cfg, *, meta: dict, video_dir: str = "") -> None:
         self.meta = meta
         self.eval_fair = meta.get("mode", "dev") == "eval-fair"
         self.recorder = _VideoRecorder(video_dir)
         self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
+        from robodojo_runtime.bridge import VectorEnv
+
+        if threading.current_thread() is not threading.main_thread():
+            raise RuntimeError("Isaac construction must run on the main thread")
+        assets = cfg.get("assets_path") or os.environ.get("ROBODOJO_ASSETS_ROOT")
+        if assets:
+            from rlinf.envs.sim.robodojo.assets import create_curobo_configs
+
+            os.environ["ROBODOJO_ASSETS_ROOT"] = str(assets)
+            create_curobo_configs(str(assets))
         self._fresh_reset = False
         self._closed = False
-        super().__init__(cfg, 1, 0, 1, None, record_metrics=False)
+        max_steps = int(
+            cfg.get("max_episode_steps")
+            or cfg.task_config.get("max_episode_steps")
+            or meta.get("max_episode_steps")
+            or 10000
+        )
+        self._max_episode_steps = max_steps
+        os.environ["ROBODOJO_STEP_LIM"] = str(max_steps)
+        self.venv = VectorEnv(
+            task_config=OmegaConf.to_container(cfg.task_config, resolve=True),
+            n_envs=1,
+            env_seeds=[meta["layout"]],
+        )
         try:
+            self.env.step_lim = self._max_episode_steps
             seed_manager = self.env.seed_manager
             seed_manager.config["seed"] = meta.get("seed", 0)
             seed_manager.init_eval()
-            self.reset(env_seeds=[meta["layout"]])
+            if meta.get("task") == "imitate_sorting_sequence":
+                _bind_sorting_demo(self.env, seed_manager.eval_seed)
+            self.venv.reset(env_seeds=[meta["layout"]])
+            self.env.step_lim = self._max_episode_steps
             self._fresh_reset = True
         except BaseException:
             self.close()
             raise
-
-    def _init_reset_state_ids(self) -> None:
-        """Agent episodes use the requested official layout ID."""
-        self.update_reset_state_ids()
-
-    def update_reset_state_ids(self, env_idx=None) -> None:
-        """Agent episodes use the requested official layout ID."""
-        self.reset_state_ids = torch.tensor([self.meta["layout"]], dtype=torch.long)
 
     def _sub_env(self, env_id: int = 0) -> Any:
         """Return the local runtime slot; RPC owns exactly one environment."""
@@ -113,7 +215,9 @@ class RoboDojoAgentEnv(RoboDojoEnv):
 
     def reset(self, env_idx=None, env_seeds=None):
         """Reset through RLinf and reinitialize agent episode diagnostics."""
-        result = super().reset(env_idx=env_idx, env_seeds=env_seeds)
+        result = self.venv.reset(env_idx=env_idx, env_seeds=env_seeds)
+        if getattr(self, "_max_episode_steps", None) is not None:
+            self.env.step_lim = self._max_episode_steps
         self.bottle_mon = _SafetyMonitor(self.meta.get("task", ""))
         return result
 
@@ -133,7 +237,7 @@ class RoboDojoAgentEnv(RoboDojoEnv):
     def get_task_language(self) -> str:
         from components.sim.robodojo.tasks import resolve_instruction
 
-        return resolve_instruction(self.env)
+        return resolve_instruction(self.env, task_name=self.meta.get("task"))
 
     def get_camera_meta(
         self,
@@ -200,6 +304,7 @@ class RoboDojoAgentEnv(RoboDojoEnv):
         *,
         expected_step: int | None = None,
         capture: bool = False,
+        render: bool = True,
     ) -> dict[str, Any]:
         """Execute one waypoint while retaining every unspecified target."""
         try:
@@ -216,18 +321,106 @@ class RoboDojoAgentEnv(RoboDojoEnv):
             return self._action_receipt(self._rejected(str(exc), capture=capture))
         info = self._receipt(int(self.env.take_action_cnt[0]))
         if info["terminated"] or info["truncated"]:
-            return self._action_receipt(self._stopped_step(info, capture=capture))
+            return self._action_receipt(
+                self._stopped_step(info, capture=capture, render=render)
+            )
         action = self.get_motion_state()["targets"]
         if arm_qpos is not None:
             action[f"{arm}_arm_joint_state"] = arm_qpos
         if gripper is not None:
             action[f"{arm}_ee_joint_state"] = [gripper]
+        if not render:
+            return self._action_receipt(
+                self.step_native(
+                    action, expected_step=expected_step, capture=capture, render=False
+                )
+            )
         return self._action_receipt(
             self.step_native(action, expected_step=expected_step, capture=capture)
         )
 
+    def step_joint_trajectory(
+        self,
+        arm: str,
+        updates: list[dict[str, Any]],
+        *,
+        expected_step: int | None = None,
+        render: bool = False,
+    ) -> dict[str, Any]:
+        """Execute a sequence of joint/gripper waypoints in one RPC call.
+
+        Skips intermediate RGB-D camera rendering when ``render=False``,
+        eliminating per-waypoint observation serialization overhead during
+        planned trajectories and settling hold steps.
+        """
+        before = int(self.env.take_action_cnt[0])
+        if expected_step is not None and (
+            type(expected_step) is not int or expected_step != before
+        ):
+            return self._action_receipt(
+                self._rejected(
+                    "native action counter differs from expected_step",
+                    capture=False,
+                    render=render,
+                )
+            )
+        try:
+            robot = _motion_robot(self.env, arm)
+            validated: list[tuple[list[float] | None, float | None]] = []
+            for item in updates:
+                arm_qpos = item.get("arm_qpos")
+                gripper = item.get("gripper")
+                if arm_qpos is None and gripper is None:
+                    raise ValueError("set arm_qpos and/or gripper")
+                q = (
+                    _arm_target(self.env, robot, arm_qpos)
+                    if arm_qpos is not None
+                    else None
+                )
+                g = _gripper_value(gripper) if gripper is not None else None
+                validated.append((q, g))
+        except (ValueError, TypeError) as exc:
+            if expected_step is None:
+                raise
+            return self._action_receipt(
+                self._rejected(str(exc), capture=False, render=render)
+            )
+
+        info = self._receipt(before)
+        if not validated or info["terminated"] or info["truncated"]:
+            return self._action_receipt(
+                self._stopped_step(info, capture=False, render=render)
+            )
+
+        action = self.get_motion_state()["targets"]
+        sub_env = self._sub_env(0)
+        for q, g in validated:
+            cur_step = int(self.env.take_action_cnt[0])
+            if cur_step >= int(self.env.step_lim) or bool(self.env.end_flag[0]):
+                break
+            if q is not None:
+                action[f"{arm}_arm_joint_state"] = q
+            if g is not None:
+                action[f"{arm}_ee_joint_state"] = [g]
+            flat_action = _policy_action(action)
+            action_type = _infer_action_type(flat_action)
+            sub_env.apply_action(flat_action, action_type, eval_fair=self.eval_fair)
+            if self.meta.get("episode_protocol") and self.is_success():
+                break
+
+        obs = self._observation() if render else None
+        final_info = self._receipt(before)
+        receipt = self._action_receipt((obs, 0.0, final_info["terminated"], final_info))
+        receipt["motion_state"] = self.get_motion_state()
+        return receipt
+
     def step_native(
-        self, flat_action, *, expected_step: int | None = None, capture: bool = False
+        self,
+        flat_action,
+        *,
+        expected_step: int | None = None,
+        capture: bool = False,
+        render: bool = True,
     ):
         """Apply one native action, returning observation and authoritative counts.
 
@@ -240,13 +433,15 @@ class RoboDojoAgentEnv(RoboDojoEnv):
         except (ValueError, TypeError, KeyError) as exc:
             if expected_step is None:
                 raise
-            return self._rejected(str(exc), capture=capture)
+            return self._rejected(str(exc), capture=capture, render=render)
         before = int(self.env.take_action_cnt[0])
         if expected_step is not None and (
             type(expected_step) is not int or expected_step != before
         ):
             return self._rejected(
-                "native action counter differs from expected_step", capture=capture
+                "native action counter differs from expected_step",
+                capture=capture,
+                render=render,
             )
         info = self._receipt(before)
         if info["terminated"] or info["truncated"]:
@@ -256,7 +451,7 @@ class RoboDojoAgentEnv(RoboDojoEnv):
                 and before >= info["status"]["step_limit"]
             ):
                 raise RuntimeError("Episode step budget exhausted")
-            return self._stopped_step(info, capture=capture)
+            return self._stopped_step(info, capture=capture, render=render)
         if capture:
             # Flush the previous camera frame before reading each captured observation.
             self.env.get_obs(env_idx=0)
@@ -268,7 +463,8 @@ class RoboDojoAgentEnv(RoboDojoEnv):
         if capture:
             self.env.get_obs(env_idx=0)
         if self.eval_fair:
-            result = self._observation(), 0.0, False, self._receipt(before)
+            obs = self._observation() if (render or capture) else None
+            result = obs, 0.0, False, self._receipt(before)
         else:
             alarms = self.bottle_mon.check(self.env)
             if alarms:
@@ -294,10 +490,14 @@ class RoboDojoAgentEnv(RoboDojoEnv):
 
     def get_status(self) -> dict[str, Any]:
         if self.eval_fair:
-            return {
+            status: dict[str, Any] = {
                 "step": int(self.env.take_action_cnt[0]),
                 "step_limit": int(self.env.step_lim),
             }
+            if self.meta.get("episode_protocol"):
+                status["success"] = self.is_success()
+                status["score"] = _read_robodojo_progress_score(self.env, 0)
+            return status
         return _status(self.env, self.bottle_mon)
 
     def get_reward_details(self) -> dict[str, Any]:
@@ -330,7 +530,7 @@ class RoboDojoAgentEnv(RoboDojoEnv):
             logger.info("[robodojo-env] videos written: %s", paths)
         finally:
             self._closed = True
-            super().close(clear_cache)
+            self.venv.close(clear_cache)
             logger.info("[robodojo-env] shutdown complete")
 
     def _receipt(self, before, *, rejection=None):
@@ -340,20 +540,21 @@ class RoboDojoAgentEnv(RoboDojoEnv):
             "step_after": status["step"],
             "executed_actions": status["step"] - before,
             "status": status,
-            "terminated": not self.eval_fair and bool(status.get("success")),
+            "terminated": bool(status.get("success")),
             "truncated": status["step"] >= status["step_limit"]
             or bool(self.env.end_flag[0]),
             **({"rejection": rejection} if rejection else {}),
         }
 
-    def _rejected(self, message, *, capture):
+    def _rejected(self, message, *, capture, render: bool = True):
         before = int(self.env.take_action_cnt[0])
         return self._stopped_step(
-            self._receipt(before, rejection=message), capture=capture
+            self._receipt(before, rejection=message), capture=capture, render=render
         )
 
-    def _stopped_step(self, info, *, capture):
-        result = self._observation(), 0.0, info["terminated"], info
+    def _stopped_step(self, info, *, capture, render: bool = True):
+        obs = self._observation() if (render or capture) else None
+        result = obs, 0.0, info["terminated"], info
         return {"result": result} if capture else result
 
     @staticmethod

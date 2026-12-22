@@ -37,13 +37,21 @@ from rpent.utils.serialization import to_numpy_tree
 logger = get_logger("robotwin_env_server")
 
 
-@lru_cache(maxsize=None)
-def _evaluation_language(task_config: str, task_name: str, seed: int) -> str | None:
-    """Return the published language for an exact standard evaluation episode."""
+@lru_cache(maxsize=16)
+def _load_eval_table(task_config: str) -> dict[str, Any] | None:
+    """Cache the parsed RoboTwin evaluation language JSON per task_config."""
     table_path = Path(__file__).resolve().parent / "eval" / f"{task_config}.json"
     if not table_path.is_file():
         return None
-    table = json.loads(table_path.read_text())
+    return json.loads(table_path.read_text())
+
+
+@lru_cache(maxsize=None)
+def _evaluation_language(task_config: str, task_name: str, seed: int) -> str | None:
+    """Return the published language for an exact standard evaluation episode."""
+    table = _load_eval_table(task_config)
+    if table is None:
+        return None
     matches = [
         entry["task_language"]
         for entry in table.get("tasks", {}).get(task_name, [])
@@ -146,6 +154,7 @@ class RoboTwinEnvFacade(BaseEnvFacade):
     def _register_rpc(self) -> None:
         super()._register_rpc()
         self._rpc["env.plan_arm_path"] = self.plan_arm_path
+        self._rpc["env.step_dense_arm"] = self._env.step_dense_arm
 
     def get_action_spec(self) -> dict[str, Any]:
         """Delegate the native action layouts to the active runtime."""
@@ -267,6 +276,7 @@ def build_env_cfg(
     seed: int,
     assets_path: str,
     max_episode_steps: int = 10000,
+    camera_type: str = "Large_D435",
 ) -> Any:
     """Build a single-env RLinf config from packaged RoboTwin resources."""
     native_task_config = OmegaConf.create(load_task_config(task_config))
@@ -276,9 +286,18 @@ def build_env_cfg(
     native_task_config.step_lim = step_limit
     native_task_config.ckpt_setting = "hybrid_lingbot"
     native_task_config.policy_name = "hybrid_lingbot"
-    native_task_config.planner_backend = "curobo"
+    native_task_config.planner_backend = (
+        os.environ.get("RPENT_ROBOTWIN_PLANNER", "curobo").strip().lower() or "curobo"
+    )
     native_task_config.eval_video_log = False
     native_task_config.render_freq = 0
+    if (
+        camera_type
+        and "camera" in native_task_config
+        and native_task_config.camera is not None
+    ):
+        native_task_config.camera.head_camera_type = camera_type
+        native_task_config.camera.wrist_camera_type = camera_type
 
     return OmegaConf.create(
         {

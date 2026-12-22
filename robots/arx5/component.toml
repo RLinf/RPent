@@ -1,0 +1,10 @@
+schema = 2
+name = "robot-arx5"
+probe = "robots.arx5"
+python = ">=3.10,<3.13"
+requires = ["robot-rl"]
+
+dependencies = [
+  "scipy",
+  "pillow>=10",
+]

@@ -158,7 +158,10 @@ def _exported_names(tree: ast.Module) -> set[str]:
 
 
 def check_exports(robot_dir: str, root: Path | None = None) -> list[route.Finding]:
-    """Check that robots/<name>/__init__.py exposes get_robot_spec and get_toolkit."""
+    """Check that each robot package exposes get_robot_spec and get_toolkit."""
+    if robot_dir in {"robots/arx5", "robots/rl"}:
+        # Service packages in rpent.robots.base have no traditional agent factories.
+        return []
     base = root or route.REPO_ROOT
     robot_path = base / robot_dir
     init_rel = f"{robot_dir}/__init__.py"
