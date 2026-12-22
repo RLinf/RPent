@@ -730,6 +730,15 @@ def test_cli_model_settings_accepts_json_and_file_for_api(
             [
                 "--planner",
                 "api",
+                "--model-settings",
+                '{"extra_body": {"tool_choice": "none"}}',
+            ],
+            "extra_body must not set 'tool_choice'",
+        ),
+        (
+            [
+                "--planner",
+                "api",
                 "--reasoning-effort",
                 "high",
                 "--model-settings",

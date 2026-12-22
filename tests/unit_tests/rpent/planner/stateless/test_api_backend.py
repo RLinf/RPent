@@ -203,6 +203,54 @@ def test_api_backend_timeout_cancel_and_anthropic_thinking_tool_choice(
     )
 
 
+def test_api_backend_applies_model_overrides_and_omits_thinking() -> None:
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    model = OpenAIChatModel(
+        "qwen3",
+        provider=OpenAIProvider(
+            api_key="test-key", base_url="http://127.0.0.1:8000/v1"
+        ),
+    )
+    overrides = ModelRequestOverrides(
+        parallel_tool_calls=True,
+        temperature=0.6,
+        top_p=0.9,
+        presence_penalty=0.2,
+        seed=7,
+        omit_reasoning_effort=True,
+        extra_body={"chat_template_kwargs": {"enable_thinking": True}},
+    )
+    backend = ApiBackend(
+        model=model,
+        max_tokens=2048,
+        reasoning_effort="high",
+        model_overrides=overrides,
+    )
+    assert backend.model_overrides == overrides
+    settings = backend._settings
+    assert settings["max_tokens"] == 2048
+    assert settings["parallel_tool_calls"] is True
+    assert settings["temperature"] == 0.6
+    assert settings["top_p"] == 0.9
+    assert settings["presence_penalty"] == 0.2
+    assert settings["seed"] == 7
+    assert settings["extra_body"] == {
+        "chat_template_kwargs": {"enable_thinking": True}
+    }
+    assert "openai_reasoning_effort" not in settings
+    assert "thinking" not in settings
+    assert backend._tool_choice == "python"
+
+    default = ApiBackend(model=model, max_tokens=2048, reasoning_effort="none")
+    assert default.model_overrides is None
+    assert default._settings["parallel_tool_calls"] is False
+    assert default._settings["thinking"] is False
+
+
 def test_api_backend_validation_capture_and_finish_reason_errors(
     unsandboxed_worker: Path,
 ) -> None:

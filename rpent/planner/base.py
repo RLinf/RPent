@@ -504,6 +504,7 @@ def build_context_planner(
     codex_sandbox: str | None = None,
     dashboard_events: DashboardEventSink | None = None,
     no_images: bool = False,
+    model_overrides: ModelRequestOverrides | None = None,
 ) -> Planner:
     """Assemble ``StatelessPlanner`` from a context strategy and backend."""
     from rpent.planner.context.strategy import load_strategy
@@ -512,6 +513,11 @@ def build_context_planner(
 
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
     validated_max_tokens = _validate_max_tokens(max_tokens)
+    if model_overrides is not None and planner_type != "api":
+        raise ValueError(
+            "model_overrides applies to the 'api' planner only; "
+            f"{planner_type} does not accept API request overrides"
+        )
 
     if strategy is None:
         if context_strategy is None:
@@ -553,6 +559,7 @@ def build_context_planner(
             reasoning_effort=effective_reasoning,
             no_images=no_images,
             timeout_s=effective_turn_timeout,
+            model_overrides=model_overrides,
         )
     else:
         from rpent.planner.stateless.model_backends.codex import CodexTextBackend
@@ -644,6 +651,7 @@ def build_planner(
             codex_sandbox=codex_sandbox,
             dashboard_events=dashboard_events,
             no_images=no_images,
+            model_overrides=model_overrides,
         )
 
     # CLI planners reach the memory corpus only through these extra directories.

@@ -32,13 +32,17 @@ from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
 
-from rpent.planner.api_loop import build_model_settings
 from rpent.planner.base import REASONING_EFFORTS, _wait_for_cleanup
 from rpent.planner.context.adapters import request_to_pydantic_ai
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
     ToolCallPart,
+)
+from rpent.planner.model_settings import (
+    ModelRequestOverrides,
+    build_model_settings,
+    should_omit_thinking,
 )
 from rpent.planner.stateless._types import (
     BackendTurnResult,
@@ -225,6 +229,7 @@ class ApiBackend:
         reasoning_effort: str = "none",
         no_images: bool = False,
         timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
+        model_overrides: ModelRequestOverrides | None = None,
     ) -> None:
         if reasoning_effort not in REASONING_EFFORTS:
             raise ValueError(f"unsupported reasoning effort: {reasoning_effort}")
@@ -240,6 +245,7 @@ class ApiBackend:
         self.model_name = str(model.model_name or "")
         self.max_tokens = int(max_tokens)
         self.reasoning_effort = reasoning_effort
+        self.model_overrides = model_overrides
         self._tool_choice, self._settings = self._resolve_api_settings()
         self.no_images = no_images
         self.timeout_s = float(timeout_s)
@@ -289,20 +295,35 @@ class ApiBackend:
         from pydantic_ai.models.anthropic import AnthropicModel
 
         base = dict(
-            build_model_settings(self.model, self.max_tokens, self.reasoning_effort)
+            build_model_settings(
+                self.model,
+                self.max_tokens,
+                self.reasoning_effort,
+                overrides=self.model_overrides,
+            )
         )
-        base["parallel_tool_calls"] = False
+        if (
+            self.model_overrides is not None
+            and self.model_overrides.parallel_tool_calls is not None
+        ):
+            base["parallel_tool_calls"] = self.model_overrides.parallel_tool_calls
+        else:
+            base["parallel_tool_calls"] = False
         if isinstance(self.model, AnthropicModel):
             base["anthropic_cache_messages"] = False
         thinking = False if self.reasoning_effort == "none" else self.reasoning_effort
-        base["thinking"] = thinking
-        thinking_budget = _min_thinking_budget(self.model, thinking)
-        if thinking_budget > 0 and base["max_tokens"] <= thinking_budget:
-            base["max_tokens"] = thinking_budget + self.max_tokens
+        if should_omit_thinking(self.reasoning_effort, self.model_overrides):
+            thinking_enabled = False
+        else:
+            base["thinking"] = thinking
+            thinking_budget = _min_thinking_budget(self.model, thinking)
+            if thinking_budget > 0 and base["max_tokens"] <= thinking_budget:
+                base["max_tokens"] = thinking_budget + self.max_tokens
+            thinking_enabled = thinking is not False
         # Anthropic rejects forced tool_choice when extended thinking is enabled.
         tool_choice: Literal["auto", "python"] = (
             "auto"
-            if isinstance(self.model, AnthropicModel) and thinking is not False
+            if isinstance(self.model, AnthropicModel) and thinking_enabled
             else "python"
         )
         base["tool_choice"] = [PYTHON_TOOL_NAME] if tool_choice == "python" else "auto"

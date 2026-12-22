@@ -397,8 +397,26 @@ def test_build_planner_forwards_model_overrides_to_api_and_rejects_others(
     assert planner._model_settings["temperature"] == 0.2
     assert planner._model_settings["parallel_tool_calls"] is False
 
-    with pytest.raises(ValueError, match="model_overrides applies to the 'api'"):
-        build_planner(
+    from rpent.planner.base import build_context_planner
+
+    stateless_planner = build_planner(
+        "api",
+        output_dir=tmp_path,
+        recipe_tag="demo",
+        robot_name="libero",
+        model="openai-chat:gpt-4o",
+        use_memory=False,
+        dashboard_events=NullDashboardEventSink(),
+        context_strategy="reconstructed_history",
+        reasoning_effort="high",
+        model_overrides=overrides,
+    )
+    assert stateless_planner.backend.model_overrides == overrides
+    assert stateless_planner.backend._settings["temperature"] == 0.2
+    assert stateless_planner.backend._settings["parallel_tool_calls"] is False
+
+    for builder in (
+        lambda: build_planner(
             "codex",
             output_dir=tmp_path,
             recipe_tag="demo",
@@ -407,4 +425,25 @@ def test_build_planner_forwards_model_overrides_to_api_and_rejects_others(
             use_memory=False,
             dashboard_events=NullDashboardEventSink(),
             model_overrides=overrides,
-        )
+        ),
+        lambda: build_planner(
+            "codex",
+            output_dir=tmp_path,
+            recipe_tag="demo",
+            robot_name="libero",
+            model="gpt-5.5",
+            use_memory=False,
+            dashboard_events=NullDashboardEventSink(),
+            context_strategy="reconstructed_history",
+            model_overrides=overrides,
+        ),
+        lambda: build_context_planner(
+            "codex",
+            context_strategy="reconstructed_history",
+            model="gpt-5.5",
+            dashboard_events=NullDashboardEventSink(),
+            model_overrides=overrides,
+        ),
+    ):
+        with pytest.raises(ValueError, match="model_overrides applies to the 'api'"):
+            builder()

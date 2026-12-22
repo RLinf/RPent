@@ -79,6 +79,8 @@ def test_model_request_overrides_valid_values_and_validation_errors() -> None:
 
     with pytest.raises(ValueError, match="extra_body"):
         ModelRequestOverrides(extra_body=["not", "a", "dict"])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="extra_body must not set 'tool_choice'"):
+        ModelRequestOverrides(extra_body={"tool_choice": "none"})
 
     with pytest.raises(ValueError, match="omit_reasoning_effort"):
         ModelRequestOverrides(omit_reasoning_effort=1)  # type: ignore[arg-type]
@@ -133,6 +135,8 @@ def test_parse_model_settings_json_file_mapping_and_fail_closed(
         parse_model_settings("[1, 2, 3]")
     with pytest.raises(ValueError, match="unknown_key"):
         parse_model_settings({"unknown_key": 1})
+    with pytest.raises(ValueError, match="extra_body must not set 'tool_choice'"):
+        parse_model_settings({"extra_body": {"tool_choice": "none"}})
 
 
 def test_reasoning_omission_and_conflict_validation() -> None:

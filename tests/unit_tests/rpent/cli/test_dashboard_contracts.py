@@ -311,6 +311,32 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     assert captured_finalize[-1].max_turns == 120
     assert stateless_args.context_strategy == "reconstructed_history"
 
+    # 3) Dashboard reuses model_overrides parsed at startup instead of re-reading @file.
+    from rpent.planner.model_settings import ModelRequestOverrides, parse_model_settings
+
+    cfg = tmp_path / "model_settings.json"
+    cfg.write_text('{"temperature": 0.15}', encoding="utf-8")
+    api_args = argparse.Namespace(**vars(standard_args))
+    api_args.policy_mode = "code"
+    api_args.model_settings = f"@{cfg}"
+    api_args.model_overrides = parse_model_settings(api_args.model_settings)
+    cfg.unlink()
+    claimed_api = SimpleNamespace(
+        number=3,
+        request={},
+        output_dir=tmp_path / "to_api",
+    )
+    dashboard._run_dashboard_task(
+        args=api_args,
+        robot_spec=spec,
+        state=state,
+        claimed=claimed_api,
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+    assert captured_build[-1]["model_overrides"] == ModelRequestOverrides(temperature=0.15)
+
 
 def test_validate_policy_options_rejects_flash_code_and_invalid_context_window(
     monkeypatch,

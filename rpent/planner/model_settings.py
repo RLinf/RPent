@@ -57,6 +57,16 @@ class ModelRequestOverrides(BaseModel):
             raise ValueError("top_p must be in (0, 1]")
         return v
 
+    @field_validator("extra_body")
+    @classmethod
+    def _check_extra_body(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        if v is not None and "tool_choice" in v:
+            raise ValueError(
+                "extra_body must not set 'tool_choice'; the API planner controls "
+                "tool selection"
+            )
+        return v
+
 
 def parse_model_settings(
     raw: str | Mapping[str, Any] | None,
