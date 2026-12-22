@@ -29,14 +29,6 @@ ROLE_ONE_EPISODE = "You get one episode and no reset."
 ROLE_RESET_BUDGET = "You get one graded episode and a limited number of resets."
 
 EPISODE_END = "The episode ends at success, at the time limit, or on a simulator error."
-EPISODE_END_BY_AGENT = (
-    "The service never reports success, so `efe_end_episode` ends the episode; "
-    "it also ends at the time limit or on a simulator error."
-)
-CODE_EPISODE_END_BY_AGENT = (
-    "The service never reports success, so `robo.efe_end_episode()` ends the episode; "
-    "it also ends at the time limit or on a simulator error."
-)
 
 TOOLS = """- `efe_spec`: action layouts, limits, cameras, proprioception, kinematics. Read it once before acting.
 - `efe_observe`: current frames, camera calibration, and proprioception. It never moves the robot.
@@ -64,20 +56,14 @@ END_EPISODE_TOOL = (
 GOAL_REACHED_BY_SERVICE = (
     "If the goal is reached, stop acting: the episode may already be over."
 )
-GOAL_REACHED_BY_AGENT = (
-    "If the goal is reached, call `efe_end_episode`; the verifier grades the "
-    "state it ended in."
-)
-CODE_GOAL_REACHED_BY_AGENT = (
-    "If the goal is reached, call `robo.efe_end_episode()`; the verifier grades the "
-    "state it ended in."
-)
-
-SHELL_RULE = "Shell commands have no network access. Act on the robot only through the tools above."
-CODE_SHELL_RULE = "Shell commands have no network access. Act on the robot only through the `robo` API."
 
 
-def _recover_timeout_s(variables: Mapping[str, object]) -> float:
+def _call(name: str, args: str = "", *, code_mode: bool) -> str:
+    """Render a tool name for tools mode or its ``robo`` method for code mode."""
+    return f"`robo.{name}({args})`" if code_mode else f"`{name}`"
+
+
+def _recover_timeout_s(variables: Mapping[str, object]) -> int | float:
     """Bound the recover wait to fit inside the configured Python cell."""
     limits = variables.get("execution_limits")
     if not isinstance(limits, Mapping):
@@ -120,7 +106,11 @@ def role(
     """
     episode = ROLE_RESET_BUDGET if reset else ROLE_ONE_EPISODE
     if end_episode:
-        ending = CODE_EPISODE_END_BY_AGENT if code_mode else EPISODE_END_BY_AGENT
+        ending = (
+            "The service never reports success, so "
+            f"{_call('efe_end_episode', code_mode=code_mode)} ends the episode; "
+            "it also ends at the time limit or on a simulator error."
+        )
     else:
         ending = EPISODE_END
     return f"{ROLE_INTRO}\n{episode} {ending}"
@@ -133,30 +123,37 @@ def _episode_rules(
     code_mode: bool = False,
     recover_timeout_s: float = 30,
 ) -> BulletList:
+    observe = _call("efe_observe", "..." if code_mode else "", code_mode=code_mode)
+    finish = _call("finish", "..." if code_mode else "", code_mode=code_mode)
     if code_mode:
-        observe = "`robo.efe_observe(...)`"
         layout = (
-            "Call `robo.efe_spec()` once to read the action layouts and limits. "
-            "Never assume a fixed width."
+            f"Call {_call('efe_spec', code_mode=True)} once to read the action "
+            "layouts and limits. Never assume a fixed width."
         )
         recover = (
-            f"`robo.efe_recover(timeout_s={recover_timeout_s})` and read the "
-            "status. This waits and reports status without sending an action, "
-            "so call it again in a new cell if it still times out."
+            f"{_call('efe_recover', f'timeout_s={recover_timeout_s}', code_mode=True)} "
+            "and read the status. This waits and reports status without sending an "
+            "action, so call it again in a new cell if it still times out."
         )
-        finish = "`robo.finish(...)`"
-        shell_rule = CODE_SHELL_RULE
+        goal = (
+            "If the goal is reached, call "
+            f"{_call('efe_end_episode', code_mode=True)}; the verifier grades the "
+            "state it ended in."
+        )
+        shell_target = "the `robo` API"
     else:
-        observe = "`efe_observe`"
         layout = (
             "Use the action layout the service reports. Never assume a fixed width."
         )
-        recover = "`efe_recover` and read the status."
-        finish = "`finish`"
-        shell_rule = SHELL_RULE
-    goal = GOAL_REACHED_BY_SERVICE
-    if end_episode:
-        goal = CODE_GOAL_REACHED_BY_AGENT if code_mode else GOAL_REACHED_BY_AGENT
+        recover = f"{_call('efe_recover', code_mode=False)} and read the status."
+        goal = (
+            "If the goal is reached, call "
+            f"{_call('efe_end_episode', code_mode=False)}; the verifier grades the "
+            "state it ended in."
+        )
+        shell_target = "the tools above"
+    if not end_episode:
+        goal = GOAL_REACHED_BY_SERVICE
     rule_items = [
         f"Look before you move: call {observe} and read the frames.",
         layout,
@@ -166,7 +163,10 @@ def _episode_rules(
         goal,
     ]
     if restricted_shell:
-        rule_items.append(shell_rule)
+        rule_items.append(
+            "Shell commands have no network access. Act on the robot only through "
+            f"{shell_target}."
+        )
     return BulletList(rule_items)
 
 

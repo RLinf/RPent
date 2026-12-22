@@ -349,7 +349,9 @@ It also requires ``nono`` on a Linux host with Landlock and seccomp enabled.
 In code mode, the robot tools registered for the session are available as
 methods on the ``robo`` object inside Python cells, for example
 ``robo.efe_observe()``; when skills are enabled, ``robo.move_to_pose(...)`` is
-also available. When the Codex sandbox is not ``full-access``, the prompt tells
+also available. The prompt bounds ``robo.efe_recover(timeout_s=...)`` to half of
+``--code-timeout-s``, capped at 30 seconds; cell budgets below 2 seconds keep a
+fractional wait. When the Codex sandbox is not ``full-access``, the prompt tells
 the planner to act on the robot only through the ``robo`` API; ``full-access``
 removes that prompt constraint.
 

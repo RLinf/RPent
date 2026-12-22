@@ -339,7 +339,9 @@ Linux，并安装 ``nono``。
 
 代码模式下，在 Python 单元格内，可以把当前会话注册的机器人工具当作 ``robo``\
 对象的方法调用，例如 ``robo.efe_observe()``；启用 skills 时还可使用\
-``robo.move_to_pose(...)``。Codex 沙箱不是 ``full-access`` 时，提示词会要求\
+``robo.move_to_pose(...)``。提示词会按 ``--code-timeout-s`` 的一半派生\
+``robo.efe_recover(timeout_s=...)`` 的等待值，上限为 30 秒；单元格预算低于\
+2 秒时保留小数等待。Codex 沙箱不是 ``full-access`` 时，提示词会要求\
 规划器只通过这个 ``robo`` API 操作机器人；``full-access`` 下不会加入这项提示约束。
 
 运行隔离与测量方式
