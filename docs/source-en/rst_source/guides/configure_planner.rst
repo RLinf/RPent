@@ -25,7 +25,7 @@ Select a backend with ``--planner`` and follow its setup section:
      - Claude login, or ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``.
    * - :ref:`codex <planner-codex>`
      - Use Codex with an OpenAI Responses-compatible service.
-     - Codex login, or ``CODEX_API_KEY`` / ``CODEX_BASE_URL``; ``--base-url`` overrides the endpoint.
+     - Codex login, or ``CODEX_API_KEY`` with ``CODEX_BASE_URL`` / ``--base-url``.
    * - :ref:`gemini_cli <planner-gemini-cli>`
      - Use an existing Gemini CLI setup.
      - Configure in Gemini CLI.
@@ -154,16 +154,30 @@ The Codex Planner
 ----------------------
 
 The Codex planner reuses an existing login by default. For a custom service,
-first confirm that it supports the OpenAI Responses API, then set
-``CODEX_API_KEY`` and either ``CODEX_BASE_URL`` or ``--base-url`` (when both
-are set, ``--base-url`` takes precedence). Pass ``--base-url`` to both
-``rpent-check-llm`` and ``rpent`` when you use the flag. This planner does not
-read ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
+first confirm that it supports the OpenAI Responses API. Setting
+``CODEX_BASE_URL`` or a non-empty ``--base-url`` switches Codex to that
+endpoint, disables cached login authentication, and requires
+``CODEX_API_KEY``. When both are set, ``--base-url`` takes precedence. Pass
+``--base-url`` to both ``rpent-check-llm`` and ``rpent`` when you use the
+flag. This planner does not read ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
+
+With an existing Codex login:
 
 .. code-block:: bash
 
    rpent-check-llm --planner codex --model gpt-5.5
    rpent --robot libero --planner codex --model gpt-5.5 \
+     --suite libero_goal_task --task 1 --seed 0
+
+With a custom endpoint and a key exported in the shell:
+
+.. code-block:: bash
+
+   export CODEX_API_KEY="your-api-key"
+   rpent-check-llm --planner codex --model gpt-5.5 \
+     --base-url https://codex-gateway.example/v1
+   rpent --robot libero --planner codex --model gpt-5.5 \
+     --base-url https://codex-gateway.example/v1 \
      --suite libero_goal_task --task 1 --seed 0
 
 Model selection follows ``--model``, then ``CODEX_MODEL``, then Codex's default.
@@ -366,8 +380,10 @@ need separate verification.
    in the launch environment. Without that key, the wait is shorter at 25 seconds,
    but stored CLI logins still work.
 
-   Claude Code and Codex report missing authentication immediately if neither a
-   key nor a login configuration is detected.
+   Claude Code reports missing authentication immediately if neither a key nor a
+   login configuration is detected. Codex also requires ``CODEX_API_KEY`` when
+   ``CODEX_BASE_URL`` or a non-empty ``--base-url`` is set; in that
+   configuration RPent does not inspect cached Codex logins.
    ``--timeout-s`` overrides these limits independently of the task timeout.
 
    Scripts can branch on the ``status`` field and read ``detail`` for diagnostics:

@@ -183,6 +183,22 @@ def test_remediation_without_metadata_uses_backend_configuration() -> None:
     assert "--base-url" not in hint
 
 
+def test_codex_missing_key_hint_explains_endpoint_override_disables_login() -> None:
+    result = LlmCheckResult(
+        ok=False,
+        status=STATUS_MISSING_API_KEY,
+        planner="codex",
+        credential_env="CODEX_API_KEY",
+        credential_present=False,
+    )
+
+    hint = check_cli._remediation(result)
+
+    assert "Set CODEX_API_KEY" in hint
+    assert "Cached Codex login" in hint
+    assert "--base-url" in hint
+
+
 def test_cli_json_output_is_parseable_and_matches_the_result(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

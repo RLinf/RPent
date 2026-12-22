@@ -128,6 +128,71 @@ def test_shared_runtime_gets_memory_before_startup(
         assert args.memory_dir == str(root)
 
 
+@pytest.mark.parametrize(
+    ("planner", "base_url"),
+    [
+        ("api", "https://gateway.example/v1"),
+        ("codex", "https://codex-gateway.example/v1"),
+    ],
+)
+def test_dashboard_session_forwards_base_url_to_server(
+    tmp_path, monkeypatch, planner, base_url
+):
+    captured: list[str | None] = []
+
+    def start(server):
+        captured.append(server._llm_check_base_url)
+        server._state.request_shutdown()
+        return "http://127.0.0.1:12345"
+
+    def fail_session(state, error):
+        pytest.fail(f"Shared service startup failed: {error}")
+
+    monkeypatch.setattr(DashboardServer, "start", start)
+    monkeypatch.setattr(DashboardState, "fail_session", fail_session)
+    spec = SimpleNamespace(
+        name="libero",
+        is_real_robot=False,
+        supports_human_interactive_exploration=False,
+        memory_repo_id=None,
+        prepare_memory=None,
+        resolve_dashboard=lambda args: {
+            "task": {
+                "command": "/rpent-task",
+                "usage": "/rpent-task <seed>",
+                "fields": ({"name": "seed", "kind": "integer", "minimum": 0},),
+                "display": "seed {seed}",
+                "output_slug": "s{seed}",
+            },
+            "runtime_components": (),
+            "primitives": (),
+        },
+        init_runtime=lambda args, output_dir, state, components: ([], {}),
+    )
+    args = _build_argparser().parse_args(
+        [
+            "--robot",
+            "libero",
+            "--dashboard",
+            "--planner",
+            planner,
+            "--model",
+            "test",
+            "--memory-profile",
+            "local",
+            "--base-url",
+            base_url,
+            "--output-dir",
+            str(tmp_path / "run"),
+        ]
+    )
+    assert (
+        dashboard.run_dashboard_session(args, spec, parser=argparse.ArgumentParser())
+        == 0
+    )
+    assert captured == [base_url]
+
+
 def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     tmp_path, monkeypatch
 ):

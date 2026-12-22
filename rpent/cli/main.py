@@ -232,8 +232,10 @@ def _build_argparser() -> argparse.ArgumentParser:
             "API base URL, for the 'api' and 'codex' planners only. Overrides the "
             "endpoint environment variable for the selected planner or API protocol "
             "(ANTHROPIC_BASE_URL, GEMINI_BASE_URL, or OPENAI_BASE_URL for 'api'; "
-            "CODEX_BASE_URL for 'codex'). Other planners do not accept --base-url; "
-            "passing it with one of them is an error rather than a silent no-op."
+            "CODEX_BASE_URL for 'codex'). For 'codex', a non-empty --base-url "
+            "disables cached login authentication and requires CODEX_API_KEY. "
+            "Other planners do not accept --base-url; passing it with one of "
+            "them is an error rather than a silent no-op."
         ),
     )
     ap.add_argument(
