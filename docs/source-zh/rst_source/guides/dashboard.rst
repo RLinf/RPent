@@ -50,7 +50,7 @@
 Dashboard
 ---------
 
-Dashboard 支持 ``api``、``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 规划器。在命令行传递 ``--planner`` 与 ``--model``，配置方式和普通运行一致，详见 :doc:`configure_planner`。Dashboard 的 LLM 检查会沿用 Session 的 ``--base-url`` 设置，适用于 ``api`` 和 ``codex``；对 ``codex``，自定义端点会停用缓存登录认证并要求设置 ``CODEX_API_KEY``。
+Dashboard 支持 ``api``、``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 规划器。在命令行传递 ``--planner`` 与 ``--model``，配置方式和普通运行一致，详见 :doc:`configure_planner`。Dashboard 的 LLM 检查会沿用 Session 的 ``--base-url`` 设置，适用于 ``api`` 和 ``codex``；Codex 的凭据要求见 :doc:`configure_planner`。
 
 搭配 ``api`` 或 ``codex`` 规划器时，``--dashboard`` 也支持 ``--policy-mode code --context-strategy reconstructed_history``\ ，可用于运行并中断初始任务（交互限制见 :ref:`code-as-policy-stateless`\ ）。
 

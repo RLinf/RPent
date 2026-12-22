@@ -156,7 +156,7 @@ The Codex Planner
 The Codex planner reuses an existing login by default. For a custom service,
 first confirm that it supports the OpenAI Responses API. Setting
 ``CODEX_BASE_URL`` or a non-empty ``--base-url`` switches Codex to that
-endpoint, disables cached login authentication, and requires
+endpoint, stops using cached Codex login, and requires
 ``CODEX_API_KEY``. When both are set, ``--base-url`` takes precedence. Pass
 ``--base-url`` to both ``rpent-check-llm`` and ``rpent`` when you use the
 flag. This planner does not read ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.

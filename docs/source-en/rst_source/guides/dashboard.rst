@@ -78,8 +78,8 @@ Dashboard
 The Dashboard supports the ``api``, ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` planners.
 Configure ``--planner`` and ``--model`` on the command line as for a normal
 run; see :doc:`configure_planner`. The Dashboard's LLM check inherits the
-Session's ``--base-url`` setting for ``api`` and ``codex``; for ``codex``, a
-custom endpoint disables cached login and requires ``CODEX_API_KEY``.
+Session's ``--base-url`` setting for ``api`` and ``codex``; see
+:doc:`configure_planner` for Codex credential requirements.
 
 With ``api`` or ``codex``, ``--dashboard`` also supports
 ``--policy-mode code --context-strategy reconstructed_history`` for running and
