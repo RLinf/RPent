@@ -378,6 +378,7 @@ def test_env_client_loopback_identity_and_cancel(tmp_path: Path) -> None:
     [
         ({"policy_mode": "tools"}, "policy-mode code"),
         ({"planner": "api"}, "planner stateless"),
+        ({"planner": "api", "policy_mode": "tools"}, "policy-mode code"),
         ({"ruainfer_url": None}, "ruainfer-url or --grounder-url"),
         ({"pointing_mode": "none", "grounder_url": "http://127.0.0.1:1"}, "molmo"),
         ({"map": False, "segmenter_perceive_url": "http://127.0.0.1:2"}, "--no-map"),

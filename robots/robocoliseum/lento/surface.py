@@ -176,7 +176,7 @@ class LentoRoboColiseumToolkit(Toolkit):
         self._refs = sf.StepArtifactRefs(max_bytes=max_data_bytes)
         self._rgb_by_cam: dict[str, np.ndarray] = {}
         self._images_cache: tuple[list[dict[str, Any]], list[bytes]] | None = None
-        self._pending_parallel_ctx: tuple[Any, ...] | None = None
+        self._parallel_ctx: dict[str, tuple[Any, ...]] = {}
         sem_map = runtime_kwargs.get("semantic_map")
         sem_frontend = runtime_kwargs.get("semantic_map_frontend")
         self._semantic_map: SemanticMap | None = (
@@ -702,7 +702,7 @@ class LentoRoboColiseumToolkit(Toolkit):
         self, command: dict[str, Any], act_result: dict[str, Any], meta: dict[str, Any]
     ) -> ToolResult:
         started, fallback_obs_id = meta["started"], meta["fallback_obs_id"]
-        par_pop, self._pending_parallel_ctx = self._pending_parallel_ctx, None
+        par_pop = self._parallel_ctx.pop(act_result.get("group_id"), None)
         ts, ts_queried, terminal = None, False, None
 
         def _fail_infra(err: str) -> None:
@@ -1277,7 +1277,7 @@ class LentoRoboColiseumToolkit(Toolkit):
         if group_result.get("executed_steps") == 0:
             group_result["observation_id"] = obs_id
             self._populate_parallel_children(par_ctx, group_result)
-        self._pending_parallel_ctx = par_ctx
+        self._parallel_ctx[group_result["group_id"]] = par_ctx
         return _motion_envelope(
             group_result,
             started=started,

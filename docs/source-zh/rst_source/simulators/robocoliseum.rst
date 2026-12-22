@@ -91,7 +91,7 @@ RoboColiseum
 .. dropdown:: 可选：直连服务、独立仿真环境或连接已有仿真服务
 
    - **直连服务**：用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``\ 。保留 ``--async-observer`` 时，还要传入 ``--observer-url`` 和 ``--observer-model``\ 。使用 ``--no-map`` 时不要传 ``--segmenter-url``\ 。
-   - **独立仿真环境**：如需用其他 Python 3.12 解释器启动仿真服务，传入 ``--robocoliseum-python /path/to/python``\ （或设置 ``ROBOCOLISEUM_PYTHON``\ ）。
+   - **独立仿真环境**：如需用其他 Python 3.12 解释器启动仿真服务，传入 ``--robocoliseum-python /path/to/python``\ （或设置 ``ROBOCOLISEUM_PYTHON``\ ）。该环境里也要装好 ``geniesim_benchmark`` 和 Isaac Sim 6.2。
    - **连接已有仿真服务**：RoboColiseum HTTP 服务已在 ``<url>`` 运行时，传入 ``--env-endpoint <url>``\ ，省略 ``--robocoliseum-asset-root`` 和 ``--sim-gpu``\ 。显卡沿用该服务启动时的设置。服务启动时的任务配置、场景布局、指令序号、随机种子和步数上限必须与本次运行一致，否则 RPent 在启动阶段报错。
 
 查看结果

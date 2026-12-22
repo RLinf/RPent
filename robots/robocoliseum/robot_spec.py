@@ -116,7 +116,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add("--env-endpoint", default=None, help="Existing RoboColiseum HTTP RPC URL.")
     add(
         "--robocoliseum-asset-root",
-        default=os.environ.get("GENIESIM_ASSETS_PATH") or os.environ.get("SIM_ASSETS"),
+        default=os.environ.get("GENIESIM_ASSETS_PATH"),
         help="Genie Sim assets directory.",
     )
     add(
@@ -290,9 +290,8 @@ def _env_server_env(python_bin: str, asset_root: Path) -> dict[str, str]:
     env = {"GENIESIM_ASSETS_PATH": str(asset_root), "SIM_ASSETS": str(asset_root)}
     if (jazzy := _bundled_jazzy_dir(python_bin)) is not None:
         for key, sub in (("LD_LIBRARY_PATH", "lib"), ("PYTHONPATH", "rclpy")):
-            existing = os.environ.get(key, "").split(os.pathsep)
             env[key] = os.pathsep.join(
-                dict.fromkeys(p for p in (str(jazzy / sub), *existing) if p)
+                filter(None, (str(jazzy / sub), os.environ.get(key)))
             )
         # Isaac Sim otherwise picks the distro from the Ubuntu version (22.04: humble).
         env["ROS_DISTRO"] = "jazzy"
@@ -309,13 +308,8 @@ def spawn_env_server(
 
     if getattr(args, "env_endpoint", None) is not None:
         return None, make_rpc_client(str(args.env_endpoint))
-    raw_assets = getattr(args, "robocoliseum_asset_root", None)
-    if not raw_assets:
-        raise ValueError(
-            "--robocoliseum-asset-root (or GENIESIM_ASSETS_PATH) is required"
-        )
     python_bin = str(getattr(args, "robocoliseum_python", None) or sys.executable)
-    asset_root = Path(str(raw_assets)).expanduser().resolve()
+    asset_root = Path(args.robocoliseum_asset_root).expanduser().resolve()
     host, port = "127.0.0.1", pick_free_port()
     server_out = output_dir / "robocoliseum_env"
     server_out.mkdir(parents=True, exist_ok=True)

@@ -91,7 +91,7 @@ Molmo grounding (``--pointing-mode molmo``) is always on, since ``--pointing-mod
 .. dropdown:: Optional: Direct Endpoints, a Separate Environment, or a Running Server
 
    - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with ``--planner-url``, ``--planner-model``, ``--grounder-url`` and ``--segmenter-url``. With ``--async-observer``, also pass ``--observer-url`` and ``--observer-model``. Omit ``--segmenter-url`` with ``--no-map``.
-   - **Separate simulator environment**: pass ``--robocoliseum-python /path/to/python`` (or export ``ROBOCOLISEUM_PYTHON``) to launch the environment server with another Python 3.12 interpreter instead of the active environment.
+   - **Separate simulator environment**: pass ``--robocoliseum-python /path/to/python`` (or export ``ROBOCOLISEUM_PYTHON``) to launch the environment server with another Python 3.12 interpreter instead of the active environment. That environment must also have ``geniesim_benchmark`` and Isaac Sim 6.2 installed.
    - **Running environment server**: to reuse a RoboColiseum HTTP service that is already running at ``<url>``, pass ``--env-endpoint <url>`` and omit ``--robocoliseum-asset-root`` and ``--sim-gpu``. The GPU is the one chosen when that server was started, and RPent stops at startup unless the server was launched with the same task config, layout instance, instruction index, seed and step budget.
 
 View Results
