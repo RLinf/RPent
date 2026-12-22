@@ -318,6 +318,14 @@ def test_build_model_settings_applies_overrides_across_providers() -> None:
     assert openai_default["parallel_tool_calls"] is True
     assert openai_default["openai_reasoning_effort"] == "medium"
 
+    parallel_enabled = build_model_settings(
+        openai_model,
+        2048,
+        "medium",
+        overrides=ModelRequestOverrides(parallel_tool_calls=True),
+    )
+    assert parallel_enabled["parallel_tool_calls"] is True
+
     # A matching extra_body.reasoning_effort is sent once, not injected again.
     openai_extra = build_model_settings(
         openai_model,
