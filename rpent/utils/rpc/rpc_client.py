@@ -63,6 +63,8 @@ class RpcClient:
             return
         self._closed = True
         if self._session_id is not None:
+            atexit.unregister(self.close)
+        if self._session_id is not None:
             try:
                 self.call("healthz", timeout_s=0.5)
             except Exception:
@@ -71,6 +73,12 @@ class RpcClient:
                 self.call("session.close", timeout_s=1.0)
             except Exception:
                 pass
+
+    def __enter__(self) -> RpcClient:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
 
     def call(
         self,
