@@ -16,11 +16,20 @@
 
 from __future__ import annotations
 
+import json
+import sys
+from argparse import Namespace
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from tests.e2e_tests.suite import component_cache_hash, resolve_value
+import rpent.cli.main as rpent_main
+import rpent.planner.base as planner_base
+from rpent.robots import get_robot_spec
+from tests.e2e_tests.runner import _count_action_steps, run_sidecar
+from tests.e2e_tests.runner import main as runner_main
+from tests.e2e_tests.suite import component_cache_hash, resolve_case, resolve_value
 from tests.tooling.ci_targets import plan_ci
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -187,3 +196,51 @@ def test_component_cache_hash_tracks_cli_install_runner_and_root_suites(
     )
     h3 = component_cache_hash("robot-demo", tmp_path)
     assert h3 != h2
+
+
+def test_sidecar_tcp_ready_check_and_python_placeholder(tmp_path: Path) -> None:
+    case = {
+        "name": "tcp",
+        "sidecar": {
+            "cmd": ["{python}", "-m", "http.server", "{port}", "--bind", "127.0.0.1"],
+            "ready_check": "tcp",
+        },
+    }
+    resolved = resolve_case(
+        {"robot": "demo"}, case, output_dir=tmp_path / "out", gpu="0", environ={}
+    )
+    assert resolved["sidecar"]["cmd"][0] == sys.executable
+    with run_sidecar(resolved["sidecar"], output_dir=tmp_path / "run") as endpoint:
+        assert endpoint.startswith("http://127.0.0.1:")
+
+
+def test_count_action_steps_supports_dotted_path() -> None:
+    ok = [{"result": {"execution": {"executed_rows": 5}}}]
+    assert _count_action_steps(ok, "execution.executed_rows", "demo") == 5
+    for bad in ({"execution": {"executed_rows": 0}}, {"execution": "bad"}):
+        with pytest.raises(RuntimeError, match="executed no simulator steps"):
+            _count_action_steps([{"result": bad}], "execution.executed_rows", "demo")
+    mixed = [{"result": {}}, {"result": {"steps": 2}}]
+    assert _count_action_steps(mixed, "steps", "demo") == 2
+    with pytest.raises(TypeError):
+        _count_action_steps([{"result": {"steps": None}}], "steps", "demo")
+
+
+@pytest.mark.parametrize(
+    ("declared", "seen"),
+    [({}, "api"), ({"planner": "x", "new": 1}, "x"), ({"planner": "x"}, None)],
+)
+def test_validate_as_only_affects_validation(monkeypatch, declared, seen) -> None:
+    def record(args: Namespace) -> None:
+        args.seen = args.planner
+
+    args = Namespace(planner="api", seen=None)
+    validate = record if seen else None
+    spec = replace(get_robot_spec("robopaint"), validate_args=validate)
+    monkeypatch.setattr(sys, "argv", [])
+    monkeypatch.setattr(planner_base, "build_api_model", None)
+    monkeypatch.setattr(rpent_main, "get_robot_spec", lambda _name: spec)
+    run = lambda: (rpent_main.get_robot_spec("x").validate_args or bool)(args)  # noqa: E731
+    monkeypatch.setattr(rpent_main, "main", run)
+    runner_main(["out", json.dumps({"examples": {}, "validate_as": declared}), "--"])
+    assert vars(args) == {"planner": "api", "seen": seen}

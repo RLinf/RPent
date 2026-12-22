@@ -18,12 +18,17 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
+from argparse import Namespace
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 from tests.e2e_tests.coverage import inspect_trajectory
 
@@ -216,6 +221,7 @@ def run_case(
     tool_args: dict[str, dict[str, Any]] | None = None,
     skip_tools: list[str] | None = None,
     require_post_action_image: bool = False,
+    validate_as: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Exercise every advertised tool via ``rpent.cli.main`` and ``FunctionModel``."""
     memory_dir = output_dir.parent / "offline-memory"
@@ -257,7 +263,13 @@ def run_case(
             "-m",
             "tests.e2e_tests.runner",
             str(output_dir),
-            json.dumps({"examples": tool_args or {}, "skip_tools": skip_tools or []}),
+            json.dumps(
+                {
+                    "examples": tool_args or {},
+                    "skip_tools": skip_tools or [],
+                    "validate_as": validate_as or {},
+                }
+            ),
             "--",
             *rpent_argv,
         ],
@@ -304,15 +316,7 @@ def run_case(
         if any((step.get("result") or {}).get("error") for step in action_steps):
             raise RuntimeError(f"{robot} action recorded an error")
         if action_count_field:
-            action_count = sum(
-                int((step.get("result") or {}).get(action_count_field, 0))
-                for step in action_steps
-            )
-            if action_count <= 0:
-                raise RuntimeError(
-                    f"{robot} action executed no simulator steps "
-                    f"({action_count_field}={action_count})"
-                )
+            action_count = _count_action_steps(action_steps, action_count_field, robot)
 
     return {
         "status": "passed",
@@ -326,6 +330,22 @@ def run_case(
     }
 
 
+def _count_action_steps(
+    action_steps: list[dict[str, Any]], field: str, robot: str
+) -> int:
+    total = 0
+    for step in action_steps:
+        value: Any = step.get("result")
+        for key in field.split("."):
+            value = value.get(key, 0) if isinstance(value, dict) else 0
+        total += int(value)
+    if total <= 0:
+        raise RuntimeError(
+            f"{robot} action executed no simulator steps ({field}={total})"
+        )
+    return total
+
+
 @contextmanager
 def run_sidecar(
     sidecar: dict[str, Any],
@@ -334,7 +354,7 @@ def run_sidecar(
 ) -> Iterator[str]:
     """Launch an ephemeral per-case sidecar via ProcessDaemon and stop it on exit."""
     from rpent.utils.daemon import ProcessDaemon, pick_free_port
-    from rpent.utils.rpc import make_rpc_client, wait_for_ready
+    from rpent.utils.rpc import make_rpc_client, parse_endpoint, wait_for_ready
 
     port = str(pick_free_port())
     cmd = [token.replace("{port}", port) for token in sidecar["cmd"]]
@@ -348,7 +368,19 @@ def run_sidecar(
         env_overrides=sidecar.get("env") or None,
         log_path=str(output_dir / "sidecar-server.log"),
     )
-    client = make_rpc_client(endpoint)
+    ready_check = str(sidecar.get("ready_check", "rpc")).strip()
+    if ready_check == "tcp":
+        addr = parse_endpoint(endpoint)[1:]
+        client: Any = SimpleNamespace(
+            call=lambda _m, *, timeout_s=1.0: socket.create_connection(
+                addr, timeout=timeout_s
+            ).close(),
+            close=lambda: None,
+        )
+    elif ready_check == "rpc":
+        client = make_rpc_client(endpoint)
+    else:
+        raise ValueError(f"unsupported sidecar ready_check: {ready_check!r}")
     try:
         daemon.start()
         wait_for_ready(
@@ -389,6 +421,22 @@ def main(argv: list[str] | None = None) -> int:
         examples=examples,
         skip_tools=skip_tools,
     )
+    if validate_as := payload.get("validate_as"):
+        get_robot_spec = rpent_main.get_robot_spec
+
+        def _get_robot_spec(name: str) -> Any:
+            spec = get_robot_spec(name)
+            if spec.validate_args is None:
+                return spec
+
+            def _validate(args: Namespace) -> None:
+                # Restores only the declared fields; other validator writes stay.
+                with patch.multiple(args, create=True, **validate_as):
+                    spec.validate_args(args)
+
+            return replace(spec, validate_args=_validate)
+
+        rpent_main.get_robot_spec = _get_robot_spec
     sys.argv = ["rpent", *rpent_argv]
     return int(rpent_main.main() or 0)
 

@@ -1,0 +1,22 @@
+component = "robot-robopaint"
+base_args = [
+  "--task-name", "robopaint-kaishu-linfengguilong-i00-standard",
+  "--pointing-mode", "none", "--no-map",
+  "--env-endpoint", "{sidecar_endpoint}",
+  "--target-image", "assets/robopaint/tasks/robopaint-kaishu-linfengguilong-i00-standard/target.png",
+]
+
+[[cases]]
+name = "lento-tools"
+action_tool = "move_delta"
+action_count_field = "execution.executed_rows"
+# The CLI only accepts the graded planner; the tool walk needs --planner api.
+validate_as = { planner = "stateless", policy_mode = "code" }
+# Observation refs are per-capture UUID tokens, so no static argument is valid.
+skip_tools = ["data_read"]
+tool_args = { move_delta = { dxyz = [0.0, 0.0, 0.01], max_steps = 5 }, move_pose = { xyz = [0.0, 0.0, 0.11], max_steps = 5 } }
+
+[cases.sidecar]
+cmd = ["env", "RCB_PORT={port}", "{python}", "-m", "rpent_robopaint_server"]
+ready_check = "tcp"
+env = { CUDA_VISIBLE_DEVICES = "{gpu}", RCB_DATA = "{output_dir}/robopaint-data", RCB_TASK = "robopaint_kaishu_linfengguilong", RCB_INSTANCE = "assets/robopaint/tasks/robopaint-kaishu-linfengguilong-i00-standard/instance.json" }

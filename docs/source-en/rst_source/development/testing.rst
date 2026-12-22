@@ -79,7 +79,7 @@ When adding a robot under ``robots/<name>/`` (and an optional simulator under ``
 
    - Set ``component`` to the install component and add one ``[[cases]]`` entry per action-model backend (put shared flags and defaults in ``base_args`` / ``env``).
    - Write relative ``assets/...``, ``models/...``, and ``venvs/...`` paths and use ``{gpu}`` for the GPU index; missing paths skip that case automatically.
-   - Optionally set ``action_tool`` and ``action_count_field`` to verify real simulator steps ran; add ``[setup]`` or ``[cases.sidecar]`` only when special post-install steps or a local service are needed.
+   - Optionally set ``action_tool`` and ``action_count_field`` (supports dotted paths like ``execution.executed_rows``) to verify real simulator steps ran; if the robot rejects ``--planner api``, set ``validate_as`` to the CLI values its argument check should see (the case still runs with ``api``); add ``[setup]`` or ``[cases.sidecar]`` only when special post-install steps or a local service are needed.
 
 See :doc:`add_robot` for the full robot integration guide.
 

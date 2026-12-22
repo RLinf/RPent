@@ -198,6 +198,7 @@ def resolve_case(
                     output_dir=out_str,
                     gpu=gpu_list[0],
                     gpus=gpu_list,
+                    python=sys.executable,
                     environ={**combined_env, **sidecar_env},
                 )
                 for token in (raw_sidecar.get("cmd") or [])
@@ -206,6 +207,7 @@ def resolve_case(
                 "cmd": sidecar_cmd,
                 "env": sidecar_env,
                 "endpoint": str(raw_sidecar.get("endpoint", "http://127.0.0.1:{port}")),
+                "ready_check": str(raw_sidecar.get("ready_check", "rpc")).strip(),
                 "ready_timeout_s": int(raw_sidecar.get("ready_timeout_s", 300)),
             }
 
@@ -309,6 +311,7 @@ def resolve_case(
             {*(suite.get("skip_tools") or ()), *(case.get("skip_tools") or ())}
         ),
         "require_post_action_image": bool(case.get("require_post_action_image", False)),
+        "validate_as": case.get("validate_as"),
         "missing": missing,
     }
 

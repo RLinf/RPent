@@ -71,7 +71,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
    - 填写 ``component`` 指定安装组件，并在 ``[[cases]]`` 中为每个动作模型后端写一条用例（共用参数和环境变量放 ``base_args`` / ``env``）。
    - 资产、权重和解释器直接写 ``assets/...``、``models/...``、``venvs/...`` 相对路径，卡号用 ``{gpu}`` 占位；路径缺失时自动跳过该用例。
-   - 可选填 ``action_tool`` 与 ``action_count_field`` 验证动作真正执行；有特殊安装收尾或独立服务需求时，再按需补充 ``[setup]`` 或 ``[cases.sidecar]``。
+   - 可选填 ``action_tool`` 与 ``action_count_field``\ （支持点分嵌套路径，如 ``execution.executed_rows``）验证动作真正执行；机器人不接受 ``--planner api`` 时，用 ``validate_as`` 指定参数校验时采用的取值（用例仍以 ``api`` 运行）；有特殊安装收尾或独立服务需求时，再按需补充 ``[setup]`` 或 ``[cases.sidecar]``。
 
 完整的机器人接入步骤见 :doc:`add_robot`。
 
