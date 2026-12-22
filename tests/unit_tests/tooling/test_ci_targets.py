@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e_tests.runner import run_sidecar
+from tests.e2e_tests.runner import _count_action_steps, run_sidecar
 from tests.e2e_tests.suite import component_cache_hash, resolve_case, resolve_value
 from tests.tooling.ci_targets import plan_ci
 
@@ -205,3 +205,11 @@ def test_sidecar_tcp_ready_check_and_python_placeholder(tmp_path: Path) -> None:
     assert resolved["sidecar"]["cmd"][0] == sys.executable
     with run_sidecar(resolved["sidecar"], output_dir=tmp_path / "run") as endpoint:
         assert endpoint.startswith("http://127.0.0.1:")
+
+
+def test_count_action_steps_supports_dotted_path() -> None:
+    ok = [{"result": {"execution": {"executed_rows": 5}}}]
+    assert _count_action_steps(ok, "execution.executed_rows", "demo") == 5
+    for bad in ({"execution": {"executed_rows": 0}}, {"execution": "bad"}):
+        with pytest.raises(RuntimeError, match="executed no simulator steps"):
+            _count_action_steps([{"result": bad}], "execution.executed_rows", "demo")

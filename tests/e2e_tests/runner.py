@@ -306,15 +306,7 @@ def run_case(
         if any((step.get("result") or {}).get("error") for step in action_steps):
             raise RuntimeError(f"{robot} action recorded an error")
         if action_count_field:
-            action_count = sum(
-                int((step.get("result") or {}).get(action_count_field, 0))
-                for step in action_steps
-            )
-            if action_count <= 0:
-                raise RuntimeError(
-                    f"{robot} action executed no simulator steps "
-                    f"({action_count_field}={action_count})"
-                )
+            action_count = _count_action_steps(action_steps, action_count_field, robot)
 
     return {
         "status": "passed",
@@ -326,6 +318,22 @@ def run_case(
         "post_action_new_image_count": coverage["post_action_new_image_count"],
         "tools_executed": coverage["executed"],
     }
+
+
+def _count_action_steps(
+    action_steps: list[dict[str, Any]], field: str, robot: str
+) -> int:
+    total = 0
+    for step in action_steps:
+        value: Any = step.get("result")
+        for key in field.split("."):
+            value = value.get(key) if isinstance(value, dict) else None
+        total += int(value or 0)
+    if total <= 0:
+        raise RuntimeError(
+            f"{robot} action executed no simulator steps ({field}={total})"
+        )
+    return total
 
 
 @contextmanager

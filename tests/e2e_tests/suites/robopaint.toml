@@ -9,6 +9,7 @@ base_args = [
 [[cases]]
 name = "lento-tools"
 action_tool = "move_delta"
+action_count_field = "execution.executed_rows"
 # Observation refs are per-capture UUID tokens, so no static argument is valid.
 skip_tools = ["data_read"]
 tool_args = { move_delta = { dxyz = [0.0, 0.0, 0.01], max_steps = 5 }, move_pose = { xyz = [0.0, 0.0, 0.11], max_steps = 5 } }
@@ -16,4 +17,5 @@ tool_args = { move_delta = { dxyz = [0.0, 0.0, 0.01], max_steps = 5 }, move_pose
 [cases.sidecar]
 cmd = ["env", "RCB_PORT={port}", "{python}", "-m", "rpent_robopaint_server"]
 ready_check = "tcp"
+# Prepend system lib dirs so libcuda.so.1 resolves to the host driver ahead of CUDA compat (avoids Error 804).
 env = { CUDA_VISIBLE_DEVICES = "{gpu}", LD_LIBRARY_PATH = "/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu", RCB_DATA = "{output_dir}/robopaint-data", RCB_TASK = "robopaint_kaishu_linfengguilong", RCB_INSTANCE = "assets/robopaint/tasks/robopaint-kaishu-linfengguilong-i00-standard/instance.json" }
