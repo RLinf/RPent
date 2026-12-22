@@ -53,14 +53,14 @@ RoboColiseum
 安装与资源准备
 --------------
 
-需要 Linux（glibc 2.35 及以上）和 Python 3.12。按 :ref:`pyrua-sandbox` 安装 ``nono``\ ，按 :doc:`../guides/configure_planner` 配置规划器凭据，或按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务。然后在 RPent 仓库根目录安装 RoboColiseum 机器人组件：
+需要 Linux（glibc 2.35 及以上）、NVIDIA GPU 和 Python 3.12。按 :ref:`pyrua-sandbox` 安装 ``nono``\ ，按 :doc:`../guides/configure_planner` 配置规划器凭据，或按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务。然后在 RPent 仓库根目录安装 RoboColiseum 机器人组件：
 
 .. code-block:: bash
 
    ./rpent-install.sh install robot-robocoliseum --venv .venv-robocoliseum
    source .venv-robocoliseum/bin/activate
 
-``rpent-install`` 会把 ``geniesim_benchmark`` 以及 Isaac Sim 6.2 运行依赖一起装进当前环境。任务资产需要用 ``geniesim_cli`` 单独下载（默认走 ModelScope，加 ``--source huggingface`` 可改从 `agibot-world/GenieSimAssets <https://huggingface.co/datasets/agibot-world/GenieSimAssets>`_ 下载）。设置 ``GENIESIM_ASSETS_PATH`` 后下载默认任务（传入 ``g2op_if`` 可下载全部 10 个 ``g2op_if`` 任务）：
+``rpent-install`` 会把 ``geniesim_benchmark``\ 、Isaac Sim 6.2 及其运行依赖一起装进当前环境。任务资产需要用 ``geniesim_cli`` 单独下载（默认从 ModelScope 下载，加 ``--source huggingface`` 可改从 `agibot-world/GenieSimAssets <https://huggingface.co/datasets/agibot-world/GenieSimAssets>`_ 下载）。把 ``GENIESIM_ASSETS_PATH`` 设为资产存放目录后下载默认任务（传入 ``g2op_if`` 可下载全部 10 个 ``g2op_if`` 任务）：
 
 .. code-block:: bash
 
@@ -92,7 +92,7 @@ RoboColiseum
 
    - **直连服务**：用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``\ 。保留 ``--async-observer`` 时，还要传入 ``--observer-url`` 和 ``--observer-model``\ 。使用 ``--no-map`` 时不要传 ``--segmenter-url``\ 。
    - **独立仿真环境**：如需用其他 Python 3.12 解释器启动仿真服务，传入 ``--robocoliseum-python /path/to/python``\ （或设置 ``ROBOCOLISEUM_PYTHON``\ ）。
-   - **连接已有仿真服务**：RoboColiseum HTTP 服务已在 ``<url>`` 运行时，传入 ``--env-endpoint <url>``\ ，省略 ``--robocoliseum-asset-root`` 和 ``--sim-gpu 0``\ 。显卡沿用该服务启动时的设置。服务启动时的任务配置、场景布局、指令序号、随机种子和步数上限必须与本次运行一致，否则 RPent 在启动阶段报错。
+   - **连接已有仿真服务**：RoboColiseum HTTP 服务已在 ``<url>`` 运行时，传入 ``--env-endpoint <url>``\ ，省略 ``--robocoliseum-asset-root`` 和 ``--sim-gpu``\ 。显卡沿用该服务启动时的设置。服务启动时的任务配置、场景布局、指令序号、随机种子和步数上限必须与本次运行一致，否则 RPent 在启动阶段报错。
 
 查看结果
 --------

@@ -245,14 +245,6 @@ class LentoRoboColiseumToolkit(Toolkit):
             return sf.cancelled_result(RuntimeError("Toolkit is closed."))
         if is_act and name == "move_pose" and "xyz" in input_dict:
             res = self._serialized_arg_error(sf.MOLMO_DIRECT_XYZ_ERROR)
-        elif (
-            name == "move_pose"
-            and self._pointing_mode == "none"
-            and input_dict.get("target") is not None
-        ):
-            res = self._serialized_arg_error(
-                "grounding is disabled; move_pose.target is not available"
-            )
         else:
             try:
                 res = super().execute_tool(name, input_dict)
@@ -832,6 +824,8 @@ class LentoRoboColiseumToolkit(Toolkit):
     # ------------------------------------------------------------------
 
     def _ground(self, rec: StepRecord, query: str, camera: str) -> dict[str, Any]:
+        if self._pointing_mode == "none":
+            raise ValueError("grounding is disabled; move_pose.target is not available")
         res = sf.ground_on_step(
             rec,
             self._refs,

@@ -53,14 +53,14 @@ Observation and Action
 Installation and Resources
 --------------------------
 
-Use Linux with Python 3.12 and glibc 2.35 or newer. Install ``nono`` (:ref:`pyrua-sandbox`), configure planner credentials (:doc:`../guides/configure_planner`) or start a RUAInfer server (`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_), and install the RoboColiseum robot component from the RPent checkout:
+Use Linux with an NVIDIA GPU, Python 3.12 and glibc 2.35 or newer. Install ``nono`` (:ref:`pyrua-sandbox`), configure planner credentials (:doc:`../guides/configure_planner`) or start a RUAInfer server (`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_), and install the RoboColiseum robot component from the RPent checkout:
 
 .. code-block:: bash
 
    ./rpent-install.sh install robot-robocoliseum --venv .venv-robocoliseum
    source .venv-robocoliseum/bin/activate
 
-``rpent-install`` installs ``geniesim_benchmark`` together with Isaac Sim 6.2 and its runtime dependencies into this environment. Task assets are downloaded separately with ``geniesim_cli`` (from ModelScope by default, or pass ``--source huggingface`` for `agibot-world/GenieSimAssets <https://huggingface.co/datasets/agibot-world/GenieSimAssets>`_). Set ``GENIESIM_ASSETS_PATH`` and download the default task (or pass ``g2op_if`` for all ten ``g2op_if`` tasks):
+``rpent-install`` installs ``geniesim_benchmark`` together with Isaac Sim 6.2 and its runtime dependencies into this environment. Download the task assets separately with ``geniesim_cli`` (from ModelScope by default, or pass ``--source huggingface`` for `agibot-world/GenieSimAssets <https://huggingface.co/datasets/agibot-world/GenieSimAssets>`_). Set ``GENIESIM_ASSETS_PATH`` to the directory that will hold the assets and download the default task (or pass ``g2op_if`` for all ten ``g2op_if`` tasks):
 
 .. code-block:: bash
 
@@ -92,7 +92,7 @@ Molmo grounding (``--pointing-mode molmo``) is always on, since ``--pointing-mod
 
    - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with ``--planner-url``, ``--planner-model``, ``--grounder-url`` and ``--segmenter-url``. With ``--async-observer``, also pass ``--observer-url`` and ``--observer-model``. Omit ``--segmenter-url`` with ``--no-map``.
    - **Separate simulator environment**: pass ``--robocoliseum-python /path/to/python`` (or export ``ROBOCOLISEUM_PYTHON``) to launch the environment server with another Python 3.12 interpreter instead of the active environment.
-   - **Running environment server**: to reuse a RoboColiseum HTTP service that is already running at ``<url>``, pass ``--env-endpoint <url>`` and omit ``--robocoliseum-asset-root`` and ``--sim-gpu 0``. The GPU is the one chosen when that server was started, and RPent stops at startup unless the server was launched with the same task config, layout instance, instruction index, seed and step budget.
+   - **Running environment server**: to reuse a RoboColiseum HTTP service that is already running at ``<url>``, pass ``--env-endpoint <url>`` and omit ``--robocoliseum-asset-root`` and ``--sim-gpu``. The GPU is the one chosen when that server was started, and RPent stops at startup unless the server was launched with the same task config, layout instance, instruction index, seed and step budget.
 
 View Results
 ------------

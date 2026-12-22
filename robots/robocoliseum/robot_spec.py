@@ -128,7 +128,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     add("--sim-gpu", type=int, default=None, help="Physical GPU index for Kit/PhysX.")
     add("--env-cuda-device", default=None)
     add("--code-api", choices=["lento"], default="lento")
-    add("--pointing-mode", choices=["molmo", "none"], default="molmo")
+    add("--pointing-mode", default="molmo", help="Only molmo is supported.")
     add("--map", action=argparse.BooleanOptionalAction, default=True)
     add_cuda_device_arg(parser, device_type=str)
 
@@ -284,8 +284,8 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
 
 
 def _bundled_jazzy_dir(python_bin: str) -> Path | None:
-    """Locate Isaac Sim's bundled ROS 2 Jazzy tree when the host lacks /opt/ros/jazzy."""
-    if Path("/opt/ros/jazzy").is_dir():
+    """Locate Isaac Sim's bundled ROS 2 Jazzy tree unless a Jazzy environment is sourced."""
+    if os.environ.get("ROS_DISTRO") == "jazzy":
         return None
     rel = "lib/python*/site-packages/isaacsim/exts/isaacsim.ros2.core/jazzy"
     for base in dict.fromkeys(

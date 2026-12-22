@@ -701,13 +701,20 @@ def test_ci_none_and_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     tk = _make_toolkit(tmp_path / "n", pointing_mode="none", molmo_client=None)[0]
     with closing(tk):
         assert "ground" not in {t.name for t in tk.list_tools()}
+        aim = {"primitive": "move_pose", "arm": "left", "target": {"query": "x"}}
+        pair = {"actions": [aim, _parallel_grippers(1, 1)["actions"][1]]}
+        one = tk.execute_tool("move_pose", {"target": {"query": "x"}}).data["result"]
+        two = tk.execute_tool("parallel", pair).data["result"]
+        assert one["status"] == "argument_error" and "disabled" in two["error"]
+        assert not tk.is_state_unknown
     py = tmp_path / "bin/python"
     j = tmp_path / "lib/python3.12/site-packages/isaacsim/exts/isaacsim.ros2.core/jazzy"
     for d in (py.parent, j / "lib", j / "rclpy"):
         d.mkdir(parents=True)
     for k in ("SIM_REPO_ROOT", "LD_LIBRARY_PATH", "PYTHONPATH"):
         monkeypatch.setenv(k, f"/{k}")
-    monkeypatch.delenv("ROBOCOLISEUM_PYTHON", raising=False)
+    for k in ("ROBOCOLISEUM_PYTHON", "ROS_DISTRO"):
+        monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr("robots.robocoliseum.robot_spec.sys.executable", str(py))
     monkeypatch.setattr("rpent.utils.daemon.ProcessDaemon.start", lambda _: None)
     p = argparse.ArgumentParser()
