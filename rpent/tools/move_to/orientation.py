@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Pure-NumPy quaternion and world-yaw utilities shared by ``move_to`` backends."""
+"""Pure-NumPy rotation and world-yaw utilities shared by ``move_to`` backends."""
 
 from __future__ import annotations
 
@@ -90,3 +90,51 @@ def quat_angle_rad(
             float(np.linalg.norm(left + right)),
         )
     )
+
+
+def normalize_rotmat(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
+    """Project a near-orthogonal right-handed 3x3 matrix onto a rotation."""
+    arr = np.asarray(matrix, dtype=np.float64)
+    if arr.shape != (3, 3) or not np.isfinite(arr).all():
+        raise ValueError(
+            f"rotation matrix must be a finite 3x3 array, got shape {arr.shape}"
+        )
+    if not (
+        np.allclose(arr.T @ arr, np.eye(3), atol=1e-4)
+        and np.isclose(float(np.linalg.det(arr)), 1.0, atol=1e-4)
+    ):
+        raise ValueError("rotation matrix must be a proper 3x3 orthogonal matrix")
+    u, _, vt = np.linalg.svd(arr)
+    return u @ vt
+
+
+def rotmat_to_wxyz(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
+    """Convert a 3x3 proper rotation matrix to a unit ``[qw, qx, qy, qz]`` quaternion."""
+    r = normalize_rotmat(matrix)
+    # For a unit quaternion q, these rows form 4 q qᵀ. The largest diagonal
+    # selects the best-conditioned row, including at half turns where w is zero.
+    xx, xy, xz = r[0]
+    yx, yy, yz = r[1]
+    zx, zy, zz = r[2]
+    rows = np.array(
+        [
+            [1 + xx + yy + zz, zy - yz, xz - zx, yx - xy],
+            [zy - yz, 1 + xx - yy - zz, xy + yx, xz + zx],
+            [xz - zx, xy + yx, 1 - xx + yy - zz, yz + zy],
+            [yx - xy, xz + zx, yz + zy, 1 - xx - yy + zz],
+        ]
+    )
+    return to_wxyz(rows[np.argmax(rows.diagonal())])
+
+
+def rotmat_to_rotvec(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
+    """Convert a 3x3 rotation matrix to its shortest-arc rotation vector in radians."""
+    q = rotmat_to_wxyz(matrix)
+    if q[0] < 0.0:
+        q = -q
+    vec = q[1:]
+    norm = float(np.linalg.norm(vec))
+    if norm < 1e-12:
+        return 2.0 * vec
+    angle = 2.0 * float(np.arctan2(norm, q[0]))
+    return vec * (angle / norm)

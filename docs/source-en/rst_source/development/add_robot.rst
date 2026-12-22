@@ -535,13 +535,15 @@ the outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
 
 Use ``servo_move_to`` for closed-loop Cartesian servoing and
 ``planned_move_to`` for joint-space motion planning. See
-``rpent/tools/move_to/orientation.py`` for quaternion and yaw
+``rpent/tools/move_to/orientation.py`` for quaternion, rotation vector and yaw
 calculations in NumPy.
 
 .. dropdown:: Implement and test ``move_to``
 
    1. In your robot's ``move_to`` method, call the controller with the
-      callbacks it needs.
+      callbacks it needs. Use ``functools.partial`` for values that stay fixed
+      during a move, such as the selected arm or gripper command. Read the
+      latest robot state inside the callback.
 
       **Closed-loop servoing**
 
@@ -567,9 +569,18 @@ calculations in NumPy.
            - Return the signed yaw error in radians or ``None`` if yaw is
              undefined.
 
+      For full pose control, replace ``read_position`` and ``read_yaw_error``
+      with ``read_pose``. Return ``(xyz, rotation)`` from one observation, where
+      ``rotation`` is a 3×3 rotation matrix. Pass the target matrix as
+      ``rotation``. Set either ``xyz`` or ``rotation`` to ``None`` to hold its
+      initial value. ``step_towards`` receives the position error and the
+      orientation error as a rotation vector in radians.
+
+      Use ``checks=ServoChecks(...)`` to configure settling and stall detection.
+
       This example maps the ``ServoResult`` fields to ``ToolResult.data`` and
-      assumes your primitives class provides ``self.env`` and
-      ``self.step_towards``. For working implementations, see
+      assumes your primitives class defines the three callback methods.
+      For working implementations, see
       ``robots/libero/tools.py`` and ``robots/robocasa/primitives.py``.
 
       .. code-block:: python
@@ -589,11 +600,11 @@ calculations in NumPy.
                  """Move the end effector to a world-frame XYZ target in meters."""
                  outcome = servo_move_to(
                      xyz,
-                     read_position=lambda: self.env.eef_pos,
-                     step_towards=self.step_towards,
+                     read_position=self._read_position,
+                     step_towards=self._step_towards,
                      max_steps=max_steps,
                      pos_tol=tol,
-                     is_done=lambda: self.env.terminated or self.env.truncated,
+                     is_done=self._episode_ended,
                  )
                  return ToolResult(
                      data={
@@ -647,7 +658,8 @@ calculations in NumPy.
 
    2. Add offline unit tests under ``tests/unit_tests/robots/<name>/`` for
       arrival, episode termination and cancellation through ``move_to``.
-      Test the step limit for servoing or the waypoint limit for planning.
+      For servoing, test the step limit and any settling or stall checks.
+      For planning, test the waypoint limit.
       See ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
       ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``.
 
