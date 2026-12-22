@@ -99,7 +99,7 @@ API 规划器（直接调用模型 API）
      --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
      --suite libero_goal_task --task 1 --seed 0
 
-``extra_body`` 会原样发给服务端，因此 RPent 拒绝由自己控制的键——``tool_choice``、``tools``、``functions``、``parallel_tool_calls`` 和 ``max_tokens``——同时保留 ``top_k``、``chat_template_kwargs``、``thinking`` 等透传键。
+``extra_body`` 会原样发给服务端。RPent 只拒绝自己控制的键：工具选择（``tool_choice``、``tools``、``functions``、``parallel_tool_calls``）、请求上限（``max_tokens``、``max_completion_tokens``），以及顶层同样支持的采样键（``temperature``、``top_p``、``presence_penalty``、``seed``）。``top_k``、``chat_template_kwargs``、``thinking`` 等透传键则原样保留。
 
 推理强度规则如下：
 
@@ -107,7 +107,11 @@ API 规划器（直接调用模型 API）
 - ``omit_reasoning_effort`` 表示 RPent 不再下发自己的推理参数，适用于改由 ``extra_body`` 控制推理的服务端。同时设置 ``omit_reasoning_effort`` 和 ``extra_body.reasoning_effort`` 会报错。
 - 以下情况 RPent 也会自行省略自己的推理参数：``extra_body.chat_template_kwargs.enable_thinking`` 为 ``false``、``extra_body.thinking.type`` 为 ``"disabled"``，或在 ``--reasoning-effort none`` 下同时带了这两个键之一。
 
-``extra_body`` 带有 ``thinking`` 对象时，无论 ``type`` 取何值，RPent 都不再写入自己的 ``thinking`` 参数，而是原样发送该对象。对于开启扩展思考的 Anthropic 模型，RPent 会把 ``tool_choice`` 降为 ``auto``，不再强制使用 Python 工具。Anthropic 模型不支持顶层 ``presence_penalty`` 和 ``seed``；RPent 会拒绝并在错误信息中列出这些字段。采样值必须是有限数值，``top_p`` 须位于 ``(0, 1]``。传入未知键或推理设置冲突时，CLI 会报参数错误并指出冲突字段。
+``extra_body`` 带有 ``thinking`` 对象时，无论 ``type`` 取何值，RPent 都不再写入自己的 ``thinking`` 参数，而是原样发送该对象。Anthropic 模型的 ``extra_body.thinking`` 未设为 ``disabled`` 时，若设置了 ``budget_tokens``，其值必须小于 ``max_tokens``。
+
+在 ``--context-strategy reconstructed_history`` 下，开启扩展思考的 Anthropic 模型会收到 ``tool_choice: auto``，不再被强制使用 Python 工具。
+
+Anthropic 模型不支持顶层 ``presence_penalty`` 和 ``seed``，RPent 会拒绝并在错误信息中列出这些字段。采样值必须是有限数值，``top_p`` 须位于 ``(0, 1]``。传入未知键或推理设置冲突时，CLI 会报参数错误并指出冲突字段。
 
 使用 ``--context-strategy reconstructed_history`` 时，一次决策只接受一个 Python 代码单元，因此该模式下传入 ``parallel_tool_calls: true`` 会报错；默认 ``api`` 规划器会按该值生效。
 

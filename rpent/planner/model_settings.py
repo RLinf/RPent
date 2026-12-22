@@ -37,6 +37,11 @@ _RESERVED_EXTRA_BODY_KEYS = (
     "functions",
     "parallel_tool_calls",
     "max_tokens",
+    "max_completion_tokens",
+    "temperature",
+    "top_p",
+    "presence_penalty",
+    "seed",
 )
 
 
@@ -86,7 +91,7 @@ class ModelRequestOverrides(BaseModel):
             raise ValueError(
                 "extra_body must not set "
                 + ", ".join(repr(key) for key in reserved)
-                + "; the API planner owns tool selection and request limits"
+                + "; the API planner owns tool selection, sampling, and request limits"
             )
         return v
 
@@ -151,6 +156,29 @@ def _extra_body_thinking_type(extra_body: Mapping[str, Any] | None) -> str | Non
     if not isinstance(thinking_type, str):
         return None
     return thinking_type.strip().lower()
+
+
+def _validate_anthropic_thinking_budget(
+    overrides: ModelRequestOverrides | None, max_tokens: int
+) -> None:
+    """Reject an Anthropic thinking budget that does not fit in ``max_tokens``."""
+    if overrides is None or overrides.extra_body is None:
+        return
+    if _extra_body_thinking_type(overrides.extra_body) == "disabled":
+        return
+    thinking = overrides.extra_body.get("thinking")
+    if not isinstance(thinking, Mapping):
+        return
+    budget_tokens = thinking.get("budget_tokens")
+    if (
+        isinstance(budget_tokens, (int, float))
+        and not isinstance(budget_tokens, bool)
+        and budget_tokens >= max_tokens
+    ):
+        raise ValueError(
+            "extra_body.thinking.budget_tokens must be less than max_tokens "
+            f"for Anthropic models ({budget_tokens} >= {max_tokens})"
+        )
 
 
 def should_omit_reasoning_effort(
@@ -280,10 +308,8 @@ def build_model_settings(
         if overrides is not None and (
             overrides.presence_penalty is not None or overrides.seed is not None
         ):
-            raise ValueError(
-                "Anthropic models do not support presence_penalty or seed; "
-                "pass provider-specific fields through extra_body"
-            )
+            raise ValueError("Anthropic models do not support presence_penalty or seed")
+        _validate_anthropic_thinking_budget(overrides, max_tokens)
         return AnthropicModelSettings(
             max_tokens=max_tokens,
             parallel_tool_calls=effective_parallel_tool_calls,

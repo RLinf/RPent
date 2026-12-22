@@ -127,10 +127,12 @@ and export ``OPENAI_API_KEY=EMPTY`` before running the example below. Use
      --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
      --suite libero_goal_task --task 1 --seed 0
 
-``extra_body`` reaches the provider unchanged, so RPent rejects the keys it
-controls — ``tool_choice``, ``tools``, ``functions``, ``parallel_tool_calls``,
-and ``max_tokens`` — and keeps pass-through keys such as ``top_k``,
-``chat_template_kwargs``, and ``thinking``.
+``extra_body`` reaches the provider unchanged. RPent rejects the keys it
+controls: tool selection (``tool_choice``, ``tools``, ``functions``,
+``parallel_tool_calls``), request limits (``max_tokens``,
+``max_completion_tokens``), and the sampling keys also supported at the top
+level (``temperature``, ``top_p``, ``presence_penalty``, ``seed``). Pass-through
+keys such as ``top_k``, ``chat_template_kwargs``, and ``thinking`` are kept.
 
 Reasoning settings follow three rules:
 
@@ -148,12 +150,17 @@ Reasoning settings follow three rules:
 
 Whenever ``extra_body`` carries a ``thinking`` object, whatever its ``type``,
 RPent stops writing its own ``thinking`` parameter and sends the object as
-given. For Anthropic models with extended thinking enabled, RPent sends
-``tool_choice: auto`` instead of forcing the Python tool. Anthropic models do
-not support top-level ``presence_penalty`` or ``seed``; RPent rejects them
-and lists them in the error. Sampling values must be finite and ``top_p`` must
-lie in ``(0, 1]``. Invalid keys or conflicting reasoning settings exit with an
-argument error that names the offending field.
+given. When ``extra_body.thinking`` is not ``disabled`` on an Anthropic model,
+any ``budget_tokens`` present must be less than ``max_tokens``.
+
+In ``--context-strategy reconstructed_history`` runs, an Anthropic model with
+extended thinking enabled receives ``tool_choice: auto`` instead of a forced
+Python-tool choice.
+
+Anthropic models do not support top-level ``presence_penalty`` or ``seed``;
+RPent rejects them and lists them in the error. Sampling values must be finite
+and ``top_p`` must lie in ``(0, 1]``. Invalid keys or conflicting reasoning
+settings exit with an argument error that names the offending field.
 
 With ``--context-strategy reconstructed_history``, each decision accepts a
 single Python submission, so ``parallel_tool_calls: true`` is rejected there;

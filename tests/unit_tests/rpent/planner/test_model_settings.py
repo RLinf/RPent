@@ -83,7 +83,17 @@ def test_model_request_overrides_valid_values_and_validation_errors() -> None:
         ModelRequestOverrides(extra_body=["not", "a", "dict"])  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="extra_body must not set 'tool_choice'"):
         ModelRequestOverrides(extra_body={"tool_choice": "none"})
-    for reserved in ("tools", "functions", "parallel_tool_calls", "max_tokens"):
+    for reserved in (
+        "tools",
+        "functions",
+        "parallel_tool_calls",
+        "max_tokens",
+        "max_completion_tokens",
+        "temperature",
+        "top_p",
+        "presence_penalty",
+        "seed",
+    ):
         with pytest.raises(ValueError, match=f"extra_body must not set '{reserved}'"):
             ModelRequestOverrides(extra_body={reserved: 1})
 
@@ -334,6 +344,42 @@ def test_build_model_settings_applies_overrides_across_providers() -> None:
     assert anthropic_settings["anthropic_cache_instructions"] is True
     assert anthropic_settings["anthropic_cache_tool_definitions"] is True
     assert anthropic_settings["anthropic_cache_messages"] is True
+
+
+def test_anthropic_extra_body_thinking_budget_must_be_below_max_tokens() -> None:
+    model = AnthropicModel(
+        "claude-sonnet-4-5",
+        provider=AnthropicProvider(api_key="test-key"),
+    )
+    too_large = ModelRequestOverrides(
+        extra_body={"thinking": {"type": "enabled", "budget_tokens": 2048}}
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"budget_tokens must be less than max_tokens.*2048 >= 1024",
+    ):
+        build_model_settings(model, 1024, "high", overrides=too_large)
+    equal = ModelRequestOverrides(
+        extra_body={"thinking": {"type": "enabled", "budget_tokens": 1024}}
+    )
+    with pytest.raises(ValueError, match="budget_tokens must be less than max_tokens"):
+        build_model_settings(model, 1024, "high", overrides=equal)
+
+    fits = ModelRequestOverrides(
+        extra_body={"thinking": {"type": "enabled", "budget_tokens": 1024}}
+    )
+    settings = build_model_settings(model, 2048, "high", overrides=fits)
+    assert settings["max_tokens"] == 2048
+    assert settings["extra_body"] == {
+        "thinking": {"type": "enabled", "budget_tokens": 1024}
+    }
+
+    disabled = ModelRequestOverrides(
+        extra_body={"thinking": {"type": "disabled", "budget_tokens": 4096}}
+    )
+    assert build_model_settings(model, 1024, "high", overrides=disabled)[
+        "extra_body"
+    ] == {"thinking": {"type": "disabled", "budget_tokens": 4096}}
 
 
 def test_anthropic_rejects_unsupported_overrides_and_keeps_extra_body() -> None:
