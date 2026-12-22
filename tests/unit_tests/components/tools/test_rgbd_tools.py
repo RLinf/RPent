@@ -662,3 +662,30 @@ def test_part_measurements_keep_independent_fits_and_reject_inconsistent_ends():
     )
     assert fields["rim_radius"]["fit_accepted"] and not fields["height"]["fit_accepted"]
     assert fields["axis"]["fit_accepted"] and fields["axis"]["source_parts"] == ["body"]
+
+
+@pytest.mark.parametrize("step", [True, 0.5, -1])
+def test_geometry_requires_a_recorded_integer_step(step):
+    with pytest.raises(ValueError, match="step"):
+        _obs("front", step=step)
+
+
+def test_segment_rejects_stale_step_and_wrong_raster_before_inference(tmp_path):
+    from components.tools.rgbd.segment import SegmentTool
+
+    state = EnvState(tmp_path)
+    for _ in range(2):
+        with state.record_step(state={}):
+            pass
+    provider = SimpleNamespace(get_observation=lambda **_: _obs("front", step=0))
+    tool = SegmentTool(
+        observations=provider,
+        state=state,
+        segmenter=SimpleNamespace(
+            segment=lambda *a, **kw: pytest.fail("invalid reference reached inference")
+        ),
+    )
+    assert tool.segment(camera="front", prompt="cup").is_error
+    assert tool.segment(
+        camera="front", step=0, prompt="cup", image_shape=[4, 5]
+    ).is_error

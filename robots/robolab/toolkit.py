@@ -24,6 +24,7 @@ from pydantic import Field
 
 from rpent.dashboard.events import DashboardEventSink
 from rpent.memory import MemoryManager
+from rpent.observation import recorded_image
 from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
 from rpent.tools.direct_action import direct_action_tool
@@ -106,7 +107,7 @@ class RoboLabToolkit(Toolkit):
             record = self.state.get(step)
         except (KeyError, LookupError, ValueError) as exc:
             return ToolResult(data={"error": str(exc)})
-        return ToolResult(
+        return ToolResult.from_images(
             data={
                 "step": record.step_idx,
                 "task_language": record.extras["task_language"],
@@ -115,11 +116,16 @@ class RoboLabToolkit(Toolkit):
                 "state": record.state,
                 "artifacts": sorted(record.artifacts),
             },
-            images=[
-                self.state.load_bytes(name, step=record.step_idx)
-                for name in ("main.png", "wrist.png")
+            images=(
+                recorded_image(
+                    self.state.load_bytes(name, step=record.step_idx),
+                    record,
+                    camera,
+                    name,
+                )
+                for camera, name in (("main", "main.png"), ("wrist", "wrist.png"))
                 if name in record.artifacts
-            ],
+            ),
         )
 
     def _execute_action(self, values: list[float]) -> ToolResult:

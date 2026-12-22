@@ -301,11 +301,17 @@ def test_generic_localization_is_registered_with_libero_observations(
         )
     expected_view = toolkit.libero_tools.view_env_state(step, state=tk.state)
     assert tk.execute_tool("view_env_state", {"step": step}) == expected_view
+    policy, calibrated, rgb_only = expected_view.image_metadata
+    assert policy.role == "policy" and policy.world_artifact is None
+    assert calibrated.world_artifact == "agentview_world_high.npz"
+    assert rgb_only.role == "rgb_only" and rgb_only.world_artifact is None
     after_action = tk.get_env_state(
         command={"action": "release"}, result={}, elapsed_s=0.5
     )
     assert after_action == ToolResult(
-        data={**expected_view.data, "agent_elapsed_s": 0.5}, images=expected_view.images
+        data={**expected_view.data, "agent_elapsed_s": 0.5},
+        images=expected_view.images,
+        image_metadata=expected_view.image_metadata,
     )
 
     selected = tk.execute_tool(
@@ -649,3 +655,32 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     result = robot_toolkit.execute_tool("segment", {"prompt": "next"})
     assert result.data["segment_artifact"] == f"segment_{calls + 1:02d}.json"
     assert state.load(result.data["segment_artifact"], step=0)["prompt"] == "next"
+
+
+def test_back_project_uses_matching_recorded_resolution(tmp_path):
+    from components.tools.rgbd.back_project import back_project
+
+    state = EnvState(tmp_path)
+    with state.record_step(state={}):
+        for suffix, scale in (("", 1), ("_high", 2)):
+            shape = (2 * scale, 3 * scale, 3)
+            state.save(f"wrist{suffix}.png", np.zeros(shape, np.uint8))
+            state.save(f"wrist_world{suffix}.npz", np.full(shape, float(scale)))
+        state.save(
+            "wrist_metadata.json",
+            {
+                "width": 3,
+                "height": 2,
+                "intrinsic_K": np.eye(3).tolist(),
+                "extrinsic_cam2world": np.eye(4).tolist(),
+            },
+        )
+    provider = LiberoGeometryObservations(state)
+    for scale in (1, 2):
+        result = back_project(
+            camera="wrist",
+            step=0,
+            observations=provider,
+            selection={"image_shape": [2 * scale, 3 * scale], "points_rc": [[1, 2]]},
+        )
+        assert result.data["samples_xyz"] == [[scale] * 3]

@@ -749,7 +749,8 @@ def test_state_capture_preserves_action_error_and_images(
     def observe(**kwargs: Any) -> ToolResult:
         captured.append(kwargs["result"])
         return ToolResult(
-            data={"step": 1, "error": observation_error}, images=[b"observation"]
+            data={"step": 1, "error": observation_error, "images": ["wrist"]},
+            images=[b"observation"],
         )
 
     toolkit.add_tool(move)
@@ -762,6 +763,9 @@ def test_state_capture_preserves_action_error_and_images(
     assert result.is_error is (expected_error is not None)
     assert result.data["step"] == 1
     assert result.images == [b"action", b"observation"]
+    action, wrist = result.image_metadata
+    assert action.camera is None and action.step is None
+    assert (wrist.camera, wrist.step) == ("wrist", 1)
     if action_error is not None:
         assert result.data["interrupted"] is True
 

@@ -110,6 +110,7 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 - **工具名称应描述意图，而非底层动作序列。** 例如使用 ``pi0_pick``，而不是 ``execute_action_chunk_of_length_20``。
 - **改变状态的工具在返回规划器前采集状态。** Toolkit 在处理函数执行后调用 ``get_env_state``，期间继续保持独占执行。``readonly`` 工具跳过这一步，并可与其他只读工具并行。
 - **保持结果数据简短。** 返回值会以文本形式提供给 LLM；图像、深度数据和其他大型观测应通过 ``EnvState.save`` 保存；``EnvState`` 会把每个逻辑基础文件名自动加入其持有的 ``StepRecord.artifacts`` 集合。图像通过 ``view_env_state`` 提供，几何数据通过环境工具访问，不返回原始路径。
+- **让图像和相机信息一一对应。** 每读到一张图像，就把图像字节、步骤记录、相机名和 ``StepRecord.artifacts`` 中的名称传给 ``rpent.observation.recorded_image``，再按显示顺序把各组结果传给 ``ToolResult.from_images``。只有世界坐标图与图像来自同一相机、同一观测步，且分辨率相同，才能用 ``world`` 指定世界坐标图。图像尺寸先写高度，再写宽度。查询世界坐标图时，先传行号，再传列号。
 - **安全限制由 ``env_server`` 强制执行。** LLM 可能使用任意参数调用工具，因此工作空间边界和安全限制不能只依赖 toolkit。
 
 .. _reuse-shared-primitives:

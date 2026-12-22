@@ -60,21 +60,19 @@ SERVER_NAME = "rpent"
 
 
 def mcp_result(result: ToolResult) -> dict[str, Any]:
-    """Convert native results to MCP text and PNG blocks at the adapter boundary."""
-    return {
-        "content": [
-            {"type": "text", "text": result.to_text()},
-            *[
-                {
-                    "type": "image",
-                    "data": base64.b64encode(data).decode("ascii"),
-                    "mimeType": "image/png",
-                }
-                for data in result.images
-            ],
-        ],
-        "isError": result.is_error,
-    }
+    """Convert native results to ordered MCP text and image blocks."""
+    content = [{"type": "text", "text": result.to_text()}]
+    for data, meta in result.iter_images():
+        if meta.camera:
+            content.append({"type": "text", "text": meta.label})
+        content.append(
+            {
+                "type": "image",
+                "data": base64.b64encode(data).decode("ascii"),
+                "mimeType": meta.media_type,
+            }
+        )
+    return {"content": content, "isError": result.is_error}
 
 
 def _strip_mcp_prefix(name: str) -> str:

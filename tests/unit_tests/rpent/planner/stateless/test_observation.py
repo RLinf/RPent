@@ -189,3 +189,105 @@ def test_collect_observation_skips_non_readonly_observe(
         assert snap.state is not None and snap.state["state"]["pose"] == [1, 2, 3]
     finally:
         tools.close()
+
+
+def test_legacy_step_and_camera_survive_filtering(tmp_path: Path) -> None:
+    state = EnvState(tmp_path)
+    for _ in range(2):
+        with state.record_step(state={}):
+            pass
+    result = ToolResult(
+        data={"step_idx": 0, "images": ["empty", "large", "wrist", "last"]},
+        images=[b"", TINY_PNG * 2, TINY_PNG, b"x"],
+    )
+    _, images, step = extract_observation(
+        result,
+        no_images=False,
+        env_state=state,
+        max_images=1,
+        max_total_image_bytes=len(TINY_PNG),
+    )
+    assert step == 0
+    assert len(images) == 1 and images[0].data is TINY_PNG
+    assert images[0].metadata.camera == "wrist"
+    assert images[0].metadata.step == 0
+    assert images[0].metadata.image_shape == (1, 1)
+
+
+def test_ambiguous_legacy_labels_do_not_shift_to_another_camera() -> None:
+    result = ToolResult(data={"images": ["head", "wrist"]}, images=[TINY_PNG])
+    _, images, _ = extract_observation(result, no_images=False)
+    assert "camera_0" in images[0].label and "head" not in images[0].label
+
+
+def test_recorded_views_reach_planner_without_positional_labels(
+    unsandboxed_worker: Path,
+) -> None:
+    from robots.libero import tools as libero
+    from robots.robocasa import tools as robocasa
+    from robots.robotwin import tools as robotwin
+
+    for module, camera, artifact, world in (
+        (libero, "wrist", "wrist_high.png", "wrist_world_high.npz"),
+        (robocasa, "navview", "navview.png", "navview_world.npz"),
+        (robotwin, "right_wrist", "right_wrist_rgb.png", "right_wrist_world_xyz.npy"),
+    ):
+        state = EnvState(unsandboxed_worker / camera)
+        with state.record_step(state={}):
+            state.save(artifact, np.zeros((3, 7, 3), np.uint8))
+            state.save(world, np.ones((3, 7, 3)))
+        with state.record_step(state={}):
+            pass
+        result = module.view_env_state(0, state=state)
+        robot = DummyRobotToolkit(state=state, observe_hook=lambda: result)
+        tools = make_policy_tools(unsandboxed_worker / camera, robot)
+        try:
+            snapshot = collect_observation(tools)
+            assert snapshot.step_index == 0
+            (image,) = snapshot.images
+            assert camera in image.label and "row,col" in image.label
+            assert image.data is result.images[0] and image.media_type == "image/png"
+            meta = image.metadata
+            assert (meta.camera, meta.step, meta.image_shape) == (camera, 0, (3, 7))
+            assert (meta.artifact, meta.world_artifact) == (artifact, world)
+            assert collect_observation(tools, no_images=True).images == ()
+        finally:
+            tools.close()
+
+
+def test_code_cell_preserves_latest_image_identity(
+    unsandboxed_worker: Path, monkeypatch
+) -> None:
+    from rpent.code_policy.toolkit import CodePolicyTools
+
+    result = ToolResult(
+        data={"step": 4, "images": ["right", "left"]},
+        images=[TINY_PNG, b"\xff\xd8\xffjpeg"],
+    )
+    robot = DummyRobotToolkit(observe_hook=lambda: result)
+    tools = CodePolicyTools(robot, output_dir=unsandboxed_worker)
+    try:
+        cell = tools.execute_tool("python", {"code": "robo.observe()"})
+        assert cell.images == result.images
+        _, images, step = extract_observation(cell, no_images=False)
+        assert step == 4
+        assert [im.metadata.camera for im in images] == ["right", "left"]
+        assert images[1].media_type == "image/jpeg"
+        monkeypatch.setattr("rpent.code_policy.toolkit.MAX_IMAGE_BYTES", len(TINY_PNG))
+        capped = tools.execute_tool("python", {"code": "robo.observe()"})
+        assert capped.images == [TINY_PNG]
+        assert capped.image_metadata == (images[0].metadata,)
+    finally:
+        tools.close()
+
+
+def test_no_images_disables_artifact_fallback(unsandboxed_worker: Path) -> None:
+    state = EnvState(unsandboxed_worker / "state")
+    with state.record_step(state={}):
+        state.save("head.png", np.zeros((2, 3, 3), np.uint8))
+    robot = DummyRobotToolkit(state=state, with_observe=False)
+    tools = make_policy_tools(unsandboxed_worker, robot, include_images=False)
+    try:
+        assert collect_observation(tools).images == ()
+    finally:
+        tools.close()

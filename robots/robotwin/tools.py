@@ -24,6 +24,7 @@ from pydantic import Field
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
+from rpent.tools.world_coordinates import artifact_name, load_world_xyz, view_images
 
 
 def _tool_error(code: str, message: str, **details: Any) -> ToolResult:
@@ -33,87 +34,6 @@ def _tool_error(code: str, message: str, **details: Any) -> ToolResult:
             "success": False,
         }
     )
-
-
-def _artifact_name(view: str, field: str) -> str:
-    suffix = {
-        "rgb": ".png",
-        "depth": ".npy",
-        "world_xyz": ".npy",
-        "camera_meta": ".json",
-    }[field]
-    return f"{view}_{field}{suffix}"
-
-
-def _load_world_xyz(
-    env_state: EnvState,
-    *,
-    view: str,
-    step: int | None,
-) -> tuple[dict[str, Any] | None, np.ndarray | None, ToolResult | None]:
-    """Load one persisted agent-visible world map without touching the env."""
-    requested_step = -1 if step is None else int(step)
-    try:
-        record = env_state.get(requested_step)
-    except Exception:
-        return (
-            None,
-            None,
-            _tool_error(
-                "state_not_found",
-                "The requested RoboTwin state artifact does not exist.",
-                step=requested_step,
-            ),
-        )
-    state = record.state
-    actual_step = record.step_idx
-    views = state.get("artifacts", {})
-    if view not in views:
-        return (
-            None,
-            None,
-            _tool_error(
-                "view_not_found",
-                "The requested view is unavailable in this state.",
-                view=view,
-                available_views=sorted(views) if isinstance(views, dict) else [],
-            ),
-        )
-    world_name = _artifact_name(view, "world_xyz")
-    if world_name not in record.artifacts:
-        return (
-            None,
-            None,
-            _tool_error(
-                "world_xyz_not_found",
-                "The requested view has no persisted world map.",
-                view=view,
-                step_idx=actual_step,
-            ),
-        )
-    try:
-        world = env_state.load(world_name, step=actual_step)
-    except Exception as error:
-        return (
-            None,
-            None,
-            _tool_error(
-                "world_xyz_invalid",
-                "The persisted world map cannot be read.",
-                detail=str(error),
-            ),
-        )
-    if world.ndim != 3 or world.shape[2] != 3:
-        return (
-            None,
-            None,
-            _tool_error(
-                "world_xyz_shape",
-                "A RoboTwin world map must have shape [H,W,3].",
-                actual_shape=list(world.shape),
-            ),
-        )
-    return state, np.asarray(world), None
 
 
 @tool(readonly=True, exclude=("env_state",))
@@ -135,7 +55,7 @@ def sample_world_xyz(
     Args:
         view: Artifact view and pixel coordinate space. It must match the RGB image used to choose pixels.
     """
-    state, world, error = _load_world_xyz(env_state, view=view, step=step)
+    state, world, error = load_world_xyz(env_state, view=view, step=step)
     if error is not None:
         return error
     assert state is not None and world is not None
@@ -233,7 +153,7 @@ def query_world_map(
     Args:
         view: Artifact view and bbox coordinate space. It must match the RGB image used to choose the bbox.
     """
-    state, world, error = _load_world_xyz(env_state, view=view, step=step)
+    state, world, error = load_world_xyz(env_state, view=view, step=step)
     if error is not None:
         return error
     assert state is not None and world is not None
@@ -327,14 +247,14 @@ def dump_observation(
     for view_name, view in observation["views"].items():
         view_paths: dict[str, str] = {}
         if "rgb" in view:
-            name = _artifact_name(view_name, "rgb")
+            name = artifact_name(view_name, "rgb")
             view_paths["rgb"] = str(env_state.artifact_path(name, step=step_idx))
         for field in ("depth", "world_xyz"):
             if field in view:
-                name = _artifact_name(view_name, field)
+                name = artifact_name(view_name, field)
                 view_paths[field] = str(env_state.artifact_path(name, step=step_idx))
         if "camera_meta" in view:
-            name = _artifact_name(view_name, "camera_meta")
+            name = artifact_name(view_name, "camera_meta")
             view_paths["camera_meta"] = str(
                 env_state.artifact_path(name, step=step_idx)
             )
@@ -381,7 +301,7 @@ def dump_observation(
             for field in ("rgb", "depth", "world_xyz", "camera_meta"):
                 if field in view:
                     env_state.save(
-                        _artifact_name(view_name, field),
+                        artifact_name(view_name, field),
                         view[field],
                         step=recorded_step,
                     )
@@ -399,7 +319,6 @@ def view_env_state(
     Args:
         step: Step number; 0 = initial, -1 = latest.
     """
-    images: list[bytes] = []
     try:
         record = state.get(step)
     except Exception as error:
@@ -417,11 +336,6 @@ def view_env_state(
         "result": record.result,
         "elapsed_s": record.elapsed_s,
     }
-    for view in ("head", "left_wrist", "right_wrist"):
-        name = _artifact_name(view, "rgb")
-        if name in record.artifacts:
-            try:
-                images.append(state.load_bytes(name, step=record.step_idx))
-            except FileNotFoundError:
-                pass
-    return ToolResult(data=result, images=images)
+    return ToolResult.from_images(
+        result, view_images(state, record, ("head", "left_wrist", "right_wrist"))
+    )

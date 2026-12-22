@@ -24,6 +24,7 @@ from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
 from components.sim.robodojo.access import CAMERAS, public_episode_budget
+from rpent.observation import recorded_image
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
@@ -62,14 +63,24 @@ def view_env_state(step: int = -1, *, state: Any) -> ToolResult:
         "result": record.result,
         "elapsed_s": record.elapsed_s,
     }
-    images: list[bytes] = []
-    for _, artifact in CAMERA_ARTIFACTS:
+    images = []
+    for camera, artifact in CAMERA_ARTIFACTS:
         if artifact in record.artifacts:
             try:
-                images.append(state.load_bytes(artifact, step=record.step_idx))
+                raw = state.load_bytes(artifact, step=record.step_idx)
+                view = camera.removeprefix("cam_")
+                images.append(
+                    recorded_image(
+                        raw,
+                        record,
+                        camera,
+                        artifact,
+                        world=artifact_name(view, "world_xyz"),
+                    )
+                )
             except FileNotFoundError:
                 pass
-    return ToolResult(data=result, images=images)
+    return ToolResult.from_images(result, images)
 
 
 def _summarize_obs(obs: dict) -> dict:

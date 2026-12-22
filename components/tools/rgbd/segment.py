@@ -29,6 +29,7 @@ from components.tools.rgbd.observation import (
     Index,
     ObservationProvider,
     Size,
+    recorded_observation,
 )
 from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
@@ -97,9 +98,13 @@ class SegmentTool:
                 raise ValueError(
                     "Give the image_shape of the image where the point was selected."
                 )
-            observation = self._observations.get_observation(camera=camera, step=step)
-            if observation.camera != camera or (step >= 0 and observation.step != step):
-                raise ValueError("Provider returned a different camera or step.")
+            recorded_step = self._state.get(step).step_idx
+            observation = recorded_observation(
+                self._observations,
+                camera=camera,
+                step=recorded_step,
+                image_shape=image_shape,
+            )
             return self.segment_observation(
                 observation,
                 observation.png_bytes(),

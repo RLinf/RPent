@@ -17,85 +17,11 @@ from pydantic import Field
 
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
+from rpent.tools.world_coordinates import artifact_name, load_world_xyz, view_images
 
 
 def _tool_error(code: str, message: str, **details: Any) -> dict[str, Any]:
     return {"success": False, "error": {"code": code, "message": message, **details}}
-
-
-def _artifact_name(view: str, field: str) -> str:
-    suffix = {
-        "rgb": ".png",
-        "depth": ".npy",
-        "world_xyz": ".npy",
-        "camera_meta": ".json",
-    }[field]
-    return f"{view}_{field}{suffix}"
-
-
-def _load_world_xyz(env_state: EnvState, *, view: str, step: int | None):
-    requested_step = -1 if step is None else int(step)
-    try:
-        record = env_state.get(requested_step)
-    except Exception:
-        return (
-            None,
-            None,
-            _tool_error(
-                "state_not_found",
-                "The requested YAM state does not exist.",
-                step=requested_step,
-            ),
-        )
-    state = record.state
-    actual_step = record.step_idx
-    views = state.get("artifacts", {})
-    if view not in views:
-        return (
-            None,
-            None,
-            _tool_error(
-                "view_not_found",
-                "The requested view is unavailable.",
-                view=view,
-                available_views=sorted(views) if isinstance(views, dict) else [],
-            ),
-        )
-    world_name = _artifact_name(view, "world_xyz")
-    if world_name not in record.artifacts:
-        return (
-            None,
-            None,
-            _tool_error(
-                "world_xyz_not_found",
-                "This view has no persisted world map.",
-                view=view,
-                step_idx=actual_step,
-            ),
-        )
-    try:
-        world = env_state.load(world_name, step=actual_step)
-    except Exception as error:
-        return (
-            None,
-            None,
-            _tool_error(
-                "world_xyz_invalid",
-                "The persisted world map cannot be read.",
-                detail=str(error),
-            ),
-        )
-    if world.ndim != 3 or world.shape[2] != 3:
-        return (
-            None,
-            None,
-            _tool_error(
-                "world_xyz_shape",
-                "A YAM world map must have shape [H,W,3].",
-                actual_shape=list(world.shape),
-            ),
-        )
-    return state, np.asarray(world), None
 
 
 @tool(readonly=True, exclude=("env_state",))
@@ -113,10 +39,9 @@ def sample_world_xyz(
     ] = 1,
 ) -> ToolResult:
     """Read persisted same-frame YAM world xyz around [row,col] pixels."""
-    state, world, error = _load_world_xyz(env_state, view=view, step=step)
+    state, world, error = load_world_xyz(env_state, view=view, step=step)
     if error is not None:
-        payload = error
-        return ToolResult(data=payload)
+        return error
     assert state is not None and world is not None
     radius = int(neighborhood)
     if radius < 0 or radius > 32:
@@ -198,10 +123,9 @@ def query_world_map(
     ] = 256,
 ) -> ToolResult:
     """Read deterministic world-xyz samples from a half-open bbox."""
-    state, world, error = _load_world_xyz(env_state, view=view, step=step)
+    state, world, error = load_world_xyz(env_state, view=view, step=step)
     if error is not None:
-        payload = error
-        return ToolResult(data=payload)
+        return error
     assert state is not None and world is not None
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
         payload = _tool_error(
@@ -283,7 +207,7 @@ def dump_observation(
         view_paths: dict[str, str] = {}
         for field in ("rgb", "depth", "world_xyz", "camera_meta"):
             if field in view:
-                name = _artifact_name(view_name, field)
+                name = artifact_name(view_name, field)
                 view_paths[field] = str(env_state.artifact_path(name, step=step_idx))
         paths[view_name] = view_paths
         shape_source = next(
@@ -332,7 +256,7 @@ def dump_observation(
             for field in ("rgb", "depth", "world_xyz", "camera_meta"):
                 if field in view:
                     env_state.save(
-                        _artifact_name(view_name, field),
+                        artifact_name(view_name, field),
                         view[field],
                         step=recorded_step,
                     )
@@ -364,12 +288,6 @@ def view_env_state(
             "elapsed_s": record.elapsed_s,
         },
     }
-    images: list[bytes] = []
-    for view in ("top", "left", "right"):
-        name = _artifact_name(view, "rgb")
-        if name in record.artifacts:
-            try:
-                images.append(state.load_bytes(name, step=record.step_idx))
-            except FileNotFoundError:
-                pass
-    return ToolResult(data=result, images=images)
+    return ToolResult.from_images(
+        result, view_images(state, record, ("top", "left", "right"))
+    )
