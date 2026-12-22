@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
+from functools import partial
 from typing import Annotated, Any, Literal
 
 import numpy as np
@@ -373,8 +374,17 @@ class RoboTwinPrimitives:
             }
         )
 
+    def _read_pose(self, arm: Literal["left", "right"]) -> np.ndarray:
+        return np.asarray(
+            self.env.last_info["robot_state"][f"{arm}_eef_pose"], dtype=np.float64
+        )
+
     def _execute_path(
-        self, arm: Arm, gripper: float | None, waypoints: np.ndarray
+        self,
+        waypoints: np.ndarray,
+        *,
+        arm: Literal["left", "right"],
+        gripper: float | None,
     ) -> tuple[ToolResult, bool]:
         execution = self.apply_qpos_updates(
             [{"arm": arm, "arm_qpos": q, "gripper": gripper} for q in waypoints]
@@ -403,18 +413,13 @@ class RoboTwinPrimitives:
         if arm not in ("left", "right"):
             raise ValueError(f"arm must be 'left' or 'right', got {arm!r}")
 
-        def read_pose() -> np.ndarray:
-            return np.asarray(
-                self.env.last_info["robot_state"][f"{arm}_eef_pose"], dtype=np.float64
-            )
-
         result = planned_move_to(
             xyz,
             quat,
             substeps=substeps,
-            read_pose=read_pose,
-            plan_path=lambda pose: self.env.plan_arm_path(arm, pose),
-            execute_path=lambda path: self._execute_path(arm, gripper, path),
+            read_pose=partial(self._read_pose, arm),
+            plan_path=partial(self.env.plan_arm_path, arm),
+            execute_path=partial(self._execute_path, arm=arm, gripper=gripper),
             check_cancelled=self._check_cancelled,
         )
         if result.data["move_status"] == "plan_failed":
@@ -505,7 +510,7 @@ class RoboTwinPrimitives:
             substeps=min(max_steps, 25),
             read_pose=lambda: self.env.last_info["robot_state"][f"{arm}_tcp_pose"],
             plan_path=plan_path,
-            execute_path=lambda path: self._execute_path(arm, grip, path),
+            execute_path=partial(self._execute_path, arm=arm, gripper=grip),
             check_cancelled=self._check_cancelled,
             pos_tol=tol,
             rot_tol=0.05 if ori_tol is None else ori_tol,
