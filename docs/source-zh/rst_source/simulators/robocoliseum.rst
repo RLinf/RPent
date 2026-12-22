@@ -60,13 +60,15 @@ RoboColiseum
    ./rpent-install.sh install robot-robocoliseum --venv .venv-robocoliseum
    source .venv-robocoliseum/bin/activate
 
-``rpent-install`` 会把 ``geniesim_benchmark``\ 、Isaac Sim 6.2 及其运行依赖一起装进当前环境。任务资产需要用 ``geniesim_cli`` 单独下载（默认从 ModelScope 下载，加 ``--source huggingface`` 可改从 `agibot-world/GenieSimAssets <https://huggingface.co/datasets/agibot-world/GenieSimAssets>`_ 下载）。把 ``GENIESIM_ASSETS_PATH`` 设为资产存放目录后下载默认任务（传入 ``g2op_if`` 可下载全部 10 个 ``g2op_if`` 任务）：
+``rpent-install`` 会把 ``geniesim_benchmark``\ 、Isaac Sim 6.2 及其运行依赖一起装进当前环境。任务资产需要单独下载：把 ``GENIESIM_ASSETS_PATH`` 设为资产存放目录，安装 ``geniesim_cli``\ ，再下载默认任务：
 
 .. code-block:: bash
 
    export GENIESIM_ASSETS_PATH=/path/to/geniesim-assets
    uv pip install "geniesim_cli @ git+https://github.com/RLinf/genie_sim.git@rpent#subdirectory=source/geniesim_cli"
    geniesim assets download g2op_if_pick_block_color --dest "$GENIESIM_ASSETS_PATH"
+
+资产默认从 ModelScope 下载，加 ``--source huggingface`` 可改从 `agibot-world/GenieSimAssets <https://huggingface.co/datasets/agibot-world/GenieSimAssets>`_ 下载。把 ``g2op_if_pick_block_color`` 换成 ``g2op_if`` 可下载全部 10 个 ``g2op_if`` 任务。
 
 运行一个任务
 ------------
@@ -76,6 +78,7 @@ RoboColiseum
 .. code-block:: bash
 
    export RUAINFER_URL=http://127.0.0.1:18080
+   export OMNI_KIT_ACCEPT_EULA=YES  # 首次非交互启动时必须设置；接受 Kit 许可后可省略
    rpent --robot robocoliseum --planner stateless --stateless-backend api --policy-mode code --code-api lento --no-am \
      --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --map \
      --robocoliseum-asset-root "$GENIESIM_ASSETS_PATH" --sim-gpu 0 \
@@ -91,7 +94,7 @@ RoboColiseum
 .. dropdown:: 可选：直连服务、独立仿真环境或连接已有仿真服务
 
    - **直连服务**：用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``\ 。保留 ``--async-observer`` 时，还要传入 ``--observer-url`` 和 ``--observer-model``\ 。使用 ``--no-map`` 时不要传 ``--segmenter-url``\ 。
-   - **独立仿真环境**：如需用其他 Python 3.12 解释器启动仿真服务，传入 ``--robocoliseum-python /path/to/python``\ （或设置 ``ROBOCOLISEUM_PYTHON``\ ）。该环境里也要装好 ``geniesim_benchmark`` 和 Isaac Sim 6.2。
+   - **独立仿真环境**：如需用其他 Python 3.12 解释器启动仿真服务，传入 ``--robocoliseum-python /path/to/python``\ （或设置 ``ROBOCOLISEUM_PYTHON``\ ）。独立环境必须安装 ``geniesim_benchmark`` 和 Isaac Sim 6.2。
    - **连接已有仿真服务**：RoboColiseum HTTP 服务已在 ``<url>`` 运行时，传入 ``--env-endpoint <url>``\ ，省略 ``--robocoliseum-asset-root`` 和 ``--sim-gpu``\ 。显卡沿用该服务启动时的设置。服务启动时的任务配置、场景布局、指令序号、随机种子和步数上限必须与本次运行一致，否则 RPent 在启动阶段报错。
 
 查看结果

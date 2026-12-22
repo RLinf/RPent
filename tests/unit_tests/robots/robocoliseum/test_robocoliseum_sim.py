@@ -321,3 +321,4 @@ def test_validate_selection_and_native_argv(tmp_path: Path) -> None:
     assert env_server._problems_has_stepout(layout / "problems.json") is True
     argv = env_server._native_argv(SimpleNamespace(seed=1, instance=0, sim_gpu=2), cfg)
     assert "--/renderer/activeGpu=2" in argv and "--/physics/cudaDevice=2" in argv
+    assert "--/telemetry/enableAnonymousData=false" in argv

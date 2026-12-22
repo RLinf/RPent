@@ -60,13 +60,15 @@ Use Linux with an NVIDIA GPU, Python 3.12 and glibc 2.35 or newer. Install ``non
    ./rpent-install.sh install robot-robocoliseum --venv .venv-robocoliseum
    source .venv-robocoliseum/bin/activate
 
-``rpent-install`` installs ``geniesim_benchmark`` together with Isaac Sim 6.2 and its runtime dependencies into this environment. Download the task assets separately with ``geniesim_cli`` (from ModelScope by default, or pass ``--source huggingface`` for `agibot-world/GenieSimAssets <https://huggingface.co/datasets/agibot-world/GenieSimAssets>`_). Set ``GENIESIM_ASSETS_PATH`` to the directory that will hold the assets and download the default task (or pass ``g2op_if`` for all ten ``g2op_if`` tasks):
+``rpent-install`` installs ``geniesim_benchmark`` together with Isaac Sim 6.2 and its runtime dependencies into this environment. Download the task assets separately: set ``GENIESIM_ASSETS_PATH`` to the directory that will hold them, install ``geniesim_cli``, and download the default task:
 
 .. code-block:: bash
 
    export GENIESIM_ASSETS_PATH=/path/to/geniesim-assets
    uv pip install "geniesim_cli @ git+https://github.com/RLinf/genie_sim.git@rpent#subdirectory=source/geniesim_cli"
    geniesim assets download g2op_if_pick_block_color --dest "$GENIESIM_ASSETS_PATH"
+
+The download comes from ModelScope by default; add ``--source huggingface`` to use `agibot-world/GenieSimAssets <https://huggingface.co/datasets/agibot-world/GenieSimAssets>`_. Replace ``g2op_if_pick_block_color`` with ``g2op_if`` to download all ten ``g2op_if`` tasks.
 
 Run a Task
 ----------
@@ -76,6 +78,7 @@ Start a RUAInfer server that serves the API planner, async observer, Molmo groun
 .. code-block:: bash
 
    export RUAINFER_URL=http://127.0.0.1:18080
+   export OMNI_KIT_ACCEPT_EULA=YES  # Required on the first non-interactive start; omit once accepted
    rpent --robot robocoliseum --planner stateless --stateless-backend api --policy-mode code --code-api lento --no-am \
      --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --map \
      --robocoliseum-asset-root "$GENIESIM_ASSETS_PATH" --sim-gpu 0 \

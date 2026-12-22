@@ -278,17 +278,11 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     }
 
 
-def _bundled_jazzy_dir(python_bin: str) -> Path | None:
-    """Locate Isaac Sim's bundled ROS 2 Jazzy tree unless a Jazzy environment is sourced."""
-    if os.environ.get("ROS_DISTRO") == "jazzy":
-        return None
-    rel = "lib/python*/site-packages/isaacsim/exts/isaacsim.ros2.core/jazzy"
-    return next(Path(python_bin).parent.parent.glob(rel), None)
-
-
 def _env_server_env(python_bin: str, asset_root: Path) -> dict[str, str]:
     env = {"GENIESIM_ASSETS_PATH": str(asset_root), "SIM_ASSETS": str(asset_root)}
-    if (jazzy := _bundled_jazzy_dir(python_bin)) is not None:
+    # Genie Sim imports rclpy; pip-installed Isaac Sim bundles ROS 2 Jazzy off the default paths.
+    rel = "lib/python*/site-packages/isaacsim/exts/isaacsim.ros2.core/jazzy"
+    if (jazzy := next(Path(python_bin).parent.parent.glob(rel), None)) is not None:
         for key, sub in (("LD_LIBRARY_PATH", "lib"), ("PYTHONPATH", "rclpy")):
             env[key] = os.pathsep.join(
                 filter(None, (str(jazzy / sub), os.environ.get(key)))

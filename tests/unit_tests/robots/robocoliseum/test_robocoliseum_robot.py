@@ -436,6 +436,11 @@ def test_surface_tools_cancel_seal_and_spec(tmp_path: Path) -> None:
     bad.pointing_mode = "pixel"
     with pytest.raises(ValueError, match="molmo"):
         spec.validate_args(bad)
+    bad = argparse.Namespace(
+        **{**vars(args), "env_endpoint": None, "robocoliseum_asset_root": None}
+    )
+    with pytest.raises(ValueError, match="--robocoliseum-asset-root"):
+        spec.validate_args(bad)
     env4, _ = _make_client()
     get_toolkit(
         runtime_kwargs={"env": env4, "molmo_client": _FakeMolmo()},
@@ -688,10 +693,13 @@ def test_init_runtime_connects_semantic_map_segmenter(tmp_path: Path) -> None:
 def test_parallel_raw_result_is_json_serializable(tmp_path: Path) -> None:
     with closing(_make_toolkit(tmp_path / "par_json")[0]) as tk:
         acts = tk._tools["parallel"].args_schema(**_parallel_grippers(1, 1)).actions
-        raw = tk.parallel(acts)
+        raw, later = tk.parallel(acts), tk.parallel(acts)
         json.dumps(raw.data, allow_nan=False)
-        done = tk.get_env_state(command={"action": "parallel"}, result=raw.to_dict())
-        assert done.data["result"]["children"][0]["status"] == "completed"
+        for res in (raw, later):
+            done = tk.get_env_state(
+                command={"action": "parallel"}, result=res.to_dict()
+            )
+            assert done.data["result"]["children"][0]["status"] == "completed"
 
 
 def test_spawn_env_server_command_and_env(
