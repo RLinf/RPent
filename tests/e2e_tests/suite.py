@@ -311,6 +311,7 @@ def resolve_case(
             {*(suite.get("skip_tools") or ()), *(case.get("skip_tools") or ())}
         ),
         "require_post_action_image": bool(case.get("require_post_action_image", False)),
+        "validate_as": case.get("validate_as"),
         "missing": missing,
     }
 

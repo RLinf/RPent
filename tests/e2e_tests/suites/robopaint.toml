@@ -10,6 +10,8 @@ base_args = [
 name = "lento-tools"
 action_tool = "move_delta"
 action_count_field = "execution.executed_rows"
+# The CLI only accepts the graded planner; the tool walk needs --planner api.
+validate_as = { planner = "stateless", policy_mode = "code" }
 # Observation refs are per-capture UUID tokens, so no static argument is valid.
 skip_tools = ["data_read"]
 tool_args = { move_delta = { dxyz = [0.0, 0.0, 0.01], max_steps = 5 }, move_pose = { xyz = [0.0, 0.0, 0.11], max_steps = 5 } }

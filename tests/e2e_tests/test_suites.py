@@ -95,6 +95,7 @@ def test_suite_case(
             tool_args=resolved["tool_args"],
             skip_tools=resolved["skip_tools"],
             require_post_action_image=resolved["require_post_action_image"],
+            validate_as=resolved["validate_as"],
         )
     assert result["status"] == "passed"
     publish_check(f"{suite['suite']}_{case['name']}", result)

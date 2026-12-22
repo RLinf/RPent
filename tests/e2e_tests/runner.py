@@ -21,8 +21,10 @@ import os
 import socket
 import subprocess
 import sys
+from argparse import Namespace
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -218,6 +220,7 @@ def run_case(
     tool_args: dict[str, dict[str, Any]] | None = None,
     skip_tools: list[str] | None = None,
     require_post_action_image: bool = False,
+    validate_as: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Exercise every advertised tool via ``rpent.cli.main`` and ``FunctionModel``."""
     memory_dir = output_dir.parent / "offline-memory"
@@ -259,7 +262,13 @@ def run_case(
             "-m",
             "tests.e2e_tests.runner",
             str(output_dir),
-            json.dumps({"examples": tool_args or {}, "skip_tools": skip_tools or []}),
+            json.dumps(
+                {
+                    "examples": tool_args or {},
+                    "skip_tools": skip_tools or [],
+                    "validate_as": validate_as or {},
+                }
+            ),
             "--",
             *rpent_argv,
         ],
@@ -411,6 +420,19 @@ def main(argv: list[str] | None = None) -> int:
         examples=examples,
         skip_tools=skip_tools,
     )
+    if validate_as := payload.get("validate_as"):
+        get_robot_spec = rpent_main.get_robot_spec
+
+        def _get_robot_spec(name: str) -> Any:
+            spec = get_robot_spec(name)
+
+            def _validate(args: Namespace) -> None:
+                # Only this copy is overridden; the run keeps its real arguments.
+                spec.validate_args(Namespace(**{**vars(args), **validate_as}))
+
+            return replace(spec, validate_args=_validate)
+
+        rpent_main.get_robot_spec = _get_robot_spec
     sys.argv = ["rpent", *rpent_argv]
     return int(rpent_main.main() or 0)
 

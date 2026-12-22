@@ -16,12 +16,19 @@
 
 from __future__ import annotations
 
+import json
 import sys
+from argparse import Namespace
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+import rpent.cli.main as rpent_main
+import rpent.planner.base as planner_base
+from rpent.robots import get_robot_spec
 from tests.e2e_tests.runner import _count_action_steps, run_sidecar
+from tests.e2e_tests.runner import main as runner_main
 from tests.e2e_tests.suite import component_cache_hash, resolve_case, resolve_value
 from tests.tooling.ci_targets import plan_ci
 
@@ -213,3 +220,17 @@ def test_count_action_steps_supports_dotted_path() -> None:
     for bad in ({"execution": {"executed_rows": 0}}, {"execution": "bad"}):
         with pytest.raises(RuntimeError, match="executed no simulator steps"):
             _count_action_steps([{"result": bad}], "execution.executed_rows", "demo")
+
+
+@pytest.mark.parametrize(("declared", "want"), [({}, "api"), ({"planner": "x"}, "x")])
+def test_validate_as_only_affects_validation(monkeypatch, declared, want) -> None:
+    seen, args = [], Namespace(planner="api")
+    spec = replace(get_robot_spec("robopaint"), validate_args=seen.append)
+    monkeypatch.setattr(sys, "argv", [])
+    monkeypatch.setattr(planner_base, "build_api_model", None)
+    monkeypatch.setattr(rpent_main, "get_robot_spec", lambda _name: spec)
+    monkeypatch.setattr(
+        rpent_main, "main", lambda: rpent_main.get_robot_spec("x").validate_args(args)
+    )
+    runner_main(["out", json.dumps({"examples": {}, "validate_as": declared}), "--"])
+    assert (seen[0].planner, args.planner) == (want, "api")

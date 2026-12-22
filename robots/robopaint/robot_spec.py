@@ -124,17 +124,9 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ValueError(
             f"RoboPaint only supports --code-api lento, got {args.code_api!r}"
         )
-    planner = getattr(args, "planner", None)
-    # The simulator CI walks tools with --planner api --policy-mode tools
-    # and --pointing-mode none.
-    ci_tools = (
-        planner,
-        getattr(args, "policy_mode", "tools"),
-        args.pointing_mode,
-    ) == ("api", "tools", "none")
-    if planner != "stateless" and not ci_tools:
+    if getattr(args, "planner", None) != "stateless":
         raise ValueError(
-            f"RoboPaint only supports --planner stateless, got {planner!r}"
+            f"RoboPaint only supports --planner stateless, got {getattr(args, 'planner', None)!r}"
         )
     inf = inference_config_from_args(args)
     has_g = bool(inf.grounder and inf.grounder.url)
