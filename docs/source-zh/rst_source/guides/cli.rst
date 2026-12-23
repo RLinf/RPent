@@ -43,6 +43,9 @@
    * - ``--no-am``
      - ``false``
      - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ 。支持的机器人和仿真环境见 :doc:`pyrua`\ 。
+   * - ``--code-api``
+     - ``default``
+     - 在支持 :doc:`lento` 的机器人上设为 ``lento``\ ，并配合 ``--planner stateless --policy-mode code`` 使用。只支持 Lento 模式的仿真环境默认即为 ``lento``\ 。
    * - ``--code-timeout-s``
      - ``120``
      - 每段 Python 代码的时间上限，单位为秒，包含工具调用。

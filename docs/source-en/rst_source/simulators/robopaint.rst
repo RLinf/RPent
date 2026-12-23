@@ -1,7 +1,7 @@
 RoboPaint
 =========
 
-Connect RPent's stateless code planner directly to a running RoboPaint HTTP service to copy a reference image with a simulated brush (unlike :doc:`efe`, which launches EFE suites through Harbor).
+Connect RPent's stateless code planner in :doc:`Lento Mode <../guides/lento>` directly to a running RoboPaint HTTP service to copy a reference image with a simulated brush (unlike :doc:`efe`, which launches EFE suites through Harbor).
 
 Overview
 --------
@@ -56,7 +56,7 @@ Observation and Action
 Installation and Resources
 --------------------------
 
-Use Linux with Python 3.10–3.12 and a Vulkan-capable NVIDIA GPU. Install ``nono`` (:ref:`pyrua-sandbox`), configure planner credentials (:doc:`../guides/configure_planner`) or start a RUAInfer server (`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_), and install ``robot-robopaint``:
+Use Linux with Python 3.10–3.12 and a Vulkan-capable NVIDIA GPU. Prepare the sandbox and inference services as described in :ref:`lento-prepare`, and install ``robot-robopaint``:
 
 .. code-block:: bash
 
@@ -106,8 +106,10 @@ In a second shell with ``.venv-robopaint`` active, attach RPent to the running R
      --robopaint-data-dir "$RCB_DATA"
 
 - **Local grading**: pass ``--robopaint-collect-script`` (the inline ``python -c`` command resolves the packaged grader script path) and ``--robopaint-data-dir`` together; ``RCB_DATA`` must exist and contain no finalized ``final.json`` from an earlier run. Pass ``--robopaint-collect-python`` if grading needs a separate venv, or omit both flags to skip local grading.
-- **Backend and budget**: use ``--stateless-backend codex`` for Codex instead of the API backend; adjust the cell cap with ``--max-cells`` (default ``800``).
-- **Observer and grounding**: to disable the async observer while keeping ``--ruainfer-url``, replace ``--async-observer`` with ``--no-async-observer`` (omitting ``--async-observer`` alone leaves it enabled whenever RUAInfer advertises an observer role). To run without RUAInfer, replace ``--ruainfer-url "$RUAINFER_URL"`` and ``--async-observer`` with ``--planner-url``, ``--planner-model``, and ``--grounder-url`` (omitting ``--async-observer`` keeps it disabled unless ``--observer-url`` and ``--observer-model`` are also set). Pass ``--pointing-mode none`` (without ``--grounder-url``) to run without Molmo. Semantic maps, exploration, and Dashboard are unsupported.
+- **Cell budget**: RoboPaint allows up to ``800`` Python cells by default; change it with ``--max-cells``.
+- **Grounding**: pass ``--pointing-mode none`` (without ``--grounder-url``) to run without Molmo. Semantic maps, exploration, and Dashboard are unsupported.
+
+To change the planner backend or observer, or to run without RUAInfer, see :ref:`lento-flags`.
 
 View Results
 ------------
@@ -118,4 +120,5 @@ Each run writes to ``logs/<timestamp>_<task-name>/`` (where ``<task-name>`` come
 - ``native-verdict.json``: live grader metrics (such as ``live.iou``).
 - ``episode.mp4`` and ``native-collect.log``: copied replay video (when generated) and local grader log.
 - ``transcript_<recipe_tag>.json``: written before deferred grading and not backfilled (``environment_success`` stays ``null``; ``result.json`` holds the graded verdict).
-- ``stateless/report.json``, ``code_policy/``, and ``run.log``: planner and cell execution records (see :ref:`pyrua-run-records`).
+
+For the planner and cell records, see :ref:`lento-results`.

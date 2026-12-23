@@ -11,6 +11,8 @@ RoboDojo
 Run bimanual tabletop tasks with RPent in the RoboDojo simulator. The simulator
 uses Isaac Sim / IsaacLab with dual ARX-X5 arms. RPent supports VPP2 and Awomo05
 action models and provides motion primitives and SAM3 object segmentation tools.
+To control both arms from Python without an action model, see
+:ref:`robodojo-lento`.
 
 Overview
 --------
@@ -78,15 +80,6 @@ Observation and Action
      - RoboDojo's native environment determines task success, recorded in the ``success`` field of ``result.json``.
    * - Task prompt
      - The current scene's RoboDojo task description, read through ``view_env_state``.
-
-.. note::
-
-   In :ref:`Lento mode <robodojo-lento>`, the code planner calls
-   ``robo.move_pose``, ``robo.move_delta``, ``robo.set_gripper``,
-   ``robo.ground``, ``robo.parallel`` and ``robo.finish`` instead of an action
-   model. As with an action model, success follows RoboDojo's native success
-   check. Lento runs the check after each motion, when ``robo.finish`` is
-   called, and again when the run ends.
 
 Installation and Resources
 --------------------------
@@ -181,11 +174,6 @@ For offline use or repeated resource-loading failures, see
 
 VLA Configuration
 -----------------
-
-.. note::
-
-   Lento needs no action model or SAM3; skip the setup below and go to
-   :ref:`robodojo-lento`.
 
 Configure one action model. The first-run example below uses VPP2, the default.
 To use Awomo05, add ``--am-backend awomo05`` to your run command.
@@ -372,18 +360,52 @@ and ``/path/to/vpp2`` with the VPP2 resource root prepared earlier:
      --max-turns 10000 --planner-timeout-s 1500 \
      --output-dir /path/to/run-output
 
+View Results
+------------
+
+The terminal shows service startup, planner output, and tool calls. After the
+run, inspect these files in the directory selected by ``--output-dir``:
+
+- ``result.json``: the environment's task verdict and run error status.
+- ``states.json``: commands, execution results and synchronized observation records.
+- Per-step RGB images, depth, calibration and world coordinates.
+- ``videos/``: head, left-wrist, and right-wrist camera videos.
+- ``robodojo_env_server.log``, ``sam3_server.log``, and ``robodojo_vpp2_server.log``
+  or ``robodojo_awomo05_server.log``: locally owned service startup and error logs.
+- ``run.log`` and ``transcript_*.json``: main-process logs, planner conversations,
+  and errors.
+
+Check ``environment_result_available=true`` and
+``agent_error_present=false`` first, then inspect whether ``success`` is
+``true``. This field records RoboDojo's native task verdict; ``finish`` ends
+the planner loop.
+
+``score`` records the native task-progress score on a 0–100 scale. Successful
+episodes receive 100; failed episodes use the native partial score, or 0 for
+tasks without partial scoring. The score is used for reporting, not planner feedback.
+``score_available=false`` and ``score=null`` indicate that no score was
+collected; a read failure also records ``score_error``. Score is unavailable
+in ``eval-fair`` mode, which blocks access to evaluator results.
+
+Without ``--output-dir``, results go to
+``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``. Use different directories for
+concurrent runs. For live monitoring, see :doc:`../guides/dashboard`.
+
 .. _robodojo-lento:
 
 Control the X5 Arms with Lento
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+------------------------------
 
-Lento lets the planner control both X5 arms with Python code, so it does not
-need VPP2, Awomo05 or SAM3. Use the RoboDojo environment and scene assets
-prepared above, keep ``ROBODOJO_ASSETS_ROOT`` set to the directory containing
-``Assets/``, and install ``nono`` (:ref:`pyrua-sandbox`). Start a RUAInfer
-server (`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_)
-that serves the API planner, Molmo grounder and FastPerception segmenter, then
-run ``general_pickup``:
+.. note::
+
+   :doc:`Lento Mode <../guides/lento>` covers the sandbox, the inference
+   services and the flags shared by every simulator. This section covers only
+   what differs in RoboDojo.
+
+Lento lets the planner control both X5 arms with Python code, so skip *VLA
+Configuration* and *SAM3 Configuration*. Use the RoboDojo environment and
+scene assets prepared above, keep ``ROBODOJO_ASSETS_ROOT`` set to the directory
+containing ``Assets/``, then run ``general_pickup``:
 
 .. code-block:: bash
 
@@ -398,79 +420,33 @@ run ``general_pickup``:
      --arm right --max-turns 30 \
      --output-dir logs/robodojo-lento
 
-The simulator checks the X5 wrist links and finger geometry at startup. Molmo
-grounding (``--pointing-mode molmo``) and the semantic map (``--map``) are on
-by default. Adjust the run with these flags:
-
-- **Observer**: RPent enables the async observer whenever RUAInfer serves
-  one. To disable it while keeping ``--ruainfer-url``, add
-  ``--no-async-observer``.
-- **Semantic map**: replace ``--map`` with ``--no-map`` to run without
-  FastPerception.
-- **Default arm**: single-arm actions use the right arm by default. Replace
-  ``--arm right`` with ``--arm left`` to use the left arm.
-
-.. dropdown:: Optional: Direct Endpoints or a Separate Simulator Environment
-
-   - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with
-     ``--planner-url``, ``--planner-model``, ``--grounder-url`` and, with
-     ``--map``, ``--segmenter-url``. To use the async observer, also pass
-     ``--async-observer``, ``--observer-url`` and ``--observer-model``.
-   - **Separate simulator environment**: if Isaac Sim and RoboDojo are
-     installed in another environment, pass that environment's Python
-     executable with ``--sim-python``.
+The simulator checks the X5 wrist links and finger geometry at startup.
+RoboDojo accepts only ``--pointing-mode molmo``. Single-arm actions use the
+right arm by default; replace ``--arm right`` with ``--arm left`` to use the
+left arm. If Isaac Sim and RoboDojo are installed in another environment, pass
+that environment's Python executable with ``--sim-python``.
 
 Lento poses refer to the center between the fingers, 145 mm ahead of the
 wrist. Molmo locates visible surfaces in the head and wrist views. The X5 has
 no contact sensors, so the planner judges a grasp from the images and the
 measured finger positions.
 
-The Lento Python API also provides ``robo.parallel``, which runs one action
-per arm in a single control stream. Both paths are planned before either arm
-moves, and the arm with the shorter path holds its final target. The motion
-planner does not check for collisions between the two arms.
+``robo.parallel`` runs one action per arm in a single control stream. Both
+paths are planned before either arm moves, and the arm with the shorter path
+holds its final target. The motion planner does not check for collisions
+between the two arms.
 
-View Results
-------------
-
-The terminal shows service startup, planner output, and tool calls. After the
-run, inspect these files in the directory selected by ``--output-dir``:
-
-- ``result.json``: the environment's task verdict and run error status.
-- ``states.json``: commands, execution results and synchronized observation records.
-- Per-step RGB images. Standard VLA runs also save depth, calibration and
-  world coordinates; Lento keeps depth and calibration in memory.
-- ``videos/``: head, left-wrist, and right-wrist camera videos.
-- ``robodojo_env_server.log``, ``sam3_server.log``, and ``robodojo_vpp2_server.log``
-  or ``robodojo_awomo05_server.log``: locally owned service startup and error logs.
-  Lento runs write only ``robodojo_env_server.log``.
-- ``run.log`` and ``transcript_*.json``: main-process logs, planner conversations,
-  and errors.
-
-Check ``environment_result_available=true`` and
-``agent_error_present=false`` first, then inspect whether ``success`` is
-``true``. This field records RoboDojo's native task verdict; ``finish`` ends
-the planner loop.
-
-In Lento mode, cancellation or an unconfirmed action leaves ``success`` as
-``null`` and ``environment_result_available`` as ``false``.
-
-``score`` records the native task-progress score on a 0–100 scale. Successful
-episodes receive 100; failed episodes use the native partial score, or 0 for
-tasks without partial scoring. The score is used for reporting, not planner feedback.
-``score_available=false`` and ``score=null`` indicate that no score was
-collected; a read failure also records ``score_error``. Score is unavailable
-in ``eval-fair`` mode, which blocks access to evaluator results.
-
-Without ``--output-dir``, results go to
-``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``. Use different directories for
-concurrent runs. For live monitoring, see :doc:`../guides/dashboard`.
+Lento runs RoboDojo's native success check after each motion, when
+``robo.finish`` is called, and again when the run ends. Cancellation or an
+unconfirmed action leaves ``success`` as ``null`` and
+``environment_result_available`` as ``false``. Lento runs write only
+``robodojo_env_server.log`` and keep depth and calibration in memory instead of
+saving them.
 
 Task Memory and Exploration Mode
 --------------------------------
 
 Task memory and exploration mode apply only to the standard VLA workflow.
-Lento runs do not read memory and do not accept ``--explore``.
 
 For instructions on using memory and exploration mode, see :doc:`../guides/memory`.
 

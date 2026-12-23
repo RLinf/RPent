@@ -8,7 +8,7 @@ RoboDojo
 
    RoboDojo 仿真与真机基准概览。图片来源：`RoboDojo 项目 <https://robodojo-benchmark.com/>`_。
 
-使用 RPent 在 RoboDojo 仿真环境中运行双臂桌面操作任务。仿真器基于 Isaac Sim / IsaacLab，使用双臂 ARX-X5。RPent 支持 VPP2 和 Awomo05 动作模型，并提供运动 Primitive 与 SAM3 物体分割工具。
+使用 RPent 在 RoboDojo 仿真环境中运行双臂桌面操作任务。仿真器基于 Isaac Sim / IsaacLab，使用双臂 ARX-X5。RPent 支持 VPP2 和 Awomo05 动作模型，并提供运动 Primitive 与 SAM3 物体分割工具。不用动作模型、直接用 Python 控制双臂的方式见 :ref:`robodojo-lento`\ 。
 
 概览
 ----
@@ -75,10 +75,6 @@ RoboDojo
      - 任务是否成功由 RoboDojo 原生环境判定，结果记录在 ``result.json`` 的 ``success`` 字段中。
    * - 任务指令
      - 来自当前场景的 RoboDojo 任务描述，通过 ``view_env_state`` 读取。
-
-.. note::
-
-   :ref:`Lento 模式 <robodojo-lento>` 下，代码规划器不调用动作模型，改为调用 ``robo.move_pose``、``robo.move_delta``、``robo.set_gripper``、``robo.ground``、``robo.parallel`` 和 ``robo.finish``。与使用动作模型时一样，任务是否成功以 RoboDojo 原生成功判定为准；Lento 在每次运动结束后、调用 ``robo.finish`` 时和运行结束时各检查一次。
 
 安装与资源准备
 --------------
@@ -160,10 +156,6 @@ NVIDIA 驱动版本建议参考 `Isaac Sim 5.1 官方系统要求 <https://docs.
 
 VLA 配置
 --------
-
-.. note::
-
-   Lento 不需要动作模型和 SAM3，可以跳过下面的配置，直接阅读 :ref:`robodojo-lento`。
 
 配置一个动作模型。下文首次运行示例使用默认的 VPP2。选择 Awomo05 时，在运行命令中添加 ``--am-backend awomo05``。模型实现与权重如下：
 
@@ -310,12 +302,40 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
      --max-turns 10000 --planner-timeout-s 1500 \
      --output-dir /path/to/run-output
 
+查看结果
+--------
+
+终端会显示服务启动信息、planner 输出和工具调用。运行结束后，查看 ``--output-dir`` 指定目录中的文件：
+
+- ``result.json``：环境的任务成功判定及运行错误状态。
+- ``states.json``：工具命令、执行结果及同帧观测记录。
+- 各相机逐步保存的 RGB 图像、深度、标定和世界坐标三维图。
+- ``videos/``：头部、左腕和右腕相机的视频。
+- ``robodojo_env_server.log``、``sam3_server.log``、``robodojo_vpp2_server.log`` 或 ``robodojo_awomo05_server.log``：\
+  本地启动服务的日志和报错信息。
+- ``run.log`` 和 ``transcript_*.json``：主进程日志、planner 对话和错误。
+
+先检查 ``environment_result_available=true`` 和\
+``agent_error_present=false``，再看 ``success`` 是否为 ``true``。该字段记录 RoboDojo 的原生任务判定，\
+``finish`` 用于结束规划循环。
+
+未指定输出目录时，结果保存在 ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``。并发运行应使用不同目录。\
+实时查看方式见 :doc:`../guides/dashboard`。
+
+``score`` 记录原生任务进度分数，范围为 0–100。成功回合记为 100；失败回合使用原生阶段分数，没有阶段评分的任务记为 0。该分数用于结果统计，不提供给规划器。``score_available=false`` 且
+``score=null`` 表示未取得分数；读取失败时还会记录 ``score_error``。
+``eval-fair`` 模式禁止访问评测结果，因此不提供 Score。
+
 .. _robodojo-lento:
 
 用 Lento 控制 X5 双臂
-~~~~~~~~~~~~~~~~~~~~~
+---------------------
 
-Lento 让规划器直接用 Python 代码控制 X5 双臂，不需要 VPP2、Awomo05 或 SAM3。沿用上文准备好的 RoboDojo 环境和场景资源，保持 ``ROBODOJO_ASSETS_ROOT`` 指向包含 ``Assets/`` 的目录，并按 :ref:`pyrua-sandbox` 安装 ``nono``。然后按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 启动 RUAInfer，确保它提供 API 规划器、Molmo 定位和 FastPerception 分割服务，再运行 ``general_pickup`` 任务：
+.. note::
+
+   沙箱、推理服务和各仿真环境通用的参数见 :doc:`Lento 模式 <../guides/lento>`\ 。本节只介绍 RoboDojo 特有的部分。
+
+Lento 让规划器直接用 Python 代码控制 X5 双臂，因此可以跳过“VLA 配置”和“SAM3 配置”。沿用上文准备好的 RoboDojo 环境和场景资源，保持 ``ROBODOJO_ASSETS_ROOT`` 指向包含 ``Assets/`` 的目录，然后运行 ``general_pickup`` 任务：
 
 .. code-block:: bash
 
@@ -330,51 +350,18 @@ Lento 让规划器直接用 Python 代码控制 X5 双臂，不需要 VPP2、Awo
      --arm right --max-turns 30 \
      --output-dir logs/robodojo-lento
 
-仿真环境启动时会校验 X5 腕部连杆和夹指几何参数。Molmo 定位（``--pointing-mode molmo``）和语义地图（``--map``）默认开启。常用的调整如下：
-
-- **观察器**：只要 RUAInfer 提供观察器，RPent 就会自动开启异步观察器。保留 ``--ruainfer-url`` 又想关闭观察器时，加上 ``--no-async-observer``。
-- **语义地图**：把 ``--map`` 换成 ``--no-map`` 即可关闭地图，此时不需要 FastPerception。
-- **默认手臂**：单臂动作默认使用右臂，把 ``--arm right`` 换成 ``--arm left`` 可改用左臂。
-
-.. dropdown:: 可选：直连服务或独立的仿真环境
-
-   - **直连服务**：用 ``--planner-url``、``--planner-model`` 和 ``--grounder-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``，开启地图时再加上 ``--segmenter-url``。如需异步观察器，还要传入 ``--async-observer``、``--observer-url`` 和 ``--observer-model``。
-   - **独立的仿真环境**：Isaac Sim 和 RoboDojo 装在其他 Python 环境中时，用 ``--sim-python`` 传入它的解释器。
+仿真环境启动时会校验 X5 腕部连杆和夹指几何参数。RoboDojo 只接受 ``--pointing-mode molmo``\ 。单臂动作默认使用右臂，把 ``--arm right`` 换成 ``--arm left`` 可改用左臂。Isaac Sim 和 RoboDojo 装在其他 Python 环境中时，用 ``--sim-python`` 传入它的解释器。
 
 Lento 的位姿以两指之间的中心点为准，该点位于腕部前方 145 mm。Molmo 在头部和腕部相机画面中定位可见表面。X5 没有接触传感器，规划器根据画面和实测的夹指位置判断是否抓稳。
 
-Lento 的 Python 接口还提供 ``robo.parallel``，可在同一个控制流中为左右臂各执行一个动作。两条路径都规划完成后双臂才开始运动，先走完的手臂保持最后一个目标。路径规划不检查双臂之间的碰撞。
+``robo.parallel`` 在同一个控制流中为左右臂各执行一个动作。两条路径都规划完成后双臂才开始运动，先走完的手臂保持最后一个目标。路径规划不检查双臂之间的碰撞。
 
-查看结果
---------
-
-终端会显示服务启动信息、planner 输出和工具调用。运行结束后，查看 ``--output-dir`` 指定目录中的文件：
-
-- ``result.json``：环境的任务成功判定及运行错误状态。
-- ``states.json``：工具命令、执行结果及同帧观测记录。
-- 各相机逐步保存的 RGB 图像。标准 VLA 流程还会保存深度、标定和世界坐标三维图；Lento 只把深度和标定数据保留在内存中。
-- ``videos/``：头部、左腕和右腕相机的视频。
-- ``robodojo_env_server.log``、``sam3_server.log``、``robodojo_vpp2_server.log`` 或 ``robodojo_awomo05_server.log``：\
-  本地启动服务的日志和报错信息。Lento 运行只会生成 ``robodojo_env_server.log``。
-- ``run.log`` 和 ``transcript_*.json``：主进程日志、planner 对话和错误。
-
-先检查 ``environment_result_available=true`` 和\
-``agent_error_present=false``，再看 ``success`` 是否为 ``true``。该字段记录 RoboDojo 的原生任务判定，\
-``finish`` 用于结束规划循环。
-
-在 Lento 模式下，取消运行或无法确认动作执行结果时，``success`` 为 ``null``，``environment_result_available`` 为 ``false``。
-
-未指定输出目录时，结果保存在 ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``。并发运行应使用不同目录。\
-实时查看方式见 :doc:`../guides/dashboard`。
-
-``score`` 记录原生任务进度分数，范围为 0–100。成功回合记为 100；失败回合使用原生阶段分数，没有阶段评分的任务记为 0。该分数用于结果统计，不提供给规划器。``score_available=false`` 且
-``score=null`` 表示未取得分数；读取失败时还会记录 ``score_error``。
-``eval-fair`` 模式禁止访问评测结果，因此不提供 Score。
+Lento 在每次运动结束后、调用 ``robo.finish`` 时和运行结束时各执行一次 RoboDojo 原生成功判定。取消运行或无法确认动作执行结果时，\ ``success`` 为 ``null``\ ，\ ``environment_result_available`` 为 ``false``\ 。Lento 运行只会生成 ``robodojo_env_server.log``\ ，深度和标定数据只保留在内存中，不写入磁盘。
 
 任务记忆与探索模式
 ------------------
 
-任务记忆和探索模式只适用于标准 VLA 流程。Lento 运行不读取记忆，也不支持 ``--explore``。
+任务记忆和探索模式只适用于标准 VLA 流程。
 
 使用记忆与探索模式见 :doc:`../guides/memory`。
 

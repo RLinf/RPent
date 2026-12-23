@@ -123,6 +123,9 @@ platform's guide for extra system prerequisites or asset downloads.
       * - Standalone Molmo
         - ``./rpent-install.sh install model-molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
+      * - Lento planner
+        - ``./rpent-install.sh install tool-lento --python 3.12 --venv .venv-lento``
+        - 3.12 · :doc:`../guides/lento`
       * - Minimal core
         - ``./rpent-install.sh install infra-minimal --venv .venv-minimal``
         - 3.12 · CLI & discovery check

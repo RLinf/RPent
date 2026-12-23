@@ -43,6 +43,9 @@ These options control the planner, memory, output directory, and Dashboard.
    * - ``--no-am``
      - ``false``
      - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code``. See :doc:`pyrua` for supported robots and simulators.
+   * - ``--code-api``
+     - ``default``
+     - On robots that support :doc:`lento`, set to ``lento`` with ``--planner stateless --policy-mode code``. Simulators that run only in Lento mode default to ``lento``.
    * - ``--code-timeout-s``
      - ``120``
      - Time limit in seconds per Python cell, including robot tool calls.

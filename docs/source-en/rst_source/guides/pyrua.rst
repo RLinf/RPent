@@ -6,6 +6,8 @@ PyRUA Mode
 PyRUA lets the planner call several robot tools in one Python cell and use
 each result to choose the next call. In the default ``tools`` mode, the
 planner receives tool results between model turns.
+To run Python with the stateless planner and no action model, see
+:doc:`lento`.
 
 Run a LIBERO-PRO task below and inspect its result, code, and tool calls.
 To use native controls and keep SAM3 for perception on standard LIBERO,

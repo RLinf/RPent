@@ -1,7 +1,7 @@
 RoboColiseum
 ============
 
-Run dual-arm Genie Sim G2 tabletop manipulation tasks in Isaac Sim 6.2 with Molmo 3D grounding.
+Run dual-arm Genie Sim G2 tabletop manipulation tasks in Isaac Sim 6.2 in :doc:`Lento Mode <../guides/lento>`, with Molmo 3D grounding.
 
 Overview
 --------
@@ -53,7 +53,7 @@ Observation and Action
 Installation and Resources
 --------------------------
 
-Use Linux with Python 3.12. Install ``nono`` (:ref:`pyrua-sandbox`), configure planner credentials (:doc:`../guides/configure_planner`) or start a RUAInfer server (`RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_), and install the RoboColiseum robot component from the RPent checkout.
+Use Linux with Python 3.12. Prepare the sandbox and inference services as described in :ref:`lento-prepare`, then install the RoboColiseum robot component from the RPent checkout.
 
 .. code-block:: bash
 
@@ -70,7 +70,7 @@ Prepare a separate Genie Sim runtime with Isaac Sim 6.2 and the task assets; its
 Run a Task
 ----------
 
-Start a RUAInfer server that serves the API planner, async observer, Molmo grounder and FastPerception segmenter, then run the default task:
+Run the default task against a RUAInfer server that offers the planner, observer, grounder and segmenter roles:
 
 .. code-block:: bash
 
@@ -80,17 +80,13 @@ Start a RUAInfer server that serves the API planner, async observer, Molmo groun
      --robocoliseum-python "$ROBOCOLISEUM_PYTHON" --sim-gpu 0 \
      --robocoliseum-task g2op_if_pick_block_color --robocoliseum-instance 0 --robocoliseum-episode 0 --seed 1
 
-Molmo grounding (``--pointing-mode molmo``) is always on, since ``--pointing-mode`` accepts only ``molmo``, and the semantic map (``--map``) is on by default. The run stops at startup if no grounder is configured, or if the map is on and no segmenter is configured. Exploration mode (``--explore``) is not supported. Adjust the run with these flags:
+RoboColiseum accepts only ``--pointing-mode molmo``. To change the planner backend, observer, semantic map or endpoints, see :ref:`lento-flags`. RoboColiseum also takes these flags:
 
-- **Planner backend**: use ``--stateless-backend codex`` for Codex instead of the API backend.
-- **Observer**: to disable the async observer while keeping ``--ruainfer-url``, replace ``--async-observer`` with ``--no-async-observer``. Omitting ``--async-observer`` alone leaves it enabled whenever RUAInfer serves an observer.
-- **Semantic map**: replace ``--map`` with ``--no-map`` to run without the semantic map.
 - **Arm and step budget**: ``--arm`` sets the arm for single-arm actions that omit ``arm`` (default ``right``), and ``--max-episode-steps`` caps the episode at 6000 control steps by default.
 
-.. dropdown:: Optional: Direct Endpoints or a Running Environment Server
+.. dropdown:: Optional: A Running Environment Server
 
-   - **Direct endpoints**: replace ``--ruainfer-url "$RUAINFER_URL"`` with ``--planner-url``, ``--planner-model``, ``--grounder-url`` and ``--segmenter-url``. With ``--async-observer``, also pass ``--observer-url`` and ``--observer-model``. Omit ``--segmenter-url`` with ``--no-map``.
-   - **Running environment server**: to reuse a RoboColiseum HTTP service that is already running at ``<url>``, replace ``--robocoliseum-python "$ROBOCOLISEUM_PYTHON" --sim-gpu 0`` with ``--env-endpoint <url>``. The GPU is the one chosen when that server was started, and RPent stops at startup unless the server was launched with the same task config, layout instance, instruction index, seed and step budget.
+   To reuse a RoboColiseum HTTP service that is already running at ``<url>``, replace ``--robocoliseum-python "$ROBOCOLISEUM_PYTHON" --sim-gpu 0`` with ``--env-endpoint <url>``. The GPU is the one chosen when that server was started, and RPent stops at startup unless the server was launched with the same task config, layout instance, instruction index, seed and step budget.
 
 View Results
 ------------
@@ -98,5 +94,6 @@ View Results
 The default output directory is ``logs/<timestamp>_robocoliseum_<task>_i<instance>_e<episode>_s<seed>/``, named by start time, task config, layout instance, instruction index and random seed:
 
 - ``result.json``: ``environment_success`` holds the native Genie Sim verdict, with its status fields in ``metrics.native_task_status``. It is ``null`` when the run stops uncleanly or no verdict was recorded.
-- ``stateless/report.json``, ``code_policy/`` and ``run.log``: planner and cell execution records (see :ref:`pyrua-run-records`).
 - ``robocoliseum_env_server.log``: environment server log, written when RPent launches the server itself.
+
+For the planner and cell records, see :ref:`lento-results`.

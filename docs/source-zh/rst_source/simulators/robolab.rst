@@ -1,7 +1,7 @@
 RoboLab
 =======
 
-通过 RPent 的观测和动作工具，调用 RLinf 的 RoboLab 环境运行 Isaac Lab 任务，每次运行连接一个 DROID 关节位置控制环境。任务成功由 RoboLab 原生评估器判定。
+通过 RPent 的观测和动作工具，调用 RLinf 的 RoboLab 环境运行 Isaac Lab 任务，每次运行连接一个 DROID 关节位置控制环境。任务成功由 RoboLab 原生评估器判定。不用动作模型、直接用 Python 控制机械臂的方式见 :ref:`robolab-lento`\ 。
 
 概览
 ----
@@ -146,12 +146,16 @@ RoboLab
 
 查看最后一次 ``view_env_state``：只有 RoboLab 报告成功时，``state.success`` 才为 ``true``。原生任务尚未结束时，该值为 ``null``；达到步数上限不代表成功。
 
+.. _robolab-lento:
+
 用 Lento 运行任务
 -----------------
 
-选择 ``--code-api lento`` 后，``stateless`` 规划器用 Python 控制机械臂，无需 Pi0.5 权重，也不读取任务记忆。可跳过权重下载。
+.. note::
 
-Lento 在沙箱中执行 Python 代码，需先按 :ref:`pyrua-sandbox` 安装 ``nono``。推理服务按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署。
+   沙箱、推理服务和各仿真环境通用的参数见 :doc:`Lento 模式 <../guides/lento>`\ 。本节只介绍 RoboLab 特有的部分。
+
+选择 ``--code-api lento`` 后，``stateless`` 规划器用 Python 控制机械臂，无需 Pi0.5 权重，可跳过权重下载。
 
 Molmo 的依赖与策略环境中的 OpenPI 冲突。请像 RUAInfer 那样，把 Molmo 和 FastPerception 各自部署在独立的环境中。以下示例假设本机 18080 端口的 RUAInfer 已接入 Lento 规划器、观察器、Molmo 定位服务和 FastPerception 分割服务。
 
@@ -165,21 +169,12 @@ Molmo 的依赖与策略环境中的 OpenPI 冲突。请像 RUAInfer 那样，�
      --ruainfer-url http://127.0.0.1:18080 --map --async-observer \
      --output-dir ./logs/robolab-lento
 
-常用的调整选项：
+常用的调整选项（RoboLab 始终使用 Molmo 定位，不接受 ``--pointing-mode`` 参数）：
 
-- **语义地图**：把 ``--map`` 换成 ``--no-map`` 可关闭语义地图，此时不需要 FastPerception。
-- **观察器**：把 ``--async-observer`` 换成 ``--no-async-observer``，继续使用 RUAInfer，但不启用异步观察器。
-- **直连服务（不用 RUAInfer）**：去掉 ``--ruainfer-url`` 和 ``--async-observer``，改用 ``--planner-url``、``--planner-model`` 和 ``--grounder-url``；开启 ``--map`` 时再加 ``--segmenter-url``。
 - **预算**：Lento 模式下 ``--max-episode-steps`` 默认为 ``6000``；``--max-cells`` 限制每局的 Python cell 数（默认 ``120``，上面示例设为 ``60``）。
 - **复用仿真服务**：``--env-endpoint <url>`` 只能指向以 ``--lento-extensions`` 启动的 RoboLab 服务，且任务、种子和步数上限都要一致。
 
-外部肩部相机（``agentview``）和腕部相机（``wrist``）都提供 512 × 288 的 RGB-D 图像。Lento 提供以下原语：
-
-- ``ground`` 测量可见表面上的点。
-- ``move_pose`` 先用 Molmo 按文字描述定位表面，再把抓取点移到该点，可附加世界坐标偏移。同时给出绝对姿态四元数可指定朝向；只给四元数则原地转动。
-- ``move_delta`` 在世界坐标系中相对移动抓取点。
-- ``set_gripper`` 控制夹爪开合，并返回以弧度表示的夹爪实测角度。
-- ``finish`` 结束运行。只有 RoboLab 确认任务成功后，RPent 才接受 ``finish(status="success")``。
+外部肩部相机（``agentview``）和腕部相机（``wrist``）都提供 512 × 288 的 RGB-D 图像。在 RoboLab 上，\ ``robo.set_gripper`` 返回以弧度表示的夹爪实测角度；只有 RoboLab 确认任务成功后，RPent 才接受 ``finish(status="success")``\ 。
 
 查看 ``logs/robolab-lento/result.json`` 时，先检查 ``environment_result_available``。运行中断或动作执行状态不明时，``success`` 为 ``null``。结果可用时，``native_task_success`` 保留原生判定，尚无结论时为 ``null``，只有原生判定为 ``true`` 才算成功。停止原因见 ``stop_info``。
 
