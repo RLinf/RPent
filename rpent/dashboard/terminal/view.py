@@ -333,6 +333,26 @@ def picture(frame, x, y, w, h):
     )
 
 
+def logo_readiness(session):
+    """Count task-local services only while a task owns them."""
+    state = session.state
+    runtime = state["runtime"]
+    phase = state["session_state"]
+    if session.error or phase == "fatal" or any(
+        item["status"] == "failed" for item in runtime.values()
+    ):
+        return 0.0
+    active = phase in ("task_starting", "running", "switch_pending")
+    statuses = [
+        runtime[c["name"]]["status"]
+        for c in session.spec["runtime_components"]
+        if c["name"] in runtime and (active or c.get("scope") != "unique")
+    ]
+    if not statuses:
+        return float(phase != "starting_shared_services")
+    return statuses.count("ready") / len(statuses)
+
+
 class Dashboard(Controls):
     """Render changed areas while keeping static images in place."""
 
@@ -791,19 +811,25 @@ class Dashboard(Controls):
                 for row in self.pulsing_rows:
                     txt(row, 3, 1, "●", tone)
                 self.dot_tone = tone
-        # iTerm plays the GIF independently. Resend only after clearing the header.
-        phase = (time.monotonic() - self.started) % 7.0
-        badge_frame = int(phase * 12) if mode != "iterm" and color and phase < 2 else 0
-        if mode == "kitty" and color:
+        # The first half draws the strokes. Hold the completed mark indefinitely.
+        level = logo_readiness(session)
+        if mode in ("kitty", "iterm") and color:
             frames = kitty_view.frames("running")
-            badge_frame = int((time.monotonic() - self.started) * 50) % len(frames)
+            badge_frame = round(level * (len(frames) // 2))
+            if mode == "kitty" and self.badge_frame is not None:
+                # Ease forward on a readiness change, never loop while waiting.
+                badge_frame = min(badge_frame, self.badge_frame + 4)
+        else:
+            badge_frame = int(level == 1)
         if badge_frame != self.badge_frame:
             if mode == "kitty" and color:
                 out.append(kitty_view.logo.render(frames[badge_frame], 2, 1, 5, 2))
             elif mode == "iterm" and color:
-                out.append(run.image(1, 2, 5, 2, animation("running"), preserve=False))
+                png = cv2.imencode(".png", frames[badge_frame])[1]
+                data = base64.b64encode(png).decode("ascii")
+                out.append(run.image(1, 2, 5, 2, data, preserve=False))
             else:
-                txt(1, 2, 5, "  ∞  ", purple if badge_frame < 10 else blue)
+                txt(1, 2, 5, "  ∞  ", purple if badge_frame else dim)
             self.badge_frame = badge_frame
         # A steady block stays at the insertion point during video updates.
         if self.caret_dirty:

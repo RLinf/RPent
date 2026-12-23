@@ -316,3 +316,35 @@ def test_camera_tabs_prefer_high_resolution(backend):
     frames["side"] = True
     assert session.cameras == ["agentview", "wrist", "side"]
     ui.close()
+
+
+def test_logo_tracks_service_readiness_and_stops(backend, monkeypatch):
+    pytest.importorskip("cv2")
+    from rpent.dashboard.terminal import view
+
+    _, session = backend
+    monkeypatch.setattr(view, "mode", "kitty")
+    monkeypatch.setattr(view, "color", True)
+    session.spec["runtime_components"] = [
+        {"name": "env", "scope": "unique", "label": "ENV"},
+        {"name": "model", "scope": "shared", "label": "Model"},
+    ]
+    session.state["runtime"] = {
+        "env": {"status": "pending"},
+        "model": {"status": "ready"},
+    }
+    assert view.logo_readiness(session) == 1
+    session.state["session_state"] = "task_starting"
+    assert view.logo_readiness(session) == 0.5
+    ui = view.Dashboard(session)
+    ui.draw(120, 40)
+    session.state["runtime"]["env"]["status"] = "ready"
+    session.state["session_state"] = "running"
+    for _ in range(20):
+        ui.draw(120, 40)
+    assert ui.badge_frame == len(view.kitty_view.frames("running")) // 2
+    ui.started -= 1.3
+    assert "\033_G" not in ui.draw(120, 40)
+    session.error = "offline"
+    assert view.logo_readiness(session) == 0
+    ui.close()
