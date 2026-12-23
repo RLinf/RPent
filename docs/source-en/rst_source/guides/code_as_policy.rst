@@ -242,24 +242,40 @@ observation and images, and remaining budget follow. Compression runs locally
 and leaves ``memo``, recorded cells and tool calls intact.
 
 For older cells, RPent skips repeated tool results and shows changed fields with
-their new values. It prioritizes failures, timeouts and discrete changes
-such as grasp or contact. Under ``--context-window``, recent routine events
-take priority over older ones. If required content alone exceeds the budget,
+their new values. RPent prioritizes failures, timeouts and changes in grasp
+or contact state. It fills the remaining space under ``--context-window`` with
+other events, newest first. If required content alone exceeds the budget,
 the planner stops with ``token_window_exceeded``. Use ``reconstructed_history``
 when the model needs every earlier line of code or numeric reading.
 
-To compare both strategies with a 12-cell sliding window, cache the tokenizer
-once in the CPU test environment, then run the synthetic replay offline:
+.. dropdown:: Compare history strategies
 
-.. code-block:: bash
+   To compare both strategies with a 12-cell sliding window, cache the tokenizer
+   once in the CPU test environment, then run the synthetic replay offline:
 
-   python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")'
-   python -m tests.tooling.benchmark_history
+   .. code-block:: bash
 
-The replay measures cumulative text tokens, median prompt construction time,
-the fraction of tokens shared with the previous prompt's prefix, and retention
-of past obstructions and grasp changes. Provider cache hits and task success
-require separate evaluation.
+      python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")'
+      python -m tests.tooling.benchmark_history
+
+   The replay measures cumulative text tokens, median prompt construction time,
+   the share of input tokens in the common prefix of consecutive prompts, and retention
+   of past obstructions and grasp changes. Shared prefixes do not measure provider
+   cache hits.
+
+   To compare native task success on MetaWorld, run the following command in
+   the ``robot-metaworld`` environment with a new output directory:
+
+   .. code-block:: bash
+
+      python -m tests.tooling.benchmark_history_metaworld runs/history-ab
+
+   A scripted policy locates the red marker in the first image and reads its
+   3D position from the prompt before each move. Both strategies run
+   ``reach-v3`` on seeds 0 through 9. The check fails if ``reconstructed_history``
+   never succeeds or if ``adaptive_history`` fails on any seed where
+   ``reconstructed_history`` succeeds. This tests whether the original coordinates
+   survive compression. Model performance requires a separate evaluation.
 
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:

@@ -158,18 +158,28 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
 自适应历史压缩
 --------------
 
-如果多次操作返回的状态相似，可在 ``api`` 或 ``codex`` 下使用 ``--policy-mode code --context-strategy adaptive_history``\ 。任务说明和较早的关键事件组成可缓存的提示词前缀，随后是最近三个代码单元、最新观测和图像以及剩余额度。压缩在本地完成，不改变 ``memo``，也不改写已记录的代码和工具调用。
+如果多次操作返回的状态相似，可在 ``api`` 或 ``codex`` 下使用 ``--policy-mode code --context-strategy adaptive_history``\ 。任务说明和较早的关键事件组成可缓存的提示词前缀，随后是最近三个代码单元、最新观测和图像以及剩余额度。压缩在本地完成，不改变 ``memo``\ ，也不改写已记录的代码和工具调用。
 
 对于更早的代码单元，RPent 会略去重复的调用结果，列出有变化的字段及其新值。失败、超时、抓取或接触状态变化等事件会优先保留。受 ``--context-window`` 限制时，普通事件按从新到旧的顺序选取。如果必须保留的内容已超出预算，规划器会以 ``token_window_exceeded`` 停止。若任务需要查阅全部历史代码或每次测量值，请使用 ``reconstructed_history``\ 。
 
-要比较两种策略和只保留最近 12 个代码单元的滑动窗口，可在 CPU 测试环境中先缓存分词器，再离线回放合成任务：
+.. dropdown:: 比较历史策略
 
-.. code-block:: bash
+   要比较两种策略和只保留最近 12 个代码单元的滑动窗口，可在 CPU 测试环境中先缓存分词器，再离线回放合成任务：
 
-   python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")'
-   python -m tests.tooling.benchmark_history
+   .. code-block:: bash
 
-回放会统计累计输入文本 token 数、构建提示词的耗时中位数、与上一轮共享的前缀占总 token 数的比例，以及历史受阻事件和抓取状态变化的保留率。服务端缓存命中率和任务成功率需要另行评测。
+      python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")'
+      python -m tests.tooling.benchmark_history
+
+   回放会统计累计输入文本 token 数、构建提示词的耗时中位数、相邻两轮提示词的公共前缀占输入 token 的比例，以及历史受阻事件和抓取状态变化的保留率。共享前缀比例不代表服务端缓存命中率。
+
+   要比较两种策略在 MetaWorld 中的任务成功率，请在 ``robot-metaworld`` 环境中运行以下命令，输出目录需为新目录：
+
+   .. code-block:: bash
+
+      python -m tests.tooling.benchmark_history_metaworld runs/history-ab
+
+   脚本从首帧图像中定位红色标记，每次移动前都从提示词中读取最初测得的三维坐标。两种策略都在 ``reach-v3`` 上用种子 0 到 9 各跑一次。以 ``reconstructed_history`` 为基线。若基线全部失败，或 ``adaptive_history`` 在任一基线成功的种子上失败，检查就会报错。脚本只验证压缩后能否读回初始坐标，模型表现需另行评测。
 
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:
