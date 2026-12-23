@@ -96,7 +96,7 @@ def task_config_snapshot(
     ``sync_with_robot`` are kept. Empty server lists are omitted, so a run
     without external MCP servers records no server fields.
     """
-    config = dict(arguments)
+    config = {k: v for k, v in arguments.items() if not str(k).startswith("_")}
     shared_servers = [
         public_spec(spec) for spec in config.get("shared_mcp_servers", ())
     ]

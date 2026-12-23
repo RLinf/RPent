@@ -30,6 +30,7 @@ classifiers = [
 # environments free of planner dependencies.
 dependencies = [
     "numpy",
+    "msgpack",
     "typing-extensions>=4",
     "packaging",
     "tomli>=2; python_version < '3.11'",

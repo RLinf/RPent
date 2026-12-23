@@ -786,3 +786,21 @@ def test_codex_vlm_cli_exports_without_lerobot_or_pydantic_ai(
         "P4",
         "P5",
     ]
+
+
+def test_is_codex_code_episode_returns_false_for_stateless_context_strategy() -> None:
+    from components.tools.flywheel.vlm_codex import is_codex_code_episode
+
+    planners = [{"backend": "codex"}]
+
+    def _task(strategy: str | None) -> dict:
+        args: dict[str, object] = {"policy_mode": "code"}
+        if strategy is not None:
+            args["context_strategy"] = strategy
+        return {"config": {"data": {"arguments": args}}}
+
+    assert is_codex_code_episode(_task("reconstructed_history"), planners) is False
+    assert is_codex_code_episode(_task(" reconstructed_history "), planners) is False
+    assert is_codex_code_episode(_task("default"), planners) is True
+    assert is_codex_code_episode(_task(" default "), planners) is True
+    assert is_codex_code_episode(_task(None), planners) is True
