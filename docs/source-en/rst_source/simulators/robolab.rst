@@ -56,6 +56,12 @@ Observation and Action
      - External and wrist RGB images, eight DROID joint/gripper state values, and the task instruction. The policy receives 224-pixel images; saved planner images use the native camera resolution.
    * - Action
      - ``pi05_act`` executes 1–15 actions from one Pi0.5 prediction. ``execute_action`` sends one native eight-value DROID joint-position action.
+   * - Pose and gripper control
+     - When the environment supports pose control and the DROID model matches the calibration, three more tools are available.
+
+       * ``move_delta`` moves or rotates the tool center point (TCP) relative to its current pose.
+       * ``move_pose`` sets the target TCP position, orientation or both in world coordinates.
+       * ``set_gripper`` opens the gripper for negative values, closes it for positive values and holds the current command for zero. If closing stalls, the tool can raise the TCP target by up to 9 mm and use up to 16 extra steps.
    * - Reward / success
      - RoboLab's native per-environment result sets ``state.success`` in ``view_env_state``. The planner's ``finish`` status is separate.
    * - Task prompt
@@ -150,15 +156,14 @@ worker, pass ``--am-endpoint`` instead of local deployment options.
 
 The example shares GPU 0 between the simulator and the model. To run the model on GPU 0 and the simulator on GPU 1, use ``--cuda-device 0 --env-cuda-device 1``. To connect to a running simulator, use ``--env-endpoint`` with its task and seed.
 
-For an environment-only run without a checkpoint, add
-``--policy-backend none``. It exposes ``execute_action`` and
-``view_env_state``; ``pi05_act`` is unavailable.
+Add ``--policy-backend none`` to run without a Pi0.5 checkpoint. You can still
+inspect the state, send joint actions and use the available pose and gripper tools.
 
 For a Dashboard session, replace ``--task BananaInBowlTask --seed 0`` with
 ``--dashboard``. Claim a task with ``/rpent-task BananaInBowlTask 0``. The
 Dashboard shares Pi0.5 across tasks and creates a fresh environment for each
 task. With ``--policy-backend none``, it starts only the environment and
-exposes native actions without a VLA component or ``pi05_act``.
+omits the VLA component and ``pi05_act``.
 
 View Results
 ------------

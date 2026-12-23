@@ -183,6 +183,7 @@ def test_explicit_memory_repository_sets_prompt_and_runtime_root(monkeypatch, tm
 @pytest.mark.parametrize("chunk", [False, True])
 def test_native_episode_survives_artifact_reset_and_freezes(success, chunk):
     class RLinfEnv:
+        supports_droid_motion = False
         task_descriptions = ["Task"]
         action_bounds = {"low": np.full(8, -10), "high": np.full(8, 10)}
 
@@ -293,6 +294,7 @@ def test_robolab_pi05_encoder_preserves_droid_contract():
 
 
 class _FakeEnv:
+    supports_droid_motion = False
     action_specs = {
         "default": box_action_spec(
             np.full(8, -10), np.full(8, 10), "DROID joint positions"

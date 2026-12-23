@@ -52,6 +52,12 @@ RoboLab
      - 外部与腕部 RGB 图像、八个 DROID 关节/夹爪状态值和任务指令。策略使用 224 像素图像；保存给规划器的图像保持相机原始分辨率。
    * - 动作
      - ``pi05_act`` 执行一次 Pi0.5 预测中的 1–15 个动作。``execute_action`` 执行一个八维 DROID 关节位置动作。
+   * - 位姿与夹爪控制
+     - 环境支持位姿控制且 DROID 模型与标定匹配时，还可使用以下三个工具。
+
+       * ``move_delta`` 相对当前位姿移动或旋转工具中心点（TCP）。
+       * ``move_pose`` 在世界坐标系中指定 TCP 的目标位置或朝向，也可同时指定两者。
+       * ``set_gripper`` 用负值打开夹爪，用正值闭合，传入零则保持当前指令。闭合受阻时，TCP 目标位置最多上调 9 毫米，控制步数最多增加 16 步。
    * - 奖励与成功判定
      - RoboLab 的原生环境结果写入 ``view_env_state`` 的 ``state.success``；规划器的 ``finish`` 状态与其分开。
    * - 任务指令
@@ -133,9 +139,9 @@ RoboLab
 
 示例中仿真和模型共用 GPU 0。若要让模型用 GPU 0、仿真用 GPU 1，使用 ``--cuda-device 0 --env-cuda-device 1``。连接已有仿真服务时，使用 ``--env-endpoint`` 并指定与服务匹配的任务和 seed。
 
-不加载模型权重、仅使用环境动作时，加入 ``--policy-backend none``。此时可使用 ``execute_action`` 和 ``view_env_state``，但没有 ``pi05_act``。
+加上 ``--policy-backend none`` 可跳过 Pi0.5 权重加载，直接查看状态、发送关节动作或调用环境支持的位姿和夹爪工具。
 
-要使用 Dashboard，将 ``--task BananaInBowlTask --seed 0`` 改为 ``--dashboard``，再通过 ``/rpent-task BananaInBowlTask 0`` 创建任务。Dashboard 在多个任务间共用 Pi0.5，并为每个任务创建新环境；传入 ``--policy-backend none`` 时，仅启动环境并提供原生动作，不显示 VLA 组件或 ``pi05_act``。
+要使用 Dashboard，将 ``--task BananaInBowlTask --seed 0`` 改为 ``--dashboard``，再通过 ``/rpent-task BananaInBowlTask 0`` 创建任务。Dashboard 在多个任务间共用 Pi0.5，并为每个任务创建新环境；传入 ``--policy-backend none`` 时，仅启动环境，不显示 VLA 组件或 ``pi05_act``。
 
 查看结果
 --------

@@ -64,7 +64,14 @@ ROBOLAB_DASHBOARD_SPEC: DashboardSpec = {
         {"name": "env", "label": "ENV", "scope": "unique"},
         {"name": "vla", "label": "VLA", "scope": "shared", "role": "action_model"},
     ),
-    "primitives": ("view_env_state", "pi05_act", "execute_action"),
+    "primitives": (
+        "view_env_state",
+        "move_delta",
+        "move_pose",
+        "set_gripper",
+        "pi05_act",
+        "execute_action",
+    ),
 }
 
 
@@ -82,10 +89,17 @@ def get_robot_spec() -> RobotSpec:
         parse_config=_parse_config,
         init_runtime=_init_runtime,
         prepare_memory=_prepare_memory,
+        prepare_prompt_vars=_prepare_prompt_vars,
         validate_args=_validate_args,
         resolve_dashboard=_resolve_dashboard,
         finalize_run=finalize_run,
     )
+
+
+def _prepare_prompt_vars(
+    args: argparse.Namespace, config: RunConfig, runtime_kwargs: dict[str, Any]
+) -> dict[str, bool]:
+    return {"supports_droid_motion": runtime_kwargs["env"].supports_droid_motion}
 
 
 def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
@@ -170,7 +184,7 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         "--policy-backend",
         choices=("pi05", "none"),
         default="pi05",
-        help="Use Pi0.5 or native direct actions only",
+        help="Enable Pi0.5 or use the available joint and pose controls without a model",
     )
     parser.add_argument("--env-endpoint", default=None)
 

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -25,7 +26,7 @@ from pydantic import Field
 from rpent.dashboard.events import DashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.session import EnvState
-from rpent.tools import ToolResult, tool
+from rpent.tools import ToolResult, iter_tools, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.toolkit import Toolkit
 
@@ -54,6 +55,14 @@ class RoboLabToolkit(Toolkit):
         self.add_tool(self.view_env_state)
         self.add_tool(direct_action_tool(env.action_specs, self._execute_action))
         self.add_tool(self.pi05_act)
+        if env.supports_droid_motion:
+            from robots.robolab.primitives import RoboLabPrimitives
+
+            primitives = RoboLabPrimitives(env, self.raise_if_cancelled)
+            self.add_tools(
+                replace(declaration, preserve_result=True)
+                for declaration in iter_tools(primitives)
+            )
         self._capture(command=None, result=None, elapsed_s=None)
         self._publish_step(self.state.latest_record())
 
@@ -65,7 +74,18 @@ class RoboLabToolkit(Toolkit):
         elapsed_s: float | None,
     ) -> None:
         obs = self.env.last_obs
-        status = self.env.get_status()
+        if self.env.supports_droid_motion:
+            motion = self.env.motion_state()
+            status = {
+                **motion["task_status"],
+                "episode_id": motion["episode_id"],
+                "state_id": motion["state_id"],
+                "control_steps": motion["control_steps"],
+                "gripper_target_native": motion["gripper_target_native"],
+                "robot": motion["robot"],
+            }
+        else:
+            status = self.env.get_status()
         with self.state.record_step(
             state={"robot_state": np.asarray(obs["states"]).tolist(), **status},
             terminated=bool(status["terminated"]),
