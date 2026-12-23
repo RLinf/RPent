@@ -38,6 +38,11 @@ from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
     ImagePart,
     TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolResultPart,
+    dump_json_strict,
+    format_tool_result_content,
     infer_image_media_type,
 )
 from rpent.planner.stateless._types import (
@@ -86,13 +91,44 @@ def _flatten_request_to_turn_input(
     for idx, item in enumerate(request.items):
         if multi_item and idx > 0:
             text_buf.append("\n\n")
+        prev_structured = False
         for part in item.parts:
             if isinstance(part, TextPart) and part.text:
+                if prev_structured and text_buf and not text_buf[-1].endswith("\n"):
+                    text_buf.append("\n")
                 text_buf.append(part.text)
+                prev_structured = False
+            elif isinstance(part, ThinkingPart) and part.text:
+                if text_buf and not text_buf[-1].endswith("\n"):
+                    text_buf.append("\n")
+                text_buf.append(f"[Thinking]\n{part.text}")
+                prev_structured = True
+            elif isinstance(part, ToolCallPart):
+                if text_buf and not text_buf[-1].endswith("\n"):
+                    text_buf.append("\n")
+                args_json = (
+                    part.raw_arguments
+                    if part.raw_arguments is not None
+                    else dump_json_strict(dict(part.arguments))
+                )
+                text_buf.append(
+                    f"[Tool Call: {part.name} (id={part.call_id})]\n{args_json}"
+                )
+                prev_structured = True
+            elif isinstance(part, ToolResultPart):
+                if text_buf and not text_buf[-1].endswith("\n"):
+                    text_buf.append("\n")
+                body = format_tool_result_content(part.content)
+                status = " error" if part.is_error else ""
+                text_buf.append(
+                    f"[Tool Result{status}: {part.name} (id={part.call_id})]\n{body}"
+                )
+                prev_structured = True
             elif isinstance(part, ImagePart) and part.data:
                 saw_image = True
                 if no_images:
                     continue
+                prev_structured = False
                 if part.label:
                     text_buf.append(
                         f"\n[{part.label}]\n" if text_buf else f"[{part.label}]"

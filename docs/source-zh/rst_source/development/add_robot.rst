@@ -382,11 +382,11 @@ toolkit 模块通常包含四部分：
 
 ``rpent/tools/move_to/`` 中的控制器校验输入参数并判断末端执行器是否到位。机器人的 ``move_to`` 工具通过 ``ToolResult.data`` 中的 ``reached`` 和 ``move_status`` 字段报告结果。
 
-闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。``rpent/tools/move_to/orientation.py`` 提供用 NumPy 计算四元数和偏航角的函数。
+闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。``rpent/tools/move_to/orientation.py`` 提供用 NumPy 计算四元数、旋转向量和偏航角的函数。
 
 .. dropdown:: 实现和测试 ``move_to``
 
-   1. 在机器人的 ``move_to`` 方法中调用对应的控制器，传入所需的回调函数。
+   1. 在机器人的 ``move_to`` 方法中调用对应的控制器，传入所需的回调函数。机械臂选择、夹爪指令等参数在一次移动中保持不变时，可用 ``functools.partial`` 预先绑定。需要机器人状态的回调应在调用时读取最新观测。
 
       **闭环伺服**
 
@@ -407,7 +407,13 @@ toolkit 模块通常包含四部分：
          * - ``read_yaw_error()``\ （可选）
            - 返回带符号的偏航角误差，单位为弧度。无法确定偏航角时返回 ``None``。
 
-      以下示例将 ``ServoResult`` 中的字段写入 ``ToolResult.data``，假设原语类已定义 ``self.env`` 和 ``self.step_towards``。完整实现见 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
+      控制完整位姿时，用 ``read_pose`` 代替 ``read_position`` 和 ``read_yaw_error``。``read_pose()`` 从同一次观测中读取当前位置和 3×3 旋转矩阵，一并返回。调用 ``servo_move_to`` 时，用 ``xyz`` 指定目标位置，用 ``rotation`` 指定目标旋转矩阵。要保持初始位置或姿态，将对应参数设为 ``None``。
+
+      ``step_towards`` 接收位置误差和旋转向量。两者与 ``read_pose()`` 返回的位姿使用同一坐标系。旋转向量的长度表示角度误差，单位为弧度。姿态容差 ``rot_tol`` 默认为 0.02 弧度。
+
+      要判断末端执行器是否停稳或停滞，可从 ``rpent.tools.move_to`` 导入 ``ServoConvergence``，通过 ``convergence`` 参数传入配置。多次移动可复用同一份配置。
+
+      以下示例仅控制位置。请在原语类中实现所需的回调方法。完整实现见 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
 
       .. code-block:: python
 
@@ -426,11 +432,11 @@ toolkit 模块通常包含四部分：
                  """Move the end effector to a world-frame XYZ target in meters."""
                  outcome = servo_move_to(
                      xyz,
-                     read_position=lambda: self.env.eef_pos,
-                     step_towards=self.step_towards,
+                     read_position=self._read_position,
+                     step_towards=self._step_towards,
                      max_steps=max_steps,
                      pos_tol=tol,
-                     is_done=lambda: self.env.terminated or self.env.truncated,
+                     is_done=self._episode_ended,
                  )
                  return ToolResult(
                      data={
@@ -466,7 +472,7 @@ toolkit 模块通常包含四部分：
 
       位置容差 ``pos_tol`` 默认为 0.02 m，姿态容差 ``rot_tol`` 默认为 0.1 rad，两者都必须是有限正数。只有整条路径执行完毕，且最终位置和姿态误差均在各自的容差范围内，``reached`` 才为 ``True``。参考 ``robots/robotwin/primitives.py`` 和 ``robots/robodojo/primitives.py``。
 
-   2. 在 ``tests/unit_tests/robots/<name>/`` 下添加离线单元测试，覆盖 ``move_to`` 的到达判定、回合结束和取消操作。闭环伺服还需测试步数上限，运动规划还需测试路点数量上限。参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 和 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``。
+   2. 在 ``tests/unit_tests/robots/<name>/`` 下添加离线单元测试，覆盖 ``move_to`` 的到位判定、回合结束和取消操作。闭环伺服还需测试步数上限和已启用的停稳、停滞判定，运动规划还需测试路点数量上限。参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 和 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``。
 
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~
