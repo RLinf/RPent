@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import os
 import signal
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -530,3 +532,108 @@ def test_monty_extract_memo_propagates_timeout_cancel_and_crash() -> None:
                 cancelled=lambda _c=cancelled: _c,
                 deadline_exceeded=lambda _d=deadline: _d,
             )
+
+
+def _track_sleep_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[threading.Event, list[tuple[float, float]]]:
+    from rpent.code_policy import runtime as runtime_mod
+
+    orig_sleep = runtime_mod._sleep_interruptible
+    entered = threading.Event()
+    calls: list[tuple[float, float]] = []
+
+    def _wrapped(seconds: float, **kwargs: Any) -> Any:
+        t0 = time.monotonic()
+        entered.set()
+        out = orig_sleep(seconds, **kwargs)
+        calls.append((seconds, time.monotonic() - t0))
+        return out
+
+    monkeypatch.setattr(runtime_mod, "_sleep_interruptible", _wrapped)
+    return entered, calls
+
+
+def test_monty_supports_time_sleep_within_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, calls = _track_sleep_calls(monkeypatch)
+    res = _make_runner(tmp_path).execute(
+        "import time\n"
+        "from time import sleep\n"
+        "time.sleep(0)\n"
+        "time.sleep(0.04)\n"
+        "sleep(0.04)\n"
+        "memo['slept'] = True",
+        dispatch=_default_dispatch,
+        timeout_s=5.0,
+        max_calls=5,
+    )
+    assert res.outcome is CellOutcome.COMPLETED
+    assert res.memo == {"slept": True}
+    assert [secs for secs, _ in calls] == [0.0, 0.04, 0.04]
+    assert sum(dt for _, dt in calls) >= 0.06
+
+
+@pytest.mark.parametrize("mode", ["hook_only", "polling_only"])
+def test_monty_sleep_cancelled_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    entered, _ = _track_sleep_calls(monkeypatch)
+    cancel_flag = threading.Event()
+    hook_cbs: list[Callable[[], None]] = []
+    kwargs: dict[str, Any] = (
+        {"register_cancel": lambda cb: (hook_cbs.append(cb), lambda: None)[1]}
+        if mode == "hook_only"
+        else {"is_cancelled": cancel_flag.is_set}
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(
+            _make_runner(tmp_path).execute,
+            "import time\nmemo['x'] = 1\ntime.sleep(5.0)",
+            dispatch=_default_dispatch,
+            timeout_s=10.0,
+            max_calls=5,
+            **kwargs,
+        )
+        assert entered.wait(timeout=5.0)
+        time.sleep(0.02)
+        cancel_at = time.monotonic()
+        if mode == "hook_only":
+            for cb in list(hook_cbs):
+                cb()
+        else:
+            cancel_flag.set()
+        res = fut.result(timeout=5.0)
+        wake_elapsed = time.monotonic() - cancel_at
+
+    assert res.outcome is CellOutcome.CANCELLED
+    assert res.memo is None
+    assert wake_elapsed < 1.5
+
+
+def test_monty_sleep_respects_cell_wall_clock_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, calls = _track_sleep_calls(monkeypatch)
+    started = time.monotonic()
+
+    def slow_dispatch(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        remaining = (started + 1.45) - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
+        return {"ok": True}
+
+    res = _make_runner(tmp_path).execute(
+        "import time\nmemo['a'] = 1\nrobo.move(step=1)\ntime.sleep(1.75)",
+        dispatch=slow_dispatch,
+        timeout_s=2.4,
+        max_calls=5,
+    )
+    assert entered.is_set()
+    assert len(calls) == 1
+    assert res.outcome is CellOutcome.TIMED_OUT
+    assert res.timed_out is True
+    assert res.memo is None
+    assert calls[0][1] < 1.4

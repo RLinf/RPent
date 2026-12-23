@@ -288,6 +288,27 @@ def _check_stop(
     return None
 
 
+def _sleep_interruptible(
+    seconds: float,
+    *,
+    deadline: float,
+    timeout_s: float,
+    cancelled: Callable[[], bool],
+    deadline_exceeded: Callable[[], bool],
+    stop_event: threading.Event,
+    has_cancel_hook: bool,
+) -> _OutcomeState | None:
+    wake_at = time.monotonic() + seconds
+    while True:
+        stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
+        if stop is not None:
+            return stop
+        remaining = min(wake_at, deadline) - time.monotonic()
+        if remaining <= 0:
+            return _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
+        stop_event.wait(remaining if has_cancel_hook else min(remaining, 0.05))
+
+
 def _classify_runtime_exception(
     exc: Exception,
     *,
@@ -376,6 +397,8 @@ class CellRunner:
         max_calls: int,
         timeout_s: float,
         cancelled: Callable[[], bool],
+        stop_event: threading.Event,
+        has_cancel_hook: bool,
         stdout: _BoundedOutput,
         stderr: _BoundedOutput,
     ) -> _OutcomeState:
@@ -392,6 +415,33 @@ class CellRunner:
         while isinstance(prog, (pm.FunctionSnapshot, pm.NameLookupSnapshot)):
             if isinstance(prog, pm.NameLookupSnapshot):
                 prog = prog.resume()
+                continue
+            if (
+                getattr(prog, "is_os_function", False)
+                and prog.function_name == "system.sleep"
+            ):
+                try:
+                    secs = float(prog.args[0])
+                except (IndexError, TypeError, ValueError, OverflowError) as exc:
+                    prog = prog.resume({"exception": exc})
+                    continue
+                if not math.isfinite(secs) or secs < 0:
+                    prog = prog.resume(
+                        {"exception": ValueError("sleep length must be non-negative")}
+                    )
+                    continue
+                stop = _sleep_interruptible(
+                    secs,
+                    deadline=deadline,
+                    timeout_s=timeout_s,
+                    cancelled=cancelled,
+                    deadline_exceeded=deadline_exceeded,
+                    stop_event=stop_event,
+                    has_cancel_hook=has_cancel_hook,
+                )
+                if stop is not None:
+                    return stop
+                prog = prog.resume({"return_value": None})
                 continue
             if (
                 getattr(prog, "is_os_function", False)
@@ -540,10 +590,16 @@ class CellRunner:
         stderr_output = _BoundedOutput()
         state = _OutcomeState(outcome=CellOutcome.COMPLETED)
         deadline_exceeded = threading.Event()
+        stop_event = threading.Event()
+        cancel_requested = threading.Event()
+
+        def _is_cancelled() -> bool:
+            return cancelled() or cancel_requested.is_set()
 
         try:
-            # * 8 headroom covers NameLookupSnapshot and sleep suspensions alongside
-            # max_calls so max_calls > 125 hits CALL_LIMIT before max_suspensions.
+            # * 8 headroom covers NameLookupSnapshot and bounded sleep suspensions alongside
+            # max_calls so max_calls > 125 hits CALL_LIMIT before max_suspensions; pure
+            # high-frequency sleep loops remain bounded by max_suspensions snapshots.
             limits = pm.ResourceLimits(
                 max_memory=MAX_MEMORY_BYTES,
                 max_feed_duration_secs=timeout_s,
@@ -559,6 +615,12 @@ class CellRunner:
 
                     def _on_deadline() -> None:
                         deadline_exceeded.set()
+                        stop_event.set()
+                        guard.kill()
+
+                    def _on_cancel() -> None:
+                        cancel_requested.set()
+                        stop_event.set()
                         guard.kill()
 
                     deadline_timer = threading.Timer(
@@ -568,8 +630,9 @@ class CellRunner:
                     unregister: Callable[[], None] | None = None
                     try:
                         if register_cancel is not None:
-                            unregister = register_cancel(guard.kill)
-                        if cancelled():
+                            unregister = register_cancel(_on_cancel)
+                        if _is_cancelled():
+                            stop_event.set()
                             guard.kill()
                             state = _cancelled_state()
                         else:
@@ -590,7 +653,9 @@ class CellRunner:
                                 deadline_exceeded=deadline_exceeded.is_set,
                                 max_calls=max_calls,
                                 timeout_s=timeout_s,
-                                cancelled=cancelled,
+                                cancelled=_is_cancelled,
+                                stop_event=stop_event,
+                                has_cancel_hook=register_cancel is not None,
                                 stdout=stdout_output,
                                 stderr=stderr_output,
                             )
@@ -604,7 +669,7 @@ class CellRunner:
         except Exception as exc:
             state = _classify_runtime_exception(
                 exc,
-                cancelled=cancelled,
+                cancelled=_is_cancelled,
                 deadline_exceeded=deadline_exceeded.is_set,
                 timeout_s=timeout_s,
             )

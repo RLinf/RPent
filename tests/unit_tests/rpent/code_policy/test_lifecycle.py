@@ -843,3 +843,37 @@ def test_code_policy_preserves_robot_finish_description(tmp_path, monkeypatch):
     with _policy_ctx(tmp_path, monkeypatch, subdir="default-finish") as (provider, _):
         rendered = code_policy_api_reference(provider.robot_tools())
         assert "### robo.finish(" in rendered
+
+
+def test_code_policy_cancel_interrupts_time_sleep(tmp_path, monkeypatch):
+    from rpent.code_policy import runtime as runtime_mod
+
+    orig_sleep = runtime_mod._sleep_interruptible
+    entered = threading.Event()
+
+    def _wrapped_sleep(seconds, **kwargs):
+        entered.set()
+        return orig_sleep(seconds, **kwargs)
+
+    monkeypatch.setattr(runtime_mod, "_sleep_interruptible", _wrapped_sleep)
+    with _policy_ctx(
+        tmp_path,
+        monkeypatch,
+        subdir="cancel-sleep",
+        timeout_s=10.0,
+    ) as (provider, _):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            running = pool.submit(
+                _run,
+                provider,
+                "import time\nmemo['k'] = 1\ntime.sleep(5.0)\n",
+            )
+            assert entered.wait(timeout=5.0)
+            time.sleep(0.02)
+            cancel_at = time.monotonic()
+            provider.cancel_active_and_wait()
+            result = running.result(timeout=5.0)
+            wake_elapsed = time.monotonic() - cancel_at
+        assert result["outcome"] == CellOutcome.CANCELLED.value
+        assert provider.memo == {}
+        assert wake_elapsed < 1.5
