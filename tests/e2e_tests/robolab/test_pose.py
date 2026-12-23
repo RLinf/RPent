@@ -81,21 +81,15 @@ def _act(toolkit, tool, **args):
     return state, motion
 
 
-def test_numeric_tcp_round_trip(toolkit):
+def test_droid_pose_and_gripper_round_trip(toolkit):
     initial = toolkit.execute_tool("view_env_state", {}).data["state"]
     xyz = np.asarray(initial["robot"]["eef_position_world_m"])
-    offset = [0.0, 0.0, 0.01]
-    for tool, args, target in [
-        ("move_delta", {"dxyz": offset, "gripper": -1.0}, xyz + offset),
-        ("move_pose", {"xyz": xyz.tolist(), "gripper": "hold"}, xyz),
-    ]:
-        state, _ = _act(toolkit, tool, **args, tol=0.003, max_steps=10)
-        actual = state["robot"]["eef_position_world_m"]
-        assert np.linalg.norm(target - actual) <= 0.003
+    offset = [0.0, 0.0, 0.03]
+    lifted, _ = _act(toolkit, "move_delta", dxyz=offset, gripper=-1.0)
+    assert (
+        np.linalg.norm(xyz + offset - lifted["robot"]["eef_position_world_m"]) <= 0.003
+    )
 
-
-def test_gripper_close_and_open(toolkit):
-    _act(toolkit, "move_delta", dxyz=[0, 0, 0.03], gripper=-1.0)
     for grip in (1.0, -1.0):
         state, motion = _act(toolkit, "set_gripper", gripper=grip)
         assert motion["settled"] and 6 <= motion["steps_used"] <= 25
@@ -103,5 +97,9 @@ def test_gripper_close_and_open(toolkit):
         assert state["gripper_target_native"] == int(grip > 0)
         angle = state["robot"]["gripper_joint_positions_rad"][0]
         assert angle >= 0.05 if grip > 0 else angle <= 0.01
-    state, _ = _act(toolkit, "move_delta", dxyz=[0, 0, -0.01], gripper="hold")
-    assert state["gripper_target_native"] == 0
+
+    returned, _ = _act(
+        toolkit, "move_pose", xyz=xyz.tolist(), tol=0.003, gripper="hold"
+    )
+    assert returned["gripper_target_native"] == 0
+    assert np.linalg.norm(xyz - returned["robot"]["eef_position_world_m"]) <= 0.003

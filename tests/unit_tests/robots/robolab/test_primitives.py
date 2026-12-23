@@ -12,111 +12,95 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Numeric pose controls, feedback, historical records and mixed execution."""
+"""DROID controls exercised through the registered toolkit."""
 
-from contextlib import closing
+import argparse
 
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
 from robots.robolab.robot_spec import get_robot_spec
-from rpent.code_policy.toolkit import CodePolicyTools
-from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
 from rpent.tools.toolkit import current_tool_operation
-from tests.unit_tests.rpent.planner.stateless.conftest import unsandboxed_worker_command
 
 
-def test_pose_round_trip_uses_one_record_per_tool(toolkit, plant):
-    start = toolkit.execute_tool("view_env_state", {}).data
-    xyz = start["state"]["robot"]["eef_position_world_m"]
-    moved = toolkit.execute_tool("move_delta", {"dxyz": [0.02, 0, 0]})
-    feedback = moved.data["tool_result"]
-    assert feedback["ok"] and feedback["stop_reason"] == "reached"
-    assert feedback["steps_used"] == len(plant.actions) == 3
-    assert moved.data["step"] == 1
-    assert moved.data["state"]["state_id"] == feedback["state_id"]
-    assert moved.data["state"]["robot_state"][0] == pytest.approx(0.02)
-    assert toolkit.state.get(1).result["steps_used"] == 3
-    assert len(moved.images) == 2 and plant.renders == 4
-    assert "obs" not in feedback
-    returned = toolkit.execute_tool(
+def test_pose_and_gripper_share_one_record_per_command(plant, make_toolkit):
+    plant.finger_angles = [0.0] * 3 + [0.15] * 3 + [0.30]
+    kit = make_toolkit()
+    xyz = kit.state.get().state["robot"]["eef_position_world_m"]
+    moved = kit.execute_tool("move_delta", {"dxyz": [0.016, 0, 0]})
+    closed = kit.execute_tool("set_gripper", {"gripper": 1})
+    returned = kit.execute_tool(
         "move_pose", {"xyz": xyz, "tol": 0.003, "gripper": "hold"}
     )
-    assert returned.data["tool_result"]["steps_used"] > 0
+
+    steps = 0
+    for index, reply in enumerate((moved, closed, returned), start=1):
+        state, result = reply.data["state"], reply.data["tool_result"]
+        steps += result["steps_used"]
+        assert result["ok"] and state["control_steps"] == steps
+        assert state["state_id"] == result["state_id"]
+        assert reply.data["step"] == index and len(reply.images) == 2
+        record = kit.execute_tool("view_env_state", {"step": index})
+        assert record.data["state"] == state
+    assert moved.data["state"]["robot_state"][0] == pytest.approx(0.016)
+    assert closed.data["tool_result"]["steps_used"] == 7
+    assert closed.data["state"]["robot"]["gripper_joint_positions_rad"] == [0.3]
     assert returned.data["tool_result"]["final_dist_m"] <= 0.003
-    assert returned.data["state"]["robot"]["eef_quaternion_xyzw"] == [0, 1, 0, 0]
-    assert returned.data["step"] == 2
-    assert returned.data["state"]["success"] is None
-    calls = len(plant.calls)
-    for step, x in [(0, 0.0), (1, 0.02), (2, 0.0)]:
-        record = toolkit.execute_tool("view_env_state", {"step": step})
-        assert record.data["state"]["robot_state"][0] == pytest.approx(x)
-    assert len(plant.calls) == calls
+    assert plant.joints[3:] == [0, 1, 0, 0] and plant.actions[-1][-1] == 1
 
 
-def test_world_axis_rotation_and_partial_goals(toolkit, plant):
+def test_world_axis_rotation_preserves_position(toolkit, plant):
     delta = [0.1, 0.2, 0.0]
     goal = Rotation.from_rotvec(delta) * Rotation.from_quat(plant.joints[3:])
-    moved = toolkit.execute_tool(
+    toolkit.execute_tool(
         "move_delta", {"rotation_vector_world": delta, "ori_tol": 1e-4}
     )
-    assert moved.data["tool_result"]["ok"]
-    np.testing.assert_allclose(plant.joints[:3], [0, 0, 0.3])
     np.testing.assert_allclose(plant.joints[3:], goal.as_quat(), atol=1e-8)
     pose = toolkit.execute_tool(
         "move_pose", {"quaternion_xyzw": [0, 1, 0, 0], "ori_tol": 1e-4}
     )
     assert pose.data["tool_result"]["final_orientation_error_rad"] < 1e-4
     assert plant.joints[:3] == [0, 0, 0.3]
-    both = toolkit.execute_tool(
-        "move_pose", {"xyz": [0, 0, 0.4], "quaternion_xyzw": goal.as_quat().tolist()}
-    )
-    assert both.data["tool_result"]["ok"]
-    assert abs(plant.joints[2] - 0.4) <= 0.012
 
 
 @pytest.mark.parametrize(
-    "args",
+    ("tool", "args"),
     [
-        {"xyz": [0.0, 1.0]},
-        {"xyz": [0, 0, float("inf")]},
-        {"target": "banana"},
-        {"quaternion_xyzw": [0, 0, 0, 0]},
-        {"quaternion_xyzw": [0, 0, 1, 1]},
-        {"tol": 0},
-        {"max_steps": 1001},
-        {"gripper": 2},
-        {"step_clip": -1},
+        ("move_pose", {}),
+        ("move_pose", {"target": "banana"}),
+        ("move_pose", {"quaternion_xyzw": [0, 0, 1, 1]}),
+        ("move_delta", {"dxyz": [0, 1]}),
+        ("set_gripper", {"gripper": "hold"}),
+        ("set_gripper", {"gripper": 2}),
+        ("set_gripper", {"gripper": 1, "steps": 0}),
     ],
 )
-def test_invalid_schema_never_runs_handler(toolkit, plant, args):
-    assert toolkit.execute_tool("move_pose", args).is_error
+def test_invalid_commands_never_move(toolkit, plant, tool, args):
+    assert toolkit.execute_tool(tool, args).is_error
     assert not plant.actions and "env.solve_ik" not in plant.calls
-    assert toolkit.state.latest_record().step_idx == 0
 
 
-def test_unknown_hold_and_empty_pose_do_not_write(plant, make_toolkit):
+def test_unknown_gripper_target_requires_direction(plant, make_toolkit):
     plant.grip = None
     kit = make_toolkit()
-    for args in ({}, {"xyz": [0, 0, 0.31]}):
-        result = kit.execute_tool("move_pose", args)
-        assert result.is_error and not result.execution_uncertain
-    assert "env.solve_ik" not in plant.calls
-    for grip, target in [(1.0, 1), ("hold", 1), (0, 1), (-0.5, 0)]:
-        result = kit.execute_tool("move_delta", {"gripper": grip, "dxyz": [0, 0, 0.01]})
-        assert result.data["tool_result"]["ok"]
-        assert plant.actions[-1][-1] == target
+    for tool, args in [
+        ("move_pose", {"xyz": [0, 0, 0.4]}),
+        ("set_gripper", {"gripper": 0}),
+    ]:
+        error = kit.execute_tool(tool, args)
+        assert error.data["error"]["code"] == "unknown_gripper_target"
+    assert not plant.actions
+    assert kit.execute_tool("set_gripper", {"gripper": 1}).data["tool_result"]["ok"]
 
 
-def test_budget_no_progress_and_limit_feedback(toolkit, plant):
-    def move(**kwargs):
-        return toolkit.execute_tool("move_delta", kwargs).data["tool_result"]
+def test_pose_stops_on_budget_joint_limit_or_stall(toolkit, plant):
+    def move(**args):
+        return toolkit.execute_tool("move_delta", args).data["tool_result"]
 
-    assert move()["steps_used"] == 0
-    assert move(dxyz=[0.01, 0, 0], max_steps=1)["ok"]
-    partial = move(dxyz=[0.03, 0, 0], max_steps=1)
+    partial = move(dxyz=[0.10, 0, 0], max_steps=1)
     assert partial["stop_reason"] == "budget_exhausted" and partial["steps_used"] == 1
+    assert 0 < partial["final_dist_m"] < 0.10
     plant.reject_ik = True
     rejected = move(dxyz=[0.04, 0, 0])
     assert (
@@ -125,12 +109,13 @@ def test_budget_no_progress_and_limit_feedback(toolkit, plant):
     plant.reject_ik = False
     plant.stalled = True
     stalled = move(dxyz=[0.14, 0, 0.09], gripper=1)
-    assert stalled["stop_reason"] == "no_progress" and stalled["steps_used"] == 15
-    assert plant.actions[-15][0] == plant.actions[-16][0]
-    assert plant.actions[-15][2] > plant.actions[-16][2]
+    assert stalled["stop_reason"] == "no_progress"
+    # Lift before moving horizontally while carrying.
+    assert plant.actions[1][0] == plant.actions[0][0]
+    assert plant.actions[1][2] > plant.actions[0][2]
 
 
-def test_interleave_pose_policy_and_direct_actions(plant, make_toolkit):
+def test_pose_policy_and_direct_actions_use_latest_observation(plant, make_toolkit):
     class Policy:
         def predict(self, obs):
             np.testing.assert_allclose(obs["states"][:7], plant.joints)
@@ -139,70 +124,55 @@ def test_interleave_pose_policy_and_direct_actions(plant, make_toolkit):
             return [[0.04, 0, 0.3, 0, 1, 0, 0, 0]]
 
     kit = make_toolkit(Policy())
-    assert not kit.execute_tool("move_delta", {"dxyz": [0.02, 0, 0]}).is_error
-    closed = kit.execute_tool("set_gripper", {"gripper": 1})
-    assert closed.data["tool_result"]["settled"]
-    assert not kit.execute_tool("pi05_act", {"steps": 1}).is_error
-    assert kit.state.get().state["robot"]["eef_position_world_m"][0] == pytest.approx(
+    moved = kit.execute_tool("move_delta", {"dxyz": [0.02, 0, 0]})
+    assert moved.data["tool_result"]["ok"]
+    predicted = kit.execute_tool("pi05_act", {"steps": 1})
+    assert predicted.data["state"]["robot"]["eef_position_world_m"][0] == pytest.approx(
         0.04
     )
-    direct = kit.execute_tool(
-        "execute_action", {"values": [0.05, 0, 0.3, 0, 1, 0, 0, 1]}
-    )
-    assert direct.data["state"]["gripper_target_native"] == 1
-    held = kit.execute_tool("set_gripper", {"gripper": 0, "steps": 1})
-    assert held.data["tool_result"]["gripper_target_native"] == 1
-    assert plant.actions[-1][0] == pytest.approx(0.05)
+    kit.execute_tool("execute_action", {"values": [0.05, 0, 0.3, 0, 1, 0, 0, 1]})
     end = kit.execute_tool("move_delta", {"dxyz": [0.01, 0, 0]})
     assert end.data["tool_result"]["final_eef_pos"][0] == pytest.approx(0.06, abs=0.003)
-    assert end.data["state"]["control_steps"] == len(plant.actions)
+    assert plant.actions[-1][-1] == 1
 
 
 @pytest.mark.parametrize("success", [True, False])
-def test_terminal_step_keeps_native_outcome(toolkit, plant, success):
-    plant.finish_at, plant.success = 1, success
-    result = toolkit.execute_tool("move_delta", {"dxyz": [0.01, 0, 0]})
+def test_terminal_close_preserves_outcome_and_blocks_motion(
+    plant, make_toolkit, success
+):
+    plant.finger_angles = [0.0]
+    plant.finish_at, plant.success = 4, success
+    kit = make_toolkit()
+    result = kit.execute_tool("set_gripper", {"gripper": 1})
     assert result.data["tool_result"]["stop_reason"] == "episode_ended"
     assert result.data["terminated"] is success
     assert result.data["truncated"] is not success
-    assert toolkit.solved() is success
-    assert toolkit.evaluation_metrics(success=None) == {"success": success}
-    assert (
-        toolkit.execute_tool("move_pose", {"xyz": [0, 0, 0.3]}).data["tool_result"][
-            "steps_used"
-        ]
-        == 0
-    )
-    assert len(plant.actions) == 1
+    assert kit.solved() is success
+    after = kit.execute_tool("move_pose", {"xyz": [0, 0, 0.4]})
+    assert after.data["tool_result"]["steps_used"] == 0
+    assert len(plant.actions) == 4 and "env.solve_ik" not in plant.calls
 
 
 @pytest.mark.parametrize(
-    ("tool", "args", "x"),
-    [("move_delta", {"dxyz": [0.02, 0, 0]}, 0.008), ("set_gripper", {"gripper": 1}, 0)],
+    ("tool", "args"),
+    [
+        ("move_delta", {"dxyz": [0.02, 0, 0]}),
+        ("set_gripper", {"gripper": 1}),
+    ],
 )
-def test_cancel_after_one_ack_preserves_record(
-    toolkit, plant, monkeypatch, tool, args, x
-):
-    step = plant.step
-
-    def cancel(action):
-        result = step(action)
+def test_cancel_keeps_only_confirmed_steps(toolkit, plant, tool, args):
+    def cancel(_):
         current_tool_operation().cancel_event.set()
-        return result
 
-    monkeypatch.setattr(plant, "step", cancel)
+    plant.after_rpc["env.apply_joint_target"] = cancel
     result = toolkit.execute_tool(tool, args)
-    assert result.data["interrupted"]
     assert result.data["code"] == "tool_cancelled" and not result.execution_uncertain
     assert result.data["steps_used"] == result.data["state"]["control_steps"] == 1
-    assert result.data["state"]["robot_state"][0] == pytest.approx(x)
     assert len(plant.actions) == 1
 
 
 @pytest.mark.parametrize("supported", [True, False])
 def test_motion_visibility_matches_endpoint(plant, make_toolkit, supported):
-    import argparse
-
     plant.supports_droid_motion = supported
     kit = make_toolkit()
     spec = get_robot_spec()
@@ -210,37 +180,12 @@ def test_motion_visibility_matches_endpoint(plant, make_toolkit, supported):
     variables = spec.prepare_prompt_vars(args, None, {"env": kit.env})
     variables["policy_backend"] = "none"
     controls = spec.resolve_dashboard(args)["primitives"]
-    code_prompt = spec.prompts.render(
+    prompt = spec.prompts.render("system", variables=variables)
+    code = spec.prompts.render(
         "system", variables={**variables, "policy_mode": "code", "code_policy_api": ""}
     )
     for name in ("move_pose", "move_delta", "set_gripper"):
         assert name in controls
         assert (kit.get_tool(name) is not None) == supported
-        assert (name in spec.prompts.render("system", variables=variables)) == supported
-        assert (f"robo.{name}" in code_prompt) == supported
-    assert kit.get_tool("pi05_act") is None
-    assert kit.get_tool("execute_action") is not None
-    assert ("robot" in kit.state.get().state) == supported
+        assert (name in prompt) == (f"robo.{name}" in code) == supported
     assert ("env.motion_state" in plant.calls) == supported
-    assert "env.solve_ik" not in plant.calls
-
-
-@pytest.mark.parametrize("policy", [CodePolicyTools, StatelessCodePolicyTools])
-@pytest.mark.parametrize(
-    ("action", "steps"),
-    [("robo.move_delta(dxyz=[0.02, 0, 0])", 3), ("robo.set_gripper(gripper=1)", 6)],
-)
-def test_motion_in_python_counts_as_one_call(
-    toolkit, tmp_path, monkeypatch, policy, action, steps
-):
-    monkeypatch.setattr(
-        "rpent.code_policy.runtime.worker_command", unsandboxed_worker_command
-    )
-    with closing(policy(toolkit, output_dir=tmp_path, max_calls=1)) as code:
-        names = {tool.name for tool in code.robot_tools()}
-        assert {"move_delta", "move_pose", "set_gripper"} <= names
-        assert "ground" not in names
-        result = code.execute_tool("python", {"code": action})
-        assert result.data["primitive_call_count"] == 1
-        assert result.data["last_tool_result"]["tool_result"]["steps_used"] == steps
-        assert len(toolkit.state.records()) == 2

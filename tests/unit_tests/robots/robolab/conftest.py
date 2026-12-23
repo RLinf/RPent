@@ -38,13 +38,13 @@ class Plant:
         self.episode = 0
         self.actions = []
         self.calls = []
+        self.after_rpc = {}
         self.stalled = False
         self.reject_ik = False
         self.finish_at = None
         self.success = None
         self.grip = 0
         self.finger_angles = [0.3]
-        self.renders = 0
 
     def connect(self):
         self.facade = RoboLabEnvFacade(self, self.meta)
@@ -52,7 +52,10 @@ class Plant:
 
     def call(self, method, args=(), kwargs=None, **options):
         self.calls.append(method)
-        return self.facade._dispatch(method, args, kwargs or {})
+        reply = self.facade._dispatch(method, args, kwargs or {})
+        if method in self.after_rpc:
+            self.after_rpc[method](reply)
+        return reply
 
     @property
     def finger_angle(self):
@@ -124,7 +127,6 @@ class Plant:
         return self._obs(), [0.0], [status["terminated"]], [status["truncated"]], {}
 
     def render_camera(self, name):
-        self.renders += 1
         return self._obs()["main_images"][0]
 
 
