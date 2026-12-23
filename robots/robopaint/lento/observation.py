@@ -189,28 +189,34 @@ def prepare_step_capture(
         rgb = np.array(obs.last[cam], np.uint8, order="C", copy=True)
         if rgb.ndim != 3 or rgb.shape[-1] != 3:
             raise ValueError(f"expected RGB for {cam}, got shape {rgb.shape}")
+        depth: np.ndarray | None
         if cam not in last_depth:
-            raise ValueError(f"missing metric depth for {cam}")
-        depth = np.array(last_depth[cam], np.float32, order="C", copy=True)
-        if depth.shape != rgb.shape[:2]:
-            raise ValueError(
-                f"depth for {cam} has shape {depth.shape}, expected {rgb.shape[:2]}"
-            )
+            if validate_depth:
+                raise ValueError(f"missing metric depth for {cam}")
+            depth = None
+        else:
+            depth = np.array(last_depth[cam], np.float32, order="C", copy=True)
+            if depth.shape != rgb.shape[:2]:
+                raise ValueError(
+                    f"depth for {cam} has shape {depth.shape}, expected {rgb.shape[:2]}"
+                )
+            if validate_depth and (not np.isfinite(depth).all() or np.any(depth < 0)):
+                raise ValueError("invalid top-down metric depth map")
         k, wfc = _resolve_cal(
             cam, spec["cameras"][cam], cam_meta.get(cam) or {}, res_ext
         )
-        if validate_depth and (not np.isfinite(depth).all() or np.any(depth < 0)):
-            raise ValueError("invalid top-down metric depth map")
         if k.shape != (3, 3) or not np.isfinite(k).all() or min(k[0, 0], k[1, 1]) <= 0:
             raise ValueError("invalid camera intrinsics matrix")
         if not np.isfinite(wfc).all():
             raise ValueError("invalid camera world_from_camera transform")
-        arrays[cam] = {
+        cam_arrays: dict[str, np.ndarray] = {
             "rgb": rgb,
-            "depth": depth,
             "intrinsics": np.ascontiguousarray(k).copy(),
             "world_from_camera": np.ascontiguousarray(wfc).copy(),
         }
+        if depth is not None:
+            cam_arrays["depth"] = depth
+        arrays[cam] = cam_arrays
         sizes[cam] = [int(rgb.shape[1]), int(rgb.shape[0])]
         resized[cam] = np.asarray(
             Image.fromarray(rgb).resize(sz, Image.Resampling.LANCZOS), np.uint8

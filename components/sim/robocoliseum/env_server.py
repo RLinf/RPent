@@ -76,28 +76,130 @@ def _is_real_number(val: Any) -> bool:
     return not isinstance(val, bool) and isinstance(val, (int, float))
 
 
+_STEPOUT_SKIP_ATTRS = frozenset(
+    {
+        "env",
+        "api_core",
+        "data_courier",
+        "ikfk_solver",
+        "sim",
+        "stage",
+        "world",
+        "robot",
+        "policy",
+        "evaluation",
+        "facade",
+    }
+)
+
+
 def _override_stage_stepout(env: Any, max_steps: int) -> list[dict[str, Any]]:
-    """Override native Genie Sim ``StepOut.max_step`` limits with ``max_steps``."""
+    """Override native Genie Sim ``StepOut`` stage limits with ``max_steps``."""
+    import logging
+    import types
+
     max_steps, overrides, seen = int(max_steps), [], set()
 
-    def _walk(node: Any, path: str) -> None:
-        if node is None or id(node) in seen:
+    def _walk(node: Any, path: str, depth: int) -> None:
+        if node is None or depth > 12:
             return
-        seen.add(id(node))
-        if type(node).__name__ == "StepOut" and _is_real_number(
-            prev := getattr(node, "max_step", None)
+        if isinstance(
+            node,
+            (
+                str,
+                bytes,
+                int,
+                float,
+                bool,
+                np.ndarray,
+                Path,
+                type,
+                types.ModuleType,
+                types.FunctionType,
+                types.MethodType,
+                types.BuiltinFunctionType,
+                logging.Logger,
+            ),
         ):
-            overrides.append({"path": f"{path}.max_step", "previous": prev})
-            node.max_step = max_steps
-        for idx, child in enumerate(getattr(node, "_actions", None) or ()):
-            _walk(child, f"{path}._actions[{idx}]")
+            return
+        obj_id = id(node)
+        if obj_id in seen:
+            return
+        seen.add(obj_id)
 
-    _walk(getattr(env, "execute_action", None), "env.execute_action")
-    task = getattr(env, "task", None)
-    _walk(getattr(task, "action", None), "env.task.action")
-    for idx, item in enumerate(getattr(task, "task_progress", None) or ()):
-        if isinstance(item, dict):
-            _walk(item.get("acion_obj"), f"env.task.task_progress[{idx}]")
+        if isinstance(node, dict):
+            if "StepOut" in node:
+                val = node["StepOut"]
+                if _is_real_number(val):
+                    overrides.append({"path": f"{path}.StepOut", "previous": val})
+                    node["StepOut"] = max_steps
+                elif isinstance(val, dict):
+                    for key in ("max_step", "max_steps", "step_out"):
+                        if key in val and _is_real_number(val[key]):
+                            overrides.append(
+                                {
+                                    "path": f"{path}.StepOut.{key}",
+                                    "previous": val[key],
+                                }
+                            )
+                            val[key] = max_steps
+            if node.get("type") == "StepOut" or node.get("name") == "StepOut":
+                for key in ("max_step", "max_steps", "step_out"):
+                    if key in node and _is_real_number(node[key]):
+                        overrides.append(
+                            {"path": f"{path}.{key}", "previous": node[key]}
+                        )
+                        node[key] = max_steps
+            for key, value in node.items():
+                if isinstance(key, str) and key in _STEPOUT_SKIP_ATTRS:
+                    continue
+                _walk(value, f"{path}[{key!r}]", depth + 1)
+            return
+
+        if isinstance(node, (list, tuple, set)):
+            for idx, item in enumerate(node):
+                _walk(item, f"{path}[{idx}]", depth + 1)
+            return
+
+        cls = type(node)
+        module = getattr(cls, "__module__", "") or ""
+        if module.startswith(("pxr", "omni", "carb", "isaacsim", "isaac", "torch")):
+            return
+        if cls.__name__ == "StepOut":
+            for attr in ("max_step", "max_steps", "step_out", "timeout_steps"):
+                if hasattr(node, attr) and _is_real_number(prev := getattr(node, attr)):
+                    overrides.append({"path": f"{path}.{attr}", "previous": prev})
+                    setattr(node, attr, max_steps)
+        children = getattr(node, "_actions", None)
+        if children is not None:
+            _walk(children, f"{path}._actions", depth + 1)
+        attrs = getattr(node, "__dict__", None)
+        if isinstance(attrs, dict):
+            for key, value in attrs.items():
+                if key.startswith("__") or key in _STEPOUT_SKIP_ATTRS:
+                    continue
+                _walk(value, f"{path}.{key}", depth + 1)
+
+    roots = [
+        ("env.task", getattr(env, "task", None)),
+        ("env.execute_action", getattr(env, "execute_action", None)),
+    ]
+    for owner_name, owner in (
+        ("env", env),
+        ("env.api_core", getattr(env, "api_core", None)),
+    ):
+        owner_dict = getattr(owner, "__dict__", None)
+        if not isinstance(owner_dict, dict):
+            continue
+        for key, value in owner_dict.items():
+            low = key.lower()
+            if any(
+                tok in low
+                for tok in ("eval", "action", "checker", "goal", "problem", "stepout")
+            ):
+                roots.append((f"{owner_name}.{key}", value))
+    for root_name, root_obj in roots:
+        _walk(root_obj, root_name, 0)
     return overrides
 
 
@@ -213,7 +315,11 @@ class RoboColiseumEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             for hook in self.on_reset:
                 hook(env, None)
             env.do_eval_action()
-            overrides.extend(_override_stage_stepout(env, max_steps))
+            seen_paths = {o["path"] for o in overrides}
+            for item in _override_stage_stepout(env, max_steps):
+                if item["path"] not in seen_paths:
+                    seen_paths.add(item["path"])
+                    overrides.append(item)
             if self.meta.get("native_has_stepout") and not overrides:
                 raise RuntimeError(
                     "failed to override native StepOut stage budget to max_episode_steps"
@@ -233,8 +339,13 @@ class RoboColiseumEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 G2_WAIST_YAW_JOINT in waist_joints
                 and getattr(env, "init_waist", None) is not None
             ):
-                self.waist_yaw_index = waist_joints.index(G2_WAIST_YAW_JOINT)
-                self.waist_targets = np.asarray(env.init_waist, float).copy()
+                yaw_idx = waist_joints.index(G2_WAIST_YAW_JOINT)
+                waist_arr = np.asarray(env.init_waist, float).copy()
+                if waist_arr.ndim == 1 and yaw_idx < len(waist_arr):
+                    self.waist_yaw_index = yaw_idx
+                    self.waist_targets = waist_arr
+                else:
+                    self.waist_targets = self.waist_yaw_index = None
             else:
                 self.waist_targets = self.waist_yaw_index = None
             self.native_done = self.horizon_reached = (
