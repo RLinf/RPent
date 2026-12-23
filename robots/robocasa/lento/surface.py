@@ -455,6 +455,8 @@ class LentoRoboCasaToolkit(Toolkit):
             if progress["episode_terminal"]
             else "goals_reached"
             if ok
+            else "motion_stalled"
+            if any(c.get("stalled") for c in children)
             else "control_budget_exhausted",
         )
 
