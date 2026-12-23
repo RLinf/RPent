@@ -12,383 +12,673 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Persistent Python workers with bounded JSON messages and host tool dispatch."""
+"""One-shot sandboxed Python cell runner backed by ``pydantic-monty``."""
 
 from __future__ import annotations
 
-import enum
+import contextlib
+import json
 import math
-import subprocess
+import os
+import signal
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from rpent.code_policy.sandbox import worker_command
-from rpent.code_policy.worker import encode_message, read_message
-from rpent.utils.logging import get_logger
-
-logger = get_logger("code_policy.runtime")
-
 MAX_SOURCE_BYTES = 64 * 1024
-MAX_STARTUP_DIAGNOSTIC_BYTES = 4096
-_REAP_WAIT_TIMEOUT_S = 5.0
+MAX_MEMO_BYTES = 64 * 1024
+MAX_OUTPUT_BYTES = 24 * 1024
+MAX_MEMORY_BYTES = 64 * 1024 * 1024
+MAX_RECURSION_DEPTH = 200
+MAX_SLEEP_S = 10.0
+
+TERMINATE_CELL: Any = object()
+
+_PRELUDE_SOURCE = """
+def _init_robo(names):
+    class _Robo:
+        pass
+    r = _Robo()
+    for n in names:
+        def _make(tool_name):
+            def _call(**kwargs):
+                return __rpent_call(tool_name, kwargs)
+            return _call
+        setattr(r, n, _make(n))
+    return r
+robo = _init_robo(__rpent_tools)
+"""
+
+# Run json.dumps inside Monty because Monty stringifies functions and cyclic
+# containers across the feed_run return boundary; host validate_memo() remains
+# authoritative for dict shape, string keys, and byte limits without relying on
+# builtins like isinstance/dict/str that user code may shadow.
+_MEMO_EXTRACT_SOURCE = """
+import json as __rpent_json
+__rpent_json.dumps(memo, allow_nan=False)
+memo
+"""
 
 
-class _State(enum.Enum):
-    IDLE = "idle"
-    RUNNING = "running"
-    # Interrupted while a cell runs; becomes STOPPED once ``execute`` drains it.
-    STOPPING = "stopping"
-    # Interrupted and drained; ``resume`` starts a fresh namespace.
-    STOPPED = "stopped"
-    CLOSED = "closed"
+class CellCallLimitError(RuntimeError):
+    """Raised by dispatch when a Python cell exhausts its primitive call budget."""
 
 
-class CodeSession:
-    """Own a Python namespace in a separate, cancellable process.
+class CellOutcome(str, Enum):
+    """Mutually exclusive terminal outcome of a single Python cell."""
 
-    Dispatch runs synchronously in ``execute``'s caller. Every interruption kills
-    Python and calls ``on_interrupt`` once outside the session lock; the callback
-    may wait for host operations to drain. ``execute`` returns only after the
-    in-flight dispatch finishes. Killing Python does not stop a physical robot.
-    Dispatch returns None to end the cell and reap the worker after task finish.
-    """
+    COMPLETED = "completed"
+    TERMINATED = "terminated"
+    EXCEPTION = "exception"
+    CALL_LIMIT = "call_limit"
+    TIMED_OUT = "timed_out"
+    CANCELLED = "cancelled"
 
-    def __init__(
-        self,
-        *,
-        tools: list[str],
-        dispatch: Callable[[str, dict[str, Any]], dict[str, Any] | None],
-        workspace: Path,
-        on_interrupt: Callable[[], None] | None = None,
-    ) -> None:
-        self._tools = frozenset(tools)
-        self._dispatch = dispatch
+
+@dataclass(frozen=True)
+class CellException:
+    """Structured exception metadata from a cell failure."""
+
+    type: str
+    message: str
+    traceback: str = ""
+
+    def to_dict(self) -> dict[str, str]:
+        """Serialize to a JSON-friendly dictionary."""
+        return {
+            "type": self.type,
+            "message": self.message,
+            "traceback": self.traceback,
+        }
+
+
+@dataclass(frozen=True)
+class CellResult:
+    """Strongly-typed result produced by ``CellRunner.execute``."""
+
+    cell_id: int
+    outcome: CellOutcome
+    stdout: str
+    stderr: str
+    elapsed_s: float
+    source_file: str
+    memo: dict[str, Any] | None = None
+    exception: CellException | None = None
+
+    @property
+    def interrupted(self) -> bool:
+        """Return whether the cell ended due to timeout or external cancellation."""
+        return self.outcome in (CellOutcome.TIMED_OUT, CellOutcome.CANCELLED)
+
+    @property
+    def timed_out(self) -> bool:
+        """Return whether the cell ended due to a cell timeout."""
+        return self.outcome is CellOutcome.TIMED_OUT
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to a JSON-friendly dictionary for planner and artifact logs."""
+        payload: dict[str, Any] = {
+            "outcome": self.outcome.value,
+            "stdout": self.stdout,
+            "stderr": self.stderr,
+            "exception": self.exception.to_dict()
+            if self.exception is not None
+            else None,
+            "memo": self.memo,
+            "interrupted": self.interrupted,
+            "timed_out": self.timed_out,
+            "cell": self.cell_id,
+            "source_file": self.source_file,
+            "elapsed_s": self.elapsed_s,
+        }
+        return payload
+
+
+class _BoundedOutput:
+    """Thread-safe bounded text buffer for cell ``print`` output."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._parts: list[str] = []
+        self._remaining = MAX_OUTPUT_BYTES
+        self._truncated = False
+
+    def write(self, text: str) -> int:
+        encoded = text.encode("utf-8", errors="replace")
+        with self._lock:
+            if len(encoded) > self._remaining:
+                self._truncated = True
+            if self._remaining:
+                self._parts.append(
+                    encoded[: self._remaining].decode("utf-8", errors="ignore")
+                )
+                self._remaining -= min(self._remaining, len(encoded))
+        return len(text)
+
+    def getvalue(self) -> str:
+        with self._lock:
+            return "".join(self._parts) + (
+                "\n[output truncated]" if self._truncated else ""
+            )
+
+
+def validate_memo(value: Any) -> dict[str, Any]:
+    """Validate and normalize a JSON-serializable memo dictionary."""
+    if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
+        raise TypeError("memo must be a dict with string keys")
+    try:
+        encoded = json.dumps(value, allow_nan=False).encode("utf-8")
+    except RecursionError as exc:
+        raise ValueError("memo exceeds maximum nesting depth") from exc
+    if len(encoded) > MAX_MEMO_BYTES:
+        raise ValueError(f"memo exceeds the {MAX_MEMO_BYTES} byte limit")
+    return json.loads(encoded)
+
+
+class _WorkerKillGuard:
+    """Lexical guard preventing SIGKILL after session exit (PID-reuse safety)."""
+
+    def __init__(self, pid: int | None) -> None:
+        self._lock = threading.Lock()
+        self._active = True
+        self._pid = pid
+
+    def kill(self) -> None:
+        with self._lock:
+            if self._active and self._pid is not None:
+                with contextlib.suppress(OSError):
+                    os.kill(self._pid, signal.SIGKILL)
+
+    def detach(self) -> None:
+        with self._lock:
+            self._active = False
+
+
+def _cancelled_exception() -> CellException:
+    return CellException(type="InterruptedError", message="Python execution cancelled")
+
+
+def _timeout_exception(timeout_s: float) -> CellException:
+    return CellException(
+        type="TimeoutError",
+        message=f"Python cell exceeded {timeout_s:g} seconds",
+    )
+
+
+def _is_native_timeout(exc: Any) -> bool:
+    inner = exc.exception() if hasattr(exc, "exception") else exc
+    tb = exc.traceback() if hasattr(exc, "traceback") else None
+    msg = str(inner)
+    return (
+        isinstance(inner, TimeoutError)
+        and tb is not None
+        and len(tb) == 0
+        and (
+            msg.startswith("feed time limit exceeded")
+            or msg.startswith("turn time limit exceeded")
+        )
+    )
+
+
+def _extract_memo(
+    session: Any,
+    *,
+    cancelled: Callable[[], bool],
+    deadline_exceeded: Callable[[], bool],
+) -> tuple[dict[str, Any] | None, CellException | None]:
+    import pydantic_monty as pm
+
+    try:
+        raw_memo = session.feed_run(_MEMO_EXTRACT_SOURCE)
+        return validate_memo(raw_memo), None
+    except (
+        pm.MontyRuntimeError,
+        pm.MontyConversionError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        if cancelled() or deadline_exceeded() or _is_native_timeout(exc):
+            raise
+        inner = exc.exception() if hasattr(exc, "exception") else exc
+        return (
+            None,
+            CellException(
+                type=type(inner).__name__,
+                message=str(inner)[:8000],
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class _OutcomeState:
+    """Single-layer terminal outcome produced by ``CellRunner._drive_session``."""
+
+    outcome: CellOutcome
+    memo: dict[str, Any] | None = None
+    exception: CellException | None = None
+
+
+def _cancelled_state() -> _OutcomeState:
+    return _OutcomeState(
+        outcome=CellOutcome.CANCELLED, exception=_cancelled_exception()
+    )
+
+
+def _timed_out_state(timeout_s: float) -> _OutcomeState:
+    return _OutcomeState(
+        outcome=CellOutcome.TIMED_OUT, exception=_timeout_exception(timeout_s)
+    )
+
+
+def _check_stop(
+    cancelled: Callable[[], bool],
+    deadline: float,
+    timeout_s: float,
+    deadline_exceeded: Callable[[], bool],
+) -> _OutcomeState | None:
+    if cancelled():
+        return _cancelled_state()
+    if deadline_exceeded() or time.monotonic() >= deadline:
+        return _timed_out_state(timeout_s)
+    return None
+
+
+def _sleep_interruptible(
+    seconds: float,
+    *,
+    deadline: float,
+    timeout_s: float,
+    cancelled: Callable[[], bool],
+    deadline_exceeded: Callable[[], bool],
+    stop_event: threading.Event,
+    has_cancel_hook: bool,
+) -> _OutcomeState | None:
+    wake_at = time.monotonic() + seconds
+    while True:
+        stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
+        if stop is not None:
+            return stop
+        remaining = min(wake_at, deadline) - time.monotonic()
+        if remaining <= 0:
+            return _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
+        stop_event.wait(remaining if has_cancel_hook else min(remaining, 0.05))
+
+
+def _classify_runtime_exception(
+    exc: Exception,
+    *,
+    cancelled: Callable[[], bool],
+    deadline_exceeded: Callable[[], bool],
+    timeout_s: float,
+) -> _OutcomeState:
+    import pydantic_monty as pm
+
+    if cancelled():
+        return _cancelled_state()
+    if isinstance(exc, (pm.MontySyntaxError, pm.MontyRuntimeError)):
+        if _is_native_timeout(exc) or deadline_exceeded():
+            return _timed_out_state(timeout_s)
+        inner = exc.exception() if hasattr(exc, "exception") else exc
+        tb = exc.display("traceback") if hasattr(exc, "display") else str(exc)
+        return _OutcomeState(
+            outcome=CellOutcome.EXCEPTION,
+            exception=CellException(
+                type=type(inner).__name__,
+                message=str(inner)[:8000],
+                traceback=tb[-16000:],
+            ),
+        )
+    if isinstance(exc, pm.MontyCrashedError):
+        if getattr(exc, "timed_out", False) or deadline_exceeded():
+            return _timed_out_state(timeout_s)
+        return _OutcomeState(
+            outcome=CellOutcome.EXCEPTION,
+            exception=CellException(type="RuntimeError", message=str(exc)[:8000]),
+        )
+    if deadline_exceeded():
+        return _timed_out_state(timeout_s)
+    return _OutcomeState(
+        outcome=CellOutcome.EXCEPTION,
+        exception=CellException(type=type(exc).__name__, message=str(exc)[:8000]),
+    )
+
+
+def _make_result(
+    *,
+    cell_id: int,
+    filename: str,
+    started: float,
+    state: _OutcomeState,
+    stdout: str = "",
+    stderr: str = "",
+) -> CellResult:
+    return CellResult(
+        cell_id=cell_id,
+        outcome=state.outcome,
+        stdout=stdout,
+        stderr=stderr,
+        elapsed_s=time.monotonic() - started,
+        source_file=filename,
+        memo=state.memo,
+        exception=state.exception,
+    )
+
+
+class CellRunner:
+    """Run each Python cell in a fresh ``pydantic-monty`` sandboxed session."""
+
+    def __init__(self, *, tools: list[str], workspace: Path) -> None:
+        self._tools = sorted(set(tools))
+        self._tools_set = frozenset(self._tools)
         self._workspace = Path(workspace).resolve()
-        self._on_interrupt = on_interrupt
-        self._condition = threading.Condition()
-        self._state = _State.IDLE
-        self._process: subprocess.Popen[bytes] | None = None
-        self._interruption: str | None = None
-        self._timed_out = False
+        self._workspace.mkdir(parents=True, exist_ok=True)
         self._cell = 0
-        self._namespace_epoch = 0
-        self._draining = False
-        self._drain_thread: int | None = None
-        self._drain_error: BaseException | None = None
+        self._lock = threading.Lock()
 
     @property
     def cell(self) -> int:
-        """Return the current cell number used by source and result artifacts."""
-        with self._condition:
+        """Return the latest cell number used for source and diagnostic artifacts."""
+        with self._lock:
             return self._cell
 
-    @property
-    def namespace_epoch(self) -> int:
-        """Return the monotonic namespace epoch, incremented on worker restarts."""
-        with self._condition:
-            return self._namespace_epoch
-
-    def _start(self, diagnostics_path: Path) -> tuple[subprocess.Popen[bytes], int]:
-        # Called under the state lock so cancel cannot miss a newly started worker.
-        scratch = self._workspace / "scratch"
-        scratch.mkdir(parents=True, exist_ok=True)
-        command, environment = worker_command(scratch)
-        with diagnostics_path.open("ab") as diagnostics:
-            offset = diagnostics.tell()
-            process = subprocess.Popen(
-                command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=diagnostics,
-                cwd=scratch,
-                env=environment,
-            )
-        self._process = process
-        return process, offset
-
-    def _interrupt(
+    def _drive_session(
         self,
-        reason: str,
+        session: Any,
+        code: str,
         *,
-        timeout: bool = False,
-        cell: int | None = None,
-        raise_error: bool = False,
-    ) -> None:
-        with self._condition:
-            if timeout and (self._state is not _State.RUNNING or cell != self._cell):
-                return
-            if self._state is _State.RUNNING:
-                self._state = _State.STOPPING
-            elif self._state is _State.IDLE:
-                self._state = _State.STOPPED
-                if self._process is not None:
-                    self._namespace_epoch += 1
-            else:
-                if not timeout and self._drain_thread != threading.get_ident():
-                    self._condition.wait_for(lambda: not self._draining)
-                    if raise_error and self._drain_error is not None:
-                        raise self._drain_error
-                return
-            self._interruption = reason
-            self._timed_out = timeout
-            if self._process is not None and self._process.poll() is None:
-                self._process.kill()
-            if self._on_interrupt is None:
-                return
-            self._draining = True
-            self._drain_thread = threading.get_ident()
-            self._drain_error = None
-        error: BaseException | None = None
-        try:
-            self._on_interrupt()
-        except BaseException as exc:
-            error = exc
-            if raise_error:
-                raise
-        finally:
-            with self._condition:
-                self._drain_error = error
-                self._draining = False
-                self._drain_thread = None
-                self._condition.notify_all()
+        dispatch: Callable[[str, dict[str, Any]], Any],
+        deadline: float,
+        deadline_exceeded: Callable[[], bool],
+        max_calls: int,
+        timeout_s: float,
+        cancelled: Callable[[], bool],
+        stop_event: threading.Event,
+        has_cancel_hook: bool,
+        stdout: _BoundedOutput,
+        stderr: _BoundedOutput,
+    ) -> _OutcomeState:
+        import pydantic_monty as pm
 
-    def _raise_if_interrupted(self) -> None:
-        with self._condition:
-            if self._state is not _State.RUNNING:
-                raise RuntimeError(self._interruption)
+        calls = 0
+        prog = session.feed_start(
+            code,
+            external_lookup={"__rpent_call": None},
+            print_callback=lambda stream, text: (
+                stderr if stream == "stderr" else stdout
+            ).write(text),
+        )
+        while isinstance(prog, (pm.FunctionSnapshot, pm.NameLookupSnapshot)):
+            if isinstance(prog, pm.NameLookupSnapshot):
+                prog = prog.resume()
+                continue
+            if (
+                getattr(prog, "is_os_function", False)
+                and prog.function_name == "system.sleep"
+            ):
+                try:
+                    secs = float(prog.args[0])
+                except (IndexError, TypeError, ValueError, OverflowError) as exc:
+                    prog = prog.resume({"exception": exc})
+                    continue
+                if not math.isfinite(secs) or secs < 0:
+                    prog = prog.resume(
+                        {"exception": ValueError("sleep length must be non-negative")}
+                    )
+                    continue
+                stop = _sleep_interruptible(
+                    secs,
+                    deadline=deadline,
+                    timeout_s=timeout_s,
+                    cancelled=cancelled,
+                    deadline_exceeded=deadline_exceeded,
+                    stop_event=stop_event,
+                    has_cancel_hook=has_cancel_hook,
+                )
+                if stop is not None:
+                    return stop
+                prog = prog.resume({"return_value": None})
+                continue
+            if (
+                getattr(prog, "is_os_function", False)
+                or prog.function_name != "__rpent_call"
+            ):
+                if prog.function_name == "import":
+                    mod_name = prog.args[0] if prog.args else "unknown"
+                    err: BaseException = ModuleNotFoundError(
+                        f"No module named {mod_name!r}"
+                    )
+                else:
+                    err = PermissionError(
+                        f"{prog.function_name} is disabled in the sandbox"
+                    )
+                prog = prog.resume({"exception": err})
+                continue
+            try:
+                args = prog.args
+                kwargs = prog.kwargs
+            except (TypeError, ValueError, RecursionError) as exc:
+                prog = prog.resume({"exception": exc})
+                continue
+            if (
+                len(args) != 2
+                or kwargs
+                or not isinstance(args[0], str)
+                or not isinstance(args[1], dict)
+            ):
+                prog = prog.resume(
+                    {
+                        "exception": TypeError(
+                            "__rpent_call expects (tool_name, arguments_dict)"
+                        )
+                    }
+                )
+                continue
+            tool_name = args[0]
+            if tool_name not in self._tools_set:
+                prog = prog.resume(
+                    {"exception": AttributeError(f"Unknown robot tool: {tool_name}")}
+                )
+                continue
+            stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
+            if stop is not None:
+                return stop
+            if calls >= max_calls:
+                return _OutcomeState(
+                    outcome=CellOutcome.CALL_LIMIT,
+                    exception=CellException(
+                        type="CellCallLimitError",
+                        message="Primitive call budget exhausted for this cell",
+                    ),
+                )
+            try:
+                wire_args = json.loads(json.dumps(args[1], allow_nan=False))
+            except (TypeError, ValueError, RecursionError) as exc:
+                prog = prog.resume({"exception": exc})
+                continue
+            calls += 1
+            try:
+                raw = dispatch(tool_name, wire_args)
+            except CellCallLimitError as exc:
+                return _OutcomeState(
+                    outcome=CellOutcome.CALL_LIMIT,
+                    exception=CellException(
+                        type="CellCallLimitError",
+                        message=str(exc)[:8000],
+                    ),
+                )
+            except Exception as exc:
+                stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
+                if stop is not None:
+                    return stop
+                prog = prog.resume(
+                    {"exception": RuntimeError(f"{type(exc).__name__}: {exc}")}
+                )
+                continue
+            if raw is TERMINATE_CELL:
+                return _OutcomeState(outcome=CellOutcome.TERMINATED)
+            stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
+            if stop is not None:
+                return stop
+            wire_result = json.loads(json.dumps(raw, default=str))
+            prog = prog.resume({"return_value": wire_result})
 
-    def execute(self, code: str, *, timeout_s: float) -> dict[str, Any]:
-        """Execute a cell, retaining variables until cancellation or closure.
+        if not isinstance(prog, pm.MontyComplete):
+            return _OutcomeState(
+                outcome=CellOutcome.EXCEPTION,
+                exception=CellException(
+                    type="RuntimeError",
+                    message=f"Unexpected sandbox state: {type(prog).__name__}",
+                ),
+            )
+        stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
+        if stop is not None:
+            return stop
+        validated_memo, memo_exc = _extract_memo(
+            session,
+            cancelled=cancelled,
+            deadline_exceeded=deadline_exceeded,
+        )
+        if memo_exc is not None:
+            return _OutcomeState(outcome=CellOutcome.EXCEPTION, exception=memo_exc)
+        return _OutcomeState(outcome=CellOutcome.COMPLETED, memo=validated_memo)
 
-        Args:
-            code: Python source, limited to 64 KiB of UTF-8.
-            timeout_s: Positive wall-clock budget including host tool calls.
-
-        Returns:
-            Captured output, exception details and elapsed time.
-        """
+    def execute(
+        self,
+        code: str,
+        *,
+        dispatch: Callable[[str, dict[str, Any]], Any],
+        memo: Mapping[str, Any] | None = None,
+        timeout_s: float,
+        max_calls: int,
+        register_cancel: Callable[[Callable[[], None]], Callable[[], None]]
+        | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> CellResult:
+        """Execute a single cell in a fresh ``pydantic-monty`` session."""
         if not isinstance(code, str) or len(code.encode("utf-8")) > MAX_SOURCE_BYTES:
             raise ValueError("Python source must be a string no larger than 64 KiB")
         if not math.isfinite(timeout_s) or timeout_s <= 0:
             raise ValueError("timeout_s must be positive and finite")
+        if type(max_calls) is not int or max_calls <= 0:
+            raise ValueError("max_calls must be a positive int")
+
         started = time.monotonic()
-        diagnostics_path = self._workspace / "worker.stderr.log"
-        with self._condition:
-            if self._state is not _State.IDLE:
-                raise RuntimeError(
-                    {
-                        _State.CLOSED: "Code session is closed",
-                        _State.STOPPED: "Code session was interrupted; resume it first",
-                    }.get(self._state, "A Python cell is already running")
-                )
-            process = self._process
-            worker_restarted = False
-            if process is not None and process.poll() is not None:
-                self._reap(process)
-                self._namespace_epoch += 1
-                worker_restarted = True
-                process = None
-            startup_offset = None
-            if process is None:
-                process, startup_offset = self._start(diagnostics_path)
-            self._state = _State.RUNNING
+        deadline = started + timeout_s
+        cancelled = is_cancelled if is_cancelled is not None else (lambda: False)
+        if cancelled():
+            return _make_result(
+                cell_id=0,
+                filename="",
+                started=started,
+                state=_cancelled_state(),
+            )
+
+        import pydantic_monty as pm
+
+        with self._lock:
             self._cell += 1
             cell = self._cell
         filename = f"cell_{cell:06d}.py"
-        timer = threading.Timer(
-            timeout_s,
-            self._interrupt,
-            args=(f"Python cell exceeded {timeout_s:g} seconds",),
-            kwargs={"timeout": True, "cell": cell},
-        )
-        timer.daemon = True
-        timer.start()
-        result: dict[str, Any] = {"stdout": "", "stderr": "", "exception": None}
-        finished = False
+        (self._workspace / filename).write_text(code, encoding="utf-8")
+
+        stdout_output = _BoundedOutput()
+        stderr_output = _BoundedOutput()
+        state = _OutcomeState(outcome=CellOutcome.COMPLETED)
+        deadline_exceeded = threading.Event()
+        stop_event = threading.Event()
+        cancel_requested = threading.Event()
+
+        def _is_cancelled() -> bool:
+            return cancelled() or cancel_requested.is_set()
+
         try:
-            (self._workspace / filename).write_text(code, encoding="utf-8")
-            assert process.stdin is not None and process.stdout is not None
-            if startup_offset is not None:
-                try:
-                    ready = read_message(process.stdout)
-                except EOFError as exc:
-                    message = (
-                        "Python worker sandbox failed to start. See worker.stderr.log."
+            # * 8 headroom covers NameLookupSnapshot and bounded sleep suspensions alongside
+            # max_calls so max_calls > 125 hits CALL_LIMIT before max_suspensions; pure
+            # high-frequency sleep loops remain bounded by max_suspensions snapshots.
+            limits = pm.ResourceLimits(
+                max_memory=MAX_MEMORY_BYTES,
+                max_feed_duration_secs=timeout_s,
+                max_recursion_depth=MAX_RECURSION_DEPTH,
+                max_total_sleep_secs=min(timeout_s, MAX_SLEEP_S),
+                max_suspensions=max(1000, max_calls * 8),
+            )
+            with pm.Monty(min_processes=1, max_processes=1) as pool:
+                with pool.checkout(
+                    script_name=filename, limits=limits, type_check=False
+                ) as session:
+                    guard = _WorkerKillGuard(session.worker_pid)
+
+                    def _on_deadline() -> None:
+                        deadline_exceeded.set()
+                        stop_event.set()
+                        guard.kill()
+
+                    def _on_cancel() -> None:
+                        cancel_requested.set()
+                        stop_event.set()
+                        guard.kill()
+
+                    deadline_timer = threading.Timer(
+                        max(0.0, deadline - time.monotonic()), _on_deadline
                     )
-                    with diagnostics_path.open("rb") as diagnostics:
-                        diagnostics.seek(startup_offset)
-                        detail = diagnostics.read(MAX_STARTUP_DIAGNOSTIC_BYTES)
-                    if detail.strip():
-                        message += (
-                            "\n" + detail.decode("utf-8", errors="replace").strip()
-                        )
-                    raise RuntimeError(message) from exc
-                if ready.get("kind") != "ready":
-                    raise ValueError("Expected Python worker startup confirmation")
-            process.stdin.write(
-                encode_message(
-                    {
-                        "kind": "execute",
-                        "code": code,
-                        "filename": filename,
-                        "tools": sorted(self._tools),
-                    }
-                )
-            )
-            process.stdin.flush()
-            while True:
-                message = read_message(process.stdout)
-                self._raise_if_interrupted()
-                if message.get("kind") == "result":
-                    result.update(message["result"])
-                    break
-                if message.get("kind") != "call":
-                    raise ValueError("Unexpected Python worker message")
-                response = self._call(message)
-                if response is None:
-                    finished = True
-                    result.update(stdout=message["stdout"], stderr=message["stderr"])
-                    break
-                process.stdin.write(response)
-                process.stdin.flush()
-        except Exception as exc:
-            self._interrupt("Python worker failed; namespace was discarded")
-            result["exception"] = {
-                "type": type(exc).__name__,
-                "message": str(exc)[:8000],
-                "traceback": "",
-            }
-        except BaseException:
-            self._interrupt("Python worker failed; namespace was discarded")
-            raise
-        finally:
-            timer.cancel()
-            timer.join()
-            if finished:
-                process.kill()
-                self._reap(process)
-                with self._condition:
-                    self._namespace_epoch += 1
-            with self._condition:
-                interrupted = self._state is _State.STOPPING
-                interruption, timed_out = self._interruption, self._timed_out
-                if not interrupted:
-                    self._state = _State.IDLE
-                    self._condition.notify_all()
-            if interrupted:
-                if timed_out or interruption.startswith("Python execution cancelled"):
-                    result["exception"] = {
-                        "type": "TimeoutError" if timed_out else "InterruptedError",
-                        "message": interruption,
-                        "traceback": "",
-                    }
-                if not finished:
-                    self._reap(process)
-                with self._condition:
-                    self._state = _State.STOPPED
-                    if not finished:
-                        self._namespace_epoch += 1
-                    self._condition.notify_all()
-            result.update(
-                interrupted=interrupted,
-                timed_out=interrupted and timed_out,
-                namespace_reset=worker_restarted or interrupted or finished,
-                cell=cell,
-                source_file=filename,
-                elapsed_s=time.monotonic() - started,
-            )
-        return result
-
-    def _call(self, message: dict[str, Any]) -> bytes | None:
-        name, arguments = message.get("name"), message.get("arguments")
-        if name not in self._tools:
-            raise ValueError(f"Unregistered Python tool: {name}")
-        if not isinstance(arguments, dict):
-            raise ValueError("Python tool arguments must be an object")
-        try:
-            result = self._dispatch(name, arguments)
-            response = (
-                encode_message({"kind": "return", "data": result}, default=str)
-                if result is not None
-                else None
-            )
-        except Exception as exc:
-            response = encode_message(
-                {"kind": "return", "error": f"{type(exc).__name__}: {exc}"}
-            )
-        self._raise_if_interrupted()
-        return response
-
-    def cancel(self) -> None:
-        """Kill Python, invalidating the persistent namespace."""
-        self._interrupt(
-            "Python execution cancelled; namespace was discarded",
-            raise_error=True,
-        )
-
-    def _reap(self, process: subprocess.Popen[bytes]) -> None:
-        try:
-            try:
-                process.wait(timeout=_REAP_WAIT_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                try:
-                    process.wait(timeout=_REAP_WAIT_TIMEOUT_S)
-                except subprocess.TimeoutExpired:
-                    logger.warning(
-                        "Python worker pid=%s did not exit after SIGKILL within %.1fs",
-                        process.pid,
-                        _REAP_WAIT_TIMEOUT_S,
-                    )
-        finally:
-            for stream in (process.stdin, process.stdout):
-                if stream is not None:
+                    deadline_timer.daemon = True
+                    unregister: Callable[[], None] | None = None
                     try:
-                        stream.close()
-                    except OSError:
-                        # A killed worker may leave buffered stdin bytes unwritten.
-                        pass
-            with self._condition:
-                if self._process is process:
-                    self._process = None
+                        if register_cancel is not None:
+                            unregister = register_cancel(_on_cancel)
+                        if _is_cancelled():
+                            stop_event.set()
+                            guard.kill()
+                            state = _cancelled_state()
+                        else:
+                            deadline_timer.start()
+                            session.feed_run(
+                                _PRELUDE_SOURCE,
+                                inputs={
+                                    "__rpent_tools": self._tools,
+                                    "memo": deepcopy(dict(memo or {})),
+                                },
+                                external_lookup={"__rpent_call": None},
+                            )
+                            state = self._drive_session(
+                                session,
+                                code,
+                                dispatch=dispatch,
+                                deadline=deadline,
+                                deadline_exceeded=deadline_exceeded.is_set,
+                                max_calls=max_calls,
+                                timeout_s=timeout_s,
+                                cancelled=_is_cancelled,
+                                stop_event=stop_event,
+                                has_cancel_hook=register_cancel is not None,
+                                stdout=stdout_output,
+                                stderr=stderr_output,
+                            )
+                    finally:
+                        deadline_timer.cancel()
+                        try:
+                            if unregister is not None:
+                                unregister()
+                        finally:
+                            guard.detach()
+        except Exception as exc:
+            state = _classify_runtime_exception(
+                exc,
+                cancelled=_is_cancelled,
+                deadline_exceeded=deadline_exceeded.is_set,
+                timeout_s=timeout_s,
+            )
 
-    def resume(self) -> None:
-        """Start a fresh namespace after a drained interruption."""
-        with self._condition:
-            if self._draining or self._state in (
-                _State.RUNNING,
-                _State.STOPPING,
-                _State.CLOSED,
-            ):
-                raise RuntimeError("Cannot resume a closed or active code session")
-            if self._state is _State.IDLE:
-                return
-            process = self._process
-        if process is not None:
-            self._reap(process)
-        with self._condition:
-            if self._state is _State.STOPPED:
-                self._state = _State.IDLE
-                self._interruption = None
-                self._timed_out = False
-                self._drain_error = None
-
-    def close(self) -> None:
-        """Stop and reap the Python process; this session cannot be reused."""
-        try:
-            self.cancel()
-        finally:
-            with self._condition:
-                self._condition.wait_for(
-                    lambda: (
-                        not self._draining
-                        and self._state not in (_State.RUNNING, _State.STOPPING)
-                    )
-                )
-                self._state = _State.CLOSED
-                process = self._process
-            if process is not None:
-                self._reap(process)
+        return _make_result(
+            cell_id=cell,
+            filename=filename,
+            started=started,
+            state=state,
+            stdout=stdout_output.getvalue(),
+            stderr=stderr_output.getvalue(),
+        )
