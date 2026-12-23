@@ -32,7 +32,10 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
     return {
         "ROLE": ROLE,
-        "OBSERVE": f"Start with view_env_state(step=0). {OBSERVE}",
+        "OBSERVE": (
+            f"Start with observe(). {OBSERVE} "
+            "Use data_state() for state alone and view_env_state(step=...) for history."
+        ),
         "CONTROL": (
             "Use pi05_act for a short policy chunk, or execute_action for one native 8-value DROID joint-position action."
             if has_policy
@@ -45,9 +48,17 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the observations and controls used in RoboLab Python cells."""
     has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
+    current = (
+        "Use the observation supplied each turn."
+        if (variables or {}).get("context_strategy") not in (None, "", "default")
+        else "robo.observe() returns the same current views as robo.view_env_state(step=-1)."
+    )
     return {
         "ROLE": ROLE,
-        "OBSERVE": f"Start with robo.view_env_state(step=0) in its own cell. {OBSERVE} Yield after an action to inspect fresh images.",
+        "OBSERVE": (
+            f"{current} {OBSERVE} Yield after an action to inspect fresh images. "
+            "Use robo.data_state() for state alone and robo.view_env_state(step=...) for history."
+        ),
         "CONTROL": (
             "Use robo.pi05_act for short policy chunks or robo.execute_action for one native 8-value DROID joint-position action."
             if has_policy
@@ -62,5 +73,5 @@ def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     del variables
     return {
         "TASK": "RoboLab task: {{task}}; seed: {{seed}}.",
-        "BEGIN": "Call view_env_state(step=0), read the task language, then choose the first short action.",
+        "BEGIN": "Read the task language before choosing the first short action.",
     }

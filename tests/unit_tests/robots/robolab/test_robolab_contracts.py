@@ -51,9 +51,11 @@ def test_robolab_registers_and_parses_without_simulator(tmp_path):
     assert config.recipe_tag == "BananaInBowlTask_s0"
     assert config.task_desc == {"task": "BananaInBowlTask", "seed": 0}
     assert config.enable_direct_action
-    assert "BananaInBowlTask" in spec.prompts.render(
-        "user", variables=config.prompt_vars
-    )
+    task_prompt = spec.prompts.render("user", variables=config.prompt_vars)
+    assert "BananaInBowlTask" in task_prompt
+    assert "view_env_state(step=0)" not in task_prompt
+    tool_prompt = spec.prompts.render("system", variables=config.prompt_vars)
+    assert "observe()" in tool_prompt and "data_state()" in tool_prompt
     spec.prepare_memory(args, config)
     assert (tmp_path / "memory").is_dir()
 
@@ -139,7 +141,10 @@ def test_external_env_connection_ignores_local_gpu(monkeypatch, tmp_path, no_am)
     args.no_am = no_am
     robot.validate_args(args)
     assert robot.supports_no_am
-    assert "pi05_act" not in robot.resolve_dashboard(args)["primitives"]
+    primitives = robot.resolve_dashboard(args)["primitives"]
+    assert "pi05_act" not in primitives
+    assert "data_state" in primitives and "view_env_state" in primitives
+    assert "observe" not in primitives
 
     class RPC:
         def call(self, method, **kwargs):
@@ -292,14 +297,15 @@ def test_robolab_pi05_encoder_preserves_droid_contract():
     assert encoded["task_descriptions"] == [obs["task_descriptions"]]
 
 
-class _FakeEnv:
+class FakeRoboLabEnv:
     action_specs = {
         "default": box_action_spec(
             np.full(8, -10), np.full(8, 10), "DROID joint positions"
         )
     }
 
-    def __init__(self):
+    def __init__(self, *, step_limit=10):
+        self.step_limit = step_limit
         self.last_obs = {
             "main_images": np.zeros((224, 224, 3), dtype=np.uint8),
             "wrist_images": np.ones((224, 224, 3), dtype=np.uint8),
@@ -314,8 +320,8 @@ class _FakeEnv:
     def get_status(self):
         return {
             "steps": len(self.actions),
-            "step_limit": 10,
-            "success": True if len(self.actions) >= 2 else None,
+            "step_limit": self.step_limit,
+            "success": self.terminated if self.terminated or self.truncated else None,
             "terminated": self.terminated,
             "truncated": self.truncated,
         }
@@ -331,12 +337,13 @@ class _FakeEnv:
     def step(self, action):
         self.actions.append(np.asarray(action))
         self.terminated = len(self.actions) >= 2
+        self.truncated = not self.terminated and len(self.actions) >= self.step_limit
         self.last_info = self.get_status()
         return (
             self.last_obs,
             float(self.terminated),
             self.terminated,
-            False,
+            self.truncated,
             self.last_info,
         )
 
@@ -354,13 +361,15 @@ def test_code_policy_builds_robolab_toolkit_without_memory(tmp_path):
         argparse.Namespace(policy_mode="code", no_am=False),
     )
     toolkit = robolab_spec.get_toolkit(
-        runtime_kwargs={"env": _FakeEnv(), "model": _FakeModel()},
+        runtime_kwargs={"env": FakeRoboLabEnv(), "model": _FakeModel()},
         dashboard_events=NullDashboardEventSink(),
         config=config,
     )
     assert toolkit.memory is None
     assert {item.name for item in toolkit.list_tools()} >= {
         "finish",
+        "observe",
+        "data_state",
         "pi05_act",
         "view_env_state",
     }
@@ -371,6 +380,9 @@ def test_code_policy_builds_robolab_toolkit_without_memory(tmp_path):
     assert "external and wrist camera images" in prompt
     assert "state.success" in prompt
     assert "robo.pi05_act" in prompt
+    assert "robo.observe()" in prompt and "robo.data_state()" in prompt
+    stateless = {**variables, "context_strategy": "reconstructed_history"}
+    assert "robo.observe" not in robolab_spec.code_system_prompt(stateless)["OBSERVE"]
     no_model_prompt = prompts.render(
         "system", variables={**variables, "policy_backend": "none"}
     )
@@ -379,7 +391,7 @@ def test_code_policy_builds_robolab_toolkit_without_memory(tmp_path):
 
 
 def test_policy_tool_executes_until_native_success_and_records_state(tmp_path):
-    env = _FakeEnv()
+    env = FakeRoboLabEnv()
     toolkit = RoboLabToolkit(
         env=env,
         model=_FakeModel(),
@@ -395,4 +407,10 @@ def test_policy_tool_executes_until_native_success_and_records_state(tmp_path):
     assert toolkit.evaluation_metrics(success=True) == {"success": True}
     assert toolkit.solved()
     assert toolkit.state.get(1).terminated
+    status = toolkit.execute_tool("data_state", {})
+    assert status.data["observation_id"] == "robolab:1"
+    assert status.data["terminated"] and not status.data["truncated"]
+    assert status.data["state"]["steps"] == 2
+    assert status.data["state"]["success"] is True
+    assert "_finish" not in status.data
     assert {"main.png", "wrist.png"} <= toolkit.state.get(1).artifacts

@@ -64,7 +64,7 @@ ROBOLAB_DASHBOARD_SPEC: DashboardSpec = {
         {"name": "env", "label": "ENV", "scope": "unique"},
         {"name": "vla", "label": "VLA", "scope": "shared", "role": "action_model"},
     ),
-    "primitives": ("view_env_state", "pi05_act", "execute_action"),
+    "primitives": ("view_env_state", "data_state", "pi05_act", "execute_action"),
 }
 
 
