@@ -53,19 +53,22 @@ RoboColiseum
 安装与资源准备
 --------------
 
-需要 Linux 和 Python 3.12。按 :ref:`pyrua-sandbox` 安装 ``nono``\ ，按 :doc:`../guides/configure_planner` 配置规划器凭据，或按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务。然后在 RPent 仓库根目录安装 RoboColiseum 机器人组件：
+需要 Linux（glibc 2.35 及以上）、NVIDIA GPU 和 Python 3.12。按 :ref:`pyrua-sandbox` 安装 ``nono``\ ，按 :doc:`../guides/configure_planner` 配置规划器凭据，或按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务。然后在 RPent 仓库根目录安装 RoboColiseum 机器人组件：
 
 .. code-block:: bash
 
    ./rpent-install.sh install robot-robocoliseum --venv .venv-robocoliseum
    source .venv-robocoliseum/bin/activate
 
-另外准备一套包含 Isaac Sim 6.2 和任务资产的 Genie Sim 运行环境，它的 Python 必须能导入 ``geniesim_benchmark``\ ，否则仿真服务启动时就会退出。把 ``ROBOCOLISEUM_PYTHON``\ （\ ``--robocoliseum-python`` 的默认值）指向这个解释器，RPent 会用它启动仿真服务。Genie Sim 从 ``GENIESIM_ASSETS_PATH`` 读取资产。
+``rpent-install`` 会把 ``geniesim_benchmark``\ 、Isaac Sim 6.2 及其运行依赖一起装进当前环境。任务资产需要单独下载：把 ``GENIESIM_ASSETS_PATH`` 设为资产存放目录，安装 ``geniesim_cli``\ ，再下载默认任务：
 
 .. code-block:: bash
 
-   export ROBOCOLISEUM_PYTHON=/path/to/geniesim/bin/python
-   export GENIESIM_ASSETS_PATH=/path/to/geniesim/assets
+   export GENIESIM_ASSETS_PATH=/path/to/geniesim-assets
+   uv pip install "geniesim_cli @ git+https://github.com/RLinf/genie_sim.git@rpent#subdirectory=source/geniesim_cli"
+   geniesim assets download g2op_if_pick_block_color --dest "$GENIESIM_ASSETS_PATH"
+
+资产默认从 ModelScope 下载，加 ``--source huggingface`` 可改从 `agibot-world/GenieSimAssets <https://huggingface.co/datasets/agibot-world/GenieSimAssets>`_ 下载。把 ``g2op_if_pick_block_color`` 换成 ``g2op_if`` 可下载全部 10 个 ``g2op_if`` 任务。
 
 运行一个任务
 ------------
@@ -75,9 +78,10 @@ RoboColiseum
 .. code-block:: bash
 
    export RUAINFER_URL=http://127.0.0.1:18080
+   export OMNI_KIT_ACCEPT_EULA=YES  # 首次非交互启动时必须设置；接受 Kit 许可后可省略
    rpent --robot robocoliseum --planner stateless --stateless-backend api --policy-mode code --code-api lento --no-am \
      --ruainfer-url "$RUAINFER_URL" --async-observer --pointing-mode molmo --map \
-     --robocoliseum-python "$ROBOCOLISEUM_PYTHON" --sim-gpu 0 \
+     --robocoliseum-asset-root "$GENIESIM_ASSETS_PATH" --sim-gpu 0 \
      --robocoliseum-task g2op_if_pick_block_color --robocoliseum-instance 0 --robocoliseum-episode 0 --seed 1
 
 ``--pointing-mode`` 只接受 ``molmo``\ ，所以 Molmo 定位始终开启；语义地图（``--map``\ ）默认开启。没有配置定位服务，或开启地图却没有配置分割服务时，运行会在启动阶段报错退出。RoboColiseum 不支持探索模式（``--explore``\ ）。常用的调整如下：
@@ -87,10 +91,11 @@ RoboColiseum
 - **语义地图**：不用语义地图时，把 ``--map`` 换成 ``--no-map``\ 。
 - **手臂与步数上限**：单臂动作没有指定 ``arm`` 时，使用 ``--arm`` 选定的手臂，默认为右臂（``right``\ ）。``--max-episode-steps`` 限制每次运行的控制步数，默认 6000 步。
 
-.. dropdown:: 可选：直连服务或连接已有仿真服务
+.. dropdown:: 可选：直连服务、独立仿真环境或连接已有仿真服务
 
    - **直连服务**：用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``\ 。保留 ``--async-observer`` 时，还要传入 ``--observer-url`` 和 ``--observer-model``\ 。使用 ``--no-map`` 时不要传 ``--segmenter-url``\ 。
-   - **连接已有仿真服务**：RoboColiseum HTTP 服务已在 ``<url>`` 运行时，用 ``--env-endpoint <url>`` 替换 ``--robocoliseum-python "$ROBOCOLISEUM_PYTHON" --sim-gpu 0``\ 。显卡沿用该服务启动时的设置。服务启动时的任务配置、场景布局、指令序号、随机种子和步数上限必须与本次运行一致，否则 RPent 在启动阶段报错。
+   - **独立仿真环境**：如需用其他 Python 3.12 解释器启动仿真服务，传入 ``--robocoliseum-python /path/to/python``\ （或设置 ``ROBOCOLISEUM_PYTHON``\ ）。独立环境必须安装 ``geniesim_benchmark`` 和 Isaac Sim 6.2。
+   - **连接已有仿真服务**：RoboColiseum HTTP 服务已在 ``<url>`` 运行时，传入 ``--env-endpoint <url>``\ ，省略 ``--robocoliseum-asset-root`` 和 ``--sim-gpu``\ 。显卡沿用该服务启动时的设置。服务启动时的任务配置、场景布局、指令序号、随机种子和步数上限必须与本次运行一致，否则 RPent 在启动阶段报错。
 
 查看结果
 --------

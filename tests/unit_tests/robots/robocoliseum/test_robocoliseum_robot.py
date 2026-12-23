@@ -436,6 +436,11 @@ def test_surface_tools_cancel_seal_and_spec(tmp_path: Path) -> None:
     bad.pointing_mode = "pixel"
     with pytest.raises(ValueError, match="molmo"):
         spec.validate_args(bad)
+    bad = argparse.Namespace(
+        **{**vars(args), "env_endpoint": None, "robocoliseum_asset_root": None}
+    )
+    with pytest.raises(ValueError, match="--robocoliseum-asset-root"):
+        spec.validate_args(bad)
     env4, _ = _make_client()
     get_toolkit(
         runtime_kwargs={"env": env4, "molmo_client": _FakeMolmo()},
@@ -683,3 +688,40 @@ def test_init_runtime_connects_semantic_map_segmenter(tmp_path: Path) -> None:
     )
     with pytest.raises(RuntimeError, match="semantic_map"):
         spec.init_runtime(_args(["segment_only"]), tmp_path, sink, {"semantic_map"})
+
+
+def test_parallel_raw_result_is_json_serializable(tmp_path: Path) -> None:
+    with closing(_make_toolkit(tmp_path / "par_json")[0]) as tk:
+        acts = tk._tools["parallel"].args_schema(**_parallel_grippers(1, 1)).actions
+        raw, later = tk.parallel(acts), tk.parallel(acts)
+        json.dumps(raw.data, allow_nan=False)
+        for res in (raw, later):
+            done = tk.get_env_state(
+                command={"action": "parallel"}, result=res.to_dict()
+            )
+            assert done.data["result"]["children"][0]["status"] == "completed"
+
+
+def test_spawn_env_server_command_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from robots.robocoliseum.robot_spec import spawn_env_server
+
+    py = tmp_path / "bin/python"
+    j = tmp_path / "lib/python3.12/site-packages/isaacsim/exts/isaacsim.ros2.core/jazzy"
+    for d in (py.parent, j / "lib", j / "rclpy"):
+        d.mkdir(parents=True)
+    for k in ("SIM_REPO_ROOT", "LD_LIBRARY_PATH", "PYTHONPATH"):
+        monkeypatch.setenv(k, f"/{k}")
+    monkeypatch.delenv("ROBOCOLISEUM_PYTHON", raising=False)
+    monkeypatch.setenv("ROS_DISTRO", "humble")
+    monkeypatch.setattr("robots.robocoliseum.robot_spec.sys.executable", str(py))
+    monkeypatch.setattr("rpent.utils.daemon.ProcessDaemon.start", lambda _: None)
+    p = argparse.ArgumentParser()
+    get_robot_spec().add_cli_args(p, False)
+    args = p.parse_args(["--robocoliseum-asset-root", str(tmp_path)])
+    d, _ = spawn_env_server(args, tmp_path / "s")
+    assert d and d.cmd[0] == str(py) and "SIM_REPO_ROOT" not in d.subprocess_env
+    assert d.subprocess_env["ROS_DISTRO"] == "jazzy"
+    assert d.subprocess_env["LD_LIBRARY_PATH"] == f"{j / 'lib'}:/LD_LIBRARY_PATH"
+    assert d.subprocess_env["PYTHONPATH"].endswith(f":{j / 'rclpy'}:/PYTHONPATH")

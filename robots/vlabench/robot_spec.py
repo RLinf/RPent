@@ -91,12 +91,11 @@ def add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
 
 
 def _validate_policy_and_roles(args: argparse.Namespace) -> None:
-    mode = (getattr(args, "planner", None), getattr(args, "policy_mode", "tools"))
-    # The simulator CI walks the tools with --planner api; such runs are not graded.
-    modes = {("stateless", "code"), ("api", "tools")}
-    if getattr(args, "explore", False) or mode not in modes:
+    if getattr(args, "policy_mode", "tools") != "code":
+        raise ValueError("--code-api lento requires --policy-mode code")
+    if getattr(args, "explore", False) or getattr(args, "planner", None) != "stateless":
         raise ValueError(
-            "VLABench requires --planner stateless --policy-mode code without exploration"
+            "--code-api lento supports evaluation with --planner stateless"
         )
     cfg = inference_config_from_args(args)
     exp_g = bool(cfg.grounder and cfg.grounder.url)

@@ -1,0 +1,11 @@
+# Overrides for the single-environment RoboColiseum simulator stack.
+#
+# geniesim_benchmark pins Isaac Sim 6.2.0.0. Three of Isaac Sim's pins conflict
+# with the RPent planner stack:
+#
+#   packaging<=26.0 (isaacsim-core==6.2.0.0)   vs openai-codex>=0.163.0 needing >=26.2
+#   uvicorn==0.29.0 (isaacsim-kernel==6.2.0.0) vs mcp>=1.23.0 needing >=0.31.1
+#   idna==3.10 (isaacsim-kernel==6.2.0.0)      vs pydantic-ai-slim==2.53.0 needing >=3.18
+packaging>=26.2
+uvicorn>=0.31.1
+idna>=3.18
