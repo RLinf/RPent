@@ -18,6 +18,7 @@ Checklist for step 5 of [SKILL.md](SKILL.md), ordered by finding category. Desig
 
 A mismatch with RPent conventions, bloated workaround, or dead boilerplate is a design defect, not a style nit.
 
+- [ ] **Scope and boundary gate**: before hunting local bugs, challenge PR scope and ownership — verify any new `rpent/<pkg>/` top-level package is justified, named as a neutral capability layer (surviving `v2`/`r2` successors, never a versioned project/model codename like `foo_v1`), registered in `CORE_TOP_LEVEL_PACKAGES` (`tests/tooling/layout.py`) and paired EN/ZH `architecture.rst`, free of downstream `components/tools/*` argument vocabularies or single-model/trainer defaults, and that any new `server`/`client`/`transport`/`cli` layer belongs in RPent rather than duplicating `rpent/utils/rpc/` or living in an external training/orchestration framework.
 - [ ] **Sibling**: matches the newest idiomatic sibling on `main` (`git log "$BASE" -- <dir>`), not legacy boilerplate.
 - [ ] **Patterns**: follows [code/patterns.md § Design](../code/patterns.md#design) (no robot/planner-name branches in shared code, contained robot code under `robots/<robot>/`, single-owner abstractions, fix at owning layer, direct common path, preserved behavior).
 - [ ] **Extension points**: plugs into `RobotSpec`, `Toolkit`, `Planner`, `BaseEnvClient`/`BaseVLAClient`/`BaseWAMClient`, `runtime.py` helpers, and `components/tools/rgbd/`.
@@ -28,7 +29,7 @@ A mismatch with RPent conventions, bloated workaround, or dead boilerplate is a 
 
 ## reuse
 
-- [ ] **Duplication**: reuses existing RPent and RLinf helpers (`rpent/components/`, `rpent/robots/runtime.py`, `rpent/utils/rpc/`, `rpent/utils/daemon.py`, `components/tools/rgbd/`, `tests/e2e_tests/runner.py`, and shared docs guides/partials).
+- [ ] **Duplication**: reuses existing RPent and RLinf helpers (`rpent/components/`, `rpent/robots/runtime.py`, `rpent/utils/rpc/`, `rpent/utils/daemon.py`, `components/tools/rgbd/`, `tests/e2e_tests/runner.py`, and shared docs guides/partials); before accepting a new `server`, `client`, `transport`, or `cli` layer, verify it neither duplicates `rpent/utils/rpc/` nor belongs in an external framework.
 - [ ] **Citation**: cite the existing helper as `main:<path>:<line>` when flagging reuse; name the closest comparison when nothing applies.
 
 ## tests, docs, and docs-style

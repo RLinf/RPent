@@ -250,6 +250,36 @@ def test_lazy_entries_reject_model_self_import_and_allow_lazy_patterns(tmp_path)
     )
 
 
+def test_check_core_top_level_packages_allows_registered_and_rejects_unregistered(
+    tmp_path,
+):
+    _write(tmp_path, "rpent/cli/__init__.py", "")
+    _write(tmp_path, "rpent/code_policy/__init__.py", "")
+    _write(tmp_path, "rpent/utils/__init__.py", "")
+    _write(tmp_path, "rpent/__pycache__/junk.pyc", "")
+    _write(tmp_path, "rpent/.hidden/skip.py", "")
+    _write(tmp_path, "rpent/__init__.py", "")
+
+    assert layout.check_core_top_level_packages(tmp_path) == []
+
+    _write(tmp_path, "rpent/proj_v1/__init__.py", "")
+    findings = layout.check_core_top_level_packages(tmp_path)
+    assert len(findings) == 1
+    assert findings[0].path == tmp_path / "rpent/proj_v1"
+    assert "unregistered core top-level package rpent/proj_v1/" in findings[0].message
+    assert "CORE_TOP_LEVEL_PACKAGES" in findings[0].message
+    assert "architecture.rst" in findings[0].message
+
+
+def test_layout_main_returns_nonzero_on_unregistered_core_package(tmp_path, capsys):
+    _write(tmp_path, "rpent/proj_v1/__init__.py", "")
+
+    assert layout.main(["--root", str(tmp_path)]) == 1
+    captured = capsys.readouterr()
+    assert "unregistered core top-level package rpent/proj_v1/" in captured.out
+    assert "1 layout violation(s)" in captured.err
+
+
 def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
     _write(tmp_path, "rpent/bad.py", "import robots.alpha\n")
 
