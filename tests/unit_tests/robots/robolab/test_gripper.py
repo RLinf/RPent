@@ -110,4 +110,5 @@ def test_close_checks_measured_arm_and_target(
     monkeypatch.setattr(plant, "step", drift_after_step)
     result = _grip(toolkit, 1)
     assert result["stop_reason"] == reason and not result["ok"]
+    assert result["settled"] is False
     assert result["final_dist_m"] == pytest.approx(drift)

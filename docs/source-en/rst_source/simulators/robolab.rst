@@ -55,13 +55,7 @@ Observation and Action
    * - Observation
      - External and wrist RGB images, eight DROID joint/gripper state values, and the task instruction. The policy receives 224-pixel images; saved planner images use the native camera resolution.
    * - Action
-     - ``pi05_act`` executes 1–15 actions from one Pi0.5 prediction. ``execute_action`` sends one native eight-value DROID joint-position action.
-   * - Pose and gripper control
-     - When the environment supports pose control and the DROID model matches the calibration, three more tools are available.
-
-       * ``move_delta`` moves or rotates the tool center point (TCP) relative to its current pose.
-       * ``move_pose`` sets the target TCP position, orientation or both in world coordinates.
-       * ``set_gripper`` opens the gripper for negative values, closes it for positive values and holds the current command for zero. If closing stalls, the tool can raise the TCP target by up to 9 mm and use up to 16 extra steps.
+     - ``pi05_act`` executes 1–15 actions from one Pi0.5 prediction. ``execute_action`` sends one native eight-value DROID joint-position action. When the environment supports pose control, the planner can also use ``move_delta`` for relative translation and rotation, ``move_pose`` for absolute poses in world coordinates, and ``set_gripper`` for gripper control.
    * - Reward / success
      - RoboLab's native per-environment result sets ``state.success`` in ``view_env_state``. The planner's ``finish`` status is separate.
    * - Task prompt

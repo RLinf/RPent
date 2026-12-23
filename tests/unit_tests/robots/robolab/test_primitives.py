@@ -70,6 +70,8 @@ def test_world_axis_rotation_preserves_position(toolkit, plant):
         ("move_pose", {}),
         ("move_pose", {"target": "banana"}),
         ("move_pose", {"quaternion_xyzw": [0, 0, 1, 1]}),
+        ("move_delta", {}),
+        ("move_delta", {"gripper": 1}),
         ("move_delta", {"dxyz": [0, 1]}),
         ("set_gripper", {"gripper": "hold"}),
         ("set_gripper", {"gripper": 2}),
@@ -79,6 +81,9 @@ def test_world_axis_rotation_preserves_position(toolkit, plant):
 def test_invalid_commands_never_move(toolkit, plant, tool, args):
     assert toolkit.execute_tool(tool, args).is_error
     assert not plant.actions and "env.solve_ik" not in plant.calls
+    if tool == "move_delta":
+        assert toolkit.tool_calls_used == 0
+        assert len(toolkit.state.records()) == 1
 
 
 def test_unknown_gripper_target_requires_direction(plant, make_toolkit):

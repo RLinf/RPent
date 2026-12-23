@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import AfterValidator, Field, FiniteFloat
+from pydantic import AfterValidator, Field, FiniteFloat, ValidationInfo
 from scipy.spatial.transform import Rotation
 
 from robots.robolab.env_client import RoboLabEnvClient
@@ -31,6 +31,15 @@ def _unit_quaternion(value: list[float]) -> list[float]:
     if abs(np.linalg.norm(value) - 1.0) > 1e-3:
         raise ValueError("Expected a unit quaternion in xyzw order")
     return value
+
+
+def _require_delta(
+    rotation: list[float] | None, info: ValidationInfo
+) -> list[float] | None:
+    # Pydantic omits dxyz from validated fields if the vector itself is invalid.
+    if rotation is None and "dxyz" in info.data and info.data["dxyz"] is None:
+        raise ValueError("Provide dxyz or rotation_vector_world")
+    return rotation
 
 
 Vector = Annotated[list[FiniteFloat], Field(min_length=3, max_length=3)]
@@ -190,7 +199,9 @@ class RoboLabPrimitives:
     def move_delta(
         self,
         dxyz: Vector | None = None,
-        rotation_vector_world: Vector | None = None,
+        rotation_vector_world: Annotated[
+            Vector | None, Field(validate_default=True), AfterValidator(_require_delta)
+        ] = None,
         gripper: Grip = 0.0,
         max_steps: Steps = 120,
         step_clip: Annotated[
@@ -199,7 +210,7 @@ class RoboLabPrimitives:
         tol: Annotated[Positive, Field(json_schema_extra={"default": 0.003})] = 0.003,
         ori_tol: Positive | None = None,
     ) -> ToolResult:
-        """Move the DROID TCP relative to its measured starting pose.
+        """Move the DROID TCP relative to its measured starting pose. Supply dxyz, rotation_vector_world, or both.
 
         Args:
             dxyz: World XYZ displacement in meters. Omit for rotation in place.
@@ -344,7 +355,6 @@ class RoboLabPrimitives:
             return _motion_error(exc, used)
 
         data = self._motion_data(state, target, goal, used, diagnostic)
-        settled = reason == "reached" if monitor else None
         if reason in ("reached", "steps_completed", "budget_exhausted"):
             if state["gripper_target_native"] != grip:
                 reason = "gripper_target_mismatch"
@@ -359,7 +369,7 @@ class RoboLabPrimitives:
                 "name": "set_gripper",
                 "ok": reason in ("reached", "steps_completed"),
                 "stop_reason": reason,
-                "settled": settled,
+                "settled": reason == "reached" if monitor else None,
                 "step_budget": budget,
                 "retract_count": retracts,
                 "retract_locked": feedback.retract_locked,
