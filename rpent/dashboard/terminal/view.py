@@ -39,6 +39,7 @@ from . import client as api
 from . import kitty_view
 from . import terminal_format as run
 from .controls import Controls
+from .layout import Layout
 from .terminal_format import cw as width
 from .terminal_format import fit
 
@@ -175,7 +176,9 @@ def splash(w, h, phase):
         iw = round(ih * cell_ratio())
         if mode == "kitty":
             frames = kitty_view.frames("opening")
-            frame = frames[min(len(frames) - 1, int(phase * len(frames)))]
+            # Skip the still hold between the last stroke and the fade.
+            index = round(phase * 91)
+            frame = frames[min(len(frames) - 1, index if index < 80 else index + 16)]
             return kitty_view.logo.render(
                 frame, (w - iw) // 2 + 1, (h - ih) // 2 + 1, iw, ih
             )
@@ -284,6 +287,15 @@ def styled_rows(kind, text, w):
             yield fg, "".join(chunks)
 
 
+def video_frame(frame, available):
+    """Align LIBERO policy recordings with the calibrated Agentview camera."""
+    if available.get("agentview_policy") and (
+        available.get("agentview_high") or available.get("agentview")
+    ):
+        return cv2.flip(frame, 1)
+    return frame
+
+
 def picture(frame, x, y, w, h):
     # Letterbox instead of stretching cameras of different aspect ratios.
     fh, fw = frame.shape[:2]
@@ -333,24 +345,42 @@ def picture(frame, x, y, w, h):
     )
 
 
+@lru_cache(maxsize=64)
+def loading_mark(index, brightness):
+    """Sweep the existing five stroke tips over a steady logo, without pulsing."""
+    frames = kitty_view.frames("running")
+    base = cv2.addWeighted(
+        frames[0], 1 - brightness, frames[len(frames) // 2], brightness, 0
+    )
+    # Only the moving specular highlights exceed the completed stroke colors.
+    return cv2.add(base, cv2.subtract(frames[index], frames[len(frames) // 2]))
+
+
 def logo_readiness(session):
     """Count task-local services only while a task owns them."""
     state = session.state
     runtime = state["runtime"]
     phase = state["session_state"]
-    if session.error or phase == "fatal" or any(
-        item["status"] == "failed" for item in runtime.values()
+    if (
+        session.error
+        or state["error"]
+        or phase == "fatal"
+        or any(item["status"] == "failed" for item in runtime.values())
     ):
-        return 0.0
+        return 0.0, False
     active = phase in ("task_starting", "running", "switch_pending")
     statuses = [
         runtime[c["name"]]["status"]
         for c in session.spec["runtime_components"]
         if c["name"] in runtime and (active or c.get("scope") != "unique")
     ]
+    loading = (
+        phase in ("starting_shared_services", "task_starting", "switch_pending")
+        or "starting" in statuses
+    )
     if not statuses:
-        return float(phase != "starting_shared_services")
-    return statuses.count("ready") / len(statuses)
+        return float(not loading), loading
+    return statuses.count("ready") / len(statuses), loading
 
 
 class Dashboard(Controls):
@@ -358,9 +388,86 @@ class Dashboard(Controls):
 
     supports_video = True
 
-    def mouse(self, button, x, y):
+    def __init__(self, session):
+        super().__init__(session)
+        self.layout = Layout()
+        self.cached_frame = None
+        # Never replay historical actions on attachment.
+        self.action_cursor = len(session.timeline)
+        self.loading_since = None
+        self.action_generation = session.state["task_generation"]
+        self.action_job = None
+        self.clip = None
+        self.clip_step = None
+
+    def live(self):
+        super().live()
+        self.action_cursor = len(self.session.timeline)
+        if self.action_job is not None:
+
+            def discard(job):
+                if not job.cancelled() and job.exception() is None:
+                    job.result().close()
+
+            self.action_job.add_done_callback(discard)
+            self.action_job.cancel()
+            self.action_job = None
+        if self.clip is not None:
+            self.clip.close()
+            self.clip = None
+            self.imagekey = None
+        self.clip_step = None
+
+    def follow_actions(self, visible):
+        """Play new Agentview clips in timeline order, without blocking input."""
+        session = self.session
+        if self.action_generation != session.state["task_generation"]:
+            self.live()
+            self.action_generation = session.state["task_generation"]
+            self.action_cursor = 0
+        if (
+            not visible
+            or self.cam != "agentview"
+            or self.movie
+            or session.error
+            or (self.job and self.job_name == "video")
+        ):
+            if not self.movie:
+                self.live()
+            else:
+                self.action_cursor = len(session.timeline)
+            return
+        if self.clip is not None:
+            return
+        if self.action_job is not None:
+            if not self.action_job.done():
+                return
+            job, self.action_job = self.action_job, None
+            try:
+                self.clip = job.result()
+                self.clip.start = time.monotonic()
+                return
+            except (httpx.HTTPError, OSError, ValueError, cv2.error):
+                self.clip_step = None
+        while self.action_cursor < len(session.timeline):
+            item = session.timeline[self.action_cursor]
+            self.action_cursor += 1
+            if item.get("has_action_video"):
+                self.clip_step = item["step"]
+                self.action_job = self.pool.submit(session.movie, self.clip_step)
+                return
+
+    def mouse(self, button, x, y, released=False):
         if self.intro is not None:
             self.key(" ")
+            return
+        try:
+            if self.layout.pointer(button, x, y, released):
+                return
+        except OSError:
+            self.note = "Layout changed, but could not save preferences"
+            return
+        if released:
             return
         if button in (64, 65):
             self.key(E + ("[A" if button == 64 else "[B"))
@@ -394,7 +501,7 @@ class Dashboard(Controls):
         m = self.matches()
         self.choice %= max(1, len(m))
         if k == E:
-            if self.movie:
+            if self.movie or self.clip or self.action_job:
                 self.live()
             elif (
                 not self.buf
@@ -509,6 +616,8 @@ class Dashboard(Controls):
         k = session.rev
         if self.cam not in session.cameras:
             self.cam = next(iter(session.cameras), "")
+        if W < 75 or H < 19 or mode == "off":
+            self.layout.bounds = self.layout.drag = self.layout.click = None
         if W < 37 or H < 12:
             self.last = None
             self.hits = []
@@ -545,13 +654,12 @@ class Dashboard(Controls):
             return x + len(name) + 1
 
         side = W >= 75 and H >= 19 and mode != "off"
-        w = round(W * 0.53) if side else W
+        self.follow_actions(side)
+        lastrow = H - 6
+        aspect = cell_ratio() * (16 / 9 if self.movie else 1)
+        w, h = self.layout.panes(W, lastrow, aspect) if side else (W, 0)
         right = W - w - 3
         x = w + 3
-        lastrow = H - 6
-
-        aspect = cell_ratio() * (16 / 9 if self.movie else 1)
-        h = min(max(4, round(right / aspect)), max(4, lastrow - 10))
         iw = min(right, round(h * aspect))
         ix = x + (right - iw) // 2
         key = (
@@ -566,18 +674,26 @@ class Dashboard(Controls):
             self.note,
             self.choice,
             self.draft,
+            self.clip_step,
+            (w, h),
+            bool(self.layout.drag),
         )
         repaint = self.last != key
         if repaint:
             full = (
                 self.last is None or self.last[:2] != (W, H) or self.last[5] != self.cam
             )
+            moved = not full and self.last[-2] != (w, h)
             self.last = key
             self.hits = []
             if full:
                 self.imagekey = None
                 out.append(E + "[2J")
                 for y in range(1, H + 1):
+                    txt(y, 1, W)
+            elif moved:
+                self.imagekey = None
+                for y in range(3, lastrow + 1):
                     txt(y, 1, W)
             self.hits.extend([(1, 2, 6, "/logo"), (2, 2, 6, "/logo")])
             if full:
@@ -601,7 +717,15 @@ class Dashboard(Controls):
             for y in range(3, lastrow + 1):
                 txt(y, 1, w)
                 if side:
-                    txt(y, w + 1, 1, "│", rule)
+                    txt(
+                        y,
+                        w + 1,
+                        1,
+                        "│",
+                        blue
+                        if self.layout.drag and self.layout.drag[0] == "width"
+                        else rule,
+                    )
             bx = 3
             for name, label in (
                 ("trace", "Agent"),
@@ -672,7 +796,10 @@ class Dashboard(Controls):
                         focus if sel else card,
                     )
             if side:
-                txt(3, x, right, "Video" if self.movie else "Camera", fg)
+                title = "Video" if self.movie else "Camera"
+                if self.clip_step is not None:
+                    title = f"Clip {self.clip_step:02d}"
+                txt(3, x, right, title, fg)
                 bx = x + 9 if right >= 37 else x
                 for cam in session.cameras:
                     label = cam.title()
@@ -682,7 +809,15 @@ class Dashboard(Controls):
                 start = 5 + h
                 for y in range(start, lastrow + 1):
                     txt(y, x, right)
-                txt(start, x, right, "─" * right, rule)
+                txt(
+                    start,
+                    x,
+                    right,
+                    "─" * right,
+                    blue
+                    if self.layout.drag and self.layout.drag[0] == "height"
+                    else rule,
+                )
                 txt(start + 1, x, right, "Action timeline", fg)
                 if session.state["has_video"]:
                     button(start + 1, W - 10, "Episode", "/video", bool(self.movie))
@@ -811,23 +946,31 @@ class Dashboard(Controls):
                 for row in self.pulsing_rows:
                     txt(row, 3, 1, "●", tone)
                 self.dot_tone = tone
-        # The first half draws the strokes. Hold the completed mark indefinitely.
-        level = logo_readiness(session)
+        level, loading = logo_readiness(session)
+        if not loading:
+            self.loading_since = None
+        elif self.loading_since is None:
+            self.loading_since = time.monotonic()
         if mode in ("kitty", "iterm") and color:
             frames = kitty_view.frames("running")
-            badge_frame = round(level * (len(frames) // 2))
-            if mode == "kitty" and self.badge_frame is not None:
-                # Ease forward on a readiness change, never loop while waiting.
-                badge_frame = min(badge_frame, self.badge_frame + 4)
+            if loading:
+                # Drive the sweep by elapsed time even when no SSE events arrive.
+                index = int((time.monotonic() - self.loading_since) * 36) % 56
+                brightness = 0.5 + 0.4 * level
+                badge_frame = (index, brightness)
+            else:
+                badge_frame = round(level * (len(frames) // 2))
         else:
             badge_frame = int(level == 1)
         if badge_frame != self.badge_frame:
-            if mode == "kitty" and color:
-                out.append(kitty_view.logo.render(frames[badge_frame], 2, 1, 5, 2))
-            elif mode == "iterm" and color:
-                png = cv2.imencode(".png", frames[badge_frame])[1]
-                data = base64.b64encode(png).decode("ascii")
-                out.append(run.image(1, 2, 5, 2, data, preserve=False))
+            if mode in ("kitty", "iterm") and color:
+                mark = loading_mark(*badge_frame) if loading else frames[badge_frame]
+                if mode == "kitty":
+                    out.append(kitty_view.logo.render(mark, 2, 1, 5, 2))
+                else:
+                    png = cv2.imencode(".png", mark)[1]
+                    data = base64.b64encode(png).decode("ascii")
+                    out.append(run.image(1, 2, 5, 2, data, preserve=False))
             else:
                 txt(1, 2, 5, "  ∞  ", purple if badge_frame else dim)
             self.badge_frame = badge_frame
@@ -857,8 +1000,20 @@ class Dashboard(Controls):
                 self.note = ""
             elif self.imagekey != self.movie.index:
                 self.imagekey = self.movie.index
+                frame = video_frame(frame, session.state["frame_available"])
                 out.append(picture(frame, ix, 5, iw, h))
-        elif side and self.cam:
+        elif side and self.clip:
+            frame = self.clip.frame()
+            if frame is None:
+                self.clip.close()
+                self.clip = None
+                self.clip_step = None
+                self.imagekey = None
+            elif self.imagekey != (self.clip_step, self.clip.index):
+                self.imagekey = (self.clip_step, self.clip.index)
+                frame = video_frame(frame, session.state["frame_available"])
+                out.append(picture(frame, ix, 5, iw, h))
+        elif side and self.cam and self.action_job is None:
             ik = (
                 session.camera_sources[self.cam],
                 session.state["task_generation"],
@@ -866,7 +1021,12 @@ class Dashboard(Controls):
             )
             if self.imagekey != ik and not session.error:
                 try:
-                    frame = session.frame(self.cam)
+                    if self.cached_frame and self.cached_frame[0] == ik:
+                        frame = self.cached_frame[1]
+                    else:
+                        frame = session.frame(self.cam)
+                        if frame is not None:
+                            self.cached_frame = (ik, frame)
                     if frame is not None:
                         self.imagekey = ik
                         out.append(picture(frame, ix, 5, iw, h))
@@ -882,6 +1042,9 @@ def display(session: api.Client, *, no_intro: bool = False) -> None:
     """Enter the alternate screen, restoring terminal settings even on failure."""
     d = Dashboard(session)
     if color and not no_intro and not os.getenv("RPENT_NO_INTRO"):
+        if mode == "kitty":
+            kitty_view.frames("opening")
+            kitty_view.frames("running")
         d.intro = time.monotonic()
     old = termios.tcgetattr(0)
     decode = codecs.getincrementaldecoder("utf8")("ignore")
@@ -890,7 +1053,7 @@ def display(session: api.Client, *, no_intro: bool = False) -> None:
         sys.stdout.write(E + "[?1049h" + E + "[?25l" + E + "[?7l" + E + "[?2004h")
         mouse = not os.environ.get("RPENT_NO_MOUSE")
         if mouse:
-            sys.stdout.write(E + "[?1000h" + E + "[?1006h")
+            sys.stdout.write(E + "[?1002h" + E + "[?1006h")
         pending = ""
         while not d.done:
             t = time.monotonic()
@@ -907,10 +1070,14 @@ def display(session: api.Client, *, no_intro: bool = False) -> None:
                 max(
                     0.01,
                     (
-                        (0.025 if mode == "kitty" else 0.052)
+                        (1 / 60 if mode == "kitty" else 0.052)
                         if d.intro is not None
                         else (
-                            0.033
+                            (
+                                1 / 60
+                                if d.movie or d.clip or d.loading_since is not None
+                                else 0.033
+                            )
                             if mode == "kitty"
                             else 0.1
                             if mode == "iterm"
@@ -934,10 +1101,12 @@ def display(session: api.Client, *, no_intro: bool = False) -> None:
                         if (
                             mouse
                             and not d.pasting
-                            and key.endswith("M")
-                            and re.fullmatch(r"\x1b\[<\d{1,4};\d{1,5};\d{1,5}M", key)
+                            and re.fullmatch(r"\x1b\[<\d{1,4};\d{1,5};\d{1,5}[Mm]", key)
                         ):
-                            d.mouse(*map(int, key[3:-1].split(";")))
+                            d.mouse(
+                                *map(int, key[3:-1].split(";")),
+                                released=key.endswith("m"),
+                            )
                         continue
                     if key == E + "[200~":
                         d.pasting = True
@@ -951,7 +1120,7 @@ def display(session: api.Client, *, no_intro: bool = False) -> None:
         pass
     finally:
         if not os.environ.get("RPENT_NO_MOUSE"):
-            sys.stdout.write(E + "[?1006l" + E + "[?1000l")
+            sys.stdout.write(E + "[?1006l" + E + "[?1002l")
         if mode == "kitty":
             sys.stdout.write(kitty_view.clear())
         termios.tcsetattr(0, termios.TCSADRAIN, old)

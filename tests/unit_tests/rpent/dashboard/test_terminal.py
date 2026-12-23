@@ -333,11 +333,15 @@ def test_logo_tracks_service_readiness_and_stops(backend, monkeypatch):
         "env": {"status": "pending"},
         "model": {"status": "ready"},
     }
-    assert view.logo_readiness(session) == 1
+    assert view.logo_readiness(session) == (1, False)
     session.state["session_state"] = "task_starting"
-    assert view.logo_readiness(session) == 0.5
+    assert view.logo_readiness(session) == (0.5, True)
     ui = view.Dashboard(session)
     ui.draw(120, 40)
+    first = ui.badge_frame
+    ui.loading_since -= 0.6
+    assert "\033_G" in ui.draw(120, 40)
+    assert ui.badge_frame != first
     session.state["runtime"]["env"]["status"] = "ready"
     session.state["session_state"] = "running"
     for _ in range(20):
@@ -346,5 +350,128 @@ def test_logo_tracks_service_readiness_and_stops(backend, monkeypatch):
     ui.started -= 1.3
     assert "\033_G" not in ui.draw(120, 40)
     session.error = "offline"
-    assert view.logo_readiness(session) == 0
+    assert view.logo_readiness(session) == (0, False)
     ui.close()
+
+
+def test_follow_actions_in_order_and_return_to_camera(backend, monkeypatch):
+    cv2 = pytest.importorskip("cv2")
+    from unittest.mock import Mock
+
+    import numpy as np
+
+    from rpent.dashboard.terminal import view
+
+    _, session = backend
+    monkeypatch.setattr(view, "mode", "kitty")
+    monkeypatch.setattr(session, "tick", lambda: None)
+    session.state["frame_available"] = {"agentview_high": True, "wrist_high": True}
+    session.timeline = [{"step": 1, "action": "old", "has_action_video": True}]
+    image = np.zeros((32, 32, 3), dtype=np.uint8)
+    session.frame = Mock(return_value=image)
+    clips = [Mock(index=0), Mock(index=0)]
+    for clip in clips:
+        clip.frame.side_effect = [image, None]
+    session.movie = Mock(side_effect=[*clips, cv2.error("bad clip")])
+    ui = view.Dashboard(session)
+    ui.draw(120, 40)
+    session.movie.assert_not_called()
+    session.timeline.extend(
+        {"step": step, "action": "move", "has_action_video": True} for step in (2, 3)
+    )
+    session.state["frame_idx"] = 3
+    for step, clip in enumerate(clips, 2):
+        assert f"Clip {step:02d}" in ui.draw(120, 40)
+        ui.action_job.result(timeout=2)
+        ui.draw(120, 40)
+        session.movie.assert_called_with(step)
+        ui.draw(120, 40)
+        clip.close.assert_called_once()
+    ui.draw(120, 40)
+    assert session.frame.call_count == 2
+    ui.submit("/camera wrist")
+    session.timeline.append({"step": 4, "action": "move", "has_action_video": True})
+    ui.draw(120, 40)
+    assert session.movie.call_count == 2
+    session.frame.assert_called_with("wrist")
+    ui.submit("/camera agentview")
+    session.timeline.append({"step": 5, "action": "move", "has_action_video": True})
+    ui.draw(120, 40)
+    ui.action_job.exception(timeout=2)
+    ui.draw(120, 40)
+    assert ui.clip_step is None
+    session.frame.assert_called_with("agentview")
+    ui.close()
+
+
+def test_policy_clips_match_calibrated_agentview():
+    pytest.importorskip("cv2")
+    import numpy as np
+
+    from rpent.dashboard.terminal.view import video_frame
+
+    frame = np.array([[1, 2], [3, 4]], dtype=np.uint8)
+    assert video_frame(frame, {"agentview": True}) is frame
+    available = {"agentview_policy": True, "agentview_high": True}
+    assert video_frame(frame, available).tolist() == [[2, 1], [4, 3]]
+
+
+def test_drag_dividers_restore_and_reset(backend, monkeypatch, tmp_path):
+    pytest.importorskip("cv2")
+    from unittest.mock import Mock
+
+    import numpy as np
+
+    from rpent.dashboard.terminal import view
+    from rpent.dashboard.terminal.layout import Layout
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(view, "mode", "kitty")
+    _, session = backend
+    monkeypatch.setattr(session, "tick", lambda: None)
+    session.state["frame_available"] = {"agentview": True}
+    session.frame = Mock(return_value=np.zeros((32, 32, 3), dtype=np.uint8))
+    ui = view.Dashboard(session)
+    ui.draw(138, 43)
+    defaults = ui.layout.bounds
+    line = defaults[2]
+    ui.mouse(0, line, 12)
+    ui.mouse(32, 59, 12)
+    ui.draw(138, 43)
+    assert ui.layout.bounds[2] == 59
+    assert not ui.layout.path.exists()
+    ui.mouse(0, 59, 12, released=True)
+    ui.mouse(0, 105, ui.layout.bounds[3])
+    ui.mouse(32, 105, 22)
+    ui.mouse(0, 105, 22, released=True)
+    ui.draw(138, 43)
+    assert ui.layout.bounds[2:] == (59, 22)
+    assert session.frame.call_count == 1
+    saved = Layout()
+    assert saved.panes(137, 37, 2) == (58, 17)
+    assert saved.panes(274, 69, 2) == (116, 34)
+    ui.draw(60, 24)
+    assert ui.layout.bounds is None
+    ui.draw(138, 43)
+    for _ in range(2):
+        ui.mouse(0, 105, 22)
+        ui.mouse(0, 105, 22, released=True)
+    ui.draw(138, 43)
+    assert ui.layout.bounds == defaults
+    assert Layout().width is None and Layout().height is None
+    ui.close()
+
+
+def test_layout_invalid_state_and_clamping(tmp_path, monkeypatch):
+    from rpent.dashboard.terminal.layout import Layout
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    path = Layout().path
+    path.parent.mkdir()
+    path.write_text("{")
+    layout = Layout()
+    assert layout.panes(100, 30, 2) == (53, 20)
+    layout.pointer(0, 54, 8, False)
+    layout.pointer(0, 150, 8, True)
+    assert layout.panes(100, 30, 2)[0] == 65
+    assert layout.panes(75, 13, 2) == (40, 4)
