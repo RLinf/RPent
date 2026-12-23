@@ -22,8 +22,7 @@ from collections.abc import Mapping
 from robots.robotwin.prompt_bundle import code_system_prompt, system_prompt, user_prompt
 from rpent.prompt.stateless_code import (
     FULL_FEEDBACK_LAYOUT,
-    LEGACY_HISTORY_INPUT_GUIDANCE,
-    QWEN_PYTHON_FORMAT,
+    HISTORY_FIRST_INPUT_GUIDANCE,
     STRUCTURED_FULL_FEEDBACK_HISTORY,
     STRUCTURED_PERSISTENCE_AND_BUDGET,
     STRUCTURED_SUBMISSION_PROTOCOL,
@@ -287,7 +286,7 @@ class RoboTwinPromptBundle(PromptBundle):
             "Execution feedback": _EXECUTION_FEEDBACK,
             "History": STRUCTURED_FULL_FEEDBACK_HISTORY
             + "\n"
-            + LEGACY_HISTORY_INPUT_GUIDANCE,
+            + HISTORY_FIRST_INPUT_GUIDANCE,
             "Semantic map": _SEMANTIC_MAP if v["semantic_map_enabled"] else _MAP_OFF,
             "Capabilities": "Enabled ACT primitives: " + ", ".join(sorted(PRIMITIVES)),
             "Access boundaries": _ACCESS_BOUNDARIES,
@@ -297,17 +296,14 @@ class RoboTwinPromptBundle(PromptBundle):
             "Coordinate frame": move_delta_guidance("head"),
             "Environment guide": _ENVIRONMENT_GUIDE,
         }
-        return (
-            format_prompt(
-                sections,
-                variables={
-                    "task": v["task_language"],
-                    "default_arm": v["default_arm"],
-                    "api_reference": _api_reference(v),
-                    "limits": json.dumps(v["_stateless_limits"], separators=(",", ":")),
-                },
-            )
-            + QWEN_PYTHON_FORMAT
+        return format_prompt(
+            sections,
+            variables={
+                "task": v["task_language"],
+                "default_arm": v["default_arm"],
+                "api_reference": _api_reference(v),
+                "limits": json.dumps(v["_stateless_limits"], separators=(",", ":")),
+            },
         )
 
 

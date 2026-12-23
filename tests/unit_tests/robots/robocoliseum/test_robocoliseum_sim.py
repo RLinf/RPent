@@ -322,3 +322,36 @@ def test_validate_selection_and_native_argv(tmp_path: Path) -> None:
     argv = env_server._native_argv(SimpleNamespace(seed=1, instance=0, sim_gpu=2), cfg)
     assert "--/renderer/activeGpu=2" in argv and "--/physics/cudaDevice=2" in argv
     assert "--/telemetry/enableAnonymousData=false" in argv
+
+
+def test_robocoliseum_recursive_stepout_override_and_idempotency() -> None:
+    import logging
+    import math
+
+    from components.sim.robocoliseum.env_server import _override_stage_stepout
+
+    class StepOut:
+        def __init__(self, max_step: int) -> None:
+            self.max_step = max_step
+
+    node = StepOut(200)
+    nested_dict = {"type": "StepOut", "max_steps": 150}
+    env = SimpleNamespace(
+        task=SimpleNamespace(
+            nested=[{"checker": node}, nested_dict],
+            mod=math,
+            log=logging.getLogger("test_stepout"),
+            fn=lambda: None,
+        ),
+        execute_action=None,
+        api_core=None,
+    )
+    overrides = _override_stage_stepout(env, 4000)
+    assert len(overrides) == 2
+    assert node.max_step == 4000
+    assert nested_dict["max_steps"] == 4000
+
+    # Calling again when values already equal max_steps must still locate the StepOut nodes
+    # so reset()'s native_has_stepout verification does not raise.
+    overrides_again = _override_stage_stepout(env, 4000)
+    assert len(overrides_again) == 2
