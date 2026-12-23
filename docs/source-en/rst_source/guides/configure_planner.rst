@@ -204,25 +204,6 @@ change reasoning effort.
 
    If you use another model, follow its deployment instructions for parser settings.
 
-.. _planner-codex-skim:
-
-Skim context selection (preview)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Skim selects multimodal history for LIBERO with Codex account authentication. Supply the following thresholds to enable it.
-
-The following command requires the upcoming Codex integration.
-
-.. code-block:: bash
-
-   rpent --robot libero --planner codex \
-     --suite libero_goal_task --task 1 --seed 0 \
-     --rho-image 0.1 --rho-action 0.1 --rho-text 0.1
-
-Skim keeps all memory by default. Omit all Skim options to use the native RPent planner.
-
-See the :doc:`Skim guide <skim>` for installation, method, and configuration.
-
 .. _planner-codex-isolation:
 
 Separate Codex Configuration and Login

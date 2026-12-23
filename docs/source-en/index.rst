@@ -108,7 +108,6 @@ Why RPent
 
    Memory and Exploration <rst_source/guides/memory>
    Planner Configuration <rst_source/guides/configure_planner>
-   Skim <rst_source/guides/skim>
    Command-Line Reference <rst_source/guides/cli>
    Interactive Usage <rst_source/guides/dashboard>
    Flash Mode <rst_source/guides/flash>

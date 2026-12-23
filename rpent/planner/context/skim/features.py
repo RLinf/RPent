@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import io
 from collections import OrderedDict
+from math import isfinite
+
+from rpent.install.require import require
 
 
 class Features:
@@ -31,7 +34,9 @@ class Features:
 
     def _encode(self, text: str):
         if self._encoder is None:
-            from sentence_transformers import SentenceTransformer
+            SentenceTransformer = require(
+                "infra-skim", "sentence_transformers"
+            ).SentenceTransformer
 
             self._encoder = SentenceTransformer(self.model, device="cpu")
         return self._encoder.encode(text, normalize_embeddings=True)
@@ -40,12 +45,15 @@ class Features:
         """Return nonnegative cosine similarity, zero for missing metadata."""
         if not text or not query:
             return 0.0
-        return max(0.0, min(1.0, float(self._vector(text) @ self._vector(query))))
+        score = float(self._vector(text) @ self._vector(query))
+        if not isfinite(score):
+            raise ValueError("Non-finite embedding similarity")
+        return max(0.0, min(1.0, score))
 
     @staticmethod
     def dhash(data: bytes) -> int:
         """Compute a 64-bit image hash without changing the transmitted image."""
-        from PIL import Image
+        Image = require("infra-skim", "PIL.Image")
 
         with Image.open(io.BytesIO(data)) as image:
             reduced = image.convert("L").resize((9, 8), Image.Resampling.LANCZOS)

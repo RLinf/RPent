@@ -1,7 +1,6 @@
 schema = 2
 name = "infra-skim"
 probe = "sentence_transformers"
-planner = true
 
 dependencies = [
   "sentence-transformers>=3",

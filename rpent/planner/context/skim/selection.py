@@ -6,15 +6,19 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import acos, isfinite, pi, sqrt
+from math import acos, hypot, isfinite, pi
+from numbers import Integral, Real
 from typing import Any
 
 from .features import Features
 
 
 def select_by_score_mass(scores: dict[str, float], rho: float) -> set[str]:
-    """Select descending score mass; insertion order breaks ties by recency."""
-    if not 0 < rho <= 1:
+    """Select by descending score mass, preferring recent entries on ties.
+
+    Keep all entries when their total score is zero.
+    """
+    if type(rho) not in (int, float) or not 0 < rho <= 1:
         raise ValueError("rho must be in (0, 1]")
     if any(not isfinite(score) or score < 0 for score in scores.values()):
         raise ValueError("Skim scores must be finite and nonnegative")
@@ -31,21 +35,38 @@ def select_by_score_mass(scores: dict[str, float], rho: float) -> set[str]:
     return selected
 
 
-def flatten(value: Any, prefix: str = "") -> dict[str, Any]:
-    """Flatten numerical vectors and nested mappings into field paths."""
-    if isinstance(value, dict):
-        entries = value.items()
-    elif isinstance(value, (list, tuple)):
-        entries = enumerate(value)
-    else:
-        return {prefix: value}
-    return {
-        key: leaf
-        for name, part in entries
-        for key, leaf in flatten(
-            part, f"{prefix}.{name}" if prefix else str(name)
-        ).items()
-    }
+def flatten(
+    value: Any, prefix: str = "", *, preserve: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """Flatten mappings and sequences, keeping named vectors intact."""
+    leaves = {}
+
+    def visit(item, path):
+        if isinstance(item, dict):
+            entries = item.items()
+        elif isinstance(item, (list, tuple)) and path not in preserve:
+            entries = enumerate(item)
+        else:
+            if path in leaves:
+                raise ValueError(f"Ambiguous field path: {path}")
+            leaves[path] = item
+            return
+        for name, child in entries:
+            visit(child, f"{path}.{name}" if path else str(name))
+
+    visit(value, prefix)
+    return leaves
+
+
+def _real(value: Any) -> bool:
+    return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value)
+
+
+def _subtract(a, b):
+    # Subtract integers exactly without NumPy wraparound or float rounding.
+    if isinstance(a, Integral) and isinstance(b, Integral):
+        return int(a) - int(b)
+    return float(a) - float(b)
 
 
 def difference(
@@ -60,23 +81,22 @@ def difference(
         a, b = current[key], previous[key]
         if isinstance(a, bool) and isinstance(b, bool):
             changes.append(float(a != b))
-        elif type(a) in (int, float) and type(b) in (int, float):
-            if key in ranges and isfinite(a) and isfinite(b):
+        elif _real(a) and _real(b):
+            if key in ranges:
                 low, high = ranges[key]
-                span = high - low
+                span = _subtract(high, low)
                 if not isfinite(span) or span <= 0:
                     raise ValueError(
                         f"Expected a positive finite range for {key}, got {(low, high)}"
                     )
-                changes.append(min(1.0, abs(a - b) / span))
+                changes.append(min(1.0, abs(_subtract(a, b)) / span))
         elif isinstance(a, str) and isinstance(b, str):
-            if features is not None and key.rsplit(".", 1)[-1] in {
-                "prompt",
-                "instruction",
-            }:
+            if a == b:
+                changes.append(0.0)
+            elif features is not None and key in {"prompt", "instruction"}:
                 changes.append(1 - features.similarity(a, b))
             else:
-                changes.append(float(a != b))
+                changes.append(1.0)
     return sum(changes) / len(changes) if changes else None
 
 
@@ -84,23 +104,28 @@ def orientation_difference(
     current: dict[str, Any], previous: dict[str, Any], *, fields: tuple[str, ...]
 ) -> float | None:
     """Measure quaternion rotation independently of sign and scalar normalization."""
+    return _rotation(
+        flatten(current, preserve=fields), flatten(previous, preserve=fields), fields
+    )
+
+
+def _rotation(current, previous, fields):
     changes = []
-    for key in current.keys() & previous.keys():
-        if key not in fields:
-            continue
-        a, b = current[key], previous[key]
+    for key in dict.fromkeys(fields):
+        a, b = current.get(key), previous.get(key)
         if not (
             isinstance(a, (list, tuple))
             and isinstance(b, (list, tuple))
             and len(a) == len(b) == 4
-            and all(type(v) in (int, float) and isfinite(v) for v in (*a, *b))
+            and all(_real(v) for v in (*a, *b))
         ):
             continue
-        na, nb = sqrt(sum(v * v for v in a)), sqrt(sum(v * v for v in b))
+        na, nb = hypot(*a), hypot(*b)
         if not all(isfinite(norm) and norm > 1e-12 for norm in (na, nb)):
             continue
-        dot = abs(sum((x / na) * (y / nb) for x, y in zip(a, b)))
-        changes.append(2 * acos(min(1.0, dot)) / pi)
+        dot = abs(sum((float(x) / na) * (float(y) / nb) for x, y in zip(a, b)))
+        # Roundoff near unity must not turn a stationary history into nonzero scores.
+        changes.append(0.0 if dot >= 1.0 - 1e-15 else 2 * acos(dot) / pi)
     return sum(changes) / len(changes) if changes else None
 
 
@@ -111,24 +136,30 @@ def physical_change(
     features: Features | None = None,
     *,
     quaternion_fields: tuple[str, ...] = (),
+    include_strings: bool = False,
 ) -> float | None:
-    """Combine scalar changes with quaternion angular distance."""
+    """Compare scaled state and rotation at dotted paths, including sequence indices.
 
-    def scalars(value: dict[str, Any]) -> dict[str, Any]:
-        leaves = flatten(
-            {key: item for key, item in value.items() if key not in quaternion_fields}
-        )
-        if features is None:
-            return {
-                key: item for key, item in leaves.items() if not isinstance(item, str)
-            }
-        return leaves
+    State descriptions are ignored by default. For commands, set
+    ``include_strings=True`` to compare discrete labels and use the optional
+    encoder only for top-level prompt and instruction fields.
+    """
+    a = flatten(current, preserve=quaternion_fields)
+    b = flatten(previous, preserve=quaternion_fields)
+
+    def scalars(leaves):
+        return {
+            key: item
+            for key, item in leaves.items()
+            if key not in quaternion_fields
+            and (include_strings or not isinstance(item, str))
+        }
 
     parts = [
         part
         for part in (
-            difference(scalars(current), scalars(previous), ranges, features),
-            orientation_difference(current, previous, fields=quaternion_fields),
+            difference(scalars(a), scalars(b), ranges, features),
+            _rotation(a, b, quaternion_fields),
         )
         if part is not None
     ]

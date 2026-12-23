@@ -24,6 +24,8 @@ from rpent.planner.context.skim.selection import (
     "value", [0, -1, 1.01, float("nan"), float("inf"), True, "0.1"]
 )
 def test_threshold_validation(value):
+    with pytest.raises(ValueError, match="rho"):
+        select_by_score_mass({"item": 1}, value)
     with pytest.raises(ValueError, match="thresholds"):
         SkimConfig(rho_image=value, rho_text=0.1, rho_action=0.1)
     with pytest.raises(ValueError, match="thresholds"):
@@ -115,3 +117,108 @@ def test_image_hash_tracks_horizontal_gradient(reverse):
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     assert Features.dhash(buffer.getvalue()) == (0 if reverse else 2**64 - 1)
+
+
+@pytest.mark.parametrize("field", ["prompt", "instruction"])
+@pytest.mark.parametrize("text", ["", "lift"])
+def test_equal_instructions_skip_embedding(field, text, monkeypatch):
+    features = Features("unused")
+    monkeypatch.setattr(
+        features, "similarity", lambda *_: pytest.fail("unexpected lookup")
+    )
+    assert difference({field: text}, {field: text}, {}, features) == 0.0
+
+
+def test_state_and_command_strings_have_explicit_semantics(monkeypatch):
+    features = Features("unused")
+    current = {"pos": [1.0], "status": "ok"}
+    previous = {"pos": [0.0], "status": "ok"}
+    ranges = {"pos.0": (-1, 1)}
+    for encoder in (None, features):
+        assert physical_change(current, previous, ranges, encoder) == 0.5
+        assert (
+            physical_change(current, previous, ranges, encoder, include_strings=True)
+            == 0.25
+        )
+    monkeypatch.setattr(features, "similarity", lambda *_: 0.75)
+    assert (
+        physical_change(
+            {"prompt": "lift"}, {"prompt": "raise"}, {}, features, include_strings=True
+        )
+        == 0.25
+    )
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_nested_rotation_scored_once(nested):
+    def frame(pos, quat):
+        state = {"pos": [np.float32(pos)], "quat": list(map(np.int64, quat))}
+        return {"state": [state] if nested else state}
+
+    a = frame(1, [0, 0, 1, 0])
+    b = frame(0, [0, 0, 0, 1])
+    path = "state.0" if nested else "state"
+    fields = (f"{path}.quat",)
+    ranges = {f"{path}.pos.0": (-1, 1), f"{path}.quat.2": (-1, 1)}
+    assert orientation_difference(a, b, fields=fields) == pytest.approx(1)
+    assert physical_change(a, b, ranges, quaternion_fields=fields) == pytest.approx(
+        0.75
+    )
+
+
+def test_ambiguous_paths_do_not_silently_overwrite_values():
+    with pytest.raises(ValueError, match="Ambiguous"):
+        physical_change({"a.b": 1, "a": {"b": 2}}, {}, {})
+
+
+def test_equivalent_rotations_keep_zero_mass_history():
+    q = [0, 0, 0.70710678, 0.70710678]
+    scores = {
+        str(i): physical_change(
+            {"q": q}, {"q": [(-1) ** i * x for x in q]}, {}, quaternion_fields=("q",)
+        )
+        for i in range(10)
+    }
+    assert set(scores.values()) == {0.0}
+    assert select_by_score_mass(scores, 0.1) == set(scores)
+    assert (
+        orientation_difference(
+            {"q": [0, 0, 0, 1]}, {"q": [0, 0, 1e-6, 1]}, fields=("q",)
+        )
+        > 0
+    )
+
+
+@pytest.mark.parametrize("integer", [int, np.int64, np.uint64])
+def test_large_integer_delta(integer):
+    base = 2**53
+    assert (
+        difference(
+            {"x": integer(base)}, {"x": integer(base + 1)}, {"x": (base, base + 10)}
+        )
+        == 0.1
+    )
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_nonfinite_similarity_is_rejected(monkeypatch, value):
+    features = Features("unused")
+    monkeypatch.setattr(
+        features, "_encode", lambda text: np.array([value if text == "a" else 1.0])
+    )
+    with pytest.raises(ValueError, match="Non-finite embedding similarity"):
+        features.similarity("a", "b")
+
+
+@pytest.mark.parametrize("field", ["prompt", "instruction"])
+def test_only_top_level_command_text_uses_embeddings(field, monkeypatch):
+    features = Features("unused")
+    monkeypatch.setattr(features, "similarity", lambda *_: 0.75)
+    old, new = {field: "lift"}, {field: "raise"}
+    assert physical_change(new, old, {}, features, include_strings=True) == 0.25
+    assert (
+        physical_change(
+            {"args": new}, {"args": old}, {}, features, include_strings=True
+        )
+        == 1.0
+    )

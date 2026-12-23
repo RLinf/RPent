@@ -171,25 +171,6 @@ Codex 规划器默认复用已有登录。使用自定义服务时，先确认�
 
    如果使用其他模型，请按其部署说明选择解析参数。
 
-.. _planner-codex-skim:
-
-Skim 上下文筛选（预览）
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Skim 支持在 LIBERO 的 Codex 账号模式下筛选多模态历史上下文。通过指定各模态的筛选阈值启用。
-
-以下命令需要后续版本的 Codex 接入支持。
-
-.. code-block:: bash
-
-   rpent --robot libero --planner codex \
-     --suite libero_goal_task --task 1 --seed 0 \
-     --rho-image 0.1 --rho-action 0.1 --rho-text 0.1
-
-Skim 默认保留全部经验。省略所有 Skim 参数即可使用 RPent 原始规划流程。
-
-安装方式、筛选原理和参数说明见 :doc:`Skim 使用指南 <skim>`。
-
 .. _planner-codex-isolation:
 
 Codex 独立配置与登录
