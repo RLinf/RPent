@@ -6,6 +6,43 @@ watch planner output, cameras, and actions in a browser. The examples use
 LIBERO after :doc:`../get_started/quickstart`; install other platforms through their
 environment guides first.
 
+Terminal Dashboard
+------------------------
+
+Install the optional terminal client from the repository root in your existing
+RPent environment. Start a local Dashboard after installing the robot and planner.
+
+.. code-block:: bash
+
+   python -m pip install -e '.[tui]'
+   rpent tui --robot libero --planner claude_code --model claude-opus-4-8
+
+The local command starts an interactive Dashboard on loopback. Exiting the client
+stops that session. If the backend requires a separate confirmation at startup,
+start it normally and attach with its printed URL. Attaching defaults to read-only
+and leaves the server running on exit. Add ``--interactive`` to submit commands.
+
+.. code-block:: bash
+
+   rpent tui --connect http://127.0.0.1:8080
+
+Type ``/`` to see the connected robot's task command and available replies. Tab
+completes a command and Enter submits it. Use ``/messages`` and ``/withdraw ID``
+to inspect and withdraw pending messages. Esc closes the current view or clears
+the input. In an empty agent view it requests an interrupt when the planner is busy.
+
+* Use ``/status`` for runtime and usage, ``/check`` to test the configured model,
+  and ``/model NAME`` to select the model for the next task.
+* Click an action or enter ``/step N`` to inspect it. Use ``/video N`` for a recorded
+  action, ``/video`` for the episode, and ``/camera`` to switch cameras.
+* Use ``/primitives`` to inspect schemas. When manual control is available,
+  ``/primitive NAME JSON`` executes the action immediately. The arguments must be
+  a JSON object. On hardware, this command can move the robot.
+
+The full-screen client uses a UTF-8 POSIX terminal. Kitty and iTerm2 can show
+inline images. Other terminals use text cells. Use ``--plain`` for line input or
+``--status`` for a single snapshot of an existing session.
+
 .. _terminal-interaction:
 
 Terminal Interaction (TUI)
