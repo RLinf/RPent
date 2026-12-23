@@ -66,7 +66,6 @@ def _run(strategy: ReconstructedHistoryStrategy, *, moving: bool) -> None:
             system_prompt=system,
             events=history,
             observation=ObservationSnapshot(state),
-            namespace_epoch=0,
             limits=ExecutionLimits(120, 600, 32),
             budget=TokenBudget(300_000),
             extra_instruction=None,

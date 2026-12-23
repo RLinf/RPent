@@ -16,8 +16,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
+from typing import Any
 
 from rpent.planner.context.types import (
     HistoryStore,
@@ -79,11 +83,14 @@ class TurnContext:
     system_prompt: str
     events: HistoryStore
     observation: ObservationSnapshot | None
-    namespace_epoch: int
     limits: ExecutionLimits
     budget: TokenBudget
     extra_instruction: str | None
     output_dir: Path | None = None
+    memo: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "memo", MappingProxyType(deepcopy(dict(self.memo))))
 
 
 @dataclass(frozen=True)

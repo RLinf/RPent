@@ -196,7 +196,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         choices=POLICY_MODES,
         default="tools",
         help="Policy execution: 'tools' (direct tool calls) or 'code' "
-        "(persistent Python cells).",
+        "(sandboxed Python cells with transactional memo state).",
     )
     ap.add_argument(
         "--no-am",
@@ -207,8 +207,12 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--code-timeout-s",
         type=float,
         default=None,
-        help="Wall-clock limit in seconds for each Python cell in code policy "
-        "mode (default: 120; 600 with stateless strategies).",
+        help="Per-cell wall-clock timeout in seconds in code policy mode "
+        "(pure Python stops at the limit; the deadline includes in-flight "
+        "robo.* calls and is checked at robo.* boundaries and before "
+        "committing memo. An already-started robo.* call finishes normally or "
+        "via its own timeout/external cancel before the cell ends as "
+        "timed_out; default: 120, or 600 with stateless strategies).",
     )
     ap.add_argument(
         "--code-max-calls",

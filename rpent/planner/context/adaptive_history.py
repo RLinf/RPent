@@ -84,17 +84,12 @@ def _archive(records: list[CellRecord]) -> list[tuple[str, bool]]:
     for cell in records:
         event: dict[str, Any] = {"cell": cell.cell_id}
         required = (
-            cell.namespace_reset
-            or cell.finished
-            or cell.stop_reason != "completed"
-            or cell.error is not None
+            cell.finished or cell.stop_reason != "completed" or cell.error is not None
         )
         if required:
             event.update(
                 stop_reason=cell.stop_reason,
                 error=cell.error,
-                namespace_reset=cell.namespace_reset,
-                epoch=cell.epoch,
                 code=cell.code,
             )
         actions = []
@@ -115,7 +110,7 @@ def _archive(records: list[CellRecord]) -> list[tuple[str, bool]]:
                 actions.append({"act": receipt["act"], "delta": changes})
                 required |= _transition(changes)
             previous = receipt
-        if cell.namespace_reset:
+        if cell.stop_reason != "completed":
             previous = None
         if actions:
             event["actions"] = actions
@@ -135,8 +130,8 @@ TASK gives your instructions. Earlier events omit repetitions and may skip
 routine actions. Each delta gives absolute fields changed since the preceding
 call, even if that call was omitted. A removed marker means the field vanished.
 Recent cells show code and structured action receipts. Use CURRENT_CONTEXT
-for the latest observation, images, namespace epoch and remaining budgets.
-Process logs are omitted. Keep variables in the Python namespace until reset.
+for the latest observation, images, memo and remaining budgets.
+Process logs are omitted. Use memo to carry JSON values across cells.
 """.strip()
 
     def build_request(self, ctx: TurnContext) -> Request:

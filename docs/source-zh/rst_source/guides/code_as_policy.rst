@@ -4,7 +4,9 @@
 Code as Policy 模式
 ===================
 
-**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码（cell），连续调用多个机器人工具，并直接根据返回结果做判断或循环；Python 变量会跨轮保留，直到超时、崩溃或任务取消时才清空。默认的 ``tools`` 模式虽然也能在一轮里发出多个工具调用，但没有持久化状态，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
+**Code as Policy 模式**\ （``--policy-mode code``）让规划器编写 Python 代码控制机器人。每一轮中，规划器可以提交一段 Python 代码单元（cell），连续调用多个机器人工具并直接根据返回结果做判断或循环。
+
+每个代码单元在内置的 `pydantic-monty <https://github.com/pydantic/monty>`_ 沙箱（轻量级 Python 解释器沙箱）中独立执行，预加载机器人工具代理 ``robo`` 与 JSON 字典 ``memo``\ 。局部变量与函数不会跨单元保留，规划器可通过在 ``memo`` 中写入标准 JSON 值来跨单元传递状态；单元正常结束时保存，失败时回滚（详情见 :ref:`code-as-policy-sandbox`\ ）。相比之下，默认的 ``tools`` 模式也能在一轮里发出多个工具调用，但不提供 ``memo``\ ，也无法在同一轮里根据前一步结果动态调整后续动作。相关代码策略思路可参考 `PyRUA-Lean 论文 <https://arxiv.org/abs/2610.01939>`_\ 。
 
 ``--policy-mode code`` 可搭配 ``--context-strategy`` 使用：
 
@@ -16,36 +18,12 @@ Code as Policy 模式
 
 ``--context-strategy default`` 下工具返回的图像会随代码执行结果一并返回；两种无状态策略只附带最新观测图像。所有策略均可传入 ``--no-images`` 关闭图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
 
-.. _pyrua-sandbox:
-.. _code-as-policy-sandbox:
-
-配置沙箱
---------
-
-Code as Policy 模式在 RPent 主机上使用 ``nono`` 沙箱，限制 Python 代码访问宿主机文件和网络；宿主机需启用 Linux Landlock 和 seccomp。
-
-在 x86-64 Ubuntu 上，按以下命令将 ``nono`` 安装到用户目录并验证版本：
-
-.. code-block:: bash
-
-   sudo apt install libseccomp2
-   curl -fLO https://github.com/nolabs-ai/nono/releases/download/v0.82.0/nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz &&
-   echo '2d81384d9025c7ff9c9e29b8f5e83d39cc6739ba37ba8a0c50fe50ceea4653de  nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz' | sha256sum --check &&
-   tar -xzf nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz nono &&
-   install -Dm755 nono "$HOME/.local/bin/nono" &&
-   export PATH="$HOME/.local/bin:$PATH" &&
-   nono --version
-
-``export PATH`` 只对当前终端生效；若要长期生效，将 ``export PATH="$HOME/.local/bin:$PATH"`` 加入 ``~/.bashrc``\ （或对应 shell 配置文件）。
-
-其他 Linux 发行版请先安装包含 ``libseccomp.so.2`` 的系统包，再按 CPU 架构从 `nono v0.82.0 发布页 <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_ 下载对应压缩包。
-
 运行任务（以 LIBERO-PRO 为例）
 ------------------------------
 
 Code as Policy 模式适用于 RPent 支持的任意仿真环境或真实机器人，在原有运行命令中加上 ``--policy-mode code`` 即可启用。下面以 LIBERO-PRO 为例演示完整流程。
 
-先查看 :doc:`../get_started/quickstart` 中的 GPU 要求，按前两步安装 LIBERO-PRO 并下载仿真资源和模型权重；接着在同一个虚拟环境中配置 :ref:`Codex <planner-codex>`\ ，运行 ``rpent-check-llm --planner codex`` 确认连通。
+请先查看 :doc:`../get_started/quickstart` 中的 GPU 要求，并按前两步安装 LIBERO-PRO、下载仿真资源和模型权重。接着在同一个虚拟环境中配置 :ref:`Codex <planner-codex>`\ ，运行 ``rpent-check-llm --planner codex`` 确认连通。
 
 以下命令运行 Object Swap 套件的任务 2（seed 0）。运行后，RPent 会自动启动 LIBERO-PRO、Pi0.5 和 SAM3 服务，并把规划器提交的代码与工具调用记录保存到 ``./runs/code-as-policy/code_policy/``\ 。每次运行请用 ``--output-dir`` 指定新的输出目录。
 
@@ -66,9 +44,8 @@ Code as Policy 模式适用于 RPent 支持的任意仿真环境或真实机器�
 
 Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
-- ``cell_*.py`` 保存规划器提交的源码；``cell_*.json`` 记录对应的输出、异常信息与耗时。
+- ``cell_*.py`` 保存规划器提交的源码；``cell_*.json`` 记录对应的执行结果（``outcome``\ ）、输出、保存后的 ``memo``\ 、异常信息与耗时。
 - ``calls.jsonl`` 记录每次机器人工具调用、返回结果和耗时。
-- ``scratch/`` 存放 Python 代码执行期间写入的文件。
 
 .. dropdown:: 代码示例（\ ``code_policy/cell_000001.py``\ ）
 
@@ -80,19 +57,46 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
       if result.get("terminated"):
           robo.finish(status="success", summary="Task completed.")
 
-如需记录模型请求、回复与工具调用，可使用 ``--record-trajectory``\ 。
+如需记录模型请求、回复与工具调用，可使用 ``--record-trajectory``\ （详见 :doc:`flywheel`\ ）。
+
+.. _pyrua-sandbox:
+.. _code-as-policy-sandbox:
+
+执行限制与沙箱规则
+------------------
+
+Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <https://github.com/pydantic/monty>`_ 沙箱中执行（随 RPent 自动安装，无需手动配置）。该沙箱提供解释器级隔离：代码单元无法访问宿主机文件系统、宿主环境变量、网络或第三方库（如 NumPy）。
+
+.. dropdown:: 沙箱能力与资源上限
+
+   - **预加载对象**：``robo``\ （机器人工具代理）与 ``memo``\ （事务性 JSON 字典）。
+   - **标准库与语法支持**：支持导入 ``math``\ 、``json``\ 、``re``\ 、``collections``\ 、``itertools``\ 、``time``\ 、``random``\ 、``functools``\ 、``datetime``\ 、``copy``\ 、``bisect``\ 、``pathlib``\ （仅纯路径操作，不支持文件系统读写）等标准库模块；支持函数、lambda、类、集合、推导式、f-string 及 ``try/except/finally`` 等常规 Python 语法，不支持 ``del``\ （可用 ``dict.pop(...)`` 或切片替代）。
+   - **提前结束**：调用 ``robo.finish(...)`` 会立即结束当前单元与任务，并跳过剩余代码（含 ``except``/``finally`` 块）。
+   - **资源上限**：
+
+     - 源码长度：``64 KiB``
+     - 内存：``64 MiB``
+     - 递归深度：``200``
+     - 单单元累计 ``sleep``：最多 ``10 s``\ （若 ``--code-timeout-s`` 更短，则以其为上限）
+     - 输出截断上限：``stdout`` 与 ``stderr`` 各 ``24 KiB``\ （超出部分标记为 ``\n[output truncated]``\ ）
+     - ``memo`` 大小：``64 KiB``\ （键为字符串、值为标准 JSON 值的字典，不含 ``NaN``/``Inf``）
+     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，无状态策略下 ``600 s``\ ）。RPent 按墙钟时间限制每个单元的总耗时，并计入机器人工具调用耗时。纯 Python 代码到达上限时立即停止；已开始的机器人工具调用会正常完成（或由自身超时、外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
+     - 机器人调用次数上限：``--code-max-calls``\ （``default`` 策略下 ``100`` 次，无状态策略下 ``32`` 次）
+
+   - **外部中断**：在 :doc:`Dashboard <dashboard>` 中按 ``Esc`` 或在 ``--tui`` 中运行 ``/interrupt`` 会立即取消纯 Python 执行，并中断正在执行的机器人工具调用。
+   - **状态回滚**：``memo`` 仅在单元正常结束时保存。若发生未捕获异常、``memo`` 值非法或超限、触发 ``--code-max-calls`` 上限（记录为 ``outcome: "call_limit"``\ ）、超时、取消或调用 ``robo.finish(...)``\ ，均保留上一份已保存的 ``memo``\ ；已执行的机器人动作不会回滚。
 
 .. _code-as-policy-stateless:
 
 重建历史上下文策略
 ------------------
 
-在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache，同时 ``nono`` 沙箱内的 Python 命名空间仍跨轮保留。
+在长程任务中，原始工具日志和历史图像容易让对话上下文快速膨胀。启用 ``--policy-mode code --context-strategy reconstructed_history`` 后，RPent 每轮都会根据结构化执行历史从零重建确定性提示词，使提示词前缀保持稳定以复用 KV cache；同时每个代码单元在独立沙箱中执行，并通过事务性 ``memo`` 跨单元传递状态。
 
 与默认的规划器自管理对话循环（``--context-strategy default``）相比，``reconstructed_history`` 的主要差异如下：
 
 - **适用规划器与交互模式：** 支持 ``api`` 和 ``codex``\ （不支持 ``claude_code``\ 、``gemini_cli``\ 、``opencode``\ 、``flash`` 及需人工确认的真机任务）。可搭配 ``--tui`` 和 ``--dashboard`` 启动并中断初始任务，但不支持运行中追加消息或任务结束后的多轮追问。
-- **每轮单个 Python 代码单元：** 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。使用 ``codex`` 时，每轮在临时线程中运行，并禁用客户端内置工具与宿主机 skills，详见 :ref:`planner-codex-isolation`\ 。
+- **每轮单个 Python 代码单元：** 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。使用 ``codex`` 时，每轮在临时线程中运行，并禁用 Codex 客户端工具与宿主机 skills，详见 :ref:`planner-codex-isolation`\ 。
 - **按结构化历史重建提示词与上下文预算：** 每轮按任务说明、历史 Python 代码单元与结构化工具调用结果、最新观测从零拼装提示词，不携带原始 ``stdout``/``stderr`` 日志和历史图像。传入 ``--no-images`` 还会跳过每轮附带的当前观测图像，预算规则见下方“提示词结构与上下文预算”。
 
 在 LIBERO-PRO 上使用 Codex 的示例命令：
@@ -143,7 +147,7 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
    - ``TASK``\ ：当前任务说明。
    - 历史代码单元与结果摘要：按执行顺序保留所有历史 Python 代码单元，以及每次 ``robo.*`` 工具调用的结构化返回结果（不含图像）。历史记录不重复写入环境状态，也不附带原始 ``stdout``/``stderr`` 日志。
-   - ``CURRENT_CONTEXT``\ ：最新环境观测、当前 Python 命名空间重置计数、执行限制、剩余代码单元额度，以及未指定 ``--no-images`` 时的当前观测图像。
+   - ``CURRENT_CONTEXT``\ ：最新环境观测、当前 ``memo`` 状态、执行限制、剩余代码单元额度，以及未指定 ``--no-images`` 时的当前观测图像。
 
    ``reconstructed_history`` 策略每轮重建提示词时不截断历史。一旦超出 ``--context-window``\ （``codex`` 默认 ``300000``\ ，``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``），运行即直接以 ``token_window_exceeded`` 中止，确保提示词前缀与 KV cache 保持不变。
 
@@ -154,9 +158,9 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 自适应历史压缩
 --------------
 
-如果多次操作返回的状态相似，可在 ``api`` 或 ``codex`` 下使用 ``--policy-mode code --context-strategy adaptive_history``\ 。任务说明和较早的关键事件组成可缓存的提示词前缀，随后是最近三个代码单元、最新观测和图像以及剩余额度。压缩在本地完成，不改变 Python 命名空间，也不改写已记录的代码和工具调用。
+如果多次操作返回的状态相似，可在 ``api`` 或 ``codex`` 下使用 ``--policy-mode code --context-strategy adaptive_history``\ 。任务说明和较早的关键事件组成可缓存的提示词前缀，随后是最近三个代码单元、最新观测和图像以及剩余额度。压缩在本地完成，不改变 ``memo``，也不改写已记录的代码和工具调用。
 
-对于更早的代码单元，RPent 会略去重复的调用结果，列出有变化的字段及其新值。失败、命名空间重置、抓取或接触状态变化等事件会优先保留。受 ``--context-window`` 限制时，普通事件按从新到旧的顺序选取。如果必须保留的内容已超出预算，规划器会以 ``token_window_exceeded`` 停止。若任务需要查阅全部历史代码或每次测量值，请使用 ``reconstructed_history``\ 。
+对于更早的代码单元，RPent 会略去重复的调用结果，列出有变化的字段及其新值。失败、超时、抓取或接触状态变化等事件会优先保留。受 ``--context-window`` 限制时，普通事件按从新到旧的顺序选取。如果必须保留的内容已超出预算，规划器会以 ``token_window_exceeded`` 停止。若任务需要查阅全部历史代码或每次测量值，请使用 ``reconstructed_history``\ 。
 
 要比较两种策略和只保留最近 12 个代码单元的滑动窗口，可在 CPU 测试环境中先缓存分词器，再离线回放合成任务：
 
@@ -175,12 +179,17 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 加上 ``--policy-mode code --no-am``\ （也可搭配任一无状态策略）后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
 
-``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知、操作员与安全说明请见对应指南）：
+``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知、操作员与安全说明请见对应指南）。
 
-- **仿真环境：** :doc:`标准 LIBERO <../simulators/libero>`\ 、:doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。其中 LIBERO 仅标准版支持 ``--no-am``\ （可显式指定 ``--libero-type standard``\ ，或省略该参数并配合标准套件自动识别；``pro`` 和 ``plus`` 会报错）。
-- **真实机器人：** :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 在 ``--no-am`` 下启动不报错，但实际完成任务仍需依赖动作模型。
+.. dropdown:: ``--no-am`` 支持的仿真环境与真实机器人
 
-下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文为 LIBERO-PRO 安装了 ``robot-libero``\ ，直接沿用该环境即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步安装 ``robot-libero``\ ，再完成 :ref:`沙箱 <code-as-policy-sandbox>`\ 、:ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
+   - **仿真环境**：\ :doc:`标准 LIBERO <../simulators/libero>`\ 、:doc:`RoboDojo <../simulators/robodojo>`\ 、:doc:`RoboCasa365 <../simulators/robocasa>`\ 、:doc:`RoboTwin <../simulators/robotwin>`\ 、:doc:`RoboLab <../simulators/robolab>` 和 :doc:`EFE <../simulators/efe>`\ 。其中 LIBERO 仅标准版支持 ``--no-am``\ （可显式指定 ``--libero-type standard``\ ，或省略该参数并配合标准套件自动识别；``pro`` 和 ``plus`` 会报错）。
+   - **真实机器人**：
+
+     - **任务 0**：\ :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。
+     - **任务 1–2**：单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 在 ``--no-am`` 下启动不报错，但实际完成任务仍需依赖动作模型。
+
+下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文为 LIBERO-PRO 安装了 ``robot-libero``\ ，直接沿用该环境即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步安装 ``robot-libero``\ ，再完成 :ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
 
 下载标准 LIBERO 仿真资源后，运行 Object 套件的任务 0（seed 0）：
 
@@ -203,22 +212,22 @@ Python 代码的执行记录存放在 ``code_policy/`` 目录中：
 
 常见问题排查如下：
 
-- **Python 沙箱启动失败。** 查看 ``code_policy/worker.stderr.log`` 中的报错，并在 RPent 主机上执行 ``nono --version``\ ，确认 ``nono`` 已正确安装且在 ``PATH`` 中。
-- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。``default`` 代码模式下每个 Python 代码单元默认限时 120 秒、最多调用 100 次机器人工具，无状态策略下默认限时 600 秒、最多调用 32 次机器人工具（均包含工具调用耗时），可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限。
+- **代码因沙箱或资源限制被拦截或失败。** 可查看 ``code_policy/cell_*.json`` 获取具体报错信息；允许导入的模块、``memo`` 规则与资源上限见 :ref:`code-as-policy-sandbox`\ 。
+- **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限；默认值与超时规则见 :ref:`code-as-policy-sandbox`\ 。
 - **Codex 因宿主机 MCP 配置拒绝启动**\ （无状态策略）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”和 :ref:`adaptive-history`\ 。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
 - **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。两种无状态策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
 
-普通 Python 异常不会清空命名空间，变量会在下一轮继续保留。若代码单元超时、进程崩溃或被取消，RPent 会等待正在执行中的机器人工具调用返回，并重启 worker 以重建 Python 命名空间（清空已有变量，但已执行的机器人动作不会回滚）；继续操作前请先检查机器人当前状态。
+失败或中断时仅回滚该单元对 ``memo`` 的修改；已执行的机器人动作永不回滚，继续前请先检查机器人当前状态。
 
 .. warning::
 
-   终止 Python 进程无法立即停住实体机器人。遇紧急情况需要马上停止运动时，请按下硬件急停。
+   停止代码执行无法立即停住实体机器人。遇紧急情况需要马上停止运动时，请按下硬件急停。
 
 LIBERO-PRO 评测结果
 -------------------
 
-Code as Policy 模式（``--policy-mode code``）在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%），更多对比见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
+Code as Policy 模式（``--policy-mode code``）在 LIBERO-PRO 全部 800 个回合中成功 668 次（83.50%）。该成绩测自旧版持久化进程运行时（含 NumPy 与完整标准库），``pydantic-monty`` 沙箱运行时下的同口径评测尚未发布。更多对比见 :doc:`评测成绩 <../leaderboard/performance>` 和 :doc:`耗时与 Token 开销 <../leaderboard/time-token-costs>`\ 。
 
 .. dropdown:: 评测协议与各套件明细
 

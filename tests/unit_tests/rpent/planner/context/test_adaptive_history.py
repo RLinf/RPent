@@ -49,7 +49,7 @@ def _context(history: HistoryStore) -> TurnContext:
             images=(ImagePart(b"current", label="wrist"),),
             step_index=history.cell_count,
         ),
-        namespace_epoch=1,
+        memo={"target": "cup"},
         limits=ExecutionLimits(120, 600, 32),
         budget=TokenBudget(300_000),
         extra_instruction="Check the wrist camera.",
@@ -93,6 +93,7 @@ def test_prefix_grows_without_rewriting_records_or_moving_current_inputs():
     assert all(f"position_{i}" in recent.text for i in (4, 5, 6))
     assert '"task_cells_remaining": 114' in recent.text
     assert '"visible": true' in recent.text and "Check the wrist camera." in recent.text
+    assert '"memo": {"target": "cup"}' in recent.text
     assert image == ImagePart(b"current", label="wrist")
     _append(history, {"state": {"holding": False}})
     history.append_note(8, "Verify contact")
@@ -103,7 +104,7 @@ def test_prefix_grows_without_rewriting_records_or_moving_current_inputs():
     assert isinstance(following[1], TextPart) and "Verify contact" in following[1].text
 
 
-def test_budget_evicts_routine_motion_before_failures_resets_and_transitions():
+def test_budget_evicts_routine_motion_before_failures_timeouts_and_transitions():
     history = HistoryStore()
     _append(history, {"x": 0, "contact": False})
     _append(history, {"x": 12345, "contact": False})
@@ -115,7 +116,6 @@ def test_budget_evicts_routine_motion_before_failures_resets_and_transitions():
             6,
             6,
             "bad()",
-            namespace_reset=True,
             stop_reason="timed_out",
             error="timeout",
         )
@@ -135,7 +135,7 @@ def test_budget_evicts_routine_motion_before_failures_resets_and_transitions():
     assert "12345" not in prefix.text
     assert '"contact": true' in prefix.text
     assert prefix.text.count("collision") == 2
-    assert '"namespace_reset": true' in prefix.text and "timed_out" in prefix.text
+    assert '"stop_reason": "timed_out"' in prefix.text
     tiny = strategy.build_request(replace(ctx, budget=TokenBudget(100)))
     with pytest.raises(InputTokenBudgetExceeded):
         validate_request(tiny, max_input_tokens=100)

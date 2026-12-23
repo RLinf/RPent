@@ -39,13 +39,13 @@
      - 搭配 ``--policy-mode code`` 使用。``default`` 由规划器维护对话历史，``reconstructed_history`` 保留完整的结构化历史，``adaptive_history`` 保留关键事件和近期代码单元。后两种无状态策略仅支持 ``api`` 和 ``codex``\ ，默认参数相同，详见 :ref:`code-as-policy-stateless`\ 。
    * - ``--policy-mode``
      - ``tools``
-     - 可选 ``tools``\ （直接调用工具）或 ``code``\ （持久化 Python 代码单元，可搭配 ``--context-strategy``）。``code`` 不支持与 ``--explore`` 或 ``--planner flash`` 同用。安装要求和支持的规划器见 :doc:`code_as_policy`\ 。
+     - 可选 ``tools``\ （直接调用工具）或 ``code``\ （沙箱化 Python 代码单元，内置事务性 ``memo``\ ；可搭配 ``--context-strategy`` 使用）。``code`` 不支持与 ``--explore`` 或 ``--planner flash`` 同用。支持的规划器与执行限制见 :doc:`code_as_policy`\ 。
    * - ``--no-am``
      - ``false``
      - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`code_as_policy`\ 。
    * - ``--code-timeout-s``
      - ``120``
-     - 适用于 ``--policy-mode code``\ 。每个 Python 代码单元的墙钟时间上限，单位为秒，包含工具调用耗时（无状态策略下默认为 ``600``\ ）。
+     - 适用于 ``--policy-mode code``\ ，表示每个 Python 代码单元的墙钟超时上限（秒，含机器人工具调用耗时；无状态策略下默认 ``600``\ ）。超时与回滚规则见 :ref:`code-as-policy-sandbox`\ 。
    * - ``--code-max-calls``
      - ``100``
      - 适用于 ``--policy-mode code``\ 。每个 Python 代码单元最多可调用机器人工具的次数（无状态策略下默认为 ``32``\ ）。
@@ -238,7 +238,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
    * - ``transcript_*.json``
      - 规划器对话、工具调用及结束信息。
    * - ``code_policy/``
-     - Code as Policy 模式保存的代码、执行结果和日志（``--policy-mode code``）。详见 :ref:`code-as-policy-run-records`。
+     - Code as Policy 模式（``--policy-mode code``）保存的代码（``cell_*.py``）、执行结果（``cell_*.json``）与调用日志（``calls.jsonl``）。详见 :ref:`code-as-policy-run-records`。
    * - ``trajectories/<task_id>/``
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
    * - ``episode.mp4``

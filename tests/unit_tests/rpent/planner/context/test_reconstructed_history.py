@@ -48,7 +48,7 @@ def _make_ctx(
     events: HistoryStore | None = None,
     observation: ObservationSnapshot | None = None,
     turn: int = 1,
-    namespace_epoch: int = 0,
+    memo: dict[str, object] | None = None,
     extra_instruction: str | None = None,
 ) -> TurnContext:
     return TurnContext(
@@ -57,7 +57,7 @@ def _make_ctx(
         system_prompt="System rules.",
         events=events if events is not None else HistoryStore(),
         observation=observation,
-        namespace_epoch=namespace_epoch,
+        memo=memo or {},
         limits=ExecutionLimits(
             max_turns=10,
             code_timeout_s=60.0,
@@ -107,7 +107,6 @@ def test_build_request_renders_cache_split_history_context_and_images() -> None:
             cell_id=1,
             turn=1,
             code="robo.move(dx=0.1)",
-            epoch=0,
             calls=({"tool": "move", "arguments": {"dx": 0.1}, "result": {"ok": True}},),
             elapsed_s=1.25,
             stop_reason="completed",
@@ -127,7 +126,7 @@ def test_build_request_renders_cache_split_history_context_and_images() -> None:
         events=store,
         observation=obs,
         turn=3,
-        namespace_epoch=1,
+        memo={"count": 2},
         extra_instruction="Call python(code=...).",
     )
 
@@ -163,7 +162,7 @@ def test_build_request_renders_cache_split_history_context_and_images() -> None:
     assert instruction_part == "Call python(code=...)."
     current = json.loads(current_json_str.split("\n", 1)[1])
     assert current["turn"] == 3
-    assert current["namespace_epoch"] == 1
+    assert current["memo"] == {"count": 2}
     assert current["step_index"] == 2
     assert current["attached_images"] == ["front"]
     assert current["observation"] == {"gripper": "open", "step": 2}
