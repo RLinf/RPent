@@ -58,7 +58,7 @@ python3 .agents/skills/docs/check.py
 - `components/{sim,models,tools,infra}/<name>/` – installable simulator/model services (including manifest-only variants such as `components/sim/libero_plus/`), tools (e.g. `components/tools/flywheel`, RGB-D `components/tools/rgbd`), and manifest-only infrastructure environments (`infra-dev`, `infra-unit_cpu`).
 - `rpent-install.sh`, `tests/` (`unit_tests/`, `e2e_tests/`, `tooling/`), and `docs/` (`source-en/`, `source-zh/`, `STYLE_GUIDE.md`).
 
-The dependency direction is `rpent` ← `components/sim` ← `components/models` ← `robots` (enforced by `tests/tooling/layout.py`): core `rpent/` discovers components dynamically and never imports concrete slices statically, tools depend only on `rpent/` and model clients, and sibling simulators/models/tools do not import each other.
+The dependency direction is `rpent` ← `components/sim` ← `components/models` ← `robots` (enforced by `tests/tooling/layout.py`): core `rpent/` discovers components dynamically and never imports concrete slices statically, tools depend only on `rpent/` and model clients, and sibling simulators/models/tools do not import each other. New top-level packages under `rpent/` must be neutral capability layers registered in `CORE_TOP_LEVEL_PACKAGES` (`tests/tooling/layout.py`) and paired EN/ZH `architecture.rst`, never versioned project or model codenames (such as `foo_v1`).
 
 ## Rules CI and reviewers enforce
 
@@ -93,6 +93,7 @@ Plug into an existing contract instead of adding robot- or planner-name branches
 
 - Preserve behavior before simplifying. Trace the full call path across planners, CLI, Dashboard, and robots; a difference is intentional only when named, documented, and tested.
 - Prefer small, explicit abstractions with one responsibility and one owner. Keep robot-specific policy inside `robots/<robot>/` and reuse RPent and RLinf components with thin adapters.
+- Keep core `rpent/` free of downstream `components/tools/*` argument vocabularies or single-model/trainer defaults. Before adding a new `server`, `client`, `transport`, or `cli` layer, verify it neither duplicates `rpent/utils/rpc/` nor belongs in an external training or orchestration framework.
 - Validate external inputs once at the owning boundary (`RobotSpec.validate_args`, CLI parsing, RPC edges). Inside RPent, trust established contracts and keep control flow direct.
 - Review the whole contract, not only the newest diff: callers, subclasses, schemas, prompts, tests, and paired EN/ZH docs.
 
