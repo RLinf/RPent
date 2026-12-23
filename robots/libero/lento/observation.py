@@ -538,9 +538,20 @@ class MolmoSurfaceGrounding:
                 "found": False,
                 "error": "invalid Molmo pixel or image dimensions",
             }
-        col, row = np.rint(point).astype(int)
+        orig_col, orig_row = (int(v) for v in np.rint(point).astype(int))
+        col, row = orig_col, orig_row
         if not (0 <= col < width and 0 <= row < height):
             return {**result, "found": False, "error": "pixel outside source image"}
+        from components.tools.lento.state_format import snap_foreground_depth_pixel
+
+        snapped_col, snapped_row, depth_snapped = snap_foreground_depth_pixel(
+            frame.depth_meters,
+            col,
+            row,
+            candidate_valid=lambda c, r: bool(np.isfinite(frame.world_xyz[r, c]).all()),
+        )
+        if depth_snapped:
+            col, row = snapped_col, snapped_row
         xyz = frame.world_xyz[row, col]
         if not np.isfinite(xyz).all() or float(frame.depth_meters[row, col]) <= 0.0:
             return {
@@ -552,6 +563,9 @@ class MolmoSurfaceGrounding:
             pixel_xy=[int(col), int(row)],
             world_xyz=[float(v) for v in xyz],
         )
+        if depth_snapped:
+            result["depth_edge_snapped"] = True
+            result["original_pixel_xy"] = [orig_col, orig_row]
         if record:
             self.measurements.append(deepcopy(result))
         return result
