@@ -103,16 +103,14 @@ Pick the base class that matches how your planner manages history:
   execution history each turn via ``build_request``, suited to stateless
   long-horizon runs (for example, ``ReconstructedHistoryStrategy``, which powers
   :ref:`code-as-policy-stateless`).
-- ``BaseCompactionStrategy`` (reserved contract interface with no in-repo
-  implementation): compacts an existing multi-turn ``Request`` via
-  ``compact_request`` when approaching a ``TokenBudget``, suited to multi-turn
-  tool-call loops with reasoning traces. ``compact_request`` accepts optional
-  server-measured ``current_tokens``; when retrying after a backend
-  context-overflow error, pass ``force=True`` to bypass threshold checks and
-  force a compaction pass. ``compact_request`` returns a compacted ``Request``
-  when it trims the input, or ``None`` when no compaction is needed.
+- ``BaseCompactionStrategy`` compacts an existing request via ``compact_request``
+  while preserving tool pairs. Each strategy specifies its request type and returns
+  that type, or ``None`` to reuse the original request. Budget-based strategies can
+  use ``budget``, server-reported ``current_tokens`` and ``force`` on retries.
 
-Before sending a request, call ``validate_request`` to verify tool pairing and
+The planned Skim strategy (SkimSelectionStrategy) will extend ``BaseCompactionStrategy``. The proxy passes the complete Codex request to ``compact_request()``, which returns the selected request or ``None`` to reuse the original. Robot adapters registered through ``RobotSpec`` parse observations and trim state fields.
+
+For backend-neutral ``Request`` objects, call ``validate_request`` to verify tool pairing and
 ``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,
 ``request_to_openai_messages`` (reserved adapter contract with no in-repo
 caller), or ``CodexTextBackend``.

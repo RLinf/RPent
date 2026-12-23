@@ -80,9 +80,11 @@ Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格�
 按历史管理方式选择对应基类：
 
 - ``BaseContextStrategy``：每轮通过 ``build_request`` 从结构化执行历史重新拼出完整 ``Request``，适合无状态长任务（例如支撑 :ref:`code-as-policy-stateless` 的 ``ReconstructedHistoryStrategy``）。
-- ``BaseCompactionStrategy``\ （预留契约接口，仓库内尚无内置实现）：保留已有多轮对话，在接近 ``TokenBudget`` 上限时通过 ``compact_request`` 裁剪 ``Request``，适合带工具调用和推理过程的多轮循环。调用 ``compact_request`` 时可传入服务端实测的 ``current_tokens``；请求因超出上下文窗口被服务端拒绝、需要重试时，可传入 ``force=True`` 跳过常规阈值判断并强制执行一次压缩。``compact_request`` 对原 ``Request`` 裁剪后会返回裁剪后的 ``Request``，无需裁剪时返回 ``None``。
+- ``BaseCompactionStrategy`` 通过 ``compact_request`` 压缩已有请求，保留工具调用配对。策略指定请求类型，返回同类型的请求，或返回 ``None`` 让调用方沿用原请求。基于预算的策略可以使用 ``budget``、``current_tokens`` 和重试标志 ``force``。
 
-发送前先用 ``validate_request`` 校验工具调用配对和 ``max_input_tokens``，再通过 ``request_to_pydantic_ai``、``request_to_openai_messages``\ （预留适配器接口，仓库内尚无调用方）或 ``CodexTextBackend`` 转换为目标后端输入。
+计划接入的 Skim 筛选策略（SkimSelectionStrategy）将继承 ``BaseCompactionStrategy``。代理将完整的 Codex 请求传给 ``compact_request()``。该方法返回筛选后的请求，或返回 ``None`` 以沿用原请求。机器人适配器通过 ``RobotSpec`` 注册，负责解析观测和精简状态字段。
+
+使用后端无关的 ``Request`` 时，发送前先用 ``validate_request`` 校验工具调用配对和 ``max_input_tokens``，再通过 ``request_to_pydantic_ai``、``request_to_openai_messages``\ （预留适配器接口，仓库内尚无调用方）或 ``CodexTextBackend`` 转换为目标后端输入。
 
 .. dropdown:: Request 结构、配对校验与后端转换规则
 
