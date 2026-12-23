@@ -18,8 +18,10 @@ RPent environment. Start a local Dashboard after installing the robot and planne
    rpent tui --robot libero --planner claude_code --model claude-opus-4-8
 
 The local command starts an interactive Dashboard on loopback. Exiting the client
-stops that session. If the backend requires a separate confirmation at startup,
-start it normally and attach with its printed URL. Attaching defaults to read-only
+stops that session. If the backend requires confirmation at startup, start it separately.
+
+To attach, replace the example URL below with the URL printed by the Dashboard.
+Attaching defaults to read-only
 and leaves the server running on exit. Add ``--interactive`` to submit commands.
 
 .. code-block:: bash
@@ -29,7 +31,8 @@ and leaves the server running on exit. Add ``--interactive`` to submit commands.
 Type ``/`` to see the connected robot's task command and available replies. Tab
 completes a command and Enter submits it. Use ``/messages`` and ``/withdraw ID``
 to inspect and withdraw pending messages. Esc closes the current view or clears
-the input. In an empty agent view it requests an interrupt when the planner is busy.
+the input. If the planner is busy and the input field in the agent view is empty,
+press Esc to request an interrupt.
 
 * Use ``/status`` for runtime and usage, ``/check`` to test the configured model,
   and ``/model NAME`` to select the model for the next task.
@@ -38,6 +41,16 @@ the input. In an empty agent view it requests an interrupt when the planner is b
 * Use ``/primitives`` to inspect schemas. When manual control is available,
   ``/primitive NAME JSON`` executes the action immediately. The arguments must be
   a JSON object. On hardware, this command can move the robot.
+
+Drag the vertical divider to resize the two panes. Drag the horizontal divider
+to adjust the space for the camera and action timeline. The terminal saves the
+layout on this computer. Double-click either divider to restore both defaults.
+
+When Agentview is selected, the client plays each available action clip after
+the action finishes, then returns to the latest camera frame. The clip number
+identifies the recorded action. Use ``/live`` to skip the replay. During automatic
+playback, Esc still requests an interrupt from a busy planner when the agent
+input is empty. During a manually selected video, Esc closes the video.
 
 The full-screen client uses a UTF-8 POSIX terminal. Kitty and iTerm2 can show
 inline images. Other terminals use text cells. Use ``--plain`` for line input or

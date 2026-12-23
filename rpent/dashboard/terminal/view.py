@@ -16,14 +16,12 @@
 
 import base64
 import codecs
-import fcntl
 import io
 import keyword
 import math
 import os
 import re
 import select
-import struct
 import sys
 import termios
 import time
@@ -40,6 +38,7 @@ from . import kitty_view
 from . import terminal_format as run
 from .controls import Controls
 from .layout import Layout
+from .media import cell_ratio, picture
 from .terminal_format import cw as width
 from .terminal_format import fit
 
@@ -147,19 +146,6 @@ def spectrum(text, shift=-2, brightness=1):
             last = tone
         chunks.append(c)
     return "".join(chunks)
-
-
-def cell_ratio():
-    if not sys.stdout.isatty():
-        return 2.0
-    rows, cols, px, py = struct.unpack(
-        "HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, bytes(8))
-    )
-    if rows and px and py and cols:
-        ratio = py * cols / (rows * px)
-        if 1.2 <= ratio <= 3.5:
-            return ratio
-    return 2.43
 
 
 @lru_cache(maxsize=2)
@@ -285,64 +271,6 @@ def styled_rows(kind, text, w):
                     prior = tone
                 chunks.append(ch)
             yield fg, "".join(chunks)
-
-
-def video_frame(frame, available):
-    """Align LIBERO policy recordings with the calibrated Agentview camera."""
-    if available.get("agentview_policy") and (
-        available.get("agentview_high") or available.get("agentview")
-    ):
-        return cv2.flip(frame, 1)
-    return frame
-
-
-def picture(frame, x, y, w, h):
-    # Letterbox instead of stretching cameras of different aspect ratios.
-    fh, fw = frame.shape[:2]
-    target = w / (h * cell_ratio())
-    dy = max(0, round((fw / target - fh) / 2))
-    dx = max(0, round((fh * target - fw) / 2))
-    if dy or dx:
-        frame = cv2.copyMakeBorder(
-            frame, dy, dy, dx, dx, cv2.BORDER_CONSTANT, value=(11, 11, 11)
-        )
-    if mode == "kitty":
-        return kitty_view.camera.render(frame, x, y, w, h)
-    if mode == "iterm":
-        return run.image(y, x, w, h, run.encode(frame))
-    if mode == "off":
-        return ""
-    pix = cv2.resize(frame, (w, h * 2), interpolation=cv2.INTER_AREA)
-    if mode == "ascii":
-        levels = "  .:;-=+*#%@"
-        mono = cv2.cvtColor(pix, cv2.COLOR_BGR2GRAY).reshape(h, 2, w).mean(1)
-        return "".join(
-            run.pos(y + i, x)
-            + bg
-            + fg
-            + "".join(levels[int(p) * len(levels) // 256] for p in line)
-            for i, line in enumerate(mono)
-        )
-    rgb = pix[:, :, ::-1].tolist()
-
-    def tone(p, b):
-        r, g, a = p
-        if true:
-            return f"{E}[{b};2;{r};{g};{a}m"
-        v = 16 + 36 * round(r / 51) + 6 * round(g / 51) + round(a / 51)
-        return f"{E}[{b};5;{v}m"
-
-    return (
-        "".join(
-            run.pos(y + i, x)
-            + "".join(
-                tone(p, 38) + tone(q, 48) + "▀"
-                for p, q in zip(rgb[i * 2], rgb[i * 2 + 1])
-            )
-            for i in range(h)
-        )
-        + reset
-    )
 
 
 @lru_cache(maxsize=64)
@@ -482,6 +410,9 @@ class Dashboard(Controls):
                     while self.cursor < len(self.buf) and px < x:
                         px += width(self.buf[self.cursor])
                         self.cursor += 1
+                elif action == "@send":
+                    if self.buf.strip():
+                        self.key("\r")
                 elif action == "@commands":
                     self.key("\r" if self.buf else "/")
                 elif action.startswith("@pick:"):
@@ -501,10 +432,12 @@ class Dashboard(Controls):
         m = self.matches()
         self.choice %= max(1, len(m))
         if k == E:
-            if self.movie or self.clip or self.action_job:
+            manual = self.movie is not None
+            if manual or self.clip or self.action_job:
                 self.live()
-            elif (
-                not self.buf
+            if (
+                not manual
+                and not self.buf
                 and self.view == "trace"
                 and self.session.interactive
                 and self.session.state["interaction"]["planner_activity"] == "busy"
@@ -856,7 +789,9 @@ class Dashboard(Controls):
                 txt(row, 2, W - 2, "", fg, composer)
                 txt(row, 2, 1, "│", blue, composer)
             txt(H - 1, 5, 9, "Send" if session.interactive else "Draft", blue, composer)
-            self.hits.append((H - 1, 4, 12, "/draft"))
+            self.hits.append(
+                (H - 1, 4, 12, "@send" if session.interactive else "/draft")
+            )
             self.hits.append((H - 1, 14, 25, "/planner"))
             self.hits.append((H - 1, 40, 49, "/am"))
             am = self.component("action_model")
@@ -988,6 +923,9 @@ class Dashboard(Controls):
             )
             self.caret_dirty = False
 
+        def render(frame):
+            return picture(frame, ix, 5, iw, h, mode=mode, true=true, bg=bg, fg=fg)
+
         if self.movie and not side:
             self.live()
             self.note = (
@@ -1000,8 +938,7 @@ class Dashboard(Controls):
                 self.note = ""
             elif self.imagekey != self.movie.index:
                 self.imagekey = self.movie.index
-                frame = video_frame(frame, session.state["frame_available"])
-                out.append(picture(frame, ix, 5, iw, h))
+                out.append(render(frame))
         elif side and self.clip:
             frame = self.clip.frame()
             if frame is None:
@@ -1011,8 +948,7 @@ class Dashboard(Controls):
                 self.imagekey = None
             elif self.imagekey != (self.clip_step, self.clip.index):
                 self.imagekey = (self.clip_step, self.clip.index)
-                frame = video_frame(frame, session.state["frame_available"])
-                out.append(picture(frame, ix, 5, iw, h))
+                out.append(render(frame))
         elif side and self.cam and self.action_job is None:
             ik = (
                 session.camera_sources[self.cam],
@@ -1029,7 +965,7 @@ class Dashboard(Controls):
                             self.cached_frame = (ik, frame)
                     if frame is not None:
                         self.imagekey = ik
-                        out.append(picture(frame, ix, 5, iw, h))
+                        out.append(render(frame))
                 except httpx.HTTPError as exc:
                     session.error = str(exc)
                     session.rev += 1

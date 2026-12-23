@@ -404,16 +404,70 @@ def test_follow_actions_in_order_and_return_to_camera(backend, monkeypatch):
     ui.close()
 
 
-def test_policy_clips_match_calibrated_agentview():
-    pytest.importorskip("cv2")
+@pytest.mark.parametrize("mirrored", [True, False])
+def test_policy_clips_match_calibrated_agentview(backend, monkeypatch, mirrored):
+    cv2 = pytest.importorskip("cv2")
     import numpy as np
 
-    from rpent.dashboard.terminal.view import video_frame
+    _, session = backend
+    frame = np.array([[10, 20], [30, 40]], dtype=np.uint8)
+    session.state["frame_available"] = {"agentview": True}
+    assert not session._mirror_policy_video()
+    session.state["frame_available"]["agentview_policy"] = True
+    images = {
+        "agentview": frame,
+        "agentview_policy": cv2.flip(frame, 1) if mirrored else frame,
+    }
+    monkeypatch.setattr(session, "_frame", images.__getitem__)
+    assert session._mirror_policy_video() == mirrored
+    session.state["task_generation"] += 1
+    images["agentview_policy"] = frame
+    assert not session._mirror_policy_video()
 
-    frame = np.array([[1, 2], [3, 4]], dtype=np.uint8)
-    assert video_frame(frame, {"agentview": True}) is frame
-    available = {"agentview_policy": True, "agentview_high": True}
-    assert video_frame(frame, available).tolist() == [[2, 1], [4, 3]]
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_esc_interrupts_during_automatic_playback(backend, pending):
+    pytest.importorskip("cv2")
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+
+    from rpent.dashboard.terminal.view import Dashboard
+
+    state, session = backend
+    start(state, session)
+    ui = Dashboard(session)
+    if pending:
+        ui.action_job = Future()
+    else:
+        ui.clip = Mock()
+    assert "Esc to interrupt" in ui.hint
+    ui.key("\x1b")
+    assert state.snapshot()["interaction"]["interrupt_requested"]
+    assert ui.action_job is None and ui.clip is None
+    ui.close()
+
+
+def test_send_and_manual_replay_controls(backend):
+    pytest.importorskip("cv2")
+    from unittest.mock import Mock
+
+    from rpent.dashboard.terminal.view import Dashboard
+
+    state, session = backend
+    start(state, session)
+    ui = Dashboard(session)
+    ui.movie = Mock()
+    ui.key("\x1b")
+    assert ui.movie is None
+    assert not state.snapshot()["interaction"]["interrupt_requested"]
+    ui.buf = "check scene"
+    ui.draw(138, 43)
+    ui.mouse(0, 6, 42)
+    ui.mouse(0, 6, 42, released=True)
+    assert ui.buf == ""
+    messages = state.snapshot()["interaction"]["messages"]
+    assert [m["text"] for m in messages] == ["check scene"]
+    ui.close()
 
 
 def test_drag_dividers_restore_and_reset(backend, monkeypatch, tmp_path):

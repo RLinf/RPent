@@ -39,6 +39,7 @@ class Client:
         self.snapshots = deque(maxlen=1)
         self.closed = threading.Event()
         self.timeline = []
+        self._orientation = None
         self.events = []
         self.state = {}
         self.error = ""
@@ -162,18 +163,51 @@ class Client:
 
     def frame(self, cam: str):
         """Decode a camera PNG, tolerating disappearance during task changes."""
+        return self._frame(self.camera_sources[cam])
+
+    def _frame(self, kind: str):
         import cv2
         import numpy as np
 
-        response = self.http.get(
-            "/api/session/frame", params={"kind": self.camera_sources[cam]}
-        )
+        response = self.http.get("/api/session/frame", params={"kind": kind})
         if response.status_code == 404:
             return None
         return cv2.imdecode(
             np.frombuffer(response.raise_for_status().content, np.uint8),
             cv2.IMREAD_COLOR,
         )
+
+    def _mirror_policy_video(self) -> bool:
+        """Compare paired Dashboard images before mirroring a policy recording."""
+        import cv2
+
+        state = self.state
+        available = state["frame_available"]
+        if not (available.get("agentview_policy") and available.get("agentview")):
+            return False
+        generation = state["task_generation"]
+        if self._orientation and self._orientation[0] == generation:
+            return self._orientation[1]
+        try:
+            policy = self._frame("agentview_policy")
+            camera = self._frame("agentview")
+        except (httpx.HTTPError, cv2.error):
+            return False
+        if (
+            policy is None
+            or camera is None
+            or self.state["task_generation"] != generation
+        ):
+            return False
+        if policy.shape != camera.shape:
+            policy = cv2.resize(
+                policy, camera.shape[1::-1], interpolation=cv2.INTER_AREA
+            )
+        direct = cv2.norm(policy, camera, cv2.NORM_L1)
+        flipped = cv2.norm(cv2.flip(policy, 1), camera, cv2.NORM_L1)
+        mirror = flipped < direct * 0.8
+        self._orientation = generation, mirror
+        return mirror
 
     def movie(self, step: int | None):
         """Stream one episode or action into a private temporary file."""
@@ -188,7 +222,7 @@ class Client:
                 with target.open("wb") as f:
                     for block in r.iter_bytes():
                         f.write(block)
-            return Movie(tmp, target)
+            return Movie(tmp, target, mirror=self._mirror_policy_video())
         except Exception:
             tmp.cleanup()
             raise
@@ -240,9 +274,10 @@ class Client:
 class Movie:
     """Clock-driven playback that never steps the connected environment."""
 
-    def __init__(self, tmp, target):
+    def __init__(self, tmp, target, *, mirror=False):
         import cv2
 
+        self.mirror = mirror
         self.tmp = tmp
         self.capture = cv2.VideoCapture(str(target))
         self.fps = self.capture.get(cv2.CAP_PROP_FPS)
@@ -270,6 +305,8 @@ class Movie:
             ok, self.last = self.capture.read()
             if not ok:
                 return None
+            if self.mirror:
+                self.last = cv2.flip(self.last, 1)
             self.index = n
         return self.last
 
