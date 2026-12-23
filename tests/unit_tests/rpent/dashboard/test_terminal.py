@@ -294,3 +294,25 @@ def test_stream_uses_backend_snapshot_without_repolling(backend, monkeypatch):
     session.tick()
     assert requests[-1] == "/api/session/state"
     assert len(session.timeline) == 1
+
+
+def test_camera_tabs_prefer_high_resolution(backend):
+    _, session = backend
+    frames = {
+        "agentview": True,
+        "agentview_high": True,
+        "agentview_policy": True,
+        "wrist": True,
+        "wrist_high": True,
+    }
+    session.state["frame_available"] = frames
+    ui = Controls(session)
+    assert session.cameras == ["agentview", "wrist"]
+    assert session.camera_sources[ui.cam] == "agentview_high"
+    ui.submit("/camera")
+    assert session.camera_sources[ui.cam] == "wrist_high"
+    frames["wrist_high"] = False
+    assert session.camera_sources[ui.cam] == "wrist"
+    frames["side"] = True
+    assert session.cameras == ["agentview", "wrist", "side"]
+    ui.close()

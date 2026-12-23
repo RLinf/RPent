@@ -834,7 +834,7 @@ class Dashboard(Controls):
                 out.append(picture(frame, ix, 5, iw, h))
         elif side and self.cam:
             ik = (
-                self.cam,
+                session.camera_sources[self.cam],
                 session.state["task_generation"],
                 session.state["frame_idx"],
             )

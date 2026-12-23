@@ -140,16 +140,34 @@ class Client:
             self.rev += 1
 
     @property
+    def camera_sources(self) -> dict[str, str]:
+        """Group Dashboard frame variants by view, preferring high resolution."""
+        available = self.state["frame_available"]
+        sources = {}
+        for kind, ready in available.items():
+            if ready:
+                view = kind.removesuffix("_high").removesuffix("_policy")
+                if available.get(view + "_high"):
+                    sources[view] = view + "_high"
+                elif available.get(view):
+                    sources[view] = view
+                else:
+                    sources[view] = kind
+        return sources
+
+    @property
     def cameras(self) -> list[str]:
-        """Available image names in backend order."""
-        return [k for k, v in self.state["frame_available"].items() if v]
+        """Logical views in backend order, shared by tabs and /camera."""
+        return list(self.camera_sources)
 
     def frame(self, cam: str):
         """Decode a camera PNG, tolerating disappearance during task changes."""
         import cv2
         import numpy as np
 
-        response = self.http.get("/api/session/frame", params={"kind": cam})
+        response = self.http.get(
+            "/api/session/frame", params={"kind": self.camera_sources[cam]}
+        )
         if response.status_code == 404:
             return None
         return cv2.imdecode(
