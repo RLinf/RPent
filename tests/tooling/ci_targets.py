@@ -268,15 +268,6 @@ def plan_ci(
             ):
                 selected_installs.add(comp_name)
 
-    # Order install_jobs deterministically: robot installs first, then standalone components.
-    install_jobs = [
-        {"component": comp, "kind": kinds.get(comp, "component")}
-        for comp in sorted(
-            selected_installs,
-            key=lambda c: (0 if kinds.get(c) == "robot" else 1, c),
-        )
-    ]
-
     # Build eval_jobs in deterministic suite/case order, skipping opt-in cases lacking env.
     eval_jobs: list[dict[str, Any]] = []
     selected_suites_ordered: list[str] = []
@@ -300,6 +291,21 @@ def plan_ci(
         )
         if suite["suite"] not in selected_suites_ordered:
             selected_suites_ordered.append(suite["suite"])
+
+    eval_components = {job["component"] for job in eval_jobs}
+
+    # Order install_jobs deterministically: robot installs first, then standalone components.
+    install_jobs = [
+        {
+            "component": comp,
+            "kind": kinds.get(comp, "component"),
+            "has_eval": comp in eval_components,
+        }
+        for comp in sorted(
+            selected_installs,
+            key=lambda c: (0 if kinds.get(c) == "robot" else 1, c),
+        )
+    ]
 
     return {
         "install_jobs": install_jobs,

@@ -16,6 +16,10 @@ concurrency:
 env:
   # Shared resource root consumed by tests/e2e_tests/suites/*.toml
   RPENT_SHARED_ROOT: /mnt/public/rpent_shared
+  # Per-run ephemeral venvs live on /dev/shm (tmpfs, single-host runner container)
+  # to avoid yrfs metadata I/O bottlenecks and the 68G container root overlay limit.
+  # Long-lived content-hashed cached venvs stay under $RPENT_SHARED_ROOT/ci-venvs/cached.
+  RPENT_CI_VENVS_ROOT: /dev/shm/rpent-ci-venvs
   E2E_RUN_ID: ${{ github.run_id }}
   MUJOCO_GL: egl
   PYOPENGL_PLATFORM: egl
@@ -77,7 +81,7 @@ jobs:
     needs: select
     if: needs.select.outputs.has_install == 'true'
     runs-on: rpent-gpu
-    timeout-minutes: 95
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -89,17 +93,29 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Install component into shared run venv
-        timeout-minutes: 90
+      - name: Install component into venv
+        timeout-minutes: 95
         shell: bash
         env:
           RPENT_INSTALL_TIMEOUT: 90m
           RPENT_CI_PORTABLE_VENV: "1"
+          JOB_HAS_EVAL: ${{ matrix.job.has_eval }}
         run: |
           set -euo pipefail
           out_dir="$RUNNER_TEMP/rpent-install-$E2E_RUN_ID-${{ matrix.job.component }}"
-          run_venvs="$RPENT_SHARED_ROOT/ci-venvs/$E2E_RUN_ID"
+          run_venvs="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
           venv_dir="$run_venvs/${{ matrix.job.component }}"
+          if [[ -d "$run_venvs" ]]; then
+            rm -f "$run_venvs/.failed"
+            touch -c "$run_venvs"
+          fi
+          if [[ "$JOB_HAS_EVAL" != "true" ]]; then
+            cleanup_standalone() {
+              rm -rf "$venv_dir"
+            }
+            trap cleanup_standalone EXIT
+            trap 'trap - EXIT; cleanup_standalone; exit 143' HUP INT TERM
+          fi
           python3 tests/tooling/gpu_slots.py --kind install --slots 1 -- \
             bash tests/e2e_tests/run_gpu_suite.sh install \
               "${{ matrix.job.component }}" "$out_dir" "$venv_dir" --portable
@@ -151,7 +167,11 @@ jobs:
             bash tests/e2e_tests/run_gpu_suite.sh prepare-cache \
               "${{ matrix.job.component }}" "$out_dir/cache-install" "$venv_arg"
           else
-            venv_arg="$RPENT_SHARED_ROOT/ci-venvs/$E2E_RUN_ID/${{ matrix.job.component }}"
+            venv_arg="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID/${{ matrix.job.component }}"
+            if [[ -d "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID" ]]; then
+              rm -f "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID/.failed"
+              touch -c "$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
+            fi
           fi
           python3 tests/tooling/gpu_slots.py --kind gpu --slots "${{ matrix.job.gpus }}" -- \
             bash tests/e2e_tests/run_gpu_suite.sh eval \
@@ -184,28 +204,37 @@ jobs:
   cleanup:
     name: Clean up shared run venvs
     # Keep per-run venvs on failure so "Re-run failed jobs" can reuse already-built
-    # venvs under the same run_id; stale directories are reaped externally by the CI host/bot.
-    if: >-
-      needs.select.outputs.has_install == 'true' &&
-      (needs.install.result == 'success' || needs.install.result == 'skipped') &&
-      (needs.eval.result == 'success' || needs.eval.result == 'skipped')
+    # venvs under the same run_id; terminal failed runs are marked with .failed and
+    # reaped after 6h, while unmarked orphans (e.g. cancelled runs) expire after 12h
+    # so queued evaluations are never swept prematurely.
+    if: always() && needs.select.result == 'success' && needs.select.outputs.has_install == 'true'
     needs: [select, install, eval]
     runs-on: rpent-gpu
     timeout-minutes: 15
     steps:
-      - name: Remove per-run shared venv directory
+      - name: Remove per-run and stale CI venv directories
         shell: bash
+        env:
+          INSTALL_RESULT: ${{ needs.install.result }}
+          EVAL_RESULT: ${{ needs.eval.result }}
         run: |
-          run_venvs="$RPENT_SHARED_ROOT/ci-venvs/$E2E_RUN_ID"
-          if [[ -d "$run_venvs" ]]; then
+          set -euo pipefail
+          run_venvs="$RPENT_CI_VENVS_ROOT/$E2E_RUN_ID"
+          if [[ "$INSTALL_RESULT" != "failure" && "$EVAL_RESULT" != "failure" ]]; then
             rm -rf "$run_venvs"
+          elif [[ -d "$run_venvs" ]] && ! rmdir "$run_venvs" 2>/dev/null; then
+            touch "$run_venvs/.failed"
+          fi
+          if [[ -d "$RPENT_CI_VENVS_ROOT" ]]; then
+            find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 2 -maxdepth 2 -type f -name .failed -mmin +360 -printf '%h\0' | xargs -0 -r rm -rf || true
+            find "$RPENT_CI_VENVS_ROOT" -ignore_readdir_race -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -mmin +720 -exec rm -rf {} + || true
           fi
 
   # Single stable status check for branch rulesets.
   simulator-ci:
     name: simulator-ci
     if: always()
-    needs: [select, install, eval, cleanup]
+    needs: [select, install, eval]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
