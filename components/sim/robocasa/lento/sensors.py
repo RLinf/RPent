@@ -93,11 +93,18 @@ def robot_model_state(env: Any) -> dict:
     mujoco.mj_forward(model, data)
     controller = robot.part_controllers["right"]
     composite = robot.composite_controller
-    return {
+    joint_idx = getattr(robot, "_ref_joint_pos_indexes", None)
+    arm_q = (
+        np.asarray(data.qpos[joint_idx], dtype=float).tolist()
+        if joint_idx is not None and len(joint_idx) > 0
+        else None
+    )
+    probe: dict[str, Any] = {
+        "world_from_tcp": _pose(data.site_xpos[site], data.site_xmat[site])
+    }
+    state: dict[str, Any] = {
         "world_from_base": _pose(sim.data.body_xpos[base], sim.data.body_xmat[base]),
-        "probes": [
-            {"world_from_tcp": _pose(data.site_xpos[site], data.site_xmat[site])}
-        ],
+        "probes": [probe],
         "controller": {
             k: getattr(controller, k)
             for k in (
@@ -121,6 +128,11 @@ def robot_model_state(env: Any) -> dict:
             },
         },
     }
+    if arm_q is not None:
+        state["q"] = arm_q
+    pad_contacts = read_pad_contacts(sim, "robot_model_state", 0)["contacts"]
+    state["pad_contact"] = bool(pad_contacts["left"] or pad_contacts["right"])
+    return state
 
 
 def torso_state(env: Any) -> dict:

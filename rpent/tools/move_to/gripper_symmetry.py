@@ -1,0 +1,196 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Parallel-jaw 180-degree approach-axis symmetry canonicalization.
+
+A symmetric two-finger parallel-jaw gripper is invariant to a ``pi`` rotation
+about its TCP jaw approach axis ``approach_axis`` (``goal * R(axis, pi)``).
+Callers pass ``approach_axis`` explicitly in the TCP frame and, when using
+wrist-limit folding, supply ``wrist_joint_rad`` / ``wrist_limits_rad`` for the
+revolute wrist joint that rotates directly about ``approach_axis``.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from scipy.spatial.transform import Rotation
+
+DEFAULT_APPROACH_AXIS: tuple[float, float, float] = (0.0, 0.0, 1.0)
+DEFAULT_FLIP_THRESHOLD_RAD = math.radians(100.0)
+DEFAULT_TIE_MARGIN_RAD = math.radians(15.0)
+DEFAULT_WRIST_SAFE_MARGIN_RAD = 0.35
+_MIN_SAFE_MARGIN_FLIP_ROTATION_RAD = math.radians(45.0)
+
+
+def _normalize_approach_axis(approach_axis: Sequence[float] | np.ndarray) -> np.ndarray:
+    axis = np.asarray(approach_axis, dtype=float)
+    if axis.shape != (3,) or not np.isfinite(axis).all():
+        raise ValueError(
+            f"approach_axis must be a finite 3-vector, got {approach_axis!r}"
+        )
+    norm = float(np.linalg.norm(axis))
+    if norm <= 1e-6:
+        raise ValueError(f"approach_axis must be non-zero, got {approach_axis!r}")
+    return axis / norm
+
+
+def _flip_about_unit_axis_pi(axis_unit: np.ndarray) -> Rotation:
+    from scipy.spatial.transform import Rotation
+
+    return Rotation.from_rotvec(math.pi * axis_unit)
+
+
+def _wrist_margin(q_rad: float, limits_rad: tuple[float, float]) -> float:
+    low, high = float(limits_rad[0]), float(limits_rad[1])
+    return min(q_rad - low, high - q_rad)
+
+
+def flip_goal_about_axis(
+    goal_rotation: Rotation,
+    approach_axis: Sequence[float] | np.ndarray = DEFAULT_APPROACH_AXIS,
+) -> Rotation:
+    """Return the 180-degree symmetric equivalent of ``goal_rotation`` about ``approach_axis``."""
+    return goal_rotation * _flip_about_unit_axis_pi(
+        _normalize_approach_axis(approach_axis)
+    )
+
+
+def flip_goal_local_z_pi(goal_rotation: Rotation) -> Rotation:
+    """Return the parallel-jaw 180-degree local-+Z symmetric equivalent of ``goal_rotation``."""
+    return flip_goal_about_axis(goal_rotation, DEFAULT_APPROACH_AXIS)
+
+
+def canonicalize_parallel_jaw_goal(
+    start_rotation: Rotation,
+    goal_rotation: Rotation,
+    *,
+    approach_axis: Sequence[float] | np.ndarray = DEFAULT_APPROACH_AXIS,
+    wrist_joint_rad: float | None = None,
+    wrist_limits_rad: tuple[float, float] | None = None,
+    wrist_sign: float = 1.0,
+    flip_threshold_rad: float = DEFAULT_FLIP_THRESHOLD_RAD,
+    tie_margin_rad: float = DEFAULT_TIE_MARGIN_RAD,
+    wrist_safe_margin_rad: float = DEFAULT_WRIST_SAFE_MARGIN_RAD,
+    allow_flip: bool = True,
+    wrist_limit_only: bool = True,
+    is_within_workspace: Callable[[Rotation], bool] | None = None,
+) -> tuple[Rotation, bool]:
+    """Choose the wrist-safe (or shorter, if ``wrist_limit_only=False``) orientation.
+
+    Parameters
+    ----------
+    start_rotation, goal_rotation:
+        Current and requested TCP orientations in world frame.
+    approach_axis:
+        TCP-frame axis along the parallel-jaw approach direction. Flipping
+        evaluates ``goal_rotation * R(approach_axis, pi)``.
+    wrist_joint_rad, wrist_limits_rad, wrist_sign:
+        Current angle, ``(low, high)`` limits, and sign of the revolute wrist
+        joint that rotates directly about ``approach_axis``. Do not pass a
+        wrist joint whose axis is orthogonal to ``approach_axis``.
+    wrist_limit_only:
+        When ``True`` (default), exact target orientation is preserved unless
+        the wrist joint would breach ``wrist_limits_rad`` (or approach within
+        ``wrist_safe_margin_rad`` on a substantial rotation) and the symmetric
+        equivalent provides strictly larger wrist clearance.
+    """
+    axis_unit = _normalize_approach_axis(approach_axis)
+    if not allow_flip:
+        return goal_rotation, False
+
+    goal_flip = goal_rotation * _flip_about_unit_axis_pi(axis_unit)
+    orig_valid = (
+        True
+        if is_within_workspace is None
+        else bool(is_within_workspace(goal_rotation))
+    )
+    flip_valid = (
+        True if is_within_workspace is None else bool(is_within_workspace(goal_flip))
+    )
+    if not orig_valid and flip_valid:
+        return goal_flip, True
+    if not flip_valid:
+        return goal_rotation, False
+
+    rel_orig = start_rotation.inv() * goal_rotation
+    rel_flip = start_rotation.inv() * goal_flip
+    ang_orig = float(rel_orig.magnitude())
+    ang_flip = float(rel_flip.magnitude())
+
+    if (
+        not wrist_limit_only
+        and ang_orig > flip_threshold_rad
+        and ang_flip + 1e-6 < ang_orig
+    ):
+        return goal_flip, True
+
+    if (
+        wrist_joint_rad is not None
+        and wrist_limits_rad is not None
+        and math.isfinite(float(wrist_joint_rad))
+        and (wrist_limit_only or abs(ang_orig - ang_flip) <= tie_margin_rad)
+        and ang_orig > 1e-6
+    ):
+        rv_orig = rel_orig.as_rotvec()
+        rv_flip = rel_flip.as_rotvec()
+        axis_orig = float(np.dot(rv_orig, axis_unit))
+        axis_flip = float(np.dot(rv_flip, axis_unit))
+        if abs(axis_orig) >= 0.7 * ang_orig:
+            w = float(wrist_joint_rad)
+            s = float(wrist_sign)
+            if ang_orig >= math.pi - 1e-3:
+                # At the +/-pi cut the rotation-vector sign is arbitrary; evaluate
+                # worst-case clearance across both half-turn directions.
+                m_orig = min(
+                    _wrist_margin(w + s * abs(axis_orig), wrist_limits_rad),
+                    _wrist_margin(w - s * abs(axis_orig), wrist_limits_rad),
+                )
+            else:
+                m_orig = _wrist_margin(w + s * axis_orig, wrist_limits_rad)
+            m_flip = _wrist_margin(w + s * axis_flip, wrist_limits_rad)
+            breaches_limit = m_orig < 0.0
+            large_near_limit = (
+                m_orig < wrist_safe_margin_rad
+                and ang_orig >= _MIN_SAFE_MARGIN_FLIP_ROTATION_RAD
+            )
+            if (breaches_limit or large_near_limit) and m_flip > m_orig + 0.15:
+                return goal_flip, True
+
+    return goal_rotation, False
+
+
+def min_parallel_jaw_orientation_error_rad(
+    measured_rotation: Rotation,
+    goal_rotation: Rotation,
+    *,
+    symmetry_flipped: bool = False,
+    approach_axis: Sequence[float] | np.ndarray = DEFAULT_APPROACH_AXIS,
+) -> float:
+    """Return orientation error, accepting the ``R(approach_axis, pi)`` equivalent if flipped."""
+    err = float((goal_rotation.inv() * measured_rotation).magnitude())
+    if symmetry_flipped:
+        alt_err = float(
+            (
+                flip_goal_about_axis(goal_rotation, approach_axis).inv()
+                * measured_rotation
+            ).magnitude()
+        )
+        return min(err, alt_err)
+    return err
