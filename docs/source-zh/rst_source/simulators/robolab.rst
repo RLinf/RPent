@@ -49,7 +49,7 @@ RoboLab
    * - 项目
      - 说明
    * - 观测
-     - 外部与腕部 RGB 图像、八个 DROID 关节/夹爪状态值和任务指令。策略使用 224 像素图像；保存给规划器的图像保持相机原始分辨率。使用 ``observe()`` 查看最新状态和图像，使用 ``data_state()`` 仅读取最新状态。
+     - 外部与腕部 RGB 图像、八个 DROID 关节/夹爪状态值和任务指令。策略使用 224 像素图像；保存给规划器的图像保持相机原始分辨率。用 ``observe()`` 查看最新保存的状态和图像，只看状态时用 ``data_state()``。用 ``view_env_state`` 查看指定步骤的状态和图像。
    * - 动作
      - ``pi05_act`` 执行一次 Pi0.5 预测中的 1–15 个动作。``execute_action`` 执行一个八维 DROID 关节位置动作。
    * - 奖励与成功判定
@@ -133,16 +133,18 @@ RoboLab
 
 示例中仿真和模型共用 GPU 0。若要让模型用 GPU 0、仿真用 GPU 1，使用 ``--cuda-device 0 --env-cuda-device 1``。连接已有仿真服务时，使用 ``--env-endpoint`` 并指定与服务匹配的任务和 seed。
 
-不加载模型权重时，添加 ``--policy-backend none``。此时 ``pi05_act`` 不可用，仍可使用 ``execute_action`` 和当前模式下的观测工具。
+不加载模型权重时，添加 ``--policy-backend none``。该选项会禁用 ``pi05_act``，不影响 ``execute_action`` 和观测工具。
 
 要使用 Dashboard，将 ``--task BananaInBowlTask --seed 0`` 改为 ``--dashboard``，再通过 ``/rpent-task BananaInBowlTask 0`` 创建任务。Dashboard 在多个任务间共用 Pi0.5，并为每个任务创建新环境；传入 ``--policy-backend none`` 时，仅启动环境并提供原生动作，不显示 VLA 组件或 ``pi05_act``。
 
 查看结果
 --------
 
-``logs/first-robolab/states.json`` 保存 RPent 步骤记录；``main.png`` 和 ``wrist.png`` 目录保存观测图像。``result.json`` 单独记录原生任务成功状态；RoboLab 尚未返回终止结果时，``success`` 为 ``null``。``env_server.log`` 保存环境日志，启动本地模型时还会生成 ``vla_server.log``。RoboLab 原生输出位于 ``logs/first-robolab/native/``。
+任务运行时，调用 ``view_env_state(step=-1)`` 查看最近一步的 ``state.success``。运行结束后，查看 ``logs/first-robolab/result.json`` 中的 ``success``。
 
-用 ``view_env_state(step=-1)`` 查看最后一步的 ``state.success``。RoboLab 返回最终结果前，该值为 ``null``。只有 RoboLab 判定任务成功时，该值才为 ``true``，达到步数上限不算成功。
+RoboLab 尚未给出最终结果时，这两个字段的值均为 ``null``。只有 ``true`` 表示任务成功。达到步数上限不代表成功。
+
+``logs/first-robolab/states.json`` 保存 RPent 步骤记录。``main.png`` 和 ``wrist.png`` 目录保存观测图像。``env_server.log`` 保存环境日志，启动本地模型时还会生成 ``vla_server.log``。RoboLab 原生输出位于 ``logs/first-robolab/native/``。
 
 任务记忆
 --------
