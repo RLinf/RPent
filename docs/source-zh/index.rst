@@ -96,6 +96,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
    交互使用 <rst_source/guides/dashboard>
    使用 Flash Mode <rst_source/guides/flash>
    使用 PyRUA 模式 <rst_source/guides/pyrua>
+   使用 Lento 模式 <rst_source/guides/lento>
    采集轨迹与数据飞轮 <rst_source/guides/flywheel>
    远程服务与并行运行 <rst_source/guides/advanced_deployment>
 

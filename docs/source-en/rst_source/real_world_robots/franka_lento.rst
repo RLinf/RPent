@@ -3,7 +3,7 @@
 Set Up Lento for a Single Franka Arm
 ====================================
 
-Start the task on the robot host. It owns the cameras, arm and gripper. It launches a GPU worker over SSH and exchanges observations and actions with it. The worker runs the Lento planner, observer and grounding client alongside RUAInfer.
+Start the task on the robot host. It owns the cameras, arm and gripper. It launches a GPU worker over SSH and exchanges observations and actions with it. The worker runs the Lento planner, observer and grounding client alongside RUAInfer. :doc:`Lento Mode <../guides/lento>` describes the shared Lento workflow, inference roles and planner records.
 
 Initial Setup
 ---------------

@@ -109,6 +109,9 @@ PyPI 镜像与 CUDA PyTorch 后端
       * - 独立 Molmo 服务
         - ``./rpent-install.sh install model-molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
+      * - Lento 规划器
+        - ``./rpent-install.sh install tool-lento --python 3.12 --venv .venv-lento``
+        - 3.12 · :doc:`../guides/lento`
       * - 最小核心环境
         - ``./rpent-install.sh install infra-minimal --venv .venv-minimal``
         - 3.12 · CLI 与机器人发现检查

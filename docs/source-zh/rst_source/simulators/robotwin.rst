@@ -77,10 +77,6 @@ C2R 使用干净场景中的成功轨迹作为经验，在随机场景中评测�
    * - 任务指令
      - 评测表中的任务与 seed 组合在重置后使用对应的 ``task_language``；自定义 seed 使用原生环境生成的指令。
 
-.. note::
-
-   :ref:`Lento 模式 <robotwin-lento>` 下，代码规划器不调用动作模型，改为调用 ``robo.move_pose``、``robo.move_delta``、``robo.set_gripper``、``robo.ground``、``robo.parallel`` 和 ``robo.finish``。与使用动作模型时一样，任务是否成功以 RoboTwin 原生成功判定为准；Lento 在每次运动结束后、调用 ``robo.finish`` 时和运行结束时各检查一次。
-
 安装
 ----
 
@@ -121,10 +117,6 @@ RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVC
 
 下载模型
 --------
-
-.. note::
-
-   Lento 不需要动作模型，可以跳过下面的下载，直接阅读 :ref:`robotwin-lento`。
 
 使用 LingBot-VLA 时，下载模型并设置模型目录：
 
@@ -228,12 +220,29 @@ Fast-WAM 配置
 
    这些 seed 已通过 RoboTwin expert 执行筛选；无法稳定初始化或 expert 执行未成功的候选 seed 已被跳过。自定义运行仍可显式指定表中没有的其他 seed。
 
+查看结果
+--------
+
+终端会显示服务启动信息、规划器输出和工具调用。默认情况下，运行结果保存在 ``logs/<timestamp>_robotwin_<task-name>_s<seed>/``。排查或复核运行结果时，可以先查看以下文件：
+
+- ``run.log``：RPent 主进程日志。
+- ``robotwin_env_server.log`` 和 ``lingbot_vla_server.log``：仿真环境与模型服务的启动和报错信息。
+- ``transcript_*.json``：规划器对话和最终回复。
+
+任务是否成功以 RoboTwin 原生成功判定为准，查看最新工具结果中的 ``TASK_ENV.eval_success``；调用 ``finish`` 只会结束规划器循环，不代表任务成功。
+
+添加 ``--dashboard`` 可以在浏览器中查看规划器输出以及头部和腕部相机画面。 Dashboard 启动后，访问地址会显示在终端中。
+
 .. _robotwin-lento:
 
 用 Lento 控制双臂
-~~~~~~~~~~~~~~~~~~~~
+------------------
 
-Lento 不需要动作模型。按 :ref:`pyrua-sandbox` 在 Linux 上安装 ``nono``，并保留前面设置的 ``ROBOTWIN_ASSETS_PATH``。再按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 启动 RUAInfer，确保它提供 API 规划器、异步观察器、Molmo 定位和 FastPerception 分割服务，然后用自定义 seed 运行 ``pick_dual_bottles``：
+.. note::
+
+   沙箱、推理服务和各仿真环境通用的参数见 :doc:`Lento 模式 <../guides/lento>`\ 。本节只介绍 RoboTwin 特有的部分。
+
+Lento 根据三路 RGB-D 图像规划关节运动、控制双臂，因此可以跳过“下载模型”。保留前面设置的 ``ROBOTWIN_ASSETS_PATH``\ ，用自定义 seed 运行 ``pick_dual_bottles``\ ：
 
 .. code-block:: bash
 
@@ -243,35 +252,14 @@ Lento 不需要动作模型。按 :ref:`pyrua-sandbox` 在 Linux 上安装 ``non
      --code-api lento --ruainfer-url "$RUAINFER_URL" --async-observer \
      --env-cuda-device 0 --output-dir logs/robotwin-bottles
 
-Lento 使用头部相机 ``head`` 和左右腕部相机 ``left_wrist``、``right_wrist`` 的 512 × 512 RGB-D 图像。Molmo 定位和语义地图默认开启。没有配置定位服务，或开启地图却没有配置分割服务时，运行会在启动阶段报错退出。Lento 不使用任务记忆，也不支持 ``--explore``、``--enable-direct-action`` 和 ``--code-explanation``。常用的调整如下：
+Lento 使用头部相机 ``head`` 和左右腕部相机 ``left_wrist``、``right_wrist`` 的 512 × 512 RGB-D 图像。RoboTwin 只接受 ``--pointing-mode molmo``\ ，Lento 运行也不支持 ``--enable-direct-action`` 和 ``--code-explanation``\ 。常用的调整如下：
 
 - **默认手臂**：单臂动作默认用右臂，传入 ``--default-arm left`` 改用左臂。
-- **语义地图**：不用语义地图时，传入 ``--no-map``。
 - **路径规划器**：机械臂路径默认由 cuRobo 规划，传入 ``--native-planner-backend mplib`` 改用 MPLib。
-
-.. dropdown:: 可选：直连服务或关闭异步观察器
-
-   - **直连服务**：用 ``--planner-url``、``--planner-model``、``--grounder-url`` 和 ``--segmenter-url`` 替换 ``--ruainfer-url "$RUAINFER_URL"``。保留 ``--async-observer`` 时，还要传入 ``--observer-url`` 和 ``--observer-model``。使用 ``--no-map`` 时省略 ``--segmenter-url``。
-   - **观察器**：保留 ``--ruainfer-url`` 又想关闭异步观察器时，把 ``--async-observer`` 换成 ``--no-async-observer``。
 
 需要双臂同步运动时，代码规划器调用 ``robo.parallel(actions=[left, right])``，传入两个动作字典：一个指定 ``"arm": "left"``，另一个指定 ``"arm": "right"``，``"primitive"`` 取 ``"move_pose"``、``"move_delta"`` 或 ``"set_gripper"``。两条路径都规划成功后，双臂才会开始运动；轨迹较短的一侧到位后停在终点，等另一侧完成。路径规划器不检查双臂之间的碰撞，两条轨迹需要彼此避开。
 
-查看结果
---------
-
-终端会显示服务启动信息、规划器输出和工具调用。默认情况下，运行结果保存在 ``logs/<timestamp>_robotwin_<task-name>_s<seed>/``。排查或复核运行结果时，可以先查看以下文件：
-
-- ``run.log``：RPent 主进程日志。
-- ``robotwin_env_server.log`` 和 ``lingbot_vla_server.log``：仿真环境与模型服务的启动和报错信息。
-- ``transcript_*.json``：规划器对话和最终回复。
-- ``task_status.json``\ （仅 Lento）：原生成功判定结果。
-- ``stateless/system_prompt.txt`` 和 ``stateless/turn_0001.json``\ （仅 Lento）：首轮的提示词和输入。
-
-两种模式使用同一个 RoboTwin 原生成功判定。使用 VLA 或 WAM 时，查看最新工具结果中的 ``TASK_ENV.eval_success``；调用 ``finish`` 只会结束规划器循环，不代表任务成功。
-
-Lento 把同一个判定记录在 ``task_status.json`` 的 ``environment_success`` 中；原生判定通过前，会拒绝 ``robo.finish(status="success")``。``valid`` 表示运行是否正常结束：操作员取消运行或清理失败时，``valid`` 为 ``false``，``environment_success`` 为 ``null``，这次运行没有判定结果。
-
-添加 ``--dashboard`` 可以在浏览器中查看规划器输出以及头部和腕部相机画面。 Dashboard 启动后，访问地址会显示在终端中。
+Lento 在每次运动结束后、调用 ``robo.finish`` 时和运行结束时各执行一次 RoboTwin 原生成功判定，结果记录在 ``task_status.json`` 的 ``environment_success`` 中；判定通过前，会拒绝 ``robo.finish(status="success")``\ 。\ ``valid`` 表示运行是否正常结束：操作员取消运行或清理失败时，\ ``valid`` 为 ``false``\ ，\ ``environment_success`` 为 ``null``\ ，这次运行没有判定结果。
 
 常用参数
 --------

@@ -93,7 +93,7 @@ API 规划器（直接调用模型 API）
 用模型 API 执行无状态规划
 -----------------------------------
 
-模型每轮生成一段 Python 代码，由 RPent 在 :ref:`Python 沙箱 <pyrua-sandbox>` 中执行。使用兼容 OpenAI Chat Completions 的服务时，替换下方的 API 密钥、机器人名称、模型名和服务地址，并补充该机器人的任务参数。完整示例见 :ref:`在 Franka 上使用无状态规划器 <franka-native-lento>`。
+模型每轮生成一段 Python 代码，由 RPent 在 :ref:`Python 沙箱 <pyrua-sandbox>` 中执行。使用兼容 OpenAI Chat Completions 的服务时，替换下方的 API 密钥、机器人名称、模型名和服务地址，并补充该机器人的任务参数。各仿真环境和 Franka 机械臂的完整命令见 :doc:`lento`\ 。
 
 .. code-block:: bash
 

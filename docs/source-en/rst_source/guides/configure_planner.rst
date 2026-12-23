@@ -110,7 +110,7 @@ Stateless Planning with a Model API
 The model generates a Python cell each turn. RPent runs it in the :ref:`Python sandbox <pyrua-sandbox>`.
 For an OpenAI Chat Completions service, replace the API key, robot name,
 model ID and service URL below. Append the task options for your robot.
-See :ref:`Run the stateless planner on a Franka arm <franka-native-lento>` for a complete example.
+For complete commands on each simulator and the Franka arm, see :doc:`lento`.
 
 .. code-block:: bash
 

@@ -1,7 +1,7 @@
 RoboPaint
 =========
 
-将 RPent 无状态代码规划器直接连接到运行中的 RoboPaint HTTP 服务，让机械臂持笔临摹目标图（不同于通过 Harbor 调度任务的 :doc:`efe`）。
+在 :doc:`Lento 模式 <../guides/lento>` 下，将 RPent 无状态代码规划器直接连接到运行中的 RoboPaint HTTP 服务，让机械臂持笔临摹目标图（不同于通过 Harbor 调度任务的 :doc:`efe`）。
 
 概览
 ----
@@ -56,7 +56,7 @@ RoboPaint
 安装与资源准备
 --------------
 
-需要 Linux、Python 3.10–3.12 和支持 Vulkan 的 NVIDIA GPU。按 :ref:`pyrua-sandbox` 安装 ``nono``，按 :doc:`../guides/configure_planner` 配置规划器凭据或按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务，然后安装 ``robot-robopaint``：
+需要 Linux、Python 3.10–3.12 和支持 Vulkan 的 NVIDIA GPU。先按 :ref:`lento-prepare` 准备沙箱和推理服务，再安装 ``robot-robopaint``：
 
 .. code-block:: bash
 
@@ -106,8 +106,10 @@ RoboPaint
      --robopaint-data-dir "$RCB_DATA"
 
 - **本地判分**：``--robopaint-collect-script``\ （其中 ``python -c`` 子命令用于获取随包安装的判分脚本路径）与 ``--robopaint-data-dir`` 必须同时传入；``RCB_DATA`` 须已存在且不含上一轮已完结的 ``final.json``。判分需独立虚拟环境时传入 ``--robopaint-collect-python``，不判分则同时省略两个参数。
-- **后端与步数上限**：使用 Codex 后端时改为 ``--stateless-backend codex``；用 ``--max-cells`` 调整代码片段上限（默认 ``800``）。
-- **观察器与定位**：保持使用 ``--ruainfer-url`` 时，需将 ``--async-observer`` 替换为 ``--no-async-observer`` 才能关闭异步观察器（仅省略 ``--async-observer`` 时，只要 RUAInfer 提供 ``observer`` 角色仍会自动开启）。不通过 RUAInfer 时，可将 ``--ruainfer-url "$RUAINFER_URL"`` 与 ``--async-observer`` 替换为 ``--planner-url``、``--planner-model`` 与 ``--grounder-url``\ （此时省略 ``--async-observer`` 即保持关闭，除非同时配置了 ``--observer-url`` 与 ``--observer-model``）。不用 Molmo 时传入 ``--pointing-mode none`` 并省略 ``--grounder-url``。暂不支持语义地图、探索模式与 Dashboard。
+- **代码片段上限**：RoboPaint 默认最多执行 ``800`` 段 Python 代码片段，可用 ``--max-cells`` 调整。
+- **定位**：不用 Molmo 时传入 ``--pointing-mode none`` 并省略 ``--grounder-url``。暂不支持语义地图、探索模式与 Dashboard。
+
+更换规划器后端、关闭观察器或不经 RUAInfer 运行的方法见 :ref:`lento-flags`\ 。
 
 查看结果
 --------
@@ -118,4 +120,5 @@ RoboPaint
 - ``native-verdict.json``：实时判分详情（如 ``live.iou``）。
 - ``episode.mp4`` 与 ``native-collect.log``：回放视频（生成时复制）及本地判分日志。
 - ``transcript_<recipe_tag>.json``：在延迟判分前写入且不回填（``environment_success`` 保持 ``null``，最终成绩以 ``result.json`` 为准）。
-- ``stateless/report.json``、``code_policy/`` 与 ``run.log``：规划与代码片段执行记录（见 :ref:`pyrua-run-records`）。
+
+规划器和代码片段的执行记录见 :ref:`lento-results`\ 。

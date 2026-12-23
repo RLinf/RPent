@@ -5,6 +5,7 @@ Run an Isaac Lab RoboLab benchmark task through RPent's observation and action
 tools using RLinf's RoboLab environment. The integration serves one DROID
 joint-position environment per run.
 RoboLab's own evaluator supplies the success result.
+To control the arm from Python without an action model, see :ref:`robolab-lento`.
 
 Overview
 --------
@@ -177,12 +178,18 @@ Read the last ``view_env_state`` result: ``state.success`` is ``true`` only
 when RoboLab reports success. It remains ``null`` before a native terminal
 result; a step-limit episode is not a success.
 
+.. _robolab-lento:
+
 Run with Lento
 --------------
 
-With ``--code-api lento``, the ``stateless`` planner runs Python cells without Pi0.5 or task memory, so skip the checkpoint download.
+.. note::
 
-Lento runs the cells in a sandbox; install ``nono`` first (:ref:`pyrua-sandbox`). Start the inference services as described in `RUAInfer Quick Start <https://rlinf.github.io/RUAInfer/en/rst_source/get_started/quickstart.html>`_.
+   :doc:`Lento Mode <../guides/lento>` covers the sandbox, the inference
+   services and the flags shared by every simulator. This section covers only
+   what differs in RoboLab.
+
+With ``--code-api lento``, the ``stateless`` planner runs Python cells without Pi0.5, so skip the checkpoint download.
 
 Molmo's dependencies conflict with OpenPI in the policy environment. Deploy Molmo and FastPerception each in its own environment, as RUAInfer does. This example assumes RUAInfer on port 18080 provides the Lento planner, observer, Molmo grounder and FastPerception segmenter.
 
@@ -196,21 +203,12 @@ Molmo's dependencies conflict with OpenPI in the policy environment. Deploy Molm
      --ruainfer-url http://127.0.0.1:18080 --map --async-observer \
      --output-dir ./logs/robolab-lento
 
-Adjust the Lento run with these options:
+Adjust the Lento run with these options (RoboLab always uses Molmo grounding and does not accept ``--pointing-mode``):
 
-- **Semantic map**: pass ``--no-map`` instead of ``--map`` to disable the semantic map and skip FastPerception.
-- **Observer**: pass ``--no-async-observer`` instead of ``--async-observer`` to keep RUAInfer without the async observer.
-- **Direct endpoints (without RUAInfer)**: replace ``--ruainfer-url`` and ``--async-observer`` with ``--planner-url``, ``--planner-model``, ``--grounder-url``, and (with ``--map``) ``--segmenter-url``.
 - **Budgets**: ``--max-episode-steps`` defaults to ``6000`` in Lento mode; ``--max-cells`` caps Python cells per episode (default ``120``, set to ``60`` above).
 - **Reused environment**: pass ``--env-endpoint <url>`` only to a RoboLab server started with ``--lento-extensions`` and the same task, seed, and step limit.
 
-The external shoulder (``agentview``) and wrist (``wrist``) cameras supply 512 × 288 RGB-D frames. Lento provides these primitives:
-
-- ``ground`` measures a point on a visible surface.
-- ``move_pose`` moves the grasp point to a surface that Molmo locates from a text query, plus an optional world offset. Add an absolute quaternion to set the orientation, or pass only the quaternion to rotate in place.
-- ``move_delta`` moves the grasp point in world coordinates.
-- ``set_gripper`` opens or closes the fingers and reports the measured finger angle in radians.
-- ``finish`` ends the run. RPent accepts ``finish(status="success")`` only after RoboLab confirms success.
+The external shoulder (``agentview``) and wrist (``wrist``) cameras supply 512 × 288 RGB-D frames. On RoboLab, ``robo.set_gripper`` reports the measured finger angle in radians, and RPent accepts ``finish(status="success")`` only after RoboLab confirms success.
 
 In ``logs/robolab-lento/result.json``, check ``environment_result_available`` first. If the run was interrupted or an action's outcome is uncertain, ``success`` is ``null``. When the result is available, ``native_task_success`` keeps RoboLab's verdict and is ``null`` while RoboLab has not decided. Only a native ``true`` counts as success. ``stop_info`` gives the reason the run ended.
 
