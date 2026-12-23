@@ -43,9 +43,9 @@ class CheckoutLauncher:
     @staticmethod
     def is_checkout(path: Path) -> bool:
         """Return whether ``path`` is the root of an RPent repository checkout."""
-        return (path / "rpent" / "cli" / "entry.py").is_file() and (
-            path / "rpent-install.sh"
-        ).is_file()
+        return (path / "pyproject.toml").is_file() and (
+            (path / "components").is_dir() or (path / "robots").is_dir()
+        )
 
     @classmethod
     def find_checkout_root(cls, start: Path | None = None) -> Path:
@@ -131,6 +131,15 @@ class CheckoutLauncher:
                 cls._print_standalone_help()
                 return 0
             sys.stderr.write(f"error: {exc}\n")
+            sys.stderr.flush()
+            return 2
+
+        if not (repo_root / "rpent" / "cli" / "entry.py").is_file():
+            sys.stderr.write(
+                f"error: RPent checkout at '{repo_root}' predates the unified "
+                "`rpent` CLI (missing rpent/cli/entry.py); update the checkout "
+                "or run `./rpent-install.sh` directly.\n"
+            )
             sys.stderr.flush()
             return 2
 

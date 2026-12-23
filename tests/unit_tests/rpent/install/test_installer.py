@@ -1074,16 +1074,6 @@ def test_requirements_install_sh_help_and_forwarding(tmp_path: Path) -> None:
         )
         assert syntax.returncode == 0, syntax.stderr
 
-    help_proc = subprocess.run(
-        ["bash", str(script), "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert help_proc.returncode == 0
-    assert "--robot, --env" in help_proc.stdout
-    assert "--use-mirror" in help_proc.stdout
-
     # Stub uv so we exercise real requirements/install.sh -> rpent-install.sh
     # forwarding and bootstrap env handling offline.
     stub_bin = tmp_path / "bin"
@@ -1120,6 +1110,11 @@ def test_requirements_install_sh_help_and_forwarding(tmp_path: Path) -> None:
         )
         assert proc.returncode == 0, proc.stderr
         return json.loads(capture_file.read_text(encoding="utf-8"))
+
+    # No args and --help delegate directly to rpent.cli.install --help (single source of truth).
+    assert _run_install_sh([])["argv"][-1] == "--help"
+    assert _run_install_sh(["--help"])["argv"][-1] == "--help"
+    assert _run_install_sh(["embodied"])["argv"][-2:] == ["install", "--help"]
 
     # Default install + --use-mirror + whitespace GITHUB_PREFIX fallback + no -P flag.
     rec = _run_install_sh(

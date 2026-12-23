@@ -178,7 +178,7 @@ def _dispatch_install(
         if _has_option(rest, "--venv"):
             sys.stderr.write("rpent: --venv specified more than once\n")
             return 2
-        forwarded_rest.extend(["--venv", str(venv_path)])
+        forwarded_rest = ["--venv", str(venv_path), *forwarded_rest]
     cli_args = [*forwarded_root, command, *forwarded_rest]
 
     if _can_run_install_in_process():
@@ -222,14 +222,14 @@ def _reexec_in_venv(venv: Path, args: Sequence[str], *, repo_root: Path | None) 
             effective_root = None
     if effective_root is not None:
         resolved_root = effective_root.expanduser().resolve()
-        env["RPENT_REPO_ROOT"] = str(resolved_root)
-        # Strip CWD from sys.path so a decoy `rpent/` directory in CWD cannot
-        # shadow the target virtualenv, while still falling back to the checkout.
+        # Strip CWD so a decoy `rpent/` cannot shadow the target virtualenv, and
+        # append the checkout only when the target has no `rpent` of its own
+        # (PEP 660 editable installs resolve after sys.path).
         bootstrap = (
-            "import sys; "
+            "import importlib.util, sys; "
             "sys.path[:1] == [''] and sys.path.pop(0); "
             f"root = {str(resolved_root)!r}; "
-            "root not in sys.path and sys.path.append(root); "
+            "importlib.util.find_spec('rpent') is None and sys.path.append(root); "
             "from rpent.cli.entry import main; "
             "raise SystemExit(main(sys.argv[1:]))"
         )
@@ -289,7 +289,12 @@ def _dispatch_runtime(
             explicit_venv = run_venv
             rest = run_rest
 
-    target_venv = _target_runtime_venv(explicit_venv)
+    # Only the global launcher passes repo_root; a venv's own `rpent` stays put.
+    target_venv = (
+        _target_runtime_venv(explicit_venv)
+        if explicit_venv is not None or repo_root is not None
+        else None
+    )
     if target_venv is not None:
         reexec_args = [command, *rest] if command in RUNTIME_SUBCOMMANDS else list(rest)
         return _reexec_in_venv(target_venv, reexec_args, repo_root=repo_root)
@@ -311,6 +316,7 @@ def _dispatch_runtime(
             "or pass `--venv <dir>` (install one with `rpent install --robot <name>`).\n"
         )
         return 1
+    os.environ.pop(_REEXEC_ENV, None)
     return _invoke_with_argv(prog, rest, module.main)
 
 
@@ -336,6 +342,23 @@ def main(
         return 2
     if not remaining or remaining in (["-h"], ["--help"]):
         _print_help()
+        return 0
+    if remaining in (["-V"], ["--version"]):
+        if root_args:
+            sys.stderr.write(
+                "rpent: --root applies only to install, list, check, and doctor\n"
+            )
+            return 2
+        target_venv = (
+            _target_runtime_venv(venv_path)
+            if venv_path is not None or repo_root is not None
+            else None
+        )
+        if target_venv is not None:
+            return _reexec_in_venv(target_venv, remaining, repo_root=repo_root)
+        os.environ.pop(_REEXEC_ENV, None)
+        sys.stdout.write(f"rpent {_package_version()}\n")
+        sys.stdout.flush()
         return 0
 
     first = remaining[0]

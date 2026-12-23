@@ -86,6 +86,8 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
      - 仅限本机器人独有的 Python 依赖；多个组件共用的依赖应放到 ``components/infra/`` 下的基础设施组件中。
    * - ``imports``
      - 只有本机器人直接复用另一个机器人的代码时填写对方名称，且两者之一须在 ``requires`` 中声明对方以确保一同安装。工具包与模型服务通过契约解耦，不互相 import。
+   * - ``external_runtime``
+     - 当 ``model-*`` 组件的 ``dependencies`` 为空、只安装 RPent RPC 适配层而模型服务端运行在独立环境中时，须设为 ``true``。``rpent list`` 会将这类组件标注为 ``[external runtime]``。
 
 ``__init__.py`` 是包入口，不能在导入时加载重依赖。CLI 参数解析（``rpent --robot <name> --help``）、组件导入检查（``rpent-install doctor``）和布局检查导入 ``robots.<name>`` 时，不得提前拉起可选的仿真环境或模型依赖。通过 ``__getattr__`` 暴露工厂：
 

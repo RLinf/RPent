@@ -112,6 +112,23 @@ def test_entry_dispatches_install_subcommands_in_process_and_via_script(
     assert seen[-1] == ["--root", str(tmp_path), "install", "--robot", "libero"]
 
     assert (
+        entry.main(
+            ["--venv", str(tmp_path / ".venv-a"), "install", "--", "robot-libero"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert seen[-1] == [
+        "--root",
+        str(tmp_path),
+        "install",
+        "--venv",
+        str(tmp_path / ".venv-a"),
+        "--",
+        "robot-libero",
+    ]
+
+    assert (
         entry.main(["--venv", str(tmp_path / ".venv-a"), "doctor"], repo_root=tmp_path)
         == 0
     )
@@ -175,8 +192,16 @@ def test_entry_dispatches_runtime_subcommands_and_direct_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: list[list[str]] = []
+    reexec_env_inside: list[str | None] = []
     fake_mod = types.ModuleType(module_name)
-    fake_mod.main = lambda: (captured.append(list(sys.argv)), 0)[1]  # type: ignore[attr-defined]
+
+    def fake_main() -> int:
+        captured.append(list(sys.argv))
+        reexec_env_inside.append(os.environ.get(entry._REEXEC_ENV))
+        return 0
+
+    fake_mod.main = fake_main  # type: ignore[attr-defined]
+    monkeypatch.setenv(entry._REEXEC_ENV, "/tmp/prev-venv")
     monkeypatch.setattr(entry, "_target_runtime_venv", lambda _v: None)
     monkeypatch.setattr(
         entry.importlib,
@@ -186,6 +211,49 @@ def test_entry_dispatches_runtime_subcommands_and_direct_flags(
 
     assert entry.main(cli_args) == 0
     assert captured == [expected_argv]
+    assert reexec_env_inside == [None]
+
+
+def test_venv_own_rpent_ignores_other_active_virtual_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    other_venv = tmp_path / ".venv-other"
+    (other_venv / "bin").mkdir(parents=True)
+    (other_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("VIRTUAL_ENV", str(other_venv))
+    monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
+
+    reexec_called = False
+
+    def fail_reexec(*args, **kwargs):
+        nonlocal reexec_called
+        reexec_called = True
+        return 99
+
+    captured: list[list[str]] = []
+    fake_mod = types.ModuleType("rpent.cli.main")
+    fake_mod.main = lambda: (captured.append(list(sys.argv)), 0)[1]  # type: ignore[attr-defined]
+    monkeypatch.setattr(entry, "_reexec_in_venv", fail_reexec)
+    monkeypatch.setattr(
+        entry.importlib,
+        "import_module",
+        lambda name: fake_mod if name == "rpent.cli.main" else None,
+    )
+
+    # Without repo_root (i.e. invoked via `<venv-a>/bin/rpent`), VIRTUAL_ENV must not switch venvs.
+    assert entry.main(["--robot", "libero"]) == 0
+    assert not reexec_called
+    assert captured == [["rpent", "--robot", "libero"]]
+
+    # `--venv <active-venv> --version` prints version directly instead of passing --version to main.
+    assert entry.main(["--venv", sys.prefix, "--version"]) == 0
+    assert capsys.readouterr().out.startswith("rpent ")
+    assert entry.main(["--root", str(tmp_path), "--version"]) == 2
+    assert "--root applies only to install" in capsys.readouterr().err
+
+    # With repo_root (global launcher), VIRTUAL_ENV triggers re-exec into the active venv.
+    assert entry.main(["--robot", "libero"], repo_root=tmp_path) == 99
+    assert reexec_called
 
 
 def test_entry_reexecs_runtime_commands_in_explicit_venv(
@@ -212,7 +280,8 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
     monkeypatch.setattr(checkout.os, "name", "posix")
     monkeypatch.setattr(checkout.os, "execvpe", fake_execvpe)
     monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
-    monkeypatch.setenv("RPENT_REPO_ROOT", str(tmp_path / "stale_root"))
+    user_repo_root = str(tmp_path / "user_repo_root")
+    monkeypatch.setenv("RPENT_REPO_ROOT", user_repo_root)
 
     with pytest.raises(_ExecCalled):
         entry.main(
@@ -222,10 +291,14 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
     assert cmd[:2] == [str(py.resolve()), "-c"]
     assert "sys.path[:1] == [''] and sys.path.pop(0)" in cmd[2]
     assert f"root = {str(tmp_path.resolve())!r}" in cmd[2]
+    assert (
+        "importlib.util.find_spec('rpent') is None and sys.path.append(root)" in cmd[2]
+    )
     assert cmd[3:] == ["run", "--robot", "libero"]
     assert calls[-1][1]["VIRTUAL_ENV"] == str(venv.resolve())
     assert calls[-1][1][entry._REEXEC_ENV] == str(venv.resolve())
-    assert calls[-1][1]["RPENT_REPO_ROOT"] == str(tmp_path.resolve())
+    # User-supplied RPENT_REPO_ROOT must not be overwritten by the launching checkout.
+    assert calls[-1][1]["RPENT_REPO_ROOT"] == user_repo_root
     path_entries = calls[-1][1]["PATH"].split(os.pathsep)
     assert path_entries[0] == str(py.resolve().parent)
 
@@ -292,6 +365,18 @@ def test_checkout_resolution_precedence_cwd_beats_env(
     monkeypatch.chdir(outside)
     assert rpent_cli.CheckoutLauncher.find_checkout_root() == env_repo.resolve()
 
+    # Pre-PR checkout (without rpent/cli/entry.py) matches both resolvers and fails
+    # cleanly instead of silently delegating to RPENT_REPO_ROOT.
+    old_repo = tmp_path / "old_repo"
+    (old_repo / "components").mkdir(parents=True)
+    (old_repo / "pyproject.toml").write_text(
+        '[project]\nname = "rpent"\n', encoding="utf-8"
+    )
+    monkeypatch.chdir(old_repo)
+    assert checkout.resolve_checkout(cwd=old_repo) == old_repo.resolve()
+    assert rpent_cli.CheckoutLauncher.find_checkout_root() == old_repo.resolve()
+    assert rpent_cli.CheckoutLauncher.run(["list"]) == 2
+
     bad = tmp_path / "not_a_repo"
     bad.mkdir()
     with pytest.raises(checkout.CheckoutNotFoundError):
@@ -317,19 +402,41 @@ def test_reexec_cwd_shadow_package_isolation(tmp_path: Path) -> None:
         "def main(_argv=None):\n    import rpent\n    print(rpent.__file__)\n    return 0\n",
         encoding="utf-8",
     )
-
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(target_site)
-    bootstrap = (
-        "import sys; "
-        "sys.path[:1] == [''] and sys.path.pop(0); "
-        "from rpent.cli.entry import main; "
-        "raise SystemExit(main(sys.argv[1:]))"
+    launching_checkout = tmp_path / "launching_checkout"
+    (launching_checkout / "rpent" / "cli").mkdir(parents=True)
+    (launching_checkout / "rpent" / "__init__.py").write_text("", encoding="utf-8")
+    (launching_checkout / "rpent" / "cli" / "__init__.py").write_text(
+        "", encoding="utf-8"
     )
+    (launching_checkout / "rpent" / "cli" / "entry.py").write_text(
+        'raise RuntimeError("launching checkout shadowed editable install!")\n',
+        encoding="utf-8",
+    )
+
+    # Simulate a PEP 660 editable finder installed after PathFinder in sys.meta_path:
+    # appending launching_checkout unconditionally would shadow it, while guarding on
+    # find_spec('rpent') preserves target_site.
+    bootstrap = (
+        "import importlib.machinery, importlib.util, sys\n"
+        f"target = {str(target_site)!r}\n"
+        "class _EditableFinder:\n"
+        "    @classmethod\n"
+        "    def find_spec(cls, fullname, path=None, target_mod=None):\n"
+        "        if fullname == 'rpent' or fullname.startswith('rpent.'):\n"
+        "            return importlib.machinery.PathFinder.find_spec(fullname, [target])\n"
+        "        return None\n"
+        "sys.meta_path.append(_EditableFinder)\n"
+        "sys.path[:1] == [''] and sys.path.pop(0)\n"
+        f"root = {str(launching_checkout)!r}\n"
+        "importlib.util.find_spec('rpent') is None and sys.path.append(root)\n"
+        "from rpent.cli.entry import main\n"
+        "raise SystemExit(main(sys.argv[1:]))\n"
+    )
+    clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     proc = subprocess.run(
-        [sys.executable, "-c", bootstrap],
+        [sys.executable, "-S", "-c", bootstrap],
         cwd=shadow_cwd,
-        env=env,
+        env=clean_env,
         capture_output=True,
         text=True,
         check=False,

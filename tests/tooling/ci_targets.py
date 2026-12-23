@@ -35,6 +35,7 @@ _INSTALL_GLOBAL_FILES = frozenset(
         "rpent/cli/checkout.py",
         "rpent/cli/entry.py",
         "rpent/cli/install.py",
+        "requirements/install.sh",
         "rpent-install.sh",
         "pyproject.toml",
         "setup.py",
