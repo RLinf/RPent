@@ -30,6 +30,11 @@ from rpent.prompt.utils import PromptNode, format_prompt
 PromptFactory = Callable[..., PromptNode]
 
 
+def uses_custom_context(variables: Mapping[str, object] | None) -> bool:
+    """Return whether this prompt uses a non-default context strategy."""
+    return (variables or {}).get("context_strategy") not in (None, "", "default")
+
+
 @dataclass(frozen=True)
 class PromptBundle:
     """Python-defined prompt factories for one robot."""
@@ -47,17 +52,12 @@ class PromptBundle:
     ) -> str:
         """Render one prompt variant (``"system"`` or ``"user"``)."""
         vars_map = variables or {}
-        is_custom_context = vars_map.get("context_strategy") not in (
-            None,
-            "",
-            "default",
-        )
         if variant == "system" and vars_map.get("policy_mode") == "code":
             raw_limits = vars_map.get("execution_limits")
             execution_limits = raw_limits if isinstance(raw_limits, Mapping) else None
             base_prompt = (
                 stateless_system_prompt(execution_limits=execution_limits)
-                if is_custom_context
+                if uses_custom_context(vars_map)
                 else code_policy_system_prompt()
             )
             prompt = {

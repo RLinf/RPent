@@ -434,13 +434,7 @@ class CodePolicyTools(Toolkit):
     def _execute_robot_call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         declaration = self._declarations.get(name) or self._toolkit.get_tool(name)
         uncertain_on_error = (
-            True
-            if declaration is None
-            else (
-                bool(declaration.uncertain_on_error)
-                if declaration.uncertain_on_error is not None
-                else not bool(declaration.readonly)
-            )
+            declaration is None or declaration.may_have_side_effects_on_error
         )
         try:
             result = self._run_captured_robot_call(name, arguments)

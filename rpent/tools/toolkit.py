@@ -398,7 +398,7 @@ class Toolkit:
         if tool is None:
             return ToolResult(data={"error": f"unknown tool: {name}"})
         try:
-            parameters = tool.args_schema.model_validate(input_dict, strict=True)
+            kwargs = tool.validated_kwargs(input_dict)
         except ValidationError as exc:
             return ToolResult(
                 data={
@@ -410,13 +410,6 @@ class Toolkit:
                     ),
                 }
             )
-        kwargs = {
-            field: getattr(parameters, field) for field in type(parameters).model_fields
-        }
-        # A registered remote tool's schema may admit properties this model does
-        # not declare (``extra="allow"``); forward them so the call carries
-        # every argument the server accepted. Local schemas forbid extras.
-        kwargs.update(parameters.model_extra or {})
 
         try:
             operation = self._scheduler.acquire(readonly=tool.readonly)
@@ -432,11 +425,7 @@ class Toolkit:
             capture = current_tool_call.get()
             token = _current_operation.set(operation)
             handler_started = False
-            uncertain_on_error = (
-                not tool.readonly
-                if tool.uncertain_on_error is None
-                else tool.uncertain_on_error
-            )
+            uncertain_on_error = tool.may_have_side_effects_on_error
             try:
                 self.raise_if_cancelled()
                 if capture is not None:
