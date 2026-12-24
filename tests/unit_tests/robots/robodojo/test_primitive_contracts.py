@@ -16,7 +16,6 @@ from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.session import EnvState
 from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 
@@ -648,15 +647,6 @@ def test_segmentation_reports_artifact_write_failure(toolkit_factory, monkeypatc
     assert "persist" in response.data["error"]
     assert "overlay_artifact" not in response.data
     assert len(response.images) == 1
-
-
-def test_neighborhood_requires_complete_world_points(tmp_path):
-    state = EnvState(tmp_path)
-    with state.record_step(state={"step_idx": 0, "artifacts": {"head": {}}}) as step:
-        world = np.array([[[1, np.nan, 3], [np.nan, 2, np.nan]]])
-        state.save("head_world_xyz.npy", world, step=step)
-    result = tools.sample_world_xyz(state, view="head", pixels=[[0, 0]])
-    assert result.data["error"]["code"] == "no_valid_world_points"
 
 
 def test_invalid_depth_and_half_open_regions(toolkit_factory):

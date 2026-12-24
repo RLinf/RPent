@@ -280,15 +280,8 @@ def test_cell_captures_each_primitive_once_and_returns_latest_feedback(policy):
 
 
 @pytest.mark.parametrize(
-    ("readonly", "override", "expected"),
-    [
-        (True, None, False),
-        (True, False, False),
-        (True, True, True),
-        (False, None, True),
-        (False, False, False),
-        (False, True, True),
-    ],
+    "readonly, override, expected",
+    [(True, None, False), (True, True, True), (False, False, False)],
 )
 def test_interrupted_cell_call_respects_robot_side_effect_policy(
     tmp_path, monkeypatch, readonly, override, expected

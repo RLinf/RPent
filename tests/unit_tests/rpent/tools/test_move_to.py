@@ -16,12 +16,15 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
 from rpent.tools import ToolResult
 from rpent.tools.move_to import ServoConvergence, planned_move_to, servo_move_to
+from rpent.tools.move_to.gripper import resolve_gripper_args, signed_opening
 from rpent.tools.move_to.orientation import (
     quat_angle_rad,
     quat_multiply_wxyz,
@@ -33,6 +36,30 @@ from rpent.tools.move_to.orientation import (
     yaw_from_quat_wxyz,
 )
 from rpent.tools.toolkit import ToolCancelled
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [(-1, 1), (0, 0.23), ("hold", 0.23), (0.5, 0.25), (1, 0)],
+)
+def test_signed_opening_uses_the_supplied_hold_reference(command, expected):
+    assert signed_opening(command, previous=0.23) == expected
+
+
+@pytest.mark.parametrize("command", [-1.01, 1.01, np.nan])
+def test_signed_opening_rejects_invalid_commands(command):
+    with pytest.raises(ValueError, match="gripper"):
+        signed_opening(command, previous=0.4)
+
+
+def test_gripper_steps_use_the_callers_defaults_and_require_one_command():
+    resolve = partial(resolve_gripper_args, native_steps=17, signed_steps=3)
+    assert resolve(val=0, gripper=None, steps=None) == 17
+    assert resolve(val=None, gripper=0, steps=None) == 3
+    assert resolve(val=None, gripper=-1, steps=12) == 12
+    for val, gripper in [(None, None), (0, 0)]:
+        with pytest.raises(ValueError, match="exactly one"):
+            resolve(val=val, gripper=gripper, steps=1)
 
 
 def test_orientation_math_matches_scipy_and_flags_singularity() -> None:

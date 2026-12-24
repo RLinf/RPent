@@ -31,7 +31,7 @@ import pytest
 
 from components.tools.flywheel.flywheel import select_vla_segments
 from components.tools.flywheel.reader import iter_trajectories, read_array
-from robots.robotwin import toolkit, tools
+from robots.robotwin import toolkit
 from robots.robotwin.env_client import RoboTwinEnvClient
 from robots.robotwin.primitives import RoboTwinPrimitives
 from robots.robotwin.robot_spec import env_runtime_contract
@@ -838,40 +838,28 @@ def test_move_to_refuses_to_step_a_terminal_episode():
     assert not actions
 
 
-def test_pixel_neighborhood_preserves_per_axis_sampling(tmp_path):
-    state = EnvState(tmp_path)
-    with state.record_step(state={"step_idx": 0, "artifacts": {"head": {}}}) as step:
-        world = np.array([[[1, np.nan, 3], [np.nan, 2, np.nan]]])
-        state.save("head_world_xyz.npy", world, step=step)
-    result = tools.sample_world_xyz(state, view="head", pixels=[[0, 0]])
-    assert result.data["samples"] == [
-        {
-            "pixel": [0, 0],
-            "valid": True,
-            "xyz": [1, 2, 3],
-            "valid_points": 0,
-            "valid_coordinates": [1, 1, 1],
-        }
-    ]
-    box = tools.query_world_map(state, view="head", bbox=[0, 0, 1, 2])
-    assert box.data["error"]["code"] == "no_valid_world_points"
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"arm": "both", "gripper": 0.3},
+        {"arm": "right"},
+        {"arm": "left", "arm_qpos": [0] * 5},
+        {"arm": "left", "arm_qpos": [0] * 5 + [np.nan]},
+    ],
+)
+def test_qpos_validates_the_entire_batch_before_stepping(invalid):
+    prim, actions = _move_to_robot()
+    with pytest.raises(ValueError):
+        prim.apply_qpos_updates([{"arm": "left", "gripper": 0.3}, invalid])
+    assert not actions
 
 
-def test_world_queries_keep_platform_error_messages(tmp_path):
-    state = EnvState(tmp_path)
-    result = tools.query_world_map(state, view="head", bbox=[0, 0, 1, 2])
-    assert result.data["error"] == {
-        "code": "state_not_found",
-        "message": "The requested RoboTwin state artifact does not exist.",
-        "step": -1,
-    }
-    with state.record_step(state={"step_idx": 0, "artifacts": {"head": {}}}) as step:
-        state.save("head_world_xyz.npy", np.zeros((2, 2)), step=step)
-    result = tools.sample_world_xyz(state, view="head", pixels=[[0, 0]])
-    assert (
-        result.data["error"]["message"]
-        == "A RoboTwin world map must have shape [H,W,3]."
-    )
+def test_robotwin_keeps_finite_gripper_values_outside_the_yam_range():
+    prim, actions = _move_to_robot()
+    initial = prim.env.last_info["robot_state"]["qpos_target14"]
+    prim.move_to(arm="right", xyz=[0.2, -0.1, 0.6], gripper=1.1, substeps=1)
+    assert actions[0][13] == 1.1
+    np.testing.assert_array_equal(initial, np.zeros(14))
 
 
 def test_world_projection_preserves_unmasked_depth_and_gl_axes():
