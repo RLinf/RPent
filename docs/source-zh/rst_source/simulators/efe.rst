@@ -328,24 +328,15 @@ IK 技能（**Skills**）：
 - ``--efe-connect-timeout-s`` / ``--efe-trial-timeout-s``：连接等待上限（默认 ``3600`` 秒）与 Trial 总截止时间。
 - ``--efe-no-skills``：仅注册 Raw 工具。
 
-代码模式（调试）
-~~~~~~~~~~~~~~~~
+Code as Policy 模式（调试）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-代码模式让规划器提交 Python 代码单元来调用机器人工具，主要用于手动调试。\
-该模式要求宿主机是启用了 Landlock 与 seccomp 的 Linux，并安装 ``nono``。\
-Harbor Trial 始终使用默认的 ``tools`` 模式。手动调试时，在上面的 ``rpent``\
-命令中加入 ``--policy-mode code`` 即可启用代码模式；配置与用法见\
-:doc:`../guides/code_as_policy`\ 。代码模式不使用任务记忆，因此该命令中的\
-``--memory-*`` 参数会被忽略。
+Harbor Trial 始终使用默认的 ``tools`` 模式；手动调试时，可在上面的 ``rpent`` 命令中加入 ``--policy-mode code``，让规划器提交 Python 代码单元调用 EFE 工具。该模式要求宿主机为启用了 Landlock 与 seccomp 的 Linux，且已安装 ``nono``\ （配置与用法见 :doc:`../guides/code_as_policy`\ ）。命令中的 ``--memory-*`` 参数不会生效，因为 Code as Policy 模式不使用任务记忆。
 
-代码模式下，Python 代码单元可以直接调用会话注册的机器人工具，它们都是 ``robo``\
-对象的方法，例如 ``robo.efe_observe()``；服务支持 skills 且启用后，还会提供\
-``robo.move_to_pose(...)``。
+在 Code as Policy 模式下，Python 代码单元通过 ``robo`` 对象调用当前会话注册的 EFE 工具，例如 ``robo.efe_observe()``；任务支持且启用 IK 技能时，还可调用 ``robo.move_to_pose(...)``。使用时需注意以下两点：
 
-- 代码模式提示词要求规划器调用 ``robo.efe_recover(timeout_s=...)`` 时，等待值取\
-  ``--code-timeout-s`` 的一半，且不超过 30 秒，使单次等待落在单个代码单元内。
-- Codex 沙箱不是 ``full-access`` 时，提示词要求规划器只通过 ``robo`` API 操作\
-  机器人；请保持 ``read-only``，避免 shell 命令直接操作机器人。
+- 保持 ``--codex-sandbox read-only``\ ，防止 Shell 命令直接操作机器人；非 ``full-access`` 模式下，RPent 也会要求规划器仅通过 ``robo`` API 调用机器人（见 `运行隔离与测量方式`_）。
+- 调用 ``robo.efe_recover(timeout_s=...)`` 时，RPent 指示规划器将等待时长控制在 ``--code-timeout-s`` 的一半以内（上限 30 秒），确保单次等待在单个代码单元内完成。
 
 运行隔离与测量方式
 ------------------
