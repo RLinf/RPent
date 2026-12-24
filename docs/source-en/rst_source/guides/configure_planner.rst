@@ -174,15 +174,17 @@ With an existing Codex login:
    rpent --robot libero --planner codex --model gpt-5.5 \
      --suite libero_goal_task --task 1 --seed 0
 
-With a custom endpoint and a key exported in the shell:
+With a custom endpoint, replace ``<your-api-key>`` and ``<endpoint-url>`` with
+your service key and an OpenAI Responses-compatible URL before exporting the key
+and running the commands:
 
 .. code-block:: bash
 
-   export CODEX_API_KEY="your-api-key"
+   export CODEX_API_KEY="<your-api-key>"
    rpent-check-llm --planner codex --model gpt-5.5 \
-     --base-url https://codex-gateway.example/v1
+     --base-url <endpoint-url>
    rpent --robot libero --planner codex --model gpt-5.5 \
-     --base-url https://codex-gateway.example/v1 \
+     --base-url <endpoint-url> \
      --suite libero_goal_task --task 1 --seed 0
 
 Model selection follows ``--model``, then ``CODEX_MODEL``, then Codex's default.

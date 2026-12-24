@@ -141,15 +141,15 @@ Codex 规划器默认复用已有登录。使用自定义服务时，先确认�
    rpent --robot libero --planner codex --model gpt-5.5 \
      --suite libero_goal_task --task 1 --seed 0
 
-使用自定义服务并在 shell 中导出密钥时：
+使用自定义服务时，先将 ``<your-api-key>`` 和 ``<endpoint-url>`` 替换为实际的服务密钥和兼容 OpenAI Responses API 的地址，再导出密钥并运行以下命令：
 
 .. code-block:: bash
 
-   export CODEX_API_KEY="your-api-key"
+   export CODEX_API_KEY="<your-api-key>"
    rpent-check-llm --planner codex --model gpt-5.5 \
-     --base-url https://codex-gateway.example/v1
+     --base-url <endpoint-url>
    rpent --robot libero --planner codex --model gpt-5.5 \
-     --base-url https://codex-gateway.example/v1 \
+     --base-url <endpoint-url> \
      --suite libero_goal_task --task 1 --seed 0
 
 模型按 ``--model``、``CODEX_MODEL``、Codex 默认模型的顺序选择。
