@@ -29,7 +29,7 @@ RUA-Harness keeps deterministic 3D projective geometry, coordinate canonicalizat
 
 ### 1. Start Disaggregated Simulator Pools (for RL Training)
 
-Copy a deployment template from `robots/rl/deploy/` (for example `sim_services.example.yaml` for a single 8-GPU node, or `sim_services_pear80_stage1_5env_h100.example.yaml` for multi-node H100 training) and launch the supervisor:
+Copy a deployment template from `robots/rl/deploy/` (for example `sim_services.example.yaml` for a single 8-GPU node, or `sim_services_stage1_5env_h100.example.yaml` / `sim_services_stage2_7env_h100.example.yaml` for multi-node H100 training) and launch the supervisor:
 
 ```bash
 python -m robots.rl.deploy.serve --config /path/to/sim_services.yaml
@@ -38,7 +38,7 @@ python -m robots.rl.deploy.serve --config /path/to/sim_services.yaml
 curl -s http://127.0.0.1:28561/health
 ```
 
-For multi-node setups, front per-node pools with `python -m robots.rl.pool.server router` (`robots/rl/deploy/sim_routers_pear80_7env.example.yaml`), then launch RL training from the paired **`RLinf:reproduce/rua-r1`** checkout (`examples/agent/rpent/README.md`).
+For multi-node setups, front per-node pools with `python -m robots.rl.pool.server router` (`robots/rl/deploy/sim_routers_7env.example.yaml`), then launch RL training from the paired **`RLinf:reproduce/rua-r1`** checkout (`examples/agent/rpent/README.md`).
 
 ### 2. Run 9-Benchmark Simulation Evaluation
 

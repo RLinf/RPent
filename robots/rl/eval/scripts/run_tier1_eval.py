@@ -820,7 +820,7 @@ def main() -> None:
     parser.add_argument(
         "--model-tag",
         required=True,
-        help="Output directory tag (e.g. qwen3.8_27b_base, stage1_step65, stage2_step120)",
+        help="Output directory tag (e.g. qwen3.8_27b_base, stage1_step65, stage2_step200)",
     )
     parser.add_argument(
         "--model-path", type=Path, required=True, help="HF model checkpoint directory"

@@ -25,6 +25,9 @@ _FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("cluster shared path", re.compile(r"/mnt/public/")),
     ("cluster shm stage path", re.compile(r"/dev/shm/rpent_h100")),
     ("personal username", re.compile(r"\bxzxuan\b")),
+    ("internal project codename", re.compile(r"\bpear80\b", re.IGNORECASE)),
+    ("internal env hostname", re.compile(r"\bhenv_\d+\b", re.IGNORECASE)),
+    ("internal cluster range", re.compile(r"\bh1\.\.h16\b", re.IGNORECASE)),
     (
         "private cluster HTTP IP",
         re.compile(r"http://(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+"),

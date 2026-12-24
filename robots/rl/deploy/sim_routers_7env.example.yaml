@@ -1,23 +1,24 @@
-# Example compute-head 7-Env SimPoolRouter configuration aggregating 2 dedicated 8x H100
-# simulator nodes (888 total physical 1-slot workers in Stage 2 / Stage 3).
+# Example compute-head SimPoolRouter configuration aggregating dedicated 8x H100
+# simulator nodes (e.g., 8 simulator nodes for 128-GPU RUA-R1 Stage 1 / Stage 2).
 #
-# Replace `<ENV_NODE_1_IP>` and `<ENV_NODE_2_IP>` with the reachable internal control-plane
-# IPv4 addresses of your two dedicated simulator hosts, then launch on the RL head node:
+# Replace `<ENV_NODE_1_IP>`, `<ENV_NODE_2_IP>`, ... with the reachable internal
+# control-plane IPv4 addresses of your dedicated simulator hosts (add one entry per
+# node), then launch on the RL head node:
 #   ulimit -n 1048576
-#   PYTHONPATH=/path/to/rpent_ppo/RPent \
+#   PYTHONPATH=/path/to/rpent_ppo/repos/RPent \
 #     /path/to/rpent_ppo/envs/robopaint-reward/bin/python robots/rl/deploy/serve.py \
-#     --config /path/to/sim_routers_pear80_7env.yaml
+#     --config /path/to/sim_routers_7env.yaml
 #
 # Point `RLinf` training workers at the RL head node (`export RPENT_ENV_HOST=<RL_HEAD_NODE_IP>`).
-# Note: For Stage 1 5-Env (`sim_services_pear80_stage1_5env_h100.example.yaml`, 1,112 slots),
-# omit the `robotwin` (:28562) and `robodojo` (:28563) router entries.
+# Note: For Stage 1 5-Env (`sim_services_stage1_5env_h100.example.yaml`), omit the
+# `robotwin` (:28562) and `robodojo` (:28563) router entries.
 
 host: 0.0.0.0
-log_dir: /path/to/rpent_ppo/logs/pear80_7env_routers
+log_dir: /path/to/rpent_ppo/logs/sim_routers_7env
 
 env:
   LD_LIBRARY_PATH: /usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
-  PYTHONPATH: /path/to/rpent_ppo/RPent
+  PYTHONPATH: /path/to/rpent_ppo/repos/RPent
   HF_HUB_OFFLINE: "1"
   TRANSFORMERS_OFFLINE: "1"
   NO_PROXY: 127.0.0.1,localhost,10.0.0.0/8,172.16.0.0/12

@@ -8,7 +8,7 @@
 #   BASE_MODEL=/path/to/Qwen3.8-27B
 #   RL_MODEL=/path/to/checkpoint/actor/hf_checkpoint   (alias: STAGE1_MODEL)
 # Optional env vars:
-#   RL_MODEL_TAG           (default: stage2_step120)
+#   RL_MODEL_TAG           (default: stage2_step200)
 #   RPENT_EVAL_WORKTREE    (default: repo root containing this script)
 #   RPENT_EVAL_OUTPUT_ROOT (default: ./eval_runs)
 #   RPENT_SGLANG_PYTHON    (default: python3)
@@ -21,7 +21,7 @@ PY="${RPENT_SGLANG_PYTHON:-python3}"
 
 BASE_MODEL="${BASE_MODEL:?Set BASE_MODEL=/path/to/Qwen3.8-27B}"
 RL_MODEL="${RL_MODEL:-${STAGE1_MODEL:?Set RL_MODEL (or STAGE1_MODEL)=/path/to/checkpoint/actor/hf_checkpoint}}"
-RL_MODEL_TAG="${RL_MODEL_TAG:-stage2_step120}"
+RL_MODEL_TAG="${RL_MODEL_TAG:-stage2_step200}"
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Campaign Round 1/2: qwen3.8_27b_base ==="
 "$PY" -u "$EVAL_DIR/scripts/run_tier1_eval.py" \

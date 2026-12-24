@@ -44,9 +44,9 @@ simulators:
     python: /path/to/envs/libero/bin/python
     port: 28561
     gpus: [4, 5, 6, 7]
-    # Size workers >= per-domain oversampling demand (e.g. 2 prompts * group_size 8 = 16)
-    # so every oversampled episode starts concurrently with zero queuing.
-    workers: 16
+    # Size workers >= per-domain inflight demand (e.g. 3 inflight groups * group_size 8 = 24,
+    # matching `train_qwen3.5_4b_rpent_async_grpo.yaml`) so episodes start with zero queuing.
+    workers: 24
     libero_type: pro
     max_episodes_per_worker: 30
     env:
@@ -61,7 +61,7 @@ simulators:
     python: /path/to/envs/robotwin/bin/python
     port: 28562
     gpus: [4, 5, 6, 7]
-    workers: 16
+    workers: 24
     assets_path: /path/to/assets/robotwin
     max_episodes_per_worker: 30
     env:
