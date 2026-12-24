@@ -92,6 +92,8 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
            --fps 5 \
            --output /path/to/prepared
 
+      With ``--fps``, the command sorts frames by number if every filename has a numeric stem (for example, ``9.png`` comes before ``10.png``). Otherwise it sorts filenames lexicographically.
+
       This writes ``camera.yaml`` and ``stereo.json`` (including the rectification-adjusted ``local_transform``) under ``prepared/``, and ``im0.png`` and ``im1.png`` under ``prepared/pairs/<timestamp>/``.
 
       .. dropdown:: Side-by-Side Video Input and Subsampling (``--step``)
@@ -161,6 +163,8 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 Generate ``rtabmap.ini`` for a new map directory with ``rpent-mapping init-template``. Pass ``--rgbd /path/to/rgbd`` (or ``--rgbd /path/to/refined-rgbd`` if refined above) to populate the dataset paths:
 
 * **SDK or existing RGB-D:** Use ``--camera-pose`` to specify the measured mounting pose of the camera that captured ``rgb/``. Enter ``x y z`` in meters in the robot frame (``x`` forward, ``y`` left, ``z`` up) and ``roll pitch yaw`` in degrees.
+
+  If ``camera.yaml`` contains ``local_transform``, RTAB-Map uses that pose even when you pass ``--camera-pose``. To use the measured pose, keep the original calibration file and use a copy without ``local_transform`` as the dataset's ``camera.yaml``.
 
   .. code-block:: bash
 
