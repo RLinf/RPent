@@ -125,7 +125,10 @@ def end_planner_task(
     if state is None:
         return
     error = result.error if result is not None else None
-    stats = result.stats if result is not None else {}
+    stats = dict(result.stats) if result is not None else {}
+    failures = state.artifact_write_failures()
+    if failures:
+        stats["artifact_write_failures"] = failures
     boundary = getattr(result, "stop_info", None)
     if boundary is None:
         boundary = stats.get("stop_info")
@@ -159,7 +162,7 @@ def end_planner_task(
             data={
                 "finish_result": finish_result,
                 "environment_success": environment_success,
-                "stats": result.stats if result is not None else {},
+                "stats": stats,
                 "error": error,
                 "stop_info": normalized,
             },

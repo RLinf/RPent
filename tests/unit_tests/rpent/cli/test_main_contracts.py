@@ -879,6 +879,9 @@ def test_full_cli_exploration_finalizes_memory_without_starting_gpu_runtime(
             self.closed = True
             super().close()
 
+        def artifact_write_failures(self) -> dict[str, str]:
+            return {}
+
         def solved(self) -> bool:
             return outcome != "request_budget" and any(
                 name == "finish" for name, _ in self.calls
@@ -1188,7 +1191,12 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
             return False
 
         def close(self) -> None:
+            self.state.close_artifacts()
             self.closed = True
+
+        def artifact_write_failures(self) -> dict[str, str]:
+            assert self.closed
+            return self.state.artifact_write_failures()
 
     class FakePlanner:
         def effective_system_prompt(self, base_prompt: str, toolkit: Any = None) -> str:
@@ -1204,6 +1212,7 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
                 assert task.config.data["tools"][0]["name"] == "finish"
             else:
                 assert task is None
+            robot_toolkit.state.save("missing.png", [[0]], step=None)
             return PlannerResult(
                 finish_result={"status": "success", "summary": "planner claim"},
                 messages=[],
@@ -1267,6 +1276,11 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
 
     daemon = FakeDaemon()
     robot_toolkit = FakeToolkit()
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(robot_toolkit.state, "_write_artifact", fail_write)
     robot_spec = RobotSpec(
         name="testrobot",
         prompts=PromptBundle(
@@ -1328,7 +1342,16 @@ def test_full_cli_calls_robot_result_finalizer_without_robot_special_case(
     assert context.reasoning_effort == "xhigh"
     assert context.max_turns == 100
     assert context.planner_timeout_s == 1800
-    assert context.stats == {"tool_calls": 0}
+    assert (
+        transcript["stats"]
+        == context.stats
+        == {
+            "tool_calls": 0,
+            "artifact_write_failures": {
+                str(tmp_path / "state" / "missing.png"): "OSError: disk full"
+            },
+        }
+    )
     assert context.stop_info == stop_info
     assert context.stop_reason == "request_limit"
     assert json.loads((tmp_path / "result.json").read_text(encoding="utf-8")) == {
@@ -1906,7 +1929,11 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
         cli,
         "get_toolkit",
         lambda *a, **kw: SimpleNamespace(
-            memory=None, state=object(), list_tools=lambda: (), close=lambda: None
+            memory=None,
+            state=object(),
+            list_tools=lambda: (),
+            close=lambda: None,
+            artifact_write_failures=lambda: {},
         ),
     )
     monkeypatch.setattr(cli, "planner_policy", _planner_policy)

@@ -28,6 +28,7 @@ from rpent.session.records import (
     TaskRecord,
     ToolCallRecord,
 )
+from rpent.session.store_backend import StoreBackend
 
 __all__ = [
     "ActionRecord",
@@ -41,6 +42,7 @@ __all__ = [
     "PlannerRecord",
     "PredictionRecord",
     "StepRecord",
+    "StoreBackend",
     "TaskRecord",
     "ToolCallRecord",
 ]

@@ -22,7 +22,7 @@ import json
 import math
 import os
 import threading
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
@@ -45,6 +45,15 @@ from rpent.session.records import (
     PredictionRecord,
     TaskRecord,
     ToolCallRecord,
+)
+from rpent.session.store_backend import (
+    WAIT_FOR_DISK,
+    PendingItem,
+    StoreBackend,
+    _estimate_size,
+    _Format,
+    _normalize_suffix,
+    build_format,
 )
 from rpent.utils.logging import get_logger
 
@@ -116,6 +125,8 @@ class EnvState:
     def __init__(self, output_dir: Path | str):
         self._output_dir = Path(output_dir)
         self._artifact_lock = threading.Lock()
+        self._writer = StoreBackend(128 * 1024**2)
+        self._formats: dict[str, _Format] = {}
         self._records_lock = threading.Lock()
         self._task: TaskRecord | None = None
         self._planners: dict[str, PlannerRecord] = {}
@@ -128,8 +139,7 @@ class EnvState:
 
     # -- private file resolution -----------------------------------------
 
-    @staticmethod
-    def _validate_name(name: str) -> str:
+    def _validate_name(self, name: str) -> str:
         if not isinstance(name, str) or not name:
             raise ValueError("artifact name must be a non-empty string")
         path = Path(name)
@@ -137,7 +147,8 @@ class EnvState:
             raise ValueError(f"artifact name must be a base filename: {name!r}")
         if name == _MANIFEST_NAME:
             raise ValueError(f"{_MANIFEST_NAME!r} is reserved")
-        if path.suffix.lower() not in _SUPPORTED_SUFFIXES:
+        suffix = path.suffix.lower()
+        if suffix not in _SUPPORTED_SUFFIXES and suffix not in self._formats:
             raise ValueError(f"unsupported artifact suffix: {path.suffix or '<none>'}")
         return name
 
@@ -621,9 +632,13 @@ class EnvState:
         return self._output_dir / "trajectories" / self._task.task_id
 
     def save_trajectory_artifact(
-        self, value: np.ndarray | bytes, *, name: str | None = None
+        self,
+        value: np.ndarray | bytes,
+        *,
+        name: str | None = None,
+        background: bool = False,
     ) -> ArtifactRef:
-        """Store an array or bytes in the task's trajectory and return its reference."""
+        """Store an attachment, optionally deferring its write until task export."""
         root = self.trajectory_dir
         if not isinstance(value, (np.ndarray, bytes)):
             raise TypeError("trajectory artifacts must be numpy arrays or bytes")
@@ -636,19 +651,34 @@ class EnvState:
             raise ValueError(f"trajectory artifact name must end with {suffix}")
         path = f"artifacts/{name}"
         destination = root / path
+        writer = self._writer
+        fmt = _Format(
+            write_item=lambda dst, item: self._write_trajectory_artifact(
+                dst, item.value
+            )
+        )
         with self._artifact_lock:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            with self._write_trajectory_file(destination, binary=True) as file:
-                if is_bytes:
-                    file.write(value)
-                else:
-                    np.save(file, value, allow_pickle=False)
+            writer.discard(destination)
+            if background and not writer.closed:
+                writer.submit(destination, value, _fmt=fmt)
+            else:
+                self._write_trajectory_artifact(destination, value)
         return ArtifactRef(
             path=path,
             kind="bytes" if is_bytes else "ndarray",
             dtype=None if is_bytes else str(value.dtype),
             shape=None if is_bytes else value.shape,
         )
+
+    def _write_trajectory_artifact(
+        self, destination: Path, value: np.ndarray | bytes
+    ) -> None:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with self._write_trajectory_file(destination, binary=True) as file:
+            if isinstance(value, bytes):
+                file.write(value)
+            else:
+                np.save(file, value, allow_pickle=False)
 
     def save_planner_trajectory(self) -> Path:
         """Save task, planner, action, and prediction records after end_task().
@@ -739,7 +769,9 @@ class EnvState:
                 is_bytes = isinstance(value, bytes)
                 digest = sha256(value).hexdigest() if is_bytes else None
                 if digest is not None and digest in byte_artifacts:
-                    return encode(byte_artifacts[digest])
+                    return encode(
+                        byte_artifacts[digest], missing=missing, pointer=pointer
+                    )
                 suffix = ".bin" if is_bytes else ".npy"
                 while True:
                     attachment_count += 1
@@ -764,6 +796,14 @@ class EnvState:
                     return None
                 if digest is not None:
                     byte_artifacts[digest] = value
+            if isinstance(value, ArtifactRef):
+                try:
+                    self._writer.wait(root / value.path)
+                except OSError as exc:
+                    if missing is None:
+                        raise
+                    missing[pointer] = MissingInfo("capture_failed", str(exc))
+                    return None
             if is_dataclass(value):
                 is_payload = isinstance(value, Payload)
                 failures = {} if is_payload else None
@@ -887,6 +927,7 @@ class EnvState:
 
     def reset(self) -> None:
         """Clear legacy tool state, preserving task records and disk artifacts."""
+        self._writer.flush()
         self._output_dir.mkdir(parents=True, exist_ok=True)
         self._steps: list[StepRecord] = []
         self._run_artifacts: set[str] = set()
@@ -916,87 +957,225 @@ class EnvState:
 
     # -- generic artifact operations ------------------------------------
 
+    @property
+    def store_backend(self) -> StoreBackend:
+        """Return the underlying lazy ``StoreBackend``."""
+        return self._writer
+
+    def register_format(
+        self,
+        suffix: str,
+        *,
+        encode: Callable[[Any], bytes] | None = None,
+        decode: Callable[[bytes], Any] | None = None,
+        write: Callable[[Path, Any], None] | None = None,
+        read: Callable[[Path], Any] | None = None,
+    ) -> None:
+        """Register a custom file format using either ``encode`` or ``write``."""
+        key = _normalize_suffix(suffix)
+        fmt = build_format(encode=encode, decode=decode, write=write, read=read)
+        with self._artifact_lock:
+            self._formats[key] = fmt
+            self._writer.register(
+                key, encode=encode, decode=decode, write=write, read=read
+            )
+
+    def _builtin_format(
+        self, suffix: str, value: Any, *, fps: int = 20
+    ) -> _Format | None:
+        if suffix == ".png":
+
+            def enc_png(v: Any) -> bytes:
+                return imageio.imwrite(
+                    "<bytes>", np.asarray(v, dtype=np.uint8), format="PNG"
+                )
+
+            return _Format(
+                write_item=lambda p, item: self._write_artifact(
+                    p, item.encode_bytes(enc_png), pre_encoded=True
+                ),
+                snapshot=lambda v: np.asarray(v, dtype=np.uint8).copy(),
+                read_pending_bytes=lambda item: item.encode_bytes(enc_png),
+            )
+        if suffix in {".jpg", ".jpeg"}:
+
+            def enc_jpg(v: Any) -> bytes:
+                return imageio.imwrite(
+                    "<bytes>", np.asarray(v, dtype=np.uint8), format="JPEG"
+                )
+
+            return _Format(
+                write_item=lambda p, item: self._write_artifact(
+                    p, item.encode_bytes(enc_jpg), pre_encoded=True
+                ),
+                snapshot=lambda v: np.asarray(v, dtype=np.uint8).copy(),
+                read_pending_bytes=lambda item: item.encode_bytes(enc_jpg),
+            )
+        if suffix == ".mp4":
+            return _Format(
+                write_item=lambda p, item: self._write_artifact(p, item.value, fps=fps),
+                snapshot=lambda v: (
+                    bytes(v)
+                    if isinstance(v, (bytes, bytearray, memoryview))
+                    else tuple(np.asarray(frame).copy() for frame in v)
+                ),
+                size=_estimate_size,
+                read_pending=lambda item: (
+                    item.value if isinstance(item.value, bytes) else WAIT_FOR_DISK
+                ),
+                read_pending_bytes=lambda item: (
+                    item.value if isinstance(item.value, bytes) else None
+                ),
+            )
+        if suffix == ".bin":
+            return _Format(
+                write_item=lambda p, item: self._write_artifact(p, item.value, fps=fps),
+                snapshot=bytes,
+                read_pending_bytes=lambda item: item.value,
+            )
+        if suffix in {".npy", ".npz"}:
+            if np.asarray(value).dtype.hasobject:
+                return None
+            return _Format(
+                write_item=lambda p, item: self._write_artifact(
+                    p, item.materialize(), fps=fps
+                ),
+                snapshot=lambda v: np.asarray(v).copy(),
+            )
+        return None
+
+    def _artifact_names(self, step: int | None) -> set[str]:
+        return self._run_artifacts if step is None else self._record_for(step).artifacts
+
+    def close_artifacts(self) -> None:
+        """Drain queued background writes after tool admission has stopped."""
+        self._writer.close()
+
+    def artifact_write_failures(self) -> dict[str, str]:
+        """Return background write errors keyed by their destination path."""
+        return self._writer.failures()
+
     def save(
         self,
         name: str,
         value: Any,
         *,
         step: int | None = -1,
+        transform: Callable[[Any], Any] | None = None,
         **options: Any,
     ) -> str | None:
-        """Serialize ``value`` according to ``name`` and return its base name.
+        """Persist ``value`` under ``name`` and return its base name.
 
-        ``step`` defaults to ``-1`` (the most recently recorded step), so calls
-        made inside (or right after) a :meth:`record_step` block attach to that
-        step without an explicit index. Pass an ``int`` to target a specific
-        step, or ``None`` for a session-level artifact such as an episode video.
+        Images (PNG/JPEG), numeric arrays (NPY/NPZ), videos (MP4), raw binary
+        (BIN), and registered custom formats write asynchronously through
+        :class:`StoreBackend` while open. Small metadata files (JSON/JSONL/text)
+        and post-close saves write synchronously.
         """
+        fps = int(options.get("fps", 20))
+        suffix = Path(self._validate_name(name)).suffix.lower()
+        with self._artifact_lock:
+            custom_fmt = self._formats.get(suffix)
+        if custom_fmt is None and transform is not None:
+            if suffix not in {".npy", ".npz"}:
+                raise ValueError("artifact transforms require an NPY or NPZ name")
+            value = np.asarray(value)
+            if value.dtype.hasobject:
+                raise TypeError("artifact transforms require a numeric snapshot")
+        fmt = custom_fmt or self._builtin_format(suffix, value, fps=fps)
+
         with self._artifact_lock:
             step = self._resolve_read_step(step)
             destination = self._artifact_file(name, step)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            temporary = self._temporary_file(destination)
-            suffix = destination.suffix.lower()
-            record: StepRecord | None = (
-                self._record_for(step) if step is not None else None
-            )
-            try:
-                if suffix in _IMAGE_SUFFIXES:
-                    array = np.asarray(value)
-                    if array.dtype != np.uint8:
-                        array = array.astype(np.uint8)
-                    imageio.imwrite(temporary, array)
-                elif suffix == ".npy":
-                    np.save(temporary, np.asarray(value))
-                elif suffix == ".npz":
-                    np.savez_compressed(temporary, array=np.asarray(value))
-                elif suffix == ".json":
-                    with temporary.open("w") as file:
-                        json.dump(value, file, indent=2, default=_json_default)
-                elif suffix == ".jsonl":
-                    with temporary.open("w") as file:
-                        if isinstance(value, str):
-                            file.write(value)
-                        else:
-                            for item in value:
-                                file.write(
-                                    json.dumps(item, default=_json_default) + "\n"
-                                )
-                elif suffix == ".mp4":
-                    if isinstance(value, (bytes, bytearray, memoryview)):
-                        temporary.write_bytes(bytes(value))
-                    else:
-                        imageio.mimwrite(
-                            temporary,
-                            list(value),
-                            fps=int(options.get("fps", 20)),
-                            codec="libx264",
+            artifacts = self._artifact_names(step)
+            self._writer.discard(destination)
+            if fmt is not None and not self._writer.closed:
+                try:
+                    self._writer.submit(
+                        destination, value, transform=transform, _fmt=fmt
+                    )
+                except Exception as exc:
+                    logger.warning("failed to save artifact %s: %s", name, exc)
+                    return None
+            else:
+                try:
+                    if custom_fmt is not None:
+                        custom_fmt.write_item(
+                            destination,
+                            PendingItem(
+                                custom_fmt.snapshot(value),
+                                fmt=custom_fmt,
+                                transform=transform,
+                            ),
                         )
-                elif suffix in _TEXT_SUFFIXES:
-                    temporary.write_text(str(value))
-                elif suffix == ".bin":
-                    temporary.write_bytes(bytes(value))
-                else:
-                    raise ValueError(f"unsupported artifact suffix: {suffix}")
-                os.replace(temporary, destination)
-                if record is not None:
-                    record.artifacts.add(name)
-                else:
-                    self._run_artifacts.add(name)
-                if not self._step_open:
-                    self._write_manifest()
-                return name
-            except Exception as exc:
-                logger.warning("failed to save artifact %s: %s", name, exc)
-                return None
-            finally:
-                temporary.unlink(missing_ok=True)
+                    else:
+                        output = transform(value) if transform else value
+                        self._write_artifact(destination, output, fps=fps)
+                except Exception as exc:
+                    logger.warning("failed to save artifact %s: %s", name, exc)
+                    return None
+            artifacts.add(name)
+            if not self._step_open:
+                self._write_manifest()
+        return name
+
+    def _write_artifact(
+        self,
+        destination: Path,
+        value: Any,
+        *,
+        fps: int = 20,
+        pre_encoded: bool = False,
+    ) -> None:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self._temporary_file(destination)
+        suffix = destination.suffix.lower()
+        try:
+            if pre_encoded:
+                temporary.write_bytes(value)
+            elif suffix in _IMAGE_SUFFIXES:
+                imageio.imwrite(temporary, np.asarray(value, dtype=np.uint8))
+            elif suffix == ".npy":
+                np.save(temporary, np.asarray(value))
+            elif suffix == ".npz":
+                np.savez_compressed(temporary, array=np.asarray(value))
+            elif suffix == ".json":
+                with temporary.open("w") as file:
+                    json.dump(value, file, indent=2, default=_json_default)
+            elif suffix == ".jsonl":
+                with temporary.open("w") as file:
+                    if isinstance(value, str):
+                        file.write(value)
+                    else:
+                        for item in value:
+                            file.write(json.dumps(item, default=_json_default) + "\n")
+            elif suffix == ".mp4" and not isinstance(
+                value, (bytes, bytearray, memoryview)
+            ):
+                # Avoid imageio-ffmpeg preexec_fn fork() deadlock from worker threads (imageio-ffmpeg#58).
+                os.environ.setdefault("IMAGEIO_FFMPEG_NO_PREVENT_SIGINT", "1")
+                imageio.mimwrite(temporary, list(value), fps=int(fps), codec="libx264")
+            elif suffix in _TEXT_SUFFIXES:
+                temporary.write_text(str(value))
+            else:
+                temporary.write_bytes(bytes(value))
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def load(self, name: str, *, step: int | None = -1) -> Any:
         """Load an artifact; ``step=-1`` selects the latest recorded step."""
         resolved_step = self._resolve_read_step(step)
         source = self._artifact_file(name, resolved_step)
         suffix = source.suffix.lower()
+        pending = self._writer.pending(source)
+        if pending is not None:
+            value = pending.read()
+            if value is not WAIT_FOR_DISK:
+                return value
+            self._writer.wait(source)
+        custom_fmt = self._formats.get(suffix)
+        if custom_fmt is not None and custom_fmt.read_disk is not None:
+            return custom_fmt.read_disk(source)
         if suffix in _IMAGE_SUFFIXES:
             return imageio.imread(source)
         if suffix == ".npy":
@@ -1015,8 +1194,25 @@ class EnvState:
         return source.read_bytes()
 
     def load_bytes(self, name: str, *, step: int | None = -1) -> bytes:
-        resolved_step = self._resolve_read_step(step)
-        return self._artifact_file(name, resolved_step).read_bytes()
+        source = self.artifact_path(name, step=step)
+        pending = self._writer.pending(source)
+        if pending is not None:
+            try:
+                data = pending.read_bytes()
+            except Exception as exc:
+                raise FileNotFoundError(f"could not encode {source}: {exc}") from exc
+            if data is not None:
+                return data
+            self._writer.wait(source)
+        return source.read_bytes()
+
+    def wait_artifact(self, name: str, *, step: int | None = -1) -> Path:
+        """Wait for a file-based consumer to be able to open an artifact."""
+        source = self.artifact_path(name, step=step)
+        self._writer.wait(source)
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        return source
 
     def iter_recorded_images(
         self, record: StepRecord, cameras: Iterable[tuple[str, str]]
@@ -1039,9 +1235,12 @@ class EnvState:
     def exists(self, name: str, *, step: int | None = -1) -> bool:
         try:
             resolved_step = self._resolve_read_step(step)
-        except LookupError:
+            path = self._artifact_file(name, resolved_step)
+            if self._writer.pending(path) is not None:
+                return True
+        except (LookupError, FileNotFoundError):
             return False
-        return self._artifact_file(name, resolved_step).exists()
+        return path.exists()
 
     def prune_artifacts(
         self, names: tuple[str, ...], *, step: int, keep_last: int
@@ -1057,11 +1256,15 @@ class EnvState:
         for name in names:
             path = self._artifact_file(name, old)
             try:
-                path.unlink(missing_ok=True)
+                self._remove_artifact(path)
             except OSError as exc:
                 logger.warning(
                     "failed to prune artifact %s at step %d: %s", name, old, exc
                 )
+
+    def _remove_artifact(self, path: Path) -> None:
+        self._writer.discard(path)
+        path.unlink(missing_ok=True)
 
     # -- step records ----------------------------------------------------
 
@@ -1102,7 +1305,7 @@ class EnvState:
         except BaseException as e:
             for name in record.artifacts:
                 try:
-                    self._artifact_file(name, record.step_idx).unlink(missing_ok=True)
+                    self._remove_artifact(self._artifact_file(name, record.step_idx))
                 except OSError as cleanup_error:
                     logger.warning(
                         "failed to remove artifact %s from discarded step %d: %s",

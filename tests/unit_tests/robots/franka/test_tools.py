@@ -256,3 +256,57 @@ def test_validate_calibration_sources_rejects_missing_yaml(tmp_path: Path):
             validate_calibration_sources()
     finally:
         set_robot_config_path(None)
+
+
+def test_franka_back_project_and_flash_read_pending_async_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import numpy as np
+    from PIL import Image
+
+    from robots.franka.flash.common import localize
+    from robots.franka.perception import (
+        _load_cached_depth,
+        _save_selected_pixel_overlay,
+    )
+    from rpent.session import EnvState
+
+    state = EnvState(tmp_path)
+    gate = threading.Event()
+    orig_write = state._writer._run_write  # noqa: SLF001
+
+    def _blocked_write(path, item, size):
+        gate.wait(timeout=5.0)
+        return orig_write(path, item, size)
+
+    monkeypatch.setattr(state._writer, "_run_write", _blocked_write)  # noqa: SLF001
+    rgb = np.zeros((16, 16, 3), dtype=np.uint8)
+    depth = np.full((16, 16), 0.5, dtype=np.float32)
+    try:
+        with state.record_step(state={"raw_base_state": {}}) as step_idx:
+            state.save("wrist.png", rgb, step=step_idx)
+            state.save("wrist_depth.npy", depth, step=step_idx)
+        loaded_depth, _ = _load_cached_depth(
+            state=state, step_idx=0, camera_key="main", depth_cache=None
+        )
+        assert loaded_depth.shape == (16, 16)
+        assert np.allclose(loaded_depth, 0.5)
+        diag = _save_selected_pixel_overlay(
+            state=state,
+            step_idx=0,
+            meta={"cameras": {"main": {"camera_name": "main"}}},
+            camera_alias="main",
+            row=4,
+            col=4,
+            projection={"point_base": [0.1, 0.2, 0.3]},
+        )
+        assert diag is not None
+        # Verify raw pending bytes decode cleanly for Flash localize()
+        im = Image.open(__import__("io").BytesIO(state.load_bytes("wrist.png", step=0)))
+        assert im.size == (16, 16)
+        assert callable(localize)
+    finally:
+        gate.set()
+        state.close_artifacts()

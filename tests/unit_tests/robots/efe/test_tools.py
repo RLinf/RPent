@@ -109,6 +109,7 @@ def test_observe_depth_is_saved_as_an_artifact(tools, tmp_path):
 
     saved = result.data["depth_paths"]["wrist_cam"]
     assert saved.endswith("depth_wrist_cam_ep000_s000000.npy")
+    service._state.close_artifacts()
     assert np.load(saved).shape == (4, 4)
 
 

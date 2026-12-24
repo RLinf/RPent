@@ -124,9 +124,11 @@ RPent 将无状态工具契约（``ToolSpec``）、绑定处理函数的 ``Tool`
 
 调用 ``super().__init__()`` 时须显式传入 ``memory``\ （``MemoryManager`` 或 ``None``）。``dashboard_events`` 与 ``state`` 均为可选；传入 ``include_common_tools=False`` 可跳过 ``finish`` 和记忆文件工具。
 
-未设置 ``readonly=True`` 的工具按排队顺序独占执行，等待中的独占调用优先于新的只读调用。独占范围涵盖动作后的 ``get_env_state`` 观测采集，以及配置了 ``state`` 时的 Dashboard 事件发布。只读工具若更新共享缓存，应自行加锁同步。``EnvState.save`` 会串行写入产物文件。工具示例与 ``refresh_observation()`` 见 :doc:`add_primitive`。
+未设置 ``readonly=True`` 的工具按排队顺序独占执行，等待中的独占调用优先于新的只读调用。独占范围涵盖动作后的 ``get_env_state`` 观测采集，以及配置了 ``state`` 时的 Dashboard 事件发布。只读工具若更新共享缓存，应自行加锁同步。工具示例与 ``refresh_observation()`` 见 :doc:`add_primitive`。
 
 ``cancel_active_and_wait()`` 暂停接收新调用，向排队中和运行中的调用发送取消信号，并等待清理完成。长时间运行的处理函数应在安全边界检查 ``raise_if_cancelled()``。规划器清空旧请求后，调用 ``resume_calls()`` 恢复接收调用。``close()`` 永久停止接收调用，子类应先调用 ``super().close()``，再保存录像或释放资源。
+
+``EnvState.save()`` 默认通过惰性单线程 ``StoreBackend`` 在后台写入图像（PNG/JPEG）、数组（NPY/NPZ）、视频（MP4）和二进制（BIN）文件，入队时文件名即加入 ``StepRecord.artifacts``。小型 JSON/文本、超过容量上限的写入、``object`` 类型数组以及调用 ``EnvState.close_artifacts()`` 之后的写入会回退为同步落盘。``EnvState.load()`` 和 ``EnvState.load_bytes()`` 直接在内存中读取未落盘的无损快照，带 ``transform`` 的派生结果惰性计算并缓存在内存中；``.mp4`` 帧列表和自定义 ``write=`` 格式会等待落盘后再读。``.jpg``/``.jpeg`` 在落盘前读取返回未压缩快照，落盘后读取返回有损解码像素。直接读盘的调用方需调用 ``EnvState.wait_artifact()``。``Toolkit.close()`` 会调用 ``EnvState.close_artifacts()`` 排空队列；独立使用 ``EnvState`` 时，退出前须调用 ``EnvState.close_artifacts()`` 或 ``EnvState.store_backend.flush()``，并通过 ``EnvState.artifact_write_failures()`` 检查写入失败。额外格式可通过 ``EnvState.register_format(".webp", encode=..., decode=...)``\ （或传入 ``write=`` 与 ``read=``\ ）注册。
 
 进程间通信
 ----------
