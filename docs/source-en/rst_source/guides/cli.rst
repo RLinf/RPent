@@ -57,7 +57,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Context window limit in tokens for ``api``, or for ``codex`` with ``--context-strategy reconstructed_history`` (other planners reject this flag). Controls compaction for default ``api`` runs (detecting the model's context length, or falling back to ``200000`` when unavailable) and per-turn history budgeting for ``reconstructed_history`` (detecting the model's context length, or falling back to ``300000`` for ``api``; defaulting to ``300000`` for ``codex``). See :ref:`planner-api` and :ref:`code-as-policy-stateless`.
    * - ``--model-settings``
      - ``—``
-     - ``api`` only: JSON object or ``@path/to/file.json`` overriding request parameters. Other planners reject this flag. See :ref:`planner-api` for supported keys, validation, and reasoning rules.
+     - ``api`` only: JSON object or ``@path/to/file.json`` overriding request parameters. Other planners reject this flag. See :ref:`planner-model-settings` for supported keys, validation, and reasoning rules.
    * - ``--reasoning-effort``
      - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
      - Reasoning effort for online planners (defaults to ``high`` for both ``api`` and ``codex`` with ``--context-strategy reconstructed_history``):

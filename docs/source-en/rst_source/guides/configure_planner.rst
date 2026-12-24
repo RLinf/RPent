@@ -107,13 +107,16 @@ count if your endpoint has a different limit.
 If the model supports only text, add ``--no-images``. The planner must then rely
 on textual state, which may reduce task performance.
 
+.. _planner-model-settings:
+
+Override Model Request Settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 To override sampling parameters or pass server-specific fields (for example
 ``chat_template_kwargs`` on vLLM or SGLang), pass ``--model-settings`` with a
 JSON object or ``@path/to/file.json``. Supported keys are
 ``parallel_tool_calls``, ``temperature``, ``top_p``, ``presence_penalty``,
-``seed``, ``omit_reasoning_effort``, and ``extra_body``; unknown keys are
-rejected. An empty object ``{}`` or an input with every field at its default
-leaves the request unchanged, while an empty string is rejected. When
+``seed``, ``omit_reasoning_effort``, and ``extra_body``. When
 ``--record-trajectory`` is set, RPent records the overrides in ``task.json``
 and the Dashboard task record, so do not put secrets in ``extra_body``.
 
@@ -129,58 +132,62 @@ and export ``OPENAI_API_KEY=EMPTY`` before running the example below. Use
      --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
      --suite libero_goal_task --task 1 --seed 0
 
-``extra_body`` reaches the provider unchanged. RPent rejects the keys it
-controls:
+.. dropdown:: Request Override Rules
 
-- tool selection: ``tool_choice``, ``tools``, ``functions``,
-  ``parallel_tool_calls``;
-- request limits: ``max_tokens``, ``max_completion_tokens``;
-- sampling keys also supported at the top level: ``temperature``, ``top_p``,
-  ``presence_penalty``, ``seed``.
+   Unknown keys and empty strings are rejected; an empty object ``{}`` or an
+   input with every field at its default leaves the request unchanged.
 
-Keys outside that list, such as ``top_k``, ``chat_template_kwargs``, and
-``thinking``, are forwarded unchanged.
+   ``extra_body`` reaches the provider unchanged, except for keys RPent
+   controls:
 
-Reasoning settings follow three rules:
+   - tool selection: ``tool_choice``, ``tools``, ``functions``,
+     ``parallel_tool_calls``;
+   - request limits: ``max_tokens``, ``max_completion_tokens``;
+   - sampling keys also supported at the top level: ``temperature``, ``top_p``,
+     ``presence_penalty``, ``seed``.
 
-- ``extra_body.reasoning_effort`` must equal the effort RPent resolves for the
-  run: ``--reasoning-effort`` when you pass it, otherwise the planner default
-  (``high`` for ``api``). A different value is rejected.
-- ``omit_reasoning_effort`` suppresses RPent's own reasoning parameter. Use it
-  when the server takes reasoning through ``extra_body`` instead. Setting both
-  ``omit_reasoning_effort`` and ``extra_body.reasoning_effort`` is rejected.
-- RPent also suppresses its own reasoning parameter when
-  ``extra_body.chat_template_kwargs.enable_thinking`` is ``false``, when
-  ``extra_body.thinking.type`` is ``"disabled"``, or when
-  ``--reasoning-effort none`` runs with any ``chat_template_kwargs`` or
-  ``thinking`` key in ``extra_body``. Providing ``extra_body.reasoning_effort``
-  under any of these conditions is rejected even when the values match.
+   Keys outside that list, such as ``top_k``, ``chat_template_kwargs``, and
+   ``thinking``, are forwarded unchanged.
 
-Whenever ``extra_body`` contains a ``thinking`` key, whatever its value, RPent
-stops writing its own ``thinking`` parameter and forwards the value as given.
-When ``extra_body.thinking`` is not ``disabled`` on an Anthropic model, any
-``budget_tokens`` value must be a finite number less than the request
-``max_tokens`` RPent sends (8192 by default, set by ``--max-tokens``).
+   Reasoning settings follow three rules:
 
-In ``--context-strategy reconstructed_history`` runs, an Anthropic model with
-extended thinking enabled receives ``tool_choice: auto`` instead of a forced
-Python-tool choice, so the model decides when to call the Python tool.
+   - ``extra_body.reasoning_effort`` must equal the effort RPent resolves for
+     the run: ``--reasoning-effort`` when you pass it, otherwise the planner
+     default (``high`` for ``api``). A different value is rejected.
+   - ``omit_reasoning_effort`` suppresses RPent's own reasoning parameter. Use
+     it when the server takes reasoning through ``extra_body`` instead.
+     Setting both ``omit_reasoning_effort`` and
+     ``extra_body.reasoning_effort`` is rejected.
+   - RPent also suppresses its own reasoning parameter when
+     ``extra_body.chat_template_kwargs.enable_thinking`` is ``false``, when
+     ``extra_body.thinking.type`` is ``"disabled"``, or when
+     ``--reasoning-effort none`` runs with any ``chat_template_kwargs`` or
+     ``thinking`` key in ``extra_body``. Providing
+     ``extra_body.reasoning_effort`` under any of these conditions is rejected
+     even when the values match.
 
-Anthropic models do not support top-level ``presence_penalty`` or ``seed``;
-RPent rejects them before sending a request. Sampling values must be finite
-numbers (JSON numbers, not booleans or strings; integers are accepted for
-float fields), ``top_p`` must lie in ``(0, 1]``, and ``seed`` must be an
-integer. Invalid keys or values and
-conflicting reasoning settings fail before any request is sent, with an error
-that names the rejected fields; some checks run while parsing CLI flags and
-others when the planner is constructed.
+   Whenever ``extra_body`` contains a ``thinking`` key, RPent stops writing its
+   own ``thinking`` parameter and forwards the value as given. When
+   ``extra_body.thinking`` is not ``disabled`` on an Anthropic model, any
+   ``budget_tokens`` value must be a finite number less than the request
+   ``max_tokens`` RPent sends (8192 by default, set by ``--max-tokens``).
 
-Overrides apply to planner model requests; automatic history compaction uses
-its own request settings with capped summary tokens and thinking disabled.
+   In ``--context-strategy reconstructed_history`` runs, each decision accepts
+   a single Python submission, so ``parallel_tool_calls: true`` is rejected
+   there; in the default mode the ``api`` planner honors the override. An
+   Anthropic model with extended thinking enabled receives ``tool_choice: auto``
+   instead of a forced Python-tool choice, so the model decides when to call
+   the Python tool.
 
-With ``--context-strategy reconstructed_history``, each decision accepts a
-single Python submission, so ``parallel_tool_calls: true`` is rejected there;
-in the default mode the ``api`` planner honors the override.
+   Anthropic models do not support top-level ``presence_penalty`` or ``seed``,
+   so RPent rejects them before sending a request. Sampling values must be
+   finite numbers (JSON numbers, not booleans or strings; integers are accepted
+   for float fields), ``top_p`` must lie in ``(0, 1]``, and ``seed`` must be an
+   integer. Invalid keys or values and conflicting reasoning settings fail
+   before any request is sent, with an error that names the rejected fields.
+
+   Overrides apply to planner model requests; automatic history compaction uses
+   its own request settings with capped summary tokens and thinking disabled.
 
 .. _planner-claude-code:
 
