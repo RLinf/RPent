@@ -253,8 +253,6 @@ class CellRecord:
     cell_id: int
     turn: int
     code: str
-    epoch: int = 0
-    namespace_reset: bool = False
     calls: tuple[dict[str, Any], ...] = ()
     act_range: tuple[int, int] | None = None
     elapsed_s: float = 0.0
