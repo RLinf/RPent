@@ -82,6 +82,44 @@ def test_qpos_batch_rejects_invalid_tail_before_motion(primitives, bad_update, m
     env.chunk_step.assert_not_called()
 
 
+def test_robotwin_keeps_finite_gripper_values_outside_the_yam_range():
+    target = np.linspace(0.1, 0.9, 14)
+    env = Mock(
+        terminated=False,
+        truncated=False,
+        last_info={"robot_state": {"qpos_target14": target.copy()}},
+    )
+    env.step.return_value = (
+        {},
+        0,
+        False,
+        False,
+        {"executed_actions": 1, "episode_status": {}},
+    )
+    robot = RoboTwinPrimitives(env=env, seed=0, check_cancelled=lambda: None)
+    robot.apply_qpos_updates([{"arm": "right", "gripper": 1.1}])
+    np.testing.assert_array_equal(env.step.call_args.args[0], [*target[:13], 1.1])
+    np.testing.assert_array_equal(env.last_info["robot_state"]["qpos_target14"], target)
+
+
+def test_robocasa_action_renders_only_while_recording(tmp_path):
+    env = Mock()
+    env.validate_action.return_value = np.zeros(12)
+    env.render_camera.return_value = np.ones((2, 2, 3), dtype=np.float32)
+    robot = RoboCasaPrimitives(env, workdir=tmp_path, hi_res=False)
+    action = [0.0] * 12
+    robot.execute_action(action)
+    env.render_camera.assert_not_called()
+    robot.start_recording()
+    robot.execute_action(action)
+    frames = robot.stop_recording()
+    robot.execute_action(action)
+    env.render_camera.assert_called_once_with(
+        camera_name="agentview", height=256, width=256, depth=False
+    )
+    assert len(frames) == 1 and frames[0].dtype == np.uint8
+
+
 @pytest.mark.parametrize(
     "platform, task_key, task_value, truncated",
     [(robotwin, "task_name", "pick", False), (yam, "task_id", 7, True)],
@@ -202,4 +240,5 @@ def test_recording_slices_are_independent_across_episodes(tmp_path, platform):
     robot.start_recording()
     assert robot.stop_recording() == []
     np.testing.assert_array_equal(clip, [second])
+    assert clip[0] is episode[1]
     np.testing.assert_array_equal(episode, [first, second])

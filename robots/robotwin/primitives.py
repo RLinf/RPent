@@ -33,6 +33,12 @@ from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
 from rpent.tools.move_to import planned_move_to
 from rpent.tools.move_to.orientation import quat_multiply_wxyz
+from rpent.tools.move_to.qpos14 import apply_qpos_update, normalize_qpos_updates
+
+
+def _validate_qpos_gripper(value: float) -> None:
+    if not np.isfinite(value):
+        raise ValueError("gripper must be finite")
 
 
 class RoboTwinPrimitives:
@@ -131,34 +137,6 @@ class RoboTwinPrimitives:
             "task_language": self.env.get_task_language(),
         }
 
-    @staticmethod
-    def _validate_qpos_updates_request(updates: Any) -> list[dict[str, Any]]:
-        """Validate and normalize a non-empty list of RoboTwin arm/gripper qpos updates."""
-        if not isinstance(updates, list) or not updates:
-            raise ValueError("qpos updates must contain at least one update")
-        normalized: list[dict[str, Any]] = []
-        for update in updates:
-            if not isinstance(update, dict):
-                raise TypeError("qpos update must be a mapping")
-            arm = update.get("arm")
-            if arm not in ("left", "right"):
-                raise ValueError("arm must be 'left' or 'right'")
-            if update.get("arm_qpos") is None and update.get("gripper") is None:
-                raise ValueError("qpos update must set arm_qpos and/or gripper")
-            item: dict[str, Any] = {"arm": arm}
-            if update.get("arm_qpos") is not None:
-                arm_qpos = np.asarray(update["arm_qpos"], dtype=np.float64)
-                if arm_qpos.shape != (6,) or not np.isfinite(arm_qpos).all():
-                    raise ValueError("arm_qpos must be finite and have shape (6,)")
-                item["arm_qpos"] = arm_qpos
-            if update.get("gripper") is not None:
-                gripper = float(update["gripper"])
-                if not np.isfinite(gripper):
-                    raise ValueError("gripper must be finite")
-                item["gripper"] = gripper
-            normalized.append(item)
-        return normalized
-
     def apply_qpos_updates(
         self,
         updates: list[dict[str, Any]],
@@ -166,7 +144,9 @@ class RoboTwinPrimitives:
         """Compose qpos waypoint actions from the latest robot state."""
         if self.env.terminated or self.env.truncated:
             raise RuntimeError("RoboTwin common episode is terminal; reset is required")
-        validated = self._validate_qpos_updates_request(updates)
+        validated = normalize_qpos_updates(
+            updates, validate_gripper=_validate_qpos_gripper
+        )
         executed = 0
         episode_status: dict[str, Any] | None = None
         for update in validated:
@@ -178,11 +158,7 @@ class RoboTwinPrimitives:
                     "RoboTwin robot_state.qpos_target14 must be finite and have shape (14,)"
                 )
             action = qpos_target14.copy()
-            offset = 0 if update["arm"] == "left" else 7
-            if "arm_qpos" in update:
-                action[offset : offset + 6] = update["arm_qpos"]
-            if "gripper" in update:
-                action[offset + 6] = update["gripper"]
+            apply_qpos_update(action, update)
             obs, _, _, _, info = self.env.step(action, action_type="qpos")
             count = int(info.get("executed_actions", 0))
             executed += count

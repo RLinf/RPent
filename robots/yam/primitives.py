@@ -21,6 +21,12 @@ from robots.yam.servo import JointServoConfig, run_joint_servo
 from robots.yam.tasks import classify_episode
 from rpent.components.models.client import BaseVLAClient
 from rpent.tools.move_to.orientation import quat_multiply_wxyz
+from rpent.tools.move_to.qpos14 import apply_qpos_update, normalize_qpos_updates
+
+
+def _validate_qpos_gripper(value: float) -> None:
+    if not np.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise ValueError("gripper must be finite and within [0,1]")
 
 
 def _quat_angle_rad(left: np.ndarray, right: np.ndarray) -> float:
@@ -201,33 +207,6 @@ class YamPrimitives:
             "episode_status": status,
         }
 
-    @staticmethod
-    def _validate_qpos_updates_request(updates: Any) -> list[dict[str, Any]]:
-        if not isinstance(updates, list) or not updates:
-            raise ValueError("qpos updates must contain at least one update")
-        normalized = []
-        for update in updates:
-            if not isinstance(update, dict):
-                raise TypeError("qpos update must be a mapping")
-            arm = update.get("arm")
-            if arm not in ("left", "right"):
-                raise ValueError("arm must be 'left' or 'right'")
-            if update.get("arm_qpos") is None and update.get("gripper") is None:
-                raise ValueError("qpos update must set arm_qpos and/or gripper")
-            item: dict[str, Any] = {"arm": arm}
-            if update.get("arm_qpos") is not None:
-                arm_qpos = np.asarray(update["arm_qpos"], dtype=np.float64)
-                if arm_qpos.shape != (6,) or not np.isfinite(arm_qpos).all():
-                    raise ValueError("arm_qpos must be finite and have shape (6,)")
-                item["arm_qpos"] = arm_qpos
-            if update.get("gripper") is not None:
-                gripper = float(update["gripper"])
-                if not np.isfinite(gripper) or not 0.0 <= gripper <= 1.0:
-                    raise ValueError("gripper must be finite and within [0,1]")
-                item["gripper"] = gripper
-            normalized.append(item)
-        return normalized
-
     def apply_qpos_updates(
         self,
         updates: list[dict[str, Any]],
@@ -235,7 +214,9 @@ class YamPrimitives:
         expected_episode_id: str | None = None,
         compact_control: bool = False,
     ) -> dict[str, Any]:
-        updates = self._validate_qpos_updates_request(updates)
+        updates = normalize_qpos_updates(
+            updates, validate_gripper=_validate_qpos_gripper
+        )
         self._check_cancelled()
         if compact_control and len(updates) != 1:
             raise ValueError("compact control requires exactly one update")
@@ -257,11 +238,7 @@ class YamPrimitives:
         ).copy()
         actions = []
         for update in updates:
-            offset = 0 if update["arm"] == "left" else 7
-            if "arm_qpos" in update:
-                action[offset : offset + 6] = update["arm_qpos"]
-            if "gripper" in update:
-                action[offset + 6] = update["gripper"]
+            apply_qpos_update(action, update)
             actions.append(action.copy())
         actions_array = validate_actions(actions)
         if compact_control:
