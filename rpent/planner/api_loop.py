@@ -23,7 +23,7 @@ import asyncio
 import json
 import re
 import threading
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Sequence
 from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import replace
 from functools import partial
@@ -90,6 +90,7 @@ from pydantic_ai_harness.compaction import (
 )
 from pydantic_graph import End
 
+from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import DashboardEventSink, TranscriptEvent, UsageEvent
 from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
 from rpent.dashboard.planner_control import PlannerInteractionControl
@@ -223,7 +224,10 @@ class ApiAgentLoop(Planner):
             # Finish refusals consume tool budget too.
             retries={"output": max_turns},
             model_settings=build_model_settings(
-                self.model, self.max_tokens, self.reasoning_effort
+                self.model,
+                self.max_tokens,
+                self.reasoning_effort,
+                parallel_tool_calls=not isinstance(toolkit, CodePolicyTools),
             ),
             capabilities=[
                 # Enforce the tool-call budget before compaction can summarize.
@@ -302,10 +306,53 @@ class ApiAgentLoop(Planner):
         )
 
 
+async def stream_pydantic_ai_events(
+    toolkit: CodePolicyTools,
+    events: AsyncIterable[Any],
+    *,
+    tool_name: str = "python",
+) -> None:
+    """Forward Pydantic AI tool-call stream deltas to ``CodePolicyTools``."""
+    from pydantic_ai.messages import (
+        PartDeltaEvent,
+        PartStartEvent,
+        ToolCallPart,
+        ToolCallPartDelta,
+    )
+
+    saw_tool_call = False
+    stream_index: int | None = None
+    streamed_call_id: str | None = None
+    async for event in events:
+        if isinstance(event, PartStartEvent) and isinstance(event.part, ToolCallPart):
+            if not saw_tool_call:
+                saw_tool_call = True
+                if event.part.tool_name == tool_name:
+                    call_id = event.part.tool_call_id or f"part-{event.index}"
+                    stream_index = event.index
+                    streamed_call_id = call_id
+                    toolkit.begin_code_stream(call_id)
+                    initial = event.part.args
+                    if isinstance(initial, str) and initial:
+                        toolkit.feed_code_json_delta(call_id, initial)
+        elif isinstance(event, PartDeltaEvent) and isinstance(
+            event.delta, ToolCallPartDelta
+        ):
+            if event.index != stream_index or streamed_call_id is None:
+                continue
+            delta = event.delta.args_delta
+            if isinstance(delta, str) and delta:
+                toolkit.feed_code_json_delta(streamed_call_id, delta)
+
+
 def build_model_settings(
-    model: Model, max_tokens: int, reasoning_effort: str | None = None
+    model: Model,
+    max_tokens: int,
+    reasoning_effort: str | None = None,
+    *,
+    parallel_tool_calls: bool = True,
 ) -> ModelSettings:
-    """Enable parallel tool requests and preserve Anthropic prompt caching."""
+    """Configure tool-call parallelism and preserve Anthropic prompt caching."""
     from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
     from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
     from pydantic_ai.profiles.openai import OPENAI_REASONING_EFFORT_MAP
@@ -313,7 +360,7 @@ def build_model_settings(
     if isinstance(model, AnthropicModel):
         return AnthropicModelSettings(
             max_tokens=max_tokens,
-            parallel_tool_calls=True,
+            parallel_tool_calls=parallel_tool_calls,
             anthropic_cache_instructions=True,
             anthropic_cache_tool_definitions=True,
             anthropic_cache_messages=True,
@@ -321,12 +368,12 @@ def build_model_settings(
     if isinstance(model, OpenAIChatModel) and reasoning_effort is not None:
         return OpenAIChatModelSettings(
             max_tokens=max_tokens,
-            parallel_tool_calls=True,
+            parallel_tool_calls=parallel_tool_calls,
             openai_reasoning_effort=OPENAI_REASONING_EFFORT_MAP.get(
                 reasoning_effort, reasoning_effort
             ),
         )
-    return ModelSettings(max_tokens=max_tokens, parallel_tool_calls=True)
+    return ModelSettings(max_tokens=max_tokens, parallel_tool_calls=parallel_tool_calls)
 
 
 def _build_summary_model_settings(model: Model, max_tokens: int) -> ModelSettings:
@@ -1043,17 +1090,30 @@ class _Session(AbstractCapability):
             self.cancellation = CancellationToken()
             self.run_done.clear()
             self.completions = 1
+            code_toolkit = (
+                self.toolkit.toolkit
+                if isinstance(self.toolkit.toolkit, CodePolicyTools)
+                else None
+            )
+            event_handler = (
+                (lambda _ctx, events: stream_pydantic_ai_events(code_toolkit, events))
+                if code_toolkit is not None
+                else None
+            )
             try:
                 await agent.run(
                     prompt,
                     usage_limits=self.limits,
                     conversation_id=self.conversation_id,
                     cancellation_token=self.cancellation,
+                    event_stream_handler=event_handler,
                 )
             except RunCancelled:
                 if not self._closing:
                     self.stop_reason = "cancelled"
             finally:
+                if code_toolkit is not None:
+                    await cancel_and_wait(code_toolkit.abort_code_stream)
                 self.cancellation = None
                 self.run_done.set()
                 if self.control is not None:

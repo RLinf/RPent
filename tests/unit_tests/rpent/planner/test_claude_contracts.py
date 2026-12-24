@@ -225,6 +225,32 @@ def test_options_construct_with_the_installed_claude_sdk(tmp_path: Path) -> None
     ]
 
 
+def test_options_disable_builtins_and_tool_search_when_allowed_tools_empty(
+    tmp_path: Path,
+) -> None:
+    planner = ClaudeCodePlanner(
+        output_dir=str(tmp_path),
+        repo_root=tmp_path,
+        model="fake-claude",
+        allowed_tools="",
+        dashboard_events=RecordingSink(),
+    )
+    toolkit = FakeToolkit()
+    fake_sdk = FakeSdkTools()
+
+    fake_options = planner._build_options(fake_sdk, toolkit=toolkit)
+    assert fake_options["tools"] == []
+    assert fake_options["env"] == {"ENABLE_TOOL_SEARCH": "false"}
+    assert fake_options["allowed_tools"] == [
+        "mcp__rpent__inspect_scene",
+        "mcp__rpent__finish",
+    ]
+
+    sdk_options = planner._build_options(claude_agent_sdk, toolkit=toolkit)
+    assert sdk_options.tools == []
+    assert sdk_options.env == {"ENABLE_TOOL_SEARCH": "false"}
+
+
 def test_in_process_mcp_bridge_maps_schema_dispatch_and_errors() -> None:
     toolkit = FakeToolkit({"error": "rejected"}, images=[b"contract-image"])
     fake_sdk = FakeSdkTools()

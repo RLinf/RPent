@@ -132,6 +132,40 @@ such as NumPy.
      cancellation, or ``robo.finish(...)`` keep the last saved ``memo``;
      completed robot actions remain in effect.
 
+.. _code-as-policy-streaming:
+
+Streaming Statement Execution
+-----------------------------
+
+Streaming lowers end-to-end cell latency by starting completed ``robo.*`` calls
+while the model is still generating the rest of ``python(code=...)``. It is
+enabled by default (no extra CLI flag) for ``api`` (non-TUI ``default`` and
+``reconstructed_history``) and ``claude_code``; ``claude_code`` also sets
+``ENABLE_TOOL_SEARCH=false`` so MCP tools are exposed directly. Interactive
+``api --tui`` and planners that do not stream partial tool-call arguments
+(such as ``codex``, ``gemini_cli``, and ``opencode``) run the full cell after
+generation completes.
+
+Within a streamed cell:
+
+- **Local variables** persist across streamed statements within the same cell.
+- **State rollback**: Follows the same **State rollback** rule in
+  :ref:`code-as-policy-sandbox` — ``memo`` saves only when the cell completes
+  cleanly, and already-started robot actions remain in effect.
+- **Differences from synchronous execution**:
+
+  - Completed leading ``robo.*`` statements execute speculatively before the
+    tool call finishes. If a later line hits a syntax error, the response is
+    truncated (``finish_reason="length"``), or the source exceeds ``64 KiB``,
+    those already-started robot actions remain in effect. In
+    ``reconstructed_history``, the planner halts with
+    ``execution_state_unknown`` instead of retrying.
+  - ``--code-timeout-s`` starts when the first streamed statement launches, so
+    the remaining model generation time counts toward the cell timeout.
+- **Fallback**: If the final submitted code diverges from the streamed prefix
+  or exceeds ``64 KiB``, RPent aborts the unjoined stream and falls back to
+  running or rejecting the final cell.
+
 .. _code-as-policy-stateless:
 
 Reconstructed History Context Strategy

@@ -85,6 +85,23 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
    - **外部中断**：在 :doc:`Dashboard <dashboard>` 中按 ``Esc`` 或在 ``--tui`` 中运行 ``/interrupt`` 会立即取消纯 Python 执行，并中断正在执行的机器人工具调用。
    - **状态回滚**：``memo`` 仅在单元正常结束时保存。若发生未捕获异常、``memo`` 值非法或超限、触发 ``--code-max-calls`` 上限（记录为 ``outcome: "call_limit"``\ ）、超时、取消或调用 ``robo.finish(...)``\ ，均保留上一份已保存的 ``memo``\ ；已执行的机器人动作不会回滚。
 
+.. _code-as-policy-streaming:
+
+流式语句执行
+------------
+
+流式语句执行在模型尚未生成完整 ``python(code=...)`` 参数时提前启动已完成的 ``robo.*`` 调用，以降低单轮延迟。该行为默认开启（无需额外 CLI 参数），适用于 ``api``\ （非 TUI 的 ``default`` 与 ``reconstructed_history``\ ）和 ``claude_code``\ （同时设置 ``ENABLE_TOOL_SEARCH=false`` 以直接暴露 MCP 工具）。交互式 ``api --tui`` 及不支持流式工具参数的规划器（如 ``codex``\ 、``gemini_cli`` 和 ``opencode``\ ）会在参数完整返回后再执行整段代码单元。
+
+同一流式单元内的规则与差异：
+
+- **局部变量**：同一单元内已流式执行的语句之间保留局部变量。
+- **状态回滚**：沿用 :ref:`code-as-policy-sandbox` 中的 **状态回滚** 规则——``memo`` 仅在单元正常结束时保存，已启动的机器人动作不会回滚。
+- **与同步执行的差异**：
+
+  - 前置完整 ``robo.*`` 语句会在参数结束前投机执行。若后续出现语法错误、输出被截断（``finish_reason="length"``\ ）或源码超过 ``64 KiB`` 上限，已启动的机器人动作仍会生效；在 ``reconstructed_history`` 下规划器会直接以 ``execution_state_unknown`` 停止而不重试。
+  - ``--code-timeout-s`` 从首条流式语句启动时开始计时，因此剩余的模型生成耗时也计入该单元超时。
+- **回退**：如果最终提交的代码与已流式执行的前缀不一致，或超过 ``64 KiB`` 上限，RPent 会中止未加入的流式执行，并按最终代码执行或拒绝。
+
 .. _code-as-policy-stateless:
 
 重建历史上下文策略

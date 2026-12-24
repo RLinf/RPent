@@ -22,7 +22,7 @@ import math
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import TypeAdapter
@@ -32,8 +32,8 @@ from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
 
-from rpent.planner.api_loop import build_model_settings
-from rpent.planner.base import REASONING_EFFORTS, _wait_for_cleanup
+from rpent.planner.api_loop import build_model_settings, stream_pydantic_ai_events
+from rpent.planner.base import REASONING_EFFORTS, _wait_for_cleanup, cancel_and_wait
 from rpent.planner.context.adapters import request_to_pydantic_ai
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import (
@@ -82,6 +82,17 @@ class _TurnUsage:
     assistant_texts: list[str] = field(default_factory=list)
 
 
+def _supports_stream(model: Any) -> bool:
+    from pydantic_ai.models.function import FunctionModel
+    from pydantic_ai.models.wrapper import WrapperModel
+
+    while isinstance(model, WrapperModel):
+        model = model.wrapped
+    if isinstance(model, FunctionModel):
+        return model.stream_function is not None
+    return True
+
+
 def _extract_reasoning_tokens(usage: Any) -> int:
     details = usage.details
     if isinstance(details, dict):
@@ -95,9 +106,12 @@ def _extract_reasoning_tokens(usage: Any) -> int:
 class _ToolGateToolset(AbstractToolset[None]):
     """Pydantic AI toolset routing ``python`` submissions through ``_ToolGate``."""
 
-    def __init__(self, *, gate: _ToolGate, capture: Any = None) -> None:
+    def __init__(
+        self, *, gate: _ToolGate, capture: Any = None, stream_toolkit: Any = None
+    ) -> None:
         self._gate = gate
         self._capture = capture
+        self._stream_toolkit = stream_toolkit
         self._tool_def = ToolDefinition(
             name=PYTHON_TOOL_NAME,
             description=PYTHON_TOOL_DESCRIPTION,
@@ -147,6 +161,14 @@ class _ToolGateToolset(AbstractToolset[None]):
             and isinstance(content, dict)
             and bool(content.get("accepted"))
         )
+        if not accepted and self._stream_toolkit is not None:
+            await cancel_and_wait(self._stream_toolkit.abort_code_stream)
+            if self._stream_toolkit.execution_uncertain:
+                if isinstance(content, dict):
+                    content = dict(content)
+                    content["motion_attempted"] = True
+                self._gate.close()
+                end_turn = True
 
         if self._capture is not None and cap_handle is not None:
             payload = content if isinstance(content, dict) else {"result": content}
@@ -244,6 +266,7 @@ class ApiBackend:
         self.no_images = no_images
         self.timeout_s = float(timeout_s)
         self._capture: Any = None
+        self._stream_toolkit: Any = None
         self._cancel_event = threading.Event()
         self._active_lock = threading.Lock()
         self._active_loop: asyncio.AbstractEventLoop | None = None
@@ -253,6 +276,10 @@ class ApiBackend:
     def extra_stats(self) -> Mapping[str, Any]:
         """Return backend-specific stats (none for API backend)."""
         return {}
+
+    def attach_stream_toolkit(self, toolkit: Any) -> None:
+        """Attach a ``CodePolicyTools`` target for streaming Python statements."""
+        self._stream_toolkit = toolkit
 
     def attach_capture(self, state: EnvState | None, conversation_id: str) -> None:
         """Wrap the underlying model in ``CapturingModel`` for ``planners.jsonl``."""
@@ -345,7 +372,6 @@ class ApiBackend:
         result: BackendTurnResult | None = None
         try:
             result = await asyncio.wait_for(inner_task, timeout=effective_timeout_s)
-            return result
         except asyncio.CancelledError:
             if not inner_task.done():
                 inner_task.cancel()
@@ -355,12 +381,13 @@ class ApiBackend:
                 cancel_requested=self._cancel_event.is_set()
             ):
                 uncancel_current_task()
-                return self._make_result(
+                result = self._make_result(
                     code=None, usage=usage, status="cancelled", error="cancelled"
                 )
-            raise
+            else:
+                raise
         except (asyncio.TimeoutError, TimeoutError):
-            return self._make_result(
+            result = self._make_result(
                 code=None,
                 usage=usage,
                 status="error",
@@ -374,10 +401,19 @@ class ApiBackend:
                 or tools.accepted_code is None
             ):
                 tools.abort_accepted_capture()
+                if self._stream_toolkit is not None:
+                    await cancel_and_wait(self._stream_toolkit.abort_code_stream)
+                    if (
+                        result is not None
+                        and result.retryable
+                        and self._stream_toolkit.execution_uncertain
+                    ):
+                        result = replace(result, retryable=False)
             tools.close()
             with self._active_lock:
                 self._active_loop = None
                 self._active_task = None
+        return result
 
     async def _submit_turn_inner(
         self,
@@ -397,7 +433,9 @@ class ApiBackend:
         user_prompt, message_history = request_to_pydantic_ai(
             request, include_images=not self.no_images
         )
-        toolset = _ToolGateToolset(gate=tools, capture=self._capture)
+        toolset = _ToolGateToolset(
+            gate=tools, capture=self._capture, stream_toolkit=self._stream_toolkit
+        )
         settings = self._settings
 
         # Callable model_settings bypasses pydantic-ai's static tool_choice check.
@@ -442,6 +480,13 @@ class ApiBackend:
                                     f"{max(usage.requests, toolset.repair_attempts)} attempts"
                                 ),
                             )
+                        if self._stream_toolkit is not None and _supports_stream(
+                            active_model
+                        ):
+                            async with node.stream(run.ctx) as req_stream:
+                                await stream_pydantic_ai_events(
+                                    self._stream_toolkit, req_stream
+                                )
                     elif Agent.is_call_tools_node(node):
                         usage.requests += 1
                         resp = node.model_response

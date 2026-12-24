@@ -24,6 +24,7 @@ import threading
 import time
 import uuid
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -251,6 +252,7 @@ class StatelessPlanner(Planner):
         self.backend.attach_capture(
             policy_tools.optional_state, f"stateless-{uuid.uuid4().hex[:12]}"
         )
+        self.backend.attach_stream_toolkit(policy_tools)
         stop_event = threading.Event()
         started = time.monotonic()
         return _SolveState(
@@ -407,6 +409,10 @@ class StatelessPlanner(Planner):
             res = await self.backend.submit_turn(
                 request=request, tools=state.gate, timeout_s=attempt_timeout_s
             )
+            if policy_tools.execution_uncertain and (
+                res.status != "completed" or state.gate.accepted_code is None
+            ):
+                res = replace(res, retryable=False)
             if res.metadata.get("cleanup_incomplete"):
                 state.cleanup_complete = False
             state.accumulate_usage(res)
@@ -437,16 +443,26 @@ class StatelessPlanner(Planner):
 
         state.retries_used += retries_used
         if stop_reason is not None:
-            self._halt(state, stop_reason, detail=stop_detail)
+            await cancel_and_wait(policy_tools.abort_code_stream)
+            if policy_tools.execution_uncertain:
+                self._halt(
+                    state,
+                    "execution_state_unknown",
+                    detail=stop_detail or "streamed robot call ran before turn stopped",
+                )
+            else:
+                self._halt(state, stop_reason, detail=stop_detail)
             return None
         assert turn_result is not None
 
         if turn_result.assistant_text:
             self._emit_transcript({"type": "text", "text": turn_result.assistant_text})
         if turn_result.status == "cancelled" or state.stop_event.is_set():
+            await cancel_and_wait(policy_tools.abort_code_stream)
             self._halt(state, "cancelled", detail=turn_result.error or "cancelled")
             return None
         if turn_result.status == "token_window_exceeded":
+            await cancel_and_wait(policy_tools.abort_code_stream)
             self._halt(
                 state,
                 "token_window_exceeded",
@@ -454,10 +470,28 @@ class StatelessPlanner(Planner):
             )
             return None
         if turn_result.status == "no_code":
+            await cancel_and_wait(policy_tools.abort_code_stream)
+            if policy_tools.execution_uncertain:
+                self._halt(
+                    state,
+                    "execution_state_unknown",
+                    detail=turn_result.error
+                    or "streamed robot call ran before truncated/no-code turn ended",
+                )
+                return None
             return self._handle_no_code(state, turn_result)
 
         effective_code = _effective_code(state, turn_result)
         if turn_result.status != "completed" or not effective_code:
+            await cancel_and_wait(policy_tools.abort_code_stream)
+            if policy_tools.execution_uncertain:
+                self._halt(
+                    state,
+                    "execution_state_unknown",
+                    detail=turn_result.error
+                    or "streamed robot call ran before rejected submission",
+                )
+                return None
             if policy_tools.finish_result is not None:
                 self._halt(state, "finish", finish_result=policy_tools.finish_result)
                 return None

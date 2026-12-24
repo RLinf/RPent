@@ -95,6 +95,10 @@ class Backend(Protocol):
         """Attach optional trace capture for the active run."""
         ...
 
+    def attach_stream_toolkit(self, toolkit: Any | None) -> None:
+        """Attach optional ``CodePolicyTools`` for streaming statements."""
+        ...
+
     async def submit_turn(
         self,
         *,
