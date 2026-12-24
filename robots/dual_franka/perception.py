@@ -25,7 +25,6 @@ import numpy as np
 from PIL import Image, ImageDraw
 from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
-from scipy.spatial.transform import Rotation
 
 from robots.franka.perception import _resolve_step
 from robots.franka.runtime_config import (
@@ -36,14 +35,16 @@ from robots.franka.runtime_config import (
     load_mapping,
 )
 from rpent.session import EnvState
-from rpent.tools import ToolResult
-from rpent.tools.base import tool
-from rpent.utils.projection import valid_depth
-from rpent.utils.transforms import (
+from rpent.spatial.orientation import unit_quat_to_rotmat
+from rpent.spatial.projection import valid_depth
+from rpent.spatial.transforms import (
     invert_transform,
+    pose_to_se3,
     transform_points,
     transform_pose,
 )
+from rpent.tools import ToolResult
+from rpent.tools.base import tool
 
 _segment_index_lock = threading.Lock()
 _segment_indices = count()
@@ -568,7 +569,7 @@ def transform_pose_between_base_frames(
         target=target,
         source=source,
     )
-    return transform_pose(t_target_source, pose_arr)
+    return transform_pose(t_target_source, pose_arr, quat_order="xyzw")
 
 
 def _record_arm_state(record_state: dict[str, Any], arm: str) -> dict[str, Any]:
@@ -1107,9 +1108,7 @@ def _camera_to_right_base(
     )
     if frame not in ("left_base", "right_base"):
         raise ValueError("snapshot TCP pose must declare its base frame")
-    base_ee = np.eye(4)
-    base_ee[:3, :3] = Rotation.from_quat(pose[3:]).as_matrix()
-    base_ee[:3, 3] = pose[:3]
+    base_ee = pose_to_se3(pose, quat_order="xyzw")
     if frame != "right_base":
         base_ee = (
             _base_frame_transform(calibration, target="right_base", source=frame)
@@ -1129,30 +1128,8 @@ def _transform_to_matrix(transform: dict[str, Any]) -> np.ndarray:
     qy = float(transform["qy"])
     qz = float(transform["qz"])
     q = np.array([qw, qx, qy, qz], dtype=np.float64)
-    q = q / np.linalg.norm(q)
-    qw, qx, qy, qz = q
-    rot = np.array(
-        [
-            [
-                1 - 2 * (qy * qy + qz * qz),
-                2 * (qx * qy - qz * qw),
-                2 * (qx * qz + qy * qw),
-            ],
-            [
-                2 * (qx * qy + qz * qw),
-                1 - 2 * (qx * qx + qz * qz),
-                2 * (qy * qz - qx * qw),
-            ],
-            [
-                2 * (qx * qz - qy * qw),
-                2 * (qy * qz + qx * qw),
-                1 - 2 * (qx * qx + qy * qy),
-            ],
-        ],
-        dtype=np.float64,
-    )
     mat = np.eye(4, dtype=np.float64)
-    mat[:3, :3] = rot
+    mat[:3, :3] = unit_quat_to_rotmat(q / np.linalg.norm(q))
     mat[:3, 3] = [float(transform["x"]), float(transform["y"]), float(transform["z"])]
     return mat
 

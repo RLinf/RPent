@@ -28,11 +28,11 @@ from robots.robotwin.primitives import RoboTwinPrimitives
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
+from rpent.spatial.projection import world_from_depth
 from rpent.tools import ToolResult, iter_tools, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
-from rpent.utils.projection import world_from_depth
 
 if TYPE_CHECKING:
     from robots.robotwin.env_client import RoboTwinEnvClient

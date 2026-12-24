@@ -21,7 +21,7 @@ from robots.franka.perception import pose7_to_matrix
 from robots.robodojo import tools as robodojo
 from robots.robotwin import tools as robotwin
 from robots.yam import tools as yam
-from robots.yam.geometry import pose_to_matrix
+from robots.yam.geometry import matrix_to_xyz_wxyz, pose_to_matrix
 from rpent.session import EnvState
 
 
@@ -33,6 +33,21 @@ def test_pose_adapters_keep_quaternion_order_and_normalization():
     )
     np.testing.assert_allclose(
         pose7_to_matrix([1, 2, 3, 0, 0, 2, 2]), expected, atol=1e-14
+    )
+
+
+def test_pose_adapters_keep_their_missing_position_policy():
+    assert np.isnan(pose7_to_matrix([np.nan, 2, 3, 0, 0, 0, 1])[0, 3])
+    with pytest.raises(ValueError, match="target_pose must contain only finite values"):
+        pose_to_matrix([np.nan, 2, 3, 1, 0, 0, 0])
+
+
+def test_yam_keeps_a_positive_scalar_for_positive_trace_rotations():
+    # At -110 degrees the largest quaternion component is the negative X component.
+    angle = np.deg2rad(-110) / 2
+    pose = [1, 2, 3, np.cos(angle), np.sin(angle), 0, 0]
+    np.testing.assert_allclose(
+        matrix_to_xyz_wxyz(pose_to_matrix(pose)), pose, atol=1e-12
     )
 
 

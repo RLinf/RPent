@@ -25,7 +25,7 @@ import numpy as np
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
-from rpent.utils.projection import map_box, map_pixel, valid_depth
+from rpent.spatial.projection import map_box, map_pixel, valid_depth
 
 
 def _snapshot(value: np.ndarray, dtype: type | None = None) -> np.ndarray:

@@ -15,7 +15,7 @@
 import numpy as np
 import pytest
 
-from rpent.utils import projection as proj
+from rpent.spatial import projection as proj
 
 
 def test_resize_maps_pixel_centres_and_rounds_boxes_outward():
@@ -36,32 +36,21 @@ def test_equivalent_poses_project_to_the_same_world_points(axes):
     assert dense.dtype == np.float64
     np.testing.assert_allclose(dense[rows, cols], expected)
     assert np.isnan(dense[~(np.isfinite(depth) & (depth > 0))]).all()
-    rr, cc = np.indices(depth.shape)
-    samples = proj.back_project_pixels(depth, rr, cc, k, pose, camera_axes=axes)
-    np.testing.assert_allclose(samples, dense.reshape(-1, 3), equal_nan=True)
-
-
-def test_empty_selection_returns_no_world_points():
-    empty = np.array([], dtype=np.intp)
-    points = proj.back_project_pixels(
-        np.ones((2, 3)), empty, empty, np.eye(3), np.eye(4), camera_axes="opencv"
-    )
-    assert points.shape == (0, 3)
 
 
 def test_projection_rejects_depth_with_a_channel_dimension():
     depth = np.ones((2, 3, 1))
     with pytest.raises(ValueError, match=r"depth_m must have shape \[H, W\]"):
         proj.world_from_depth(depth, np.eye(3), np.eye(4), camera_axes="opencv")
-    with pytest.raises(ValueError, match=r"depth_m must have shape \[H, W\]"):
-        proj.back_project_pixels(
-            depth,
-            np.array([0]),
-            np.array([0]),
-            np.eye(3),
-            np.eye(4),
-            camera_axes="opencv",
-        )
+
+
+def test_projection_accepts_rounded_simulator_extrinsics():
+    pose = np.eye(4, dtype=np.float32)
+    pose[0, 1] = 2e-5
+    world = proj.world_from_depth(
+        np.ones((1, 1)), np.eye(3), pose, camera_axes="opencv"
+    )
+    np.testing.assert_array_equal(world, [[[0, 0, 1]]])
 
 
 def test_unknown_axes_do_not_silently_select_a_camera_frame():
@@ -69,3 +58,19 @@ def test_unknown_axes_do_not_silently_select_a_camera_frame():
         proj.world_from_depth(
             np.ones((1, 1)), np.eye(3), np.eye(4), camera_axes="unknown"
         )
+
+
+@pytest.mark.parametrize(
+    "intrinsic, pose, message",
+    [
+        (np.eye(2), np.eye(4), "intrinsic"),
+        (np.diag([0, 1, 1]), np.eye(4), "positive focal lengths"),
+        (np.diag([1, -1, 1]), np.eye(4), "positive focal lengths"),
+        (np.diag([1, 1, np.nan]), np.eye(4), "intrinsic"),
+        (np.eye(3), np.eye(3), "cam2world"),
+        (np.eye(3), np.diag([1, 1, 1, np.inf]), "cam2world"),
+    ],
+)
+def test_invalid_calibration_is_rejected_before_projection(intrinsic, pose, message):
+    with pytest.raises(ValueError, match=message):
+        proj.world_from_depth(np.ones((1, 2)), intrinsic, pose, camera_axes="opencv")

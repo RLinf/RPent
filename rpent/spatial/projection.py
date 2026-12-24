@@ -51,74 +51,6 @@ def valid_depth(depth: np.ndarray) -> np.ndarray:
     return np.isfinite(depth) & (depth > 0)
 
 
-def _depth_raster(depth_m: np.ndarray) -> np.ndarray:
-    depth = np.asarray(depth_m)
-    if depth.ndim != 2:
-        raise ValueError(f"depth_m must have shape [H, W], got {depth.shape}")
-    return depth
-
-
-def _project(
-    depth: np.ndarray,
-    rows: np.ndarray,
-    cols: np.ndarray,
-    intrinsic: np.ndarray,
-    cam2world: np.ndarray,
-    *,
-    camera_axes: CameraAxes,
-    mask_invalid: bool,
-) -> np.ndarray:
-    """Project paired pixels or a broadcast grid of rows and columns."""
-    k = np.asarray(intrinsic, dtype=np.float64)
-    pose = np.asarray(cam2world, dtype=np.float64)
-    if camera_axes == "opengl":
-        pose = pose @ np.diag([1.0, -1.0, -1.0, 1.0])
-    elif camera_axes != "opencv":
-        raise ValueError(
-            f"camera_axes must be 'opencv' or 'opengl', got {camera_axes!r}"
-        )
-
-    z = np.asarray(depth, dtype=np.float64)
-    if mask_invalid:
-        z = np.where(valid_depth(z), z, np.nan)
-    x = z * ((cols - k[0, 2]) / k[0, 0])
-    y = z * ((rows - k[1, 2]) / k[1, 1])
-    # Avoid allocating a second full image of homogeneous camera points.
-    world = np.empty((*z.shape, 3), dtype=np.float64)
-    for axis in range(3):
-        a, b, c, offset = pose[axis]
-        world[..., axis] = a * x + b * y + c * z + offset
-    return world
-
-
-def back_project_pixels(
-    depth_m: np.ndarray,
-    rows: np.ndarray,
-    cols: np.ndarray,
-    intrinsic: np.ndarray,
-    cam2world: np.ndarray,
-    *,
-    camera_axes: CameraAxes,
-) -> np.ndarray:
-    """Project paired row and column indices without building a dense world map.
-
-    Use the same camera axes as ``world_from_depth``. Each nonpositive or
-    nonfinite depth produces a NaN point in the returned [N, 3] array.
-    """
-    depth = _depth_raster(depth_m)
-    rows = np.asarray(rows, dtype=np.intp).reshape(-1)
-    cols = np.asarray(cols, dtype=np.intp).reshape(-1)
-    return _project(
-        depth[rows, cols],
-        rows,
-        cols,
-        intrinsic,
-        cam2world,
-        camera_axes=camera_axes,
-        mask_invalid=True,
-    )
-
-
 def world_from_depth(
     depth_m: np.ndarray,
     intrinsic: np.ndarray,
@@ -137,14 +69,35 @@ def world_from_depth(
             forward. OpenGL and USD use +Y up and -Z forward. Both use +X right.
         mask_invalid: Replace nonpositive and nonfinite depths with NaN.
     """
-    depth = _depth_raster(depth_m)
-    height, width = depth.shape
-    return _project(
-        depth,
-        np.arange(height)[:, None],
-        np.arange(width),
-        intrinsic,
-        cam2world,
-        camera_axes=camera_axes,
-        mask_invalid=mask_invalid,
-    )
+    depth = np.asarray(depth_m)
+    if depth.ndim != 2:
+        raise ValueError(f"depth_m must have shape [H, W], got {depth.shape}")
+    k = np.asarray(intrinsic, dtype=np.float64)
+    if k.shape != (3, 3) or not np.isfinite(k).all() or k[0, 0] <= 0 or k[1, 1] <= 0:
+        raise ValueError(
+            "intrinsic must be a finite 3x3 matrix with positive focal lengths"
+        )
+    pose = np.asarray(cam2world, dtype=np.float64)
+    if pose.shape != (4, 4) or not np.isfinite(pose).all():
+        raise ValueError("cam2world must be a finite 4x4 matrix")
+    if camera_axes == "opengl":
+        pose = pose @ np.diag([1.0, -1.0, -1.0, 1.0])
+    elif camera_axes != "opencv":
+        raise ValueError(
+            f"camera_axes must be 'opencv' or 'opengl', got {camera_axes!r}"
+        )
+
+    z = np.asarray(depth, dtype=np.float64)
+    if mask_invalid:
+        z = np.where(valid_depth(z), z, np.nan)
+    height, width = z.shape
+    rows = np.arange(height)[:, None]
+    cols = np.arange(width)
+    x = z * ((cols - k[0, 2]) / k[0, 0])
+    y = z * ((rows - k[1, 2]) / k[1, 1])
+    # Avoid allocating a second full image of homogeneous camera points.
+    world = np.empty((*z.shape, 3), dtype=np.float64)
+    for axis in range(3):
+        a, b, c, offset = pose[axis]
+        world[..., axis] = a * x + b * y + c * z + offset
+    return world

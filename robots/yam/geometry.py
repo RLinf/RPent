@@ -28,7 +28,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from rpent.tools.move_to.orientation import unit_quat_to_rotmat
+from rpent.spatial.transforms import pose_to_se3, se3_to_pose
 from rpent.utils.config import get_rlinf_repo_path
 
 ARM_SLICES = {"left": slice(0, 7), "right": slice(7, 14)}
@@ -148,52 +148,20 @@ def pose_to_matrix(value: Any) -> np.ndarray:
         return matrix4(array, name="target_pose")
     if array.shape != (7,):
         raise ValueError("target_pose must be 4x4 or xyz+wxyz shape (7,)")
-    xyz = array[:3]
-    quat = array[3:]
     if not np.isfinite(array).all():
         raise ValueError("target_pose must contain only finite values")
-    norm = float(np.linalg.norm(quat))
-    if norm <= 0:
+    if np.linalg.norm(array[3:]) == 0:
         raise ValueError("target_pose quaternion must be non-zero")
-    result = np.eye(4, dtype=np.float64)
-    result[:3, :3] = unit_quat_to_rotmat(quat / norm)
-    result[:3, 3] = xyz
-    return result
+    return pose_to_se3(array, quat_order="wxyz")
 
 
 def matrix_to_xyz_wxyz(matrix: Any) -> np.ndarray:
+    """Preserve the quaternion sign convention used in YAM state records."""
     transform = matrix4(matrix)
-    rot = transform[:3, :3]
-    trace = float(np.trace(rot))
-    if trace > 0:
-        s = np.sqrt(trace + 1.0) * 2.0
-        w = 0.25 * s
-        x = (rot[2, 1] - rot[1, 2]) / s
-        y = (rot[0, 2] - rot[2, 0]) / s
-        z = (rot[1, 0] - rot[0, 1]) / s
-    else:
-        index = int(np.argmax(np.diag(rot)))
-        if index == 0:
-            s = np.sqrt(1.0 + rot[0, 0] - rot[1, 1] - rot[2, 2]) * 2.0
-            w = (rot[2, 1] - rot[1, 2]) / s
-            x = 0.25 * s
-            y = (rot[0, 1] + rot[1, 0]) / s
-            z = (rot[0, 2] + rot[2, 0]) / s
-        elif index == 1:
-            s = np.sqrt(1.0 + rot[1, 1] - rot[0, 0] - rot[2, 2]) * 2.0
-            w = (rot[0, 2] - rot[2, 0]) / s
-            x = (rot[0, 1] + rot[1, 0]) / s
-            y = 0.25 * s
-            z = (rot[1, 2] + rot[2, 1]) / s
-        else:
-            s = np.sqrt(1.0 + rot[2, 2] - rot[0, 0] - rot[1, 1]) * 2.0
-            w = (rot[1, 0] - rot[0, 1]) / s
-            x = (rot[0, 2] + rot[2, 0]) / s
-            y = (rot[1, 2] + rot[2, 1]) / s
-            z = 0.25 * s
-    quat = np.asarray([w, x, y, z], dtype=np.float64)
-    quat /= np.linalg.norm(quat)
-    return np.concatenate([transform[:3, 3], quat])
+    pose = se3_to_pose(transform, quat_order="wxyz")
+    if np.trace(transform[:3, :3]) > 0 and pose[3] < 0:
+        pose[3:] *= -1
+    return pose
 
 
 def _load_json_path(value: str | Path | None) -> dict[str, Any]:

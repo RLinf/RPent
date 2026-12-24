@@ -20,8 +20,8 @@ from robots.yam.env_client import YamEnvClient
 from robots.yam.servo import JointServoConfig, run_joint_servo
 from robots.yam.tasks import classify_episode
 from rpent.components.models.client import BaseVLAClient
-from rpent.tools.move_to.orientation import quat_multiply_wxyz
-from rpent.tools.move_to.qpos14 import apply_qpos_update, normalize_qpos_updates
+from rpent.spatial.orientation import quat_multiply_wxyz
+from rpent.tools.dual_arm_qpos import apply_qpos_update, normalize_qpos_updates
 
 
 def _validate_qpos_gripper(value: float) -> None:

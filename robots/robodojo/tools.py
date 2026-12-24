@@ -26,11 +26,11 @@ from pydantic.json_schema import SkipJsonSchema
 from components.sim.robodojo.access import CAMERAS, public_episode_budget
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
+from rpent.spatial.projection import world_from_depth
 from rpent.tools import ToolResult, tool
 from rpent.tools.world_coordinates import artifact_name, load_world_xyz
 from rpent.tools.world_coordinates import query_world_map as query_world_map
 from rpent.tools.world_coordinates import sample_world_xyz as sample_world_xyz
-from rpent.utils.projection import world_from_depth
 
 # (camera key in the obs dict, artifact base name). Mirrors the ``frame_channels``
 # declared in ``robot_spec.ROBODOJO_DASHBOARD_SPEC``.
@@ -274,20 +274,13 @@ def _world_from_depth(depth, intrinsic, cam2world) -> np.ndarray:
     cam2world = np.asarray(cam2world, dtype=np.float64)
     if depth.ndim != 2:
         raise ValueError("depth must have shape [H,W]")
-    if (
-        intrinsic.shape != (3, 3)
-        or cam2world.shape != (4, 4)
-        or not np.isfinite(intrinsic).all()
-        or not np.isfinite(cam2world).all()
-        or intrinsic[0, 0] <= 0
-        or intrinsic[1, 1] <= 0
-    ):
+    try:
+        world = world_from_depth(depth, intrinsic, cam2world, camera_axes="opengl")
+    except ValueError as exc:
         raise ValueError(
             "camera calibration must be finite with positive focal lengths"
-        )
-    return world_from_depth(depth, intrinsic, cam2world, camera_axes="opengl").astype(
-        np.float32
-    )
+        ) from exc
+    return world.astype(np.float32)
 
 
 def _refresh_obs(primitives) -> dict:

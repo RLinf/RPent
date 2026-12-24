@@ -382,7 +382,11 @@ toolkit 模块通常包含四部分：
 
 ``rpent/tools/move_to/`` 中的控制器校验输入参数并判断末端执行器是否到位。机器人的 ``move_to`` 工具通过 ``ToolResult.data`` 中的 ``reached`` 和 ``move_status`` 字段报告结果。
 
-闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。``rpent/tools/move_to/orientation.py`` 提供用 NumPy 计算四元数、旋转向量和偏航角的函数。
+闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。
+
+用 ``rpent.spatial.orientation`` 计算四元数、旋转向量和偏航角。用 ``rpent.spatial.transforms`` 转换位姿时，按机器人的四元数顺序指定 ``quat_order="wxyz"`` 或 ``quat_order="xyzw"``。
+
+将深度值转换为世界坐标时，向 ``rpent.spatial.projection.world_from_depth`` 传入相机内参和从相机坐标系到世界坐标系的变换矩阵。根据矩阵采用的相机坐标轴约定，将 ``camera_axes`` 设为 ``"opencv"`` 或 ``"opengl"``。
 
 .. dropdown:: 实现和测试 ``move_to``
 

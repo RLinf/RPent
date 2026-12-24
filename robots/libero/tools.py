@@ -33,15 +33,15 @@ from components.models.sam3.client import Sam3Client
 from robots.libero.env_client import LiberoEnvClient
 from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
-from rpent.tools import Tool, ToolResult, tool
-from rpent.tools.move_to.controller import positive_finite, servo_move_to
-from rpent.tools.move_to.orientation import (
+from rpent.spatial.orientation import (
     to_wxyz,
     wrap_angle_rad,
     yaw_from_quat_wxyz,
 )
+from rpent.spatial.projection import world_from_depth
+from rpent.tools import Tool, ToolResult, tool
+from rpent.tools.move_to.controller import positive_finite, servo_move_to
 from rpent.utils.logging import get_logger
-from rpent.utils.projection import world_from_depth
 
 if TYPE_CHECKING:
     from components.sim.libero.wam_client import LiberoWAMClient

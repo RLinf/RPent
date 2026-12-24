@@ -534,9 +534,16 @@ whether the end effector reached it. Your robot's ``move_to`` tool reports
 the outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
 
 Use ``servo_move_to`` for closed-loop Cartesian servoing and
-``planned_move_to`` for joint-space motion planning. See
-``rpent/tools/move_to/orientation.py`` for quaternion, rotation vector and yaw
-calculations in NumPy.
+``planned_move_to`` for joint-space motion planning.
+
+Use ``rpent.spatial.orientation`` for quaternions, rotation vectors and yaw.
+For pose conversions in ``rpent.spatial.transforms``, pass the robot's
+quaternion order as ``quat_order="wxyz"`` or ``quat_order="xyzw"``.
+
+To convert depth values to world coordinates, call
+``rpent.spatial.projection.world_from_depth`` with the camera intrinsics
+and the camera-to-world matrix. Set ``camera_axes`` to ``"opencv"`` or
+``"opengl"`` to match the camera frame used by the matrix.
 
 .. dropdown:: Implement and test ``move_to``
 

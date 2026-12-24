@@ -16,76 +16,14 @@
 
 from __future__ import annotations
 
-from functools import partial
-
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from rpent.spatial.orientation import quat_to_rotmat
 from rpent.tools import ToolResult
 from rpent.tools.move_to import ServoConvergence, planned_move_to, servo_move_to
-from rpent.tools.move_to.gripper import resolve_gripper_args, signed_opening
-from rpent.tools.move_to.orientation import (
-    quat_angle_rad,
-    quat_multiply_wxyz,
-    quat_to_rotmat,
-    rotmat_to_rotvec,
-    rotmat_to_wxyz,
-    to_wxyz,
-    wrap_angle_rad,
-    yaw_from_quat_wxyz,
-)
 from rpent.tools.toolkit import ToolCancelled
-
-
-@pytest.mark.parametrize(
-    "command, expected",
-    [(-1, 1), (0, 0.23), ("hold", 0.23), (0.5, 0.25), (1, 0)],
-)
-def test_signed_opening_uses_the_supplied_hold_reference(command, expected):
-    assert signed_opening(command, previous=0.23) == expected
-
-
-@pytest.mark.parametrize("command", [-1.01, 1.01, np.nan])
-def test_signed_opening_rejects_invalid_commands(command):
-    with pytest.raises(ValueError, match="gripper"):
-        signed_opening(command, previous=0.4)
-
-
-def test_gripper_steps_use_the_callers_defaults_and_require_one_command():
-    resolve = partial(resolve_gripper_args, native_steps=17, signed_steps=3)
-    assert resolve(val=0, gripper=None, steps=None) == 17
-    assert resolve(val=None, gripper=0, steps=None) == 3
-    assert resolve(val=None, gripper=-1, steps=12) == 12
-    for val, gripper in [(None, None), (0, 0)]:
-        with pytest.raises(ValueError, match="exactly one"):
-            resolve(val=val, gripper=gripper, steps=1)
-
-
-def test_orientation_math_matches_scipy_and_flags_singularity() -> None:
-    rng = np.random.default_rng(7)
-    for _ in range(3):
-        r1 = Rotation.random(random_state=rng)
-        r2 = Rotation.random(random_state=rng)
-        q1, q2 = to_wxyz(r1.as_quat(), "xyzw"), to_wxyz(r2.as_quat(), "xyzw")
-        np.testing.assert_allclose(quat_to_rotmat(q1), r1.as_matrix(), atol=1e-12)
-        np.testing.assert_allclose(
-            quat_multiply_wxyz(q1, q2), to_wxyz((r1 * r2).as_quat(), "xyzw"), atol=1e-12
-        )
-        assert quat_angle_rad(q1, q2) == pytest.approx(
-            (r1.inv() * r2).magnitude(), abs=1e-12
-        )
-        assert quat_angle_rad(q1, -q1) == pytest.approx(0.0, abs=1e-12)
-
-    rot = Rotation.from_euler("z", -2.4) * Rotation.from_euler("x", np.pi)
-    yaw = yaw_from_quat_wxyz(to_wxyz(rot.as_quat(), "xyzw"))
-    assert yaw is not None and abs(wrap_angle_rad(yaw - (-2.4))) < 1e-12
-    assert (
-        yaw_from_quat_wxyz(
-            to_wxyz(Rotation.from_euler("y", np.pi / 2).as_quat(), "xyzw")
-        )
-        is None
-    )
 
 
 def test_servo_passes_measured_errors_and_grades_the_last_step() -> None:
@@ -181,23 +119,6 @@ def test_servo_rejects_invalid_pos_tol_before_reading_position() -> None:
             max_steps=1,
             pos_tol=0,
         )
-
-
-@pytest.mark.parametrize(
-    "vector",
-    [np.zeros(3), [1e-10, -2e-10, 3e-10], *list(np.pi * np.eye(3)), [2, -3, 4]],
-)
-def test_shortest_rotation_vector_and_quaternion_match_scipy(vector) -> None:
-    rotation = Rotation.from_rotvec(vector)
-    matrix = rotation.as_matrix()
-    np.testing.assert_allclose(
-        quat_to_rotmat(rotmat_to_wxyz(matrix)), matrix, atol=1e-12
-    )
-    correction = rotmat_to_rotvec(matrix)
-    np.testing.assert_allclose(
-        Rotation.from_rotvec(correction).as_matrix(), matrix, atol=1e-12
-    )
-    assert np.linalg.norm(correction) == pytest.approx(rotation.magnitude(), abs=1e-12)
 
 
 def test_pose_servo_applies_world_frame_errors_and_reads_once_per_step() -> None:
@@ -444,25 +365,6 @@ def test_position_only_servo_rejects_angular_settling_before_reading_state() -> 
             pos_tol=0.01,
             convergence=ServoConvergence(settle_rot_speed=0.01),
         )
-
-
-def test_planned_move_reports_the_measured_tcp_without_replacing_the_receipt():
-    receipt = ToolResult(data={"completed": True, "executed_steps": 1})
-    result = planned_move_to(
-        [0.1, 0.2, 0.3],
-        [1, 0, 0, 0],
-        substeps=1,
-        read_pose=lambda: np.array([0.1, 0.2, 0.31, 1, 0, 0, 0]),
-        plan_path=lambda _: {"status": "Success", "position": np.zeros((1, 6))},
-        execute_path=lambda _: (receipt, False),
-        check_cancelled=lambda: None,
-        final_position_key="final_tcp_xyz",
-    )
-    assert result is receipt
-    assert result.data["final_tcp_xyz"] == [0.1, 0.2, 0.31]
-    assert "final_eef_xyz" not in result.data
-    assert result.data["final_dist_m"] == pytest.approx(0.01)
-    assert result.data["reached"] is True
 
 
 @pytest.mark.parametrize("use_current", [True, False])

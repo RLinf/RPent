@@ -18,6 +18,7 @@ Rules enforced against the current tree:
 
 - Every component directory under ``robots/`` and ``components/{sim,models,tools,infra}/``
   declares a valid ``component.toml``, and package groups carry ``__init__.py``.
+- The spatial package imports only the standard library, NumPy and its own modules.
 - Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
   ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
   or tools (except ``rpent/cli/flywheel.py``). Tools depend only on ``rpent`` and
@@ -250,6 +251,22 @@ def check_imports(root: Path) -> list[Finding]:
         relative = path.relative_to(root).as_posix()
         kind, name = owner
         for line, module in _imports(path, root):
+            if relative.startswith("rpent/spatial/"):
+                if relative == "rpent/spatial/__init__.py":
+                    findings.append(
+                        Finding(
+                            path, line, "rpent.spatial.__init__ must stay import-free"
+                        )
+                    )
+                elif (
+                    module.partition(".")[0] not in sys.stdlib_module_names
+                    and not _under(module, "numpy")
+                    and not _under(module, "rpent.spatial")
+                ):
+                    findings.append(
+                        Finding(path, line, f"rpent.spatial must not import {module}")
+                    )
+                continue
             target = _component_target(module)
             if kind == "core":
                 if _under(module, "components.models"):

@@ -58,7 +58,11 @@ def normalize_qpos_updates(
 
 
 def apply_qpos_update(action: np.ndarray, update: dict[str, Any]) -> None:
-    """Write one normalized update into a caller-owned 14-element action in place."""
+    """Apply a normalized update to a 14-element action in place.
+
+    The left arm comes first. Each arm has six joint targets followed by
+    one gripper value.
+    """
     offset = 0 if update["arm"] == "left" else 7
     if "arm_qpos" in update:
         action[offset : offset + 6] = update["arm_qpos"]
