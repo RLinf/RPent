@@ -38,6 +38,7 @@ from robots.franka.runtime_config import (
 from rpent.session import EnvState
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
+from rpent.utils.projection import valid_depth
 from rpent.utils.transforms import (
     invert_transform,
     transform_points,
@@ -846,10 +847,10 @@ def _mask_to_camera_world(
         return result
 
     depths = depth[rows, cols].astype(np.float64)
-    valid_depth = np.isfinite(depths) & (depths > 0.0)
-    rows = rows[valid_depth]
-    cols = cols[valid_depth]
-    depths = depths[valid_depth]
+    depth_mask = valid_depth(depths)
+    rows = rows[depth_mask]
+    cols = cols[depth_mask]
+    depths = depths[depth_mask]
     result["valid_depth_pixels"] = int(depths.size)
     if depths.size < min_valid:
         result.update(
@@ -1032,7 +1033,7 @@ def _depth_patch_stats(
     c0 = max(0, col - radius)
     c1 = min(depth.shape[1], col + radius + 1)
     patch = np.asarray(depth[r0:r1, c0:c1], dtype=np.float32)
-    valid = patch[np.isfinite(patch) & (patch > 0.0)]
+    valid = patch[valid_depth(patch)]
     raw_depth = float(depth[row, col]) if np.isfinite(depth[row, col]) else None
     stats: dict[str, Any] = {
         "window_bounds_rc": [int(r0), int(r1), int(c0), int(c1)],
@@ -1068,7 +1069,7 @@ def _median_depth(
     c0 = max(0, col - radius)
     c1 = min(depth.shape[1], col + radius + 1)
     patch = depth[r0:r1, c0:c1]
-    valid = patch[np.isfinite(patch) & (patch > 0.0)]
+    valid = patch[valid_depth(patch)]
     if valid.size == 0:
         raise InvalidDepthError(
             f"no valid depth near pixel row={row} col={col} radius={radius}"

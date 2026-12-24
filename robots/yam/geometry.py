@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from rpent.tools.move_to.orientation import unit_quat_to_rotmat
 from rpent.utils.config import get_rlinf_repo_path
 
 ARM_SLICES = {"left": slice(0, 7), "right": slice(7, 14)}
@@ -154,17 +155,8 @@ def pose_to_matrix(value: Any) -> np.ndarray:
     norm = float(np.linalg.norm(quat))
     if norm <= 0:
         raise ValueError("target_pose quaternion must be non-zero")
-    w, x, y, z = quat / norm
-    rot = np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ],
-        dtype=np.float64,
-    )
     result = np.eye(4, dtype=np.float64)
-    result[:3, :3] = rot
+    result[:3, :3] = unit_quat_to_rotmat(quat / norm)
     result[:3, 3] = xyz
     return result
 

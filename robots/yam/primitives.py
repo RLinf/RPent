@@ -20,6 +20,7 @@ from robots.yam.env_client import YamEnvClient
 from robots.yam.servo import JointServoConfig, run_joint_servo
 from robots.yam.tasks import classify_episode
 from rpent.components.models.client import BaseVLAClient
+from rpent.tools.move_to.orientation import quat_multiply_wxyz
 
 
 def _quat_angle_rad(left: np.ndarray, right: np.ndarray) -> float:
@@ -497,11 +498,10 @@ class YamPrimitives:
         pose = np.asarray(state[key], dtype=np.float64)
         yaw = np.deg2rad(float(delta_yaw_deg))
         c, s = np.cos(yaw / 2), np.sin(yaw / 2)
-        w, x, y, z = pose[3:]
         result = self.move_to(
             arm=arm,
             xyz=pose[:3].tolist(),
-            quat=[c * w - s * z, c * x - s * y, c * y + s * x, c * z + s * w],
+            quat=quat_multiply_wxyz([c, 0.0, 0.0, s], pose[3:]).tolist(),
             gripper=gripper,
             substeps=substeps,
         )

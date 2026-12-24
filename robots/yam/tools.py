@@ -15,22 +15,14 @@ from typing import Annotated, Any, Literal
 import numpy as np
 from pydantic import Field
 
+from robots.yam.contracts import YAM_CAMERA_NAMES
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
+from rpent.tools.world_coordinates import artifact_name
 
 
 def _tool_error(code: str, message: str, **details: Any) -> dict[str, Any]:
     return {"success": False, "error": {"code": code, "message": message, **details}}
-
-
-def _artifact_name(view: str, field: str) -> str:
-    suffix = {
-        "rgb": ".png",
-        "depth": ".npy",
-        "world_xyz": ".npy",
-        "camera_meta": ".json",
-    }[field]
-    return f"{view}_{field}{suffix}"
 
 
 def _load_world_xyz(env_state: EnvState, *, view: str, step: int | None):
@@ -61,7 +53,7 @@ def _load_world_xyz(env_state: EnvState, *, view: str, step: int | None):
                 available_views=sorted(views) if isinstance(views, dict) else [],
             ),
         )
-    world_name = _artifact_name(view, "world_xyz")
+    world_name = artifact_name(view, "world_xyz")
     if world_name not in record.artifacts:
         return (
             None,
@@ -283,7 +275,7 @@ def dump_observation(
         view_paths: dict[str, str] = {}
         for field in ("rgb", "depth", "world_xyz", "camera_meta"):
             if field in view:
-                name = _artifact_name(view_name, field)
+                name = artifact_name(view_name, field)
                 view_paths[field] = str(env_state.artifact_path(name, step=step_idx))
         paths[view_name] = view_paths
         shape_source = next(
@@ -332,7 +324,7 @@ def dump_observation(
             for field in ("rgb", "depth", "world_xyz", "camera_meta"):
                 if field in view:
                     env_state.save(
-                        _artifact_name(view_name, field),
+                        artifact_name(view_name, field),
                         view[field],
                         step=recorded_step,
                     )
@@ -364,12 +356,6 @@ def view_env_state(
             "elapsed_s": record.elapsed_s,
         },
     }
-    images: list[bytes] = []
-    for view in ("top", "left", "right"):
-        name = _artifact_name(view, "rgb")
-        if name in record.artifacts:
-            try:
-                images.append(state.load_bytes(name, step=record.step_idx))
-            except FileNotFoundError:
-                pass
+    cameras = ((view, artifact_name(view, "rgb")) for view in YAM_CAMERA_NAMES)
+    images = [image for _, _, image in state.iter_recorded_images(record, cameras)]
     return ToolResult(data=result, images=images)

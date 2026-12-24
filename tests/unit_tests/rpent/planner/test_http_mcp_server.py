@@ -35,6 +35,7 @@ from rpent.planner.utils.http_mcp_server import HttpMcpServer, build_mcp_server
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import Toolkit, ToolResult, tool
+from rpent.utils.daemon import pick_free_port
 from rpent.utils.logging import init_output_dir
 
 CONCURRENT_CALLS = [
@@ -98,6 +99,17 @@ class FakeToolkit(Toolkit):
 
     def solved(self) -> bool:
         return False
+
+
+def test_http_mcp_server_honors_explicit_port(tmp_path: Path) -> None:
+    init_output_dir(tmp_path / "log")
+    port = pick_free_port()
+    server = HttpMcpServer(FakeToolkit(tmp_path), port=port)
+    try:
+        assert server.start() == f"http://127.0.0.1:{port}/mcp/"
+    finally:
+        stopped = server.stop()
+    assert stopped
 
 
 def test_http_mcp_server_schedules_mixed_concurrent_tool_calls(tmp_path: Path) -> None:

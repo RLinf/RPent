@@ -279,6 +279,30 @@ def test_cell_captures_each_primitive_once_and_returns_latest_feedback(policy):
         assert call.source_ids["rpent.parent_tool_call_id"] == cell_id
 
 
+@pytest.mark.parametrize(
+    ("readonly", "override", "expected"),
+    [
+        (True, None, False),
+        (True, False, False),
+        (True, True, True),
+        (False, None, True),
+        (False, False, False),
+        (False, True, True),
+    ],
+)
+def test_interrupted_cell_call_respects_robot_side_effect_policy(
+    tmp_path, monkeypatch, readonly, override, expected
+):
+    @tool(readonly=readonly, uncertain_on_error=override)
+    def probe() -> ToolResult:
+        return ToolResult(data={"interrupted": True})
+
+    with _policy_ctx(tmp_path, monkeypatch, extra_tools=(probe,)) as (provider, _):
+        result = _run(provider, "robo.probe()")
+        assert result["outcome"] == CellOutcome.CANCELLED.value
+        assert provider.execution_uncertain is expected
+
+
 def test_nested_call_cancelled_before_admission_has_no_execution_times(policy):
     provider, robot = policy
     state = robot.state

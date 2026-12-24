@@ -63,7 +63,12 @@ def quat_multiply_wxyz(
 
 def quat_to_rotmat(quat_wxyz: Sequence[float] | np.ndarray) -> np.ndarray:
     """Convert a ``wxyz`` quaternion to a 3x3 rotation matrix."""
-    w, x, y, z = to_wxyz(quat_wxyz, "wxyz")
+    return unit_quat_to_rotmat(to_wxyz(quat_wxyz, "wxyz"))
+
+
+def unit_quat_to_rotmat(quat_wxyz: Sequence[float] | np.ndarray) -> np.ndarray:
+    """Build a 3x3 rotation matrix from an already normalized ``wxyz`` quaternion."""
+    w, x, y, z = quat_wxyz
     return np.array(
         [
             [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],

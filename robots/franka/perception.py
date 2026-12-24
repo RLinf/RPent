@@ -32,6 +32,7 @@ from robots.franka.runtime_config import (
 from rpent.session import EnvState
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
+from rpent.tools.move_to.orientation import unit_quat_to_rotmat
 
 _CAMERA_ARTIFACTS = {
     "main": ("wrist.png", "wrist_depth.npy"),
@@ -582,15 +583,7 @@ def quat_xyzw_to_matrix(quat: np.ndarray) -> np.ndarray:
     norm = float(np.linalg.norm([x, y, z, w]))
     if norm <= 0:
         raise ValueError("zero-norm quaternion")
-    x, y, z, w = x / norm, y / norm, z / norm, w / norm
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ],
-        dtype=np.float64,
-    )
+    return unit_quat_to_rotmat((w / norm, x / norm, y / norm, z / norm))
 
 
 def quat_wxyz_to_matrix(values: dict[str, Any]) -> np.ndarray:
