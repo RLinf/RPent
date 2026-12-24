@@ -268,6 +268,17 @@ def test_task_config_snapshot_serializes_model_overrides(tmp_path) -> None:
     assert "model_settings" not in no_overrides["arguments"]
     assert "model_overrides" not in no_overrides["arguments"]
 
+    raw_overrides = task_config_snapshot(
+        {"planner": "api", "model_overrides": {"temperature": 0.2}},
+        RunConfig(
+            recipe_tag="run",
+            output_dir=tmp_path,
+            prompt_vars={},
+            task_desc={},
+        ),
+    )
+    assert "model_overrides" not in raw_overrides["arguments"]
+
 
 def test_task_config_snapshot_redacts_mcp_header_values(tmp_path) -> None:
     spec = McpServerSpec(
