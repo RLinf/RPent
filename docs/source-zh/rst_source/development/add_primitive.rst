@@ -1,7 +1,7 @@
 添加动作原语
 ==================
 
-在 RPent 中，*动作原语* 负责将一次工具调用转换为环境可执行的动作。它既可以基于 VLA、WAM 或 Diffusion Policy，也可以是 ``move_to``、 ``open_gripper`` 等脚本化例程。本页介绍工具声明、注册与执行。
+在 RPent 中，*动作原语* 负责将一次工具调用转换为环境可执行的动作。它既可以基于 VLA、WAM 或 Diffusion Policy，也可以是 ``move_to``、``open_gripper`` 等脚本化例程。本页介绍工具声明、注册与执行。
 
 两类原语
 --------
@@ -61,7 +61,39 @@
            self._primitives = MyRobotPrimitives(env)
            self.add_tools(iter_tools(self._primitives))
 
-参数类型注解和 docstring 生成模型可见的 schema。Toolkit 校验参数，并在执行后通过 ``get_env_state`` 采集状态。``view_env_state``、``back_project`` 等读取工具使用 ``@tool(readonly=True)``。模块级工具可用 ``@tool(exclude=("state",))`` 排除内部资源参数，再通过 ``Tool.with_handler`` 绑定。在线规划器共用注册后的工具声明。如果机器人需要 ``move_to`` 或 RGB-D 感知工具，从零编写前先查看文末的 :ref:`reuse-shared-primitives`。
+``@tool`` 根据参数类型注解、Pydantic ``Field`` 约束和 Google 风格 docstring 生成工具 schema；``Toolkit`` 在执行前校验参数，执行后调用 ``get_env_state`` 采集状态（完整契约见 :doc:`interfaces`）。常用配置项如下：
+
+- ``@tool(readonly=True)``：标记 ``view_env_state``、``back_project`` 等只读工具，允许并发执行并默认跳过 ``get_env_state``。
+- ``@tool(capture_observation=False)``：用于自行管理观测的独占动作工具（如多步组合动作），跳过 ``get_env_state``。
+- ``ToolResult(..., model_text=...)``：向模型返回更简短的文本，同时在 ``data`` 中保留完整日志。
+- ``@tool(exclude=("state",))`` 配合 ``Tool.with_handler(...)``：在模块级工具中隐藏内部资源参数，并在注册时绑定。
+
+如果机器人需要 ``move_to`` 或 RGB-D 感知工具，先查看 :ref:`reuse-shared-primitives`，再决定是否自行实现。
+
+定制 Schema、转换与校验
+-----------------------
+
+复用已有工具时，无需修改底层处理函数即可调整对外暴露的接口：
+
+- **修改说明或 schema**：注册前在已绑定的工具上调用 ``Tool.with_description()`` 或 ``Tool.with_schema()``。
+- **转换入参与返回值**：使用 ``Tool.wrap()`` 在工具边界转换单位或返回格式。下面示意如何在米制处理函数外封装厘米制接口：
+
+  .. code-block:: python
+
+     # 示意代码；假设 move_meters 为已绑定的 Tool。
+     move_cm = move_meters.wrap(
+         input_schema={
+             "type": "object",
+             "properties": {"dx_cm": {"type": "number"}},
+             "required": ["dx_cm"],
+             "additionalProperties": False,
+         },
+         transform_args=lambda args: {"dx_m": args["dx_cm"] / 100.0},
+     )
+     self.add_tool(move_cm)
+
+- **补充跨字段校验与错误提示**：覆写 ``Toolkit.validate_tool_relations(name, arguments)``，在参数组合非法时抛出 ``ValueError``；覆写 ``Toolkit.format_validation_error(error)``，通过 ``error.to_result(hint=...)`` 返回简明的模型提示。
+- **合并同一步只读查询**：如果后端能在单次 RPC 中合并多条查询，覆写 ``Toolkit._dispatch_readonly_batch(calls)``\ （批量只读调度规则见 :doc:`interfaces`）。
 
 .. _add-primitive-model-based:
 
@@ -108,9 +140,9 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 ----------------
 
 - **工具名称应描述意图，而非底层动作序列。** 例如使用 ``pi0_pick``，而不是 ``execute_action_chunk_of_length_20``。
-- **改变状态的工具在返回规划器前采集状态。** Toolkit 在处理函数执行后调用 ``get_env_state``，期间继续保持独占执行。``readonly`` 工具跳过这一步，并可与其他只读工具并行。
-- **保持结果数据简短。** 返回值会以文本形式提供给 LLM；图像、深度数据和其他大型观测应通过 ``EnvState.save`` 保存；``EnvState`` 会把每个逻辑基础文件名自动加入其持有的 ``StepRecord.artifacts`` 集合。图像通过 ``view_env_state`` 提供，几何数据通过环境工具访问，不返回原始路径。
-- **安全限制由 ``env_server`` 强制执行。** LLM 可能使用任意参数调用工具，因此工作空间边界和安全限制不能只依赖 toolkit。
+- **改变状态的工具在返回前采集状态。** 除非处理函数自行记录观测（``capture_observation=False``），否则保留默认的 ``get_env_state`` 采集；纯读取工具标记为 ``readonly=True``。
+- **保持结果数据简短。** 返回值会以文本形式提供给 LLM；图像、深度数据和其他大型观测应通过 ``EnvState.save`` 保存；``EnvState`` 会自动将每个逻辑基础文件名记入 ``StepRecord.artifacts``。图像通过 ``view_env_state`` 提供，几何数据通过环境工具访问，不返回原始路径。
+- **在服务端强制执行安全限制。** LLM 可能传入任意参数，工作空间边界和安全限制必须放在 ``env_server``，不能只依赖 ``Toolkit``。
 
 .. _reuse-shared-primitives:
 

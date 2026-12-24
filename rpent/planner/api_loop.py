@@ -553,7 +553,8 @@ class _HarnessToolkit(FunctionToolset):
         self.stopping = threading.Event()
         self.validators: dict[str, Draft202012Validator] = {}
         self.output_types: list[Any] = [str]
-        self.add_tool(Tool(self.read_image, takes_ctx=True, sequential=True))
+        if toolkit.planner_builtin_tools:
+            self.add_tool(Tool(self.read_image, takes_ctx=True, sequential=True))
         for declaration in toolkit.list_tools():
             spec = {
                 "name": declaration.name,

@@ -43,7 +43,7 @@
 任何规划器都必须：
 
 1. 接收已经渲染好的 ``system_prompt`` 和 ``user_message``。
-2. 从 ``toolkit.list_tools()`` 取得工具的 ``name``、``description`` 和 ``input_schema``，并通过 ``toolkit.execute_tool(name, arguments)`` 执行工具。
+2. 从 ``toolkit.list_tools()``\ （包含 ``name``、``description`` 和 ``input_schema``）、``toolkit.list_specs()`` 或 ``toolkit.to_openai_tools()`` 获取工具定义，并按 ``toolkit.planner_builtin_tools`` 决定是否注入适配器自带工具。通过 ``toolkit.execute_tool(name, arguments)`` 执行单个工具，或用 ``toolkit.execute_readonly_batch(calls)`` 批量执行只读工具。
 3. 将 ``ToolResult.to_text()`` 的文本和 ``ToolResult.images`` 中的 PNG 字节转换成模型 SDK 所需的格式。
 4. 识别 ``ToolResult.data.get("_finish")``，并按 ``max_turns`` 等限制终止循环。
 5. 用 ``PlannerResult`` 返回结束状态、消息、用量统计和错误信息。

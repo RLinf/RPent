@@ -67,14 +67,60 @@ tools in the robot's ``Toolkit`` subclass:
            self._primitives = MyRobotPrimitives(env)
            self.add_tools(iter_tools(self._primitives))
 
-Type annotations and the docstring define the model-facing schema. Toolkit
-validates arguments and captures state through ``get_env_state`` after execution.
-Use ``@tool(readonly=True)`` for readers such as ``view_env_state`` and
-``back_project``. For module-level tools, exclude internal resources with
-``@tool(exclude=("state",))`` and bind them with ``Tool.with_handler``.
-All online planners use the registered declarations. If your robot uses
-``move_to`` or RGB-D perception, see :ref:`reuse-shared-primitives` below
-before writing custom implementations.
+``@tool`` derives the model-facing schema from type annotations, Pydantic
+``Field`` constraints, and Google-style docstrings. ``Toolkit`` validates
+arguments before dispatch and captures state with ``get_env_state`` afterward
+(see :doc:`interfaces` for the full ``ToolSpec`` and ``Toolkit`` contract).
+Common per-tool options:
+
+- ``@tool(readonly=True)``: mark readers such as ``view_env_state`` and
+  ``back_project`` so they can run concurrently and skip ``get_env_state``.
+- ``@tool(capture_observation=False)``: skip ``get_env_state`` on an exclusive
+  tool that captures its own observations (such as a multi-step move).
+- ``ToolResult(..., model_text=...)``: send shorter text to the model while
+  logging the full structured payload in ``data``.
+- ``@tool(exclude=("state",))`` with ``Tool.with_handler(...)``: hide internal
+  resources on module-level tools and bind them at registration.
+
+If your robot uses ``move_to`` or RGB-D perception, check
+:ref:`reuse-shared-primitives` before writing custom implementations.
+
+Customize Schemas, Transforms, and Validation
+---------------------------------------------
+
+You can adapt a shared tool's published interface without changing its
+underlying implementation:
+
+- **Update descriptions or schemas**: call ``Tool.with_description()`` or
+  ``Tool.with_schema()`` on a bound tool before registering it with
+  ``add_tool``.
+- **Transform arguments and results**: use ``Tool.wrap()`` to convert
+  model-facing units or formats at the tool boundary. The illustrative sketch
+  below exposes centimeter inputs on top of a meter-based handler:
+
+  .. code-block:: python
+
+     # Illustrative sketch; assumes move_meters is a bound Tool.
+     move_cm = move_meters.wrap(
+         input_schema={
+             "type": "object",
+             "properties": {"dx_cm": {"type": "number"}},
+             "required": ["dx_cm"],
+             "additionalProperties": False,
+         },
+         transform_args=lambda args: {"dx_m": args["dx_cm"] / 100.0},
+     )
+     self.add_tool(move_cm)
+
+- **Add cross-field checks and custom error hints**: override
+  ``Toolkit.validate_tool_relations(name, arguments)`` to raise ``ValueError``
+  on invalid parameter combinations, and override
+  ``Toolkit.format_validation_error(error)`` to turn a ``ToolValidationError``
+  into a concise ``ToolResult`` (for example, via ``error.to_result(hint=...)``).
+- **Coalesce batched readonly queries**: override
+  ``Toolkit._dispatch_readonly_batch(calls)`` if your backend can combine
+  same-step readonly queries into one RPC (see :doc:`interfaces` for batch
+  scheduling rules).
 
 .. _add-primitive-model-based:
 
@@ -152,17 +198,18 @@ Design Principles for a New Primitive
 
 - **Tools describe intent, not motion.** A good tool name is
   ``pi0_pick``, not ``execute_action_chunk_of_length_20``.
-- **Stateful tools capture state before returning to the planner.** Toolkit
-  calls ``get_env_state`` after the handler while retaining exclusive execution.
-  ``readonly`` tools skip this capture and may run alongside other readonly tools.
+- **Stateful tools capture state before returning.** Keep the default
+  ``get_env_state`` capture on state-changing tools unless the handler records
+  its own observation (``capture_observation=False``); mark read-only
+  inspection tools ``readonly=True``.
 - **Keep result data small.** Tool return values are fed back to the LLM
   as text. Save larger observations through ``EnvState.save``; ``EnvState``
   automatically records each logical base name in its owned
   ``StepRecord.artifacts`` set. Expose images through ``view_env_state`` and
   geometry through environment tools rather than returning raw paths.
-- **Guardrails belong in env_server**, not in the toolkit. The LLM
-  can and will call any tool with any arguments; workspace bounds
-  and safety clamps must be enforced on the server side.
+- **Enforce guardrails on the server.** The LLM can call any tool with any
+  arguments; enforce workspace bounds and safety clamps in ``env_server``, not
+  in the toolkit.
 
 .. _reuse-shared-primitives:
 

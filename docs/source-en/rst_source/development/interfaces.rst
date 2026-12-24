@@ -50,11 +50,10 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
        reports status.
 
 ``get_toolkit`` usually passes ``runtime_kwargs`` into your robot subclass;
-``dashboard_events`` and ``config`` are supplied by the active runner. It must
-construct a :class:`~rpent.memory.MemoryManager` (rooted at the configured
+``dashboard_events`` and ``config`` are supplied by the active runner. Standard
+robot runs construct a :class:`~rpent.memory.MemoryManager` (rooted at
 ``config.prompt_vars["memory_dir"]``, falling back to
 ``get_memory_dir(robot_name)`` when unset) and pass it to the toolkit.
-The manager is required; the toolkit always registers memory file tools and ``finish``.
 Memory access permissions are configured on the manager. Robots that need
 extra toolkit arguments may declare them as keyword-only parameters; LIBERO
 additionally uses ``mode``, ``attempts_per_session``, and ``state_output_dir``.
@@ -81,9 +80,13 @@ Most users pick a built-in ``api``, ``claude_code``, ``codex``, ``gemini_cli``, 
        dashboard_interaction=None,
    ) -> PlannerResult: ...
 
-Contract: adapt the declarations from ``toolkit.list_tools()`` for the model; dispatch each call via
-``toolkit.execute_tool(name, input_dict)``; feed results back to the model; return
-``PlannerResult`` on the ``finish`` tool or when the task's tool-call budget is exhausted.
+Read tool declarations from ``toolkit.list_tools()`` (or
+``toolkit.list_specs()`` / ``toolkit.to_openai_tools()``) and check
+``toolkit.planner_builtin_tools`` before adding adapter-owned tools. Dispatch
+calls with ``toolkit.execute_tool(name, input_dict)`` (or
+``toolkit.execute_readonly_batch(calls)`` for readonly batches), pass results
+back to the model, and return ``PlannerResult`` after ``finish`` or when the
+tool-call budget runs out.
 
 .. _planner-context:
 
@@ -156,34 +159,105 @@ caller), or ``CodexTextBackend``.
 Toolkit
 -------
 
-Subclass ``Toolkit`` in ``robots/<robot>/toolkit.py`` and register robot tools with
-``add_tool``:
+Tools cross process and planner boundaries: a planner or remote agent needs
+tool schemas and argument validation without importing robot dependencies or
+starting a simulator. RPent splits the tool layer into a stateless
+``ToolSpec``, a bound callable ``Tool``, and a ``Toolkit`` scheduler that
+validates, dispatches, and records calls.
+
+``ToolSpec``, ``Tool``, and ``ToolResult``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Declare functions or methods with ``@tool``. ``rpent/tools/`` builds the JSON
+Schema and descriptions directly from type annotations, Pydantic ``Field``
+constraints, and Google-style docstrings, with no planner SDK dependency. Each
+``Tool`` exposes its handler-free contract through ``Tool.spec`` (a frozen
+``ToolSpec``):
+
+- **Validation**: ``ToolSpec.validate(arguments, relation_validator=...)``
+  checks strict Pydantic types (when ``args_schema`` is attached), Draft
+  2020-12 JSON Schema rules, finite numbers, and optional cross-field
+  relations, raising ``ToolValidationError`` on failure.
+- **Wire and model export**: ``ToolSpec.to_wire()`` and ``ToolSpec.from_wire()``
+  convert specs to and from JSON-compatible dicts for cross-process transfer;
+  ``ToolSpec.to_openai_schema()`` emits OpenAI function-calling format;
+  ``ToolSpec.bind(handler)`` attaches an execution handler to produce a
+  ``Tool``.
+- **Schema and transform overrides**: ``Tool.with_description()``,
+  ``Tool.with_schema()``, ``Tool.with_handler()``, and ``Tool.wrap()`` return
+  updated copies without mutating the original tool. When ``with_schema()``
+  changes top-level property names without supplying a new ``args_schema``, it
+  clears the old Pydantic model so Draft 2020-12 validates the new schema
+  directly. ``Tool.wrap()`` also attaches ``transform_args`` and
+  ``transform_result`` transforms.
+- **Scheduling and capture flags**: ``@tool(readonly=True)`` allows concurrent
+  execution with other readonly tools and skips ``get_env_state`` capture by
+  default. Set ``capture_observation`` to override that capture independently
+  (``None`` defaults to ``not readonly``), and ``uncertain_on_error`` to mark
+  handlers that may have mutated external state before failing.
+
+Handlers return ``ToolResult(data=..., images=..., model_text=...)``: ``data``
+holds the structured JSON payload (including ``error`` or ``_finish`` when
+needed), ``images`` holds PNG bytes, and optional ``model_text`` overrides JSON
+rendering in ``ToolResult.to_text()`` when model feedback should be shorter
+than the logged payload.
+
+Registration, Hooks, and Execution
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Subclass ``Toolkit`` in ``robots/<robot>/toolkit.py`` and register tools with
+``add_tool`` or ``add_tools``:
 
 .. code-block:: python
 
    def add_tool(self, tool: Tool, *, replace: bool = False) -> None: ...
 
-Declare functions or methods with ``@tool``. Type annotations and Google-style
-docstrings provide parameter schemas and descriptions; ``@tool(readonly=True)``
-allows concurrent readonly calls and skips post-action state capture. Handlers return ``ToolResult(data=..., images=...)``:
-``data`` holds the JSON payload, including ``error`` or ``_finish`` when needed,
-and ``images`` holds PNG bytes.
+Pass ``memory`` explicitly to ``super().__init__()`` (a ``MemoryManager`` or
+``None``). ``dashboard_events`` defaults to ``NullDashboardEventSink()``,
+``state`` defaults to ``None``, and ``include_common_tools=True`` registers
+``finish`` plus memory file tools when ``memory`` is set. Pass
+``include_common_tools=False`` to skip those common tools. Set
+``planner_builtin_tools = False`` on a subclass to disable adapter-owned
+planner tools such as ``read_image``.
 
-The base class registers common file tools when a memory manager is provided; call ``super().__init__()`` then
-``add_tool`` for robot tools. Per-step state and ``view_env_state`` are in
-:doc:`add_primitive`.
+Planners read registered declarations through ``list_tools()``,
+``list_specs()``, or ``to_openai_tools()``. Subclasses can customize
+validation, batching, post-processing, and episode boundaries through the hooks
+below:
 
-Tools without ``readonly=True`` run exclusively, in admission order. Waiting
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Hook / method
+     - Responsibility
+   * - ``validate_call`` / ``validate_tool_relations``
+     - Validate raw arguments through ``Tool.validate_arguments()`` and enforce cross-field invariants that JSON Schema cannot express.
+   * - ``format_validation_error``
+     - Turn a ``ToolValidationError`` into a model-facing ``ToolResult`` (for example, adding a concise retry hint via ``model_text``).
+   * - ``after_tool_result``
+     - Post-process each single or batched ``ToolResult`` (with elapsed execution time) before checking that it is JSON-serializable.
+   * - ``execute_readonly_batch`` / ``_dispatch_readonly_batch``
+     - Run a batch of ``readonly=True`` calls concurrently in one readonly scheduling turn, returning results in input order with per-item error isolation; override ``_dispatch_readonly_batch`` to coalesce shared backend RPCs.
+   * - ``initial_observation`` / ``completion_result`` / ``finalize_episode``
+     - Optional episode lifecycle hooks for rollout runners (each returns ``None`` by default).
+
+See :doc:`add_primitive` for tool examples, ``refresh_observation()``, and
+``EnvState.save``.
+
+Tools without ``readonly=True`` run exclusively in admission order, and waiting
 exclusive calls take priority over new readonly calls. Exclusive execution
-includes observation capture and Dashboard publication. A readonly handler that
+covers ``get_env_state`` capture (when observation capture is enabled) and
+Dashboard event publishing when ``state`` is set. A readonly handler that
 updates shared caches must synchronize those updates itself. ``EnvState.save``
-serializes artifact writes.
+writes artifacts one at a time.
 
 ``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
 and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``
-at safe boundaries. After the planner has also drained its old requests,
-``resume_calls()`` accepts new calls. ``close()`` permanently closes admission;
-subclasses call ``super().close()`` before saving recordings or releasing resources.
+at safe boundaries. After the planner drains its old requests,
+``resume_calls()`` accepts new calls. ``close()`` permanently stops accepting
+calls; subclasses call ``super().close()`` before saving recordings or
+releasing resources.
 
 Inter-process Communication
 ---------------------------

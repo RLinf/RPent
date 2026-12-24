@@ -221,13 +221,14 @@ class _BridgeToolkit(Toolkit):
         self._gate_lock = threading.Lock()
         self._gate: _ToolGate | None = None
         super().__init__(
-            dashboard_events=NullDashboardEventSink(), state=None, memory=None
+            dashboard_events=NullDashboardEventSink(),
+            state=None,
+            memory=None,
+            include_common_tools=False,
         )
         self.add_tool(
-            replace(
-                self.python,
-                description=PYTHON_TOOL_DESCRIPTION,
-                _input_schema=dict(PYTHON_TOOL_SCHEMA),
+            self.python.with_schema(
+                PYTHON_TOOL_SCHEMA, description=PYTHON_TOOL_DESCRIPTION
             )
         )
 
@@ -238,9 +239,6 @@ class _BridgeToolkit(Toolkit):
     def bind_state(self, state: Any | None) -> None:
         with self._gate_lock:
             self._state = state
-
-    def _register_common_tools(self) -> None:
-        return None
 
     def list_tools(self) -> tuple[Any, ...]:
         return (self._tools[PYTHON_TOOL_NAME],)

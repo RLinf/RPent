@@ -43,9 +43,7 @@
      - 启动或连接全部 runtime components，或只处理指定名称的子集，并构造对应的
        ``runtime_kwargs``。普通 CLI 传 ``None``；Dashboard 从 spec 得到显式声明的 shared 和 unique 子集后分别传入。``DashboardEventSink`` 用于上报运行时状态。
 
-``get_toolkit`` 一般只需把 ``runtime_kwargs`` 传给机器人子类； ``dashboard_events`` 和 ``config`` 由当前 runner 传入。启用记忆时，需要构造一个
-:class:`~rpent.memory.MemoryManager`（root 取自
-``config.prompt_vars["memory_dir"]``，未设置时回退到 ``get_memory_dir(robot_name)``）并传给 toolkit。Memory 访问权限在 ``MemoryManager`` 上配置。如果某个机器人还需要额外参数，可以继续声明 keyword-only 参数；例如 LIBERO 还使用 ``mode``、``attempts_per_session`` 和 ``state_output_dir``。
+``get_toolkit`` 一般只需把 ``runtime_kwargs`` 传给机器人子类，``dashboard_events`` 和 ``config`` 由当前 runner 传入。常规机器人运行会构造一个 :class:`~rpent.memory.MemoryManager`\ （root 取自 ``config.prompt_vars["memory_dir"]``，未设置时回退到 ``get_memory_dir(robot_name)``）并传给 toolkit，记忆访问权限也在 ``MemoryManager`` 上配置。如果机器人还需要额外参数，可以继续声明 keyword-only 参数；例如 LIBERO 还使用 ``mode``、``attempts_per_session`` 和 ``state_output_dir``。
 
 参考实现：``robots/libero/robot_spec.py``。
 
@@ -68,7 +66,7 @@ Planner
        dashboard_interaction=None,
    ) -> PlannerResult: ...
 
-规划器通过 ``toolkit.list_tools()`` 获取工具定义并传给模型，通过 ``toolkit.execute_tool(name, input_dict)`` 执行模型发出的工具调用，再将工具返回结果传给模型。调用 ``finish`` 或用完任务的工具调用额度后，返回 ``PlannerResult``。
+规划器从 ``toolkit.list_tools()``\ （或 ``toolkit.list_specs()``、``toolkit.to_openai_tools()``）获取工具定义，并按 ``toolkit.planner_builtin_tools`` 决定是否注入适配器自带工具。随后通过 ``toolkit.execute_tool(name, input_dict)`` 执行单个工具调用，或用 ``toolkit.execute_readonly_batch(calls)`` 批量执行只读调用，并将结果传回模型。调用 ``finish`` 或用完任务的工具调用额度后，返回 ``PlannerResult``。
 
 .. _planner-context:
 
@@ -112,19 +110,55 @@ Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格�
 工具集
 ------
 
-在 ``robots/<robot>/toolkit.py`` 里继承 ``Toolkit``，用 ``add_tool`` 注册机器人工具：
+工具会跨进程和规划器边界使用：规划器或远端 agent 需要读取工具定义并校验参数，但所在进程未必安装了机器人依赖，也不应为此启动仿真器。RPent 将工具层拆成无状态的 ``ToolSpec``、绑定处理函数的 ``Tool``，以及负责校验、调度和记录的 ``Toolkit``。
+
+``ToolSpec``、``Tool`` 与 ``ToolResult``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+用 ``@tool`` 声明函数或方法后，``rpent/tools/`` 直接根据参数类型注解、Pydantic ``Field`` 约束和 Google 风格 docstring 生成 JSON Schema 与说明，不依赖任何规划器 SDK。每个 ``Tool`` 都通过 ``Tool.spec`` 提供无状态、不可变的 ``ToolSpec`` 契约：
+
+- **参数校验**：``ToolSpec.validate(arguments, relation_validator=...)`` 依次检查严格 Pydantic 类型（提供 ``args_schema`` 时）、Draft 2020-12 JSON Schema 规则、有限数值以及可选的跨字段约束；失败时抛出 ``ToolValidationError``。
+- **跨进程传输与模型导出**：``ToolSpec.to_wire()`` 与 ``ToolSpec.from_wire()`` 在 ``ToolSpec`` 和 JSON 兼容字典之间互转，用于跨进程传输；``ToolSpec.to_openai_schema()`` 输出 OpenAI 函数调用格式；``ToolSpec.bind(handler)`` 为 ``ToolSpec`` 绑定处理函数，生成可执行的 ``Tool``。
+- **Schema 与转换定制**：``Tool.with_description()``、``Tool.with_schema()``、``Tool.with_handler()`` 和 ``Tool.wrap()`` 均返回新副本，不修改原对象。如果 ``with_schema()`` 改动了顶层参数名且未传入新的 ``args_schema``，会清除旧的 Pydantic 模型，改由 Draft 2020-12 直接按新 schema 校验；``Tool.wrap()`` 还可绑定 ``transform_args`` 与 ``transform_result`` 转换入参和返回值。
+- **调度与观测采集标记**：``@tool(readonly=True)`` 标记工具为只读，允许与其他只读工具并发执行，并默认跳过动作后的状态采集。``capture_observation`` 可独立控制执行后是否调用 ``get_env_state``\ （为 ``None`` 时默认取 ``not readonly``）；``uncertain_on_error`` 标记执行失败时是否可能已改动外部状态。
+
+处理函数返回 ``ToolResult(data=..., images=..., model_text=...)``：``data`` 保存结构化 JSON 数据（按需包含 ``error`` 或 ``_finish``），``images`` 保存 PNG 字节；需要给模型更精简的文本反馈时，可设置 ``model_text``，它会覆盖 ``ToolResult.to_text()`` 默认的 JSON 序列化输出。
+
+注册、扩展钩子与执行调度
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+在 ``robots/<robot>/toolkit.py`` 中继承 ``Toolkit``，用 ``add_tool`` 或 ``add_tools`` 注册工具：
 
 .. code-block:: python
 
    def add_tool(self, tool: Tool, *, replace: bool = False) -> None: ...
 
-用 ``@tool`` 声明函数或方法，参数类型注解和 Google 风格 docstring 提供 schema 与说明；``@tool(readonly=True)`` 允许只读工具并行执行，并跳过动作后的状态采集。处理函数返回 ``ToolResult(data=..., images=...)``：``data`` 保存 JSON 数据，按需包含 ``error`` 或 ``_finish``；``images`` 保存 PNG 字节。
+调用 ``super().__init__()`` 时须显式传入 ``memory``\ （``MemoryManager`` 或 ``None``）。``dashboard_events`` 默认为 ``NullDashboardEventSink()``，``state`` 默认为 ``None``；``include_common_tools=True`` 会自动注册 ``finish``，并在传入 ``memory`` 时注册记忆文件工具。无需公共工具时，传入 ``include_common_tools=False``。子类可将类属性 ``planner_builtin_tools`` 设为 ``False``，关闭规划器自动注入的内置工具（如 ``read_image``）。
 
-必须传入 ``MemoryManager``，基类始终注册公共文件工具和 ``finish``。子类 ``super().__init__()`` 后追加本机器人工具即可。逐步状态与 ``view_env_state`` 见 :doc:`add_primitive`。
+规划器通过 ``list_tools()``、``list_specs()`` 或 ``to_openai_tools()`` 获取已注册工具。子类可按需覆写以下钩子定制校验、批处理、后处理与回合生命周期：
 
-未设置 ``readonly=True`` 的工具按进入调度队列的顺序独占执行。等待中的独占调用优先于新的只读调用，独占范围包括观测采集和 Dashboard 发布。只读工具如果会更新共享缓存，应自行同步这些更新。``EnvState.save`` 会串行保存附件。
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
 
-``cancel_active_and_wait()`` 暂停接收新调用，向排队中和运行中的调用发送取消信号，并等待清理完成。长时间运行的处理函数在安全边界检查 ``raise_if_cancelled()``。规划器也排空旧请求后，通过 ``resume_calls()`` 恢复接收调用。``close()`` 永久关闭调用入口；子类应先调用 ``super().close()``，再保存录像或释放资源。
+   * - 钩子或方法
+     - 职责
+   * - ``validate_call`` / ``validate_tool_relations``
+     - 通过 ``Tool.validate_arguments()`` 校验入参，并补充 JSON Schema 难以表达的跨字段约束。
+   * - ``format_validation_error``
+     - 将 ``ToolValidationError`` 转为面向模型的 ``ToolResult``\ （例如在 ``model_text`` 中附带简短的重试提示）。
+   * - ``after_tool_result``
+     - 在 JSON 序列化检查前统一处理单次或批量执行的 ``ToolResult``，并接收执行耗时。
+   * - ``execute_readonly_batch`` / ``_dispatch_readonly_batch``
+     - 在单次只读调度中并发执行多个 ``readonly=True`` 工具，按输入顺序返回结果且单项失败互不影响；覆写 ``_dispatch_readonly_batch`` 可合并同类后端请求。
+   * - ``initial_observation`` / ``completion_result`` / ``finalize_episode``
+     - 面向 rollout 运行器的可选回合钩子，默认返回 ``None``。
+
+工具实现示例、``refresh_observation()`` 与 ``EnvState.save`` 见 :doc:`add_primitive`。
+
+未设置 ``readonly=True`` 的工具按排队顺序独占执行，等待中的独占调用优先于新的只读调用。独占范围涵盖动作后的 ``get_env_state`` 观测采集（启用观测采集时），以及配置了 ``state`` 时的 Dashboard 事件发布。只读工具若更新共享缓存，应自行加锁同步。``EnvState.save`` 会串行写入产物文件。
+
+``cancel_active_and_wait()`` 暂停接收新调用，向排队中和运行中的调用发送取消信号，并等待清理完成。长时间运行的处理函数应在安全边界检查 ``raise_if_cancelled()``。规划器清空旧请求后，调用 ``resume_calls()`` 恢复接收调用。``close()`` 永久停止接收调用，子类应先调用 ``super().close()``，再保存录像或释放资源。
 
 进程间通信
 ----------

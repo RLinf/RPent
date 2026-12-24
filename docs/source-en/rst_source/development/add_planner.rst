@@ -47,9 +47,12 @@ The following interface sketch omits model requests and the tool loop; it is not
 Any planner must:
 
 1. Accept the rendered ``system_prompt`` and ``user_message``.
-2. Read each tool's ``name``, ``description``, and ``input_schema`` from
-   ``toolkit.list_tools()`` and execute
-   tools with ``toolkit.execute_tool(name, arguments)``.
+2. Read tool declarations from ``toolkit.list_tools()`` (``name``,
+   ``description``, and ``input_schema``), ``toolkit.list_specs()``, or
+   ``toolkit.to_openai_tools()``, and check ``toolkit.planner_builtin_tools``
+   before adding adapter-owned tools. Dispatch calls with
+   ``toolkit.execute_tool(name, arguments)``, or
+   ``toolkit.execute_readonly_batch(calls)`` for readonly batches.
 3. Convert ``ToolResult.to_text()`` and PNG bytes in ``ToolResult.images`` to the
    format expected by the model SDK.
 4. Detect ``ToolResult.data.get("_finish")`` and stop according to
