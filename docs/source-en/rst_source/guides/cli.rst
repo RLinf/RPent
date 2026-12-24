@@ -66,7 +66,8 @@ These options control the planner, memory, output directory, and Dashboard.
        OpenCode, ``none`` keeps the CLI configuration. Disabling reasoning
        reduced the average runtime from approximately 13.2 to 7.9 minutes (about
        40%) in our LIBERO Pro Long evaluations. Higher effort may improve task
-       success rate but can also increase task duration.
+       success rate but can also increase task duration. Related request
+       overrides are described in :ref:`planner-model-settings`.
    * - ``--planner-timeout-s``
      - ``—``
      - Wall-clock episode timeout in seconds for online planner runs (default terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With ``--context-strategy reconstructed_history``, per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex``, and can be overridden with ``RPENT_TURN_TIMEOUT_S``.

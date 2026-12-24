@@ -265,8 +265,8 @@ def test_task_config_snapshot_serializes_model_overrides(tmp_path) -> None:
             task_desc={},
         ),
     )
-    assert no_overrides["arguments"]["model_settings"] == "{}"
-    assert no_overrides["arguments"]["model_overrides"] is None
+    assert "model_settings" not in no_overrides["arguments"]
+    assert "model_overrides" not in no_overrides["arguments"]
 
 
 def test_task_config_snapshot_redacts_mcp_header_values(tmp_path) -> None:

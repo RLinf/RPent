@@ -14,7 +14,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
      - 认证与服务地址
    * - :ref:`api <planner-api>`\ （默认）
      - 直接连接模型 API，按服务协议选择模型前缀。
-     - 环境变量；可用 ``--base-url`` 覆盖地址。
+     - 环境变量；可用 ``--base-url`` 覆盖地址，也可用 ``--model-settings`` 覆盖请求设置。
    * - :ref:`claude_code <planner-claude-code>`
      - 使用 Claude Code；支持 Anthropic Messages 兼容服务。
      - Claude 登录，或 ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``。
@@ -33,7 +33,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
 
 不同后端的配置方式如下：
 
-- ``--base-url`` 仅适用于 ``api``\ ，``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode`` 会拒绝此参数。
+- ``--base-url`` 和 ``--model-settings`` 仅适用于 ``api``\ ，``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode`` 会拒绝这些参数。
 - 使用 CLI 后端时，RPent 会自动启动并管理对应的 CLI，因此无需手动启动后台进程。
 
 .. _planner-interaction:
@@ -92,7 +92,7 @@ API 规划器（直接调用模型 API）
 覆盖模型请求设置
 ~~~~~~~~~~~~~~~~~~~~
 
-如需覆盖采样参数，或向 vLLM、SGLang 这类本地推理服务透传 ``chat_template_kwargs`` 等扩展字段，可通过 ``--model-settings`` 传入 JSON 对象或 ``@path/to/file.json``。支持 ``parallel_tool_calls``、``temperature``、``top_p``、``presence_penalty``、``seed``、``omit_reasoning_effort`` 和 ``extra_body``。开启 ``--record-trajectory`` 时，RPent 会将覆盖项记录到 ``task.json`` 和 Dashboard 任务记录中，因此不要在 ``extra_body`` 中放入密钥。
+如需覆盖采样参数，或向 vLLM、SGLang 这类本地推理服务透传 ``chat_template_kwargs`` 等扩展字段，可通过 ``--model-settings`` 传入 JSON 对象或 ``@path/to/file.json``。可用字段为 ``parallel_tool_calls``、``temperature``、``top_p``、``presence_penalty``、``seed``、``omit_reasoning_effort`` 和 ``extra_body``。开启 ``--record-trajectory`` 时，RPent 会将覆盖项记录到 ``task.json`` 和 Dashboard 任务记录中，因此不要在 ``extra_body`` 中放入密钥。
 
 使用本地服务时，请以 ``--served-model-name Qwen/Qwen3-32B`` 启动 vLLM，并在运行下面的示例前导出 ``OPENAI_API_KEY=EMPTY``。``EMPTY`` 仅适用于无需鉴权的本地服务：
 
@@ -104,17 +104,19 @@ API 规划器（直接调用模型 API）
      --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
      --suite libero_goal_task --task 1 --seed 0
 
+开启 ``--record-trajectory`` 时，可在 ``task.json`` 的 ``model_overrides`` 字段中确认归一化后的覆盖值。
+
 .. dropdown:: 请求覆盖规则
 
    未知字段和空字符串会报错；空对象 ``{}`` 或所有字段均为默认值的输入不会改变请求。
 
-   ``extra_body`` 会原样发给服务端，但由 RPent 控制的以下键会被拒绝：
+   RPent 会将 ``extra_body`` 原样转发给服务端，但以下由 RPent 控制的键会被拒绝：
 
    - 工具选择：``tool_choice``、``tools``、``functions``、``parallel_tool_calls``；
    - 请求上限：``max_tokens``、``max_completion_tokens``；
    - 顶层同样支持的采样键：``temperature``、``top_p``、``presence_penalty``、``seed``。
 
-   未列出的 ``top_k``、``chat_template_kwargs``、``thinking`` 等透传键会原样转发。
+   该清单之外的键（如 ``top_k``、``chat_template_kwargs``、``thinking``）会原样转发。
 
    推理强度规则如下：
 
@@ -122,9 +124,9 @@ API 规划器（直接调用模型 API）
    - ``omit_reasoning_effort`` 表示 RPent 不再下发自己的推理参数，适用于改由 ``extra_body`` 控制推理的服务端。同时设置 ``omit_reasoning_effort`` 和 ``extra_body.reasoning_effort`` 会报错。
    - 以下情况 RPent 也会省略自己下发的推理参数：``extra_body.chat_template_kwargs.enable_thinking`` 为 ``false``、``extra_body.thinking.type`` 为 ``"disabled"``，或 ``--reasoning-effort none`` 下 ``extra_body`` 带有 ``chat_template_kwargs`` / ``thinking`` 键。若这些情况下仍提供 ``extra_body.reasoning_effort``，即使值相同也会报冲突。
 
-   ``extra_body`` 包含 ``thinking`` 键时，RPent 不再写入自己的 ``thinking`` 参数，而是原样发送该值。Anthropic 模型的 ``extra_body.thinking`` 未设为 ``disabled`` 时，若设置了 ``budget_tokens``，其值必须是小于 RPent 请求所发 ``max_tokens``\ （默认 8192，可通过 ``--max-tokens`` 设置）的有限数值。
+   ``extra_body`` 包含 ``thinking`` 键时，RPent 不再写入自己的 ``thinking`` 参数，而是原样发送该值。Anthropic 模型的 ``extra_body.thinking`` 未设为 ``disabled`` 时，若设置了 ``budget_tokens``，该值必须是有限数值，且小于 RPent 请求所发 ``max_tokens``\ （默认 8192，可通过 ``--max-tokens`` 设置）。
 
-   在 ``--context-strategy reconstructed_history`` 下，一次决策只接受一个 Python 代码单元，因此传入 ``parallel_tool_calls: true`` 会报错；默认模式下 ``api`` 规划器会按传入值执行。开启扩展思考的 Anthropic 模型会收到 ``tool_choice: auto``，由模型决定何时调用 Python 工具，而 RPent 不再强制指定该工具。
+   在默认的 ``--context-strategy`` 下，``api`` 规划器会按传入值执行 ``parallel_tool_calls``。在 ``--context-strategy reconstructed_history`` 下，一次决策只接受一个 Python 代码单元，因此传入 ``parallel_tool_calls: true`` 会报错。在 ``reconstructed_history`` 下，开启扩展思考的 Anthropic 模型会收到 ``tool_choice: auto``，由模型决定何时调用 Python 工具，而 RPent 不再强制指定该工具。
 
    Anthropic 模型不支持顶层 ``presence_penalty`` 和 ``seed``，RPent 会在发送请求前拒绝。采样值必须是有限数值（JSON 数字，不能是布尔值或字符串；浮点字段接受整数），``top_p`` 须位于 ``(0, 1]``，``seed`` 必须是整数。未知键、非法值或推理设置冲突都会在发送请求前报错，错误信息会指出被拒绝的字段。
 

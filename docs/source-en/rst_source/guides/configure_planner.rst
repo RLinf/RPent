@@ -19,7 +19,7 @@ Select a backend with ``--planner`` and follow its setup section:
      - Authentication and endpoint
    * - :ref:`api <planner-api>` (default)
      - Connect directly to a model API, choosing a prefix for its protocol.
-     - Environment variables; ``--base-url`` overrides the endpoint.
+     - Environment variables; ``--base-url`` overrides the endpoint and ``--model-settings`` overrides request settings.
    * - :ref:`claude_code <planner-claude-code>`
      - Use Claude Code with an Anthropic Messages-compatible service.
      - Claude login, or ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``.
@@ -39,7 +39,7 @@ Select a backend with ``--planner`` and follow its setup section:
 
 Configuration depends on the backend:
 
-- ``--base-url`` applies to ``api`` only; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` reject it.
+- ``--base-url`` and ``--model-settings`` apply to ``api`` only; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` reject them.
 - RPent starts and manages CLI backends automatically, so you do not need to
   start a background process yourself.
 
@@ -114,7 +114,7 @@ Override Model Request Settings
 
 To override sampling parameters or pass server-specific fields (for example
 ``chat_template_kwargs`` on vLLM or SGLang), pass ``--model-settings`` with a
-JSON object or ``@path/to/file.json``. Supported keys are
+JSON object or ``@path/to/file.json``. Supported fields are
 ``parallel_tool_calls``, ``temperature``, ``top_p``, ``presence_penalty``,
 ``seed``, ``omit_reasoning_effort``, and ``extra_body``. When
 ``--record-trajectory`` is set, RPent records the overrides in ``task.json``
@@ -132,13 +132,16 @@ and export ``OPENAI_API_KEY=EMPTY`` before running the example below. Use
      --model-settings '{"temperature": 0.6, "omit_reasoning_effort": true, "extra_body": {"chat_template_kwargs": {"enable_thinking": true}}}' \
      --suite libero_goal_task --task 1 --seed 0
 
+With ``--record-trajectory``, inspect ``model_overrides`` in ``task.json`` to
+confirm the normalized values RPent recorded.
+
 .. dropdown:: Request Override Rules
 
    Unknown keys and empty strings are rejected; an empty object ``{}`` or an
    input with every field at its default leaves the request unchanged.
 
-   ``extra_body`` reaches the provider unchanged, except for keys RPent
-   controls:
+   RPent forwards ``extra_body`` to the provider as given, but rejects keys it
+   controls itself:
 
    - tool selection: ``tool_choice``, ``tools``, ``functions``,
      ``parallel_tool_calls``;
@@ -172,17 +175,18 @@ and export ``OPENAI_API_KEY=EMPTY`` before running the example below. Use
    ``budget_tokens`` value must be a finite number less than the request
    ``max_tokens`` RPent sends (8192 by default, set by ``--max-tokens``).
 
-   In ``--context-strategy reconstructed_history`` runs, each decision accepts
-   a single Python submission, so ``parallel_tool_calls: true`` is rejected
-   there; in the default mode the ``api`` planner honors the override. An
-   Anthropic model with extended thinking enabled receives ``tool_choice: auto``
-   instead of a forced Python-tool choice, so the model decides when to call
-   the Python tool.
+   In default ``--context-strategy`` runs, the ``api`` planner honors
+   ``parallel_tool_calls``. In ``--context-strategy reconstructed_history`` runs,
+   each decision accepts a single Python submission, so
+   ``parallel_tool_calls: true`` is rejected. In ``reconstructed_history`` runs,
+   an Anthropic model with extended thinking enabled receives
+   ``tool_choice: auto`` instead of a forced Python-tool choice, so the model
+   decides when to call the Python tool.
 
    Anthropic models do not support top-level ``presence_penalty`` or ``seed``,
    so RPent rejects them before sending a request. Sampling values must be
-   finite numbers (JSON numbers, not booleans or strings; integers are accepted
-   for float fields), ``top_p`` must lie in ``(0, 1]``, and ``seed`` must be an
+   finite JSON numbers, not booleans or strings; integers are accepted for
+   float fields. ``top_p`` must lie in ``(0, 1]``, and ``seed`` must be an
    integer. Invalid keys or values and conflicting reasoning settings fail
    before any request is sent, with an error that names the rejected fields.
 
