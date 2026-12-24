@@ -79,11 +79,7 @@ def _robot(
     )
 
 
-def test_resolve_policy_options_defaults_and_overrides(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("rpent.cli.policy.nono", lambda: "/usr/bin/nono")
-
+def test_resolve_policy_options_defaults_and_overrides() -> None:
     # Default strategy defaults.
     default_cfg = resolve_policy_options(
         _args(planner="api", policy_mode="tools"), _robot()
@@ -132,11 +128,7 @@ def test_resolve_policy_options_defaults_and_overrides(
     assert over.codex_sandbox == "workspace-write"
 
 
-def test_resolve_policy_options_validation_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("rpent.cli.policy.nono", lambda: "/usr/bin/nono")
-
+def test_resolve_policy_options_validation_errors() -> None:
     bad_cases = [
         (
             _args(policy_mode="tools", context_strategy="reconstructed_history"),
@@ -204,10 +196,73 @@ def test_resolve_policy_options_validation_errors(
     }
 
 
-def test_configure_policy_and_planner_policy_select_stateless_tools(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_resolve_policy_options_rejects_missing_pydantic_monty(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("rpent.cli.policy.nono", lambda: "/usr/bin/nono")
+    from rpent.cli import policy as cli_policy
+
+    orig_find_spec = cli_policy.importlib.util.find_spec
+
+    def _missing_monty(name: str, package: str | None = None):
+        if name == "pydantic_monty":
+            return None
+        return orig_find_spec(name, package)
+
+    monkeypatch.setattr(cli_policy.importlib.util, "find_spec", _missing_monty)
+    with pytest.raises(ValueError, match="pydantic-monty"):
+        resolve_policy_options(_args(policy_mode="code"), _robot())
+
+
+@pytest.mark.parametrize(
+    ("installed_version", "should_pass"),
+    [
+        ("1.5.9", False),
+        ("1.6.0a1", False),
+        ("1.8.0b.4", True),
+        ("2.0.0.dev0", False),
+        ("2.0.0a1", False),
+        ("2.0.0", False),
+        ("invalid", False),
+        ("1.6.0", True),
+        ("1.7.0", True),
+        (None, True),  # PackageNotFoundError pass-through when find_spec succeeds
+    ],
+)
+def test_resolve_policy_options_validates_pydantic_monty_version_range(
+    monkeypatch: pytest.MonkeyPatch,
+    installed_version: str | None,
+    should_pass: bool,
+) -> None:
+    import importlib.metadata
+
+    from rpent.cli import policy as cli_policy
+
+    orig_find_spec = cli_policy.importlib.util.find_spec
+    monkeypatch.setattr(
+        cli_policy.importlib.util,
+        "find_spec",
+        lambda name, package=None: (
+            object() if name == "pydantic_monty" else orig_find_spec(name, package)
+        ),
+    )
+
+    def _fake_version(dist: str) -> str:
+        assert dist == "pydantic-monty"
+        if installed_version is None:
+            raise importlib.metadata.PackageNotFoundError(dist)
+        return installed_version
+
+    monkeypatch.setattr(importlib.metadata, "version", _fake_version)
+    if should_pass:
+        assert resolve_policy_options(_args(policy_mode="code"), _robot()) is not None
+    else:
+        with pytest.raises(ValueError, match="pydantic-monty>=1.6.0,<2"):
+            resolve_policy_options(_args(policy_mode="code"), _robot())
+
+
+def test_configure_policy_and_planner_policy_select_stateless_tools(
+    tmp_path: Path,
+) -> None:
     args = _args(
         planner="api", policy_mode="code", context_strategy="reconstructed_history"
     )
