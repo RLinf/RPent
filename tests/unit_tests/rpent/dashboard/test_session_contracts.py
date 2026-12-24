@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -232,9 +231,7 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             self.state = EnvState(tmp_path / f"state-{len(stores)}")
             stores.append(self.state)
             self.tools = (
-                replace(
-                    CommonTools.finish, description=f"Finish session {len(stores)}"
-                ),
+                CommonTools.finish.with_description(f"Finish session {len(stores)}"),
             )
 
         def list_tools(self):

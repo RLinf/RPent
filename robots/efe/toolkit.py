@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -134,9 +133,7 @@ class EfeToolkit(Toolkit):
         for declaration in list(self._tools.values()):
             description = _EFE_TOOL_DESCRIPTIONS.get(declaration.name)
             if description is not None:
-                self.add_tool(
-                    replace(declaration, description=description), replace=True
-                )
+                self.add_tool(declaration.with_description(description), replace=True)
 
     @property
     def skills_enabled(self) -> bool:

@@ -21,7 +21,6 @@ LIBERO primitives (``move_to``, ``pi0_pick``, ``release``, ...) on top.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -120,10 +119,11 @@ class LiberoToolkit(Toolkit):
         if self._require_native_success:
             finish = self._tools["finish"]
             self.add_tool(
-                replace(
-                    finish.with_handler(partial(self._native_finish, finish)),
-                    description="End the episode with its observed outcome. "
-                    "Success requires native environment success.",
+                finish.with_handler(
+                    partial(self._native_finish, finish)
+                ).with_description(
+                    "End the episode with its observed outcome. "
+                    "Success requires native environment success."
                 ),
                 replace=True,
             )
