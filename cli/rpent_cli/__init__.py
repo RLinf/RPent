@@ -50,23 +50,32 @@ class CheckoutLauncher:
     @classmethod
     def find_checkout_root(cls, start: Path | None = None) -> Path:
         """Locate an RPent checkout with ``--root > cwd > RPENT_REPO_ROOT`` precedence."""
-        candidates: list[Path] = []
         if start is not None:
             resolved_start = start.expanduser().resolve()
-            candidates.append(resolved_start)
-            candidates.extend(resolved_start.parents)
-        cwd = Path.cwd().resolve()
-        candidates.extend([cwd, *cwd.parents])
-        for env_key in ("RPENT_REPO_ROOT", "RPENT_DEFAULT_ROOT"):
-            env_val = os.environ.get(env_key, "").strip()
-            if env_val:
-                candidates.append(Path(env_val).expanduser().resolve())
+            if cls.is_checkout(resolved_start):
+                return resolved_start
+            raise FileNotFoundError(
+                f"{resolved_start} is not an RPent repository checkout; "
+                "run from a checkout or pass --root <dir>."
+            )
 
-        seen: set[Path] = set()
-        for candidate in candidates:
-            if candidate in seen:
-                continue
-            seen.add(candidate)
+        cwd = Path.cwd().resolve()
+        for candidate in (cwd, *cwd.parents):
+            if cls.is_checkout(candidate):
+                return candidate
+
+        raw_env = os.environ.get("RPENT_REPO_ROOT", "").strip()
+        if raw_env:
+            candidate = Path(raw_env).expanduser().resolve()
+            if cls.is_checkout(candidate):
+                return candidate
+            raise FileNotFoundError(
+                f"RPENT_REPO_ROOT={raw_env!r} is not a valid RPent repository checkout."
+            )
+
+        raw_default = os.environ.get("RPENT_DEFAULT_ROOT", "").strip()
+        if raw_default:
+            candidate = Path(raw_default).expanduser().resolve()
             if cls.is_checkout(candidate):
                 return candidate
 

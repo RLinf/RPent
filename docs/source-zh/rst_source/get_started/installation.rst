@@ -22,11 +22,11 @@
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-``--env`` 与 ``--robot`` 等价（与 RLinf 习惯一致）。未安装 ``rpent-cli`` 时，所有 ``rpent install`` / ``list`` / ``check`` / ``doctor`` 命令也可直接通过 ``bash requirements/install.sh``\ （或 ``./rpent-install.sh``）运行。运行任务时也可免手动激活，直接传入 ``rpent --venv .venv-libero --robot libero ...``。
+``--env`` 与 ``--robot`` 等价（与 RLinf 习惯一致）。无需手动激活环境，也可以直接运行 ``rpent --venv .venv-libero --robot libero ...``。未安装 ``rpent-cli`` 时，所有 ``install`` / ``list`` / ``check`` / ``doctor`` 命令均可通过 ``bash requirements/install.sh`` 或 ``./rpent-install.sh`` 运行，两者参数完全一致，均支持分类参数（如 ``--robot libero``）与带前缀组件名（如 ``robot-libero``）。
 
 常用安装选项：
 
-- **组合安装**：可组合多个参数（``--robot``/``--env``、``--sim``、``--model``、``--tool``、``--infra``）或带前缀组件名共用同一环境（例如 ``--model openpi --infra rlinf`` 用于独立 Pi0.5 VLA 主机，``--robot libero --infra dev`` 用于开发测试）。
+- **组合安装**：可重复传入分类参数（``--robot``/``--env``、``--sim``、``--model``、``--tool``、``--infra``）或带前缀组件名（如 ``robot-libero``），将多个组件装入同一环境（例如 ``--model openpi --infra rlinf`` 用于独立 Pi0.5 VLA 主机，``--robot libero --infra dev`` 用于开发测试）。
 - **指定 Python 版本**：传入 ``--python <版本>``\ （如 ``3.11``）选择目标组件支持的 Python 版本。
 - **预览依赖**：加上 ``--dry-run`` 只输出解析后的依赖清单，不执行安装。
 
@@ -223,7 +223,7 @@
 
 - **共用缓存变慢**：多人或多任务共享同一个 ``uv`` 缓存目录时，请保持使用同一个 PyPI 镜像源；随意切换镜像源会错失缓存，重新下载大体积依赖包。
 - **并发安装超时**：同一个 Python 版本的多个安装任务同时写入共享缓存容易抢锁超时，建议顺序安装，并适当调大 ``UV_LOCK_TIMEOUT``\ （如 ``UV_LOCK_TIMEOUT=1200``）。
-- **拉取 GitHub 很慢**：加上 ``--use-mirror`` 即可走国内镜像加速（见上文）。如需替换为自定义 GitHub 代理，设置 ``GITHUB_PREFIX``：
+- **拉取 GitHub 很慢**：加上 ``--use-mirror`` 可通过 ``https://gh-proxy.com/`` 加速克隆；如需替换为自定义代理，设置 ``GITHUB_PREFIX``：
 
   .. code-block:: bash
 

@@ -28,19 +28,21 @@ any ``.venv-*`` exists):
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-``--env`` is an alias for ``--robot`` (matching RLinf). Without ``rpent-cli``,
-every ``rpent install`` / ``list`` / ``check`` / ``doctor`` command also works
-directly via ``bash requirements/install.sh`` (or ``./rpent-install.sh`` with
-prefixed component IDs). You can also run tasks without manually activating the
-environment by passing ``rpent --venv .venv-libero --robot libero ...``.
+``--env`` is an alias for ``--robot`` (matching RLinf). You can also run tasks
+without manually activating the environment:
+``rpent --venv .venv-libero --robot libero ...``. Without ``rpent-cli``, every
+``install`` / ``list`` / ``check`` / ``doctor`` command works through
+``bash requirements/install.sh`` or ``./rpent-install.sh``—both accept the same
+options, including repeatable selectors (``--robot libero``) and prefixed
+component IDs (``robot-libero``).
 
 Common installer options:
 
 - **Compose components:** Combine repeatable selectors (``--robot``/``--env``,
-  ``--sim``, ``--model``, ``--tool``, ``--infra``) or pass prefixed component
-  IDs to share one environment (for example, ``--model openpi --infra rlinf``
-  for a standalone Pi0.5 VLA host, or ``--robot libero --infra dev`` for
-  development with test tools).
+  ``--sim``, ``--model``, ``--tool``, ``--infra``) or prefixed component IDs
+  (such as ``robot-libero``) to share one environment—for example,
+  ``--model openpi --infra rlinf`` for a standalone Pi0.5 VLA host, or
+  ``--robot libero --infra dev`` for development with test tools.
 - **Select Python:** Pass ``--python <version>`` (such as ``3.11``) to choose a
   specific supported Python version.
 - **Preview requirements:** Pass ``--dry-run`` to inspect the generated
@@ -288,8 +290,8 @@ Slow Installs, GitHub Clone Stalls, or Cache Lock Timeouts
   against a shared cache at the same time can hit cache lock timeouts. Run them
   sequentially and raise ``UV_LOCK_TIMEOUT`` (for example,
   ``UV_LOCK_TIMEOUT=1200``).
-- **Slow GitHub clones:** Pass ``--use-mirror`` (see above). To use a custom
-  GitHub proxy instead of the default, set ``GITHUB_PREFIX``:
+- **Slow GitHub clones:** Pass ``--use-mirror`` to route clones through
+  ``https://gh-proxy.com/``. Set ``GITHUB_PREFIX`` to use another proxy:
 
   .. code-block:: bash
 

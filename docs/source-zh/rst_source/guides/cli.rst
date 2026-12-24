@@ -15,6 +15,11 @@
 
 在 ``run``、``check-llm``、``memory``、``flywheel`` 或 ``--robot <name>`` 前传入 ``--venv <目录>``，即可免手动激活，直接在目标虚拟环境中执行。原有的 ``rpent --robot <name> ...`` 直接调用以及 ``rpent-install``、``rpent-check-llm``、``rpent-memory``、``rpent-flywheel`` 独立命令均继续兼容。
 
+.. code-block:: bash
+
+   rpent --venv .venv-libero run --robot libero --suite libero_spatial --task 0 --seed 0
+   rpent --venv .venv-libero check-llm --planner api --model anthropic:claude-opus-4-8
+
 .. list-table::
    :header-rows: 1
    :widths: 28 72
@@ -239,7 +244,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - ``CODEX_API_KEY``
      - ``CODEX_BASE_URL``
 
-模型选择、地址优先级和本地服务示例见 :doc:`configure_planner`。环境安装与诊断使用 ``rpent install`` 与 ``rpent doctor``\ （见 :doc:`../get_started/installation`），连接检查使用 ``rpent check-llm``，记忆管理使用 ``rpent memory``\ （操作方法见 :doc:`memory`）。
+模型选择、地址优先级和本地服务示例见 :doc:`configure_planner`。
 
 模型与资源路径由各环境读取，例如 LIBERO 的 ``PI05_CHECKPOINT_PATH``、``SAM3_CHECKPOINT_PATH``，RoboCasa365 的 ``ROBOCASA_ASSETS_PATH``，以及 RoboTwin 的 ``ROBOTWIN_ASSETS_PATH``、``LINGBOT_MODEL_PATH``。
 

@@ -381,9 +381,17 @@ def test_checkout_resolution_precedence_cwd_beats_env(
     bad.mkdir()
     with pytest.raises(checkout.CheckoutNotFoundError):
         checkout.resolve_checkout(bad)
+    monkeypatch.chdir(cwd_repo)
+    with pytest.raises(FileNotFoundError, match="not an RPent repository checkout"):
+        rpent_cli.CheckoutLauncher.find_checkout_root(start=bad)
+    assert rpent_cli.CheckoutLauncher.run(["--root", str(bad), "--help"]) == 2
     monkeypatch.setenv("RPENT_REPO_ROOT", str(bad))
+    monkeypatch.setenv("RPENT_DEFAULT_ROOT", str(env_repo))
     with pytest.raises(checkout.CheckoutNotFoundError):
         checkout.resolve_checkout(cwd=outside)
+    monkeypatch.chdir(outside)
+    with pytest.raises(FileNotFoundError, match="RPENT_REPO_ROOT"):
+        rpent_cli.CheckoutLauncher.find_checkout_root()
 
 
 def test_reexec_cwd_shadow_package_isolation(tmp_path: Path) -> None:

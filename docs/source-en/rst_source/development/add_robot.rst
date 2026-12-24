@@ -126,8 +126,8 @@ field. The supported manifest fields are listed below:
    * - ``external_runtime``
      - Set ``external_runtime = true`` on ``model-*`` components that install
        only the RPent RPC adapter with empty ``dependencies`` and expect the
-       model server to run in a separate environment. ``rpent list`` tags these
-       components with ``[external runtime]``.
+       model server to run in a separate environment. ``rpent-install list``
+       (or ``rpent list``) tags these components with ``[external runtime]``.
 
 ``__init__.py`` is the package entry point and must stay lazy. Importing
 ``robots.<name>`` during CLI argument parsing (``rpent --robot <name> --help``),
