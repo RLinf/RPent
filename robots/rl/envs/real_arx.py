@@ -285,9 +285,8 @@ class RealArxRLPrimitives(ArxPlanning):
             )
         if result.get("goal_reached") is False and result["ok"]:
             # An IK fallback can complete the midpoint only. Re-plan before gripping.
-            return ToolResult(
-                data={"arm": side, "status": "partial", "reason": result["status"]}
-            )
+            data.update(status="partial", reason=result["status"])
+            return ToolResult(data=data)
         if method == "set_gripper" and result["command_sent"]:
             self._scene_start = self.latest_step + 1
             self._grasp_z.pop(side, None)
@@ -301,29 +300,30 @@ class RealArxRLPrimitives(ArxPlanning):
                     self._grasp_z[side] = float(grasp[2])
         if method == "set_gripper" and result.get("feedback"):
             feedback = result["feedback"]
-            data["opening"] = round(self.env.opening(reading, feedback), 3)
+            measured = self.env.opening(reading, feedback)
+            data["opening"] = round(measured, 3)
+            target = params.get("close_target_rad", reading["gripper_closed_rad"])
             if (
                 params["mode"] == "close"
                 and result["ok"]
                 and result["status"] in {"completed", "closed_grasp_unconfirmed"}
-                and abs(
-                    feedback["gripper_position_rad"] - reading["gripper_closed_rad"]
-                )
+                and abs(feedback["gripper_position_rad"] - target)
                 <= BASELINE.gripper_endpoint_rad
             ):
                 data.update(
                     grasp_status="closed_unconfirmed",
-                    reason="Jaws reached the closed endpoint. Grasp unconfirmed. Check the latest view and locate the target again before retrying.",
+                    reason="Jaws reached the close target. Grasp unconfirmed. Check the latest view and locate the target again before retrying.",
                 )
-        if result["status"] == "stationary_contact":
-            # Match Franka: measured contact may continue to a lift in this batch.
-            data.update(
-                status="partial",
-                reason="opening_differs",
-                grasp_status="stationary_contact",
-                opening_error=-data["opening"],
-            )
-            return ToolResult(data=data)
+            if result["status"] == "stationary_contact":
+                # Match Franka: measured contact may continue to a lift in this batch.
+                requested = self.env.opening(reading, {"gripper_position_rad": target})
+                data.update(
+                    status="partial",
+                    reason="opening_differs",
+                    grasp_status="stationary_contact",
+                    opening_error=round(requested - measured, 3),
+                )
+                return ToolResult(data=data)
         if result["status"] in {"stationary_partial", "contact_changed"}:
             reason = (
                 "max_steps" if method == "move_interpolated_pose" else "gripper_timeout"
@@ -336,6 +336,8 @@ class RealArxRLPrimitives(ArxPlanning):
                 length = np.linalg.norm(travel)
                 measured, _ = self._pose(side, reading, result["feedback"])
                 remaining = goal - measured
+                # Positive means the measured TCP stopped below the goal.
+                data["height_error_m"] = float(remaining[2])
                 if (
                     length > self.motion.tcp_recheck_m
                     and np.linalg.norm(remaining) > self.motion.tcp_recheck_m
@@ -650,16 +652,20 @@ class RealArxRLPrimitives(ArxPlanning):
         )
 
     def set_gripper(self, opening: float, arm: str | None = None) -> ToolResult:
-        """Select one of the two calibrated gripper endpoints."""
+        """Open fully or close to this arm's configured target."""
         if self.ended:
             return ToolResult(data={"error": "episode_ended"})
         side = self._side(arm)
         self._hover.pop(side, None)
+        mode = "open" if opening >= 0.5 else "close"
+        target = self.env.close_targets[side]
+        params = (
+            {"close_target_rad": target}
+            if mode == "close" and target is not None
+            else {}
+        )
         return self._send(
-            side,
-            self.env.observe(side),
-            "set_gripper",
-            mode="open" if opening >= 0.5 else "close",
+            side, self.env.observe(side), "set_gripper", mode=mode, **params
         )
 
 

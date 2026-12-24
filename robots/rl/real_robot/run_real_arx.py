@@ -49,7 +49,9 @@ def _settings(
 ) -> ArxEvaluation:
     """Resolve a trial before opening an RPC connection or creating artifacts."""
     overrides = {
-        k: getattr(args, k) for k in ("arm", "task") if getattr(args, k) is not None
+        k: v
+        for k, v in vars(args).items()
+        if v is not None and k in ArxEvaluation.model_fields
     }
     inference = {
         k: v
@@ -73,6 +75,9 @@ def _settings(
         )
     except (OSError, ValueError, yaml.YAMLError) as exc:
         parser.error(str(exc))
+    for side in ("left", "right"):
+        if f"{side}_close_rad" in overrides and settings.arm not in (side, "dual"):
+            parser.error(f"--{side}-close-rad requires --arm {side} or --arm dual")
     if (args.confirm or args.no_confirm) and not settings.inference.model_url:
         parser.error("Motion requires --model-url or inference.model_url")
     return settings
@@ -88,6 +93,18 @@ def main(argv: list[str] | None = None) -> None:
         help="Record RGB-D without calling the model or SAM3.",
     )
     parser.add_argument("--arm", choices=("right", "left", "dual"))
+    parser.add_argument(
+        "--close-rad",
+        dest="close_target_rad",
+        type=float,
+        help="Close to this motor position in radians on each active arm.",
+    )
+    for side in ("left", "right"):
+        parser.add_argument(
+            f"--{side}-close-rad",
+            type=float,
+            help=f"Override --close-rad for the {side} arm.",
+        )
     parser.add_argument("--task", help="Override the configured task instruction.")
     parser.add_argument("--output-dir", type=Path)
     mode = parser.add_mutually_exclusive_group()
