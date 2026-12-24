@@ -155,7 +155,7 @@ class CodePolicyTools(Toolkit):
             return
         for declaration in self._declarations.values():
             if declaration.name in OPERATOR_TOOLS:
-                self.add_tool(replace(declaration, readonly=False))
+                self.add_tool(declaration.wrap(readonly=False))
 
     def robot_tools(self) -> tuple[Tool, ...]:
         """Return the original declarations available through the Python proxy."""

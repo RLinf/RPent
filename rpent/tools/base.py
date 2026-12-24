@@ -454,20 +454,7 @@ class ToolSpec:
 
     def bind(self, handler: Callable[..., ToolResult]) -> Tool:
         """Bind an execution handler to this specification."""
-        return Tool(
-            name=self.name,
-            description=self.description,
-            args_schema=self.args_schema,
-            handler=handler,
-            _input_schema=self.input_schema,
-            readonly=self.readonly,
-            preserve_result=self.preserve_result,
-            _unbound_method=False,
-            action_source=self.action_source,
-            requires_action_model=self.requires_action_model,
-            uncertain_on_error=self.uncertain_on_error,
-            capture_observation=self.capture_observation,
-        )
+        return Tool(spec=self, handler=handler)
 
 
 @dataclass(frozen=True)
@@ -479,57 +466,69 @@ class Tool(Generic[ParamsT]):
     execution. Neither binding nor validation creates robot resources.
     """
 
-    name: str
-    description: str
-    args_schema: type[BaseModel] | None
+    spec: ToolSpec
     handler: Callable[ParamsT, ToolResult]
-    _input_schema: dict[str, Any]
-    readonly: bool = False
-    preserve_result: bool = False
     _unbound_method: bool = False
-    action_source: Literal["tool_computed", "direct"] = "tool_computed"
-    requires_action_model: bool = False
-    uncertain_on_error: bool | None = None
-    capture_observation: bool | None = None
 
     @property
-    def spec(self) -> ToolSpec:
-        """Return the stateless :class:`ToolSpec` view of this tool."""
-        return ToolSpec(
-            name=self.name,
-            description=self.description,
-            _input_schema=self._input_schema,
-            args_schema=self.args_schema,
-            readonly=self.readonly,
-            preserve_result=self.preserve_result,
-            action_source=self.action_source,
-            requires_action_model=self.requires_action_model,
-            uncertain_on_error=self.uncertain_on_error,
-            capture_observation=self.capture_observation,
-        )
+    def name(self) -> str:
+        """Return the published tool name."""
+        return self.spec.name
+
+    @property
+    def description(self) -> str:
+        """Return the model-facing tool description."""
+        return self.spec.description
+
+    @property
+    def args_schema(self) -> type[BaseModel] | None:
+        """Return the Pydantic argument model attached to this tool, if any."""
+        return self.spec.args_schema
 
     @property
     def input_schema(self) -> dict[str, Any]:
         """Return JSON Schema for the same parameters that Toolkit validates."""
-        return deepcopy(self._input_schema)
+        return self.spec.input_schema
+
+    @property
+    def readonly(self) -> bool:
+        """Whether calls may execute concurrently with other readonly tools."""
+        return self.spec.readonly
+
+    @property
+    def preserve_result(self) -> bool:
+        """Whether Toolkit retains this tool's payload alongside env state."""
+        return self.spec.preserve_result
+
+    @property
+    def action_source(self) -> Literal["tool_computed", "direct"]:
+        """Return whether actions are tool-computed or direct environment vectors."""
+        return self.spec.action_source
+
+    @property
+    def requires_action_model(self) -> bool:
+        """Whether registering this tool requires an active action model."""
+        return self.spec.requires_action_model
+
+    @property
+    def uncertain_on_error(self) -> bool | None:
+        """Return the explicit side-effect-on-error override, if any."""
+        return self.spec.uncertain_on_error
+
+    @property
+    def capture_observation(self) -> bool | None:
+        """Return the explicit post-action state-capture override, if any."""
+        return self.spec.capture_observation
 
     @property
     def should_capture_observation(self) -> bool:
         """Whether Toolkit captures post-action environment state for this tool."""
-        return (
-            not self.readonly
-            if self.capture_observation is None
-            else self.capture_observation
-        )
+        return self.spec.should_capture_observation
 
     @property
     def may_have_side_effects_on_error(self) -> bool:
         """Whether a failed execution may have mutated external state."""
-        return (
-            not self.readonly
-            if self.uncertain_on_error is None
-            else self.uncertain_on_error
-        )
+        return self.spec.may_have_side_effects_on_error
 
     def validate_arguments(
         self,
@@ -546,7 +545,7 @@ class Tool(Generic[ParamsT]):
 
     def with_description(self, description: str) -> Tool:
         """Return a copy with an updated model-facing description."""
-        return replace(self, description=description)
+        return replace(self, spec=self.spec.with_description(description))
 
     def with_schema(
         self,
@@ -556,14 +555,11 @@ class Tool(Generic[ParamsT]):
         args_schema: Any = _KEEP,
     ) -> Tool:
         """Return a copy with an updated JSON Schema and optional description."""
-        updated = self.spec.with_schema(
-            input_schema, description=description, args_schema=args_schema
-        )
         return replace(
             self,
-            description=updated.description,
-            _input_schema=updated._input_schema,
-            args_schema=updated.args_schema,
+            spec=self.spec.with_schema(
+                input_schema, description=description, args_schema=args_schema
+            ),
         )
 
     def wrap(
@@ -599,25 +595,30 @@ class Tool(Generic[ParamsT]):
             self._unbound_method
         ):
             raise TypeError("Bind an instance tool before wrapping its handler")
-        result: Tool = self
+        spec = self.spec
         if input_schema is not None:
-            result = result.with_schema(
+            spec = spec.with_schema(
                 input_schema, description=description, args_schema=args_schema
             )
         elif description is not None:
-            result = result.with_description(description)
+            spec = spec.with_description(description)
         elif args_schema is not _KEEP:
-            result = replace(result, args_schema=args_schema)
+            spec = replace(spec, args_schema=args_schema)
 
-        updates: dict[str, Any] = {}
+        spec_updates: dict[str, Any] = {}
         if name is not None:
-            updates["name"] = name
+            spec_updates["name"] = name
         if readonly is not None:
-            updates["readonly"] = readonly
+            spec_updates["readonly"] = readonly
         if capture_observation is not None:
-            updates["capture_observation"] = capture_observation
+            spec_updates["capture_observation"] = capture_observation
+        if spec_updates:
+            spec = replace(spec, **spec_updates)
+
+        handler: Callable[..., ToolResult] = self.handler
+        unbound = self._unbound_method
         if transform_args is not None or transform_result is not None:
-            inner = result.handler
+            inner = self.handler
 
             def wrapped(**kwargs: Any) -> ToolResult:
                 call_kwargs = (
@@ -628,9 +629,9 @@ class Tool(Generic[ParamsT]):
                     transform_result(output) if transform_result is not None else output
                 )
 
-            updates["handler"] = wrapped
-            updates["_unbound_method"] = False
-        return replace(result, **updates) if updates else result
+            handler = wrapped
+            unbound = False
+        return replace(self, spec=spec, handler=handler, _unbound_method=unbound)
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Serialize this tool as an OpenAI function-calling schema entry."""
@@ -771,15 +772,17 @@ def _declare_tool(
     )
     input_schema = args_schema.model_json_schema(schema_generator=_ToolJsonSchema)
     return Tool(
-        name=tool_name or function.__name__,
-        description=description,
-        args_schema=args_schema,
+        spec=ToolSpec(
+            name=tool_name or function.__name__,
+            description=description,
+            _input_schema=input_schema,
+            args_schema=args_schema,
+            readonly=readonly,
+            requires_action_model=requires_action_model,
+            uncertain_on_error=uncertain_on_error,
+            capture_observation=capture_observation,
+        ),
         handler=function,
-        _input_schema=input_schema,
-        readonly=readonly,
-        requires_action_model=requires_action_model,
-        uncertain_on_error=uncertain_on_error,
-        capture_observation=capture_observation,
         _unbound_method=unbound_method,
     )
 

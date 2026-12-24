@@ -237,6 +237,7 @@ def test_tool_spec_wire_roundtrip_validation_and_openai_schema() -> None:
 
     # Binding a wire-only spec produces an executable Tool validated by JSON Schema.
     bound = rebuilt.bind(lambda **kwargs: ToolResult(data={"echo": kwargs}))
+    assert bound.spec is rebuilt
     assert bound.validate_arguments({"camera": "wrist", "pixel": [5, 6]}) == {
         "camera": "wrist",
         "pixel": [5, 6],

@@ -44,7 +44,7 @@ from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, create_model, model_validator
 
-from rpent.tools.base import MAX_TOOL_TEXT_BYTES, Tool, ToolResult
+from rpent.tools.base import MAX_TOOL_TEXT_BYTES, Tool, ToolResult, ToolSpec
 from rpent.tools.toolkit import (
     ToolCancelled,
     Toolkit,
@@ -231,17 +231,16 @@ def _registered_tool(
 ) -> Tool:
     """Wrap one remote tool descriptor as a native Toolkit declaration."""
     schema = tool.inputSchema or {"type": "object", "properties": {}}
-    return Tool(
+    return ToolSpec(
         name=published_name,
         description=tool.description or "",
         args_schema=_args_model(published_name, schema),
-        handler=_make_handler(spec, tool.name),
         _input_schema=schema,
         # The server's advisory readOnlyHint is ignored; callers control robot
         # serialization explicitly through sync_with_robot.
         readonly=not sync_with_robot,
         preserve_result=sync_with_robot,
-    )
+    ).bind(_make_handler(spec, tool.name))
 
 
 def _args_model(name: str, schema: dict[str, Any]) -> type[BaseModel]:
