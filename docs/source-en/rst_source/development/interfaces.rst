@@ -104,12 +104,12 @@ Pick the base class that matches how your planner manages history:
   long-horizon runs (for example, ``ReconstructedHistoryStrategy``, which powers
   :ref:`code-as-policy-stateless`).
 - ``BaseCompactionStrategy`` (reserved contract interface with no in-repo
-  implementation): compacts an existing multi-turn ``Request`` via
+  implementation): the strategy defines its request type and compacts a multi-turn request via
   ``compact_request`` when approaching a ``TokenBudget``, suited to multi-turn
   tool-call loops with reasoning traces. ``compact_request`` accepts optional
   server-measured ``current_tokens``; when retrying after a backend
   context-overflow error, pass ``force=True`` to bypass threshold checks and
-  force a compaction pass. ``compact_request`` returns a compacted ``Request``
+  force a compaction pass. ``compact_request`` returns a request of the same type
   when it trims the input, or ``None`` when no compaction is needed.
 
 Before sending a request, call ``validate_request`` to verify tool pairing and

@@ -1,0 +1,8 @@
+schema = 2
+name = "infra-skim"
+probe = "sentence_transformers"
+
+dependencies = [
+  "sentence-transformers>=3",
+  "Pillow>=10",
+]

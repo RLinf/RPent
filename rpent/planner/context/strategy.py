@@ -21,7 +21,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from rpent.planner.context.types import (
     HistoryStore,
@@ -116,20 +116,23 @@ class BaseContextStrategy:
         return system_prompt
 
 
-class BaseCompactionStrategy:
+_RequestT = TypeVar("_RequestT")
+
+
+class BaseCompactionStrategy(Generic[_RequestT]):
     """Base class for request-level context compaction strategies."""
 
     name: str = "base"
 
     def compact_request(
         self,
-        request: Request,
+        request: _RequestT,
         *,
         budget: TokenBudget | None = None,
         current_tokens: int | None = None,
         force: bool = False,
-    ) -> Request | None:
-        """Return a compacted Request preserving pairing invariants, or None if unchanged."""
+    ) -> _RequestT | None:
+        """Return a compacted request preserving pairing invariants, or None if unchanged."""
         raise NotImplementedError
 
 
