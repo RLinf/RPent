@@ -1,0 +1,9 @@
+schema = 2
+name = "tool-mapping"
+probe = "components.tools.mapping"
+python = ">=3.10,<3.13"
+
+dependencies = [
+  "opencv-python-headless>=4.10,<5",
+  "scipy",
+]
