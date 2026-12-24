@@ -176,7 +176,7 @@ Codex 规划器默认复用已有登录。使用自定义服务时，先确认�
 Skim 上下文筛选
 ~~~~~~~~~~~~~~~~~~~~
 
-Skim 支持在 LIBERO 的 Codex 账号模式下筛选多模态历史上下文。通过指定各模态的筛选阈值启用。
+Skim 支持在 LIBERO、RoboCasa、Dual-Franka 和 YAM 的 Codex 账号模式下筛选多模态历史上下文。通过指定各模态的筛选阈值启用。
 
 .. code-block:: bash
 

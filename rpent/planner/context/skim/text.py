@@ -253,16 +253,16 @@ def _tool_text(
         yield label
 
 
-def select_text(
+def text_candidates(
     items: list[dict[str, Any]],
     pairs: dict[int, int],
     snapshots: dict[int, tuple[int, dict[str, Any]]],
     recent_start: int,
     task: str,
-    features: Features,
-    rho: float,
-) -> tuple[set[int], set[tuple[int, int]], dict[str, int]]:
-    """Return omitted message and block positions in the original request."""
+    *,
+    preserve_tool_outputs=False,
+):
+    """Prepare the same candidates for fixed and learned thresholds."""
     public = {i: t for i, item in enumerate(items) if (t := public_text(item))}
     recent = set(list(public)[-2:])
     while recent_start > 0 and (
@@ -320,7 +320,7 @@ def select_text(
                     <= len("[Earlier assistant text omitted by context selection.]"),
                 )
             )
-        if i not in pairs:
+        if preserve_tool_outputs or i not in pairs:
             continue
         call = items[pairs[i]]
         name = call.get("name", "")
@@ -355,6 +355,12 @@ def select_text(
             j -= 1
         recent.add(j)
 
+    return records, recent, task, events
+
+
+def select_text(candidates, features: Features, rho: float, feedback=None):
+    """Return omitted message and block positions in the original request."""
+    records, recent, task, events = candidates
     history: deque[str] = deque(maxlen=8)
     scores = {}
     for j, record in enumerate(records):
@@ -366,8 +372,18 @@ def select_text(
             )
             event = not record.blocks and any(key in record.text for key in events)
             scores[str(j)] = (relevance * (1 + novelty) + int(event)) / 3
+            if feedback is not None:
+                feedback[str(j)].update(
+                    relevance=relevance,
+                    novelty=novelty,
+                    event=int(event),
+                    score=scores[str(j)],
+                )
         history.append(record.text)
     keep = select_by_score_mass(scores, rho)
+    if feedback is not None:
+        for key in scores.keys() - keep:
+            feedback[key]["selected"] = False
     messages, blocks = set(), set()
     for key in scores.keys() - keep:
         record = records[int(key)]

@@ -208,6 +208,12 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def _skim_adapter():
+    from .context import RoboCasaSkimAdapter
+
+    return RoboCasaSkimAdapter()
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboCasa robot identity, prompt bundle, and runner hooks.
 
@@ -215,6 +221,7 @@ def get_robot_spec() -> RobotSpec:
     the RoboCasa toolkit (see :func:`get_toolkit`).
     """
     return RobotSpec(
+        skim_adapter=_skim_adapter,
         name="robocasa",
         prompts=PromptBundle(
             system=system_prompt,

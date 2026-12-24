@@ -1,7 +1,7 @@
 # Copyright 2026 The RPent Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Fixed Skim thresholds, resolved once at the run boundary."""
+"""Skim thresholds and optional policy, resolved once at the run boundary."""
 
 from __future__ import annotations
 
@@ -21,18 +21,36 @@ class SkimConfig:
     encoder: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     enabled: bool = True
     rho_memory: float = 1.0
+    policy_checkpoint: str | None = None
+    sample: bool = False
+    seed: int = 0
 
     @property
     def selects_history(self) -> bool:
         """Whether a request can need scoring or compaction."""
-        return (
-            self.enabled
-            and min(self.rho_image, self.rho_text, self.rho_action, self.rho_memory) < 1
+        return self.enabled and (
+            self.policy_checkpoint is not None
+            or min(self.rho_image, self.rho_text, self.rho_action, self.rho_memory) < 1
         )
 
     def __post_init__(self) -> None:
         if type(self.enabled) is not bool:
             raise ValueError("Skim enabled must be a boolean")
+        if self.policy_checkpoint is not None and (
+            not isinstance(self.policy_checkpoint, str)
+            or not self.policy_checkpoint.strip()
+        ):
+            raise ValueError("policy_checkpoint must be a nonempty local path")
+        if (
+            type(self.sample) is not bool
+            or type(self.seed) is not int
+            or not 0 <= self.seed < 2**63
+        ):
+            raise ValueError(
+                "Expected boolean sample and a nonnegative 63-bit integer seed"
+            )
+        if self.sample and not self.policy_checkpoint:
+            raise ValueError("Sampling requires a policy_checkpoint")
         for value in (self.rho_image, self.rho_text, self.rho_action, self.rho_memory):
             if (
                 type(value) not in (int, float)
@@ -62,4 +80,9 @@ class SkimConfig:
         encoder = data.get("encoder")
         if isinstance(encoder, str) and encoder.startswith((".", "~", "/")):
             data["encoder"] = str((path.parent / Path(encoder).expanduser()).resolve())
+        checkpoint = data.get("policy_checkpoint")
+        if isinstance(checkpoint, str) and checkpoint.strip():
+            data["policy_checkpoint"] = str(
+                (path.parent / Path(checkpoint).expanduser()).resolve()
+            )
         return cls(**data)

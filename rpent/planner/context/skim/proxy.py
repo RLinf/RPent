@@ -167,6 +167,42 @@ class SkimProxy:
         self._save_stats()
         return _encode(serialized, encoding) if rewritten is not original else body
 
+    async def _feedback(self, response, row, started):
+        """Pass through decoded HTTP chunks and keep only bounded usage evidence."""
+        pending = bytearray()
+        limit = 2 * 1024 * 1024
+
+        def observe(line):
+            try:
+                event = json.loads(line.removeprefix(b"data:"))
+            except (ValueError, UnicodeError, RecursionError):
+                return
+            if not isinstance(event, dict):
+                return
+            payload = event.get("response", event)
+            if isinstance(payload, dict) and isinstance(payload.get("usage"), dict):
+                row.update(usage=payload["usage"], response_id=payload.get("id"))
+            if event.get("type") in {"response.failed", "response.incomplete", "error"}:
+                row["terminal_event"] = event["type"]
+
+        async for chunk in response.aiter_bytes():
+            yield chunk
+            for i, part in enumerate(chunk.split(b"\n")):
+                if i:
+                    if len(pending) <= limit:
+                        observe(bytes(pending))
+                    pending.clear()
+                if len(pending) <= limit:
+                    pending.extend(part[: limit + 1 - len(pending)])
+        if pending and len(pending) <= limit:
+            observe(bytes(pending))
+        row["timing"] = {
+            "status": response.status_code,
+            "latency_s": time.perf_counter() - started,
+            "transport_error": bool(row.get("terminal_event")),
+        }
+        await asyncio.to_thread(self._work, self._save_stats)
+
     def _websocket_request(self, frame, history):
         raw = history.expand(frame)
         selected, row = self._select(frame, raw.data)
@@ -266,6 +302,7 @@ class SkimProxy:
                     row["terminal_event"] = event.get("type")
                     response = event.get("response") or {}
                     row["usage"] = response.get("usage", {})
+                    row["response_id"] = response.get("id")
                     async with lock:
                         await asyncio.to_thread(self._work, self._save_stats)
                     row = None
@@ -344,6 +381,7 @@ class SkimProxy:
         ) as client:
 
             async def forward(request: Request):
+                row = None
                 body = await request.body()
                 headers = _headers(httpx.Headers(request.headers))
                 if request.method == "POST" and request.url.path in {
@@ -358,6 +396,12 @@ class SkimProxy:
                             body = await asyncio.to_thread(
                                 self._work, self._rewrite, body, encoding
                             )
+                            if getattr(
+                                getattr(self.strategy, "config", None),
+                                "policy_checkpoint",
+                                None,
+                            ):
+                                row = self.stats[-1]
                     except (ValueError, OSError, EOFError, zlib.error) as exc:
                         return JSONResponse(
                             {
@@ -371,6 +415,7 @@ class SkimProxy:
                 target = self.upstream + request.url.path
                 if request.url.query:
                     target += "?" + request.url.query
+                started = time.perf_counter()
                 try:
                     upstream = await client.send(
                         client.build_request(
@@ -388,10 +433,15 @@ class SkimProxy:
                         },
                         status_code=502,
                     )
+                response_headers = _headers(upstream.headers)
+                stream = upstream.aiter_raw()
+                if row is not None:
+                    response_headers.pop("content-encoding", None)
+                    stream = self._feedback(upstream, row, started)
                 return StreamingResponse(
-                    upstream.aiter_raw(),
+                    stream,
                     status_code=upstream.status_code,
-                    headers=_headers(upstream.headers),
+                    headers=response_headers,
                     background=BackgroundTask(upstream.aclose),
                 )
 

@@ -286,19 +286,34 @@ def test_websocket_handshake_rejections_preserve_status_and_headers(session, sta
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("interrupt", ["disconnect", "cancel"])
-def test_interruption_during_selection_does_not_send_upstream(
-    session, monkeypatch, interrupt
-):
-    entered, release = threading.Event(), threading.Event()
-    received = []
+@pytest.fixture
+def blocked_selection(session, monkeypatch):
+    entered, release, second = threading.Event(), threading.Event(), threading.Event()
+    calls = []
 
     def blocked(request):
-        entered.set()
-        assert release.wait(5)
+        calls.append(request)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(5)
+        else:
+            second.set()
         return request
 
     monkeypatch.setattr(session, "compact_request", blocked)
+
+    try:
+        yield entered, release, second, calls
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("interrupt", ["disconnect", "cancel"])
+def test_interruption_during_selection_does_not_send_upstream(
+    session, blocked_selection, interrupt
+):
+    entered, release, _, _ = blocked_selection
+    received = []
 
     async def exercise():
         closed = asyncio.Event()
@@ -321,10 +336,7 @@ def test_interruption_during_selection_does_not_send_upstream(
                 await asyncio.wait_for(closed.wait(), 3)
                 release.set()
 
-    try:
-        asyncio.run(exercise())
-    finally:
-        release.set()
+    asyncio.run(exercise())
     assert received == []
 
 
@@ -343,21 +355,9 @@ def test_normal_upstream_close_remains_normal(session):
     asyncio.run(exercise())
 
 
-def test_reconnect_waits_for_cancelled_selection_worker(session, monkeypatch):
-    entered, release, second = threading.Event(), threading.Event(), threading.Event()
-    calls = []
+def test_reconnect_waits_for_cancelled_selection_worker(session, blocked_selection):
+    entered, release, second, calls = blocked_selection
     received = []
-
-    def blocked(request):
-        calls.append(request)
-        if len(calls) == 1:
-            entered.set()
-            assert release.wait(5)
-        else:
-            second.set()
-        return request
-
-    monkeypatch.setattr(session, "compact_request", blocked)
 
     async def exercise():
         closed = asyncio.Event()
@@ -384,9 +384,6 @@ def test_reconnect_waits_for_cancelled_selection_worker(session, monkeypatch):
                     == "response.completed"
                 )
 
-    try:
-        asyncio.run(exercise())
-    finally:
-        release.set()
+    asyncio.run(exercise())
     assert len(received) == 1
     assert len(calls) == 2

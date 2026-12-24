@@ -62,6 +62,13 @@ class SkimProcess:
                 str(root / "stats.json"),
                 "--parent-watch",
             ]
+            # The child does not inherit the parent's parsed robot configuration.
+            from rpent.robots import get_robot_spec
+
+            factory = get_robot_spec(self.robot).skim_adapter
+            ranges = getattr(factory(), "action_ranges", None) if factory else None
+            if ranges:
+                cmd.extend(["--action-ranges", json.dumps(ranges)])
             if self.capture_dir is not None:
                 cmd.extend(["--capture-dir", str(self.capture_dir.resolve())])
             daemon = ProcessDaemon(
@@ -118,7 +125,12 @@ async def _serve(args: argparse.Namespace) -> None:
     config = SkimConfig.from_file(args.config)
     if not config.selects_history:
         raise ValueError("Skim proxy requires at least one active history channel")
-    strategy = SkimSelectionStrategy(config, factory())
+    adapter = factory()
+    if args.action_ranges:
+        adapter.action_ranges = {
+            key: tuple(value) for key, value in json.loads(args.action_ranges).items()
+        }
+    strategy = SkimSelectionStrategy(config, adapter)
     capture = ForwardedRequests(Path(args.capture_dir)) if args.capture_dir else None
     proxy = SkimProxy(strategy, stats_path=Path(args.stats), capture=capture)
     stop = asyncio.Event()
@@ -142,6 +154,7 @@ def main() -> None:
     parser.add_argument("--ready", required=True)
     parser.add_argument("--stats", required=True)
     parser.add_argument("--capture-dir")
+    parser.add_argument("--action-ranges")
     parser.add_argument("--parent-watch", action="store_true", required=True)
     asyncio.run(_serve(parser.parse_args()))
 

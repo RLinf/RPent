@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import copy
 import io
+import json
 
 import numpy as np
 import pytest
@@ -144,3 +145,29 @@ def session(monkeypatch):
     # The learned embedding service is the only substituted feature boundary.
     monkeypatch.setattr(Features, "_encode", lambda self, text: np.array([1.0, 0.0]))
     return SkimSelectionStrategy(SkimConfig(0.1, 0.1, 0.1), LiberoSkimAdapter())
+
+
+def robot_strategy(robot, **options):
+    from rpent.robots import get_robot_spec
+
+    config = SkimConfig(0.1, 0.1, 0.1, **options)
+    strategy = SkimSelectionStrategy(config, get_robot_spec(robot).skim_adapter())
+    strategy.features.similarity = lambda a, b: float(bool(a and b))
+    return strategy
+
+
+def append_snapshot(items, call, snapshot, images, url):
+    output = [{"type": "input_text", "text": json.dumps(snapshot)}]
+    output.extend({"type": "input_image", "image_url": url} for _ in range(images))
+    items.append(call)
+    items.append(
+        {"type": call["type"] + "_output", "call_id": call["call_id"], "output": output}
+    )
+
+
+def snapshot_at(request, step):
+    return json.loads(request["input"][2 + 2 * step]["output"][0]["text"])
+
+
+def put_snapshot(request, step, value):
+    request["input"][2 + 2 * step]["output"][0]["text"] = json.dumps(value)

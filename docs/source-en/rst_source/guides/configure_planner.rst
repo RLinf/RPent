@@ -209,7 +209,7 @@ change reasoning effort.
 Skim context selection
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Skim selects multimodal history for LIBERO with Codex account authentication. Supply the following thresholds to enable it.
+Skim selects multimodal history for LIBERO, RoboCasa, Dual-Franka, and YAM with Codex account authentication. Supply the following thresholds to enable it.
 
 .. code-block:: bash
 
