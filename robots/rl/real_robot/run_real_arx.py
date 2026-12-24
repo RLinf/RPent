@@ -28,7 +28,7 @@ import yaml
 from robots.rl.envs.real_arx_config import ArxEvaluation, Inference
 from robots.rl.envs.real_arx_rpc import ArxStation
 from robots.rl.envs.registry import default_max_turns
-from robots.rl.real_robot.run_real_franka import _build_sam3_client, run_toolkit_episode
+from robots.rl.real_robot.runner import build_sam3_client, run_toolkit_episode
 from robots.rl.toolkit import RLToolkit
 from robots.rl.units import default_image_size
 from rpent.utils.logging import get_logger, init_output_dir
@@ -171,9 +171,7 @@ def main(argv: list[str] | None = None) -> None:
         (output / "experiment.json").write_text(
             json.dumps(experiment, indent=2, ensure_ascii=False), encoding="utf-8"
         )
-        sam3 = (
-            _build_sam3_client(inf["sam3_endpoint"]) if inf.get("model_url") else None
-        )
+        sam3 = build_sam3_client(inf["sam3_endpoint"]) if inf.get("model_url") else None
         toolkit = RLToolkit(
             environment=env_name,
             runtime_kwargs={
