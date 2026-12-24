@@ -340,24 +340,29 @@ can create a dedicated environment with
 Code as Policy Mode (Debugging)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Harbor trials always run the default ``tools`` mode. For manual debugging, add
-``--policy-mode code`` to the ``rpent`` command above so the planner submits
-Python cells that call EFE tools. This mode requires ``nono`` on a Linux host
-with Landlock and seccomp enabled (see :doc:`../guides/code_as_policy` for setup
-and usage) and ignores the ``--memory-*`` flags in that command because it does
-not use task memory.
+Harbor trials always use the default ``tools`` mode, so switch to Code as
+Policy only for manual debugging. Add ``--policy-mode code`` to the ``rpent``
+command above so the planner submits Python cells that call EFE tools. This
+mode requires the runtime described in :doc:`../guides/code_as_policy` (see that
+page for setup and usage) and ignores the ``--memory-*`` flags in that command
+because it does not use task memory.
 
 In Code as Policy mode, Python cells call the session's registered EFE tools as
 methods on ``robo`` (for example, ``robo.efe_observe()``, plus
-``robo.move_to_pose(...)`` when IK skills are supported and enabled). Two
-constraints apply:
+``robo.move_to_pose(...)`` when IK skills are supported and enabled). Two rules
+shape how the planner uses them:
 
-- The prompt tells the planner to call ``robo.efe_recover(timeout_s=...)`` with
-  a wait of half of ``--code-timeout-s``, capped at 30 seconds, so one wait
-  stays within a Python cell.
-- Outside the ``full-access`` sandbox, the prompt restricts the planner to the
-  ``robo`` API; keep ``--codex-sandbox read-only`` so shell commands cannot act
-  on the robot directly.
+- The prompt tells the planner to pass ``robo.efe_recover(timeout_s=...)`` at
+  most half of the resolved Python-cell timeout (``--code-timeout-s`` or the
+  strategy default), capped at 30 seconds, so one wait stays within a Python
+  cell. Wait values of at least one second are rounded down to whole seconds.
+- With ``--planner codex`` outside the ``full-access`` sandbox, the prompt
+  restricts the planner to the ``robo`` API; keep ``--codex-sandbox read-only``
+  so shell commands cannot act on the robot directly (see `Isolation and
+  Measurement Mode`_).
+
+If the Python sandbox fails to start, check ``code_policy/worker.stderr.log``
+and follow :ref:`code-as-policy-troubleshooting`.
 
 Isolation and Measurement Mode
 ------------------------------

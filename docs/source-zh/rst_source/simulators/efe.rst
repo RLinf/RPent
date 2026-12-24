@@ -331,12 +331,14 @@ IK 技能（**Skills**）：
 Code as Policy 模式（调试）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Harbor Trial 始终使用默认的 ``tools`` 模式；手动调试时，可在上面的 ``rpent`` 命令中加入 ``--policy-mode code``，让规划器提交 Python 代码单元调用 EFE 工具。该模式要求宿主机为启用了 Landlock 与 seccomp 的 Linux，且已安装 ``nono``\ （配置与用法见 :doc:`../guides/code_as_policy`\ ）。命令中的 ``--memory-*`` 参数不会生效，因为 Code as Policy 模式不使用任务记忆。
+Harbor Trial 始终使用默认的 ``tools`` 模式，因此仅在手动调试时改用 Code as Policy：在上面的 ``rpent`` 命令中加入 ``--policy-mode code``，让规划器提交 Python 代码单元来调用 EFE 工具。该模式需要 :doc:`../guides/code_as_policy` 所述的运行环境（安装与用法见该页），并会忽略该命令中的 ``--memory-*`` 参数，因为 Code as Policy 模式不使用任务记忆。
 
-在 Code as Policy 模式下，Python 代码单元通过 ``robo`` 对象调用当前会话注册的 EFE 工具，例如 ``robo.efe_observe()``；任务支持且启用 IK 技能时，还可调用 ``robo.move_to_pose(...)``。使用时需注意以下两点：
+在 Code as Policy 模式下，Python 代码单元通过 ``robo`` 对象调用当前会话注册的 EFE 工具，例如 ``robo.efe_observe()``；任务支持且启用 IK 技能时，还可调用 ``robo.move_to_pose(...)``。规划器使用这些工具时遵循两条规则：
 
-- 保持 ``--codex-sandbox read-only``\ ，防止 Shell 命令直接操作机器人；非 ``full-access`` 模式下，RPent 也会要求规划器仅通过 ``robo`` API 调用机器人（见 `运行隔离与测量方式`_）。
-- 调用 ``robo.efe_recover(timeout_s=...)`` 时，RPent 指示规划器将等待时长控制在 ``--code-timeout-s`` 的一半以内（上限 30 秒），确保单次等待在单个代码单元内完成。
+- 规划器会被提示将 ``robo.efe_recover(timeout_s=...)`` 的等待时长设为解析后的 Python 代码单元超时（``--code-timeout-s`` 或策略默认值）的一半以内，且不超过 30 秒，确保单次等待落在单个代码单元内；等待时长达到 1 秒时会向下取整到整数秒。
+- 使用 ``--planner codex`` 且不在 ``full-access`` 沙箱时，RPent 会要求规划器仅通过 ``robo`` API 调用机器人；请保持 ``--codex-sandbox read-only``\ ，避免 Shell 命令直接操作机器人（见 `运行隔离与测量方式`_）。
+
+如果 Python 沙箱启动失败，请查看 ``code_policy/worker.stderr.log``\ ，并按 :ref:`code-as-policy-troubleshooting` 排查。
 
 运行隔离与测量方式
 ------------------

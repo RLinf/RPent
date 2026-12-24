@@ -153,6 +153,14 @@ def test_code_prompt_names_only_tools_the_session_registers(tmp_path, efe_client
     assert referenced <= registered
 
 
+def test_efe_recover_accepts_fractional_timeout(tmp_path, efe_client):
+    toolkit = _toolkit(tmp_path, efe_client, skills=False)
+
+    result = toolkit.execute_tool("efe_recover", {"timeout_s": 0.75})
+
+    assert result.is_error is False
+
+
 def test_incompatible_layout_skips_skills_and_records_the_reason(tmp_path, efe_client):
     efe_client.spec["kinematics"] = {}
     toolkit = _toolkit(tmp_path, efe_client)

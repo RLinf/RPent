@@ -135,23 +135,18 @@ def _episode_rules(
             "and read the status. This waits and reports status without sending an "
             "action, so call it again in a new cell if it still times out."
         )
-        goal = (
-            "If the goal is reached, call "
-            f"{_call('efe_end_episode', code_mode=True)}; the verifier grades the "
-            "state it ended in."
-        )
         shell_target = "the `robo` API"
     else:
         layout = (
             "Use the action layout the service reports. Never assume a fixed width."
         )
         recover = f"{_call('efe_recover', code_mode=False)} and read the status."
-        goal = (
-            "If the goal is reached, call "
-            f"{_call('efe_end_episode', code_mode=False)}; the verifier grades the "
-            "state it ended in."
-        )
         shell_target = "the tools above"
+    goal = (
+        "If the goal is reached, call "
+        f"{_call('efe_end_episode', code_mode=code_mode)}; the verifier grades the "
+        "state it ended in."
+    )
     if not end_episode:
         goal = GOAL_REACHED_BY_SERVICE
     rule_items = [
