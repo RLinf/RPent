@@ -77,9 +77,8 @@ options:
   ``back_project`` so they can run concurrently and skip ``get_env_state``.
 - ``@tool(exclude=("state",))`` with ``Tool.with_handler(...)``: hide internal
   resources on module-level tools and bind them at registration.
-- ``Tool.with_description()``, ``Tool.with_schema()``, and ``Tool.wrap()``:
-  customize a bound tool's description, schema, or argument/result transforms
-  without editing its underlying handler.
+- ``Tool.wrap()``: customize a tool's description, schema, scheduling flag,
+  or argument/result transforms without editing its underlying handler.
 
 If your robot uses ``move_to`` or RGB-D perception, check
 :ref:`reuse-shared-primitives` before writing custom implementations.

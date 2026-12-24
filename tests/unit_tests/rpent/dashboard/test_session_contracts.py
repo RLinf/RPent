@@ -231,7 +231,7 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             self.state = EnvState(tmp_path / f"state-{len(stores)}")
             stores.append(self.state)
             self.tools = (
-                CommonTools.finish.with_description(f"Finish session {len(stores)}"),
+                CommonTools.finish.wrap(description=f"Finish session {len(stores)}"),
             )
 
         def list_tools(self):

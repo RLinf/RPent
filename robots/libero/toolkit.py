@@ -119,11 +119,11 @@ class LiberoToolkit(Toolkit):
         if self._require_native_success:
             finish = self._tools["finish"]
             self.add_tool(
-                finish.with_handler(
-                    partial(self._native_finish, finish)
-                ).with_description(
-                    "End the episode with its observed outcome. "
-                    "Success requires native environment success."
+                finish.with_handler(partial(self._native_finish, finish)).wrap(
+                    description=(
+                        "End the episode with its observed outcome. "
+                        "Success requires native environment success."
+                    )
                 ),
                 replace=True,
             )

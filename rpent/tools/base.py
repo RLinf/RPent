@@ -261,11 +261,7 @@ class ToolSpec:
             else self.uncertain_on_error
         )
 
-    def with_description(self, description: str) -> ToolSpec:
-        """Return a copy with an updated model-facing description."""
-        return replace(self, description=description)
-
-    def with_schema(
+    def _with_schema(
         self,
         input_schema: Mapping[str, Any],
         *,
@@ -478,29 +474,9 @@ class Tool(Generic[ParamsT]):
         """Bind resources or an execution guard while retaining the declaration."""
         return replace(self, handler=handler, _unbound_method=False)
 
-    def with_description(self, description: str) -> Tool:
-        """Return a copy with an updated model-facing description."""
-        return replace(self, spec=self.spec.with_description(description))
-
-    def with_schema(
-        self,
-        input_schema: Mapping[str, Any],
-        *,
-        description: str | None = None,
-        args_schema: Any = _KEEP,
-    ) -> Tool:
-        """Return a copy with an updated JSON Schema and optional description."""
-        return replace(
-            self,
-            spec=self.spec.with_schema(
-                input_schema, description=description, args_schema=args_schema
-            ),
-        )
-
     def wrap(
         self,
         *,
-        name: str | None = None,
         description: str | None = None,
         input_schema: Mapping[str, Any] | None = None,
         args_schema: Any = _KEEP,
@@ -508,11 +484,10 @@ class Tool(Generic[ParamsT]):
         transform_result: Callable[[ToolResult], ToolResult] | None = None,
         readonly: bool | None = None,
     ) -> Tool:
-        """Transform a bound tool's contract and/or argument and result codecs.
+        """Customize a tool's description, schema, scheduling, or I/O codecs.
 
         Args:
-            name: Optional replacement published tool name.
-            description: Optional replacement description.
+            description: Optional replacement model-facing description.
             input_schema: Optional replacement JSON Schema.
             args_schema: Optional replacement Pydantic model, ``None`` to rely
                 strictly on ``input_schema``, or omitted to preserve when fields match.
@@ -535,21 +510,16 @@ class Tool(Generic[ParamsT]):
                 if transform_args is not None and args_schema is _KEEP
                 else args_schema
             )
-            spec = spec.with_schema(
+            spec = spec._with_schema(
                 input_schema, description=description, args_schema=resolved_args_schema
             )
         elif description is not None:
-            spec = spec.with_description(description)
+            spec = replace(spec, description=description)
         elif args_schema is not _KEEP:
             spec = replace(spec, args_schema=args_schema)
 
-        spec_updates: dict[str, Any] = {}
-        if name is not None:
-            spec_updates["name"] = name
         if readonly is not None:
-            spec_updates["readonly"] = readonly
-        if spec_updates:
-            spec = replace(spec, **spec_updates)
+            spec = replace(spec, readonly=readonly)
 
         handler: Callable[..., ToolResult] = self.handler
         unbound = self._unbound_method

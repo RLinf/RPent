@@ -65,7 +65,7 @@
 
 - ``@tool(readonly=True)``：标记 ``view_env_state``、``back_project`` 等只读工具，允许并发执行并默认跳过 ``get_env_state``。
 - ``@tool(exclude=("state",))`` 配合 ``Tool.with_handler(...)``：在模块级工具中隐藏内部资源参数，并在注册时绑定。
-- ``Tool.with_description()``、``Tool.with_schema()`` 与 ``Tool.wrap()``：无需修改底层实现即可调整已绑定工具的说明、schema 或入参/返回值转换。
+- ``Tool.wrap()``：无需修改底层实现即可调整工具的说明、schema、只读标记或入参/返回值转换。
 
 如果机器人需要 ``move_to`` 或 RGB-D 感知工具，先查看 :ref:`reuse-shared-primitives`，再决定是否自行实现。
 

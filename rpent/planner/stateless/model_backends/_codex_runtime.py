@@ -227,8 +227,8 @@ class _BridgeToolkit(Toolkit):
             include_common_tools=False,
         )
         self.add_tool(
-            self.python.with_schema(
-                PYTHON_TOOL_SCHEMA, description=PYTHON_TOOL_DESCRIPTION
+            self.python.wrap(
+                input_schema=PYTHON_TOOL_SCHEMA, description=PYTHON_TOOL_DESCRIPTION
             )
         )
 

@@ -545,8 +545,8 @@ class DualFrankaToolkit(FrankaToolkit):
                 )
                 if definition.name != "vla_grasp"
             ),
-            franka_tools.view_camera_meta.with_description(
-                "Read camera intrinsics, serials, and projection metadata for the dual-Franka rig."
+            franka_tools.view_camera_meta.wrap(
+                description="Read camera intrinsics, serials, and projection metadata for the dual-Franka rig."
             ),
         ]
 

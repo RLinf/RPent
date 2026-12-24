@@ -163,9 +163,9 @@ Declare functions or methods with ``@tool``. Type annotations, Pydantic
 ``Field`` constraints, and Google-style docstrings define the schema and
 descriptions. Each ``Tool`` exposes its handler-free ``ToolSpec`` on
 ``Tool.spec`` (validated with ``validate()`` and bound to an implementation
-with ``bind(handler)``). Use ``with_description()``, ``with_schema()``,
-``with_handler()``, or ``wrap()`` to adapt a tool's contract or arguments
-without mutating the original declaration. Handlers return
+with ``bind(handler)``). Use ``with_handler()`` or ``wrap()`` to bind a
+replacement handler or adapt a tool's description, schema, or arguments without
+mutating the original declaration. Handlers return
 ``ToolResult(data=..., images=...)``: ``data`` holds the JSON payload
 (including ``error`` or ``_finish`` when needed) and ``images`` holds PNG
 bytes.

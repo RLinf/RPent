@@ -133,7 +133,7 @@ class EfeToolkit(Toolkit):
         for declaration in list(self._tools.values()):
             description = _EFE_TOOL_DESCRIPTIONS.get(declaration.name)
             if description is not None:
-                self.add_tool(declaration.with_description(description), replace=True)
+                self.add_tool(declaration.wrap(description=description), replace=True)
 
     @property
     def skills_enabled(self) -> bool:

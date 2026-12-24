@@ -314,8 +314,9 @@ class Toolkit:
         self._memory.check_layout()
         for declaration in iter_tools(common):
             if declaration.name in {"read_text_file", "list_dir"}:
-                declaration = declaration.with_description(
-                    declaration.description + self._memory.file_tool_description
+                declaration = declaration.wrap(
+                    description=declaration.description
+                    + self._memory.file_tool_description
                 )
             self.add_tool(declaration)
 
@@ -343,7 +344,7 @@ class Toolkit:
     def list_tools(self) -> tuple[Tool, ...]:
         """Return the native declarations with templated descriptions resolved."""
         return tuple(
-            tool.with_description(substitute(tool.description))
+            tool.wrap(description=substitute(tool.description))
             if "{{" in tool.description
             else tool
             for tool in self._tools.values()

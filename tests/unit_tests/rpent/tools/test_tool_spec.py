@@ -200,8 +200,8 @@ def test_malformed_or_remote_ref_schema_raises_validation_error_without_network(
     assert result.data["errors"][0]["type"] == "schema_error"
 
 
-def test_with_schema_and_wrap_update_validator_and_transform_io() -> None:
-    """with_schema/wrap drop stale args_schema on structural edits and transform I/O."""
+def test_wrap_updates_validator_and_transforms_io() -> None:
+    """Tool.wrap drops stale args_schema on structural edits and transforms I/O."""
 
     @tool(readonly=True)
     def nudge(dx: Annotated[float, Field(ge=-0.1, le=0.1)]) -> ToolResult:
@@ -211,7 +211,8 @@ def test_with_schema_and_wrap_update_validator_and_transform_io() -> None:
     # Description-only schema edit preserves args_schema.
     desc_only = nudge.input_schema
     desc_only["properties"]["dx"]["description"] = "Updated."
-    assert nudge.with_schema(desc_only).args_schema is nudge.args_schema
+    assert nudge.wrap(input_schema=desc_only).args_schema is nudge.args_schema
+    assert nudge.wrap(description="Custom text.").description == "Custom text."
 
     # Same-key rescaled bounds via wrap clears stale args_schema before transform_args.
     cm_same_key = nudge.wrap(
@@ -295,7 +296,7 @@ def test_standard_and_direct_action_tools_skip_redundant_jsonschema_pass(
     extra_schema = plain.input_schema
     extra_schema["additionalProperties"] = False
     extra_schema["oneOf"] = [{"required": ["x"]}]
-    assert plain.with_schema(extra_schema).validated_kwargs({"x": 3}) == {"x": 3}
+    assert plain.wrap(input_schema=extra_schema).validated_kwargs({"x": 3}) == {"x": 3}
     assert len(calls) == 1
 
 

@@ -132,16 +132,12 @@ class CodePolicyTools(Toolkit):
             state=toolkit.optional_state,
             memory=None,
         )
-        if python_tool_schema is not None:
+        if python_tool_schema is not None or python_tool_description is not None:
             self.add_tool(
-                self.python.with_schema(
-                    python_tool_schema, description=python_tool_description
+                self.python.wrap(
+                    input_schema=python_tool_schema,
+                    description=python_tool_description,
                 ),
-                replace=True,
-            )
-        elif python_tool_description is not None:
-            self.add_tool(
-                self.python.with_description(python_tool_description),
                 replace=True,
             )
         self._runner = CellRunner(
