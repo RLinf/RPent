@@ -323,12 +323,14 @@ def planned_move_to(
     check_cancelled: Callable[[], None],
     pos_tol: float = 0.02,
     rot_tol: float = 0.1,
+    final_position_key: Literal["final_eef_xyz", "final_tcp_xyz"] = "final_eef_xyz",
 ) -> ToolResult:
     """Plan, execute and measure a world-frame move.
 
     execute_path returns the native receipt and episode-ended flag. Its data
     must include completed. Once returned, the receipt survives cancellation
     and reports invalid or unavailable final pose feedback in feedback_error.
+    final_position_key identifies the point measured by read_pose.
 
     A completed move counts as reached if the final position error is at most
     pos_tol (default 0.02 m) and the orientation error is at most rot_tol
@@ -371,8 +373,8 @@ def planned_move_to(
     except Exception as exc:
         data["feedback_error"] = str(exc)
     else:
+        data[final_position_key] = final_xyz.tolist()
         data.update(
-            final_eef_xyz=final_xyz.tolist(),
             final_dist_m=distance,
             orientation_error_rad=angle,
         )

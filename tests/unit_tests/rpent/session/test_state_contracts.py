@@ -66,6 +66,29 @@ def test_step_record_serializes_optional_fields_and_sorts_artifacts() -> None:
     }
 
 
+def test_recorded_images_keep_camera_order_and_step_after_pruning(
+    tmp_path: Path,
+) -> None:
+    state = EnvState(tmp_path)
+    with state.record_step(state={}) as step:
+        for i, name in enumerate(("head", "left", "right")):
+            state.save(f"{name}.png", np.full((2, 2, 3), i, np.uint8), step=step)
+    first = state.get(0)
+    with state.record_step(state={}) as step:
+        state.save("head.png", np.full((2, 2, 3), 42, np.uint8), step=step)
+    state.prune_artifacts(("left.png",), step=1, keep_last=1)
+    cameras = [
+        ("right", "right.png"),
+        ("left", "left.png"),
+        ("absent", "absent.png"),
+        ("head", "head.png"),
+    ]
+    assert list(state.iter_recorded_images(first, cameras)) == [
+        ("right", "right.png", state.load_bytes("right.png", step=0)),
+        ("head", "head.png", state.load_bytes("head.png", step=0)),
+    ]
+
+
 def test_env_state_records_copies_and_latest_step_behavior(tmp_path: Path) -> None:
     env_state = EnvState(tmp_path)
     state = {"objects": [{"name": "cup"}]}

@@ -162,6 +162,21 @@ class Tool(Generic[ParamsT]):
         """Return JSON Schema for the same parameters that Toolkit validates."""
         return deepcopy(self._input_schema)
 
+    def validated_kwargs(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Validate the public call and keep nested models and accepted remote fields."""
+        params = self.args_schema.model_validate(raw, strict=True)
+        kwargs = {key: getattr(params, key) for key in type(params).model_fields}
+        # Remote schemas may accept extra fields that are absent from the local model.
+        kwargs.update(params.model_extra or {})
+        return kwargs
+
+    @property
+    def may_have_side_effects_on_error(self) -> bool:
+        """Return the uncertainty policy once a handler has started."""
+        if self.uncertain_on_error is not None:
+            return self.uncertain_on_error
+        return not self.readonly
+
     def with_handler(self, handler: Callable[..., ToolResult]) -> Tool:
         """Bind resources or an execution guard while retaining the declaration."""
         return replace(self, handler=handler, _unbound_method=False)

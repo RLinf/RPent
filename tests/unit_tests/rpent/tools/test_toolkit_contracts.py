@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import pytest
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from rpent.dashboard.events import StepRecordEvent
 from rpent.memory import MemoryManager
@@ -87,6 +87,24 @@ class _ContractToolkit(Toolkit):
 
     def solved(self) -> bool:
         return False
+
+
+def test_dispatch_preserves_validated_nested_actions_and_defaults(tmp_path):
+    class Action(BaseModel):
+        steps: int = 1
+
+    @tool(readonly=True)
+    def measure(actions: list[Action]) -> ToolResult:
+        """Return the duration of the proposed actions."""
+        return ToolResult(data={"steps": [action.steps for action in actions]})
+
+    toolkit = _ContractToolkit(tmp_path)
+    toolkit.add_tool(measure)
+    result = toolkit.execute_tool("measure", {"actions": [{}, {"steps": 3}]})
+    assert result.data == {"steps": [1, 3]}
+    invalid = toolkit.execute_tool("measure", {"actions": [{"steps": "3"}]})
+    assert invalid.data["error"] == "bad arguments for measure"
+    assert not invalid.execution_uncertain
 
 
 @pytest.mark.parametrize("readonly", [False, True])

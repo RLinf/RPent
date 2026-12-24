@@ -24,6 +24,7 @@ from rpent.tools import ToolResult
 from rpent.tools.move_to import ServoConvergence, planned_move_to, servo_move_to
 from rpent.tools.move_to.orientation import (
     quat_angle_rad,
+    quat_multiply_wxyz,
     quat_to_rotmat,
     rotmat_to_rotvec,
     rotmat_to_wxyz,
@@ -41,6 +42,9 @@ def test_orientation_math_matches_scipy_and_flags_singularity() -> None:
         r2 = Rotation.random(random_state=rng)
         q1, q2 = to_wxyz(r1.as_quat(), "xyzw"), to_wxyz(r2.as_quat(), "xyzw")
         np.testing.assert_allclose(quat_to_rotmat(q1), r1.as_matrix(), atol=1e-12)
+        np.testing.assert_allclose(
+            quat_multiply_wxyz(q1, q2), to_wxyz((r1 * r2).as_quat(), "xyzw"), atol=1e-12
+        )
         assert quat_angle_rad(q1, q2) == pytest.approx(
             (r1.inv() * r2).magnitude(), abs=1e-12
         )
@@ -413,6 +417,25 @@ def test_position_only_servo_rejects_angular_settling_before_reading_state() -> 
             pos_tol=0.01,
             convergence=ServoConvergence(settle_rot_speed=0.01),
         )
+
+
+def test_planned_move_reports_the_measured_tcp_without_replacing_the_receipt():
+    receipt = ToolResult(data={"completed": True, "executed_steps": 1})
+    result = planned_move_to(
+        [0.1, 0.2, 0.3],
+        [1, 0, 0, 0],
+        substeps=1,
+        read_pose=lambda: np.array([0.1, 0.2, 0.31, 1, 0, 0, 0]),
+        plan_path=lambda _: {"status": "Success", "position": np.zeros((1, 6))},
+        execute_path=lambda _: (receipt, False),
+        check_cancelled=lambda: None,
+        final_position_key="final_tcp_xyz",
+    )
+    assert result is receipt
+    assert result.data["final_tcp_xyz"] == [0.1, 0.2, 0.31]
+    assert "final_eef_xyz" not in result.data
+    assert result.data["final_dist_m"] == pytest.approx(0.01)
+    assert result.data["reached"] is True
 
 
 @pytest.mark.parametrize("use_current", [True, False])

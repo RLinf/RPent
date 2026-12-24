@@ -30,6 +30,7 @@ from rpent.tools import ToolResult, tool
 from rpent.tools.world_coordinates import artifact_name, load_world_xyz
 from rpent.tools.world_coordinates import query_world_map as query_world_map
 from rpent.tools.world_coordinates import sample_world_xyz as sample_world_xyz
+from rpent.utils.projection import world_from_depth
 
 # (camera key in the obs dict, artifact base name). Mirrors the ``frame_channels``
 # declared in ``robot_spec.ROBODOJO_DASHBOARD_SPEC``.
@@ -62,13 +63,9 @@ def view_env_state(step: int = -1, *, state: Any) -> ToolResult:
         "result": record.result,
         "elapsed_s": record.elapsed_s,
     }
-    images: list[bytes] = []
-    for _, artifact in CAMERA_ARTIFACTS:
-        if artifact in record.artifacts:
-            try:
-                images.append(state.load_bytes(artifact, step=record.step_idx))
-            except FileNotFoundError:
-                pass
+    images = [
+        image for _, _, image in state.iter_recorded_images(record, CAMERA_ARTIFACTS)
+    ]
     return ToolResult(data=result, images=images)
 
 
@@ -288,18 +285,9 @@ def _world_from_depth(depth, intrinsic, cam2world) -> np.ndarray:
         raise ValueError(
             "camera calibration must be finite with positive focal lengths"
         )
-    valid = np.isfinite(depth) & (depth > 0)
-    depth = np.where(valid, depth, np.nan)
-    rows, cols = np.indices(depth.shape)
-    points = np.stack(
-        (
-            (cols - intrinsic[0, 2]) * depth / intrinsic[0, 0],
-            -(rows - intrinsic[1, 2]) * depth / intrinsic[1, 1],
-            -depth,
-        ),
-        axis=-1,
-    )
-    return (points @ cam2world[:3, :3].T + cam2world[:3, 3]).astype(np.float32)
+    return world_from_depth(
+        depth, {"intrinsic_matrix": intrinsic, "camera_to_world": cam2world}
+    ).astype(np.float32)
 
 
 def _refresh_obs(primitives) -> dict:

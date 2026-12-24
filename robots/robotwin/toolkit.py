@@ -32,6 +32,7 @@ from rpent.tools import ToolResult, iter_tools, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
+from rpent.utils.projection import world_from_depth
 
 if TYPE_CHECKING:
     from robots.robotwin.env_client import RoboTwinEnvClient
@@ -75,19 +76,11 @@ def _world_from_depth(
             f"depth={depth.shape}, metadata="
             f"({camera_meta.get('height')}, {camera_meta.get('width')})"
         )
-    fx, fy = intrinsic[0, 0], intrinsic[1, 1]
-    cx, cy = intrinsic[0, 2], intrinsic[1, 2]
-    rows, cols = np.mgrid[0:height, 0:width]
-    camera_points = np.stack(
-        [
-            (cols - cx) * depth / fx,
-            -(rows - cy) * depth / fy,
-            -depth,
-        ],
-        axis=-1,
-    )
-    world = camera_points @ cam2world[:3, :3].T + cam2world[:3, 3]
-    return world.astype(np.float32)
+    return world_from_depth(
+        depth,
+        {"intrinsic_K": intrinsic, "camera_to_world": cam2world},
+        mask_invalid=False,
+    ).astype(np.float32)
 
 
 class RoboTwinToolkit(Toolkit):

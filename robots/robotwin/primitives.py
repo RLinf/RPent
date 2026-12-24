@@ -32,20 +32,7 @@ from robots.robotwin.env_client import RoboTwinEnvClient
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
 from rpent.tools.move_to import planned_move_to
-
-
-def _qmult(left: np.ndarray, right: np.ndarray) -> np.ndarray:
-    w1, x1, y1, z1 = left
-    w2, x2, y2, z2 = right
-    return np.asarray(
-        [
-            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
-            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
-            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
-        ],
-        dtype=np.float64,
-    )
+from rpent.tools.move_to.orientation import quat_multiply_wxyz
 
 
 class RoboTwinPrimitives:
@@ -431,7 +418,7 @@ class RoboTwinPrimitives:
         result = self.move_to(
             arm=arm,
             xyz=pose[:3].tolist(),
-            quat=_qmult(world_z, pose[3:]).tolist(),
+            quat=quat_multiply_wxyz(world_z, pose[3:]).tolist(),
             gripper=gripper,
             substeps=substeps,
         )

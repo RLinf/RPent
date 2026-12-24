@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 import numpy as np
@@ -44,11 +45,81 @@ def artifact_name(view: str, field: str) -> str:
     return f"{view}_{field}{suffix}"
 
 
+@dataclass(frozen=True)
+class WorldMapQueries:
+    """Read saved world maps with a platform's error messages and sampling policy."""
+
+    missing_state_message: str = "The requested state artifact does not exist."
+    invalid_shape_message: str = "A world map must have shape [H,W,3]."
+    per_axis_median: bool = False
+
+    @tool(readonly=True, exclude=("env_state",))
+    def sample_world_xyz(
+        self,
+        env_state: EnvState,
+        *,
+        view: str,
+        pixels: Annotated[
+            list[Annotated[list[int], Field(min_length=2, max_length=2)]],
+            Field(min_length=1, max_length=256),
+        ],
+        step: int | None = None,
+        neighborhood: Annotated[
+            int, Field(ge=0, le=32, json_schema_extra={"default": 1})
+        ] = 1,
+    ) -> ToolResult:
+        """Read persisted same-frame world xyz around [row,col] pixels. The view is also the pixel coordinate space: use the exact view whose RGB supplied the pixels. The current state's view_specs gives each view's [height,width]. This is read-only and does not render or move the robot.
+
+        Args:
+            view: Artifact view and pixel coordinate space. It must match the RGB image used to choose pixels.
+        """
+        state, world, error = load_world_xyz(
+            env_state, view=view, step=step, queries=self
+        )
+        if error is not None:
+            return error
+        assert state is not None and world is not None
+        return _sample_pixels(
+            world, state, view, pixels, neighborhood, per_axis=self.per_axis_median
+        )
+
+    @tool(readonly=True, exclude=("env_state",))
+    def query_world_map(
+        self,
+        env_state: EnvState,
+        *,
+        view: str,
+        bbox: Annotated[list[int], Field(min_length=4, max_length=4)],
+        step: int | None = None,
+        max_points: Annotated[
+            int, Field(ge=1, le=4096, json_schema_extra={"default": 256})
+        ] = 256,
+    ) -> ToolResult:
+        """Read deterministic world-xyz samples from a half-open [row_start,col_start,row_end,col_end] region. The view is also the bbox coordinate space and must match the source RGB artifact; view_specs gives [height,width]. This is read-only.
+
+        Args:
+            view: Artifact view and bbox coordinate space. It must match the RGB image used to choose the bbox.
+        """
+        state, world, error = load_world_xyz(
+            env_state, view=view, step=step, queries=self
+        )
+        if error is not None:
+            return error
+        assert state is not None and world is not None
+        return _query_box(world, state, view, bbox, max_points)
+
+
+_default_queries = WorldMapQueries()
+sample_world_xyz = _default_queries.sample_world_xyz
+query_world_map = _default_queries.query_world_map
+
+
 def load_world_xyz(
     env_state: EnvState,
     *,
     view: str,
     step: int | None,
+    queries: WorldMapQueries = _default_queries,
 ) -> tuple[dict[str, Any] | None, np.ndarray | None, ToolResult | None]:
     """Load a saved world map without rendering or accessing the environment.
 
@@ -56,6 +127,7 @@ def load_world_xyz(
         env_state: Recorded observations and their artifacts.
         view: View whose world map should be loaded.
         step: Recorded step index, or None for the latest observation.
+        queries: Error messages for this set of recorded views.
 
     Returns:
         State and world map on success, or a structured tool error.
@@ -69,7 +141,7 @@ def load_world_xyz(
             None,
             tool_error(
                 "state_not_found",
-                "The requested state artifact does not exist.",
+                queries.missing_state_message,
                 step=requested_step,
             ),
         )
@@ -117,36 +189,22 @@ def load_world_xyz(
             None,
             tool_error(
                 "world_xyz_shape",
-                "A world map must have shape [H,W,3].",
+                queries.invalid_shape_message,
                 actual_shape=list(world.shape),
             ),
         )
     return state, np.asarray(world), None
 
 
-@tool(readonly=True, exclude=("env_state",))
-def sample_world_xyz(
-    env_state: EnvState,
-    *,
+def _sample_pixels(
+    world: np.ndarray,
+    state: dict[str, Any],
     view: str,
-    pixels: Annotated[
-        list[Annotated[list[int], Field(min_length=2, max_length=2)]],
-        Field(min_length=1, max_length=256),
-    ],
-    step: int | None = None,
-    neighborhood: Annotated[
-        int, Field(ge=0, le=32, json_schema_extra={"default": 1})
-    ] = 1,
+    pixels: list[list[int]],
+    neighborhood: int,
+    *,
+    per_axis: bool,
 ) -> ToolResult:
-    """Read persisted same-frame world xyz around [row,col] pixels. The view is also the pixel coordinate space: use the exact view whose RGB supplied the pixels. The current state's view_specs gives each view's [height,width]. This is read-only and does not render or move the robot.
-
-    Args:
-        view: Artifact view and pixel coordinate space. It must match the RGB image used to choose pixels.
-    """
-    state, world, error = load_world_xyz(env_state, view=view, step=step)
-    if error is not None:
-        return error
-    assert state is not None and world is not None
     radius = int(neighborhood)
     if radius < 0 or radius > 32:
         return tool_error(
@@ -190,22 +248,28 @@ def sample_world_xyz(
         col_start = max(0, col - radius)
         col_end = min(width, col + radius + 1)
         region = world[row_start:row_end, col_start:col_end].reshape(-1, 3)
-        region = region[np.isfinite(region).all(axis=1)]
-        finite_counts = np.full(3, len(region))
-        if not len(region):
+        finite = np.isfinite(region)
+        complete = finite.all(axis=1)
+        valid_points = int(complete.sum())
+        finite_counts = finite.sum(axis=0) if per_axis else np.full(3, valid_points)
+        if np.any(finite_counts == 0):
             return tool_error(
                 "no_valid_world_points",
                 "The requested pixel neighborhood has no finite xyz coordinate.",
                 pixel=[row, col],
                 neighborhood=radius,
             )
-        xyz = np.median(region, axis=0)
+        xyz = (
+            np.nanmedian(region, axis=0)
+            if per_axis
+            else np.median(region[complete], axis=0)
+        )
         samples.append(
             {
                 "pixel": [row, col],
                 "valid": True,
                 "xyz": xyz.tolist(),
-                "valid_points": int(np.isfinite(region).all(axis=1).sum()),
+                "valid_points": valid_points,
                 "valid_coordinates": finite_counts.tolist(),
             }
         )
@@ -226,26 +290,13 @@ def sample_world_xyz(
     )
 
 
-@tool(readonly=True, exclude=("env_state",))
-def query_world_map(
-    env_state: EnvState,
-    *,
+def _query_box(
+    world: np.ndarray,
+    state: dict[str, Any],
     view: str,
-    bbox: Annotated[list[int], Field(min_length=4, max_length=4)],
-    step: int | None = None,
-    max_points: Annotated[
-        int, Field(ge=1, le=4096, json_schema_extra={"default": 256})
-    ] = 256,
+    bbox: list[int],
+    max_points: int,
 ) -> ToolResult:
-    """Read deterministic world-xyz samples from a half-open [row_start,col_start,row_end,col_end] region. The view is also the bbox coordinate space and must match the source RGB artifact; view_specs gives [height,width]. This is read-only.
-
-    Args:
-        view: Artifact view and bbox coordinate space. It must match the RGB image used to choose the bbox.
-    """
-    state, world, error = load_world_xyz(env_state, view=view, step=step)
-    if error is not None:
-        return error
-    assert state is not None and world is not None
     if (
         not isinstance(bbox, (list, tuple))
         or len(bbox) != 4

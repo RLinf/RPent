@@ -24,10 +24,20 @@ from pydantic import Field
 
 from rpent.dashboard.events import DashboardEventSink
 from rpent.memory import MemoryManager
-from rpent.session import EnvState
+from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.toolkit import Toolkit
+
+
+def _state_fields(record: StepRecord) -> dict[str, Any]:
+    return {
+        "step": record.step_idx,
+        "task_language": record.extras["task_language"],
+        "terminated": record.terminated,
+        "truncated": record.truncated,
+        "state": record.state,
+    }
 
 
 class RoboLabToolkit(Toolkit):
@@ -107,14 +117,7 @@ class RoboLabToolkit(Toolkit):
         except (KeyError, LookupError, ValueError) as exc:
             return ToolResult(data={"error": str(exc)})
         return ToolResult(
-            data={
-                "step": record.step_idx,
-                "task_language": record.extras["task_language"],
-                "terminated": record.terminated,
-                "truncated": record.truncated,
-                "state": record.state,
-                "artifacts": sorted(record.artifacts),
-            },
+            data={**_state_fields(record), "artifacts": sorted(record.artifacts)},
             images=[
                 self.state.load_bytes(name, step=record.step_idx)
                 for name in ("main.png", "wrist.png")
