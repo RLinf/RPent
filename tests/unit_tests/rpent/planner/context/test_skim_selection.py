@@ -253,8 +253,6 @@ def test_libero_adapter_registration():
 
     adapter = get_robot_spec().skim_adapter()
     assert isinstance(adapter, LiberoSkimAdapter)
-    with pytest.raises(ValueError, match="rho_memory"):
-        SkimSelectionStrategy(SkimConfig(0.1, 0.1, 0.1, rho_memory=0.5), adapter)
 
 
 @pytest.mark.parametrize("data", ["!invalid!", "AAAA"])

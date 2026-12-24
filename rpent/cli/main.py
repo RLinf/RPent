@@ -191,6 +191,27 @@ def _build_argparser() -> argparse.ArgumentParser:
         "reasoning_effort=high, codex_sandbox=read-only).",
     )
     ap.add_argument(
+        "--compaction-strategy",
+        choices=("skim",),
+        help="Request compaction for default Codex sessions. Inferred from --skim-config or --rho-*.",
+    )
+    ap.add_argument(
+        "--skim-config",
+        default=None,
+        help="JSON fixed-threshold Skim settings for Codex account mode and supported robots (tools policy only).",
+    )
+    for channel in ("image", "action", "text"):
+        ap.add_argument(
+            f"--rho-{channel}",
+            type=float,
+            help=f"Skim {channel} score fraction in (0, 1]. Supply image, action and text together without --skim-config.",
+        )
+    ap.add_argument(
+        "--rho-memory",
+        type=float,
+        help="Optional Skim memory score fraction in (0, 1] with direct thresholds (default: 1).",
+    )
+    ap.add_argument(
         "--policy-mode",
         choices=POLICY_MODES,
         default="tools",
@@ -566,7 +587,7 @@ def main() -> int:
     args.robot_name = early.robot_name
     try:
         resolved_policy = resolve_policy_options(args, robot_spec)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if "--interactive" in sys.argv or "-i" in sys.argv:
         logger.warning("--interactive is deprecated; use --tui instead")
@@ -734,6 +755,7 @@ def main() -> int:
         interactive=args.tui,
         context_strategy=resolved_policy.context_strategy,
         strategy=resolved_policy.strategy,
+        skim=resolved_policy.skim,
     )
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
     prompt_bundle = robot_spec.prompts

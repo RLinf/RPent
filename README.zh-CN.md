@@ -78,6 +78,8 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 ## 核心特性
 
+- **Skim：多模态上下文筛选。** 面向长程机器人操作任务，动态筛选历史视觉观测、动作、文本和经验，保留关键决策信息，减少冗余上下文。[使用指南](docs/source-zh/rst_source/guides/skim.rst)
+
 - **统一的智能体-机器人底座（[架构设计](https://rpent.readthedocs.io/zh-cn/latest/rst_source/development/architecture.html) · [Harness VLA](https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/harnessvla.html)）**：通过标准化服务契约连接各类 System 2 规划器（`api`、`claude_code`、`codex`、`gemini_cli`、`opencode` 及自研大脑）与 System 1 VLA/WAM 动作模型、[具身 RGB-D 感知工具](https://rpent.readthedocs.io/zh-cn/latest/rst_source/toolkits/rgbd.html)、沙箱化 Python [Code as Policy](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/code_as_policy.html)（`--policy-mode code`，支持 `api`/`codex` 的 `reconstructed_history` 上下文重建）及外部 [MCP 服务](https://rpent.readthedocs.io/zh-cn/latest/rst_source/toolkits/mcp.html)。
 - **递归记忆蒸馏与数据飞轮（[记忆与探索](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/memory.html) · [数据飞轮](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/flywheel.html)）**：在线探索将有效原语组合与失败恢复经验沉淀为可复用的任务记忆与全局记忆；`rpent-flywheel` 将高质轨迹清洗回流，与 [RLinf](https://github.com/RLinf/RLinf) 协同微调底层 VLA（RoboTwin **+24 个百分点**）和上层 VLM 大脑。
 - **实时具身大脑与真机零样本闭环（[Lento 1.0](https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/lento.html) · [RUAInfer](https://github.com/RLinf/RUAInfer)）**：将极简完备接口（Min ARI）与 RUAInfer 云边预稳态异步重叠相结合，使仅用仿真轨迹微调的 **Lento 1.0** 零样本迁移至 **Franka**、**Dual-Franka**、**YAM** 与 **ARX X5** 真机；在单臂 Franka 上稳态端到端单步延迟降至 **0.89 s**（不含网络传输，较 GPT-6 Astra 提速 **12.5×**），并支持运动途中的实时动态抗干扰恢复。

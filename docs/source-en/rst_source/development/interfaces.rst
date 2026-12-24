@@ -114,8 +114,8 @@ Pick the base class that matches how your planner manages history:
   ``SkimSelectionStrategy`` selects images, actions and text from a complete
   Codex Responses request. It uses fixed score thresholds independently of
   token counts and ``force``. LIBERO provides the optional ``RobotSpec.skim_adapter``
-  factory. The strategy is available for direct calls only,
-  requires ``rho_memory=1`` and is not wired into the planner.
+  factory. The Codex planner runs the strategy through a local proxy when
+  :doc:`Skim <../guides/skim>` is enabled.
 
 Before sending a request, call ``validate_request`` to verify tool pairing and
 ``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,

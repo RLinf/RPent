@@ -16,6 +16,7 @@ from rpent.planner.context.strategy import BaseCompactionStrategy, TokenBudget
 
 from .config import SkimConfig
 from .features import Features
+from .memory import memory_prefix, select_memory
 from .selection import select_by_score_mass
 from .text import (
     FILE_TOOLS,
@@ -92,8 +93,6 @@ class SkimSelectionStrategy(BaseCompactionStrategy[dict[str, Any]]):
     name = "skim"
 
     def __init__(self, config: SkimConfig, adapter: SkimAdapter) -> None:
-        if config.enabled and config.rho_memory != 1:
-            raise ValueError("Skim selection requires rho_memory=1")
         self.config = config
         self.adapter = adapter
         self.features = Features(config.encoder)
@@ -126,7 +125,6 @@ class SkimSelectionStrategy(BaseCompactionStrategy[dict[str, Any]]):
             and calls[key] < i
             and "output" in items[i]
             and isinstance(items[calls[key]].get("name"), str)
-            and strip_mcp_prefix(items[calls[key]]["name"]) not in FILE_TOOLS
             and items[calls[key]]["type"] == _OUTPUTS[items[i]["type"]]
         }
 
@@ -140,6 +138,8 @@ class SkimSelectionStrategy(BaseCompactionStrategy[dict[str, Any]]):
             ):
                 continue
             call = items[pairs[index]]
+            if strip_mcp_prefix(call["name"]) in FILE_TOOLS:
+                continue
             if call.get("name") == "exec" and "mcp__rpent__" in str(
                 call.get("input", "")
             ):
@@ -218,7 +218,22 @@ class SkimSelectionStrategy(BaseCompactionStrategy[dict[str, Any]]):
         pairs = self._pairs(items)
         items = list(items)
         snapshots = self._snapshots(items, pairs)
-        if not snapshots and (not pairs or self.config.rho_text == 1):
+        prefix_end = 0
+        for item in items:
+            if (
+                item.get("role") not in {"developer", "system", "user"}
+                and item.get("type") != "additional_tools"
+            ):
+                break
+            prefix_end += 1
+        references, receipts = [], {}
+        if self.config.rho_memory == 1 and prefix_end:
+            references, receipts = memory_prefix(items, pairs)
+        if (
+            not references
+            and not snapshots
+            and (not pairs or self.config.rho_text == 1)
+        ):
             return None
         steps = sorted({r.observation.step for r in snapshots})
         recent = set(steps[-2:])
@@ -259,6 +274,15 @@ class SkimSelectionStrategy(BaseCompactionStrategy[dict[str, Any]]):
         edits = self._actions(
             items, pairs, snapshots, current, omitted, self.last_stats
         )
+        if self.config.rho_memory < 1 and task and not snapshots[-1].observation.fault:
+            memory_edits, self.last_stats["memory"] = select_memory(
+                items, pairs, task, self.features, self.config.rho_memory
+            )
+            edits.update(memory_edits)
+        if references:
+            edits.update(receipts)
+            omitted.difference_update(receipts)
+            self.last_stats["memory"] = {"prefix_reads": len(references)}
         result = list(items)
         snapshot_items = {r.item for r in snapshots}
         removed = 0
@@ -303,6 +327,10 @@ class SkimSelectionStrategy(BaseCompactionStrategy[dict[str, Any]]):
         self.last_stats["removed_action_pairs"] = removed
         if messages:
             result = [item for i, item in enumerate(result) if i not in messages]
+        if references:
+            result.insert(
+                prefix_end, {"type": "message", "role": "user", "content": references}
+            )
         return {**request, "input": result} if result != request["input"] else None
 
     def _hash(self, url: str) -> int:

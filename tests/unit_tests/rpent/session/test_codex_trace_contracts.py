@@ -16,6 +16,7 @@
 
 import base64
 import json
+import struct
 
 import pytest
 
@@ -39,12 +40,14 @@ def native_trace(tmp_path):
     return make_trace(tmp_path / "native" / "bundle")
 
 
-@pytest.mark.parametrize("schema_version", [1, 3])
+@pytest.mark.parametrize(
+    ("schema_version", "sharded"), [(1, False), (3, False), (3, True)]
+)
 def test_import_links_executed_mcp_calls_in_model_order(
-    state, tmp_path, schema_version
+    state, tmp_path, schema_version, sharded
 ):
     native_trace = make_trace(
-        tmp_path / "native" / "bundle", schema_version=schema_version
+        tmp_path / "native" / "bundle", schema_version=schema_version, sharded=sharded
     )
     root, _, event = native_trace
     tools = {}
@@ -88,7 +91,11 @@ def test_import_links_executed_mcp_calls_in_model_order(
             mcp_call_id=f"bridge-{name}",
         )
 
-    stats = import_codex_trace(state, root)
+    stats = (
+        _import_projected_trace(state, root)
+        if sharded
+        else import_codex_trace(state, root)
+    )
     (plan,) = state.planner_records()
     assert stats["errors"] == [] and stats["linked_tool_calls"] == 2
     left, right = plan.tool_calls
@@ -478,3 +485,137 @@ def test_import_retains_records_when_payload_or_trace_tail_is_missing(
     assert planner.request.data is None and planner.request.completeness == "partial"
     assert planner.request.missing[""].reason == "capture_failed"
     assert planner.missing["response"].reason == "not_recorded"
+
+
+def _import_projected_trace(state, root):
+    # Exercise the projected trace reader without changing the model input.
+    return import_codex_trace(state, root, request_resolver=lambda request: request)
+
+
+def test_sharded_payloads_assemble_media_and_expand_incremental_history(
+    state, tmp_path, monkeypatch
+):
+    import zstandard
+
+    trace = make_trace(tmp_path / "native", schema_version=3, sharded=True)
+    image = {"type": "input_image", "image_url": "data:image/png;base64,Y2FtZXJh"}
+    media = trace.payload("content_value", image["image_url"], shard=2)
+    item = trace.payload(
+        "model_item",
+        ['{"type":"input_image","image_url":', "}"],
+        parts=[media],
+    )
+    request = trace.payload(
+        "inference_request",
+        ['{"input":[{"role":"user","content":[', ']}],"instructions":"移动。"}'],
+        parts=[item],
+    )
+    reply = {"type": "message", "role": "assistant", "content": "done"}
+    trace.event("inference_started", inference_call_id="first", request_payload=request)
+    trace.event(
+        "inference_completed",
+        inference_call_id="first",
+        response_id="response-first",
+        response_payload=trace.payload("inference_response", {"output_items": [reply]}),
+    )
+    record_inference(
+        trace,
+        "second",
+        {"previous_response_id": "response-first", "input": []},
+        [],
+    )
+    decompressions = []
+    original = zstandard.ZstdDecompressor
+
+    def counted():
+        decompressions.append(True)
+        return original()
+
+    monkeypatch.setattr(zstandard, "ZstdDecompressor", counted)
+    stats = _import_projected_trace(state, trace.root)
+    assert stats["errors"] == []
+    first, second = state.planner_records()
+    expected = {"role": "user", "content": [image]}
+    assert first.request.data == {"input": [expected], "instructions": "移动。"}
+    assert first.request.base64_paths == {
+        "/input/0/content/0/image_url": "data:image/png;base64,"
+    }
+    assert second.request.data == {"input": [expected, reply]}
+    assert first.request.completeness == second.request.completeness == "complete"
+    assert len(decompressions) == 2
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "missing_part",
+        "fragments",
+        "truncated",
+        "omitted",
+        "outside",
+        "invalid_shard",
+        "capture_type",
+        "parts_type",
+        "reference_type",
+    ],
+)
+def test_sharded_payload_failures_stay_partial(state, tmp_path, damage):
+    trace = make_trace(tmp_path / "native", schema_version=3, sharded=True)
+    child = trace.payload("content_value", "observation", shard=2)
+    reference = trace.payload("inference_request", ['{"input":[', "]}"], parts=[child])
+    if damage == "missing_part":
+        (trace.root / "payloads/000002.zst").unlink()
+    elif damage == "fragments":
+        reference["parts"] = [child, child]
+    elif damage in ("truncated", "omitted"):
+        child["capture"] = {"status": damage, "original_bytes": 100}
+    elif damage == "outside":
+        path = trace.root / "payloads/000002.zst"
+        outside = tmp_path / "outside.zst"
+        path.rename(outside)
+        path.symlink_to(outside)
+    elif damage == "invalid_shard":
+        child["shard"] = "../../outside"
+    elif damage == "capture_type":
+        child["capture"] = "complete"
+    elif damage == "parts_type":
+        reference["parts"] = "invalid"
+    else:
+        reference = "invalid"
+    trace.event(
+        "inference_started", inference_call_id="broken", request_payload=reference
+    )
+    stats = _import_projected_trace(state, trace.root)
+    assert len(stats["errors"]) == 1
+    (record,) = state.planner_records()
+    assert record.request.data is None
+    assert record.request.completeness == "partial"
+    assert record.request.missing[""].reason == "capture_failed"
+
+
+@pytest.mark.parametrize("damage", ["header", "length", "duplicate", "zstd"])
+def test_corrupt_shard_does_not_abort_other_bundles(state, tmp_path, damage):
+    import zstandard
+
+    broken = make_trace(tmp_path / "a", schema_version=3, sharded=True)
+    record_inference(broken, "broken", {"input": []}, [])
+    path = broken.root / "payloads/000001.zst"
+    if damage == "zstd":
+        path.write_bytes(b"not a zstd frame")
+    else:
+        with zstandard.ZstdDecompressor().stream_reader(path.open("rb")) as stream:
+            data = stream.read()
+        if damage == "header":
+            data += b"\x00"
+        elif damage == "length":
+            data = struct.pack("<HQ", 1, 2**64 - 1) + b"x"
+        else:
+            data += data
+        path.write_bytes(zstandard.ZstdCompressor().compress(data))
+    good = make_trace(tmp_path / "b", schema_version=3, sharded=True)
+    record_inference(good, "good", {"input": []}, [])
+    stats = _import_projected_trace(state, tmp_path)
+    first, second = state.planner_records()
+    assert first.request.completeness == "partial"
+    assert second.request.completeness == "complete"
+    assert stats["planners"] == 2 and stats["errors"]

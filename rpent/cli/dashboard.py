@@ -397,6 +397,7 @@ def _run_dashboard_task(
                         no_images=task_args.no_images,
                         context_strategy=resolved_policy.context_strategy,
                         strategy=resolved_policy.strategy,
+                        skim=resolved_policy.skim,
                     )
                     session_prompt_vars = {
                         **prompt_vars,

@@ -21,7 +21,7 @@ import math
 from argparse import Namespace
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +30,10 @@ from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
     CONTEXT_PLANNERS,
     REASONING_EFFORTS,
+    SKIM_PLANNERS,
     resolve_codex_sandbox,
 )
+from rpent.planner.context.skim.config import SkimConfig
 from rpent.planner.context.strategy import (
     BaseContextStrategy,
     load_strategy,
@@ -56,6 +58,7 @@ class ResolvedPolicyConfig:
     code_timeout_s: float = DEFAULT_CODE_TIMEOUT_S
     code_max_calls: int = DEFAULT_CODE_MAX_CALLS
     reasoning_effort: str = "none"
+    skim: SkimConfig | None = None
 
     @property
     def uses_stateless_loop(self) -> bool:
@@ -71,6 +74,7 @@ class ResolvedPolicyConfig:
             "code_timeout_s": self.code_timeout_s,
             "code_max_calls": self.code_max_calls,
             "reasoning_effort": self.reasoning_effort,
+            **({"skim": asdict(self.skim)} if self.skim is not None else {}),
         }
 
 
@@ -146,11 +150,53 @@ def _resolve_limits(
     return code_timeout_s, code_max_calls, max_turns
 
 
+def _resolve_skim(args: Namespace) -> SkimConfig | None:
+    path = getattr(args, "skim_config", None)
+    required = ("rho_image", "rho_action", "rho_text")
+    values = {
+        key: value
+        for key in (*required, "rho_memory")
+        if (value := getattr(args, key, None)) is not None
+    }
+    if not values:
+        if path is not None:
+            return SkimConfig.from_file(path)
+        if getattr(args, "compaction_strategy", None) == "skim":
+            raise ValueError(
+                "--compaction-strategy skim requires --skim-config or --rho-image, --rho-action and --rho-text"
+            )
+        return None
+    if path is not None:
+        raise ValueError("Choose either --skim-config or direct --rho-* thresholds")
+    missing = ["--" + key.replace("_", "-") for key in required if key not in values]
+    if missing:
+        raise ValueError(f"Missing Skim thresholds: {', '.join(missing)}")
+    return SkimConfig(**values)
+
+
 def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyConfig:
     """Validate policy options and return an immutable ``ResolvedPolicyConfig``."""
     context_strategy, strategy = resolve_strategy_from_args(args)
     planner = getattr(args, "planner", None)
     policy_mode = args.policy_mode
+    skim = _resolve_skim(args)
+    if skim is not None and not skim.selects_history:
+        skim = None
+    if skim is not None:
+        if planner not in SKIM_PLANNERS:
+            raise ValueError(
+                "Skim (--skim-config or --rho-*) requires a Codex account planner"
+            )
+        if policy_mode != "tools" or strategy is not None:
+            raise ValueError(
+                "Skim (--skim-config or --rho-*) requires --policy-mode tools and --context-strategy default"
+            )
+        if getattr(args, "explore", False):
+            raise ValueError(
+                "Skim (--skim-config or --rho-*) does not support --explore"
+            )
+        if robot.skim_adapter is None:
+            raise ValueError(f"Robot {robot.name!r} has no Skim observation adapter")
 
     code_timeout_s, code_max_calls, max_turns = _resolve_limits(args, strategy)
     _require_positive(getattr(args, "planner_timeout_s", None), "--planner-timeout-s")
@@ -266,6 +312,7 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         code_timeout_s=code_timeout_s,
         code_max_calls=code_max_calls,
         reasoning_effort=reasoning_effort,
+        skim=skim,
     )
 
 

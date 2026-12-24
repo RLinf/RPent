@@ -324,6 +324,8 @@ def select_text(
             continue
         call = items[pairs[i]]
         name = call.get("name", "")
+        if strip_mcp_prefix(name) in FILE_TOOLS:
+            continue
         script = call.get("input", "")
         if (
             name
