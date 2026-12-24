@@ -41,9 +41,9 @@ def stereo_frames(
     """Yield nanosecond timestamps and BGR pairs from a directory or SBS video.
 
     Directory inputs contain left/ and right/ with identical filenames. With
-    timestamps_from_names, stems are decimal seconds; otherwise fps is required
-    and filenames are sorted lexicographically. Video timing uses its declared
-    constant frame rate, optionally overridden by fps.
+    timestamps_from_names, stems are decimal seconds. With fps, numeric frame
+    IDs sort by value. If any stem contains a non-digit, all filenames sort
+    lexicographically. Videos use their declared frame rate unless fps overrides it.
     """
     import cv2
 
@@ -135,7 +135,10 @@ def _image_pairs(
         names = sorted(pairs[0], key=_timestamp)
         stamps = [_timestamp(name) for name in names]
     else:
-        names = sorted(pairs[0])
+        if all(path.stem.isdecimal() for path in pairs[0].values()):
+            names = sorted(pairs[0], key=lambda name: (int(Path(name).stem), name))
+        else:
+            names = sorted(pairs[0])
         stamps = [round(i * 1e9 / fps) for i in range(len(names))]
     if any(b <= a for a, b in zip(stamps, stamps[1:])):
         raise ValueError("Image timestamps must be distinct and increasing")

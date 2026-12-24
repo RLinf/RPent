@@ -29,7 +29,7 @@ import yaml
 from components.tools.mapping import refine_depth
 from components.tools.mapping.cli import init_template
 from components.tools.mapping.cli import main as mapping_cli_main
-from components.tools.mapping.prepare_stereo import prepare_stereo
+from components.tools.mapping.prepare_stereo import prepare_stereo, stereo_frames
 from components.tools.mapping.raft_to_rgbd import convert_depth
 
 cv2 = pytest.importorskip("cv2")
@@ -53,6 +53,25 @@ def dataset(tmp_path):
     calibration = tmp_path / "stereo.yaml"
     calibration.write_text(yaml.safe_dump(raw))
     return source, calibration
+
+
+@pytest.mark.parametrize(
+    "ordered_stems",
+    [("1", "2", "9", "10"), ("10", "2", "frame10", "frame2")],
+    ids=["numeric", "mixed-lexical"],
+)
+def test_stereo_frames_fps_order_and_timing(tmp_path, ordered_stems):
+    for side, offset in (("left", 0), ("right", 100)):
+        (tmp_path / side).mkdir()
+        for index in reversed(range(len(ordered_stems))):
+            path = tmp_path / side / f"{ordered_stems[index]}.png"
+            image = np.full((2, 2, 3), offset + index, dtype=np.uint8)
+            assert cv2.imwrite(str(path), image)
+
+    frames = stereo_frames(tmp_path, fps=5)
+    assert [(t, left[0, 0, 0], right[0, 0, 0]) for t, left, right in frames] == [
+        (i * 200_000_000, i, 100 + i) for i in range(len(ordered_stems))
+    ]
 
 
 def test_home_relative_paths_and_output_guards(dataset, tmp_path, monkeypatch):

@@ -90,6 +90,8 @@
            --fps 5 \
            --output /path/to/prepared
 
+      使用 ``--fps`` 时，如果所有文件名去掉扩展名后都只含数字，命令会按帧号从小到大排序，例如 ``9.png`` 排在 ``10.png`` 前面。否则，所有文件名按字典序排列。
+
       命令在 ``prepared/`` 下生成 ``camera.yaml`` 和 ``stereo.json``\ （其中已保存经校正补偿后的 ``local_transform``），并在 ``prepared/pairs/<timestamp>/`` 下生成 ``im0.png`` 和 ``im1.png``。
 
       .. dropdown:: 左右并排视频输入与抽帧（``--step``）
@@ -159,6 +161,8 @@
 使用 ``rpent-mapping init-template`` 为新地图目录生成 ``rtabmap.ini``，传入 ``--rgbd /path/to/rgbd``\ （深度优化后改传 ``--rgbd /path/to/refined-rgbd``）填入数据路径：
 
 * **SDK 导出或已有 RGB-D**：用 ``--camera-pose`` 指定拍摄 ``rgb/`` 图像的相机在机器人坐标系下的实测安装位姿。位置 ``x y z`` 以米为单位（``x`` 向前、``y`` 向左、``z`` 向上），角度 ``roll pitch yaw`` 以度为单位。
+
+  如果 ``camera.yaml`` 中有 ``local_transform`` 字段，RTAB-Map 会优先使用该字段中的位姿，忽略 ``--camera-pose`` 的设置。要使用实测位姿，请保留原始标定文件，在副本中删除 ``local_transform`` 字段，并将副本用作数据集的 ``camera.yaml``。
 
   .. code-block:: bash
 
