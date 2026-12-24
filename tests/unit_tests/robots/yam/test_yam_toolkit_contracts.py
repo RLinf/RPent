@@ -143,6 +143,13 @@ def test_world_query_distinguishes_missing_step_view_and_map(tmp_path):
         "view": "top",
         "step_idx": 0,
     }
+    with state.record_step(state={"step_idx": 1, "artifacts": {"top": {}}}) as step:
+        state.save("top_world_xyz.npy", np.zeros((2, 3)), step=step)
+    assert error("top") == {
+        "code": "world_xyz_shape",
+        "message": "A YAM world map must have shape [H,W,3].",
+        "actual_shape": [2, 3],
+    }
 
 
 def test_history_preserves_camera_order_and_skips_pruned_images(toolkit_factory):

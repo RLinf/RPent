@@ -18,13 +18,16 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-import numpy as np
 from pydantic import Field
 
 from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
-from rpent.tools.world_coordinates import WorldMapQueries, artifact_name
+from rpent.tools.world_coordinates import (
+    WorldMapQueries,
+    artifact_name,
+    prepare_view_artifacts,
+)
 
 _queries = WorldMapQueries(
     missing_state_message="The requested RoboTwin state artifact does not exist.",
@@ -44,40 +47,9 @@ def dump_observation(
 ) -> StepRecord:
     """Persist one agent-visible observation without simulator oracle state."""
     step_idx = 0 if env_state.latest_step is None else env_state.latest_step + 1
-    paths: dict[str, dict[str, str]] = {}
-    view_specs: dict[str, dict[str, Any]] = {}
-    for view_name, view in observation["views"].items():
-        view_paths: dict[str, str] = {}
-        if "rgb" in view:
-            name = artifact_name(view_name, "rgb")
-            view_paths["rgb"] = str(env_state.artifact_path(name, step=step_idx))
-        for field in ("depth", "world_xyz"):
-            if field in view:
-                name = artifact_name(view_name, field)
-                view_paths[field] = str(env_state.artifact_path(name, step=step_idx))
-        if "camera_meta" in view:
-            name = artifact_name(view_name, "camera_meta")
-            view_paths["camera_meta"] = str(
-                env_state.artifact_path(name, step=step_idx)
-            )
-        paths[view_name] = view_paths
-        shape_source = next(
-            (
-                np.asarray(view[field])
-                for field in ("rgb", "world_xyz", "depth")
-                if field in view
-            ),
-            None,
-        )
-        if shape_source is not None and shape_source.ndim >= 2:
-            view_specs[view_name] = {
-                "coordinate_space": view_name,
-                "image_shape": [
-                    int(shape_source.shape[0]),
-                    int(shape_source.shape[1]),
-                ],
-                "pixel_order": "row_col",
-            }
+    paths, view_specs, files = prepare_view_artifacts(
+        env_state, observation["views"], step=step_idx
+    )
 
     state = {
         "step_idx": step_idx,
@@ -99,14 +71,8 @@ def dump_observation(
         elapsed_s=(log or {}).get("elapsed_s"),
         extras={"task_language": observation.get("task_language")},
     ) as recorded_step:
-        for view_name, view in observation["views"].items():
-            for field in ("rgb", "depth", "world_xyz", "camera_meta"):
-                if field in view:
-                    env_state.save(
-                        artifact_name(view_name, field),
-                        view[field],
-                        step=recorded_step,
-                    )
+        for name, value in files:
+            env_state.save(name, value, step=recorded_step)
     return env_state.get(step_idx)
 
 

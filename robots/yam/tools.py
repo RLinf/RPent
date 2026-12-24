@@ -12,82 +12,32 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-import numpy as np
 from pydantic import Field
 
 from robots.yam.contracts import YAM_CAMERA_NAMES
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
-from rpent.tools.world_coordinates import artifact_name
+from rpent.tools.world_coordinates import (
+    artifact_name,
+    box_statistics,
+    load_world_xyz,
+    pixel_statistics,
+    prepare_view_artifacts,
+)
+
+_MAP_ERROR_MESSAGES = {
+    "state_not_found": "The requested YAM state does not exist.",
+    "view_not_found": "The requested view is unavailable.",
+    "world_xyz_not_found": "This view has no persisted world map.",
+    "world_xyz_shape": "A YAM world map must have shape [H,W,3].",
+}
 
 
-def _tool_error(code: str, message: str, **details: Any) -> dict[str, Any]:
-    return {"success": False, "error": {"code": code, "message": message, **details}}
-
-
-def _load_world_xyz(env_state: EnvState, *, view: str, step: int | None):
-    requested_step = -1 if step is None else int(step)
-    try:
-        record = env_state.get(requested_step)
-    except Exception:
-        return (
-            None,
-            None,
-            _tool_error(
-                "state_not_found",
-                "The requested YAM state does not exist.",
-                step=requested_step,
-            ),
-        )
-    state = record.state
-    actual_step = record.step_idx
-    views = state.get("artifacts", {})
-    if view not in views:
-        return (
-            None,
-            None,
-            _tool_error(
-                "view_not_found",
-                "The requested view is unavailable.",
-                view=view,
-                available_views=sorted(views) if isinstance(views, dict) else [],
-            ),
-        )
-    world_name = artifact_name(view, "world_xyz")
-    if world_name not in record.artifacts:
-        return (
-            None,
-            None,
-            _tool_error(
-                "world_xyz_not_found",
-                "This view has no persisted world map.",
-                view=view,
-                step_idx=actual_step,
-            ),
-        )
-    try:
-        world = env_state.load(world_name, step=actual_step)
-    except Exception as error:
-        return (
-            None,
-            None,
-            _tool_error(
-                "world_xyz_invalid",
-                "The persisted world map cannot be read.",
-                detail=str(error),
-            ),
-        )
-    if world.ndim != 3 or world.shape[2] != 3:
-        return (
-            None,
-            None,
-            _tool_error(
-                "world_xyz_shape",
-                "A YAM world map must have shape [H,W,3].",
-                actual_shape=list(world.shape),
-            ),
-        )
-    return state, np.asarray(world), None
+def _tool_error(code: str, message: str, **details: Any) -> ToolResult:
+    message = _MAP_ERROR_MESSAGES.get(code, message)
+    return ToolResult(
+        data={"success": False, "error": {"code": code, "message": message, **details}}
+    )
 
 
 @tool(readonly=True, exclude=("env_state",))
@@ -105,33 +55,27 @@ def sample_world_xyz(
     ] = 1,
 ) -> ToolResult:
     """Read persisted same-frame YAM world xyz around [row,col] pixels."""
-    state, world, error = _load_world_xyz(env_state, view=view, step=step)
+    state, world, error = load_world_xyz(env_state, view=view, step=step)
     if error is not None:
-        payload = error
-        return ToolResult(data=payload)
+        return _tool_error(**error.data["error"])
     assert state is not None and world is not None
     radius = int(neighborhood)
     if radius < 0 or radius > 32:
-        payload = _tool_error(
-            "invalid_neighborhood", "neighborhood must be 0 through 32."
-        )
-        return ToolResult(data=payload)
+        return _tool_error("invalid_neighborhood", "neighborhood must be 0 through 32.")
     if not isinstance(pixels, list) or not pixels or len(pixels) > 256:
-        payload = _tool_error(
+        return _tool_error(
             "invalid_pixels", "pixels must contain 1 to 256 [row,col] pairs."
         )
-        return ToolResult(data=payload)
     height, width = world.shape[:2]
     samples = []
     for pixel in pixels:
         if not isinstance(pixel, (list, tuple)) or len(pixel) != 2:
-            payload = _tool_error(
+            return _tool_error(
                 "invalid_pixel", "Every pixel must be [row,col].", pixel=pixel
             )
-            return ToolResult(data=payload)
         row, col = int(pixel[0]), int(pixel[1])
         if row < 0 or row >= height or col < 0 or col >= width:
-            payload = _tool_error(
+            return _tool_error(
                 "pixel_out_of_bounds",
                 "The pixel is outside this view's world map.",
                 pixel=[row, col],
@@ -140,26 +84,20 @@ def sample_world_xyz(
                 valid_row_range=[0, height - 1],
                 valid_col_range=[0, width - 1],
             )
-            return ToolResult(data=payload)
-        region = world[
-            max(0, row - radius) : min(height, row + radius + 1),
-            max(0, col - radius) : min(width, col + radius + 1),
-        ].reshape(-1, 3)
-        finite = np.isfinite(region).all(axis=1)
-        if not np.any(finite):
-            payload = _tool_error(
+        stats = pixel_statistics(world, row, col, radius)
+        if stats is None:
+            return _tool_error(
                 "no_valid_world_points",
                 "The requested pixel neighborhood has no finite xyz.",
                 pixel=[row, col],
             )
-            return ToolResult(data=payload)
-        xyz = np.nanmedian(region[finite], axis=0)
+        xyz, valid_points, _ = stats
         samples.append(
             {
                 "pixel": [row, col],
                 "valid": True,
-                "xyz": xyz.tolist(),
-                "valid_points": int(finite.sum()),
+                "xyz": xyz,
+                "valid_points": valid_points,
             }
         )
     payload = {
@@ -190,73 +128,47 @@ def query_world_map(
     ] = 256,
 ) -> ToolResult:
     """Read deterministic world-xyz samples from a half-open bbox."""
-    state, world, error = _load_world_xyz(env_state, view=view, step=step)
+    state, world, error = load_world_xyz(env_state, view=view, step=step)
     if error is not None:
-        payload = error
-        return ToolResult(data=payload)
+        return _tool_error(**error.data["error"])
     assert state is not None and world is not None
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-        payload = _tool_error(
+        return _tool_error(
             "invalid_bbox", "bbox must be [row_start,col_start,row_end,col_end]."
         )
-        return ToolResult(data=payload)
-    row_start, col_start, row_end, col_end = map(int, bbox)
+    bounds = list(map(int, bbox))
+    row_start, col_start, row_end, col_end = bounds
     height, width = world.shape[:2]
     if not (0 <= row_start < row_end <= height and 0 <= col_start < col_end <= width):
-        payload = _tool_error(
+        return _tool_error(
             "bbox_out_of_bounds",
             "bbox must be a non-empty half-open region inside the view.",
-            bbox=list(map(int, bbox)),
+            bbox=bounds,
             shape=[height, width],
         )
-        return ToolResult(data=payload)
     limit = int(max_points)
     if limit < 1 or limit > 4096:
-        payload = _tool_error(
-            "invalid_max_points", "max_points must be 1 through 4096."
-        )
-        return ToolResult(data=payload)
-    region = world[row_start:row_end, col_start:col_end]
-    valid_mask = np.isfinite(region).all(axis=2)
-    local_rows, local_cols = np.nonzero(valid_mask)
-    if not len(local_rows):
-        payload = _tool_error(
+        return _tool_error("invalid_max_points", "max_points must be 1 through 4096.")
+    stats = box_statistics(world, bounds, limit)
+    if stats is None:
+        return _tool_error(
             "no_valid_world_points",
             "The requested region contains no finite world coordinates.",
-            bbox=list(map(int, bbox)),
+            bbox=bounds,
         )
-        return ToolResult(data=payload)
-    xyz = region[local_rows, local_cols]
-    indices = (
-        np.linspace(0, len(xyz) - 1, limit).astype(int)
-        if len(xyz) > limit
-        else np.arange(len(xyz))
-    )
-    points = [
-        {
-            "pixel": [int(row_start + local_rows[i]), int(col_start + local_cols[i])],
-            "xyz": xyz[i].tolist(),
-        }
-        for i in indices
-    ]
     payload = {
         "success": True,
         "step_idx": state["step_idx"],
         "view": view,
         "coordinate_space": view,
         "image_shape": [height, width],
-        "bbox": [row_start, col_start, row_end, col_end],
+        "bbox": bounds,
         "bbox_interval": "half_open",
         "pixel_order": "row_col",
         "coordinate_order": "xyz",
         "frame": "left_base",
         "unit": "metre",
-        "valid_points": int(len(xyz)),
-        "returned_points": len(points),
-        "xyz_min": np.min(xyz, axis=0).tolist(),
-        "xyz_max": np.max(xyz, axis=0).tolist(),
-        "xyz_median": np.median(xyz, axis=0).tolist(),
-        "points": points,
+        **stats,
     }
     return ToolResult(data=payload)
 
@@ -269,33 +181,13 @@ def dump_observation(
     log: dict[str, Any] | None,
 ) -> StepRecord:
     step_idx = 0 if env_state.latest_step is None else env_state.latest_step + 1
-    paths: dict[str, dict[str, str]] = {}
-    view_specs: dict[str, dict[str, Any]] = {}
-    for view_name, view in observation["views"].items():
-        view_paths: dict[str, str] = {}
-        for field in ("rgb", "depth", "world_xyz", "camera_meta"):
-            if field in view:
-                name = artifact_name(view_name, field)
-                view_paths[field] = str(env_state.artifact_path(name, step=step_idx))
-        paths[view_name] = view_paths
-        shape_source = next(
-            (
-                np.asarray(view[field])
-                for field in ("rgb", "world_xyz", "depth")
-                if field in view
-            ),
-            None,
-        )
-        if shape_source is not None and shape_source.ndim >= 2:
-            view_specs[view_name] = {
-                "coordinate_space": view_name,
-                "image_shape": [int(shape_source.shape[0]), int(shape_source.shape[1])],
-                "pixel_order": "row_col",
-            }
-            if "world_xyz_limitation" in view:
-                view_specs[view_name]["world_xyz_limitation"] = view[
-                    "world_xyz_limitation"
-                ]
+    paths, view_specs, files = prepare_view_artifacts(
+        env_state, observation["views"], step=step_idx
+    )
+    for view_name, spec in view_specs.items():
+        view = observation["views"][view_name]
+        if "world_xyz_limitation" in view:
+            spec["world_xyz_limitation"] = view["world_xyz_limitation"]
 
     state = {
         "step_idx": step_idx,
@@ -320,14 +212,8 @@ def dump_observation(
         elapsed_s=(log or {}).get("elapsed_s"),
         extras={"task_language": observation.get("task_language")},
     ) as recorded_step:
-        for view_name, view in observation["views"].items():
-            for field in ("rgb", "depth", "world_xyz", "camera_meta"):
-                if field in view:
-                    env_state.save(
-                        artifact_name(view_name, field),
-                        view[field],
-                        step=recorded_step,
-                    )
+        for name, value in files:
+            env_state.save(name, value, step=recorded_step)
     return env_state.get(step_idx)
 
 

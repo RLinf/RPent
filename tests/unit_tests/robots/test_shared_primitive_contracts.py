@@ -87,8 +87,11 @@ def test_qpos_batch_rejects_invalid_tail_before_motion(primitives, bad_update, m
     [(robotwin, "task_name", "pick", False), (yam, "task_id", 7, True)],
     ids=["robotwin", "yam"],
 )
+@pytest.mark.parametrize(
+    "event", [{"stop_requested": True}, {"terminal_event": "failure"}]
+)
 def test_recorded_view_metadata_and_episode_stop(
-    tmp_path, platform, task_key, task_value, truncated
+    tmp_path, platform, task_key, task_value, truncated, event
 ):
     state = EnvState(tmp_path)
     top = {
@@ -111,7 +114,7 @@ def test_recorded_view_metadata_and_episode_stop(
             "views": views,
         },
         env_state=state,
-        status={"take_action_cnt": 2, "step_lim": 10, "stop_requested": True},
+        status={"take_action_cnt": 2, "step_lim": 10, **event},
         log=None,
     )
     assert not record.terminated
@@ -135,6 +138,34 @@ def test_recorded_view_metadata_and_episode_stop(
     assert specs["top"]["pixel_order"] == "row_col"
     if platform is yam:
         assert specs["top"]["world_xyz_limitation"] == "fixed camera"
+
+
+@pytest.mark.parametrize("platform", [robotwin, yam], ids=["robotwin", "yam"])
+def test_recording_failure_discards_only_the_partial_step(tmp_path, platform):
+    state = EnvState(tmp_path)
+    depth = np.ones((2, 3))
+    with state.record_step(state={"step_idx": 0}) as step:
+        state.save("top_depth.npy", depth, step=step)
+    # The next depth write succeeds before an existing file blocks the map directory.
+    state.artifact_path("top_world_xyz.npy", step=1).parent.write_bytes(b"blocked")
+    observation = {
+        "task_id": 7,
+        "task_name": "pick",
+        "task_language": "pick",
+        "robot_state": {},
+        "views": {"top": {"depth": depth * 2, "world_xyz": np.zeros((2, 3, 3))}},
+    }
+    with pytest.raises(RuntimeError, match="failed to record step 1") as exc:
+        platform.dump_observation(
+            observation,
+            env_state=state,
+            status={"take_action_cnt": 1, "step_lim": 10},
+            log=None,
+        )
+    assert isinstance(exc.value.__cause__, FileExistsError)
+    assert state.latest_step == 0
+    np.testing.assert_array_equal(state.load("top_depth.npy", step=0), depth)
+    assert not state.artifact_path("top_depth.npy", step=1).exists()
 
 
 @pytest.mark.parametrize("platform", ["libero", "robocasa", "robotwin"])
