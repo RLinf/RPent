@@ -33,7 +33,9 @@ class FrankaEnvClient(BaseEnvClient):
         "env.reset": 180.0,
         "env.move_delta": 120.0,
         "env.rotate_delta": 120.0,
+        "env.move_pose": 120.0,
         "env.set_gripper": 120.0,
+        "env.set_gripper_width": 120.0,
         "env.chunk_step": 300.0,
     }
 
@@ -103,6 +105,60 @@ class FrankaEnvClient(BaseEnvClient):
             "env.set_gripper",
             kwargs={"open": bool(open)},
             timeout_s=self._TIMEOUT_S["env.set_gripper"],
+        )
+        self._remember_states(result.get("states"))
+        return result
+
+    def set_gripper_width(self, *, width_m: float) -> dict[str, Any]:
+        result = self._client.call(
+            "env.set_gripper_width",
+            kwargs={"width_m": float(width_m)},
+            timeout_s=self._TIMEOUT_S["env.set_gripper_width"],
+        )
+        self._remember_states(result.get("states"))
+        return result
+
+    def move_native_pose(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send an absolute pad-centre pose to the standalone arm."""
+        from robots.franka.native.waypoint_protocol import (
+            WAYPOINT_PROTOCOL,
+            waypoint_protocol_error,
+        )
+
+        if error := waypoint_protocol_error(self.meta):
+            raise RuntimeError(error)
+        result = self._client.call(
+            "env.move_native_pose",
+            kwargs={"request": {**request, "waypoint_protocol": WAYPOINT_PROTOCOL}},
+            timeout_s=self._TIMEOUT_S["env.move_pose"],
+        )
+        if result.get("controller_fault"):
+            raise RuntimeError(result["controller_fault"])
+        if not result["ok"] and not result.get("aborted"):
+            raise RuntimeError(result["error"])
+        return result
+
+    def move_pose(
+        self,
+        target_pose_xyzw: np.ndarray | list[float],
+        *,
+        pos_tolerance_m: float | None = None,
+        rot_tolerance_rad: float | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        kw: dict[str, Any] = {
+            "target_pose_xyzw": np.asarray(target_pose_xyzw, dtype=np.float32)
+        }
+        if pos_tolerance_m is not None:
+            kw["pos_tolerance_m"] = float(pos_tolerance_m)
+        if rot_tolerance_rad is not None:
+            kw["rot_tolerance_rad"] = float(rot_tolerance_rad)
+        if timeout_s is not None:
+            kw["timeout_s"] = float(timeout_s)
+        result = self._client.call(
+            "env.move_pose",
+            kwargs=kw,
+            timeout_s=self._TIMEOUT_S["env.move_pose"],
         )
         self._remember_states(result.get("states"))
         return result

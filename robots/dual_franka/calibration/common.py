@@ -82,10 +82,12 @@ def transform(state: Record) -> Array:
     )
 
 
-def check_state(state: Record) -> None:
-    """Reject moving, non-idle, erroneous, or malformed robot states."""
-    if state["robot_mode"] != 1 or state["has_errors"]:
-        raise ValueError("Robot must be Idle and free of errors before sampling")
+def check_state(state: Record, *, manual_capture: bool = False) -> None:
+    """Only passive hand-eye capture may also read UserStopped (5)."""
+    if state["has_errors"]:
+        raise ValueError("Robot reports active errors")
+    if state["robot_mode"] != 1 and not (manual_capture and state["robot_mode"] == 5):
+        raise ValueError(f"Cannot sample in robot mode {state['robot_mode']}")
     velocity = np.asarray(state["dq"], dtype=float)
     if velocity.shape != (7,) or not np.isfinite(velocity).all():
         raise ValueError("Robot dq must contain seven finite joint velocities")
