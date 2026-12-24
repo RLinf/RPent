@@ -51,7 +51,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
 
       了解执行流程，添加机器人、动作原语或规划器。
 
-按需组件安装见 :doc:`安装文档 <rst_source/get_started/installation>`，也可直接进入仿真环境（:doc:`LIBERO <rst_source/simulators/libero>`、:doc:`RoboCasa365 <rst_source/simulators/robocasa>`、:doc:`RoboTwin <rst_source/simulators/robotwin>`、:doc:`MetaWorld <rst_source/simulators/metaworld>`、:doc:`RoboDojo <rst_source/simulators/robodojo>`、:doc:`RoboLab <rst_source/simulators/robolab>`、:doc:`EFE <rst_source/simulators/efe>`）或真实机器人（:doc:`单臂 Franka <rst_source/real_world_robots/franka>`、:doc:`双臂 Franka <rst_source/real_world_robots/dual_franka>`、:doc:`YAM <rst_source/real_world_robots/yam>`、:doc:`SO-101 <rst_source/real_world_robots/so101>`\ （计划中））。
+按需组件安装见 :doc:`安装文档 <rst_source/get_started/installation>`，也可直接进入仿真环境（:doc:`LIBERO <rst_source/simulators/libero>`、:doc:`RoboCasa365 <rst_source/simulators/robocasa>`、:doc:`RoboTwin <rst_source/simulators/robotwin>`、:doc:`MetaWorld <rst_source/simulators/metaworld>`、:doc:`RoboDojo <rst_source/simulators/robodojo>`、:doc:`RoboLab <rst_source/simulators/robolab>`、:doc:`EFE <rst_source/simulators/efe>`）或真实机器人（:doc:`单臂 Franka <rst_source/real_world_robots/franka>`、:doc:`双臂 Franka <rst_source/real_world_robots/dual_franka>`、:doc:`YAM <rst_source/real_world_robots/yam>`、:doc:`Robbyant R2 <rst_source/real_world_robots/r2>`、:doc:`SO-101 <rst_source/real_world_robots/so101>`\ （计划中））。
 
 为什么选择 RPent
 ----------------
@@ -151,6 +151,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
    单臂 Franka <rst_source/real_world_robots/franka>
    双臂 Franka <rst_source/real_world_robots/dual_franka>
    YAM <rst_source/real_world_robots/yam>
+   Robbyant R2 <rst_source/real_world_robots/r2>
    SO-101 <rst_source/real_world_robots/so101>
 
 .. toctree::

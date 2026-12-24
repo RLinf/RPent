@@ -4,6 +4,7 @@ __pycache__/
 .DS_Store
 
 # Local run outputs.
+log/
 logs/
 
 /checkpoints/
