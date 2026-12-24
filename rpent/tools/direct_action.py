@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from pydantic import Field, create_model
 
-from rpent.tools import Tool, ToolResult
+from rpent.tools import Tool, ToolResult, ToolSpec
 
 
 def direct_action_tool(
@@ -40,7 +40,7 @@ def direct_action_tool(
     if list(specs) != ["default"]:
         fields["action_type"] = (Literal[tuple(specs)], next(iter(specs)))
     args_schema = create_model("DirectActionArgs", **fields)
-    return Tool(
+    return ToolSpec(
         name="execute_action",
         description=(
             "Execute one native environment action alongside VLA and scripted primitives. "
@@ -48,7 +48,7 @@ def direct_action_tool(
             "(null means unbounded). " + json.dumps(specs, allow_nan=False)
         ),
         args_schema=args_schema,
-        handler=handler,
         _input_schema=args_schema.model_json_schema(),
         action_source="direct",
-    )
+        _validate_json_schema=False,
+    ).bind(handler)

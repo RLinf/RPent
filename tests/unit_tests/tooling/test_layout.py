@@ -277,3 +277,34 @@ def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "core must not import concrete robot 'alpha'" in captured.out
     assert "1 layout violation(s)" in captured.err
+
+
+def test_check_imports_forbids_pydantic_ai_in_tools_sim_and_robots(tmp_path):
+    _write(tmp_path, "rpent/tools/bad.py", "from pydantic_ai import Tool\n")
+    _write(
+        tmp_path,
+        "components/sim/alpha/env_server.py",
+        "import pydantic_ai_harness\n",
+    )
+    _write(
+        tmp_path,
+        "robots/alpha/toolkit.py",
+        "import pydantic_ai\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/planner/ok.py",
+        "from pydantic_ai import Agent\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/session/planner_capture.py",
+        "from pydantic_ai import ModelRetry\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert messages == {
+        "rpent/tools/ must not import pydantic_ai",
+        "sim 'alpha' must not import pydantic_ai",
+        "robot 'alpha' must not import pydantic_ai",
+    }

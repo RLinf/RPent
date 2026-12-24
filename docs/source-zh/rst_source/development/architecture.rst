@@ -38,7 +38,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
    * - Planner
      - 选择工具、维护模型交互并返回 ``PlannerResult``。``api`` 使用 Pydantic AI 原生循环，并通过 Harness 的分级上下文压缩管理历史；``claude_code`` 和 ``codex`` 使用各自的 SDK，``gemini_cli`` 和 ``opencode`` 复用 ``rpent/planner/utils/acp.py`` 中的 ACP 驱动。LIBERO Flash 执行保存的计划。
    * - Toolkit
-     - 定义工具参数、分发调用、保存状态，并将工具返回值转换为供规划器读取的 ``ToolResult``。
+     - 提供无状态 ``ToolSpec`` 契约、校验入参、调度工具调用、采集状态，并向规划器返回 ``ToolResult``。
    * - Environment service
      - 拥有仿真器或真机连接，执行动作并提供原生状态与成功判定。
    * - VLA / perception services
@@ -73,7 +73,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
      session/        # Session 与任务生命周期
      dashboard/      # Web UI 与事件投递
      robots/         # 发现、描述符、运行时组件
-     tools/          # Toolkit 与共享工具行为
+     tools/          # ToolSpec、Toolkit、参数校验与共享工具行为
      memory/         # 记忆权限、合并与索引
      evaluation/     # 评测结果支持
      utils/          # 日志、配置、RPC 传输与共享工具

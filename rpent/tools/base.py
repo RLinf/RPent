@@ -12,27 +12,38 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tool declarations derived from Python functions and instance methods."""
+"""Stateless tool specifications, declarations, validation, and result payloads."""
 
 from __future__ import annotations
 
 import inspect
 import json
+import math
+import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from functools import wraps
+from functools import lru_cache
 from types import SimpleNamespace
 from typing import Annotated, Any, Generic, Literal, ParamSpec, get_type_hints
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema
 from pydantic_core import core_schema
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+
+from rpent.tools.docstring import parse_google_docstring
 
 ParamsT = ParamSpec("ParamsT")
 MAX_TOOL_TEXT_BYTES = 60000
 FINISH_TOOLS = frozenset({"finish", "python"})
+_KEEP = object()
+_EMPTY_REGISTRY: Registry[Any] = Registry()
 
 
 def finish_payload(
@@ -91,6 +102,85 @@ def tool_error(code: str, message: str, **details: Any) -> ToolResult:
     )
 
 
+class ToolValidationError(ValueError):
+    """Structured argument validation failure raised by :class:`ToolSpec`."""
+
+    def __init__(
+        self,
+        tool_name: str,
+        errors: list[dict[str, Any]],
+        *,
+        message: str | None = None,
+    ) -> None:
+        self.tool_name = tool_name
+        self.errors = list(errors)
+        self.message = message or f"bad arguments for {tool_name}"
+        super().__init__(self.message)
+
+    def to_result(self) -> ToolResult:
+        """Convert this validation error into a model-facing :class:`ToolResult`."""
+        return ToolResult(
+            data={
+                "error": self.message,
+                "errors": list(self.errors),
+            }
+        )
+
+
+@lru_cache(maxsize=256)
+def _compiled_validator(schema_json: str) -> Draft202012Validator:
+    """Cache compiled Draft 2020-12 validators with an offline empty registry."""
+    schema = json.loads(schema_json)
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema, registry=_EMPTY_REGISTRY)
+
+
+def _validator_for(schema: Mapping[str, Any]) -> Draft202012Validator:
+    canonical = json.dumps(schema, sort_keys=True, separators=(",", ":"))
+    return _compiled_validator(canonical)
+
+
+def _find_non_finite(value: Any, path: tuple[Any, ...] = ()) -> tuple[Any, ...] | None:
+    """Return the first path holding a NaN/Inf float, or ``None`` if finite."""
+    if isinstance(value, float):
+        return None if math.isfinite(value) else path
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            bad = _find_non_finite(item, (*path, key))
+            if bad is not None:
+                return bad
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            bad = _find_non_finite(item, (*path, index))
+            if bad is not None:
+                return bad
+    return None
+
+
+def _json_compatible(value: Any) -> Any:
+    """Convert Pydantic models inside arguments into JSON structures for schema checks."""
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="python")
+    if isinstance(value, Mapping):
+        return {key: _json_compatible(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_compatible(item) for item in value]
+    return value
+
+
+def _strip_descriptions(value: Any) -> Any:
+    """Copy a JSON Schema fragment while removing ``description`` entries."""
+    if isinstance(value, Mapping):
+        return {
+            key: _strip_descriptions(item)
+            for key, item in value.items()
+            if key != "description"
+        }
+    if isinstance(value, list):
+        return [_strip_descriptions(item) for item in value]
+    return value
+
+
 class _ToolJsonSchema(GenerateJsonSchema):
     """Publish tool schemas without Python metadata or implicit defaults.
 
@@ -137,50 +227,318 @@ class _ToolJsonSchema(GenerateJsonSchema):
 
 
 @dataclass(frozen=True)
+class ToolSpec:
+    """Stateless, serializable tool declaration and argument validator.
+
+    ``ToolSpec`` separates a tool's model-facing contract (name, description,
+    JSON Schema, validation, scheduling metadata) from its runtime handler so
+    planners, code-policy sandboxes, and remote agents can inspect, transform,
+    and validate calls without instantiating environment or robot resources.
+    """
+
+    name: str
+    description: str
+    _input_schema: dict[str, Any]
+    args_schema: type[BaseModel] | None = None
+    readonly: bool = False
+    preserve_result: bool = False
+    action_source: Literal["tool_computed", "direct"] = "tool_computed"
+    requires_action_model: bool = False
+    uncertain_on_error: bool | None = None
+    _validate_json_schema: bool = field(default=True, repr=False, compare=False)
+
+    @property
+    def input_schema(self) -> dict[str, Any]:
+        """Return a defensive copy of the JSON Schema advertised to models."""
+        return deepcopy(self._input_schema)
+
+    @property
+    def may_have_side_effects_on_error(self) -> bool:
+        """Whether a failed execution may have mutated external state."""
+        return (
+            not self.readonly
+            if self.uncertain_on_error is None
+            else self.uncertain_on_error
+        )
+
+    def _with_schema(
+        self,
+        input_schema: Mapping[str, Any],
+        *,
+        description: str | None = None,
+        args_schema: Any = _KEEP,
+    ) -> ToolSpec:
+        """Return a copy with an updated JSON Schema and optional description.
+
+        When ``args_schema`` is omitted, the previous Pydantic model is kept
+        only if non-description property definitions, ``$defs``, ``required``
+        fields, and permissive ``additionalProperties`` remain unchanged;
+        otherwise it is cleared so validation uses the new JSON Schema directly.
+        """
+        new_schema = deepcopy(dict(input_schema))
+        old_structural = _strip_descriptions(self._input_schema)
+        new_structural = _strip_descriptions(new_schema)
+        if args_schema is _KEEP:
+            old_ap = self._input_schema.get("additionalProperties")
+            new_ap = new_schema.get("additionalProperties")
+            same_fields = (
+                old_structural.get("properties", {})
+                == new_structural.get("properties", {})
+                and old_structural.get("$defs", {}) == new_structural.get("$defs", {})
+                and set(self._input_schema.get("required") or ())
+                == set(new_schema.get("required") or ())
+                and (new_ap in (None, False) or new_ap == old_ap)
+            )
+            resolved_model = self.args_schema if same_fields else None
+        else:
+            resolved_model = args_schema
+        validate_json_schema = (
+            self._validate_json_schema
+            if old_structural == new_structural and resolved_model is not None
+            else True
+        )
+        return replace(
+            self,
+            description=self.description if description is None else description,
+            _input_schema=new_schema,
+            args_schema=resolved_model,
+            _validate_json_schema=validate_json_schema,
+        )
+
+    def validate(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate model-supplied arguments and return handler keyword arguments.
+
+        Validates strict Pydantic types when ``args_schema`` is attached,
+        enforces JSON Schema constraints via Draft 2020-12 when the schema
+        extends or replaces ``args_schema``, and rejects non-finite floats.
+
+        Args:
+            arguments: Raw JSON-compatible argument mapping from the model.
+
+        Returns:
+            Validated keyword-argument dict ready for handler invocation.
+
+        Raises:
+            ToolValidationError: When argument validation fails.
+        """
+        if not isinstance(arguments, Mapping):
+            raise ToolValidationError(
+                self.name,
+                [
+                    {
+                        "type": "dict_type",
+                        "loc": (),
+                        "msg": "Input should be a valid dictionary",
+                    }
+                ],
+            )
+        raw_args = dict(arguments)
+        if self.args_schema is not None:
+            try:
+                parameters = self.args_schema.model_validate(raw_args, strict=True)
+            except ValidationError as exc:
+                raise ToolValidationError(
+                    self.name,
+                    exc.errors(
+                        include_url=False,
+                        include_context=False,
+                        include_input=False,
+                    ),
+                ) from exc
+            kwargs = {
+                field_name: getattr(parameters, field_name)
+                for field_name in type(parameters).model_fields
+            }
+            kwargs.update(parameters.model_extra or {})
+        else:
+            bad_path = _find_non_finite(raw_args)
+            if bad_path is not None:
+                raise ToolValidationError(
+                    self.name,
+                    [
+                        {
+                            "type": "finite_number",
+                            "loc": bad_path,
+                            "msg": "Input should be a finite number",
+                        }
+                    ],
+                )
+            kwargs = raw_args
+
+        if self.args_schema is None or self._validate_json_schema:
+            try:
+                validator = _validator_for(self._input_schema)
+                json_errors = sorted(
+                    validator.iter_errors(_json_compatible(raw_args)),
+                    key=lambda err: (list(err.absolute_path), err.message),
+                )
+            except (SchemaError, Unresolvable, re.error, TypeError, ValueError) as exc:
+                raise ToolValidationError(
+                    self.name,
+                    [
+                        {
+                            "type": "schema_error",
+                            "loc": (),
+                            "msg": f"Invalid tool schema: {exc}",
+                        }
+                    ],
+                ) from exc
+            if json_errors:
+                raise ToolValidationError(
+                    self.name,
+                    [
+                        {
+                            "type": err.validator,
+                            "loc": tuple(err.absolute_path),
+                            "msg": err.message,
+                        }
+                        for err in json_errors
+                    ],
+                )
+
+        return kwargs
+
+    def bind(self, handler: Callable[..., ToolResult]) -> Tool:
+        """Bind an execution handler to this specification."""
+        return Tool(spec=self, handler=handler)
+
+
+@dataclass(frozen=True)
 class Tool(Generic[ParamsT]):
-    """A callable tool and the parameter model used by Toolkit to validate it.
+    """A callable tool pairing a :class:`ToolSpec` contract with a Python handler.
 
     Access through an instance binds the handler to that instance. Direct Python
     calls keep the handler's usual semantics; Toolkit validates model input before
     execution. Neither binding nor validation creates robot resources.
     """
 
-    name: str
-    description: str
-    args_schema: type[BaseModel]
+    spec: ToolSpec
     handler: Callable[ParamsT, ToolResult]
-    _input_schema: dict[str, Any]
-    readonly: bool = False
-    preserve_result: bool = False
     _unbound_method: bool = False
-    action_source: Literal["tool_computed", "direct"] = "tool_computed"
-    requires_action_model: bool = False
-    uncertain_on_error: bool | None = None
     background: bool = False
+
+    @property
+    def name(self) -> str:
+        """Return the published tool name."""
+        return self.spec.name
+
+    @property
+    def description(self) -> str:
+        """Return the model-facing tool description."""
+        return self.spec.description
+
+    @property
+    def args_schema(self) -> type[BaseModel] | None:
+        """Return the Pydantic argument model attached to this tool, if any."""
+        return self.spec.args_schema
 
     @property
     def input_schema(self) -> dict[str, Any]:
         """Return JSON Schema for the same parameters that Toolkit validates."""
-        return deepcopy(self._input_schema)
+        return self.spec.input_schema
 
-    def validated_kwargs(self, raw: dict[str, Any]) -> dict[str, Any]:
-        """Validate the public call and keep nested models and accepted remote fields."""
-        params = self.args_schema.model_validate(raw, strict=True)
-        kwargs = {key: getattr(params, key) for key in type(params).model_fields}
-        # Remote schemas may accept extra fields that are absent from the local model.
-        kwargs.update(params.model_extra or {})
-        return kwargs
+    @property
+    def readonly(self) -> bool:
+        """Whether calls may execute concurrently with other readonly tools."""
+        return self.spec.readonly
+
+    @property
+    def preserve_result(self) -> bool:
+        """Whether Toolkit retains this tool's payload alongside env state."""
+        return self.spec.preserve_result
+
+    @property
+    def action_source(self) -> Literal["tool_computed", "direct"]:
+        """Return whether actions are tool-computed or direct environment vectors."""
+        return self.spec.action_source
+
+    @property
+    def requires_action_model(self) -> bool:
+        """Whether registering this tool requires an active action model."""
+        return self.spec.requires_action_model
+
+    @property
+    def uncertain_on_error(self) -> bool | None:
+        """Return the explicit side-effect-on-error override, if any."""
+        return self.spec.uncertain_on_error
 
     @property
     def may_have_side_effects_on_error(self) -> bool:
-        """Return the uncertainty policy once a handler has started."""
-        if self.uncertain_on_error is not None:
-            return self.uncertain_on_error
-        return not self.readonly
+        """Whether a failed execution may have mutated external state."""
+        return self.spec.may_have_side_effects_on_error
+
+    def validated_kwargs(self, raw: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate model-supplied arguments through :meth:`ToolSpec.validate`."""
+        return self.spec.validate(raw)
 
     def with_handler(self, handler: Callable[..., ToolResult]) -> Tool:
         """Bind resources or an execution guard while retaining the declaration."""
         return replace(self, handler=handler, _unbound_method=False)
+
+    def wrap(
+        self,
+        *,
+        description: str | None = None,
+        input_schema: Mapping[str, Any] | None = None,
+        args_schema: Any = _KEEP,
+        transform_args: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        transform_result: Callable[[ToolResult], ToolResult] | None = None,
+        readonly: bool | None = None,
+    ) -> Tool:
+        """Customize a tool's description, schema, scheduling, or I/O codecs.
+
+        Args:
+            description: Optional replacement model-facing description.
+            input_schema: Optional replacement JSON Schema.
+            args_schema: Optional replacement Pydantic model, ``None`` to rely
+                strictly on ``input_schema``, or omitted to preserve when fields match.
+            transform_args: Optional codec applied to validated kwargs before
+                calling the inner handler.
+            transform_result: Optional codec applied to the inner ``ToolResult``.
+            readonly: Optional replacement readonly scheduling flag.
+
+        Returns:
+            A new :class:`Tool` reflecting the requested transformations.
+        """
+        if (transform_args is not None or transform_result is not None) and (
+            self._unbound_method
+        ):
+            raise TypeError("Bind an instance tool before wrapping its handler")
+        spec = self.spec
+        if input_schema is not None:
+            resolved_args_schema = (
+                None
+                if transform_args is not None and args_schema is _KEEP
+                else args_schema
+            )
+            spec = spec._with_schema(
+                input_schema, description=description, args_schema=resolved_args_schema
+            )
+        elif description is not None:
+            spec = replace(spec, description=description)
+        elif args_schema is not _KEEP:
+            spec = replace(spec, args_schema=args_schema)
+
+        if readonly is not None:
+            spec = replace(spec, readonly=readonly)
+
+        handler: Callable[..., ToolResult] = self.handler
+        unbound = self._unbound_method
+        if transform_args is not None or transform_result is not None:
+            inner = self.handler
+
+            def wrapped(**kwargs: Any) -> ToolResult:
+                call_kwargs = (
+                    transform_args(kwargs) if transform_args is not None else kwargs
+                )
+                output = inner(**call_kwargs)
+                return (
+                    transform_result(output) if transform_result is not None else output
+                )
+
+            handler = wrapped
+            unbound = False
+        return replace(self, spec=spec, handler=handler, _unbound_method=unbound)
 
     def __get__(self, instance: Any, owner: type | None = None) -> Tool:
         if instance is None:
@@ -288,62 +646,47 @@ def _declare_tool(
         localns=namespace,
         include_extras=True,
     )
-    # Pydantic AI sees only model inputs, with resolved annotations. The original
-    # handler keeps its resource parameters, binding, and return annotation.
+    description, param_descriptions = parse_google_docstring(function.__doc__)
 
-    @wraps(function)
-    def schema_function(**kwargs: Any) -> ToolResult:
-        return function(**kwargs)
-
-    schema_function.__annotations__ = annotations
-    schema_function.__signature__ = inspect.Signature(
-        parameters=[
-            parameter.replace(annotation=annotations[name])
-            for name, parameter in parameters.items()
-        ]
-    )
-    # Only planner environments build model-facing tool definitions, so the
-    # runtime layer imports the planner-side schema builder here instead of at
-    # module import time.
-    from pydantic_ai import Tool as PydanticTool
-
-    definition = PydanticTool(
-        schema_function,
-        name=tool_name,
-        takes_ctx=False,
-        docstring_format="google",
-        schema_generator=_ToolJsonSchema,
-    ).tool_def
-    input_schema = definition.parameters_json_schema
-    input_schema.pop("additionalProperties", None)
-    input_schema.update(json_schema_extra or {})
     fields: dict[str, Any] = {}
     for name, parameter in parameters.items():
         annotation = annotations[name]
-        description = input_schema["properties"][name].get("description")
-        if description is not None:
-            annotation = Annotated[annotation, Field(description=description)]
-        default = (
-            ... if parameter.default is inspect.Parameter.empty else parameter.default
+        required = parameter.default is inspect.Parameter.empty
+        field_info = (
+            FieldInfo.from_annotation(annotation)
+            if required
+            else FieldInfo.from_annotated_attribute(annotation, parameter.default)
         )
+        doc_desc = param_descriptions.get(name)
+        if field_info.description is None and doc_desc:
+            annotation = Annotated[annotation, Field(description=doc_desc)]
+        default = ... if required else parameter.default
         fields[name] = (annotation, default)
+
+    args_schema = create_model(
+        f"{function.__name__}Parameters",
+        __module__=function.__module__,
+        __config__=ConfigDict(
+            extra="forbid",
+            allow_inf_nan=False,
+            json_schema_extra=json_schema_extra,
+        ),
+        **fields,
+    )
+    input_schema = args_schema.model_json_schema(schema_generator=_ToolJsonSchema)
     return Tool(
-        name=definition.name,
-        description=definition.description or "",
-        args_schema=create_model(
-            f"{function.__name__}Parameters",
-            __module__=function.__module__,
-            __config__=ConfigDict(
-                extra="forbid", allow_inf_nan=False, json_schema_extra=json_schema_extra
-            ),
-            **fields,
+        spec=ToolSpec(
+            name=tool_name or function.__name__,
+            description=description,
+            _input_schema=input_schema,
+            args_schema=args_schema,
+            readonly=readonly,
+            requires_action_model=requires_action_model,
+            uncertain_on_error=uncertain_on_error,
+            _validate_json_schema=bool(json_schema_extra),
         ),
         handler=function,
-        _input_schema=input_schema,
-        readonly=readonly,
-        requires_action_model=requires_action_model,
         background=background,
-        uncertain_on_error=uncertain_on_error,
         _unbound_method=unbound_method,
     )
 
