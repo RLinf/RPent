@@ -68,8 +68,14 @@ Use accepted `geometry` measurements (`fit_accepted=true`) and fill only missing
 quantities via `back_project`/`segment`; on `insufficient_evidence`, retry only
 after motion changes the view."""
 
-ACTION = """- Gripper: `gripper=+1` closes/holds, `-1` opens. Hold `+1` during every carry;
-  `move_to` and `move_pose` default `gripper=-1` when omitted, so always pass `"gripper": 1` while holding.
+ACTION = """- Gripper: `gripper=+1` closes, `-1` opens, and `0` or `"hold"` preserves preload.
+  `move_to` and `move_pose` default to `-1`; explicitly pass `1` or `"hold"` while carrying.
+  `move_delta` defaults to `"hold"`.
+- Pose and increments: `move_pose` accepts `quaternion_xyzw` instead of pitch/yaw;
+  omit xyz to rotate in place. `move_delta` takes world-axis dxyz in meters
+  (norm <= 0.30) and optional `rotation_vector_world` in radians, or native
+  delta_pitch/delta_yaw. Deltas use the execution-start pose. Check `reached`
+  for arrival; task success still requires native termination.
 - Grasp vs carry: use `pi0_pick` only to grasp (short prompt, `max_chunks <= 8-20`,
   `lift_thresh=0.05` or `0.08` for tall bottles). Confirm lift in `wrist_high.png`
   and `robot0_gripper_qpos` (`0.01-0.05` = holding, `~0.0` = air), lock via
@@ -85,7 +91,9 @@ ACTION = """- Gripper: `gripper=+1` closes/holds, `-1` opens. Hold `+1` during e
   `|Δxy| <= 0.30 m` (splitting longer carries into `2-3` mid waypoints at carry
   `z` so OSC IK does not flip; `step_clip <= 0.020`, `0.012-0.015` cans/bottles)
   and keep `move_to`/`move_pose` `max_steps <= 60-80` so stalls do not exhaust
-  the episode step horizon (`truncated=true`)."""
+  the episode step horizon (`truncated=true`). For `move_delta`, keep `max_steps`
+  low for fine adjustments. Allow more steps for larger moves or split them
+  into smaller increments."""
 
 WAM_GUIDANCE = """Use `wam_act` (`max_chunks <= 4`, omit `prompt` for native task or pass a short
 subtask) and inspect new state/images; `gripper=+1` closes/holds, `-1` opens."""

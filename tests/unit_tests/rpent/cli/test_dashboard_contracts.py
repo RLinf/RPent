@@ -133,7 +133,6 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
 ):
     from pathlib import Path
 
-    from rpent.cli import policy as cli_policy
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.planner.base import PlannerResult
     from rpent.robots.prompt_bundle import PromptBundle
@@ -141,7 +140,6 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     from rpent.session import EnvState
     from rpent.tools import Toolkit
 
-    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
     monkeypatch.setattr(dashboard, "init_output_dir", lambda path, **kwargs: path)
 
     captured_build = []
@@ -405,7 +403,6 @@ def test_dashboard_task_rejects_invalid_model_overrides_before_setup(
     def _fail(*args, **kwargs):
         raise AssertionError("invalid overrides must fail before task setup")
 
-    monkeypatch.setattr("rpent.cli.policy.nono", lambda: "/usr/bin/nono")
     monkeypatch.setattr(dashboard, "build_planner", _fail)
     monkeypatch.setattr(dashboard, "init_output_dir", _fail)
     args = argparse.Namespace(
@@ -446,12 +443,9 @@ def test_dashboard_task_rejects_invalid_model_overrides_before_setup(
         )
 
 
-def test_validate_policy_options_rejects_flash_code_and_invalid_context_window(
-    monkeypatch,
-):
+def test_validate_policy_options_rejects_flash_code_and_invalid_context_window():
     from rpent.cli import policy as cli_policy
 
-    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
     robot = SimpleNamespace(
         name="demo",
         supports_no_am=True,

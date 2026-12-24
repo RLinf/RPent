@@ -12,6 +12,8 @@ segment = { prompt = "basket", step = 0 }
 back_project = { camera = "agentview", row_range = [120, 140], col_range = [120, 140], resolution = "low" }
 rotate_wrist = { delta_yaw = 0.05, max_steps = 1 }
 rotate_pitch = { delta_pitch = 0.05, max_steps = 1 }
+move_pose = { target_yaw = 0.05, max_steps = 1 }
+move_delta = { dxyz = [0.01, 0.0, 0.0], max_steps = 1 }
 
 [[cases]]
 name = "pi05"
