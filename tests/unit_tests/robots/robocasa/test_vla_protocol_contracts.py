@@ -368,7 +368,7 @@ def facade(monkeypatch):
     facade.grasp_contact = lambda: (False, None)
     facade.reassemble_env_action = lambda action: action
     facade.get_action_spec = lambda: {
-        "default": box_action_spec(-np.ones(12), np.ones(12), "test action")
+        "default": box_action_spec(-np.ones(12), np.ones(12))
     }
     BaseEnvFacade.__init__(facade)
     return facade
