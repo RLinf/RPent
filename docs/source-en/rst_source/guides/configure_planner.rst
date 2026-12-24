@@ -164,7 +164,9 @@ from a custom endpoint and appends ``/v1`` unless its path already ends in
 The flag is not stored in configuration, so pass ``--base-url`` to both
 ``rpent-check-llm`` and ``rpent`` when you use it. ``rpent-check-llm`` reports
 a missing key before launch; a direct ``rpent`` run instead surfaces the error
-through the Codex SDK.
+through the Codex SDK. When a custom endpoint is set, RPent overrides any
+``model_provider`` configured in Codex's ``config.toml`` for the run, so
+provider-specific settings and credentials from that file do not apply.
 
 With an existing Codex login:
 
@@ -393,9 +395,11 @@ need separate verification.
    configuration RPent does not inspect cached Codex logins.
    ``--timeout-s`` overrides these limits independently of the task timeout.
 
-   The JSON output also reports the effective endpoint in ``base_url`` when an
-   override is set, or the environment variable that supplies it in
-   ``base_url_env`` otherwise.
+   The JSON output always includes ``base_url`` and ``base_url_env``:
+   ``base_url`` is the endpoint recorded for the check (the ``--base-url``
+   value for ``api``, the resolved flag or ``CODEX_BASE_URL`` for ``codex``,
+   and ``ANTHROPIC_BASE_URL`` for ``claude_code``), and ``base_url_env`` names
+   the environment variable that can supply the endpoint.
 
    Scripts can branch on the ``status`` field and read ``detail`` for diagnostics:
 

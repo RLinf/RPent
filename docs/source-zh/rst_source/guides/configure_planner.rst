@@ -131,7 +131,7 @@ Codex 规划器
 
 Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API。设置 ``CODEX_BASE_URL`` 或非空的 ``--base-url`` 后，Codex 改用该地址并停止使用已缓存的 Codex 登录，此时必须设置 ``CODEX_API_KEY``；两者同时设置时，以 ``--base-url`` 为准。RPent 会去掉自定义地址末尾的斜杠，若路径不以 ``/v1`` 结尾则补上 ``/v1``。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
 
-``--base-url`` 不会写入配置文件，因此使用时需在 ``rpent-check-llm`` 和 ``rpent`` 两条命令中都传入。``rpent-check-llm`` 会在启动前报告缺少密钥；直接运行 ``rpent`` 时，该错误改由 Codex SDK 抛出。
+``--base-url`` 不会写入配置文件，因此使用时需在 ``rpent-check-llm`` 和 ``rpent`` 两条命令中都传入。``rpent-check-llm`` 会在启动前报告缺少密钥；直接运行 ``rpent`` 时，该错误改由 Codex SDK 抛出。设置自定义地址后，RPent 会在本次运行中覆盖 Codex ``config.toml`` 中配置的 ``model_provider``，因此该文件中针对原提供商的设置与凭据不再生效。
 
 使用已有 Codex 登录时：
 
@@ -302,7 +302,7 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
 
    Claude Code 若既未检测到密钥，也未检测到登录配置，会直接报告缺少认证。Codex 在设置 ``CODEX_BASE_URL`` 或非空 ``--base-url`` 后同样必须提供 ``CODEX_API_KEY``，此时 RPent 不会检查缓存中的 Codex 登录。``--timeout-s`` 可覆盖诊断时限，与任务的运行时限独立。
 
-   JSON 输出还会通过 ``base_url`` 字段给出实际生效的地址覆盖值，或通过 ``base_url_env`` 字段给出提供该地址的环境变量名。
+   JSON 输出始终包含 ``base_url`` 与 ``base_url_env`` 字段：``base_url`` 给出本次检查记录的端点（``api`` 为传入的 ``--base-url``，``codex`` 为解析后的 ``--base-url`` 或 ``CODEX_BASE_URL``，``claude_code`` 为 ``ANTHROPIC_BASE_URL``），``base_url_env`` 给出可提供端点的环境变量名。
 
    脚本可根据 ``status`` 字段判断结果，并读取 ``detail`` 获取诊断信息：
 

@@ -661,7 +661,7 @@ def test_run_cli_accepts_base_url_for_codex(
         (None, None),
     ],
 )
-def test_run_cli_ignores_blank_base_url_for_codex(
+def test_run_cli_keeps_blank_base_url_and_build_planner_falls_back_for_codex(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     env_url: str | None,
