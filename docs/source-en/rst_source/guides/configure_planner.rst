@@ -157,14 +157,14 @@ The Codex planner reuses an existing login by default. For a custom service,
 first confirm that it supports the OpenAI Responses API. Setting
 ``CODEX_BASE_URL`` or a non-empty ``--base-url`` switches Codex to that
 endpoint, stops using cached Codex login, and requires ``CODEX_API_KEY``. When
-both are set, ``--base-url`` takes precedence. A custom endpoint has a trailing
-slash removed and ``/v1`` appended unless its path already ends in ``/v1``.
-This planner does not read ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
+both are set, ``--base-url`` takes precedence. RPent removes a trailing slash
+from a custom endpoint and appends ``/v1`` unless its path already ends in
+``/v1``. This planner does not read ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
 
 The flag is not stored in configuration, so pass ``--base-url`` to both
 ``rpent-check-llm`` and ``rpent`` when you use it. ``rpent-check-llm`` reports
-a missing key before launch; a direct ``rpent`` run surfaces it through the
-Codex SDK.
+a missing key before launch; a direct ``rpent`` run instead surfaces the error
+through the Codex SDK.
 
 With an existing Codex login:
 
@@ -392,6 +392,10 @@ need separate verification.
    ``CODEX_BASE_URL`` or a non-empty ``--base-url`` is set; in that
    configuration RPent does not inspect cached Codex logins.
    ``--timeout-s`` overrides these limits independently of the task timeout.
+
+   The JSON output also reports the effective endpoint in ``base_url`` when an
+   override is set, or the environment variable that supplies it in
+   ``base_url_env`` otherwise.
 
    Scripts can branch on the ``status`` field and read ``detail`` for diagnostics:
 

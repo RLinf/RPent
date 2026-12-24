@@ -22,8 +22,6 @@ import pytest
 
 from rpent.cli import check_llm as check_cli
 from rpent.planner.check import (
-    BASE_URL_PLANNERS,
-    CHECK_PLANNERS,
     CHECK_STATUSES,
     STATUS_AUTH_FAILED,
     STATUS_MISSING_API_KEY,
@@ -243,7 +241,7 @@ def test_cli_json_output_is_parseable_and_matches_the_result(
 
 @pytest.mark.parametrize(
     "planner",
-    tuple(p for p in CHECK_PLANNERS if p not in BASE_URL_PLANNERS),
+    ["claude_code", "gemini_cli", "opencode"],
 )
 @pytest.mark.parametrize("base_url", ["https://gateway.example", ""])
 def test_cli_rejects_base_url_for_the_backends_that_ignore_it(
