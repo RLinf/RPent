@@ -78,7 +78,9 @@ def _world_from_depth(
         )
     return world_from_depth(
         depth,
-        {"intrinsic_K": intrinsic, "camera_to_world": cam2world},
+        intrinsic,
+        cam2world,
+        camera_axes="opengl",
         mask_invalid=False,
     ).astype(np.float32)
 

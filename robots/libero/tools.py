@@ -1323,7 +1323,13 @@ def _metric_depth(depth: Any, camera_meta: dict) -> np.ndarray:
 
 
 def _world_from_depth(depth_metric: np.ndarray, camera_meta: dict) -> np.ndarray:
-    return world_from_depth(depth_metric, camera_meta, mask_invalid=False)
+    return world_from_depth(
+        depth_metric,
+        camera_meta["intrinsic_K"],
+        camera_meta["extrinsic_cam2world"],
+        camera_axes="opencv",
+        mask_invalid=False,
+    )
 
 
 def dump_state(

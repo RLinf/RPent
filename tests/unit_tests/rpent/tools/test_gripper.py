@@ -33,28 +33,27 @@ def test_signed_opening_rejects_invalid_commands(command):
         signed_opening(command, previous=0.4)
 
 
-def test_gripper_defaults_distinguish_zero_opening_from_zero_command():
-    assert resolve_gripper_args(
-        arm="left", default_arm="right", val=0.0, gripper=None, steps=None
-    ) == ("left", 10)
-    assert resolve_gripper_args(
-        arm=None, default_arm="right", val=None, gripper=0.0, steps=None
-    ) == ("right", 5)
-    assert resolve_gripper_args(
-        arm="right", default_arm="left", val=None, gripper=-1.0, steps=12
-    ) == ("right", 12)
-
-
 @pytest.mark.parametrize(
-    ("arm", "val", "gripper", "reason"),
+    ("val", "gripper", "steps", "expected"),
     [
-        ("left", None, None, "exactly one"),
-        ("right", 0, 0, "exactly one"),
-        (None, 0, None, "explicit arm"),
+        (0.0, None, None, 17),
+        (None, 0.0, None, 3),
+        (None, -1.0, 12, 12),
+        (1.0, None, 2, 2),
     ],
 )
-def test_gripper_argument_conflicts(arm, val, gripper, reason):
-    with pytest.raises(ValueError, match=reason):
+def test_gripper_step_defaults_come_from_the_caller(val, gripper, steps, expected):
+    assert (
         resolve_gripper_args(
-            arm=arm, default_arm="left", val=val, gripper=gripper, steps=None
+            val=val, gripper=gripper, steps=steps, native_steps=17, signed_steps=3
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(("val", "gripper"), [(None, None), (0, 0)])
+def test_gripper_requires_one_command_even_with_explicit_steps(val, gripper):
+    with pytest.raises(ValueError, match="exactly one"):
+        resolve_gripper_args(
+            val=val, gripper=gripper, steps=1, native_steps=17, signed_steps=3
         )

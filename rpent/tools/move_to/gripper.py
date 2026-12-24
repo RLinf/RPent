@@ -16,8 +16,6 @@
 
 from typing import Literal
 
-Arm = Literal["left", "right"]
-
 
 def signed_opening(command: float | Literal["hold"], previous: float) -> float:
     """Map -1 to open and +1 to closed. Zero and hold keep the caller's reference."""
@@ -30,16 +28,18 @@ def signed_opening(command: float | Literal["hold"], previous: float) -> float:
 
 def resolve_gripper_args(
     *,
-    arm: Arm | None,
-    default_arm: Arm,
     val: float | None,
     gripper: float | None,
     steps: int | None,
-) -> tuple[Arm, int]:
-    """Resolve native val or signed gripper defaults before platform step validation."""
+    native_steps: int,
+    signed_steps: int,
+) -> int:
+    """Select one command mode and resolve its caller-supplied step count.
+
+    The robot chooses the arm, hold reference and step limits.
+    """
     if (val is None) == (gripper is None):
         raise ValueError("supply exactly one of val and gripper")
-    if val is not None and arm is None:
-        raise ValueError("val requires an explicit arm")
-    count = 5 if gripper is not None else 10
-    return (default_arm if arm is None else arm), (count if steps is None else steps)
+    if steps is not None:
+        return steps
+    return native_steps if val is not None else signed_steps

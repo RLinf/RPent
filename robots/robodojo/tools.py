@@ -285,9 +285,9 @@ def _world_from_depth(depth, intrinsic, cam2world) -> np.ndarray:
         raise ValueError(
             "camera calibration must be finite with positive focal lengths"
         )
-    return world_from_depth(
-        depth, {"intrinsic_matrix": intrinsic, "camera_to_world": cam2world}
-    ).astype(np.float32)
+    return world_from_depth(depth, intrinsic, cam2world, camera_axes="opengl").astype(
+        np.float32
+    )
 
 
 def _refresh_obs(primitives) -> dict:
