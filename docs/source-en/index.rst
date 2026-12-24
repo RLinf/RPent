@@ -113,6 +113,7 @@ Why RPent
    Flash Mode <rst_source/guides/flash>
    Code as Policy <rst_source/guides/code_as_policy>
    Trajectory Collection and Data Flywheel <rst_source/guides/flywheel>
+   Offline Mapping <rst_source/guides/mapping>
    Remote Services and Parallel Runs <rst_source/guides/advanced_deployment>
 
 .. toctree::
