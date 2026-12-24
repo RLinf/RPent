@@ -238,7 +238,7 @@ class RoboTwinToolkit(Toolkit):
         return ToolResult(data=payload)
 
     def _capture_full_observation(self) -> dict[str, Any]:
-        """Assemble the full observation (rgb + depth + camera_meta + world_xyz).
+        """Capture RGB, depth and calibration for saved observations.
 
         This is the dump/recording path consumed by ``tools.dump_observation``
         and the ``sample_world_xyz`` agent tool. It deliberately fetches depth
@@ -258,8 +258,7 @@ class RoboTwinToolkit(Toolkit):
             camera_meta = env.get_camera_meta(camera_name)
             views[camera_name] = {
                 "rgb": np.asarray(rgb),
-                "depth": np.asarray(depth, dtype=np.float32),
-                "world_xyz": _world_from_depth(depth, camera_meta),
+                "depth": np.asarray(depth),
                 "camera_meta": camera_meta,
             }
         return {

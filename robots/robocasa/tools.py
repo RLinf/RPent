@@ -23,12 +23,14 @@ state automatically through :meth:`RoboCasaToolkit.get_env_state`.
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 
 import numpy as np
 from pydantic import Field
 
+from robots.robocasa.env_client import world_from_depth
 from robots.robocasa.primitives import RoboCasaPrimitives
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult
@@ -106,8 +108,9 @@ def _save_observation_artifacts(
     """Render and save all per-step observation artifacts for ``step_idx``."""
     env = primitives.env
     hi_res = primitives.hi_res
+    pending_npz = []
 
-    # ---- agentview + wrist: rgb, depth, world map, camera meta ----
+    # ---- agentview + wrist: enqueue rgb + meta first, defer heavy npz writes ----
     for cam, image_name, depth_name, world_name, meta_name in (
         (
             "agentview",
@@ -125,32 +128,51 @@ def _save_observation_artifacts(
         ),
     ):
         rgb, depth = env.render_camera(cam, depth=True)
+        transform = np.asarray(env.get_camera_transform(cam)).copy()
         env_state.save(image_name, rgb, step=step_idx)
-        env_state.save(depth_name, depth.astype(np.float32), step=step_idx)
-        env_state.save(world_name, env.world_map(cam).astype(np.float32), step=step_idx)
         if cam not in primitives._cam_meta_cache or cam == "wrist":
             primitives._cam_meta_cache[cam] = env.get_camera_meta(cam)
         env_state.save(meta_name, primitives._cam_meta_cache[cam], step=step_idx)
+        pending_npz.append((depth_name, depth.astype(np.float32), None))
+        pending_npz.append(
+            (
+                world_name,
+                depth,
+                partial(_project_world, transform=transform, dtype=np.float32),
+            )
+        )
 
     # ---- hi-res agentview (SAM grounding / fine localize) ----
     if hi_res:
-        hrgb, _ = env.render_camera("agentview", hi_res, hi_res, depth=True)
+        hrgb, depth = env.render_camera("agentview", hi_res, hi_res, depth=True)
+        transform = np.asarray(
+            env.get_camera_transform("agentview", hi_res, hi_res)
+        ).copy()
         env_state.save("agentview_high.png", hrgb, step=step_idx)
-        env_state.save(
-            "agentview_world_high.npz",
-            env.world_map("agentview", hi_res, hi_res).astype(np.float16),
-            step=step_idx,
+        pending_npz.append(
+            (
+                "agentview_world_high.npz",
+                depth,
+                partial(_project_world, transform=transform, dtype=np.float16),
+            )
         )
 
     # ---- navview: base-mounted forward-down floor camera (follows the base) ----
-    nrgb, _ = env.render_camera("navview", depth=True)
-    nworld = env.world_map("navview").astype(np.float32)
+    nrgb, depth = env.render_camera("navview", depth=True)
+    nworld = _project_world(depth, env.get_camera_transform("navview"), np.float32)
     env_state.save("navview.png", nrgb, step=step_idx)
-    env_state.save("navview_world.npz", nworld, step=step_idx)
     floor = (nworld[:, :, 2] < 0.12) & (nworld[:, :, 2] > -0.2)
     overlay = nrgb.copy()
     overlay[floor] = [0, 255, 0]
     env_state.save("navview_floor.png", overlay, step=step_idx)
+    pending_npz.append(("navview_world.npz", nworld, None))
+
+    for name, value, transform in pending_npz:
+        env_state.save(name, value, step=step_idx, transform=transform)
+
+
+def _project_world(depth: np.ndarray, transform: np.ndarray, dtype) -> np.ndarray:
+    return world_from_depth(depth, transform).astype(dtype)
 
 
 # ---- tool handlers (perception tools read the recorded EnvState) ----

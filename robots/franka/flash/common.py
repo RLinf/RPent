@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -91,6 +92,10 @@ class RecordedState:
         path = self.artifact_path(name, step=step)
         return np.load(path) if path.suffix == ".npy" else json.loads(path.read_text())
 
+    def load_bytes(self, name: str, *, step: int = -1) -> bytes:
+        """Read raw bytes for a recorded artifact."""
+        return self.artifact_path(name, step=step).read_bytes()
+
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Suppress optional diagnostic writes while reading a source run."""
         # Existing projection helpers optionally write diagnostic overlays.
@@ -148,9 +153,8 @@ def localize(
     )
     if camera not in cameras:
         raise ValueError(f"unsupported projection camera {camera!r} for {robot}")
-    path = state.artifact_path(f"{cameras[camera]}.png", step=step)
+    image = state.load_bytes(f"{cameras[camera]}.png", step=step)
     query = anchor["phrase"]
-    image = path.read_bytes()
     from rpent.tools.toolkit import ToolCancelled
 
     try:
@@ -169,8 +173,8 @@ def localize(
         raise GroundingError(
             "point selector returned invalid pixel coordinates"
         ) from exc
-    with Image.open(path) as image:
-        width, height = image.size
+    with Image.open(io.BytesIO(image)) as pil_image:
+        width, height = pil_image.size
         if not (0 <= col < width and 0 <= row < height):
             raise GroundingError("grounding pixel outside source image")
     kwargs = {"row": int(row), "col": int(col), "state": state, "step": step}

@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +28,114 @@ from rpent.session import EnvState, StepRecord
 
 class _StepFailure(Exception):
     pass
+
+
+def test_pending_observations_are_readable_before_disk_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = EnvState(tmp_path / "async")
+    synchronous = EnvState(tmp_path / "sync")
+    frame = np.full((4, 4, 3), 42, dtype=np.uint8)
+    depth = np.arange(16, dtype=np.float32).reshape(4, 4)
+    assert synchronous.save("camera.png", frame, step=None)
+    expected_png = synchronous.load_bytes("camera.png", step=None)
+    expected_depth = depth.copy()
+    release = threading.Event()
+    write = state._write_artifact
+
+    def blocked_write(*args, **kwargs):
+        assert release.wait(timeout=5)
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(state, "_write_artifact", blocked_write)
+    try:
+        with state.record_step(state={}):
+            assert state.save("depth.npz", depth)
+            assert state.save("camera.png", frame)
+        frame[:] = 0
+        depth[:] = 0
+        assert not state.artifact_path("camera.png").exists()
+        assert state.exists("camera.png")
+        assert state.load_bytes("camera.png") == expected_png
+        state.load("depth.npz")[:] = 33
+        np.testing.assert_array_equal(state.load("depth.npz"), expected_depth)
+    finally:
+        release.set()
+        state.close_artifacts()
+    assert state.wait_artifact("camera.png").read_bytes() == expected_png
+    np.testing.assert_array_equal(state.load("depth.npz"), expected_depth)
+
+
+def test_background_write_failure_is_reported_at_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = EnvState(tmp_path)
+    assert state.save("depth.npy", np.array([1]), step=None)
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state, "_write_artifact", fail_write)
+    assert state.save("depth.npy", np.array([2]), step=None)
+    state.close_artifacts()
+
+    assert not state.exists("depth.npy", step=None)
+    with pytest.raises(FileNotFoundError, match="disk full"):
+        state.load("depth.npy", step=None)
+    assert state.artifact_write_failures() == {
+        str(tmp_path / "depth.npy"): "OSError: disk full"
+    }
+
+
+def test_derived_artifact_reads_share_cached_transform(tmp_path: Path) -> None:
+    state = EnvState(tmp_path)
+    depth = np.array([2], dtype=np.float32)
+    computing = threading.Event()
+    release = threading.Event()
+    calls = 0
+    calls_lock = threading.Lock()
+
+    def project(snapshot):
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        computing.set()
+        assert release.wait(timeout=5)
+        return snapshot * 3
+
+    try:
+        with state.record_step(state={}):
+            assert state.save("world.npz", depth, transform=project)
+        assert computing.wait(timeout=5)
+        depth[0] = 9
+        assert state.exists("world.npz")
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            result = executor.submit(state.load, "world.npz")
+            try:
+                assert not result.done()
+            finally:
+                release.set()
+            np.testing.assert_array_equal(result.result(timeout=5), [6])
+        np.testing.assert_array_equal(state.load("world.npz"), [6])
+        assert calls == 1
+    finally:
+        release.set()
+        state.close_artifacts()
+
+
+def test_rolled_back_step_drains_and_removes_artifacts(tmp_path: Path) -> None:
+    state = EnvState(tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match="could not capture state"):
+            with state.record_step(state={}):
+                assert state.save("depth.npy", np.array([1]))
+                raise _StepFailure("could not capture state")
+        assert not state.artifact_path("depth.npy", step=0).exists()
+        with state.record_step(state={}):
+            assert state.save("depth.npy", np.array([2]))
+        np.testing.assert_array_equal(state.load("depth.npy", step=0), [2])
+    finally:
+        state.close_artifacts()
 
 
 def test_step_record_serializes_optional_fields_and_sorts_artifacts() -> None:
@@ -275,8 +385,11 @@ def test_env_state_frame_video_encodes_and_decodes(
         with state.record_step(state={"ready": True}):
             pass
     frames = [np.full((16, 32, 3), value, dtype=np.uint8) for value in (32, 64, 96)]
-    assert state.save("clip.mp4", frames, step=step) == "clip.mp4"
-    path = state.artifact_path("clip.mp4", step=step)
+    try:
+        assert state.save("clip.mp4", frames, step=step) == "clip.mp4"
+        path = state.wait_artifact("clip.mp4", step=step)
+    finally:
+        state.close_artifacts()
     assert path.stat().st_size > 0
     with av.open(str(path)) as video:
         assert video.streams.video[0].codec_context.name == "h264"
@@ -324,10 +437,14 @@ def test_env_state_video_encoding_failure_does_not_publish_artifact(
     state = EnvState(tmp_path)
     with state.record_step(state={"ready": True}):
         pass
-    assert state.save("clip.mp4", [np.zeros((16, 32, 3), dtype=np.uint8)]) is None
+    assert state.save("clip.mp4", [np.zeros((16, 32, 3), dtype=np.uint8)]) == "clip.mp4"
+    state.close_artifacts()
     assert not state.exists("clip.mp4")
-    assert state.get().artifacts == set()
     assert "video encoder failed" in caplog.text
+    assert (
+        "video encoder failed"
+        in state.artifact_write_failures()[str(state.artifact_path("clip.mp4"))]
+    )
     assert not list(tmp_path.rglob(".*.tmp*"))
 
 
@@ -423,8 +540,9 @@ def test_failed_artifact_write_removes_temporary_file(
 ) -> None:
     env_state = EnvState(tmp_path)
 
-    def fail_after_partial_write(destination: Path, value: Any) -> None:
-        Path(destination).write_bytes(b"partial")
+    def fail_after_partial_write(destination: Any, value: Any, **kwargs: Any) -> None:
+        if isinstance(destination, Path):
+            destination.write_bytes(b"partial")
         raise RuntimeError("image encoder failed")
 
     monkeypatch.setattr(
@@ -432,8 +550,14 @@ def test_failed_artifact_write_removes_temporary_file(
         fail_after_partial_write,
     )
 
-    assert env_state.save("broken.png", np.zeros((2, 2, 3)), step=None) is None
+    assert env_state.save("broken.png", np.zeros((2, 2, 3)), step=None) == "broken.png"
+    env_state.close_artifacts()
+    assert not env_state.exists("broken.png", step=None)
     assert not env_state.artifact_path("broken.png", step=None).exists()
+    assert (
+        "image encoder failed"
+        in env_state.artifact_write_failures()[str(tmp_path / "broken.png")]
+    )
     assert list(tmp_path.glob(".*.tmp*")) == []
 
 

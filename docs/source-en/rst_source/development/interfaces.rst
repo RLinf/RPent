@@ -192,8 +192,25 @@ Tools without ``readonly=True`` run exclusively in admission order, and waiting
 exclusive calls take priority over new readonly calls. Exclusive execution
 covers post-action ``get_env_state`` capture and Dashboard event publishing
 when ``state`` is set. A readonly handler that updates shared caches must
-synchronize those updates itself. ``EnvState.save`` writes artifacts one at a
-time. See :doc:`add_primitive` for examples and ``refresh_observation()``.
+synchronize those updates itself. See :doc:`add_primitive` for examples and
+``refresh_observation()``.
+
+``EnvState.save()`` queues images (PNG/JPEG), numeric arrays (NPY/NPZ), videos
+(MP4), and raw binary (BIN) asynchronously by default through a lazy
+single-worker ``StoreBackend``; queued names enter ``StepRecord.artifacts``
+immediately. Small JSON/text files, oversized payloads, object-dtype arrays,
+and calls after ``EnvState.close_artifacts()`` write synchronously.
+``EnvState.load()`` and ``EnvState.load_bytes()`` serve pending lossless
+snapshots in memory, and derived ``transform`` outputs compute lazily and cache
+in memory; ``.mp4`` frame lists and custom ``write=`` formats wait for disk.
+Pending ``.jpg``/``.jpeg`` ``EnvState.load()`` calls return the uncompressed
+snapshot before drain and decoded JPEG pixels after drain. File-based readers
+call ``EnvState.wait_artifact()``. ``Toolkit.close()`` drains pending writes
+via ``EnvState.close_artifacts()``; standalone ``EnvState`` callers must call
+``EnvState.close_artifacts()`` or ``EnvState.store_backend.flush()`` before
+process exit and inspect ``EnvState.artifact_write_failures()``. Extra formats
+register via ``EnvState.register_format(".webp", encode=..., decode=...)`` (or
+``write=`` / ``read=``).
 
 ``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
 and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``

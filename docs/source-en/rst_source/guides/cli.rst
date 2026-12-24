@@ -297,3 +297,9 @@ environment, recording settings, and run outcome.
      - Example step artifact: the directory uses the logical artifact name and contains numbered steps such as ``00.npz`` and ``01.npz``.
 
 Run-level files live at the output root; step observations live in their own subdirectories. Use the native success criterion documented for each environment; a recipe, video, or planner summary does not replace it.
+
+.. dropdown:: Background artifact writes and failure diagnostics
+
+   RPent writes step images, videos, and numeric arrays in the background. External scripts that read output files directly from disk should wait until the run finishes; otherwise they may read missing or incomplete files. Built-in geometry tools wait automatically for any pending files they need.
+
+   If a background write fails, RPent logs the error in ``run.log`` and records it under ``stats.artifact_write_failures`` in ``transcript_*.json``, even when ``--record-trajectory`` is not enabled.

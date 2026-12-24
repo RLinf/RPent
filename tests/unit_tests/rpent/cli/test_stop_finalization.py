@@ -176,6 +176,9 @@ def test_runners_require_stop_evidence_and_preserve_finalization_fields(
         def close(self):
             self.closed = True
 
+        def artifact_write_failures(self):
+            return {}
+
     toolkit = Toolkit()
 
     def solve(**kwargs):
@@ -426,6 +429,9 @@ def test_runner_finalization_and_capture_share_terminal_boundary(
             self.closed = True
             if event in ("close", "legacy_close", "planner_and_close"):
                 raise RuntimeError("close failed")
+
+        def artifact_write_failures(self):
+            return {}
 
         def request_direct_verdict(self, verdict):
             self.direct_verdict_requested = True

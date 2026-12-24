@@ -16,8 +16,11 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+from functools import partial
 from typing import Annotated, Any
 
+import numpy as np
 from pydantic import Field
 
 from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
@@ -38,6 +41,42 @@ sample_world_xyz = _queries.sample_world_xyz
 query_world_map = _queries.query_world_map
 
 
+def _validate_depth_and_meta(
+    depth_metric: np.ndarray, camera_meta: dict[str, Any]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    depth = np.asarray(depth_metric, dtype=np.float64)
+    if depth.ndim != 2:
+        raise ValueError(f"RoboTwin depth must have shape [H,W], got {depth.shape}")
+    intrinsic = np.asarray(camera_meta.get("intrinsic_K"), dtype=np.float64)
+    cam2world = np.asarray(camera_meta.get("cam2world_gl"), dtype=np.float64)
+    if intrinsic.shape != (3, 3):
+        raise ValueError("RoboTwin camera intrinsic_K must have shape (3,3)")
+    if cam2world.shape != (4, 4):
+        raise ValueError("RoboTwin camera cam2world_gl must have shape (4,4)")
+    if not np.isfinite(intrinsic).all() or not np.isfinite(cam2world).all():
+        raise ValueError("RoboTwin camera calibration must contain only finite values")
+    height, width = depth.shape
+    if camera_meta.get("height") != height or camera_meta.get("width") != width:
+        raise ValueError(
+            "RoboTwin depth shape does not match camera metadata: "
+            f"depth={depth.shape}, metadata="
+            f"({camera_meta.get('height')}, {camera_meta.get('width')})"
+        )
+    return depth, intrinsic, cam2world
+
+
+def _world_from_depth(
+    depth_metric: np.ndarray, camera_meta: dict[str, Any]
+) -> np.ndarray:
+    """Back-project metric depth into the RoboTwin world frame."""
+    from rpent.spatial.projection import world_from_depth
+
+    depth, intrinsic, cam2world = _validate_depth_and_meta(depth_metric, camera_meta)
+    return world_from_depth(
+        depth, intrinsic, cam2world, camera_axes="opengl", mask_invalid=False
+    ).astype(np.float32)
+
+
 def dump_observation(
     observation: dict[str, Any],
     *,
@@ -47,9 +86,24 @@ def dump_observation(
 ) -> StepRecord:
     """Persist one agent-visible observation without simulator oracle state."""
     step_idx = 0 if env_state.latest_step is None else env_state.latest_step + 1
+    derived_views = {
+        name
+        for name, view in observation["views"].items()
+        if "world_xyz" not in view and {"depth", "camera_meta"} <= view.keys()
+    }
+    # Validate depth & calibration upfront before deferring projection to the worker.
+    for view_name in derived_views:
+        view = observation["views"][view_name]
+        _validate_depth_and_meta(view["depth"], view["camera_meta"])
     paths, view_specs, files = prepare_view_artifacts(
         env_state, observation["views"], step=step_idx
     )
+    for view_name in derived_views:
+        paths[view_name]["world_xyz"] = str(
+            env_state.artifact_path(
+                artifact_name(view_name, "world_xyz"), step=step_idx
+            )
+        )
 
     state = {
         "step_idx": step_idx,
@@ -71,8 +125,23 @@ def dump_observation(
         elapsed_s=(log or {}).get("elapsed_s"),
         extras={"task_language": observation.get("task_language")},
     ) as recorded_step:
+        # Save PNGs first so background encoding starts before heavy arrays.
         for name, value in files:
-            env_state.save(name, value, step=recorded_step)
+            if name.endswith(".png"):
+                env_state.save(name, value, step=recorded_step)
+        for name, value in files:
+            if not name.endswith(".png"):
+                env_state.save(name, value, step=recorded_step)
+        for view_name in derived_views:
+            view = observation["views"][view_name]
+            env_state.save(
+                artifact_name(view_name, "world_xyz"),
+                view["depth"],
+                step=recorded_step,
+                transform=partial(
+                    _world_from_depth, camera_meta=deepcopy(view["camera_meta"])
+                ),
+            )
     return env_state.get(step_idx)
 
 
