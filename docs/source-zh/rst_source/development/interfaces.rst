@@ -42,6 +42,8 @@
    * - ``init_runtime``
      - 启动或连接全部 runtime components，或只处理指定名称的子集，并构造对应的
        ``runtime_kwargs``。普通 CLI 传 ``None``；Dashboard 从 spec 得到显式声明的 shared 和 unique 子集后分别传入。``DashboardEventSink`` 用于上报运行时状态。
+   * - ``open_episode``
+     - 可选的程序化回合入口，返回标准 ``Toolkit`` 上下文管理器，通常通过 ``episode_provider(__package__)`` 延迟接入，并可配合 ``rpent/components/env/scene.py`` 中的 ``SceneCache`` 在连续回合间复用仿真场景。
 
 ``get_toolkit`` 一般只需把 ``runtime_kwargs`` 传给机器人子类，``dashboard_events`` 和 ``config`` 由当前 runner 传入。常规机器人运行会构造一个 :class:`~rpent.memory.MemoryManager`\ （root 取自 ``config.prompt_vars["memory_dir"]``，未设置时回退到 ``get_memory_dir(robot_name)``）并传给 toolkit，记忆访问权限也在 ``MemoryManager`` 上配置。如果机器人还需要额外参数，可以继续声明 keyword-only 参数；例如 LIBERO 还使用 ``mode``、``attempts_per_session`` 和 ``state_output_dir``。
 
@@ -78,9 +80,9 @@ Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格�
 按历史管理方式选择对应基类：
 
 - ``BaseContextStrategy``：每轮通过 ``build_request`` 从结构化执行历史重新拼出完整 ``Request``，适合无状态长任务（例如支撑 :ref:`code-as-policy-stateless` 的 ``ReconstructedHistoryStrategy``）。
-- ``BaseCompactionStrategy``\ （预留契约接口，仓库内尚无内置实现）：保留已有多轮对话，在接近 ``TokenBudget`` 上限时通过 ``compact_request`` 裁剪 ``Request``，适合带工具调用和推理过程的多轮循环。调用 ``compact_request`` 时可传入服务端实测的 ``current_tokens``；请求因超出上下文窗口被服务端拒绝、需要重试时，可传入 ``force=True`` 跳过常规阈值判断并强制执行一次压缩。``compact_request`` 对原 ``Request`` 裁剪后会返回裁剪后的 ``Request``，无需裁剪时返回 ``None``。
+- ``BaseCompactionStrategy``：保留已有多轮对话，在接近 ``TokenBudget`` 上限时通过 ``compact_request`` 裁剪 ``Request``，适合带工具调用和推理过程的多轮循环（例如 ``rpent/planner/context/prefix_compaction.py`` 中供 :ref:`rollout-planner` 使用的 ``PrefixCompactionStrategy``）。调用 ``compact_request`` 时可传入服务端实测的 ``current_tokens``；请求因超出上下文窗口被服务端拒绝、需要重试时，可传入 ``force=True`` 跳过常规阈值判断并强制执行一次压缩。``compact_request`` 触发裁剪时返回新的 ``Request``，无需裁剪时返回 ``None``。
 
-发送前先用 ``validate_request`` 校验工具调用配对和 ``max_input_tokens``，再通过 ``request_to_pydantic_ai``、``request_to_openai_messages``\ （预留适配器接口，仓库内尚无调用方）或 ``CodexTextBackend`` 转换为目标后端输入。
+发送前先用 ``validate_request`` 校验工具调用配对和 ``max_input_tokens``，再通过 ``request_to_pydantic_ai``、``request_to_openai_messages``\ （供 :ref:`rollout-planner` 使用）或 ``CodexTextBackend`` 转换为目标后端输入。
 
 .. dropdown:: Request 结构、配对校验与后端转换规则
 

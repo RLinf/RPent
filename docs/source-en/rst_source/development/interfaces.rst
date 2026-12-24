@@ -48,6 +48,11 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
        normal CLI passes ``None``; the Dashboard passes explicit shared and
        unique subsets derived from its spec. A ``DashboardEventSink``
        reports status.
+   * - ``open_episode``
+     - Optional programmatic episode entry point yielding a standard
+       ``Toolkit``, typically wired lazily via ``episode_provider(__package__)``
+       and backed by ``SceneCache`` (``rpent/components/env/scene.py``) to reuse
+       simulator scenes across sequential episodes.
 
 ``get_toolkit`` usually passes ``runtime_kwargs`` into your robot subclass;
 ``dashboard_events`` and ``config`` are supplied by the active runner. Standard
@@ -102,19 +107,20 @@ Pick the base class that matches how your planner manages history:
   execution history each turn via ``build_request``, suited to stateless
   long-horizon runs (for example, ``ReconstructedHistoryStrategy``, which powers
   :ref:`code-as-policy-stateless`).
-- ``BaseCompactionStrategy`` (reserved contract interface with no in-repo
-  implementation): compacts an existing multi-turn ``Request`` via
+- ``BaseCompactionStrategy``: compacts an existing multi-turn ``Request`` via
   ``compact_request`` when approaching a ``TokenBudget``, suited to multi-turn
-  tool-call loops with reasoning traces. ``compact_request`` accepts optional
+  tool-call loops with reasoning traces (for example,
+  ``PrefixCompactionStrategy`` in ``rpent/planner/context/prefix_compaction.py``, used
+  by :ref:`rollout-planner`). ``compact_request`` accepts optional
   server-measured ``current_tokens``; when retrying after a backend
   context-overflow error, pass ``force=True`` to bypass threshold checks and
-  force a compaction pass. ``compact_request`` returns a compacted ``Request``
+  force a compaction pass. ``compact_request`` returns a new ``Request``
   when it trims the input, or ``None`` when no compaction is needed.
 
 Before sending a request, call ``validate_request`` to verify tool pairing and
 ``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,
-``request_to_openai_messages`` (reserved adapter contract with no in-repo
-caller), or ``CodexTextBackend``.
+``request_to_openai_messages`` (used by :ref:`rollout-planner`), or
+``CodexTextBackend``.
 
 .. dropdown:: Request structure, pairing rules, and adapter details
 
