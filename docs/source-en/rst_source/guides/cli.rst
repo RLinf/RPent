@@ -39,13 +39,13 @@ These options control the planner, memory, output directory, and Dashboard.
      - Context construction strategy for ``--policy-mode code``: ``default`` (planner-managed conversation loop) or ``reconstructed_history`` (one Python cell per turn, rebuilding each turn's prompt from structured history; ``api`` and ``codex`` only). See :ref:`code-as-policy-stateless`.
    * - ``--policy-mode``
      - ``tools``
-     - ``tools`` (direct tool calls) or ``code`` (persistent Python cells; pair with ``--context-strategy``). ``code`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`code_as_policy` for setup and supported planners.
+     - ``tools`` (direct tool calls) or ``code`` (sandboxed Python cells with transactional ``memo``; pair with ``--context-strategy``). ``code`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`code_as_policy` for supported planners and execution limits.
    * - ``--no-am``
      - ``false``
      - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` (errors if passed alone). See :doc:`code_as_policy` for supported robots and simulators.
    * - ``--code-timeout-s``
      - ``120``
-     - With ``--policy-mode code``, wall-clock time limit in seconds per Python cell, including robot tool calls (defaults to ``600`` with ``--context-strategy reconstructed_history``).
+     - With ``--policy-mode code``, per-cell wall-clock timeout in seconds, including robot tool calls (defaults to ``600`` with ``--context-strategy reconstructed_history``). See :ref:`code-as-policy-sandbox` for deadline and rollback semantics.
    * - ``--code-max-calls``
      - ``100``
      - With ``--policy-mode code``, maximum number of robot tool calls per Python cell (defaults to ``32`` with ``--context-strategy reconstructed_history``).
@@ -283,7 +283,7 @@ environment, recording settings, and run outcome.
    * - ``transcript_*.json``
      - Planner conversation, tool calls, and completion information.
    * - ``code_policy/``
-     - Submitted Python cells, results, and logs for Code as Policy mode (``--policy-mode code``). See :ref:`code-as-policy-run-records`.
+     - Submitted Python cells (``cell_*.py``), results (``cell_*.json``), and call log (``calls.jsonl``) for Code as Policy mode (``--policy-mode code``). See :ref:`code-as-policy-run-records`.
    * - ``trajectories/<task_id>/``
      - Task records and attachments saved by ``--record-trajectory``. Exploration records are under each ``sessions/session_*/`` directory. See :doc:`flywheel`.
    * - ``episode.mp4``

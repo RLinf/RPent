@@ -67,6 +67,26 @@ def test_check_imports_ignores_venv_and_blocks_core_to_component(tmp_path):
     assert "core must not import components.models" in findings[0].message
 
 
+def test_spatial_imports_are_isolated_even_inside_functions(tmp_path):
+    init = _write(tmp_path, "rpent/spatial/__init__.py", "import numpy\n")
+    module = _write(
+        tmp_path,
+        "rpent/spatial/transforms.py",
+        "import math\n"
+        "from numpy.linalg import norm\n"
+        "from .orientation import to_wxyz\n"
+        "def convert():\n"
+        "    from scipy.spatial.transform import Rotation\n"
+        "    from ..tools import Tool\n",
+    )
+    findings = layout.check_imports(tmp_path)
+    assert {(finding.path, finding.line) for finding in findings} == {
+        (init, 1),
+        (module, 5),
+        (module, 6),
+    }
+
+
 def test_lazy_entries_reject_type_checking_else_and_dynamic_model_import(tmp_path):
     _write(
         tmp_path,

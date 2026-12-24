@@ -24,7 +24,9 @@ import pytest
 
 from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
 from rpent.planner.context.strategy import (
+    BaseCompactionStrategy,
     Request,
+    TokenBudget,
     estimate_request_tokens,
     load_strategy,
     validate_request,
@@ -38,7 +40,9 @@ from rpent.planner.context.types import (
     InvalidRequestError,
     Item,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
+    ToolResultPart,
     dump_json_strict,
     estimate_tokens,
     infer_image_media_type,
@@ -138,14 +142,215 @@ def test_validate_request_accepts_valid_multi_turn_and_enforces_invariants() -> 
     invalid_cases = [
         _req(),
         _req(Item(role="system", parts=(TextPart("no"),))),  # type: ignore[arg-type]
-        _req(Item(role="tool", parts=(TextPart("no tool role"),))),  # type: ignore[arg-type]
+        _req(Item(role="tool", parts=(TextPart("no tool role"),))),
         _req(Item(role="user", parts=())),
         _req(Item(role="user", parts=(TextPart(""),))),
         _req(Item(role="user", parts=(ImagePart(data=b""),))),
         _req(Item(role="assistant", parts=(ImagePart(data=_PNG_HEADER),))),
-        _req(Item(role="user", parts=(ToolCallPart("c1", "python", {}),))),  # type: ignore[arg-type]
+        _req(Item(role="user", parts=(ToolCallPart("c1", "python", {}),))),
         _req(Item(role="assistant", parts=(TextPart("ending on assistant"),))),
     ]
     for bad in invalid_cases:
         with pytest.raises(InvalidRequestError):
             validate_request(bad)
+
+
+def test_validate_request_supports_tool_call_and_thinking_pairing() -> None:
+    single_turn = _req(
+        Item(role="user", parts=(TextPart("look around"),)),
+        Item(
+            role="assistant",
+            parts=(
+                ThinkingPart("Need a top view first."),
+                ToolCallPart("c1", "view_env", {"camera": "top"}),
+            ),
+        ),
+        Item(
+            role="tool",
+            parts=(
+                ToolResultPart("c1", "view_env", {"step": 1}),
+                ImagePart(data=_PNG_HEADER, label="top"),
+            ),
+        ),
+    )
+    tokens = validate_request(single_turn)
+    assert tokens > IMAGE_TOKEN_ESTIMATE
+    assert estimate_request_tokens(single_turn) == tokens
+
+    parallel_separate = _req(
+        Item(role="user", parts=(TextPart("inspect"),)),
+        Item(
+            role="assistant",
+            parts=(
+                ToolCallPart("c1", "segment", {"camera": "top"}),
+                ToolCallPart("c2", "segment", {"camera": "wrist"}),
+            ),
+        ),
+        Item(role="tool", parts=(ToolResultPart("c1", "segment", {"mask_id": "m1"}),)),
+        Item(role="tool", parts=(ToolResultPart("c2", "segment", {"mask_id": "m2"}),)),
+    )
+    assert validate_request(parallel_separate) > 0
+
+    parallel_batched_then_user = _req(
+        Item(role="user", parts=(TextPart("inspect"),)),
+        Item(
+            role="assistant",
+            parts=(
+                ToolCallPart("c1", "segment", {}),
+                ToolCallPart("c2", "view_env", {}),
+            ),
+        ),
+        Item(
+            role="tool",
+            parts=(
+                ToolResultPart("c1", "segment", "bad args", is_error=True),
+                ToolResultPart("c2", "view_env", '{"step": 0}'),
+            ),
+        ),
+        Item(role="user", parts=(TextPart("try again"),)),
+    )
+    assert validate_request(parallel_batched_then_user) > 0
+
+
+def test_validate_request_rejects_broken_tool_pairing_and_invalid_parts() -> None:
+    invalid_cases = [
+        # Orphan tool result without preceding assistant ToolCallPart
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+        ),
+        # Mismatched call_id
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(role="assistant", parts=(ToolCallPart("c1", "view_env", {}),)),
+            Item(role="tool", parts=(ToolResultPart("c2", "view_env", "{}"),)),
+        ),
+        # Matching call_id with mismatched tool name
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(role="assistant", parts=(ToolCallPart("c1", "view_env", {}),)),
+            Item(role="tool", parts=(ToolResultPart("c1", "segment", "{}"),)),
+        ),
+        # Duplicate ToolCallPart call_id in same assistant item
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(
+                role="assistant",
+                parts=(
+                    ToolCallPart("c1", "view_env", {}),
+                    ToolCallPart("c1", "segment", {}),
+                ),
+            ),
+            Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+        ),
+        # Duplicate ToolResultPart for already-answered call_id
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(role="assistant", parts=(ToolCallPart("c1", "view_env", {}),)),
+            Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+            Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+        ),
+        # Unmatched pending ToolCallPart before next user item
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(
+                role="assistant",
+                parts=(
+                    ToolCallPart("c1", "view_env", {}),
+                    ToolCallPart("c2", "segment", {}),
+                ),
+            ),
+            Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+            Item(role="user", parts=(TextPart("skip c2"),)),
+        ),
+        # ThinkingPart outside assistant or empty
+        _req(Item(role="user", parts=(ThinkingPart("not allowed"),))),
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(role="assistant", parts=(ThinkingPart(""),)),
+            Item(role="user", parts=(TextPart("next"),)),
+        ),
+        # Empty ToolCallPart / ToolResultPart identifiers
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(role="assistant", parts=(ToolCallPart("", "view_env", {}),)),
+            Item(role="user", parts=(TextPart("next"),)),
+        ),
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(role="assistant", parts=(ToolCallPart("c1", "", {}),)),
+            Item(role="user", parts=(TextPart("next"),)),
+        ),
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(role="assistant", parts=(ToolCallPart("c1", "view_env", {}),)),
+            Item(role="tool", parts=(ToolResultPart("c1", "", "{}"),)),
+        ),
+        # ToolResultPart in assistant item
+        _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(role="assistant", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+            Item(role="user", parts=(TextPart("next"),)),
+        ),
+    ]
+    for bad in invalid_cases:
+        with pytest.raises(InvalidRequestError):
+            validate_request(bad)
+
+
+def test_base_compaction_strategy_requires_override() -> None:
+    req = _req(Item(role="user", parts=(TextPart("hello"),)))
+    with pytest.raises(NotImplementedError):
+        BaseCompactionStrategy().compact_request(req, budget=TokenBudget(window=100))
+
+
+def test_validate_request_checks_tool_call_raw_arguments() -> None:
+    from rpent.planner.context.types import dump_json_strict, estimate_tokens
+
+    args = {"z": 1, "a": 2}
+    raw = '{\n    "z": 1,\n    "a": 2\n}' + (" " * 80)
+    req_without_raw = _req(
+        Item(role="user", parts=(TextPart("hi"),)),
+        Item(role="assistant", parts=(ToolCallPart("c1", "view_env", args),)),
+        Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+    )
+    req_with_raw = _req(
+        Item(role="user", parts=(TextPart("hi"),)),
+        Item(
+            role="assistant",
+            parts=(ToolCallPart("c1", "view_env", args, raw_arguments=raw),),
+        ),
+        Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+    )
+    tokens_without = validate_request(req_without_raw)
+    tokens_with = validate_request(req_with_raw)
+    assert tokens_with > tokens_without
+    assert tokens_with - tokens_without == (
+        estimate_tokens(raw) - estimate_tokens(dump_json_strict(args))
+    )
+
+    bad = _req(
+        Item(role="user", parts=(TextPart("hi"),)),
+        Item(
+            role="assistant",
+            parts=(ToolCallPart("c1", "view_env", {}, raw_arguments=123),),  # type: ignore[arg-type]
+        ),
+        Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+    )
+    with pytest.raises(InvalidRequestError, match="raw_arguments"):
+        validate_request(bad)
+
+
+def test_context_package_import_stays_lightweight() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; "
+        "from rpent.planner.context import BaseCompactionStrategy, Request; "
+        "assert 'rpent.tools' not in sys.modules and 'imageio' not in sys.modules; "
+        "from rpent.planner.context import ReconstructedHistoryStrategy; "
+        "assert ReconstructedHistoryStrategy is not None"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
