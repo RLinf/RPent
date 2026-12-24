@@ -24,6 +24,9 @@ Rules enforced against the current tree:
   or tools (except ``rpent/cli/flywheel.py``). Tools depend only on ``rpent`` and
   model clients. Sibling imports across robots require an explicit ``imports``
   declaration in ``component.toml``; sibling model/sim/tool imports are forbidden.
+- ``rpent/tools/``, ``components/sim/``, and ``robots/`` must not import
+  ``pydantic_ai`` (or ``pydantic_ai_harness``) so tool definitions and
+  environment layers stay independent of optional planner SDKs.
 - ``robots/<name>/__init__.py`` stays lazy so robot discovery works without
   optional robot dependencies; ``components/models/<name>/__init__.py`` avoids
   eager runtime imports.
@@ -267,6 +270,19 @@ def check_imports(root: Path) -> list[Finding]:
                         Finding(path, line, f"rpent.spatial must not import {module}")
                     )
                 continue
+            if _under(module, "pydantic_ai") or _under(module, "pydantic_ai_harness"):
+                if relative.startswith("rpent/tools/"):
+                    findings.append(
+                        Finding(path, line, "rpent/tools/ must not import pydantic_ai")
+                    )
+                elif kind in {"sim", "robot"}:
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            f"{kind} {name!r} must not import pydantic_ai",
+                        )
+                    )
             target = _component_target(module)
             if kind == "core":
                 if _under(module, "components.models"):

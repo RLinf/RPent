@@ -116,7 +116,6 @@ PLANNER_ONLY_PACKAGES = (
     "google",
     "huggingface_hub",
     "httpx",
-    "jsonschema",
     "mcp",
     "openai_codex",
     "prompt_toolkit",
