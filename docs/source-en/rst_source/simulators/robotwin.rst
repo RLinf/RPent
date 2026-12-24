@@ -22,7 +22,7 @@ Check the model, task, and runtime requirements before following the installatio
 
    .. grid-item-card:: Action Models
 
-      LingBot-VLA (default), UniWAM, Fast-WAM.
+      LingBot-VLA (default), LingBot-VLA 2.0, UniWAM, Fast-WAM.
 
    .. grid-item-card:: Planners
 
@@ -67,7 +67,7 @@ The table distinguishes planner tools, model inputs, and the environment’s suc
    * - Item
      - Description
    * - Observation
-     - Head and left/right wrist RGB views, depth/world coordinates for localization, and robot state. All three models use RGB views, robot state, and task text; UniWAM also uses recent joint-target feedback.
+     - All models use head and wrist RGB views, robot state, and task text. UniWAM also uses recent joint targets. The planner can use depth and world coordinates for localization.
    * - Action
      - The selected backend exposes ``lingbot_act`` or ``wam_act`` alongside motion primitives. The environment accepts 16-value end-effector actions (``ee``) or 14-value joint/gripper actions (``qpos``).
    * - Reward / success
@@ -102,7 +102,7 @@ For networks closer to Chinese PyPI mirrors, pass ``--index-url`` (see
 
    - ``sim-robotwin`` pins SAPIEN 3.0.0b1; other versions can change simulator
      observations and reduce model performance.
-   - The RoboTwin and LingBot runtimes come from PyPI, but cuRobo is still
+   - The RoboTwin and default LingBot runtimes come from PyPI, but cuRobo is still
      built from a GitHub tag, so installation requires GitHub access even with
      a PyPI mirror.
 
@@ -124,7 +124,8 @@ directory already contains a complete RoboTwin asset set.
 Download the Model
 ------------------
 
-Download the LingBot checkpoint and set its location:
+For the default ``lingbot`` backend, download the end-effector checkpoint.
+For version 2.0, skip to :ref:`robotwin-lingbotvla2`.
 
 .. code-block:: bash
 
@@ -135,6 +136,60 @@ Download the LingBot checkpoint and set its location:
    export LINGBOT_MODEL_PATH=/path/to/LingBot-VLA-RoboTwin-EEF-ckpt1500
 
 The checkpoint includes the default RoboTwin robot configuration.
+
+.. _robotwin-lingbotvla2:
+
+LingBot-VLA 2.0
+~~~~~~~~~~~~~~~
+
+Both LingBot backends use ``lingbot_act`` with the native task instruction.
+Each chunk contains 50 absolute end-effector actions (``ee``). State and action
+vectors list the left arm first, then the right. Each arm contributes eight
+values in the order ``x, y, z, qw, qx, qy, qz, gripper``.
+
+Supply a LingBot-VLA 2.0 checkpoint trained for this 16-value layout and its
+normalization statistics. The upstream 14-value joint checkpoint is
+incompatible. Keep ``lingbotvla_cli.yaml`` three directories above ``hf_ckpt``.
+
+Both local and standalone workers read
+``hf_ckpt/configs/robot_configs/robotwin_eef.yaml`` by default. To use another
+file, pass ``--lingbotvla2-robot-config`` for a local run or ``--robot-config`` when
+starting the standalone worker. Keep the top-level ``norm_stats`` key in the YAML
+even when you supply the JSON path separately.
+
+Follow the `LingBot-VLA 2.0 installation guide <https://github.com/Robbyant/lingbot-vla-v2/tree/be969b8fd117fb70550c5d4bf4bc328211b5b1b6#installation>`_
+to prepare a separate Python 3.12 environment. In that environment, run
+``python -m pip install -e /path/to/RPent`` with the path to your RPent checkout.
+
+In the RoboTwin terminal, export the following variables as absolute paths.
+
+- ``V2_ROOT`` and ``V2_PYTHON`` point to the LingBot-VLA 2.0 checkout and its Python executable.
+- ``LINGBOTVLA2_MODEL_PATH`` points to the exported ``hf_ckpt`` directory and ``LINGBOTVLA2_NORM_PATH`` to the training statistics JSON.
+- Set ``QWEN3VL_PATH`` to the Qwen3-VL directory if the path used for training is unavailable.
+
+After :doc:`configuring a planner <../guides/configure_planner>`, run the task.
+RPent starts the FP32 worker and stops it at the end of the run.
+
+.. code-block:: bash
+
+   rpent --robot robotwin --am-backend lingbotvla2 \
+      --am-root "$V2_ROOT" --am-python "$V2_PYTHON" \
+      --task-name beat_block_hammer --task-config demo_randomized --seed 100000 \
+      --planner codex --model gpt-5.5
+
+To reuse the worker across tasks, start it in a second terminal with the
+same variables.
+
+.. code-block:: bash
+
+   cd "$V2_ROOT"
+   "$V2_PYTHON" -m components.models.lingbotvla2.server \
+      --robotwin-eef --use-length 50 --port 8116 \
+      --model-path "$LINGBOTVLA2_MODEL_PATH" \
+      --norm-path "$LINGBOTVLA2_NORM_PATH"
+
+In the task command, replace ``--am-root`` and ``--am-python`` with
+``--am-endpoint ws://127.0.0.1:8116``.
 
 UniWAM Backend
 ~~~~~~~~~~~~~~
@@ -263,8 +318,8 @@ the run is saved under
 checking a run:
 
 - ``run.log`` contains the RPent process log.
-- ``robotwin_env_server.log`` and ``lingbot_vla_server.log`` contain simulator
-  and model startup errors.
+- ``robotwin_env_server.log`` records simulator startup. For local LingBot
+  workers, check ``lingbot_vla_server.log`` (default) or ``lingbotvla2_server.log`` (2.0).
 - ``transcript_*.json`` contains the planner conversation and final response.
 
 RoboTwin's native ``TASK_ENV.eval_success`` value in the latest tool result is
@@ -282,7 +337,8 @@ adds scene disturbances (random backgrounds, clutter, lighting, and table
 height). Pass ``--task-config demo_clean`` for a simple, clean scene.
 
 - ``--robotwin-assets-path`` overrides ``ROBOTWIN_ASSETS_PATH``.
-- ``--am-checkpoint`` overrides ``LINGBOT_MODEL_PATH``.
+- ``--am-checkpoint`` overrides ``LINGBOT_MODEL_PATH`` for ``lingbot`` or
+  ``LINGBOTVLA2_MODEL_PATH`` for ``lingbotvla2``.
 - ``--env-cuda-device 0 --am-cuda-device 1`` assigns GPU 0 to the local
   simulator and GPU 1 to the local action model. For GPU defaults and overrides,
   see :doc:`../guides/cli`.

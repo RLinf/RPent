@@ -1,5 +1,5 @@
 component = "robot-robotwin"
-optional_models = ["fast_wam", "uniwam"]
+optional_models = ["fast_wam", "uniwam", "lingbotvla2"]
 base_args = [
   "--task-name", "beat_block_hammer", "--seed", "100000", "--task-config", "demo_randomized",
   "--max-episode-steps", "1024", "--robotwin-assets-path", "assets/robotwin",
@@ -16,6 +16,15 @@ query_world_map = { view = "head", bbox = [110, 150, 130, 170] }
 name = "lingbot"
 models = ["model-lingbot"]
 args = ["--am-checkpoint", "models/LingBot-VLA-RoboTwin-EEF-ckpt1500", "--env-cuda-device", "{gpu}", "--vla-cuda-device", "{gpu}"]
+action_tool = "lingbot_act"
+action_count_field = "executed_steps"
+tool_args = { lingbot_act = { chunks = 1, use_length = 50 } }
+
+[[cases]]
+name = "lingbotvla2"
+models = ["model-lingbotvla2"]
+require_env = ["RPENT_LINGBOTVLA2_ENDPOINT"]
+args = ["--am-backend", "lingbotvla2", "--am-endpoint", "{env:RPENT_LINGBOTVLA2_ENDPOINT}"]
 action_tool = "lingbot_act"
 action_count_field = "executed_steps"
 tool_args = { lingbot_act = { chunks = 1, use_length = 50 } }

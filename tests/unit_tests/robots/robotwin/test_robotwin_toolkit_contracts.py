@@ -173,7 +173,12 @@ def test_fake_and_real_implement_toolkit_primitive_protocol() -> None:
 
 @pytest.mark.parametrize(
     "policy_kind,policy_backend",
-    [("vla", "lingbot"), ("wam", "fast-wam"), ("wam", "uniwam")],
+    [
+        ("vla", "lingbot"),
+        ("vla", "lingbotvla2"),
+        ("wam", "fast-wam"),
+        ("wam", "uniwam"),
+    ],
 )
 def test_toolkit_constructs_and_captures_an_initial_observation(
     monkeypatch: pytest.MonkeyPatch,

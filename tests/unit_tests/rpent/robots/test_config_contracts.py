@@ -57,6 +57,7 @@ def _parser(robot_name: str, *, dashboard: bool = False) -> argparse.ArgumentPar
         ("libero", "cosmos3"),
         ("libero", "fast-wam"),
         ("robotwin", "lingbot"),
+        ("robotwin", "lingbotvla2"),
         ("robotwin", "fast-wam"),
     ],
 )
@@ -86,6 +87,8 @@ def test_am_help_distinguishes_connection_deployment_and_models(
         ("fast-wam-config", "fast-wam"),
         ("fast-wam-dataset-stats", "fast-wam"),
         ("lingbot-robot-config", "lingbot"),
+        ("lingbotvla2-robot-config", "lingbotvla2"),
+        ("lingbotvla2-norm-path", "lingbotvla2"),
         ("pi05-repo-id", "pi05"),
     ):
         assert (f"--{option}" in help_text) == (backend == model)

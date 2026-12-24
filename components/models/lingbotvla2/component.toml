@@ -1,0 +1,6 @@
+schema = 2
+name = "model-lingbotvla2"
+probe = "components.models.lingbotvla2"
+python = ">=3.10,<3.13"
+# The worker runs in a separately provisioned Robbyant/lingbot-vla-v2 checkout.
+dependencies = ["websockets>=13.1"]

@@ -29,7 +29,9 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 本地运行 GPU 套件
 ~~~~~~~~~~~~~~~~~
 
-在具备独立 NVIDIA GPU、EGL 以及对应资产和权重的机器上，传入两个不存在的输出目录与虚拟环境目录运行套件。其中 ``<target>`` 为 ``tests/e2e_tests/suites/*.toml`` 的文件名（不含后缀，如 ``libero``、``libero-pro``、``robocasa``、``robotwin``）或 ``all``。单卡套件只需指定一个 GPU 编号（如 ``0``）；运行 ``robodojo`` 或 ``all`` 时需提供两张物理 GPU（如 ``0,1``）：
+在具备独立 NVIDIA GPU、EGL 以及对应资产和权重的机器上，传入两个不存在的输出目录与虚拟环境目录运行套件。其中 ``<target>`` 为 ``tests/e2e_tests/suites/*.toml`` 的文件名（不含后缀，如 ``libero``、``libero-pro``、``robocasa``、``robotwin``）或 ``all``。单卡套件只需指定一个 GPU 编号（如 ``0``）；运行 ``robodojo`` 或 ``all`` 时需提供两张物理 GPU（如 ``0,1``）。
+
+套件默认跳过 ``robotwin:lingbotvla2``。要运行该用例，先启动 :ref:`robotwin-lingbotvla2` 模型服务，再将 ``RPENT_LINGBOTVLA2_ENDPOINT`` 设为服务的 WebSocket 地址（如 ``ws://127.0.0.1:8116``）。
 
 .. code-block:: bash
 

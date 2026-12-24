@@ -22,7 +22,7 @@ RoboTwin
 
    .. grid-item-card:: 动作模型
 
-      LingBot-VLA（默认）、UniWAM、Fast-WAM。
+      LingBot-VLA（默认）、LingBot-VLA 2.0、UniWAM、Fast-WAM。
 
    .. grid-item-card:: 规划器
 
@@ -67,7 +67,7 @@ C2R 使用干净场景中的成功轨迹作为经验，在随机场景中评测�
    * - 项目
      - 说明
    * - 观测
-     - 头部与左右腕部的 RGB 图像、用于定位的深度／世界坐标及机器人状态。三个模型都使用 RGB 图像、机器人状态和任务文字；UniWAM 还使用近期关节目标反馈。
+     - 各模型都使用头部和左右腕部的 RGB 图像、机器人状态和任务指令。UniWAM 还使用最近的关节目标记录。规划器可结合深度和世界坐标定位。
    * - 动作
      - 所选后端暴露 ``lingbot_act`` 或 ``wam_act``，同时保留动作原语。环境支持 16 维末端动作（``ee``）和 14 维关节／夹爪动作（``qpos``）。
    * - 奖励与成功判定
@@ -97,7 +97,7 @@ RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVC
 .. note::
 
    - ``sim-robotwin`` 固定使用 SAPIEN 3.0.0b1，其他版本可能改变仿真观测并导致模型效果下降。
-   - RoboTwin 与 LingBot 运行时已上架 PyPI，但 cuRobo 仍从 GitHub 官方 tag 源码构建，因此即使配置了 PyPI 镜像，安装时仍需能访问 GitHub。
+   - RoboTwin 与默认的 LingBot 运行时已上架 PyPI，但 cuRobo 仍从 GitHub 官方 tag 源码构建，因此即使配置了 PyPI 镜像，安装时仍需能访问 GitHub。
 
 下载仿真资源
 ------------
@@ -116,7 +116,7 @@ RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVC
 下载模型
 --------
 
-下载 LingBot 模型并设置模型目录：
+默认后端 ``lingbot`` 使用末端控制模型，按以下命令下载。如需使用 2.0 版，请跳到 :ref:`robotwin-lingbotvla2`。
 
 .. code-block:: bash
 
@@ -127,6 +127,46 @@ RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVC
    export LINGBOT_MODEL_PATH=/path/to/LingBot-VLA-RoboTwin-EEF-ckpt1500
 
 模型目录中已经包含 RoboTwin 的默认机器人配置。
+
+.. _robotwin-lingbotvla2:
+
+LingBot-VLA 2.0
+~~~~~~~~~~~~~~~
+
+两个版本都用 ``lingbot_act`` 执行环境提供的原始任务指令，每次预测 50 步末端绝对位姿和夹爪开度（``ee``）。状态和动作均为 16 维，左臂在前，右臂在后。每侧的 8 个值依次为 ``x, y, z, qw, qx, qy, qz, gripper``。
+
+准备按这一格式训练的 LingBot-VLA 2.0 权重和配套的归一化统计文件。官方发布的 14 维关节控制权重与此配置不兼容。保留导出目录结构，确保从 ``hf_ckpt`` 向上三级能找到 ``lingbotvla_cli.yaml``。
+
+两种启动方式都默认读取 ``hf_ckpt/configs/robot_configs/robotwin_eef.yaml``。如需指定其他 YAML 文件，本地运行时用 ``--lingbotvla2-robot-config``，单独启动模型服务时用 ``--robot-config``。即使单独传入统计文件路径，YAML 也需保留顶层的 ``norm_stats`` 字段。
+
+按 `LingBot-VLA 2.0 安装指南 <https://github.com/Robbyant/lingbot-vla-v2/tree/be969b8fd117fb70550c5d4bf4bc328211b5b1b6#installation>`_ 创建独立的 Python 3.12 环境。在该环境中运行 ``python -m pip install -e /path/to/RPent``，将路径换成本地 RPent 仓库目录。
+
+回到 RoboTwin 终端，用绝对路径设置以下环境变量。
+
+- ``V2_ROOT`` 和 ``V2_PYTHON`` 分别指向 LingBot-VLA 2.0 源码目录和模型环境的 Python 解释器。
+- ``LINGBOTVLA2_MODEL_PATH`` 指向导出的 ``hf_ckpt`` 目录，``LINGBOTVLA2_NORM_PATH`` 指向训练所用的归一化统计 JSON 文件。
+- 如果训练配置中的 Qwen3-VL 路径不可用，将 ``QWEN3VL_PATH`` 设为本地 Qwen3-VL 目录。
+
+完成 :doc:`../guides/configure_planner` 后运行任务。RPent 会启动 FP32 模型服务，任务结束后自动关闭。
+
+.. code-block:: bash
+
+   rpent --robot robotwin --am-backend lingbotvla2 \
+      --am-root "$V2_ROOT" --am-python "$V2_PYTHON" \
+      --task-name beat_block_hammer --task-config demo_randomized --seed 100000 \
+      --planner codex --model gpt-5.5
+
+多个任务共用模型服务时，在另一个终端设置相同的环境变量并启动服务。
+
+.. code-block:: bash
+
+   cd "$V2_ROOT"
+   "$V2_PYTHON" -m components.models.lingbotvla2.server \
+      --robotwin-eef --use-length 50 --port 8116 \
+      --model-path "$LINGBOTVLA2_MODEL_PATH" \
+      --norm-path "$LINGBOTVLA2_NORM_PATH"
+
+在 RoboTwin 终端中，将任务命令里的 ``--am-root`` 和 ``--am-python`` 换成 ``--am-endpoint ws://127.0.0.1:8116``。
 
 UniWAM 后端
 ~~~~~~~~~~~~~~
@@ -224,7 +264,7 @@ Fast-WAM 配置
 终端会显示服务启动信息、规划器输出和工具调用。默认情况下，运行结果保存在 ``logs/<timestamp>_robotwin_<task-name>_s<seed>/``。排查或复核运行结果时，可以先查看以下文件：
 
 - ``run.log``：RPent 主进程日志。
-- ``robotwin_env_server.log`` 和 ``lingbot_vla_server.log``：仿真环境与模型服务的启动和报错信息。
+- ``robotwin_env_server.log`` 记录仿真环境的启动信息。本地 LingBot 服务的日志保存在 ``lingbot_vla_server.log``\ （默认版本）或 ``lingbotvla2_server.log``\ （2.0 版）。
 - ``transcript_*.json``：规划器对话和最终回复。
 
 任务是否成功以最新工具结果中的 RoboTwin 原生 ``TASK_ENV.eval_success`` 为准。``finish`` 只负责结束规划器循环，不会另外定义一套成功条件。
@@ -237,7 +277,7 @@ Fast-WAM 配置
 RPent 默认使用 RoboTwin 的 ``demo_randomized`` 任务配置，该配置带环境扰动（随机背景、桌面杂物、光照、桌高）。如需简单、干净的场景，可使用 ``--task-config demo_clean``。
 
 - ``--robotwin-assets-path``：覆盖 ``ROBOTWIN_ASSETS_PATH`` 指定的资源目录。
-- ``--am-checkpoint``：覆盖 ``LINGBOT_MODEL_PATH`` 指定的模型目录。
+- ``--am-checkpoint`` 优先于对应后端的环境变量。默认后端读取 ``LINGBOT_MODEL_PATH``，2.0 版读取 ``LINGBOTVLA2_MODEL_PATH``。
 - ``--env-cuda-device 0 --am-cuda-device 1``：让本地仿真器使用 GPU 0，本地动作模型使用 GPU 1。GPU 默认值和覆盖规则见 :doc:`../guides/cli`。
 
 规划器配置、外部服务和离线参考资料的说明分别见 :doc:`../guides/configure_planner`、 :doc:`../guides/advanced_deployment` 和 :doc:`../guides/memory`。

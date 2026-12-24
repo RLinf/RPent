@@ -56,7 +56,7 @@
       * - :doc:`../simulators/robocasa`
         - RLDX-1
       * - :doc:`../simulators/robotwin`
-        - LingBot-VLA（默认）、UniWAM、Fast-WAM
+        - LingBot-VLA（默认）、LingBot-VLA 2.0、UniWAM、Fast-WAM
       * - :doc:`../simulators/robodojo`
         - VPP2、Awomo05
       * - :doc:`../simulators/robolab`

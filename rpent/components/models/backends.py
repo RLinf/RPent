@@ -37,7 +37,7 @@ BACKEND_ALIASES = {"cosmos": "cosmos-policy", "fast_wam": "fast-wam", "rlinf": "
 PLATFORM_VLA_BACKENDS = {
     "libero": ("pi05",),
     "robolab": ("pi05",),
-    "robotwin": ("lingbot",),
+    "robotwin": ("lingbot", "lingbotvla2"),
     "robocasa": ("rldx",),
     "robodojo": ("vpp2", "awomo05"),
     "dual_franka": ("pi05",),
@@ -186,6 +186,21 @@ def add_am_args(parser: argparse.ArgumentParser, *, platform: str) -> None:
                 "--lingbot-robot-config",
                 help="FeatureTransform robot YAML; defaults to LINGBOT_ROBOT_CONFIG or the checkpoint config",
             )
+        elif backend == "lingbotvla2":
+            group = parser.add_argument_group(
+                "LingBot-VLA 2.0 local options",
+                "Set --am-root to the LingBot-VLA 2.0 checkout and --am-python to its "
+                "interpreter. Point --am-checkpoint or LINGBOTVLA2_MODEL_PATH at the "
+                "exported EEF16 hf_ckpt directory.",
+            )
+            group.add_argument(
+                "--lingbotvla2-robot-config",
+                help="FeatureTransform YAML (LINGBOTVLA2_ROBOT_CONFIG or the checkpoint's configs/robot_configs/robotwin_eef.yaml)",
+            )
+            group.add_argument(
+                "--lingbotvla2-norm-path",
+                help="EE checkpoint normalization JSON (LINGBOTVLA2_NORM_PATH)",
+            )
         elif backend == "pi05" and platform not in REMOTE_ONLY_PLATFORMS:
             group = parser.add_argument_group("Pi0.5 local options")
             group.add_argument(
@@ -285,6 +300,7 @@ def select_am(args: argparse.Namespace, platform: str) -> AMConfig:
     }
     model_fields: dict[str, tuple[str, ...]] = {
         "lingbot": ("lingbot_robot_config",),
+        "lingbotvla2": ("lingbotvla2_robot_config", "lingbotvla2_norm_path"),
         "pi05": ("pi05_repo_id", "pi05_norm_stats_path"),
     }
     for name in WAM_BACKENDS:
@@ -351,6 +367,36 @@ def select_am(args: argparse.Namespace, platform: str) -> AMConfig:
             model_arguments = tuple(options)
         elif backend == "lingbot":
             checkpoint = checkpoint or os.getenv("LINGBOT_MODEL_PATH")
+        elif backend == "lingbotvla2":
+            checkpoint = checkpoint or os.getenv("LINGBOTVLA2_MODEL_PATH")
+            if not checkpoint or not python or not root:
+                raise ValueError(
+                    "LingBot-VLA 2.0 requires --am-endpoint or a local "
+                    "--am-checkpoint (LINGBOTVLA2_MODEL_PATH), --am-python and --am-root"
+                )
+            norm_path = getattr(args, "lingbotvla2_norm_path", None) or os.getenv(
+                "LINGBOTVLA2_NORM_PATH"
+            )
+            if not norm_path:
+                raise ValueError(
+                    "Local LingBot-VLA 2.0 requires --lingbotvla2-norm-path or LINGBOTVLA2_NORM_PATH"
+                )
+            robot_config = getattr(args, "lingbotvla2_robot_config", None) or os.getenv(
+                "LINGBOTVLA2_ROBOT_CONFIG"
+            )
+            options = []
+            for flag, value in (
+                ("--norm-path", norm_path),
+                ("--robot-config", robot_config),
+            ):
+                if value:
+                    path = Path(value).expanduser().absolute()
+                    if not path.is_file():
+                        raise ValueError(
+                            f"Expected LingBot-VLA 2.0 {flag} file, got {path}"
+                        )
+                    options.extend((flag, str(path)))
+            model_arguments = tuple(options)
         elif backend in ("vpp2", "awomo05"):
             checkpoint = checkpoint or os.getenv(f"{backend.upper()}_MODEL_PATH")
     python = python or sys.executable

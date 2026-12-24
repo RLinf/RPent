@@ -46,6 +46,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 ## 最新动态
 
+- [2026/12] 🔥 RoboTwin 支持使用 16 维末端动作训练的 [LingBot-VLA 2.0](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html#robotwin-lingbotvla2) 权重。
 - [2026/12] 🔥 升级 `--policy-mode code`，改为在内置 [`pydantic-monty`](https://github.com/pydantic/monty) 沙箱（无需手动配置）中运行独立 Python 代码单元，并在单元正常结束时保存跨单元的 JSON `memo` 状态。文档：[Code as Policy 指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/code_as_policy.html)。
 - [2026/12] 🎉 发布我们的首个开源 System 2 具身大脑 **Lento 1.0**，基于 RPent 构建，结合极简完备智能体-机器人接口（Min ARI）与 [RUAInfer](https://github.com/RLinf/RUAInfer) 推理引擎。仅用仿真轨迹微调，Lento 1.0 将 Base Qwen 在 8 个仿真基准（10 个分集、3 组随机种子）上的平均得分从 **7.04%** 提升至 **52.44%**（AIME 2026 保持 **93.96%**），并零样本迁移至 Franka、ARX X5 与 YAM 真机（单臂 Franka 四类套件平均成功率 **82.5%**、33/40，稳态端到端单步延迟 **0.89 s**，不含网络传输，较 GPT-6 Astra 提速 **12.5×**）。资源：[Lento 1.0 文档](https://rpent.readthedocs.io/zh-cn/latest/rst_source/resources/lento.html) · [项目主页](https://lento-1.github.io/) · [模型权重](https://huggingface.co/RLinf/Lento-1.0) · [`dev/rpent-lento`](https://github.com/RLinf/RPent/tree/dev/rpent-lento)。
 - [2026/12] 🔥 为 `--policy-mode code` 新增 `--context-strategy reconstructed_history`（支持 `api` 与 `codex`），每轮按结构化执行历史重建提示词以应对长程任务。文档：[重建历史上下文策略](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/code_as_policy.html#code-as-policy-stateless)。
@@ -122,6 +123,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
               <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/libero.html">π₀.₅ (OpenPI)</a> ✅</li>
               <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robocasa.html">RLDX-1</a> ✅</li>
               <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html">LingBot-VLA</a> ✅</li>
+              <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html#robotwin-lingbotvla2">LingBot-VLA 2.0</a> ✅</li>
             </ul>
           </li>
           <li><b>WAM</b>

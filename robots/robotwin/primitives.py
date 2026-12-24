@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import nullcontext
 from functools import partial
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
 from pydantic import Field
@@ -32,6 +32,9 @@ from robots.robotwin.env_client import RoboTwinEnvClient
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
 from rpent.tools.move_to import planned_move_to
+
+if TYPE_CHECKING:
+    from components.models.lingbotvla2.client import RoboTwinLingBotVLA2Client
 
 
 def _qmult(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -55,7 +58,10 @@ class RoboTwinPrimitives:
         self,
         *,
         env: RoboTwinEnvClient,
-        model: LingBotVLAClient | RoboTwinWAMClient | None = None,
+        model: LingBotVLAClient
+        | RoboTwinLingBotVLA2Client
+        | RoboTwinWAMClient
+        | None = None,
         seed: int,
         check_cancelled: Callable[[], None],
         seed_mode: str = "exact",
