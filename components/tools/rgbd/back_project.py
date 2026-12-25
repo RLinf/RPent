@@ -79,13 +79,26 @@ def _region_summary(points: np.ndarray) -> dict:
     }
 
 
+def _filter_heights(
+    points: np.ndarray, obs: GeometryObservation, height_m: list[float | None]
+) -> tuple[np.ndarray, int]:
+    if obs.up_direction is None:
+        raise ValueError("A height interval requires the provider's up direction.")
+    low, high = height_m
+    heights = points @ obs.up_direction
+    keep = (heights >= (-np.inf if low is None else low)) & (
+        heights <= (np.inf if high is None else high)
+    )
+    return keep, int((~keep).sum())
+
+
 def measure_selection(obs: GeometryObservation, selection: ImageSelection) -> dict:
     """Read depth samples at the selected pixels of the pinned camera."""
     points, box = selection.native(obs)
     result: dict[str, Any] = {
         "definition": "selected_surface_only",
         "evidence_status": "identity_unchecked",
-        "image_shape": list(obs.rgb.shape[:2]),
+        "image_shape": list(obs.image_shape),
         "selection_image_shape": selection.image_shape,
         "world_frame_id": obs.world_frame_id,
         "step": obs.step,
@@ -93,40 +106,34 @@ def measure_selection(obs: GeometryObservation, selection: ImageSelection) -> di
         "units": "m",
     }
     if box is not None:
-        r0, c0, r1, c1 = box
-        indices = (slice(r0, r1), slice(c0, c1))
-    else:
-        rows, cols = np.asarray(points).T
-        indices = (rows, cols)
-    samples = obs.world_xyz[indices]
-    valid = obs.valid_mask[indices]
+        samples = obs.sample_box(*box)
+        if selection.height_m is not None:
+            keep, n_filtered = _filter_heights(samples, obs, selection.height_m)
+            result.update(height_m=selection.height_m, n_height_filtered=n_filtered)
+            samples = samples[keep]
+        result.update(_region_summary(samples), box_rc=list(box))
+        return result
+
+    rows, cols = np.asarray(points).T
+    samples, valid = obs.sample_pixels(rows, cols)
     if selection.height_m is not None:
-        if obs.up_direction is None:
-            raise ValueError("A height interval requires the provider's up direction.")
-        low, high = selection.height_m
-        heights = samples[valid] @ obs.up_direction
-        keep = (heights >= (-np.inf if low is None else low)) & (
-            heights <= (np.inf if high is None else high)
-        )
-        result.update(height_m=selection.height_m, n_height_filtered=int((~keep).sum()))
+        keep, n_filtered = _filter_heights(samples[valid], obs, selection.height_m)
+        result.update(height_m=selection.height_m, n_height_filtered=n_filtered)
         # Preserve the positions of invalid and filtered pixels in point batches.
         within_height = np.zeros_like(valid)
         within_height[valid] = keep
         valid = within_height
-    if box is not None:
-        result.update(_region_summary(samples[valid]), box_rc=list(box))
+    result["points_rc"] = [list(p) for p in points]
+    result["samples_xyz"] = [
+        sample.tolist() if ok else None for sample, ok in zip(samples, valid)
+    ]
+    if valid.any():
+        result["status"] = "sampled"
     else:
-        result["points_rc"] = [list(p) for p in points]
-        result["samples_xyz"] = [
-            sample.tolist() if ok else None for sample, ok in zip(samples, valid)
-        ]
-        if valid.any():
-            result["status"] = "sampled"
-        else:
-            result.update(
-                status="need_observation",
-                reason="no_selected_points_in_height_interval"
-                if result.get("n_height_filtered")
-                else "no_valid_3d_at_selected_pixels",
-            )
+        result.update(
+            status="need_observation",
+            reason="no_selected_points_in_height_interval"
+            if result.get("n_height_filtered")
+            else "no_valid_3d_at_selected_pixels",
+        )
     return result

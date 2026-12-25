@@ -23,10 +23,8 @@ from rpent.session import EnvState
 
 
 def geometry_observation(rgb, depth, meta, step, frame) -> GeometryObservation:
-    # MuJoCo has Y up and Z backward; the shared pinhole convention has Y
-    # down and Z forward. Both use the same pixel-center intrinsics.
     pose = np.eye(4)
-    pose[:3, :3] = np.asarray(meta["rotation_world_from_camera"]) @ np.diag([1, -1, -1])
+    pose[:3, :3] = np.asarray(meta["rotation_world_from_camera"])
     pose[:3, 3] = meta["position_world"]
     return GeometryObservation(
         camera="primary",
@@ -38,6 +36,7 @@ def geometry_observation(rgb, depth, meta, step, frame) -> GeometryObservation:
         camera_to_world=pose,
         valid_mask=depth < meta["clip_range"][1] * (1 - 1e-5),
         up_direction=[0, 0, 1],
+        camera_axes="opengl",
     )
 
 
