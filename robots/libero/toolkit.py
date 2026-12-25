@@ -34,7 +34,12 @@ from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, iter_tools
 from rpent.tools.base import tool
 from rpent.tools.direct_action import direct_action_tool
-from rpent.tools.lifecycle import AttemptBudget, EpisodeVideoRecorder
+from rpent.tools.lifecycle import (
+    AttemptBudget,
+    EpisodeVideoRecorder,
+    exploration_finish_refusal,
+    exploration_reset_refusal,
+)
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger, get_output_dir
 
@@ -196,7 +201,7 @@ class LiberoToolkit(Toolkit):
 
     def _guarded_finish(self, inner: Any, **kwargs: Any) -> ToolResult:
         """Refuse to end an unsolved session while attempts remain."""
-        refusal = self._attempt_budget.check_finish(solved=self.solved)
+        refusal = exploration_finish_refusal(self._attempt_budget, solved=self.solved)
         if refusal is not None:
             return refusal
         return inner(**kwargs)
@@ -208,7 +213,7 @@ class LiberoToolkit(Toolkit):
         Args:
             reason: Why this episode is unrecoverable and what will change.
         """
-        refusal = self._attempt_budget.check_reset()
+        refusal = exploration_reset_refusal(self._attempt_budget)
         if refusal is not None:
             return refusal
         result = self._primitives.reset_episode(reason=reason)

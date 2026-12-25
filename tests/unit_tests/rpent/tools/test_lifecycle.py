@@ -22,7 +22,12 @@ import numpy as np
 import pytest
 
 from rpent.session import EnvState
-from rpent.tools.lifecycle import AttemptBudget, EpisodeVideoRecorder
+from rpent.tools.lifecycle import (
+    AttemptBudget,
+    EpisodeVideoRecorder,
+    exploration_finish_refusal,
+    exploration_reset_refusal,
+)
 
 
 class _FakeRecordingPrimitives:
@@ -69,53 +74,56 @@ def test_attempt_budget_enforces_finish_and_reset_bounds() -> None:
 
     assert budget.attempt == 1
     assert budget.session_attempt == 1
+    assert budget.remaining == 1
     assert not budget.exhausted
     assert budget.has_remaining
 
-    finish_refusal = budget.check_finish(solved=lambda: False)
+    finish_refusal = exploration_finish_refusal(budget, solved=lambda: False)
     assert finish_refusal is not None
     assert finish_refusal.data["error"] == "finish refused"
     assert "1 of its 2 attempts left" in finish_refusal.data["reason"]
-    assert budget.check_finish(solved=lambda: True) is None
+    assert exploration_finish_refusal(budget, solved=lambda: True) is None
 
-    solved_reset_refusal = budget.check_reset(solved=lambda: True)
+    solved_reset_refusal = exploration_reset_refusal(budget, solved=lambda: True)
     assert solved_reset_refusal is not None
     assert solved_reset_refusal.data["error"] == "reset refused"
-    assert budget.check_reset(solved=lambda: False) is None
+    assert exploration_reset_refusal(budget, solved=lambda: False) is None
 
     assert budget.advance() == 2
     assert budget.attempt == 2
     assert budget.session_attempt == 2
+    assert budget.remaining == 0
     assert budget.exhausted
     assert not budget.has_remaining
-    assert budget.check_finish(solved=lambda: False) is None
+    assert exploration_finish_refusal(budget, solved=lambda: False) is None
 
-    spent_reset_refusal = budget.check_reset(solved=lambda: False)
+    spent_reset_refusal = exploration_reset_refusal(budget, solved=lambda: False)
     assert spent_reset_refusal is not None
     assert spent_reset_refusal.data["error"] == "reset refused"
     assert "2 attempts" in spent_reset_refusal.data["reason"]
 
 
-def test_attempt_budget_check_finish_skips_solved_when_unlimited_or_exhausted() -> None:
+def test_exploration_finish_refusal_skips_solved_when_unlimited_or_exhausted() -> None:
     def offline_solved() -> bool:
         raise RuntimeError("environment RPC offline")
 
     unlimited = AttemptBudget(0)
-    assert unlimited.check_finish(solved=offline_solved) is None
+    assert exploration_finish_refusal(unlimited, solved=offline_solved) is None
 
     exhausted = AttemptBudget(1)
     assert exhausted.exhausted
-    assert exhausted.check_finish(solved=offline_solved) is None
+    assert exploration_finish_refusal(exhausted, solved=offline_solved) is None
 
 
 def test_attempt_budget_unlimited_allows_unsolved_reset_only() -> None:
     budget = AttemptBudget(0)
 
+    assert budget.remaining == 0
     assert not budget.exhausted
     assert not budget.has_remaining
-    assert budget.check_reset(solved=lambda: False) is None
+    assert exploration_reset_refusal(budget, solved=lambda: False) is None
 
-    solved_refusal = budget.check_reset(solved=lambda: True)
+    solved_refusal = exploration_reset_refusal(budget, solved=lambda: True)
     assert solved_refusal is not None
     assert solved_refusal.data["error"] == "reset refused"
 
@@ -194,13 +202,28 @@ def test_video_recorder_slices_action_clips_and_flushes_episode_video() -> None:
     )
     assert state.save.call_count == 1
 
-    # Closing flushes all buffered frames once as episode.mp4.
-    recorder.save_episode_video()
+    # Closing flushes all buffered frames once with an optional custom filename.
+    recorder.save_episode_video(filename="episode_001.mp4")
     assert state.save.call_count == 2
     ep_name, ep_frames = state.save.call_args.args
-    assert ep_name == "episode.mp4"
+    assert ep_name == "episode_001.mp4"
     assert len(ep_frames) == 4
     assert state.save.call_args.kwargs == {"step": None, "fps": 20}
+
+
+def test_video_recorder_is_noop_when_state_is_none() -> None:
+    primitives = Mock()
+    recorder = EpisodeVideoRecorder(primitives, None)
+
+    recorder.start()
+    assert recorder.take_clip_start() == 0
+    recorder.save_action_clip(frame_start=0, action="move_to", step_idx=0, enabled=True)
+    recorder.save_episode_video()
+
+    primitives.start_recording.assert_not_called()
+    primitives.recorded_frame_count.assert_not_called()
+    primitives.frame_slice.assert_not_called()
+    primitives.stop_recording.assert_not_called()
 
 
 @pytest.mark.parametrize("failure_point", ["clip_slice", "clip_save", "stop", "save"])

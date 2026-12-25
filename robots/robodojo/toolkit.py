@@ -26,7 +26,11 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import Toolkit, ToolResult, iter_tools, tool
-from rpent.tools.lifecycle import AttemptBudget
+from rpent.tools.lifecycle import (
+    AttemptBudget,
+    exploration_finish_refusal,
+    exploration_reset_refusal,
+)
 from rpent.utils.logging import get_logger, get_output_dir
 
 logger = get_logger(__name__)
@@ -206,7 +210,7 @@ class RoboDojoToolkit(Toolkit):
     @tool(name="reset")
     def _reset_episode(self) -> ToolResult:
         """Retry the same task/seed/layout in exploration. Re-perceive after reset."""
-        refusal = self._attempt_budget.check_reset(solved=self.solved)
+        refusal = exploration_reset_refusal(self._attempt_budget, solved=self.solved)
         if refusal is not None:
             return refusal
         result = self._primitives.reset()
@@ -221,7 +225,7 @@ class RoboDojoToolkit(Toolkit):
         )
 
     def _guarded_finish(self, *, status: str, summary: str) -> ToolResult:
-        refusal = self._attempt_budget.check_finish(solved=self.solved)
+        refusal = exploration_finish_refusal(self._attempt_budget, solved=self.solved)
         if refusal is not None:
             return refusal
         return self._call_robodojo_tool(

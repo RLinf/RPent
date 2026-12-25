@@ -25,7 +25,7 @@ from robots.yam.tasks import classify_episode
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
-from rpent.tools.lifecycle import AttemptBudget
+from rpent.tools.lifecycle import AttemptBudget, exploration_reset_refusal
 from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
@@ -282,7 +282,7 @@ class YamToolkit(Toolkit):
     @tool(name="reset")
     def _reset_episode(self) -> ToolResult:
         """Operator-approved reset for exploration or a fresh task attempt."""
-        refusal = self._attempt_budget.check_reset()
+        refusal = exploration_reset_refusal(self._attempt_budget)
         if refusal is not None:
             return refusal
         ready = self.status().data

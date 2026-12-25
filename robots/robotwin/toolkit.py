@@ -31,7 +31,12 @@ from rpent.session.env_capture import CapturingEnvClient
 from rpent.spatial.projection import world_from_depth
 from rpent.tools import ToolResult, iter_tools, tool
 from rpent.tools.direct_action import direct_action_tool
-from rpent.tools.lifecycle import AttemptBudget, EpisodeVideoRecorder
+from rpent.tools.lifecycle import (
+    AttemptBudget,
+    EpisodeVideoRecorder,
+    exploration_finish_refusal,
+    exploration_reset_refusal,
+)
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger, get_output_dir
 
@@ -196,7 +201,7 @@ class RoboTwinToolkit(Toolkit):
         return ToolResult(data={"success": True})
 
     def _guarded_finish(self, *, status: str, summary: str) -> ToolResult:
-        refusal = self._attempt_budget.check_finish(solved=self.solved)
+        refusal = exploration_finish_refusal(self._attempt_budget, solved=self.solved)
         if refusal is not None:
             return refusal
         return self._primitives.finish(status=status, summary=summary)
@@ -204,7 +209,7 @@ class RoboTwinToolkit(Toolkit):
     @tool(name="reset")
     def _reset_episode(self) -> ToolResult:
         """Restart the episode for a fresh exploration attempt. Available only in explore mode. Re-run perception after every reset."""
-        refusal = self._attempt_budget.check_reset(solved=self.solved)
+        refusal = exploration_reset_refusal(self._attempt_budget, solved=self.solved)
         if refusal is not None:
             return refusal
         result = self._primitives.reset()
