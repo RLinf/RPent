@@ -133,3 +133,24 @@ def test_invalid_move_to_gripper_sends_no_action(
     with pytest.raises(ValueError, match="gripper must be finite"):
         prim.move_to([target_x, 0, 0.8], gripper=gripper, max_steps=max_steps)
     assert not env.actions
+
+
+@pytest.mark.parametrize(
+    "rpy",
+    [
+        (0.0, 0.0, 0.0),
+        (0.0, 0.0, np.pi / 2),
+        (0.0, 0.0, -2.4),
+        (0.15, -0.25, 1.3),
+        (-0.4, 0.3, -1.9),
+    ],
+)
+def test_robocasa_base_yaw_matches_scipy_xyz_euler(
+    tmp_path: Path, rpy: tuple[float, float, float]
+) -> None:
+    env = _FakeRoboCasaEnv()
+    quat = Rotation.from_euler("xyz", rpy).as_quat()
+    env.current_raw_obs = {"robot0_base_quat": quat}
+    prim = RoboCasaPrimitives(env, str(tmp_path), False, None)
+    expected = float(Rotation.from_quat(quat).as_euler("xyz")[2])
+    assert prim._yaw() == pytest.approx(expected, abs=1e-12)
