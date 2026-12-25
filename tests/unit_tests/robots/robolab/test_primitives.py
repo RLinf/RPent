@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from components.models.openpi.client import Pi05VLAClient
 from robots.robolab.robot_spec import get_robot_spec
 from rpent.tools.toolkit import current_tool_operation
 
@@ -177,18 +178,23 @@ def test_cancel_keeps_only_confirmed_steps(toolkit, plant, tool, args):
 
 
 @pytest.mark.parametrize("supported", [True, False])
-def test_motion_visibility_matches_endpoint(plant, make_toolkit, supported):
+@pytest.mark.parametrize("backend", ["none", "pi05"])
+def test_motion_visibility_matches_endpoint(plant, make_toolkit, supported, backend):
     plant.supports_droid_motion = supported
-    kit = make_toolkit()
+    model = Pi05VLAClient(object(), embodiment="robolab") if backend == "pi05" else None
+    kit = make_toolkit(model)
     spec = get_robot_spec()
-    args = argparse.Namespace(policy_backend="none")
+    args = argparse.Namespace(policy_backend=backend)
     variables = spec.prepare_prompt_vars(args, None, {"env": kit.env})
-    variables["policy_backend"] = "none"
+    variables["policy_backend"] = backend
     controls = spec.resolve_dashboard(args)["primitives"]
     prompt = spec.prompts.render("system", variables=variables)
     code = spec.prompts.render(
         "system", variables={**variables, "policy_mode": "code", "code_policy_api": ""}
     )
+    assert "execute_action" in prompt and "robo.execute_action" in code
+    assert (kit.get_tool("pi05_act") is not None) == (backend == "pi05")
+    assert ("pi05_act" in prompt) == ("robo.pi05_act" in code) == (backend == "pi05")
     for name in ("move_pose", "move_delta", "set_gripper"):
         assert name in controls
         assert (kit.get_tool(name) is not None) == supported

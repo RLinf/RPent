@@ -38,10 +38,22 @@ def test_reject_uncalibrated_asset(tmp_path):
         validate_asset(asset)
 
 
-def test_asymmetric_tcp_round_trip():
+@pytest.mark.parametrize("convert", [tcp_from_native, native_from_tcp])
+def test_tcp_rejects_non_unit_quaternions(convert):
+    with pytest.raises(ValueError, match="unit xyzw quaternion"):
+        convert([0, 0, 0], [0, 0, 0, 2])
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_asymmetric_tcp_round_trip(sign):
     rotation = Rotation.from_rotvec([0.3, -0.7, 1.2])
     position = [0.3, 0.2, 0.1]
-    xyz, quat = tcp_from_native(*native_from_tcp(position, rotation.as_quat()))
+    source = sign * rotation.as_quat()
+    base_xyz, base_quat = native_from_tcp(position, source)
+    expected = rotation * Rotation.from_euler("y", -np.pi / 2)
+    np.testing.assert_allclose(base_quat, sign * expected.as_quat(), atol=1e-12)
+    xyz, quat = tcp_from_native(base_xyz, base_quat)
+    np.testing.assert_allclose(quat, source, atol=1e-12)
     np.testing.assert_allclose(xyz, position)
     np.testing.assert_allclose(
         Rotation.from_quat(quat).as_matrix(), rotation.as_matrix()

@@ -28,23 +28,25 @@ RESULT = "Stop acting when terminated or truncated is true. Use state.success to
 
 
 def _control(variables: Mapping[str, object] | None, prefix: str) -> str:
-    options = variables or {}
-    instructions = []
-    if options.get("supports_droid_motion"):
-        instructions.append(
-            "Read state.robot.eef_position_world_m and state.robot.eef_quaternion_xyzw. "
-            f"Use {prefix}move_delta for relative motion or {prefix}move_pose for absolute numeric poses. "
-            "Use world coordinates, meters and radians. "
-            f"Use {prefix}set_gripper to open (-1), close (+1) or hold (0). "
-            "A stalled close can raise the TCP target by up to 9 mm. "
-            "Check tool_result.stop_reason, the measured pose and the images after each action."
-        )
-    if options.get("policy_backend", "pi05") == "pi05":
-        instructions.append(f"Use {prefix}pi05_act for a short policy chunk.")
-    instructions.append(
-        f"Use {prefix}execute_action for one native 8-value DROID joint-position action."
+    has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
+    if not has_policy:
+        return f"Use {prefix}execute_action for one native 8-value DROID joint-position action."
+    if prefix:
+        return "Use robo.pi05_act for short policy chunks or robo.execute_action for one native 8-value DROID joint-position action."
+    return "Use pi05_act for a short policy chunk, or execute_action for one native 8-value DROID joint-position action."
+
+
+def _motion(variables: Mapping[str, object] | None, prefix: str) -> str | None:
+    if not (variables or {}).get("supports_droid_motion"):
+        return None
+    return (
+        "Read state.robot.eef_position_world_m and state.robot.eef_quaternion_xyzw. "
+        f"Use {prefix}move_delta for relative motion or {prefix}move_pose for absolute numeric poses. "
+        "Use world coordinates, meters and radians. "
+        f"Use {prefix}set_gripper to open (-1), close (+1) or hold (0). "
+        "A stalled close can raise the TCP target by up to 9 mm. "
+        "Check tool_result.stop_reason, the measured pose and the images after each motion."
     )
-    return " ".join(instructions)
 
 
 def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
@@ -52,6 +54,7 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     return {
         "ROLE": ROLE,
         "OBSERVE": f"Start with view_env_state(step=0). {OBSERVE}",
+        "MOTION": _motion(variables, ""),
         "CONTROL": _control(variables, ""),
         "RESULT": RESULT,
     }
@@ -62,6 +65,7 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
     return {
         "ROLE": ROLE,
         "OBSERVE": f"Start with robo.view_env_state(step=0) in its own cell. {OBSERVE} Yield after an action to inspect fresh images.",
+        "MOTION": _motion(variables, "robo."),
         "CONTROL": _control(variables, "robo."),
         "RESULT": RESULT,
     }

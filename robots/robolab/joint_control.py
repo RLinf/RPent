@@ -18,6 +18,8 @@ from typing import Any
 
 import numpy as np
 
+from rpent.spatial.orientation import to_wxyz, to_xyzw
+
 from .tcp_calibration import (
     POSE_CONTRACT,
     native_from_tcp,
@@ -317,7 +319,7 @@ class RoboLabJointControl:
             raise ValueError("Expected finite DROID joint positions")
         position, quaternion = tcp_from_native(
             _host_array(data.body_pos_w[0, self.body]),
-            _host_array(data.body_quat_w[0, self.body])[[1, 2, 3, 0]],
+            to_xyzw(_host_array(data.body_quat_w[0, self.body])),
         )
         robot = {
             "pose_contract": POSE_CONTRACT,
@@ -389,7 +391,7 @@ class RoboLabJointControl:
             position, device=self.env.device, dtype=root_p.dtype
         )[None]
         target_q = torch.as_tensor(
-            quaternion[[3, 0, 1, 2]], device=self.env.device, dtype=root_q.dtype
+            to_wxyz(quaternion, "xyzw"), device=self.env.device, dtype=root_q.dtype
         )[None]
         target_p, target_q = subtract_frame_transforms(
             root_p, root_q, target_p, target_q

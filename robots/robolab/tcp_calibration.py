@@ -20,12 +20,24 @@ from typing import Any
 
 import numpy as np
 
+from rpent.spatial.transforms import (
+    invert_transform,
+    pose_to_se3,
+    se3_to_pose,
+    validate_xyz,
+)
+
 POSE_CONTRACT = "robolab.droid.nominal_tcp.v1"
 ASSET_SHA256 = "f555695465687548a1bd31b5e3f30385182d476a67c17080b7820ad0ef747e41"
 # Midpoint of open/closed pad-center axial reach, not instantaneous finger tips.
 BASE_FROM_TCP_XYZ = (0.136878, 0.0, 0.0)
 # Public LIBERO hand convention: +Z approach, +/-Y jaw opening.
 BASE_FROM_TCP_ROTATION = ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0))
+
+_BASE_FROM_TCP = np.eye(4)
+_BASE_FROM_TCP[:3, :3] = BASE_FROM_TCP_ROTATION
+_BASE_FROM_TCP[:3, 3] = BASE_FROM_TCP_XYZ
+_TCP_FROM_BASE = invert_transform(_BASE_FROM_TCP)
 
 
 class UncalibratedAssetError(ValueError):
@@ -44,39 +56,26 @@ def validate_asset(path: str | Path) -> None:
         )
 
 
-def _pose(position, quaternion):
-    from scipy.spatial.transform import Rotation
-
-    position, quaternion = (
-        np.asarray(position, dtype=float),
-        np.asarray(quaternion, dtype=float),
-    )
-    if (
-        position.shape != (3,)
-        or quaternion.shape != (4,)
-        or not np.isfinite(position).all()
-        or not np.isfinite(quaternion).all()
-        or not np.isclose(np.linalg.norm(quaternion), 1.0, atol=1e-3, rtol=0)
+def _offset_pose(position, quaternion, offset):
+    xyz = validate_xyz(position)
+    quat = np.asarray(quaternion, dtype=float)
+    if quat.shape != (4,) or not np.isclose(
+        np.linalg.norm(quat), 1.0, atol=1e-3, rtol=0
     ):
-        raise ValueError("expected finite world position and unit xyzw quaternion")
-    return position, Rotation.from_quat(quaternion)
+        raise ValueError(f"Expected a unit xyzw quaternion, got {quat.tolist()!r}")
+    world_from_source = pose_to_se3(np.concatenate((xyz, quat)), quat_order="xyzw")
+    pose = se3_to_pose(world_from_source @ offset, quat_order="xyzw")
+    # The fixed 90-degree offset keeps the result in the input quaternion's hemisphere.
+    if np.dot(pose[3:], quat) < 0:
+        pose[3:] *= -1
+    return pose[:3], pose[3:]
 
 
 def tcp_from_native(position: Any, quaternion: Any) -> tuple[np.ndarray, np.ndarray]:
     """Convert the measured base_link pose to the nominal TCP."""
-    from scipy.spatial.transform import Rotation
-
-    position, rotation = _pose(position, quaternion)
-    return (
-        position + rotation.apply(BASE_FROM_TCP_XYZ),
-        (rotation * Rotation.from_matrix(BASE_FROM_TCP_ROTATION)).as_quat(),
-    )
+    return _offset_pose(position, quaternion, _BASE_FROM_TCP)
 
 
 def native_from_tcp(position: Any, quaternion: Any) -> tuple[np.ndarray, np.ndarray]:
     """Convert a nominal TCP goal to the native base_link pose."""
-    from scipy.spatial.transform import Rotation
-
-    position, rotation = _pose(position, quaternion)
-    rotation = rotation * Rotation.from_matrix(BASE_FROM_TCP_ROTATION).inv()
-    return position - rotation.apply(BASE_FROM_TCP_XYZ), rotation.as_quat()
+    return _offset_pose(position, quaternion, _TCP_FROM_BASE)

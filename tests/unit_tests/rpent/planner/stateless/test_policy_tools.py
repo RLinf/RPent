@@ -44,7 +44,7 @@ def test_stateless_policy_tools_excludes_observe_and_records_cells(
         assert "move" in robot_names and "finish" in robot_names
         assert tools.has_readonly_underlying_tool("observe") is True
 
-        # Normal cell execution records CellRecord and preserves namespace.
+        # Normal cell execution records CellRecord without leaking locals.
         tools.begin_turn(1)
         res1 = tools.execute_tool("python", {"code": "val = 7\nrobo.move(dx=0.5)"})
         assert not res1.is_error
@@ -82,7 +82,7 @@ def test_stateless_policy_tools_excludes_observe_and_records_cells(
         tools.close()
 
 
-def test_namespace_epoch_increments_after_cancel_and_tracks_uncertain(
+def test_interrupted_call_rolls_back_memo_and_tracks_uncertain(
     unsandboxed_worker: Path,
 ) -> None:
     robot = DummyRobotToolkit(
@@ -90,13 +90,13 @@ def test_namespace_epoch_increments_after_cancel_and_tracks_uncertain(
             data={"error": "interrupted", "code": "tool_cancelled", "interrupted": True}
         )
     )
-    tools = make_policy_tools(unsandboxed_worker / "epoch", robot)
+    tools = make_policy_tools(unsandboxed_worker / "memo_rollback", robot)
     try:
-        assert tools.namespace_epoch == 0
+        assert tools.memo == {}
         tools.begin_turn(1)
-        tools.execute_tool("python", {"code": "robo.move(dx=1.0)"})
+        tools.execute_tool("python", {"code": "memo['step'] = 1; robo.move(dx=1.0)"})
         assert tools.execution_uncertain is True
-        assert tools.namespace_epoch >= 1
+        assert tools.memo == {}
     finally:
         tools.close()
 
@@ -151,25 +151,29 @@ def test_execute_python_cell_safely_drains_worker_on_cancel_and_hook_error() -> 
             if self.fail_cancel:
                 raise RuntimeError("cancel_hook_boom")
 
-    async def _run(fail_cancel: bool) -> tuple[bool, bool, bool]:
+    async def _run(fail_cancel: bool) -> tuple[bool, bool, bool, bool]:
         tools = _StubPolicyTools(fail_cancel=fail_cancel)
         capture = _StubCapture()
+        cleanup_errors: list[bool] = []
         task = asyncio.create_task(
             _execute_python_cell_safely(
                 tools,  # type: ignore[arg-type]
                 "x = 1",
                 tool_capture=capture,
+                on_cleanup_error=lambda: cleanup_errors.append(True),
             )
         )
         while not tools.started.is_set():
             await asyncio.sleep(0.01)
         task.cancel()
-        expected: type[BaseException] = (
-            RuntimeError if fail_cancel else asyncio.CancelledError
-        )
-        with pytest.raises(expected):
+        with pytest.raises(asyncio.CancelledError):
             await task
-        return tools.cancel_called, tools.drained, capture.finished
+        return (
+            tools.cancel_called,
+            tools.drained,
+            capture.finished,
+            bool(cleanup_errors),
+        )
 
-    assert asyncio.run(_run(fail_cancel=False)) == (True, True, True)
-    assert asyncio.run(_run(fail_cancel=True)) == (True, True, True)
+    assert asyncio.run(_run(fail_cancel=False)) == (True, True, True, False)
+    assert asyncio.run(_run(fail_cancel=True)) == (True, True, True, True)
