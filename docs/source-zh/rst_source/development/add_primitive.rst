@@ -125,10 +125,10 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 
 RPent 提供可复用的运动控制器与感知工具，各平台可直接接入到自己的 ``Toolkit`` 中。
 
-共享 ``move_to`` 控制器
-~~~~~~~~~~~~~~~~~~~~~~~
+共享运动控制器
+~~~~~~~~~~~~~~
 
-如果 ``move_to`` 原语采用闭环笛卡尔伺服或关节空间运动规划，可以直接复用 ``rpent/tools/move_to/`` 中的控制器，避免重复实现目标校验和到位判断。回调接口与接入示例见 :ref:`add-robot-move-to`。
+如果 ``move_to`` 原语采用闭环笛卡尔伺服或关节空间运动规划，或夹爪工具采用闭环开度控制，可以直接复用 ``rpent/tools/motion/`` 中的控制器，避免重复实现目标校验和到位判断。回调接口与接入示例见 :ref:`add-robot-move-to`。
 
 .. _rgbd-robot-integration:
 

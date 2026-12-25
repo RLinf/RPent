@@ -40,7 +40,7 @@ from rpent.spatial.orientation import (
 )
 from rpent.spatial.projection import world_from_depth
 from rpent.tools import Tool, ToolResult, tool
-from rpent.tools.move_to.controller import positive_finite, servo_move_to
+from rpent.tools.motion import positive_finite, servo_move_to
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:

@@ -526,15 +526,18 @@ the toolkit passes verbatim to your primitives' ``__init__`` — typically
 
 .. _add-robot-move-to:
 
-Shared ``move_to`` Controllers (Optional)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Shared Motion Controllers (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The controllers in ``rpent/tools/move_to/`` validate the target and check
-whether the end effector reached it. Your robot's ``move_to`` tool reports
-the outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
+The controllers in ``rpent/tools/motion/`` validate targets and check whether
+the arm or gripper reached them. Your robot's ``move_to`` tool reports the
+outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
 
 Use ``servo_move_to`` for closed-loop Cartesian servoing and
-``planned_move_to`` for joint-space motion planning.
+``planned_move_to`` for joint-space motion planning. For closed-loop continuous
+gripper control, use ``servo_gripper`` from ``rpent.tools.motion`` with
+explicit caller-unit tolerances (``opening_tol`` and optional
+``settle_steps``/``settle_opening``).
 
 .. dropdown:: Implement and test ``move_to``
 
@@ -579,7 +582,7 @@ Use ``servo_move_to`` for closed-loop Cartesian servoing and
       tolerance ``rot_tol`` defaults to 0.02 radians.
 
       To check for settling or stalls, import ``ServoConvergence`` from
-      ``rpent.tools.move_to`` and pass an instance as ``convergence``.
+      ``rpent.tools.motion`` and pass an instance as ``convergence``.
       You can reuse the same configuration across moves.
 
       This example controls position only. Define the callbacks as methods
@@ -590,7 +593,7 @@ Use ``servo_move_to`` for closed-loop Cartesian servoing and
       .. code-block:: python
 
          from rpent.tools import ToolResult, tool
-         from rpent.tools.move_to import servo_move_to
+         from rpent.tools.motion import servo_move_to
 
          class MyRobotPrimitives:
              @tool
