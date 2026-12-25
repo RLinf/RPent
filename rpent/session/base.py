@@ -22,7 +22,7 @@ import json
 import math
 import os
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
@@ -1017,6 +1017,19 @@ class EnvState:
     def load_bytes(self, name: str, *, step: int | None = -1) -> bytes:
         resolved_step = self._resolve_read_step(step)
         return self._artifact_file(name, resolved_step).read_bytes()
+
+    def iter_recorded_images(
+        self, record: StepRecord, cameras: Iterable[tuple[str, str]]
+    ) -> Iterator[tuple[str, str, bytes]]:
+        """Yield (camera, artifact, bytes) in caller order, skipping absent or pruned images."""
+        for camera, artifact in cameras:
+            if artifact not in record.artifacts:
+                continue
+            try:
+                image = self.load_bytes(artifact, step=record.step_idx)
+            except FileNotFoundError:
+                continue
+            yield camera, artifact, image
 
     def artifact_path(self, name: str, *, step: int | None = -1) -> Path:
         """Return the canonical filesystem path for an artifact."""
