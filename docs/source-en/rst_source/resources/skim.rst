@@ -29,6 +29,8 @@ Framework
 
    SKIM framework. Each step selects records by modality and places them after a stable prefix. SKIM-Zero uses preset thresholds. SKIM-Adapt learns to adjust them at each step.
 
+SKIM is primarily optimized for HTTP-based model requests and also supports WebSocket communication. A lightweight proxy between the planner and the model service selects and reorganizes multimodal context before each request, reducing input token usage and data transmission overhead without modifying the underlying model weights or robot control logic.
+
 Selection by Modality
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -46,6 +48,8 @@ Start with fixed thresholds. In adaptive mode, the policy chooses coverage for e
 
 Experimental Results
 --------------------
+
+In all experiments, the planner communicated with the model service over HTTP.
 
 On LIBERO-10, we compared success rates, input tokens and task duration across three control modes. Each cell shows Full History → SKIM-Zero.
 
