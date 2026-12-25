@@ -101,6 +101,7 @@ class _RawEnv:
             qfrc_bias=np.array([0, 2.0, 0, 0, 0, 0, 0]),
             cam_xmat=np.tile(np.eye(3).reshape(1, 9), (4, 1)),
             cam_xpos=np.tile([0.1, 0, 1.1], (4, 1)),
+            warning=NS(number=np.zeros(8, int)),
         )
         self.physics = NS(
             model=m,
@@ -1221,3 +1222,39 @@ def test_vlabench_repeated_close_keeps_grip_on_held_object() -> None:
     fac.execute_gripper(gripper=1.0, steps=8)
     fac.execute_gripper(gripper=0.0, steps=8)
     assert np.allclose([act[7:9] for act in raw.acts], 0.0)
+
+
+def test_vlabench_repeated_instability_stays_detected() -> None:
+    fac, raw = _fac(20)
+    fac.execute_gripper(gripper=1.0, steps=8)
+    raw.f[:] = 0.019
+    d = raw.physics.data
+    d.qpos, d.qvel, d.qacc = np.ones(9), np.zeros(9), np.zeros(9)
+    d.time = 1.0
+    raw.physics.forward = lambda: None
+    orig_step, unstable = raw.step, {"next": True}
+
+    def _step(action: np.ndarray):
+        # MuJoCo resets its data and counts one warning; dm_control raises only
+        # when a counter rises above its value before the step.
+        if not unstable["next"]:
+            return orig_step(action)
+        unstable["next"] = False
+        before = d.warning.number.copy()
+        d.qpos[:] = 0.0
+        d.warning.number[:] = 0
+        d.warning.number[4] = 1
+        if np.any(d.warning.number > before):
+            raise PhysicsError("mjWARN_BADQVEL")
+        return NS(last=lambda: False)
+
+    raw.step = _step
+    for _ in range(2):
+        unstable["next"] = True
+        raw.f[:] = 0.019
+        rec = fac.execute_pose(
+            xyz=[0.15, 0.0, 0.4], quaternion_xyzw=[0.0, 0.0, 0.0, 1.0], max_steps=5
+        )
+        assert rec["stop_reason"] == "stalled"
+        assert rec["diagnostics"]["physics_instability_recovered"] is True
+        assert np.allclose(d.qpos, 1.0)

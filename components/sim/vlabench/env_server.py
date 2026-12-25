@@ -387,6 +387,10 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                         if saved_ctrl is not None and len(saved_ctrl):
                             d.ctrl[:] = saved_ctrl
                         d.time = saved_time
+                        # dm_control raises only when a warning counter rises, and
+                        # MuJoCo restarts the counters at 1 on its automatic reset,
+                        # so a stale count would hide the next instability.
+                        d.warning.number[:] = 0
                         phys.forward()
                         if np.isfinite(d.qpos).all() and np.isfinite(d.qacc).all():
                             robot = self._env.robot
