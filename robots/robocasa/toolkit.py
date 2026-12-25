@@ -43,6 +43,15 @@ if TYPE_CHECKING:
 logger = get_logger("robocasa_toolkit")
 
 
+ROBOCASA_ACTION_SEGMENT_NOTES: dict[str, str] = {
+    "base_mode": (
+        ">0 updates arm deltas from the previous desired pose (track the moving "
+        "base), <=0 from the current achieved pose. This selects the arm goal "
+        "update rule, not whether base velocity commands execute."
+    ),
+}
+
+
 class RoboCasaToolkit(Toolkit):
     """Toolkit for the RoboCasa robot."""
 
@@ -80,7 +89,9 @@ class RoboCasaToolkit(Toolkit):
         if enable_direct_action:
             self.add_tool(
                 direct_action_tool(
-                    self._primitives.env.action_specs, self._primitives.execute_action
+                    self._primitives.env.action_specs,
+                    self._primitives.execute_action,
+                    segment_notes=ROBOCASA_ACTION_SEGMENT_NOTES,
                 )
             )
 

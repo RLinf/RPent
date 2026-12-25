@@ -308,3 +308,51 @@ def test_check_imports_forbids_pydantic_ai_in_tools_sim_and_robots(tmp_path):
         "sim 'alpha' must not import pydantic_ai",
         "robot 'alpha' must not import pydantic_ai",
     }
+
+
+def test_check_imports_forbids_env_servers_from_importing_tools_prompts_or_planners(
+    tmp_path,
+):
+    _write(
+        tmp_path,
+        "components/sim/demo/env_server.py",
+        "from rpent.components.env.action_spec import box_action_spec\n"
+        "from rpent.tools import direct_action\n"
+        "import rpent.prompt.workflow\n"
+        "import rpent.planner.base\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/env_server.py",
+        "from rpent.components.env.action_spec import box_action_spec\n"
+        "from rpent.tools.base import tool\n"
+        "import rpent.prompt\n"
+        "from rpent.planner import api_loop\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/rlinf_env.py",
+        "from rpent.tools import direct_action\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/rpent_env.py",
+        "import rpent.prompt\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/toolkit.py",
+        "from rpent.tools import Toolkit\nimport rpent.prompt\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert messages == {
+        "sim 'demo' must not import rpent.tools",
+        "sim 'demo' must not import rpent.prompt",
+        "sim 'demo' must not import rpent.planner",
+        "robot 'demo' env_server must not import rpent.tools",
+        "robot 'demo' env_server must not import rpent.prompt",
+        "robot 'demo' env_server must not import rpent.planner",
+        "robot 'demo' rlinf_env must not import rpent.tools",
+        "robot 'demo' rpent_env must not import rpent.prompt",
+    }
