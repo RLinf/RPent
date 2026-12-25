@@ -118,6 +118,7 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
             "rotate_wrist",
             "rotate_pitch",
             "move_pose",
+            "move_delta",
         ),
     }
 

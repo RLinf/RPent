@@ -534,14 +534,14 @@ whether the end effector reached it. Your robot's ``move_to`` tool reports
 the outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
 
 Use ``servo_move_to`` for closed-loop Cartesian servoing and
-``planned_move_to`` for joint-space motion planning. See
-``rpent/tools/move_to/orientation.py`` for quaternion and yaw
-calculations in NumPy.
+``planned_move_to`` for joint-space motion planning.
 
 .. dropdown:: Implement and test ``move_to``
 
    1. In your robot's ``move_to`` method, call the controller with the
-      callbacks it needs.
+      callbacks it needs. Use ``functools.partial`` for values that stay fixed
+      during a move, such as the selected arm or gripper command. Callbacks
+      that need robot state should read the latest observation when called.
 
       **Closed-loop servoing**
 
@@ -567,9 +567,24 @@ calculations in NumPy.
            - Return the signed yaw error in radians or ``None`` if yaw is
              undefined.
 
-      This example maps the ``ServoResult`` fields to ``ToolResult.data`` and
-      assumes your primitives class provides ``self.env`` and
-      ``self.step_towards``. For working implementations, see
+      For full pose control, replace ``read_position`` and ``read_yaw_error``
+      with ``read_pose``. Return the current position and 3×3 rotation matrix
+      as a pair from a single observation. Pass the target position and
+      rotation matrix to ``servo_move_to`` as ``xyz`` and ``rotation``.
+      Set either target to ``None`` to hold that component at its initial value.
+
+      ``step_towards`` receives the position error and a rotation vector, both
+      in the same frame as the pose returned by ``read_pose()``.
+      The vector's length is the angular error in radians. The orientation
+      tolerance ``rot_tol`` defaults to 0.02 radians.
+
+      To check for settling or stalls, import ``ServoConvergence`` from
+      ``rpent.tools.move_to`` and pass an instance as ``convergence``.
+      You can reuse the same configuration across moves.
+
+      This example controls position only. Define the callbacks as methods
+      of your primitives class.
+      For working implementations, see
       ``robots/libero/tools.py`` and ``robots/robocasa/primitives.py``.
 
       .. code-block:: python
@@ -589,11 +604,11 @@ calculations in NumPy.
                  """Move the end effector to a world-frame XYZ target in meters."""
                  outcome = servo_move_to(
                      xyz,
-                     read_position=lambda: self.env.eef_pos,
-                     step_towards=self.step_towards,
+                     read_position=self._read_position,
+                     step_towards=self._step_towards,
                      max_steps=max_steps,
                      pos_tol=tol,
-                     is_done=lambda: self.env.terminated or self.env.truncated,
+                     is_done=self._episode_ended,
                  )
                  return ToolResult(
                      data={
@@ -647,9 +662,22 @@ calculations in NumPy.
 
    2. Add offline unit tests under ``tests/unit_tests/robots/<name>/`` for
       arrival, episode termination and cancellation through ``move_to``.
-      Test the step limit for servoing or the waypoint limit for planning.
+      For servoing, test the step limit and any settling or stall checks.
+      For planning, test the waypoint limit.
       See ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
       ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``.
+
+Shared Spatial Helpers (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``rpent.spatial.orientation`` for quaternions, rotation vectors and yaw.
+For pose conversions in ``rpent.spatial.transforms``, pass the robot's
+quaternion order as ``quat_order="wxyz"`` or ``quat_order="xyzw"``.
+
+To compute world coordinates for each pixel, pass the depth map in meters,
+camera intrinsics and camera-to-world matrix to
+``rpent.spatial.projection.world_from_depth``. Set ``camera_axes`` to
+``"opencv"`` or ``"opengl"`` to match the camera axes used by the matrix.
 
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

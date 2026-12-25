@@ -28,7 +28,10 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from functools import partial
+from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,8 +41,18 @@ from rpent.evaluation import RunFinalizer
 from rpent.robots.prompt_bundle import PromptBundle
 
 if TYPE_CHECKING:
+    from rpent.tools.toolkit import Toolkit
     from rpent.utils.daemon import ProcessDaemon
     from rpent.utils.mcp_servers import McpServerSpec
+
+
+def _open_episode(package: str, *args: Any, **kwargs: Any) -> Any:
+    return import_module(".rollout", package).open_episode(*args, **kwargs)
+
+
+def episode_provider(package: str) -> Callable[..., AbstractContextManager["Toolkit"]]:
+    """Defer importing ``<package>.rollout:open_episode`` until an episode opens."""
+    return partial(_open_episode, package)
 
 
 @dataclass(frozen=True)
@@ -141,5 +154,7 @@ class RobotSpec:
     flywheel: dict[str, Any] | None = None
     #: This backend can provide robot tools without an action model.
     supports_no_am: bool = False
+    #: Optional tool-driven simulator episode yielding a standard ``Toolkit``.
+    open_episode: Callable[..., AbstractContextManager["Toolkit"]] | None = None
     #: Robot-level trajectory replay and scene-reconstruction spec; None if unsupported.
     replay: ReplaySpec | None = None

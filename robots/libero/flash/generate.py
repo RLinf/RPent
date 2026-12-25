@@ -31,7 +31,6 @@ from robots.libero.flash.relations import (
 )
 
 CELL_TAG = re.compile(r"^(10|goal|object|spatial)_(task|swap)_t([0-9])_s(\d+)$")
-MOVE_ACTIONS = {"move_to", "move_pose"}
 ARTICULATION_VERBS = re.compile(r"\s*(?:turn|switch|open|close)\b", re.I)
 
 
@@ -407,7 +406,7 @@ def generate_flash_plan(
         "prompts_without_readings": [],
     }
     attached = sum("anchor" in entry for entry in plan)
-    moves = sum(entry["action"] in MOVE_ACTIONS for entry in plan)
+    moves = sum(_move_xy(entry) is not None for entry in raw_plan)
     trace = (
         f"# {task_name}\n\nTask: {language}\n\nSource: `{identity.tag}`\n\n"
         f"Audit: `{audit_path}`\n\nRecipe: `{recipe_path}`\n\n"

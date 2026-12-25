@@ -17,9 +17,14 @@
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from rpent.tools.move_to.controller import planned_move_to, servo_move_to
+    from rpent.tools.move_to.controller import (
+        ServoConvergence,
+        ServoResult,
+        planned_move_to,
+        servo_move_to,
+    )
 
-__all__ = ["planned_move_to", "servo_move_to"]
+__all__ = ["ServoConvergence", "ServoResult", "planned_move_to", "servo_move_to"]
 
 
 def __getattr__(name: str) -> Any:
