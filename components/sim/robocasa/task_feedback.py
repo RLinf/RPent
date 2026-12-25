@@ -57,17 +57,31 @@ def _namespace(env: Any) -> dict[str, Any]:
     return {"env": env, "np": np, "OU": OU}
 
 
-def require_reviewed_predicate(task: str, env: Any) -> None:
-    """Raise unless ``env`` runs the ``_check_success`` source that was reviewed."""
-    source = inspect.getsource(type(env)._check_success).rstrip("\n")
-    found = hashlib.sha256(source.encode()).hexdigest()
-    expected = registry()[task]["predicate_sha256"]
-    if found != expected:
-        raise RuntimeError(
-            f"Task feedback for {task!r} was reviewed against _check_success "
-            f"sha256 {expected}, but the installed RoboCasa has {found}. Install "
-            "the RoboCasa revision pinned in components/sim/robocasa/component.toml."
-        )
+def feedback_available(task: str, env: Any) -> bool:
+    """Return whether ``task`` is registered and its reviewed source is installed.
+
+    A changed ``_check_success`` logs an error instead of raising, so the task
+    runs like an unregistered one.
+    """
+    spec = registry().get(task)
+    if spec is None:
+        return False
+    try:
+        source = inspect.getsource(type(env)._check_success).rstrip("\n")
+        found = hashlib.sha256(source.encode()).hexdigest()
+    except OSError as exc:
+        found = f"no readable source ({exc})"
+    if found == spec["predicate_sha256"]:
+        return True
+    logger.error(
+        "Task feedback disabled for %s: expected _check_success sha256 %s, found %s. "
+        "Install the RoboCasa version pinned in "
+        "components/sim/robocasa/component.toml to enable it.",
+        task,
+        spec["predicate_sha256"],
+        found,
+    )
+    return False
 
 
 def inspect_task(

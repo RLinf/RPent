@@ -46,8 +46,11 @@ class RoboCasaEnvClient(BaseEnvClient):
     }
 
     def __init__(self, client: RpcClient, *, expected_meta: dict):
-        super().__init__(client, expected_meta=expected_meta)
-        self.task_name = expected_meta.get("task_name")
+        # Only the server can compare the installed task source with the registry.
+        meta = client.call("env.get_env_meta", timeout_s=self._TIMEOUT_S["default"])
+        reported = {k: v for k, v in meta.items() if k == "task_feedback_available"}
+        self.task_feedback_available = reported.get("task_feedback_available", False)
+        super().__init__(client, expected_meta={**expected_meta, **reported})
         self.camera_h = expected_meta["camera_h"]
         self.camera_w = expected_meta["camera_w"]
 

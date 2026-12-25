@@ -179,7 +179,7 @@ RLDX-1 需要微调权重和基础模型的支持文件，两项都要下载。�
 
 规划器通过 ``data.state()`` 和 ``data.read(ref)`` 读取 ``agentview``、``wrist``、``navview`` 三路 RGB-D 图像和机器人状态，调用 ``robo.move_pose``、``robo.move_delta``、``robo.set_gripper``、``robo.move_base``、``robo.navigate_to``、``robo.move_torso``、``robo.ground``\ （Molmo）和 ``robo.finish``；``robo.parallel`` 可让机械臂、底盘、躯干中的两个或三个部件同时运动。
 
-运行 Target50 的 50 个任务时，规划器还会得到 RoboCasa 的成功条件。提示词列出各项条件和简短提示；每次动作后，``data.state()`` 给出哪些条件已经满足。这些条件与任务的 ``_check_success()`` 一致，不包含物体坐标。其他任务没有这项反馈。任务最终是否成功仍以 ``task_success`` 为准。
+运行 Target50 的 50 个任务时，规划器还会得到 RoboCasa 的成功条件。提示词列出各项条件和简短提示；每次动作后，``data.state()`` 给出哪些条件已经满足。这些条件与任务的 ``_check_success()`` 一致，不包含物体坐标。其他任务没有这项反馈。如果已安装的 RoboCasa 中某个任务的成功判定与 RPent 支持的版本不同，该任务同样不提供这项反馈，并在 ``env_server.log`` 中记录一条错误。任务最终是否成功仍以 ``task_success`` 为准。
 
 仿真需要 Python 3.10，stateless 规划器的 API 后端需要 Python 3.11 或 3.12，因此要开两个终端：第一个运行仿真服务，第二个运行规划器。先按 :ref:`pyrua-sandbox` 安装 ``nono``，再按 `RUAInfer 快速开始 <https://rlinf.github.io/RUAInfer/zh/rst_source/get_started/quickstart.html>`_ 部署推理服务，提供规划模型、Molmo 定位和 FastPerception 语义地图。RUAInfer 单独运行，可以放在远端主机上，也可以放在第三个终端里。
 

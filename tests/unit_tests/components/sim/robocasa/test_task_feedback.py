@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
 import hashlib
 import inspect
@@ -29,14 +30,16 @@ import numpy as np
 import pytest
 
 from components.sim.robocasa import task_feedback
+from components.sim.robocasa.env_server import RoboCasaEnvFacade
 from components.sim.robocasa.task_feedback import (
     inspect_task,
     progress_values,
     registry,
     render_feedback,
     render_rules,
-    require_reviewed_predicate,
 )
+from robots.robocasa import robot_spec
+from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.eval.result import TARGET50_MANIFEST
 
 
@@ -60,18 +63,75 @@ def test_registry_integrity_all_tasks_valid_ast_and_unique_ids() -> None:
         assert "# Manually reviewed native success requirements" in rules
 
 
-def test_changed_native_predicate_is_rejected(monkeypatch) -> None:
-    class Env:
-        def _check_success(self):
-            return True
+def _fake_robosuite(monkeypatch, env) -> list[dict]:
+    made = []
 
-    source = inspect.getsource(Env._check_success).rstrip("\n")
-    spec = {"predicate_sha256": hashlib.sha256(source.encode()).hexdigest()}
-    monkeypatch.setattr(task_feedback, "_REGISTRY", {"Task": spec})
-    require_reviewed_predicate("Task", Env())
-    spec["predicate_sha256"] = "0" * 64
-    with pytest.raises(RuntimeError, match="reviewed against _check_success"):
-        require_reviewed_predicate("Task", Env())
+    def make(**kwargs):
+        made.append(kwargs)
+        return env
+
+    monkeypatch.setitem(sys.modules, "robocasa", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "robosuite", SimpleNamespace(make=make))
+    monkeypatch.setitem(
+        sys.modules,
+        "robosuite.controllers",
+        SimpleNamespace(load_composite_controller_config=lambda **_: {}),
+    )
+    return made
+
+
+class _InstalledTask:
+    def _check_success(self):
+        return True
+
+
+@pytest.mark.parametrize("installed", ["reviewed", "changed", "unreadable"])
+def test_only_the_reviewed_task_source_enables_feedback(
+    tmp_path, monkeypatch, caplog, installed
+) -> None:
+    task = "ScrubCuttingBoard"
+    source = inspect.getsource(_InstalledTask._check_success).rstrip("\n")
+    env = _InstalledTask()
+    if installed == "reviewed":
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        monkeypatch.setitem(registry()[task], "predicate_sha256", digest)
+    elif installed == "unreadable":
+        namespace: dict = {}
+        exec("class Task:\n    def _check_success(self): return True", namespace)
+        env = namespace["Task"]()
+    _fake_robosuite(monkeypatch, env)
+
+    with caplog.at_level(logging.ERROR, logger="rpent.robocasa_task_feedback"):
+        facade = RoboCasaEnvFacade(task)
+        replies = {
+            "env.get_env_meta": facade.get_env_meta,
+            "env.reset": dict,
+            "env.get_task_language": lambda: "Scrub the board",
+        }
+        client = RoboCasaEnvClient(
+            SimpleNamespace(call=lambda method, **_: replies[method]()),
+            expected_meta={
+                "task_name": task,
+                "split": "target",
+                "seed": 0,
+                "camera_h": 256,
+                "camera_w": 256,
+            },
+        )
+        prompt_vars = robot_spec._prepare_prompt_vars(
+            argparse.Namespace(code_api="lento", task_name=task),
+            SimpleNamespace(task_desc={}),
+            {"env_client": client},
+        )
+    if installed == "reviewed":
+        assert prompt_vars["success_criteria"] == render_rules(task)
+        assert client.task_feedback_available is True and not caplog.records
+    else:
+        assert prompt_vars == {"task_language": "Scrub the board"}
+        assert client.task_feedback_available is False
+        assert len(caplog.records) == 1
+        assert task in caplog.text and "component.toml" in caplog.text
+        assert registry()[task]["predicate_sha256"] in caplog.text
 
 
 def test_inspect_task_evaluates_a_registered_task() -> None:
@@ -135,18 +195,7 @@ def test_inspect_task_filters_probe_values(
 
 
 def test_env_server_validates_and_applies_horizon(monkeypatch) -> None:
-    from components.sim.robocasa.env_server import RoboCasaEnvFacade
-
-    made = []
-    monkeypatch.setitem(sys.modules, "robocasa", SimpleNamespace())
-    monkeypatch.setitem(
-        sys.modules, "robosuite", SimpleNamespace(make=lambda **kw: made.append(kw))
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "robosuite.controllers",
-        SimpleNamespace(load_composite_controller_config=lambda **_: {}),
-    )
+    made = _fake_robosuite(monkeypatch, _InstalledTask())
     for horizon in (0, -1, True, 1.5):
         with pytest.raises(ValueError, match="horizon must be an integer >= 1"):
             RoboCasaEnvFacade("OpenDrawer", horizon=horizon)

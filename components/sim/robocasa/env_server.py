@@ -96,6 +96,8 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         import robosuite
         from robosuite.controllers import load_composite_controller_config
 
+        from components.sim.robocasa.task_feedback import feedback_available
+
         self.task_name = task_name
         self.split = split
         self.seed = seed
@@ -135,6 +137,7 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             "seed": self.seed,
             "camera_h": self.camera_h,
             "camera_w": self.camera_w,
+            "task_feedback_available": feedback_available(self.task_name, self.env),
         }
         if horizon is not None:
             self._meta["max_episode_steps"] = horizon
@@ -430,12 +433,8 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
 
     def get_task_feedback(self):
         """Read reviewed native conditions without invoking _check_success."""
-        from components.sim.robocasa.task_feedback import (
-            inspect_task,
-            require_reviewed_predicate,
-        )
+        from components.sim.robocasa.task_feedback import inspect_task
 
-        require_reviewed_predicate(self.task_name, self.env)
         return {**self._boundary(), **inspect_task(self.task_name, self.env)}
 
     def get_success_criteria_text(self):

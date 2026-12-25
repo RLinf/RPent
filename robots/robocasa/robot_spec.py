@@ -391,11 +391,10 @@ def _prepare_prompt_vars(
     text = env_client.get_task_language() or args.task_name
     config.task_desc["instruction"] = text
     out: dict[str, Any] = {"task_language": text}
-    from components.sim.robocasa.task_feedback import registry, render_rules
+    if env_client.task_feedback_available:
+        from components.sim.robocasa.task_feedback import render_rules
 
-    task_name = env_client.task_name or args.task_name
-    if task_name in registry():
-        out["success_criteria"] = render_rules(task_name)
+        out["success_criteria"] = render_rules(args.task_name)
     return out
 
 

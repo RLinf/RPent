@@ -43,6 +43,7 @@ class Env(FakeEnv):
     def __init__(self, *, task_name: str | None = None):
         super().__init__()
         self.task_name = task_name
+        self.task_feedback_available = task_name is not None
         self.success = False
         self.done = False
         self.truncated = False
@@ -182,6 +183,41 @@ def test_unregistered_task_has_no_feedback_and_native_seal(tmp_path, monkeypatch
     assert toolkit.solved() is True
     env.success = False
     assert toolkit.solved() is True and env.queries == 1
+
+
+def test_unavailable_feedback_is_left_out_of_prompt_and_state(tmp_path):
+    env = Env(task_name="ScrubCuttingBoard")
+    env.task_feedback_available = False
+    toolkit = LentoRoboCasaToolkit(
+        runtime_kwargs={"env_client": env, "molmo_client": env},
+        dashboard_events=NullDashboardEventSink(),
+        state_output_dir=tmp_path,
+    )
+    moved = toolkit.execute_tool("set_gripper", {"gripper": 1, "steps": 1})
+    assert not moved.is_error and env.feedback_calls == 0
+    for state in (
+        moved.data["state"],
+        toolkit.execute_tool("data_state", {}).data,
+        toolkit.execute_tool("observe", {}).data["state"],
+    ):
+        assert "task_feedback" not in state and "task_progress" not in state
+        assert state["task_success"] is False
+    args = argparse.Namespace(code_api="lento", task_name="ScrubCuttingBoard")
+    config = SimpleNamespace(task_desc={})
+    prompt_vars = robot_spec._prepare_prompt_vars(args, config, {"env_client": env})
+    tools = list(iter_tools(toolkit))
+    prompt = render_lento_system(
+        {
+            **prompt_vars,
+            "_stateless_robot_tools": [
+                t for t in tools if t.name in (*PRIMITIVES, "parallel")
+            ],
+            "_stateless_data_tools": [t for t in tools if t.name.startswith("data_")],
+            "_stateless_limits": {},
+        }
+    )
+    assert "Success requirements" not in prompt
+    assert "state.task_feedback" not in prompt and "allowed inputs" not in prompt
 
 
 def test_finish_requires_live_success(tmp_path):

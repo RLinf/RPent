@@ -137,9 +137,7 @@ class LentoRoboCasaToolkit(Toolkit):
         self._input = ContextVar("robocasa_input", default=None)
         self._map_error = None
         self._map_refresh_pending = False
-        self._task_feedback_enabled = bool(
-            self._env.task_name and self._env.task_name in task_feedback.registry()
-        )
+        self._task_feedback_enabled = self._env.task_feedback_available
         self._task_feedback_obs_id: str | None = None
         self._task_feedback_value: dict[str, Any] | None = None
         self._task_feedback_previous: dict[str, Any] | None = None
