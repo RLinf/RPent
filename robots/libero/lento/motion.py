@@ -28,6 +28,16 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from rpent.tools.move_to.gripper_symmetry import (
+    allow_parallel_jaw_flip,
+    canonicalize_parallel_jaw_goal,
+)
+from rpent.tools.move_to.motion_stall import PoseStallDetector
+
+_FRANKA_WRIST_JOINT_INDEX = 6
+_FRANKA_WRIST_LIMITS_RAD = (-2.8973, 2.8973)
+_FRANKA_APPROACH_AXIS = (0.0, 0.0, 1.0)
+
 # Lento LIBERO OSC rotational action scaling.
 LENTO_ROT_ACTION_SCALE = 0.10
 MAX_DELTA_NORM_M = 0.30
@@ -103,6 +113,37 @@ def resolve_gripper_cmd(gripper: float | int | str) -> float:
     if not math.isfinite(val) or not -1.0 <= val <= 1.0:
         raise ValueError("gripper must be 'hold' or a finite number in [-1, 1]")
     return val
+
+
+def _record_gripper_cmd(primitives: Any, grip_cmd: float) -> None:
+    if grip_cmd != 0.0:
+        primitives._lento_last_gripper_cmd = float(grip_cmd)
+
+
+def _has_pad_contact(primitives: Any) -> bool | None:
+    getter = getattr(primitives.env, "get_pad_contacts", None)
+    if not callable(getter):
+        return None
+    raw = getter()
+    if not isinstance(raw, dict):
+        return None
+    contacts = raw.get("contacts")
+    if not isinstance(contacts, dict):
+        return None
+    left = contacts.get("left")
+    right = contacts.get("right")
+    if not isinstance(left, list) or not isinstance(right, list):
+        return None
+    return bool(left or right)
+
+
+def _allow_symmetry_flip(primitives: Any, grip_cmd: float) -> bool:
+    """Allow symmetry flip on explicit open or confirmed empty-hand hold."""
+    return allow_parallel_jaw_flip(
+        grip_cmd,
+        last_gripper_cmd=getattr(primitives, "_lento_last_gripper_cmd", None),
+        pad_contact=_has_pad_contact(primitives) if grip_cmd == 0.0 else None,
+    )
 
 
 def _validate_xyz(xyz: Any, name: str = "xyz") -> np.ndarray:
@@ -189,12 +230,18 @@ def move_to_lento(
 
     steps_used = 0
     cur = _read_eef_pos(primitives)
+    stall_det = PoseStallDetector()
+    stall_det.record(cur)
+    arm_stalled = False
     for _ in range(max_steps):
         diff = target - cur
         dist_m = float(np.linalg.norm(diff))
         if dist_m < tol:
             break
         if primitives.env.terminated or primitives.env.truncated:
+            break
+        if stall_det.is_stalled():
+            arm_stalled = True
             break
         step_lim = effective_step_clip(
             dist_m, step_clip, coarse_step_clip=coarse_step_clip
@@ -204,26 +251,33 @@ def move_to_lento(
         action[:3] = np.clip(step_dxyz / action_scale, -1.0, 1.0)
         action[6] = grip_cmd
         primitives._step_env(action)
+        _record_gripper_cmd(primitives, grip_cmd)
         steps_used += 1
         if on_step is not None:
             on_step()
         cur = _cached_eef_pos(primitives)
+        stall_det.record(cur)
         if primitives.env.terminated or primitives.env.truncated:
             break
 
     final = _read_eef_pos(primitives) if steps_used > 0 else cur
     final_dist_m = float(np.linalg.norm(target - final))
-    return {
+    ok = bool(final_dist_m <= tol)
+    out = {
         "name": "move_to",
         "target_xyz": target.tolist(),
         "final_eef_pos": final.tolist(),
         "final_dist_m": final_dist_m,
-        "ok": bool(final_dist_m <= tol),
+        "ok": ok,
         "steps_used": steps_used,
         "max_steps": max_steps,
         "terminated": bool(primitives.env.terminated),
         "truncated": bool(primitives.env.truncated),
     }
+    if arm_stalled and not ok:
+        out["stalled"] = True
+        out["stop_reason"] = "arm_stalled_or_unreachable"
+    return out
 
 
 def move_pose_lento(
@@ -269,20 +323,42 @@ def move_pose_lento(
         ):
             raise ValueError("finite unit quaternion_xyzw required")
         goal = Rotation.from_quat(q_goal)
+        init_obs = primitives.env.raw_obs()
+        init_q = init_obs.get("robot0_joint_pos")
+        wrist_j7 = (
+            float(init_q[_FRANKA_WRIST_JOINT_INDEX])
+            if init_q is not None and len(init_q) > _FRANKA_WRIST_JOINT_INDEX
+            else None
+        )
+        allow_sym = _allow_symmetry_flip(primitives, grip_cmd)
+        goal, sym_flipped = canonicalize_parallel_jaw_goal(
+            Rotation.from_quat(init_obs["robot0_eef_quat"]),
+            goal,
+            approach_axis=_FRANKA_APPROACH_AXIS,
+            wrist_joint_rad=wrist_j7,
+            wrist_limits_rad=_FRANKA_WRIST_LIMITS_RAD,
+            allow_flip=allow_sym,
+        )
         rot_step = min(pitch_step, yaw_step)
         used = 0
+        stall_det = PoseStallDetector()
+        arm_stalled = False
         for _ in range(max_steps):
             obs = primitives.env.raw_obs()
-            diff = target - np.asarray(obs["robot0_eef_pos"], dtype=np.float64)
-            error = (
-                goal * Rotation.from_quat(obs["robot0_eef_quat"]).inv()
-            ).as_rotvec()
+            cur_pos = np.asarray(obs["robot0_eef_pos"], dtype=np.float64)
+            cur_rot = Rotation.from_quat(obs["robot0_eef_quat"])
+            stall_det.record(cur_pos, cur_rot.as_matrix())
+            diff = target - cur_pos
+            error = (goal * cur_rot.inv()).as_rotvec()
             if (
                 float(np.linalg.norm(diff)) < tol
                 and float(np.linalg.norm(error)) < ori_tol
             ):
                 break
             if primitives.env.terminated or primitives.env.truncated:
+                break
+            if stall_det.is_stalled():
+                arm_stalled = True
                 break
             step_lim = effective_step_clip(
                 float(np.linalg.norm(diff)),
@@ -298,6 +374,7 @@ def move_pose_lento(
             action[3:6] = np.clip(increment / LENTO_ROT_ACTION_SCALE, -1.0, 1.0)
             action[6] = grip_cmd
             primitives._step_env(action)
+            _record_gripper_cmd(primitives, grip_cmd)
             used += 1
             if on_step is not None:
                 on_step()
@@ -308,17 +385,24 @@ def move_pose_lento(
         final_quat = np.asarray(obs["robot0_eef_quat"], dtype=np.float64)
         distance = float(np.linalg.norm(target - final_pos))
         angle = float((goal * Rotation.from_quat(final_quat).inv()).magnitude())
-        return {
+        ok = bool(distance <= tol and angle <= ori_tol)
+        out = {
             "name": "move_pose",
             "final_eef_pos": final_pos.tolist(),
             "final_dist_m": distance,
             "final_orientation_error_rad": angle,
             "final_quaternion_xyzw": final_quat.tolist(),
-            "ok": bool(distance <= tol and angle <= ori_tol),
+            "ok": ok,
             "steps_used": used,
             "terminated": bool(primitives.env.terminated),
             "truncated": bool(primitives.env.truncated),
         }
+        if sym_flipped:
+            out["orientation_symmetry_flip_z_pi"] = True
+        if arm_stalled and not ok:
+            out["stalled"] = True
+            out["stop_reason"] = "arm_stalled_or_unreachable"
+        return out
 
     if target_pitch is not None and not math.isfinite(float(target_pitch)):
         raise ValueError("target_pitch must be finite")
@@ -326,10 +410,13 @@ def move_pose_lento(
         raise ValueError("target_yaw must be finite")
 
     used = 0
+    stall_det = PoseStallDetector()
+    arm_stalled = False
     for _ in range(max_steps):
         obs = primitives.env.raw_obs()
         cur = np.asarray(obs["robot0_eef_pos"], dtype=np.float64)
         q = obs["robot0_eef_quat"]
+        stall_det.record(cur, Rotation.from_quat(q).as_matrix())
         diff = target - cur
         dist = float(np.linalg.norm(diff))
         p_err = (
@@ -345,6 +432,9 @@ def move_pose_lento(
         if dist < tol and abs(p_err) < ori_tol and abs(y_err) < ori_tol:
             break
         if primitives.env.terminated or primitives.env.truncated:
+            break
+        if stall_det.is_stalled():
+            arm_stalled = True
             break
         step_lim = effective_step_clip(
             dist, step_clip, coarse_step_clip=coarse_step_clip
@@ -369,6 +459,7 @@ def move_pose_lento(
         )
         action[6] = grip_cmd
         primitives._step_env(action)
+        _record_gripper_cmd(primitives, grip_cmd)
         used += 1
         if on_step is not None:
             on_step()
@@ -389,21 +480,26 @@ def move_pose_lento(
         if target_yaw is None
         else wrap_angle(float(target_yaw) - yaw_of_quat(final_quat))
     )
-    return {
+    ok = bool(
+        final_dist <= tol
+        and abs(final_p_err) <= ori_tol
+        and abs(final_y_err) <= ori_tol
+    )
+    out = {
         "name": "move_pose",
         "final_eef_pos": final_pos.tolist(),
         "final_dist_m": final_dist,
         "final_pitch": round(pitch_of_quat(final_quat), 4),
         "final_yaw": round(yaw_of_quat(final_quat), 4),
-        "ok": bool(
-            final_dist <= tol
-            and abs(final_p_err) <= ori_tol
-            and abs(final_y_err) <= ori_tol
-        ),
+        "ok": ok,
         "steps_used": used,
         "terminated": bool(primitives.env.terminated),
         "truncated": bool(primitives.env.truncated),
     }
+    if arm_stalled and not ok:
+        out["stalled"] = True
+        out["stop_reason"] = "arm_stalled_or_unreachable"
+    return out
 
 
 def move_delta_lento(
@@ -497,6 +593,7 @@ def set_gripper_lento(
         action = np.zeros(7, dtype=np.float32)
         action[6] = g
         primitives._step_env(action)
+        _record_gripper_cmd(primitives, g)
         used += 1
         if on_step is not None:
             on_step()

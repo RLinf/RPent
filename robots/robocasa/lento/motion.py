@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -28,6 +29,15 @@ from robots.robocasa.lento.kinematics_utils import (
     osc_delta_action,
     planar_coordinates,
 )
+from rpent.tools.move_to.gripper_symmetry import (
+    allow_parallel_jaw_flip,
+    resolve_parallel_jaw_goal,
+)
+from rpent.tools.move_to.motion_stall import PlanarStallDetector, PoseStallDetector
+
+_FRANKA_WRIST_JOINT_INDEX = 6
+_FRANKA_WRIST_LIMITS_RAD = (-2.8973, 2.8973)
+_FRANKA_APPROACH_AXIS = (0.0, 0.0, 1.0)
 
 
 def relative_goal(start: np.ndarray, delta: tuple) -> np.ndarray:
@@ -144,21 +154,34 @@ def _arm_pose(env: RoboCasaEnvClient) -> tuple[np.ndarray, dict]:
     return np.array(model["probes"][0]["world_from_tcp"]), model
 
 
-def _goal(act: Any, xyz: np.ndarray | None, pose: np.ndarray) -> np.ndarray:
-    goal = pose.copy()
-    if act is not None and act.primitive == "move_delta":
-        goal[:3, 3] += act.dxyz
-        if act.rotation_vector_world is not None:
-            goal[:3, :3] = (
-                Rotation.from_rotvec(act.rotation_vector_world).as_matrix()
-                @ pose[:3, :3]
-            )
-    elif act is not None and act.primitive == "move_pose":
-        if xyz is not None:
-            goal[:3, 3] = xyz
-        if act.quaternion_xyzw is not None:
-            goal[:3, :3] = Rotation.from_quat(act.quaternion_xyzw).as_matrix()
-    return goal
+def _wrist_joint_rad(model: dict | None) -> float | None:
+    if not isinstance(model, dict):
+        return None
+    qpos = model.get("q")
+    if qpos is not None and len(qpos) > _FRANKA_WRIST_JOINT_INDEX:
+        return float(qpos[_FRANKA_WRIST_JOINT_INDEX])
+    return None
+
+
+def _goal(
+    act: Any,
+    xyz: np.ndarray | None,
+    pose: np.ndarray,
+    model: dict | None = None,
+    *,
+    gripper_open: bool = False,
+) -> tuple[np.ndarray, bool]:
+    if act is None or act.primitive not in {"move_delta", "move_pose"}:
+        return pose.copy(), False
+    return resolve_parallel_jaw_goal(
+        act,
+        xyz,
+        pose,
+        hold_allows_flip=gripper_open,
+        approach_axis=_FRANKA_APPROACH_AXIS,
+        wrist_joint_rad=_wrist_joint_rad(model),
+        wrist_limits_rad=_FRANKA_WRIST_LIMITS_RAD,
+    )
 
 
 def _arm_error(goal: np.ndarray, pose: np.ndarray) -> tuple[float, float]:
@@ -174,6 +197,22 @@ class Motion:
     def __init__(self, env: RoboCasaEnvClient, check: Callable[[], None]) -> None:
         self.env, self.check = env, check
         self.forward_offset = None
+        self._last_gripper_cmd: float | None = None
+
+    def _record_gripper_cmd(self, command: float | str) -> None:
+        if (
+            not isinstance(command, bool)
+            and isinstance(command, (int, float, np.integer, np.floating))
+            and float(command) != 0.0
+        ):
+            self._last_gripper_cmd = float(command)
+
+    def _hold_allows_symmetry(self, model: dict | None) -> bool:
+        return allow_parallel_jaw_flip(
+            0.0,
+            last_gripper_cmd=self._last_gripper_cmd,
+            pad_contact=model.get("pad_contact") if isinstance(model, dict) else None,
+        )
 
     def _step(self, action: np.ndarray, progress: dict) -> None:
         self.check()
@@ -195,9 +234,19 @@ class Motion:
         limit = act.steps if grip else act.max_steps or 150
         progress["requested_actions"] = limit
         width = float(env.gripper_qpos[0])
+        sym_flipped = False
+        arm_stalled = False
+        stall_det = PoseStallDetector()
         if not grip:
             pose, model = _arm_pose(env)
-            goal = _goal(act, xyz, pose)
+            goal, sym_flipped = _goal(
+                act,
+                xyz,
+                pose,
+                model,
+                gripper_open=self._hold_allows_symmetry(model),
+            )
+            stall_det.record(pose[:3, 3], pose[:3, :3])
         while progress["executed_actions"] < limit and not env.motion_stopped:
             action = np.zeros(12)
             action[11] = -1
@@ -210,12 +259,17 @@ class Motion:
                 distance, angle = _arm_error(goal, pose)
                 if distance <= act.tol and angle <= (act.ori_tol or 0.05):
                     break
+                if stall_det.is_stalled():
+                    arm_stalled = True
+                    break
                 action[:6] = arm_command(
                     pose, goal, model, step_clip=act.step_clip or 0.02
                 )
             self._step(action, progress)
+            self._record_gripper_cmd(act.gripper)
             if not grip:
                 pose, model = _arm_pose(env)
+                stall_det.record(pose[:3, 3], pose[:3, :3])
         steps = progress["executed_actions"]
         if grip:
             return {
@@ -236,25 +290,57 @@ class Motion:
                 else "completed",
             }
         distance, angle = _arm_error(goal, pose)
-        return {
-            "native_arguments": {
-                "arm": "right",
-                "xyz": goal[:3, 3].tolist(),
-                "quaternion_xyzw": Rotation.from_matrix(goal[:3, :3])
-                .as_quat()
-                .tolist(),
-                "gripper": act.gripper,
-                "max_steps": limit,
-                "tol": act.tol,
-                "ori_tol": act.ori_tol or 0.05,
-            },
-            "ok": distance <= act.tol and angle <= (act.ori_tol or 0.05),
+        native_args: dict[str, Any] = {
+            "arm": "right",
+            "xyz": goal[:3, 3].tolist(),
+            "quaternion_xyzw": Rotation.from_matrix(goal[:3, :3]).as_quat().tolist(),
+            "gripper": act.gripper,
+            "max_steps": limit,
+            "tol": act.tol,
+            "ori_tol": act.ori_tol or 0.05,
+        }
+        if sym_flipped:
+            native_args["orientation_symmetry_flip_z_pi"] = True
+        ok = distance <= act.tol and angle <= (act.ori_tol or 0.05)
+        out: dict[str, Any] = {
+            "native_arguments": native_args,
+            "ok": ok,
             "control_steps": steps,
             "controller": "native_robocasa_osc",
             "base_held": True,
             "final_dist_m": distance,
             "orientation_error_rad": angle,
         }
+        if sym_flipped:
+            out["orientation_symmetry_flip_z_pi"] = True
+        if not ok:
+            out["stalled"] = bool(arm_stalled)
+            out["stop_reason"] = (
+                "episode_terminal"
+                if env.motion_stopped
+                else "arm_stalled_or_unreachable"
+                if arm_stalled
+                else "control_budget_exhausted"
+            )
+            mount_pos = np.asarray(model["world_from_base"], dtype=float)[:3, 3]
+            out["target_dist_from_arm_mount_m"] = round(
+                float(np.linalg.norm(goal[:3, 3] - mount_pos)), 4
+            )
+            if not env.motion_stopped:
+                mob = env.mobile_model_state()
+                base_xyyaw = planar_coordinates(mob, mob["world_from_base"])
+                base_z = float(np.asarray(mob["world_from_base"], dtype=float)[2, 3])
+                dxy = goal[:2, 3] - base_xyyaw[:2]
+                cy, sy = math.cos(base_xyyaw[2]), math.sin(base_xyyaw[2])
+                fwd = float(cy * dxy[0] + sy * dxy[1])
+                lat = float(-sy * dxy[0] + cy * dxy[1])
+                dz = float(goal[2, 3] - base_z)
+                out["target_in_base_frame_xyz"] = [
+                    round(fwd, 4),
+                    round(lat, 4),
+                    round(dz, 4),
+                ]
+        return out
 
     def _base_position(self) -> np.ndarray:
         return np.asarray(self.env.current_raw_obs["robot0_base_pos"], float)
@@ -283,6 +369,7 @@ class Motion:
                 action[7] = action[11] = 1.0
                 action[6] = initial_grip
                 self._step(action, progress)
+                self._record_gripper_cmd(act.gripper)
             disp = (self._base_position() - origin)[:2]
             # A blocked probe measures nothing; probe again on the next call.
             forward_offset = 0.0
@@ -308,6 +395,7 @@ class Motion:
                 action[7] = 1.0
                 action[9] = np.clip(1.5 * turn, -0.4, 0.4)
             self._step(action, progress)
+            self._record_gripper_cmd(act.gripper)
         final = self._base_position()
         moved = float(np.linalg.norm(final[:2] - start))
         distance = float(np.linalg.norm(target - final[:2]))
@@ -344,16 +432,22 @@ class MobileArmControl:
         self.motion = motion
         self.env = motion.env
 
+        self.width = float(self.env.gripper_qpos[0])
         self.arm_act, self.base_act = arm_act, base_act
         if not self.base_only:
             self.pose, self.model = _arm_pose(self.env)
-            self.goal = _goal(arm_act, positions.get("arm"), self.pose)
+            self.goal, self.symmetry_flipped = _goal(
+                arm_act,
+                positions.get("arm"),
+                self.pose,
+                self.model,
+                gripper_open=self.motion._hold_allows_symmetry(self.model),
+            )
             if arm_act is None:
                 self.mount_from_tcp = (
                     np.linalg.inv(self.model["world_from_base"]) @ self.pose
                 )
             arm_command(self.pose, self.goal, self.model)
-        self.width = float(self.env.gripper_qpos[0])
         self.mobile = self.env.mobile_model_state()
         self.torso = (
             TorsoControl(torso_act, self.mobile["torso"])
@@ -418,6 +512,8 @@ class MobileArmControl:
         }
         if self.arm_act is not None:
             measured["arm"] = self.arm_hold
+            if self.symmetry_flipped:
+                measured["arm"]["orientation_symmetry_flip_z_pi"] = True
         if self.torso is not None:
             measured["torso"] = self.torso.measure(self.mobile["torso"])
         return error, measured
@@ -428,10 +524,48 @@ class MobileArmControl:
         duration_grip = (
             self.arm_act is not None and self.arm_act.primitive == "set_gripper"
         )
+        base_stalled = False
+        arm_stalled = False
+        base_stall = PlanarStallDetector()
+        arm_stall = PoseStallDetector()
         for index in range(self.limit):
             if self.env.motion_stopped:
                 break
             error, measured = self.measure()
+            if self.base_act is not None:
+                cur_base = (
+                    self.final
+                    if self.base_only
+                    else planar_coordinates(self.mobile, self.mobile["world_from_base"])
+                )
+                base_stall.record(cur_base[0], cur_base[1], self.travelled_yaw)
+            if not self.base_only and self.arm_act is not None and not duration_grip:
+                arm_stall.record(self.pose[:3, 3], self.pose[:3, :3])
+            if self.base_only:
+                if not measured["base"]["reached"] and base_stall.is_stalled():
+                    base_stalled = True
+                    break
+            else:
+                arm_need = (
+                    self.arm_act is not None
+                    and not duration_grip
+                    and not measured["arm"]["reached"]
+                )
+                base_need = (
+                    self.base_act is not None and not measured["base"]["reached"]
+                )
+                torso_need = self.torso is not None and not measured["torso"]["reached"]
+                if (
+                    (arm_need or base_need)
+                    and not torso_need
+                    and not (duration_grip and index < self.limits["arm"])
+                ):
+                    arm_blk = (not arm_need) or arm_stall.is_stalled()
+                    base_blk = (not base_need) or base_stall.is_stalled()
+                    if arm_blk and base_blk:
+                        arm_stalled = bool(arm_need and arm_stall.is_stalled())
+                        base_stalled = bool(base_need and base_stall.is_stalled())
+                        break
             hold_ok = (
                 self.base_only or self.arm_act is not None or self.arm_hold["reached"]
             )
@@ -469,6 +603,7 @@ class MobileArmControl:
                 grip = self.base_act.gripper
             native[6] = self.motion._grip(grip, self.width)
             self.motion._step(native, progress)
+            self.motion._record_gripper_cmd(grip)
             if not self.base_only:
                 self.pose, self.model = _arm_pose(self.env)
             self.mobile = self.env.mobile_model_state()
@@ -481,6 +616,13 @@ class MobileArmControl:
             ok = base.pop("reached")
             steps = progress["executed_actions"]
             delta = self.base_act.relative_delta
+            dxy_world = self.final[:2] - self.start[:2]
+            cy, sy = math.cos(float(self.start[2])), math.sin(float(self.start[2]))
+            actual_delta = [
+                round(float(cy * dxy_world[0] + sy * dxy_world[1]), 4),
+                round(float(-sy * dxy_world[0] + cy * dxy_world[1]), 4),
+                round(float(self.travelled_yaw), 4),
+            ]
             base.update(
                 ok=ok,
                 metric_goal_reached=ok,
@@ -491,6 +633,8 @@ class MobileArmControl:
                 goal_world_xyyaw=self.base_goal.tolist(),
                 final_world_xyyaw=self.final.tolist(),
                 relative_delta=list(delta),
+                actual_delta_in_start_frame=actual_delta,
+                stalled=bool(base_stalled),
                 steps=steps,
                 controls=steps,
                 control_steps=steps,
@@ -503,8 +647,15 @@ class MobileArmControl:
                 if ok
                 else "episode_terminal"
                 if self.env.motion_stopped
+                else "base_blocked_or_stalled"
+                if base_stalled
                 else "control_budget_exhausted",
             )
         elif self.arm_act is None:
             progress["arm_mount_hold"] = self.arm_hold
+        if not self.base_only:
+            if arm_stalled and "arm" in measured:
+                measured["arm"]["stalled"] = True
+            if base_stalled and "base" in measured:
+                measured["base"]["stalled"] = True
         return measured
