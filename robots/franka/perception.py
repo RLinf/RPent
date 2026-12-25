@@ -32,6 +32,7 @@ from robots.franka.runtime_config import (
 from robots.franka.tools import coerce_vec3
 from rpent.session import EnvState
 from rpent.spatial.orientation import unit_quat_to_rotmat
+from rpent.spatial.projection import map_pixel, valid_depth
 from rpent.spatial.transforms import pose_to_se3
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
@@ -532,7 +533,7 @@ def _robust_window_depth(
         c0 = max(0, col - radius)
         c1 = min(w, col + radius + 1)
         patch = np.asarray(depth[r0:r1, c0:c1], dtype=np.float64)
-        valid = patch[np.isfinite(patch) & (patch > 0.0) & (patch <= 10.0)]
+        valid = patch[valid_depth(patch) & (patch <= 10.0)]
         if valid.size == 0:
             continue
         source = (
@@ -550,20 +551,11 @@ def _robust_window_depth(
     return None, 0, "missing"
 
 
-def _map_rgb_pixel(
-    row: int, col: int, rgb_size: tuple[int, int], target_size: tuple[int, int]
-) -> tuple[int, int]:
-    """Map a pixel center between aligned views of the same field of view."""
-    rgb_w, rgb_h = rgb_size
-    width, height = target_size
-    return int((row + 0.5) * height / rgb_h), int((col + 0.5) * width / rgb_w)
-
-
 def _camera_ray_unit_z(
     *,
     row: int,
     col: int,
-    rgb_size: tuple[int, int],
+    rgb_shape: tuple[int, int],
     k_matrix: np.ndarray,
     k_inv: np.ndarray,
     camera_meta: dict[str, Any],
@@ -571,7 +563,7 @@ def _camera_ray_unit_z(
     """Use the native sampled pixel or the already cropped RLinf image geometry."""
     if "native_size" in camera_meta:
         width, height = camera_meta["native_size"]
-        row, col = _map_rgb_pixel(row, col, rgb_size, (width, height))
+        row, col = map_pixel((row, col), rgb_shape, (height, width))
         coeffs = camera_meta["distortion"]
         if "rs_distortion_model" not in camera_meta:
             import cv2
@@ -584,7 +576,7 @@ def _camera_ray_unit_z(
             return np.array([*xy, 1.0]), "opencv"
         model = camera_meta["rs_distortion_model"]
     else:
-        width, height = rgb_size
+        height, width = rgb_shape
         raw = camera_meta.get("raw_color_intrinsics")
         model = raw["distortion_model"] if raw else "none"
         coeffs = raw.get("coeffs") if raw else None
@@ -662,7 +654,8 @@ def _project_view_to_base(
         if aligned is False:
             raise ValueError("back-projection requires depth aligned to the RGB view")
         # Native recordings can retain full-resolution depth or sample it with RGB.
-        d_row, d_col = _map_rgb_pixel(row, col, (rgb_w, rgb_h), (dw, dh))
+        rgb_shape = (rgb_h, rgb_w)
+        d_row, d_col = map_pixel((row, col), rgb_shape, depth.shape)
         z, valid_depth_pixels, depth_source = _robust_window_depth(depth, d_row, d_col)
         if z is None:
             raise ValueError(
@@ -672,7 +665,7 @@ def _project_view_to_base(
         ray, distortion_model = _camera_ray_unit_z(
             row=row,
             col=col,
-            rgb_size=(rgb_w, rgb_h),
+            rgb_shape=rgb_shape,
             k_matrix=k_matrix,
             k_inv=k_inv,
             camera_meta=camera_meta,
