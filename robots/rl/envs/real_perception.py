@@ -17,12 +17,38 @@
 from __future__ import annotations
 
 import numpy as np
+from scipy.ndimage import binary_erosion
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from robots.rl import geometry
 from robots.rl.perception import MIN_REGION_POINTS, RecordedPerception
-from robots.rl.sim2real import erode_mask, filter_robust_points
+
+
+def erode_mask(mask: np.ndarray, pixels: int = 1) -> np.ndarray:
+    """Lightly erode a 2D boolean mask to shed RealSense flying-pixel edges.
+
+    Falls back to the original mask if erosion would leave too few pixels.
+    """
+    if pixels <= 0 or mask.ndim != 2 or not mask.any():
+        return mask
+    eroded = binary_erosion(mask, iterations=int(pixels))
+    return eroded if int(eroded.sum()) >= 12 else mask
+
+
+def filter_robust_points(
+    points: np.ndarray, *, mad_sigma: float = 3.5, min_keep: int = 8
+) -> np.ndarray:
+    """Reject 3D depth flying-pixel outliers via per-axis Median Absolute Deviation."""
+    if len(points) < max(min_keep, 10):
+        return points
+    med = np.median(points, axis=0)
+    abs_dev = np.abs(points - med)
+    mad = np.median(abs_dev, axis=0)
+    # 1.4826 scales MAD to Gaussian std; clamp floor to 5 mm so tight flat planes survive.
+    scale = np.maximum(1.4826 * mad, 0.005)
+    keep = np.all(abs_dev <= float(mad_sigma) * scale, axis=1)
+    return points[keep] if int(keep.sum()) >= min_keep else points
 
 
 def _footprint_center(points: np.ndarray) -> np.ndarray | None:
@@ -64,6 +90,8 @@ class TabletopPerception(RecordedPerception):
     """Keep the measured surface Z and estimate the footprint of raised objects."""
 
     center_min_height_m = 0.020
+    mask_erode_px = 1
+    mad_sigma = 3.5
 
     def _mask_for_back_project(
         self, mask: np.ndarray, z_range_m: list[float] | None
@@ -71,7 +99,7 @@ class TabletopPerception(RecordedPerception):
         """Match segment erosion unless the caller selects an explicit height band."""
         if z_range_m is not None:
             return mask
-        return erode_mask(mask, self._sim2real_cfg.mask_erode_px)
+        return erode_mask(mask, self.mask_erode_px)
 
     def _surface_sample(
         self, samples: np.ndarray, z_range_m: list[float] | None = None
@@ -88,10 +116,9 @@ class TabletopPerception(RecordedPerception):
         # A densely sampled front wall can cause the per-axis MAD filter to
         # remove most of the top face. Preserve the pre-MAD extent for XY.
         unfiltered = points
-        cfg = self._sim2real_cfg
-        if cfg.robust_point_filter and len(points) >= MIN_REGION_POINTS:
+        if len(points) >= MIN_REGION_POINTS:
             points = filter_robust_points(
-                points, mad_sigma=cfg.mad_sigma, min_keep=MIN_REGION_POINTS
+                points, mad_sigma=self.mad_sigma, min_keep=MIN_REGION_POINTS
             )
         z = np.median(points[:, 2])
         center_xy = None
