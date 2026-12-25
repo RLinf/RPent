@@ -1,0 +1,14 @@
+schema = 2
+name = "robot-rl"
+probe = "robots.rl"
+python = ">=3.10,<3.13"
+imports = [
+  "robot-arx5",
+  "robot-dual_franka",
+  "robot-franka",
+  "robot-robodojo",
+  "robot-robolab",
+  "robot-robotwin",
+]
+
+dependencies = []

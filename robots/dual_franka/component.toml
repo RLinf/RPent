@@ -5,7 +5,7 @@ planner = true
 python = ">=3.10,<3.13"
 # Dual Franka extends the single-arm integration instead of
 # duplicating its camera, gripper, and teleoperation stack.
-requires = ["robot-franka", "model-sam3"]
+requires = ["robot-franka", "model-sam3", "robot-rl"]
 imports = ["robot-franka"]
 env_conflicts = ["robot-libero", "robot-robocasa", "robot-robotwin", "robot-robodojo"]
 

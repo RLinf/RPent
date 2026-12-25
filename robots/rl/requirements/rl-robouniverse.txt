@@ -1,0 +1,6 @@
+# Additional Python dependencies inside the Isaac Sim 5.1 interpreter.
+# Use the simulator's own PyTorch and NumPy installation.
+scipy==1.15.3
+Pillow==11.3.0
+imageio==2.37.0
+imageio-ffmpeg==0.8.1

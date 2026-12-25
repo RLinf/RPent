@@ -1,0 +1,62 @@
+# Strict physical GPU isolation:
+# - GPU slot [3] runs Unity RoboPaint workers via headless Xorg :103 (never co-located with Isaac Sim).
+# - GPU slot [2] runs the DINOv2 + SigLIP robopaint_reward scorer (pure PyTorch, no Xorg needed).
+host: 127.0.0.1
+log_dir: ${RPENT_EVAL_STAGE}/logs/simpool_robopaint
+
+env:
+  LD_LIBRARY_PATH: /usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+  PYTHONPATH: ${RPENT_EVAL_STAGE}/repos/RPent
+  RPENT_SHM_ROOT: ${RPENT_EVAL_STAGE}
+  CUDA_DEVICE_ORDER: PCI_BUS_ID
+  MALLOC_ARENA_MAX: "2"
+  RPENT_RENDER_QUALITY: fast
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  NO_PROXY: 127.0.0.1,localhost
+  no_proxy: 127.0.0.1,localhost
+  HTTP_PROXY: ""
+  HTTPS_PROXY: ""
+  ALL_PROXY: ""
+  http_proxy: ""
+  https_proxy: ""
+  all_proxy: ""
+
+robopaint_reward:
+  python: ${RPENT_EVAL_STAGE}/envs/robopaint-reward/bin/python
+  host: 127.0.0.1
+  backend_host: 127.0.0.1
+  gpus: [2]
+  backend_base_port: 28570
+  pool_port: 28569
+  dino_model: ${RPENT_EVAL_STAGE}/assets/robopaint/models/facebook/dinov2-base/f9e44c814b77203eaa57a6bdbbd535f21ede1415
+  siglip_model: ${RPENT_EVAL_STAGE}/assets/robopaint/models/google/siglip-so400m-patch14-384/9fdffc58afc957d1a03a25b10dba0329ab15c2a3
+  local_files_only: true
+  concurrency: 1
+  max_pending: 1024
+  backend_max_pending: 256
+
+simulators:
+  robopaint:
+    python: ${RPENT_EVAL_STAGE}/envs/robopaint/bin/python
+    host: 127.0.0.1
+    port: 28566
+    gpus: [3]
+    display_base: 100
+    workers: 24
+    max_episodes_per_worker: 25
+    max_concurrent_spawns: 8
+    max_concurrent_opens: 8
+    sleepable: false
+    assets_path: ${RPENT_EVAL_STAGE}/assets/robopaint/runtime
+    sam3_endpoint: null
+    reward_endpoint: http://127.0.0.1:28569
+    reward_timeout_s: 90.0
+    port_base: 24000
+    port_stride: 16
+    env:
+      ROBOPAINT_DATASET_ROOT: ${RPENT_EVAL_STAGE}/assets/robopaint/robopaint-test-ood-30-v1
+      TMPDIR: ${RPENT_EVAL_STAGE}/tmp_robopaint

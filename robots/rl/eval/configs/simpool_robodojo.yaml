@@ -1,0 +1,69 @@
+# Strict physical GPU isolation: GPUs [0, 1, 2] PURE Isaac (robodojo), GPU [3] PURE SAM3.
+# Never co-locate Isaac Sim (CUDA MPS + Vulkan) with SAM3 or Xorg on the same GPU.
+host: 127.0.0.1
+log_dir: ${RPENT_EVAL_STAGE}/logs/simpool_robodojo
+
+env:
+  LD_LIBRARY_PATH: /usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+  PYTHONPATH: ${RPENT_EVAL_STAGE}/repos/RPent
+  RPENT_SHM_ROOT: ${RPENT_EVAL_STAGE}
+  RPENT_ISAAC_CACHE_ROOT: ${RPENT_EVAL_STAGE}/isaac_caches
+  CUDA_DEVICE_ORDER: PCI_BUS_ID
+  MALLOC_ARENA_MAX: "2"
+  RPENT_RENDER_QUALITY: fast
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  NO_PROXY: 127.0.0.1,localhost
+  no_proxy: 127.0.0.1,localhost
+  HTTP_PROXY: ""
+  HTTPS_PROXY: ""
+  ALL_PROXY: ""
+  http_proxy: ""
+  https_proxy: ""
+  all_proxy: ""
+
+sam3:
+  python: ${RPENT_EVAL_STAGE}/envs/sam3/bin/python
+  checkpoint: ${RPENT_EVAL_STAGE}/assets/sam3.pt
+  host: 127.0.0.1
+  backend_host: 127.0.0.1
+  gpus: [3]
+  backend_base_port: 28500
+  pool_port: 28520
+  max_pending: 4096
+  timeout_s: 600
+  inst_interactivity: true
+
+simulators:
+  robodojo:
+    python: ${RPENT_EVAL_STAGE}/envs/robodojo/bin/python
+    host: 127.0.0.1
+    port: 28563
+    gpus: [0, 1, 2]
+    workers: 18
+    slots_per_worker: 1
+    render_quality: fast
+    startup_timeout_s: 1800
+    assets_path: ${RPENT_EVAL_STAGE}/assets/robodojo
+    sam3_endpoint: http://127.0.0.1:28520
+    sam3_timeout_s: 600
+    max_episodes_per_worker: 4
+    max_concurrent_spawns: 6
+    max_concurrent_opens: 6
+    min_free_vram_gb: 4.0
+    open_est_vram_gb: 3.0
+    open_vram_wait_timeout_s: 180.0
+    sleepable: false
+    env:
+      OMNI_KIT_ACCEPT_EULA: "Y"
+      ACCEPT_EULA: "Y"
+      PRIVACY_CONSENT: "Y"
+      OMP_NUM_THREADS: "4"
+      RPENT_WORKER_READY_TIMEOUT_S: "600"
+      ROBODOJO_ASSETS_ROOT: ${RPENT_EVAL_STAGE}/assets/robodojo
+      ROBODOJO_MESH_STORE_DIR: ${RPENT_EVAL_STAGE}/isaac_caches/robodojo_mesh_store
+      VK_ICD_FILENAMES: /etc/vulkan/icd.d/nvidia_icd.json
+      RPENT_ISAAC_KIT_ARGS: "--/renderer/shadercache/driverDiskCache/sizeInMB=16000 --/rtx/verifyDriverVersion/enabled=false --/app/extensions/registryEnabled=false --/persistent/isaac/asset_root/default=${RPENT_EVAL_STAGE}/assets/isaac_nucleus/Assets/Isaac/5.0 --/persistent/isaac/asset_root/cloud=${RPENT_EVAL_STAGE}/assets/isaac_nucleus/Assets/Isaac/5.0 --/persistent/isaac/asset_root/nvidia=${RPENT_EVAL_STAGE}/assets/isaac_nucleus/Assets/Isaac/5.0"

@@ -96,19 +96,27 @@ class _StripPkgPrefixFilter(logging.Filter):
         return True
 
 
-def init_output_dir(log_dir: str | Path | None = None, verbose: bool = False) -> Path:
+def init_output_dir(
+    log_dir: str | Path | None = None, verbose: bool = False, *, file_log: bool = True
+) -> Path:
     """Create *log_dir* (defaults to ``<repo>/logs/``), set up logging, and
     return the resolved path.
 
     When *verbose* is True, both stdout and the ``run.log`` file log at DEBUG;
     otherwise both log at INFO.
+    Set *file_log* to False to keep console logging without creating ``run.log``.
     """
     global _log_initialized, _output_dir
 
     if log_dir is None:
         log_dir = get_repo_root() / "logs"
     _output_dir = Path(log_dir)
-    if not _log_initialized and _output_dir.exists() and any(_output_dir.iterdir()):
+    if (
+        file_log
+        and not _log_initialized
+        and _output_dir.exists()
+        and any(_output_dir.iterdir())
+    ):
         print(
             f"Warning: RPent output directory is not empty: {_output_dir}; existing files may be overwritten!",
             file=sys.stderr,
@@ -136,16 +144,19 @@ def init_output_dir(log_dir: str | Path | None = None, verbose: bool = False) ->
     pkg_logger.addHandler(stdout_handler)
 
     # -- file handler (timestamped) --------------------------------------
-    file_handler = logging.FileHandler(str(_output_dir / "run.log"), encoding="utf-8")
-    file_handler.setLevel(level)
-    file_handler.setFormatter(
-        _CompactLevelFormatter(
-            "%(asctime)s %(levelname)s [%(name)s] %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
+    if file_log:
+        file_handler = logging.FileHandler(
+            str(_output_dir / "run.log"), encoding="utf-8"
         )
-    )
-    file_handler.addFilter(strip_filter)
-    pkg_logger.addHandler(file_handler)
+        file_handler.setLevel(level)
+        file_handler.setFormatter(
+            _CompactLevelFormatter(
+                "%(asctime)s %(levelname)s [%(name)s] %(message)s",
+                datefmt="%Y-%m-%d %H:%M:%S",
+            )
+        )
+        file_handler.addFilter(strip_filter)
+        pkg_logger.addHandler(file_handler)
 
     _log_initialized = True
     return _output_dir

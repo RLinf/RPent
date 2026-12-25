@@ -1,0 +1,89 @@
+# Example compute-head SimPoolRouter configuration aggregating dedicated 8x H100
+# simulator nodes (e.g., 8 simulator nodes for 128-GPU RUA-R1 Stage 1 / Stage 2).
+#
+# Replace `<ENV_NODE_1_IP>`, `<ENV_NODE_2_IP>`, ... with the reachable internal
+# control-plane IPv4 addresses of your dedicated simulator hosts (add one entry per
+# node), then launch on the RL head node:
+#   ulimit -n 1048576
+#   PYTHONPATH=/path/to/rpent_ppo/repos/RPent \
+#     /path/to/rpent_ppo/envs/robopaint-reward/bin/python robots/rl/deploy/serve.py \
+#     --config /path/to/sim_routers_7env.yaml
+#
+# Point `RLinf` training workers at the RL head node (`export RPENT_ENV_HOST=<RL_HEAD_NODE_IP>`).
+# Note: For Stage 1 5-Env (`sim_services_stage1_5env_h100.example.yaml`), omit the
+# `robotwin` (:28562) and `robodojo` (:28563) router entries.
+
+host: 0.0.0.0
+log_dir: /path/to/rpent_ppo/logs/sim_routers_7env
+
+env:
+  LD_LIBRARY_PATH: /usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+  PYTHONPATH: /path/to/rpent_ppo/repos/RPent
+  HF_HUB_OFFLINE: "1"
+  TRANSFORMERS_OFFLINE: "1"
+  NO_PROXY: 127.0.0.1,localhost,10.0.0.0/8,172.16.0.0/12
+  no_proxy: 127.0.0.1,localhost,10.0.0.0/8,172.16.0.0/12
+  HTTP_PROXY: ""
+  HTTPS_PROXY: ""
+  ALL_PROXY: ""
+  http_proxy: ""
+  https_proxy: ""
+  all_proxy: ""
+
+routers:
+  libero:
+    python: /path/to/rpent_ppo/envs/robopaint-reward/bin/python
+    host: 0.0.0.0
+    port: 28561
+    request_timeout_s: 1800
+    backends:
+      - http://<ENV_NODE_1_IP>:28561
+      - http://<ENV_NODE_2_IP>:28561
+  robotwin:
+    python: /path/to/rpent_ppo/envs/robopaint-reward/bin/python
+    host: 0.0.0.0
+    port: 28562
+    request_timeout_s: 1800
+    backends:
+      - http://<ENV_NODE_1_IP>:28562
+      - http://<ENV_NODE_2_IP>:28562
+  robodojo:
+    python: /path/to/rpent_ppo/envs/robopaint-reward/bin/python
+    host: 0.0.0.0
+    port: 28563
+    request_timeout_s: 1800
+    backends:
+      - http://<ENV_NODE_1_IP>:28563
+      - http://<ENV_NODE_2_IP>:28563
+  robolab:
+    python: /path/to/rpent_ppo/envs/robopaint-reward/bin/python
+    host: 0.0.0.0
+    port: 28564
+    request_timeout_s: 1800
+    backends:
+      - http://<ENV_NODE_1_IP>:28564
+      - http://<ENV_NODE_2_IP>:28564
+  metaworld:
+    python: /path/to/rpent_ppo/envs/robopaint-reward/bin/python
+    host: 0.0.0.0
+    port: 28565
+    request_timeout_s: 1800
+    backends:
+      - http://<ENV_NODE_1_IP>:28565
+      - http://<ENV_NODE_2_IP>:28565
+  robopaint:
+    python: /path/to/rpent_ppo/envs/robopaint-reward/bin/python
+    host: 0.0.0.0
+    port: 28566
+    request_timeout_s: 1800
+    backends:
+      - http://<ENV_NODE_1_IP>:28566
+      - http://<ENV_NODE_2_IP>:28566
+  maniskill:
+    python: /path/to/rpent_ppo/envs/robopaint-reward/bin/python
+    host: 0.0.0.0
+    port: 28567
+    request_timeout_s: 1800
+    backends:
+      - http://<ENV_NODE_1_IP>:28567
+      - http://<ENV_NODE_2_IP>:28567

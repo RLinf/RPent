@@ -1,0 +1,90 @@
+# Real dual-arm Franka Panda + dual Robotiq 2F-85 configuration for RPent RL-v2.
+# Uses mount-midpoint General Frame (+X forward, +Y toward left arm, +Z up),
+# matching robotwin / robodojo / dual-arm robouniverse / dual-arm maniskill identically.
+#
+# Tip: You can also pass `--config robots/dual_franka/config/rig.yaml` directly
+# to `robots/rl/real_robot/run_real_franka.py` without maintaining a duplicate YAML!
+
+mode: dual  # "dual" -> real_dual_franka (3 RealSense RGB-D: overview + left_wrist + right_wrist)
+
+# RPC connection to `robots.dual_franka.env_server` (1-node or 2-node Ray RealWorldEnv)
+hardware:
+  controller: impedance  # impedance or waypoint
+  backend: "rpc"
+  env_endpoint: "http://127.0.0.1:18081"
+  # Optional path to robots/dual_franka/config/rig.yaml (auto-spawns env_server if env_endpoint is omitted):
+  # robot_config: "/path/to/robots/dual_franka/config/rig.yaml"
+  reset_on_connect: false
+
+# Rigid transform T_right_from_left mapping left_base coordinates into right_base.
+# Accepts {xyz: [x, y, z], quat_xyzw: [qx, qy, qz, qw]} or {matrix: [[...]]}.
+t_right_from_left:
+  xyz: [0.0, 0.575, 0.0]
+  quat_xyzw: [0.0, 0.0, 0.0, 1.0]
+
+# Table surface height measured in right_base (+Z up, metres)
+table_height_in_right_base_m: -0.060
+
+# Robotiq 2F-85 geometry, Franka Desk F_T_EE, & gripper mode (shared by left and right arms)
+robotiq:
+  gripper_mode: "continuous"          # "continuous" or "binary"
+  max_jaw_mm: 85.0
+  # Standard FR3/Panda Desk F_T_EE = Trans(0, 0, +0.1034m) @ Rz(-45 deg).
+  f_t_ee_preset: "franka_default"
+  closing_axis_in_flange: [1.0, 0.0, 0.0]
+  approach_axis_in_flange: [0.0, 0.0, 1.0]
+  pad_offset_open_m: [0.0, 0.0, 0.145]
+  pad_offset_closed_m: [0.0, 0.0, 0.165]
+  eye_on_hand_frame: "auto"
+
+# 3x RealSense RGB-D cameras (ALL three support segment + back_project)
+cameras:
+  overview:
+    raw_key: "base_0_rgb"
+    # Eye-on-base calibration YAML expressed in right_base: T_right_base_from_cam
+    calibration_yaml: "/path/to/calib/overview_in_right_base.yaml"
+  left_wrist:
+    raw_key: "left_wrist_0_rgb"
+    # Eye-on-hand calibration YAML expressed in left_ee_O_T_EE (or left_link8)
+    calibration_yaml: "/path/to/calib/left_wrist_eye_on_hand.yaml"
+  right_wrist:
+    raw_key: "right_wrist_0_rgb"
+    # Eye-on-hand calibration YAML expressed in right_ee_O_T_EE (or right_link8)
+    calibration_yaml: "/path/to/calib/right_wrist_eye_on_hand.yaml"
+
+# Workspace bounds in the shared mount-midpoint General Frame (metres)
+safety:
+  workspace_min_m: [0.18, -0.68, -0.052]
+  workspace_max_m: [0.82, 0.68, 0.58]
+  max_step_m: 0.025
+  max_step_rad: 0.14
+  position_tolerance_m: 0.012
+  rotation_tolerance_rad: 0.15
+  opening_tolerance: 0.06
+  max_motion_steps: 80
+  max_force_n: 35.0
+  max_torque_nm: 8.0
+  confirm_before_move: true
+
+# Model & SAM3 inference endpoints (aligned with Qwen3.8-27B RL training & sim eval)
+inference:
+  model_url: "http://127.0.0.1:30122/v1"
+  model_name: "Qwen3.8-27B-Stage2-Step200"
+  sam3_endpoint: "http://127.0.0.1:44879"
+  image_size: 512            # 640x480 -> 512x384 (192 tok/img)
+  max_actions_per_call: 4
+  max_parallel_read_calls: 1
+  max_output_retries: 1
+  include_jaw_mm: true
+  max_turns: 100
+  temperature: 0.6
+  top_p: 0.90
+  top_k: 20
+  seed: null
+  max_tokens: 8192
+  context_window: 131072
+  compaction_max_tokens: 115000
+  keep_messages: 10
+  keep_recent_images: 4
+  keep_recent_thinking: 4
+  preserve_opening_images: true

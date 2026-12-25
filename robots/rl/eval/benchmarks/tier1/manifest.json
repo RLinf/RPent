@@ -1,0 +1,322 @@
+{
+  "schema_version": 2,
+  "tier": "tier1_9env",
+  "generated_at": "2026-12-16T07:53:25.573541+00:00",
+  "seed": 20261209,
+  "num_benchmarks": 9,
+  "total_episodes": 2465,
+  "valid_episodes": 2464,
+  "zero_train_overlap_verified": true,
+  "benchmarks": {
+    "libero": {
+      "file": "libero_200.jsonl",
+      "count": 200,
+      "sha256": "db9869eb840101a0373e8f91f9ab82c94f52a5d8006731a57a3f7e4360c1c2bc",
+      "source": "data/libero/eval_heldout.jsonl",
+      "seeds": [
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "unique_valid_tasks": 40,
+      "by_suite": {
+        "libero_10": 50,
+        "libero_goal": 50,
+        "libero_object": 50,
+        "libero_spatial": 50
+      },
+      "train_overlap_checks": {
+        "data/libero/stage1_train.jsonl": 0,
+        "data/libero/stage23_train.jsonl": 0
+      },
+      "official_init_states_note": "Standard LIBERO provides exactly 50 official .pruned_init states (0..49) per task. Seeds 40..44 have 0 overlap with seeds 0..39 splits; for Stage 1 (step65) libero_10 (50 eps) is 100% OOD while Stage 1/2 legacy training pools included states 0..49 on seen suites."
+    },
+    "liberopro": {
+      "file": "liberopro_780.jsonl",
+      "count": 780,
+      "sha256": "39a28bebf8bc51880b9bc9c3ee8d298b48c6b87f48dfafd0d1140d991b7810fa",
+      "source": "data/libero/eval_heldout.jsonl",
+      "seeds": [
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "unique_valid_tasks": 156,
+      "skipped_empty_tasks": [
+        [
+          "libero_10_object",
+          4
+        ],
+        [
+          "libero_10_task",
+          2
+        ],
+        [
+          "libero_spatial_task",
+          3
+        ],
+        [
+          "libero_spatial_task",
+          7
+        ]
+      ],
+      "by_perturbation": {
+        "lan": 200,
+        "object": 195,
+        "swap": 200,
+        "task": 185
+      },
+      "by_suite_family": {
+        "libero_10": 190,
+        "libero_goal": 200,
+        "libero_object": 200,
+        "libero_spatial": 190
+      },
+      "by_suite": {
+        "libero_10_lan": 50,
+        "libero_10_object": 45,
+        "libero_10_swap": 50,
+        "libero_10_task": 45,
+        "libero_goal_lan": 50,
+        "libero_goal_object": 50,
+        "libero_goal_swap": 50,
+        "libero_goal_task": 50,
+        "libero_object_lan": 50,
+        "libero_object_object": 50,
+        "libero_object_swap": 50,
+        "libero_object_task": 50,
+        "libero_spatial_lan": 50,
+        "libero_spatial_object": 50,
+        "libero_spatial_swap": 50,
+        "libero_spatial_task": 40
+      },
+      "train_overlap_checks": {
+        "data/libero/train.jsonl": 0,
+        "data/libero/libero_10.jsonl": 0,
+        "data/libero/stage1_train.jsonl": 0,
+        "data/libero/stage23_train.jsonl": 0
+      },
+      "ood_note": "100% zero-shot OOD perturbations (task/swap/lan/object) with 0 overlap against all LIBERO training splits."
+    },
+    "robolab": {
+      "file": "robolab_240.jsonl",
+      "count": 240,
+      "sha256": "8007ad063f930d95481505df30cd5de1cbbc38410b60235f16f045c7e389002d",
+      "source": "robots/robolab/task_catalog.json",
+      "num_tasks": 120,
+      "seeds": [
+        1000,
+        1001
+      ],
+      "by_difficulty_episodes": {
+        "complex": 34,
+        "moderate": 78,
+        "simple": 128
+      },
+      "by_difficulty_tasks": {
+        "complex": 17,
+        "moderate": 39,
+        "simple": 64
+      },
+      "train_overlap_checks": {
+        "data/robolab/train.jsonl": 0,
+        "data/robolab/train_1200.bak.jsonl": 0
+      }
+    },
+    "robodojo": {
+      "file": "robodojo_270.jsonl",
+      "count": 270,
+      "sha256": "1865bb94071b1c1ce88b688b0f7e2bb576a1d232999ec5938a3cf16d1046e4ff",
+      "source": "assets/robodojo/Assets/Eval_Layout/RoboDojo/arx_x5/0",
+      "num_task_settings": 54,
+      "num_official_tasks": 42,
+      "seed": 0,
+      "layouts": [
+        20,
+        21,
+        22,
+        23,
+        24
+      ],
+      "random": false,
+      "by_dimension_episodes": {
+        "Generalization": 120,
+        "Long-Horizon": 40,
+        "Memory": 30,
+        "Open": 40,
+        "Precision": 40
+      },
+      "train_overlap_checks": {
+        "data/robodojo/train.jsonl": 0
+      },
+      "heldout_layout_note": "Training used layouts 0..19 (seeds 0..2); eval uses strictly held-out official layouts 20..24 (seed 0)."
+    },
+    "robouniverse": {
+      "file": "robouniverse_200.jsonl",
+      "count": 200,
+      "sha256": "103c57e41d70970a2bf58fce49d26ea18c3410d38a3e64aadc8fbae5af438890",
+      "source": "assets/robouniverse/data/splits/heldout500.csv",
+      "sampling_seed": 20261209,
+      "by_robot": {
+        "agilex": 100,
+        "franka": 100
+      },
+      "by_skill_category": {
+        "agilex::cooperative_assembly_disassembly": 11,
+        "agilex::cooperative_transport_reorient": 12,
+        "agilex::coordinated_transfer": 11,
+        "agilex::deformable_manipulation": 15,
+        "agilex::handover_regrasp": 19,
+        "agilex::stabilize_manipulate": 22,
+        "agilex::staged_coordination": 10,
+        "franka::actuate": 11,
+        "franka::assemble": 12,
+        "franka::clean": 12,
+        "franka::composite": 10,
+        "franka::deform": 11,
+        "franka::open_close": 11,
+        "franka::place": 11,
+        "franka::reposition": 11,
+        "franka::transfer_mix": 11
+      },
+      "train_overlap_checks": {
+        "data/robouniverse/train.jsonl": 0
+      }
+    },
+    "robotwin": {
+      "file": "robotwin_250.jsonl",
+      "count": 250,
+      "valid_count": 249,
+      "known_upstream_invalid": [
+        "robotwin-place_a2b_right-s100005"
+      ],
+      "sha256": "6dd0897c989a38e35192cc528850b9e0591a65ff0e269a8fd5e43de44a339807",
+      "source": "robots/robotwin/eval/demo_randomized.json",
+      "num_tasks": 50,
+      "seeds_per_task": 5,
+      "min_eval_seed": 100000,
+      "max_train_seed": 1133,
+      "train_overlap_checks": {
+        "data/robotwin/train.jsonl": 0
+      }
+    },
+    "metaworld": {
+      "file": "metaworld_275.jsonl",
+      "count": 275,
+      "sha256": "45595909a8510040af3ab2a8d35b6f4496a92124c27f316411dd23eebe5fb9b2",
+      "source": "data/metaworld/{ml45-train.jsonl,ml45-ood.jsonl}",
+      "num_tasks": 50,
+      "id_tasks": 45,
+      "id_mt1_seed": 1000,
+      "id_indices": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "ood_tasks": [
+        "bin-picking-v3",
+        "box-close-v3",
+        "door-lock-v3",
+        "door-unlock-v3",
+        "hand-insert-v3"
+      ],
+      "ood_mt1_seed": 0,
+      "ood_indices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "by_split": {
+        "ml45_id_unseen_seed": 225,
+        "ml45_ood_unseen_task": 50
+      },
+      "rand_vec_overlap_verified": true,
+      "train_overlap_checks": {
+        "data/metaworld/ml45-train.jsonl": 0
+      }
+    },
+    "maniskill": {
+      "file": "maniskill_220.jsonl",
+      "count": 220,
+      "sha256": "da286f1b62c4544ebbad527ad0f7706463f9d71fc63324a910773fd0940653b3",
+      "source": "data/maniskill/train.jsonl (22 task definitions, unseen seeds 1000..1009)",
+      "num_tasks": 22,
+      "tasks": [
+        "DrawSVG-v1",
+        "DrawTriangle-v1",
+        "FMBAssembly1Easy-v1",
+        "LiftPegUpright-v1",
+        "PegInsertionSide-v1",
+        "PickCube-v1",
+        "PickCubeSO100-v1",
+        "PickCubeWidowXAI-v1",
+        "PickSingleYCB-v1",
+        "PlaceSphere-v1",
+        "PlugCharger-v1",
+        "PokeCube-v1",
+        "PullCube-v1",
+        "PullCubeTool-v1",
+        "PushCube-v1",
+        "PushT-v1",
+        "RollBall-v1",
+        "SO100GraspCube-v1",
+        "StackCube-v1",
+        "StackPyramid-v1",
+        "TwoRobotPickCube-v1",
+        "TwoRobotStackCube-v1"
+      ],
+      "seeds": [
+        1000,
+        1001,
+        1002,
+        1003,
+        1004,
+        1005,
+        1006,
+        1007,
+        1008,
+        1009
+      ],
+      "by_arm_mode": {
+        "dual": 20,
+        "single": 200
+      },
+      "train_overlap_checks": {
+        "data/maniskill/train.jsonl": 0,
+        "data/maniskill/stage1_singlearm_train.jsonl": 0
+      }
+    },
+    "robopaint": {
+      "file": "robopaint_30.jsonl",
+      "count": 30,
+      "sha256": "ae4023326a4dee108f5da3325b3411f537b396be17be70b48056dad39b1e0e0b",
+      "dataset_version": "robopaint-test-ood-30-v1",
+      "source": "assets/robopaint/robopaint-test-ood-30-v1/rlinf/test_30.jsonl",
+      "anti_leakage_audit_sha256": "669c0e003149bbaeb55f99117890a285cee59b594dcdcef81c465d16503fe11f",
+      "by_stage": {
+        "stage1": 10,
+        "stage2": 10,
+        "stage3": 10
+      },
+      "train_overlap_checks": {
+        "data/robopaint/stage1/train.jsonl": 0,
+        "data/robopaint/stage2/train.jsonl": 0,
+        "data/robopaint/stage3/train.jsonl": 0
+      },
+      "ood_note": "100% OOD curated painting benchmark (10 Stage 1 + 10 Stage 2 + 10 Stage 3, 0 overlap vs robopaint-20261202-v2)."
+    }
+  }
+}

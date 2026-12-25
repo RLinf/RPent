@@ -1,0 +1,218 @@
+{
+  "000247_rotate_twist": {
+    "archive_sha256": "07687b7f9bd4e067c3ab026a99d6b1e61c4bdf85ae369d4d16a23259e803acb3",
+    "arms": {
+      "arm": {
+        "mount_quat_wxyz": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "mount_xyz_m": [
+          0,
+          0,
+          0.775
+        ]
+      }
+    }
+  },
+  "000350_drawer_slide": {
+    "archive_sha256": "e71dca8f551aba851d3c8dc46fc68f57a9557dee5e77cbf21381d91b5ca49a21",
+    "arms": {
+      "arm": {
+        "mount_quat_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_xyz_m": [
+          -0.0,
+          -0.25,
+          0.65
+        ],
+        "tcp_quat_wxyz": [
+          0.7071067811865476,
+          0.0,
+          0.0,
+          0.7071067811865475
+        ],
+        "tcp_xyz_m": [
+          -2e-06,
+          0.0,
+          0.103136
+        ]
+      }
+    }
+  },
+  "agx8000__ep_0141f9b64562e6cdbfae": {
+    "archive_sha256": "51a267470319febd63b2c2a0f6f4392b6e0e142ce0a62ae470a64d8e2ac2bce9",
+    "arms": {
+      "left": {
+        "mount_quat_wxyz": [
+          0.7071067811865476,
+          0,
+          0,
+          -0.7071067811865475
+        ],
+        "mount_xyz_m": [
+          -0.3,
+          0.35,
+          0.0
+        ],
+        "tcp_quat_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "tcp_xyz_m": [
+          0.0,
+          0.0,
+          0.122
+        ]
+      },
+      "right": {
+        "mount_quat_wxyz": [
+          0.7071067811865476,
+          0,
+          0,
+          -0.7071067811865475
+        ],
+        "mount_xyz_m": [
+          0.3,
+          0.35,
+          0.0
+        ],
+        "tcp_quat_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "tcp_xyz_m": [
+          0.0,
+          0.0,
+          0.122
+        ]
+      }
+    }
+  },
+  "agx8000__ep_1a73ebb50dbc1711ed03": {
+    "archive_sha256": "afa18743565668046d5304270f544efb6818e05165d0839a965293f8d4ed6598",
+    "arms": {
+      "left": {
+        "mount_quat_wxyz": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "mount_xyz_m": [
+          -0.5,
+          -0.05,
+          0.5
+        ],
+        "tcp_quat_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "tcp_xyz_m": [
+          0.0,
+          0.0,
+          0.122
+        ]
+      },
+      "right": {
+        "mount_quat_wxyz": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "mount_xyz_m": [
+          0.5,
+          -0.05,
+          0.5
+        ],
+        "tcp_quat_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "tcp_xyz_m": [
+          0.0,
+          0.0,
+          0.122
+        ]
+      }
+    },
+    "forward_in_world": [
+      0,
+      -1,
+      0
+    ]
+  },
+  "agx8000__ep_6f21d72a510c89cb818e": {
+    "archive_sha256": "de3281311128125d52b42e4fed867ad622fc2709f977e4cda98330c79562a1f8",
+    "arms": {
+      "left": {
+        "mount_quat_wxyz": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "mount_xyz_m": [
+          -0.44,
+          0.08,
+          0.9
+        ],
+        "tcp_quat_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "tcp_xyz_m": [
+          0.0,
+          0.0,
+          0.122
+        ]
+      },
+      "right": {
+        "mount_quat_wxyz": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "mount_xyz_m": [
+          0.44,
+          0.08,
+          0.9
+        ],
+        "tcp_quat_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "tcp_xyz_m": [
+          0.0,
+          0.0,
+          0.122
+        ]
+      }
+    },
+    "forward_in_world": [
+      0,
+      -1,
+      0
+    ]
+  }
+}
