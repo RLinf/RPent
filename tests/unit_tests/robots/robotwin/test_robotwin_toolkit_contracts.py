@@ -836,3 +836,39 @@ def test_move_to_refuses_to_step_a_terminal_episode():
     with pytest.raises(RuntimeError, match="terminal"):
         prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6])
     assert not actions
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"arm": "both", "gripper": 0.3},
+        {"arm": "right"},
+        {"arm": "left", "arm_qpos": [0] * 5},
+        {"arm": "left", "arm_qpos": [0] * 5 + [np.nan]},
+    ],
+)
+def test_qpos_validates_the_entire_batch_before_stepping(invalid):
+    prim, actions = _move_to_robot()
+    with pytest.raises(ValueError):
+        prim.apply_qpos_updates([{"arm": "left", "gripper": 0.3}, invalid])
+    assert not actions
+
+
+def test_robotwin_keeps_finite_gripper_values_outside_the_yam_range():
+    prim, actions = _move_to_robot()
+    initial = prim.env.last_info["robot_state"]["qpos_target14"]
+    prim.move_to(arm="right", xyz=[0.2, -0.1, 0.6], gripper=1.1, substeps=1)
+    assert actions[0][13] == 1.1
+    np.testing.assert_array_equal(initial, np.zeros(14))
+
+
+def test_world_projection_preserves_unmasked_depth_and_gl_axes():
+    meta = {
+        "height": 1,
+        "width": 3,
+        "intrinsic_K": np.eye(3),
+        "cam2world_gl": np.eye(4),
+    }
+    world = toolkit._world_from_depth(np.array([[0, -1, 2]]), meta)
+    assert world.dtype == np.float32
+    np.testing.assert_array_equal(world, [[[0, 0, 0], [-1, 0, 1], [4, 0, -2]]])

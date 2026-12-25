@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from rpent.prompt.utils import PromptNode
+from rpent.robots.prompt_bundle import uses_custom_context
 
 ROLE = "Control one RoboLab DROID simulation episode. Follow the current task language and preserve completed subgoals."
 OBSERVE = (
@@ -27,30 +28,33 @@ OBSERVE = (
 RESULT = "Stop acting when terminated or truncated is true. Use state.success to judge the task, and report uncertainty without a terminal result."
 
 
+def _control(variables: Mapping[str, object] | None, prefix: str) -> str:
+    has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
+    if not has_policy:
+        return f"Use {prefix}execute_action for one native 8-value DROID joint-position action."
+    if prefix:
+        return "Use robo.pi05_act for short policy chunks or robo.execute_action for one native 8-value DROID joint-position action."
+    return "Use pi05_act for a short policy chunk, or execute_action for one native 8-value DROID joint-position action."
+
+
 def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the registered control and observation tools."""
-    has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
     return {
         "ROLE": ROLE,
         "OBSERVE": (
             f"Start with observe(). {OBSERVE} "
             "Use data_state() for state alone and view_env_state(step=...) for history."
         ),
-        "CONTROL": (
-            "Use pi05_act for a short policy chunk, or execute_action for one native 8-value DROID joint-position action."
-            if has_policy
-            else "Use execute_action for one native 8-value DROID joint-position action."
-        ),
+        "CONTROL": _control(variables, ""),
         "RESULT": RESULT,
     }
 
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the observations and controls used in RoboLab Python cells."""
-    has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
     current = (
         "Use the observation supplied each turn."
-        if (variables or {}).get("context_strategy") not in (None, "", "default")
+        if uses_custom_context(variables)
         else "robo.observe() returns the same current views as robo.view_env_state(step=-1)."
     )
     return {
@@ -59,11 +63,7 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
             f"{current} {OBSERVE} Yield after an action to inspect fresh images. "
             "Use robo.data_state() for state alone and robo.view_env_state(step=...) for history."
         ),
-        "CONTROL": (
-            "Use robo.pi05_act for short policy chunks or robo.execute_action for one native 8-value DROID joint-position action."
-            if has_policy
-            else "Use robo.execute_action for one native 8-value DROID joint-position action."
-        ),
+        "CONTROL": _control(variables, "robo."),
         "RESULT": RESULT,
     }
 

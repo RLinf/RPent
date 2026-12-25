@@ -25,20 +25,53 @@ from rpent.prompt.utils import PromptNode
 from rpent.tools.base import Tool
 from rpent.utils.templates import substitute
 
+SANDBOX_CONSTRAINTS = """
+Sandboxed Python environment: `robo` and `memo` are preloaded. Standard-library
+modules available for import include `math`, `json`, `re`,
+`collections`, `itertools`, `time`, `random`, `functools`, `datetime`, `copy`,
+`bisect`, and `pathlib` (pure path manipulation only; no filesystem I/O).
+Standard Python constructs—helper functions, lambdas, classes, sets,
+comprehensions, f-strings, and `try/except/finally`—are supported (`del` is
+unsupported; use `dict.pop(...)` or slicing instead).
+
+Isolated capabilities: host filesystem access, host environment variables,
+network access, and external packages such as NumPy are unavailable. Keep `memo`
+values finite JSON (`NaN`/`Inf` are rejected; up to 64 KiB serialized). Each
+cell enforces a 64 KiB source limit, a per-cell wall-clock timeout (pure Python
+stops at the limit; the wall-clock deadline includes in-flight `robo.*` calls
+and is checked at `robo.*` boundaries and before committing `memo`, while an
+already-started `robo.*` call finishes normally or via its own timeout or
+external cancellation before the cell ends as timed out), cumulative
+`time.sleep` cap of `min(cell timeout, 10 s)`,
+memory limit, recursion-depth cap, and per-stream `stdout`/`stderr` cap of 24 KiB
+each (excess is marked `\\n[output truncated]`). Exhausting the per-cell robot
+call budget terminates the cell immediately.
+""".strip()
+
 CONTROL = """
-Use `python(code)` to run code in a persistent Python session, like a notebook.
-Call the registered tools on `robo` with keyword arguments. Use the syntax
-shown in the API reference, which uses `getattr` for names that need quoting.
-Variables, functions and imports persist between cells. Import math or numpy
-when needed.
+Use `python(code)` to run each cell in a fresh, sandboxed Python namespace
+with `robo` and `memo` preloaded (standard-library modules such as `math`,
+`json`, and `time` can be imported). Call the registered tools on `robo`
+with keyword arguments, using the syntax shown in the API reference (which uses
+`getattr` for names that need quoting). Functions and local variables do not
+persist across cells.
+
+Store small structured values you want to carry across cells in `memo`, a
+preloaded finite JSON-serializable `dict[str, Any]` (up to 64 KiB serialized).
+Updates to `memo` are committed atomically only when a cell finishes cleanly;
+uncaught exceptions, invalid or oversized `memo` values, exhausting the per-cell
+robot call budget (`call_limit`), timeouts, cancellation, or `robo.finish(...)`
+keep the previous committed `memo`. On `robo.finish(...)`, the finish result
+stands and the task ends immediately.
 
 Calls return the original dictionaries, including error fields and observation
 envelopes. A state-changing result may contain both the observation and the action
 result (for example under `log.result`); inspect its actual fields. Use `print(...)`
 to include values in the feedback; bare expressions produce no output. Feedback
-contains stdout, stderr, any exception and the last tool result. The latest returned
-tool images are attached when images are enabled. A later state-changing call
-replaces earlier images. A completed call is not proof of physical success.
+contains `stdout`, `stderr`, any exception, `memo`, and `last_tool_result`. The
+latest returned tool images are attached when images are enabled. A later
+state-changing call replaces earlier images. A completed call is not proof of
+physical success.
 
 Write short cells when you need to look before deciding, and bounded loops when
 you can decide from numeric feedback. Check results after each action. Stop the
@@ -53,24 +86,26 @@ Follow the task instruction from the environment or operator verbatim. Use only
 the environment's public success flags, final-scene judgment or operator verdict,
 as specified in the operating knowledge. Primitive success is not task success.
 Stop actions when the episode ends. Call `robo.finish(...)` when complete or unable
-to make progress; a successful finish ends the cell and the task, so later code in
-the cell does not run. When registered, call `request_scene_reset` and
+to make progress; a successful `robo.finish(...)` call immediately ends the cell
+and the task, skipping any remaining code including any `except`/`finally`
+blocks. When registered, call `request_scene_reset` and
 `request_operator_verdict` as separate top-level tools, not methods on `robo`,
 because they wait for the operator. Confirm the scene before motion and obtain the
 required verdict before finish. Never infer operator approval from code execution
 succeeding.
 """
 
-EXECUTION_LIMITS = """
-Python cells run in an isolated worker with the standard library and NumPy.
-Use relative paths for temporary files in the session's scratch directory.
-Call robot services through `robo`; the worker has no access to the host
-network or workspace. Each cell has a wall-clock limit and a tool-call budget.
+EXECUTION_LIMITS = (
+    SANDBOX_CONSTRAINTS
+    + """
 
-Python exceptions preserve variables. Timeout or cancellation discards the
-namespace; physical actions already performed are not rolled back. Inspect the
-current state before recovering; never automatically replay an interrupted cell.
+Uncaught exceptions, exhausting the per-cell robot call budget (`call_limit`),
+timeouts, or cancellation roll back any `memo` updates from that cell, while
+physical actions already performed are not rolled back.
+Inspect the current state before recovering; never automatically replay an
+interrupted cell.
 """
+)
 
 
 def system_prompt() -> dict[str, PromptNode]:

@@ -160,7 +160,7 @@ def _decorator_is_tool(dec: ast.expr) -> bool:
 
 
 def _tool_names(root: Path) -> set[str]:
-    """Registered user-facing tool names declared with ``@tool`` or ``Tool``."""
+    """Registered user-facing tool names declared with ``@tool``, ``Tool``, or ``ToolSpec``."""
     names: set[str] = set()
     for folder in ("rpent", "robots", "components", "toolkits"):
         target = root / folder
@@ -194,7 +194,7 @@ def _tool_names(root: Path) -> set[str]:
                         if isinstance(node.func, ast.Attribute)
                         else ""
                     )
-                    if callee != "Tool":
+                    if callee not in {"Tool", "ToolSpec"}:
                         continue
                     explicit = None
                     for kw in node.keywords:

@@ -295,6 +295,7 @@ class StatelessPlanner(Planner):
                 await cancel_and_wait(policy_tools.cancel_active_and_wait)
             except asyncio.CancelledError:
                 drain_cancelled = True
+                state.cleanup_complete = False
                 if state.stop_event.is_set():
                     uncancel_current_task()
             except Exception as exc:
@@ -323,6 +324,9 @@ class StatelessPlanner(Planner):
         except asyncio.CancelledError:
             try:
                 await cancel_and_wait(policy_tools.cancel_active_and_wait)
+            except asyncio.CancelledError:
+                state.cleanup_complete = False
+                raise
             except Exception as exc:
                 logger.warning("Observation cancellation drain failed: %s", exc)
                 state.cleanup_complete = False
@@ -375,7 +379,7 @@ class StatelessPlanner(Planner):
             system_prompt=state.effective_system_prompt,
             events=state.history,
             observation=snapshot,
-            namespace_epoch=policy_tools.namespace_epoch,
+            memo=policy_tools.memo,
             limits=ExecutionLimits(
                 max_turns=max_turns,
                 code_timeout_s=float(limits["timeout_s"]),
@@ -532,7 +536,10 @@ class StatelessPlanner(Planner):
         halt_detail: str | None = None
         try:
             coro = _execute_python_cell_safely(
-                policy_tools, code, tool_capture=state.gate.accepted_tool_capture
+                policy_tools,
+                code,
+                tool_capture=state.gate.accepted_tool_capture,
+                on_cleanup_error=lambda: setattr(state, "cleanup_complete", False),
             )
             tool_result = await (
                 asyncio.wait_for(coro, timeout=remaining)
@@ -633,6 +640,13 @@ class StatelessPlanner(Planner):
             return
         if policy_tools.finish_result is not None:
             self._halt(state, "finish", finish_result=policy_tools.finish_result)
+        elif record is not None and record.stop_reason == "interrupted":
+            self._halt(
+                state,
+                "cancelled",
+                detail=record.error or "interrupted during cell execution",
+                execution_certain=False if policy_tools.execution_uncertain else None,
+            )
         elif policy_tools.execution_uncertain:
             detail = (
                 record.error if record is not None and record.error else None
@@ -710,7 +724,6 @@ class StatelessPlanner(Planner):
             "usage_observed": state.usage_observed,
             "retries_used": state.retries_used,
             "elapsed_s": round(time.monotonic() - state.started, 4),
-            "namespace_epoch": state.namespace_epoch,
             **self.backend.extra_stats(),
         }
         return PlannerResult(
@@ -735,6 +748,8 @@ class StatelessPlanner(Planner):
         try:
             await cancel_and_wait(policy_tools.cancel_active_and_wait)
         except asyncio.CancelledError:
+            state.cleanup_complete = False
+            cleanup_error = "policy tools drain cancelled"
             if state.stop_event.is_set():
                 uncancel_current_task()
             else:
@@ -869,7 +884,13 @@ class StatelessPlanner(Planner):
                         self._halt(state, "wall_budget_exhausted", detail=wall_detail)
                         break
 
-                    await asyncio.to_thread(policy_tools.resume_calls)
+                    if policy_tools.execution_uncertain:
+                        self._halt(
+                            state,
+                            "execution_state_unknown",
+                            detail="robot execution state became uncertain",
+                        )
+                        break
                     if state.stop_event.is_set() or cancellation.requested:
                         self._halt(state, "cancelled", detail="cancelled")
                         break
@@ -895,7 +916,6 @@ class StatelessPlanner(Planner):
         finally:
             _stop_watcher(q_stop, q_thread)
             _stop_watcher(d_stop, d_thread)
-            state.namespace_epoch = policy_tools.namespace_epoch
             if await self._cleanup_solve(state, policy_tools, dashboard_interaction):
                 external_cancel = True
 

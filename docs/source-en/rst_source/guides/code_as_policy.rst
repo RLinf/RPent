@@ -4,13 +4,19 @@
 Code as Policy
 ==============
 
-Add ``--policy-mode code`` to enable Code as Policy mode
-so the planner can submit a Python cell that calls multiple robot tools,
-inspects each result, and branches or loops before returning. Variables persist
-across cells until a timeout, crash, or cancellation clears them. In contrast,
-the default ``tools`` mode can issue multiple calls in one turn, but cannot
-keep Python state or branch on one call's result before issuing the next. For
-a related code-as-policy approach, see the `PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
+Add ``--policy-mode code`` to enable Code as Policy mode so the planner can
+submit an isolated sandboxed Python cell that calls multiple robot tools,
+inspects each result, and branches or loops before returning. Each cell runs in
+a built-in `pydantic-monty <https://github.com/pydantic/monty>`_ sandbox
+(a lightweight Python interpreter sandbox) with ``robo`` (the robot tool proxy)
+and a JSON ``memo`` dictionary preloaded. Local variables and functions do not
+persist across cells; to carry state forward, the planner writes standard JSON
+values to ``memo``, which saves when a cell finishes cleanly and rolls back on
+failure (details in :ref:`code-as-policy-sandbox`). In contrast, the default ``tools`` mode can
+issue multiple calls in one turn, but does not
+provide ``memo`` and cannot branch on one call's result before issuing the next.
+For a related code-as-policy approach, see the
+`PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
 You can pair ``--policy-mode code`` with ``--context-strategy``:
 
@@ -31,37 +37,6 @@ under ``reconstructed_history``, only the latest observation images are
 attached. Pass ``--no-images`` to omit images in either strategy. See the
 :doc:`CLI reference <cli>` for all options.
 
-.. _pyrua-sandbox:
-.. _code-as-policy-sandbox:
-
-Set Up the Sandbox
-------------------
-
-Code as Policy mode uses ``nono`` on the RPent host to restrict Python cells' access to
-host files and the network. This requires Linux with Landlock and seccomp
-enabled.
-
-On x86-64 Ubuntu, install ``nono`` in your user directory and check its version:
-
-.. code-block:: bash
-
-   sudo apt install libseccomp2
-   curl -fLO https://github.com/nolabs-ai/nono/releases/download/v0.82.0/nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz &&
-   echo '2d81384d9025c7ff9c9e29b8f5e83d39cc6739ba37ba8a0c50fe50ceea4653de  nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz' | sha256sum --check &&
-   tar -xzf nono-v0.82.0-x86_64-unknown-linux-musl.tar.gz nono &&
-   install -Dm755 nono "$HOME/.local/bin/nono" &&
-   export PATH="$HOME/.local/bin:$PATH" &&
-   nono --version
-
-``export PATH`` applies only to the current shell; add
-``export PATH="$HOME/.local/bin:$PATH"`` to ``~/.bashrc`` (or your shell
-profile) so new terminals find ``nono``.
-
-For other Linux setups, install the package that provides
-``libseccomp.so.2`` on your distribution and choose the matching CPU
-archive from the
-`nono v0.82.0 release <https://github.com/nolabs-ai/nono/releases/tag/v0.82.0>`_.
-
 Run a Task (LIBERO-PRO Example)
 -------------------------------
 
@@ -73,7 +48,7 @@ steps 1 and 2 to install LIBERO-PRO and download assets and checkpoints.
 In the same environment, configure :ref:`Codex <planner-codex>` and run
 ``rpent-check-llm --planner codex``.
 
-This command runs Object Swap task 2 with seed 0. RPent starts the
+The command below runs Object Swap task 2 with seed 0. RPent starts the
 LIBERO-PRO, Pi0.5, and SAM3 services automatically and writes submitted
 Python cells and tool calls under ``./runs/code-as-policy/code_policy/``. Choose a
 new ``--output-dir`` for each run.
@@ -96,10 +71,9 @@ as successful when ``environment_success`` in that file is ``true``.
 
 The ``code_policy/`` directory contains the Python execution records.
 
-- ``cell_*.py`` saves the submitted code; ``cell_*.json`` saves its output,
-  exceptions, and timing.
+- ``cell_*.py`` saves the submitted code; ``cell_*.json`` saves its ``outcome``,
+  output, saved ``memo``, exceptions, and timing.
 - ``calls.jsonl`` lists robot calls, results, and durations.
-- ``scratch/`` holds files written by Python cells.
 
 .. dropdown:: Example saved cell (``code_policy/cell_000001.py``)
 
@@ -111,7 +85,52 @@ The ``code_policy/`` directory contains the Python execution records.
       if result.get("terminated"):
           robo.finish(status="success", summary="Task completed.")
 
-Use ``--record-trajectory`` to record model requests, replies, and tool calls.
+Use ``--record-trajectory`` to record model requests, replies, and tool calls
+(see :doc:`flywheel`).
+
+.. _pyrua-sandbox:
+.. _code-as-policy-sandbox:
+
+Execution Limits and Sandbox Rules
+----------------------------------
+
+Each Code as Policy cell runs in the built-in
+`pydantic-monty <https://github.com/pydantic/monty>`_ sandbox, which RPent
+installs automatically. Isolation
+operates at the Python interpreter level: cells have no access to the host
+filesystem, host environment variables, host network, or third-party packages
+such as NumPy.
+
+.. dropdown:: Sandbox capabilities and resource limits
+
+   - **Preloaded names**: ``robo`` (robot tool proxy) and ``memo`` (transactional JSON dictionary).
+   - **Standard library and syntax**: Available modules include
+     ``math``, ``json``, ``re``, ``collections``, ``itertools``,
+     ``time``, ``random``, ``functools``, ``datetime``, ``copy``, ``bisect``,
+     and ``pathlib`` (pure path manipulation only; no filesystem I/O). Functions,
+     lambdas, classes, sets, comprehensions, f-strings, and
+     ``try/except/finally`` are supported; ``del`` is unsupported (use
+     ``dict.pop(...)`` or slicing instead).
+   - **Early termination**: Calling ``robo.finish(...)`` ends the cell and task
+     immediately, skipping remaining code including ``except``/``finally``
+     blocks.
+   - **Resource caps**:
+
+     - Source size: ``64 KiB``
+     - Memory: ``64 MiB``
+     - Recursion depth: ``200``
+     - Cumulative ``sleep``: up to ``10 s`` per cell (capped at ``--code-timeout-s`` if shorter)
+     - Output capture: ``24 KiB`` per stream (``stdout`` and ``stderr`` each; excess is marked ``\n[output truncated]``)
+     - ``memo`` size: ``64 KiB`` (dict with string keys and standard JSON values, no ``NaN``/``Inf``)
+     - Cell timeout: ``--code-timeout-s`` (``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``). RPent enforces a per-cell wall-clock deadline that includes robot tool calls. Pure Python stops at the limit; an already-started robot tool call finishes normally (or via its own timeout or cancellation) before the cell ends as ``outcome: "timed_out"``.
+     - Robot call budget: ``--code-max-calls`` (``100`` in ``default``, ``32`` in ``reconstructed_history``)
+
+   - **External interruption**: Pressing ``Esc`` in :doc:`Dashboard <dashboard>` or running ``/interrupt`` in ``--tui`` cancels pure Python immediately and interrupts active robot tool calls.
+   - **State rollback**: ``memo`` saves only when a cell finishes cleanly.
+     Uncaught errors, invalid or oversized ``memo`` values, exhausting
+     ``--code-max-calls`` (recorded as ``outcome: "call_limit"``), timeouts,
+     cancellation, or ``robo.finish(...)`` keep the last saved ``memo``;
+     completed robot actions remain in effect.
 
 .. _code-as-policy-stateless:
 
@@ -122,8 +141,8 @@ Use ``--policy-mode code --context-strategy reconstructed_history`` for
 long-horizon tasks where raw tool logs and historical images bloat the
 conversation context. On every turn, RPent rebuilds a deterministic prompt from
 structured execution history so the prompt prefix stays stable for KV-cache
-reuse, while the ``nono``-sandboxed Python worker keeps its namespace across
-turns.
+reuse, while each Python cell runs in an isolated sandbox with
+transactional ``memo`` state persisted across turns.
 
 How ``reconstructed_history`` differs from the default planner-managed loop
 (``--context-strategy default``):
@@ -196,8 +215,8 @@ Example command on LIBERO-PRO with Codex:
      together with the structured return values of each ``robo.*`` tool call
      (excluding images and repeated environment states). Each entry is kept
      once, without raw ``stdout``/``stderr`` logs.
-   - ``CURRENT_CONTEXT``: the latest observation, the current Python namespace
-     reset count, execution limits, remaining cell budget, and
+   - ``CURRENT_CONTEXT``: the latest observation, the current ``memo`` state,
+     execution limits, remaining cell budget, and
      current observation images (unless ``--no-images`` is set).
 
    The ``reconstructed_history`` strategy never truncates prior history. When the
@@ -221,27 +240,34 @@ skip starting the action model and hide action-model tools (such as
 controls available.
 
 ``--no-am`` works across RPent simulators and real robots—follow each
-backend's guide for environment, perception, operator, and safety setup:
+backend's guide for environment, perception, operator, and safety setup.
 
-- **Simulators**: :doc:`standard LIBERO <../simulators/libero>`, :doc:`RoboDojo <../simulators/robodojo>`,
-  :doc:`RoboCasa365 <../simulators/robocasa>`, :doc:`RoboTwin <../simulators/robotwin>`,
-  :doc:`RoboLab <../simulators/robolab>`, and :doc:`EFE <../simulators/efe>`.
-  On LIBERO, ``--no-am`` supports standard LIBERO only (pass
-  ``--libero-type standard`` or omit ``--libero-type`` with a standard suite;
-  ``pro`` and ``plus`` raise an error).
-- **Real robots**: :doc:`Franka <../real_world_robots/franka>`,
-  :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
-  :doc:`YAM <../real_world_robots/yam>` all support task 0 for verifying direct
-  control. Franka task 1 and Dual Franka task 1 reject ``--no-am`` at startup;
-  Dual Franka task 2 remains available without an action model because its task
-  instructions allow direct control; YAM tasks 1–2 start without raising an
-  error under ``--no-am`` but depend on an action model to complete in practice.
+.. dropdown:: Supported simulators and real robots for ``--no-am``
+
+   - **Simulators**: :doc:`standard LIBERO <../simulators/libero>`,
+     :doc:`RoboDojo <../simulators/robodojo>`,
+     :doc:`RoboCasa365 <../simulators/robocasa>`,
+     :doc:`RoboTwin <../simulators/robotwin>`,
+     :doc:`RoboLab <../simulators/robolab>`, and :doc:`EFE <../simulators/efe>`.
+     On LIBERO, ``--no-am`` supports standard LIBERO only (pass
+     ``--libero-type standard`` or omit ``--libero-type`` with a standard suite;
+     ``pro`` and ``plus`` raise an error).
+   - **Real robots**:
+
+     - **Task 0**: :doc:`Franka <../real_world_robots/franka>`,
+       :doc:`Dual Franka <../real_world_robots/dual_franka>`, and
+       :doc:`YAM <../real_world_robots/yam>` all allow direct-control
+       verification on task 0.
+     - **Tasks 1–2**: Franka task 1 and Dual Franka task 1 reject ``--no-am``
+       at startup; Dual Franka task 2 allows direct control without an action
+       model; YAM tasks 1–2 start without error under ``--no-am`` but depend on
+       an action model to complete in practice.
 
 The walkthrough below uses standard LIBERO as an example. If you already
 installed ``robot-libero`` for LIBERO-PRO above, reuse that environment. For a
 fresh setup, install ``robot-libero`` in step 1 of
-:doc:`../get_started/quickstart` and configure the :ref:`sandbox <code-as-policy-sandbox>`,
-:ref:`SAM3 <libero-sam3>`, and :ref:`Codex <planner-codex>`.
+:doc:`../get_started/quickstart` and configure
+:ref:`SAM3 <libero-sam3>` and :ref:`Codex <planner-codex>`.
 
 Download the standard LIBERO assets, then run Object task 0 with seed 0:
 
@@ -263,15 +289,14 @@ The planner calls ``view_env_state`` when it needs an image after a move.
 Troubleshoot a Run
 ------------------
 
-- **Python sandbox fails to start.** Check ``code_policy/worker.stderr.log`` for
-  startup errors and run ``nono --version`` to confirm ``nono`` is installed
-  and on ``PATH`` on the RPent host.
+- **A cell is rejected or fails due to sandbox or resource limits.**
+  Check ``code_policy/cell_*.json`` for the exact error details, and see
+  :ref:`code-as-policy-sandbox` for allowed imports, ``memo`` rules, and
+  resource caps.
 - **A cell times out or exceeds its call limit.** Check ``code_policy/cell_*.json``
-  and ``code_policy/calls.jsonl``. The
-  defaults are 120 seconds and 100 robot calls per cell in ``default`` code mode,
-  or 600 seconds and 32 robot calls per cell with ``--context-strategy reconstructed_history``
-  (cell timeouts include tool-call duration). Set ``--code-timeout-s`` or ``--code-max-calls``
-  to adjust them.
+  and ``code_policy/calls.jsonl``. Adjust limits with ``--code-timeout-s`` and
+  ``--code-max-calls``; see :ref:`code-as-policy-sandbox` for defaults and
+  timeout boundary behavior.
 - **Codex refuses to start due to host MCP servers** (``reconstructed_history``).
   Remove ``[mcp_servers.rpent]`` and disable or remove any active extra
   ``mcp_servers`` from your Codex config, or isolate user config with a clean
@@ -291,11 +316,9 @@ Troubleshoot a Run
   consecutive plain-text replies without a tool call end with
   ``no_code_budget``.
 
-Normal Python exceptions leave the Python namespace intact for the next turn.
-When a cell times out, crashes, or is cancelled, RPent waits for active robot
-calls to finish and restarts the worker with a fresh namespace (clearing Python
-variables while completed robot actions remain in effect); check the robot
-state before continuing.
+On failure or interruption, only that cell's ``memo`` updates roll back.
+Completed robot actions never roll back—check the robot state before
+continuing.
 
 .. warning::
 
@@ -305,7 +328,7 @@ state before continuing.
 LIBERO-PRO Evaluation
 ---------------------
 
-With Code as Policy (``--policy-mode code``), LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). See
+With Code as Policy (``--policy-mode code``), LIBERO-PRO recorded 668 successes in 800 episodes (83.50%). This figure comes from the previous persistent-process runtime with NumPy and full standard-library access; equivalent benchmark numbers under the ``pydantic-monty`` sandboxed runtime are not yet available. See
 :doc:`Performance <../leaderboard/performance>` and
 :doc:`Time & Token Costs <../leaderboard/time-token-costs>`.
 

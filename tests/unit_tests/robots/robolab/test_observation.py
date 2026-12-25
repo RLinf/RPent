@@ -28,7 +28,6 @@ from rpent.planner.stateless.observation import collect_observation
 from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
 from rpent.utils.logging import init_output_dir
 from tests.unit_tests.robots.robolab.test_robolab_contracts import FakeRoboLabEnv
-from tests.unit_tests.rpent.planner.stateless.conftest import unsandboxed_worker_command
 
 
 @pytest.fixture
@@ -117,10 +116,7 @@ def test_observation_advances_and_preserves_history(toolkit):
 
 
 @pytest.mark.parametrize("policy", [CodePolicyTools, StatelessCodePolicyTools])
-def test_code_observation_calls(toolkit, tmp_path, monkeypatch, policy):
-    monkeypatch.setattr(
-        "rpent.code_policy.runtime.worker_command", unsandboxed_worker_command
-    )
+def test_code_observation_calls(toolkit, tmp_path, policy):
     with closing(policy(toolkit, output_dir=tmp_path, max_calls=1)) as code:
         names = {tool.name for tool in code.robot_tools()}
         assert {"data_state", "view_env_state"} <= names

@@ -97,17 +97,11 @@ class RoboLabToolkit(Toolkit):
                 )
 
     def _load_images(self, record: StepRecord) -> dict[str, bytes]:
-        images = {}
-        for camera in _CAMERAS:
-            name = f"{camera}.png"
-            if name not in record.artifacts:
-                continue
-            try:
-                images[camera] = self.state.load_bytes(name, step=record.step_idx)
-            except FileNotFoundError:
-                # Pruned files remain listed in the step record.
-                continue
-        return images
+        pairs = ((camera, f"{camera}.png") for camera in _CAMERAS)
+        return {
+            camera: raw
+            for camera, _, raw in self.state.iter_recorded_images(record, pairs)
+        }
 
     def get_env_state(
         self,

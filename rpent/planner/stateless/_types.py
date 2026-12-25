@@ -142,7 +142,6 @@ class _SolveState:
     no_code_retries: int = 0
     extra_instruction: str | None = None
     turn: int = 0
-    namespace_epoch: int = 0
     done: bool = False
 
     def accumulate_usage(self, res: BackendTurnResult) -> None:
