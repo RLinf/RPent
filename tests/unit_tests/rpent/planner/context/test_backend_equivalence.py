@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import sys
 import types
 import urllib.request
@@ -227,20 +226,6 @@ def test_reconstructed_history_equivalence_across_api_and_codex(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     init_output_dir(tmp_path)
-    monkeypatch.setattr(
-        "rpent.code_policy.runtime.worker_command",
-        lambda scratch: (
-            [
-                sys.executable,
-                "-u",
-                "-c",
-                "import rpent.code_policy.worker as w; w._restrict_worker = lambda _pid: None; w.main()",
-                str(os.getpid()),
-                str(scratch),
-            ],
-            dict(os.environ),
-        ),
-    )
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty_codex_home"))
     monkeypatch.setattr(
         "rpent.planner.stateless.model_backends._codex_runtime._SYSTEM_CODEX_CONFIG_PATHS",

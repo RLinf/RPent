@@ -39,20 +39,30 @@ prior execution history, and the latest environment observation and budgets.
 Submit at most one `python(code)` tool call per turn; any extra `python` tool
 call in the same turn is rejected. After your single cell finishes, the host
 automatically captures fresh observations and starts the next turn with updated
-context (`observe` is host-managed, not a `robo.*` method).
+context (when `observe` is readonly, it is host-managed and omitted from
+`robo`; a non-readonly `observe` remains callable on `robo`).
 """.strip()
 
+
 NAMESPACE_AND_ROBOT_API = """
-Variables, helper functions, and imports persist across turns as long as
-`namespace_epoch` stays the same. Uncaught Python exceptions preserve namespace
-variables. If a cell times out, the Python worker crashes, or it is cancelled,
-`namespace_reset` is set to `true` and `namespace_epoch` increments; always
+Each cell runs in a fresh, sandboxed Python namespace with `robo` and `memo`
+preloaded (standard-library modules such as `math`, `json`, and `time` can be
+imported). Helper functions and local variables do not persist across cells.
+
+`memo` is a finite JSON-serializable `dict[str, Any]` (`NaN`/`Inf` rejected,
+up to 64 KiB serialized) used to carry small structured values across turns.
+Updates to `memo` are committed atomically only when a cell finishes cleanly;
+uncaught exceptions, invalid or oversized `memo` values, exhausting
+`max_act_calls` (`call_limit`; reported as `stop_reason: "act_call_limit"`),
+timeouts, cancellation, or `robo.finish(...)` keep the previous committed
+`memo`. On `robo.finish(...)`, the finish result stands and the episode ends
+immediately. Physical actions already performed are not rolled back. Always
 inspect the latest observation before recovering.
 
 Call registered robot methods on `robo` using keyword arguments, following the
 exact signatures in the API reference (using `getattr(robo, name)` for method
-names that require quoting). Do not call `robo.observe()`—`observe` is
-host-managed and refreshed automatically between turns. Methods return the
+names that require quoting). Do not call `robo.observe()` when omitted—readonly
+`observe` is host-managed and refreshed automatically between turns. Methods return the
 original response dictionaries, including error fields and observation
 envelopes—inspect their actual fields after each call.
 
@@ -75,8 +85,8 @@ Stop actions when the episode ends.
 
 Call `robo.finish(...)` inside Python when the task is complete or when you
 determine that no further progress can be made. A successful `robo.finish(...)`
-call immediately terminates the cell and the episode, so subsequent lines in
-that cell do not run.
+call immediately terminates the cell and the episode, skipping any remaining
+code including any `except`/`finally` blocks.
 
 Do not call `robo.finish(status="stuck", summary="...")` prematurely after a
 single failed grasp, transient primitive error, or recoverable misalignment;
@@ -88,7 +98,7 @@ WORKSPACE_AND_LIMITS = (
     _BASE_EXECUTION_LIMITS.strip()
     + """
 
-Each cell is bounded by both a wall-clock timeout and a per-cell primitive call
+Each cell is bounded by both a per-cell wall-clock timeout and a primitive call
 budget (`timeout_s` and `max_act_calls`), which reset for every cell. The
 task-level cell budget (`max_cells`) does not reset across turns. Cumulative
 `robo.*` calls across prior turns exceeding per-cell `max_act_calls` does NOT
@@ -112,7 +122,7 @@ def _format_execution_limits(execution_limits: Mapping[str, Any] | None) -> str:
     lines: list[str] = []
     if (timeout_s := execution_limits.get("timeout_s")) is not None:
         lines.append(
-            f"- Per-cell wall-clock timeout (`timeout_s`): {float(timeout_s):g}s"
+            f"- Per-cell wall-clock timeout (`timeout_s`, checked in pure Python and at `robo.*` boundaries): {float(timeout_s):g}s"
         )
     if (max_act_calls := execution_limits.get("max_act_calls")) is not None:
         lines.append(
@@ -136,7 +146,7 @@ def system_prompt(
     """Return execution rules shared by every stateless code policy."""
     return {
         "Stateless turn model": TURN_MODEL,
-        "Persistent namespace and robot API": NAMESPACE_AND_ROBOT_API,
+        "Cell execution, memo state, and robot API": NAMESPACE_AND_ROBOT_API,
         "Completion and verification": COMPLETION_AND_SCORING,
         "Workspace and execution limits": _format_execution_limits(execution_limits),
     }

@@ -43,7 +43,7 @@ different robots.
    * - Planner
      - Select tools, manage model interaction, and return ``PlannerResult``. The ``api`` backend uses the native Pydantic AI loop and Harness tiered context compaction; ``claude_code`` and ``codex`` use their respective SDKs, and ``gemini_cli`` and ``opencode`` share the ACP driver in ``rpent/planner/utils/acp.py``. LIBERO Flash executes stored plans.
    * - Toolkit
-     - Define schemas, dispatch calls, record state, and expose results as ``ToolResult`` for the planner.
+     - Expose stateless ``ToolSpec`` contracts, validate arguments, schedule calls, capture state, and return ``ToolResult`` payloads for the planner.
    * - Environment service
      - Own the simulator or robot connection, execute actions, and expose native state and success information.
    * - VLA / perception services
@@ -93,7 +93,7 @@ a source checkout builds isolated environments for ``robots/`` and
      session/        # Session and task lifecycle
      dashboard/      # Web UI and event delivery
      robots/         # Discovery, descriptors, runtime components
-     tools/          # Toolkit and shared tool behavior
+     tools/          # ToolSpec, Toolkit, validation, and shared tool behavior
      memory/         # Memory permissions, merge, and indexing
      evaluation/     # Evaluation result support
      utils/          # Logging, config, RPC transport, and shared helpers
