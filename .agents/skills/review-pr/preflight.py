@@ -58,27 +58,39 @@ SHARED_INFRA_PREFIXES = (
     "rpent/cli/main.py",
     "rpent/__init__.py",
 )
-WORKFLOW_INSTALL_PREFIXES = (
-    "rpent/install/",
-    "rpent/cli/checkout.py",
-    "rpent/cli/entry.py",
-    "rpent/cli/install.py",
-    "cli/",
-    "requirements/install.sh",
-    "rpent-install.sh",
-    "pyproject.toml",
-    "setup.py",
-    "MANIFEST.in",
-    ".github/",
-)
+
+
+def _workflow_install_scope(
+    repo_root: Path | None = None,
+) -> tuple[tuple[str, ...], frozenset[str]]:
+    """Derive workflow/install partition rules from ``tests/tooling/ci_targets.py``."""
+    ci_paths = route.load_ci_target_paths(repo_root)
+    prefixes = (*ci_paths["install_prefixes"], ".github/")
+    files = frozenset(ci_paths["install_files"])
+    return prefixes, files
+
+
+WORKFLOW_INSTALL_PREFIXES, WORKFLOW_INSTALL_FILES = _workflow_install_scope()
 
 REMOVED_DEF_RE = re.compile(
     r"^-\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
-SCRIPT_REF_RE = re.compile(
-    r"\b(?:rpent-install\.sh|requirements/install\.sh|tests/tooling/run\.sh|"
-    r"tests/e2e_tests/[A-Za-z0-9_/-]+\.sh)\b"
-)
+
+
+def _script_ref_regex(install_files: frozenset[str]) -> re.Pattern[str]:
+    scripts = sorted(
+        {
+            p
+            for p in install_files
+            if p.endswith(".sh") and not p.startswith("tests/e2e_tests/")
+        }
+        | {"rpent-install.sh", "requirements/install.sh", "tests/tooling/run.sh"}
+    )
+    escaped = "|".join(re.escape(s) for s in scripts)
+    return re.compile(rf"\b(?:{escaped}|tests/e2e_tests/[A-Za-z0-9_/-]+\.sh)\b")
+
+
+SCRIPT_REF_RE = _script_ref_regex(WORKFLOW_INSTALL_FILES)
 ENV_VAR_RE = re.compile(
     r"\b((?:RPENT|MUJOCO|PYOPENGL)_[A-Z0-9_]{2,}|"
     r"[A-Z0-9_]+(?:_CHECKPOINT_PATH|_ENDPOINT|_ASSETS_ROOT))\b"
@@ -287,7 +299,12 @@ def _scan_design_structure(
     return signals
 
 
-def _classify_file(path: str) -> str:
+def _classify_file(
+    path: str,
+    *,
+    workflow_install_prefixes: tuple[str, ...] = WORKFLOW_INSTALL_PREFIXES,
+    workflow_install_files: frozenset[str] = WORKFLOW_INSTALL_FILES,
+) -> str:
     if path.startswith((".agents/", ".claude/")):
         return "skills"
     if path.startswith("docs/") or path in (
@@ -299,7 +316,7 @@ def _classify_file(path: str) -> str:
         return "docs"
     if path.startswith("tests/"):
         return "tests"
-    if path.startswith(WORKFLOW_INSTALL_PREFIXES):
+    if path.startswith(workflow_install_prefixes) or path in workflow_install_files:
         return "workflows_install"
     if path.startswith(SHARED_INFRA_PREFIXES):
         return "shared_infra"
@@ -310,7 +327,11 @@ def _classify_file(path: str) -> str:
     return "other"
 
 
-def _extract_contract_tokens(diff_text: str) -> list[tuple[str, str]]:
+def _extract_contract_tokens(
+    diff_text: str,
+    *,
+    script_ref_re: re.Pattern[str] = SCRIPT_REF_RE,
+) -> list[tuple[str, str]]:
     """Extract high-signal replaced/removed contract tokens from unified diff."""
     removed_defs: set[str] = set()
     added_defs: set[str] = set()
@@ -338,7 +359,7 @@ def _extract_contract_tokens(diff_text: str) -> list[tuple[str, str]]:
                     and m.group(1) not in IGNORE_SYMBOLS
                 ):
                     removed_defs.add(m.group(1))
-            for sm in SCRIPT_REF_RE.findall(line):
+            for sm in script_ref_re.findall(line):
                 removed_scripts.add(sm)
             for fm in CLI_FLAG_RE.findall(line):
                 removed_flags.add(fm)
@@ -352,7 +373,7 @@ def _extract_contract_tokens(diff_text: str) -> list[tuple[str, str]]:
                 )
                 if m:
                     added_defs.add(m.group(1))
-            for sm in SCRIPT_REF_RE.findall(line):
+            for sm in script_ref_re.findall(line):
                 added_scripts.add(sm)
             for fm in CLI_FLAG_RE.findall(line):
                 added_flags.add(fm)
@@ -585,6 +606,10 @@ def build_brief(
     total_deleted = 0
     product_added = 0
     product_deleted = 0
+    workflow_install_prefixes, workflow_install_files = _workflow_install_scope(
+        repo_root
+    )
+    script_ref_re = _script_ref_regex(workflow_install_files)
     non_product_buckets = frozenset({"docs", "tests", "skills"})
 
     if selected_filter is None or selected_filter:
@@ -602,7 +627,11 @@ def build_brief(
             changed_files.add(path)
             total_added += added_n
             total_deleted += deleted_n
-            bucket = _classify_file(path)
+            bucket = _classify_file(
+                path,
+                workflow_install_prefixes=workflow_install_prefixes,
+                workflow_install_files=workflow_install_files,
+            )
             if bucket not in non_product_buckets:
                 product_added += added_n
                 product_deleted += deleted_n
@@ -623,12 +652,22 @@ def build_brief(
                 file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
             )
             total_added += added_n
-            bucket = _classify_file(path)
+            bucket = _classify_file(
+                path,
+                workflow_install_prefixes=workflow_install_prefixes,
+                workflow_install_files=workflow_install_files,
+            )
             if bucket not in non_product_buckets:
                 product_added += added_n
 
     for path in sorted(changed_files):
-        partitions[_classify_file(path)].append(path)
+        partitions[
+            _classify_file(
+                path,
+                workflow_install_prefixes=workflow_install_prefixes,
+                workflow_install_files=workflow_install_files,
+            )
+        ].append(path)
 
     if selected_filter is not None:
         scoped_non_doc = sorted(
@@ -664,7 +703,7 @@ def build_brief(
             check=False,
         )
 
-    tokens = _extract_contract_tokens(diff_text)
+    tokens = _extract_contract_tokens(diff_text, script_ref_re=script_ref_re)
     grep_head = None if local_worktree else head_ref
     untouched = _find_untouched_consumers(
         repo_root, grep_head, changed_files | set(rename_map.values()), tokens

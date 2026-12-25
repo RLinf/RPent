@@ -19,7 +19,8 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[3] / ".agents/skills/create-pr/lint_pr.py"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = REPO_ROOT / ".agents/skills/create-pr/lint_pr.py"
 lint_pr = runpy.run_path(str(SCRIPT))
 
 
@@ -191,3 +192,64 @@ def test_commonmark_fences_and_empty_cli_inputs(tmp_path):
         "````", ""
     )
     assert any(f.code == "body-fence" for f in lint_pr["check_body"](unclosed_tilde))
+
+
+def test_pr_title_workflow_uses_env_and_isolated_lint_pr():
+    import subprocess
+    import sys
+
+    import yaml
+
+    wf_path = REPO_ROOT / ".github" / "workflows" / "pr-title.yml"
+    wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    pr_trigger = wf[True]["pull_request"] if True in wf else wf["on"]["pull_request"]
+    assert {"opened", "edited", "reopened", "ready_for_review"} <= set(
+        pr_trigger["types"]
+    )
+
+    job = wf["jobs"]["pr-title"]
+    assert "draft == false" in job["if"]
+    checkout = next(
+        s
+        for s in job["steps"]
+        if str(s.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert checkout["with"]["persist-credentials"] is False
+
+    validate = next(s for s in job["steps"] if s.get("name") == "Validate PR title")
+    assert validate["env"]["PR_TITLE"] == "${{ github.event.pull_request.title }}"
+    assert "github.event.pull_request." not in validate["run"]
+    assert (
+        "python3 -I .agents/skills/create-pr/lint_pr.py lint --title" in validate["run"]
+    )
+
+    # Isolated-mode invocation matches CI execution on valid and invalid titles.
+    ok = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(SCRIPT),
+            "lint",
+            "--title",
+            "feat(skills): enforce PR title check in CI",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+
+    bad = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(SCRIPT),
+            "lint",
+            "--title",
+            "Update stuff",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode == 1

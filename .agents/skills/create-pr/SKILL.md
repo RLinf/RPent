@@ -133,7 +133,7 @@ If the title also needs fixing, set `TITLE="..."`, run `lint` with `--title "$TI
 - **`###` subheadings stay inside their parent `##` section** (for example `### Motivation` inside `## Description`), while renaming a top-level template heading triggers `section-missing`.
 - **`fix` cannot repair an unclosed code fence.** If `body-fence` fires, close the stray fence by hand.
 - **Warnings do not fail the run** (exit 0), but reviewers notice `body-hardwrap`, `body-comments`, `section-order`, and `title-scope-vague`.
-- **Title description limit is 72 characters after `: `.** RPent checks commit messages via pre-commit (`commit-check`), and `lint_pr.py` enforces the 72-character PR description limit so titles stay concise in GitHub and `git log --oneline`.
+- **Title description limit is 72 characters after `: `.** RPent checks commit messages via pre-commit (`commit-check`), and [.github/workflows/pr-title.yml](../../../.github/workflows/pr-title.yml) runs `lint_pr.py lint --title` on pull requests so titles stay valid Conventional Commits and concise in GitHub and `git log --oneline`.
 
 ## Troubleshooting
 

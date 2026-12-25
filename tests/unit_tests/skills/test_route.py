@@ -70,6 +70,55 @@ def test_ci_targets_global_files_are_routed_by_robots_skill():
             )
 
 
+def test_load_ci_target_paths_matches_ci_targets_module(tmp_path):
+    ci_targets = runpy.run_path(str(REPO_ROOT / "tests/tooling/ci_targets.py"))
+    loaded = route["load_ci_target_paths"](REPO_ROOT)
+    assert set(loaded["install_prefixes"]) == set(
+        ci_targets["_INSTALL_GLOBAL_PREFIXES"]
+    )
+    assert set(loaded["install_files"]) == set(ci_targets["_INSTALL_GLOBAL_FILES"])
+    assert set(loaded["runtime_files"]) == set(ci_targets["_RUNTIME_GLOBAL_FILES"])
+
+    # Synthetic ci_targets.py is parsed via AST without executing module code.
+    custom = tmp_path / "tests" / "tooling" / "ci_targets.py"
+    custom.parent.mkdir(parents=True)
+    custom.write_text(
+        "raise RuntimeError('must not execute')\n"
+        '_INSTALL_GLOBAL_PREFIXES = ("custom/",)\n'
+        '_INSTALL_GLOBAL_FILES = frozenset({"custom.sh"})\n'
+        '_RUNTIME_GLOBAL_FILES = frozenset({"rt.py"})\n',
+        encoding="utf-8",
+    )
+    parsed = route["load_ci_target_paths"](tmp_path)
+    assert parsed["install_prefixes"] == ("custom/",)
+    assert parsed["install_files"] == ("custom.sh",)
+    assert parsed["runtime_files"] == ("rt.py",)
+
+    # Missing ci_targets.py falls back to built-in defaults cleanly.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    fallback = route["load_ci_target_paths"](empty)
+    assert "cli/" in fallback["install_prefixes"]
+    assert "requirements/install.sh" in fallback["install_files"]
+
+
+def test_skill_tables_in_agents_md_and_skills_readme_match_discovered_skills():
+    skills_dir = REPO_ROOT / ".agents/skills"
+    discovered = sorted(p.parent.name for p in skills_dir.glob("*/SKILL.md"))
+    area_names = {a.name for a in route["load_areas"]()}
+    assert set(discovered) >= area_names
+
+    agents_text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    readme_text = (skills_dir / "README.md").read_text(encoding="utf-8")
+    for name in discovered:
+        assert f"| `{name}` |" in agents_text, (
+            f"AGENTS.md Skills table is missing skill {name!r}"
+        )
+        assert f"| [{name}]({name}/SKILL.md) |" in readme_text, (
+            f".agents/skills/README.md table is missing skill {name!r}"
+        )
+
+
 def test_skill_frontmatter_names_and_relative_links_are_valid():
     skills_dir = REPO_ROOT / ".agents/skills"
     link_re = re.compile(r"\[[^\]]+\]\(([^)#]+?)(?:#[^)]*)?\)")

@@ -356,6 +356,81 @@ def test_check_packaging_and_main_cover_install_cli_and_bootstrap(
     assert called == ["manifests", "packaging"]
 
 
+def test_robots_check_ci_static_and_dynamic_ci_targets_sync(
+    tmp_path, monkeypatch, capsys
+):
+    # Real repository passes --ci-static cleanly with zero findings.
+    assert robots_check["main"](["--ci-static"]) == 0
+    assert "robots: no findings" in capsys.readouterr().out
+
+    # Synthetic repo verifies run_ci_static catches missing export, bad shell syntax
+    # on a dynamically declared ci_targets install script, missing MANIFEST.in line,
+    # and broken suite TOML — all without any git repo.
+    (tmp_path / "tests" / "tooling").mkdir(parents=True)
+    (tmp_path / "tests" / "tooling" / "ci_targets.py").write_text(
+        '_INSTALL_GLOBAL_PREFIXES = ("custom_pkg/",)\n'
+        '_INSTALL_GLOBAL_FILES = frozenset({"custom_install.sh"})\n'
+        "_RUNTIME_GLOBAL_FILES = frozenset()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "custom_install.sh").write_text(
+        "#!/usr/bin/env bash\nif [[ true; then\n", encoding="utf-8"
+    )
+    (tmp_path / "robots" / "broken").mkdir(parents=True)
+    (tmp_path / "robots" / "broken" / "__init__.py").write_text(
+        "def get_robot_spec(): ...\n", encoding="utf-8"
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\n"
+        'dependencies = ["pyyaml"]\n'
+        "[tool.setuptools.packages.find]\n"
+        'include = ["rpent*", "robots", "robots.*"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "MANIFEST.in").write_text(
+        "include rpent-install.sh\n", encoding="utf-8"
+    )
+    (tmp_path / "tests" / "e2e_tests" / "suites").mkdir(parents=True)
+    (tmp_path / "tests" / "e2e_tests" / "suites" / "bad.toml").write_text(
+        'component = "robot-missing"\n', encoding="utf-8"
+    )
+
+    findings = robots_check["run_ci_static"](tmp_path)
+    rules = {f.rule for f in findings}
+    assert {
+        "robots/exports",
+        "robots/packaging",
+        "robots/e2e-targets",
+        "robots/e2e-syntax",
+    } <= rules
+    assert any(f.path == "custom_install.sh" for f in findings)
+
+    # main() picks up custom_pkg/ from ci_targets.py for manifest & packaging triggers.
+    route_mod = robots_check["main"].__globals__["route"]
+    called: list[str] = []
+    sel = route_mod.Selection(
+        "main", (route_mod.Change("M", "custom_pkg/tool.py"),), False
+    )
+    monkeypatch.setattr(route_mod, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(route_mod, "select", lambda area, args: sel)
+    monkeypatch.setitem(
+        robots_check["main"].__globals__,
+        "check_manifests",
+        lambda: called.append("manifests") or [],
+    )
+    monkeypatch.setitem(
+        robots_check["main"].__globals__,
+        "check_packaging",
+        lambda: called.append("packaging") or [],
+    )
+    monkeypatch.setitem(robots_check["main"].__globals__, "check_layout", lambda: [])
+    monkeypatch.setitem(
+        robots_check["main"].__globals__, "check_e2e_targets", lambda: []
+    )
+    assert robots_check["main"]([]) == 0
+    assert called == ["manifests", "packaging"]
+
+
 def test_robots_driver_plan_includes_old_path_on_renames(monkeypatch, capsys):
     seen_changed: list[list[str]] = []
     robots_driver["_ensure_repo_on_path"](REPO_ROOT)

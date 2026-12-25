@@ -51,9 +51,12 @@ Each concrete robot integration lives under `robots/<robot>/` and plugs into RPe
 ## Check
 
 ```bash
-python3 .agents/skills/robots/check.py            # files changed against main
+python3 .agents/skills/robots/check.py              # files changed against main
+python3 .agents/skills/robots/check.py --ci-static  # repo-wide CI static gate (exports, lazy imports, packaging, e2e suites, shell syntax)
 python3 .agents/skills/robots/check.py FILE ...
 ```
+
+Global install/runtime path triggers are derived directly from `tests/tooling/ci_targets.py`, and `--ci-static` also runs in [unittest.yml](../../../.github/workflows/unittest.yml)'s `static` job alongside `./tests/tooling/run.sh layout` and `./rpent-install.sh check --all`.
 
 Findings use the shared format of [README.md](../README.md#findings):
 

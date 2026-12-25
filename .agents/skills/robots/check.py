@@ -47,15 +47,18 @@ import route  # noqa: E402
 PYPROJECT = "pyproject.toml"
 SETUP_PY = "setup.py"
 MANIFEST_IN = "MANIFEST.in"
-INSTALL_BOOTSTRAP_SCRIPTS = frozenset({"rpent-install.sh", "requirements/install.sh"})
-INSTALL_CLI_FILES = frozenset(
-    {"rpent/cli/checkout.py", "rpent/cli/entry.py", "rpent/cli/install.py"}
-)
 GPU_RUNNER = "tests/e2e_tests/run_gpu_suite.sh"
 GPU_TARGETS = "tests/tooling/ci_targets.py"
 GPU_SUITES_PREFIX = "tests/e2e_tests/suites/"
 
 REQUIRED_EXPORTS = ("get_robot_spec", "get_toolkit")
+
+
+def _install_scope(root: Path | None = None) -> tuple[tuple[str, ...], frozenset[str]]:
+    """Return ``(global_install_prefixes, global_install_files)`` from ``ci_targets.py``."""
+    ci_paths = route.load_ci_target_paths(root)
+    return ci_paths["install_prefixes"], frozenset(ci_paths["install_files"])
+
 
 # Heavyweight optional dependencies that must be imported lazily inside
 # functions/branches rather than at top level in robot entry modules.
@@ -731,10 +734,62 @@ def check_e2e_targets(root: Path | None = None) -> list[route.Finding]:
     return findings
 
 
+def run_ci_static(root: Path | None = None) -> list[route.Finding]:
+    """Run zero-false-positive repo-wide static checks for CI (no git diff required).
+
+    Covers checks not already executed by ``tests/tooling/run.sh layout`` or
+    ``rpent-install.sh check --all``: robot exports, lazy robot entry imports,
+    packaging metadata, declarative E2E suite TOMLs, and shell script syntax.
+    """
+    base = root or route.REPO_ROOT
+    findings: list[route.Finding] = []
+
+    robots_root = base / "robots"
+    if robots_root.is_dir():
+        for child in sorted(robots_root.iterdir()):
+            if child.is_dir() and not child.name.startswith(("_", ".")):
+                robot_dir = f"robots/{child.name}"
+                findings += check_exports(robot_dir, base)
+                for entry in (f"{robot_dir}/__init__.py", f"{robot_dir}/robot_spec.py"):
+                    if (base / entry).is_file():
+                        findings += check_lazy_imports(entry, base)
+
+    findings += check_packaging(base)
+    findings += check_e2e_targets(base)
+
+    _, install_files = _install_scope(base)
+    shell_scripts: set[str] = {
+        rel for rel in install_files if rel.endswith(".sh") and (base / rel).is_file()
+    }
+    for rel_dir in ("tests/e2e_tests", "tests/tooling"):
+        target_dir = base / rel_dir
+        if target_dir.is_dir():
+            for sh in sorted(target_dir.rglob("*.sh")):
+                shell_scripts.add(sh.relative_to(base).as_posix())
+    for rel in sorted(shell_scripts):
+        findings += check_e2e_syntax(rel, base)
+
+    return findings
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = route.check_parser(__doc__.splitlines()[0]).parse_args(argv)
+    parser = route.check_parser(__doc__.splitlines()[0])
+    parser.add_argument(
+        "--ci-static",
+        action="store_true",
+        help="Run repo-wide static checks for CI (exports, lazy imports, packaging, e2e suites, shell syntax)",
+    )
+    args = parser.parse_args(argv)
+    if args.ci_static:
+        return route.report("robots", run_ci_static())
+
     selection = route.select("robots", args)
     findings: list[route.Finding] = []
+    install_prefixes, install_files = _install_scope()
+    packaging_files = {PYPROJECT, SETUP_PY, MANIFEST_IN} | {
+        p for p in install_files if not p.startswith((".github/", "tests/"))
+    }
+    bootstrap_scripts = {p for p in install_files if p.endswith(".sh")}
 
     touched_robots: set[str] = set()
     for change in selection.changes:
@@ -748,7 +803,7 @@ def main(argv: list[str] | None = None) -> int:
         if change.status == "D":
             continue
         if (
-            change.path in INSTALL_BOOTSTRAP_SCRIPTS
+            change.path in bootstrap_scripts
             or change.path.startswith(("tests/e2e_tests/", "tests/tooling/"))
         ) and change.path.endswith(".sh"):
             findings += check_e2e_syntax(change.path)
@@ -774,13 +829,8 @@ def main(argv: list[str] | None = None) -> int:
     changed_paths = {c.path for c in selection.changes}
     touches_manifest_or_install = selection.all_lines or any(
         p.endswith("component.toml")
-        or p.startswith(("rpent/install/", "robots/", "components/", "cli/"))
-        or p
-        in (
-            {PYPROJECT, SETUP_PY, MANIFEST_IN}
-            | INSTALL_BOOTSTRAP_SCRIPTS
-            | INSTALL_CLI_FILES
-        )
+        or p.startswith((*install_prefixes, "robots/", "components/"))
+        or p in packaging_files
         for p in changed_paths
     )
     if touches_manifest_or_install:
@@ -803,14 +853,7 @@ def main(argv: list[str] | None = None) -> int:
         findings += check_layout()
 
     touches_packaging = selection.all_lines or any(
-        p.startswith("cli/")
-        or p
-        in (
-            {PYPROJECT, SETUP_PY, MANIFEST_IN}
-            | INSTALL_BOOTSTRAP_SCRIPTS
-            | INSTALL_CLI_FILES
-        )
-        for p in changed_paths
+        p.startswith(install_prefixes) or p in packaging_files for p in changed_paths
     )
     if touches_packaging:
         findings += check_packaging()

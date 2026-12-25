@@ -69,6 +69,8 @@ pre-commit run --all-files
 pytest tests/unit_tests -v
 ```
 
+When changing `rpent/planner/`, `rpent/prompt/`, `rpent/tools/`, or `rpent/code_policy/`, always run the cross-planner and prompt/tool contract suites (`pytest tests/unit_tests/rpent/planner/test_planner_matrix_contracts.py tests/unit_tests/robots/test_prompt_contracts.py -v`) alongside the modified module's unit tests.
+
 Inspect any files rewritten by hooks and re-run affected tests. Note that [unittest.yml](../../../.github/workflows/unittest.yml) runs `infra-unit_cpu` across Python 3.10–3.12; one local environment does not cover the whole matrix.
 
 When reporting validation evidence:

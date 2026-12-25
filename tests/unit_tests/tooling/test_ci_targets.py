@@ -47,6 +47,7 @@ def test_docs_only_skips_all_install_and_eval_jobs() -> None:
     "workflow",
     [
         ".github/workflows/docs.yml",
+        ".github/workflows/pr-title.yml",
         ".github/workflows/pre-commit.yml",
         ".github/workflows/unittest.yml",
         ".github/workflows/package.yml",

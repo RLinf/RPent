@@ -331,6 +331,90 @@ def run_layout_check(rule: str, root: Path | None = None) -> list[Finding]:
     return findings
 
 
+_CI_TARGET_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "install_prefixes": ("rpent/install/", "cli/"),
+    "install_files": (
+        "MANIFEST.in",
+        "pyproject.toml",
+        "requirements/install.sh",
+        "rpent-install.sh",
+        "rpent/cli/checkout.py",
+        "rpent/cli/entry.py",
+        "rpent/cli/install.py",
+        "setup.py",
+        "tests/e2e_tests/run_gpu_suite.sh",
+        ".github/workflows/embodied-gpu-e2e.yml",
+    ),
+    "runtime_files": (
+        "tests/tooling/ci_targets.py",
+        "tests/tooling/gpu_slots.py",
+        ".github/workflows/optin-gpu-e2e.yml",
+    ),
+}
+
+
+def _extract_string_collection(node: ast.AST) -> tuple[str, ...] | None:
+    """Extract a tuple of string literals from a tuple/list/set or frozenset(...) AST node."""
+    target = node
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"frozenset", "set", "tuple", "list"}
+        and len(node.args) == 1
+    ):
+        target = node.args[0]
+    if not isinstance(target, (ast.Tuple, ast.List, ast.Set)):
+        return None
+    values: list[str] = []
+    for elt in target.elts:
+        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+            values.append(elt.value)
+        else:
+            return None
+    return tuple(values)
+
+
+def load_ci_target_paths(root: Path | None = None) -> dict[str, tuple[str, ...]]:
+    """Read global install/runtime CI target paths from ``tests/tooling/ci_targets.py`` via AST.
+
+    Parsing via AST avoids executing ``ci_targets.py`` or requiring ``tomli`` on
+    Python 3.10 while keeping ``robots/check.py`` and ``review-pr/preflight.py``
+    aligned with the single authoritative source in ``tests/tooling/ci_targets.py``.
+    """
+    base = root or REPO_ROOT
+    target = base / "tests" / "tooling" / "ci_targets.py"
+    if not target.is_file():
+        return dict(_CI_TARGET_FALLBACKS)
+    try:
+        tree = ast.parse(target.read_text(encoding="utf-8"), filename=str(target))
+    except (OSError, SyntaxError):
+        return dict(_CI_TARGET_FALLBACKS)
+
+    name_map = {
+        "_INSTALL_GLOBAL_PREFIXES": "install_prefixes",
+        "_INSTALL_GLOBAL_FILES": "install_files",
+        "_RUNTIME_GLOBAL_FILES": "runtime_files",
+    }
+    extracted: dict[str, tuple[str, ...]] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            lhs = stmt.targets[0]
+            if isinstance(lhs, ast.Name) and lhs.id in name_map:
+                vals = _extract_string_collection(stmt.value)
+                if vals is not None:
+                    extracted[name_map[lhs.id]] = vals
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            lhs = stmt.target
+            if isinstance(lhs, ast.Name) and lhs.id in name_map:
+                vals = _extract_string_collection(stmt.value)
+                if vals is not None:
+                    extracted[name_map[lhs.id]] = vals
+    return {
+        key: extracted.get(key, fallback)
+        for key, fallback in _CI_TARGET_FALLBACKS.items()
+    }
+
+
 def iter_defensive_attr_probes(
     source: str,
     filename: str = "<string>",

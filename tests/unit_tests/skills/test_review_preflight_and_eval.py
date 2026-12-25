@@ -823,3 +823,36 @@ def test_preflight_since_handles_merged_main_rebased_pr_and_test_token_starvatio
     assert rebased_brief["partitions"].get("shared_infra") == [
         "rpent/planner/rebased.py"
     ]
+
+
+def test_preflight_derives_workflow_install_paths_from_ci_targets(tmp_path):
+    _init_repo(tmp_path)
+    (tmp_path / "tests" / "tooling").mkdir(parents=True)
+    (tmp_path / "tests" / "tooling" / "ci_targets.py").write_text(
+        '_INSTALL_GLOBAL_PREFIXES = ("custom_cli/",)\n'
+        '_INSTALL_GLOBAL_FILES = frozenset({"custom_bootstrap.sh"})\n'
+        "_RUNTIME_GLOBAL_FILES = frozenset()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "custom_cli").mkdir()
+    (tmp_path / "custom_cli" / "entry.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "custom_bootstrap.sh").write_text(
+        "#!/usr/bin/env bash\n", encoding="utf-8"
+    )
+    _commit_all(tmp_path, "base")
+
+    subprocess.run(
+        ["git", "checkout", "-b", "feat"], cwd=tmp_path, check=True, capture_output=True
+    )
+    (tmp_path / "custom_cli" / "entry.py").write_text("x = 2\n", encoding="utf-8")
+    (tmp_path / "custom_bootstrap.sh").write_text(
+        "#!/usr/bin/env bash\necho ok\n", encoding="utf-8"
+    )
+    _commit_all(tmp_path, "edit custom installer")
+
+    brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert brief["partitions"]["workflows_install"] == [
+        "custom_bootstrap.sh",
+        "custom_cli/entry.py",
+    ]
+    assert brief["blind_pass_required"] is True
