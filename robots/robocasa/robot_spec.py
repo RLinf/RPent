@@ -47,7 +47,7 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import RobotSpec, RunConfig, episode_provider
 from rpent.robots.runtime import (
     select_runtime_components,
     try_spawn_server,
@@ -215,6 +215,7 @@ def get_robot_spec() -> RobotSpec:
     the RoboCasa toolkit (see :func:`get_toolkit`).
     """
     return RobotSpec(
+        open_episode=episode_provider(__package__),
         name="robocasa",
         prompts=PromptBundle(
             system=system_prompt,

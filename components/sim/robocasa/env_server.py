@@ -78,6 +78,8 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
     ``serve`` handles this.
     """
 
+    _respect_reset_seed_env: bool = True
+
     def __init__(
         self,
         task_name,
@@ -87,15 +89,23 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         camera_w=256,
         cameras=None,
         use_camera_obs=False,
+        respect_reset_seed_env=True,
     ):
         super().__init__()
         import robocasa  # noqa: F401 — registers robocasa envs
         import robosuite
+        from robocasa.environments.kitchen.kitchen import Kitchen
         from robosuite.controllers import load_composite_controller_config
+        from robosuite.environments.base import REGISTERED_ENVS
+
+        env_cls = REGISTERED_ENVS.get(task_name)
+        if not (isinstance(env_cls, type) and issubclass(env_cls, Kitchen)):
+            raise ValueError(f"Unknown RoboCasa task {task_name!r}")
 
         self.task_name = task_name
         self.split = split
         self.seed = seed
+        self._respect_reset_seed_env = bool(respect_reset_seed_env)
         self.cameras = list(cameras) if cameras else list(DEFAULT_CAMS)
         self.camera_h, self.camera_w = camera_h, camera_w
 
@@ -231,7 +241,9 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         # (random.seed + np.random.seed + robosuite env.rng/seed) BEFORE reset. Lets the
         # hybrid run on the IDENTICAL reset layouts fullshot was scored on (true paired
         # comparison). The eval formula: episode_seed = (run_seed + env_idx)*100000 + episode_id.
-        rs_env = os.environ.get("RLDX_RESET_SEED")
+        rs_env = (
+            os.environ.get("RLDX_RESET_SEED") if self._respect_reset_seed_env else None
+        )
         if rs_env:
             import random
 

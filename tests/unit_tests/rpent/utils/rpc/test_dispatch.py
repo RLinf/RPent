@@ -25,6 +25,9 @@ Covers both serve paths over socket / http:
 
 from __future__ import annotations
 
+import pytest
+
+from rpent.utils.rpc import LocalRpcClient, RpcError
 from rpent.utils.rpc.main_thread_serve import MainThreadServeMixin
 from rpent.utils.rpc.rpc_facade import RpcFacade
 
@@ -58,6 +61,17 @@ class MTWoSessionFacade(MainThreadServeMixin, RpcFacade):
 
     def ping(self, value):
         return {"pong": value}
+
+
+def test_local_rpc_uses_the_same_error_contract():
+    client = LocalRpcClient(PlainFacade())
+    assert client.call("ping", kwargs={"value": 42}) == {"pong": 42}
+    with pytest.raises(RpcError, match="unknown RPC method") as exc:
+        client.call("missing")
+    assert exc.value.method == "missing"
+    assert "ValueError" in exc.value.server_traceback
+    with pytest.raises(ValueError, match="sessionless"):
+        LocalRpcClient(RpcFacade(enable_sessions=True))
 
 
 def test_override_dispatch_over_transports(transport, make_server_and_client):

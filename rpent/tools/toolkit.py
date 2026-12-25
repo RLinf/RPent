@@ -151,6 +151,61 @@ class _Scheduler:
                 self.condition.notify_all()
                 raise
 
+    def acquire_readonly_batch(
+        self, count: int, *, count_tool_call: bool = True
+    ) -> tuple[_ToolOperation | None, int]:
+        """Atomically admit up to ``count`` read-only calls under one shared lease.
+
+        Holding one shared operation avoids acquiring a second readonly lease
+        while already holding one, which would self-deadlock under this
+        writer-preferring scheduler if an exclusive call queues in between.
+        """
+        if type(count) is not int or count < 0:
+            raise ValueError(f"count must be a non-negative integer, got {count!r}")
+        if count == 0:
+            return None, 0
+        with self.condition:
+            if self.closed:
+                raise ToolCancelled("Toolkit is closed.")
+            if self.paused:
+                raise ToolCancelled("Tool calls are paused.")
+            call = _ToolOperation(readonly=True, _condition=self.condition)
+            self.pending.append(call)
+            self.condition.notify_all()
+            try:
+                while True:
+                    if call.cancel_event.is_set():
+                        raise ToolCancelled("tool operation interrupted")
+                    if (
+                        count_tool_call
+                        and self.limit is not None
+                        and self.calls >= self.limit
+                    ):
+                        self.pending.remove(call)
+                        call.done = True
+                        self.condition.notify_all()
+                        return None, 0
+                    exclusive = next(
+                        (item for item in self.pending if not item.readonly), None
+                    )
+                    if exclusive is None and all(item.readonly for item in self.active):
+                        admitted = (
+                            min(count, self.limit - self.calls)
+                            if count_tool_call and self.limit is not None
+                            else count
+                        )
+                        self.pending.remove(call)
+                        self.active.add(call)
+                        if count_tool_call:
+                            self.calls += admitted
+                        return call, admitted
+                    self.condition.wait()
+            except BaseException:
+                self.pending.remove(call)
+                call.done = True
+                self.condition.notify_all()
+                raise
+
     def release(self, call: _ToolOperation) -> None:
         with self.condition:
             self.active.remove(call)
@@ -399,6 +454,24 @@ class Toolkit:
         token = _current_operation.set(operation)
         try:
             yield
+        finally:
+            _current_operation.reset(token)
+            self._scheduler.release(operation)
+
+    @contextmanager
+    def readonly_batch_operation(
+        self, count: int, *, count_tool_call: bool = True
+    ) -> Iterator[int]:
+        """Atomically admit up to ``count`` read-only calls under one shared lease."""
+        operation, admitted = self._scheduler.acquire_readonly_batch(
+            count, count_tool_call=count_tool_call
+        )
+        if operation is None:
+            yield 0
+            return
+        token = _current_operation.set(operation)
+        try:
+            yield admitted
         finally:
             _current_operation.reset(token)
             self._scheduler.release(operation)

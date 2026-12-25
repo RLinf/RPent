@@ -636,6 +636,82 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 
 参照 :doc:`../guides/code_as_policy`\ ，用 ``--policy-mode code --no-am`` 运行任务。确认 RPent 跳过动作模型启动，原生控制和观测仍可用。参考实现见 ``robots/libero/robot_spec.py``\ 、``robots/libero/toolkit.py`` 和 ``robots/robodojo/robot_spec.py``\ 。
 
+.. _add-robot-rollout:
+
+接入在线 Rollout（可选）
+------------------------
+
+在线 RL 训练使用 ``components/tools/rollout/`` 中的 ``RolloutToolkit``\ （``Toolkit`` 子类），与默认 CLI 工具包分离。它对外提供精简的四工具接口（``view_env``、``segment``、``back_project`` 与批量 ``execute_actions``），在内存中跨轮缓存 RGB-D 帧以支持 ``mask_id`` 反投影，并将底层伺服超参锁定在仿真器侧。规划器如何驱动这些回合见 :ref:`rollout-planner`。
+
+按以下三步接入新仿真环境（最小参考实现见 ``robots/libero/rollout.py``）：
+
+1. **实现机器人适配器**：在 ``robots/<robot>/rollout.py`` 中继承 ``BaseRobotAdapter``\ （``components/tools/rollout/adapter.py``），只负责仿真器状态、图像采集、动作与终局判定；RGB-D 历史帧存储（``components/tools/rollout/store.py`` 中的 ``ObservationStore``）、``PerceptionTools`` 和 JSON Schema 换算由 ``RolloutToolkit`` 组合完成：
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 30 70
+
+      * - 钩子或属性
+        - 职责
+      * - ``cameras`` / ``coordinates``
+        - 声明相机名称元组与测得的机器人基座坐标系（``rpent.spatial.calibration.Coordinates``）。
+      * - ``capture(camera)``
+        - 返回单个视角的 ``(rgb, depth_or_world_or_none, metadata)``，第二项可为二维米制深度图 ``depth_m`` ``(H, W)``、三维世界坐标 ``(H, W, 3)`` 或 ``None``。
+      * - ``robot_state()`` / ``native_success()``
+        - 返回当前以米为单位的机器人状态与仿真器原生成功判定。
+      * - ``move_to(...)`` / ``set_gripper(...)``
+        - 执行单步原子动作（复用 ``CartesianServoMixin`` 的细节见下方折叠说明）。
+
+2. **编写模型操作说明与** ``open_episode``：在 ``robots/<robot>/prompts/rollout.md`` 中编写面向模型的机器人操作说明，并在 ``robots/<robot>/rollout.py`` 中实现上下文管理器 ``open_episode``。进入 ``SceneCache.use(...)`` 前先校验 ``task``、``max_episode_steps``\ （``check_step_limit``）和 ``render_quality``\ （``resolve_render_quality``），再重置场景并通过 ``bind_episode(...)`` 返回工具包（示意如下；仿真器对象需提供 ``get_task_language() -> str``）：
+
+   .. code-block:: python
+
+      from contextlib import closing, contextmanager
+      from pathlib import Path
+      from components.tools.rollout.toolkit import bind_episode, resolve_render_quality
+      from rpent.components.env.scene import SceneCache, check_step_limit
+
+
+      @contextmanager
+      def open_episode(
+          task,
+          *,
+          cache: SceneCache | None = None,
+          max_episode_steps=10000,
+          render_quality=None,
+          **options,
+      ):
+          check_step_limit(max_episode_steps)
+          quality = resolve_render_quality(render_quality)
+          key = (task["task_name"], quality)  # 先校验 task，再访问缓存。
+          scene_cm = cache.use(key, lambda: make_env(key)) if cache else closing(make_env(key))
+          with scene_cm as env:
+              env.reset(seed=task.get("seed"))
+              with bind_episode(
+                  MyAdapter,
+                  env,
+                  Path(__file__).parent / "prompts/rollout.md",
+                  init_state_id=task.get("init_state_id"),
+                  max_episode_steps=max_episode_steps,
+                  cache=cache,
+                  **options,
+              ) as kit:
+                  yield kit
+
+   ``SceneCache.use(...)`` 会跨回合缓存并复用场景，仅在缓存键变化、丢弃或调用 ``cache.close()`` 时关闭（``cache is None`` 时由 ``closing`` 在退出时立即关闭）。``bind_episode`` 负责关闭 ``RolloutToolkit`` 并在出现 ``infrastructure_error`` 时丢弃缓存场景。启用 ``RolloutPlanner(max_parallel_read_calls > 1)`` 时，应将相同的 ``max_parallel_read_calls`` 传入 ``kit.render_prompts(...)`` 以保持提示词与校验上限一致。
+
+3. **注册** ``RobotSpec`` **与打包配置**：在 ``robots/<robot>/robot_spec.py`` 中注册 ``open_episode=episode_provider(__package__)``\ （从 ``rpent.robots.robot_spec`` 导入），在 ``robots/<robot>/component.toml`` 的 ``requires`` 中加入 ``tool-rollout``，并在 ``pyproject.toml`` 的 ``[tool.setuptools.package-data]`` 下添加 ``"robots.<robot>" = ["prompts/*.md"]``。
+
+.. dropdown:: 伺服 Mixin、SAM3 批量分割、感知守卫、厘米换算与自定义工具包
+
+   - **闭环笛卡尔伺服**：继承 ``components/tools/rollout/servo.py`` 中的 ``CartesianServoMixin``，配置 ``_config`` 与 ``tool_rotation``，并实现 ``_measure_native``、``_pose_action`` 和 ``_step`` 即可获得 ``move_to`` 及供 ``set_gripper`` 调用的 ``_run_set_gripper``\ （底层复用 ``rpent/tools/move_to/`` 的 ``servo_move_to`` 与 ``rpent/tools/gripper.py`` 的 ``servo_gripper``）。
+   - **批量 SAM3 分割**：向 ``open_episode(...)`` 或 ``bind_episode(...)`` 传入 ``sam3_endpoint``\ （RPC 地址）或已有的 ``sam3_client``，即可启用 ``segment`` 与单轮并行只读调用中的批量文本查询；两者均省略时以无分割模式运行。
+   - **感知工具守卫**：``RolloutPlanner`` 保持与具体工具集解耦，默认不启用守卫。使用 ``RolloutPlanner`` 驱动 ``RolloutToolkit`` 时，传入 ``tool_guard_factory=PerceptionToolGuard``\ （从 ``components.tools.rollout.guard`` 导入），即可在调用到达仿真器前拦截同轮猜测 ``mask_id``、未见视角及非法 ``box`` / ``z_range_cm`` 范围。
+   - **厘米单位换算**：``RolloutToolkit`` 通过 ``components/tools/rollout/schema.py`` 在面向模型的厘米与内部米单位之间自动转换；新增以米为单位的线性动作字段时，以 ``_m`` 结尾（或在适配器上通过 ``extra_length_fields`` 显式声明不带后缀的字段名）即可自动缩放 schema 和工具返回。
+   - **自定义工具包**：``RolloutToolkit`` 继承自 ``rpent/tools/toolkit.py`` 中的 ``Toolkit``；若需要脱离 ``components/tools/rollout/`` 提供自定义工具集，直接继承 ``Toolkit``\ （传入 ``dashboard_events=NullDashboardEventSink(), memory=None, include_common_tools=False``）即可。
+
+适配器的离线 CPU 单元测试放在 ``tests/unit_tests/robots/<robot>/test_rollout.py`` 中。
+
 .. _add-robot-testing:
 
 6. 需要补充的测试

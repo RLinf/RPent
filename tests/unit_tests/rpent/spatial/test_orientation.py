@@ -23,7 +23,11 @@ from rpent.spatial.orientation import (
     quat_multiply_wxyz,
     quat_to_rotmat,
     rotmat_to_rotvec,
+    rotmat_to_rpy,
     rotmat_to_wxyz,
+    rotvec_to_rotmat,
+    rpy_of,
+    rpy_to_rotmat,
     to_wxyz,
     wrap_angle_rad,
     yaw_from_quat_wxyz,
@@ -70,4 +74,50 @@ def test_shortest_rotation_vector_and_quaternion_match_scipy(vector) -> None:
     np.testing.assert_allclose(
         Rotation.from_rotvec(correction).as_matrix(), matrix, atol=1e-12
     )
+    np.testing.assert_allclose(rotvec_to_rotmat(vector), matrix, atol=1e-12)
     assert np.linalg.norm(correction) == pytest.approx(rotation.magnitude(), abs=1e-12)
+
+
+def test_extrinsic_rpy_matches_scipy_including_gimbal_lock() -> None:
+    rng = np.random.default_rng(19)
+    for _ in range(10):
+        rpy = rng.uniform(
+            [-np.pi, -np.pi / 2 + 0.05, -np.pi], [np.pi, np.pi / 2 - 0.05, np.pi]
+        )
+        expected_matrix = Rotation.from_euler("xyz", rpy).as_matrix()
+        matrix = rpy_to_rotmat(rpy)
+        np.testing.assert_allclose(matrix, expected_matrix, atol=1e-12)
+        np.testing.assert_allclose(
+            rotmat_to_rpy(matrix),
+            Rotation.from_matrix(matrix).as_euler("xyz"),
+            atol=1e-12,
+        )
+
+    for pitch in (np.pi / 2, -np.pi / 2):
+        for roll, yaw in ((0.0, 0.0), (0.3, 0.7), (-1.2, 0.4)):
+            matrix = rpy_to_rotmat([roll, pitch, yaw])
+            np.testing.assert_allclose(
+                matrix,
+                Rotation.from_euler("xyz", [roll, pitch, yaw]).as_matrix(),
+                atol=1e-12,
+            )
+            extracted = rotmat_to_rpy(matrix)
+            assert extracted[2] == 0.0
+            np.testing.assert_allclose(rpy_to_rotmat(extracted), matrix, atol=1e-12)
+
+    for bad_rpy in ([0.0, 0.0], [0.0, np.nan, 0.0], [0.0, np.inf, 0.0]):
+        with pytest.raises(ValueError, match="rpy must be 3 finite angles"):
+            rpy_to_rotmat(bad_rpy)
+
+    bad_nan = np.eye(3)
+    bad_nan[0, 0] = np.nan
+    bad_inf = np.eye(3)
+    bad_inf[0, 0] = np.inf
+    for bad_matrix in (np.eye(4), np.eye(2), bad_nan, bad_inf):
+        with pytest.raises(ValueError, match="finite 3x3 array"):
+            rotmat_to_rpy(bad_matrix, orthogonalize=False)
+    with pytest.raises(ValueError, match="proper 3x3 orthogonal"):
+        rotmat_to_rpy(np.diag([1.0, 1.0, -1.0]))
+    assert rpy_of(rpy_to_rotmat([0.4, np.pi / 2, 0.2])) == [0.2, 1.571, 0.0]
+    with pytest.raises(ValueError, match="rotvec"):
+        rotvec_to_rotmat([0.0, 1.0])
