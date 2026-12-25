@@ -193,7 +193,7 @@ RPent 会将该机器人配置转换成内部双节点 RLinf cluster 和环境�
 任务选择
 --------
 
-主要示例使用任务 ``2``。首次连接时，可先运行任务 ``0``，让规划器检查小幅平移、旋转和夹爪动作。
+主要示例使用任务 ``2``。首次连接时，可先运行任务 ``0``，让规划器检查小幅平移、旋转和夹爪动作。直接用 ``--task-id 0`` 启动且未指定 ``--am-endpoint`` 时，RPent 不会启动 VLA，无需配置 VLA checkpoint，也不用加 ``--no-am``。
 
 .. list-table::
    :header-rows: 1
@@ -219,7 +219,7 @@ RPent 会将该机器人配置转换成内部双节点 RLinf cluster 和环境�
 
 任务 ``2`` 中，碗内的鸡块、盘子或杯子内的蛋挞锡盘标记脏污：脏物放入金属筐，干净物放入纸盒，不含筷勺。
 
-启用 VLA 后，两个分类任务都可使用 ``vla_right_grasp``、``vla_handoff`` 和 ``vla_left_place``。任务 ``2`` 也支持直接控制。若只用直接控制，可加上 ``--policy-mode code --no-am``，关闭动作模型。
+运行任务 ``1`` 或 ``2`` 时，RPent 默认在本地启动 VLA 服务。指定 ``--am-endpoint`` 可连接已有服务。启用 VLA 后，两个分类任务都可使用 ``vla_right_grasp``、``vla_handoff`` 和 ``vla_left_place``。任务 ``2`` 也支持直接控制。
 
 .. _vla-grasp-demo:
 .. _dual-franka-vla:
@@ -351,7 +351,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 
 完成相机标定、机器人配置和 Ray 集群启动，并按 :doc:`../guides/configure_planner` 配置规划器。使用 Codex 前，先完成 :ref:`planner-codex-isolation`。
 
-设置好上面的模型变量后，以下以任务 ``2`` 为例运行；可通过 ``--task-id`` 选择其他已注册任务。RPent 自动启动所需的环境和模型服务，无需另开终端手动启动 VLA：
+以下示例使用本地 VLA 服务运行任务 ``2``。先按上文设置 checkpoint 和归一化统计的环境变量，RPent 会自动启动环境和 VLA 服务。可用 ``--task-id`` 切换任务。
 
 .. code-block:: bash
 
@@ -359,6 +359,8 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
      --planner codex --model gpt-6-astra --reasoning-effort xhigh \
      --robot-config robots/dual_franka/config/example.yaml \
      --memory-profile local --memory-dir ./memory/dual_franka
+
+若要在任务 ``2`` 中直接控制双臂且不加载动作模型，请将示例末行的记忆参数替换为 ``--policy-mode code --no-am``。详见 :ref:`code-as-policy-no-am`\ 。
 
 连接环境会初始化控制器和夹爪，但不复位机器人姿态。智能体先调用 ``request_scene_reset``：处理夹持物、恢复桌面并确认双臂回位路径安全后回复 ``done``，工具才执行复位并采集新观测。未确认或复位失败时禁止运动，每次新运行或会话都需要重新确认。
 
@@ -370,7 +372,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 
 * ``--explore``：探索并积累任务记忆，见下文。
 * ``--explore --tui``：探索时在终端输入反馈；普通任务不支持单独使用 ``--tui``。
-* ``--dashboard``：通过网页输入框提交任务、消息和确认；探索时同时加 ``--explore``。不能与 ``--tui`` 同用。界面操作见 :doc:`../guides/dashboard`。
+* ``--dashboard``：通过网页输入框提交任务、消息和确认。若未指定 ``--task-id``，Dashboard 默认会在选择任务前启动或连接共享 VLA 服务。探索时同时加 ``--explore``。不能与 ``--tui`` 同用。界面操作见 :doc:`../guides/dashboard`。
 
 查看结果
 --------

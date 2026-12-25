@@ -54,7 +54,12 @@ def format_prompt(
     *,
     variables: Mapping[str, object] | None = None,
 ) -> str:
-    """Render a Python prompt tree into final prompt text."""
+    """Render a Python prompt tree into final prompt text.
+
+    ``{{tool_prefix}}`` defaults to ``"robo."`` in code mode and ``""`` otherwise.
+    Use it only for robot proxy methods. Leave top-level tools such as
+    ``python``, ``request_scene_reset`` and ``request_operator_verdict`` unprefixed.
+    """
     vars_ = {k: str(v) for k, v in (variables or {}).items()}
     vars_.setdefault(
         "tool_prefix", "robo." if vars_.get("policy_mode") == "code" else ""

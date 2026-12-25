@@ -79,15 +79,19 @@ def _make_memory_dir(tmp_path: Path) -> Path:
 
 
 def _vars(tmp_path: Path | None = None, **overrides: object) -> dict[str, object]:
-    merged = dict(_BASE_VARS)
-    if tmp_path is not None:
-        memory_dir = _make_memory_dir(tmp_path)
-        merged["memory_dir"] = str(memory_dir)
-        merged["memory_inbox"] = str(memory_dir / "_internal" / "inbox" / "demo_s0")
-    else:
-        merged["memory_dir"] = "/tmp/rpent-test-memory"
-        merged["memory_inbox"] = "/tmp/rpent-test-memory/_internal/inbox/demo_s0"
-    merged.update(overrides)
+    merged = {**_BASE_VARS, **overrides}
+    if merged["policy_mode"] == "code":
+        return merged
+
+    memory_dir = (
+        _make_memory_dir(tmp_path)
+        if tmp_path is not None
+        else Path("/tmp/rpent-test-memory")
+    )
+    merged.setdefault("memory_dir", str(memory_dir))
+    merged.setdefault(
+        "memory_inbox", str(memory_dir / "_internal" / "inbox" / "demo_s0")
+    )
     return merged
 
 
