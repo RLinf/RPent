@@ -340,6 +340,24 @@ def test_wrist_limit_only_symmetry_and_stall_diagnostics():
     res_wide_held = wmotion.arm(hold_rot_act, None, {"executed_actions": 0})
     assert not res_wide_held.get("orientation_symmetry_flip_z_pi")
 
+    # An open command that executes no step (already at the target) leaves the
+    # gripper closed, so the next hold still must not flip.
+    noop_open_act = SimpleNamespace(
+        primitive="move_pose",
+        quaternion_xyzw=None,
+        gripper=-1.0,
+        max_steps=2,
+        tol=0.01,
+        ori_tol=0.05,
+        step_clip=0.02,
+    )
+    res_noop_open = wmotion.arm(
+        noop_open_act, np.array([0.0, 0.0, 0.1]), {"executed_actions": 0}
+    )
+    assert res_noop_open["control_steps"] == 0
+    res_still_held = wmotion.arm(hold_rot_act, None, {"executed_actions": 0})
+    assert not res_still_held.get("orientation_symmetry_flip_z_pi")
+
     # Open explicitly -> hold flips when pad_contact=False, vetoed when pad_contact=True.
     wmotion.arm(
         SimpleNamespace(primitive="set_gripper", gripper=-1.0, steps=1),
