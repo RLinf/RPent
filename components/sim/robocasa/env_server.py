@@ -430,16 +430,18 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
 
     def get_task_feedback(self):
         """Read reviewed native conditions without invoking _check_success."""
-        from components.sim.robocasa.task_feedback import inspect_task
+        from components.sim.robocasa.task_feedback import (
+            inspect_task,
+            require_reviewed_predicate,
+        )
 
+        require_reviewed_predicate(self.task_name, self.env)
         return {**self._boundary(), **inspect_task(self.task_name, self.env)}
 
     def get_success_criteria_text(self):
         """Return the success_criteria.md text for this task."""
-        from components.sim.robocasa.task_feedback import registry, render_rules
-
         env = self.env
-        out = [render_rules(self.task_name)] if self.task_name in registry() else []
+        out = []
         try:
             src = inspect.getsource(type(env)._check_success)
             out.append(

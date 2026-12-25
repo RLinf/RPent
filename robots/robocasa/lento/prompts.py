@@ -343,7 +343,15 @@ The model-visible semantic_map is a compact JSON table: zip columns with each ob
         if v.get("semantic_map_enabled", True)
         else """Semantic map disabled: no object-map memory or map relations are available. Use current images, measured robot state and action feedback; do not assume missing map information has been verified.""",
         "Capabilities": "Enabled ACT primitives: " + ", ".join(sorted(PRIMITIVES)),
-        "Access boundaries": """Do not use shell, filesystem, hidden simulator object state or expert scripts.""",
+        "Access boundaries": (
+            "Do not use shell, filesystem, hidden simulator object state or expert scripts."
+            + (
+                " The supplied success requirements, state.task_feedback and"
+                " state.task_progress are allowed inputs."
+                if success_criteria
+                else ""
+            )
+        ),
         "Task": "{{task}}",
         **(
             {"Success requirements": "{{success_criteria}}"} if success_criteria else {}

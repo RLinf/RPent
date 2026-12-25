@@ -21,26 +21,23 @@ owned by the environment. Reading this endpoint never invokes _check_success.
 
 from __future__ import annotations
 
+import hashlib
+import inspect
 import json
 import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from rpent.utils.logging import get_logger
 
 logger = get_logger("robocasa_task_feedback")
 
-try:
-    import numpy as _np
-
-    BOOL_TYPES: tuple[type, ...] = (bool, _np.bool_)
-    INTEGER_TYPES: tuple[type, ...] = (int, _np.integer)
-    FLOAT_TYPES: tuple[type, ...] = (float, _np.floating)
-except ImportError:
-    BOOL_TYPES = (bool,)
-    INTEGER_TYPES = (int,)
-    FLOAT_TYPES = (float,)
+BOOL_TYPES: tuple[type, ...] = (bool, np.bool_)
+INTEGER_TYPES: tuple[type, ...] = (int, np.integer)
+FLOAT_TYPES: tuple[type, ...] = (float, np.floating)
 
 REGISTRY_PATH = Path(__file__).with_name("registry.json")
 _REGISTRY: dict[str, dict[str, Any]] | None = None
@@ -55,10 +52,22 @@ def registry() -> dict[str, dict[str, Any]]:
 
 
 def _namespace(env: Any) -> dict[str, Any]:
-    import numpy as np
     import robocasa.utils.object_utils as OU
 
     return {"env": env, "np": np, "OU": OU}
+
+
+def require_reviewed_predicate(task: str, env: Any) -> None:
+    """Raise unless ``env`` runs the ``_check_success`` source that was reviewed."""
+    source = inspect.getsource(type(env)._check_success).rstrip("\n")
+    found = hashlib.sha256(source.encode()).hexdigest()
+    expected = registry()[task]["predicate_sha256"]
+    if found != expected:
+        raise RuntimeError(
+            f"Task feedback for {task!r} was reviewed against _check_success "
+            f"sha256 {expected}, but the installed RoboCasa has {found}. Install "
+            "the RoboCasa revision pinned in components/sim/robocasa/component.toml."
+        )
 
 
 def inspect_task(
@@ -157,7 +166,6 @@ def inspect_task(
         "diagnostic_conditions": diagnostics,
         "counters": counters,
         "guidance": spec.get("guidance", []),
-        "rule_notes": spec.get("condition_notes", ""),
         "all_required_conditions_met": (
             None
             if any(x["satisfied"] is None for x in checks)
@@ -204,7 +212,6 @@ def render_feedback(
         "diagnostic_conditions": diagnostics,
         "counters": counters,
         "guidance": spec.get("guidance", []),
-        "rule_notes": spec.get("condition_notes", ""),
         "all_required_conditions_met": (
             None
             if any(x["satisfied"] is None for x in checks)
@@ -282,7 +289,6 @@ def render_rules(task_or_snapshot: str | Mapping[str, Any]) -> str:
             "All listed required conditions must hold together; OR alternatives are already grouped.",
         ]
         + ["- " + c["text"] for c in spec["conditions"]]
-        + [spec.get("condition_notes", "")]
         + ["Guidance: " + x for x in spec.get("guidance", [])]
     )
 

@@ -17,25 +17,34 @@
 from __future__ import annotations
 
 import ast
+import hashlib
+import inspect
+import json
 import logging
+import re
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from components.sim.robocasa import task_feedback
 from components.sim.robocasa.task_feedback import (
     inspect_task,
     progress_values,
     registry,
     render_feedback,
     render_rules,
+    require_reviewed_predicate,
 )
+from robots.robocasa.eval.result import TARGET50_MANIFEST
 
 
 def test_registry_integrity_all_tasks_valid_ast_and_unique_ids() -> None:
     reg = registry()
-    assert len(reg) >= 50
+    splits = json.loads(TARGET50_MANIFEST.read_text(encoding="utf-8"))["splits"]
+    assert set(reg) == {task for split in splits.values() for task in split["tasks"]}
     for task_name, spec in reg.items():
+        assert re.fullmatch(r"[0-9a-f]{64}", spec["predicate_sha256"])
         setup_src = spec.get("setup_source", "")
         ast.parse(setup_src, mode="exec")
         assert "_check_success" not in setup_src
@@ -48,6 +57,20 @@ def test_registry_integrity_all_tasks_valid_ast_and_unique_ids() -> None:
                 assert "_check_success" not in item["expr"]
         rules = render_rules(task_name)
         assert "# Manually reviewed native success requirements" in rules
+
+
+def test_changed_native_predicate_is_rejected(monkeypatch) -> None:
+    class Env:
+        def _check_success(self):
+            return True
+
+    source = inspect.getsource(Env._check_success).rstrip("\n")
+    spec = {"predicate_sha256": hashlib.sha256(source.encode()).hexdigest()}
+    monkeypatch.setattr(task_feedback, "_REGISTRY", {"Task": spec})
+    require_reviewed_predicate("Task", Env())
+    spec["predicate_sha256"] = "0" * 64
+    with pytest.raises(RuntimeError, match="reviewed against _check_success"):
+        require_reviewed_predicate("Task", Env())
 
 
 def test_inspect_task_logging_type_filtering_and_render_feedback(

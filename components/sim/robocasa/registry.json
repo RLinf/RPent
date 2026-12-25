@@ -8,8 +8,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_blender.py",
       "source_sha256": "3499f5235b777915a1243fbaa4fb6b22494c26bef5a7dd79319da0e707e64cd3",
       "predicate_owner": "CloseBlenderLid",
-      "predicate_source_sha256": "f44a576c4fe832e3e4f633afe34087c48154fc10ef8202ef8f0d2cbc442bb203",
-      "condition_notes": "Requires both lid-on-blender and gripper clearance; turning the blender on is not required.",
+      "predicate_sha256": "f44a576c4fe832e3e4f633afe34087c48154fc10ef8202ef8f0d2cbc442bb203",
       "conditions": [
         {
           "id": "lid_seated",
@@ -25,9 +24,11 @@
       "setup_source": "",
       "counters": [],
       "guidance": [
-        "If the lid is already seated, preserve its placement and withdraw the gripper instead of manipulating the lid again."
+        "If the lid is already seated, preserve its placement and withdraw the gripper instead of manipulating the lid again.",
+        "Turning the blender on is not required."
       ],
       "review_notes": [
+        "Requires both lid-on-blender and gripper clearance; turning the blender on is not required.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -40,8 +41,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_doors.py",
       "source_sha256": "7b19051b1276a780675868257c251cdf715cc700ffd83a7d30e27bcbda3700ec",
       "predicate_owner": "ManipulateDoor",
-      "predicate_source_sha256": "5dd759780e5ced0aa8582f5921db526d9ca90349debb41327e7290f2a5682979",
-      "condition_notes": "CloseFridge fixes behavior=close; Fridge.is_closed defaults to refrigerator compartment door joints, not every freezer drawer.",
+      "predicate_sha256": "5dd759780e5ced0aa8582f5921db526d9ca90349debb41327e7290f2a5682979",
       "conditions": [
         {
           "id": "fridge_doors_closed",
@@ -55,6 +55,7 @@
         "Check every door belonging to the instructed refrigerator compartment. Do not stop merely because one visible door appears nearly closed."
       ],
       "review_notes": [
+        "CloseFridge fixes behavior=close; Fridge.is_closed defaults to refrigerator compartment door joints, not every freezer drawer.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -67,8 +68,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_doors.py",
       "source_sha256": "7b19051b1276a780675868257c251cdf715cc700ffd83a7d30e27bcbda3700ec",
       "predicate_owner": "CloseToasterOvenDoor",
-      "predicate_source_sha256": "c17cc004cedab37e09cf72df93405b2afabd5f16407db17b4038703892cdfe5d",
-      "condition_notes": "Only closed-door status is a native conjunct; do not invent an extra gripper-retreat conjunct.",
+      "predicate_sha256": "c17cc004cedab37e09cf72df93405b2afabd5f16407db17b4038703892cdfe5d",
       "conditions": [
         {
           "id": "oven_door_closed",
@@ -82,6 +82,7 @@
         "When the door is nearly closed but the condition is false, use a small controlled adjustment rather than restarting the task."
       ],
       "review_notes": [
+        "Only closed-door status is a native conjunct; do not invent an extra gripper-retreat conjunct.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -94,8 +95,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_coffee.py",
       "source_sha256": "f6bf57df9c9b83ec74cd7d371587298037f60e76a3fcf7495dc8c2d34797746c",
       "predicate_owner": "PickPlaceCoffee",
-      "predicate_source_sha256": "b4cae7ce12336307eadcfbb61a58eb87606066dbc1ed3a5fcfda75f4b02c1e0c",
-      "condition_notes": "CoffeeSetupMug fixes counter_to_machine. The machine does not need to be switched on for this task.",
+      "predicate_sha256": "b4cae7ce12336307eadcfbb61a58eb87606066dbc1ed3a5fcfda75f4b02c1e0c",
       "conditions": [
         {
           "id": "mug_at_dispenser",
@@ -114,6 +114,7 @@
         "Once cup placement is true, release the cup and withdraw without displacing it. Do not add an unnecessary coffee-brewing step."
       ],
       "review_notes": [
+        "CoffeeSetupMug fixes counter_to_machine. The machine does not need to be switched on for this task.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -126,8 +127,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_navigate.py",
       "source_sha256": "b7ed373e381f45e78a8a2ee530ea80a32537d7b9a4e77abf376cf1d55ffe1037",
       "predicate_owner": "NavigateKitchen",
-      "predicate_source_sha256": "07995ebf941cd05ba12c70e0a1d7778a468ad641e9af33fafdd278c2a0cdf444",
-      "condition_notes": "Two independent conjuncts: positional placement AND orientation. Targets are used only internally to emit booleans; no target coordinate, heading or residual is disclosed.",
+      "predicate_sha256": "07995ebf941cd05ba12c70e0a1d7778a468ad641e9af33fafdd278c2a0cdf444",
       "conditions": [
         {
           "id": "base_position_correct",
@@ -146,6 +146,7 @@
         "If facing is satisfied but position is not, preserve heading while correcting translation; if position is satisfied but facing is not, correct heading without unnecessary translation."
       ],
       "review_notes": [
+        "Two independent conjuncts: positional placement AND orientation. Targets are used only internally to emit booleans; no target coordinate, heading or residual is disclosed.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -158,8 +159,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_doors.py",
       "source_sha256": "7b19051b1276a780675868257c251cdf715cc700ffd83a7d30e27bcbda3700ec",
       "predicate_owner": "ManipulateDoor",
-      "predicate_source_sha256": "5dd759780e5ced0aa8582f5921db526d9ca90349debb41327e7290f2a5682979",
-      "condition_notes": "OpenCabinet fixes behavior=open; use the actual fixture is_open implementation, including all joints it checks.",
+      "predicate_sha256": "5dd759780e5ced0aa8582f5921db526d9ca90349debb41327e7290f2a5682979",
       "conditions": [
         {
           "id": "cabinet_open",
@@ -173,6 +173,7 @@
         "Opening only one door may be insufficient for a multi-door cabinet. Use the binary feedback to verify the actual native requirement."
       ],
       "review_notes": [
+        "OpenCabinet fixes behavior=open; use the actual fixture is_open implementation, including all joints it checks.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -185,8 +186,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_drawer.py",
       "source_sha256": "7b29347c1af004d0af54c22c746e8e9c840d221ba4a55682f6df050de05fb8c3",
       "predicate_owner": "ManipulateDrawer",
-      "predicate_source_sha256": "bb38450dad4ed0a79252e5baf085f365b0adc5a64385af15e2950d7864af607c",
-      "condition_notes": "OpenDrawer fixes behavior=open; exact all-joints semantics match the native loop, including its empty-collection behavior.",
+      "predicate_sha256": "bb38450dad4ed0a79252e5baf085f365b0adc5a64385af15e2950d7864af607c",
       "conditions": [
         {
           "id": "drawer_open",
@@ -200,6 +200,7 @@
         "A drawer that looks partly open is not yet complete. Continue opening the instructed drawer while avoiding unnecessary lateral base motion."
       ],
       "review_notes": [
+        "OpenDrawer fixes behavior=open; exact all-joints semantics match the native loop, including its empty-collection behavior.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -212,8 +213,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_stand_mixer.py",
       "source_sha256": "4e0e987e55903990aad9d0f83c19efa8b1c8029edf51b071602b3555c5aac714",
       "predicate_owner": "OpenStandMixerHead",
-      "predicate_source_sha256": "eee21a79d4bbe38e85259259ed03e92f06d5b532be3da9ff9e43ee2c0ef5aa44",
-      "condition_notes": "Strict > 0.99, not >=; no bowl placement or motor-state conjunct is present.",
+      "predicate_sha256": "eee21a79d4bbe38e85259259ed03e92f06d5b532be3da9ff9e43ee2c0ef5aa44",
       "conditions": [
         {
           "id": "mixer_head_open",
@@ -227,6 +227,7 @@
         "Focus on raising the hinged mixer head. A small visible lift does not satisfy the fully-open requirement."
       ],
       "review_notes": [
+        "Strict > 0.99, not >=; no bowl placement or motor-state conjunct is present.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -239,8 +240,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_pick_place.py",
       "source_sha256": "f7157fb5809e73d4ee954974d8c8e199f18d9a0f48ce41f84c2b5d7b74eaf676",
       "predicate_owner": "PickPlaceCounterToCabinet",
-      "predicate_source_sha256": "ccb9cea3f3cb1b6c6bb88e4758caad0818808018bc550ed00ab3d29b810b44a9",
-      "condition_notes": "Native obj_inside_of uses object bounds, not only visual center, followed by gripper clearance.",
+      "predicate_sha256": "ccb9cea3f3cb1b6c6bb88e4758caad0818808018bc550ed00ab3d29b810b44a9",
       "conditions": [
         {
           "id": "object_inside_cabinet",
@@ -259,6 +259,7 @@
         "If containment is true, stop repositioning the object: release and retreat while maintaining containment."
       ],
       "review_notes": [
+        "Native obj_inside_of uses object bounds, not only visual center, followed by gripper clearance.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -271,8 +272,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_pick_place.py",
       "source_sha256": "f7157fb5809e73d4ee954974d8c8e199f18d9a0f48ce41f84c2b5d7b74eaf676",
       "predicate_owner": "PickPlaceCounterToStove",
-      "predicate_source_sha256": "9f06a097a3e790babb6eabc06d0aa6d757a5fbad3ad2037f489f7297623f2264",
-      "condition_notes": "Destination is the cookware receptacle, not merely any stove surface. Stove power is not a success conjunct.",
+      "predicate_sha256": "9f06a097a3e790babb6eabc06d0aa6d757a5fbad3ad2037f489f7297623f2264",
       "conditions": [
         {
           "id": "object_in_cookware",
@@ -291,6 +291,7 @@
         "Use the task instruction to identify the cookware. Once the object-in-cookware condition is true, release and withdraw rather than touching stove controls."
       ],
       "review_notes": [
+        "Destination is the cookware receptacle, not merely any stove surface. Stove power is not a success conjunct.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -303,8 +304,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_pick_place.py",
       "source_sha256": "f7157fb5809e73d4ee954974d8c8e199f18d9a0f48ce41f84c2b5d7b74eaf676",
       "predicate_owner": "PickPlaceDrawerToCounter",
-      "predicate_source_sha256": "ba3a39e95c59f0093c78870f0eadfbf1d3684a0f8976cd488fa53af600f40ec5",
-      "condition_notes": "Native predicate accepts any counter contact; it does not require a named exact counter pose or closing the drawer.",
+      "predicate_sha256": "ba3a39e95c59f0093c78870f0eadfbf1d3684a0f8976cd488fa53af600f40ec5",
       "conditions": [
         {
           "id": "object_on_counter",
@@ -323,6 +323,7 @@
         "Once accepted counter contact is true, release and retreat. Closing the drawer is not required by this native success predicate."
       ],
       "review_notes": [
+        "Native predicate accepts any counter contact; it does not require a named exact counter pose or closing the drawer.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -335,8 +336,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_pick_place.py",
       "source_sha256": "f7157fb5809e73d4ee954974d8c8e199f18d9a0f48ce41f84c2b5d7b74eaf676",
       "predicate_owner": "PickPlaceSinkToCounter",
-      "predicate_source_sha256": "b668e74753bc5349fd8dc02ae3c40ef08bee73775ef88a76528ded32ae0992df",
-      "condition_notes": "Three conjuncts: object in container, container touching counter, and gripper clearance. Moving food directly to bare counter is insufficient.",
+      "predicate_sha256": "b668e74753bc5349fd8dc02ae3c40ef08bee73775ef88a76528ded32ae0992df",
       "conditions": [
         {
           "id": "object_in_receptacle",
@@ -357,9 +357,11 @@
       "setup_source": "",
       "counters": [],
       "guidance": [
-        "Preserve an already-correct receptacle-on-counter condition. Place the object into it, release, and withdraw."
+        "Preserve an already-correct receptacle-on-counter condition. Place the object into it, release, and withdraw.",
+        "Placing the food directly on the counter does not satisfy the task."
       ],
       "review_notes": [
+        "Three conjuncts: object in container, container touching counter, and gripper clearance. Moving food directly to bare counter is insufficient.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -372,8 +374,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_pick_place.py",
       "source_sha256": "f7157fb5809e73d4ee954974d8c8e199f18d9a0f48ce41f84c2b5d7b74eaf676",
       "predicate_owner": "PickPlaceToasterToCounter",
-      "predicate_source_sha256": "46bfaf755217171bfeaa051a19ac1679215a91ff01ee94ec58d1b700842aab54",
-      "condition_notes": "Despite the class name, the native destination is a plate; no toaster power or timing conjunct is present.",
+      "predicate_sha256": "46bfaf755217171bfeaa051a19ac1679215a91ff01ee94ec58d1b700842aab54",
       "conditions": [
         {
           "id": "toast_on_plate",
@@ -392,6 +393,7 @@
         "Move the toast to the plate, not directly onto the countertop. When plate placement is true, release and retreat."
       ],
       "review_notes": [
+        "Despite the class name, the native destination is a plate; no toaster power or timing conjunct is present.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -404,8 +406,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_drawer.py",
       "source_sha256": "7b29347c1af004d0af54c22c746e8e9c840d221ba4a55682f6df050de05fb8c3",
       "predicate_owner": "SlideDishwasherRack",
-      "predicate_source_sha256": "28642abe4c2f8953be11b829e5028a9271314a19fca0e8686cade114995354e0",
-      "condition_notes": "The two thresholds are alternatives selected by the task should_pull flag. Do not require both endpoints or expose rack coordinates.",
+      "predicate_sha256": "28642abe4c2f8953be11b829e5028a9271314a19fca0e8686cade114995354e0",
       "conditions": [
         {
           "id": "rack_at_requested_endpoint",
@@ -419,6 +420,7 @@
         "Follow the pull-out or push-in direction in the task instruction. A partially moved rack does not satisfy the endpoint requirement."
       ],
       "review_notes": [
+        "The two thresholds are alternatives selected by the task should_pull flag. Do not require both endpoints or expose rack coordinates.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -431,8 +433,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_stove.py",
       "source_sha256": "02351ada62c10f20d4dddbdd0ce80e3c693ec47cf9ee32897c773de3dc7f1146",
       "predicate_owner": "ManipulateStoveKnob",
-      "predicate_source_sha256": "fdbd70c12c4e0512494c3c5854b75ef4fb28bcb7be11b2b9760301a9b66b1e81",
-      "condition_notes": "TurnOffStove fixes behavior=turn_off. Only the instructed burner state is checked; do not substitute a different burner.",
+      "predicate_sha256": "fdbd70c12c4e0512494c3c5854b75ef4fb28bcb7be11b2b9760301a9b66b1e81",
       "conditions": [
         {
           "id": "instructed_burner_off",
@@ -446,6 +447,7 @@
         "Use the task instruction to select the correct knob. If the burner-off condition remains false, change the knob interaction instead of assuming visual proximity completed it."
       ],
       "review_notes": [
+        "TurnOffStove fixes behavior=turn_off. Only the instructed burner state is checked; do not substitute a different burner.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -458,8 +460,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_electric_kettle.py",
       "source_sha256": "47460c10f28cdbe494bf0c87e3b02cf8f0c77e914ed9d38f519d97f011d981d2",
       "predicate_owner": "TurnOnElectricKettle",
-      "predicate_source_sha256": "25fa85d55d617b134460bad3c18eed6c3570af1f4c092d6143a267417668c6e2",
-      "condition_notes": "Only native power-on state is required; neither waiting for boiling nor grasping/repositioning the kettle is a native conjunct.",
+      "predicate_sha256": "25fa85d55d617b134460bad3c18eed6c3570af1f4c092d6143a267417668c6e2",
       "conditions": [
         {
           "id": "electric_kettle_on",
@@ -473,6 +474,7 @@
         "Focus on the kettle switch. Once the power-on condition is true, no extra kettle relocation or boiling wait is required."
       ],
       "review_notes": [
+        "Only native power-on state is required; neither waiting for boiling nor grasping/repositioning the kettle is a native conjunct.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -485,8 +487,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_microwave.py",
       "source_sha256": "acd9aa8ab1b55118923d3835388defaf21b28059919a5f7806e43866db868add",
       "predicate_owner": "MicrowavePressButton",
-      "predicate_source_sha256": "42e629486fc33c6497a98decefa08dbaacac983999749abfb35e39374f4a3a64",
-      "condition_notes": "TurnOnMicrowave fixes behavior=turn_on. Both power state and gripper-button clearance are required, not just button contact.",
+      "predicate_sha256": "42e629486fc33c6497a98decefa08dbaacac983999749abfb35e39374f4a3a64",
       "conditions": [
         {
           "id": "microwave_on",
@@ -505,6 +506,7 @@
         "After pressing the start button, withdraw the gripper while preserving power-on state. If power is true but clearance is false, do not press again."
       ],
       "review_notes": [
+        "TurnOnMicrowave fixes behavior=turn_on. Both power state and gripper-button clearance are required, not just button contact.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -517,8 +519,7 @@
       "source_path": "robocasa/environments/kitchen/atomic/kitchen_sink.py",
       "source_sha256": "dcf8748a2d395139a4dcc16b2ae142dd181a7c587dc3a4c9ebc5875f3e6ca51a",
       "predicate_owner": "ManipulateSinkFaucet",
-      "predicate_source_sha256": "879deb055c396ab1e0aa9f86ae7f6530f07c1f3411067a4b5d6d6ee78e212090",
-      "condition_notes": "TurnOnSinkFaucet fixes behavior=turn_on. Spout direction, water temperature, and washing are not native success conjuncts.",
+      "predicate_sha256": "879deb055c396ab1e0aa9f86ae7f6530f07c1f3411067a4b5d6d6ee78e212090",
       "conditions": [
         {
           "id": "water_running",
@@ -532,6 +533,7 @@
         "Focus on the faucet on/off handle. Do not add a washing or temperature-setting subtask when the instruction only asks to turn water on."
       ],
       "review_notes": [
+        "TurnOnSinkFaucet fixes behavior=turn_on. Spout direction, water temperature, and washing are not native success conjuncts.",
         "Native success equivalence is the conjunction of the listed conditions for this task.",
         "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
         "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
@@ -544,7 +546,6 @@
       "source_path": "robocasa/environments/kitchen/composite/sanitizing_cutting_board/scrub_cutting_board.py",
       "source_sha256": "3a4082816ead472ea533bad42fe11a198c8baf10ded05abeef0fbb58e1b1e3e0",
       "predicate_sha256": "90bf23739c0180249e1339de197b6337c6a0822995e23586895f1a19351886ab",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "enough_distinct_contacts",
@@ -586,7 +587,6 @@
       "source_path": "robocasa/environments/kitchen/composite/organizing_dishes_and_containers/stack_bowls_cabinet.py",
       "source_sha256": "a4ed5e55969e6028166ae18cb7dd7ecc8101a02448fdd2a1a55c22e331d53e26",
       "predicate_sha256": "eb8c9c20532538c7dde77146fbfbef58755e519ce96f57a2c67404fe43c28709",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "first_bowl_inside_cabinet",
@@ -630,7 +630,6 @@
       "source_path": "robocasa/environments/kitchen/composite/making_salads/wash_lettuce.py",
       "source_sha256": "52a7d871e8db62f961974c5c260ca5ba06adcefb30e65024fd807640e2899cf1",
       "predicate_sha256": "06bce2e3426588a6f4314d0ef66b7aff0eb3936096d59e2cff8aa6a61ad466b6",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "enough_qualifying_washing_updates",
@@ -673,7 +672,6 @@
       "source_path": "robocasa/environments/kitchen/composite/cleaning_sink/rinse_sink_basin.py",
       "source_sha256": "20fd4b1b7170854521625c35ec74f2a4f50577612b6f1aa4a1bfd424a8b1c209",
       "predicate_sha256": "dc99b9733203953fd5b2f3bcf0b1c62b660db1032552f263bbc07a0006c6293f",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "left_basin_rinsed",
@@ -714,7 +712,6 @@
       "source_path": "robocasa/environments/kitchen/composite/washing_dishes/pre_soak_pan.py",
       "source_sha256": "897edf9b4cd02b8c3898df660114850307a280943829206e1c5f226c9d3bbe70",
       "predicate_sha256": "8ccd19193c1967c09d0b60d014d87b5e161e5dec39d81554b334b3bd12dd4170",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "water_flowing",
@@ -756,7 +753,6 @@
       "source_path": "robocasa/environments/kitchen/composite/sauteing_vegetables/stir_vegetables.py",
       "source_sha256": "f0c0bd9699e2de6bc183c69491ea5d519862c6ad43fab8a6c50faddd02cd4e1b",
       "predicate_sha256": "26982419688fd0764b07270c74bcc75af75a315fecc6b7eef22fb882b57e1583",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "enough_qualifying_stirring_updates",
@@ -812,7 +808,6 @@
       "source_path": "robocasa/environments/kitchen/composite/loading_dishwasher/load_dishwasher.py",
       "source_sha256": "d510469eea6a067236087ab774dcf38336af8c6918db8a068358b377734a575f",
       "predicate_sha256": "349f99bb2c1e384afb0679020be4d52c90566bbf72a94729740547afbe7dd637",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "first_dish_on_upper_rack",
@@ -846,7 +841,6 @@
       "source_path": "robocasa/environments/kitchen/composite/steaming_food/steam_in_microwave.py",
       "source_sha256": "6809b6017d0d34b55668a4344c68a19a8b9b09712210ca239503621572a64c31",
       "predicate_sha256": "45cf944a4661db1f3aa1213d0858e271e9bdff2663280b9869f1294967842f18",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "vegetable_in_bowl",
@@ -883,7 +877,6 @@
       "source_path": "robocasa/environments/kitchen/composite/slicing_meat/set_up_cutting_station.py",
       "source_sha256": "da2a6dae587c5d72fd87540c373d9dfaabf32cdad4cfb5a8e6f8cdc5ad6726e5",
       "predicate_sha256": "cdb8731711e4164869de77c8b8a219e9fa8bf6b8b5736781326bb6266bfcebd2",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "meat_on_cutting_board",
@@ -920,7 +913,6 @@
       "source_path": "robocasa/environments/kitchen/composite/toasting_bread/get_toasted_bread.py",
       "source_sha256": "d3e6bcfe43a11e77f301057b15f32b9baf3271ff51e9278b0a6560a178360533",
       "predicate_sha256": "af7f385a1d4593a6b6773b921b02bc02113a015b7f173e6b694ac9ffcfe75542",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "toaster_was_started_with_bread",
@@ -955,7 +947,6 @@
       "source_path": "robocasa/environments/kitchen/composite/serving_beverages/deliver_straw.py",
       "source_sha256": "6b29e4a6a91426605856d5f64adf37be7af8aa5c63d529921fd811c85cbb55e5",
       "predicate_sha256": "5dc0918ef94f74ea908b0e4dd40253dc88c9891ad83150d59ac01fbbf5f63562",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "straw_in_glass",
@@ -982,7 +973,6 @@
       "source_path": "robocasa/environments/kitchen/composite/brewing/kettle_boiling.py",
       "source_sha256": "6228990988af0f8266a9a6fd4e39a23606c2d49bc38f511a7f745dbc9b2cc09e",
       "predicate_sha256": "d5ba95a2c62d8c8d1631ec72ce2ffd55d14e2721a09d9653c1aea068407daf53",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "kettle_on_stove",
@@ -1024,7 +1014,6 @@
       "source_path": "robocasa/environments/kitchen/composite/brewing/prepare_coffee.py",
       "source_sha256": "2185183f0d46bc7d98d66978cc74901c19ed18872c8e94eaccfe8b913dd55ac3",
       "predicate_sha256": "c6fca87508cc8e9c77191e8f58651ea278696768a3c0e44fe081d542db93aca2",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "cup_at_dispenser",
@@ -1061,7 +1050,6 @@
       "source_path": "robocasa/environments/kitchen/composite/storing_leftovers/store_leftovers_in_bowl.py",
       "source_sha256": "c85cb4e01e40a630740c751f90c5a65dd0bbb152888a2680683dd51431b71078",
       "predicate_sha256": "9bfe78f2b0a60c0b3bdbcdf79f8246a795984dcf2b789f3cf025891c289855b7",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "chicken_in_bowl",
@@ -1099,7 +1087,6 @@
       "source_path": "robocasa/environments/kitchen/composite/frying/searing_meat.py",
       "source_sha256": "912bd98af8f75e1c4e3f40915d543f92acc1ef343e2fa3005065ae0ac8fa1369",
       "predicate_sha256": "34022aea221625f36023ea7d2574a9479c6e98e79a7ba4c24b4e144fd015f32e",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "pan_at_instructed_burner",
@@ -1134,7 +1121,6 @@
       "source_path": "robocasa/environments/kitchen/composite/packing_lunches/pack_identical_lunches.py",
       "source_sha256": "22f96ad3195e29107814ad678600827bd5e95c4cce1fe61fb50058a404948e92",
       "predicate_sha256": "7a9c926776db99fa3474beea8fe2c8636bee09b51399d64ffb8f938ea92a63f1",
-      "condition_notes": "All listed required conditions must hold together. Diagnostic conditions, when present, explain current prerequisites and are not additional native success requirements.",
       "conditions": [
         {
           "id": "first_box_contents_correct",
@@ -1173,7 +1159,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/setting_the_table/arrange_bread_basket.py",
       "source_sha256": "9f747813efa2518b575f0989dfd33143e16b7ec79ff06d9cc2f81c47a95b7dc3",
-      "condition_notes": "All three conjuncts must hold simultaneously. Initial cabinet opening is an access step, not a separate native success conjunct.",
+      "predicate_sha256": "0cf381916a5735ae6fff4b480785245c2205ca74f7ea5b3d4598d3e7fe979d62",
       "conditions": [
         {
           "id": "bread_in_basket",
@@ -1199,6 +1185,7 @@
         "Release the basket and withdraw the gripper after the basket is on the dining counter."
       ],
       "review_notes": [
+        "All three conjuncts must hold simultaneously. Initial cabinet opening is an access step, not a separate native success conjunct.",
         "Native _check_success and task object configuration were manually inspected.",
         "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
         "No native _check_success call or environment mutation is used by these probes."
@@ -1209,7 +1196,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/brewing/arrange_tea.py",
       "source_sha256": "5b862d73dadc0381566fd9cb7237b1cf6e97b56f9136ef1dfe6b31a02ca31b0d",
-      "condition_notes": "obj is the mug, obj2 is the kettle, container is the tray. The native gripper check defaults to obj (mug); do not add a separate kettle-clearance conjunct.",
+      "predicate_sha256": "ad2be63069cd7707d8e4b75762b764486005919753d9174347616847713256cd",
       "conditions": [
         {
           "id": "mug_on_tray",
@@ -1240,6 +1227,7 @@
         "Release the object and withdraw after placement; do not move completed placements unnecessarily."
       ],
       "review_notes": [
+        "obj is the mug, obj2 is the kettle, container is the tray. The native gripper check defaults to obj (mug); do not add a separate kettle-clearance conjunct.",
         "Native _check_success and task object configuration were manually inspected.",
         "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
         "No native _check_success call or environment mutation is used by these probes."
@@ -1250,7 +1238,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/making_toast/bread_selection.py",
       "source_sha256": "b6fbc972d63c3329249f2806b2352813c7d0c17f578cb3235b4ac54ee674dcb5",
-      "condition_notes": "The three native conditions do not include closing the cabinet or a separate jam gripper-clearance condition.",
+      "predicate_sha256": "61f56a663d69d834a3d07e363f76dbce53c7f42efa98edc91455c800543626e1",
       "conditions": [
         {
           "id": "croissant_on_cutting_board",
@@ -1273,9 +1261,11 @@
       "guidance": [
         "Choose the croissant rather than another pastry, using the permitted camera observations.",
         "Place the croissant and jam on the same cutting board and preserve the first placement while retrieving the second.",
-        "Withdraw the gripper once the objects are correctly placed."
+        "Withdraw the gripper once the objects are correctly placed.",
+        "Closing the cabinet is not required."
       ],
       "review_notes": [
+        "The three native conditions do not include closing the cabinet or a separate jam gripper-clearance condition.",
         "Native _check_success and task object configuration were manually inspected.",
         "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
         "No native _check_success call or environment mutation is used by these probes."
@@ -1286,7 +1276,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/arranging_condiments/categorize_condiments.py",
       "source_sha256": "46029f35e42d25f7bf63623e50771a2c5b63ab3de90db38698f9960b52f1b354",
-      "condition_notes": "All five conjuncts must hold together. The proximity thresholds are public task rules; measured distances and counterpart coordinates are not returned. Cabinet closure is not a native success conjunct.",
+      "predicate_sha256": "9de8f2af5e0867eafe4f33a5809dfff7523d6bbfc4f7292d000eefb04def8e93",
       "conditions": [
         {
           "id": "condiment_bottle_in_cabinet",
@@ -1319,9 +1309,11 @@
       "guidance": [
         "Match each object with the same type already in the cabinet.",
         "Being inside the cabinet alone is insufficient: place each object near its counterpart.",
-        "Keep the bottle and shaker groups intact while releasing and withdrawing."
+        "Keep the bottle and shaker groups intact while releasing and withdrawing.",
+        "Closing the cabinet is not required."
       ],
       "review_notes": [
+        "All five conjuncts must hold together. The proximity thresholds are public task rules; measured distances and counterpart coordinates are not returned. Cabinet closure is not a native success conjunct.",
         "Native _check_success and task object configuration were manually inspected.",
         "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
         "No native _check_success call or environment mutation is used by these probes."
@@ -1332,7 +1324,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/chopping_vegetables/cutting_tool_selection.py",
       "source_sha256": "eb6ab97cb292535ae1c9ff0e0f9bd4813e9a69040bc75718459152e89eded685",
-      "condition_notes": "The exact native lookup is used internally to emit only a correct-selection boolean. Neither env.food, the hidden lookup result, nor the lookup table is emitted. This task inherits drawer behavior but its override does not require closing the drawer.",
+      "predicate_sha256": "77ccff308997140428a4ed1c47d06b6f2b15a329d6375fbf24999db3224ddf69",
       "conditions": [
         {
           "id": "correct_tool_only_on_board",
@@ -1351,9 +1343,11 @@
         "Use the food described by the task and camera observations to decide which cutting tool is appropriate.",
         "The selection condition is exclusive: putting both the knife and peeler on the board does not pass.",
         "If selection is not satisfied, inspect the tools and remove the inappropriate alternative rather than adding both.",
-        "Preserve the correct placement and withdraw from the cutting board."
+        "Preserve the correct placement and withdraw from the cutting board.",
+        "Closing the drawer is not required."
       ],
       "review_notes": [
+        "The exact native lookup is used internally to emit only a correct-selection boolean. Neither env.food, the hidden lookup result, nor the lookup table is emitted. This task inherits drawer behavior but its override does not require closing the drawer.",
         "Native _check_success and task object configuration were manually inspected.",
         "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
         "No native _check_success call or environment mutation is used by these probes."
@@ -1364,7 +1358,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/garnishing_dishes/garnish_pancake.py",
       "source_sha256": "02eabd9cff97f3c253c8f5b1c37cb5c03a5924f495190771888e0e1aa5042b3f",
-      "condition_notes": "All four conjuncts are simultaneous. Pancake-on-plate and plate-on-counter can already be true at reset; those are not newly completed work.",
+      "predicate_sha256": "0916e4305f045d72d61d9f16738489027525b76c4fe82a71b96db2eec8b33731",
       "conditions": [
         {
           "id": "strawberry_on_pancake",
@@ -1395,6 +1389,7 @@
         "Release and withdraw while preserving all three placement conditions."
       ],
       "review_notes": [
+        "All four conjuncts are simultaneous. Pancake-on-plate and plate-on-counter can already be true at reset; those are not newly completed work.",
         "Native _check_success and task object configuration were manually inspected.",
         "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
         "No native _check_success call or environment mutation is used by these probes."
@@ -1405,7 +1400,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/arranging_cabinets/gather_tableware.py",
       "source_sha256": "5935c580bb7746d0ed057d4a54ded397a253a1c65a670c6bd65e9220c6f45577",
-      "condition_notes": "The exact native conjunction contains a relative clustering inequality and three gripper checks. It does not explicitly test cabinet containment, bowl gripper clearance, or each bowl-to-glass distance separately. Native distances remain internal; only the inequality result is exposed.",
+      "predicate_sha256": "cb7cc57f2cd4390d1fd21e785062f3f8ea728de29ec42cb4bcc4ec07325e32eb",
       "conditions": [
         {
           "id": "glass_grouping_relative_to_bowl",
@@ -1436,6 +1431,7 @@
         "Withdraw from all three glasses after arranging them."
       ],
       "review_notes": [
+        "The exact native conjunction contains a relative clustering inequality and three gripper checks. It does not explicitly test cabinet containment, bowl gripper clearance, or each bowl-to-glass distance separately. Native distances remain internal; only the inequality result is exposed.",
         "Native _check_success and task object configuration were manually inspected.",
         "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
         "No native _check_success call or environment mutation is used by these probes."
@@ -1446,7 +1442,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/preparing_sandwiches/heat_kebab_sandwich.py",
       "source_sha256": "59564f9b37b6d13e2dfb5cc51089c7ba43c699881624d3cbc513a09b9383600c",
-      "condition_notes": "Manual flattening preserves the early-return logic: both rack contacts AND NOT is_open AND normalized timer >=0.1. The native code does not require is_closed; closing fully is guidance only. get_state(env) is retained exactly from native source; its first argument is treated as rack_level by this fixture implementation, which falls back to the lower rack.",
+      "predicate_sha256": "0859b2dc490458e611289decd86f68a5aebacab21faf7fd02281912f8db1373c",
       "conditions": [
         {
           "id": "baguette_on_an_oven_rack",
@@ -1485,6 +1481,7 @@
         "A rack-level alternative is an OR: each food item may be on either allowed level."
       ],
       "review_notes": [
+        "Manual flattening preserves the early-return logic: both rack contacts AND NOT is_open AND normalized timer >=0.1. The native code does not require is_closed; closing fully is guidance only. get_state(env) is retained exactly from native source; its first argument is treated as rack_level by this fixture implementation, which falls back to the lower rack.",
         "Native _check_success and task object configuration were manually inspected.",
         "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
         "No native _check_success call or environment mutation is used by these probes."
@@ -1495,7 +1492,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/adding_ice_to_beverages/make_ice_lemonade.py",
       "source_sha256": "696ccadd163e2a1751e28f5f0bb1d7a042f4adcd2a577b1f84464d89b0292395",
-      "condition_notes": "All listed official conditions must hold simultaneously. Guidance and diagnostics are not additional native success requirements.",
+      "predicate_sha256": "e79ce1e7363cd5cfe13efe6e6c5a5b2a792af31191963648c97b7adadb35d7d8",
       "conditions": [
         {
           "id": "lemon_in_cup",
@@ -1533,7 +1530,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/serving_food/pan_transfer.py",
       "source_sha256": "9891bf069abf843254b55025fc45d0d2ce5164ddaf05664a122f878e5540a625",
-      "condition_notes": "All listed official conditions must hold simultaneously. Guidance and diagnostics are not additional native success requirements.",
+      "predicate_sha256": "176b3be4d634b7fe6e5845c9cd65867415bc87f390d2199fa1f9d039a76b57f6",
       "conditions": [
         {
           "id": "vegetable_on_plate",
@@ -1573,7 +1570,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/portioning_meals/portion_hot_dogs.py",
       "source_sha256": "4394e75eba84c53c042b17d53ca6828dfab512192cff085d90de34b842b7e088",
-      "condition_notes": "All listed official conditions must hold simultaneously. Guidance and diagnostics are not additional native success requirements.",
+      "predicate_sha256": "7e6dff1bbe5956970bc45ac312eab8e24aa05f417dafc644d1868374a52be722",
       "conditions": [
         {
           "id": "plate1_one_bun",
@@ -1641,7 +1638,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/organizing_recycling/recycle_bottles_by_type.py",
       "source_sha256": "2b8f5364b72d71257581a0efa9fc2ad610816b568d821540f032729ba0a72442",
-      "condition_notes": "All listed official conditions must hold simultaneously. Guidance and diagnostics are not additional native success requirements.",
+      "predicate_sha256": "bd9e8250ccc799b980849de9b339de3557d36217a7e2ebb66c7c5bbb20a2117a",
       "conditions": [
         {
           "id": "plastic_cluster_correct",
@@ -1679,7 +1676,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/managing_freezer_space/separate_freezer_rack.py",
       "source_sha256": "7a03f4457886050dee4bb2c9d33b7002860d05ff1f65cc58e4e6ec3830514c04",
-      "condition_notes": "All listed official conditions must hold simultaneously. Guidance and diagnostics are not additional native success requirements.",
+      "predicate_sha256": "1a1c2b6ff440122b132e30c31481156b6f5d3575e3309ca6b15f11b6807ab869",
       "conditions": [
         {
           "id": "meat_in_container",
@@ -1734,7 +1731,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/reheating_food/waffle_reheat.py",
       "source_sha256": "2d3d593468b97b32133e1b0f2edc7590747d1e2aed4b98afd4c9ac82aae81bfe",
-      "condition_notes": "All listed official conditions must hold simultaneously. Guidance and diagnostics are not additional native success requirements.",
+      "predicate_sha256": "3be07bd5f3fd643226c805eb6dbb6946863221ecdd86839cad4565043936be30",
       "conditions": [
         {
           "id": "waffle_in_bowl",
@@ -1767,7 +1764,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/washing_fruits_and_vegetables/wash_fruit_colander.py",
       "source_sha256": "e4633c9122f77cdce8f5a3dae2f62ddee86cb79d9c44186c9139f439627013c9",
-      "condition_notes": "All listed official conditions must hold simultaneously. Guidance and diagnostics are not additional native success requirements.",
+      "predicate_sha256": "e08fa57931407fd950b2b853e0fc00eb7ab9e381114785ede3117eb3e75367bf",
       "conditions": [
         {
           "id": "all_fruit_in_colander",
@@ -1806,7 +1803,7 @@
       "group": "composite_unseen",
       "source_path": "robocasa/environments/kitchen/composite/measuring_ingredients/weigh_ingredients.py",
       "source_sha256": "13a79145f95cb9361ff4c721aac10f85d37ce35417d0ca1b1cae04f80ec2c13f",
-      "condition_notes": "All listed official conditions must hold simultaneously. Guidance and diagnostics are not additional native success requirements.",
+      "predicate_sha256": "0ed0b84f13224cd842f30e14c61cc000d88552f09c4dc38517ac8b6bf12fd8a0",
       "conditions": [
         {
           "id": "food_on_scale",

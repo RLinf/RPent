@@ -646,6 +646,7 @@ class LentoRoboCasaToolkit(Toolkit):
                     if not committed:
                         # Record the final outcome; the receipt keeps its key order.
                         self._capture(raw, result, {**result, **interrupted})
+                        self._refresh_task_feedback()
                         self._publish_step(self._record)
                     self._map_refresh_pending = True
                 except Exception as capture_error:

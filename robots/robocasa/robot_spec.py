@@ -319,7 +319,8 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         "--max-episode-steps",
         type=int,
         default=None,
-        help="Optional RoboCasa episode step horizon override (must be >= 1).",
+        help="Episode limit in control steps (>= 1) for --code-api lento. "
+        "Defaults to the RoboCasa horizon.",
     )
     parser.add_argument(
         "--auto-merge-memory",
@@ -404,6 +405,8 @@ def _validate_args(args: argparse.Namespace) -> None:
     if max_steps is not None and (isinstance(max_steps, bool) or max_steps < 1):
         raise ValueError(f"--max-episode-steps must be >= 1, got {max_steps!r}")
     if not _lento(args):
+        if max_steps is not None:
+            raise ValueError("--max-episode-steps requires --code-api lento")
         return
     from components.tools.lento.runtime import inference_config_from_args
 
@@ -503,6 +506,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             code_api="lento", pointing_mode="molmo", semantic_map_enabled=args.map
         )
         task_desc["code_api"] = "lento"
+        task_desc["max_episode_steps"] = getattr(args, "max_episode_steps", None)
     return RunConfig(
         use_memory=not _lento(args),
         enable_direct_action=getattr(args, "enable_direct_action", False),

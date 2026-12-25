@@ -211,6 +211,12 @@ robot state through ``data.state()`` and ``data.read(ref)``. It calls
 ``robo.finish``; ``robo.parallel`` moves two or three of the arm, base and torso
 together.
 
+On the 50 Target50 tasks, the planner also gets RoboCasa's success conditions.
+The prompt lists the conditions with short hints, and ``data.state()`` reports
+which ones hold after each action. They follow the task's ``_check_success()``
+and do not include object coordinates. Other tasks run without this feedback.
+The final verdict is still ``task_success``.
+
 The simulator runs on Python 3.10 and the stateless API planner needs Python
 3.11 or 3.12, so the run uses two terminals: the first runs the simulator and
 the second runs the planner. Install ``nono`` (:ref:`pyrua-sandbox`) and start a
@@ -229,6 +235,10 @@ environment created during installation:
      --task-name OpenDrawer --split target --seed 1 --deterministic-reset --port 8765
 
 ``--deterministic-reset`` is optional; it reapplies the seed on each reset.
+To limit the episode length, pass ``--max-episode-steps <N>``, in control steps,
+to both this command and the ``rpent`` command below; the connection fails if the
+two values differ. The flag works only with Lento, and ``result.json`` records it
+as ``runtime.max_episode_steps``.
 
 In the second terminal, install Lento in Python 3.12, check that RUAInfer
 serves the planner, grounder and segmenter, and connect to the server with

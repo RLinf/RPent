@@ -80,7 +80,6 @@ class Env(FakeEnv):
                 }
             ],
             "guidance": [],
-            "rule_notes": "",
         }
 
     def task_status(self):
@@ -163,7 +162,7 @@ def test_student_prompt(tmp_path, enabled, digest):
         assert hashlib.sha256(text.encode()).hexdigest() == digest
 
 
-def test_no_oracle_and_native_seal(tmp_path, monkeypatch):
+def test_unregistered_task_has_no_feedback_and_native_seal(tmp_path, monkeypatch):
     stale = property(lambda _: pytest.fail("capture read the client obs cache"))
     monkeypatch.setattr(Env, "current_raw_obs", stale)
     toolkit, env = build(tmp_path)
@@ -176,7 +175,8 @@ def test_no_oracle_and_native_seal(tmp_path, monkeypatch):
     assert not state["task_success"] and env.queries == 0
     assert len(state["observation_refs"]) == 12
     assert state["robot"]["base_motion_exposed"]
-    assert "task_progress" not in str(state)
+    assert "task_progress" not in state and "task_feedback" not in state
+    assert env.feedback_calls == 0
     state["robot"]["base"].clear()
     assert toolkit.execute_tool("data_state", {}).data["robot"]["base"]
     assert toolkit.solved() is True
@@ -500,6 +500,22 @@ def test_cancel_between_steps(tmp_path):
     assert refreshed == ["obs1"] and len(env.actions) == 1
 
 
+def test_cancel_after_motion_refreshes_task_feedback(tmp_path):
+    toolkit, env = build(tmp_path, task_name="ScrubCuttingBoard")
+
+    def cancel():
+        if env.control_steps:
+            raise ToolCancelled("stop")
+
+    toolkit._motion.check = cancel
+    result = toolkit.execute_tool("set_gripper", {"gripper": 1, "steps": 3})
+    assert result.data["code"] == "tool_cancelled" and env.control_steps == 1
+    state = toolkit.execute_tool("data_state", {}).data
+    assert state["observation_id"] == "obs1"
+    assert state["task_progress"]["distinct_contact_locations"] == 3
+    assert state["task_progress"]["enough_distinct_contacts"] is True
+
+
 def test_cancel_keeps_completed_part_and_rejects_replay(tmp_path):
     toolkit, env = build(tmp_path)
 
@@ -595,7 +611,7 @@ def test_lento_result_withholds_unclean_success(tmp_path, interrupted):
         **dict.fromkeys(("agent_error", "model", "finish_result", "planner_timeout_s")),
         output_dir=tmp_path,
         robot_name="robocasa",
-        task_desc={**task, "code_api": "lento"},
+        task_desc={**task, "code_api": "lento", "max_episode_steps": 300},
         environment_success=True,
         environment_metrics={"execution_interrupted": interrupted},
         elapsed_s=1.0,
@@ -610,6 +626,7 @@ def test_lento_result_withholds_unclean_success(tmp_path, interrupted):
     assert result["valid"] is not interrupted
     assert result["success"] is (None if interrupted else True)
     assert result["stop_info"]["reason"] == "finish_requested"
+    assert result["runtime"]["max_episode_steps"] == 300
 
 
 def _lento_args(tmp_path):
@@ -729,6 +746,7 @@ def test_task_feedback_and_success_criteria_prompt(tmp_path, monkeypatch):
         )
         assert "Success requirements" in raw
         assert "state.task_feedback and state.task_progress" in raw
+        assert "state.task_progress are allowed inputs" in raw
         assert "base_blocked_or_stalled" not in raw
         assert "target_dist_from_arm_mount_m" not in raw
     finally:
@@ -745,3 +763,12 @@ def test_task_feedback_and_success_criteria_prompt(tmp_path, monkeypatch):
     bad_default.max_episode_steps = -5
     with pytest.raises(ValueError, match="--max-episode-steps"):
         robot_spec._validate_args(bad_default)
+
+    # Only Lento stops at the horizon, so default mode rejects a valid limit too.
+    bad_default.max_episode_steps = 300
+    with pytest.raises(ValueError, match="requires --code-api lento"):
+        robot_spec._validate_args(bad_default)
+
+    limited = _lento_args(tmp_path / "limited")
+    limited.max_episode_steps = 300
+    assert robot_spec._parse_config(limited).task_desc["max_episode_steps"] == 300
