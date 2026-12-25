@@ -1,0 +1,1840 @@
+{
+  "schema": "rpent.robocasa.manual_registry.v1",
+  "disclosure_policy": "Native predicates, boolean results and allowlisted counters permitted. No object coordinates, target poses, raw geometric residuals, asset identities or hidden answer values in output.",
+  "tasks": {
+    "CloseBlenderLid": {
+      "task": "CloseBlenderLid",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_blender.py",
+      "source_sha256": "3499f5235b777915a1243fbaa4fb6b22494c26bef5a7dd79319da0e707e64cd3",
+      "predicate_owner": "CloseBlenderLid",
+      "predicate_sha256": "f44a576c4fe832e3e4f633afe34087c48154fc10ef8202ef8f0d2cbc442bb203",
+      "conditions": [
+        {
+          "id": "lid_seated",
+          "text": "The lid is seated on the blender according to its native lid sensor.",
+          "expr": "env.blender.get_state()['lid_on_blender']"
+        },
+        {
+          "id": "gripper_clear",
+          "text": "The gripper is clear of the blender lid (native threshold: 0.15 m).",
+          "expr": "OU.gripper_fxtr_far(env, f'{env.blender.blender_lid.name}_main', th=0.15)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "If the lid is already seated, preserve its placement and withdraw the gripper instead of manipulating the lid again.",
+        "Turning the blender on is not required."
+      ],
+      "review_notes": [
+        "Requires both lid-on-blender and gripper clearance; turning the blender on is not required.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: CloseBlenderLid"
+      ]
+    },
+    "CloseFridge": {
+      "task": "CloseFridge",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_doors.py",
+      "source_sha256": "7b19051b1276a780675868257c251cdf715cc700ffd83a7d30e27bcbda3700ec",
+      "predicate_owner": "ManipulateDoor",
+      "predicate_sha256": "5dd759780e5ced0aa8582f5921db526d9ca90349debb41327e7290f2a5682979",
+      "conditions": [
+        {
+          "id": "fridge_doors_closed",
+          "text": "The target refrigerator compartment doors satisfy the native fully-closed check.",
+          "expr": "env.fxtr.is_closed(env=env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Check every door belonging to the instructed refrigerator compartment. Do not stop merely because one visible door appears nearly closed."
+      ],
+      "review_notes": [
+        "CloseFridge fixes behavior=close; Fridge.is_closed defaults to refrigerator compartment door joints, not every freezer drawer.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: CloseFridge -> CloseDoor -> ManipulateDoor"
+      ]
+    },
+    "CloseToasterOvenDoor": {
+      "task": "CloseToasterOvenDoor",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_doors.py",
+      "source_sha256": "7b19051b1276a780675868257c251cdf715cc700ffd83a7d30e27bcbda3700ec",
+      "predicate_owner": "CloseToasterOvenDoor",
+      "predicate_sha256": "c17cc004cedab37e09cf72df93405b2afabd5f16407db17b4038703892cdfe5d",
+      "conditions": [
+        {
+          "id": "oven_door_closed",
+          "text": "The toaster-oven door satisfies its native fully-closed check.",
+          "expr": "env.toaster_oven.is_closed(env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "When the door is nearly closed but the condition is false, use a small controlled adjustment rather than restarting the task."
+      ],
+      "review_notes": [
+        "Only closed-door status is a native conjunct; do not invent an extra gripper-retreat conjunct.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: CloseToasterOvenDoor"
+      ]
+    },
+    "CoffeeSetupMug": {
+      "task": "CoffeeSetupMug",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_coffee.py",
+      "source_sha256": "f6bf57df9c9b83ec74cd7d371587298037f60e76a3fcf7495dc8c2d34797746c",
+      "predicate_owner": "PickPlaceCoffee",
+      "predicate_sha256": "b4cae7ce12336307eadcfbb61a58eb87606066dbc1ed3a5fcfda75f4b02c1e0c",
+      "conditions": [
+        {
+          "id": "mug_at_dispenser",
+          "text": "The instructed cup is correctly positioned at the coffee-machine receiving location.",
+          "expr": "env.coffee_machine.check_receptacle_placement_for_pouring(env, 'obj')"
+        },
+        {
+          "id": "gripper_clear",
+          "text": "The gripper is clear of the placed object, satisfying the native release-distance requirement.",
+          "expr": "OU.gripper_obj_far(env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Once cup placement is true, release the cup and withdraw without displacing it. Do not add an unnecessary coffee-brewing step."
+      ],
+      "review_notes": [
+        "CoffeeSetupMug fixes counter_to_machine. The machine does not need to be switched on for this task.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: CoffeeSetupMug -> PickPlaceCoffee"
+      ]
+    },
+    "NavigateKitchen": {
+      "task": "NavigateKitchen",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_navigate.py",
+      "source_sha256": "b7ed373e381f45e78a8a2ee530ea80a32537d7b9a4e77abf376cf1d55ffe1037",
+      "predicate_owner": "NavigateKitchen",
+      "predicate_sha256": "07995ebf941cd05ba12c70e0a1d7778a468ad641e9af33fafdd278c2a0cdf444",
+      "conditions": [
+        {
+          "id": "base_position_correct",
+          "text": "The mobile base is inside the native positional tolerance for the instructed destination (0.20 m).",
+          "expr": "bool(np.linalg.norm(env.target_pos[:2] - np.array(env.sim.data.body_xpos[env.sim.model.body_name2id(\"mobilebase0_base\")])[:2]) <= 0.20)"
+        },
+        {
+          "id": "base_facing_correct",
+          "text": "The mobile base faces the destination within the native heading tolerance.",
+          "expr": "bool(np.cos(env.target_ori[2] - T.mat2euler(np.array(env.sim.data.body_xmat[env.sim.model.body_name2id(\"mobilebase0_base\")]).reshape((3, 3)))[2]) >= 0.98)"
+        }
+      ],
+      "setup_source": "from robosuite.utils import transform_utils as T",
+      "counters": [],
+      "guidance": [
+        "If facing is satisfied but position is not, preserve heading while correcting translation; if position is satisfied but facing is not, correct heading without unnecessary translation."
+      ],
+      "review_notes": [
+        "Two independent conjuncts: positional placement AND orientation. Targets are used only internally to emit booleans; no target coordinate, heading or residual is disclosed.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: NavigateKitchen"
+      ]
+    },
+    "OpenCabinet": {
+      "task": "OpenCabinet",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_doors.py",
+      "source_sha256": "7b19051b1276a780675868257c251cdf715cc700ffd83a7d30e27bcbda3700ec",
+      "predicate_owner": "ManipulateDoor",
+      "predicate_sha256": "5dd759780e5ced0aa8582f5921db526d9ca90349debb41327e7290f2a5682979",
+      "conditions": [
+        {
+          "id": "cabinet_open",
+          "text": "The instructed cabinet satisfies its native open-door check.",
+          "expr": "env.fxtr.is_open(env=env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Opening only one door may be insufficient for a multi-door cabinet. Use the binary feedback to verify the actual native requirement."
+      ],
+      "review_notes": [
+        "OpenCabinet fixes behavior=open; use the actual fixture is_open implementation, including all joints it checks.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: OpenCabinet -> OpenDoor -> ManipulateDoor"
+      ]
+    },
+    "OpenDrawer": {
+      "task": "OpenDrawer",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_drawer.py",
+      "source_sha256": "7b29347c1af004d0af54c22c746e8e9c840d221ba4a55682f6df050de05fb8c3",
+      "predicate_owner": "ManipulateDrawer",
+      "predicate_sha256": "bb38450dad4ed0a79252e5baf085f365b0adc5a64385af15e2950d7864af607c",
+      "conditions": [
+        {
+          "id": "drawer_open",
+          "text": "Every drawer joint checked by the task has reached its native open threshold (normalized position >= 0.95).",
+          "expr": "all(joint_p >= 0.95 for joint_p in env.drawer.get_door_state(env=env).values())"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "A drawer that looks partly open is not yet complete. Continue opening the instructed drawer while avoiding unnecessary lateral base motion."
+      ],
+      "review_notes": [
+        "OpenDrawer fixes behavior=open; exact all-joints semantics match the native loop, including its empty-collection behavior.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: OpenDrawer -> ManipulateDrawer"
+      ]
+    },
+    "OpenStandMixerHead": {
+      "task": "OpenStandMixerHead",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_stand_mixer.py",
+      "source_sha256": "4e0e987e55903990aad9d0f83c19efa8b1c8029edf51b071602b3555c5aac714",
+      "predicate_owner": "OpenStandMixerHead",
+      "predicate_sha256": "eee21a79d4bbe38e85259259ed03e92f06d5b532be3da9ff9e43ee2c0ef5aa44",
+      "conditions": [
+        {
+          "id": "mixer_head_open",
+          "text": "The stand-mixer head is fully raised past the native head threshold (> 0.99).",
+          "expr": "env.stand_mixer.get_state(env)['head'] > 0.99"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Focus on raising the hinged mixer head. A small visible lift does not satisfy the fully-open requirement."
+      ],
+      "review_notes": [
+        "Strict > 0.99, not >=; no bowl placement or motor-state conjunct is present.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: OpenStandMixerHead"
+      ]
+    },
+    "PickPlaceCounterToCabinet": {
+      "task": "PickPlaceCounterToCabinet",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_pick_place.py",
+      "source_sha256": "f7157fb5809e73d4ee954974d8c8e199f18d9a0f48ce41f84c2b5d7b74eaf676",
+      "predicate_owner": "PickPlaceCounterToCabinet",
+      "predicate_sha256": "ccb9cea3f3cb1b6c6bb88e4758caad0818808018bc550ed00ab3d29b810b44a9",
+      "conditions": [
+        {
+          "id": "object_inside_cabinet",
+          "text": "The instructed object satisfies the native inside-cabinet containment check.",
+          "expr": "OU.obj_inside_of(env, 'obj', env.cab)"
+        },
+        {
+          "id": "gripper_clear",
+          "text": "The gripper is clear of the placed object, satisfying the native release-distance requirement.",
+          "expr": "OU.gripper_obj_far(env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "If containment is true, stop repositioning the object: release and retreat while maintaining containment."
+      ],
+      "review_notes": [
+        "Native obj_inside_of uses object bounds, not only visual center, followed by gripper clearance.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: PickPlaceCounterToCabinet"
+      ]
+    },
+    "PickPlaceCounterToStove": {
+      "task": "PickPlaceCounterToStove",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_pick_place.py",
+      "source_sha256": "f7157fb5809e73d4ee954974d8c8e199f18d9a0f48ce41f84c2b5d7b74eaf676",
+      "predicate_owner": "PickPlaceCounterToStove",
+      "predicate_sha256": "9f06a097a3e790babb6eabc06d0aa6d757a5fbad3ad2037f489f7297623f2264",
+      "conditions": [
+        {
+          "id": "object_in_cookware",
+          "text": "The instructed food object is in the task cookware, satisfying native contact and receptacle proximity.",
+          "expr": "OU.check_obj_in_receptacle(env, 'obj', 'container', th=0.07)"
+        },
+        {
+          "id": "gripper_clear",
+          "text": "The gripper is clear of the placed object, satisfying the native release-distance requirement.",
+          "expr": "OU.gripper_obj_far(env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Use the task instruction to identify the cookware. Once the object-in-cookware condition is true, release and withdraw rather than touching stove controls."
+      ],
+      "review_notes": [
+        "Destination is the cookware receptacle, not merely any stove surface. Stove power is not a success conjunct.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: PickPlaceCounterToStove"
+      ]
+    },
+    "PickPlaceDrawerToCounter": {
+      "task": "PickPlaceDrawerToCounter",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_pick_place.py",
+      "source_sha256": "f7157fb5809e73d4ee954974d8c8e199f18d9a0f48ce41f84c2b5d7b74eaf676",
+      "predicate_owner": "PickPlaceDrawerToCounter",
+      "predicate_sha256": "ba3a39e95c59f0093c78870f0eadfbf1d3684a0f8976cd488fa53af600f40ec5",
+      "conditions": [
+        {
+          "id": "object_on_counter",
+          "text": "The instructed object is in contact with a counter accepted by the native task.",
+          "expr": "OU.check_obj_any_counter_contact(env, 'obj')"
+        },
+        {
+          "id": "gripper_clear",
+          "text": "The gripper is clear of the object after placement.",
+          "expr": "OU.gripper_obj_far(env, 'obj')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Once accepted counter contact is true, release and retreat. Closing the drawer is not required by this native success predicate."
+      ],
+      "review_notes": [
+        "Native predicate accepts any counter contact; it does not require a named exact counter pose or closing the drawer.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: PickPlaceDrawerToCounter"
+      ]
+    },
+    "PickPlaceSinkToCounter": {
+      "task": "PickPlaceSinkToCounter",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_pick_place.py",
+      "source_sha256": "f7157fb5809e73d4ee954974d8c8e199f18d9a0f48ce41f84c2b5d7b74eaf676",
+      "predicate_owner": "PickPlaceSinkToCounter",
+      "predicate_sha256": "b668e74753bc5349fd8dc02ae3c40ef08bee73775ef88a76528ded32ae0992df",
+      "conditions": [
+        {
+          "id": "object_in_receptacle",
+          "text": "The instructed food object is in the designated receptacle.",
+          "expr": "OU.check_obj_in_receptacle(env, 'obj', 'container')"
+        },
+        {
+          "id": "receptacle_on_counter",
+          "text": "The receptacle is in contact with the task counter.",
+          "expr": "env.check_contact(env.objects['container'], env.counter)"
+        },
+        {
+          "id": "gripper_clear",
+          "text": "The gripper is clear of the placed object, satisfying the native release-distance requirement.",
+          "expr": "OU.gripper_obj_far(env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Preserve an already-correct receptacle-on-counter condition. Place the object into it, release, and withdraw.",
+        "Placing the food directly on the counter does not satisfy the task."
+      ],
+      "review_notes": [
+        "Three conjuncts: object in container, container touching counter, and gripper clearance. Moving food directly to bare counter is insufficient.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: PickPlaceSinkToCounter"
+      ]
+    },
+    "PickPlaceToasterToCounter": {
+      "task": "PickPlaceToasterToCounter",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_pick_place.py",
+      "source_sha256": "f7157fb5809e73d4ee954974d8c8e199f18d9a0f48ce41f84c2b5d7b74eaf676",
+      "predicate_owner": "PickPlaceToasterToCounter",
+      "predicate_sha256": "46bfaf755217171bfeaa051a19ac1679215a91ff01ee94ec58d1b700842aab54",
+      "conditions": [
+        {
+          "id": "toast_on_plate",
+          "text": "The instructed toast is on the task plate according to native receptacle contact/proximity.",
+          "expr": "OU.check_obj_in_receptacle(env, 'obj', 'plate')"
+        },
+        {
+          "id": "gripper_clear",
+          "text": "The gripper is clear of the placed object, satisfying the native release-distance requirement.",
+          "expr": "OU.gripper_obj_far(env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Move the toast to the plate, not directly onto the countertop. When plate placement is true, release and retreat."
+      ],
+      "review_notes": [
+        "Despite the class name, the native destination is a plate; no toaster power or timing conjunct is present.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: PickPlaceToasterToCounter"
+      ]
+    },
+    "SlideDishwasherRack": {
+      "task": "SlideDishwasherRack",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_drawer.py",
+      "source_sha256": "7b29347c1af004d0af54c22c746e8e9c840d221ba4a55682f6df050de05fb8c3",
+      "predicate_owner": "SlideDishwasherRack",
+      "predicate_sha256": "28642abe4c2f8953be11b829e5028a9271314a19fca0e8686cade114995354e0",
+      "conditions": [
+        {
+          "id": "rack_at_requested_endpoint",
+          "text": "The dishwasher rack has reached the endpoint requested by the task: pulled out >= 0.95 or pushed in <= 0.05.",
+          "expr": "env.dishwasher.get_state(env)['rack'] >= 0.95 if env.should_pull else env.dishwasher.get_state(env)['rack'] <= 0.05"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Follow the pull-out or push-in direction in the task instruction. A partially moved rack does not satisfy the endpoint requirement."
+      ],
+      "review_notes": [
+        "The two thresholds are alternatives selected by the task should_pull flag. Do not require both endpoints or expose rack coordinates.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: SlideDishwasherRack"
+      ]
+    },
+    "TurnOffStove": {
+      "task": "TurnOffStove",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_stove.py",
+      "source_sha256": "02351ada62c10f20d4dddbdd0ce80e3c693ec47cf9ee32897c773de3dc7f1146",
+      "predicate_owner": "ManipulateStoveKnob",
+      "predicate_sha256": "fdbd70c12c4e0512494c3c5854b75ef4fb28bcb7be11b2b9760301a9b66b1e81",
+      "conditions": [
+        {
+          "id": "instructed_burner_off",
+          "text": "The specific stove burner named by the task is off.",
+          "expr": "not env.stove.is_burner_on(env=env, burner_loc=env.knob)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Use the task instruction to select the correct knob. If the burner-off condition remains false, change the knob interaction instead of assuming visual proximity completed it."
+      ],
+      "review_notes": [
+        "TurnOffStove fixes behavior=turn_off. Only the instructed burner state is checked; do not substitute a different burner.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: TurnOffStove -> ManipulateStoveKnob"
+      ]
+    },
+    "TurnOnElectricKettle": {
+      "task": "TurnOnElectricKettle",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_electric_kettle.py",
+      "source_sha256": "47460c10f28cdbe494bf0c87e3b02cf8f0c77e914ed9d38f519d97f011d981d2",
+      "predicate_owner": "TurnOnElectricKettle",
+      "predicate_sha256": "25fa85d55d617b134460bad3c18eed6c3570af1f4c092d6143a267417668c6e2",
+      "conditions": [
+        {
+          "id": "electric_kettle_on",
+          "text": "The electric kettle native power state is on.",
+          "expr": "env.electric_kettle.get_state(env)['turned_on']"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Focus on the kettle switch. Once the power-on condition is true, no extra kettle relocation or boiling wait is required."
+      ],
+      "review_notes": [
+        "Only native power-on state is required; neither waiting for boiling nor grasping/repositioning the kettle is a native conjunct.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: TurnOnElectricKettle"
+      ]
+    },
+    "TurnOnMicrowave": {
+      "task": "TurnOnMicrowave",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_microwave.py",
+      "source_sha256": "acd9aa8ab1b55118923d3835388defaf21b28059919a5f7806e43866db868add",
+      "predicate_owner": "MicrowavePressButton",
+      "predicate_sha256": "42e629486fc33c6497a98decefa08dbaacac983999749abfb35e39374f4a3a64",
+      "conditions": [
+        {
+          "id": "microwave_on",
+          "text": "The microwave native power state is on.",
+          "expr": "env.microwave.get_state()['turned_on']"
+        },
+        {
+          "id": "gripper_clear_of_start_button",
+          "text": "The gripper is clear of the microwave start button.",
+          "expr": "env.microwave.gripper_button_far(env, button='start_button')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "After pressing the start button, withdraw the gripper while preserving power-on state. If power is true but clearance is false, do not press again."
+      ],
+      "review_notes": [
+        "TurnOnMicrowave fixes behavior=turn_on. Both power state and gripper-button clearance are required, not just button contact.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: TurnOnMicrowave -> MicrowavePressButton"
+      ]
+    },
+    "TurnOnSinkFaucet": {
+      "task": "TurnOnSinkFaucet",
+      "group": "atomic",
+      "source_path": "robocasa/environments/kitchen/atomic/kitchen_sink.py",
+      "source_sha256": "dcf8748a2d395139a4dcc16b2ae142dd181a7c587dc3a4c9ebc5875f3e6ca51a",
+      "predicate_owner": "ManipulateSinkFaucet",
+      "predicate_sha256": "879deb055c396ab1e0aa9f86ae7f6530f07c1f3411067a4b5d6d6ee78e212090",
+      "conditions": [
+        {
+          "id": "water_running",
+          "text": "The sink faucet satisfies the native water-on state.",
+          "expr": "env.sink.get_handle_state(env=env)['water_on']"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Focus on the faucet on/off handle. Do not add a washing or temperature-setting subtask when the instruction only asks to turn water on."
+      ],
+      "review_notes": [
+        "TurnOnSinkFaucet fixes behavior=turn_on. Spout direction, water temperature, and washing are not native success conjuncts.",
+        "Native success equivalence is the conjunction of the listed conditions for this task.",
+        "Probes only read native state and call read-only fixture/object checks; they never call _check_success, advance physics, or update task counters.",
+        "Only condition booleans are exposed. Native coordinates, target poses, raw geometric distances and hidden asset identifiers remain internal.",
+        "Inheritance: TurnOnSinkFaucet -> ManipulateSinkFaucet"
+      ]
+    },
+    "ScrubCuttingBoard": {
+      "task": "ScrubCuttingBoard",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/sanitizing_cutting_board/scrub_cutting_board.py",
+      "source_sha256": "3a4082816ead472ea533bad42fe11a198c8baf10ded05abeef0fbb58e1b1e3e0",
+      "predicate_sha256": "90bf23739c0180249e1339de197b6337c6a0822995e23586895f1a19351886ab",
+      "conditions": [
+        {
+          "id": "enough_distinct_contacts",
+          "text": "At least five distinct qualifying sponge-contact locations have been recorded.",
+          "expr": "env.board_contact_timer >= 5"
+        },
+        {
+          "id": "enough_scrubbing_coverage",
+          "text": "Recorded sponge-contact positions span at least the native 0.1 m coverage threshold.",
+          "expr": "scrub_span >= 0.1"
+        },
+        {
+          "id": "gripper_clear_of_sponge",
+          "text": "The gripper has withdrawn sufficiently from the sponge.",
+          "expr": "OU.gripper_obj_far(env, 'sponge', th=0.15)"
+        }
+      ],
+      "setup_source": "scrub_span = 0.0\nif env.board_contact_positions:\n    positions = np.array(env.board_contact_positions)\n    scrub_span = np.linalg.norm(positions.max(axis=0) - positions.min(axis=0))\n",
+      "counters": [
+        {
+          "id": "distinct_contact_locations",
+          "text": "Recorded qualifying sponge-contact locations; this is a count, not seconds.",
+          "expr": "int(env.board_contact_timer)",
+          "threshold": 5
+        }
+      ],
+      "guidance": [
+        "Hold the sponge against the cutting board and sweep across it; repeatedly pressing one position does not increase distinct-contact count.",
+        "Once both contact coverage requirements are satisfied, release the sponge and withdraw without disturbing the board."
+      ],
+      "review_notes": [
+        "update_state records a new contact only while sponge is grasped and contacting board, and only if at least 0.02 m from every previous recorded XY position.",
+        "Coverage span is calculated internally for exact predicate comparison; its raw value and contact positions are not exposed."
+      ]
+    },
+    "StackBowlsCabinet": {
+      "task": "StackBowlsCabinet",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/organizing_dishes_and_containers/stack_bowls_cabinet.py",
+      "source_sha256": "a4ed5e55969e6028166ae18cb7dd7ecc8101a02448fdd2a1a55c22e331d53e26",
+      "predicate_sha256": "eb8c9c20532538c7dde77146fbfbef58755e519ce96f57a2c67404fe43c28709",
+      "conditions": [
+        {
+          "id": "first_bowl_inside_cabinet",
+          "text": "The first bowl is inside the instructed cabinet.",
+          "expr": "OU.obj_inside_of(env, 'bowl1', env.cabinet)"
+        },
+        {
+          "id": "second_bowl_inside_cabinet",
+          "text": "The second bowl is inside the instructed cabinet.",
+          "expr": "OU.obj_inside_of(env, 'bowl2', env.cabinet)"
+        },
+        {
+          "id": "bowls_stacked",
+          "text": "One bowl is nested in the other; either nesting direction is accepted.",
+          "expr": "(OU.check_obj_in_receptacle(env, 'bowl2', 'bowl1')) or (OU.check_obj_in_receptacle(env, 'bowl1', 'bowl2'))"
+        },
+        {
+          "id": "gripper_clear_of_first_bowl",
+          "text": "The gripper is sufficiently far from the first bowl.",
+          "expr": "OU.gripper_obj_far(env, 'bowl1')"
+        },
+        {
+          "id": "gripper_clear_of_second_bowl",
+          "text": "The gripper is sufficiently far from the second bowl.",
+          "expr": "OU.gripper_obj_far(env, 'bowl2')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Keep both bowls inside the cabinet while establishing the stack; earlier placement of one bowl does not remain credited if it is later moved out.",
+        "Release and withdraw after stacking."
+      ],
+      "review_notes": [
+        "The two alternative nesting directions form one OR condition, not two required conditions."
+      ]
+    },
+    "WashLettuce": {
+      "task": "WashLettuce",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/making_salads/wash_lettuce.py",
+      "source_sha256": "52a7d871e8db62f961974c5c260ca5ba06adcefb30e65024fd807640e2899cf1",
+      "predicate_sha256": "06bce2e3426588a6f4314d0ef66b7aff0eb3936096d59e2cff8aa6a61ad466b6",
+      "conditions": [
+        {
+          "id": "enough_qualifying_washing_updates",
+          "text": "Lettuce has accumulated at least 25 qualifying underwater state updates.",
+          "expr": "env.washed_time >= 25"
+        }
+      ],
+      "setup_source": "",
+      "counters": [
+        {
+          "id": "qualifying_washing_updates",
+          "text": "Accumulated lettuce-underwater state-update count, not seconds.",
+          "expr": "int(env.washed_time)",
+          "threshold": 25
+        }
+      ],
+      "guidance": [
+        "Run the faucet and keep the lettuce under its water stream; moving the gripper or a different container alone does not count.",
+        "If the washing counter is unchanged, adjust the water flow or lettuce placement rather than simply waiting."
+      ],
+      "review_notes": [
+        "The native success predicate is only the historical accumulated counter; current water state is diagnostic and is not an extra final conjunct."
+      ],
+      "diagnostic_conditions": [
+        {
+          "id": "water_flowing",
+          "text": "Water is currently flowing from the sink faucet.",
+          "expr": "bool(env.sink.get_handle_state(env=env)['water_on'])"
+        },
+        {
+          "id": "lettuce_under_water",
+          "text": "The lettuce currently satisfies the native under-running-water check.",
+          "expr": "env.sink.check_obj_under_water(env, 'lettuce')"
+        }
+      ]
+    },
+    "RinseSinkBasin": {
+      "task": "RinseSinkBasin",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/cleaning_sink/rinse_sink_basin.py",
+      "source_sha256": "20fd4b1b7170854521625c35ec74f2a4f50577612b6f1aa4a1bfd424a8b1c209",
+      "predicate_sha256": "dc99b9733203953fd5b2f3bcf0b1c62b660db1032552f263bbc07a0006c6293f",
+      "conditions": [
+        {
+          "id": "left_basin_rinsed",
+          "text": "The native history records running water with the spout oriented left.",
+          "expr": "bool(env.washed_loc[0])"
+        },
+        {
+          "id": "center_basin_rinsed",
+          "text": "The native history records running water with the spout oriented center.",
+          "expr": "bool(env.washed_loc[1])"
+        },
+        {
+          "id": "right_basin_rinsed",
+          "text": "The native history records running water with the spout oriented right.",
+          "expr": "bool(env.washed_loc[2])"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Turn the faucet on, then move the spout through left, center, and right orientations.",
+        "These are historical rinse flags; preserve progress and focus on the remaining unrecorded orientations."
+      ],
+      "review_notes": [
+        "Native _check_success updates washed_loc; feedback only reads these flags after the ordinary native success check and must never call _check_success itself."
+      ],
+      "diagnostic_conditions": [
+        {
+          "id": "water_flowing",
+          "text": "Water is currently flowing.",
+          "expr": "bool(env.sink.get_handle_state(env=env)['water_on'])"
+        }
+      ]
+    },
+    "PreSoakPan": {
+      "task": "PreSoakPan",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/washing_dishes/pre_soak_pan.py",
+      "source_sha256": "897edf9b4cd02b8c3898df660114850307a280943829206e1c5f226c9d3bbe70",
+      "predicate_sha256": "8ccd19193c1967c09d0b60d014d87b5e161e5dec39d81554b334b3bd12dd4170",
+      "conditions": [
+        {
+          "id": "water_flowing",
+          "text": "The sink faucet is currently running.",
+          "expr": "bool(env.sink.get_handle_state(env=env)['water_on'])"
+        },
+        {
+          "id": "pan_inside_sink",
+          "text": "The entire pan passes the native sink-containment check.",
+          "expr": "OU.obj_inside_of(env, 'obj1', env.sink, partial_check=False)"
+        },
+        {
+          "id": "sponge_inside_sink",
+          "text": "The entire sponge passes the native sink-containment check.",
+          "expr": "OU.obj_inside_of(env, 'obj2', env.sink, partial_check=False)"
+        },
+        {
+          "id": "gripper_clear_of_pan",
+          "text": "The gripper is sufficiently far from the pan.",
+          "expr": "OU.gripper_obj_far(env, 'obj1')"
+        },
+        {
+          "id": "gripper_clear_of_sponge",
+          "text": "The gripper is sufficiently far from the sponge.",
+          "expr": "OU.gripper_obj_far(env, 'obj2')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "When the pan and sponge are already in the sink, keep them there and focus on turning on the faucet.",
+        "Release and withdraw after positioning both objects; all required conditions must hold together."
+      ],
+      "review_notes": []
+    },
+    "StirVegetables": {
+      "task": "StirVegetables",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/sauteing_vegetables/stir_vegetables.py",
+      "source_sha256": "f0c0bd9699e2de6bc183c69491ea5d519862c6ad43fab8a6c50faddd02cd4e1b",
+      "predicate_sha256": "26982419688fd0764b07270c74bcc75af75a315fecc6b7eef22fb882b57e1583",
+      "conditions": [
+        {
+          "id": "enough_qualifying_stirring_updates",
+          "text": "At least five qualifying vegetable-stirring state updates have accumulated.",
+          "expr": "env.success_time >= 5"
+        }
+      ],
+      "setup_source": "",
+      "counters": [
+        {
+          "id": "qualifying_stirring_updates",
+          "text": "Accumulated qualifying stirring state-update count, not seconds.",
+          "expr": "int(env.success_time)",
+          "threshold": 5
+        }
+      ],
+      "guidance": [
+        "Put both instructed vegetables into the pot and keep the pot on the instructed burner.",
+        "Grasp the spatula and stir so that the native checker detects vegetable movement and contact, rather than moving only the robot.",
+        "The counter is a qualifying update count, not elapsed seconds. If it does not increase, inspect pot placement, both vegetables, the grasp, and actual stirring contact."
+      ],
+      "review_notes": [
+        "The native _detect_stirring helper writes previous object positions. Feedback must not call it or update success_time.",
+        "The official final success is historical success_time>=5; current prerequisites are diagnostics only.",
+        "Stove.check_obj_location_on_stove includes burner power as well as stove contact and burner alignment."
+      ],
+      "diagnostic_conditions": [
+        {
+          "id": "first_vegetable_in_pot",
+          "text": "The first instructed vegetable is currently in the pot.",
+          "expr": "OU.check_obj_in_receptacle(env, 'veg1', 'pot')"
+        },
+        {
+          "id": "second_vegetable_in_pot",
+          "text": "The second instructed vegetable is currently in the pot.",
+          "expr": "OU.check_obj_in_receptacle(env, 'veg2', 'pot')"
+        },
+        {
+          "id": "pot_at_instructed_burner",
+          "text": "The pot is at the instructed burner and that same burner is on, according to the native stove-location helper.",
+          "expr": "env.stove.check_obj_location_on_stove(env=env, obj_name='pot', threshold=0.15) == env.knob"
+        },
+        {
+          "id": "spatula_grasped",
+          "text": "The native checker currently detects that the spatula is grasped.",
+          "expr": "OU.check_obj_grasped(env, 'spatula')"
+        }
+      ]
+    },
+    "LoadDishwasher": {
+      "task": "LoadDishwasher",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/loading_dishwasher/load_dishwasher.py",
+      "source_sha256": "d510469eea6a067236087ab774dcf38336af8c6918db8a068358b377734a575f",
+      "predicate_sha256": "349f99bb2c1e384afb0679020be4d52c90566bbf72a94729740547afbe7dd637",
+      "conditions": [
+        {
+          "id": "first_dish_on_upper_rack",
+          "text": "The first dish is contacting the dishwasher upper rack.",
+          "expr": "env.dishwasher.check_rack_contact(env, 'dish0')"
+        },
+        {
+          "id": "second_dish_on_upper_rack",
+          "text": "The second dish is contacting the dishwasher upper rack.",
+          "expr": "env.dishwasher.check_rack_contact(env, 'dish1')"
+        },
+        {
+          "id": "dishwasher_closed",
+          "text": "The dishwasher door passes the native fully-closed check.",
+          "expr": "env.dishwasher.is_closed(env, th=0.05)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Once both dishes satisfy rack contact, leave them in place and close the dishwasher door.",
+        "A visually plausible placement is insufficient if either rack-contact condition remains false."
+      ],
+      "review_notes": [
+        "Native code calls the same rack-contact helper twice per dish. The duplicate pure Boolean check is collapsed without changing its logic; both dishes and door closure remain required."
+      ]
+    },
+    "SteamInMicrowave": {
+      "task": "SteamInMicrowave",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/steaming_food/steam_in_microwave.py",
+      "source_sha256": "6809b6017d0d34b55668a4344c68a19a8b9b09712210ca239503621572a64c31",
+      "predicate_sha256": "45cf944a4661db1f3aa1213d0858e271e9bdff2663280b9869f1294967842f18",
+      "conditions": [
+        {
+          "id": "vegetable_in_bowl",
+          "text": "The instructed vegetable is in the bowl.",
+          "expr": "OU.check_obj_in_receptacle(env, 'vegetable', 'bowl')"
+        },
+        {
+          "id": "bowl_in_microwave",
+          "text": "The bowl is inside the microwave.",
+          "expr": "OU.obj_inside_of(env, 'bowl', env.microwave)"
+        },
+        {
+          "id": "microwave_door_closed",
+          "text": "The microwave door passes its native closed check.",
+          "expr": "env.microwave.is_closed(env=env)"
+        },
+        {
+          "id": "microwave_started",
+          "text": "The microwave is currently turned on.",
+          "expr": "bool(env.microwave.get_state()['turned_on'])"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Once the vegetable and bowl are correctly positioned, stop relocating them: close the door, then operate the start control.",
+        "All four conditions must hold together; opening the door again can undo completion readiness."
+      ],
+      "review_notes": []
+    },
+    "SetUpCuttingStation": {
+      "task": "SetUpCuttingStation",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/slicing_meat/set_up_cutting_station.py",
+      "source_sha256": "da2a6dae587c5d72fd87540c373d9dfaabf32cdad4cfb5a8e6f8cdc5ad6726e5",
+      "predicate_sha256": "cdb8731711e4164869de77c8b8a219e9fa8bf6b8b5736781326bb6266bfcebd2",
+      "conditions": [
+        {
+          "id": "meat_on_cutting_board",
+          "text": "The meat is on the instructed cutting board.",
+          "expr": "OU.check_obj_in_receptacle(env, 'meat', 'receptacle')"
+        },
+        {
+          "id": "knife_on_cutting_board",
+          "text": "The knife is on the instructed cutting board.",
+          "expr": "OU.check_obj_in_receptacle(env, 'knife', 'receptacle')"
+        },
+        {
+          "id": "gripper_clear_of_knife",
+          "text": "The gripper is sufficiently far from the knife.",
+          "expr": "OU.gripper_obj_far(env, 'knife')"
+        },
+        {
+          "id": "gripper_clear_of_cutting_board",
+          "text": "The gripper is sufficiently far from the cutting board.",
+          "expr": "OU.gripper_obj_far(env, 'receptacle')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Place both meat and knife on the board, then release and withdraw.",
+        "Keep the board and already-placed item stable while positioning the other item."
+      ],
+      "review_notes": []
+    },
+    "GetToastedBread": {
+      "task": "GetToastedBread",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/toasting_bread/get_toasted_bread.py",
+      "source_sha256": "d3e6bcfe43a11e77f301057b15f32b9baf3271ff51e9278b0a6560a178360533",
+      "predicate_sha256": "af7f385a1d4593a6b6773b921b02bc02113a015b7f173e6b694ac9ffcfe75542",
+      "conditions": [
+        {
+          "id": "toaster_was_started_with_bread",
+          "text": "The native history records the toaster switched on while the bread contacted an accepted slot.",
+          "expr": "bool(env.toaster_on)"
+        },
+        {
+          "id": "toast_on_plate",
+          "text": "The toast is on the instructed plate.",
+          "expr": "OU.check_obj_in_receptacle(env, 'obj', 'plate')"
+        },
+        {
+          "id": "gripper_clear_of_toast",
+          "text": "The gripper is sufficiently far from the toast.",
+          "expr": "OU.gripper_obj_far(env, 'obj')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Ensure the toaster-start history condition is recorded, then transfer the toast to the instructed plate.",
+        "After placing the toast, release and withdraw; do not put it back in the toaster."
+      ],
+      "review_notes": [
+        "Reading env.toaster_on does not update the native latch. Feedback must not call _check_success to set it.",
+        "The native predicate does not directly test elapsed toasting time or a lever-pop event; those remain task-language instructions, not invented Boolean conjuncts."
+      ]
+    },
+    "DeliverStraw": {
+      "task": "DeliverStraw",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/serving_beverages/deliver_straw.py",
+      "source_sha256": "6b29e4a6a91426605856d5f64adf37be7af8aa5c63d529921fd811c85cbb55e5",
+      "predicate_sha256": "5dc0918ef94f74ea908b0e4dd40253dc88c9891ad83150d59ac01fbbf5f63562",
+      "conditions": [
+        {
+          "id": "straw_in_glass",
+          "text": "The straw passes the native glass-cup placement/contact check.",
+          "expr": "OU.check_obj_in_receptacle(env, 'straw', 'glass_cup', th=0.5)"
+        },
+        {
+          "id": "gripper_clear_of_straw",
+          "text": "The gripper is sufficiently far from the straw.",
+          "expr": "OU.gripper_obj_far(env, 'straw')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Place the straw into the instructed glass cup, then release and withdraw.",
+        "Being far from the straw alone is not progress if the straw-in-glass condition is still false."
+      ],
+      "review_notes": []
+    },
+    "KettleBoiling": {
+      "task": "KettleBoiling",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/brewing/kettle_boiling.py",
+      "source_sha256": "6228990988af0f8266a9a6fd4e39a23606c2d49bc38f511a7f745dbc9b2cc09e",
+      "predicate_sha256": "d5ba95a2c62d8c8d1631ec72ce2ffd55d14e2721a09d9653c1aea068407daf53",
+      "conditions": [
+        {
+          "id": "kettle_on_stove",
+          "text": "The kettle is contacting the stove.",
+          "expr": "bool(obj_on_stove)"
+        },
+        {
+          "id": "kettle_on_lit_same_burner",
+          "text": "The kettle is positioned at a burner and that same burner is on.",
+          "expr": "bool(kettle_on_lit_same_burner)"
+        },
+        {
+          "id": "gripper_clear_of_kettle",
+          "text": "The gripper is sufficiently far from the kettle.",
+          "expr": "OU.gripper_obj_far(env, 'obj')"
+        }
+      ],
+      "setup_source": "kettle_on_lit_same_burner = False\nkettle_on_any_burner = False\nobj_on_stove = OU.check_obj_fixture_contact(env, 'obj', env.stove)\nif obj_on_stove:\n    knobs_state = env.stove.get_knobs_state(env=env)\n    kettle = env.objects['obj']\n    kettle_xy = np.array(env.sim.data.body_xpos[env.obj_body_id[kettle.name]])[:2]\n    for location, site in env.stove.burner_sites.items():\n        if site is not None:\n            burner_xy = np.array(env.sim.data.get_site_xpos(site.get('name')))[:2]\n            at_this_burner = np.linalg.norm(burner_xy - kettle_xy) < 0.15\n            this_burner_on = env.stove.is_burner_on(env=env, burner_loc=location) if location in knobs_state else False\n            if at_this_burner:\n                kettle_on_any_burner = True\n            if at_this_burner and this_burner_on:\n                kettle_on_lit_same_burner = True\n",
+      "counters": [],
+      "guidance": [
+        "Put the kettle on a burner and turn on the burner underneath that kettle, not a different burner.",
+        "If kettle placement is already valid, preserve it while manipulating the matching control; release and withdraw after placement."
+      ],
+      "review_notes": [
+        "Native early-return exists over burner sites. The probe preserves the same-burner binding using an internal existential check and does not expose burner coordinates, distances, or selected hidden site names.",
+        "The stove-contact conjunct is logically redundant with the same-burner probe but explicitly reports the native prerequisite."
+      ],
+      "diagnostic_conditions": [
+        {
+          "id": "kettle_at_any_burner",
+          "text": "The kettle is currently close enough to at least one burner while contacting the stove.",
+          "expr": "bool(kettle_on_any_burner)"
+        }
+      ]
+    },
+    "PrepareCoffee": {
+      "task": "PrepareCoffee",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/brewing/prepare_coffee.py",
+      "source_sha256": "2185183f0d46bc7d98d66978cc74901c19ed18872c8e94eaccfe8b913dd55ac3",
+      "predicate_sha256": "c6fca87508cc8e9c77191e8f58651ea278696768a3c0e44fe081d542db93aca2",
+      "conditions": [
+        {
+          "id": "cup_at_dispenser",
+          "text": "The cup passes the native receiving-position check under the coffee dispenser.",
+          "expr": "env.coffee_machine.check_receptacle_placement_for_pouring(env, 'obj')"
+        },
+        {
+          "id": "gripper_clear_of_cup",
+          "text": "The gripper is sufficiently far from the cup.",
+          "expr": "OU.gripper_obj_far(env, 'obj')"
+        },
+        {
+          "id": "coffee_machine_started",
+          "text": "The coffee machine is currently turned on.",
+          "expr": "bool(env.coffee_machine._turned_on)"
+        },
+        {
+          "id": "gripper_clear_of_button",
+          "text": "The gripper is sufficiently far from the coffee-machine start button.",
+          "expr": "env.coffee_machine.gripper_button_far(env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Position the cup beneath the dispenser before pressing the start control.",
+        "After starting the machine, withdraw from both the cup and button while keeping the cup correctly placed."
+      ],
+      "review_notes": []
+    },
+    "StoreLeftoversInBowl": {
+      "task": "StoreLeftoversInBowl",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/storing_leftovers/store_leftovers_in_bowl.py",
+      "source_sha256": "c85cb4e01e40a630740c751f90c5a65dd0bbb152888a2680683dd51431b71078",
+      "predicate_sha256": "9bfe78f2b0a60c0b3bdbcdf79f8246a795984dcf2b789f3cf025891c289855b7",
+      "conditions": [
+        {
+          "id": "chicken_in_bowl",
+          "text": "The chicken drumstick is currently in the bowl.",
+          "expr": "OU.check_obj_in_receptacle(env, 'chicken_drumstick', 'bowl')"
+        },
+        {
+          "id": "vegetable_in_bowl",
+          "text": "The vegetable is currently in the bowl.",
+          "expr": "OU.check_obj_in_receptacle(env, 'vegetable', 'bowl')"
+        },
+        {
+          "id": "bowl_on_fridge_rack",
+          "text": "The bowl is contacting the refrigerator rack.",
+          "expr": "env.fridge.check_rack_contact(env, 'bowl')"
+        },
+        {
+          "id": "gripper_clear_of_bowl",
+          "text": "The gripper is sufficiently far from the bowl.",
+          "expr": "OU.gripper_obj_far(env, 'bowl')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Put both food items in the bowl and keep them there while transferring the bowl onto the refrigerator rack.",
+        "Recheck food containment after moving the bowl; a previously true placement can be lost.",
+        "Closing the fridge is not an extra conjunct in this native success predicate."
+      ],
+      "review_notes": []
+    },
+    "SearingMeat": {
+      "task": "SearingMeat",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/frying/searing_meat.py",
+      "source_sha256": "912bd98af8f75e1c4e3f40915d543f92acc1ef343e2fa3005065ae0ac8fa1369",
+      "predicate_sha256": "34022aea221625f36023ea7d2574a9479c6e98e79a7ba4c24b4e144fd015f32e",
+      "conditions": [
+        {
+          "id": "pan_at_instructed_burner",
+          "text": "The pan is at the burner named by the task and that same burner is on, according to the native stove-location helper.",
+          "expr": "env.stove.check_obj_location_on_stove(env, 'pan', threshold=0.15) == env.knob"
+        },
+        {
+          "id": "meat_in_pan",
+          "text": "The meat passes the native pan-placement/contact check.",
+          "expr": "OU.check_obj_in_receptacle(env, 'meat', 'pan', th=0.07)"
+        },
+        {
+          "id": "gripper_clear_of_meat",
+          "text": "The gripper is sufficiently far from the meat.",
+          "expr": "OU.gripper_obj_far(env, 'meat')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Position the pan at the instructed burner, turn that same burner on, place the meat in that pan, then release and withdraw.",
+        "Keep the pan correctly positioned while adding the meat."
+      ],
+      "review_notes": [
+        "Although _check_success has no separate burner_on variable, Stove.check_obj_location_on_stove internally requires stove contact, closeness to a burner, and that same burner switched on. Therefore pan_at_instructed_burner includes burner power; do not describe it as placement-only.",
+        "The internal env.knob identifies the task-instructed burner; only the Boolean match is returned, not the hidden identifier or target location."
+      ]
+    },
+    "PackIdenticalLunches": {
+      "task": "PackIdenticalLunches",
+      "group": "composite_seen",
+      "source_path": "robocasa/environments/kitchen/composite/packing_lunches/pack_identical_lunches.py",
+      "source_sha256": "22f96ad3195e29107814ad678600827bd5e95c4cce1fe61fb50058a404948e92",
+      "predicate_sha256": "7a9c926776db99fa3474beea8fe2c8636bee09b51399d64ffb8f938ea92a63f1",
+      "conditions": [
+        {
+          "id": "first_box_contents_correct",
+          "text": "The first lunch container contains exactly one vegetable and one meat item.",
+          "expr": "len(veg_in_0) == 1 and len(meat_in_0) == 1"
+        },
+        {
+          "id": "second_box_contents_correct",
+          "text": "The second lunch container contains exactly one vegetable and one meat item.",
+          "expr": "len(veg_in_1) == 1 and len(meat_in_1) == 1"
+        },
+        {
+          "id": "no_item_counted_twice",
+          "text": "No food item is counted as placed in both containers.",
+          "expr": "len(placed_items) == len(set(placed_items))"
+        },
+        {
+          "id": "gripper_clear_of_placed_food",
+          "text": "The gripper is sufficiently far from every currently placed food item.",
+          "expr": "all(OU.gripper_obj_far(env, name) for name in placed_items)"
+        }
+      ],
+      "setup_source": "veg_in_0 = [name for name in ['vegetable0', 'vegetable1'] if OU.check_obj_in_receptacle(env, name, 'tupperware0')]\nveg_in_1 = [name for name in ['vegetable0', 'vegetable1'] if OU.check_obj_in_receptacle(env, name, 'tupperware1')]\nmeat_in_0 = [name for name in ['meat0', 'meat1'] if OU.check_obj_in_receptacle(env, name, 'tupperware0')]\nmeat_in_1 = [name for name in ['meat0', 'meat1'] if OU.check_obj_in_receptacle(env, name, 'tupperware1')]\nplaced_items = veg_in_0 + veg_in_1 + meat_in_0 + meat_in_1\n",
+      "counters": [],
+      "guidance": [
+        "Put one vegetable and one meat item in each container; verify both containers separately.",
+        "The no-duplicate and gripper-clear conditions can be true before any food is placed; they do not by themselves imply task progress."
+      ],
+      "review_notes": [
+        "The native gripper-clear check quantifies only over objects detected in the containers; an empty placed_items list makes it vacuously true.",
+        "Internal object lists are not emitted; only aggregate Boolean contents checks are exposed."
+      ]
+    },
+    "ArrangeBreadBasket": {
+      "task": "ArrangeBreadBasket",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/setting_the_table/arrange_bread_basket.py",
+      "source_sha256": "9f747813efa2518b575f0989dfd33143e16b7ec79ff06d9cc2f81c47a95b7dc3",
+      "predicate_sha256": "0cf381916a5735ae6fff4b480785245c2205ca74f7ea5b3d4598d3e7fe979d62",
+      "conditions": [
+        {
+          "id": "bread_in_basket",
+          "text": "The instructed bread is in the basket.",
+          "expr": "OU.check_obj_in_receptacle(env, 'bread', 'basket')"
+        },
+        {
+          "id": "basket_on_dining_counter",
+          "text": "The basket touches the instructed dining counter.",
+          "expr": "OU.check_obj_fixture_contact(env, 'basket', env.dining_table)"
+        },
+        {
+          "id": "gripper_far_from_basket",
+          "text": "The gripper is sufficiently far from the basket.",
+          "expr": "OU.gripper_obj_far(env, obj_name='basket')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Place the bread in the basket before transporting the basket.",
+        "Move the basket without spilling the bread; recheck both placement conditions after transport.",
+        "Release the basket and withdraw the gripper after the basket is on the dining counter."
+      ],
+      "review_notes": [
+        "All three conjuncts must hold simultaneously. Initial cabinet opening is an access step, not a separate native success conjunct.",
+        "Native _check_success and task object configuration were manually inspected.",
+        "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
+        "No native _check_success call or environment mutation is used by these probes."
+      ]
+    },
+    "ArrangeTea": {
+      "task": "ArrangeTea",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/brewing/arrange_tea.py",
+      "source_sha256": "5b862d73dadc0381566fd9cb7237b1cf6e97b56f9136ef1dfe6b31a02ca31b0d",
+      "predicate_sha256": "ad2be63069cd7707d8e4b75762b764486005919753d9174347616847713256cd",
+      "conditions": [
+        {
+          "id": "mug_on_tray",
+          "text": "The mug is on the tray.",
+          "expr": "OU.check_obj_in_receptacle(env, 'obj', 'container')"
+        },
+        {
+          "id": "kettle_on_tray",
+          "text": "The kettle is on the tray.",
+          "expr": "OU.check_obj_in_receptacle(env, 'obj2', 'container')"
+        },
+        {
+          "id": "cabinet_closed",
+          "text": "The cabinet doors satisfy the native closed-state test.",
+          "expr": "env.cab.is_closed(env=env)"
+        },
+        {
+          "id": "gripper_far_from_mug",
+          "text": "The gripper is sufficiently far from the mug.",
+          "expr": "OU.gripper_obj_far(env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Put both the kettle and mug on the tray.",
+        "Once both placement checks pass, preserve them and close the cabinet doors.",
+        "Release the object and withdraw after placement; do not move completed placements unnecessarily."
+      ],
+      "review_notes": [
+        "obj is the mug, obj2 is the kettle, container is the tray. The native gripper check defaults to obj (mug); do not add a separate kettle-clearance conjunct.",
+        "Native _check_success and task object configuration were manually inspected.",
+        "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
+        "No native _check_success call or environment mutation is used by these probes."
+      ]
+    },
+    "BreadSelection": {
+      "task": "BreadSelection",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/making_toast/bread_selection.py",
+      "source_sha256": "b6fbc972d63c3329249f2806b2352813c7d0c17f578cb3235b4ac54ee674dcb5",
+      "predicate_sha256": "61f56a663d69d834a3d07e363f76dbce53c7f42efa98edc91455c800543626e1",
+      "conditions": [
+        {
+          "id": "croissant_on_cutting_board",
+          "text": "The croissant is on the cutting board.",
+          "expr": "OU.check_obj_in_receptacle(env, 'croissant', 'cutting_board')"
+        },
+        {
+          "id": "jam_on_cutting_board",
+          "text": "The jam jar is on the cutting board.",
+          "expr": "OU.check_obj_in_receptacle(env, 'jam', 'cutting_board')"
+        },
+        {
+          "id": "gripper_far_from_croissant",
+          "text": "The gripper is sufficiently far from the croissant.",
+          "expr": "OU.gripper_obj_far(env, obj_name='croissant')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Choose the croissant rather than another pastry, using the permitted camera observations.",
+        "Place the croissant and jam on the same cutting board and preserve the first placement while retrieving the second.",
+        "Withdraw the gripper once the objects are correctly placed.",
+        "Closing the cabinet is not required."
+      ],
+      "review_notes": [
+        "The three native conditions do not include closing the cabinet or a separate jam gripper-clearance condition.",
+        "Native _check_success and task object configuration were manually inspected.",
+        "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
+        "No native _check_success call or environment mutation is used by these probes."
+      ]
+    },
+    "CategorizeCondiments": {
+      "task": "CategorizeCondiments",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/arranging_condiments/categorize_condiments.py",
+      "source_sha256": "46029f35e42d25f7bf63623e50771a2c5b63ab3de90db38698f9960b52f1b354",
+      "predicate_sha256": "9de8f2af5e0867eafe4f33a5809dfff7523d6bbfc4f7292d000eefb04def8e93",
+      "conditions": [
+        {
+          "id": "condiment_bottle_in_cabinet",
+          "text": "The moved condiment bottle is inside the cabinet.",
+          "expr": "OU.obj_inside_of(env, 'obj1', env.cab)"
+        },
+        {
+          "id": "shaker_in_cabinet",
+          "text": "The moved shaker is inside the cabinet.",
+          "expr": "OU.obj_inside_of(env, 'obj2', env.cab)"
+        },
+        {
+          "id": "condiment_bottles_grouped",
+          "text": "The moved bottle is within the native 0.15 m horizontal proximity threshold of its cabinet counterpart.",
+          "expr": "env._xy_dist('obj1', 'cab_obj1') <= 0.15"
+        },
+        {
+          "id": "shakers_grouped",
+          "text": "The moved shaker is within the native 0.15 m horizontal proximity threshold of its cabinet counterpart.",
+          "expr": "env._xy_dist('obj2', 'cab_obj2') <= 0.15"
+        },
+        {
+          "id": "gripper_far_from_both",
+          "text": "The gripper is sufficiently far from both moved objects.",
+          "expr": "OU.gripper_obj_far(env, 'obj1') and OU.gripper_obj_far(env, 'obj2')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Match each object with the same type already in the cabinet.",
+        "Being inside the cabinet alone is insufficient: place each object near its counterpart.",
+        "Keep the bottle and shaker groups intact while releasing and withdrawing.",
+        "Closing the cabinet is not required."
+      ],
+      "review_notes": [
+        "All five conjuncts must hold together. The proximity thresholds are public task rules; measured distances and counterpart coordinates are not returned. Cabinet closure is not a native success conjunct.",
+        "Native _check_success and task object configuration were manually inspected.",
+        "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
+        "No native _check_success call or environment mutation is used by these probes."
+      ]
+    },
+    "CuttingToolSelection": {
+      "task": "CuttingToolSelection",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/chopping_vegetables/cutting_tool_selection.py",
+      "source_sha256": "eb6ab97cb292535ae1c9ff0e0f9bd4813e9a69040bc75718459152e89eded685",
+      "predicate_sha256": "77ccff308997140428a4ed1c47d06b6f2b15a329d6375fbf24999db3224ddf69",
+      "conditions": [
+        {
+          "id": "correct_tool_only_on_board",
+          "text": "The appropriate tool for the instructed food is on the cutting board, and the inappropriate alternative is not on it.",
+          "expr": "correct_tool_chosen"
+        },
+        {
+          "id": "gripper_far_from_board",
+          "text": "The gripper is sufficiently far from the cutting-board container.",
+          "expr": "OU.gripper_obj_far(env, 'food_container')"
+        }
+      ],
+      "setup_source": "peeler_on_cutting_board = OU.check_obj_in_receptacle(env, 'peeler', 'food_container')\nknife_on_cutting_board = OU.check_obj_in_receptacle(env, 'knife', 'food_container')\ncorrect_tool_chosen = (knife_on_cutting_board and not peeler_on_cutting_board) if env._CUTTING_MAP[env.food] == 'knife' else (not knife_on_cutting_board and peeler_on_cutting_board)",
+      "counters": [],
+      "guidance": [
+        "Use the food described by the task and camera observations to decide which cutting tool is appropriate.",
+        "The selection condition is exclusive: putting both the knife and peeler on the board does not pass.",
+        "If selection is not satisfied, inspect the tools and remove the inappropriate alternative rather than adding both.",
+        "Preserve the correct placement and withdraw from the cutting board.",
+        "Closing the drawer is not required."
+      ],
+      "review_notes": [
+        "The exact native lookup is used internally to emit only a correct-selection boolean. Neither env.food, the hidden lookup result, nor the lookup table is emitted. This task inherits drawer behavior but its override does not require closing the drawer.",
+        "Native _check_success and task object configuration were manually inspected.",
+        "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
+        "No native _check_success call or environment mutation is used by these probes."
+      ]
+    },
+    "GarnishPancake": {
+      "task": "GarnishPancake",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/garnishing_dishes/garnish_pancake.py",
+      "source_sha256": "02eabd9cff97f3c253c8f5b1c37cb5c03a5924f495190771888e0e1aa5042b3f",
+      "predicate_sha256": "0916e4305f045d72d61d9f16738489027525b76c4fe82a71b96db2eec8b33731",
+      "conditions": [
+        {
+          "id": "strawberry_on_pancake",
+          "text": "The strawberry is on the pancake.",
+          "expr": "OU.check_obj_in_receptacle(env, 'strawberry', 'pancake')"
+        },
+        {
+          "id": "pancake_on_plate",
+          "text": "The pancake is on its plate.",
+          "expr": "OU.check_obj_in_receptacle(env, 'pancake', 'pancake_container')"
+        },
+        {
+          "id": "plate_on_dining_counter",
+          "text": "The plate touches the instructed dining counter.",
+          "expr": "OU.check_obj_fixture_contact(env, 'pancake_container', env.dining_counter)"
+        },
+        {
+          "id": "gripper_far_from_strawberry",
+          "text": "The gripper is sufficiently far from the strawberry.",
+          "expr": "OU.gripper_obj_far(env, 'strawberry')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Check which placement conditions already hold before moving anything.",
+        "Place the strawberry on the pancake without dislodging the pancake or plate.",
+        "Release and withdraw while preserving all three placement conditions."
+      ],
+      "review_notes": [
+        "All four conjuncts are simultaneous. Pancake-on-plate and plate-on-counter can already be true at reset; those are not newly completed work.",
+        "Native _check_success and task object configuration were manually inspected.",
+        "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
+        "No native _check_success call or environment mutation is used by these probes."
+      ]
+    },
+    "GatherTableware": {
+      "task": "GatherTableware",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/arranging_cabinets/gather_tableware.py",
+      "source_sha256": "5935c580bb7746d0ed057d4a54ded397a253a1c65a670c6bd65e9220c6f45577",
+      "predicate_sha256": "cb7cc57f2cd4390d1fd21e785062f3f8ea728de29ec42cb4bcc4ec07325e32eb",
+      "conditions": [
+        {
+          "id": "glass_grouping_relative_to_bowl",
+          "text": "The largest distance within the three-glass group, multiplied by 1.5, is less than the largest bowl-to-glass distance.",
+          "expr": "max_glass * 1.5 < max_bowl"
+        },
+        {
+          "id": "gripper_far_from_glass1",
+          "text": "The gripper is sufficiently far from the first task glass.",
+          "expr": "OU.gripper_obj_far(env, obj_name='glass1')"
+        },
+        {
+          "id": "gripper_far_from_glass2",
+          "text": "The gripper is sufficiently far from the second task glass.",
+          "expr": "OU.gripper_obj_far(env, obj_name='glass2')"
+        },
+        {
+          "id": "gripper_far_from_glass3",
+          "text": "The gripper is sufficiently far from the third task glass.",
+          "expr": "OU.gripper_obj_far(env, obj_name='glass3')"
+        }
+      ],
+      "setup_source": "max_glass = max(env.dist_between_obj('glass1', 'glass2'), env.dist_between_obj('glass2', 'glass3'), env.dist_between_obj('glass3', 'glass1'))\nmax_bowl = max(env.dist_between_obj('bowl', 'glass1'), env.dist_between_obj('bowl', 'glass2'), env.dist_between_obj('bowl', 'glass3'))",
+      "counters": [],
+      "guidance": [
+        "Follow the instruction to gather the tableware and separate the glass group from the bowl.",
+        "Keep the three glasses clustered together rather than mixing the bowl into the group.",
+        "Withdraw from all three glasses after arranging them."
+      ],
+      "review_notes": [
+        "The exact native conjunction contains a relative clustering inequality and three gripper checks. It does not explicitly test cabinet containment, bowl gripper clearance, or each bowl-to-glass distance separately. Native distances remain internal; only the inequality result is exposed.",
+        "Native _check_success and task object configuration were manually inspected.",
+        "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
+        "No native _check_success call or environment mutation is used by these probes."
+      ]
+    },
+    "HeatKebabSandwich": {
+      "task": "HeatKebabSandwich",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/preparing_sandwiches/heat_kebab_sandwich.py",
+      "source_sha256": "59564f9b37b6d13e2dfb5cc51089c7ba43c699881624d3cbc513a09b9383600c",
+      "predicate_sha256": "0859b2dc490458e611289decd86f68a5aebacab21faf7fd02281912f8db1373c",
+      "conditions": [
+        {
+          "id": "baguette_on_an_oven_rack",
+          "text": "The baguette touches either allowed toaster-oven rack or tray level.",
+          "expr": "env.toaster_oven.check_rack_contact(env, 'baguette', rack_level=0) or env.toaster_oven.check_rack_contact(env, 'baguette', rack_level=1)"
+        },
+        {
+          "id": "kebab_on_an_oven_rack",
+          "text": "The kebab touches either allowed toaster-oven rack or tray level.",
+          "expr": "env.toaster_oven.check_rack_contact(env, 'kebab', rack_level=0) or env.toaster_oven.check_rack_contact(env, 'kebab', rack_level=1)"
+        },
+        {
+          "id": "door_not_open",
+          "text": "The toaster-oven door no longer satisfies the native open-state test.",
+          "expr": "not env.toaster_oven.is_open(env)"
+        },
+        {
+          "id": "timer_setting_at_least_tenth",
+          "text": "The normalized toaster-oven timer setting is at least 0.1.",
+          "expr": "env.toaster_oven.get_state(env)['time'] >= 0.1"
+        }
+      ],
+      "setup_source": "",
+      "counters": [
+        {
+          "id": "timer_setting",
+          "text": "Normalized toaster-oven timer setting (not elapsed seconds).",
+          "expr": "env.toaster_oven.get_state(env)['time']",
+          "threshold": 0.1
+        }
+      ],
+      "guidance": [
+        "Place both the baguette and kebab inside the toaster oven, supported by a rack or tray.",
+        "After both contact checks pass, preserve their placement and close the door.",
+        "Set the timer to at least one tenth of its full setting; this is a normalized dial value, not 0.1 seconds.",
+        "A rack-level alternative is an OR: each food item may be on either allowed level."
+      ],
+      "review_notes": [
+        "Manual flattening preserves the early-return logic: both rack contacts AND NOT is_open AND normalized timer >=0.1. The native code does not require is_closed; closing fully is guidance only. get_state(env) is retained exactly from native source; its first argument is treated as rack_level by this fixture implementation, which falls back to the lower rack.",
+        "Native _check_success and task object configuration were manually inspected.",
+        "Conditions expose only boolean predicate results; coordinates, poses and raw inter-object distances are not returned.",
+        "No native _check_success call or environment mutation is used by these probes."
+      ]
+    },
+    "MakeIceLemonade": {
+      "task": "MakeIceLemonade",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/adding_ice_to_beverages/make_ice_lemonade.py",
+      "source_sha256": "696ccadd163e2a1751e28f5f0bb1d7a042f4adcd2a577b1f84464d89b0292395",
+      "predicate_sha256": "e79ce1e7363cd5cfe13efe6e6c5a5b2a792af31191963648c97b7adadb35d7d8",
+      "conditions": [
+        {
+          "id": "lemon_in_cup",
+          "text": "The lemon wedge is in the glass cup.",
+          "expr": "OU.check_obj_in_receptacle(env, 'lemon_wedge', 'glass_cup', th=0.5)"
+        },
+        {
+          "id": "any_ice_in_cup",
+          "text": "At least one of the two ice cubes is in the glass cup.",
+          "expr": "OU.check_obj_in_receptacle(env, 'ice_cube1', 'glass_cup', th=0.5) or OU.check_obj_in_receptacle(env, 'ice_cube2', 'glass_cup', th=0.5)"
+        },
+        {
+          "id": "gripper_far_lemon",
+          "text": "The gripper has withdrawn at least the required clearance from the lemon wedge.",
+          "expr": "OU.gripper_obj_far(env, 'lemon_wedge', th=0.15)"
+        },
+        {
+          "id": "gripper_far_both_ice",
+          "text": "The gripper has withdrawn from both ice cubes.",
+          "expr": "all(OU.gripper_obj_far(env, n, th=0.15) for n in ['ice_cube1','ice_cube2'])"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Place the lemon and at least one ice cube in the cup. Release and withdraw without dislodging them."
+      ],
+      "review_notes": [
+        "The native success rule requires at least one ice cube, not both. Gripper clearance is required from both cubes."
+      ],
+      "diagnostic_conditions": []
+    },
+    "PanTransfer": {
+      "task": "PanTransfer",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/serving_food/pan_transfer.py",
+      "source_sha256": "9891bf069abf843254b55025fc45d0d2ce5164ddaf05664a122f878e5540a625",
+      "predicate_sha256": "176b3be4d634b7fe6e5845c9cd65867415bc87f390d2199fa1f9d039a76b57f6",
+      "conditions": [
+        {
+          "id": "vegetable_on_plate",
+          "text": "The vegetable is on the plate.",
+          "expr": "OU.check_obj_in_receptacle(env, 'vegetable', 'plate')"
+        },
+        {
+          "id": "pan_returned_to_burner",
+          "text": "The pan is on the stove at a valid burner location.",
+          "expr": "env._check_obj_location_on_stove('vegetable_container') is not None"
+        },
+        {
+          "id": "gripper_far_pan",
+          "text": "The gripper has withdrawn from the pan.",
+          "expr": "OU.gripper_obj_far(env, 'vegetable_container')"
+        },
+        {
+          "id": "no_food_touch_history",
+          "text": "The native historical flag confirms that the right gripper has never directly contacted the food during this episode.",
+          "expr": "not env._robot_touched_food"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Transfer the food by tilting the pan rather than grasping the food. Return the pan to the stove, release and withdraw.",
+        "A violated no-food-touch history cannot be repaired within this episode; report its state accurately."
+      ],
+      "review_notes": [
+        "History flag updated by native _post_action; probe reads without modifying it. Burner identity and coordinates are not exposed.",
+        "Cross-review: _robot_touched_food records right-gripper contact with the vegetable, not arbitrary robot-body contact. The boolean preserves the exact native historical constraint."
+      ],
+      "diagnostic_conditions": []
+    },
+    "PortionHotDogs": {
+      "task": "PortionHotDogs",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/portioning_meals/portion_hot_dogs.py",
+      "source_sha256": "4394e75eba84c53c042b17d53ca6828dfab512192cff085d90de34b842b7e088",
+      "predicate_sha256": "7e6dff1bbe5956970bc45ac312eab8e24aa05f417dafc644d1868374a52be722",
+      "conditions": [
+        {
+          "id": "plate1_one_bun",
+          "text": "The first plate contains exactly one bun.",
+          "expr": "buns1 == 1"
+        },
+        {
+          "id": "plate1_one_sausage",
+          "text": "The first plate contains exactly one sausage.",
+          "expr": "sausages1 == 1"
+        },
+        {
+          "id": "plate2_one_bun",
+          "text": "The second plate contains exactly one bun.",
+          "expr": "buns2 == 1"
+        },
+        {
+          "id": "plate2_one_sausage",
+          "text": "The second plate contains exactly one sausage.",
+          "expr": "sausages2 == 1"
+        },
+        {
+          "id": "gripper_far_food",
+          "text": "The gripper has withdrawn from all buns and sausages.",
+          "expr": "all(OU.gripper_obj_far(env,n) for n in ['hotdog_bun1','hotdog_bun2','sausage1','sausage2'])"
+        }
+      ],
+      "setup_source": "buns1 = sum(OU.check_obj_in_receptacle(env,n,'plate1') for n in ['hotdog_bun1','hotdog_bun2'])\nsausages1 = sum(OU.check_obj_in_receptacle(env,n,'plate1') for n in ['sausage1','sausage2'])\nbuns2 = sum(OU.check_obj_in_receptacle(env,n,'plate2') for n in ['hotdog_bun1','hotdog_bun2'])\nsausages2 = sum(OU.check_obj_in_receptacle(env,n,'plate2') for n in ['sausage1','sausage2'])\n",
+      "counters": [
+        {
+          "id": "plate1_buns",
+          "text": "Buns on the first plate",
+          "expr": "buns1",
+          "threshold": 1
+        },
+        {
+          "id": "plate1_sausages",
+          "text": "Sausages on the first plate",
+          "expr": "sausages1",
+          "threshold": 1
+        },
+        {
+          "id": "plate2_buns",
+          "text": "Buns on the second plate",
+          "expr": "buns2",
+          "threshold": 1
+        },
+        {
+          "id": "plate2_sausages",
+          "text": "Sausages on the second plate",
+          "expr": "sausages2",
+          "threshold": 1
+        }
+      ],
+      "guidance": [
+        "Make one bun-and-sausage portion on each plate. Preserve completed portions while handling the other plate."
+      ],
+      "review_notes": [
+        "Count equality is exactly one, not at least one."
+      ],
+      "diagnostic_conditions": []
+    },
+    "RecycleBottlesByType": {
+      "task": "RecycleBottlesByType",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/organizing_recycling/recycle_bottles_by_type.py",
+      "source_sha256": "2b8f5364b72d71257581a0efa9fc2ad610816b568d821540f032729ba0a72442",
+      "predicate_sha256": "bd9e8250ccc799b980849de9b339de3557d36217a7e2ebb66c7c5bbb20a2117a",
+      "conditions": [
+        {
+          "id": "plastic_cluster_correct",
+          "text": "All middle plastic bottles are close enough to a sample bottle in their proper group.",
+          "expr": "cluster_okay(plastic)"
+        },
+        {
+          "id": "glass_cluster_correct",
+          "text": "All middle glass bottles are close enough to a sample bottle in their proper group.",
+          "expr": "cluster_okay(glass)"
+        },
+        {
+          "id": "all_bottles_on_counter",
+          "text": "All bottles remain in contact with the dining counter.",
+          "expr": "all(OU.check_obj_fixture_contact(env,n,env.dining_counter) for n in plastic+glass)"
+        },
+        {
+          "id": "gripper_far_all",
+          "text": "The gripper has withdrawn from every bottle.",
+          "expr": "all(OU.gripper_obj_far(env,n) for n in plastic+glass)"
+        }
+      ],
+      "setup_source": "plastic=['bottle_plastic1','bottle_plastic2','bottle_plastic_middle']\nglass=['bottle_glass1','bottle_glass2','bottle_glass_middle']\nif env.choice == 'alcohol':\n    glass.append('mystery_middle')\nelse:\n    plastic.append('mystery_middle')\ndef cluster_okay(names):\n    samples=[n for n in names if not n.endswith('_middle')]\n    middle=[n for n in names if n.endswith('_middle')]\n    pos={n:np.array(env.sim.data.body_xpos[env.obj_body_id[n]])[:2] for n in names}\n    return all(any(np.linalg.norm(pos[m]-pos[s]) <= 0.30 for s in samples) for m in middle)\n",
+      "counters": [],
+      "guidance": [
+        "Identify bottle types visually. Keep sample groups intact and move middle bottles to the matching group. Release and withdraw."
+      ],
+      "review_notes": [
+        "Native 0.30m cluster threshold used internally, but no positions/distances/group answer identities are exposed. The hidden choice affects internal predicate only; output is aggregate group-correctness booleans."
+      ],
+      "diagnostic_conditions": []
+    },
+    "SeparateFreezerRack": {
+      "task": "SeparateFreezerRack",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/managing_freezer_space/separate_freezer_rack.py",
+      "source_sha256": "7a03f4457886050dee4bb2c9d33b7002860d05ff1f65cc58e4e6ec3830514c04",
+      "predicate_sha256": "1a1c2b6ff440122b132e30c31481156b6f5d3575e3309ca6b15f11b6807ab869",
+      "conditions": [
+        {
+          "id": "meat_in_container",
+          "text": "The meat remains in its container.",
+          "expr": "OU.check_obj_in_receptacle(env,'meat','meat_tupperware')"
+        },
+        {
+          "id": "first_vegetable_in_container",
+          "text": "The first vegetable remains in the vegetable container.",
+          "expr": "OU.check_obj_in_receptacle(env,'vegetable1','veg_tupperware')"
+        },
+        {
+          "id": "second_vegetable_in_container",
+          "text": "The second vegetable remains in the vegetable container.",
+          "expr": "OU.check_obj_in_receptacle(env,'vegetable2','veg_tupperware')"
+        },
+        {
+          "id": "vegetables_top_freezer_rack",
+          "text": "The vegetable container satisfies the native top-freezer-rack containment check.",
+          "expr": "rack_check('veg_tupperware', -1)"
+        },
+        {
+          "id": "meat_second_freezer_rack",
+          "text": "The meat container satisfies the native second-highest freezer-rack containment check.",
+          "expr": "rack_check('meat_tupperware', -2)"
+        },
+        {
+          "id": "gripper_far_meat_container",
+          "text": "The gripper has withdrawn from the meat container.",
+          "expr": "OU.gripper_obj_far(env,obj_name='meat_tupperware')"
+        },
+        {
+          "id": "gripper_far_vegetable_container",
+          "text": "The gripper has withdrawn from the vegetable container.",
+          "expr": "OU.gripper_obj_far(env,obj_name='veg_tupperware')"
+        }
+      ],
+      "setup_source": "def rack_check(object_name, index):\n    original_get_int_sites = env.fridge.get_int_sites\n    try:\n        return env.fridge.check_rack_contact(env, object_name, compartment=\"freezer\", rack_index=index)\n    finally:\n        env.fridge.get_int_sites = original_get_int_sites\n",
+      "counters": [],
+      "guidance": [
+        "Move the loaded containers without spilling their contents. Put each on its required rack, then release and withdraw."
+      ],
+      "review_notes": [
+        "The native predicate does not require closing the freezer. Existing contained food may hold at reset and is not new progress.",
+        "Cross-review: rack_index=-1/-2 selects highest/second-highest freezer shelf. Native check_rack_contact actually checks full object containment in a filtered rack region, not only a simple collision-contact flag.",
+        "Probe wrapper restores get_int_sites even if the native helper raises; its original implementation temporarily monkeypatches that method without try/finally."
+      ],
+      "diagnostic_conditions": []
+    },
+    "WaffleReheat": {
+      "task": "WaffleReheat",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/reheating_food/waffle_reheat.py",
+      "source_sha256": "2d3d593468b97b32133e1b0f2edc7590747d1e2aed4b98afd4c9ac82aae81bfe",
+      "predicate_sha256": "3be07bd5f3fd643226c805eb6dbb6946863221ecdd86839cad4565043936be30",
+      "conditions": [
+        {
+          "id": "waffle_in_bowl",
+          "text": "The waffle is in its bowl.",
+          "expr": "OU.check_obj_in_receptacle(env,'waffle','waffle_container')"
+        },
+        {
+          "id": "bowl_in_microwave",
+          "text": "The bowl is inside the microwave.",
+          "expr": "OU.obj_inside_of(env,'waffle_container',env.microwave)"
+        },
+        {
+          "id": "microwave_on",
+          "text": "The microwave is switched on.",
+          "expr": "env.microwave.get_state()['turned_on']"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Preserve the waffle inside the bowl while moving it into the microwave. Operate the microwave normally to switch it on."
+      ],
+      "review_notes": [
+        "No explicit door-closed or heating-duration conjunct in native predicate. Do not invent it as an official condition."
+      ],
+      "diagnostic_conditions": []
+    },
+    "WashFruitColander": {
+      "task": "WashFruitColander",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/washing_fruits_and_vegetables/wash_fruit_colander.py",
+      "source_sha256": "e4633c9122f77cdce8f5a3dae2f62ddee86cb79d9c44186c9139f439627013c9",
+      "predicate_sha256": "e08fa57931407fd950b2b853e0fc00eb7ab9e381114785ede3117eb3e75367bf",
+      "conditions": [
+        {
+          "id": "all_fruit_in_colander",
+          "text": "All task fruits are in the colander.",
+          "expr": "all(OU.check_obj_in_receptacle(env,f'fruit{i}','colander') for i in range(env.num_fruit))"
+        },
+        {
+          "id": "colander_under_running_water",
+          "text": "The colander satisfies the sink running-water check.",
+          "expr": "env.sink.check_obj_under_water(env,'colander')"
+        }
+      ],
+      "setup_source": "",
+      "counters": [
+        {
+          "id": "fruit_in_colander_count",
+          "text": "Task fruits currently in the colander",
+          "expr": "sum(OU.check_obj_in_receptacle(env,f'fruit{i}','colander') for i in range(env.num_fruit))"
+        },
+        {
+          "id": "task_fruit_count",
+          "text": "Number of task fruits",
+          "expr": "env.num_fruit"
+        }
+      ],
+      "guidance": [
+        "Put all task fruits in the colander, position the loaded colander under the faucet and turn on the water."
+      ],
+      "review_notes": [
+        "Do not replace water predicate with colander merely being inside the sink. No extra gripper-far condition in native predicate."
+      ],
+      "diagnostic_conditions": []
+    },
+    "WeighIngredients": {
+      "task": "WeighIngredients",
+      "group": "composite_unseen",
+      "source_path": "robocasa/environments/kitchen/composite/measuring_ingredients/weigh_ingredients.py",
+      "source_sha256": "13a79145f95cb9361ff4c721aac10f85d37ce35417d0ca1b1cae04f80ec2c13f",
+      "predicate_sha256": "0ed0b84f13224cd842f30e14c61cc000d88552f09c4dc38517ac8b6bf12fd8a0",
+      "conditions": [
+        {
+          "id": "food_on_scale",
+          "text": "The packaged food is on the digital scale.",
+          "expr": "OU.check_obj_in_receptacle(env,'obj','digital_scale')"
+        },
+        {
+          "id": "food_upright",
+          "text": "The packaged food is upright.",
+          "expr": "OU.check_obj_upright(env,'obj')"
+        },
+        {
+          "id": "cabinet_closed",
+          "text": "The cabinet is closed.",
+          "expr": "env.cab.is_closed(env=env)"
+        },
+        {
+          "id": "gripper_far_food",
+          "text": "The gripper has withdrawn from the packaged food.",
+          "expr": "OU.gripper_obj_far(env)"
+        }
+      ],
+      "setup_source": "",
+      "counters": [],
+      "guidance": [
+        "Place the packaged food upright on the scale. Close the cabinet without disturbing the food, then withdraw."
+      ],
+      "review_notes": [
+        "Upright and cabinet closure are required, not just food touching scale."
+      ],
+      "diagnostic_conditions": []
+    }
+  }
+}

@@ -173,6 +173,8 @@ def finalize_cell_result(context: RunFinalizationContext) -> Path:
             termination_reason=reason,
             success_source="task_success",
         )
+        # None means the RoboCasa default horizon.
+        record["runtime"]["max_episode_steps"] = task.get("max_episode_steps")
         if stop_info is not None:
             record["stop_info"] = stop_info
     return write_json_atomic(context.output_dir / "result.json", record)

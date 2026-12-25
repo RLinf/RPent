@@ -46,7 +46,11 @@ class RoboCasaEnvClient(BaseEnvClient):
     }
 
     def __init__(self, client: RpcClient, *, expected_meta: dict):
-        super().__init__(client, expected_meta=expected_meta)
+        # Only the server can compare the installed task source with the registry.
+        meta = client.call("env.get_env_meta", timeout_s=self._TIMEOUT_S["default"])
+        reported = {k: v for k, v in meta.items() if k == "task_feedback_available"}
+        self.task_feedback_available = reported.get("task_feedback_available", False)
+        super().__init__(client, expected_meta={**expected_meta, **reported})
         self.camera_h = expected_meta["camera_h"]
         self.camera_w = expected_meta["camera_w"]
 
@@ -105,6 +109,10 @@ class RoboCasaEnvClient(BaseEnvClient):
         return self._client.call(
             "env.get_task_progress", timeout_s=self._TIMEOUT_S["default"]
         )
+
+    def get_task_feedback(self) -> dict:
+        """Read reviewed native task conditions validated at the current control step."""
+        return self._read_boundary("get_task_feedback")
 
     # ---- rendering / perception ----
     def render_camera(self, camera_name, height=None, width=None, depth=False):

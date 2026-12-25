@@ -28,6 +28,7 @@ from typing import Annotated, Any, Literal
 import numpy as np
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
+from components.sim.robocasa import task_feedback
 from components.tools.lento import state_format as sf
 from components.tools.lento.semantic_map import SemanticMap, format_semantic_map_view
 from robots.robocasa.lento import observation
@@ -136,6 +137,10 @@ class LentoRoboCasaToolkit(Toolkit):
         self._input = ContextVar("robocasa_input", default=None)
         self._map_error = None
         self._map_refresh_pending = False
+        self._task_feedback_enabled = self._env.task_feedback_available
+        self._task_feedback_obs_id: str | None = None
+        self._task_feedback_value: dict[str, Any] | None = None
+        self._task_feedback_previous: dict[str, Any] | None = None
         frontend = runtime_kwargs.get("semantic_map_frontend")
         self._semantic_map = SemanticMap(frontend) if frontend is not None else None
         super().__init__(
@@ -146,6 +151,7 @@ class LentoRoboCasaToolkit(Toolkit):
         )
         self._episode_id = None
         self._capture({"action": "init"}, {})
+        self._refresh_task_feedback()
         self._refresh_semantic_map({})
         self.add_tools(iter_tools(self))
 
@@ -215,7 +221,7 @@ class LentoRoboCasaToolkit(Toolkit):
     def _snapshot_state(self) -> dict:
         rec = self._record
         state = rec.state
-        return {
+        out = {
             "schema": sf.STATE_SCHEMA,
             "task": self._task_language,
             "available_primitives": list(PRIMITIVES),
@@ -232,6 +238,28 @@ class LentoRoboCasaToolkit(Toolkit):
             "observation_refs": self._refs.refs_for_step(rec, observation.CAMERA_NAMES),
             "environment_terminal": state["environment_terminal"],
         }
+        # A failed refresh leaves feedback from an earlier observation.
+        if self._task_feedback_obs_id == state["observation_id"]:
+            out["task_feedback"] = deepcopy(self._task_feedback_value)
+            out["task_progress"] = task_feedback.progress_values(
+                self._task_feedback_value
+            )
+        return out
+
+    def _refresh_task_feedback(self) -> None:
+        if not self._task_feedback_enabled:
+            return
+        state = self._record.state
+        obs_id = state["observation_id"]
+        if self._task_feedback_obs_id == obs_id:
+            return
+        snapshot = self._env.get_task_feedback()
+        rendered = task_feedback.render_feedback(
+            snapshot, state["task_success"], self._task_feedback_previous
+        )
+        self._task_feedback_value = rendered
+        self._task_feedback_previous = rendered
+        self._task_feedback_obs_id = obs_id
 
     def _blocked(self, *, diagnostic: bool = False) -> ToolResult | None:
         if self._closed:
@@ -588,6 +616,7 @@ class LentoRoboCasaToolkit(Toolkit):
                         )
                     self._capture(raw, result)
                     committed = True
+                    self._refresh_task_feedback()
                     self._publish_step(self._record)
                     self._refresh_semantic_map(result)
                 self.raise_if_cancelled()
@@ -616,6 +645,7 @@ class LentoRoboCasaToolkit(Toolkit):
                     if not committed:
                         # Record the final outcome; the receipt keeps its key order.
                         self._capture(raw, result, {**result, **interrupted})
+                        self._refresh_task_feedback()
                         self._publish_step(self._record)
                     self._map_refresh_pending = True
                 except Exception as capture_error:
@@ -710,6 +740,7 @@ class LentoRoboCasaToolkit(Toolkit):
                 return ToolResult(data={"_skipped": True})
             try:
                 self._capture(command, result)
+                self._refresh_task_feedback()
             except Exception as exc:
                 self._mark_unknown(str(exc))
                 raise RuntimeError("Failed to refresh RoboCasa observation") from exc
@@ -874,6 +905,8 @@ class LentoRoboCasaToolkit(Toolkit):
         progress_fields: Top-level keys (not a nested progress object): actions_executed int, task_success bool (native environment verdict), environment_terminal bool, available_primitives list[str], pointing_mode str. Task text and native action history are also retained, not parsed as control evidence.
         robot.base: Measured mobile base pose: position_world_m float[3], quaternion_xyzw float[4]. navigate_to uses its world XY. world_from_arm_base is a separate 4x4 arm-base transform, not the mobile base pose.
         robot.torso: dict: available bool; position_m float, velocity_m_s float, limits_m float[2]. Prismatic joint coordinate in meters, not world height; positive raises torso. Unavailable means no usable torso telemetry. Same observation ID as the snapshot.
+        task_feedback: Optional dict (present on registered tasks): reviewed native condition results (satisfied, not_satisfied, unknown, regressed, newly_satisfied, counters, diagnostic_conditions, instruction). Never replaces native task_success.
+        task_progress: Optional dict (present alongside task_feedback): flat map of reviewed condition booleans and counter values.
         """
         with self._state_lock:
             return self._blocked(diagnostic=True) or ToolResult(

@@ -233,9 +233,12 @@ def test_client_checks_episode_and_step_boundaries():
     assert client.sensor_snapshot()["episode_id"] == "ep"
     client.step_lento(np.zeros(12))
     assert client.control_steps == 1 and client.task_status()["control_steps"] == 1
+    assert client.get_task_feedback()["control_steps"] == 1
     server["ack"] = 3
     with pytest.raises(RuntimeError, match="ep/2, found ep/3"):
         client.step_lento(np.zeros(12))
+    with pytest.raises(RuntimeError, match="ep/1, found ep/3"):
+        client.get_task_feedback()
     server["episode_id"] = "other"
     with pytest.raises(RuntimeError, match="found other/3"):
         client.sensor_snapshot()

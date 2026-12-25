@@ -40,17 +40,48 @@ from tests.unit_tests.robots.robocasa.test_lento_sim_sensors import snapshot
 
 
 class Env(FakeEnv):
-    def __init__(self):
+    def __init__(self, *, task_name: str | None = None):
         super().__init__()
+        self.task_name = task_name
+        self.task_feedback_available = task_name is not None
         self.success = False
         self.done = False
         self.truncated = False
         self.episode = "ep"
         self.captures = 0
         self.queries = 0
+        self.feedback_calls = 0
 
     def get_task_language(self):
         return "Open the drawer"
+
+    def get_task_feedback(self):
+        self.feedback_calls += 1
+        return {
+            "episode_id": self.episode,
+            "control_steps": self.control_steps,
+            "schema": "rpent.robocasa.manual_feedback.v1",
+            "task": self.task_name or "ScrubCuttingBoard",
+            "conditions": [
+                {
+                    "id": "enough_distinct_contacts",
+                    "text": "c1",
+                    "satisfied": self.control_steps > 0,
+                },
+                {"id": "enough_scrubbing_coverage", "text": "c2", "satisfied": False},
+                {"id": "gripper_clear_of_sponge", "text": "c3", "satisfied": True},
+            ],
+            "diagnostic_conditions": [],
+            "counters": [
+                {
+                    "id": "distinct_contact_locations",
+                    "text": "cnt",
+                    "value": 2 + self.control_steps,
+                    "threshold": 5,
+                }
+            ],
+            "guidance": [],
+        }
 
     def task_status(self):
         self.queries += 1
@@ -76,8 +107,8 @@ class Env(FakeEnv):
         )
 
 
-def build(tmp_path):
-    env = Env()
+def build(tmp_path, *, task_name: str | None = None):
+    env = Env(task_name=task_name)
     return LentoRoboCasaToolkit(
         runtime_kwargs={"env_client": env, "molmo_client": env},
         dashboard_events=NullDashboardEventSink(),
@@ -88,8 +119,8 @@ def build(tmp_path):
 @pytest.mark.parametrize(
     ("enabled", "digest"),
     [
-        (True, "b8e595578171d7406dd6cf8f2c61ae25c64adbee2d57f6432543564cabb23bbe"),
-        (False, "25403246e047e033032dc68f3410068dcff8ae3f58ba01fa731a4ae2eda5f669"),
+        (True, "8d797fbf9ae363c8f22805ffa2a724f06a47a377837444f777d2e4afc22f2800"),
+        (False, "cafdf655e4aceb8861c38eadbd7e11672b2ad1ee1fb36486aedd532134a624c2"),
     ],
 )
 def test_student_prompt(tmp_path, enabled, digest):
@@ -132,7 +163,7 @@ def test_student_prompt(tmp_path, enabled, digest):
         assert hashlib.sha256(text.encode()).hexdigest() == digest
 
 
-def test_no_oracle_and_native_seal(tmp_path, monkeypatch):
+def test_unregistered_task_has_no_feedback_and_native_seal(tmp_path, monkeypatch):
     stale = property(lambda _: pytest.fail("capture read the client obs cache"))
     monkeypatch.setattr(Env, "current_raw_obs", stale)
     toolkit, env = build(tmp_path)
@@ -145,12 +176,48 @@ def test_no_oracle_and_native_seal(tmp_path, monkeypatch):
     assert not state["task_success"] and env.queries == 0
     assert len(state["observation_refs"]) == 12
     assert state["robot"]["base_motion_exposed"]
-    assert "task_progress" not in str(state)
+    assert "task_progress" not in state and "task_feedback" not in state
+    assert env.feedback_calls == 0
     state["robot"]["base"].clear()
     assert toolkit.execute_tool("data_state", {}).data["robot"]["base"]
     assert toolkit.solved() is True
     env.success = False
     assert toolkit.solved() is True and env.queries == 1
+
+
+def test_unavailable_feedback_is_left_out_of_prompt_and_state(tmp_path):
+    env = Env(task_name="ScrubCuttingBoard")
+    env.task_feedback_available = False
+    toolkit = LentoRoboCasaToolkit(
+        runtime_kwargs={"env_client": env, "molmo_client": env},
+        dashboard_events=NullDashboardEventSink(),
+        state_output_dir=tmp_path,
+    )
+    moved = toolkit.execute_tool("set_gripper", {"gripper": 1, "steps": 1})
+    assert not moved.is_error and env.feedback_calls == 0
+    for state in (
+        moved.data["state"],
+        toolkit.execute_tool("data_state", {}).data,
+        toolkit.execute_tool("observe", {}).data["state"],
+    ):
+        assert "task_feedback" not in state and "task_progress" not in state
+        assert state["task_success"] is False
+    args = argparse.Namespace(code_api="lento", task_name="ScrubCuttingBoard")
+    config = SimpleNamespace(task_desc={})
+    prompt_vars = robot_spec._prepare_prompt_vars(args, config, {"env_client": env})
+    tools = list(iter_tools(toolkit))
+    prompt = render_lento_system(
+        {
+            **prompt_vars,
+            "_stateless_robot_tools": [
+                t for t in tools if t.name in (*PRIMITIVES, "parallel")
+            ],
+            "_stateless_data_tools": [t for t in tools if t.name.startswith("data_")],
+            "_stateless_limits": {},
+        }
+    )
+    assert "Success requirements" not in prompt
+    assert "state.task_feedback" not in prompt and "allowed inputs" not in prompt
 
 
 def test_finish_requires_live_success(tmp_path):
@@ -469,6 +536,53 @@ def test_cancel_between_steps(tmp_path):
     assert refreshed == ["obs1"] and len(env.actions) == 1
 
 
+def test_cancel_after_motion_refreshes_task_feedback(tmp_path):
+    toolkit, env = build(tmp_path, task_name="ScrubCuttingBoard")
+
+    def cancel():
+        if env.control_steps:
+            raise ToolCancelled("stop")
+
+    toolkit._motion.check = cancel
+    result = toolkit.execute_tool("set_gripper", {"gripper": 1, "steps": 3})
+    assert result.data["code"] == "tool_cancelled" and env.control_steps == 1
+    state = toolkit.execute_tool("data_state", {}).data
+    assert state["observation_id"] == "obs1"
+    assert state["task_progress"]["distinct_contact_locations"] == 3
+    assert state["task_progress"]["enough_distinct_contacts"] is True
+
+
+@pytest.mark.parametrize("trigger", ["act", "cancelled_act", "host_refresh"])
+def test_failed_feedback_refresh_withholds_stale_feedback(tmp_path, trigger):
+    toolkit, env = build(tmp_path, task_name="ScrubCuttingBoard")
+    assert "task_feedback" in toolkit.execute_tool("data_state", {}).data
+
+    def unavailable():
+        raise TimeoutError("task feedback timed out")
+
+    def cancel():
+        if env.control_steps:
+            raise ToolCancelled("stop")
+
+    # The env server gives every capture its own observation ID.
+    env.sensor_snapshot = lambda: {**snapshot(env.control_steps), "observation_id": "s"}
+    env.get_task_feedback = unavailable
+    if trigger == "host_refresh":
+        with pytest.raises(RuntimeError, match="Failed to refresh"):
+            toolkit.refresh_observation()
+    else:
+        if trigger == "cancelled_act":
+            toolkit._motion.check = cancel
+        result = toolkit.execute_tool("set_gripper", {"gripper": 1, "steps": 1})
+        assert result.execution_uncertain
+    for state in (
+        toolkit.execute_tool("data_state", {}).data,
+        toolkit.execute_tool("observe", {}).data["state"],
+    ):
+        assert state["observation_id"] == "s"
+        assert "task_feedback" not in state and "task_progress" not in state
+
+
 def test_cancel_keeps_completed_part_and_rejects_replay(tmp_path):
     toolkit, env = build(tmp_path)
 
@@ -564,7 +678,7 @@ def test_lento_result_withholds_unclean_success(tmp_path, interrupted):
         **dict.fromkeys(("agent_error", "model", "finish_result", "planner_timeout_s")),
         output_dir=tmp_path,
         robot_name="robocasa",
-        task_desc={**task, "code_api": "lento"},
+        task_desc={**task, "code_api": "lento", "max_episode_steps": 300},
         environment_success=True,
         environment_metrics={"execution_interrupted": interrupted},
         elapsed_s=1.0,
@@ -579,6 +693,7 @@ def test_lento_result_withholds_unclean_success(tmp_path, interrupted):
     assert result["valid"] is not interrupted
     assert result["success"] is (None if interrupted else True)
     assert result["stop_info"]["reason"] == "finish_requested"
+    assert result["runtime"]["max_episode_steps"] == 300
 
 
 def _lento_args(tmp_path):
@@ -637,3 +752,123 @@ def test_lento_runtime_stops_owned_env_when_perception_fails(tmp_path, monkeypat
             _lento_args(tmp_path), tmp_path, NullDashboardEventSink(), None
         )
     assert stopped == ["env"]
+
+
+def test_episode_limit_reaches_env_server_and_client(tmp_path, monkeypatch):
+    from robots.robocasa import env_client
+
+    commands, metas = [], []
+
+    class Daemon:
+        def __init__(self, *, cmd, **_):
+            commands.append(cmd)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(robot_spec, "ProcessDaemon", Daemon)
+    monkeypatch.setattr(robot_spec, "HttpRpcClient", lambda url: url)
+    monkeypatch.setattr(robot_spec, "_connect_perception", lambda *_: None)
+    monkeypatch.setattr(
+        robot_spec, "try_wait_server", lambda *_, post_fn, **__: post_fn()
+    )
+    monkeypatch.setattr(
+        env_client,
+        "RoboCasaEnvClient",
+        lambda rpc, *, expected_meta: metas.append(expected_meta),
+    )
+    args = _lento_args(tmp_path)
+    for limit in (None, 300):
+        args.max_episode_steps = limit
+        robot_spec._init_runtime(args, tmp_path, NullDashboardEventSink(), {"env"})
+    assert "--max-episode-steps" not in commands[0]
+    assert commands[1][commands[1].index("--max-episode-steps") + 1] == "300"
+    assert "max_episode_steps" not in metas[0]
+    assert metas[1] == {**metas[0], "max_episode_steps": 300}
+
+
+def test_task_feedback_and_success_criteria_prompt(tmp_path, monkeypatch):
+    # Match test_lento_args_select_the_student_surface so Python 3.10 CI passes
+    # when exercising --stateless-backend api config validation.
+    monkeypatch.setattr(robot_spec, "sys", SimpleNamespace(version_info=(3, 11)))
+    # Public toolkit contract: registered task refreshes feedback at init capture,
+    # while cached diagnostic reads (data_state / observe) make ZERO live RPCs.
+    toolkit, env = build(tmp_path / "fb", task_name="ScrubCuttingBoard")
+    try:
+        assert env.feedback_calls == 1
+        ds1 = toolkit.execute_tool("data_state", {}).data
+        ds2 = toolkit.execute_tool("observe", {}).data["state"]
+        assert env.feedback_calls == 1  # Strictly cached on read-only paths
+        assert ds1["task_feedback"]["task"] == "ScrubCuttingBoard"
+        assert ds1["task_progress"]["distinct_contact_locations"] == 2
+        assert ds1["task_progress"]["gripper_clear_of_sponge"] is True
+        assert ds2["task_progress"] == ds1["task_progress"]
+
+        # Motion ACT advances boundary once and records newly_satisfied transitions.
+        act_res = toolkit.execute_tool(
+            "set_gripper", {"gripper": -1.0, "steps": 1}
+        ).data
+        assert env.feedback_calls == 2
+        fb_after = act_res["state"]["task_feedback"]
+        assert fb_after["newly_satisfied"]
+        assert act_res["state"]["task_progress"]["distinct_contact_locations"] == 3
+
+        # _prepare_prompt_vars renders static reviewed rules without leaking _check_success source.
+        args = _lento_args(tmp_path / "fb")
+        args.task_name = "ScrubCuttingBoard"
+        cfg = robot_spec._parse_config(args)
+        pvars = robot_spec._prepare_prompt_vars(args, cfg, {"env_client": env})
+        assert (
+            "# Manually reviewed native success requirements"
+            in pvars["success_criteria"]
+        )
+        assert "def _check_success" not in pvars["success_criteria"]
+
+        tools = list(iter_tools(toolkit))
+        raw = render_lento_system(
+            {
+                "task_language": pvars["task_language"],
+                "success_criteria": pvars["success_criteria"],
+                "semantic_map_enabled": True,
+                "_stateless_robot_tools": [
+                    t for t in tools if t.name in (*PRIMITIVES, "parallel")
+                ],
+                "_stateless_data_tools": [
+                    t for t in tools if t.name.startswith("data_")
+                ],
+                "_stateless_limits": {
+                    "timeout_s": 600.0,
+                    "max_act_calls": 32,
+                    "max_cells": 800,
+                    "max_data_bytes": 268435456,
+                },
+            }
+        )
+        assert "Success requirements" in raw
+        assert "state.task_feedback and state.task_progress" in raw
+        assert "state.task_progress are allowed inputs" in raw
+        assert "base_blocked_or_stalled" not in raw
+        assert "target_dist_from_arm_mount_m" not in raw
+    finally:
+        toolkit.close()
+
+    # --max-episode-steps validation rejects <= 0 in both default and Lento modes.
+    bad_lento = _lento_args(tmp_path / "bad_horizon")
+    bad_lento.max_episode_steps = 0
+    with pytest.raises(ValueError, match="--max-episode-steps"):
+        robot_spec._validate_args(bad_lento)
+
+    bad_default = _lento_args(tmp_path / "bad_horizon_def")
+    bad_default.code_api = "default"
+    bad_default.max_episode_steps = -5
+    with pytest.raises(ValueError, match="--max-episode-steps"):
+        robot_spec._validate_args(bad_default)
+
+    # Only Lento stops at the horizon, so default mode rejects a valid limit too.
+    bad_default.max_episode_steps = 300
+    with pytest.raises(ValueError, match="requires --code-api lento"):
+        robot_spec._validate_args(bad_default)
+
+    limited = _lento_args(tmp_path / "limited")
+    limited.max_episode_steps = 300
+    assert robot_spec._parse_config(limited).task_desc["max_episode_steps"] == 300
