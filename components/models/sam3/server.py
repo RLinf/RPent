@@ -217,26 +217,25 @@ class Sam3Facade(RpcFacade):
     ) -> Sam3Result:
         if masks is None or scores is None:
             return Sam3Result(found=False, reason="SAM3 returned no candidate")
-        masks_array = (
-            masks
-            if isinstance(masks, np.ndarray)
-            else masks.detach().float().cpu().numpy()
-        )
+        # Scores are small; copy them to the host. Masks can be hundreds of
+        # full-resolution candidates, so keep them on their device and copy
+        # only the selected one below.
         scores_array = (
             scores
             if isinstance(scores, np.ndarray)
             else scores.detach().float().cpu().numpy()
         ).reshape(-1)
-        if masks_array.size == 0 or scores_array.size == 0:
+        candidates = masks if isinstance(masks, np.ndarray) else masks.detach()
+        if int(np.prod(candidates.shape)) == 0 or scores_array.size == 0:
             return Sam3Result(found=False, reason="SAM3 returned no candidate")
-        if masks_array.ndim == 4 and masks_array.shape[1] == 1:
-            masks_array = masks_array[:, 0]
-        if masks_array.ndim == 2:
-            masks_array = masks_array[None]
-        if masks_array.ndim != 3 or masks_array.shape[0] != scores_array.shape[0]:
+        if candidates.ndim == 4 and candidates.shape[1] == 1:
+            candidates = candidates[:, 0]
+        if candidates.ndim == 2:
+            candidates = candidates[None]
+        if candidates.ndim != 3 or candidates.shape[0] != scores_array.shape[0]:
             raise RuntimeError(
                 "unexpected SAM3 candidate shapes: "
-                f"masks={masks_array.shape}, scores={scores_array.shape}"
+                f"masks={tuple(candidates.shape)}, scores={scores_array.shape}"
             )
 
         index = int(np.argmax(scores_array))
@@ -258,7 +257,10 @@ class Sam3Facade(RpcFacade):
                 reason=f"top score {score:.3f} is below min_score {min_score:.3f}",
             )
 
-        mask = np.asarray(masks_array[index]) > 0
+        selected = candidates[index]
+        if not isinstance(selected, np.ndarray):
+            selected = (selected.float() > 0).cpu().numpy()
+        mask = np.asarray(selected) > 0
         if mask.ndim != 2 or not mask.any():
             return Sam3Result(
                 found=False,
