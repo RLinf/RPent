@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
+from rpent.spatial.transforms import invert_transform, pose_to_se3, se3_to_pose
+
 POSE_REFERENCE = "robodojo.x5.nominal_tcp.v1"
 # TCP +Z is the jaw approach direction (link6 +X), TCP +Y is link6 +Y.
 LINK6_FROM_TCP = np.array(
@@ -31,7 +33,7 @@ LINK6_FROM_TCP = np.array(
         [0, 0, 0, 1],
     ]
 )
-TCP_FROM_LINK6 = np.linalg.inv(LINK6_FROM_TCP)
+TCP_FROM_LINK6 = invert_transform(LINK6_FROM_TCP)
 
 # Geometry and gripper_bias used to calibrate this contract.
 CALIBRATION_HASHES = {
@@ -53,8 +55,6 @@ def validate_assets(root: Path) -> None:
 
 
 def _compose(pose: list[float], offset: np.ndarray) -> np.ndarray:
-    from scipy.spatial.transform import Rotation
-
     world = np.asarray(pose, dtype=np.float64)
     if (
         world.shape != (7,)
@@ -62,10 +62,9 @@ def _compose(pose: list[float], offset: np.ndarray) -> np.ndarray:
         or not np.isclose(np.linalg.norm(world[3:]), 1, atol=1e-4)
     ):
         raise ValueError(f"Expected finite XYZ and unit wxyz, got {world}")
-    rotation = Rotation.from_quat(world[[4, 5, 6, 3]])
-    xyz = world[:3] + rotation.apply(offset[:3, 3])
-    quat = (rotation * Rotation.from_matrix(offset[:3, :3])).as_quat()
-    return np.r_[xyz, quat[[3, 0, 1, 2]]]
+    return se3_to_pose(
+        pose_to_se3(world, quat_order="wxyz") @ offset, quat_order="wxyz"
+    )
 
 
 def tcp_from_native(pose: list[float]) -> np.ndarray:

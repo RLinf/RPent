@@ -17,7 +17,6 @@
 import hashlib
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -27,7 +26,7 @@ from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture
-from rpent.tools.move_to.orientation import quat_to_rotmat
+from rpent.spatial.orientation import quat_to_rotmat
 from rpent.utils import logging
 
 
@@ -146,6 +145,14 @@ def x5(boundary, tmp_path, monkeypatch):
     monkeypatch.setattr(x5_tcp, "CALIBRATION_HASHES", expected)
     boundary.native.step_lim = 100
     return manager
+
+
+def test_delta_rejects_non_unit_link6_quaternion_before_planning(kit, boundary, x5):
+    x5.get_real_endpose = lambda *a, **kw: {0: np.array([1, 2, 3, 2, 0, 0, 0])}
+    result = kit.execute_tool("move_delta", {})
+    assert result.is_error and not result.execution_uncertain
+    assert "env.plan_arm_path" not in boundary.calls
+    assert not boundary.applied
 
 
 @pytest.mark.parametrize("arm", ["left", "right"])
@@ -386,18 +393,18 @@ def test_delta_thresholds_use_final_measured_pose(kit, boundary, x5):
 
 def test_python_motion_dispatch_and_recipe(kit, boundary, x5, tmp_path, monkeypatch):
     from rpent.code_policy.toolkit import CodePolicyTools
-    from rpent.code_policy.worker import _Robot
 
     policy = CodePolicyTools(kit, output_dir=tmp_path)
-    # Use an in-process channel for the worker proxy on CPU-only hosts.
-    robo = _Robot(
-        SimpleNamespace(call=policy._dispatch), [t.name for t in policy.robot_tools()]
-    )
     try:
-        grip = robo.set_gripper(gripper=0, steps=1)
-        move = robo.move_delta(dxyz=[0, 0, 0.004])
-        assert grip["log"]["result"]["completed"]
-        data = move["log"]["result"]
+        code = (
+            "grip = robo.set_gripper(gripper=0, steps=1)\n"
+            "assert grip['log']['result']['completed']\n"
+            "robo.move_delta(dxyz=[0, 0, 0.004])"
+        )
+        cell = policy.execute_tool("python", {"code": code}).data
+        assert cell["outcome"] == "completed", cell
+        assert cell["primitive_call_count"] == 2
+        data = cell["last_tool_result"]["log"]["result"]
         assert data["completed"] and not data["reached"]
         assert data["final_dist_m"] == pytest.approx(0.004)
         assert boundary.calls.count("env.step_joint_update") == 4
