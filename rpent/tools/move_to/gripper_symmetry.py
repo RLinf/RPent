@@ -95,26 +95,38 @@ def canonicalize_parallel_jaw_goal(
     wrist_limit_only: bool = True,
     is_within_workspace: Callable[[Rotation], bool] | None = None,
 ) -> tuple[Rotation, bool]:
-    """Choose the wrist-safe (or shorter, if ``wrist_limit_only=False``) orientation.
+    """Choose between ``goal_rotation`` and its 180-degree equivalent about ``approach_axis``.
 
-    Parameters
-    ----------
-    start_rotation, goal_rotation:
-        Current and requested TCP orientations in world frame.
-    approach_axis:
-        TCP-frame axis along the parallel-jaw approach direction. Flipping
-        evaluates ``goal_rotation * R(approach_axis, pi)``.
-    wrist_joint_rad, wrist_limits_rad, wrist_sign:
-        Current angle, ``(low, high)`` limits, and sign of the revolute wrist
-        joint that rotates directly about ``approach_axis``. Do not pass a
-        wrist joint whose axis is orthogonal to ``approach_axis``.
-    wrist_limit_only:
-        When ``True`` (default), exact target orientation is preserved unless
-        this move would push the wrist joint past ``wrist_limits_rad`` by more
-        than the orientation tolerance (or bring it within
-        ``wrist_safe_margin_rad`` on a substantial rotation) and the symmetric
-        equivalent provides strictly larger wrist clearance. A wrist already
-        resting at or beyond a limit does not turn a small move into a flip.
+    Args:
+        start_rotation: Current TCP orientation in the world frame.
+        goal_rotation: Requested TCP orientation in the world frame.
+        approach_axis: TCP-frame axis along the jaw approach direction; the
+            alternative goal is ``goal_rotation * R(approach_axis, pi)``.
+        wrist_joint_rad: Current angle of the revolute wrist joint that rotates
+            directly about ``approach_axis``. Do not pass a joint whose axis is
+            orthogonal to it. ``None`` disables the wrist-limit rules.
+        wrist_limits_rad: ``(low, high)`` limits of that joint.
+        wrist_sign: Sign relating rotation about ``approach_axis`` to the joint.
+        flip_threshold_rad: With ``wrist_limit_only=False``, rotations larger
+            than this take the equivalent when it is shorter.
+        tie_margin_rad: With ``wrist_limit_only=False``, the wrist-limit rules
+            apply only when both rotations differ by at most this much.
+        wrist_safe_margin_rad: Clearance below which a rotation of at least 45
+            degrees counts as too close to a limit.
+        allow_flip: ``False`` returns ``goal_rotation`` unchanged, for moves
+            that hold an object.
+        wrist_limit_only: When ``True``, ignore ``flip_threshold_rad`` and
+            ``tie_margin_rad``. The exact goal is kept unless this move would
+            push the wrist more than 0.05 rad past a limit (or past its current
+            angle when it already rests beyond one) or inside
+            ``wrist_safe_margin_rad``, and the equivalent has at least 0.15 rad
+            more clearance.
+        is_within_workspace: Optional check of a candidate orientation against
+            the rotation workspace. When only one candidate passes, it is
+            chosen; when neither does, the goal is returned unchanged.
+
+    Returns:
+        The chosen orientation and whether it is the flipped equivalent.
     """
     axis_unit = _normalize_approach_axis(approach_axis)
     if not allow_flip:

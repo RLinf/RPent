@@ -50,12 +50,14 @@ class PoseStallDetector:
         self._rot_hist: list[np.ndarray | None] = []
 
     def record(self, pos_xyz: np.ndarray, rot_matrix: np.ndarray | None = None) -> None:
+        """Append the TCP position, and its rotation matrix when tracked, for one step."""
         self._pos_hist.append(np.asarray(pos_xyz, dtype=float).copy())
         self._rot_hist.append(
             None if rot_matrix is None else np.asarray(rot_matrix, dtype=float).copy()
         )
 
     def is_stalled(self) -> bool:
+        """Return whether the pose moved less than both tolerances over the window."""
         if len(self._pos_hist) <= self.min_steps or len(self._pos_hist) <= self.window:
             return False
         d_pos = float(
@@ -104,9 +106,11 @@ class PlanarStallDetector:
         self._hist: list[np.ndarray] = []
 
     def record(self, x: float, y: float, yaw: float) -> None:
+        """Append the base position and travelled yaw for one step."""
         self._hist.append(np.array([float(x), float(y), float(yaw)], dtype=float))
 
     def is_stalled(self) -> bool:
+        """Return whether the base moved less than both tolerances over the window."""
         if len(self._hist) <= self.min_steps or len(self._hist) <= self.window:
             return False
         cur = self._hist[-1]
