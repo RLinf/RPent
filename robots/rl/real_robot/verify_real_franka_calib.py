@@ -202,6 +202,7 @@ def verify_config(
     if live_check:
         from robots.rl.real_robot.run_real_franka import build_toolkit_from_config
 
+        cfg.setdefault("hardware", {})["reset_on_connect"] = False
         tk = build_toolkit_from_config(cfg, task="readonly_calib_check", dry_run=False)
         hw = tk._primitives.env
         try:

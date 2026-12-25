@@ -7,7 +7,7 @@ set -euo pipefail
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="${RPENT_REPO_DIR:-$(cd "${SCRIPT_DIR}/../../.." && pwd)}"
+REPO_DIR="${RPENT_REPO_DIR:-$(cd "${SCRIPT_DIR}/../../../.." && pwd)}"
 PYTHON_BIN="${RPENT_PYTHON_BIN:-python3}"
 RAY_BIN="${RPENT_RAY_BIN:-$(dirname "${PYTHON_BIN}")/ray}"
 RAY_PORT="${RPENT_RAY_PORT:-6379}"
@@ -16,6 +16,11 @@ SAM3_GPU="${RPENT_SAM3_GPU:-0}"
 SAM3_CKPT="${SAM3_CHECKPOINT_PATH:-}"
 LOG_DIR="${RPENT_LOG_DIR:-/tmp/rpent_real_franka_logs}"
 mkdir -p "${LOG_DIR}"
+
+# Let arm workers inherit the same SDK as the hardware server.
+if [[ -d "$REPO_DIR/build/waypoint-sdk" ]]; then
+  export PYTHONPATH="$REPO_DIR/build/waypoint-sdk${PYTHONPATH:+:$PYTHONPATH}"
+fi
 
 # 1. Ray Head
 if ss -tln 2>/dev/null | grep -q ":${RAY_PORT} "; then
@@ -30,6 +35,10 @@ else
 fi
 
 # 2. SAM3 HTTP RPC Server
+if [[ -n "${RPENT_SAM3_ENDPOINT:-}" ]]; then
+  echo "[start_base_services] Using the configured SAM3 endpoint."
+  exit 0
+fi
 if ss -tln 2>/dev/null | grep -q ":${SAM3_PORT} "; then
   echo "[start_base_services] [SKIP] SAM3 (port ${SAM3_PORT}) already listening"
 else

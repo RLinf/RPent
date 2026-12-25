@@ -34,6 +34,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,29 @@ class _DryRunMockFrankaEnv:
 
     def move_to_pose(self, pose_xyzw: np.ndarray) -> None:
         self._pose = np.asarray(pose_xyzw, dtype=np.float64).copy()
+
+    def move_native_pose(
+        self, request: dict[str, Any], *, arm: str | None = None
+    ) -> dict[str, Any]:
+        """Simulate the native pad target without a Franky or hardware connection."""
+        from robots.franka.native.tool_frames import ee_to_grasp_tcp
+        from robots.rl.envs.real_franka_common import pose_xyzw_to_matrix
+
+        quat = request["quaternion_xyzw"]
+        current = self.get_arm_tcp_pose(arm) if arm else self.get_tcp_pose()
+        pose = np.r_[request["position_xyz"], current[3:] if quat is None else quat]
+        ee_tcp = ee_to_grasp_tcp(request["f_t_ee"], request["grasp_tcp_flange_xyz_m"])
+        pose[:3] -= pose_xyzw_to_matrix(pose)[:3, :3] @ ee_tcp[:3, 3]
+        if arm:
+            self.move_arm_pose(arm, pose)
+        else:
+            self.move_to_pose(pose)
+        return {
+            "ok": True,
+            "target_reached": True,
+            "final_error_m": 0.0,
+            "final_error_rad": 0.0,
+        }
 
     def set_gripper(self, *, open: bool) -> None:
         self._grip = 1.0 if open else 0.0
@@ -206,14 +230,10 @@ def build_toolkit_from_config(
     sam3_client: Any = None,
     env_override: Any = None,
 ) -> RLToolkit:
+    """Build a shared RL toolkit with a single-arm or dual-arm Franka backend."""
     cfg = resolve_rl_franka_config(cfg)
     mode = str(cfg.get("mode", "single")).lower()
     env_name = "real_dual_franka" if mode == "dual" else "real_franka"
-    hw_env = (
-        env_override
-        if env_override is not None
-        else _build_hardware_env(cfg, task=task, dry_run=dry_run)
-    )
     robotiq_cfg = RobotiqGeometryConfig.from_mapping(cfg.get("robotiq"))
     safety_cfg = SafetyConfig.from_mapping(cfg.get("safety"))
     confirm = (
@@ -243,7 +263,7 @@ def build_toolkit_from_config(
     )
 
     runtime_kwargs: dict[str, Any] = {
-        "env": hw_env,
+        "controller": cfg.get("hardware", {}).get("controller", "impedance"),
         "sam3_client": sam3,
         "robotiq_cfg": robotiq_cfg,
         "safety_cfg": safety_cfg,
@@ -261,16 +281,27 @@ def build_toolkit_from_config(
             cfg.get("table_height_above_base_m", 0.0)
         )
 
-    return RLToolkit(
-        runtime_kwargs=runtime_kwargs,
-        environment=env_name,
-        output_dir=output_dir,
-        record_artifacts=output_dir is not None,
-        image_size=int(inf.get("image_size", 512)),
-        max_actions_per_call=int(inf.get("max_actions_per_call", 4)),
-        reasoning=bool(inf.get("thinking", True)),
-        include_jaw_mm=bool(inf.get("include_jaw_mm", True)),
+    hw_env = (
+        env_override
+        if env_override is not None
+        else _build_hardware_env(cfg, task=task, dry_run=dry_run)
     )
+    runtime_kwargs["env"] = hw_env
+    try:
+        return RLToolkit(
+            runtime_kwargs=runtime_kwargs,
+            environment=env_name,
+            output_dir=output_dir,
+            record_artifacts=output_dir is not None,
+            image_size=int(inf.get("image_size", 512)),
+            max_actions_per_call=int(inf.get("max_actions_per_call", 4)),
+            reasoning=bool(inf.get("thinking", True)),
+            include_jaw_mm=bool(inf.get("include_jaw_mm", True)),
+        )
+    except BaseException:
+        if env_override is None and not dry_run:
+            hw_env.close()
+        raise
 
 
 def run_real_episode(
@@ -278,34 +309,81 @@ def run_real_episode(
     *,
     task: str,
     dry_run: bool = False,
+    record_origin: bool = False,
     observe_only: bool = False,
     confirm_override: bool | None = None,
     max_turns_override: int | None = None,
     output_dir: Path | None = None,
     api_key: str | None = None,
 ) -> dict[str, Any]:
+    """Run the shared episode loop within the optional camera recording session."""
     cfg = resolve_rl_franka_config(cfg)
+    if observe_only:
+        cfg.setdefault("hardware", {})["reset_on_connect"] = False
     inf = cfg.get("inference", {})
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
     init_output_dir(output_dir, file_log=(output_dir is not None))
 
-    toolkit = build_toolkit_from_config(
-        cfg,
-        task=task,
-        dry_run=dry_run,
-        confirm_override=confirm_override,
-        output_dir=output_dir,
-    )
-    return run_toolkit_episode(
-        toolkit,
-        inf,
-        task=task,
-        observe_only=observe_only,
-        max_turns_override=max_turns_override,
-        output_dir=output_dir,
-        api_key=api_key,
-    )
+    with ExitStack() as stack:
+        if record_origin:
+            from robots.dual_franka.env_client import DualFrankaEnvClient
+            from rpent.utils.rpc import RpcError, make_rpc_client
+
+            endpoint = cfg.get("hardware", {}).get("env_endpoint")
+            if dry_run or not endpoint or output_dir is None:
+                raise ValueError(
+                    "--record-origin requires --output-dir and a running local dual-Franka RPC"
+                )
+            client = DualFrankaEnvClient(
+                make_rpc_client(endpoint), reset_on_connect=False
+            )
+            # Metadata alone does not poll the Cartesian trackers. Surface an
+            # earlier control failure before starting any video encoders.
+            try:
+                client.get_robot_state()
+            except RpcError as exc:
+                raise RuntimeError(
+                    "Arm state unavailable before recording. Check the rig and run "
+                    "bash robots/rl/real_robot/real_franka/start_env_server.sh before retrying."
+                ) from exc
+            stack.enter_context(client.record_origin(output_dir))
+        toolkit = build_toolkit_from_config(
+            cfg,
+            task=task,
+            dry_run=dry_run,
+            confirm_override=confirm_override,
+            output_dir=output_dir,
+        )
+        outcome = run_toolkit_episode(
+            toolkit,
+            inf,
+            task=task,
+            observe_only=observe_only,
+            max_turns_override=max_turns_override,
+            output_dir=output_dir,
+            api_key=api_key,
+            rollout_metadata={"controller": toolkit._primitives.controller},
+        )
+        endpoint = cfg.get("hardware", {}).get("env_endpoint")
+        if (
+            not dry_run
+            and endpoint
+            and outcome.get("stop_reason") == "infrastructure_error"
+        ):
+            from rpent.utils.rpc import make_rpc_client
+
+            # An external RPC outlives the episode. Sample its current status once.
+            try:
+                meta = make_rpc_client(endpoint).call("env.get_env_meta", timeout_s=5)
+                logger.info(
+                    "Controller status after episode: %s", meta.get("controller_fault")
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Could not read controller status after episode: %s", exc
+                )
+        return outcome
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -359,6 +437,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Override parallel segment/back_project limit (1 = single-tool-per-turn, 8 = 3-tier).",
     )
     parser.add_argument(
+        "--record-origin",
+        action="store_true",
+        help="Record real-time overview and both wrist RGB videos in addition to episode.mp4.",
+    )
+    parser.add_argument(
         "--output-dir", default=None, help="Directory to save RGB-D/step artifacts."
     )
     parser.add_argument("--max-turns", type=int, default=None)
@@ -403,6 +486,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Use mock in-memory Franka env instead of connecting to real hardware.",
     )
+    parser.add_argument(
+        "--controller",
+        choices=("impedance", "waypoint"),
+        help="Cartesian motion controller for single and dual arms (default: impedance).",
+    )
     return parser.parse_args(argv)
 
 
@@ -418,6 +506,8 @@ def main(argv: list[str] | None = None) -> None:
         env_endpoint_override=args.env_endpoint,
     )
     inf = cfg.setdefault("inference", {})
+    if args.controller:
+        cfg.setdefault("hardware", {})["controller"] = args.controller
     if args.model_url:
         inf["model_url"] = args.model_url
     if args.model_name:
@@ -442,6 +532,7 @@ def main(argv: list[str] | None = None) -> None:
         cfg,
         task=args.task,
         dry_run=args.dry_run_mock,
+        record_origin=args.record_origin,
         observe_only=args.observe_only,
         confirm_override=args.confirm,
         max_turns_override=args.max_turns,

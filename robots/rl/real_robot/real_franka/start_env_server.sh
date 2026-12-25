@@ -6,7 +6,7 @@ set -euo pipefail
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="${RPENT_REPO_DIR:-$(cd "${SCRIPT_DIR}/../../.." && pwd)}"
+REPO_DIR="${RPENT_REPO_DIR:-$(cd "${SCRIPT_DIR}/../../../.." && pwd)}"
 PYTHON_BIN="${RPENT_PYTHON_BIN:-python3}"
 RIG_YAML="${RPENT_RIG_YAML:-${REPO_DIR}/robots/dual_franka/config/rig.yaml}"
 SERVER_MODULE="${RPENT_ENV_SERVER_MODULE:-robots.dual_franka.env_server}"
@@ -36,6 +36,10 @@ fi
 export RLINF_NODE_RANK="${RLINF_NODE_RANK:-0}"
 export RAY_ENABLE_UV_RUN_RUNTIME_ENV="${RAY_ENABLE_UV_RUN_RUNTIME_ENV:-0}"
 export PYTHONPATH="${REPO_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+
+if [[ -d "$REPO_DIR/build/waypoint-sdk" ]]; then
+  export PYTHONPATH="$REPO_DIR/build/waypoint-sdk:$PYTHONPATH"
+fi
 
 echo "[start_env_server] Starting ${SERVER_MODULE} (${ENV_HOST}:${ENV_PORT}) with ${RIG_YAML} ..."
 cd "${REPO_DIR}"

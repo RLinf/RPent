@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Safely open Robotiq gripper(s) via direct RS-485 BEFORE resetting Franka arm(s) to home.
+# Open the selected grippers through RPC, then reset the entire rig.
 # Opening grippers first avoids ResetNeeded leaving fingers closed around an object.
 #
 # Usage: ./reset_robot.sh [right|left|both]
@@ -8,7 +8,7 @@ set -euo pipefail
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="${RPENT_REPO_DIR:-$(cd "${SCRIPT_DIR}/../../.." && pwd)}"
+REPO_DIR="${RPENT_REPO_DIR:-$(cd "${SCRIPT_DIR}/../../../.." && pwd)}"
 PYTHON_BIN="${RPENT_PYTHON_BIN:-python3}"
 ENV_HOST="${RPENT_ENV_HOST:-127.0.0.1}"
 ENV_PORT="${RPENT_ENV_PORT:-18081}"
@@ -27,19 +27,29 @@ PYTHONPATH="${REPO_DIR}${PYTHONPATH:+:${PYTHONPATH}}" "${PYTHON_BIN}" - "${ENV_H
 import sys
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 from robots.dual_franka.env_client import DualFrankaEnvClient
+from robots.franka.env_client import FrankaEnvClient
 
 host, port, target = sys.argv[1], sys.argv[2], sys.argv[3]
 rpc = HttpRpcClient(f"http://{host}:{port}")
 
-arms = ["right", "left"] if target == "both" else [target]
-for arm in arms:
-    try:
-        rpc.call("env.set_gripper_width", {"arm": arm, "width_m": 0.085})
-        print(f"  [OK] opened {arm} gripper (85 mm)")
-    except Exception as exc:
-        print(f"  [WARN] direct set_gripper_width({arm}) skipped: {exc}")
+meta = rpc.call("env.get_env_meta")
+if meta.get("arms") == ["single"]:
+    client = FrankaEnvClient(rpc, reset_on_connect=False)
+    response = client.set_gripper(open=True)
+    if not response["ok"]:
+        raise RuntimeError(f"Open failed: {response}")
+    client.reset()
+    print("  [OK] single-arm reset completed")
+    sys.exit(0)
 
 client = DualFrankaEnvClient(rpc, reset_on_connect=False)
+arms = ["right", "left"] if target == "both" else [target]
+for arm in arms:
+    response = client.set_gripper_width(arm, width_m=0.085)
+    if not response["ok"]:
+        raise RuntimeError(f"Open failed on {arm}: {response}")
+    print(f"  [OK] opened {arm} gripper")
+print("  Resetting both arms through env.reset()")
 client.reset()
 print("  [OK] env.reset() completed")
 

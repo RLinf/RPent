@@ -19,30 +19,63 @@ from __future__ import annotations
 import queue
 import threading
 import time
+from functools import partial
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 
-from robots.dual_franka.runtime_config import load_runtime_config
+from robots.dual_franka.runtime_config import JOINT_POSITION_LIMITS, load_runtime_config
 from robots.franka.env_server import FrankaEnvFacade, main
+from robots.franka.native.waypoint_protocol import (
+    WAYPOINT_PROTOCOL,
+    ControllerStopped,
+    waypoint_protocol_error,
+)
+from rpent.utils.logging import get_logger
 from rpent.utils.serialization import to_numpy_tree
 
+logger = get_logger("dual_franka_env_server")
 _ARM_INDEX = {"left": 0, "right": 1}
-
-FRANKA_JOINT_LIMIT_LOW = np.asarray(
-    [-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973],
-    dtype=np.float32,
-)
-FRANKA_JOINT_LIMIT_HIGH = np.asarray(
-    [2.8973, 1.7628, 2.8973, -0.0698, 2.8973, 3.7525, 2.8973],
-    dtype=np.float32,
-)
 
 
 class DualFrankaEnvFacade(FrankaEnvFacade):
     """Expose dual-arm-only recovery in addition to the common Franka RPCs."""
 
     _METHODS = (*FrankaEnvFacade._METHODS, "recover_joint_posture")
+    _OPTIONAL_METHODS = (
+        *FrankaEnvFacade._OPTIONAL_METHODS,
+        "get_native_state",
+        "set_origin_recording",
+        "reconnect_stopped_arms",
+        "open_robotiq",
+        "reactivate_gripper",
+    )
+    _ARM_METHODS = (set(_METHODS) | set(_OPTIONAL_METHODS)) - {
+        "get_env_meta",
+        "get_camera_meta",
+        "set_origin_recording",
+        "reconnect_stopped_arms",
+    }
+
+    def _register_rpc(self) -> None:
+        super()._register_rpc()
+        if callable(getattr(self._backend, "guarded_arm_call", None)):
+            # Reading metadata can retire a past fault after manual recovery.
+            self._readonly_methods.discard("env.get_env_meta")
+            for name in self._ARM_METHODS:
+                if f"env.{name}" in self._rpc:
+                    self._rpc[f"env.{name}"] = partial(self._arm_call, name)
+
+    def _arm_call(self, name: str, /, *args, **kwargs) -> Any:
+        # Only the HTTP/socket layer may raise. RLinf treats a failed wait on
+        # a worker as fatal, including for an ordinary controller stop.
+        result = self._backend.guarded_arm_call(name, *args, **kwargs)
+        if isinstance(result, dict) and result.get("gripper_fault"):
+            raise RuntimeError(result["gripper_fault"])
+        if isinstance(result, dict) and result.get("controller_fault"):
+            raise ControllerStopped(result["controller_fault"])
+        return result
 
 
 def _batch_raw_obs(raw_obs: dict[str, Any]) -> dict[str, Any]:
@@ -108,6 +141,10 @@ def _create_worker_class():
     class DualFrankaEnvWorker(Worker):
         """Ray worker that owns both physical Franka arms and camera resources."""
 
+        _controller_fault: str | None = None
+        _fault_id: str | None = None
+        _checked_hands: dict[str, Any] = {}
+
         def __init__(self, cfg: Any, controller_config: dict[str, Any]):
             super().__init__()
             from robots.dual_franka.rpent_env import register_rpent_dual_franka_env
@@ -155,6 +192,11 @@ def _create_worker_class():
             self._perception_cameras: dict[str, Any] = {}
             self._perception_camera_meta: dict[str, dict[str, Any]] = {}
             try:
+                self._raw_rlinf_env().initialize_at_current_pose(self.env)
+                self._checked_hands = getattr(
+                    self._raw_rlinf_env(), "checked_hands", {}
+                )
+                self._waypoint_arms = self._raw_rlinf_env().waypoint_arms()
                 self._open_perception_cameras()
             except Exception:
                 self.env.close()
@@ -162,7 +204,15 @@ def _create_worker_class():
 
         # ------------------------------------------------------------ lifecycle
 
+        def _refresh_controller_fault(self) -> None:
+            if self._controller_fault and self._raw_rlinf_env().refresh_stopped_arms():
+                logger.info(
+                    "Cleared resolved controller fault: %s", self._controller_fault
+                )
+                self._controller_fault = self._fault_id = None
+
         def get_env_meta(self) -> dict[str, Any]:
+            self._refresh_controller_fault()
             return {
                 "ok": True,
                 "action_dim": self.action_dim,
@@ -171,11 +221,79 @@ def _create_worker_class():
                 "arms": ["left", "right"],
                 "explicit_reset_only": True,
                 "supports_set_gripper_width": True,
+                "supports_open_robotiq": sorted(self._checked_hands),
+                "supports_gripper_reactivation": sorted(self._checked_hands),
+                "gripper_fault": self._gripper_fault(),
                 "supports_move_pose": True,
+                "waypoint_protocol": WAYPOINT_PROTOCOL,
+                "waypoint_arms": self._waypoint_arms,
+                "supports_arm_reconnect": True,
+                "joint_position_limits": self.controller["joint_position_limits"],
+                "controller_fault": self._controller_fault,
+                "fault_id": self._fault_id,
+                "supports_origin_recording": True,
                 "perception_cameras": sorted(self._perception_cameras),
                 "agent_observation": self.controller.get("agent_observation", {}),
                 "projection_views": self.controller.get("projection_views", {}),
             }
+
+        def guarded_arm_call(self, name: str, /, *args: Any, **kwargs: Any) -> Any:
+            """Keep an arm stop latched while allowing a manual Robotiq release."""
+            if name not in DualFrankaEnvFacade._ARM_METHODS:
+                return {"ok": False, "error": "Unknown arm method"}
+            if name == "open_robotiq":
+                return self.open_robotiq(*args, **kwargs)
+            if (
+                name in {"set_gripper", "set_gripper_width"}
+                and self._controller_fault
+                and (args[0] if args else kwargs.get("arm")) in self._checked_hands
+                and self._raw_rlinf_env().reported_stops_are_idle()
+            ):
+                # A hand can operate while an idle arm still needs a tracker reconnect.
+                return getattr(self, name)(*args, **kwargs)
+            if not self._controller_fault:
+                try:
+                    # Gripper commands check the selected hand in command_width.
+                    # A fault on the other hand must not prevent a release.
+                    if name not in {
+                        "get_robot_state",
+                        "get_observation",
+                        "reactivate_gripper",
+                        "set_gripper",
+                        "set_gripper_width",
+                    }:
+                        fault = self._gripper_fault()
+                        if fault:
+                            return {"ok": False, "gripper_fault": fault, "error": fault}
+                    return getattr(self, name)(*args, **kwargs)
+                except ControllerStopped as exc:
+                    self._controller_fault = str(exc)
+                    self._fault_id = uuid4().hex
+                    logger.error("Controller stopped during %s: %s", name, exc)
+            return {
+                "ok": False,
+                "error": self._controller_fault,
+                "controller_fault": self._controller_fault,
+                "fault_id": self._fault_id,
+            }
+
+        def reconnect_stopped_arms(
+            self, *, fault_id: str, confirmed: bool
+        ) -> dict[str, Any]:
+            """Accept one operator acknowledgement for this specific stop only."""
+            if (
+                confirmed is not True
+                or not self._fault_id
+                or self._fault_id != fault_id
+            ):
+                return {"ok": False, "error": "未确认当前故障，取消重连"}
+            self._fault_id = uuid4().hex
+            try:
+                arms = self._raw_rlinf_env().reconnect_stopped_arms()
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+            self._controller_fault = self._fault_id = None
+            return {"ok": True, "arms": arms}
 
         def close_env(self) -> None:
             for camera in self._perception_cameras.values():
@@ -188,6 +306,13 @@ def _create_worker_class():
                 self.env.close()
             except Exception:
                 pass
+
+        def set_origin_recording(self, *, marker: str, enabled: bool) -> dict[str, Any]:
+            """Control only the camera encoders, without a robot observation or reset."""
+            try:
+                return self._raw_rlinf_env().set_origin_recording(marker, enabled)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
 
         def reset(self) -> dict[str, Any]:
             _, info = self.env.reset()
@@ -265,16 +390,49 @@ def _create_worker_class():
                 return
             raw.get_tcp_pose()
 
-        def _gripper_states(self) -> dict[str, dict[str, bool | float | None]]:
+        def _gripper_fault(self) -> str | None:
+            for arm, hand in self._checked_hands.items():
+                feedback = hand.read_feedback()
+                if not feedback["ok"]:
+                    return f"{arm}: {feedback['error']}"
+            return None
+
+        def reactivate_gripper(self, *, arm: str, confirmed: bool) -> dict[str, Any]:
+            """Recalibrate one empty hand in place, leaving both arms untouched."""
+            if confirmed is not True or arm not in self._checked_hands:
+                return {"ok": False, "error": "Select and confirm one empty 2F-85"}
+            state = self.get_robot_state()
+            for side in ("left", "right"):
+                velocity = np.asarray(state[f"{side}_arm"].get("arm_joint_velocity"))
+                if (
+                    velocity.shape != (7,)
+                    or not np.isfinite(velocity).all()
+                    or np.max(np.abs(velocity)) >= 0.015
+                    or state["joint_health"][side]["status"] == "critical"
+                ):
+                    return {"ok": False, "error": f"Check {side} arm before activation"}
+            return {"arm": arm, **self._checked_hands[arm].reactivate_empty()}
+
+        def _gripper_states(self) -> dict[str, dict[str, Any]]:
             """Read each independent hand; arm snapshots do not contain its state."""
             raw = self._raw_rlinf_env()
-            states: dict[str, dict[str, bool | float | None]] = {}
+            states: dict[str, dict[str, Any]] = {}
             for arm in ("left", "right"):
                 if raw.config.is_dummy:
                     states[arm] = {
                         "gripper_open": None,
                         "gripper_position": None,
                         "gripper_max_width": 0.085,
+                    }
+                    continue
+                if arm in self._checked_hands:
+                    hand = self._checked_hands[arm]
+                    feedback = hand.read_feedback()
+                    states[arm] = {
+                        "gripper_open": bool(hand.is_open) if feedback["ok"] else None,
+                        "gripper_position": feedback.get("width_m"),
+                        "gripper_max_width": float(hand.max_width),
+                        "gripper_feedback": feedback,
                     }
                     continue
                 hand = raw.robot.child(arm).child("end_effector")
@@ -417,10 +575,8 @@ def _create_worker_class():
             else:
                 nominal = np.zeros(7, dtype=np.float32)
             drift = q_arr - nominal
-            margin = np.minimum(
-                q_arr - FRANKA_JOINT_LIMIT_LOW,
-                FRANKA_JOINT_LIMIT_HIGH - q_arr,
-            )
+            low, high = JOINT_POSITION_LIMITS[self.controller["joint_position_limits"]]
+            margin = np.minimum(q_arr - low, high - q_arr)
             jacobian = state.get("arm_jacobian")
             sigma_min = None
             condition_number = None
@@ -564,7 +720,10 @@ def _create_worker_class():
                 "left_arm": left_out,
                 "right_arm": right_out,
                 "joint_health": self._joint_health_from_raw(
-                    {"left": left_raw, "right": right_raw}
+                    {
+                        "left": left_raw,
+                        "right": right_raw,
+                    }
                 ),
                 "action_dim": self.action_dim,
                 "per_arm_dim": self.per_arm_dim,
@@ -869,9 +1028,23 @@ def _create_worker_class():
                 "steps_used": iterations,
             }
 
+        def open_robotiq(self, *, arm: str) -> dict[str, Any]:
+            """Fully open one serial hand without querying or recovering either arm."""
+            if arm not in ("left", "right") or arm not in self._checked_hands:
+                return {"ok": False, "gripper_fault": f"No Robotiq 2F-85 on {arm!r}"}
+            return self.set_gripper_width(
+                arm, width_m=self._checked_hands[arm].max_width
+            )
+
         def set_gripper(self, arm: str, *, open: bool) -> dict[str, Any]:
             arm_idx = self._arm_index(arm)
             arm_name = ["left", "right"][arm_idx]
+            if arm_name in self._checked_hands:
+                width = self._checked_hands[arm_name].max_width if open else 0.0
+                return {
+                    **self.set_gripper_width(arm_name, width_m=width),
+                    "target_gripper_open": bool(open),
+                }
             self._refresh_robot_state()
             deadline = time.time() + self.controller["gripper_timeout_s"]
             command = 1.0 if open else -1.0
@@ -902,6 +1075,24 @@ def _create_worker_class():
         def set_gripper_width(self, arm: str, *, width_m: float) -> dict[str, Any]:
             arm_idx = self._arm_index(arm)
             arm_name = ["left", "right"][arm_idx]
+            if arm_name in self._checked_hands:
+                hand = self._checked_hands[arm_name]
+                feedback = hand.command_width(float(width_m))
+                if not feedback["ok"]:
+                    return {
+                        "ok": False,
+                        "arm": arm_name,
+                        "gripper_fault": feedback["error"],
+                    }
+                return {
+                    "ok": True,
+                    "arm": arm_name,
+                    "target_width_m": width_m,
+                    "gripper_position": feedback["width_m"],
+                    "gripper_max_width": hand.max_width,
+                    "gripper_feedback": feedback,
+                    "steps_used": 1,
+                }
             self._refresh_robot_state()
             raw = self._raw_rlinf_env()
             if raw.config.is_dummy:
@@ -937,6 +1128,28 @@ def _create_worker_class():
                 "steps_used": 1,
                 "robot_state": self.get_robot_state(),
             }
+
+        def get_native_state(self, *, arm: str, pad: list[float]) -> dict[str, Any]:
+            """Read the native controller frame for comparison with the rig's TCP."""
+            if arm not in self._checked_hands:
+                return {"ok": False, "error": "Select an arm with a 2F-85"}
+            feedback = self._checked_hands[arm].read_feedback()
+            if not feedback["ok"]:
+                return feedback
+            return self._raw_rlinf_env().get_native_state(arm, pad, feedback)
+
+        def move_native_pose(
+            self, *, arm: str, request: dict[str, Any]
+        ) -> dict[str, Any]:
+            """Read the selected Robotiq on its owner before each native motion."""
+            if error := waypoint_protocol_error(request):
+                return {"ok": False, "error": error}
+            if arm not in self._checked_hands:
+                return {"ok": False, "error": "Native motion needs a selected 2F-85"}
+            feedback = self._checked_hands[arm].read_feedback()
+            if not feedback["ok"]:
+                return feedback
+            return self._raw_rlinf_env().move_native_pose(arm, request, feedback)
 
         def move_pose(
             self,

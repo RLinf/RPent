@@ -41,6 +41,20 @@ HARDWARE_NODE = 0
 LEFT_CONTROLLER_NODE = 0
 RIGHT_CONTROLLER_NODE = 1
 
+# FCI joint positions in radians for diagnostics, independent of commanded
+# velocity, position-dependent velocity limits and workspace checks.
+# https://frankarobotics.github.io/docs/robot_specifications.html
+JOINT_POSITION_LIMITS = {
+    "fer": (
+        (-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973),
+        (2.8973, 1.7628, 2.8973, -0.0698, 2.8973, 3.7525, 2.8973),
+    ),
+    "fr3_5_9": (
+        (-2.9007, -1.8361, -2.9007, -3.0770, -2.8763, 0.4398, -3.0508),
+        (2.9007, 1.8361, 2.9007, -0.1169, 2.8763, 4.6216, 3.0508),
+    ),
+}
+
 # Primitive-control knobs consumed by the RPent dual-Franka env server. RLinf
 # has no equivalent fields; ``max_step_*`` bound each interpolation step.
 CONTROL = {
@@ -170,6 +184,9 @@ def load_runtime_config(
     observation = _require_mapping(cameras.get("observation"), "cameras.observation")
     workspace = _require_mapping(raw.get("workspace"), "workspace")
     joint_health_thresholds = _joint_health_thresholds(raw)
+    position_limits = raw["joint_health"].get("position_limits", "fer")
+    if position_limits not in JOINT_POSITION_LIMITS:
+        raise ValueError(f"Unknown joint_health.position_limits: {position_limits!r}")
     right_controller_node = (
         HARDWARE_NODE if robot.get("single_node", False) else RIGHT_CONTROLLER_NODE
     )
@@ -270,4 +287,5 @@ def load_runtime_config(
     controller["recovery_return_tolerance_m"] = RECOVERY["return_tolerance_m"]
     controller["recovery_return_tolerance_rad"] = RECOVERY["return_tolerance_rad"]
     controller["joint_health_thresholds"] = joint_health_thresholds
+    controller["joint_position_limits"] = position_limits
     return FrankaRuntimeConfig(rlinf=rlinf, controller=controller)

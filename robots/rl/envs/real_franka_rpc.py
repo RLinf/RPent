@@ -34,6 +34,7 @@ RPC stack (1-node or 2-node Ray ``RealWorldEnv``), supporting:
 from __future__ import annotations
 
 import copy
+import os
 import socket
 import subprocess
 import sys
@@ -48,12 +49,14 @@ from scipy.spatial.transform import Rotation
 
 from robots.dual_franka.env_client import DualFrankaEnvClient
 from robots.franka.env_client import FrankaEnvClient
+from robots.franka.native.waypoint_protocol import waypoint_protocol_error
 from robots.rl.envs.real_franka_common import (
     FRANKA_DEFAULT_F_T_EE_RPY_RAD,
     FRANKA_DEFAULT_F_T_EE_XYZ_M,
     matrix_to_pose_xyzw,
     parse_relative_transform,
     pose_xyzw_to_matrix,
+    validate_controller,
 )
 from rpent.utils.logging import get_logger
 from rpent.utils.rpc import make_rpc_client
@@ -224,8 +227,8 @@ def convert_rig_yaml_to_rl_config(
                 "confirm_before_move": True,
             },
             "inference": {
-                "model_url": "http://127.0.0.1:8000/v1",
-                "model_name": "Qwen3.8-27B",
+                "model_url": "http://127.0.0.1:30122/v1",
+                "model_name": "Qwen3.8-27B-Stage2-Step200",
                 "sam3_endpoint": "http://127.0.0.1:44879",
                 "image_size": 512,
                 "max_actions_per_call": 4,
@@ -318,8 +321,8 @@ def convert_rig_yaml_to_rl_config(
             "confirm_before_move": True,
         },
         "inference": {
-            "model_url": "http://127.0.0.1:8000/v1",
-            "model_name": "Qwen3.8-27B",
+            "model_url": "http://127.0.0.1:30122/v1",
+            "model_name": "Qwen3.8-27B-Stage2-Step200",
             "sam3_endpoint": "http://127.0.0.1:44879",
             "image_size": 512,
             "max_actions_per_call": 4,
@@ -431,6 +434,17 @@ def resolve_rl_franka_config(
     return cfg
 
 
+def _stop_owned_server(proc: subprocess.Popen[bytes] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def _spawn_env_server_subprocess(
     *,
     server_kind: Literal["franka", "dual_franka"],
@@ -462,23 +476,33 @@ def _spawn_env_server_subprocess(
         str(port),
     ]
     logger.info("Spawning %s on %s using %s", module, endpoint, robot_config)
-    proc = subprocess.Popen(cmd)
-    deadline = time.monotonic() + startup_timeout_s
-    rpc = make_rpc_client(endpoint)
-    last_err: Exception | None = None
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            raise RuntimeError(
-                f"{module} exited prematurely with code {proc.returncode}"
-            )
-        try:
-            meta = rpc.call("env.get_env_meta", timeout_s=3.0)
-            if isinstance(meta, Mapping) and meta.get("ok"):
-                return endpoint, proc
-        except Exception as exc:
-            last_err = exc
-        time.sleep(0.5)
-    proc.terminate()
+    env = os.environ.copy()
+    sdk = Path(__file__).resolve().parents[3] / "build" / "waypoint-sdk"
+    if sdk.is_dir():
+        env["PYTHONPATH"] = os.pathsep.join(
+            filter(None, [str(sdk), env.get("PYTHONPATH")])
+        )
+    proc = subprocess.Popen(cmd, env=env)
+    try:
+        deadline = time.monotonic() + startup_timeout_s
+        rpc = make_rpc_client(endpoint)
+        last_err: Exception | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(
+                    f"{module} exited prematurely with code {proc.returncode}"
+                )
+            try:
+                meta = rpc.call("env.get_env_meta", timeout_s=3.0)
+                if isinstance(meta, Mapping) and meta.get("ok"):
+                    return endpoint, proc
+            except Exception as exc:
+                last_err = exc
+            time.sleep(0.5)
+    except BaseException:
+        _stop_owned_server(proc)
+        raise
+    _stop_owned_server(proc)
     raise TimeoutError(
         f"Timed out after {startup_timeout_s}s waiting for {module} at {endpoint}: {last_err}"
     )
@@ -647,8 +671,19 @@ class RPCRealDualFrankaBackend:
         raw = arm_st.get("raw_tcp_pose", arm_st.get("tcp_pose"))
         return np.asarray(raw, dtype=np.float64).reshape(7)
 
+    def get_arm_gripper_feedback(self, arm: ArmSide) -> dict[str, Any] | None:
+        """Return the measured hand status from the same sample as the opening."""
+        return self._arm_dict(arm).get("gripper_feedback")
+
     def get_arm_gripper_position(self, arm: ArmSide) -> float:
         arm_st = self._arm_dict(arm)
+        feedback = arm_st.get("gripper_feedback")
+        if feedback is not None and (
+            not feedback.get("ok") or arm_st.get("gripper_position") is None
+        ):
+            raise RuntimeError(
+                feedback.get("error") or f"Missing {arm} gripper feedback"
+            )
         pos_m = arm_st.get("gripper_position")
         max_w = float(arm_st.get("gripper_max_width") or self._max_jaw_m or 0.085)
         if pos_m is not None:
@@ -662,6 +697,14 @@ class RPCRealDualFrankaBackend:
             return None
         arr = np.asarray(q, dtype=np.float64).reshape(-1)
         return arr if arr.size >= 7 else None
+
+    def move_native_pose(
+        self, request: dict[str, Any], *, arm: ArmSide
+    ) -> dict[str, Any]:
+        try:
+            return self.client.move_native_pose(arm, request)
+        finally:
+            self.invalidate_cache()
 
     def move_arm_pose(
         self,
@@ -722,13 +765,8 @@ class RPCRealDualFrankaBackend:
         self.set_arm_gripper(arm, open=(op >= 0.5))
 
     def close(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-            self._proc = None
+        _stop_owned_server(self._proc)
+        self._proc = None
 
 
 class RPCRealSingleArmOnDualBackend:
@@ -786,6 +824,10 @@ class RPCRealSingleArmOnDualBackend:
     def get_gripper_position(self) -> float:
         return self._dual.get_arm_gripper_position(self.active_arm)
 
+    def get_gripper_feedback(self) -> dict[str, Any] | None:
+        """Expose the selected 2F-85 measurement during single-arm evaluation."""
+        return self._dual.get_arm_gripper_feedback(self.active_arm)
+
     def get_gripper_open(self) -> bool:
         return self.get_gripper_position() >= 0.5
 
@@ -800,6 +842,10 @@ class RPCRealSingleArmOnDualBackend:
             None if f is None else np.asarray(f, dtype=np.float64),
             None if t is None else np.asarray(t, dtype=np.float64),
         )
+
+    def move_native_pose(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send local pad coordinates directly to the selected arm owner."""
+        return self._dual.move_native_pose(request, arm=self.active_arm)
 
     def move_to_pose(
         self,
@@ -929,6 +975,13 @@ class RPCRealSingleFrankaBackend:
             None if t is None else np.asarray(t, dtype=np.float64),
         )
 
+    def move_native_pose(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send a pad target in the standalone arm's local base."""
+        try:
+            return self.client.move_native_pose(request)
+        finally:
+            self.invalidate_cache()
+
     def move_to_pose(
         self,
         pose_xyzw: np.ndarray,
@@ -1036,13 +1089,8 @@ class RPCRealSingleFrankaBackend:
         return self._cached_meta or {}
 
     def close(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-            self._proc = None
+        _stop_owned_server(self._proc)
+        self._proc = None
 
 
 def build_rpc_franka_backend(
@@ -1055,6 +1103,7 @@ def build_rpc_franka_backend(
     """Connect to or spawn the Franka/Dual-Franka RPC server and return the matching RL backend."""
     mode = str(cfg.get("mode", "single")).strip().lower()
     hw = dict(cfg.get("hardware") or {})
+    validate_controller(hw.get("controller", "impedance"))
     robotiq_raw = dict(cfg.get("robotiq") or {})
     max_jaw_m = float(robotiq_raw.get("max_jaw_mm", 85.0)) / 1000.0
     endpoint = hw.get("env_endpoint")
@@ -1091,50 +1140,65 @@ def build_rpc_franka_backend(
             startup_timeout_s=float(hw.get("startup_timeout_s", 180.0)),
         )
 
-    rpc_client = make_rpc_client(str(endpoint))
-    # Auto-detect whether the remote RPC server is dual-arm or single-arm from get_env_meta
-    meta = rpc_client.call("env.get_env_meta", timeout_s=10.0)
-    is_dual_server = (
-        isinstance(meta, Mapping) and meta.get("arms") == ["left", "right"]
-    ) or server_kind == "dual_franka"
+    try:
+        rpc_client = make_rpc_client(str(endpoint))
+        # Auto-detect whether the remote RPC server is dual-arm or single-arm from get_env_meta
+        meta = rpc_client.call("env.get_env_meta", timeout_s=10.0)
+        is_dual_server = (
+            meta.get("arms") == ["left", "right"]
+            if "arms" in meta
+            else server_kind == "dual_franka"
+        )
 
-    if is_dual_server:
-        dual_client = DualFrankaEnvClient(rpc_client, reset_on_connect=reset_on_connect)
-        dual_backend = RPCRealDualFrankaBackend(
-            dual_client,
+        if hw.get("controller") == "waypoint" and (
+            error := waypoint_protocol_error(
+                meta, "dual" if mode == "dual" else hw.get("active_arm", "right")
+            )
+        ):
+            raise RuntimeError(error)
+
+        if is_dual_server:
+            dual_client = DualFrankaEnvClient(
+                rpc_client, reset_on_connect=reset_on_connect
+            )
+            dual_backend = RPCRealDualFrankaBackend(
+                dual_client,
+                task=task,
+                max_jaw_m=max_jaw_m,
+                owned_process=owned_proc,
+                settle_s=settle_s,
+                warmup_frames=warmup_frames,
+            )
+            if mode == "dual":
+                return dual_backend
+            active_arm: ArmSide = (
+                "left"
+                if str(hw.get("active_arm", "right")).strip().lower() == "left"
+                else "right"
+            )
+            t_rl_spec = hw.get("t_right_from_left") or cfg.get("t_right_from_left")
+            t_rl = (
+                parse_relative_transform(t_rl_spec)
+                if t_rl_spec is not None
+                else np.eye(4, dtype=np.float64)
+            )
+            return RPCRealSingleArmOnDualBackend(
+                dual_backend, active_arm=active_arm, t_right_from_left=t_rl
+            )
+
+        if mode == "dual":
+            raise RuntimeError(
+                f"Config mode='dual' cannot run against a single-arm Franka RPC server ({endpoint})."
+            )
+        single_client = FrankaEnvClient(rpc_client, reset_on_connect=reset_on_connect)
+        return RPCRealSingleFrankaBackend(
+            single_client,
             task=task,
             max_jaw_m=max_jaw_m,
             owned_process=owned_proc,
             settle_s=settle_s,
             warmup_frames=warmup_frames,
         )
-        if mode == "dual":
-            return dual_backend
-        active_arm: ArmSide = (
-            "left"
-            if str(hw.get("active_arm", "right")).strip().lower() == "left"
-            else "right"
-        )
-        t_rl_spec = hw.get("t_right_from_left") or cfg.get("t_right_from_left")
-        t_rl = (
-            parse_relative_transform(t_rl_spec)
-            if t_rl_spec is not None
-            else np.eye(4, dtype=np.float64)
-        )
-        return RPCRealSingleArmOnDualBackend(
-            dual_backend, active_arm=active_arm, t_right_from_left=t_rl
-        )
-
-    if mode == "dual":
-        raise RuntimeError(
-            f"Config mode='dual' cannot run against a single-arm Franka RPC server ({endpoint})."
-        )
-    single_client = FrankaEnvClient(rpc_client, reset_on_connect=reset_on_connect)
-    return RPCRealSingleFrankaBackend(
-        single_client,
-        task=task,
-        max_jaw_m=max_jaw_m,
-        owned_process=owned_proc,
-        settle_s=settle_s,
-        warmup_frames=warmup_frames,
-    )
+    except BaseException:
+        _stop_owned_server(owned_proc)
+        raise
