@@ -130,6 +130,44 @@ def test_canonicalize_parallel_jaw_goal_and_wrist_tiebreak() -> None:
     assert flipped_non_z is False
 
 
+@pytest.mark.parametrize(
+    ("wrist_rad", "limits_rad", "request_rad", "expect_flip"),
+    [
+        # Wrist resting at or just past a limit: small moves keep the exact goal.
+        (2.61, (-2.607, 2.607), 0.0005, False),
+        (2.8970, _FRANKA_LIMITS, 0.002, False),
+        (2.8970, _FRANKA_LIMITS, 0.04, False),
+        # Wrist between soft and hard limits: small moves either way keep the goal.
+        (2.75, (-2.607, 2.607), 0.002, False),
+        (2.75, (-2.607, 2.607), -0.1, False),
+        # A move that itself pushes the wrist well past the limit still flips.
+        (2.80, _FRANKA_LIMITS, 0.2, True),
+        (2.75, (-2.607, 2.607), 0.2, True),
+    ],
+)
+def test_wrist_limit_flip_needs_a_breach_added_by_the_move(
+    wrist_rad: float,
+    limits_rad: tuple[float, float],
+    request_rad: float,
+    expect_flip: bool,
+) -> None:
+    start = Rotation.from_euler("xyz", [2.9, 0.3, -1.1])
+    goal = start * Rotation.from_euler("z", request_rad)
+    canon, flipped = canonicalize_parallel_jaw_goal(
+        start,
+        goal,
+        approach_axis=(0.0, 0.0, 1.0),
+        wrist_joint_rad=wrist_rad,
+        wrist_limits_rad=limits_rad,
+    )
+    assert flipped is expect_flip
+    commanded = (start.inv() * canon).magnitude()
+    if expect_flip:
+        assert commanded == pytest.approx(math.pi - abs(request_rad), abs=1e-6)
+    else:
+        assert commanded == pytest.approx(abs(request_rad), abs=1e-6)
+
+
 def test_explicit_non_z_approach_axis_and_validation() -> None:
     start = Rotation.identity()
     # Custom TCP +X approach axis: a 90 deg rotation around local +X near wrist limit

@@ -37,6 +37,9 @@ DEFAULT_FLIP_THRESHOLD_RAD = math.radians(100.0)
 DEFAULT_TIE_MARGIN_RAD = math.radians(15.0)
 DEFAULT_WRIST_SAFE_MARGIN_RAD = 0.35
 _MIN_SAFE_MARGIN_FLIP_ROTATION_RAD = math.radians(45.0)
+# Default orientation tolerance of the Lento move primitives: an overshoot this
+# small still reaches the unflipped goal, so it is not worth a half-turn.
+_LIMIT_BREACH_TOLERANCE_RAD = 0.05
 
 
 def _normalize_approach_axis(approach_axis: Sequence[float] | np.ndarray) -> np.ndarray:
@@ -107,9 +110,11 @@ def canonicalize_parallel_jaw_goal(
         wrist joint whose axis is orthogonal to ``approach_axis``.
     wrist_limit_only:
         When ``True`` (default), exact target orientation is preserved unless
-        the wrist joint would breach ``wrist_limits_rad`` (or approach within
+        this move would push the wrist joint past ``wrist_limits_rad`` by more
+        than the orientation tolerance (or bring it within
         ``wrist_safe_margin_rad`` on a substantial rotation) and the symmetric
-        equivalent provides strictly larger wrist clearance.
+        equivalent provides strictly larger wrist clearance. A wrist already
+        resting at or beyond a limit does not turn a small move into a flip.
     """
     axis_unit = _normalize_approach_axis(approach_axis)
     if not allow_flip:
@@ -165,7 +170,10 @@ def canonicalize_parallel_jaw_goal(
             else:
                 m_orig = _wrist_margin(w + s * axis_orig, wrist_limits_rad)
             m_flip = _wrist_margin(w + s * axis_flip, wrist_limits_rad)
-            breaches_limit = m_orig < 0.0
+            # A breach counts only when this move adds it: compare against the
+            # clearance the wrist already has (negative beyond a soft limit).
+            m_start = _wrist_margin(w, wrist_limits_rad)
+            breaches_limit = m_orig < min(0.0, m_start) - _LIMIT_BREACH_TOLERANCE_RAD
             large_near_limit = (
                 m_orig < wrist_safe_margin_rad
                 and ang_orig >= _MIN_SAFE_MARGIN_FLIP_ROTATION_RAD
