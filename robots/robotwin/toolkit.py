@@ -38,13 +38,11 @@ from rpent.tools.exploration import (
     exploration_reset_refusal,
 )
 from rpent.tools.toolkit import Toolkit
-from rpent.utils.logging import get_logger, get_output_dir
+from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
     from robots.robotwin.env_client import RoboTwinEnvClient
     from rpent.memory.manager import MemoryManager
-
-logger = get_logger("robotwin_toolkit")
 
 # State-advancing RoboTwin primitives eligible for the recipe. ``reset``,
 # ``render``, and read-only tools are intentionally excluded so the recipe
@@ -144,7 +142,7 @@ class RoboTwinToolkit(Toolkit):
                 **self._primitives.env.last_reset_info,
                 "success": True,
             }
-        self._video = EpisodeVideoRecorder(self._primitives, self._state, logger=logger)
+        self._video = EpisodeVideoRecorder(self._primitives, self._state)
         self._video.start()
         self._register_robotwin_tools()
         if enable_direct_action:

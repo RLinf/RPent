@@ -197,7 +197,7 @@ class RoboCasaToolkit(Toolkit):
         # sampling and immediately discarding a second episode in exploration.
         if self._mode == "evaluation":
             primitives.reset()
-        self._video = EpisodeVideoRecorder(primitives, self._state, logger=logger)
+        self._video = EpisodeVideoRecorder(primitives, self._state)
         self._video.start()
         record = robocasa_tools.dump_state(primitives, self._state, log=None)
         try:

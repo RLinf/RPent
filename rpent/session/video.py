@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any, Protocol
 
 from rpent.utils.logging import get_logger
@@ -29,7 +28,7 @@ __all__ = [
     "FrameRecordingPrimitives",
 ]
 
-_logger = get_logger(__name__)
+logger = get_logger("episode_video")
 
 
 class FrameRecordingPrimitives(Protocol):
@@ -57,14 +56,12 @@ class EpisodeVideoRecorder:
         state: EnvState,
         *,
         fps: int = 20,
-        logger: logging.Logger | None = None,
     ) -> None:
         if isinstance(fps, bool) or not isinstance(fps, int) or fps <= 0:
             raise ValueError(f"fps must be a positive integer, got {fps!r}")
         self._primitives = primitives
         self._state = state
         self._fps = fps
-        self._logger = logger or _logger
         self._cursor = 0
 
     def start(self) -> None:
@@ -99,7 +96,7 @@ class EpisodeVideoRecorder:
                     fps=self._fps,
                 )
         except Exception as exc:
-            self._logger.warning(
+            logger.warning(
                 "failed to save action clip for step %s: %s",
                 step_idx,
                 exc,
@@ -112,4 +109,4 @@ class EpisodeVideoRecorder:
             if frames:
                 self._state.save("episode.mp4", frames, step=None, fps=self._fps)
         except Exception as exc:
-            self._logger.warning("failed to save episode video: %s", exc)
+            logger.warning("failed to save episode video: %s", exc)

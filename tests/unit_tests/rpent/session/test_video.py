@@ -109,7 +109,11 @@ def test_video_recorder_slices_action_clips_and_flushes_episode_video() -> None:
 
 
 @pytest.mark.parametrize("failure_point", ["clip_slice", "clip_save", "stop", "save"])
-def test_video_recorder_logs_warnings_without_aborting_on_errors(failure_point) -> None:
+def test_video_recorder_logs_warnings_without_aborting_on_errors(
+    monkeypatch: pytest.MonkeyPatch, failure_point: str
+) -> None:
+    from rpent.session import video as video_mod
+
     frames = [np.zeros((2, 2, 3), dtype=np.uint8)]
     primitives = Mock(
         recorded_frame_count=Mock(return_value=1),
@@ -118,6 +122,7 @@ def test_video_recorder_logs_warnings_without_aborting_on_errors(failure_point) 
     )
     state = Mock()
     logger = Mock()
+    monkeypatch.setattr(video_mod, "logger", logger)
     if failure_point == "clip_slice":
         primitives.frame_slice.side_effect = RuntimeError("slice error")
     elif failure_point == "clip_save":
@@ -127,7 +132,7 @@ def test_video_recorder_logs_warnings_without_aborting_on_errors(failure_point) 
     else:
         state.save.side_effect = RuntimeError("episode encode error")
 
-    recorder = EpisodeVideoRecorder(primitives, state, logger=logger)
+    recorder = EpisodeVideoRecorder(primitives, state)
     if failure_point.startswith("clip"):
         recorder.save_action_clip(
             frame_start=0, action="move_to", step_idx=3, enabled=True

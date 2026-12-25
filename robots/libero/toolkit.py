@@ -41,14 +41,12 @@ from rpent.tools.exploration import (
     exploration_reset_refusal,
 )
 from rpent.tools.toolkit import Toolkit
-from rpent.utils.logging import get_logger, get_output_dir
+from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
     from components.tools.rgbd.geometry.local_point_agent import VisualGrounder
     from robots.libero.env_client import LiberoEnvClient
     from rpent.memory.manager import MemoryManager
-
-logger = get_logger("libero_toolkit")
 
 
 class LiberoToolkit(Toolkit):
@@ -292,7 +290,7 @@ class LiberoToolkit(Toolkit):
             **runtime_kwargs,
         )
         primitives.reset()
-        self._video = EpisodeVideoRecorder(primitives, self._state, logger=logger)
+        self._video = EpisodeVideoRecorder(primitives, self._state)
         self._video.start()
         record = libero_tools.dump_state(primitives, self._state, log=None)
         self._primitives = primitives
