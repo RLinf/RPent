@@ -176,10 +176,35 @@ def test_action_spec_uses_native_robot_layout(left_joints, right_joints):
         envs=[SimpleNamespace(lock=Lock(), task=SimpleNamespace(robot=robot))]
     )
     specs = RoboTwinEnvFacade(env, metadata={}).get_action_spec()
+    import json
+
+    from rpent.tools import ToolResult
+    from rpent.tools.direct_action import direct_action_tool
+
+    assert "description" not in specs["qpos"]
+    assert "description" not in specs["ee"]
+    assert specs["qpos"]["controller"] == "joint_waypoint"
+    assert specs["ee"]["controller"] == "ee_waypoint"
     assert len(specs["qpos"]["low"]) == left_joints + right_joints + 2
     assert specs["qpos"]["low"][left_joints] == 0.0
     assert specs["qpos"]["high"][-1] == 1.0
     assert len(specs["ee"]["low"]) == 16
+    assert [seg["end"] - seg["start"] for seg in specs["qpos"]["segments"]] == [
+        left_joints,
+        1,
+        right_joints,
+        1,
+    ]
+    assert [seg["name"] for seg in specs["ee"]["segments"]] == [
+        "left_ee",
+        "left_gripper",
+        "right_ee",
+        "right_gripper",
+    ]
+    json.dumps(specs, allow_nan=False)
+    rendered = direct_action_tool(specs, lambda **kwargs: ToolResult()).description
+    assert "Layout 'qpos' (joint_waypoint" in rendered
+    assert "Layout 'ee' (ee_waypoint, 16 values):" in rendered
 
 
 @pytest.mark.parametrize("action_type,dimension", [("qpos", 14), ("ee", 16)])

@@ -72,9 +72,13 @@ order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``com
 - Core ``rpent/`` discovers components dynamically. The only exception is
   ``rpent/cli/flywheel.py``, which may import ``components.tools.flywheel``
   and its submodules directly.
-- ``components/sim/`` imports only ``rpent/``; ``components/models/`` imports
-  only ``rpent/`` and ``components/sim/``; ``components/tools/`` imports only
-  ``rpent/`` and model clients under ``components/models/``.
+- ``components/sim/`` imports only ``rpent/``, and neither ``components/sim/``
+  nor robot server-side environment modules
+  (``robots/*/{env_server,rlinf_env,rpent_env}.py``) may import
+  ``rpent.tools``, ``rpent.prompt``, or ``rpent.planner``.
+- ``components/models/`` imports only ``rpent/`` and ``components/sim/``.
+- ``components/tools/`` imports only ``rpent/`` and model clients under
+  ``components/models/``.
 - Sibling imports across simulators, models, or tools are forbidden;
   cross-robot imports require an explicit ``imports`` entry in
   ``component.toml``.

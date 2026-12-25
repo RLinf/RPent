@@ -40,6 +40,12 @@ def _state_fields(record: StepRecord) -> dict[str, Any]:
     }
 
 
+ROBOLAB_ACTION_SEGMENT_NOTES: dict[str, str] = {
+    "arm": "DROID arm joint positions",
+    "gripper": "DROID gripper command",
+}
+
+
 class RoboLabToolkit(Toolkit):
     """Expose native RoboLab observation and bounded DROID control."""
 
@@ -62,7 +68,13 @@ class RoboLabToolkit(Toolkit):
             action_model_available=model is not None,
         )
         self.add_tool(self.view_env_state)
-        self.add_tool(direct_action_tool(env.action_specs, self._execute_action))
+        self.add_tool(
+            direct_action_tool(
+                env.action_specs,
+                self._execute_action,
+                segment_notes=ROBOLAB_ACTION_SEGMENT_NOTES,
+            )
+        )
         self.add_tool(self.pi05_act)
         self._capture(command=None, result=None, elapsed_s=None)
         self._publish_step(self.state.latest_record())

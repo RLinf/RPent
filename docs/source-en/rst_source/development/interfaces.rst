@@ -229,6 +229,12 @@ bases provide common routing and locking on top of ``RpcFacade``. Subclass
 ``RpcFacade`` directly only for a service type without a specialized base. Do
 not implement ``healthz`` or ``shutdown`` in application subclasses.
 
+Environments that expose native actions return a structured JSON spec
+(bounds, controller name, and coordinate segments) from ``get_action_spec``
+using ``box_action_spec``. Client-side toolkits render the ``execute_action``
+description with ``direct_action_tool`` and optional ``segment_notes``, so
+updating it does not require modifying or restarting the environment server.
+
 Details are in the env_server / vla_server sections of :doc:`add_robot`.
 
 WAM workers use ``BaseWAMClient`` and ``BaseWAMFacade`` with ``--am-endpoint``.
