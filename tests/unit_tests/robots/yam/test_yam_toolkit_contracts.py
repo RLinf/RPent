@@ -14,15 +14,19 @@ from robots.yam import tools
 from robots.yam.primitives import YamPrimitives
 from rpent.session import EnvState
 from rpent.tools import tool
+from rpent.tools.lifecycle import AttemptBudget
 
 
 def test_operator_ready_and_verdict_are_required(toolkit_factory, receipt):
     toolkit = toolkit_factory()
     result = toolkit.execute_tool("reset", {})
-    assert result.data["awaiting_operator"] and toolkit._session_attempt == 0
+    assert (
+        result.data["awaiting_operator"]
+        and toolkit._attempt_budget.session_attempt == 0
+    )
     receipt("ready")
     toolkit.execute_tool("reset", {})
-    assert toolkit._session_attempt == 1
+    assert toolkit._attempt_budget.session_attempt == 1
     pending = toolkit.execute_tool("finish", {"status": "success", "summary": "claim"})
     assert pending.data["awaiting_operator"] and not pending.data.get("_finish", False)
     assert not toolkit.solved()
@@ -55,8 +59,7 @@ def test_finish_respects_operator_verdict_and_attempt_budget(
     requested_status,
 ):
     toolkit = toolkit_factory(mode=mode)
-    toolkit._attempts_per_session = budget
-    toolkit._session_attempt = attempt
+    toolkit._attempt_budget = AttemptBudget(budget, initial_attempt=attempt)
     receipt(event)
     result = toolkit.execute_tool(
         "finish", {"status": requested_status, "summary": "agent claim"}

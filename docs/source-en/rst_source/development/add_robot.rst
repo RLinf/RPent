@@ -679,6 +679,22 @@ camera intrinsics and camera-to-world matrix to
 ``rpent.spatial.projection.world_from_depth``. Set ``camera_axes`` to
 ``"opencv"`` or ``"opengl"`` to match the camera axes used by the matrix.
 
+Shared Episode Lifecycle Helpers (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``AttemptBudget`` from ``rpent.tools.lifecycle`` to track exploration
+attempts in a session and guard ``finish`` and ``reset`` with
+``check_finish``, ``check_reset``, and ``advance``. Pass ``initial_attempt=0``
+or ``initial_session_attempt=0`` when the first attempt starts after an
+explicit reset.
+
+Use ``EpisodeVideoRecorder`` from ``rpent.tools.lifecycle`` to save per-action
+Dashboard clips and ``episode.mp4``. Your primitives class must expose
+``start_recording``, ``recorded_frame_count``, ``frame_slice``, and
+``stop_recording``; call ``start()`` after initializing primitives,
+``take_clip_start()`` before and ``save_action_clip`` after each step's state
+capture, and ``save_episode_video`` in ``close()``.
+
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
