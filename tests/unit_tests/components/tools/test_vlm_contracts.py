@@ -749,7 +749,6 @@ def test_api_turn_to_sample_handles_cache_point_from_reconstructed_history_strat
         system_prompt="Robot instructions.",
         events=HistoryStore(),
         observation=None,
-        namespace_epoch=0,
         limits=ExecutionLimits(max_turns=120, code_timeout_s=600.0, code_max_calls=32),
         budget=TokenBudget(window=300000),
         extra_instruction=None,

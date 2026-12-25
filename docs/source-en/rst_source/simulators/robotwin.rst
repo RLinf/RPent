@@ -274,6 +274,37 @@ define a second success condition.
 Add ``--dashboard`` to watch the planner and the head and wrist camera views in
 a browser. The command prints the Dashboard URL after startup.
 
+Move One Arm and Check Its Pose
+-------------------------------
+
+To raise the tool center point (TCP) by 5 mm from its measured pose, call
+``move_delta(dxyz=[0, 0, 0.005])``. Specify ``dxyz`` in meters and
+``rotation_vector_world`` in radians, both in world coordinates. Omit
+``dxyz`` to rotate about the TCP.
+
+In ``log.result``, ``completed`` means the arm executed the full path.
+``reached`` also requires the TCP position and orientation errors to be
+within tolerance.
+
+Pass either ``gripper`` or ``val`` to ``set_gripper``.
+
+- ``set_gripper(gripper=-1)`` opens the gripper in 5 steps by default.
+  Use ``+1`` to close it or ``0`` to keep the current target.
+  ``move_delta`` uses the same convention for ``gripper``.
+- ``set_gripper(arm="left", val=1)`` fully opens the left gripper in 10 steps
+  by default. Use ``val=0`` to close it. With ``val``, always specify ``arm``.
+
+``move_delta`` and ``set_gripper(gripper=...)`` default to the right arm.
+Pass ``--default-arm left`` at startup or set ``arm`` for a single call.
+
+``data_state()`` reads the latest recorded TCP poses (XYZ in meters, XYZW
+quaternions) and gripper targets for both arms. ``observe()`` adds the available
+head and wrist images from the same step. Use ``observation_id`` to match
+images to the recorded state.
+
+The stateless planner calls ``observe()`` automatically. In its Python cells,
+use ``robo.data_state()`` to read the state.
+
 Common Options
 --------------
 

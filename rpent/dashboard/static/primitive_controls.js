@@ -1,9 +1,7 @@
 const SCALAR_TYPES = new Set(["string", "number", "integer", "boolean"]);
 
 function normalizedTypes(schema) {
-  const declared = Array.isArray(schema?.anyOf)
-    ? schema.anyOf.map(variant => variant.type)
-    : schema?.type;
+  const declared = schema?.type ?? schema?.anyOf?.map(choice => choice.type);
   if (typeof declared === "string") return [declared];
   if (!Array.isArray(declared)) return [];
   return declared.filter(type => type !== "null");

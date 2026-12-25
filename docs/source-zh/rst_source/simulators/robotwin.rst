@@ -231,6 +231,24 @@ Fast-WAM 配置
 
 添加 ``--dashboard`` 可以在浏览器中查看规划器输出以及头部和腕部相机画面。 Dashboard 启动后，访问地址会显示在终端中。
 
+单臂控制与位姿查询
+------------------
+
+调用 ``move_delta(dxyz=[0, 0, 0.005])`` 可让工具中心点（TCP）从实测位置向上移动 5 mm。平移量 ``dxyz`` 用米表示，旋转向量 ``rotation_vector_world`` 用弧度表示，两者都以世界坐标系为准。只绕 TCP 旋转时，省略 ``dxyz``。
+
+查看 ``log.result`` 中的 ``completed`` 可确认整条路径是否执行完毕。路径执行完毕且 TCP 的位置和姿态误差都在容差内，``reached`` 才为真。
+
+调用 ``set_gripper`` 时，``gripper`` 和 ``val`` 二选一。
+
+- ``set_gripper(gripper=-1)`` 默认用 5 步打开夹爪。传 ``+1`` 闭合夹爪，传 ``0`` 保持当前目标开度。``move_delta`` 的 ``gripper`` 参数含义相同。
+- ``set_gripper(arm="left", val=1)`` 默认用 10 步完全打开左夹爪。传 ``val=0`` 可闭合夹爪。使用 ``val`` 时必须指定 ``arm``。
+
+``move_delta`` 和 ``set_gripper(gripper=...)`` 默认控制右臂。启动时加 ``--default-arm left`` 可改用左臂，也可以在单次调用中用 ``arm`` 指定机械臂。
+
+``data_state()`` 读取最近一次记录的双臂 TCP 位姿和夹爪目标开度。位置按 XYZ 排列，单位为米。姿态四元数按 XYZW 排列。``observe()`` 还会返回同一步中可用的头部和腕部图像。用 ``observation_id`` 匹配图像和状态。
+
+无状态规划器会自动调用 ``observe()``。在 Python 代码中，用 ``robo.data_state()`` 读取状态。
+
 常用参数
 --------
 

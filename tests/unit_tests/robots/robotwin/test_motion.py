@@ -377,18 +377,12 @@ def test_render_records_native_success_independently_of_truncation(robot, at_lim
     assert current["terminated"] and current["truncated"] is at_limit
 
 
-def test_stateless_host_observes_and_python_queries_state(robot, tmp_path, monkeypatch):
+def test_stateless_host_observes_and_python_queries_state(robot, tmp_path):
     from rpent.planner.stateless.observation import collect_observation
     from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
     from rpent.utils.logging import scoped_output_dir
-    from tests.unit_tests.rpent.planner.stateless.conftest import (
-        unsandboxed_worker_command,
-    )
 
     toolkit, env = robot
-    monkeypatch.setattr(
-        "rpent.code_policy.runtime.worker_command", unsandboxed_worker_command
-    )
     with scoped_output_dir(tmp_path):
         policy = StatelessCodePolicyTools(toolkit, output_dir=tmp_path, max_calls=1)
     try:

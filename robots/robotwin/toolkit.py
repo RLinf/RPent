@@ -28,6 +28,8 @@ from robots.robotwin.primitives import RoboTwinPrimitives
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
+from rpent.spatial.orientation import to_xyzw
+from rpent.spatial.projection import world_from_depth
 from rpent.tools import ToolResult, iter_tools, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.toolkit import Toolkit
@@ -76,19 +78,13 @@ def _world_from_depth(
             f"depth={depth.shape}, metadata="
             f"({camera_meta.get('height')}, {camera_meta.get('width')})"
         )
-    fx, fy = intrinsic[0, 0], intrinsic[1, 1]
-    cx, cy = intrinsic[0, 2], intrinsic[1, 2]
-    rows, cols = np.mgrid[0:height, 0:width]
-    camera_points = np.stack(
-        [
-            (cols - cx) * depth / fx,
-            -(rows - cy) * depth / fy,
-            -depth,
-        ],
-        axis=-1,
-    )
-    world = camera_points @ cam2world[:3, :3].T + cam2world[:3, 3]
-    return world.astype(np.float32)
+    return world_from_depth(
+        depth,
+        intrinsic,
+        cam2world,
+        camera_axes="opengl",
+        mask_invalid=False,
+    ).astype(np.float32)
 
 
 class RoboTwinToolkit(Toolkit):
@@ -200,10 +196,10 @@ class RoboTwinToolkit(Toolkit):
         default_arm = self._primitives.default_arm
         arms = {}
         for arm in ("left", "right"):
-            x, y, z, qw, qx, qy, qz = map(float, native[f"{arm}_tcp_pose"])
+            tcp = np.asarray(native[f"{arm}_tcp_pose"], dtype=np.float64)
             arms[arm] = {
-                "eef_position_world_m": [x, y, z],
-                "eef_quaternion_xyzw": [qx, qy, qz, qw],
+                "eef_position_world_m": tcp[:3].tolist(),
+                "eef_quaternion_xyzw": to_xyzw(tcp[3:]).tolist(),
                 "native_gripper_target": float(native[f"{arm}_gripper"]),
             }
         return {

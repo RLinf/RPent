@@ -12,11 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Persistent Python execution for code policies."""
+"""One-shot sandboxed Python execution for code policies."""
 
 from __future__ import annotations
 
+from rpent.code_policy.runtime import (
+    CellCallLimitError,
+    CellException,
+    CellOutcome,
+    CellResult,
+    CellRunner,
+)
+
 POLICY_MODES: tuple[str, ...] = ("tools", "code")
 
-
-__all__ = ["POLICY_MODES"]
+__all__ = [
+    "POLICY_MODES",
+    "CellCallLimitError",
+    "CellException",
+    "CellOutcome",
+    "CellResult",
+    "CellRunner",
+]

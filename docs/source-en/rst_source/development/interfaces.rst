@@ -48,13 +48,17 @@ functions implemented in ``robot_spec.py`` for ``main.py`` to call:
        normal CLI passes ``None``; the Dashboard passes explicit shared and
        unique subsets derived from its spec. A ``DashboardEventSink``
        reports status.
+   * - ``open_episode``
+     - Optional programmatic episode entry point yielding a standard
+       ``Toolkit``, typically wired lazily via ``episode_provider(__package__)``
+       and backed by ``SceneCache`` (``rpent/components/env/scene.py``) to reuse
+       simulator scenes across sequential episodes.
 
 ``get_toolkit`` usually passes ``runtime_kwargs`` into your robot subclass;
-``dashboard_events`` and ``config`` are supplied by the active runner. It must
-construct a :class:`~rpent.memory.MemoryManager` (rooted at the configured
+``dashboard_events`` and ``config`` are supplied by the active runner. Standard
+robot runs construct a :class:`~rpent.memory.MemoryManager` (rooted at
 ``config.prompt_vars["memory_dir"]``, falling back to
 ``get_memory_dir(robot_name)`` when unset) and pass it to the toolkit.
-The manager is required; the toolkit always registers memory file tools and ``finish``.
 Memory access permissions are configured on the manager. Robots that need
 extra toolkit arguments may declare them as keyword-only parameters; LIBERO
 additionally uses ``mode``, ``attempts_per_session``, and ``state_output_dir``.
@@ -85,37 +89,118 @@ Contract: adapt the declarations from ``toolkit.list_tools()`` for the model; di
 ``toolkit.execute_tool(name, input_dict)``; feed results back to the model; return
 ``PlannerResult`` on the ``finish`` tool or when the task's tool-call budget is exhausted.
 
+.. _planner-context:
+
+Planner Context
+---------------
+
+Pydantic AI, OpenAI Chat Completions, and Codex each expect a different input
+format. To avoid writing the same history construction or compaction logic once
+per SDK, ``rpent/planner/context/`` defines a backend-neutral ``Request``
+contract translated by per-backend adapters. With ``--context-strategy default``,
+``load_strategy`` returns ``None`` and leaves history management to each planner
+SDK.
+
+Pick the base class that matches how your planner manages history:
+
+- ``BaseContextStrategy``: rebuilds a fresh ``Request`` from structured
+  execution history each turn via ``build_request``, suited to stateless
+  long-horizon runs (for example, ``ReconstructedHistoryStrategy``, which powers
+  :ref:`code-as-policy-stateless`).
+- ``BaseCompactionStrategy``: compacts an existing multi-turn ``Request`` via
+  ``compact_request`` when approaching a ``TokenBudget``, suited to multi-turn
+  tool-call loops with reasoning traces (for example,
+  ``PrefixCompactionStrategy`` in ``rpent/planner/context/prefix_compaction.py``, used
+  by :ref:`rollout-planner`). ``compact_request`` accepts optional
+  server-measured ``current_tokens``; when retrying after a backend
+  context-overflow error, pass ``force=True`` to bypass threshold checks and
+  force a compaction pass. ``compact_request`` returns a new ``Request``
+  when it trims the input, or ``None`` when no compaction is needed.
+
+Before sending a request, call ``validate_request`` to verify tool pairing and
+``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,
+``request_to_openai_messages`` (used by :ref:`rollout-planner`), or
+``CodexTextBackend``.
+
+.. dropdown:: Request structure, pairing rules, and adapter details
+
+   A ``Request(system, items)`` carries ordered ``Item`` entries, each with a
+   role and a tuple of typed ``Part`` values:
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 16 38 46
+
+      * - Role
+        - Allowed ``Part`` types
+        - Pairing and structural rules
+      * - ``user``
+        - ``TextPart``, ``ImagePart``
+        - Carries user prompts and observation images.
+      * - ``assistant``
+        - ``TextPart``, ``ThinkingPart``, ``ToolCallPart``
+        - ``call_id`` values must be unique within an ``Item``. When setting ``ToolCallPart.raw_arguments`` for verbatim replay, callers are responsible for keeping it valid JSON that matches ``arguments``.
+      * - ``tool``
+        - ``ToolResultPart``, ``TextPart``, ``ImagePart``
+        - Must include at least one ``ToolResultPart``; every ``ToolResultPart`` must match a pending ``ToolCallPart`` (both ``call_id`` and ``name``) from the preceding ``assistant`` ``Item``.
+
+   All pending ``ToolCallPart`` IDs must be answered before the next ``user``
+   or ``assistant`` ``Item``, and ``Request.items`` must end on ``user`` or
+   ``tool``. ``validate_request`` raises ``InvalidRequestError`` on structural
+   or pairing violations and ``InputTokenBudgetExceeded`` when
+   ``estimate_request_tokens`` exceeds ``max_input_tokens``.
+
+   ``request_to_pydantic_ai`` coalesces consecutive ``tool`` items into one
+   ``ModelRequest``. ``request_to_openai_messages`` emits all ``role="tool"``
+   messages for consecutive ``tool`` items before any trailing ``role="user"``
+   image or text message, and serializes ``ThinkingPart`` into
+   ``reasoning_content`` for DeepSeek- and vLLM-style endpoints.
+   ``CodexTextBackend`` flattens text, thinking, tool calls, tool results, and
+   images into its turn input.
+
 Toolkit
 -------
 
-Subclass ``Toolkit`` in ``robots/<robot>/toolkit.py`` and register robot tools with
-``add_tool``:
+RPent separates a tool's stateless contract (``ToolSpec``) from its bound
+handler (``Tool``) and execution scheduler (``Toolkit``), so planners can
+inspect and validate tool declarations without importing planner SDKs.
+
+Declare functions or methods with ``@tool``. Type annotations, Pydantic
+``Field`` constraints, and Google-style docstrings define the schema and
+descriptions. Each ``Tool`` exposes its handler-free ``ToolSpec`` on
+``Tool.spec`` (validated with ``validate()`` and bound to an implementation
+with ``bind(handler)``). Use ``with_handler()`` or ``wrap()`` to bind a
+replacement handler or adapt a tool's description, schema, or arguments without
+mutating the original declaration. Handlers return
+``ToolResult(data=..., images=...)``: ``data`` holds the JSON payload
+(including ``error`` or ``_finish`` when needed) and ``images`` holds PNG
+bytes.
+
+Subclass ``Toolkit`` in ``robots/<robot>/toolkit.py`` and register tools with
+``add_tool`` or ``add_tools``:
 
 .. code-block:: python
 
    def add_tool(self, tool: Tool, *, replace: bool = False) -> None: ...
 
-Declare functions or methods with ``@tool``. Type annotations and Google-style
-docstrings provide parameter schemas and descriptions; ``@tool(readonly=True)``
-allows concurrent readonly calls and skips post-action state capture. Handlers return ``ToolResult(data=..., images=...)``:
-``data`` holds the JSON payload, including ``error`` or ``_finish`` when needed,
-and ``images`` holds PNG bytes.
+Pass ``memory`` explicitly to ``super().__init__()`` (a ``MemoryManager`` or
+``None``). ``dashboard_events`` and ``state`` are optional, and
+``include_common_tools=False`` skips registering ``finish`` and memory file
+tools.
 
-The base class registers common file tools when a memory manager is provided; call ``super().__init__()`` then
-``add_tool`` for robot tools. Per-step state and ``view_env_state`` are in
-:doc:`add_primitive`.
-
-Tools without ``readonly=True`` run exclusively, in admission order. Waiting
+Tools without ``readonly=True`` run exclusively in admission order, and waiting
 exclusive calls take priority over new readonly calls. Exclusive execution
-includes observation capture and Dashboard publication. A readonly handler that
-updates shared caches must synchronize those updates itself. ``EnvState.save``
-serializes artifact writes.
+covers post-action ``get_env_state`` capture and Dashboard event publishing
+when ``state`` is set. A readonly handler that updates shared caches must
+synchronize those updates itself. ``EnvState.save`` writes artifacts one at a
+time. See :doc:`add_primitive` for examples and ``refresh_observation()``.
 
 ``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
 and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``
-at safe boundaries. After the planner has also drained its old requests,
-``resume_calls()`` accepts new calls. ``close()`` permanently closes admission;
-subclasses call ``super().close()`` before saving recordings or releasing resources.
+at safe boundaries. After the planner drains its old requests,
+``resume_calls()`` accepts new calls. ``close()`` permanently stops accepting
+calls; subclasses call ``super().close()`` before saving recordings or
+releasing resources.
 
 Inter-process Communication
 ---------------------------

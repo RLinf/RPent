@@ -86,17 +86,17 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "input_schema": {"properties": {}, "type": "object"},
         }
     if group == "libero":
-        # The yaw fix deliberately extends the native declaration while all
-        # other pre-refactor contracts remain unchanged.
-        move = expected["move_to"]
-        move["description"] = move["description"].replace(
-            "Holds orientation (use rotate_wrist / rotate_pitch / move_pose to reorient).",
-            "Holds orientation unless target_yaw is supplied; then both position and yaw must converge. Use rotate_pitch or move_pose for pitch changes.",
+        # Motion tools have a separate fixed contract; other tools keep the
+        # shared baseline.
+        expected.update(
+            json.loads(
+                (
+                    Path(__file__).parent
+                    / "fixtures"
+                    / "libero_motion_tool_schemas.json"
+                ).read_text()
+            )
         )
-        move["input_schema"]["properties"]["yaw_tol"] = {
-            "type": "number",
-            "description": "Positive finite yaw tolerance, rad (default 0.02)",
-        }
     if group == "robocasa":
         # Live base_quat framing removes arm Jacobian calibration; only base
         # forward calibration remains invalidated on reset.
