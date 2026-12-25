@@ -309,10 +309,10 @@ LIBERO 工具分为物理动作工具和只读工具。
 
 **只读工具：**
 
-- ``back_project(row, col, ...)`` —— 将图像像素反投影到世界坐标。
+- ``back_project`` —— 将像素反投影到世界坐标。在标有 ``high`` 或 ``low`` 的图像上选点，相机和观测步号须与图像一致。默认用 ``row`` 和 ``col`` 指定像素位置，``resolution`` 填图像上的分辨率标签。启用 ``--rgbd-tools`` 或 ``--geometry`` 后，改用 ``selection`` 指定图像尺寸（先高后宽）和像素坐标，详见 :doc:`../toolkits/rgbd`。
 - ``segment(prompt=... / point=..., ...)`` —— 通过 SAM3 对已有图像进行文本或点提示分割。
-- ``view_env_state(step=-1)`` —— 读取已记录的状态和内嵌观测图像；第 0 步为初始状态，``-1`` 表示最新状态。
-- ``view_camera_meta(camera=..., step=-1)`` —— 读取指定步骤的相机元数据； ``-1`` 表示最新状态。
+- ``view_env_state(step=-1)`` —— 读取指定步骤的状态和图像。``0`` 表示初始状态，``-1`` 表示最新状态。每张图都标明相机、尺寸和用途。
+- ``view_camera_meta(camera=..., step=-1)`` —— 读取指定相机在该步的标定参数，与 ``view_env_state`` 选用的图像对应。
 - ``finish(status, summary)`` —— 结束当前运行。
 
 这些工具不会推进环境。

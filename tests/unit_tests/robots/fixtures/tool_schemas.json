@@ -307,7 +307,7 @@
       },
       {
         "name": "view_camera_meta",
-        "description": "Read per-step camera calibration metadata from recorded artifacts.",
+        "description": "Read the recorded calibration for the camera image selected by view_env_state.",
         "input_schema": {
           "type": "object",
           "properties": {
@@ -332,7 +332,7 @@
       },
       {
         "name": "back_project",
-        "description": "Back-project a pixel (row, col) to a world XYZ point using the selected camera's precomputed world map. Row 0 = top of image, col 0 = left. Returns world_xyz in meters.\n\nUSE THIS to find where an object is in the world — look at the embedded high-resolution image returned by view_env_state to pick a pixel on the target object, then call back_project. The default resolution is high (1024x1024). Pass resolution='low' only for pixels from the embedded/standard 256 image. The pixel coordinates must come from the same camera and resolution requested here. Use camera='agentview' for global tabletop layout and object locations; use camera='wrist' for close-range details near the gripper, occlusions, and container/cabinet interiors. Sample several pixels on the object and median their xy for robustness.\n\nREGION MODE: pass row_range=[r0,r1] and col_range=[c0,c1] instead of row/col to get the midpoint of world xy over that pixel window, with an optional world-z band (z_min, z_max). Use it for the center of a container cavity or flat region, where a single-pixel or mask-median estimate is biased toward an edge/rim.",
+        "description": "Back-project a pixel (row, col) to a world XYZ point using the selected camera's precomputed world map. Row 0 = top of image, col 0 = left. Returns world_xyz in meters.\n\nPick pixels on a calibrated image from view_env_state. Match its camera, step and resolution label (high or low). Never use policy or RGB-only images. Use agentview for tabletop layout and wrist for close-ups near the gripper or inside containers and cabinets. Sample several pixels on the object and take the median xy.\n\nREGION MODE: pass row_range=[r0,r1] and col_range=[c0,c1] instead of row/col to get the midpoint of world xy over that pixel window, with an optional world-z band (z_min, z_max). Use it for the center of a container cavity or flat region, where a single-pixel or mask-median estimate is biased toward an edge/rim.",
         "input_schema": {
           "type": "object",
           "properties": {
@@ -340,7 +340,7 @@
             "col": {"type": ["integer", "null"], "description": "Pixel column (0=left) in the selected resolution image."},
             "step": {"type": "integer", "default": -1, "description": "Depth/world-map step; 0 = initial, -1 = latest."},
             "camera": {"type": "string", "enum": ["agentview", "wrist"], "description": "Camera to back-project from (default agentview)."},
-            "resolution": {"type": "string", "enum": ["high", "low"], "description": "Coordinate system for row/col (default high). Use low only when row/col came from the embedded/standard 256 image."},
+            "resolution": {"type": "string", "enum": ["high", "low"], "description": "Use the image's high or low label. Defaults to high and never falls back to another resolution."},
             "row_range": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "Region mode: [r0, r1] pixel row window. Requires col_range."},
             "col_range": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "Region mode: [c0, c1] pixel col window. Requires row_range."},
             "z_min": {"type": ["number", "null"], "description": "Region mode: keep only pixels with world z >= z_min."},

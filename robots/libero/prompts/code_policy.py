@@ -28,14 +28,16 @@ target and destination by appearance and relation, then the wrist to refine
 the same candidate. `object_names` supplies no pose.
 
 Use `segment` (SAM3) and inspect `found`, `score` and `world_xyz`. The point
-is a visible surface. Use `back_project` on several interior pixels or a
-window with `row_range` and `col_range` for a container. Read table height
-from the scene. Re-localize after contact. Open with gripper=-1 and close
-with gripper=1. While carrying, pass gripper=1 or gripper="hold" explicitly
-to `move_to` and `move_pose`; their default is -1. `move_delta` defaults to
-"hold", which preserves the current preload. The sum of the
-absolute finger positions is about 0.08 open, 0 closed on air and 0.01–0.05
-when holding.
+is a visible surface. For `back_project`, pick several interior pixels on an
+image labeled `high` or `low`. Pass its `camera` and recorded `step`.
+A pixel `[x, y]` has row y and column x. {projection}
+
+Read table height from the scene. Re-localize after contact.
+Open with gripper=-1 and close with gripper=1. While carrying, pass gripper=1
+or gripper="hold" explicitly to `move_to` and `move_pose`. Both default to -1.
+`move_delta` defaults to "hold", which preserves the current preload.
+The sum of the absolute finger positions is about 0.08 open, 0 closed on air
+and 0.01–0.05 when holding.
 
 Use waypoints for x/y travel over 0.30 m and approach and retreat vertically.
 Use `step_clip` of 0.025 empty, 0.015 for cans and 0.012 for tall bottles or
@@ -48,6 +50,13 @@ to rotate in place. `move_delta` uses world-axis dxyz in meters (norm at most
 delta_pitch/delta_yaw. Each delta is relative to the execution-start pose.
 Check `reached` after motion; it reports arrival, not task success.
 """
+
+STANDARD_PROJECTION = """Pass `row`, `col` and the image's `resolution` (`high` or
+`low`) to read `world_xyz`. For a container, use `row_range` and `col_range`."""
+
+RGBD_PROJECTION = """Set `selection.image_shape` to [height, width]. In `selection`,
+pass `points_rc` as [[row, col], ...] to read `samples_xyz`, or `box_rc`
+as [top, left, bottom, right] for a region."""
 
 SCRIPTED_GRASP = """
 Localize the object and destination, choose a grasp height below the object's
@@ -72,10 +81,14 @@ alignment between calls.
 """
 
 
-def system_prompt(*, policy_kind: str | None = "vla") -> dict[str, PromptNode]:
+def system_prompt(
+    *, policy_kind: str | None = "vla", generic_tools: bool = False
+) -> dict[str, PromptNode]:
     """Return LIBERO conventions and the selected control strategy."""
     return {
-        "Observation, perception and motion": CONTROL,
+        "Observation, perception and motion": CONTROL.format(
+            projection=RGBD_PROJECTION if generic_tools else STANDARD_PROJECTION
+        ),
         "Grasp strategy": {
             None: SCRIPTED_GRASP,
             "wam": "Use bounded `robo.wam_act` chunks and check native termination.",
