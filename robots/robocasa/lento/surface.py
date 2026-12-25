@@ -240,7 +240,8 @@ class LentoRoboCasaToolkit(Toolkit):
             "observation_refs": self._refs.refs_for_step(rec, observation.CAMERA_NAMES),
             "environment_terminal": state["environment_terminal"],
         }
-        if self._task_feedback_enabled and self._task_feedback_value is not None:
+        # A failed refresh leaves feedback from an earlier observation.
+        if self._task_feedback_obs_id == state["observation_id"]:
             out["task_feedback"] = deepcopy(self._task_feedback_value)
             out["task_progress"] = task_feedback.progress_values(
                 self._task_feedback_value

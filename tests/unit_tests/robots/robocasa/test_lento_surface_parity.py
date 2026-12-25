@@ -516,6 +516,37 @@ def test_cancel_after_motion_refreshes_task_feedback(tmp_path):
     assert state["task_progress"]["enough_distinct_contacts"] is True
 
 
+@pytest.mark.parametrize("trigger", ["act", "cancelled_act", "host_refresh"])
+def test_failed_feedback_refresh_withholds_stale_feedback(tmp_path, trigger):
+    toolkit, env = build(tmp_path, task_name="ScrubCuttingBoard")
+    assert "task_feedback" in toolkit.execute_tool("data_state", {}).data
+
+    def unavailable():
+        raise TimeoutError("task feedback timed out")
+
+    def cancel():
+        if env.control_steps:
+            raise ToolCancelled("stop")
+
+    # The env server gives every capture its own observation ID.
+    env.sensor_snapshot = lambda: {**snapshot(env.control_steps), "observation_id": "s"}
+    env.get_task_feedback = unavailable
+    if trigger == "host_refresh":
+        with pytest.raises(RuntimeError, match="Failed to refresh"):
+            toolkit.refresh_observation()
+    else:
+        if trigger == "cancelled_act":
+            toolkit._motion.check = cancel
+        result = toolkit.execute_tool("set_gripper", {"gripper": 1, "steps": 1})
+        assert result.execution_uncertain
+    for state in (
+        toolkit.execute_tool("data_state", {}).data,
+        toolkit.execute_tool("observe", {}).data["state"],
+    ):
+        assert state["observation_id"] == "s"
+        assert "task_feedback" not in state and "task_progress" not in state
+
+
 def test_cancel_keeps_completed_part_and_rejects_replay(tmp_path):
     toolkit, env = build(tmp_path)
 
@@ -685,6 +716,39 @@ def test_lento_runtime_stops_owned_env_when_perception_fails(tmp_path, monkeypat
             _lento_args(tmp_path), tmp_path, NullDashboardEventSink(), None
         )
     assert stopped == ["env"]
+
+
+def test_episode_limit_reaches_env_server_and_client(tmp_path, monkeypatch):
+    from robots.robocasa import env_client
+
+    commands, metas = [], []
+
+    class Daemon:
+        def __init__(self, *, cmd, **_):
+            commands.append(cmd)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(robot_spec, "ProcessDaemon", Daemon)
+    monkeypatch.setattr(robot_spec, "HttpRpcClient", lambda url: url)
+    monkeypatch.setattr(robot_spec, "_connect_perception", lambda *_: None)
+    monkeypatch.setattr(
+        robot_spec, "try_wait_server", lambda *_, post_fn, **__: post_fn()
+    )
+    monkeypatch.setattr(
+        env_client,
+        "RoboCasaEnvClient",
+        lambda rpc, *, expected_meta: metas.append(expected_meta),
+    )
+    args = _lento_args(tmp_path)
+    for limit in (None, 300):
+        args.max_episode_steps = limit
+        robot_spec._init_runtime(args, tmp_path, NullDashboardEventSink(), {"env"})
+    assert "--max-episode-steps" not in commands[0]
+    assert commands[1][commands[1].index("--max-episode-steps") + 1] == "300"
+    assert "max_episode_steps" not in metas[0]
+    assert metas[1] == {**metas[0], "max_episode_steps": 300}
 
 
 def test_task_feedback_and_success_criteria_prompt(tmp_path, monkeypatch):

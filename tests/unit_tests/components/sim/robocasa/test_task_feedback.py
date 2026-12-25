@@ -22,6 +22,7 @@ import inspect
 import json
 import logging
 import re
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -73,6 +74,89 @@ def test_changed_native_predicate_is_rejected(monkeypatch) -> None:
         require_reviewed_predicate("Task", Env())
 
 
+def test_inspect_task_evaluates_a_registered_task() -> None:
+    env = SimpleNamespace(
+        board_contact_timer=np.int64(5),
+        board_contact_positions=[np.array([0.0, 0.0]), np.array([0.05, 0.0])],
+    )
+    far = SimpleNamespace(gripper_obj_far=lambda env, name, th: name == "sponge")
+    snapshot = inspect_task("ScrubCuttingBoard", env, namespace={"np": np, "OU": far})
+    assert progress_values(snapshot) == {
+        "enough_distinct_contacts": True,
+        "enough_scrubbing_coverage": False,
+        "gripper_clear_of_sponge": True,
+        "distinct_contact_locations": 5,
+    }
+    assert snapshot["all_required_conditions_met"] is False
+    env.board_contact_positions.append(np.array([0.2, 0.0]))
+    snapshot = inspect_task("ScrubCuttingBoard", env, namespace={"np": np, "OU": far})
+    assert snapshot["all_required_conditions_met"] is True
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "expected", "warning"),
+    [
+        ("conditions", True, True, None),
+        ("conditions", np.bool_(False), False, None),
+        ("conditions", 1, None, "returned non-bool int"),
+        ("conditions", np.array([True]), None, "returned non-bool ndarray"),
+        ("conditions", KeyError("gone"), None, "failed: 'gone'"),
+        ("counters", 3, 3, None),
+        ("counters", np.int64(3), 3, None),
+        ("counters", 0.5, 0.5, None),
+        ("counters", np.float32(0.5), 0.5, None),
+        ("counters", True, None, "returned non-numeric bool"),
+        ("counters", np.bool_(True), None, "returned non-numeric bool"),
+        ("counters", float("nan"), None, None),
+        ("counters", np.float64("inf"), None, None),
+        ("counters", KeyError("gone"), None, "failed: 'gone'"),
+    ],
+)
+def test_inspect_task_filters_probe_values(
+    monkeypatch, caplog, kind, value, expected, warning
+) -> None:
+    def read():
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    spec = {"conditions": [], "counters": []}
+    spec[kind] = [{"id": "probe", "text": "Probe.", "expr": "env.read()"}]
+    monkeypatch.setattr(task_feedback, "_REGISTRY", {"Task": spec})
+    with caplog.at_level(logging.WARNING, logger="rpent.robocasa_task_feedback"):
+        snapshot = inspect_task("Task", SimpleNamespace(read=read), namespace={})
+    found = progress_values(snapshot)["probe"]
+    assert found == expected and type(found) is type(expected)
+    if warning is None:
+        assert not caplog.records
+    else:
+        assert "Task.probe" in caplog.text
+        assert warning in caplog.text
+
+
+def test_env_server_validates_and_applies_horizon(monkeypatch) -> None:
+    from components.sim.robocasa.env_server import RoboCasaEnvFacade
+
+    made = []
+    monkeypatch.setitem(sys.modules, "robocasa", SimpleNamespace())
+    monkeypatch.setitem(
+        sys.modules, "robosuite", SimpleNamespace(make=lambda **kw: made.append(kw))
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "robosuite.controllers",
+        SimpleNamespace(load_composite_controller_config=lambda **_: {}),
+    )
+    for horizon in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="horizon must be an integer >= 1"):
+            RoboCasaEnvFacade("OpenDrawer", horizon=horizon)
+    assert not made
+    limited = RoboCasaEnvFacade("OpenDrawer", horizon=300)
+    default = RoboCasaEnvFacade("OpenDrawer")
+    assert made[0] == {**made[1], "horizon": 300} and "horizon" not in made[1]
+    assert limited._meta == {**default._meta, "max_episode_steps": 300}
+
+
 def test_inspect_task_logging_type_filtering_and_render_feedback(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -84,6 +168,7 @@ def test_inspect_task_logging_type_filtering_and_render_feedback(
         snap_err = inspect_task(
             "ScrubCuttingBoard", SimpleNamespace(), namespace={"np": np}
         )
+    assert "setup failed for ScrubCuttingBoard" in caplog.text
     assert all(c["satisfied"] is None for c in snap_err["conditions"])
     assert snap_err["all_required_conditions_met"] is None
 
