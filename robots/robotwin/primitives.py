@@ -19,22 +19,20 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import nullcontext
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from pydantic import Field
 
 from components.models.lingbot.client import LingBotVLAClient
 from components.models.lingbot.contracts import MODEL_SPEC
+from components.models.lingbotvla2.client import RoboTwinLingBotVLA2Client
 from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
 from components.sim.robotwin.wam_client import RoboTwinWAMClient
 from robots.robotwin.env_client import RoboTwinEnvClient
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
 from rpent.tools.move_to import planned_move_to
-
-if TYPE_CHECKING:
-    from components.models.lingbotvla2.client import RoboTwinLingBotVLA2Client
 
 
 def _qmult(left: np.ndarray, right: np.ndarray) -> np.ndarray:
