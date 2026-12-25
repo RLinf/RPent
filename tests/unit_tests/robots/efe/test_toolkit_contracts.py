@@ -16,11 +16,12 @@
 
 from __future__ import annotations
 
+import re
 from argparse import Namespace
 
-from robots.efe.robot_spec import get_toolkit
-from robots.efe.toolkit import EfeToolkit
-from rpent.cli.policy import configure_policy
+from robots.efe.robot_spec import get_robot_spec, get_toolkit
+from robots.efe.toolkit import EfeToolkit, tool_capabilities
+from rpent.cli.policy import configure_policy, planner_policy
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory.manager import MemoryManager
 from rpent.robots.robot_spec import RunConfig
@@ -107,6 +108,57 @@ def test_code_policy_builds_efe_toolkit_without_memory(tmp_path, efe_client):
         *RAW_EFE_TOOLS,
         "view_env_state",
     }
+
+
+def test_code_prompt_names_only_tools_the_session_registers(tmp_path, efe_client):
+    # Hidden success registers ``efe_end_episode``, so the rendered prompt names it.
+    efe_client.spec["success_signal"] = "hidden"
+    init_output_dir(tmp_path)
+    args = Namespace(policy_mode="code", no_am=False)
+    config = configure_policy(
+        RunConfig(
+            "test", tmp_path, {"skills": True, "memory_dir": tmp_path / "memory"}, {}
+        ),
+        args,
+    )
+    toolkit = get_toolkit(
+        runtime_kwargs={"client": efe_client},
+        dashboard_events=NullDashboardEventSink(),
+        config=config,
+    )
+    assert toolkit.memory is None
+    with planner_policy(toolkit, args, tmp_path, config.prompt_vars) as (
+        policy_tools,
+        prompt_vars,
+    ):
+        prompt = get_robot_spec().prompts.render(
+            "system",
+            variables={
+                **prompt_vars,
+                **tool_capabilities(efe_client, enable_skills=True),
+            },
+        )
+        # The worker exposes robot tools on ``robo``; memory and operator tools
+        # are registered on the toolkit but are not part of the ``robo`` API.
+        registered = {declaration.name for declaration in policy_tools.robot_tools()}
+
+    referenced = set(re.findall(r"robo\.(\w+)", prompt))
+    assert {
+        "efe_spec",
+        "efe_observe",
+        "efe_recover",
+        "finish",
+        "efe_end_episode",
+    } <= referenced
+    assert referenced <= registered
+
+
+def test_efe_recover_accepts_fractional_timeout(tmp_path, efe_client):
+    toolkit = _toolkit(tmp_path, efe_client, skills=False)
+
+    result = toolkit.execute_tool("efe_recover", {"timeout_s": 0.75})
+
+    assert result.is_error is False
 
 
 def test_incompatible_layout_skips_skills_and_records_the_reason(tmp_path, efe_client):

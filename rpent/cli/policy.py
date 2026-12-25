@@ -302,14 +302,14 @@ def configure_policy(
         **config.prompt_vars,
         "policy_mode": "code",
         "no_am": getattr(args, "no_am", False),
-    }
-    if context_strategy != "default":
-        prompt_vars["context_strategy"] = context_strategy
-        prompt_vars["execution_limits"] = {
+        "execution_limits": {
             "timeout_s": timeout_s,
             "max_act_calls": max_calls,
             "max_cells": max_turns,
-        }
+        },
+    }
+    if context_strategy != "default":
+        prompt_vars["context_strategy"] = context_strategy
     for name in ("memory_dir", "memory_inbox"):
         prompt_vars.pop(name, None)
     return replace(config, prompt_vars=prompt_vars, use_memory=False)

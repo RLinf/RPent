@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from robots.efe.prompt_bundle import system_prompt
+from robots.efe.prompt_bundle import code_system_prompt, system_prompt
 from rpent.prompt.utils import format_prompt
 
 _VARIABLES = {
@@ -27,6 +27,11 @@ _VARIABLES = {
 def _render(**flags) -> str:
     variables = {**_VARIABLES, **flags}
     return format_prompt(system_prompt(variables), variables=variables)
+
+
+def _render_code(**flags) -> str:
+    variables = {**_VARIABLES, **flags}
+    return format_prompt(code_system_prompt(variables), variables=variables)
 
 
 def test_prompt_guidance_matches_the_run_configuration():
@@ -113,3 +118,45 @@ def test_hidden_success_tells_the_agent_to_end_the_episode():
 
     assert "may already be over" not in text
     assert "call `efe_end_episode`" in text
+
+
+def test_code_system_prompt_emits_robo_calls_and_system_prompt_keeps_tool_names():
+    code_default = _render_code()
+    assert "call `robo.efe_observe(...)`" in code_default
+    assert "Call `robo.efe_spec()` once to read the action layouts and limits." in (
+        code_default
+    )
+    assert "call `robo.efe_recover(timeout_s=30)`" in code_default
+    assert "smaller timeout_s" not in code_default
+    # An unbounded recover wait outlasts one Python cell, so the rule bounds it
+    # using the configured cell timeout.
+    assert "robo.efe_recover()" not in code_default
+    short = _render_code(execution_limits={"timeout_s": 10.0})
+    assert "call `robo.efe_recover(timeout_s=5)`" in short
+    tiny = _render_code(execution_limits={"timeout_s": 1.5})
+    assert "call `robo.efe_recover(timeout_s=0.75)`" in tiny
+    long = _render_code(execution_limits={"timeout_s": 600.0})
+    assert "call `robo.efe_recover(timeout_s=30)`" in long
+    assert "`robo.finish(...)` ends your session" in code_default
+    assert "robo.efe_end_episode()" not in code_default
+    assert "no network access" not in code_default
+    assert "may already be over" in code_default
+
+    code_end = _render_code(end_episode=True, restricted_shell=True)
+    assert "call `robo.efe_end_episode()`" in code_end
+    assert "so `robo.efe_end_episode()` ends the episode" in code_end
+    assert "`efe_end_episode`" not in code_end
+    assert "may already be over" not in code_end
+    assert "Act on the robot only through the `robo` API." in code_end
+
+    tools_end = _render(end_episode=True, restricted_shell=True)
+    assert "call `efe_observe`" in tools_end
+    assert "Use the action layout the service reports. Never assume a fixed width." in (
+        tools_end
+    )
+    assert "robo.efe_spec()" not in tools_end
+    assert "call `efe_recover`" in tools_end
+    assert "`finish` ends your session" in tools_end
+    assert "call `efe_end_episode`" in tools_end
+    assert "Act on the robot only through the tools above." in tools_end
+    assert "robo." not in tools_end

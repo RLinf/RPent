@@ -261,7 +261,7 @@ class EfeTools:
         return ToolResult(data=data)
 
     @tool(readonly=True)
-    def efe_recover(self, timeout_s: int = 600) -> ToolResult:
+    def efe_recover(self, timeout_s: float = 600) -> ToolResult:
         """Wait for a crashed simulator to resume the same episode, then report status.
 
         Use only after a connection error. A call that failed this way may have

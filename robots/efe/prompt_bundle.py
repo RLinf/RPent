@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 from rpent.prompt.utils import BulletList, PromptNode
@@ -28,10 +29,6 @@ ROLE_ONE_EPISODE = "You get one episode and no reset."
 ROLE_RESET_BUDGET = "You get one graded episode and a limited number of resets."
 
 EPISODE_END = "The episode ends at success, at the time limit, or on a simulator error."
-EPISODE_END_BY_AGENT = (
-    "The service never reports success, so `efe_end_episode` ends the episode; "
-    "it also ends at the time limit or on a simulator error."
-)
 
 TOOLS = """- `efe_spec`: action layouts, limits, cameras, proprioception, kinematics. Read it once before acting.
 - `efe_observe`: current frames, camera calibration, and proprioception. It never moves the robot.
@@ -59,23 +56,32 @@ END_EPISODE_TOOL = (
 GOAL_REACHED_BY_SERVICE = (
     "If the goal is reached, stop acting: the episode may already be over."
 )
-GOAL_REACHED_BY_AGENT = (
-    "If the goal is reached, call `efe_end_episode`; the verifier grades the "
-    "state it ended in."
-)
 
-RULES = BulletList(
-    [
-        "Look before you move: call `efe_observe` and read the frames.",
-        "Use the action layout the service reports. Never assume a fixed width.",
-        "A rejected call does not advance the simulator; read the error and correct it.",
-        "After a connection error, call `efe_recover` and read the status. Never resend a command that may have executed.",
-        "The EFE verifier decides success. `finish` ends your session and is not a score.",
-        GOAL_REACHED_BY_SERVICE,
-    ]
-)
 
-SHELL_RULE = "Shell commands have no network access. Act on the robot only through the tools above."
+def _call(name: str, args: str = "", *, code_mode: bool) -> str:
+    """Render a tool name for tools mode or its ``robo`` method for code mode."""
+    return f"`robo.{name}({args})`" if code_mode else f"`{name}`"
+
+
+def _recover_timeout_s(variables: Mapping[str, object]) -> int | float:
+    """Bound the recover wait to fit inside the configured Python cell."""
+    limits = variables.get("execution_limits")
+    if not isinstance(limits, Mapping):
+        return 30
+    timeout_s = limits.get("timeout_s")
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or timeout_s <= 0
+    ):
+        return 30
+    # Leave at least half the cell budget for setup and tool overhead; cap the
+    # wait at 30 seconds when the cell budget is larger. Very small cell budgets
+    # keep a fractional wait instead of rounding above half the budget.
+    half = min(30.0, timeout_s / 2)
+    return int(half) if half >= 1 else half
+
 
 MEMORY = """RPent memory is a corpus. Read it before acting:
 `{{memory_dir}}/global/` and `{{memory_dir}}/task-family/` when they exist.
@@ -89,23 +95,73 @@ OUTPUT = BulletList(
 )
 
 
-def role(*, reset: bool = False, end_episode: bool = False) -> str:
+def role(
+    *, reset: bool = False, end_episode: bool = False, code_mode: bool = False
+) -> str:
     """Render the episode rules that match the task's declared capabilities.
 
     The service spec decides both facts, so a static line would contradict the
-    tools registered for the same task.
+    tools registered for the same task. In code mode, the ending rule names the
+    ``robo`` method instead of the tool.
     """
     episode = ROLE_RESET_BUDGET if reset else ROLE_ONE_EPISODE
-    ending = EPISODE_END_BY_AGENT if end_episode else EPISODE_END
+    if end_episode:
+        ending = (
+            "The service never reports success, so "
+            f"{_call('efe_end_episode', code_mode=code_mode)} ends the episode; "
+            "it also ends at the time limit or on a simulator error."
+        )
+    else:
+        ending = EPISODE_END
     return f"{ROLE_INTRO}\n{episode} {ending}"
 
 
-def _episode_rules(*, end_episode: bool, restricted_shell: bool = False) -> BulletList:
-    rule_items = list(RULES.items)
-    if end_episode:
-        rule_items[-1] = GOAL_REACHED_BY_AGENT
+def _episode_rules(
+    *,
+    end_episode: bool,
+    restricted_shell: bool = False,
+    code_mode: bool = False,
+    recover_timeout_s: float = 30,
+) -> BulletList:
+    observe = _call("efe_observe", "..." if code_mode else "", code_mode=code_mode)
+    finish = _call("finish", "..." if code_mode else "", code_mode=code_mode)
+    if code_mode:
+        layout = (
+            f"Call {_call('efe_spec', code_mode=True)} once to read the action "
+            "layouts and limits. Never assume a fixed width."
+        )
+        recover = (
+            f"{_call('efe_recover', f'timeout_s={recover_timeout_s}', code_mode=True)} "
+            "and read the status. This waits and reports status without sending an "
+            "action, so call it again in a new cell if it still times out."
+        )
+        shell_target = "the `robo` API"
+    else:
+        layout = (
+            "Use the action layout the service reports. Never assume a fixed width."
+        )
+        recover = f"{_call('efe_recover', code_mode=False)} and read the status."
+        shell_target = "the tools above"
+    goal = (
+        "If the goal is reached, call "
+        f"{_call('efe_end_episode', code_mode=code_mode)}; the verifier grades the "
+        "state it ended in."
+    )
+    if not end_episode:
+        goal = GOAL_REACHED_BY_SERVICE
+    rule_items = [
+        f"Look before you move: call {observe} and read the frames.",
+        layout,
+        "A rejected call does not advance the simulator; read the error and correct it.",
+        f"After a connection error, call {recover} Never resend a command that may have executed.",
+        f"The EFE verifier decides success. {finish} ends your session and is not a score.",
+        goal,
+    ]
     if restricted_shell:
-        rule_items.append(SHELL_RULE)
+        rule_items.append(
+            "Shell commands have no network access. Act on the robot only through "
+            f"{shell_target}."
+        )
     return BulletList(rule_items)
 
 
@@ -142,8 +198,17 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
     values = variables or {}
     end_episode = bool(values.get("end_episode", False))
     return {
-        "ROLE": role(reset=bool(values.get("reset", False)), end_episode=end_episode),
-        "RULES": _episode_rules(end_episode=end_episode),
+        "ROLE": role(
+            reset=bool(values.get("reset", False)),
+            end_episode=end_episode,
+            code_mode=True,
+        ),
+        "RULES": _episode_rules(
+            end_episode=end_episode,
+            restricted_shell=bool(values.get("restricted_shell", False)),
+            code_mode=True,
+            recover_timeout_s=_recover_timeout_s(values),
+        ),
     }
 
 
