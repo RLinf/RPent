@@ -305,7 +305,7 @@ def ground_on_step(
         return {**res, "found": False, "error": err}
     out = {**res, "found": True, "pixel_xy": [col, row], "world_xyz": xyz}
     if (col, row) != (orig_col, orig_row):
-        out["depth_edge_snapped"] = True
+        out["depth_snapped"] = True
         out["original_pixel_xy"] = [orig_col, orig_row]
     return out
 

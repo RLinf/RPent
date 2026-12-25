@@ -27,7 +27,7 @@ from components.tools.lento.state_format import (
 )
 
 
-@pytest.mark.parametrize("invalid", [0.0, np.nan, np.inf])
+@pytest.mark.parametrize("invalid", [0.0, -1.0, np.nan, np.inf, -np.inf])
 def test_invalid_pixel_snaps_to_closest_surface_not_the_nearest_in_depth(
     invalid: float,
 ) -> None:
@@ -95,14 +95,14 @@ def test_ground_on_step_reports_the_snapped_and_original_pixels() -> None:
     depth[8, 7] = 0.8
     direct = _ground(depth, (7, 8))
     assert direct["found"] is True
-    assert "depth_edge_snapped" not in direct
+    assert "depth_snapped" not in direct
     assert "original_pixel_xy" not in direct
 
     snapped = _ground(depth, (8, 8))
     assert snapped["found"] is True
     assert snapped["pixel_xy"] == [7, 8]
     assert snapped["world_xyz"] == direct["world_xyz"]
-    assert snapped["depth_edge_snapped"] is True
+    assert snapped["depth_snapped"] is True
     assert snapped["original_pixel_xy"] == [8, 8]
 
 
@@ -121,4 +121,4 @@ def test_ground_on_step_still_fails_without_a_pixel_to_snap_to(
     result = _ground(depth, point_xy)
     assert result["found"] is False
     assert result["error"] == error
-    assert "depth_edge_snapped" not in result
+    assert "depth_snapped" not in result
