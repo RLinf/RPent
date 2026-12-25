@@ -31,6 +31,8 @@ from robots.franka.runtime_config import (
 )
 from robots.franka.tools import coerce_vec3
 from rpent.session import EnvState
+from rpent.spatial.orientation import unit_quat_to_rotmat
+from rpent.spatial.transforms import pose_to_se3
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
 
@@ -717,27 +719,16 @@ def pose7_to_matrix(pose: list[float] | tuple[float, ...] | np.ndarray) -> np.nd
     arr = np.asarray(pose, dtype=np.float64)
     if arr.shape != (7,):
         raise ValueError(f"expected tcp_pose shape (7,), got {arr.shape}")
-    t = np.eye(4, dtype=np.float64)
-    t[:3, :3] = quat_xyzw_to_matrix(arr[3:])
-    t[:3, 3] = arr[:3]
-    return t
+    return pose_to_se3(arr, quat_order="xyzw")
 
 
 def quat_xyzw_to_matrix(quat: np.ndarray) -> np.ndarray:
     """Convert an xyzw quaternion to a 3x3 rotation matrix."""
-    x, y, z, w = np.asarray(quat, dtype=np.float64)
-    norm = float(np.linalg.norm([x, y, z, w]))
+    quat = np.asarray(quat, dtype=np.float64)
+    norm = float(np.linalg.norm(quat))
     if norm <= 0:
         raise ValueError("zero-norm quaternion")
-    x, y, z, w = x / norm, y / norm, z / norm, w / norm
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ],
-        dtype=np.float64,
-    )
+    return unit_quat_to_rotmat(quat / norm, quat_order="xyzw")
 
 
 def quat_wxyz_to_matrix(values: dict[str, Any]) -> np.ndarray:
