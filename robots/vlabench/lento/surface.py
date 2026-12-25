@@ -38,15 +38,16 @@ from rpent.session import EnvState, StepRecord
 from rpent.stateless.contracts import DEFAULT_MAX_DATA_BYTES
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.move_to.gripper_symmetry import (
-    canonicalize_parallel_jaw_goal,
+    DEFAULT_APPROACH_AXIS,
+    allow_parallel_jaw_flip,
     min_parallel_jaw_orientation_error_rad,
+    resolve_parallel_jaw_goal,
 )
 from rpent.tools.toolkit import ToolCancelled, ToolLimitExceeded
 from rpent.utils.logging import get_logger, get_output_dir
 
 _FRANKA_WRIST_JOINT_INDEX = 6
 _FRANKA_WRIST_LIMITS_RAD = (-2.8973, 2.8973)
-_VLABENCH_OPEN_FINGER_M = 0.032
 
 logger = get_logger("vlabench_toolkit")
 LENTO_AVAILABLE_PRIMITIVES = [
@@ -190,6 +191,18 @@ def format_robot_state(
     if model.get("gripper_target") is not None:
         out["gripper_target_m"] = np.asarray(model["gripper_target"], float).tolist()
     return out
+
+
+def _allow_symmetry_flip(model: dict[str, Any], gripper: float | str) -> bool:
+    """Whether a move may take the flipped goal, given the measured model state."""
+    target = model.get("gripper_target")
+    pads = (model.get("contacts") or {}).get("contacts")
+    return allow_parallel_jaw_flip(
+        0.0 if gripper == "hold" else float(gripper),
+        # Finger targets map linearly from 0 m (+1, closed) to 0.04 m (-1, open).
+        last_gripper_cmd=None if target is None else 1.0 - float(target[0]) / 0.02,
+        pad_contact=None if pads is None else bool(pads["left"] or pads["right"]),
+    )
 
 
 class VLABenchToolkit(Toolkit):
@@ -696,7 +709,7 @@ class VLABenchToolkit(Toolkit):
             measured_rot,
             rot,
             symmetry_flipped=server_flipped,
-            approach_axis=(0.0, 0.0, 1.0),
+            approach_axis=DEFAULT_APPROACH_AXIS,
         )
         if not (math.isfinite(dist) and math.isfinite(geo)):
             raise ValueError(f"non-finite pose error: dist={dist!r}, geodesic={geo!r}")
@@ -861,19 +874,16 @@ class VLABenchToolkit(Toolkit):
     def _pose_motion(
         self, action: str, rec: StepRecord, oid: str, t0: float, kw: dict[str, Any]
     ) -> tuple[ToolResult, bool]:
-        uq = gnd = None
+        gnd = None
         if action == "move_pose":
             xyz, tgt, quat = kw.get("xyz"), kw.get("target"), kw.get("quaternion_xyzw")
             if xyz is not None and tgt is not None:
                 return self._arg_error("supply exactly one of xyz or target"), False
             if xyz is None and tgt is None and quat is None:
                 return self._arg_error("supply a position or orientation target"), False
-            if quat is not None:
-                if not sf.is_unit_quaternion(quat):
-                    msg = "quaternion_xyzw must be a finite unit 4-vector"
-                    return self._arg_error(msg), False
-                q = np.asarray(quat, float)
-                uq = q / float(np.linalg.norm(q))
+            if quat is not None and not sf.is_unit_quaternion(quat):
+                msg = "quaternion_xyzw must be a finite unit 4-vector"
+                return self._arg_error(msg), False
         g_xyz = np.asarray(kw["xyz"], float) if kw.get("xyz") is not None else None
         if (tgt := kw.get("target")) is not None:
             try:
@@ -892,80 +902,32 @@ class VLABenchToolkit(Toolkit):
                 tgt.offset_xyz, float
             )
         model_st = self._env.robot_model_state()
-        pose = np.asarray(model_st["world_from_eef"], float)
-        s_xyz, s_rot_mat = pose[:3, 3], pose[:3, :3]
-        s_rot = Rotation.from_matrix(s_rot_mat)
-        arm_qpos = model_st.get("arm_qpos")
-        wrist_j7 = (
-            float(arm_qpos[_FRANKA_WRIST_JOINT_INDEX])
-            if arm_qpos is not None and len(arm_qpos) > _FRANKA_WRIST_JOINT_INDEX
-            else None
-        )
-        sym_flipped = False
-        grip_val = kw.get("gripper", "hold")
-        g_qpos = model_st.get("gripper_qpos")
-        g_tgt = model_st.get("gripper_target")
-        raw_contacts = (model_st.get("contacts") or {}).get("contacts") or {}
-        left_toks = {
-            c.get("token")
-            for c in (raw_contacts.get("left") or ())
-            if isinstance(c, dict) and c.get("token")
-        }
-        right_toks = {
-            c.get("token")
-            for c in (raw_contacts.get("right") or ())
-            if isinstance(c, dict) and c.get("token")
-        }
-        has_bilateral = bool(left_toks & right_toks)
-        tgt_closed = g_tgt is not None and len(g_tgt) > 0 and float(g_tgt[0]) < 0.015
-        is_open_now = (
-            not has_bilateral
-            and not tgt_closed
-            and g_qpos is not None
-            and len(g_qpos) > 0
-            and float(np.mean(np.abs(np.asarray(g_qpos, dtype=float))))
-            >= _VLABENCH_OPEN_FINGER_M
-        )
-        if grip_val != "hold" and float(grip_val) != 0.0:
-            allow_sym = float(grip_val) < 0.0
-        else:
-            allow_sym = is_open_now
-        if action == "move_delta":
-            goal_xyz = s_xyz + np.asarray(kw["dxyz"], float)
-            rv = kw.get("rotation_vector_world")
-            if rv is not None:
-                raw_goal_rot = Rotation.from_rotvec(np.asarray(rv, float)) * s_rot
-            else:
-                raw_goal_rot = s_rot
-        else:
-            goal_xyz = g_xyz if g_xyz is not None else s_xyz.copy()
-            raw_goal_rot = Rotation.from_quat(uq) if uq is not None else s_rot
-        canon_rot, canon_flipped = canonicalize_parallel_jaw_goal(
-            s_rot,
-            raw_goal_rot,
-            approach_axis=(0.0, 0.0, 1.0),
-            wrist_joint_rad=wrist_j7,
+        allow_sym = _allow_symmetry_flip(model_st, kw["gripper"])
+        goal, sym_flipped = resolve_parallel_jaw_goal(
+            SimpleNamespace(primitive=action, **kw),
+            g_xyz,
+            np.asarray(model_st["world_from_eef"], float),
+            hold_allows_flip=allow_sym,
+            approach_axis=DEFAULT_APPROACH_AXIS,
+            wrist_joint_rad=float(model_st["arm_qpos"][_FRANKA_WRIST_JOINT_INDEX]),
             wrist_limits_rad=_FRANKA_WRIST_LIMITS_RAD,
-            allow_flip=allow_sym,
         )
-        sym_flipped = canon_flipped
-        goal_rot = canon_rot.as_matrix()
+        goal_xyz, goal_rot = goal[:3, 3], goal[:3, :3]
         pargs = {
             "xyz": goal_xyz.tolist(),
-            "quaternion_xyzw": canon_rot.as_quat().tolist(),
+            "quaternion_xyzw": Rotation.from_matrix(goal_rot).as_quat().tolist(),
             "gripper": "hold" if kw["gripper"] == "hold" else float(kw["gripper"]),
             "max_steps": int(kw.get("max_steps") or DEFAULT_MOVE_POSE_MAX_STEPS),
             "tol": float(kw["tol"]),
             "step_clip": float(kw.get("step_clip") or DEFAULT_MOVE_POSE_STEP_CLIP),
             "ori_tol": float(kw.get("ori_tol") or DEFAULT_ORI_TOL),
-            "allow_ik_symmetry_flip": bool(allow_sym and not canon_flipped),
+            "allow_ik_symmetry_flip": allow_sym and not sym_flipped,
         }
         chk = {
             "xyz": goal_xyz,
             "rot": goal_rot,
             "tol": pargs["tol"],
             "ori_tol": pargs["ori_tol"],
-            "sym_flipped": sym_flipped,
         }
         init = {"grounding": gnd} if gnd is not None else None
         nargs = {

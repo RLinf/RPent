@@ -732,6 +732,25 @@ def test_vlabench_symmetry_hd_planner_sizes_and_prompt(tmp_path: Path) -> None:
     finally:
         tk.close()
 
+    # A partly closed grip on a wide object keeps the exact goal while holding.
+    tk_wide, _, raw_wide = _tk(tmp_path / "wide", mode="none")
+    try:
+        tk_wide.execute_tool("set_gripper", {"gripper": 0.2, "steps": 8})
+        raw_wide.f[:] = 0.035
+        raw_wide.q[6] = 2.6
+        res_wide = tk_wide.execute_tool(
+            "move_pose",
+            {
+                "xyz": [0.11, 0.0, 0.4],
+                "quaternion_xyzw": [0.0, 0.0, 1.0, 0.0],
+                "max_steps": 4,
+            },
+        ).data["result"]["native_arguments"]
+        assert res_wide.get("orientation_symmetry_flip_z_pi") is None
+        assert res_wide["allow_ik_symmetry_flip"] is False
+    finally:
+        tk_wide.close()
+
     # Selective LANCZOS planner PNG downsampling from 960px frames.
     fac_hd, _ = _fac(10)
     tk_hd = VLABenchToolkit(
