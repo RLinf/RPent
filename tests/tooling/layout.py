@@ -27,6 +27,10 @@ Rules enforced against the current tree:
 - ``rpent/tools/``, ``components/sim/``, and ``robots/`` must not import
   ``pydantic_ai`` (or ``pydantic_ai_harness``) so tool definitions and
   environment layers stay independent of optional planner SDKs.
+- ``components/sim/`` and robot server-side environment modules
+  (``robots/*/{env_server,rlinf_env,rpent_env}.py``) must not import
+  ``rpent.tools``, ``rpent.prompt``, or ``rpent.planner`` so environment
+  servers stay free of agent-side tool and prompt logic.
 - ``robots/<name>/__init__.py`` stays lazy so robot discovery works without
   optional robot dependencies; ``components/models/<name>/__init__.py`` avoids
   eager runtime imports.
@@ -54,6 +58,8 @@ GROUP_PACKAGES = (
 )
 COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
 CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
+ENV_SERVER_FORBIDDEN_PACKAGES = ("rpent.tools", "rpent.prompt", "rpent.planner")
+ENV_SERVER_ROBOT_FILES = frozenset({"env_server.py", "rlinf_env.py", "rpent_env.py"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -283,6 +289,23 @@ def check_imports(root: Path) -> list[Finding]:
                             f"{kind} {name!r} must not import pydantic_ai",
                         )
                     )
+            if kind == "sim" or (
+                kind == "robot" and path.name in ENV_SERVER_ROBOT_FILES
+            ):
+                for forbidden in ENV_SERVER_FORBIDDEN_PACKAGES:
+                    if _under(module, forbidden):
+                        label = (
+                            f"sim {name!r}"
+                            if kind == "sim"
+                            else f"robot {name!r} {path.stem}"
+                        )
+                        findings.append(
+                            Finding(
+                                path,
+                                line,
+                                f"{label} must not import {forbidden}",
+                            )
+                        )
             target = _component_target(module)
             if kind == "core":
                 if _under(module, "components.models"):
