@@ -230,7 +230,6 @@ def move_to_lento(
     tol = _validate_positive(tol, "tol")
     action_scale = _validate_positive(action_scale, "action_scale")
     grip_cmd = resolve_gripper_cmd(gripper)
-    _record_gripper_cmd(primitives, grip_cmd)
 
     steps_used = 0
     cur = _read_eef_pos(primitives)
@@ -255,6 +254,7 @@ def move_to_lento(
         action[:3] = np.clip(step_dxyz / action_scale, -1.0, 1.0)
         action[6] = grip_cmd
         primitives._step_env(action)
+        _record_gripper_cmd(primitives, grip_cmd)
         steps_used += 1
         if on_step is not None:
             on_step()
@@ -334,7 +334,6 @@ def move_pose_lento(
             else None
         )
         allow_sym = _allow_symmetry_flip(primitives, grip_cmd)
-        _record_gripper_cmd(primitives, grip_cmd)
         goal, sym_flipped = canonicalize_parallel_jaw_goal(
             Rotation.from_quat(init_obs["robot0_eef_quat"]),
             goal,
@@ -378,6 +377,7 @@ def move_pose_lento(
             action[3:6] = np.clip(increment / LENTO_ROT_ACTION_SCALE, -1.0, 1.0)
             action[6] = grip_cmd
             primitives._step_env(action)
+            _record_gripper_cmd(primitives, grip_cmd)
             used += 1
             if on_step is not None:
                 on_step()
@@ -411,7 +411,6 @@ def move_pose_lento(
         raise ValueError("target_pitch must be finite")
     if target_yaw is not None and not math.isfinite(float(target_yaw)):
         raise ValueError("target_yaw must be finite")
-    _record_gripper_cmd(primitives, grip_cmd)
 
     used = 0
     stall_det = PoseStallDetector()
@@ -463,6 +462,7 @@ def move_pose_lento(
         )
         action[6] = grip_cmd
         primitives._step_env(action)
+        _record_gripper_cmd(primitives, grip_cmd)
         used += 1
         if on_step is not None:
             on_step()
@@ -588,7 +588,6 @@ def set_gripper_lento(
         raise ValueError("gripper must be a finite number")
     if type(steps) is not int or steps <= 0:
         raise ValueError("steps must be a positive integer")
-    _record_gripper_cmd(primitives, g)
 
     used = 0
     for _ in range(steps):
@@ -597,6 +596,7 @@ def set_gripper_lento(
         action = np.zeros(7, dtype=np.float32)
         action[6] = g
         primitives._step_env(action)
+        _record_gripper_cmd(primitives, g)
         used += 1
         if on_step is not None:
             on_step()

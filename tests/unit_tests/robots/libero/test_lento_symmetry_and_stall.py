@@ -119,6 +119,19 @@ def test_libero_early_stall_and_open_hold_symmetry() -> None:
     )
     assert not res_wide_held.get("orientation_symmetry_flip_z_pi")
 
+    # An open command that executes no step (already at the target) leaves the
+    # gripper closed, so the next hold still must not flip.
+    res_noop_open = move_to_lento(wide_held_prim, [0.0, 0.0, 0.8], gripper=-1.0)
+    assert res_noop_open["steps_used"] == 0
+    res_still_held = move_pose_lento(
+        wide_held_prim,
+        [0.5, 0.0, 0.8],
+        quaternion_xyzw=near_lim_quat.tolist(),
+        gripper="hold",
+        max_steps=120,
+    )
+    assert not res_still_held.get("orientation_symmetry_flip_z_pi")
+
     # After an explicit open, hold flips when pads are clear, but pad contact vetoes it.
     set_gripper_lento(wide_held_prim, gripper=-1.0, steps=1)
     res_reopened = move_pose_lento(

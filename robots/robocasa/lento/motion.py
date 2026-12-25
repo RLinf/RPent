@@ -270,7 +270,6 @@ class Motion:
                 gripper_open=self._hold_allows_symmetry(model),
             )
             stall_det.record(pose[:3, 3], pose[:3, :3])
-        self._record_gripper_cmd(act.gripper)
         while progress["executed_actions"] < limit and not env.motion_stopped:
             action = np.zeros(12)
             action[11] = -1
@@ -290,6 +289,7 @@ class Motion:
                     pose, goal, model, step_clip=act.step_clip or 0.02
                 )
             self._step(action, progress)
+            self._record_gripper_cmd(act.gripper)
             if not grip:
                 pose, model = _arm_pose(env)
                 stall_det.record(pose[:3, 3], pose[:3, :3])
@@ -378,7 +378,6 @@ class Motion:
     def navigate(self, act: Any, xyz: np.ndarray, progress: dict) -> dict:
         """Measure the native forward axis once, then turn and approach a floor point."""
         target = xyz[:2]
-        self._record_gripper_cmd(act.gripper)
         width = float(self.env.gripper_qpos[0])
         forward_offset = self.forward_offset
         probe = 6 if forward_offset is None else 0
@@ -393,6 +392,7 @@ class Motion:
                 action[7] = action[11] = 1.0
                 action[6] = initial_grip
                 self._step(action, progress)
+                self._record_gripper_cmd(act.gripper)
             disp = (self._base_position() - origin)[:2]
             # A blocked probe measures nothing; probe again on the next call.
             forward_offset = 0.0
@@ -418,6 +418,7 @@ class Motion:
                 action[7] = 1.0
                 action[9] = np.clip(1.5 * turn, -0.4, 0.4)
             self._step(action, progress)
+            self._record_gripper_cmd(act.gripper)
         final = self._base_position()
         moved = float(np.linalg.norm(final[:2] - start))
         distance = float(np.linalg.norm(target - final[:2]))
@@ -623,9 +624,9 @@ class MobileArmControl:
             # With no arm ACT the base may own an explicit gripper command.
             if self.arm_act is None and self.base_act is not None:
                 grip = self.base_act.gripper
-            self.motion._record_gripper_cmd(grip)
             native[6] = self.motion._grip(grip, self.width)
             self.motion._step(native, progress)
+            self.motion._record_gripper_cmd(grip)
             if not self.base_only:
                 self.pose, self.model = _arm_pose(self.env)
             self.mobile = self.env.mobile_model_state()
