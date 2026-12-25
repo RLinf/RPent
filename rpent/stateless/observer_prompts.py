@@ -723,7 +723,6 @@ def build_mid_act_user_message(
     use_frame_refs: bool = False,
 ) -> list[dict[str, Any]]:
     """Build the multimodal user message for an IN-PROGRESS mid-ACT check (<=4 images)."""
-    step_index = event.receipt.get("step_index")
     telemetry = event.receipt.get("telemetry")
     args_json = json.dumps(
         _compact_value(event.arguments), ensure_ascii=False, default=str
@@ -732,10 +731,7 @@ def build_mid_act_user_message(
     has_anchor = any(
         img.meta.get("approach_anchor") is True for img in event.reference_images
     )
-    header_lines = [
-        f"IN-PROGRESS mid-ACT snapshot at step_index={step_index} of "
-        f"{event.tool_name}({args_json})."
-    ]
+    header_lines = [f"IN-PROGRESS mid-ACT snapshot of {event.tool_name}({args_json})."]
     is_retreat = _is_open_retreat(event.tool_name, event.arguments)
     if gripper_intent is not None:
         intent_label, intent_desc = gripper_intent
@@ -777,8 +773,6 @@ def build_mid_act_user_message(
         "phase": "mid_act_in_progress",
         "cell_index": event.cell_index,
         "act_index": event.act_index,
-        "step_index": step_index,
-        "control_steps": event.receipt.get("control_steps"),
         "tool": event.tool_name,
         "arguments": _compact_value(event.arguments),
         **({"target_query": event.target_query} if event.target_query else {}),
@@ -787,7 +781,6 @@ def build_mid_act_user_message(
             if gripper_intent is not None
             else {}
         ),
-        "telemetry": _compact_value(telemetry) if telemetry is not None else {},
         "cell_code_excerpt": event.cell_code[:300],
     }
     payload_text = json.dumps(payload, ensure_ascii=False, default=str)
@@ -804,6 +797,18 @@ def build_mid_act_user_message(
             jpeg_quality=jpeg_quality,
             use_frame_refs=use_frame_refs,
         )
+    )
+    # Keep the ACT context and reference images reusable across snapshots.
+    step = {
+        "step_index": event.receipt.get("step_index"),
+        "control_steps": event.receipt.get("control_steps"),
+        "telemetry": _compact_value(telemetry) if telemetry is not None else {},
+    }
+    user_content.append(
+        {
+            "type": "text",
+            "text": "\n" + json.dumps(step, ensure_ascii=False, default=str) + "\n",
+        }
     )
     user_content.extend(
         encode_observer_image_parts(

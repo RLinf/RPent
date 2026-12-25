@@ -312,6 +312,14 @@ class _FakeCoderBackend:
         self.closed = True
 
 
+def _mid_act_step(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    return next(
+        json.loads(part["text"])
+        for part in parts[1:]
+        if part["type"] == "text" and part["text"].lstrip().startswith("{")
+    )
+
+
 def test_async_observer_concurrent_non_blocking_multi_act(tmp_path: Path) -> None:
     """Four ACTs in one cell fire four concurrent observer calls without blocking cell completion."""
     inflight = 0
@@ -1538,8 +1546,7 @@ def test_mid_act_every_step_latest_wins_single_flight_coalescing(
     def _obs_handler(body: dict[str, Any], idx: int) -> tuple[int, dict[str, Any]]:
         nonlocal inflight, max_inflight
         _ = idx
-        text_block = body["messages"][1]["content"][0]["text"]
-        payload = json.loads(text_block.split("\n", 1)[1])
+        payload = _mid_act_step(body["messages"][1]["content"])
         step_idx = int(payload["step_index"])
         with lock:
             inflight += 1
@@ -1644,7 +1651,7 @@ def test_mid_act_every_step_latest_wins_single_flight_coalescing(
         assert "IN-PROGRESS" in sys_prompt
         assert "commanded_gripper=OPEN" in sys_prompt
         user_parts = seen_bodies[1]["messages"][1]["content"]
-        assert "IN-PROGRESS mid-ACT snapshot at step_index=20" in user_parts[0]["text"]
+        assert _mid_act_step(user_parts)["step_index"] == 20
         text_labels = [p["text"] for p in user_parts if p.get("type") == "text"]
         assert any(lbl.startswith("BEFORE ACT") for lbl in text_labels)
         assert any(lbl.startswith("CURRENT MID-ACT") for lbl in text_labels)
@@ -1756,7 +1763,7 @@ def test_mid_act_anomaly_interrupts_multi_step_libero_move_delta(
         _ = idx
         text = body["messages"][1]["content"][0]["text"]
         if "IN-PROGRESS mid-ACT snapshot" in text:
-            payload = json.loads(text.split("\n", 1)[1])
+            payload = _mid_act_step(body["messages"][1]["content"])
             mid_act_calls.append(int(payload["step_index"]))
             return 200, _chat_text_response(
                 json.dumps(
@@ -2458,17 +2465,19 @@ def test_mid_act_commanded_gripper_intent_and_finger_gap_rendering(
         assert "NEVER flag" in sys_prompt
         assert "RULES FOR commanded_gripper=CLOSE/HOLD" in sys_prompt
 
-        open_text = seen_requests[0]["messages"][1]["content"][0]["text"]
+        open_parts = seen_requests[0]["messages"][1]["content"]
+        open_text = open_parts[0]["text"]
         assert "commanded_gripper: OPEN" in open_text
         open_payload = json.loads(open_text.split("\n", 1)[1])
         assert open_payload["commanded_gripper"] == "OPEN"
-        assert open_payload["telemetry"]["finger_gap_m"] == 0.08
+        assert _mid_act_step(open_parts)["telemetry"]["finger_gap_m"] == 0.08
 
-        hold_text = seen_requests[1]["messages"][1]["content"][0]["text"]
+        hold_parts = seen_requests[1]["messages"][1]["content"]
+        hold_text = hold_parts[0]["text"]
         assert "commanded_gripper: CLOSE/HOLD" in hold_text
         hold_payload = json.loads(hold_text.split("\n", 1)[1])
         assert hold_payload["commanded_gripper"] == "CLOSE/HOLD"
-        assert hold_payload["telemetry"]["finger_gap_m"] == 0.002
+        assert _mid_act_step(hold_parts)["telemetry"]["finger_gap_m"] == 0.002
 
 
 def test_mid_act_preserves_primary_and_wrist_before_act_references_and_open_prompt(
@@ -2614,7 +2623,8 @@ def test_mid_act_preserves_primary_and_wrist_before_act_references_and_open_prom
         assert "BEFORE ACT (wrist/eye_in_hand)" in header_text
         assert "CURRENT MID-ACT (wrist/eye_in_hand)" in header_text
 
-        text_labels = [p["text"] for p in user_parts[1:] if p.get("type") == "text"]
+        assert json.loads(user_parts[5]["text"])["step_index"] == expected_step
+        text_labels = [user_parts[i]["text"] for i in (1, 3, 6, 8)]
         assert text_labels == [
             "BEFORE ACT (agentview)",
             "BEFORE ACT (eye_in_hand / wrist)",
@@ -3094,6 +3104,58 @@ def test_anchored_descent_approach_includes_hold_and_post_act_target_check(
         if p.get("type") == "text"
     ]
     assert lift_labels[0] == "BEFORE ACT (agentview)"
+
+
+@pytest.mark.parametrize("use_frame_refs", [False, True])
+def test_mid_act_prefix_stays_stable_through_reference_images(
+    use_frame_refs: bool,
+) -> None:
+    from rpent.stateless.observer_prompts import build_mid_act_user_message
+
+    def snapshot(step: int) -> list[dict[str, Any]]:
+        def frame(value: int) -> TurnImage:
+            return TurnImage(
+                label="agentview",
+                png_bytes=_make_solid_png_bytes(16, 16, (value, 0, 0)),
+                meta={"frame_ref": str(value)},
+            )
+
+        event = ActObservationEvent(
+            request_id=f"mid_{step}",
+            cell_index=1,
+            act_index=2,
+            tool_name="move_delta",
+            arguments={"dxyz": [0, 0, -0.1]},
+            receipt={
+                "step_index": step,
+                "control_steps": step + 1,
+                "telemetry": {"x": step},
+            },
+            task_description="Pick item",
+            cell_code="move()",
+            reference_images=[frame(0)],
+            images=[frame(step)],
+            mode="mid_act",
+        )
+        return build_mid_act_user_message(
+            event,
+            max_side=336,
+            image_format="jpeg",
+            jpeg_quality=80,
+            use_frame_refs=use_frame_refs,
+        )
+
+    first, second = snapshot(10), snapshot(50)
+    assert first[:3] == second[:3]
+    assert first[2]["type"] == "image_url"
+    for parts, step in ((first, 10), (second, 50)):
+        assert json.loads(parts[3]["text"]) == {
+            "step_index": step,
+            "control_steps": step + 1,
+            "telemetry": {"x": step},
+        }
+        assert parts[4]["text"].startswith("CURRENT MID-ACT")
+    assert first[5]["image_url"] != second[5]["image_url"]
 
 
 def test_observer_prompts_payload_stays_under_four_images_and_trims_code() -> None:
