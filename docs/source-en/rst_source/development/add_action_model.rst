@@ -114,7 +114,9 @@ primitive requires a few additional components:
 
 1. **Implement the model server** (``components/models/<name>/server.py``). This process owns only
    the model weights and CUDA context. Give the package a
-   ``component.toml`` manifest alongside it. Use
+   ``component.toml`` manifest alongside it (set ``external_runtime = true`` if
+   the manifest installs only the RPent RPC adapter with empty ``dependencies``
+   and the model runtime runs in a separate environment). Use
    :class:`rpent.components.models.facade.BaseVLAFacade` as the base
    class, implement ``predict``, and register any additional model RPCs by
    extending ``_register_rpc``:
@@ -232,7 +234,9 @@ RPent reuses its existing LIBERO client and maps observations and predictions
 at that boundary. These backends require different checkpoints.
 
 1. Create a model package under ``components/models/`` with a
-   ``component.toml`` manifest. Its
+   ``component.toml`` manifest (set ``external_runtime = true`` when the
+   manifest declares no ``dependencies`` because the model server runs in its
+   own environment). Its
    ``server.py`` subclasses ``BaseWAMFacade``, which calls ``encode``,
    ``predict_native`` and ``decode`` in that order. Implement the three methods
    and keep whatever checkpoint state they need on the instance.

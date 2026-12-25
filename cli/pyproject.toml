@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rpent-cli"
+version = "0.1.0"
+description = "Lightweight zero-dependency CLI launcher for RPent"
+readme = { file = "README.md", content-type = "text/markdown" }
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "RPent Contributors" }]
+keywords = [
+    "embodied-intelligence",
+    "robotics",
+    "agent-framework",
+    "cli",
+    "rpent",
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/RLinf/RPent"
+Repository = "https://github.com/RLinf/RPent"
+Documentation = "https://rpent.readthedocs.io/en/latest/"
+"Bug Report" = "https://github.com/RLinf/RPent/issues"
+
+[project.scripts]
+rpent = "rpent_cli:main"
+
+[tool.setuptools]
+packages = ["rpent_cli"]
