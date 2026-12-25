@@ -50,8 +50,9 @@ A check exits 1 when it reports a critical or major finding. A check that cannot
 [route.py](route.py) maps the changed files to the areas that own them and runs their checks:
 
 ```bash
-python3 .agents/skills/route.py list    # touched areas, the SKILL.md to read, and their files
-python3 .agents/skills/route.py check   # run each touched area's check
+python3 .agents/skills/route.py list          # touched areas, the SKILL.md to read, and their files
+python3 .agents/skills/route.py check         # run each touched area's check
+python3 .agents/skills/route.py check --ci    # also run repo-wide CI static gates (robots --ci-static and all-docs critical/major)
 ```
 
 Both take `--base REF`. Files no area owns, such as agent instructions, are listed as unrouted. The skills come from the checkout that holds `route.py`, and the repository under check is the one the current directory is in, so a review can run the current skills inside the worktree of an older PR.

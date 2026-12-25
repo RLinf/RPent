@@ -63,10 +63,10 @@ SHARED_INFRA_PREFIXES = (
 def _workflow_install_scope(
     repo_root: Path | None = None,
 ) -> tuple[tuple[str, ...], frozenset[str]]:
-    """Derive workflow/install partition rules from ``tests/tooling/ci_targets.py``."""
+    """Derive workflow/install/CI-runtime partition rules from ``tests/tooling/ci_targets.py``."""
     ci_paths = route.load_ci_target_paths(repo_root)
     prefixes = (*ci_paths["install_prefixes"], ".github/")
-    files = frozenset(ci_paths["install_files"])
+    files = frozenset((*ci_paths["install_files"], *ci_paths["runtime_files"]))
     return prefixes, files
 
 
@@ -314,10 +314,10 @@ def _classify_file(
         "CONTRIBUTING_zh.md",
     ):
         return "docs"
-    if path.startswith("tests/"):
-        return "tests"
     if path.startswith(workflow_install_prefixes) or path in workflow_install_files:
         return "workflows_install"
+    if path.startswith("tests/"):
+        return "tests"
     if path.startswith(SHARED_INFRA_PREFIXES):
         return "shared_infra"
     if path.startswith(("robots/", "components/")):
@@ -448,6 +448,96 @@ def _find_untouched_consumers(
             }
         )
     return results
+
+
+_DEF_LINE_RE = re.compile(
+    r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_ALL_LINE_RE = re.compile(
+    r"^\s*__all__\b|^\s*[\"'][A-Za-z_][A-Za-z0-9_]*[\"']\s*,?\s*$"
+)
+_PRODUCT_ROOTS = ("rpent/", "robots/", "components/")
+
+
+def _find_unconsumed_new_symbols(
+    repo_root: Path,
+    head: str | None,
+    diff_text: str,
+    *,
+    cap: int = 12,
+) -> list[dict[str, str]]:
+    """Find newly added public product ``def``/``class`` symbols with no non-test callers."""
+    added_by_sym: dict[str, str] = {}
+    removed_syms: set[str] = set()
+    cur_file = ""
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            m_file = re.search(r" b/(.+)$", line)
+            cur_file = m_file.group(1) if m_file else ""
+            continue
+        if not cur_file.startswith(_PRODUCT_ROOTS) or not cur_file.endswith(".py"):
+            continue
+        if line.startswith(("---", "+++", "@@")):
+            continue
+        if line.startswith("-"):
+            m = REMOVED_DEF_RE.match(line)
+            if m:
+                removed_syms.add(m.group(1))
+        elif line.startswith("+"):
+            m = re.match(
+                r"^\+\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+                line,
+            )
+            if (
+                m
+                and not m.group(1).startswith(("_", "test_", "Test"))
+                and m.group(1) not in IGNORE_SYMBOLS
+            ):
+                added_by_sym.setdefault(m.group(1), cur_file)
+
+    candidates = [
+        (sym, path)
+        for sym, path in sorted(added_by_sym.items())
+        if sym not in removed_syms
+    ]
+    if not candidates:
+        return []
+
+    prefix = f"{head}:" if head is not None else ""
+    unconsumed: list[dict[str, str]] = []
+    for sym, def_path in candidates:
+        if len(unconsumed) >= cap:
+            break
+        grep_args = ["grep", "-n", "-w", "-F", "-e", sym]
+        if head is not None:
+            grep_args.append(head)
+        grep_args.extend(["--", "rpent", "robots", "components", ".agents", ".github"])
+        out = _git(repo_root, *grep_args, check=False)
+        if not out.strip():
+            continue
+        has_consumer = False
+        for raw in out.splitlines():
+            trimmed = raw[len(prefix) :] if prefix and raw.startswith(prefix) else raw
+            parts = trimmed.split(":", 2)
+            if len(parts) < 3:
+                continue
+            hit_path, _lineno, text = parts
+            stripped = text.strip()
+            if stripped.startswith("#"):
+                continue
+            if hit_path != def_path:
+                has_consumer = True
+                break
+            m_def = _DEF_LINE_RE.match(text)
+            if m_def and m_def.group(1) == sym:
+                continue
+            if _ALL_LINE_RE.match(text):
+                continue
+            has_consumer = True
+            break
+        if not has_consumer:
+            unconsumed.append({"symbol": sym, "path": def_path})
+    return unconsumed
 
 
 def _recent_history(
@@ -708,6 +798,7 @@ def build_brief(
     untouched = _find_untouched_consumers(
         repo_root, grep_head, changed_files | set(rename_map.values()), tokens
     )
+    new_unconsumed = _find_unconsumed_new_symbols(repo_root, grep_head, diff_text)
 
     core_for_history = (
         partitions["shared_infra"]
@@ -746,6 +837,7 @@ def build_brief(
         "partitions": {k: sorted(v) for k, v in partitions.items() if v},
         "design_signals": design_signals,
         "untouched_consumers": untouched,
+        "new_unconsumed_symbols": new_unconsumed,
         "recent_main_history": history,
     }
 
@@ -795,6 +887,15 @@ def _render_text(brief: dict[str, object]) -> str:
             more = int(item["total_untouched"]) - len(item["sample"])  # type: ignore[arg-type]
             suffix = f" (+{more} more)" if more > 0 else ""
             lines.append(f"  - [{item['kind']}] `{item['token']}` -> {sample}{suffix}")
+
+    new_unconsumed: list[dict[str, str]] = brief.get("new_unconsumed_symbols", [])  # type: ignore[assignment]
+    if new_unconsumed:
+        lines.append("")
+        lines.append(
+            f"New public symbols with no non-test callers ({len(new_unconsumed)}):"
+        )
+        for item in new_unconsumed:
+            lines.append(f"  - `{item['symbol']}` ({item['path']})")
 
     history: dict[str, list[str]] = brief["recent_main_history"]  # type: ignore[assignment]
     if history:

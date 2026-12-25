@@ -56,7 +56,7 @@ python3 .agents/skills/robots/check.py --ci-static  # repo-wide CI static gate (
 python3 .agents/skills/robots/check.py FILE ...
 ```
 
-Global install/runtime path triggers are derived directly from `tests/tooling/ci_targets.py`, and `--ci-static` also runs in [unittest.yml](../../../.github/workflows/unittest.yml)'s `static` job alongside `./tests/tooling/run.sh layout` and `./rpent-install.sh check --all`.
+Global install/runtime path triggers are derived directly from `tests/tooling/ci_targets.py`, and `--ci-static` also runs in [unittest.yml](../../../.github/workflows/unittest.yml)'s `static` job alongside `./tests/tooling/run.sh layout` and `./rpent-install.sh check --all` (`--ci-static` checks lazy imports on `robots/` entries, while `tests/tooling/layout.py` checks lazy entries across both `robots/` and `components/models/`).
 
 Findings use the shared format of [README.md](../README.md#findings):
 

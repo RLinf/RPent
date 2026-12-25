@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime
 import runpy
+import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -154,3 +155,28 @@ def test_check_no_print_flags_runtime_and_allows_cli_and_main_guard(tmp_path):
 
 def test_check_layout_passes_real_repo():
     assert code_check["check_layout"](REPO_ROOT) == []
+
+
+def test_check_pre_commit_falls_back_to_ruff_on_uv_sandbox_panic(monkeypatch, capsys):
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(list(cmd))
+        if cmd[0] == "pre-commit":
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="thread 'main' panicked: system-configuration dynamic_store NULL object\n"
+                "Tokio executor failed\n",
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(code_check["shutil"], "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(code_check["subprocess"], "run", fake_run)
+    findings, ran_pre_commit = code_check["check_pre_commit"](["rpent/demo.py"])
+    assert findings == []
+    assert ran_pre_commit is False
+    assert any(cmd[:3] == ["ruff", "check", "--preview"] for cmd in seen_cmds)
+    assert any(cmd[:3] == ["ruff", "format", "--check"] for cmd in seen_cmds)
+    assert "uv sandbox panic" in capsys.readouterr().out

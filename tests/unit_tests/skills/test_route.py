@@ -319,3 +319,38 @@ def test_iter_defensive_attr_probes_matches_multiline_continuation_lines():
     assert len(probes) == 1
     assert probes[0][0] == 3
     assert probes[0][1] is True
+
+
+def test_route_check_runs_repo_wide_docs_gate_on_product_py_and_ci_gates(
+    monkeypatch,
+):
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(route["subprocess"], "run", fake_run)
+    monkeypatch.setitem(
+        route["main"].__globals__, "merge_base", lambda base: "abcdef123456"
+    )
+    monkeypatch.setitem(
+        route["main"].__globals__,
+        "changes",
+        lambda base: [route["Change"]("M", "components/tools/rgbd/observation.py")],
+    )
+
+    assert route["main"](["check", "--base", "main"]) == 0
+    assert any(
+        "--errors-only" in cmd and "--all-lines" in cmd and "docs/source-en" in cmd
+        for cmd in seen_cmds
+    )
+    assert not any("--ci-static" in cmd for cmd in seen_cmds)
+
+    seen_cmds.clear()
+    assert route["main"](["check", "--ci", "--base", "main"]) == 0
+    assert any("--ci-static" in cmd for cmd in seen_cmds)
+    assert any(
+        "--errors-only" in cmd and "--all-lines" in cmd and "docs/source-en" in cmd
+        for cmd in seen_cmds
+    )

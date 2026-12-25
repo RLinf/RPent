@@ -856,3 +856,68 @@ def test_preflight_derives_workflow_install_paths_from_ci_targets(tmp_path):
         "custom_cli/entry.py",
     ]
     assert brief["blind_pass_required"] is True
+
+
+def test_preflight_classifies_ci_scripts_under_tests_as_workflows_install_and_flags_unconsumed_defs(
+    tmp_path,
+):
+    _init_repo(tmp_path)
+    (tmp_path / "tests" / "tooling").mkdir(parents=True)
+    (tmp_path / "tests" / "e2e_tests").mkdir(parents=True)
+    (tmp_path / "rpent" / "tools").mkdir(parents=True)
+    (tmp_path / "tests" / "tooling" / "ci_targets.py").write_text(
+        '_INSTALL_GLOBAL_PREFIXES = ("rpent/install/",)\n'
+        '_INSTALL_GLOBAL_FILES = frozenset({"tests/e2e_tests/run_gpu_suite.sh"})\n'
+        '_RUNTIME_GLOBAL_FILES = frozenset({"tests/tooling/ci_targets.py"})\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "tests" / "e2e_tests" / "run_gpu_suite.sh").write_text(
+        "#!/usr/bin/env bash\n", encoding="utf-8"
+    )
+    (tmp_path / "rpent" / "tools" / "demo.py").write_text("x = 1\n", encoding="utf-8")
+    _commit_all(tmp_path, "base")
+
+    subprocess.run(
+        ["git", "checkout", "-b", "feat"], cwd=tmp_path, check=True, capture_output=True
+    )
+    (tmp_path / "tests" / "e2e_tests" / "run_gpu_suite.sh").write_text(
+        "#!/usr/bin/env bash\necho run\n", encoding="utf-8"
+    )
+    (tmp_path / "tests" / "tooling" / "ci_targets.py").write_text(
+        '_INSTALL_GLOBAL_PREFIXES = ("rpent/install/",)\n'
+        '_INSTALL_GLOBAL_FILES = frozenset({"tests/e2e_tests/run_gpu_suite.sh"})\n'
+        '_RUNTIME_GLOBAL_FILES = frozenset({"tests/tooling/ci_targets.py"})\n'
+        "# comment\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rpent" / "tools" / "demo.py").write_text(
+        "def used_helper():\n"
+        "    return 1\n\n"
+        "def caller_entry():\n"
+        "    return used_helper()\n\n"
+        "def _private_only():\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rpent" / "tools" / "consumer.py").write_text(
+        "from rpent.tools.demo import caller_entry\nRESULT = caller_entry()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rpent" / "tools" / "orphan.py").write_text(
+        "def dead_public_api():\n    return 42\n",
+        encoding="utf-8",
+    )
+    _commit_all(tmp_path, "edit ci scripts and add helpers")
+
+    brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert brief["partitions"]["workflows_install"] == [
+        "tests/e2e_tests/run_gpu_suite.sh",
+        "tests/tooling/ci_targets.py",
+    ]
+    assert "tests" not in brief["partitions"]
+    assert brief["blind_pass_required"] is True
+    assert brief["new_unconsumed_symbols"] == [
+        {"symbol": "dead_public_api", "path": "rpent/tools/orphan.py"}
+    ]
+    rendered = preflight["_render_text"](brief)
+    assert "dead_public_api" in rendered

@@ -44,6 +44,59 @@ PACKAGE_ROOTS = ("rpent", "robots", "components")
 STANDALONE_SCRIPT_DIRS = frozenset({"robots/dual_franka/calibration"})
 
 
+_UV_SANDBOX_PANIC_MARKERS = (
+    "system-configuration",
+    "Tokio executor failed",
+)
+
+
+def _run_ruff_fallback(paths: list[str]) -> list[route.Finding]:
+    py_paths = [p for p in paths if p.endswith(".py")]
+    if not py_paths:
+        return []
+    if not shutil.which("ruff"):
+        print(
+            "skipped: pre-commit (and ruff) not installed (uv pip install pre-commit==4.6.2)"
+        )
+        return []
+    findings: list[route.Finding] = []
+    check_res = subprocess.run(
+        ["ruff", "check", "--preview", *py_paths],
+        cwd=route.REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if check_res.returncode != 0:
+        print(check_res.stdout + check_res.stderr)
+        findings.append(
+            route.Finding(
+                "major",
+                "pyproject.toml",
+                None,
+                "code/pre-commit",
+                "ruff check --preview failed on changed Python files (output above)",
+            )
+        )
+    fmt_res = subprocess.run(
+        ["ruff", "format", "--check", *py_paths],
+        cwd=route.REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if fmt_res.returncode != 0:
+        print(fmt_res.stdout + fmt_res.stderr)
+        findings.append(
+            route.Finding(
+                "major",
+                "pyproject.toml",
+                None,
+                "code/pre-commit",
+                "ruff format --check failed on changed Python files (output above)",
+            )
+        )
+    return findings
+
+
 def check_pre_commit(paths: list[str]) -> tuple[list[route.Finding], bool]:
     """Run pre-commit (or ruff fallback) on the changed files.
 
@@ -59,7 +112,14 @@ def check_pre_commit(paths: list[str]) -> tuple[list[route.Finding], bool]:
         )
         if result.returncode == 0:
             return [], True
-        print(result.stdout + result.stderr)
+        combined = result.stdout + result.stderr
+        if any(marker in combined for marker in _UV_SANDBOX_PANIC_MARKERS):
+            print(
+                "skipped: pre-commit check-layout hook hit uv sandbox panic; "
+                "falling back to ruff + direct layout check"
+            )
+            return _run_ruff_fallback(paths), False
+        print(combined)
         return [
             route.Finding(
                 "major",
@@ -70,49 +130,7 @@ def check_pre_commit(paths: list[str]) -> tuple[list[route.Finding], bool]:
             )
         ], True
 
-    py_paths = [p for p in paths if p.endswith(".py")]
-    if py_paths and shutil.which("ruff"):
-        findings: list[route.Finding] = []
-        check_res = subprocess.run(
-            ["ruff", "check", "--preview", *py_paths],
-            cwd=route.REPO_ROOT,
-            capture_output=True,
-            text=True,
-        )
-        if check_res.returncode != 0:
-            print(check_res.stdout + check_res.stderr)
-            findings.append(
-                route.Finding(
-                    "major",
-                    "pyproject.toml",
-                    None,
-                    "code/pre-commit",
-                    "ruff check --preview failed on changed Python files (output above)",
-                )
-            )
-        fmt_res = subprocess.run(
-            ["ruff", "format", "--check", *py_paths],
-            cwd=route.REPO_ROOT,
-            capture_output=True,
-            text=True,
-        )
-        if fmt_res.returncode != 0:
-            print(fmt_res.stdout + fmt_res.stderr)
-            findings.append(
-                route.Finding(
-                    "major",
-                    "pyproject.toml",
-                    None,
-                    "code/pre-commit",
-                    "ruff format --check failed on changed Python files (output above)",
-                )
-            )
-        return findings, False
-
-    print(
-        "skipped: pre-commit (and ruff) not installed (uv pip install pre-commit==4.6.2)"
-    )
-    return [], False
+    return _run_ruff_fallback(paths), False
 
 
 def check_layout(root: Path | None = None) -> list[route.Finding]:

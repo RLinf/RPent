@@ -27,8 +27,9 @@ the current skills inside a worktree of a PR that predates them.
 
 Usage::
 
-    python3 .agents/skills/route.py list    # touched areas and their files
-    python3 .agents/skills/route.py check   # run each touched area's check
+    python3 .agents/skills/route.py list          # touched areas and their files
+    python3 .agents/skills/route.py check         # run each touched area's check
+    python3 .agents/skills/route.py check --ci    # also run repo-wide CI static gates
 
 Both take ``--base REF``; the default is ``main`` of the RPent remote.
 ``check`` exits 1 when any area's check reports a critical or major finding.
@@ -552,6 +553,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("list", "check"))
     parser.add_argument("--base", help="compare against this ref (default: RPent main)")
+    parser.add_argument(
+        "--ci",
+        action="store_true",
+        help="with 'check', also run repo-wide CI static gates (robots --ci-static and all-docs critical/major)",
+    )
     args = parser.parse_args(argv)
     base = args.base or default_base()
 
@@ -587,6 +593,49 @@ def main(argv: list[str] | None = None) -> int:
         if result.returncode:
             failed.append(area.name)
         print(flush=True)
+
+    # Mirror CI's repo-wide docs/code-name gate when product Python files change
+    # (e.g. a new `def` matching a user-facing field in untouched guides), or under --ci.
+    product_py_changed = any(
+        c.path.endswith(".py")
+        and c.path.startswith(("rpent/", "robots/", "components/"))
+        for c in touched
+    )
+    docs_area = next((a for a in areas if a.name == "docs"), None)
+    if docs_area is not None and (args.ci or product_py_changed):
+        doc_roots = [
+            d for d in ("docs/source-en", "docs/source-zh") if (REPO_ROOT / d).is_dir()
+        ]
+        if doc_roots:
+            print("== docs (repo-wide CI gate)", flush=True)
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(docs_area.check),
+                    "--no-build",
+                    "--all-lines",
+                    "--errors-only",
+                    "--base",
+                    base,
+                    *doc_roots,
+                ],
+                cwd=REPO_ROOT,
+            )
+            if res.returncode and "docs" not in failed:
+                failed.append("docs")
+            print(flush=True)
+
+    robots_area = next((a for a in areas if a.name == "robots"), None)
+    if args.ci and robots_area is not None:
+        print("== robots (--ci-static)", flush=True)
+        res = subprocess.run(
+            [sys.executable, str(robots_area.check), "--ci-static"],
+            cwd=REPO_ROOT,
+        )
+        if res.returncode and "robots" not in failed:
+            failed.append("robots")
+        print(flush=True)
+
     if unrouted:
         print("unrouted (no area check covers these):")
         for change in unrouted:
@@ -595,7 +644,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Checks with critical or major findings: {', '.join(failed)}")
         return 1
     print(
-        "No critical or major findings." if touched else "No changes against the base."
+        "No critical or major findings."
+        if (touched or args.ci)
+        else "No changes against the base."
     )
     return 0
 

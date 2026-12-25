@@ -253,3 +253,22 @@ def test_pr_title_workflow_uses_env_and_isolated_lint_pr():
         check=False,
     )
     assert bad.returncode == 1
+
+
+def test_check_title_supports_multi_scope_and_rejects_malformed_or_duplicate_scopes():
+    assert lint_pr["check_title"]("refactor(tools,utils): share image encoding") == []
+    assert (
+        lint_pr["check_title"]("fix(robodojo,robolab): expand curobo configs locally")
+        == []
+    )
+
+    dup = lint_pr["check_title"]("fix(tools,tools): deduplicate helper")
+    assert any(f.level == "ERROR" and f.code == "title-scope-format" for f in dup)
+
+    for malformed in ("fix(tools,): trailing comma", "fix(,tools): leading comma"):
+        errs = lint_pr["check_title"](malformed)
+        assert any(f.level == "ERROR" and f.code == "title-scope-format" for f in errs)
+
+    vague = lint_pr["check_title"]("fix(tools,misc): clean up helpers")
+    assert any(f.level == "WARN" and f.code == "title-scope-vague" for f in vague)
+    assert not any(f.level == "ERROR" for f in vague)

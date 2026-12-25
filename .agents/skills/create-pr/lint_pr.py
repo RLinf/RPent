@@ -89,7 +89,7 @@ TEMPLATE_SECTIONS = (
 )
 
 TITLE_DESC_MAX = 72
-SCOPE_RE = re.compile(r"^[a-z0-9_-]+$")
+SCOPE_RE = re.compile(r"^[a-z0-9_-]+(?:,[a-z0-9_-]+)*$")
 NON_ASCII_RE = re.compile(r"[^\x20-\x7e]")
 DESCRIPTION_MAX_WORDS = 250
 
@@ -341,22 +341,35 @@ def check_title(title: str) -> list[Finding]:
                     "ERROR",
                     "title",
                     "title-scope-format",
-                    f"Scope {scope!r} is not lowercase [a-z0-9_-].",
-                    "Scopes take lowercase letters, digits, hyphens and "
-                    "underscores only.",
+                    f"Scope {scope!r} is not lowercase [a-z0-9_-] (optionally comma-separated).",
+                    "Scopes take lowercase letters, digits, hyphens, underscores, "
+                    "and optional commas between components (e.g. `tools,utils`).",
                 )
             )
-        elif scope in VAGUE_SCOPES:
-            out.append(
-                Finding(
-                    "WARN",
-                    "title",
-                    "title-scope-vague",
-                    f"Scope {scope!r} says nothing about what changed.",
-                    "Name the component the diff touches (e.g. `planner`, "
-                    "`toolkit`, `libero`, `efe`, `docs`) or drop the scope.",
+        else:
+            sub_scopes = scope.split(",")
+            if len(sub_scopes) != len(set(sub_scopes)):
+                out.append(
+                    Finding(
+                        "ERROR",
+                        "title",
+                        "title-scope-format",
+                        f"Scope {scope!r} repeats a component.",
+                        "List each touched component once.",
+                    )
                 )
-            )
+            vague = [part for part in sub_scopes if part in VAGUE_SCOPES]
+            if vague:
+                out.append(
+                    Finding(
+                        "WARN",
+                        "title",
+                        "title-scope-vague",
+                        f"Scope {scope!r} contains vague component(s): {', '.join(vague)}.",
+                        "Name the component the diff touches (e.g. `planner`, "
+                        "`toolkit`, `libero`, `efe`, `docs`) or drop the scope.",
+                    )
+                )
 
     if len(desc) > TITLE_DESC_MAX:
         out.append(

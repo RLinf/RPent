@@ -53,7 +53,32 @@ import route  # noqa: E402
 from build_docs import build, ensure_venv  # noqa: E402
 
 REQUIREMENTS = route.REPO_ROOT / "docs" / "requirements.txt"
-VENV = Path(os.environ.get("DOCS_VENV") or route.REPO_ROOT / ".docs-venv")
+
+
+def _default_docs_venv(repo_root: Path | None = None) -> Path:
+    """Resolve ``DOCS_VENV``, preferring local ``.docs-venv`` then main-worktree ``.docs-venv``."""
+    explicit = os.environ.get("DOCS_VENV")
+    if explicit:
+        return Path(explicit)
+    root = repo_root or route.REPO_ROOT
+    local = root / ".docs-venv"
+    if local.is_dir():
+        return local
+    try:
+        common = route.git("rev-parse", "--git-common-dir").strip()
+    except Exception:
+        return local
+    if common:
+        common_path = Path(common)
+        if not common_path.is_absolute():
+            common_path = (root / common_path).resolve()
+        shared = common_path.parent / ".docs-venv"
+        if shared.is_dir():
+            return shared
+    return local
+
+
+VENV = _default_docs_venv()
 
 
 def _ensure_docutils(argv: list[str] | None) -> None:
@@ -723,6 +748,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = route.check_parser(__doc__.splitlines()[0])
     parser.add_argument("--no-build", action="store_true", help="skip the Sphinx build")
     parser.add_argument(
+        "--errors-only",
+        action="store_true",
+        help="report only critical and major findings (suppress minor style notices)",
+    )
+    parser.add_argument(
         "--check-urls",
         action="store_true",
         help="also probe external image/figure URLs over HTTP (off by default for offline CI)",
@@ -769,9 +799,12 @@ def main(argv: list[str] | None = None) -> int:
             findings += selection.relevant(page_findings)
     findings += check_image_urls(changes, selection, check_http=args.check_urls)
     if args.no_build:
-        print("skipped: the Sphinx build (--no-build)")
+        if not args.errors_only:
+            print("skipped: the Sphinx build (--no-build)")
     elif any(c.path.startswith("docs/") for c in changes):
         findings += check_build()
+    if args.errors_only:
+        findings = [f for f in findings if f.severity in ("critical", "major")]
     return route.report("docs", findings)
 
 

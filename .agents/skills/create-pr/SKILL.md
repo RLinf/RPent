@@ -54,7 +54,7 @@ Record its result in `## Testing` alongside the unit tests and pre-commit comman
 ```
 
 - **type**: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`, `perf`, `build`, `ci`, `revert` (lowercase).
-- **scope**: lowercase `[a-z0-9_-]+` naming the touched component. Optional; omit rather than using vague scopes like `update` or `new`.
+- **scope**: lowercase `[a-z0-9_-]+` (or comma-separated components such as `tools,utils`) naming the touched component. Optional; omit rather than using vague scopes like `update` or `new`.
 - **description**: **≤ 72 characters** after `: `, starts with a lowercase ASCII letter `a-z`, imperative mood (`add`, `fix`, `support`, never `added` or `fixed`), no trailing period, plain ASCII only, and no trailing `(#123)` (GitHub appends the PR number on squash-merge).
 
 Check just the title on its own:

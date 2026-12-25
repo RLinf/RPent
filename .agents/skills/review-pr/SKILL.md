@@ -50,14 +50,14 @@ In the PR worktree, run the preflight contract brief, area checks, and PR linter
 ```bash
 python3 "$SKILLS/review-pr/preflight.py" --base "$BASE"
 python3 "$SKILLS/route.py" list --base "$BASE"
-python3 "$SKILLS/route.py" check --base "$BASE"
+python3 "$SKILLS/route.py" check --ci --base "$BASE"
 python3 "$SKILLS/create-pr/lint_pr.py" lint --pr "$N"
 ```
 
-Review unrouted files directly, follow each routed area's `SKILL.md § Check` items, and report any script that could not run in `Check summary`.
+When reviewing an unpushed local or rebased branch, lint the local title and draft body with `lint_pr.py lint --title "..." --body-file <file>` instead of `--pr "$N"`. Review unrouted files directly, follow each routed area's `SKILL.md § Check` items, and report any script that could not run in `Check summary`.
 
 **Always run live checks and inspect CI logs:**
-1. **CI failures**: run `gh pr checks "$N" --repo RLinf/RPent` at the start and again before finalizing. For any failed job, fetch its log (`gh api --allow-escape-sequences repos/RLinf/RPent/actions/jobs/<job_id>/logs`) and determine whether it is a PR bug or a runner flake.
+1. **CI failures**: run `gh pr checks "$N" --repo RLinf/RPent` at the start and again before finalizing. For any failed job, fetch its log (`gh api --allow-escape-sequences repos/RLinf/RPent/actions/jobs/<job_id>/logs`) and determine whether it is a PR bug or a runner flake; if log download times out on `results-receiver.actions.githubusercontent.com`, inspect failed step names and annotations via `gh api repos/RLinf/RPent/actions/jobs/<job_id>` and `gh api repos/RLinf/RPent/check-runs/<job_id>/annotations`.
 2. **Offline probes**: run cheap offline probes (`./tests/tooling/run.sh layout`, `./rpent-install.sh check --all`, `python3 "$SKILLS/robots/driver.py" plan --base "$BASE"`, focused `pytest` cases, `python3 "$SKILLS/docs/check.py" --check-urls` when media URLs changed). Unit tests and area scripts are not reproductions—put them in `Check summary`.
 3. **Workflow reproduction (fresh agent)**: when a PR adds or changes a user-facing workflow (a new robot, action model, planner, tool, or feature with docs) or claims metrics and the host has free GPUs/assets (`nvidia-smi` first, plus `driver.py check-resources`), launch a **fresh agent (never a fork)** in its own worktree at `$PR_HEAD` giving it only the PR URL, head SHA, user doc pages to follow, allowed hardware, and local install rules. It must follow only user docs, never open `rpent/`, `robots/`, or `tests/` to fill gaps, fix nothing, and report minimal setup, first failure, every intervention, and bounded functional completion (`finish` + daemon cleanup) separately from native environment/benchmark success (`terminated`). Never reproduce the PR yourself after reading the implementation; if blocked, state what hardware, assets, checkpoints, or credentials are missing.
 

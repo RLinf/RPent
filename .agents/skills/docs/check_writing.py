@@ -104,6 +104,7 @@ USER_FACING_NAMES = frozenset(
         "back_project",
         "segment",
         "geometry",
+        "world_xyz",
         "wam_act",
         "efe_submit",
         "efe_reset",
@@ -250,6 +251,31 @@ def _json_keys(obj: object) -> set[str]:
     return keys
 
 
+def _is_property_decorator(dec: ast.expr) -> bool:
+    if isinstance(dec, ast.Name):
+        return dec.id in {"property", "cached_property"}
+    if isinstance(dec, ast.Attribute):
+        return dec.attr in {"property", "cached_property"}
+    return False
+
+
+def _defined_code_names(source: str, filename: str) -> set[str]:
+    """Extract class and function names, excluding ``@property`` attribute accessors."""
+    try:
+        tree = ast.parse(source, filename=filename)
+    except SyntaxError:
+        return set(DEFINITION.findall(source))
+    defined: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            defined.add(node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if any(_is_property_decorator(dec) for dec in node.decorator_list):
+                continue
+            defined.add(node.name)
+    return defined
+
+
 def code_names(root: Path) -> frozenset[str]:
     """Classes and functions under ``rpent/``, ``robots/``, ``components/``, minus config/user names."""
     defined: set[str] = set()
@@ -260,7 +286,9 @@ def code_names(root: Path) -> frozenset[str]:
             continue
         for path in target.rglob("*.py"):
             defined.update(
-                DEFINITION.findall(path.read_text(encoding="utf-8", errors="ignore"))
+                _defined_code_names(
+                    path.read_text(encoding="utf-8", errors="ignore"), str(path)
+                )
             )
         for pattern in ("*.yaml", "*.yml"):
             for path in target.rglob(pattern):

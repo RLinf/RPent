@@ -140,6 +140,7 @@ def test_code_names_excludes_registered_user_facing_tools():
         "rotate_wrist",
         "sample_world_xyz",
         "query_world_map",
+        "world_xyz",
         "vla_grasp",
         "efe_spec",
         "efe_observe",
@@ -645,3 +646,79 @@ def test_check_writing_jargon_avoids_false_positives_and_catches_plurals(tmp_pat
         if f.rule == "docs/jargon"
     ]
     assert len(jargon_findings) == 4
+
+
+def test_code_names_ignores_property_accessors_but_keeps_internal_functions(tmp_path):
+    mod = tmp_path / "components" / "demo.py"
+    mod.parent.mkdir(parents=True)
+    mod.write_text(
+        "from functools import cached_property\n\n"
+        "class DemoObs:\n"
+        "    @property\n"
+        "    def surface_points(self):\n"
+        "        return []\n\n"
+        "    @cached_property\n"
+        "    def cached_bounds(self):\n"
+        "        return ()\n\n"
+        "    def internal_helper(self):\n"
+        "        return None\n",
+        encoding="utf-8",
+    )
+    names = writing["code_names"](tmp_path)
+    assert "surface_points" not in names
+    assert "cached_bounds" not in names
+    assert "DemoObs" in names
+    assert "internal_helper" in names
+
+
+def test_default_docs_venv_reuses_main_worktree_and_errors_only_filters_minors(
+    tmp_path, monkeypatch, capsys
+):
+    main_repo = tmp_path / "main_repo"
+    shared_venv = main_repo / ".docs-venv"
+    shared_venv.mkdir(parents=True)
+    worktree = tmp_path / "linked_wt"
+    worktree.mkdir()
+
+    monkeypatch.delenv("DOCS_VENV", raising=False)
+    monkeypatch.setattr(
+        docs_check["route"],
+        "git",
+        lambda *args: str(main_repo / ".git"),
+    )
+    assert docs_check["_default_docs_venv"](worktree) == shared_venv
+
+    # --errors-only suppresses minor style warnings while keeping exit 0 on clean pages.
+    minor_doc = tmp_path / "docs" / "source-en" / "rst_source" / "guides" / "demo.rst"
+    minor_doc.parent.mkdir(parents=True)
+    minor_doc.write_text(
+        "Guide\n=====\n\nThis simply works.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(docs_check["route"], "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        docs_check["route"],
+        "select",
+        lambda area, args: docs_check["route"].Selection(
+            "main",
+            (
+                docs_check["route"].Change(
+                    "A", "docs/source-en/rst_source/guides/demo.rst"
+                ),
+            ),
+            True,
+        ),
+    )
+    monkeypatch.setitem(
+        docs_check["main"].__globals__, "check_parity", lambda changes: []
+    )
+    monkeypatch.setitem(
+        docs_check["main"].__globals__, "check_toctrees", lambda pages: []
+    )
+    rc = docs_check["main"](
+        ["--no-build", "--all-lines", "--errors-only", str(minor_doc)]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "docs/en-style" not in out
+    assert "docs: no findings" in out

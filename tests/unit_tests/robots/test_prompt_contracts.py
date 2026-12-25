@@ -37,6 +37,8 @@ _SHARED_ROBO_TOOLS = frozenset(
         "back_project",
         "segment",
         "geometry",
+        "sample_world_xyz",
+        "query_world_map",
     }
 )
 
@@ -129,6 +131,8 @@ def test_all_robots_render_eval_explore_and_code_without_unresolved_placeholders
         cases.append(
             _vars(policy_mode="code", context_strategy="reconstructed_history")
         )
+    if spec.supports_exploration:
+        cases.append(_vars(tmp_path, mode="explore", policy_mode="code"))
     if spec.supports_no_am:
         cases.append(
             _vars(
@@ -332,12 +336,16 @@ def _declared_robot_tools(robot_name: str) -> set[str]:
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     for dec in node.decorator_list:
-                        if isinstance(dec, ast.Name) and dec.id == "tool":
+                        if (isinstance(dec, ast.Name) and dec.id == "tool") or (
+                            isinstance(dec, ast.Attribute) and dec.attr == "tool"
+                        ):
                             names.add(node.name)
-                        elif (
-                            isinstance(dec, ast.Call)
-                            and isinstance(dec.func, ast.Name)
-                            and dec.func.id == "tool"
+                        elif isinstance(dec, ast.Call) and (
+                            (isinstance(dec.func, ast.Name) and dec.func.id == "tool")
+                            or (
+                                isinstance(dec.func, ast.Attribute)
+                                and dec.func.attr == "tool"
+                            )
                         ):
                             explicit = next(
                                 (
@@ -355,13 +363,24 @@ def _declared_robot_tools(robot_name: str) -> set[str]:
                     and isinstance(node.func, ast.Name)
                     and node.func.id == "ToolSpec"
                 ):
-                    for kw in node.keywords:
-                        if (
-                            kw.arg == "name"
+                    explicit_spec = next(
+                        (
+                            kw.value.value
+                            for kw in node.keywords
+                            if kw.arg == "name"
                             and isinstance(kw.value, ast.Constant)
                             and isinstance(kw.value.value, str)
-                        ):
-                            names.add(kw.value.value)
+                        ),
+                        None,
+                    )
+                    if explicit_spec is not None:
+                        names.add(explicit_spec)
+                    elif (
+                        node.args
+                        and isinstance(node.args[0], ast.Constant)
+                        and isinstance(node.args[0].value, str)
+                    ):
+                        names.add(node.args[0].value)
     return names
 
 
@@ -410,6 +429,8 @@ def test_all_robots_code_mode_robo_references_match_exposed_tools(
         ),
         _vars(tmp_path, mode="eval", policy_mode="code", policy_kind="wam"),
     ]
+    if spec.supports_exploration:
+        cases.append(_vars(tmp_path, mode="explore", policy_mode="code"))
     if spec.supports_no_am:
         cases.append(
             _vars(
