@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from typing import Literal
 
@@ -239,3 +240,38 @@ def rotmat_to_rpy(
         roll = float(np.arctan2(-r[0, 1], r[1, 1]))
         yaw = 0.0
     return np.array([roll, pitch, yaw], dtype=np.float64)
+
+
+def rotvec_to_rotmat(rotvec: Sequence[float] | np.ndarray) -> np.ndarray:
+    """Convert a rotation vector in radians to a 3x3 rotation matrix (Rodrigues)."""
+    arr = np.asarray(rotvec, dtype=np.float64)
+    if arr.shape != (3,) or not np.isfinite(arr).all():
+        raise ValueError(f"rotvec must be 3 finite numbers, got {arr.tolist()!r}")
+    angle = float(np.linalg.norm(arr))
+    if angle < 1e-12:
+        kx, ky, kz = arr
+        return np.array(
+            [
+                [1.0, -kz, ky],
+                [kz, 1.0, -kx],
+                [-ky, kx, 1.0],
+            ],
+            dtype=np.float64,
+        )
+    kx, ky, kz = arr / angle
+    c = math.cos(angle)
+    s = math.sin(angle)
+    t = 1.0 - c
+    return np.array(
+        [
+            [t * kx * kx + c, t * kx * ky - s * kz, t * kx * kz + s * ky],
+            [t * kx * ky + s * kz, t * ky * ky + c, t * ky * kz - s * kx],
+            [t * kx * kz - s * ky, t * ky * kz + s * kx, t * kz * kz + c],
+        ],
+        dtype=np.float64,
+    )
+
+
+def rpy_of(rotation: Sequence[Sequence[float]] | np.ndarray) -> list[float]:
+    """Return canonical fixed-axis XYZ RPY angles in radians, rounded to 3 decimals."""
+    return [round(float(value), 3) for value in rotmat_to_rpy(rotation)]

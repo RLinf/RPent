@@ -928,6 +928,133 @@ Verify that RPent skips model startup and that native controls and
 observations work. See ``robots/libero/robot_spec.py``,
 ``robots/libero/toolkit.py``, and ``robots/robodojo/robot_spec.py`` for examples.
 
+.. _add-robot-rollout:
+
+Add Online Rollout Support (Optional)
+-------------------------------------
+
+Online RL rollouts use ``RolloutToolkit`` (a ``Toolkit`` subclass in
+``components/tools/rollout/``) rather than the robot's default CLI toolkit: it
+exposes a compact 4-tool contract (``view_env``, ``segment``, ``back_project``,
+and batched ``execute_actions``), caches RGB-D frames in memory across turns
+for ``mask_id`` projection, and keeps low-level control hyperparameters locked
+on the simulator side. See :ref:`rollout-planner` for how ``RolloutPlanner``
+drives these episodes.
+
+Wire a simulator in three steps:
+
+1. **Implement a robot adapter** in ``robots/<robot>/rollout.py`` by subclassing
+   ``BaseRobotAdapter`` (``components/tools/rollout/adapter.py``). The adapter
+   owns only simulator state, capture, actions, and termination; RGB-D frame
+   history (``ObservationStore`` in ``components/tools/rollout/store.py``),
+   ``PerceptionTools``, and JSON Schema scaling are composed by
+   ``RolloutToolkit``:
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 30 70
+
+      * - Hook / attribute
+        - Responsibility
+      * - ``cameras`` / ``coordinates``
+        - Declared camera names and the measured robot mounting frame (``Coordinates`` from ``rpent.spatial.calibration``).
+      * - ``capture(camera)``
+        - Return ``(rgb, depth_or_world_or_none, metadata)`` for one camera view, where the second item is 2D ``depth_m`` ``(H, W)`` in meters, 3D world coordinates ``(H, W, 3)``, or ``None``.
+      * - ``robot_state()`` / ``native_success()``
+        - Return current metric robot state and the simulator's native success flag.
+      * - ``move_to(...)`` / ``set_gripper(...)``
+        - Execute one atomic action (see the servo mixin notes below for reusing ``CartesianServoMixin``).
+
+2. **Add model instructions and** ``open_episode``: write model-facing
+   operating instructions in ``robots/<robot>/prompts/rollout.md`` and define
+   the ``open_episode`` context manager in ``robots/<robot>/rollout.py``.
+   Validate ``task``, ``max_episode_steps`` (``check_step_limit``), and
+   ``render_quality`` (``resolve_render_quality``) before entering
+   ``SceneCache.use(...)``, reset the scene, and yield from ``bind_episode(...)``
+   (illustrative sketch; the simulator object must expose ``get_task_language() -> str``):
+
+   .. code-block:: python
+
+      from contextlib import closing, contextmanager
+      from pathlib import Path
+      from components.tools.rollout.toolkit import bind_episode, resolve_render_quality
+      from rpent.components.env.scene import SceneCache, check_step_limit
+
+
+      @contextmanager
+      def open_episode(
+          task,
+          *,
+          cache: SceneCache | None = None,
+          max_episode_steps=10000,
+          render_quality=None,
+          **options,
+      ):
+          check_step_limit(max_episode_steps)
+          quality = resolve_render_quality(render_quality)
+          key = (task["task_name"], quality)  # Validate task before touching cache.
+          scene_cm = cache.use(key, lambda: make_env(key)) if cache else closing(make_env(key))
+          with scene_cm as env:
+              env.reset(seed=task.get("seed"))
+              with bind_episode(
+                  MyAdapter,
+                  env,
+                  Path(__file__).parent / "prompts/rollout.md",
+                  init_state_id=task.get("init_state_id"),
+                  max_episode_steps=max_episode_steps,
+                  cache=cache,
+                  **options,
+              ) as kit:
+                  yield kit
+
+   ``SceneCache.use(...)`` caches and reuses the scene across episodes, closing
+   it only on a key change, discard, or ``cache.close()`` (when ``cache is
+   None``, ``closing`` closes the scene on exit). ``bind_episode`` closes
+   ``RolloutToolkit`` and discards the cached scene when
+   ``infrastructure_error`` is set. Callers that enable
+   ``RolloutPlanner(max_parallel_read_calls > 1)`` should pass the same
+   ``max_parallel_read_calls`` into ``kit.render_prompts(...)`` so the prompt
+   matches the validator limit.
+
+3. **Register** ``RobotSpec`` **and packaging**: set
+   ``open_episode=episode_provider(__package__)`` (from ``rpent.robots.robot_spec``) in
+   ``robots/<robot>/robot_spec.py``, add ``tool-rollout`` to ``requires`` in
+   ``robots/<robot>/component.toml``, and add
+   ``"robots.<robot>" = ["prompts/*.md"]`` under
+   ``[tool.setuptools.package-data]`` in ``pyproject.toml``.
+
+.. dropdown:: Servo mixin, SAM3 batching, perception guard, centimeter scaling, and custom toolkits
+
+   - **Closed-loop Cartesian servo**: inherit ``CartesianServoMixin``
+     (``components/tools/rollout/servo.py``), set ``_config`` and
+     ``tool_rotation``, and implement ``_measure_native``, ``_pose_action``,
+     and ``_step`` to get ``move_to`` and the ``_run_set_gripper`` helper
+     (built on ``servo_move_to`` in ``rpent/tools/move_to/`` and
+     ``servo_gripper`` in ``rpent/tools/gripper.py``).
+   - **Batched SAM3 segmentation**: pass ``sam3_endpoint`` (RPC URL) or an
+     existing ``sam3_client`` to ``open_episode(...)`` / ``bind_episode(...)``
+     to enable ``segment`` and batched text queries within a parallel read-only
+     turn; omit both to run without segmentation.
+   - **Perception tool guard**: ``RolloutPlanner`` stays toolkit-agnostic and
+     runs without a guard by default. When driving ``RolloutToolkit`` with
+     ``RolloutPlanner``, pass ``tool_guard_factory=PerceptionToolGuard`` (from
+     ``components.tools.rollout.guard``) so guessed same-turn ``mask_id``
+     references, unseen views, and invalid ``box`` / ``z_range_cm`` bounds are
+     rejected before reaching the simulator.
+   - **Centimeter scaling**: ``RolloutToolkit`` converts between model-facing
+     centimeters and internal meters via ``components/tools/rollout/schema.py``.
+     Name new linear action fields in meters ending with ``_m`` (or declare
+     unsuffixed field names in ``extra_length_fields`` on the adapter) so
+     schemas and tool feedback scale automatically.
+   - **Custom toolkits**: ``RolloutToolkit`` subclasses ``Toolkit``
+     (``rpent/tools/toolkit.py``); subclass ``Toolkit`` directly (passing
+     ``dashboard_events=NullDashboardEventSink(), memory=None, include_common_tools=False``)
+     if your simulator needs a custom tool surface outside
+     ``components/tools/rollout/``.
+
+Add offline CPU unit tests for your adapter in
+``tests/unit_tests/robots/<robot>/test_rollout.py``.
+
 .. _add-robot-testing:
 
 6. Tests to Add

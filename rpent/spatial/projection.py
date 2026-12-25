@@ -16,8 +16,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Literal
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
 
 import numpy as np
 
@@ -49,6 +49,14 @@ def map_box(
 def valid_depth(depth: np.ndarray) -> np.ndarray:
     """Return the pixels with finite positive optical depth."""
     return np.isfinite(depth) & (depth > 0)
+
+
+def mask_clipped_depth(depth: np.ndarray, meta: Mapping[str, Any]) -> np.ndarray:
+    """Discard depth samples sitting on either MuJoCo clipping plane."""
+    arr = np.asarray(depth)
+    near = meta["depth_near"] * (1 + 1e-4)
+    far = meta["depth_far"] * (1 - 1e-5)
+    return np.where((arr > near) & (arr < far), arr, np.nan)
 
 
 def _validate_calibration(

@@ -25,6 +25,8 @@ from rpent.spatial.orientation import (
     rotmat_to_rotvec,
     rotmat_to_rpy,
     rotmat_to_wxyz,
+    rotvec_to_rotmat,
+    rpy_of,
     rpy_to_rotmat,
     to_wxyz,
     wrap_angle_rad,
@@ -72,6 +74,7 @@ def test_shortest_rotation_vector_and_quaternion_match_scipy(vector) -> None:
     np.testing.assert_allclose(
         Rotation.from_rotvec(correction).as_matrix(), matrix, atol=1e-12
     )
+    np.testing.assert_allclose(rotvec_to_rotmat(vector), matrix, atol=1e-12)
     assert np.linalg.norm(correction) == pytest.approx(rotation.magnitude(), abs=1e-12)
 
 
@@ -115,3 +118,6 @@ def test_extrinsic_rpy_matches_scipy_including_gimbal_lock() -> None:
             rotmat_to_rpy(bad_matrix, orthogonalize=False)
     with pytest.raises(ValueError, match="proper 3x3 orthogonal"):
         rotmat_to_rpy(np.diag([1.0, 1.0, -1.0]))
+    assert rpy_of(rpy_to_rotmat([0.4, np.pi / 2, 0.2])) == [0.2, 1.571, 0.0]
+    with pytest.raises(ValueError, match="rotvec"):
+        rotvec_to_rotmat([0.0, 1.0])

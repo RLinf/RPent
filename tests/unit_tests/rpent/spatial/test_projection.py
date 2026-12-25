@@ -122,3 +122,9 @@ def test_back_project_pixels_rejects_out_of_bounds_and_negative_indices(rows, co
         proj.back_project_pixels(
             np.ones((2, 3)), rows, cols, np.eye(3), np.eye(4), camera_axes="opencv"
         )
+
+
+def test_mask_clipped_depth_discards_near_and_far_planes():
+    depth = np.array([1.0, 1.5, 2.0, np.nan])
+    clipped = proj.mask_clipped_depth(depth, {"depth_near": 1.0, "depth_far": 2.0})
+    np.testing.assert_equal(clipped, [np.nan, 1.5, np.nan, np.nan])
