@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import itertools
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -37,9 +38,11 @@ from rpent.tools import ToolResult
 
 def positive_finite(value: float, name: str) -> float:
     """Validate that a numeric tolerance or threshold is finite and positive."""
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
     number = float(value)
     if not np.isfinite(number) or number <= 0.0:
-        raise ValueError(f"{name} must be finite and greater than zero")
+        raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
     return number
 
 
@@ -375,3 +378,88 @@ def planned_move_to(
         "reached" if reached else "episode_ended" if episode_ended else "not_reached"
     )
     return receipt
+
+
+@dataclass(frozen=True)
+class GripperServoResult:
+    """Measured gripper opening and stop state after ``servo_gripper`` completes."""
+
+    status: Literal["reached", "partial"]
+    opening: float
+    opening_error: float
+    steps_used: int
+    stop_reason: Literal["episode_ended", "max_steps", "blocked"] | None = None
+
+    @property
+    def reached(self) -> bool:
+        """Whether the gripper reached ``opening_tol`` and settled."""
+        return self.status == "reached"
+
+
+def servo_gripper(
+    target_opening: float,
+    *,
+    read_opening: Callable[[], float],
+    step_gripper: Callable[[float, bool], None],
+    max_steps: int,
+    opening_tol: float = 0.08,
+    settle_steps: int = 3,
+    settle_opening: float = 0.01,
+    is_done: Callable[[], bool] | None = None,
+) -> GripperServoResult:
+    """Drive a continuous gripper check-first until settled, blocked, or capped.
+
+    ``step_gripper`` receives ``(opening_error, within_tolerance)`` where
+    ``opening_error = target_opening - current_opening``. When ``settle_steps > 0``
+    and closing (``opening_error < 0``) stalls for ``settle_steps`` outside
+    tolerance, stops with ``stop_reason="blocked"``. Arrival takes priority if
+    the episode ends on the same step.
+    """
+    if isinstance(target_opening, (bool, np.bool_)):
+        raise ValueError(f"target_opening must be finite, got {target_opening!r}")
+    target = float(target_opening)
+    if not np.isfinite(target):
+        raise ValueError(f"target_opening must be finite, got {target_opening!r}")
+    if type(max_steps) is not int or max_steps < 0:
+        raise ValueError(f"max_steps must be a non-negative integer, got {max_steps!r}")
+    opening_tol = positive_finite(opening_tol, "opening_tol")
+    settle_opening = positive_finite(settle_opening, "settle_opening")
+    if type(settle_steps) is not int or settle_steps < 0:
+        raise ValueError(
+            f"settle_steps must be a non-negative integer, got {settle_steps!r}"
+        )
+
+    previous = 0.0
+    still = 0
+    reason: Literal["episode_ended", "max_steps", "blocked"] | None = None
+    for steps in itertools.count():
+        current = float(read_opening())
+        if not np.isfinite(current):
+            raise ValueError(
+                f"measured gripper opening must be finite, got {current!r}"
+            )
+        error = target - current
+        if steps > 0:
+            still = still + 1 if abs(current - previous) < settle_opening else 0
+        previous = current
+        settled = still >= settle_steps
+        within = abs(error) <= opening_tol
+        if within and settled:
+            break
+        if is_done is not None and is_done():
+            reason = "episode_ended"
+            break
+        if steps >= max_steps:
+            reason = "max_steps"
+            break
+        if settle_steps > 0 and settled and error < 0:
+            reason = "blocked"
+            break
+        step_gripper(error, within)
+    return GripperServoResult(
+        status="reached" if reason is None else "partial",
+        opening=current,
+        opening_error=error,
+        steps_used=steps,
+        stop_reason=reason,
+    )

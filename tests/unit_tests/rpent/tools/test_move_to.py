@@ -22,7 +22,13 @@ from scipy.spatial.transform import Rotation
 
 from rpent.spatial.orientation import quat_to_rotmat
 from rpent.tools import ToolResult
-from rpent.tools.move_to import ServoConvergence, planned_move_to, servo_move_to
+from rpent.tools.move_to import (
+    GripperServoResult,
+    ServoConvergence,
+    planned_move_to,
+    servo_gripper,
+    servo_move_to,
+)
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -551,3 +557,135 @@ def test_cancellation_during_last_step_preserves_receipt_and_feedback():
     assert result.data["executed_steps"] == 1
     assert result.data["move_status"] == "reached"
     assert result.data["final_eef_xyz"] == [1, 2, 3]
+
+
+def test_servo_gripper_settles_and_passes_within_tolerance_flag() -> None:
+    readings = iter([1.0, 0.4, 0.05, 0.05, 0.05])
+    steps: list[tuple[float, bool]] = []
+
+    result = servo_gripper(
+        0.0,
+        read_opening=lambda: next(readings),
+        step_gripper=lambda error, within: steps.append((error, within)),
+        max_steps=10,
+        opening_tol=0.08,
+        settle_steps=2,
+        settle_opening=0.01,
+    )
+    assert isinstance(result, GripperServoResult)
+    assert result.reached and result.status == "reached" and result.stop_reason is None
+    assert result.steps_used == len(steps) == 4
+    assert result.opening == pytest.approx(0.05)
+    assert result.opening_error == pytest.approx(-0.05)
+    assert [within for _, within in steps] == [False, False, True, True]
+
+
+def test_servo_gripper_detects_blocked_close_but_not_blocked_open() -> None:
+    close_steps = 0
+
+    def step_close(error: float, within: bool) -> None:
+        nonlocal close_steps
+        close_steps += 1
+        assert error < 0 and not within
+
+    blocked = servo_gripper(
+        0.0,
+        read_opening=lambda: 0.4,
+        step_gripper=step_close,
+        max_steps=10,
+        opening_tol=0.05,
+        settle_steps=2,
+        settle_opening=0.01,
+    )
+    assert not blocked.reached
+    assert blocked.status == "partial" and blocked.stop_reason == "blocked"
+    assert blocked.steps_used == close_steps == 2
+
+    open_steps = 0
+
+    def step_open(error: float, within: bool) -> None:
+        nonlocal open_steps
+        open_steps += 1
+        assert error > 0 and not within
+
+    capped = servo_gripper(
+        1.0,
+        read_opening=lambda: 0.4,
+        step_gripper=step_open,
+        max_steps=4,
+        opening_tol=0.05,
+        settle_steps=2,
+        settle_opening=0.01,
+    )
+    assert not capped.reached
+    assert capped.status == "partial" and capped.stop_reason == "max_steps"
+    assert capped.steps_used == open_steps == 4
+
+
+def test_servo_gripper_priority_and_validation() -> None:
+    # Arrival takes priority over episode end when settle_steps=0.
+    immediate = servo_gripper(
+        0.5,
+        read_opening=lambda: 0.52,
+        step_gripper=pytest.fail,
+        max_steps=0,
+        opening_tol=0.05,
+        settle_steps=0,
+        is_done=lambda: True,
+    )
+    assert immediate.reached and immediate.steps_used == 0
+
+    ended = servo_gripper(
+        0.0,
+        read_opening=lambda: 0.8,
+        step_gripper=pytest.fail,
+        max_steps=5,
+        is_done=lambda: True,
+    )
+    assert ended.status == "partial" and ended.stop_reason == "episode_ended"
+    assert ended.steps_used == 0
+
+    for kwargs, match in (
+        ({"target_opening": True, "max_steps": 1}, "target_opening"),
+        ({"target_opening": np.bool_(True), "max_steps": 1}, "target_opening"),
+        ({"target_opening": np.nan, "max_steps": 1}, "target_opening"),
+        ({"target_opening": 0.5, "max_steps": -1}, "max_steps"),
+        ({"target_opening": 0.5, "max_steps": True}, "max_steps"),
+        ({"target_opening": 0.5, "max_steps": 1, "opening_tol": 0}, "opening_tol"),
+        ({"target_opening": 0.5, "max_steps": 1, "opening_tol": True}, "opening_tol"),
+        (
+            {"target_opening": 0.5, "max_steps": 1, "settle_opening": -0.1},
+            "settle_opening",
+        ),
+        (
+            {"target_opening": 0.5, "max_steps": 1, "settle_opening": np.bool_(True)},
+            "settle_opening",
+        ),
+        ({"target_opening": 0.5, "max_steps": 1, "settle_steps": -1}, "settle_steps"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            servo_gripper(
+                read_opening=pytest.fail,
+                step_gripper=pytest.fail,
+                **kwargs,
+            )
+
+    # settle_steps=0 disables blocked-stall detection even when closing does not move.
+    no_settle = servo_gripper(
+        0.0,
+        read_opening=lambda: 0.4,
+        step_gripper=lambda *_: None,
+        max_steps=2,
+        opening_tol=0.05,
+        settle_steps=0,
+    )
+    assert no_settle.status == "partial" and no_settle.stop_reason == "max_steps"
+    assert no_settle.steps_used == 2
+
+    with pytest.raises(ValueError, match="measured gripper opening"):
+        servo_gripper(
+            0.5,
+            read_opening=lambda: float("nan"),
+            step_gripper=pytest.fail,
+            max_steps=2,
+        )
