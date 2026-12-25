@@ -24,7 +24,6 @@ import argparse
 import asyncio
 import ctypes
 import gc
-import hashlib
 import json
 import os
 import pickle
@@ -109,27 +108,6 @@ def _empty_cuda_cache_if_loaded() -> None:
             cuda.empty_cache()
     except Exception:
         pass
-
-
-def _sim2real_seed_for_request(
-    environment: str, task: dict[str, Any], req: dict[str, Any] | None = None
-) -> int:
-    """Derive a deterministic GRPO-group-consistent Sim2Real seed for a session request."""
-    seed_fields: dict[str, Any] = {
-        "env": environment,
-        "task": task.get("task_name", task.get("task")),
-        "case": task.get("case"),
-        "suite": task.get("suite"),
-        "libero_type": task.get("libero_type"),
-        "layout": task.get("layout"),
-        "seed": task.get("seed", task.get("init_state_id", 0)),
-    }
-    if req is not None and req.get("sim2real_group_seed") is not None:
-        seed_fields["group_seed"] = req.get("sim2real_group_seed")
-    seed_payload = json.dumps(seed_fields, sort_keys=True, default=str)
-    return int.from_bytes(
-        hashlib.sha256(seed_payload.encode("utf-8")).digest()[:4], "little"
-    )
 
 
 def _raise_nofile_limit(target: int = 1048576) -> None:
@@ -452,7 +430,6 @@ class _WorkerSessionHost:
             **self._backend.toolkit_options(task),
         }
 
-        sim2real_seed = _sim2real_seed_for_request(self.environment, task, req)
         try:
             toolkit = RLToolkit(
                 runtime_kwargs=runtime_kwargs,
@@ -464,8 +441,6 @@ class _WorkerSessionHost:
                 max_actions_per_call=max_actions,
                 reasoning=reasoning,
                 include_jaw_mm=include_jaw_mm,
-                sim2real=req.get("sim2real"),
-                sim2real_seed=sim2real_seed,
             )
             slot_id = int(getattr(env, "slot_id", 0))
             if multi_slot:

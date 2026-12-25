@@ -28,13 +28,6 @@ from pydantic import Field
 
 from robots.rl import geometry
 from robots.rl.geometry import encode_png, map_box, map_pixel
-from robots.rl.sim2real import (
-    Sim2RealPerturbationConfig,
-    Sim2RealPerturber,
-    erode_mask,
-    filter_robust_points,
-    is_wrist_camera,
-)
 from rpent.tools import ToolResult, tool
 
 if TYPE_CHECKING:
@@ -239,7 +232,6 @@ class RecordedPerception:
         record_artifacts: bool = False,
         max_episode_steps: int = 10000,
         segment_min_score: float = 0.2,
-        sim2real: Sim2RealPerturbationConfig | dict[str, Any] | None = None,
     ) -> None:
         self.env = env
         self._sam3 = sam3_client
@@ -248,24 +240,6 @@ class RecordedPerception:
         self.record_artifacts = record_artifacts and state is not None
         self._max_episode_steps = max_episode_steps
         self._segment_min_score = segment_min_score
-        if isinstance(sim2real, Sim2RealPerturbationConfig):
-            self._sim2real_cfg = sim2real
-        elif isinstance(sim2real, dict):
-            self._sim2real_cfg = Sim2RealPerturbationConfig.from_mapping(sim2real)
-        else:
-            self._sim2real_cfg = Sim2RealPerturbationConfig.from_env()
-        init_seed = 0
-        last_info = getattr(env, "last_info", None)
-        if isinstance(last_info, dict) and last_info.get("init_state_id") is not None:
-            try:
-                init_seed = int(last_info["init_state_id"])
-            except (TypeError, ValueError):
-                init_seed = 0
-        self._perturber = Sim2RealPerturber(
-            self._sim2real_cfg,
-            episode_seed=init_seed,
-            has_wrist_camera=self._episode_has_wrist_camera(),
-        )
         self.env_steps = 0
         self._success = False
         self.infrastructure_error: dict[str, Any] | None = None
@@ -276,35 +250,6 @@ class RecordedPerception:
         self._mask_ids = itertools.count(1)
         self._sam_calls = itertools.count(1)
         self._state_lock = threading.RLock()
-
-    def _episode_has_wrist_camera(self) -> bool:
-        cams = tuple(getattr(self, "cameras", ()) or ())
-        return any(is_wrist_camera(str(c)) for c in cams) if cams else True
-
-    def configure_sim2real(
-        self,
-        sim2real: Sim2RealPerturbationConfig | dict[str, Any] | None = None,
-        *,
-        episode_seed: int | None = None,
-    ) -> None:
-        """Override the Sim2Real perturbation config and/or deterministic episode seed."""
-        if sim2real is not None:
-            if isinstance(sim2real, Sim2RealPerturbationConfig):
-                self._sim2real_cfg = sim2real
-            elif isinstance(sim2real, dict):
-                self._sim2real_cfg = Sim2RealPerturbationConfig.from_mapping(sim2real)
-            else:
-                raise TypeError(f"Unsupported sim2real config type: {type(sim2real)!r}")
-        seed = (
-            int(episode_seed)
-            if episode_seed is not None
-            else getattr(self._perturber, "_episode_seed", 0)
-        )
-        self._perturber = Sim2RealPerturber(
-            self._sim2real_cfg,
-            episode_seed=seed,
-            has_wrist_camera=self._episode_has_wrist_camera(),
-        )
 
     @property
     def latest_step(self) -> int:
@@ -394,24 +339,11 @@ class RecordedPerception:
 
     def _build_capture(
         self,
-        camera: str,
         raw_rgb: np.ndarray,
         world_or_depth: np.ndarray | None,
         calibration: dict[str, Any],
         state: dict[str, Any],
-        *,
-        step_idx: int,
     ) -> CameraCapture:
-        perturber = getattr(self, "_perturber", None)
-        if perturber is not None and perturber.config.enabled:
-            raw_rgb, world_or_depth, calibration = perturber.perturb_capture(
-                camera,
-                raw_rgb,
-                world_or_depth,
-                calibration,
-                step_idx=step_idx,
-                has_wrist_camera=self._episode_has_wrist_camera(),
-            )
         raw = np.asarray(raw_rgb, dtype=np.uint8)
         annotated = self.annotate(raw, calibration, state)
         annotated_arr = (
@@ -438,35 +370,26 @@ class RecordedPerception:
             depth_m=None,
         )
 
-    def _capture_views(
-        self, state: dict[str, Any], *, step_idx: int | None = None
-    ) -> dict[str, CameraCapture]:
+    def _capture_views(self, state: dict[str, Any]) -> dict[str, CameraCapture]:
         captures: dict[str, CameraCapture] = {}
         rendered = self.capture_all()
-        resolved_step = len(self._steps) if step_idx is None else int(step_idx)
         for camera in self.cameras:
             raw_rgb, world_or_depth, calibration = rendered[camera]
             captures[camera] = self._build_capture(
-                camera,
                 raw_rgb,
                 world_or_depth,
                 calibration,
                 state,
-                step_idx=resolved_step,
             )
         return captures
 
-    def _capture_single_view(
-        self, camera: str, state: dict[str, Any], *, step_idx: int
-    ) -> CameraCapture:
+    def _capture_single_view(self, camera: str, state: dict[str, Any]) -> CameraCapture:
         raw_rgb, world_or_depth, calibration = self.capture(camera)
         return self._build_capture(
-            camera,
             raw_rgb,
             world_or_depth,
             calibration,
             state,
-            step_idx=step_idx,
         )
 
     def _compact_old_steps(self) -> None:
@@ -492,7 +415,7 @@ class RecordedPerception:
         captures = (
             {}
             if self.defer_unrecorded_capture and not self.record_artifacts
-            else self._capture_views(state, step_idx=step_idx)
+            else self._capture_views(state)
         )
         if self.record_artifacts and self.cameras and not self.retain_latest_view_only:
             ann = captures[self.cameras[0]].annotated_rgb
@@ -559,15 +482,6 @@ class RecordedPerception:
             low, high = z_range_m
             keep = (low <= points[:, 2]) & (points[:, 2] <= high)
             points = points[keep]
-        s2r = getattr(self, "_sim2real_cfg", None)
-        if (
-            s2r is not None
-            and s2r.robust_point_filter
-            and len(points) >= MIN_REGION_POINTS
-        ):
-            points = filter_robust_points(
-                points, mad_sigma=s2r.mad_sigma, min_keep=MIN_REGION_POINTS
-            )
         center = np.median(points, axis=0) if len(points) else None
         return points, center
 
@@ -625,7 +539,7 @@ class RecordedPerception:
                         f"No RGB-D capture at step {idx}. Use view_env on the current step."
                     )
                 snapshot.cameras[camera] = self._capture_single_view(
-                    camera, snapshot.state, step_idx=idx
+                    camera, snapshot.state
                 )
             cap = snapshot.cameras[camera]
             native_shape = cap.shape
@@ -685,9 +599,7 @@ class RecordedPerception:
         if camera == "all":
             snapshot = self._steps[step]
             if not all(name in snapshot.cameras for name in self.cameras):
-                snapshot.cameras.update(
-                    self._capture_views(snapshot.state, step_idx=step)
-                )
+                snapshot.cameras.update(self._capture_views(snapshot.state))
         images, summaries = [], []
         for name in names:
             try:
@@ -827,12 +739,7 @@ class RecordedPerception:
         elif missing_depth:
             data["geometry_unavailable"] = "missing_depth"
         else:
-            s2r = getattr(self, "_sim2real_cfg", None)
-            query_mask = (
-                erode_mask(mask, s2r.mask_erode_px)
-                if s2r is not None and s2r.mask_erode_px > 0
-                else mask
-            )
+            query_mask = self._mask_for_back_project(mask, None)
             data.update(self._mask_metadata(cap, mask))
             points, center = self._mask_surface_sample(
                 cap.sample_mask(query_mask), data

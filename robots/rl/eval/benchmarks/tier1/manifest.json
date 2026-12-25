@@ -6,13 +6,13 @@
   "num_benchmarks": 9,
   "total_episodes": 2465,
   "valid_episodes": 2464,
-  "zero_train_overlap_verified": true,
+  "zero_train_overlap_verified": false,
   "benchmarks": {
     "libero": {
       "file": "libero_200.jsonl",
       "count": 200,
       "sha256": "db9869eb840101a0373e8f91f9ab82c94f52a5d8006731a57a3f7e4360c1c2bc",
-      "source": "data/libero/eval_heldout.jsonl",
+      "source": "liberopro_benchmark",
       "seeds": [
         40,
         41,
@@ -27,17 +27,18 @@
         "libero_object": 50,
         "libero_spatial": 50
       },
+      "distribution": "ID",
       "train_overlap_checks": {
-        "data/libero/stage1_train.jsonl": 0,
-        "data/libero/stage23_train.jsonl": 0
+        "data/libero/train.jsonl": 150,
+        "data/libero/libero_10.jsonl": 50
       },
-      "official_init_states_note": "Standard LIBERO provides exactly 50 official .pruned_init states (0..49) per task. Seeds 40..44 have 0 overlap with seeds 0..39 splits; for Stage 1 (step65) libero_10 (50 eps) is 100% OOD while Stage 1/2 legacy training pools included states 0..49 on seen suites."
+      "official_init_states_note": "State IDs 40..44 are in the training range 0..49. Stage 1 uses Spatial, Object and Goal. Stage 2 adds LIBERO-10. Counts match suite, task and initial state ID."
     },
     "liberopro": {
       "file": "liberopro_780.jsonl",
       "count": 780,
       "sha256": "39a28bebf8bc51880b9bc9c3ee8d298b48c6b87f48dfafd0d1140d991b7810fa",
-      "source": "data/libero/eval_heldout.jsonl",
+      "source": "liberopro_benchmark",
       "seeds": [
         40,
         41,
@@ -94,13 +95,12 @@
         "libero_spatial_swap": 50,
         "libero_spatial_task": 40
       },
+      "distribution": "OOD",
       "train_overlap_checks": {
         "data/libero/train.jsonl": 0,
-        "data/libero/libero_10.jsonl": 0,
-        "data/libero/stage1_train.jsonl": 0,
-        "data/libero/stage23_train.jsonl": 0
+        "data/libero/libero_10.jsonl": 0
       },
-      "ood_note": "100% zero-shot OOD perturbations (task/swap/lan/object) with 0 overlap against all LIBERO training splits."
+      "ood_note": "LIBERO-PRO evaluates task, spatial, language and object perturbations absent from training."
     },
     "robolab": {
       "file": "robolab_240.jsonl",
@@ -195,7 +195,7 @@
         "robotwin-place_a2b_right-s100005"
       ],
       "sha256": "6dd0897c989a38e35192cc528850b9e0591a65ff0e269a8fd5e43de44a339807",
-      "source": "robots/robotwin/eval/demo_randomized.json",
+      "source": "components/sim/robotwin/eval/demo_randomized.json",
       "num_tasks": 50,
       "seeds_per_task": 5,
       "min_eval_seed": 100000,

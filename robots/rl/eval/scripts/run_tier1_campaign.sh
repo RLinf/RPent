@@ -7,6 +7,7 @@
 # Required env vars:
 #   BASE_MODEL=/path/to/Qwen3.8-27B
 #   RL_MODEL=/path/to/checkpoint/actor/hf_checkpoint   (alias: STAGE1_MODEL)
+# For the Table 2 Stage 1 checkpoint, pass --robopaint-max-actions-per-call 16.
 # Optional env vars:
 #   RL_MODEL_TAG           (default: stage2_step200)
 #   RPENT_EVAL_WORKTREE    (default: repo root containing this script)
@@ -24,12 +25,13 @@ RL_MODEL="${RL_MODEL:-${STAGE1_MODEL:?Set RL_MODEL (or STAGE1_MODEL)=/path/to/ch
 RL_MODEL_TAG="${RL_MODEL_TAG:-stage2_step200}"
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Campaign Round 1/2: qwen3.8_27b_base ==="
+# The base model used four waypoints even in the Stage 1 comparison.
 "$PY" -u "$EVAL_DIR/scripts/run_tier1_eval.py" \
   --model-tag qwen3.8_27b_base \
   --model-path "$BASE_MODEL" \
   --tokenizer "$BASE_MODEL" \
   --output-root "$OUT_ROOT" \
-  "$@"
+  "$@" --robopaint-max-actions-per-call 4
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] === Campaign Round 2/2: ${RL_MODEL_TAG} ==="
 "$PY" -u "$EVAL_DIR/scripts/run_tier1_eval.py" \

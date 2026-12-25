@@ -1,12 +1,198 @@
-# RUA-R1 9-Environment Simulation Evaluation
+# RUA-R1 Simulation Evaluation
 
-Evaluate `RUA-R1` checkpoints (or any compatible VLM served through an OpenAI-compatible SGLang endpoint) across **9 embodied manipulation benchmarks (`2,465` scheduled / `2,464` valid episodes)** with zero overlap against RL training splits. All benchmark manifests are committed under `benchmarks/tier1/` with SHA-256 checksums locked in `benchmarks/tier1/manifest.json`.
+## Quick Start
 
-## Overview
+Reproduce the four-benchmark mean in Table 2 on LIBERO (ID), LIBERO-PRO (OOD), RoboLab-120 and RoboTwin 2.0. The [evaluation protocol](#evaluation-protocol) includes fixed task lists and sampling settings. [Five more benchmarks](#benchmark-coverage) are optional.
+
+> Use a **dedicated 8 × 80 GB H100 node**. The [runner](scripts/run_tier1_eval.py) serves the model on GPUs 4–7 and cycles through simulators on GPUs 0–3. It stops matching simulator, SGLang and CUDA MPS processes by name and clears Isaac Sim shared memory.
+
+### 1. Select the benchmarks
+
+[Set up the RLinf environment](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#1-set-up-training), including the Qwen3.8-27B download. Both RUA-R1 checkpoints use the base tokenizer, and the launcher can use the base model for speculative decoding.
+
+Request [SAM 3 access and download the Isaac Sim assets](../README.md#required-assets). Install the [RPent runtimes](../README.md#prepare-the-simulator-nodes) for SAM 3, LIBERO and RoboLab, plus [RoboTwin](../README.md#robotwin) even for Stage 1. The runner starts local pools with the [bundled evaluation splits](benchmarks/tier1/). You can skip the RoboTwin training split and all RoboPaint assets.
+
+```bash
+envs=(libero liberopro robotwin robolab)
+export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
+cd "$RPENT_ROOT/repos/RPent"
+export RPENT_EVAL_STAGE="$RPENT_ROOT"
+export RPENT_SERVE_PYTHON="$RPENT_ROOT/envs/libero/bin/python"
+export RPENT_SGLANG_PYTHON="$RPENT_ROOT/envs/rl27/bin/python"
+export RPENT_EVAL_TOKENIZER="$RPENT_ROOT/models/Qwen3.8-27B"
+export RPENT_EVAL_OUTPUT_ROOT="$RPENT_ROOT/runs/eval"
+```
+
+<details>
+<summary>Run eight benchmarks without the RoboPaint assets</summary>
+
+Install the Meta-World, ManiSkill and RoboDojo runtimes as well. This online run includes RoboUniverse and excludes RoboPaint. Expect 2,434 valid episodes out of 2,435.
+
+**RoboUniverse** uses the [RoboLab interpreter](configs/simpool_robouniverse.yaml), the catalog and materializer from [RLinf #1935](https://github.com/RLinf/RLinf/pull/1935), and the [RoboUniverse-10K dataset](https://huggingface.co/datasets/Einsia/RoboUniverse-10K). Fetch the adapter in a separate directory to keep the training checkout intact. Download only the 200 archives named by the evaluation manifest. The simulator may fetch shared assets on first use.
+
+```bash
+envs=(libero liberopro metaworld maniskill robotwin robolab robodojo robouniverse)
+ru="$RPENT_ROOT/assets/robouniverse"
+mkdir -p "$ru/data" "$ru/assets"
+git init "$ru/rlinf-1935"
+git -C "$ru/rlinf-1935" fetch --depth 1 https://github.com/RLinf/RLinf.git \
+  2cda145f96af6bc8346835cbb2437ab2e8146b1c
+git -C "$ru/rlinf-1935" checkout --detach FETCH_HEAD
+uv pip install --python "$RPENT_ROOT/envs/robolab/bin/python" \
+  -r robots/rl/requirements/rl-robouniverse.txt
+
+"$RPENT_SGLANG_PYTHON" - "$ru/data" <<'PY'
+import csv, json, sys
+from pathlib import Path
+from huggingface_hub import snapshot_download
+
+def download(files):
+    snapshot_download("Einsia/RoboUniverse-10K", repo_type="dataset",
+                      revision="ae170e8093dd6061765c14f2fb6a209432517d85",
+                      local_dir=sys.argv[1], allow_patterns=files)
+
+download(["catalog.csv", "splits/heldout500.csv"])
+with (Path(sys.argv[1]) / "catalog.csv").open() as stream:
+    archives = {row["case"]: row["archive"] for row in csv.DictReader(stream)}
+manifest = Path("robots/rl/eval/benchmarks/tier1/robouniverse_200.jsonl")
+cases = [json.loads(json.loads(line)["answer"])["case"] for line in manifest.read_text().splitlines()]
+assert len(set(cases)) == 200
+download([archives[case] for case in cases])
+PY
+```
+
+</details>
+
+<details>
+<summary>Run all nine benchmarks including RoboPaint</summary>
+
+Complete the eight-benchmark setup above. Add the [RoboPaint worker, player and scoring service](../README.md#prepare-the-simulator-nodes). This brings the expected count to 2,464 valid episodes out of 2,465.
+
+**RoboPaint** requires the separate `robopaint-test-ood-30-v1` image bundle under `$RPENT_ROOT/assets/robopaint/`. The [30 evaluation prompts](benchmarks/tier1/robopaint_30.jsonl) are included. Supply the OOD images and masks separately. The training generator covers only the training split. The [scoring template](configs/simpool_robopaint.yaml) expects the same two model revisions as training, in revision-specific directories. Link the downloaded weights once.
+
+```bash
+models="$RPENT_ROOT/assets/robopaint/models"
+mkdir -p "$models/facebook/dinov2-base" "$models/google/siglip-so400m-patch14-384"
+ln -s "$models/dinov2-base" "$models/facebook/dinov2-base/f9e44c814b77203eaa57a6bdbbd535f21ede1415"
+ln -s "$models/siglip-so400m-patch14-384" \
+  "$models/google/siglip-so400m-patch14-384/9fdffc58afc957d1a03a25b10dba0329ab15c2a3"
+```
+
+Check that display `:103` is free. Start Xorg for this run and release it afterwards with `bash robots/rl/deploy/start_headless_xorg.sh stop "3" 100`.
+
+```bash
+envs+=(robopaint)
+bash robots/rl/deploy/start_headless_xorg.sh start "3" 100
+```
+
+</details>
+
+### 2. Evaluate a checkpoint
+
+Choose one model below. Use a new `tag` when you change weights or settings. The runner reuses completed episodes under the same tag. `paint_k` only affects the optional RoboPaint benchmark.
+
+**Hugging Face weights** · To download [Stage 1](https://huggingface.co/RLinf/RUA-R1-Stage1), replace the first line of the [Stage 2](https://huggingface.co/RLinf/RUA-R1) example with `repo=RUA-R1-Stage1 paint_k=16`.
+
+```bash
+repo=RUA-R1 paint_k=4
+tag="$repo"
+model="$RPENT_ROOT/models/$repo"
+"$RPENT_ROOT/envs/rl27/bin/hf" download "RLinf/$repo" --local-dir "$model"
+```
+
+**Local weights** · Use the [Stage 1](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#4-train-and-evaluate) example or select one of the other two lines.
+
+```bash
+tag=stage1_step65 paint_k=16 model="$RPENT_ROOT/runs/rua-stage1/checkpoints/global_step_65/actor/hf_checkpoint"
+# tag=stage2_step200 paint_k=4 model="$RPENT_ROOT/runs/rua-stage2/checkpoints/global_step_200/actor/hf_checkpoint"
+# tag=qwen3.8_27b_base paint_k=4 model="$RPENT_EVAL_TOKENIZER"
+```
+
+**Run the evaluation** in the same shell.
+
+```bash
+RPENT_ROOT="$PWD" "$RPENT_SGLANG_PYTHON" robots/rl/eval/scripts/run_tier1_eval.py \
+  --model-tag "$tag" --model-path "$model" \
+  --tokenizer "$RPENT_EVAL_TOKENIZER" --draft-model-path "$RPENT_EVAL_TOKENIZER" \
+  --sglang-gpus 4,5,6,7 --sim-gpus 0,1,2,3 \
+  --envs "${envs[@]}" --robopaint-max-actions-per-call "$paint_k" \
+  --output-root "$RPENT_EVAL_OUTPUT_ROOT"
+```
+
+### 3. Check the results
+
+Open `$RPENT_EVAL_OUTPUT_ROOT/$tag/tier1_summary.md`. The **Four-benchmark mean** row gives equal weight to the four unrounded success rates. Read the unrounded mean from `tier1_summary.json` under `$tag` → `four_benchmark_mean_pct`.
+
+The mean requires one result for each of **1,469 valid episode IDs**. The paper split excludes `robotwin-place_a2b_right-s100005`. If your simulator completes this case, it still counts toward the raw RoboTwin results. The summary omits the mean for partial runs or duplicate valid IDs.
+
+Stage 2 resumed from step 65 of a separate [five-simulator run](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2).
+
+| Paper checkpoint | LIBERO (ID) | LIBERO-PRO (OOD) | RoboLab-120 | RoboTwin 2.0 | Mean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.8-27B | 13.0% | 15.0% | 25.4% | 26.1% | **19.9%** |
+| Stage 1 · Step 65 | 82.5% | 78.5% | 67.9% | 54.2% | **70.8%** |
+| Stage 2 · Step 200 | 89.0% | 88.3% | 66.7% | 75.9% | **80.0%** |
+
+If a run ends with missing or duplicate IDs, the launcher exits with a nonzero status and saves the partial summary. Check `missing_query_ids` and `duplicate_query_ids` under each benchmark’s `overall` in the JSON report. Inspect `rollout.log` and `infra_errors.jsonl` in the affected benchmark directory. Fix the error and rerun with the same tag and model to resume. The runner restarts SGLang when the model tag changes.
+
+<details>
+<summary>Recompute the metrics from saved trajectories</summary>
+
+The [summary script](scripts/summarize_eval.py) reads `full_messages` and reports token, turn, compaction and action counts for all episodes and successful episodes.
+
+```bash
+"$RPENT_SGLANG_PYTHON" robots/rl/eval/scripts/summarize_eval.py \
+  --runs \
+    "$tag=$RPENT_EVAL_OUTPUT_ROOT/$tag" \
+  --tokenizer "$RPENT_EVAL_TOKENIZER" \
+  --envs "${envs[@]}" \
+  --out-json "$RPENT_EVAL_OUTPUT_ROOT/$tag/tier1_summary.json" \
+  --out-md "$RPENT_EVAL_OUTPUT_ROOT/$tag/tier1_summary.md"
+```
+
+</details>
+
+## Evaluation Protocol
+
+### Tasks and seeds
+
+Each [JSONL file](benchmarks/tier1/) fixes the episode IDs, instructions and simulator inputs. The runner reads these files directly. You can evaluate a checkpoint without rebuilding the splits or downloading training data.
+
+| Benchmark | Tasks | Environment inputs | Valid episodes |
+| --- | ---: | --- | ---: |
+| [LIBERO (ID)](benchmarks/tier1/libero_200.jsonl) | 40 | Initial states 40–44 per task | 200 |
+| [LIBERO-PRO (OOD)](benchmarks/tier1/liberopro_780.jsonl) | 156 | Initial states 40–44 for each valid perturbation task | 780 |
+| [RoboLab-120](benchmarks/tier1/robolab_240.jsonl) | 120 | Seeds 1000 and 1001 per task | 240 |
+| [RoboTwin 2.0](benchmarks/tier1/robotwin_250.jsonl) | 50 | Five task-specific `demo_randomized` seeds per task | 249 of 250 |
+
+**LIBERO measures in-distribution (ID) performance.** Training uses initial states 0–49. The Stage 1 pool contains 150 of the 200 evaluation combinations of suite, task and initial state. Stage 2 adds LIBERO-10 (Long) and contains all 200. The [manifest](benchmarks/tier1/manifest.json) counts matches against each training file.
+
+**LIBERO-PRO measures out-of-distribution (OOD) generalization.** Its tasks vary object appearance, spatial relations, language or goals. Four tasks have no initial states, leaving 156 of 160.
+
+### Sampling and action limits
+
+| Setting | Table 2 evaluation |
+| --- | --- |
+| Temperature / top-p / top-k | `0.6` / `0.90` / `20` |
+| Model sampling seed | Unset. The optional `--seed` sets the model seed and leaves the environment inputs unchanged. |
+| Generation and context | Up to 8,192 tokens per reply and 131,072 tokens of context |
+| Episode limits | 100 model turns and up to 25,000 simulator steps, subject to each simulator's own limit |
+| Actions per call (`K_max`) | 4 on all four core benchmarks |
+
+For RoboPaint, set `--robopaint-max-actions-per-call` to the limit recorded in each Table 2 run. All other benchmarks use 4.
+
+| RoboPaint | Qwen3.8-27B | Stage 1 · Step 65 | Stage 2 · Step 200 |
+| --- | ---: | ---: | ---: |
+| Waypoints per call | 4 | 16 | 4 |
+| Visual similarity (0–100) | 25.7 | 37.9 | 42.0 |
+
+The three RoboPaint runs used the same 30 reference images with different waypoint limits. These scores are separate from the four-benchmark mean.
+
+## Benchmark Coverage
 
 | Benchmark | Robot / Simulator | Manifest (`benchmarks/tier1/`) | Episodes | Primary Metrics |
 | :--- | :--- | :--- | :---: | :--- |
-| **LIBERO** | Franka single-arm (MuJoCo EGL) | `libero_200.jsonl` | 200 | 4-suite overall SR (`spatial` / `object` / `goal` / `10`) |
+| **LIBERO** *(ID)* | Franka single-arm (MuJoCo EGL) | `libero_200.jsonl` | 200 | 4-suite overall SR (`spatial` / `object` / `goal` / `10`) |
 | **LIBERO-PRO** *(OOD)* | Franka single-arm (MuJoCo EGL) | `liberopro_780.jsonl` | 780 | Overall SR + 4 perturbation dimensions (`task` / `swap` / `lan` / `object`) |
 | **RoboLab-120** | Franka single-arm (Isaac Sim 5.0) | `robolab_240.jsonl` | 240 | Overall SR, official progress score (0–100), Simple / Moderate / Complex SR |
 | **RoboDojo** | ARX-X5 dual-arm (Isaac Sim 5.1) | `robodojo_270.jsonl` | 270 | Micro SR (54 settings), 5-dimension Macro SR & score (0–100) |
@@ -16,82 +202,7 @@ Evaluate `RUA-R1` checkpoints (or any compatible VLM served through an OpenAI-co
 | **ManiSkill** | Panda / SO-100 / WidowX / Dual-Panda (SAPIEN) | `maniskill_220.jsonl` | 220 | Overall SR (22 tasks), Single-Arm (200), Dual-Arm (20) |
 | **RoboPaint** *(OOD)* | Brush arm (Unity AgentArk + DINOv2/SigLIP) | `robopaint_30.jsonl` | 30 | Mean visual score (0–100), pass rate (`>= 0.5`), Stage 1 / 2 / 3 breakdown |
 
-All 9 benchmarks share the **128K evaluation protocol** (`temperature=0.6`, `top_p=0.90`, `top_k=20`, `max_tokens=8192`, `context_window=131072`, dynamic compaction at `115000` tokens keeping `10` messages / `4` images / `4` thinking turns, `max_turns=100`, `max_episode_steps=25000`, `max_parallel_read_calls=1`, `max_actions_per_call=4`).
-
-## Prerequisites
-
-1. An 8×80 GB H100 evaluation node (4 GPUs for `TP=4` SGLang `0.5.22+`, 4 GPUs for one simulator pool at a time).
-2. Paired checkouts of **`RLinf:reproduce/rua-r1`** and **`RPent:reproduce/rua-r1`**.
-3. Shared evaluation root (`RPENT_PUBLIC_ROOT`) containing the simulator venvs (`envs/`), assets (`assets/`, including unpacked `robopaint-test-ood-30-v1`), repos (`repos/`), and model weights (`models/`).
-
-## Step-by-Step Evaluation
-
-### 1. Stage Simulator Venvs and Assets to Local `/dev/shm`
-
-Staging runtimes to node-local tmpfs avoids distributed filesystem contention during parallel simulator startup:
-
-```bash
-export RPENT_PUBLIC_ROOT=/path/to/shared_eval_root
-export RPENT_EVAL_WORKTREE=/path/to/RPent
-export RLINF_EVAL_WORKTREE=/path/to/RLinf
-export RPENT_EVAL_STAGE=/dev/shm/rpent_eval
-export ROBOPAINT_XORG_GPU=3  # physical sim_gpus[3] used for RoboPaint Xorg (:103)
-
-bash robots/rl/eval/scripts/stage_eval_node.sh
-```
-
-### 2. Minimal 2-Episode Verification
-
-Verify SGLang serving, the LIBERO pool, and trajectory output before launching the full 2,465-episode run:
-
-```bash
-export RPENT_SGLANG_PYTHON=/path/to/sglang_venv/bin/python
-export RPENT_EVAL_TOKENIZER=/path/to/Qwen3.8-27B
-export RPENT_EVAL_OUTPUT_ROOT=/path/to/eval_runs_rua_r1
-
-"$RPENT_SGLANG_PYTHON" -u robots/rl/eval/scripts/run_tier1_eval.py \
-  --model-tag stage2_step200_check \
-  --model-path /path/to/global_step_200/actor/hf_checkpoint \
-  --tokenizer "$RPENT_EVAL_TOKENIZER" \
-  --draft-model-path "$RPENT_EVAL_TOKENIZER" \
-  --envs libero \
-  --limit 2 \
-  --output-root "$RPENT_EVAL_OUTPUT_ROOT"
-```
-
-**Expected output**: `summary.json` under `$RPENT_EVAL_OUTPUT_ROOT/stage2_step200_check/libero/` reporting `episodes_completed: 2` and `infra_errors: 0`.
-
-### 3. Run the Full 9-Environment Suite (Resumable)
-
-Remove `--envs` and `--limit` to run all 9 benchmarks sequentially. Interruptions are safe: `--resume` skips completed episodes and skips pool startup for finished environments (`done >= min_valid`).
-
-```bash
-"$RPENT_SGLANG_PYTHON" -u robots/rl/eval/scripts/run_tier1_eval.py \
-  --model-tag stage2_step200 \
-  --model-path /path/to/global_step_200/actor/hf_checkpoint \
-  --tokenizer "$RPENT_EVAL_TOKENIZER" \
-  --draft-model-path "$RPENT_EVAL_TOKENIZER" \
-  --sglang-gpus 4,5,6,7 \
-  --sim-gpus 0,1,2,3 \
-  --output-root "$RPENT_EVAL_OUTPUT_ROOT"
-```
-
-### 4. Generate Side-by-Side Metrics
-
-`summarize_eval.py` computes turn, token (`thinking` vs `tool_call`), compaction, and action-chunk metrics from lossless `full_messages` for both **All Episodes** and **Success-Only Episodes**:
-
-```bash
-"$RPENT_SGLANG_PYTHON" robots/rl/eval/scripts/summarize_eval.py \
-  --runs \
-    stage2_step200="$RPENT_EVAL_OUTPUT_ROOT/stage2_step200" \
-  --tokenizer "$RPENT_EVAL_TOKENIZER" \
-  --out-json "$RPENT_EVAL_OUTPUT_ROOT/summary_9env.json" \
-  --out-md "$RPENT_EVAL_OUTPUT_ROOT/summary_9env.md"
-```
-
----
-
-## Reference Details
+## Evaluation files
 
 <details>
 <summary>Directory Layout (<code>robots/rl/eval/</code>)</summary>
@@ -103,55 +214,51 @@ eval/
 ├── configs/                                   # Parameterized 4-GPU simpool_*.yaml configs (8 files)
 ├── rollout/                                   # Standalone async rollout client (python -m robots.rl.eval.rollout)
 └── scripts/
-    ├── stage_eval_node.sh                     # Idempotent ${RPENT_EVAL_STAGE} staging script
+    ├── stage_eval_node.sh                     # Optional staging for a prebuilt dedicated node
     ├── start_sglang_tp4.sh                    # TP=4 SGLang launcher (BF16, FA3, NEXTN MTP, 128K context)
     ├── run_tier1_eval.py                      # Single-node 4+4 GPU sequential orchestrator
     ├── run_tier1_campaign.sh                  # Multi-checkpoint campaign wrapper
-    └── summarize_eval.py                      # Lossless full_messages metric aggregator
+    └── summarize_eval.py                      # Metrics from saved trajectories
 ```
 
 </details>
 
 <details>
-<summary>Locked 128K Evaluation Parameters (Decoding, Tool Protocol, and Compaction)</summary>
+<summary>Serving and context management</summary>
 
 | Parameter | Value | Notes |
 | :--- | :---: | :--- |
-| `temperature` / `top_p` / `top_k` | `0.6` / `0.90` / `20` | Locked evaluation sampling (do not use RL exploration `top_k=-1`). |
-| `seed` | `None` | Unseeded by default (optional `--seed`). |
 | `thinking` / `max_tokens` | `True` / `8192` | `--reasoning-parser qwen3`, `--tool-call-parser qwen3_coder`; `finish_reason="length"` terminates the episode. |
 | `context_window` / `compaction_max_tokens` | `131072` / `115000` | Dynamic compaction using the exact Qwen3.8 HF tokenizer. |
 | `keep_messages` / `keep_recent_images` / `keep_recent_thinking` | `10` / `4` / `4` | `preserve_opening_images=True` always retains step-0 scene images. |
-| `max_parallel_read_calls` / `max_actions_per_call` / `max_output_retries` | `1` / `4` / `1` | Single-tool-per-turn workflow (`parallel_tool_calls=false`), `enforce_seen_views=False`, `include_jaw_mm=True`. |
-| `max_turns` / `max_episode_steps` / `render_quality` | `100` / `25000` / `fast` | Envs with lower native ceilings (`robolab`, `robouniverse`, `robopaint`) clamp automatically via `min`. |
-| Serving (`TP=4` H100 SGLang `0.5.22+`) | `bfloat16`, FA3, `NEXTN` MTP | `mamba_full_memory_ratio=1.3`, `mamba_radix_cache_strategy=extra_buffer`, `NCCL_NVLS_ENABLE=0`. |
+| `max_parallel_read_calls` / `max_output_retries` | `1` / `1` | The model calls one tool per turn. |
+| Serving (`TP=4` H100 SGLang `0.5.22`) | `bfloat16`, FA3, `NEXTN` MTP | `mamba_full_memory_ratio=1.3`, `mamba_radix_cache_strategy=extra_buffer`, `NCCL_NVLS_ENABLE=0`. |
 
 </details>
 
 <details>
-<summary>Per-Benchmark Exact Task, Seed, and Zero-Leakage Splits</summary>
+<summary>Additional benchmark splits</summary>
 
-1. **LIBERO (`libero_200.jsonl`, SHA-256 `db9869eb8401`)**: 4 standard suites (`spatial`, `object`, `goal`, `10`) × 10 tasks × 5 `.pruned_init` seeds (`40..44`). Zero overlap with `seeds 0..39` training splits (`libero_10` is 100% unseen for Stage 1).
-2. **LIBERO-PRO (`liberopro_780.jsonl`, SHA-256 `39a28bebf8bc`)**: 16 perturbation suites (`{spatial, object, goal, 10} × {_task, _swap, _lan, _object}`), 156 valid tasks × 5 seeds (`40..44`; 4 upstream tasks with empty init files skipped). 100% OOD; `libero_200 + liberopro_780` matches the 980-episode 20-suite benchmark.
-3. **RoboLab-120 (`robolab_240.jsonl`, SHA-256 `8007ad063f93`)**: All 120 tasks from `robots/robolab/task_catalog.json` (`64` Simple / `39` Moderate / `17` Complex) × 2 unseen seeds (`1000, 1001`; training used `0..19`).
-4. **RoboDojo (`robodojo_270.jsonl`, SHA-256 `1865bb94071b`)**: 54 `arx_x5` settings across 5 capability dimensions × 5 held-out deterministic layouts (`seed=0, layout=20..24, random=False`; training used `layout 0..19`).
-5. **RoboUniverse (`robouniverse_200.jsonl`, SHA-256 `103c57e41d70`)**: Stratified sample from official `splits/heldout500.csv` (`100` Franka + `100` AgileX, `SEED=20261209`). 100% OOD.
-6. **RoboTwin 2.0 (`robotwin_250.jsonl`, SHA-256 `6dd0897c989a`)**: 50 dual-arm tasks × 5 official `100000+` `demo_randomized` seeds (training used `0..1133`). Known upstream issue: `robotwin-place_a2b_right-s100005` deterministically fails seed validation (`requested 100005, got 100006`), so `249/250` is full valid completion.
-7. **MetaWorld MT50 (`metaworld_275.jsonl`, SHA-256 `45595909a851`)**: 45 ML45-train tasks × 5 unseen initial states (`MT1(task, seed=1000), index=0..4`, verified 0/50 `rand_vec` overlap against training `seed=0`) + 5 held-out ML45-OOD tasks (`bin-picking-v3`, `box-close-v3`, `door-lock-v3`, `door-unlock-v3`, `hand-insert-v3`) × 10 seeds.
-8. **ManiSkill (`maniskill_220.jsonl`, SHA-256 `da286f1b62c4`)**: 22 tasks (`20` single-arm + `2` dual-arm) × 10 unseen seeds (`1000..1009`; training used `0..49`).
-9. **RoboPaint OOD (`robopaint_30.jsonl`, SHA-256 `ae4023326a4d`)**: `robopaint-test-ood-30-v1` (`10` Stage 1 + `10` Stage 2 + `10` Stage 3, `seed=2026`, `max_steps_per_attempt=32`), audited for 0 overlap against `robopaint-20261202-v2`. Extract `robopaint-test-ood-30-v1.tar.gz` to `$RPENT_PUBLIC_ROOT/assets/robopaint/robopaint-test-ood-30-v1` (or set `ROBOPAINT_EVAL_DATASET_ROOT`).
+1. [RoboDojo](benchmarks/tier1/robodojo_270.jsonl) covers 54 settings on layouts 20–24 (`seed=0`). Training uses layouts 0–19.
+2. [RoboUniverse](benchmarks/tier1/robouniverse_200.jsonl) uses 100 Franka and 100 AgileX cases from `splits/heldout500.csv`. Seed `20261209` selects the cases.
+3. [Meta-World](benchmarks/tier1/metaworld_275.jsonl) uses five unseen initial states per ML45 training task and ten states per held-out task.
+4. [ManiSkill 3](benchmarks/tier1/maniskill_220.jsonl) uses seeds 1000–1009 for 22 tasks.
+5. [RoboPaint](benchmarks/tier1/robopaint_30.jsonl) uses ten references per difficulty level from `robopaint-test-ood-30-v1` with seed 2026. The JSONL lists the relative paths and SHA-256 digests. The separate image bundle supplies the images and masks.
 
 </details>
 
 <details>
-<summary>8×H100 4+4 Physical GPU Isolation & 128K KV Concurrency Rules</summary>
+<summary>GPU Placement During Evaluation</summary>
 
-- **4+4 GPU split**: `--sglang-gpus` (default `4,5,6,7`) stays resident across all 9 benchmarks; `--sim-gpus` (default `0,1,2,3`, logical slots `[g0, g1, g2, g3]`) hosts one simulator pool at a time.
-- **Isaac Sim isolation (`robolab`, `robodojo`, `robouniverse`)**: `g0, g1, g2` run Isaac Sim only (no Xorg, no SAM3); `g3` runs SAM3 only.
-- **RoboPaint isolation (`robopaint`)**: `g3` runs headless Xorg `:{100 + g3}` + 24 Unity workers; `g2` runs the DINOv2 + SigLIP reward service.
-- **Headless EGL/Vulkan pools (`libero`, `liberopro`, `metaworld`, `maniskill`, `robotwin`)**: Use all 4 `sim_gpus`. `libero` and `liberopro` automatically share one warm pool.
-- **Bypassing a Vulkan-impaired GPU**: Place any CUDA-healthy / Vulkan-degraded GPU in `--sglang-gpus` and 4 fully healthy GPUs in `--sim-gpus` (e.g., `--sglang-gpus 3,5,6,7 --sim-gpus 0,1,2,4`); `run_tier1_eval.py` remaps every `simpool_*.yaml` automatically.
-- **128K KV concurrency**: Keep per-`TP=4`-server concurrency in the `14–18` range (`libero/liberopro/robopaint/robolab: 16`, `robotwin/metaworld/maniskill: 14`, `robodojo/robouniverse: 18`) to maintain `>95%` prefix cache hit rates; for multi-node speedup, shard manifests with `--shard` rather than pushing one server past `20` concurrent long episodes.
+The default layout keeps SGLang on GPUs 4–7. The runner reuses the LIBERO pool for LIBERO-PRO and starts one pool at a time for the other benchmarks.
+
+| Simulators | Placement on GPUs 0–3 |
+| --- | --- |
+| RoboLab, RoboDojo, RoboUniverse | Isaac Sim on 0–2, SAM 3 on 3 |
+| RoboPaint | Unity on 3 with Xorg display `:103`, DINOv2 and SigLIP on 2 |
+| LIBERO, LIBERO-PRO, Meta-World, ManiSkill, RoboTwin | Headless EGL or Vulkan across 0–3 |
+
+The [runner](scripts/run_tier1_eval.py) sets concurrency per benchmark. If you remap GPUs, keep the inference and simulation lists disjoint and start Xorg on the last simulation GPU with display number `100 + GPU index`.
 
 </details>
 
@@ -167,7 +274,7 @@ bench_dir = Path("robots/rl/eval/benchmarks/tier1")
 manifest = json.loads((bench_dir / "manifest.json").read_text())
 assert manifest["num_benchmarks"] == 9
 assert manifest["total_episodes"] == 2465
-assert manifest["zero_train_overlap_verified"] is True
+assert manifest["valid_episodes"] == 2464
 for name, info in manifest["benchmarks"].items():
     p = bench_dir / info["file"]
     assert hashlib.sha256(p.read_bytes()).hexdigest() == info["sha256"], name
