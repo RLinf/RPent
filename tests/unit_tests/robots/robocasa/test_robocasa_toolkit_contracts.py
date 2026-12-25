@@ -245,9 +245,10 @@ def test_optional_reading_preserves_no_reset(
 
 
 def test_exploration_attempt_budget_and_solved_guards():
+    from rpent.tools.exploration import AttemptBudget
+
     robot_toolkit = toolkit.RoboCasaToolkit.__new__(toolkit.RoboCasaToolkit)
-    robot_toolkit._attempt = 1
-    robot_toolkit._attempts_per_session = 2
+    robot_toolkit._attempt_budget = AttemptBudget(2)
     records = [SimpleNamespace(extras={"success": False})]
     robot_toolkit._state = SimpleNamespace(latest_record=lambda: records[-1])
     resets = []

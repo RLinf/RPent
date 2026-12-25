@@ -442,7 +442,7 @@ def test_scene_reset_waits_for_operator_then_resets_robot(
 
     assert env.resets == 1
     assert result["result"]["robot_reset"] == {"ok": True}
-    assert exploration._attempt == 1
+    assert exploration._attempt_budget.attempt == 1
     assert result["result"]["scene_reset_confirmed"] is True
     assert "robot posture reset" in result["result"]["notice"]
 

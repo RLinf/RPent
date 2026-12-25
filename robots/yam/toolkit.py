@@ -25,6 +25,7 @@ from robots.yam.tasks import classify_episode
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
+from rpent.tools.exploration import AttemptBudget, exploration_reset_refusal
 from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
@@ -87,9 +88,11 @@ class YamToolkit(Toolkit):
         )
         self._mode = mode
         self._dashboard_language = dashboard_language
-        self._attempt = 1
-        self._attempts_per_session = max(0, int(attempts_per_session))
-        self._session_attempt = 0
+        self._attempt_budget = AttemptBudget(
+            attempts_per_session,
+            initial_attempt=1,
+            initial_session_attempt=0,
+        )
         self._run_output_dir = Path(
             run_output_dir or state_output_dir or get_output_dir()
         )
@@ -115,9 +118,8 @@ class YamToolkit(Toolkit):
             self._publish_step(record)
         # A stopped diagnostic episode may retain its consumed ready receipt.
         # Only adopting a live, continuable episode spends the first attempt.
-        self._session_attempt = int(
-            classify_episode(self._latest_status)["can_continue"]
-        )
+        if classify_episode(self._latest_status)["can_continue"]:
+            self._attempt_budget.advance()
 
     def _register_yam_tools(self) -> None:
         self.add_tool(self.status)
@@ -179,8 +181,7 @@ class YamToolkit(Toolkit):
         if (
             explicit
             and status["reason"] == "failure"
-            and self._attempts_per_session
-            and self._session_attempt >= self._attempts_per_session
+            and self._attempt_budget.exhausted
         ):
             return (
                 "The onsite operator confirmed failure for this episode, "
@@ -188,11 +189,7 @@ class YamToolkit(Toolkit):
                 "verdict, not permission to move. Record the failure evidence "
                 "and call finish(status='failure') with an accurate summary."
             )
-        if (
-            explicit
-            and self._attempts_per_session
-            and self._session_attempt >= self._attempts_per_session
-        ):
+        if explicit and self._attempt_budget.exhausted:
             return (
                 "The session attempt budget is spent. Do not call reset or command "
                 "motion. Ask the onsite operator for a formal verdict if one is "
@@ -253,11 +250,7 @@ class YamToolkit(Toolkit):
             }
             return ToolResult(data=payload)
         if verdict.get("terminal_event") == "failure":
-            if (
-                self._mode == "exploration"
-                and self._attempts_per_session
-                and self._session_attempt < self._attempts_per_session
-            ):
+            if self._mode == "exploration" and self._attempt_budget.has_remaining:
                 payload = {
                     "error": "finish refused: operator marked failure",
                     "status": "retry",
@@ -289,13 +282,9 @@ class YamToolkit(Toolkit):
     @tool(name="reset")
     def _reset_episode(self) -> ToolResult:
         """Operator-approved reset for exploration or a fresh task attempt."""
-        budget = self._attempts_per_session
-        if budget and self._session_attempt >= budget:
-            payload = {
-                "error": "reset refused",
-                "reason": f"This session's attempt budget is spent ({budget} attempts).",
-            }
-            return ToolResult(data=payload)
+        refusal = exploration_reset_refusal(self._attempt_budget)
+        if refusal is not None:
+            return refusal
         ready = self.status().data
         if ready.get("terminal_event") == "abort":
             payload = {
@@ -313,17 +302,14 @@ class YamToolkit(Toolkit):
             return ToolResult(data=payload)
         self._save_episode_video()
         result = self._primitives.reset()
-        # The initial ready/reset opens attempt 1, rather than spending it.
-        if self._session_attempt:
-            self._attempt += 1
-        self._session_attempt += 1
+        # The initial ready/reset opens attempt 1 rather than bumping attempt.
+        attempt = self._attempt_budget.advance()
         self._latest_status = result.get("episode_status", {})
-        result["attempt"] = self._attempt
+        result["attempt"] = attempt
         result["notice"] = (
             "YAM episode reset completed; re-run perception before acting."
         )
-        payload = result
-        return ToolResult(data=payload)
+        return ToolResult(data=result)
 
     def _capture_full_observation(self) -> tuple[dict[str, Any], dict[str, Any]]:
         env = self._primitives.env
@@ -534,7 +520,7 @@ class YamToolkit(Toolkit):
         frames = self._primitives.stop_recording()
         if frames:
             self._state.save(
-                f"episode_{self._attempt:03d}.mp4",
+                f"episode_{self._attempt_budget.attempt:03d}.mp4",
                 frames,
                 step=None,
                 fps=MODEL_SPEC.control_hz,
