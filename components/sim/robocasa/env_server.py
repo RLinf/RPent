@@ -25,6 +25,7 @@ import numpy as np
 
 from rpent.components.env.action_spec import box_action_spec
 from rpent.components.env.facade import BaseEnvFacade
+from rpent.spatial.orientation import rotmat_to_wxyz, to_xyzw
 from rpent.utils.logging import get_logger
 from rpent.utils.rpc.main_thread_serve import MainThreadServeMixin
 
@@ -391,8 +392,6 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
 
     def get_motion_state(self, part: Literal["base", "torso", "snapshot"]) -> dict:
         """Read robot kinematics and the requested part's control parameters."""
-        from scipy.spatial.transform import Rotation
-
         parts = self._motion_controllers()
         data = self._motion_data()
         if part == "base":
@@ -409,9 +408,9 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             pose = state["pose"]
             return {
                 "tcp_position_world_m": pose["tcp_pos"],
-                "tcp_quaternion_xyzw": Rotation.from_matrix(pose["tcp_ori"])
-                .as_quat()
-                .tolist(),
+                "tcp_quaternion_xyzw": to_xyzw(
+                    rotmat_to_wxyz(pose["tcp_ori"])
+                ).tolist(),
                 "torso_position_m": state["position_m"],
                 "torso_limits_m": limits,
             }

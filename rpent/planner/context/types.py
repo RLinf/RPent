@@ -98,6 +98,15 @@ def dump_json_strict(value: Any) -> str:
     )
 
 
+def format_tool_result_content(content: Any) -> str:
+    """Serialize a ``ToolResultPart.content`` value to text without mutating it."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    return dump_json_strict(content)
+
+
 def infer_image_media_type(data: bytes, *, fallback_name: str | None = None) -> str:
     """Infer MIME media type from image header magic bytes or filename suffix."""
     if data.startswith(b"\xff\xd8\xff"):
@@ -144,7 +153,7 @@ class InputTokenBudgetExceeded(ContextError):
         )
 
 
-Role = Literal["user", "assistant"]
+Role = Literal["user", "assistant", "tool"]
 
 
 @dataclass(frozen=True)
@@ -153,6 +162,13 @@ class TextPart:
 
     text: str
     cache_boundary: bool = False
+
+
+@dataclass(frozen=True)
+class ThinkingPart:
+    """Model-emitted reasoning or thinking text part."""
+
+    text: str
 
 
 @dataclass(frozen=True)
@@ -190,11 +206,16 @@ class ObservationSnapshot:
 
 @dataclass(frozen=True)
 class ToolCallPart:
-    """Model-emitted tool invocation part with immutable arguments."""
+    """Model-emitted tool invocation part with immutable arguments.
+
+    When ``raw_arguments`` is provided, adapters preserve that verbatim JSON
+    string on the wire so multi-turn prompt prefixes and KV caches stay intact.
+    """
 
     call_id: str
     name: str
     arguments: Mapping[str, Any] = field(default_factory=dict)
+    raw_arguments: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "arguments", MappingProxyType(dict(self.arguments)))
@@ -210,7 +231,7 @@ class ToolResultPart:
     is_error: bool = False
 
 
-Part = Union[TextPart, ImagePart]
+Part = Union[TextPart, ImagePart, ThinkingPart, ToolCallPart, ToolResultPart]
 
 
 @dataclass(frozen=True)
@@ -232,8 +253,6 @@ class CellRecord:
     cell_id: int
     turn: int
     code: str
-    epoch: int = 0
-    namespace_reset: bool = False
     calls: tuple[dict[str, Any], ...] = ()
     act_range: tuple[int, int] | None = None
     elapsed_s: float = 0.0

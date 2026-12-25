@@ -16,8 +16,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
+from typing import Any
 
 from rpent.planner.context.types import (
     HistoryStore,
@@ -27,7 +31,12 @@ from rpent.planner.context.types import (
     Item,
     ObservationSnapshot,
     TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolResultPart,
+    dump_json_strict,
     estimate_tokens,
+    format_tool_result_content,
 )
 
 BUILTIN_CONTEXT_STRATEGIES: tuple[str, ...] = ("default", "reconstructed_history")
@@ -70,11 +79,14 @@ class TurnContext:
     system_prompt: str
     events: HistoryStore
     observation: ObservationSnapshot | None
-    namespace_epoch: int
     limits: ExecutionLimits
     budget: TokenBudget
     extra_instruction: str | None
     output_dir: Path | None = None
+    memo: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "memo", MappingProxyType(deepcopy(dict(self.memo))))
 
 
 @dataclass(frozen=True)
@@ -104,6 +116,23 @@ class BaseContextStrategy:
         return system_prompt
 
 
+class BaseCompactionStrategy:
+    """Base class for request-level context compaction strategies."""
+
+    name: str = "base"
+
+    def compact_request(
+        self,
+        request: Request,
+        *,
+        budget: TokenBudget | None = None,
+        current_tokens: int | None = None,
+        force: bool = False,
+    ) -> Request | None:
+        """Return a compacted Request preserving pairing invariants, or None if unchanged."""
+        raise NotImplementedError
+
+
 def load_strategy(spec: str) -> BaseContextStrategy | None:
     """Load a built-in context strategy (``'default'`` or ``'reconstructed_history'``)."""
     if not isinstance(spec, str) or not spec.strip():
@@ -129,10 +158,21 @@ def estimate_request_tokens(request: Request) -> int:
     image_count = 0
     for item in request.items:
         for part in item.parts:
-            if isinstance(part, TextPart):
+            if isinstance(part, (TextPart, ThinkingPart)):
                 text_parts.append(part.text)
             elif isinstance(part, ImagePart):
                 image_count += 1
+            elif isinstance(part, ToolCallPart):
+                text_parts.append(part.name)
+                if part.raw_arguments is not None:
+                    if part.raw_arguments:
+                        text_parts.append(part.raw_arguments)
+                elif part.arguments:
+                    text_parts.append(dump_json_strict(dict(part.arguments)))
+            elif isinstance(part, ToolResultPart):
+                text_parts.append(part.name)
+                if part.content is not None:
+                    text_parts.append(format_tool_result_content(part.content))
     return estimate_tokens(*text_parts, image_count=image_count)
 
 
@@ -141,15 +181,24 @@ def validate_request(
     *,
     max_input_tokens: int | None = None,
 ) -> int:
-    """Validate basic request invariants and optional input-token budget."""
+    """Validate structural, tool-call pairing, and optional input-token budget invariants."""
     if not request.items:
         raise InvalidRequestError("Request.items must not be empty")
 
+    pending_calls: dict[str, str] = {}
     for idx, item in enumerate(request.items):
-        if item.role not in ("user", "assistant"):
+        if item.role not in ("user", "assistant", "tool"):
             raise InvalidRequestError(f"Item {idx}: invalid role {item.role!r}")
         if not item.parts:
             raise InvalidRequestError(f"Item {idx}: Item.parts must not be empty")
+        if item.role != "tool" and pending_calls:
+            raise InvalidRequestError(
+                f"Item {idx}: unmatched ToolCallPart call_ids before {item.role!r} item: "
+                f"{sorted(pending_calls)}"
+            )
+
+        saw_tool_result = False
+        seen_assistant_calls: dict[str, str] = {}
         for part in item.parts:
             if isinstance(part, TextPart):
                 if not part.text:
@@ -161,18 +210,80 @@ def validate_request(
                     raise InvalidRequestError(
                         f"Item {idx}: ImagePart requires non-empty data and media_type"
                     )
-                if item.role != "user":
+                if item.role not in ("user", "tool"):
                     raise InvalidRequestError(
-                        f"Item {idx}: ImagePart is only allowed in 'user' items"
+                        f"Item {idx}: ImagePart is only allowed in 'user' or 'tool' items"
                     )
+            elif isinstance(part, ThinkingPart):
+                if item.role != "assistant":
+                    raise InvalidRequestError(
+                        f"Item {idx}: ThinkingPart is only allowed in 'assistant' items"
+                    )
+                if not part.text:
+                    raise InvalidRequestError(
+                        f"Item {idx}: ThinkingPart.text must not be empty"
+                    )
+            elif isinstance(part, ToolCallPart):
+                if item.role != "assistant":
+                    raise InvalidRequestError(
+                        f"Item {idx}: ToolCallPart is only allowed in 'assistant' items"
+                    )
+                if not part.call_id or not part.name:
+                    raise InvalidRequestError(
+                        f"Item {idx}: ToolCallPart requires non-empty call_id and name"
+                    )
+                if part.raw_arguments is not None and not isinstance(
+                    part.raw_arguments, str
+                ):
+                    raise InvalidRequestError(
+                        f"Item {idx}: ToolCallPart.raw_arguments must be a string or None"
+                    )
+                if part.call_id in seen_assistant_calls:
+                    raise InvalidRequestError(
+                        f"Item {idx}: duplicate ToolCallPart call_id {part.call_id!r}"
+                    )
+                seen_assistant_calls[part.call_id] = part.name
+            elif isinstance(part, ToolResultPart):
+                if item.role != "tool":
+                    raise InvalidRequestError(
+                        f"Item {idx}: ToolResultPart is only allowed in 'tool' items"
+                    )
+                if not part.call_id or not part.name:
+                    raise InvalidRequestError(
+                        f"Item {idx}: ToolResultPart requires non-empty call_id and name"
+                    )
+                expected_name = pending_calls.get(part.call_id)
+                if expected_name is None:
+                    raise InvalidRequestError(
+                        f"Item {idx}: ToolResultPart call_id {part.call_id!r} has no matching pending ToolCallPart"
+                    )
+                if part.name != expected_name:
+                    raise InvalidRequestError(
+                        f"Item {idx}: ToolResultPart name {part.name!r} does not match "
+                        f"ToolCallPart name {expected_name!r} for call_id {part.call_id!r}"
+                    )
+                del pending_calls[part.call_id]
+                saw_tool_result = True
             else:
                 raise InvalidRequestError(
                     f"Item {idx}: unsupported part type {type(part).__name__}"
                 )
 
-    if request.items[-1].role != "user":
+        if item.role == "tool" and not saw_tool_result:
+            raise InvalidRequestError(
+                f"Item {idx}: 'tool' item must include at least one ToolResultPart"
+            )
+        if item.role == "assistant":
+            pending_calls = seen_assistant_calls
+
+    if pending_calls:
         raise InvalidRequestError(
-            f"Request.items must end with 'user', got {request.items[-1].role!r}"
+            f"Request has unmatched ToolCallPart call_ids: {sorted(pending_calls)}"
+        )
+
+    if request.items[-1].role not in ("user", "tool"):
+        raise InvalidRequestError(
+            f"Request.items must end with 'user' or 'tool', got {request.items[-1].role!r}"
         )
 
     estimated = estimate_request_tokens(request)

@@ -262,6 +262,38 @@ def test_absolute_orientation_holds_initial_position_during_drift(tmp_path):
     assert env.actions[1][2] < 0
 
 
+def test_pose_accepts_exact_tolerances_without_stepping(tmp_path: Path):
+    env = _FakeRoboCasaEnv()
+    env.tcp_rotation = Rotation.identity()
+    prim = RoboCasaPrimitives(env, tmp_path, False)
+    result = prim.move_pose(
+        [1, 0, 0, 0], xyz=[0.012, 0, 0.8], ori_tol=np.pi, max_steps=np.int64(1)
+    ).data
+    assert result["reached"] and result["steps"] == 0
+    assert result["final_dist"] == 0.012
+    assert result["orientation_error_rad"] == np.pi
+    assert result["final_quaternion_xyzw"] == [0, 0, 0, 1]
+
+    outside = prim.move_delta(
+        rotation_vector_world=[np.pi, 0, 0],
+        ori_tol=np.nextafter(np.pi, 0),
+        max_steps=np.int64(0),
+    ).data
+    assert outside["move_status"] == "not_reached" and not env.actions
+
+
+def test_move_delta_ignores_rotation_roundoff_at_default_tolerance(tmp_path: Path):
+    env = _FakeRoboCasaEnv()
+    env.tcp_rotation = Rotation.identity()
+    prim = RoboCasaPrimitives(env, tmp_path, False)
+    at_limit = prim.move_delta(rotation_vector_world=[0.05, 0, 0]).data
+    assert at_limit["reached"] and not env.actions
+    assert at_limit["orientation_error_rad"] == pytest.approx(0.05)
+
+    outside = prim.move_delta(rotation_vector_world=[0.050000001, 0, 0]).data
+    assert outside["reached"] and len(env.actions) == 1
+
+
 @pytest.mark.parametrize("q", [[1], [0, 0, 0, 0], [0, 0, 0, 2], [0, 0, 0, np.nan]])
 def test_invalid_absolute_orientation_never_steps(tmp_path, q):
     env = _FakeRoboCasaEnv()
@@ -729,7 +761,14 @@ def test_relative_base_distinguishes_reset_and_start_heading(tmp_path):
 
 @pytest.mark.parametrize(
     "motion",
-    ["navigate_to", "move_delta", "move_pose", "move_torso", "move_base_relative"],
+    [
+        "navigate_to",
+        "move_to",
+        "move_delta",
+        "move_pose",
+        "move_torso",
+        "move_base_relative",
+    ],
 )
 def test_motion_cancellation_stops_before_next_step(tmp_path: Path, motion: str):
     env = (
@@ -746,7 +785,9 @@ def test_motion_cancellation_stops_before_next_step(tmp_path: Path, motion: str)
         env, str(tmp_path), False, check_cancelled=cancel_after_one_step
     )
     with pytest.raises(InterruptedError):
-        if motion == "move_delta":
+        if motion == "move_to":
+            prim.move_to([0.1, 0, 0.8])
+        elif motion == "move_delta":
             prim.move_delta(rotation_vector_world=[0.2, 0, 0])
         elif motion == "move_pose":
             prim.move_pose([0, 0, 0, 1])

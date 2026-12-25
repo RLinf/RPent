@@ -311,6 +311,7 @@ class _Backend:
         self.executed.clear()
         for value in self.obs.values():
             value.fill(0)
+        self.obs["robot0_base_quat"][3] = 1.0
         return self.obs
 
     def _get_observations(self):
@@ -708,6 +709,7 @@ def test_pose_motion_reads_fresh_frame_and_last_step_over_http(
         ("set_gripper", {"steps": 5}),
         ("move_base", {"forward": 0.4, "steps": 15}),
         ("rotate_pitch", {"n": 12}),
+        ("move_to", {"xyz": [0.1, 0, 0]}),
         ("move_delta", {"rotation_vector_world": [0.2, 0, 0]}),
         (
             "move_pose",
@@ -764,7 +766,10 @@ def test_manual_motion_separates_episode_end_from_task_success(
         np.testing.assert_allclose(
             snapshot["tcp_quaternion_xyzw"], Rotation.from_euler("x", 0.08).as_quat()
         )
-        if tool_name in {"move_delta", "move_pose"}:
+        if tool_name == "move_to":
+            assert not result["reached"] and result["move_status"] == "episode_ended"
+            assert all("arm_pose" not in a.result.data["info"] for a in actions)
+        elif tool_name in {"move_delta", "move_pose"}:
             assert not result["reached"] and result["move_status"] == "episode_ended"
             assert result["orientation_error_rad"] == pytest.approx(0.12)
             assert all("arm_pose" in a.result.data["info"] for a in actions)

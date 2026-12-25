@@ -504,6 +504,48 @@ def test_view_env_state_emits_multimodal_image_blocks(tmp_path: Path):
     assert "_image_" not in text_block["text"]
 
 
+def test_nonpositive_and_nonfinite_depth_are_excluded_from_projection_and_mask(
+    tmp_path, dual_franka_robot_config
+):
+    set_robot_config_path(dual_franka_robot_config)
+    state = EnvState(tmp_path / "state")
+    depth = np.full((8, 8), 0.5, dtype=np.float32)
+    depth[3:6, 3:6] = [
+        [np.nan, np.inf, 0.0],
+        [-1.0, 0.75, 0.25],
+        [0.5, 0.625, 0.375],
+    ]
+    intrinsics = {"fx": 100, "fy": 100, "ppx": 4, "ppy": 4}
+    with state.record_step(state=FakeEnv().get_robot_state()) as step:
+        state.save("d455_depth.npy", depth, step=step)
+        state.save("d455.png", np.zeros((8, 8, 3), dtype=np.uint8), step=step)
+        state.save(
+            "camera_meta.json",
+            {"d455_rgb": {"color_intrinsics": intrinsics}},
+            step=step,
+        )
+
+    result = back_project(row=4, col=4, window_radius=1, state=state).data
+    assert result["depth_m"] == 0.5
+    assert result["valid_depth_pixels_in_window"] == 5
+    report = json.loads(Path(result["diagnostic_artifacts"]["report_json"]).read_text())
+    assert report["depth_patch"]["valid_pixels"] == 5
+    assert report["depth_patch"]["median_m"] == 0.5
+    with pytest.raises(perception.InvalidDepthError, match="no valid depth"):
+        back_project(row=3, col=3, window_radius=0, state=state)
+
+    mask = segment(
+        prompt="white cardboard box interior",
+        min_valid_depth_pixels=6,
+        state=state,
+        sam3_client=FakeSam3Client(),
+    ).data
+    assert mask["mask_pixels"] == 9
+    assert mask["valid_depth_pixels"] == 5
+    assert mask["world_error"] == "too few valid d455 depth pixels (5)"
+    assert mask["point_xyz"] is None
+
+
 @pytest.mark.parametrize("intrinsics_key", ["raw_color_intrinsics", "color_intrinsics"])
 def test_back_project_reads_rpent_state_artifacts(tmp_path: Path, intrinsics_key: str):
     state = EnvState(tmp_path)

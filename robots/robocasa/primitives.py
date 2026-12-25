@@ -15,15 +15,23 @@
 """RoboCasaPrimitives — action primitives, perception, and VLA execution for RoboCasa."""
 
 import os
+from functools import partial
 from typing import Annotated, Literal
 
 import numpy as np
 from pydantic import Field
 
 from robots.robocasa.rldx_skill import RLDXSkill
+from rpent.spatial.orientation import (
+    rotmat_to_rotvec,
+    rotmat_to_wxyz,
+    to_wxyz,
+    to_xyzw,
+    unit_quat_to_rotmat,
+    wrap_angle_rad,
+)
 from rpent.tools import ToolResult, tool
 from rpent.tools.move_to.controller import positive_finite, servo_move_to
-from rpent.tools.move_to.orientation import quat_to_rotmat, to_wxyz, wrap_angle_rad
 
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad
 _Vector3 = Annotated[list[float], Field(min_length=3, max_length=3)]
@@ -48,10 +56,8 @@ def _arm_pose_error(
     pose: dict, goal_pos: np.ndarray, goal_ori: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the world displacement and rotation from the measured TCP to the goal."""
-    from scipy.spatial.transform import Rotation
-
     relative = goal_ori @ np.asarray(pose["tcp_ori"]).T
-    return goal_pos - pose["tcp_pos"], Rotation.from_matrix(relative).as_rotvec()
+    return goal_pos - pose["tcp_pos"], rotmat_to_rotvec(relative)
 
 
 def _arm_pose_action(
@@ -249,6 +255,33 @@ class RoboCasaPrimitives:
         }
 
     # ---- Phase 2: move_to ----
+    def _read_position(self) -> np.ndarray:
+        return self.env.eef_pos
+
+    def _step_towards(
+        self,
+        error: np.ndarray,
+        _yaw_error: float | None,
+        *,
+        step_clip: float,
+        fixed_grip: float | None,
+        target_q: float,
+    ) -> None:
+        distance = float(np.linalg.norm(error))
+        delta = error if distance <= step_clip else (error / distance) * step_clip
+        # PandaOmron OSC takes base-frame commands and travels about 0.015 m
+        # per unit action in one control step.
+        base_rot = unit_quat_to_rotmat(to_wxyz(self.env.base_quat, "xyzw"))
+        arm = (base_rot.T @ delta) / 0.015
+        action = self._zero()
+        action[:3] = arm / max(1.0, float(np.max(np.abs(arm))))
+        action[6] = (
+            fixed_grip
+            if fixed_grip is not None
+            else self._resolve_grip("hold", target_q)
+        )
+        self._step_motion(action)
+
     @tool
     def move_to(
         self,
@@ -273,26 +306,15 @@ class RoboCasaPrimitives:
         if gripper is not None and not isinstance(gripper, str):
             fixed_grip = self._resolve_grip(gripper, target_q)
 
-        def step_towards(error: np.ndarray, _yaw_error: float | None) -> None:
-            distance = float(np.linalg.norm(error))
-            delta = error if distance <= step_clip else (error / distance) * step_clip
-            # PandaOmron OSC takes base-frame commands and travels about 0.015 m
-            # per unit action in one control step.
-            base_rot = quat_to_rotmat(to_wxyz(self.env.base_quat, "xyzw"))
-            arm = (base_rot.T @ delta) / 0.015
-            action = self._zero()
-            action[:3] = arm / max(1.0, float(np.max(np.abs(arm))))
-            action[6] = (
-                fixed_grip
-                if fixed_grip is not None
-                else self._resolve_grip(gripper, target_q)
-            )
-            self._step_motion(action)
-
         outcome = servo_move_to(
             xyz,
-            read_position=lambda: self.env.eef_pos,
-            step_towards=step_towards,
+            read_position=self._read_position,
+            step_towards=partial(
+                self._step_towards,
+                step_clip=step_clip,
+                fixed_grip=fixed_grip,
+                target_q=target_q,
+            ),
             max_steps=max_steps,
             pos_tol=tol,
             is_done=lambda: self.env.motion_stopped,
@@ -409,8 +431,6 @@ class RoboCasaPrimitives:
             ori_tol: Angular tolerance in radians (default 0.05).
             step_clip: Maximum translation per step in meters (default 0.02).
         """
-        from scipy.spatial.transform import Rotation
-
         _positive_steps(max_steps, "max_steps")
         q = np.asarray(quaternion_xyzw, dtype=float)
         if (
@@ -426,7 +446,7 @@ class RoboCasaPrimitives:
         return self._servo_arm_pose(
             state,
             np.asarray(state["pose"]["tcp_pos"]) if goal is None else goal,
-            Rotation.from_quat(q).as_matrix(),
+            unit_quat_to_rotmat(to_wxyz(q, "xyzw")),
             gripper=gripper,
             step_clip=step_clip,
             max_steps=max_steps,
@@ -447,10 +467,10 @@ class RoboCasaPrimitives:
         ori_tol: float,
     ) -> ToolResult:
         """Track a fixed world pose and check both errors after the final action."""
-        from scipy.spatial.transform import Rotation
-
         tol = positive_finite(tol, "tol")
         ori_tol = positive_finite(ori_tol, "ori_tol")
+        # Allow for roundoff when converting a unit rotation matrix to a vector.
+        angle_limit = ori_tol + np.spacing(max(1.0, ori_tol))
         step_clip = positive_finite(step_clip, "step_clip")
         target_q = float(self.env.gripper_qpos[0])
         if gripper is not None and not isinstance(gripper, str):
@@ -463,7 +483,7 @@ class RoboCasaPrimitives:
             error, rotation_error = _arm_pose_error(pose, goal_pos, goal_ori)
             distance = float(np.linalg.norm(error))
             angle = float(np.linalg.norm(rotation_error))
-            if distance <= tol and angle <= ori_tol:
+            if distance <= tol and angle < angle_limit:
                 status = "reached"
                 break
             if self.env.motion_stopped:
@@ -484,11 +504,9 @@ class RoboCasaPrimitives:
         result = self._move_result(status, steps, distance, pose["tcp_pos"])
         result.data.update(
             orientation_error_rad=angle,
-            target_quaternion_xyzw=Rotation.from_matrix(goal_ori).as_quat().tolist(),
+            target_quaternion_xyzw=to_xyzw(rotmat_to_wxyz(goal_ori)).tolist(),
             target_xyz=goal_pos.tolist(),
-            final_quaternion_xyzw=Rotation.from_matrix(pose["tcp_ori"])
-            .as_quat()
-            .tolist(),
+            final_quaternion_xyzw=to_xyzw(rotmat_to_wxyz(pose["tcp_ori"])).tolist(),
         )
         return result
 
@@ -863,7 +881,7 @@ class RoboCasaPrimitives:
                 continue
             world_dir = np.arctan2(to[1], to[0])
             cur_forward = self._yaw() + offset
-            dyaw = (world_dir - cur_forward + np.pi) % (2 * np.pi) - np.pi
+            dyaw = wrap_angle_rad(world_dir - cur_forward)
             a = self._zero(base_mode=1.0)
             a[6] = self._resolve_grip(gripper, target_q)
             if abs(dyaw) > 0.30:  # turn to face the target

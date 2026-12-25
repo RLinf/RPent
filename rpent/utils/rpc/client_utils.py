@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import time
+import urllib.parse
 from typing import TYPE_CHECKING
 
 from rpent.utils.logging import get_logger
@@ -43,17 +44,44 @@ def parse_endpoint(endpoint: str) -> tuple[str, str, int]:
     return protocol, host, int(port)
 
 
-def make_rpc_client(endpoint: str, *, enable_sessions: bool = False) -> "RpcClient":
-    """Build an HTTP or socket client for ``endpoint``."""
+def make_rpc_client(
+    endpoint: str,
+    *,
+    enable_sessions: bool = False,
+    prefer_msgpack: bool = True,
+) -> "RpcClient":
+    """Build an HTTP/HTTPS or socket RPC client for ``endpoint``."""
     from rpent.utils.rpc.http_rpc import HttpRpcClient
     from rpent.utils.rpc.socket_rpc import SocketRpcClient
 
-    protocol, host, port = parse_endpoint(endpoint)
-    if protocol == "http":
-        return HttpRpcClient(f"http://{host}:{port}", enable_sessions=enable_sessions)
-    if protocol == "socket":
+    cleaned = endpoint.strip()
+    scheme, sep, rest = cleaned.partition("://")
+    lower_scheme = scheme.lower() if sep else "http"
+    if lower_scheme in {"http", "https"}:
+        normalized = f"{lower_scheme}://{rest if sep else cleaned}"
+        try:
+            parsed = urllib.parse.urlsplit(normalized)
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError(f"invalid endpoint {endpoint!r}: {exc}") from exc
+        if (
+            not parsed.hostname
+            or (port is not None and port <= 0)
+            or (not sep and port is None)
+        ):
+            raise ValueError(f"invalid endpoint URL: {endpoint!r}")
+        return HttpRpcClient(
+            normalized,
+            enable_sessions=enable_sessions,
+            prefer_msgpack=prefer_msgpack,
+        )
+
+    protocol, host, port = parse_endpoint(cleaned)
+    if protocol.lower() == "socket":
         return SocketRpcClient(host, port, enable_sessions=enable_sessions)
-    raise ValueError(f"endpoint protocol must be http or socket, got {protocol!r}")
+    raise ValueError(
+        f"endpoint protocol must be http, https, or socket, got {protocol!r}"
+    )
 
 
 def wait_for_ready(
