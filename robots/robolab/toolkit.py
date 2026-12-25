@@ -29,6 +29,8 @@ from rpent.tools import ToolResult, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.toolkit import Toolkit
 
+_CAMERAS = {"main": "over_shoulder_left_camera", "wrist": "wrist_cam"}
+
 
 def _state_fields(record: StepRecord) -> dict[str, Any]:
     return {
@@ -38,6 +40,10 @@ def _state_fields(record: StepRecord) -> dict[str, Any]:
         "truncated": record.truncated,
         "state": record.state,
     }
+
+
+def _snapshot(record: StepRecord) -> dict[str, Any]:
+    return {**_state_fields(record), "observation_id": f"robolab:{record.step_idx}"}
 
 
 class RoboLabToolkit(Toolkit):
@@ -61,7 +67,7 @@ class RoboLabToolkit(Toolkit):
             memory=memory,
             action_model_available=model is not None,
         )
-        self.add_tool(self.view_env_state)
+        self.add_tools((self.view_env_state, self.observe, self.data_state))
         self.add_tool(direct_action_tool(env.action_specs, self._execute_action))
         self.add_tool(self.pi05_act)
         self._capture(command=None, result=None, elapsed_s=None)
@@ -85,12 +91,17 @@ class RoboLabToolkit(Toolkit):
             elapsed_s=elapsed_s,
             extras={"task_language": obs["task_descriptions"]},
         ) as step:
-            self.state.save(
-                "main.png",
-                self.env.render_camera("over_shoulder_left_camera"),
-                step=step,
-            )
-            self.state.save("wrist.png", self.env.render_camera("wrist_cam"), step=step)
+            for camera, source in _CAMERAS.items():
+                self.state.save(
+                    f"{camera}.png", self.env.render_camera(source), step=step
+                )
+
+    def _load_images(self, record: StepRecord) -> dict[str, bytes]:
+        pairs = ((camera, f"{camera}.png") for camera in _CAMERAS)
+        return {
+            camera: raw
+            for camera, _, raw in self.state.iter_recorded_images(record, pairs)
+        }
 
     def get_env_state(
         self,
@@ -118,12 +129,29 @@ class RoboLabToolkit(Toolkit):
             return ToolResult(data={"error": str(exc)})
         return ToolResult(
             data={**_state_fields(record), "artifacts": sorted(record.artifacts)},
-            images=[
-                self.state.load_bytes(name, step=record.step_idx)
-                for name in ("main.png", "wrist.png")
-                if name in record.artifacts
-            ],
+            images=list(self._load_images(record).values()),
         )
+
+    @tool(readonly=True)
+    def observe(self) -> ToolResult:
+        """Read the latest saved RoboLab state and labeled external and wrist images."""
+        record = self.state.get()
+        images = self._load_images(record)
+        return ToolResult(
+            data={
+                **_snapshot(record),
+                "images": [
+                    {"camera": camera, "robot_camera": _CAMERAS[camera]}
+                    for camera in images
+                ],
+            },
+            images=list(images.values()),
+        )
+
+    @tool(readonly=True)
+    def data_state(self) -> ToolResult:
+        """Read the latest saved RoboLab state and observation ID without images."""
+        return ToolResult(data=_snapshot(self.state.get()))
 
     def _execute_action(self, values: list[float]) -> ToolResult:
         """Execute one action validated against the connected environment."""

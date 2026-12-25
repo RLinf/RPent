@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from rpent.prompt.utils import PromptNode
+from rpent.robots.prompt_bundle import uses_custom_context
 
 ROLE = "Control one RoboLab DROID simulation episode. Follow the current task language and preserve completed subgoals."
 OBSERVE = (
@@ -40,7 +41,10 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the registered control and observation tools."""
     return {
         "ROLE": ROLE,
-        "OBSERVE": f"Start with view_env_state(step=0). {OBSERVE}",
+        "OBSERVE": (
+            f"Start with observe(). {OBSERVE} "
+            "Use data_state() for state alone and view_env_state(step=...) for history."
+        ),
         "CONTROL": _control(variables, ""),
         "RESULT": RESULT,
     }
@@ -48,9 +52,17 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the observations and controls used in RoboLab Python cells."""
+    current = (
+        "Use the observation supplied each turn."
+        if uses_custom_context(variables)
+        else "robo.observe() returns the same current views as robo.view_env_state(step=-1)."
+    )
     return {
         "ROLE": ROLE,
-        "OBSERVE": f"Start with robo.view_env_state(step=0) in its own cell. {OBSERVE} Yield after an action to inspect fresh images.",
+        "OBSERVE": (
+            f"{current} {OBSERVE} Yield after an action to inspect fresh images. "
+            "Use robo.data_state() for state alone and robo.view_env_state(step=...) for history."
+        ),
         "CONTROL": _control(variables, "robo."),
         "RESULT": RESULT,
     }
@@ -61,5 +73,5 @@ def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     del variables
     return {
         "TASK": "RoboLab task: {{task}}; seed: {{seed}}.",
-        "BEGIN": "Call view_env_state(step=0), read the task language, then choose the first short action.",
+        "BEGIN": "Read the task language before choosing the first short action.",
     }

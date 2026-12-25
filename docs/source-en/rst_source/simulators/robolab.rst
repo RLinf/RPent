@@ -53,11 +53,11 @@ Observation and Action
    * - Item
      - Description
    * - Observation
-     - External and wrist RGB images, eight DROID joint/gripper state values, and the task instruction. The policy receives 224-pixel images; saved planner images use the native camera resolution.
+     - External and wrist RGB images, eight DROID joint/gripper state values, and the task instruction. The policy receives 224-pixel images; saved planner images use the native camera resolution. Use ``observe()`` for the latest saved state and images, ``data_state()`` for the state alone, or ``view_env_state`` for a specific step.
    * - Action
      - ``pi05_act`` executes 1–15 actions from one Pi0.5 prediction. ``execute_action`` sends one native eight-value DROID joint-position action.
    * - Reward / success
-     - RoboLab's native per-environment result sets ``state.success`` in ``view_env_state``. The planner's ``finish`` status is separate.
+     - RoboLab sets ``state.success`` independently of the planner's ``finish`` status.
    * - Task prompt
      - The selected environment's instruction, also supplied to Pi0.5.
 
@@ -150,9 +150,8 @@ worker, pass ``--am-endpoint`` instead of local deployment options.
 
 The example shares GPU 0 between the simulator and the model. To run the model on GPU 0 and the simulator on GPU 1, use ``--cuda-device 0 --env-cuda-device 1``. To connect to a running simulator, use ``--env-endpoint`` with its task and seed.
 
-For an environment-only run without a checkpoint, add
-``--policy-backend none``. It exposes ``execute_action`` and
-``view_env_state``; ``pi05_act`` is unavailable.
+To run without a checkpoint, add ``--policy-backend none``. This disables
+``pi05_act`` and leaves ``execute_action`` and the observation tools unchanged.
 
 For a Dashboard session, replace ``--task BananaInBowlTask --seed 0`` with
 ``--dashboard``. Claim a task with ``/rpent-task BananaInBowlTask 0``. The
@@ -163,17 +162,19 @@ exposes native actions without a VLA component or ``pi05_act``.
 View Results
 ------------
 
+During a run, call ``view_env_state(step=-1)`` to check ``state.success`` for
+the latest saved step. After the run, check ``success`` in
+``logs/first-robolab/result.json``.
+
+In both fields, ``null`` means RoboLab has yet to return a final result.
+Only ``true`` indicates success. Reaching the step limit alone does not
+count as success.
+
 ``logs/first-robolab/states.json`` contains the RPent step records. The
 ``main.png`` and ``wrist.png`` artifact directories hold the observed images.
-``result.json`` records native task success separately from the planner result;
-its ``success`` is ``null`` when RoboLab has no terminal result.
 ``env_server.log`` and, when a local model is launched, ``vla_server.log``
 contain the component logs. Native RoboLab output is under
 ``logs/first-robolab/native/``.
-
-Read the last ``view_env_state`` result: ``state.success`` is ``true`` only
-when RoboLab reports success. It remains ``null`` before a native terminal
-result; a step-limit episode is not a success.
 
 Task Memory
 -----------
