@@ -33,6 +33,7 @@ SKIM 在 Codex 向模型发出请求前筛选历史记录。使用固定阈值�
 .. code-block:: bash
 
    rpent --robot libero --planner codex --libero-type pro \
+     --model gpt-6-astra --reasoning-effort low \
      --suite libero_object_task --task 1 --seed 0 \
      --rho-image 0.1 --rho-action 0.1 --rho-text 0.1 --rho-memory 1
 
