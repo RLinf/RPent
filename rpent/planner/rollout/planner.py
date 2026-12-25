@@ -30,7 +30,7 @@ import numbers
 import queue
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any
 
 from jsonschema import Draft202012Validator
 
@@ -86,32 +86,6 @@ TAGGED_TOOL_IMAGE_ENVELOPE: tuple[str, str] = (
     "<tool_response>\n",
     "\n</tool_response>",
 )
-
-
-@runtime_checkable
-class RolloutToolkitHooks(Protocol):
-    """Optional rollout-specific hooks a ``Toolkit`` subclass may implement.
-
-    Standard ``Toolkit`` instances work out of the box without implementing
-    these hooks; rollout-oriented toolkits (such as ``RolloutToolkit``) can
-    implement them to supply step-0 observations, batched read-only execution,
-    per-tool retry hints, and structured native episode status without
-    extending ``rpent.tools.toolkit.Toolkit``.
-    """
-
-    @property
-    def readonly_tools(self) -> Sequence[str]: ...
-
-    @property
-    def argument_hints(self) -> Mapping[str, str]: ...
-
-    def initial_observation(self) -> ToolResult | None: ...
-
-    def execute_readonly_batch(
-        self, calls: Sequence[tuple[str, dict[str, Any]]]
-    ) -> list[ToolResult]: ...
-
-    def episode_status(self) -> Mapping[str, Any] | None: ...
 
 
 class RolloutModelError(RuntimeError):
@@ -512,13 +486,6 @@ def _tool_schemas(declarations: Sequence[Tool]) -> list[dict[str, Any]]:
     ]
 
 
-def _readonly_tools(toolkit: Toolkit) -> tuple[str, ...]:
-    """Return tool names explicitly opted in for parallel read-only batching."""
-    if isinstance(toolkit, RolloutToolkitHooks):
-        return tuple(toolkit.readonly_tools)
-    return ()
-
-
 def _transport_error_types() -> tuple[
     type[BaseException] | None, tuple[type[BaseException], ...]
 ]:
@@ -674,12 +641,8 @@ async def _run_toolkit_calls(
     if len(calls) == 1:
         name, arguments = calls[0]
         return [await execute_tool(toolkit, name, arguments)]
-    if isinstance(toolkit, RolloutToolkitHooks):
-        return await _run_blocking(
-            toolkit, lambda: toolkit.execute_readonly_batch(list(calls))
-        )
     return await _run_blocking(
-        toolkit, lambda: [toolkit.execute_tool(name, args) for name, args in calls]
+        toolkit, lambda: toolkit.execute_readonly_batch(list(calls))
     )
 
 
@@ -978,14 +941,9 @@ class RolloutPlanner(Planner):
         from rpent.tools.base import finish_payload
 
         try:
-            hooks = toolkit if isinstance(toolkit, RolloutToolkitHooks) else None
-            initial = (
-                await _run_blocking(toolkit, hooks.initial_observation)
-                if hooks is not None
-                else None
-            )
+            initial = await _run_blocking(toolkit, toolkit.initial_observation)
             init_reason, init_verdict, init_fault = _inspect_status(
-                hooks.episode_status() if hooks is not None else None,
+                toolkit.episode_status(),
                 () if initial is None else (initial,),
                 init=True,
             )
@@ -1007,8 +965,8 @@ class RolloutPlanner(Planner):
 
             declarations = toolkit.list_tools()
             tools = _tool_schemas(declarations)
-            readonly_tools = _readonly_tools(toolkit)
-            argument_hints = hooks.argument_hints if hooks is not None else {}
+            readonly_tools = tuple(toolkit.parallel_readonly_tools)
+            argument_hints = toolkit.argument_hints
             validators = {
                 t["function"]["name"]: Draft202012Validator(t["function"]["parameters"])
                 for t in tools
@@ -1183,7 +1141,7 @@ class RolloutPlanner(Planner):
                     )
 
                     native_reason, native_verdict, fault = _inspect_status(
-                        hooks.episode_status() if hooks is not None else None,
+                        toolkit.episode_status(),
                         results,
                         init=False,
                     )

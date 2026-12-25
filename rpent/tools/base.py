@@ -241,11 +241,23 @@ class ToolSpec:
     _input_schema: dict[str, Any]
     args_schema: type[BaseModel] | None = None
     readonly: bool = False
+    parallel_batchable: bool = False
     preserve_result: bool = False
     action_source: Literal["tool_computed", "direct"] = "tool_computed"
     requires_action_model: bool = False
     uncertain_on_error: bool | None = None
     _validate_json_schema: bool = field(default=True, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.parallel_batchable and (
+            not self.readonly or self.may_have_side_effects_on_error
+        ):
+            raise ValueError(
+                f"Tool {self.name!r} cannot set parallel_batchable=True unless "
+                "readonly=True and uncertain_on_error is not True "
+                f"(got readonly={self.readonly!r}, "
+                f"uncertain_on_error={self.uncertain_on_error!r})"
+            )
 
     @property
     def input_schema(self) -> dict[str, Any]:
@@ -442,6 +454,11 @@ class Tool(Generic[ParamsT]):
         return self.spec.readonly
 
     @property
+    def parallel_batchable(self) -> bool:
+        """Whether planners may batch multiple calls to this readonly tool in one turn."""
+        return self.spec.parallel_batchable
+
+    @property
     def preserve_result(self) -> bool:
         """Whether Toolkit retains this tool's payload alongside env state."""
         return self.spec.preserve_result
@@ -483,6 +500,7 @@ class Tool(Generic[ParamsT]):
         transform_args: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         transform_result: Callable[[ToolResult], ToolResult] | None = None,
         readonly: bool | None = None,
+        parallel_batchable: bool | None = None,
     ) -> Tool:
         """Customize a tool's description, schema, scheduling, or I/O codecs.
 
@@ -494,7 +512,11 @@ class Tool(Generic[ParamsT]):
             transform_args: Optional codec applied to validated kwargs before
                 calling the inner handler.
             transform_result: Optional codec applied to the inner ``ToolResult``.
-            readonly: Optional replacement readonly scheduling flag.
+            readonly: Optional replacement readonly scheduling flag. Clearing
+                ``readonly`` also clears ``parallel_batchable`` unless
+                ``parallel_batchable`` is supplied explicitly.
+            parallel_batchable: Optional replacement readonly-batching opt-in
+                flag. Requires ``readonly=True`` and ``uncertain_on_error is not True``.
 
         Returns:
             A new :class:`Tool` reflecting the requested transformations.
@@ -518,8 +540,18 @@ class Tool(Generic[ParamsT]):
         elif args_schema is not _KEEP:
             spec = replace(spec, args_schema=args_schema)
 
-        if readonly is not None:
-            spec = replace(spec, readonly=readonly)
+        if readonly is not None or parallel_batchable is not None:
+            resolved_readonly = spec.readonly if readonly is None else readonly
+            resolved_batchable = (
+                (False if resolved_readonly is False else spec.parallel_batchable)
+                if parallel_batchable is None
+                else parallel_batchable
+            )
+            spec = replace(
+                spec,
+                readonly=resolved_readonly,
+                parallel_batchable=resolved_batchable,
+            )
 
         handler: Callable[..., ToolResult] = self.handler
         unbound = self._unbound_method
@@ -558,6 +590,7 @@ def tool(
     *,
     name: str | None = None,
     readonly: bool = False,
+    parallel_batchable: bool = False,
     requires_action_model: bool = False,
     uncertain_on_error: bool | None = None,
     exclude: tuple[str, ...] = (),
@@ -570,7 +603,9 @@ def tool(
     with Field(json_schema_extra={"default": ...}). A leading
     self is bound by Python and excluded from model inputs. Use
     @tool(readonly=True) to allow concurrent readonly calls and skip Toolkit's
-    automatic observation capture. Other calls execute exclusively.
+    automatic observation capture. Set parallel_batchable=True alongside
+    readonly=True to opt a pure read-only tool into multi-call planner batches.
+    Other calls execute exclusively.
     uncertain_on_error declares whether a failed handler may leave side effects;
     None defaults to not readonly. Explicitly enable it for readonly tools that
     write persistent resources. This metadata does not affect scheduling or the
@@ -589,6 +624,7 @@ def tool(
             namespace,
             tool_name=name,
             readonly=readonly,
+            parallel_batchable=parallel_batchable,
             requires_action_model=requires_action_model,
             uncertain_on_error=uncertain_on_error,
             json_schema_extra=json_schema_extra,
@@ -599,6 +635,7 @@ def tool(
         namespace,
         tool_name=name,
         readonly=readonly,
+        parallel_batchable=parallel_batchable,
         requires_action_model=requires_action_model,
         uncertain_on_error=uncertain_on_error,
         json_schema_extra=json_schema_extra,
@@ -612,6 +649,7 @@ def _declare_tool(
     *,
     tool_name: str | None,
     readonly: bool,
+    parallel_batchable: bool,
     requires_action_model: bool,
     uncertain_on_error: bool | None,
     json_schema_extra: dict[str, Any] | None,
@@ -675,6 +713,7 @@ def _declare_tool(
             _input_schema=input_schema,
             args_schema=args_schema,
             readonly=readonly,
+            parallel_batchable=parallel_batchable,
             requires_action_model=requires_action_model,
             uncertain_on_error=uncertain_on_error,
             _validate_json_schema=bool(json_schema_extra),

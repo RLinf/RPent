@@ -348,3 +348,54 @@ def test_headless_toolkit_and_code_policy_empty_code_rejection(tmp_path: Path) -
         assert "bad arguments for python" in empty.data["error"]
     finally:
         policy.close()
+
+
+def test_parallel_batchable_declaration_validation_and_wrap() -> None:
+    """Only pure read-only tools may opt into parallel_batchable."""
+
+    @tool(readonly=True, parallel_batchable=True)
+    def inspect_view(camera: str) -> ToolResult:
+        """Read a camera view."""
+        return ToolResult(data={"camera": camera})
+
+    @tool(readonly=True)
+    def read_only_single(camera: str) -> ToolResult:
+        """Read without parallel batching."""
+        return ToolResult(data={"camera": camera})
+
+    @tool(readonly=True, uncertain_on_error=True)
+    def write_file(path: str) -> ToolResult:
+        """Write a file."""
+        return ToolResult(data={"path": path})
+
+    assert inspect_view.parallel_batchable is True
+    assert read_only_single.parallel_batchable is False
+    assert inspect_view.wrap(readonly=False).parallel_batchable is False
+    assert inspect_view.wrap(parallel_batchable=False).parallel_batchable is False
+    assert read_only_single.wrap(parallel_batchable=True).parallel_batchable is True
+
+    with pytest.raises(ValueError, match="readonly=False"):
+        inspect_view.wrap(readonly=False, parallel_batchable=True)
+
+    with pytest.raises(ValueError, match="uncertain_on_error=True"):
+        write_file.wrap(parallel_batchable=True)
+
+    with pytest.raises(ValueError, match="readonly=False"):
+
+        @tool(parallel_batchable=True)
+        def mutating(x: int) -> ToolResult:
+            return ToolResult(data={"x": x})
+
+    with pytest.raises(ValueError, match="uncertain_on_error=True"):
+
+        @tool(readonly=True, uncertain_on_error=True, parallel_batchable=True)
+        def side_effecting(x: int) -> ToolResult:
+            return ToolResult(data={"x": x})
+
+    tk = Toolkit(memory=None, include_common_tools=False)
+    tk.add_tools((inspect_view, read_only_single, write_file))
+    assert tk.parallel_readonly_tools == ("inspect_view",)
+    assert tk.argument_hints == {}
+    assert tk.initial_observation() is None
+    assert tk.episode_status() is None
+    tk.close()
