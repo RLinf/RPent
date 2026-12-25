@@ -28,7 +28,10 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from rpent.tools.move_to.gripper_symmetry import canonicalize_parallel_jaw_goal
+from rpent.tools.move_to.gripper_symmetry import (
+    allow_parallel_jaw_flip,
+    canonicalize_parallel_jaw_goal,
+)
 from rpent.tools.move_to.motion_stall import PoseStallDetector
 
 _FRANKA_WRIST_JOINT_INDEX = 6
@@ -136,17 +139,11 @@ def _has_pad_contact(primitives: Any) -> bool | None:
 
 def _allow_symmetry_flip(primitives: Any, grip_cmd: float) -> bool:
     """Allow symmetry flip on explicit open or confirmed empty-hand hold."""
-    if grip_cmd < 0.0:
-        return True
-    if grip_cmd > 0.0:
-        return False
-    pad_contact = _has_pad_contact(primitives)
-    if pad_contact is True:
-        return False
-    last_cmd = getattr(primitives, "_lento_last_gripper_cmd", None)
-    if last_cmd is not None:
-        return float(last_cmd) < 0.0
-    return pad_contact is False
+    return allow_parallel_jaw_flip(
+        grip_cmd,
+        last_gripper_cmd=getattr(primitives, "_lento_last_gripper_cmd", None),
+        pad_contact=_has_pad_contact(primitives) if grip_cmd == 0.0 else None,
+    )
 
 
 def _validate_xyz(xyz: Any, name: str = "xyz") -> np.ndarray:

@@ -25,6 +25,7 @@ from scipy.spatial.transform import Rotation
 from rpent.tools.move_to import (
     PlanarStallDetector,
     PoseStallDetector,
+    allow_parallel_jaw_flip,
     canonicalize_parallel_jaw_goal,
     flip_goal_about_axis,
     flip_goal_local_z_pi,
@@ -166,6 +167,36 @@ def test_wrist_limit_flip_needs_a_breach_added_by_the_move(
         assert commanded == pytest.approx(math.pi - abs(request_rad), abs=1e-6)
     else:
         assert commanded == pytest.approx(abs(request_rad), abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("gripper_cmd", "last_gripper_cmd", "pad_contact", "expected"),
+    [
+        # An explicit command decides alone.
+        (-1.0, 1.0, True, True),
+        (1.0, -1.0, False, False),
+        # A hold never flips while a pad touches something.
+        (0.0, -1.0, True, False),
+        # Otherwise the last executed command decides.
+        (0.0, -1.0, False, True),
+        (0.0, -1.0, None, True),
+        (0.0, 1.0, False, False),
+        (0.0, 1.0, None, False),
+        # With no command yet, only a confirmed empty hand may flip.
+        (0.0, None, False, True),
+        (0.0, None, None, False),
+    ],
+)
+def test_allow_parallel_jaw_flip(
+    gripper_cmd: float,
+    last_gripper_cmd: float | None,
+    pad_contact: bool | None,
+    expected: bool,
+) -> None:
+    allowed = allow_parallel_jaw_flip(
+        gripper_cmd, last_gripper_cmd=last_gripper_cmd, pad_contact=pad_contact
+    )
+    assert allowed is expected
 
 
 def test_explicit_non_z_approach_axis_and_validation() -> None:

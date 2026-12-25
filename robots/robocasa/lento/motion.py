@@ -29,7 +29,10 @@ from robots.robocasa.lento.kinematics_utils import (
     osc_delta_action,
     planar_coordinates,
 )
-from rpent.tools.move_to.gripper_symmetry import canonicalize_parallel_jaw_goal
+from rpent.tools.move_to.gripper_symmetry import (
+    allow_parallel_jaw_flip,
+    canonicalize_parallel_jaw_goal,
+)
 from rpent.tools.move_to.motion_stall import PlanarStallDetector, PoseStallDetector
 
 _FRANKA_WRIST_JOINT_INDEX = 6
@@ -230,12 +233,11 @@ class Motion:
             self._last_gripper_cmd = float(command)
 
     def _hold_allows_symmetry(self, model: dict | None) -> bool:
-        pad_contact = model.get("pad_contact") if isinstance(model, dict) else None
-        if pad_contact is True:
-            return False
-        if self._last_gripper_cmd is not None:
-            return self._last_gripper_cmd < 0.0
-        return pad_contact is False
+        return allow_parallel_jaw_flip(
+            0.0,
+            last_gripper_cmd=self._last_gripper_cmd,
+            pad_contact=model.get("pad_contact") if isinstance(model, dict) else None,
+        )
 
     def _step(self, action: np.ndarray, progress: dict) -> None:
         self.check()

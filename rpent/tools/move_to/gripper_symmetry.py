@@ -184,6 +184,37 @@ def canonicalize_parallel_jaw_goal(
     return goal_rotation, False
 
 
+def allow_parallel_jaw_flip(
+    gripper_cmd: float,
+    *,
+    last_gripper_cmd: float | None,
+    pad_contact: bool | None,
+) -> bool:
+    """Decide whether a move may take the flipped goal without swinging a held object.
+
+    Args:
+        gripper_cmd: Signed command of this move: negative opens, positive
+            closes, ``0`` holds the current state.
+        last_gripper_cmd: Last non-zero command that executed, or ``None``
+            when none has.
+        pad_contact: Whether a finger pad touches an object, or ``None`` when
+            the reading is unavailable.
+
+    Returns:
+        ``True`` for an opening move. A hold returns ``True`` when the pads
+        report no contact or no reading and the last executed command opened
+        the gripper, or when no command has executed and the pads report no
+        contact. Every other case returns ``False``.
+    """
+    if gripper_cmd < 0.0:
+        return True
+    if gripper_cmd > 0.0 or pad_contact is True:
+        return False
+    if last_gripper_cmd is not None:
+        return float(last_gripper_cmd) < 0.0
+    return pad_contact is False
+
+
 def min_parallel_jaw_orientation_error_rad(
     measured_rotation: Rotation,
     goal_rotation: Rotation,
