@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
 import io
 import logging
 import os
@@ -116,8 +115,6 @@ class Sam3Facade(RpcFacade):
         self._processor = Sam3Processor(model, device="cuda", confidence_threshold=0.0)
         self._device = "cuda"
         self._lock = threading.Lock()
-        self._image_digest: str | None = None
-        self._image_state: dict[str, Any] | None = None
 
     def _register_rpc(self) -> None:
         self._rpc["sam3.segment"] = self.segment
@@ -131,7 +128,7 @@ class Sam3Facade(RpcFacade):
         point: list[int] | None,
         min_score: float,
     ) -> Sam3Result:
-        """Run one prompt against the cached latest-image features."""
+        """Run one text or point prompt on the encoded image bytes."""
         with self._lock:
             state = self._state_for_image(image_bytes)
             height = int(state["original_height"])
@@ -153,19 +150,13 @@ class Sam3Facade(RpcFacade):
         return self._torch.autocast("cuda", dtype=self._torch.bfloat16)
 
     def _state_for_image(self, image_bytes: bytes) -> dict[str, Any]:
-        digest = hashlib.sha256(image_bytes).hexdigest()
-        if digest == self._image_digest and self._image_state is not None:
-            return self._image_state
         try:
             with Image.open(io.BytesIO(image_bytes)) as source:
                 image = source.convert("RGB")
         except Exception as exc:
             raise ValueError(f"invalid image data: {exc}") from exc
         with self._inference_context():
-            state = self._processor.set_image(image)
-        self._image_digest = digest
-        self._image_state = state
-        return state
+            return self._processor.set_image(image)
 
     def _segment_text(
         self,
