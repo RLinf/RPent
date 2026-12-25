@@ -154,43 +154,70 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         parts = controller.part_controllers
         arm = parts["right"]
         torso = parts["torso"]
-        descriptions = {
-            "right": (
-                f"OSC_POSE [x, y, z, rx, ry, rz], {arm.input_type} control in the "
-                f"{arm.input_ref_frame} reference frame; rotation is axis-angle, "
-                "not Euler angles. "
-                f"Input range {arm.input_min.tolist()} to {arm.input_max.tolist()} "
-                f"maps to {arm.output_min.tolist()} to {arm.output_max.tolist()} "
-                "(xyz metres, rotation radians) for delta control; absolute "
-                "control takes xyz metres and axis-angle radians directly"
-            ),
-            "right_gripper": "gripper: -1 opens, +1 closes, 0 keeps the current command",
-            "base": (
-                "base [vx, vy, yaw_rate]: x/y linear velocity in metres/second "
-                "in the current base frame, positive yaw counterclockwise in radians/second"
-            ),
-            "torso": (
-                f"vertical torso joint, {torso.input_type} position control; "
-                f"input range {torso.input_min.tolist()} to {torso.input_max.tolist()} "
-                f"maps to {torso.output_min.tolist()} to {torso.output_max.tolist()} "
-                "metres for delta control; positive raises the torso"
-            ),
+        right_spec = {
+            "kind": "pose",
+            "controller": "OSC_POSE",
+            "axes": ["x", "y", "z", "rx", "ry", "rz"],
+            "frame": arm.input_ref_frame,
+            "control_mode": arm.input_type,
+            "rotation": "axis_angle",
+            "units": {"position": "m", "rotation": "rad"},
         }
-        layout = [
-            f"values[{start}:{end}]: {descriptions[name]}."
+        if arm.input_type == "delta":
+            right_spec["input_min"] = arm.input_min
+            right_spec["input_max"] = arm.input_max
+            right_spec["output_min"] = arm.output_min
+            right_spec["output_max"] = arm.output_max
+        torso_spec = {
+            "kind": "joints",
+            "axes": ["z"],
+            "control_mode": torso.input_type,
+            "units": "m",
+            "positive_direction": "up",
+        }
+        if torso.input_type == "delta":
+            torso_spec["input_min"] = torso.input_min
+            torso_spec["input_max"] = torso.input_max
+            torso_spec["output_min"] = torso.output_min
+            torso_spec["output_max"] = torso.output_max
+        part_specs = {
+            "right": right_spec,
+            "right_gripper": {
+                "kind": "gripper",
+                "open": -1,
+                "close": 1,
+                "hold": 0,
+            },
+            "base": {
+                "kind": "base_velocity",
+                "axes": ["vx", "vy", "yaw_rate"],
+                "frame": "base",
+                "units": {"linear": "m/s", "angular": "rad/s"},
+                "yaw_positive": "ccw",
+            },
+            "torso": torso_spec,
+        }
+        segments = [
+            {"name": name, "start": int(start), "end": int(end), **part_specs[name]}
             for name, (start, end) in controller._action_split_indexes.items()
         ]
-        layout.append(
-            f"values[{len(low) - 1}]: base_mode; >0 updates arm deltas from the "
-            "previous desired pose (track the moving base), <=0 from the current "
-            "achieved pose. This selects the arm goal update rule, not whether "
-            "base velocity commands execute."
+        segments.append(
+            {
+                "name": "base_mode",
+                "kind": "mode",
+                "start": len(low) - 1,
+                "end": len(low),
+                "threshold": 0,
+                "positive": "previous_desired_pose",
+                "non_positive": "current_achieved_pose",
+            }
         )
         return {
             "default": box_action_spec(
                 low,
                 high,
-                "Native PandaOmron HYBRID_MOBILE_BASE action. " + " ".join(layout),
+                controller="HYBRID_MOBILE_BASE",
+                segments=segments,
             )
         }
 
