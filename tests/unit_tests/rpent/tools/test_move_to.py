@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline CPU contracts for ``rpent.tools.move_to``."""
+"""Offline CPU contracts for ``rpent.tools.motion`` move_to controllers."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from scipy.spatial.transform import Rotation
 
 from rpent.spatial.orientation import quat_to_rotmat
 from rpent.tools import ToolResult
-from rpent.tools.move_to import ServoConvergence, planned_move_to, servo_move_to
+from rpent.tools.motion import ServoConvergence, planned_move_to, servo_move_to
 from rpent.tools.toolkit import ToolCancelled
 
 

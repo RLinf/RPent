@@ -23,14 +23,7 @@ from typing import Literal
 
 import numpy as np
 
-
-def _positive_finite(value: float, name: str) -> float:
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
-    number = float(value)
-    if not np.isfinite(number) or number <= 0.0:
-        raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
-    return number
+from rpent.tools.motion.move_to import positive_finite
 
 
 @dataclass(frozen=True)
@@ -87,14 +80,14 @@ def servo_gripper(
         raise ValueError(f"target_opening must be finite, got {target_opening!r}")
     if type(max_steps) is not int or max_steps < 0:
         raise ValueError(f"max_steps must be a non-negative integer, got {max_steps!r}")
-    opening_tol = _positive_finite(opening_tol, "opening_tol")
+    opening_tol = positive_finite(opening_tol, "opening_tol")
     if type(settle_steps) is not int or settle_steps < 0:
         raise ValueError(
             f"settle_steps must be a non-negative integer, got {settle_steps!r}"
         )
     settle_tol: float | None = None
     if settle_opening is not None:
-        settle_tol = _positive_finite(settle_opening, "settle_opening")
+        settle_tol = positive_finite(settle_opening, "settle_opening")
     elif settle_steps > 0:
         raise ValueError("settle_opening is required when settle_steps > 0")
 

@@ -12,14 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline CPU contracts for ``rpent.tools.gripper``."""
+"""Offline CPU contracts for ``rpent.tools.motion.gripper``."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from rpent.tools.gripper import GripperServoResult, servo_gripper
+from rpent.tools.motion import GripperServoResult, servo_gripper
 
 
 def test_servo_gripper_settles_and_passes_within_tolerance_flag() -> None:

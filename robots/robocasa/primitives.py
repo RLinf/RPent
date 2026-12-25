@@ -24,7 +24,7 @@ from pydantic import Field
 from robots.robocasa.rldx_skill import RLDXSkill
 from rpent.spatial.orientation import quat_to_rotmat, rotmat_to_rpy, to_wxyz
 from rpent.tools import ToolResult, tool
-from rpent.tools.move_to.controller import positive_finite, servo_move_to
+from rpent.tools.motion import positive_finite, servo_move_to
 
 OSC_POS_SCALE = 0.05  # action 1.0 -> 0.05 m target delta
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad

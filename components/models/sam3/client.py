@@ -24,6 +24,7 @@ from typing import Any
 import imageio.v2 as imageio
 import numpy as np
 
+from rpent.utils.image import encode_image_bytes
 from rpent.utils.rpc import RpcClient, RpcError
 
 
@@ -46,16 +47,6 @@ class Sam3Client:
         self._client = client
         self._timeout_s = timeout_s
         self._supports_segment_texts = True
-
-    @staticmethod
-    def _encode_image_bytes(
-        image: bytes | bytearray | memoryview | np.ndarray,
-    ) -> bytes:
-        if isinstance(image, np.ndarray):
-            buffer = io.BytesIO()
-            imageio.imwrite(buffer, image, format="png")
-            return buffer.getvalue()
-        return bytes(image)
 
     @staticmethod
     def _validate_prompts(prompts: list[str]) -> list[str]:
@@ -102,7 +93,7 @@ class Sam3Client:
         """
         cleaned = self._validate_prompts(prompts)
         score = self._validate_min_score(min_score)
-        image_bytes = self._encode_image_bytes(image)
+        image_bytes = encode_image_bytes(image)
         if not self._supports_segment_texts:
             return [
                 self.segment(image_bytes, text_prompt=prompt, min_score=score)
@@ -159,7 +150,7 @@ class Sam3Client:
             raise ValueError("point must be [row, col]")
         score = self._validate_min_score(min_score)
 
-        image_bytes = self._encode_image_bytes(image)
+        image_bytes = encode_image_bytes(image)
         body: dict[str, Any] = {
             "image_base64": base64.b64encode(image_bytes).decode("ascii"),
             "min_score": score,
