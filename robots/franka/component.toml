@@ -7,7 +7,7 @@ python = ">=3.10,<3.13"
 # camera stack, so it cannot share an environment with the simulator
 # adapters. The flash perception tools branch to the dual-arm
 # implementation when robot-dual_franka is installed.
-requires = ["infra-rlinf", "model-openpi"]
+requires = ["infra-rlinf", "model-openpi", "robot-rl"]
 imports = ["robot-dual_franka"]
 env_conflicts = ["robot-libero", "robot-robocasa", "robot-robotwin", "robot-robodojo"]
 

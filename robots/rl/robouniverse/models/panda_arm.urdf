@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Panda joint geometry from franka_ros/franka_description (Apache-2.0).
+     The simulator supplies the joints' limits. Meshes and dynamics are omitted. -->
+<robot name="panda_calibration">
+  <link name="panda_link0" />
+  <link name="panda_link1" />
+  <link name="panda_link2" />
+  <link name="panda_link3" />
+  <link name="panda_link4" />
+  <link name="panda_link5" />
+  <link name="panda_link6" />
+  <link name="panda_link7" />
+  <link name="panda_link8" />
+  <link name="panda_hand" />
+  <joint name="panda_joint1" type="revolute">
+    <parent link="panda_link0" />
+    <child link="panda_link1" />
+    <origin xyz="0 0 0.333" rpy="0 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <joint name="panda_joint2" type="revolute">
+    <parent link="panda_link1" />
+    <child link="panda_link2" />
+    <origin xyz="0 0 0" rpy="-1.57079632679 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <joint name="panda_joint3" type="revolute">
+    <parent link="panda_link2" />
+    <child link="panda_link3" />
+    <origin xyz="0 -0.316 0" rpy="1.57079632679 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <joint name="panda_joint4" type="revolute">
+    <parent link="panda_link3" />
+    <child link="panda_link4" />
+    <origin xyz="0.0825 0 0" rpy="1.57079632679 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <joint name="panda_joint5" type="revolute">
+    <parent link="panda_link4" />
+    <child link="panda_link5" />
+    <origin xyz="-0.0825 0.384 0" rpy="-1.57079632679 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <joint name="panda_joint6" type="revolute">
+    <parent link="panda_link5" />
+    <child link="panda_link6" />
+    <origin xyz="0 0 0" rpy="1.57079632679 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <joint name="panda_joint7" type="revolute">
+    <parent link="panda_link6" />
+    <child link="panda_link7" />
+    <origin xyz="0.088 0 0" rpy="1.57079632679 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <joint name="panda_joint8" type="fixed">
+    <parent link="panda_link7" />
+    <child link="panda_link8" />
+    <origin xyz="0 0 0.107" rpy="0 0 0" />
+  </joint>
+  <joint name="panda_hand_joint" type="fixed">
+    <parent link="panda_link8" />
+    <child link="panda_hand" />
+    <origin xyz="0 0 0" rpy="0 0 -0.785398163397" />
+  </joint>
+</robot>

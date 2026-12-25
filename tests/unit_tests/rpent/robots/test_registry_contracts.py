@@ -193,6 +193,9 @@ def _format_fields(template: str) -> set[str]:
 
 def test_registry_discovers_exactly_the_source_checkout_robots() -> None:
     assert enumerate_robots() == EXPECTED_ROBOTS
+    for service in ("arx5", "rl"):
+        with pytest.raises(ValueError, match="unknown robot"):
+            get_robot_spec(service)
     for name in EXPECTED_ROBOTS:
         spec = get_robot_spec(name)
         assert isinstance(spec, RobotSpec)

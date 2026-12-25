@@ -279,6 +279,7 @@ class _Task:
         self.observation_reads = 0
         self.reset_count = 0
         self.lock = Lock()
+        self.cameras = SimpleNamespace(update_picture=self._update_render)
         self.obs = {
             "observation": {
                 name: {
@@ -306,6 +307,9 @@ class _Task:
 
     def get_instruction(self):
         return "native instruction"
+
+    def _update_render(self):
+        assert self.lock.locked()
 
     def get_obs(self):
         assert self.lock.locked()
@@ -351,7 +355,20 @@ def facade(monkeypatch):
     env.center_crop = False
     env.center_and_crop = lambda image, **kw: np.array(image)
     env._extract_obs_image = lambda obs: obs
-    env._get_camera = lambda *a: None
+
+    def camera_for(slot, name):
+        rgb = slot.task.obs["observation"][CAMERAS[name]]["rgb"]
+        return SimpleNamespace(
+            take_picture=lambda: None,
+            get_picture=lambda _: rgb / 255.0,
+            get_intrinsic_matrix=lambda: np.eye(3),
+            get_extrinsic_matrix=lambda: np.eye(4),
+            get_model_matrix=lambda: np.eye(4),
+            get_width=lambda: rgb.shape[1],
+            get_height=lambda: rgb.shape[0],
+        )
+
+    env._get_camera = camera_for
 
     def get_obs():
         assert not task.lock.locked()

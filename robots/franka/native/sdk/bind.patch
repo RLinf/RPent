@@ -1,0 +1,13 @@
+diff --git a/python/bind_motion_cartesian_pos.cpp b/python/bind_motion_cartesian_pos.cpp
+index da580aa..764e51e 100644
+--- a/python/bind_motion_cartesian_pos.cpp
++++ b/python/bind_motion_cartesian_pos.cpp
+@@ -5,0 +6 @@
++#include "continuous_cartesian_motion.hpp"
+@@ -53,0 +55,6 @@ void bind_motion_cartesian_pos(py::module &m) {
++  py::class_<ContinuousCartesianWaypointMotion, CartesianWaypointMotion,
++             std::shared_ptr<ContinuousCartesianWaypointMotion>>(m, "ContinuousCartesianWaypointMotion")
++      .def(py::init<const std::vector<PositionWaypoint<CartesianState>>&,
++                    const RelativeDynamicsFactor&>(),
++           "waypoints"_a, "relative_dynamics_factor"_a);
++

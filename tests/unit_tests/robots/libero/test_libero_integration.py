@@ -602,6 +602,8 @@ class _LiberoBackend:
         self.executed = []
         self.wrap_count = 0
         self.reset_count = 0
+        self.task_ids = np.array([0], dtype=np.int64)
+        self.trial_ids = np.array([0], dtype=np.int64)
         self.fail_at = None
         self.success_at = 3
 

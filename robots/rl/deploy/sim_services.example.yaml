@@ -1,0 +1,137 @@
+# Example service topology for 8-GPU embodied RL (GPUs 0-3: RLinf; GPUs 4-7: simulators + SAM3).
+# Launch with:
+#   python robots/rl/deploy/serve.py --config /path/to/sim_services.yaml
+#
+# Each service runs in its own isolated Python virtual environment so simulator
+# dependencies (MuJoCo/LIBERO, SAPIEN/RoboTwin, IsaacSim/RoboDojo/RoboLab, SAM3)
+# stay decoupled from the pure-RL training environment.
+#
+# IMPORTANT: Keep global env.PYTHONPATH restricted to RPent only, and scope RLinf
+# exclusively under simulators.libero.env.PYTHONPATH so it never shadows RoboDojo's
+# installed rlinf.envs.sim.robodojo package.
+
+host: 127.0.0.1
+log_dir: /path/to/workspace/runs/sim_services
+
+env:
+  LD_LIBRARY_PATH: /usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64
+  PYTHONPATH: /path/to/RPent
+  CUDA_DEVICE_ORDER: PCI_BUS_ID
+  OMP_NUM_THREADS: "4"
+
+sam3:
+  python: /path/to/envs/sam3/bin/python
+  checkpoint: /path/to/models/sam3/sam3.pt
+  gpus: [4, 5, 6, 7]
+  backend_base_port: 28500
+  pool_port: 28510
+
+# Optional RoboPaint scorer. Reserve the assigned GPU for scoring and keep it
+# outside the RLinf training GPU allocation. For this setup, free GPU 7 from SAM3
+# and other simulator services before enabling this section.
+# robopaint_reward:
+#   python: /path/to/envs/robopaint-reward/bin/python
+#   port: 28569
+#   gpu: 7
+#   dino_model: /path/to/models/dinov2-base
+#   siglip_model: /path/to/models/siglip-so400m-patch14-384
+#   local_files_only: true
+#   concurrency: 1
+#   max_pending: 8
+
+simulators:
+  libero:
+    python: /path/to/envs/libero/bin/python
+    port: 28561
+    gpus: [4, 5, 6, 7]
+    # Size workers >= per-domain inflight demand (e.g. 3 inflight groups * group_size 8 = 24,
+    # matching `train_qwen3.5_4b_rpent_async_grpo.yaml`) so episodes start with zero queuing.
+    workers: 24
+    libero_type: pro
+    max_episodes_per_worker: 30
+    env:
+      PYTHONPATH: /path/to/RPent
+      LIBERO_TYPE: pro
+      LIBERO_CONFIG_PATH: /path/to/assets/libero-config
+      ROBOT_PLATFORM: LIBERO
+      MUJOCO_GL: egl
+      PYOPENGL_PLATFORM: egl
+
+  robotwin:
+    python: /path/to/envs/robotwin/bin/python
+    port: 28562
+    gpus: [4, 5, 6, 7]
+    workers: 24
+    assets_path: /path/to/assets/robotwin
+    max_episodes_per_worker: 30
+    env:
+      ROBOTWIN_ASSETS_PATH: /path/to/assets/robotwin
+      MUJOCO_GL: egl
+      PYOPENGL_PLATFORM: egl
+
+  # robodojo:
+  #   python: /path/to/envs/robodojo/bin/python
+  #   port: 28563
+  #   gpus: [4, 5, 6, 7]
+  #   workers: 4
+  #   assets_path: /path/to/assets/robodojo
+  #   max_concurrent_spawns: 16
+  #   max_episodes_per_worker: 30
+  #   sleepable: false
+  #   env:
+  #     OMNI_KIT_ACCEPT_EULA: Y
+  #     ROBODOJO_ASSETS_ROOT: /path/to/assets/robodojo
+  #     VK_ICD_FILENAMES: /etc/vulkan/icd.d/nvidia_icd.json
+  #     RPENT_ISAAC_KIT_ARGS: --/rtx/verifyDriverVersion/enabled=false --/app/extensions/registryEnabled=false
+
+  # maniskill:
+  #   python: /path/to/envs/maniskill/bin/python
+  #   port: 28567
+  #   gpus: [4, 5, 6, 7]
+  #   workers: 8
+  #   max_concurrent_spawns: 16
+  #   env:
+  #     MS_ASSET_DIR: /path/to/assets/maniskill
+
+  # robolab:
+  #   python: /path/to/envs/robolab/bin/python
+  #   port: 28564
+  #   gpus: [7]
+  #   workers: 1
+  #   max_concurrent_spawns: 16
+  #   max_episodes_per_worker: 30
+  #   sleepable: false
+  #   env:
+  #     OMNI_KIT_ACCEPT_EULA: Y
+  #     VK_ICD_FILENAMES: /etc/vulkan/icd.d/nvidia_icd.json
+  #     RPENT_ISAAC_KIT_ARGS: --/rtx/verifyDriverVersion/enabled=false --/app/extensions/registryEnabled=false
+
+  # metaworld:
+  #   python: /path/to/envs/metaworld/bin/python
+  #   port: 28565
+  #   gpus: [4, 5, 6, 7]
+  #   workers: 16
+  #   max_episodes_per_worker: 30
+  #   env:
+  #     MUJOCO_GL: egl
+  #     PYOPENGL_PLATFORM: egl
+
+  # robopaint:
+  #   python: /path/to/envs/robopaint/bin/python
+  #   port: 28566
+  #   gpus: [4]
+  #   # Start a private Xorg server bound to GPU 4 before launching the pool.
+  #   display: ":104"
+  #   # Match the RLinf two-episode validation config.
+  #   workers: 2
+  #   max_episodes_per_worker: 6
+  #   sleepable: true
+  #   assets_path: /path/to/assets/robopaint/runtime
+  #   sam3_endpoint: null
+  #   port_base: 29000
+  #   port_stride: 16
+  #   reward_timeout_s: 20
+  #   # Supply reward_endpoint when scoring runs on a separate host.
+  #   # reward_endpoint: http://reward-host:28569
+  #   env:
+  #     ROBOPAINT_DATASET_ROOT: /path/to/assets/robopaint/dataset

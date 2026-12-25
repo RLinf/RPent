@@ -1,0 +1,104 @@
+# Real ARX5 X5 2023 configuration for RPent RL-v2.
+# --arm left or right selects real_arx. --arm dual selects real_dual_arx.
+# Both modes require both arm services and the dedicated camera service.
+
+# Copy this file outside the checkout. Use --config to select a trial.
+arm: right
+task: "Pick up the red cube and place it onto the white plate."
+
+# Hardware and RPC connections
+# The path is relative to this file. station.yaml holds arm and camera endpoints,
+# base transforms, home joints, camera calibration and J6-to-TCP offset.
+station: "station.yaml"
+can_ports:
+  left: "can1"
+  right: "can3"
+
+# Parallel-jaw gripper geometry
+# Verify the closing axis in the J6 frame before enabling motion.
+jaw_axis_j6: [0.0, 1.0, 0.0]
+parallel_jaw_symmetry: true  # Disable when the load must keep a specific orientation.
+# Optional motor targets in radians. Each arm falls back to the shared target,
+# then to its calibrated closed endpoint.
+close_target_rad: null
+left_close_rad: null
+right_close_rad: null
+
+# RealSense RGB-D cameras, indexed by station camera name
+# Each pair gives the inclusive depth range in metres. The upper limit is 5 m.
+depth_range_m:
+  head: [0.05, 5.0]
+  left_wrist: [0.05, 5.0]
+  right_wrist: [0.05, 5.0]
+
+# Segmentation, depth warmup and circular rim fitting
+perception:
+  segment_min_score: 0.2
+  min_mask_depth_ratio: 0.5
+  warmup_attempts: 4
+  warmup_delay_s: 0.35
+  warmup_target_ratio: 0.15
+  warmup_min_ratio: 0.05
+  # Minimum median height above the table for the full-cloud XY midpoint.
+  center_min_height_m: 0.020
+  circular_rim: true
+  rim_min_radius_m: 0.040
+  rim_min_arc_deg: 115
+  rim_min_inlier_ratio: 0.75
+
+motion:
+  # Contact-pad centre along tool +Z from the station TCP, in metres.
+  # Leave closed null for a fixed offset, or measure both endpoints.
+  pad_shift_open_m: 0.0
+  pad_shift_closed_m: null
+  # Measure the open-finger envelope from the same unshifted station TCP.
+  # Set half_width_m (X), half_depth_m (Y), extension_m (+Z) and table_clearance_m.
+  # Optional min_overlap_m (0 to 0.008) enables bounded pre-close depth correction.
+  open_fingers: null
+  tcp_recheck_m: 0.008
+  # Set [] for orientation-sensitive loads. Only used after a transport IK rejection.
+  transport_tilts_deg: [5, 8, 10, 12]
+  transport_joint_margin_deg: 3
+  hover_clearances_m: [0.07, 0.06, 0.05]
+  hover_match_m: 0.008
+  return_radius_m: 0.040
+  return_retry_radius_m: 0.080
+  return_min_progress_m: 0.020
+  placement_xy_tolerance_m: 0.015
+  placement_tilt_deg: 8
+
+# Only explicit --model tags use these aliases.
+model_aliases:
+  base: "Qwen3.8-27B-Base"
+  v2: "Qwen3.8-27B-V2-Stage1-Step80"
+  v2-s80: "Qwen3.8-27B-V2-Stage1-Step80"
+
+# Set model_name to the ID returned by /v1/models. Use --capture-only
+# for an RGB-D observation without calling the model or SAM3.
+inference:
+  model_url: "http://127.0.0.1:30122/v1"
+  model_name: "Qwen3.8-27B-V2-Stage1-Step70"
+  sam3_endpoint: "http://127.0.0.1:44879"
+  provider: auto
+  image_size: 512
+  # Harness V2 tool calls and episode length
+  max_actions_per_call: 4
+  max_parallel_read_calls: 1
+  max_output_retries: 1
+  max_turns: null      # Use the unified registry default of 100 turns (single or dual arm).
+
+  # Thinking and sampling
+  thinking: true
+  temperature: 0.6
+  top_p: 0.90
+  top_k: 20
+  seed: null
+  max_tokens: 8192
+
+  # Dynamic context compaction
+  context_window: 131072
+  compaction_max_tokens: 115000
+  keep_messages: 10
+  keep_recent_images: 4
+  keep_recent_thinking: 4
+  preserve_opening_images: true
