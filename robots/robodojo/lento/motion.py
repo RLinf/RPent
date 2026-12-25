@@ -29,8 +29,8 @@ from components.sim.robodojo.lento.sensors import ARMS, LAYOUT
 from components.tools.lento.parallel import PreparedMotion
 from robots.robodojo.env_client import RoboDojoEnvClient
 from rpent.tools.move_to.gripper_symmetry import (
-    canonicalize_parallel_jaw_goal,
     min_parallel_jaw_orientation_error_rad,
+    resolve_parallel_jaw_goal,
 )
 
 from .contracts import DojoDelta, DojoGripper, DojoMove, StrictGripCommand
@@ -142,40 +142,15 @@ def _goal(
     wrist_limits_rad: tuple[float, float] | None = None,
     gripper_open: bool = False,
 ) -> tuple[np.ndarray, bool]:
-    start_pose = tcp_from_native(pose)
-    goal = start_pose.copy()
-    start_rot = Rotation.from_matrix(start_pose[:3, :3])
-    if isinstance(act, DojoDelta):
-        goal[:3, 3] += act.dxyz
-        if act.rotation_vector_world is not None:
-            raw_goal_rot = (
-                Rotation.from_rotvec(np.asarray(act.rotation_vector_world, dtype=float))
-                * start_rot
-            )
-        else:
-            raw_goal_rot = start_rot
-    else:
-        if xyz is not None:
-            goal[:3, 3] = xyz
-        raw_goal_rot = (
-            Rotation.from_quat(act.quaternion_xyzw)
-            if act.quaternion_xyzw is not None
-            else start_rot
-        )
-    if isinstance(act.gripper, (int, float)) and act.gripper != 0:
-        allow_sym = float(act.gripper) < 0.0
-    else:
-        allow_sym = bool(gripper_open)
-    canon_rot, sym_flipped = canonicalize_parallel_jaw_goal(
-        start_rot,
-        raw_goal_rot,
+    return resolve_parallel_jaw_goal(
+        act,
+        xyz,
+        tcp_from_native(pose),
+        hold_allows_flip=gripper_open,
         approach_axis=(0.0, 0.0, 1.0),
         wrist_joint_rad=wrist_joint_rad,
         wrist_limits_rad=wrist_limits_rad,
-        allow_flip=allow_sym,
     )
-    goal[:3, :3] = canon_rot.as_matrix()
-    return goal, sym_flipped
 
 
 def pose_feedback(goal: np.ndarray, args: dict, arm: dict) -> dict:

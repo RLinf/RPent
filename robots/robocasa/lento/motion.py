@@ -31,7 +31,7 @@ from robots.robocasa.lento.kinematics_utils import (
 )
 from rpent.tools.move_to.gripper_symmetry import (
     allow_parallel_jaw_flip,
-    canonicalize_parallel_jaw_goal,
+    resolve_parallel_jaw_goal,
 )
 from rpent.tools.move_to.motion_stall import PlanarStallDetector, PoseStallDetector
 
@@ -171,42 +171,17 @@ def _goal(
     *,
     gripper_open: bool = False,
 ) -> tuple[np.ndarray, bool]:
-    goal = pose.copy()
     if act is None or act.primitive not in {"move_delta", "move_pose"}:
-        return goal, False
-    start_rot = Rotation.from_matrix(pose[:3, :3])
-    gripper_cmd = getattr(act, "gripper", "hold")
-    if isinstance(gripper_cmd, (int, float)) and gripper_cmd != 0:
-        allow_sym = float(gripper_cmd) < 0.0
-    else:
-        allow_sym = bool(gripper_open)
-    if act.primitive == "move_delta":
-        goal[:3, 3] += act.dxyz
-        if act.rotation_vector_world is not None:
-            raw_goal_rot = (
-                Rotation.from_rotvec(np.asarray(act.rotation_vector_world, dtype=float))
-                * start_rot
-            )
-        else:
-            raw_goal_rot = start_rot
-    else:
-        if xyz is not None:
-            goal[:3, 3] = xyz
-        raw_goal_rot = (
-            Rotation.from_quat(act.quaternion_xyzw)
-            if act.quaternion_xyzw is not None
-            else start_rot
-        )
-    canon_rot, sym_flipped = canonicalize_parallel_jaw_goal(
-        start_rot,
-        raw_goal_rot,
+        return pose.copy(), False
+    return resolve_parallel_jaw_goal(
+        act,
+        xyz,
+        pose,
+        hold_allows_flip=gripper_open,
         approach_axis=_FRANKA_APPROACH_AXIS,
         wrist_joint_rad=_wrist_joint_rad(model),
         wrist_limits_rad=_FRANKA_WRIST_LIMITS_RAD,
-        allow_flip=allow_sym,
     )
-    goal[:3, :3] = canon_rot.as_matrix()
-    return goal, sym_flipped
 
 
 def _arm_error(goal: np.ndarray, pose: np.ndarray) -> tuple[float, float]:

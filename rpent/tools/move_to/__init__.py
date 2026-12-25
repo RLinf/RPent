@@ -26,6 +26,7 @@ from rpent.tools.move_to.gripper_symmetry import (
     flip_goal_about_axis,
     flip_goal_local_z_pi,
     min_parallel_jaw_orientation_error_rad,
+    resolve_parallel_jaw_goal,
 )
 from rpent.tools.move_to.motion_stall import PlanarStallDetector, PoseStallDetector
 
@@ -41,4 +42,5 @@ __all__ = [
     "flip_goal_about_axis",
     "flip_goal_local_z_pi",
     "min_parallel_jaw_orientation_error_rad",
+    "resolve_parallel_jaw_goal",
 ]

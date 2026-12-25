@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -225,6 +225,60 @@ def allow_parallel_jaw_flip(
     if last_gripper_cmd is not None:
         return float(last_gripper_cmd) < 0.0
     return pad_contact is False
+
+
+def resolve_parallel_jaw_goal(
+    act: Any,
+    xyz: np.ndarray | None,
+    start_pose: np.ndarray,
+    *,
+    hold_allows_flip: bool,
+    approach_axis: Sequence[float] | np.ndarray,
+    wrist_joint_rad: float | None,
+    wrist_limits_rad: tuple[float, float] | None,
+) -> tuple[np.ndarray, bool]:
+    """Resolve a ``move_pose`` or ``move_delta`` action into a wrist-safe TCP goal.
+
+    Args:
+        act: Validated action. ``move_delta`` reads ``dxyz`` and
+            ``rotation_vector_world``; ``move_pose`` reads ``quaternion_xyzw``.
+            Both read ``gripper``.
+        xyz: World position of a ``move_pose``, or ``None`` to keep the start
+            position.
+        start_pose: 4x4 world-from-TCP pose at the start of the move.
+        hold_allows_flip: Whether a move that holds the gripper may flip.
+        approach_axis: See ``canonicalize_parallel_jaw_goal``.
+        wrist_joint_rad: See ``canonicalize_parallel_jaw_goal``.
+        wrist_limits_rad: See ``canonicalize_parallel_jaw_goal``.
+
+    Returns:
+        The 4x4 world-from-TCP goal and whether its orientation is flipped.
+    """
+    from scipy.spatial.transform import Rotation
+
+    goal = start_pose.copy()
+    start_rot = Rotation.from_matrix(start_pose[:3, :3])
+    goal_rot = start_rot
+    if act.primitive == "move_delta":
+        goal[:3, 3] += act.dxyz
+        if act.rotation_vector_world is not None:
+            goal_rot = Rotation.from_rotvec(act.rotation_vector_world) * start_rot
+    else:
+        if xyz is not None:
+            goal[:3, 3] = xyz
+        if act.quaternion_xyzw is not None:
+            goal_rot = Rotation.from_quat(act.quaternion_xyzw)
+    holds = act.gripper in ("hold", 0)
+    goal_rot, flipped = canonicalize_parallel_jaw_goal(
+        start_rot,
+        goal_rot,
+        approach_axis=approach_axis,
+        wrist_joint_rad=wrist_joint_rad,
+        wrist_limits_rad=wrist_limits_rad,
+        allow_flip=hold_allows_flip if holds else act.gripper < 0,
+    )
+    goal[:3, :3] = goal_rot.as_matrix()
+    return goal, flipped
 
 
 def min_parallel_jaw_orientation_error_rad(
