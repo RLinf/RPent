@@ -79,6 +79,8 @@ def test_vla_motion_rules_follow_task_constraints(
     required = task_args.task_id == 1
     assert ("VLA segment tools for contact-rich motion" in system) == required
     assert ("vla_handoff" in system) == required
+    if not explore:
+        assert "only motion primitives allowed by the task" in system
     if task_args.task_id == 0:
         assert "Do not call a VLA skill" in user
     elif task_args.task_id == 2:

@@ -125,6 +125,7 @@ WORKFLOW = (
     "Build a conservative localization table for the current category from the "
     "latest inline image and keep it updated after each primitive.",
     "After each motion, inspect the returned result before choosing the next action.",
-    "Choose only tools allowed by the task and listed by describe_dual_franka_setup.",
+    "Choose only motion primitives allowed by the task and listed by "
+    "describe_dual_franka_setup.",
     EVAL_VERDICT,
 )
