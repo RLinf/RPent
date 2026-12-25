@@ -1,32 +1,32 @@
-Skim
-============
+Using SKIM
+================
 
-`Code <https://github.com/Code-Hit-ai/RPent-public/tree/feat/skim/rpent/planner/context/skim>`__ · `LIBERO adapter <https://github.com/Code-Hit-ai/RPent-public/blob/feat/skim/robots/libero/context.py>`__ · :ref:`skim-quick-start`
+SKIM selects history before Codex sends each model request. With fixed thresholds (SKIM-Zero), you set the thresholds on the command line. No training is required. See :doc:`SKIM <../resources/skim>` for the method and experimental results.
 
-Overview
-----------------
+Supported Configurations
+---------------------------
 
-Long robot tasks accumulate similar views and repeated action records. Before each model request, Skim selects images, actions, and text from the conversation while preserving recent observations and key execution feedback.
-
-Skim uses RPent’s prompts, tools, and memory store. By default, it keeps all memory reads and places recognized, complete reads after the initial prompts to promote prefix reuse. Lower ``--rho-memory`` to select relevant sections.
+- :doc:`LIBERO <../simulators/libero>` and :doc:`RoboCasa <../simulators/robocasa>` support both fixed and adaptive thresholds.
+- :doc:`Dual-Franka <../real_world_robots/dual_franka>` and :doc:`YAM <../real_world_robots/yam>` support fixed thresholds only.
+- Sign in with a :ref:`Codex account <planner-codex>`. Leave ``CODEX_API_KEY`` and ``CODEX_BASE_URL`` unset. Keep the defaults ``--policy-mode tools`` and ``--context-strategy default`` and leave exploration off.
 
 .. _skim-quick-start:
 
-Quick start
-----------------------
+Quick Start with Fixed Thresholds
+------------------------------------
 
-Skim supports LIBERO, RoboCasa, Dual-Franka, and YAM with Codex account authentication. For this example, prepare LIBERO and sign in to Codex. Use the default context strategy and direct tool calls. Leave ``CODEX_API_KEY`` and ``CODEX_BASE_URL`` unset.
+Install the Components
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Install
-~~~~~~~~~~~~~~
+Prepare the simulator resources in the :doc:`LIBERO guide <../simulators/libero>`. From the repository root, install the robot component and ``infra-skim`` together in the planner environment. For other platforms, replace ``robot-libero`` with the corresponding robot component.
 
 .. code-block:: bash
 
-   rpent-install install robot-libero infra-skim --venv .venv-libero-skim
+   ./rpent-install.sh install robot-libero infra-skim --venv .venv-libero-skim
    source .venv-libero-skim/bin/activate
 
-Run
-~~~~~~~~~~~~
+Run a Task
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Run LIBERO-PRO Object task 1 with seed 0.
 
@@ -36,49 +36,23 @@ Run LIBERO-PRO Object task 1 with seed 0.
      --suite libero_object_task --task 1 --seed 0 \
      --rho-image 0.1 --rho-action 0.1 --rho-text 0.1 --rho-memory 1
 
-Supply image, action, and text thresholds together. The range is ``(0, 1]``. Lower values generally retain less history. A threshold of ``0.1`` sets a fraction of the total score. The number of retained items varies by task. Omit all Skim options to run the native baseline.
-
-Inspect results
+Tune the Fixed Thresholds
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-In ``transcript_*.json``, check ``stats.skim`` for encoder warmup time (``warmup_s``) and per-request selection time (``selection_s``). Use the model’s reported token counts.
+Set ``--rho-image``, ``--rho-action`` and ``--rho-text`` together to control past images, action feedback and text. Each threshold takes a value in ``(0, 1]``. For each category, SKIM keeps candidates in descending score order until their combined score reaches the specified fraction of the total.
 
-See the :doc:`CLI reference <cli>` for all Skim options.
+For example, with ``--rho-image 0.1``, a single image is enough if it accounts for at least 10% of the total image score. Raise ``--rho-image`` to retain more visual history. SKIM keeps protected images separately.
 
-Learned thresholds
-------------------
+``--rho-memory`` defaults to ``1``, which keeps all memory the agent has read. Lower it to select individual sections.
 
-LIBERO and RoboCasa accept a local policy checkpoint. Dual-Franka and YAM use fixed thresholds only. The YAM observation includes the actual image order in ``image_block_order``, even when a camera file is missing.
+Inspect Results
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-To try inference with an untrained policy, run the command below and save the JSON beside the resulting checkpoint as ``skim.json``. Replace the threshold flags in the example with ``--skim-config skim.json``.
+Open ``transcript_*.json`` in the output directory and inspect ``stats.skim``. The first entry reports encoder warmup in ``warmup_s``. Each request reports selection time in ``selection_s``. Both use seconds. Compare ``selection.images.candidates`` with ``selection.images.kept`` to see how many candidate images survived selection.
 
-.. code-block:: bash
+For a Full History comparison, remove all ``--rho-*`` flags and rerun with the same task, seed, model and memory settings. Compare model-reported tokens and record task success, elapsed time and request count for each run. See the :doc:`CLI reference <cli>` for all options.
 
-   python -m rpent.planner.context.skim.rl.policy --output actor.pt --fixed-memory
+Optional Adaptive Thresholds
+---------------------------------
 
-.. code-block:: json
-
-   {"rho_image": 0.2, "rho_text": 0.1, "rho_action": 0.1, "rho_memory": 1,
-    "policy_checkpoint": "actor.pt", "sample": false, "seed": 0}
-
-The thresholds initialize the first observation. The policy then selects thresholds per request. Identical retries reuse the preceding decision. This example keeps all memory. Policies that require the native VLA episode cost clock are rejected by the live proxy.
-
-For adaptive SAC training, collect with ``"sample": true``. Replace the transcript path and supply a unique episode ID. The export checks the recorded environment outcome, usage and timing. The example performs one update using a token cost scale of 100,000 and exports a new checkpoint. Use multiple complete episodes for training. Policies with additional task-stage inputs are incompatible.
-
-.. code-block:: bash
-
-   python -m rpent.planner.context.skim.rl.trajectory --transcript transcript_demo.json --episode-id demo --output episode.json
-
-.. code-block:: python
-
-   import json
-   from pathlib import Path
-
-   from rpent.planner.context.skim.rl.policy import MLPController
-   from rpent.planner.context.skim.rl.returns import CostRewardConfig
-   from rpent.planner.context.skim.rl.sac import SACTrainer
-
-   trainer = SACTrainer(MLPController(Path("actor.pt")))
-   trainer.add(json.loads(Path("episode.json").read_text()), CostRewardConfig(100000))
-   trainer.update()
-   trainer.export(Path("next.pt"))
+On LIBERO and RoboCasa, SKIM-Adapt can adjust thresholds each turn using a trained policy. In ``skim.json``, set initial values for ``rho_image``, ``rho_action`` and ``rho_text`` and the path to the trained weights in ``policy_checkpoint``. Replace all ``--rho-*`` flags in the example with ``--skim-config skim.json``.

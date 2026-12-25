@@ -1,32 +1,32 @@
-Skim
-============
+使用 SKIM
+================
 
-`代码 <https://github.com/Code-Hit-ai/RPent-public/tree/feat/skim/rpent/planner/context/skim>`__ · `LIBERO 适配 <https://github.com/Code-Hit-ai/RPent-public/blob/feat/skim/robots/libero/context.py>`__ · :ref:`skim-quick-start`
+SKIM 在 Codex 向模型发出请求前筛选历史记录。使用固定阈值（SKIM-Zero）无需训练，只需在启动命令中指定各类记录的保留阈值。筛选原理和实验结果见 :doc:`SKIM <../resources/skim>`。
 
-概述
-------------
+支持范围
+----------------
 
-长程机器人任务中，相似的画面和重复的动作记录会不断累积。Skim 在每次模型请求前筛选历史图像、动作和文本，保留近期观测与关键执行反馈。
-
-Skim 沿用 RPent 的提示词、工具和经验库。默认保留全部已读取的经验，并将识别出的完整经验放在提示词之后，便于复用缓存前缀。需要筛选经验时，可调低 ``--rho-memory``，按章节保留相关内容。
+- :doc:`LIBERO <../simulators/libero>`、:doc:`RoboCasa <../simulators/robocasa>` 支持固定阈值和自适应阈值。
+- :doc:`Dual-Franka <../real_world_robots/dual_franka>`、:doc:`YAM <../real_world_robots/yam>` 仅支持固定阈值。
+- 使用 :ref:`Codex 账号登录 <planner-codex>`，保持 ``CODEX_API_KEY`` 和 ``CODEX_BASE_URL`` 未设置。使用默认的 ``--policy-mode tools`` 和 ``--context-strategy default``，关闭探索模式。
 
 .. _skim-quick-start:
 
-快速开始
-------------
+快速开始：固定阈值
+------------------
 
-当前支持 LIBERO、RoboCasa、Dual-Franka 和 YAM 的 Codex 账号模式。请先准备 LIBERO 资源并登录 Codex，使用默认上下文策略和直接工具调用模式，保持 ``CODEX_API_KEY`` 和 ``CODEX_BASE_URL`` 未设置。
+安装组件
+~~~~~~~~~~~~~~~~~~
 
-安装
-~~~~~~~~~~~~
+先按 :doc:`LIBERO 指南 <../simulators/libero>` 准备仿真资源。在仓库根目录运行以下命令，在规划器环境中一起安装机器人组件和 ``infra-skim``。使用其他平台时，将 ``robot-libero`` 换成对应的机器人组件。
 
 .. code-block:: bash
 
-   rpent-install install robot-libero infra-skim --venv .venv-libero-skim
+   ./rpent-install.sh install robot-libero infra-skim --venv .venv-libero-skim
    source .venv-libero-skim/bin/activate
 
-运行
-~~~~~~~~~~~~
+运行任务
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 以 LIBERO-PRO Object 任务 1、种子 0 为例。
 
@@ -36,49 +36,23 @@ Skim 沿用 RPent 的提示词、工具和经验库。默认保留全部已读�
      --suite libero_object_task --task 1 --seed 0 \
      --rho-image 0.1 --rho-action 0.1 --rho-text 0.1 --rho-memory 1
 
-图像、动作和文本阈值须同时指定，取值范围为 ``(0, 1]``。阈值越小，通常保留的历史越少。``0.1`` 表示累计分数占比，实际保留数量随任务变化。省略全部 Skim 参数即可运行官方基线。
+调整固定阈值
+~~~~~~~~~~~~~~~~~~
+
+同时指定 ``--rho-image``、``--rho-action`` 和 ``--rho-text``，分别控制历史图像、动作反馈和文本。各阈值取值范围为 ``(0, 1]``。SKIM 对每类候选记录分别按得分从高到低保留，直到累计得分达到该类总分的指定比例。
+
+例如，``--rho-image 0.1`` 表示累计得分达到 10% 即可。若最高分的一张图已达到这一比例，就只保留这一张候选图。要保留更多视觉历史，可单独提高 ``--rho-image``。受保护的图片另行保留。
+
+``--rho-memory`` 默认为 ``1``，保留全部已读取的经验。调低此值可按章节筛选经验。
 
 查看结果
 ~~~~~~~~~~~~
 
-在 ``transcript_*.json`` 的 ``stats.skim`` 中查看编码器预热耗时 ``warmup_s`` 和每次请求的筛选耗时 ``selection_s``。Token 用量以模型返回值为准。
+打开输出目录中的 ``transcript_*.json``，检查 ``stats.skim``。首条记录的 ``warmup_s`` 是编码器预热耗时，``selection_s`` 是每次请求的筛选耗时，单位均为秒。比较 ``selection.images.candidates`` 和 ``selection.images.kept`` 可查看参与筛选和最终保留的候选图片数。
 
-参数详见 :doc:`cli`。
+在相同任务、种子、模型和经验配置下，去掉全部 ``--rho-*`` 参数再运行一次，作为完整历史对照。用模型返回的 token 统计比较两次运行，单独记录任务成功与否、总耗时和请求数。参数详见 :doc:`cli`。
 
-动态阈值与训练
---------------
+可选：自适应阈值
+--------------------
 
-LIBERO 和 RoboCasa 支持加载本地策略权重。Dual-Franka 和 YAM 只支持固定阈值。YAM 观测通过 ``image_block_order`` 记录实际返回的相机顺序，避免某路图片缺失时错配。
-
-以下命令生成未训练的策略，供验证推理流程使用。将 JSON 保存为权重同目录下的 ``skim.json``，把前面示例的各项阈值参数替换为 ``--skim-config skim.json``。
-
-.. code-block:: bash
-
-   python -m rpent.planner.context.skim.rl.policy --output actor.pt --fixed-memory
-
-.. code-block:: json
-
-   {"rho_image": 0.2, "rho_text": 0.1, "rho_action": 0.1, "rho_memory": 1,
-    "policy_checkpoint": "actor.pt", "sample": false, "seed": 0}
-
-配置中的阈值用于初始化首次观测，随后由策略逐轮决定。连续重试相同请求会复用上次决策。示例策略始终保留全部经验。在线代理会拒绝依赖原生 VLA 任务计时和累计成本的权重。
-
-训练自适应 SAC 时，采集配置设为 ``"sample": true``。将运行记录路径换成实际路径，并为每次实验指定唯一编号。导出时检查环境结果、用量与耗时。示例以 100,000 个 token 为成本基准，执行一次更新并导出新权重。正式训练应使用多条完整轨迹。依赖额外任务阶段特征的旧权重不兼容。
-
-.. code-block:: bash
-
-   python -m rpent.planner.context.skim.rl.trajectory --transcript transcript_demo.json --episode-id demo --output episode.json
-
-.. code-block:: python
-
-   import json
-   from pathlib import Path
-
-   from rpent.planner.context.skim.rl.policy import MLPController
-   from rpent.planner.context.skim.rl.returns import CostRewardConfig
-   from rpent.planner.context.skim.rl.sac import SACTrainer
-
-   trainer = SACTrainer(MLPController(Path("actor.pt")))
-   trainer.add(json.loads(Path("episode.json").read_text()), CostRewardConfig(100000))
-   trainer.update()
-   trainer.export(Path("next.pt"))
+在 LIBERO 和 RoboCasa 上，SKIM-Adapt 可用训练好的策略逐轮调整阈值。在 ``skim.json`` 中填写 ``rho_image``、``rho_action``、``rho_text`` 的初值和策略权重路径 ``policy_checkpoint``，再用 ``--skim-config skim.json`` 替换示例中的全部 ``--rho-*`` 参数。

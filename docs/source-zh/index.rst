@@ -108,7 +108,7 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
 
    使用记忆与探索模式 <rst_source/guides/memory>
    规划器配置 <rst_source/guides/configure_planner>
-   Skim <rst_source/guides/skim>
+   使用 SKIM <rst_source/guides/skim>
    命令行参考 <rst_source/guides/cli>
    交互使用 <rst_source/guides/dashboard>
    使用 Flash Mode <rst_source/guides/flash>
@@ -179,5 +179,6 @@ RPent（Recursive Physical Agent）是一个开源框架，用于构建在与物
 
    Harness VLA <rst_source/resources/harnessvla>
    Lento 1.0 <rst_source/resources/lento>
+   SKIM <rst_source/resources/skim>
    贡献指南 <rst_source/resources/contributing>
    v0.1 发布说明 <rst_source/resources/release_v0.1>

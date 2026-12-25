@@ -108,7 +108,7 @@ Why RPent
 
    Memory and Exploration <rst_source/guides/memory>
    Planner Configuration <rst_source/guides/configure_planner>
-   Skim <rst_source/guides/skim>
+   Using SKIM <rst_source/guides/skim>
    Command-Line Reference <rst_source/guides/cli>
    Interactive Usage <rst_source/guides/dashboard>
    Flash Mode <rst_source/guides/flash>
@@ -179,5 +179,6 @@ Why RPent
 
    Harness VLA <rst_source/resources/harnessvla>
    Lento 1.0 <rst_source/resources/lento>
+   SKIM <rst_source/resources/skim>
    Contributing <rst_source/resources/contributing>
    v0.1 Release Notes <rst_source/resources/release_v0.1>
