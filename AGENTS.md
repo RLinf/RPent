@@ -113,7 +113,7 @@ Skills live in `.agents/skills/<name>/SKILL.md` ([.agents/skills/README.md](.age
 |---|---|
 | Code, tests, tools, and CI: `rpent/`, `robots/`, `components/`, `tests/`, `.github/`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `.pre-commit-config.yaml`, `rpent-install.sh`, any `.py` or `.sh` file | `code` |
 | Docs: `docs/`, `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `CONTRIBUTING_zh.md` | `docs` |
-| Robots, components, packaging, installer, layout, and GPU e2e: `robots/`, `components/`, `rpent/robots/`, `rpent/components/`, `rpent/install/`, `rpent/cli/install.py`, `rpent-install.sh`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `tests/e2e_tests/`, `tests/tooling/`, `.github/workflows/{embodied-gpu-e2e*,optin-gpu-e2e,package}.yml` | `robots` |
+| Robots, components, packaging, installer, layout, and GPU e2e: `robots/`, `components/`, `cli/`, `rpent/robots/`, `rpent/components/`, `rpent/install/`, `rpent/cli/{checkout,entry,install}.py`, `requirements/install.sh`, `rpent-install.sh`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `tests/e2e_tests/`, `tests/tooling/`, `.github/workflows/{embodied-gpu-e2e*,optin-gpu-e2e,package}.yml` | `robots` |
 
 | Task | Skill |
 |---|---|

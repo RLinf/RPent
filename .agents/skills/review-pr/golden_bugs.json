@@ -39,23 +39,22 @@
       "summary": "Per-run GPU CI venvs filled container storage and needed /dev/shm placement with deterministic cleanup and stale-venv reaping."
     },
     {
-      "id": "pr358-api-planner-opening-prompt-parity",
-      "pr": 358,
-      "base_sha": "2206bec6c5c6",
-      "buggy_sha": "f2e6b1dc5ee6",
-      "fix_sha": "25d859a51cc7",
+      "id": "pr298-codex-check-config-toml-providers",
+      "pr": 298,
+      "base_sha": "e924cb0fc88d",
+      "buggy_sha": "af522552f1a2",
+      "fix_sha": "a744bd5f128e",
       "failure_class": "planner-parity",
       "severity": "major",
       "expected_paths": [
-        "rpent/planner/api_loop.py",
-        "rpent/planner/codex.py"
+        "rpent/planner/check.py"
       ],
       "expected_keywords": [
-        "prompt",
-        "api",
-        "codex"
+        "config.toml",
+        "codex",
+        "provider"
       ],
-      "summary": "API planner diverged from Codex in opening prompt construction, causing inconsistent planner behavior across backends."
+      "summary": "Codex connectivity check only probed OpenAI login files and Keychain while ignoring custom config.toml providers that need no OpenAI login."
     },
     {
       "id": "pr323-env-server-respect-mujoco-gl",

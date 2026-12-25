@@ -44,20 +44,22 @@ def _commit_all(tmp_path: Path, message: str) -> str:
     ).strip()
 
 
-def test_preflight_detects_consumers_attr_probes_design_signals_and_legacy_install(
-    tmp_path,
-):
+def test_preflight_detects_consumers_env_removals_and_design_signals(tmp_path):
     _init_repo(tmp_path)
     (tmp_path / "rpent" / "robots").mkdir(parents=True)
     (tmp_path / "rpent" / "cli").mkdir(parents=True)
     (tmp_path / "docs" / "source-en" / "rst_source" / "guides").mkdir(parents=True)
 
     (tmp_path / "rpent" / "robots" / "api.py").write_text(
-        "def old_contract_fn():\n    return 1\n",
+        "import os\n"
+        "def old_contract_fn():\n"
+        "    return os.environ.get('RPENT_OLD_VAR')\n",
         encoding="utf-8",
     )
     (tmp_path / "rpent" / "cli" / "caller.py").write_text(
-        "from rpent.robots.api import old_contract_fn\n",
+        "from rpent.robots.api import old_contract_fn\n"
+        "OLD = 'RPENT_OLD_VAR'\n"
+        "NEW = 'RPENT_NEW_ONLY_VAR'\n",
         encoding="utf-8",
     )
     _commit_all(tmp_path, "base")
@@ -66,12 +68,12 @@ def test_preflight_detects_consumers_attr_probes_design_signals_and_legacy_insta
         ["git", "checkout", "-b", "feat"], cwd=tmp_path, check=True, capture_output=True
     )
     (tmp_path / "rpent" / "robots" / "api.py").write_text(
+        "import os\n"
         "CACHE_A = {}\n"
         "CACHE_B = []\n"
         "class Service:\n"
-        "    def run(self, planner, robot, args):\n"
-        "        _ = hasattr(self, 'ready')\n"
-        "        _ = getattr(args, 'planner', None)\n"
+        "    def run(self, planner, robot):\n"
+        "        _ = os.environ.get('RPENT_NEW_ONLY_VAR')\n"
         "        if robot == 'a':\n"
         "            return 1\n"
         "        elif robot == 'b':\n"
@@ -84,7 +86,7 @@ def test_preflight_detects_consumers_attr_probes_design_signals_and_legacy_insta
         encoding="utf-8",
     )
     (tmp_path / "docs" / "source-en" / "rst_source" / "guides" / "demo.rst").write_text(
-        'Demo\n====\n\n.. code-block:: bash\n\n   uv pip install -e ".[libero]"\n',
+        "Demo\n====\n\nGuide update.\n",
         encoding="utf-8",
     )
     _commit_all(tmp_path, "feat change")
@@ -94,15 +96,12 @@ def test_preflight_detects_consumers_attr_probes_design_signals_and_legacy_insta
     assert "shared_infra" in brief["partitions"]
     assert "docs" in brief["partitions"]
 
-    # Untouched consumer still referencing removed old_contract_fn.
+    # Untouched consumer catches removed symbol & removed env var, not newly added env var.
     tokens = {item["token"]: item for item in brief["untouched_consumers"]}
     assert "old_contract_fn" in tokens
     assert "rpent/cli/caller.py" in tokens["old_contract_fn"]["sample"]
-
-    # Self-probe flagged; args namespace probe ignored.
-    probes = brief["added_attr_probes"]
-    assert len(probes) == 1
-    assert probes[0]["self_probe"] is True
+    assert "RPENT_OLD_VAR" in tokens
+    assert "RPENT_NEW_ONLY_VAR" not in tokens
 
     # AST design signals flagged mutable globals, if-elif-dispatch, feature-switch.
     signals = {s["path"]: set(s["flags"]) for s in brief["design_signals"]}
@@ -110,26 +109,27 @@ def test_preflight_detects_consumers_attr_probes_design_signals_and_legacy_insta
         signals["rpent/robots/api.py"]
     )
 
-    # Legacy pyproject extra install caught in docs.
-    legacy = brief["legacy_install_signals"]
-    assert len(legacy) == 1
-    assert legacy[0]["extra"] == "libero"
-
     rendered = preflight["_render_text"](brief)
     assert "Untouched-consumer sweep" in rendered
-    assert "Added hasattr/getattr probes in rpent/" in rendered
+    assert "Design structure signals" in rendered
 
 
 def test_preflight_tracks_renamed_files_and_workflows_install_partition(tmp_path):
     _init_repo(tmp_path)
     (tmp_path / "rpent" / "robots").mkdir(parents=True)
     (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / "cli").mkdir(parents=True)
+    (tmp_path / "requirements").mkdir(parents=True)
     (tmp_path / "rpent" / "robots" / "old_name.py").write_text(
-        "def keep(self):\n    pre = hasattr(self, 'preexisting')\n    return pre\n",
+        "def keep():\n    a = 1\n    b = 2\n    return a + b\n",
         encoding="utf-8",
     )
     (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
         "name: CI\n", encoding="utf-8"
+    )
+    (tmp_path / "cli" / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    (tmp_path / "requirements" / "install.sh").write_text(
+        "#!/bin/sh\n", encoding="utf-8"
     )
     _commit_all(tmp_path, "base")
 
@@ -145,40 +145,75 @@ def test_preflight_tracks_renamed_files_and_workflows_install_partition(tmp_path
         check=True,
     )
     (tmp_path / "rpent" / "robots" / "new_name.py").write_text(
-        "def keep(self):\n"
-        "    pre = hasattr(self, 'preexisting')\n"
-        "    added = hasattr(self, 'x')\n"
-        "    return (pre, added)\n",
+        "def keep():\n    a = 1\n    b = 2\n    return a + b + 1\n",
         encoding="utf-8",
     )
     (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
         "name: CI v2\n", encoding="utf-8"
     )
+    (tmp_path / "cli" / "pyproject.toml").write_text(
+        '[project]\nname = "rpent-cli"\n', encoding="utf-8"
+    )
+    (tmp_path / "requirements" / "install.sh").write_text(
+        "#!/usr/bin/env bash\n", encoding="utf-8"
+    )
     first_sha = _commit_all(tmp_path, "rename and workflow edit")
 
     brief = preflight["build_brief"](tmp_path, "main", "HEAD")
     # Renamed file is counted once under new_name (not double-counted with old_name),
-    # and only the newly added probe is flagged (not the pre-existing moved line).
+    # and cli/ + requirements/install.sh route to workflows_install.
     assert brief["partitions"]["shared_infra"] == ["rpent/robots/new_name.py"]
-    assert ".github/workflows/ci.yml" in brief["partitions"]["workflows_install"]
-    assert brief["total_files"] == 2
+    wf = set(brief["partitions"]["workflows_install"])
+    assert {
+        ".github/workflows/ci.yml",
+        "cli/pyproject.toml",
+        "requirements/install.sh",
+    } <= wf
+    assert brief["total_files"] == 4
     assert brief["blind_pass_required"] is True
-    assert len(brief["added_attr_probes"]) == 1
-    assert brief["added_attr_probes"][0]["path"] == "rpent/robots/new_name.py"
-    assert "'x'" in brief["added_attr_probes"][0]["snippet"]
     assert all("=>" not in p for files in brief["partitions"].values() for p in files)
 
     # Round 2 --since delta still keeps renamed files aligned with pr_files.
     (tmp_path / "rpent" / "robots" / "new_name.py").write_text(
-        "def keep(self):\n"
-        "    pre = hasattr(self, 'preexisting')\n"
-        "    added = hasattr(self, 'y')\n"
-        "    return (pre, added)\n",
+        "def keep():\n    return 3\n",
         encoding="utf-8",
     )
     _commit_all(tmp_path, "round 2 tweak")
     delta = preflight["build_brief"](tmp_path, "main", "HEAD", since=first_sha)
     assert delta["partitions"]["shared_infra"] == ["rpent/robots/new_name.py"]
+
+
+def test_preflight_default_base_and_local_worktree_uncommitted_changes(tmp_path):
+    _init_repo(tmp_path)
+    (tmp_path / "rpent" / "dashboard").mkdir(parents=True)
+    (tmp_path / "rpent" / "dashboard" / "view.py").write_text(
+        "x = 1\n", encoding="utf-8"
+    )
+    _commit_all(tmp_path, "base")
+
+    subprocess.run(
+        ["git", "checkout", "-b", "local-wip"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    # Uncommitted edit to tracked file + brand-new untracked file.
+    (tmp_path / "rpent" / "dashboard" / "view.py").write_text(
+        "x = 2\n", encoding="utf-8"
+    )
+    (tmp_path / "rpent" / "dashboard" / "untracked.py").write_text(
+        "A = {}\nB = []\n", encoding="utf-8"
+    )
+
+    brief = preflight["build_brief"](tmp_path)
+    assert brief["base"] == "main"
+    assert brief["head"] == "WORKTREE"
+    assert brief["partitions"]["feature_code"] == [
+        "rpent/dashboard/untracked.py",
+        "rpent/dashboard/view.py",
+    ]
+    flagged_paths = {s["path"] for s in brief["design_signals"]}
+    assert "rpent/dashboard/untracked.py" in flagged_paths
 
 
 def test_eval_review_validate_real_golden_bugs_and_score(tmp_path, capsys):
@@ -267,10 +302,10 @@ def test_eval_review_validate_real_golden_bugs_and_score(tmp_path, capsys):
 
 def test_preflight_blind_pass_product_line_threshold(tmp_path):
     _init_repo(tmp_path)
-    (tmp_path / "rpent" / "planner").mkdir(parents=True)
+    (tmp_path / "rpent" / "dashboard").mkdir(parents=True)
     (tmp_path / "docs").mkdir(parents=True)
     (tmp_path / "tests").mkdir(parents=True)
-    (tmp_path / "rpent" / "planner" / "feature.py").write_text(
+    (tmp_path / "rpent" / "dashboard" / "feature.py").write_text(
         "x = 1\n", encoding="utf-8"
     )
     _commit_all(tmp_path, "base")
@@ -289,6 +324,22 @@ def test_preflight_blind_pass_product_line_threshold(tmp_path):
     assert docs_brief["product_changed_lines"] == 0
     assert docs_brief["blind_pass_required"] is False
 
+    # Small edit in feature_code (non-shared_infra) does not trigger blind pass.
+    subprocess.run(
+        ["git", "checkout", "-b", "small-feature", "main"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "rpent" / "dashboard" / "feature.py").write_text(
+        "x = 2\n", encoding="utf-8"
+    )
+    _commit_all(tmp_path, "small feature change")
+    small_brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert small_brief["partitions"] == {"feature_code": ["rpent/dashboard/feature.py"]}
+    assert small_brief["product_changed_lines"] < 500
+    assert small_brief["blind_pass_required"] is False
+
     # > 500 product lines in feature_code triggers blind_pass_required=True.
     subprocess.run(
         ["git", "checkout", "-b", "big-feature", "main"],
@@ -296,11 +347,12 @@ def test_preflight_blind_pass_product_line_threshold(tmp_path):
         check=True,
         capture_output=True,
     )
-    (tmp_path / "rpent" / "planner" / "feature.py").write_text(
+    (tmp_path / "rpent" / "dashboard" / "feature.py").write_text(
         "".join(f"v_{i} = {i}\n" for i in range(520)), encoding="utf-8"
     )
     _commit_all(tmp_path, "large feature change")
     feat_brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert feat_brief["partitions"] == {"feature_code": ["rpent/dashboard/feature.py"]}
     assert feat_brief["product_changed_lines"] > 500
     assert feat_brief["blind_pass_required"] is True
     assert "blind_pass_required=True" in preflight["_render_text"](feat_brief)
@@ -516,6 +568,140 @@ def test_eval_review_harvest_passes_validate_and_score_tight_matching(
     assert leaked_res["caught"] is False
 
 
+def test_eval_review_score_links_sections_root_files_and_blocks_pooling(
+    tmp_path, capsys
+):
+    # 1. Table row containing "allocation" is not misclassified as a header,
+    #    and #### F1 links back to the table's Location without dropping prose
+    #    that mentions `config.toml`.
+    linked_review = tmp_path / "linked.json"
+    linked_review.write_text(
+        json.dumps(
+            {
+                "body": (
+                    "### Findings\n\n"
+                    "| ID | Severity | Category | Location | Summary | Status | Posted |\n"
+                    "|---|---|---|---|---|---|---|\n"
+                    "| F1 | major | planner | `rpent/planner/check.py:42` | Fix buffer allocation check | confirmed | here |\n\n"
+                    "#### F1 — Custom provider check\n\n"
+                    "When `config.toml` sets a custom provider, the `codex` check still fails.\n"
+                ),
+                "comments": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        eval_review["main"](
+            [
+                "score",
+                str(linked_review),
+                "--case",
+                "pr298-codex-check-config-toml-providers",
+            ]
+        )
+        == 0
+    )
+    linked_res = json.loads(capsys.readouterr().out)
+    assert linked_res["path_hit"] is True
+    assert linked_res["keyword_recall"] == 1.0
+    assert linked_res["caught"] is True
+
+    # 2. Root-level file paths like pyproject.toml match in table Location.
+    root_golden = tmp_path / "root_golden.json"
+    root_golden.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "cases": [
+                    {
+                        "id": "root-file-case",
+                        "pr": 999,
+                        "base_sha": "aaaa1111bbbb",
+                        "buggy_sha": "cccc2222dddd",
+                        "fix_sha": "eeee3333ffff",
+                        "failure_class": "workflow-boundary",
+                        "severity": "major",
+                        "expected_paths": ["pyproject.toml"],
+                        "expected_keywords": ["setuptools", "packages"],
+                        "summary": "Root file packaging bug",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    root_review = tmp_path / "root_review.json"
+    root_review.write_text(
+        json.dumps(
+            {
+                "body": (
+                    "| ID | Severity | Category | Location | Summary |\n"
+                    "|---|---|---|---|---|\n"
+                    "| F1 | major | packaging | `pyproject.toml:12` | Missing setuptools packages entry |\n"
+                ),
+                "comments": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        eval_review["main"](
+            [
+                "--golden",
+                str(root_golden),
+                "score",
+                str(root_review),
+                "--case",
+                "root-file-case",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["caught"] is True
+
+    # 3. Filename tokens in comment path must not leak into body, and unrelated
+    #    findings across two expected paths must not pool keywords to pass.
+    pooled_review = tmp_path / "pooled.json"
+    pooled_review.write_text(
+        json.dumps(
+            {
+                "body": "### Findings\n",
+                "comments": [
+                    {
+                        "path": "rpent/utils/daemon.py",
+                        "body": "Rename variable x for clarity.",
+                    },
+                    {
+                        "path": "rpent/utils/daemon.py",
+                        "body": "Log formatting nit for daemon startup.",
+                    },
+                    {
+                        "path": "rpent/utils/rpc.py",
+                        "body": "Docstring typo mentioning crash.",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        eval_review["main"](
+            [
+                "score",
+                str(pooled_review),
+                "--case",
+                "pr53-daemon-fail-fast-before-ready",
+            ]
+        )
+        == 1
+    )
+    pooled_res = json.loads(capsys.readouterr().out)
+    assert pooled_res["path_hit"] is True
+    assert pooled_res["keyword_recall"] == 0.33
+    assert pooled_res["caught"] is False
+
+
 def test_preflight_since_handles_merged_main_rebased_pr_and_test_token_starvation(
     tmp_path,
 ):
@@ -528,6 +714,9 @@ def test_preflight_since_handles_merged_main_rebased_pr_and_test_token_starvatio
     )
     (tmp_path / "rpent" / "planner" / "upstream_only.py").write_text(
         "v = 1\n", encoding="utf-8"
+    )
+    (tmp_path / "rpent" / "planner" / "conflict.py").write_text(
+        "c = 0\n", encoding="utf-8"
     )
     (tmp_path / "rpent" / "cli" / "use.py").write_text(
         "from rpent.planner.a import real_removed_api\n"
@@ -563,25 +752,44 @@ def test_preflight_since_handles_merged_main_rebased_pr_and_test_token_starvatio
     r1_tokens = {item["token"]: item for item in r1_brief["untouched_consumers"]}
     assert "real_removed_api" in r1_tokens
     assert not any(t.startswith("test_case_") for t in r1_tokens)
-    assert "./rpent-install.sh" not in r1_tokens
+    assert "rpent-install.sh" not in r1_tokens
 
-    # Upstream main advances on a separate file, then feat merges main + adds Round 2 commit.
+    # Upstream main advances on upstream_only.py and conflict.py; feat edits conflict.py,
+    # merges main (resolving the conflict), and adds round2.py.
+    (tmp_path / "rpent" / "planner" / "conflict.py").write_text(
+        "c = 1\n", encoding="utf-8"
+    )
+    round1_sha = _commit_all(tmp_path, "round 1 conflict prep")
+
     subprocess.run(
         ["git", "checkout", "main"], cwd=tmp_path, check=True, capture_output=True
     )
     (tmp_path / "rpent" / "planner" / "upstream_only.py").write_text(
         "v = 2\n", encoding="utf-8"
     )
+    (tmp_path / "rpent" / "planner" / "conflict.py").write_text(
+        "c = 2\n", encoding="utf-8"
+    )
     _commit_all(tmp_path, "upstream main commit")
 
     subprocess.run(
         ["git", "checkout", "feat"], cwd=tmp_path, check=True, capture_output=True
     )
-    subprocess.run(
+    merge_res = subprocess.run(
         ["git", "merge", "--no-edit", "main"],
         cwd=tmp_path,
-        check=True,
         capture_output=True,
+        text=True,
+    )
+    assert merge_res.returncode != 0
+    (tmp_path / "rpent" / "planner" / "conflict.py").write_text(
+        "c = 3\n", encoding="utf-8"
+    )
+    subprocess.run(
+        ["git", "add", "rpent/planner/conflict.py"], cwd=tmp_path, check=True
+    )
+    subprocess.run(
+        ["git", "commit", "--no-edit"], cwd=tmp_path, check=True, capture_output=True
     )
     (tmp_path / "rpent" / "planner" / "round2.py").write_text(
         "y = 1\n", encoding="utf-8"
@@ -590,7 +798,10 @@ def test_preflight_since_handles_merged_main_rebased_pr_and_test_token_starvatio
 
     merged_delta = preflight["build_brief"](tmp_path, "main", "HEAD", since=round1_sha)
     assert merged_delta["since_warning"] is None
-    assert merged_delta["partitions"].get("shared_infra") == ["rpent/planner/round2.py"]
+    assert merged_delta["partitions"].get("shared_infra") == [
+        "rpent/planner/conflict.py",
+        "rpent/planner/round2.py",
+    ]
     assert "rpent/planner/upstream_only.py" not in merged_delta["partitions"].get(
         "shared_infra", []
     )

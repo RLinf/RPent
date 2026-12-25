@@ -19,15 +19,12 @@ Computes deterministic artifacts against ``--base`` in seconds before any LLM
 review pass starts:
 
 1. File partition by concern (shared infra, feature code, robots/components,
-   workflows/install, tests, docs, skills).
-2. AST design structure signals and added ``hasattr``/3-arg ``getattr`` probes
-   under ``rpent/``.
+   workflows/install, tests, docs, skills) and ``blind_pass_required`` gating.
+2. High-signal AST design structure signals on changed Python modules.
 3. Untouched-consumer sweep: extracts removed public symbols, CLI flags,
-   scripts, and env vars from the diff, greps the repository at HEAD, and
-   reports files **outside** the diff that still reference them.
-4. Simulator CI impact via ``tests/tooling/ci_targets.py:plan_ci`` plus legacy
-   extra-install bypass and EN/ZH docs signals.
-5. Recent ``main`` git history on touched core/shared files to flag prior fixes
+   scripts, and env vars from the diff, greps the repository, and reports
+   files **outside** the diff that still reference them.
+4. Recent ``main`` git history on touched core/shared files to flag prior fixes
    and invariants at risk of regression.
 """
 
@@ -63,7 +60,11 @@ SHARED_INFRA_PREFIXES = (
 )
 WORKFLOW_INSTALL_PREFIXES = (
     "rpent/install/",
+    "rpent/cli/checkout.py",
+    "rpent/cli/entry.py",
     "rpent/cli/install.py",
+    "cli/",
+    "requirements/install.sh",
     "rpent-install.sh",
     "pyproject.toml",
     "setup.py",
@@ -75,7 +76,7 @@ REMOVED_DEF_RE = re.compile(
     r"^-\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 SCRIPT_REF_RE = re.compile(
-    r"\b(?:rpent-install\.sh|tests/tooling/run\.sh|"
+    r"\b(?:rpent-install\.sh|requirements/install\.sh|tests/tooling/run\.sh|"
     r"tests/e2e_tests/[A-Za-z0-9_/-]+\.sh)\b"
 )
 ENV_VAR_RE = re.compile(
@@ -90,7 +91,6 @@ FEATURE_SWITCH_RE = re.compile(
     r"\b(?:robot|robot_name|planner|planner_name|am_backend|policy_mode|libero_type|backend|suite)\b|"
     r"['\"][a-z0-9_-]+['\"]\s+in\s+[A-Za-z0-9_.]*(?:name|robot|planner|backend|mode|suite)"
 )
-UTILITY_PATH_RE = re.compile(r"(?:^|/)(?:utils?|helpers?|common)(?:/|_|\.py$)")
 
 
 def _git(repo_root: Path, *args: str, check: bool = True) -> str:
@@ -133,17 +133,26 @@ def _is_mutable_literal(node: ast.AST | None) -> bool:
     return False
 
 
+def _read_source(repo_root: Path, head: str | None, path: str) -> str:
+    if head is None:
+        target = repo_root / path
+        if not target.is_file():
+            return ""
+        return target.read_text(encoding="utf-8", errors="ignore")
+    return _git(repo_root, "show", f"{head}:{path}", check=False)
+
+
 def _scan_design_structure(
-    repo_root: Path, head: str, py_files: list[str]
+    repo_root: Path, head: str | None, py_files: list[str]
 ) -> list[dict[str, object]]:
-    """Compute objective OOP, global-state, and branching design signals via AST."""
+    """Compute high-signal OOP, global-state, and branching design signals via AST."""
     signals: list[dict[str, object]] = []
     for path in sorted(py_files):
         if path.startswith(("tests/", ".agents/", "docs/")) or path.endswith(
             "__init__.py"
         ):
             continue
-        source = _git(repo_root, "show", f"{head}:{path}", check=False)
+        source = _read_source(repo_root, head, path)
         if not source.strip():
             continue
         try:
@@ -243,19 +252,12 @@ def _scan_design_structure(
                     defensive_guards += 1
 
         flags: list[str] = []
-        is_util = bool(UTILITY_PATH_RE.search(path))
-        if not is_util and top_funcs >= 5 and top_funcs > top_classes * 3:
-            flags.append("procedural-non-util")
         if mutable_globals >= 2:
             flags.append("mutable-globals")
-        if total_globals >= 6:
-            flags.append("global-sprawl")
         if max_elif >= 4 or long_elifs >= 2:
             flags.append("if-elif-dispatch")
         if feature_switches >= 2:
             flags.append("feature-switch")
-        if defensive_guards >= 3:
-            flags.append("defensive-guards")
         if max_class_locks >= 4:
             flags.append("lock-sprawl")
         if bypass_kwargs >= 3:
@@ -283,201 +285,6 @@ def _scan_design_structure(
                 }
             )
     return signals
-
-
-def _scan_added_attr_probes(
-    repo_root: Path,
-    commit_ranges: list[tuple[str, str]],
-    head: str,
-    py_files: list[str],
-    rename_map: dict[str, str],
-) -> list[dict[str, object]]:
-    """List every added hasattr() or 3-arg getattr() call in product rpent/ code."""
-    probes: list[dict[str, object]] = []
-    for path in sorted(py_files):
-        if not path.startswith("rpent/") or not path.endswith(".py"):
-            continue
-        source = _git(repo_root, "show", f"{head}:{path}", check=False)
-        if not source.strip():
-            continue
-        old_path = rename_map.get(path)
-        path_args = [old_path, path] if old_path else [path]
-        added_lines: set[int] = set()
-        for start_ref, end_ref in commit_ranges:
-            diff = _git(
-                repo_root,
-                "diff",
-                "-U0",
-                "-M",
-                f"{start_ref}..{end_ref}",
-                "--",
-                *path_args,
-                check=False,
-            )
-            added_lines.update(route.parse_added_lines(diff))
-        if not added_lines:
-            continue
-        for lineno, is_self, snippet in route.iter_defensive_attr_probes(
-            source, path, allowed_lines=frozenset(added_lines)
-        ):
-            probes.append(
-                {
-                    "path": path,
-                    "line": lineno,
-                    "self_probe": is_self,
-                    "snippet": snippet,
-                }
-            )
-    return probes
-
-
-def _scan_legacy_install_signals(
-    repo_root: Path,
-    commit_ranges: list[tuple[str, str]],
-    changed_files: set[str],
-    rename_map: dict[str, str],
-) -> list[dict[str, object]]:
-    """Flag added lines in docs, workflows, or tests that use legacy pyproject extras."""
-    targets = sorted(
-        f
-        for f in changed_files
-        if (
-            f.startswith(("docs/", ".github/workflows/", "tests/e2e_tests/"))
-            or f in ("README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md")
-        )
-        and not f.endswith(route.LEGACY_INSTALL_EXEMPT_SUFFIX)
-    )
-    hits: list[dict[str, object]] = []
-    seen_hits: set[tuple[str, int, str]] = set()
-    for path in targets:
-        old_path = rename_map.get(path)
-        path_args = [old_path, path] if old_path else [path]
-        for start_ref, end_ref in commit_ranges:
-            diff = _git(
-                repo_root,
-                "diff",
-                "-U0",
-                "-M",
-                f"{start_ref}..{end_ref}",
-                "--",
-                *path_args,
-                check=False,
-            )
-            cur_line = 0
-            for raw in diff.splitlines():
-                if raw.startswith("@@"):
-                    m = re.search(r"\+(\d+)", raw)
-                    cur_line = int(m.group(1)) if m else 0
-                    continue
-                if not raw.startswith("+") or raw.startswith("+++"):
-                    continue
-                text = raw[1:].strip()
-                lineno = cur_line
-                cur_line += 1
-                if not text or text.startswith("#"):
-                    continue
-                extra = route.find_legacy_extra_install(text, path)
-                if extra is not None:
-                    key = (path, lineno, extra)
-                    if key not in seen_hits:
-                        seen_hits.add(key)
-                        hits.append(
-                            {
-                                "path": path,
-                                "line": lineno,
-                                "extra": extra,
-                                "snippet": text[:120],
-                            }
-                        )
-    return hits[:20]
-
-
-def _scan_docs_signals(
-    repo_root: Path, head: str, changed_files: set[str]
-) -> dict[str, object]:
-    """Summarize docs parity and dense-paragraph signals."""
-    doc_files = sorted(
-        f
-        for f in changed_files
-        if f.startswith("docs/")
-        or f
-        in ("README.md", "README.zh-CN.md", "CONTRIBUTING.md", "CONTRIBUTING_zh.md")
-    )
-    if not doc_files:
-        return {}
-
-    en_docs = [
-        f
-        for f in doc_files
-        if f.startswith("docs/source-en/") or f in ("README.md", "CONTRIBUTING.md")
-    ]
-    zh_docs = [
-        f
-        for f in doc_files
-        if f.startswith("docs/source-zh/")
-        or f in ("README.zh-CN.md", "CONTRIBUTING_zh.md")
-    ]
-    index_docs = [
-        f for f in doc_files if f.endswith(("index.rst", "conf.py")) or "/_" in f
-    ]
-
-    dense_pages: list[dict[str, object]] = []
-    for path in doc_files:
-        if not path.endswith(".rst"):
-            continue
-        src = _git(repo_root, "show", f"{head}:{path}", check=False)
-        max_para_words = 0
-        cur_words = 0
-        for raw in src.splitlines():
-            stripped = raw.strip()
-            if (
-                not stripped
-                or stripped.startswith(("..", "*", "|", ":", "#"))
-                or raw.startswith("   ")
-            ):
-                max_para_words = max(max_para_words, cur_words)
-                cur_words = 0
-            else:
-                cur_words += len(stripped.split())
-        max_para_words = max(max_para_words, cur_words)
-        if max_para_words >= 120:
-            dense_pages.append({"path": path, "max_para_words": max_para_words})
-
-    dense_pages.sort(key=lambda x: -int(x["max_para_words"]))  # type: ignore[arg-type]
-    return {
-        "en_count": len(en_docs),
-        "zh_count": len(zh_docs),
-        "index_or_config_touched": index_docs[:8],
-        "dense_pages": dense_pages[:8],
-    }
-
-
-def _scan_ci_plan(repo_root: Path, changed_files: set[str]) -> dict[str, object]:
-    """Compute affected Simulator CI install and eval jobs via ``ci_targets.plan_ci``."""
-    ci_script = repo_root / "tests" / "tooling" / "ci_targets.py"
-    if not ci_script.is_file() or not changed_files:
-        return {}
-    root_str = str(repo_root)
-    added = False
-    if root_str not in sys.path:
-        sys.path.insert(0, root_str)
-        added = True
-    try:
-        from tests.tooling.ci_targets import plan_ci
-
-        plan = plan_ci(sorted(changed_files), repo_root)
-    except Exception:  # noqa: BLE001
-        return {}
-    finally:
-        if added and root_str in sys.path:
-            sys.path.remove(root_str)
-    return {
-        "suites": plan.get("suites", []),
-        "install_jobs": [j["component"] for j in plan.get("install_jobs", [])],
-        "eval_jobs": [
-            f"{j['id']}({j['venv_mode']})" for j in plan.get("eval_jobs", [])
-        ],
-    }
 
 
 def _classify_file(path: str) -> str:
@@ -511,7 +318,8 @@ def _extract_contract_tokens(diff_text: str) -> list[tuple[str, str]]:
     added_flags: set[str] = set()
     removed_scripts: set[str] = set()
     added_scripts: set[str] = set()
-    touched_envs: set[str] = set()
+    removed_envs: set[str] = set()
+    added_envs: set[str] = set()
     in_tests = False
 
     for line in diff_text.splitlines():
@@ -535,7 +343,7 @@ def _extract_contract_tokens(diff_text: str) -> list[tuple[str, str]]:
             for fm in CLI_FLAG_RE.findall(line):
                 removed_flags.add(fm)
             for em in ENV_VAR_RE.findall(line):
-                touched_envs.add(em)
+                removed_envs.add(em)
         elif line.startswith("+"):
             if not in_tests:
                 m = re.match(
@@ -549,7 +357,7 @@ def _extract_contract_tokens(diff_text: str) -> list[tuple[str, str]]:
             for fm in CLI_FLAG_RE.findall(line):
                 added_flags.add(fm)
             for em in ENV_VAR_RE.findall(line):
-                touched_envs.add(em)
+                added_envs.add(em)
 
     tokens: list[tuple[str, str]] = []
     for s in sorted(removed_scripts - added_scripts):
@@ -558,7 +366,7 @@ def _extract_contract_tokens(diff_text: str) -> list[tuple[str, str]]:
         tokens.append(("removed_symbol", sym))
     for flg in sorted(removed_flags - added_flags):
         tokens.append(("removed_flag", flg))
-    for env_key in sorted(touched_envs):
+    for env_key in sorted(removed_envs - added_envs):
         tokens.append(("env_var", env_key))
     return tokens
 
@@ -573,7 +381,7 @@ _CONSUMER_KIND_CAPS = {
 
 def _find_untouched_consumers(
     repo_root: Path,
-    head: str,
+    head: str | None,
     changed_files: set[str],
     tokens: list[tuple[str, str]],
     max_per_token: int = 8,
@@ -581,17 +389,20 @@ def _find_untouched_consumers(
     """Return files outside ``changed_files`` that reference contract tokens."""
     results: list[dict[str, object]] = []
     counts_by_kind: dict[str, int] = {}
-    prefix = f"{head}:"
+    prefix = f"{head}:" if head is not None else ""
     for kind, token in tokens:
         cap = _CONSUMER_KIND_CAPS.get(kind, 10)
         if counts_by_kind.get(kind, 0) >= cap:
             continue
-        out = _git(repo_root, "grep", "-l", "-F", "-e", token, head, check=False)
+        grep_args = ["grep", "-l", "-F", "-e", token]
+        if head is not None:
+            grep_args.append(head)
+        out = _git(repo_root, *grep_args, check=False)
         if not out.strip():
             continue
         untouched = []
         for raw in out.splitlines():
-            path = raw[len(prefix) :] if raw.startswith(prefix) else raw
+            path = raw[len(prefix) :] if prefix and raw.startswith(prefix) else raw
             if path and path not in changed_files:
                 untouched.append(path)
         if not untouched:
@@ -668,48 +479,95 @@ def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
     return result.returncode == 0
 
 
+def _round2_selected_paths(
+    repo_root: Path, base: str, head_ref: str, since: str
+) -> set[str]:
+    """Select files touched by Round 2+ PR commits (including conflict resolutions in merges)."""
+    commits = _git(
+        repo_root,
+        "rev-list",
+        "--first-parent",
+        head_ref,
+        f"^{base}",
+        f"^{since}",
+        check=False,
+    ).splitlines()
+    selected: set[str] = set()
+    for sha in commits:
+        sha = sha.strip()
+        if not sha:
+            continue
+        parents = _git(repo_root, "show", "-s", "--format=%P", sha, check=False).split()
+        if len(parents) > 1:
+            # Combined diff (--cc) lists only files modified during conflict resolution.
+            out = _git(
+                repo_root,
+                "diff-tree",
+                "--cc",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                sha,
+                check=False,
+            )
+        else:
+            out = _git(
+                repo_root,
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                sha,
+                check=False,
+            )
+        selected.update(line.strip() for line in out.splitlines() if line.strip())
+    return selected
+
+
 def build_brief(
-    repo_root: Path, base: str, head: str, *, since: str | None = None
+    repo_root: Path,
+    base: str | None = None,
+    head: str | None = None,
+    *,
+    since: str | None = None,
 ) -> dict[str, object]:
     """Assemble the preflight contract-graph and blast-radius brief."""
-    merge_base = _git(repo_root, "merge-base", base, head).strip()
+    resolved_base = base or route.default_base(repo_root)
+    head_ref = head or "HEAD"
+    merge_base = _git(repo_root, "merge-base", resolved_base, head_ref).strip()
     since_warning: str | None = None
-    commit_ranges: list[tuple[str, str]]
-    if since:
-        if not _is_ancestor(repo_root, since, head):
+    selected_filter: set[str] | None = None
+
+    # Local working-tree mode when neither --head nor --since is specified.
+    local_worktree = head is None and since is None
+    if local_worktree:
+        diff_range = [merge_base]
+    elif since:
+        if not _is_ancestor(repo_root, since, head_ref):
             since_warning = (
-                f"rebased PR ({since[:12]} is not an ancestor of {head}); "
+                f"rebased PR ({since[:12]} is not an ancestor of {head_ref}); "
                 "fell back to full PR diff from merge-base"
             )
-            commit_ranges = [(merge_base, head)]
+            diff_range = [f"{merge_base}..{head_ref}"]
         else:
             has_merge = bool(
                 _git(
                     repo_root,
                     "rev-list",
                     "--merges",
-                    f"{since}..{head}",
+                    f"{since}..{head_ref}",
                     check=False,
                 ).strip()
             )
             if has_merge:
-                round2 = _git(
-                    repo_root,
-                    "rev-list",
-                    "--first-parent",
-                    "--no-merges",
-                    head,
-                    f"^{base}",
-                    f"^{since}",
-                    check=False,
-                ).splitlines()
-                commit_ranges = [
-                    (f"{sha}^", sha) for sha in reversed(round2) if sha.strip()
-                ]
+                selected_filter = _round2_selected_paths(
+                    repo_root, resolved_base, head_ref, since
+                )
+                diff_range = [f"{merge_base}..{head_ref}"]
             else:
-                commit_ranges = [(since, head)]
+                diff_range = [f"{since}..{head_ref}"]
     else:
-        commit_ranges = [(merge_base, head)]
+        diff_range = [f"{merge_base}..{head_ref}"]
 
     partitions: dict[str, list[str]] = {
         "shared_infra": [],
@@ -729,22 +587,18 @@ def build_brief(
     product_deleted = 0
     non_product_buckets = frozenset({"docs", "tests", "skills"})
 
-    for start_ref, end_ref in commit_ranges:
-        numstat = _git(
-            repo_root,
-            "diff",
-            "--numstat",
-            "-M",
-            "-z",
-            f"{start_ref}..{end_ref}",
-            check=False,
-        )
+    if selected_filter is None or selected_filter:
+        numstat_cmd = ["diff", "--numstat", "-M", "-z", *diff_range]
+        numstat = _git(repo_root, *numstat_cmd, check=False)
         for added_n, deleted_n, path, old_path in _parse_numstat_z(numstat):
+            if (
+                selected_filter is not None
+                and path not in selected_filter
+                and (old_path is None or old_path not in selected_filter)
+            ):
+                continue
             if old_path:
-                # Chain renames across commits (a -> b -> c keeps a -> c).
-                origin_old = rename_map.pop(old_path, old_path)
-                rename_map[path] = origin_old
-                changed_files.discard(old_path)
+                rename_map[path] = old_path
             changed_files.add(path)
             total_added += added_n
             total_deleted += deleted_n
@@ -753,29 +607,67 @@ def build_brief(
                 product_added += added_n
                 product_deleted += deleted_n
 
+    if local_worktree:
+        untracked = _git(
+            repo_root, "ls-files", "--others", "--exclude-standard", check=False
+        ).splitlines()
+        for path in untracked:
+            path = path.strip()
+            if not path or path in changed_files:
+                continue
+            file_path = repo_root / path
+            if not file_path.is_file():
+                continue
+            changed_files.add(path)
+            added_n = len(
+                file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            )
+            total_added += added_n
+            bucket = _classify_file(path)
+            if bucket not in non_product_buckets:
+                product_added += added_n
+
     for path in sorted(changed_files):
         partitions[_classify_file(path)].append(path)
 
-    diff_chunks: list[str] = []
-    for start_ref, end_ref in commit_ranges:
-        chunk = _git(
+    if selected_filter is not None:
+        scoped_non_doc = sorted(
+            p
+            for p in (changed_files | set(rename_map.values()))
+            if not p.startswith("docs/") and not p.endswith((".svg", ".png"))
+        )
+        diff_text = (
+            _git(
+                repo_root,
+                "diff",
+                "-U0",
+                "-M",
+                *diff_range,
+                "--",
+                *scoped_non_doc,
+                check=False,
+            )
+            if scoped_non_doc
+            else ""
+        )
+    else:
+        diff_text = _git(
             repo_root,
             "diff",
             "-U0",
             "-M",
-            f"{start_ref}..{end_ref}",
+            *diff_range,
             "--",
             ":!docs/",
             ":!*.svg",
             ":!*.png",
             check=False,
         )
-        if chunk:
-            diff_chunks.append(chunk)
-    diff_text = "\n".join(diff_chunks)
+
     tokens = _extract_contract_tokens(diff_text)
+    grep_head = None if local_worktree else head_ref
     untouched = _find_untouched_consumers(
-        repo_root, head, changed_files | set(rename_map.values()), tokens
+        repo_root, grep_head, changed_files | set(rename_map.values()), tokens
     )
 
     core_for_history = (
@@ -786,15 +678,7 @@ def build_brief(
     )
     history = _recent_history(repo_root, merge_base, core_for_history, limit=12)
     changed_py = [f for f in changed_files if f.endswith(".py")]
-    design_signals = _scan_design_structure(repo_root, head, changed_py)
-    added_attr_probes = _scan_added_attr_probes(
-        repo_root, commit_ranges, head, changed_py, rename_map
-    )
-    legacy_install = _scan_legacy_install_signals(
-        repo_root, commit_ranges, changed_files, rename_map
-    )
-    docs_signals = _scan_docs_signals(repo_root, head, changed_files)
-    ci_plan = _scan_ci_plan(repo_root, changed_files | set(rename_map.values()))
+    design_signals = _scan_design_structure(repo_root, grep_head, changed_py)
 
     product_changed_lines = product_added + product_deleted
     blind_pass_required = bool(
@@ -804,12 +688,17 @@ def build_brief(
         or product_changed_lines > 500
     )
 
+    head_label = (
+        "WORKTREE"
+        if local_worktree
+        else _git(repo_root, "rev-parse", "--short=12", head_ref).strip()
+    )
     return {
-        "base": base,
+        "base": resolved_base,
         "since": since,
         "since_warning": since_warning,
         "merge_base": merge_base[:12],
-        "head": _git(repo_root, "rev-parse", "--short=12", head).strip(),
+        "head": head_label,
         "total_files": len(changed_files),
         "total_added": total_added,
         "total_deleted": total_deleted,
@@ -817,10 +706,6 @@ def build_brief(
         "blind_pass_required": blind_pass_required,
         "partitions": {k: sorted(v) for k, v in partitions.items() if v},
         "design_signals": design_signals,
-        "added_attr_probes": added_attr_probes,
-        "legacy_install_signals": legacy_install,
-        "docs_signals": docs_signals,
-        "ci_plan": ci_plan,
         "untouched_consumers": untouched,
         "recent_main_history": history,
     }
@@ -841,17 +726,6 @@ def _render_text(brief: dict[str, object]) -> str:
         suffix = f" (+{len(files) - 6} more)" if len(files) > 6 else ""
         lines.append(f"  - {bucket} ({len(files)}): {preview}{suffix}")
 
-    ci_plan: dict[str, object] = brief.get("ci_plan", {})  # type: ignore[assignment]
-    if ci_plan and (ci_plan.get("install_jobs") or ci_plan.get("eval_jobs")):
-        lines.append("")
-        lines.append("Simulator CI impact (tests/tooling/ci_targets.py):")
-        lines.append(
-            f"  - install_jobs: {', '.join(ci_plan['install_jobs']) or 'none'}"  # type: ignore[arg-type]
-        )
-        lines.append(
-            f"  - eval_jobs: {', '.join(ci_plan['eval_jobs'][:12]) or 'none'}"  # type: ignore[index]
-        )
-
     design_signals: list[dict[str, object]] = brief["design_signals"]  # type: ignore[assignment]
     if design_signals:
         lines.append("")
@@ -866,48 +740,9 @@ def _render_text(brief: dict[str, object]) -> str:
                 f"globals={sig['globals']} (mutable={sig['mutable_globals']}), "
                 f"elif>=3={sig['long_elifs']} (max={sig['max_elif']}), "
                 f"feature_switches={sig['feature_switches']}, "
-                f"defensive_guards={sig['defensive_guards']}, "
                 f"locks={sig['max_class_locks']}, "
                 f"bypass_kwargs={sig['bypass_kwargs']}, "
                 f"daemon_threads={sig['daemon_threads']} -> [{flags}]"
-            )
-
-    added_attr_probes: list[dict[str, object]] = brief.get("added_attr_probes", [])  # type: ignore[assignment]
-    if added_attr_probes:
-        lines.append("")
-        lines.append(
-            f"Added hasattr/getattr probes in rpent/ ({len(added_attr_probes)} — audit against mock-appeasing guards):"
-        )
-        for item in added_attr_probes[:20]:
-            tag = " [self-probe]" if item["self_probe"] else ""
-            lines.append(f"  - {item['path']}:{item['line']}{tag}: `{item['snippet']}`")
-        if len(added_attr_probes) > 20:
-            lines.append(f"  - (+{len(added_attr_probes) - 20} more)")
-
-    legacy_install: list[dict[str, object]] = brief.get("legacy_install_signals", [])  # type: ignore[assignment]
-    if legacy_install:
-        lines.append("")
-        lines.append(
-            f"Legacy pyproject extra installs ({len(legacy_install)} — use ./rpent-install.sh):"
-        )
-        for item in legacy_install:
-            lines.append(
-                f"  - {item['path']}:{item['line']} [.{item['extra']}]: `{item['snippet']}`"
-            )
-
-    docs_signals: dict[str, object] = brief.get("docs_signals", {})  # type: ignore[assignment]
-    if docs_signals:
-        lines.append("")
-        lines.append(
-            f"Docs signals: EN={docs_signals['en_count']}, ZH={docs_signals['zh_count']}"
-        )
-        if docs_signals.get("index_or_config_touched"):
-            lines.append(
-                f"  - index/config touched: {', '.join(docs_signals['index_or_config_touched'])}"  # type: ignore[arg-type]
-            )
-        for dp in docs_signals.get("dense_pages", []):  # type: ignore[union-attr]
-            lines.append(
-                f"  - dense prose: {dp['path']} (max paragraph ~{dp['max_para_words']} words)"
             )
 
     untouched: list[dict[str, object]] = brief["untouched_consumers"]  # type: ignore[assignment]
@@ -935,9 +770,15 @@ def _render_text(brief: dict[str, object]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--base", default="origin/main", help="Base ref (default: origin/main)"
+        "--base",
+        default=None,
+        help="Base ref (default: route.default_base(), i.e. RPent remote main)",
     )
-    parser.add_argument("--head", default="HEAD", help="Head ref (default: HEAD)")
+    parser.add_argument(
+        "--head",
+        default=None,
+        help="Head ref (default: local working tree including uncommitted changes)",
+    )
     parser.add_argument(
         "--since",
         default=None,

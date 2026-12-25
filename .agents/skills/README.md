@@ -10,7 +10,7 @@ An area skill owns part of the repository. It tells an agent what to read before
 |---|---|
 | [code](code/SKILL.md) | code, tests, tools, and CI: `rpent/`, `robots/`, `components/`, `tests/`, `.github/`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `.pre-commit-config.yaml`, `rpent-install.sh`, any `.py` or `.sh` file |
 | [docs](docs/SKILL.md) | `docs/`, `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `CONTRIBUTING_zh.md` |
-| [robots](robots/SKILL.md) | robot integrations, component manifests, installer, packaging, layout, and GPU e2e: `robots/`, `components/`, `rpent/robots/`, `rpent/components/`, `rpent/install/`, `rpent/cli/install.py`, `rpent-install.sh`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `tests/e2e_tests/`, `tests/tooling/`, `.github/workflows/{embodied-gpu-e2e*,optin-gpu-e2e,package}.yml` |
+| [robots](robots/SKILL.md) | robot integrations, component manifests, installer, packaging, layout, and GPU e2e: `robots/`, `components/`, `cli/`, `rpent/robots/`, `rpent/components/`, `rpent/install/`, `rpent/cli/{checkout,entry,install}.py`, `requirements/install.sh`, `rpent-install.sh`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `tests/e2e_tests/`, `tests/tooling/`, `.github/workflows/{embodied-gpu-e2e*,optin-gpu-e2e,package}.yml` |
 
 A workflow skill acts on a pull request and uses the area skills.
 

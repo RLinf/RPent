@@ -39,6 +39,10 @@ def test_load_areas_discovers_all_rpent_area_skills():
     assert areas["docs"].owns("CONTRIBUTING.md")
     assert areas["robots"].owns("robots/libero/robot_spec.py")
     assert areas["robots"].owns("rpent/install/manifest.py")
+    assert areas["robots"].owns("rpent/cli/checkout.py")
+    assert areas["robots"].owns("rpent/cli/entry.py")
+    assert areas["robots"].owns("cli/pyproject.toml")
+    assert areas["robots"].owns("requirements/install.sh")
     assert areas["robots"].owns("rpent-install.sh")
     assert areas["robots"].owns("setup.py")
     assert areas["robots"].owns("MANIFEST.in")
@@ -59,6 +63,11 @@ def test_ci_targets_global_files_are_routed_by_robots_skill():
         *ci_targets["_RUNTIME_GLOBAL_FILES"],
     ):
         assert robots.owns(rel), f"robots skill paths: missing CI target file {rel}"
+    for prefix in ci_targets["_INSTALL_GLOBAL_PREFIXES"]:
+        for sample in (f"{prefix}sample.py", f"{prefix}pyproject.toml"):
+            assert robots.owns(sample), (
+                f"robots skill paths: missing CI target prefix {prefix!r}"
+            )
 
 
 def test_skill_frontmatter_names_and_relative_links_are_valid():
@@ -226,6 +235,22 @@ def test_run_layout_check_falls_back_when_root_lacks_layout_module(tmp_path):
     assert len(findings) == 1
     assert findings[0].rule == "code/layout"
     assert "rpent/proj_v1" in findings[0].message
+
+
+def test_run_layout_check_skips_when_optional_dependency_is_missing(
+    tmp_path, monkeypatch, capsys
+):
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args=args[0],
+            returncode=1,
+            stdout="",
+            stderr="Traceback (most recent call last):\nModuleNotFoundError: No module named 'tomli'\n",
+        )
+
+    monkeypatch.setattr(route["subprocess"], "run", fake_run)
+    assert route["run_layout_check"]("code/layout", tmp_path) == []
+    assert "skipped: layout check needs tomli" in capsys.readouterr().out
 
 
 def test_iter_defensive_attr_probes_matches_multiline_continuation_lines():

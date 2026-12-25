@@ -519,6 +519,8 @@ def check_core_top_level_packages(root: Path) -> list[Finding]:
     for child in sorted(rpent_dir.iterdir()):
         if not child.is_dir() or child.name.startswith((".", "_")):
             continue
+        if not any(child.rglob("*.py")):
+            continue
         if child.name not in CORE_TOP_LEVEL_PACKAGES:
             findings.append(
                 Finding(

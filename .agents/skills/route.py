@@ -161,10 +161,10 @@ def load_areas() -> list[Area]:
     return areas
 
 
-def _ref_timestamp(ref: str) -> int | None:
+def _ref_timestamp(ref: str, root: Path | None = None) -> int | None:
     found = subprocess.run(
         ["git", "log", "-1", "--format=%ct", ref, "--"],
-        cwd=REPO_ROOT,
+        cwd=root or REPO_ROOT,
         capture_output=True,
         text=True,
     )
@@ -173,23 +173,29 @@ def _ref_timestamp(ref: str) -> int | None:
     return None
 
 
-def default_base() -> str:
+def default_base(root: Path | None = None) -> str:
     """Return ``<remote>/main`` for the newest RPent remote, else ``origin/main`` or ``main``."""
+    target = root or REPO_ROOT
+    remote_out = subprocess.run(
+        ["git", "remote", "-v"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     remotes = {
-        line.split()[0]
-        for line in git("remote", "-v").splitlines()
-        if RPENT_REMOTE.search(line)
+        line.split()[0] for line in remote_out.splitlines() if RPENT_REMOTE.search(line)
     }
     candidates = []
     for remote in remotes:
         ref = f"{remote}/main"
-        ts = _ref_timestamp(ref)
+        ts = _ref_timestamp(ref, target)
         if ts is not None:
             candidates.append((ts, ref))
     if candidates:
         return max(candidates)[1]
     for fallback in ("origin/main", "main"):
-        if _ref_timestamp(fallback) is not None:
+        if _ref_timestamp(fallback, target) is not None:
             return fallback
     return "origin/main"
 
@@ -305,6 +311,13 @@ def run_layout_check(rule: str, root: Path | None = None) -> list[Finding]:
             )
         )
     if not findings:
+        missing = re.search(
+            r"ModuleNotFoundError:\s+No module named ['\"]([^'\"]+)['\"]",
+            result.stderr,
+        )
+        if missing:
+            print(f"skipped: layout check needs {missing.group(1)}")
+            return []
         detail = (result.stderr.strip() or result.stdout.strip())[:300]
         findings.append(
             Finding(

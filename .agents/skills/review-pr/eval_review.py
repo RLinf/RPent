@@ -216,10 +216,20 @@ _KEYWORD_STOPWORDS = frozenset(
     }
 )
 _BACKTICK_PATH_RE = re.compile(
-    r"`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)(?::\d+(?:-\d+)?)?`"
+    r"`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]+)(?::\d+(?:-\d+)?)?`"
 )
-_FINDING_TABLE_ROW_RE = re.compile(r"^\|\s*F\d+\s*\|")
-_FINDING_BULLET_RE = re.compile(r"^\s*[-*]\s+\*\*F\d+\b")
+_BACKTICK_LOCATION_RE = re.compile(
+    r"`(?:[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+(?::\d+(?:-\d+)?)?|"
+    r"[A-Za-z0-9_.-]+\.[A-Za-z0-9]+:\d+(?:-\d+)?)`"
+)
+_STANDALONE_LOC_LINE_RE = re.compile(
+    r"^\s*(?:\*{0,2}(?:location|file|path)\*{0,2}\s*:\s*)?"
+    r"(?:`[^`]+`(?:\s*[,;]\s*)?)+\s*$",
+    re.IGNORECASE,
+)
+_FINDING_TABLE_ROW_RE = re.compile(r"^\|\s*(F\d+)\s*\|")
+_FINDING_HEADING_RE = re.compile(r"^####\s+(F\d+)\b")
+_FINDING_BULLET_RE = re.compile(r"^\s*[-*]\s+\*\*(F\d+)\b")
 
 
 def _extract_keywords(subject: str, diff_text: str) -> list[str]:
@@ -262,41 +272,53 @@ def _file_priority(path: str) -> tuple[int, str]:
 
 def _extract_finding_entries(
     body: str, comments: list[object]
-) -> list[tuple[str, str]]:
-    """Return ``(normalized_path, scoped_finding_text)`` pairs from inline and main findings."""
-    entries: list[tuple[str, str]] = []
+) -> list[tuple[set[str], str]]:
+    """Return ``(normalized_paths, finding_body_text)`` per individual finding."""
+    entries: list[tuple[set[str], str]] = []
     for comment in comments:
         if isinstance(comment, dict):
             path = str(comment.get("path", "")).strip().lower()
-            text = f"{path}\n{comment.get('body', '')}".lower()
+            text = str(comment.get("body", "")).lower()
             if path:
-                entries.append((path, text))
+                entries.append(({path}, text))
 
     lines = body.splitlines()
     loc_col = 3
+    table_by_id: dict[str, tuple[set[str], str]] = {}
+    linked_table_ids: set[str] = set()
     idx = 0
     while idx < len(lines):
         line = lines[idx]
         stripped = line.strip()
 
-        # Detect table header rows to locate the Location column dynamically.
-        if stripped.startswith("|") and "location" in stripped.lower():
+        row_match = _FINDING_TABLE_ROW_RE.match(stripped)
+        if row_match:
+            fid = row_match.group(1).upper()
+            cols = [c.strip() for c in stripped.strip("|").split("|")]
+            if 0 <= loc_col < len(cols):
+                row_paths = {
+                    m.lower() for m in _BACKTICK_PATH_RE.findall(cols[loc_col])
+                }
+                # Exclude Location column so filenames alone never inflate keyword recall.
+                row_text = " | ".join(
+                    c for col_i, c in enumerate(cols) if col_i != loc_col
+                ).lower()
+                if row_paths:
+                    table_by_id[fid] = (row_paths, row_text)
+            idx += 1
+            continue
+
+        # Only treat non-finding rows whose exact column header is "location" as headers.
+        if stripped.startswith("|"):
             cols = [c.strip().lower() for c in stripped.strip("|").split("|")]
             if "location" in cols:
                 loc_col = cols.index("location")
-            idx += 1
-            continue
+                idx += 1
+                continue
 
-        if _FINDING_TABLE_ROW_RE.match(stripped):
-            cols = [c.strip() for c in stripped.strip("|").split("|")]
-            if 0 <= loc_col < len(cols):
-                row_text = stripped.lower()
-                for match in _BACKTICK_PATH_RE.findall(cols[loc_col]):
-                    entries.append((match.lower(), row_text))
-            idx += 1
-            continue
-
-        if stripped.startswith("#### F"):
+        heading_match = _FINDING_HEADING_RE.match(stripped)
+        if heading_match:
+            fid = heading_match.group(1).upper()
             sec_lines = [line]
             end = idx + 1
             while end < len(lines) and not lines[end].strip().startswith(
@@ -304,24 +326,35 @@ def _extract_finding_entries(
             ):
                 sec_lines.append(lines[end])
                 end += 1
-            sec_text = "\n".join(sec_lines).lower()
-            # Harvest paths only from the heading line and the first non-empty location line.
             loc_lines = [stripped]
-            for extra in sec_lines[1:]:
+            citation_idx: int | None = None
+            for offset, extra in enumerate(sec_lines[1:], start=1):
                 if extra.strip():
-                    loc_lines.append(extra.strip())
+                    if _STANDALONE_LOC_LINE_RE.match(extra):
+                        loc_lines.append(extra.strip())
+                        citation_idx = offset
                     break
-            seen_sec_paths: set[str] = set()
+            sec_paths: set[str] = set()
             for loc_line in loc_lines:
-                for match in _BACKTICK_PATH_RE.findall(loc_line):
-                    p = match.lower()
-                    if p not in seen_sec_paths:
-                        seen_sec_paths.add(p)
-                        entries.append((p, sec_text))
+                sec_paths.update(m.lower() for m in _BACKTICK_PATH_RE.findall(loc_line))
+            table_text = ""
+            if fid in table_by_id:
+                t_paths, table_text = table_by_id[fid]
+                sec_paths |= t_paths
+                linked_table_ids.add(fid)
+            body_lines = [
+                _BACKTICK_LOCATION_RE.sub("", ln) if offset == 0 else ln
+                for offset, ln in enumerate(sec_lines)
+                if offset != citation_idx
+            ]
+            sec_text = (table_text + "\n" + "\n".join(body_lines)).lower()
+            if sec_paths:
+                entries.append((sec_paths, sec_text))
             idx = end
             continue
 
-        if _FINDING_BULLET_RE.match(line):
+        bullet_match = _FINDING_BULLET_RE.match(line)
+        if bullet_match:
             bullet_lines = [line]
             end = idx + 1
             while end < len(lines):
@@ -332,13 +365,22 @@ def _extract_finding_entries(
                     break
                 bullet_lines.append(nxt)
                 end += 1
-            bullet_text = "\n".join(bullet_lines).lower()
-            for match in _BACKTICK_PATH_RE.findall(line):
-                entries.append((match.lower(), bullet_text))
+            bullet_paths = {m.lower() for m in _BACKTICK_PATH_RE.findall(line)}
+            cleaned_lead = _BACKTICK_LOCATION_RE.sub(
+                "", re.sub(r"\([^)]*`[^`]+`[^)]*\)", "", line)
+            )
+            bullet_text = "\n".join([cleaned_lead, *bullet_lines[1:]]).lower()
+            if bullet_paths:
+                entries.append((bullet_paths, bullet_text))
             idx = end
             continue
 
         idx += 1
+
+    # Keep table rows that had no separate #### F<n> body section.
+    for fid, (row_paths, row_text) in table_by_id.items():
+        if fid not in linked_table_ids:
+            entries.append((row_paths, row_text))
 
     return entries
 
@@ -482,11 +524,17 @@ def cmd_score(path: Path, review_json: Path, case_id: str) -> int:
     expected_keywords: list[str] = case["expected_keywords"]  # type: ignore[assignment]
     expected_lower = {p.lower() for p in expected_paths}
     entries = _extract_finding_entries(body, comments)
-    matched_texts = [text for p, text in entries if p in expected_lower]
+    matched_texts = [text for paths, text in entries if paths & expected_lower]
     path_hit = bool(matched_texts)
-    scoped_text = "\n".join(matched_texts)
-    kw_hits = [kw for kw in expected_keywords if kw.lower() in scoped_text]
-    kw_ratio = len(kw_hits) / len(expected_keywords) if expected_keywords else 0.0
+    kw_hits: list[str] = []
+    kw_ratio = 0.0
+    if expected_keywords:
+        for text in matched_texts:
+            hits = [kw for kw in expected_keywords if kw.lower() in text]
+            ratio = len(hits) / len(expected_keywords)
+            if ratio > kw_ratio:
+                kw_ratio = ratio
+                kw_hits = hits
     caught = path_hit and kw_ratio >= 0.5
 
     result = {

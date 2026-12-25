@@ -201,7 +201,7 @@ def cmd_dry_run(
             "use --mode ci or --mode pytest"
         )
     _ensure_repo_on_path(root)
-    from tests.e2e_tests.suite import load_suite
+    from tests.e2e_tests.suite import load_suite, resolve_value, shared_root
 
     suite = load_suite(suite_name, root / "tests" / "e2e_tests" / "suites")
     comp = str(suite["component"])
@@ -256,10 +256,16 @@ def cmd_dry_run(
                 )
             post_cmd = setup.get("post_install_cmd")
             if isinstance(post_cmd, list) and post_cmd:
-                exe = str(post_cmd[0])
-                resolved_exe = f"{venv_dir}/bin/{exe}" if "/" not in exe else exe
-                args_str = " ".join(shlex.quote(str(a)) for a in post_cmd[1:])
-                print(f"{resolved_exe} {args_str}".rstrip())
+                resolved_tokens = [
+                    resolve_value(
+                        str(tok),
+                        shared=shared_root(),
+                        output_dir=output_dir,
+                        python=f"{venv_dir}/bin/python",
+                    )
+                    for tok in post_cmd
+                ]
+                print(f'PATH="{venv_dir}/bin:$PATH" {shlex.join(resolved_tokens)}')
         case_env = f"RPENT_E2E_CASE={shlex.quote(case_name)} " if case_name else ""
         print(
             f"RPENT_E2E_SUITE={shlex.quote(suite_name)} {case_env}"

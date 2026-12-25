@@ -1,13 +1,17 @@
 ---
 name: robots
-description: "RPent robot integrations, component manifests, installer, packaging, layout, and GPU e2e (robots/, components/, rpent/robots/, rpent/components/, rpent/install/, rpent/cli/install.py, rpent-install.sh, pyproject.toml, setup.py, MANIFEST.in, tests/e2e_tests/, tests/tooling/, GPU/package workflows): add or extend a robot integration's RobotSpec, Env/VLA, toolkit, prompt, runtime, component.toml manifest, packaging metadata, and GPU e2e suites, then check and verify them. Use before editing any robot/component package, manifest, installer, packaging rule, layout checker, or e2e suite."
+description: "RPent robot integrations, component manifests, installer, packaging, layout, and GPU e2e (robots/, components/, cli/, rpent/robots/, rpent/components/, rpent/install/, rpent/cli/{checkout,entry,install}.py, requirements/install.sh, rpent-install.sh, pyproject.toml, setup.py, MANIFEST.in, tests/e2e_tests/, tests/tooling/, GPU/package workflows): add or extend a robot integration's RobotSpec, Env/VLA, toolkit, prompt, runtime, component.toml manifest, packaging metadata, and GPU e2e suites, then check and verify them. Use before editing any robot/component package, manifest, installer, packaging rule, layout checker, or e2e suite."
 paths:
   - robots/**
   - components/**
+  - cli/**
   - rpent/robots/**
   - rpent/components/**
   - rpent/install/**
+  - rpent/cli/checkout.py
+  - rpent/cli/entry.py
   - rpent/cli/install.py
+  - requirements/install.sh
   - rpent-install.sh
   - pyproject.toml
   - setup.py

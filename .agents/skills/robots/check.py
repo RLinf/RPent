@@ -47,7 +47,10 @@ import route  # noqa: E402
 PYPROJECT = "pyproject.toml"
 SETUP_PY = "setup.py"
 MANIFEST_IN = "MANIFEST.in"
-INSTALL_BOOTSTRAP = "rpent-install.sh"
+INSTALL_BOOTSTRAP_SCRIPTS = frozenset({"rpent-install.sh", "requirements/install.sh"})
+INSTALL_CLI_FILES = frozenset(
+    {"rpent/cli/checkout.py", "rpent/cli/entry.py", "rpent/cli/install.py"}
+)
 GPU_RUNNER = "tests/e2e_tests/run_gpu_suite.sh"
 GPU_TARGETS = "tests/tooling/ci_targets.py"
 GPU_SUITES_PREFIX = "tests/e2e_tests/suites/"
@@ -469,6 +472,8 @@ def check_packaging(root: Path | None = None) -> list[route.Finding]:
         manifest_text = manifest_in.read_text(encoding="utf-8")
         for required_line in (
             "rpent-install.sh",
+            "requirements/install.sh",
+            "recursive-include cli",
             "recursive-include rpent",
             "recursive-include robots",
             "recursive-include components",
@@ -743,7 +748,7 @@ def main(argv: list[str] | None = None) -> int:
         if change.status == "D":
             continue
         if (
-            change.path == INSTALL_BOOTSTRAP
+            change.path in INSTALL_BOOTSTRAP_SCRIPTS
             or change.path.startswith(("tests/e2e_tests/", "tests/tooling/"))
         ) and change.path.endswith(".sh"):
             findings += check_e2e_syntax(change.path)
@@ -769,8 +774,13 @@ def main(argv: list[str] | None = None) -> int:
     changed_paths = {c.path for c in selection.changes}
     touches_manifest_or_install = selection.all_lines or any(
         p.endswith("component.toml")
-        or p.startswith(("rpent/install/", "robots/", "components/"))
-        or p in {PYPROJECT, SETUP_PY, MANIFEST_IN, "rpent/cli/install.py"}
+        or p.startswith(("rpent/install/", "robots/", "components/", "cli/"))
+        or p
+        in (
+            {PYPROJECT, SETUP_PY, MANIFEST_IN}
+            | INSTALL_BOOTSTRAP_SCRIPTS
+            | INSTALL_CLI_FILES
+        )
         for p in changed_paths
     )
     if touches_manifest_or_install:
@@ -792,7 +802,17 @@ def main(argv: list[str] | None = None) -> int:
     if touches_layout:
         findings += check_layout()
 
-    if selection.all_lines or ({PYPROJECT, SETUP_PY, MANIFEST_IN} & changed_paths):
+    touches_packaging = selection.all_lines or any(
+        p.startswith("cli/")
+        or p
+        in (
+            {PYPROJECT, SETUP_PY, MANIFEST_IN}
+            | INSTALL_BOOTSTRAP_SCRIPTS
+            | INSTALL_CLI_FILES
+        )
+        for p in changed_paths
+    )
+    if touches_packaging:
         findings += check_packaging()
     if (
         selection.all_lines

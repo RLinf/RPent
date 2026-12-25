@@ -278,6 +278,7 @@ def test_check_core_top_level_packages_allows_registered_and_rejects_unregistere
     _write(tmp_path, "rpent/spatial/__init__.py", "")
     _write(tmp_path, "rpent/utils/__init__.py", "")
     _write(tmp_path, "rpent/__pycache__/junk.pyc", "")
+    _write(tmp_path, "rpent/stateless/__pycache__/loop.cpython-311.pyc", "")
     _write(tmp_path, "rpent/.hidden/skip.py", "")
     _write(tmp_path, "rpent/__init__.py", "")
 

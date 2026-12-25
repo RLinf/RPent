@@ -591,10 +591,57 @@ def test_real_world_robot_templates_use_robot_config_and_pass_code_name(tmp_path
         "   rpent --robot demo --robot-config robots/demo/config/example.yaml --planner api\n",
         encoding="utf-8",
     )
-    findings = writing["check_page"](
-        guide,
-        "docs/source-en/rst_source/real_world/demo.rst",
-        frozenset(),
-        False,
-    )
+    rel = "docs/source-en/rst_source/real_world_robots/demo.rst"
+    findings = writing["check_page"](guide, rel, frozenset(), False)
     assert [f for f in findings if f.rule == "docs/code-name"] == []
+
+    # Non-vacuous check: an internal non-config robot dir on the same page IS flagged.
+    guide.write_text(
+        guide.read_text(encoding="utf-8")
+        + "\nDo not reference ``robots/demo/internal/`` directly.\n",
+        encoding="utf-8",
+    )
+    flagged = [
+        f
+        for f in writing["check_page"](guide, rel, frozenset(), False)
+        if f.rule == "docs/code-name"
+    ]
+    assert len(flagged) == 1
+    assert "robots/demo/internal/" in flagged[0].message
+
+
+def test_check_writing_jargon_avoids_false_positives_and_catches_plurals(tmp_path):
+    clean_zh = tmp_path / "clean_zh.rst"
+    clean_zh.write_text(
+        "指南\n====\n\n"
+        "该参数采用默认值。\n\n"
+        "使用高斯函数采样动作序列。\n\n"
+        "多数采用离线评测流程。\n\n"
+        "开启遥操作控制回路。\n",
+        encoding="utf-8",
+    )
+    clean_findings = writing["check_page"](
+        clean_zh, "docs/source-zh/rst_source/guides/clean.rst", frozenset(), False
+    )
+    assert [f for f in clean_findings if f.rule == "docs/jargon"] == []
+
+    jargon_page = tmp_path / "jargon.rst"
+    jargon_page.write_text(
+        "Guide\n=====\n\n"
+        "离线数采脚本。\n\n"
+        "运行遥操脚本。\n\n"
+        "Run smoke tests before merge.\n\n"
+        "Run smoke checks locally.\n",
+        encoding="utf-8",
+    )
+    jargon_findings = [
+        f
+        for f in writing["check_page"](
+            jargon_page,
+            "docs/source-en/rst_source/guides/jargon.rst",
+            frozenset(),
+            False,
+        )
+        if f.rule == "docs/jargon"
+    ]
+    assert len(jargon_findings) == 4

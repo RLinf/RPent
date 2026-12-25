@@ -86,7 +86,7 @@ ILLUSTRATIVE_PATH = re.compile(
     r"(?:myrobot|my_|example_|your_|new_|demo|foo|bar|placeholder|exports/|<|>)"
 )
 JARGON_RE = re.compile(
-    r"(?:冒烟测试|\bsmoke\s+(?:test|check)\b|采数|数采|遥操(?!作))",
+    r"(?:冒烟测试|\bsmoke\s+(?:tests?|checks?)\b|采数|(?<![参函多])数采|遥操(?!作))",
     re.IGNORECASE,
 )
 

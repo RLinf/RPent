@@ -45,7 +45,7 @@ Findings use the shared format of [README.md](../README.md#findings):
 | `code/init` | major | a directory with Python files under `rpent/`, `robots/`, or `components/` without `__init__.py` |
 | `code/license` | major or minor | a new Python file without `# Copyright <year> The RPent Authors.` (major), or with a year other than the current one (minor) |
 | `code/defensive-attr-probe` | major or minor | an added `hasattr` or 3-arg `getattr(..., default)` in `rpent/` product code (`major` when probing `self`, `minor` otherwise — reserve for optional external/runtime-version APIs, never to appease mocks/stubs) |
-| `code/no-print` | major | an added `print(...)` call in `rpent/` runtime code outside `rpent/cli/` and `if __name__ == "__main__":` blocks |
+| `code/no-print` | major | an added `print(...)` call in `rpent/` runtime code outside `rpent/cli/`, intentional terminal-I/O modules, `if __name__ == "__main__":` blocks, or lines marked `# noqa: T201` |
 | `code/test-layout` | minor | a new `test_*.py` file placed directly under `tests/unit_tests/` instead of a component subdirectory |
 | `code/shell-syntax` | critical | a changed shell script that fails `bash -n` |
 

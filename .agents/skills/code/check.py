@@ -269,6 +269,7 @@ NO_PRINT_EXEMPT_PATHS = frozenset(
         "rpent/utils/rpc/rpc_facade.py",
     }
 )
+NOQA_T201 = re.compile(r"#\s*noqa(?:\s*:\s*[^#\n]*\bT201\b|\s*$)", re.IGNORECASE)
 
 
 def check_no_print(
@@ -290,6 +291,7 @@ def check_no_print(
         if not path.is_file():
             continue
         source = path.read_text(encoding="utf-8")
+        source_lines = source.splitlines()
         try:
             tree = ast.parse(source, filename=change.path)
         except SyntaxError:
@@ -305,7 +307,15 @@ def check_no_print(
                 continue
             if node.lineno in guarded:
                 continue
-            if lines is not None and node.lineno not in lines:
+            end_lineno = node.end_lineno or node.lineno
+            if lines is not None and not any(
+                ln in lines for ln in range(node.lineno, end_lineno + 1)
+            ):
+                continue
+            if any(
+                NOQA_T201.search(source_lines[ln - 1])
+                for ln in range(node.lineno, min(end_lineno, len(source_lines)) + 1)
+            ):
                 continue
             findings.append(
                 route.Finding(

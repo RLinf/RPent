@@ -108,6 +108,12 @@ def test_check_no_print_flags_runtime_and_allows_cli_and_main_guard(tmp_path):
     runtime_mod.write_text(
         "def run():\n"
         "    print('bad')\n"
+        "    print('ok noqa')  # noqa: T201\n"
+        "    print('ok bare noqa')  # noqa\n"
+        "    print(\n"
+        "        'ok multiline',\n"
+        "    )  # noqa: T201\n"
+        "    print('wrong code')  # noqa: E501\n"
         "\n"
         "if __name__ == '__main__':\n"
         "    print('ok in main')\n",
@@ -140,11 +146,10 @@ def test_check_no_print_flags_runtime_and_allows_cli_and_main_guard(tmp_path):
         True,
     )
     findings = code_check["check_no_print"](sel, tmp_path)
-    assert len(findings) == 1
-    assert findings[0].path == "rpent/planner/demo.py"
-    assert findings[0].line == 2
-    assert findings[0].severity == "major"
-    assert findings[0].rule == "code/no-print"
+    assert [(f.path, f.line, f.severity, f.rule) for f in findings] == [
+        ("rpent/planner/demo.py", 2, "major", "code/no-print"),
+        ("rpent/planner/demo.py", 8, "major", "code/no-print"),
+    ]
 
 
 def test_check_layout_passes_real_repo():

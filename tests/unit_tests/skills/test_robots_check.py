@@ -266,7 +266,7 @@ def test_robots_driver_list_and_dry_run(capsys):
     else:
         raise AssertionError("expected SystemExit for --mode legacy with --case")
 
-    # Pytest mode uses exact RPENT_E2E_CASE and includes [setup] guidance/commands.
+    # Pytest mode uses exact RPENT_E2E_CASE and resolves [setup] post_install_cmd via PATH.
     assert (
         robots_driver["main"](
             ["dry-run", "libero", "--case", "pi05", "--mode", "pytest"]
@@ -278,9 +278,82 @@ def test_robots_driver_list_and_dry_run(capsys):
     assert " -k " not in dry_pytest
     assert "reinstall_copy_pkg='rpent-libero'" in dry_pytest
     assert (
-        ".venv-libero-dev/bin/libero-download-assets --link assets/libero-standard"
-        in dry_pytest
+        'PATH=".venv-libero-dev/bin:$PATH" libero-download-assets --link ' in dry_pytest
     )
+    assert "assets/libero-standard" in dry_pytest
+
+    # External host commands like `uv` and `{python}` placeholders are resolved cleanly.
+    assert (
+        robots_driver["main"](
+            ["dry-run", "robodojo", "--case", "vpp2", "--mode", "pytest"]
+        )
+        == 0
+    )
+    dry_robodojo = capsys.readouterr().out
+    assert (
+        'PATH=".venv-robodojo-dev/bin:$PATH" uv pip install --python .venv-robodojo-dev/bin/python'
+        in dry_robodojo
+    )
+    assert ".venv-robodojo-dev/bin/uv" not in dry_robodojo
+    assert "{python}" not in dry_robodojo
+
+
+def test_check_packaging_and_main_cover_install_cli_and_bootstrap(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\n"
+        'dependencies = ["pyyaml"]\n'
+        "[tool.setuptools.packages.find]\n"
+        'include = ["rpent*", "robots*", "components*"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "MANIFEST.in").write_text(
+        "include rpent-install.sh\n"
+        "recursive-include rpent *\n"
+        "recursive-include robots *\n"
+        "recursive-include components *\n",
+        encoding="utf-8",
+    )
+    pkg_findings = robots_check["check_packaging"](tmp_path)
+    msgs = [f.message for f in pkg_findings]
+    assert any("requirements/install.sh" in m for m in msgs)
+    assert any("recursive-include cli" in m for m in msgs)
+
+    # Broken requirements/install.sh triggers robots/e2e-syntax and packaging/manifest checks.
+    bad_sh = tmp_path / "requirements" / "install.sh"
+    bad_sh.parent.mkdir(parents=True)
+    bad_sh.write_text("#!/usr/bin/env bash\nif [[ true; then\n", encoding="utf-8")
+
+    route_mod = robots_check["main"].__globals__["route"]
+    called: list[str] = []
+    sel = route_mod.Selection(
+        "main",
+        (
+            route_mod.Change("M", "requirements/install.sh"),
+            route_mod.Change("M", "cli/pyproject.toml"),
+            route_mod.Change("M", "rpent/cli/checkout.py"),
+        ),
+        False,
+    )
+    monkeypatch.setattr(route_mod, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(route_mod, "select", lambda area, args: sel)
+    monkeypatch.setitem(
+        robots_check["main"].__globals__,
+        "check_manifests",
+        lambda: called.append("manifests") or [],
+    )
+    monkeypatch.setitem(
+        robots_check["main"].__globals__,
+        "check_packaging",
+        lambda: called.append("packaging") or [],
+    )
+    monkeypatch.setitem(robots_check["main"].__globals__, "check_layout", lambda: [])
+    monkeypatch.setitem(
+        robots_check["main"].__globals__, "check_e2e_targets", lambda: []
+    )
+    assert robots_check["main"]([]) == 1
+    assert called == ["manifests", "packaging"]
 
 
 def test_robots_driver_plan_includes_old_path_on_renames(monkeypatch, capsys):
