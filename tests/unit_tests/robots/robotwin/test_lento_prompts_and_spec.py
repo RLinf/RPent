@@ -57,8 +57,8 @@ def _args(tmp_path, *extra):
 @pytest.mark.parametrize(
     "map_on,expected",
     [
-        (False, "1473f946e42b3579f9a3513021b694562ec7accfd0db7f88cce3c0a12e0ed3fa"),
-        (True, "384a6f3b153b6d34f8147219fe0e14faf4da7332fde3265cb09e6be1e0c3b6d4"),
+        (False, "3ecff12eb0891b9c54cc661e9db18f1dc9322fe6d407009cda076323bcb6cb8a"),
+        (True, "3a6dbae8edbe501dacd1dac7f82223136fc5b4630e1f13e571cc94f3ebf71091"),
     ],
 )
 def test_student_prompt_and_composition(tmp_path, map_on, expected):
@@ -162,3 +162,58 @@ def test_lento_shared_components_do_not_launch_action_models(tmp_path):
     assert not daemons and set(kw) == {"molmo_client"}
     assert kw["molmo_client"].grounder is endpoint
     endpoint.close()
+
+
+def test_robotwin_preserves_orientation_and_ee_offset_without_z_flip() -> None:
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+
+    from robots.robotwin.lento.motion import NativeMotion
+
+    captured: list[np.ndarray] = []
+    start_pose = np.eye(4)
+    tcp_from_ee = np.eye(4)
+    tcp_from_ee[0, 3] = -0.12
+    model = {
+        "arms": {
+            "left": {
+                "world_from_native_tcp": start_pose,
+                "q": [0.0] * 5 + [2.8],
+                "gripper_target": 1.0,
+            }
+        }
+    }
+
+    class _FakeEnv:
+        last_info = {
+            "robot_state": {
+                "left_eef_pose": [-0.12, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+                "qpos_target14": [0.0] * 14,
+            }
+        }
+
+        def robot_model_state(self):
+            return model
+
+        def plan_arm_path(self, arm: str, target: np.ndarray):
+            captured.append(np.asarray(target, dtype=float).copy())
+            return {"status": "Success", "position": np.zeros((2, 6), dtype=float)}
+
+    motion = NativeMotion(SimpleNamespace(env=_FakeEnv()), "left")
+    target_rot = Rotation.from_euler("z", 2.35)
+    act = SimpleNamespace(
+        primitive="move_pose",
+        arm="left",
+        quaternion_xyzw=target_rot.as_quat().tolist(),
+        gripper=-1.0,
+        max_steps=50,
+        tol=0.01,
+        ori_tol=0.05,
+    )
+    prepared = motion.prepare_motion(act, np.array([0.2, 0.1, 0.3]), model, "left")
+    assert "orientation_symmetry_flip_z_pi" not in prepared.native_arguments
+    expected_ee = np.eye(4)
+    expected_ee[:3, :3] = target_rot.as_matrix()
+    expected_ee[:3, 3] = [0.2, 0.1, 0.3]
+    expected_ee = expected_ee @ tcp_from_ee
+    assert captured and np.allclose(captured[0][:3], expected_ee[:3, 3], atol=1e-6)

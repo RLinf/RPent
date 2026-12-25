@@ -405,7 +405,7 @@ class LentoRoboColiseumToolkit(Toolkit):
                 ),
                 "measurements": deepcopy(self._measurements),
                 "actions_executed": self._actions_executed,
-                "task_success": native_ok,
+                "task_success": bool(term and not trunc and native_ok),
                 "observation_refs": refs,
                 "environment_terminal": bool(term or trunc),
             }
@@ -890,8 +890,14 @@ class LentoRoboColiseumToolkit(Toolkit):
         try:
             native_tool, native_args, raw = self._primitives.execute(act, xyz)
             motion_attempted = bool(raw.get("motion_attempted", True))
+            native_done = (
+                raw.get("stop_reason") == "native_success"
+                and raw.get("terminated") is True
+            )
             result.update(
-                status="completed" if raw.get("ok") else "execution_failed",
+                status="completed"
+                if (raw.get("ok") or native_done)
+                else "execution_failed",
                 native_tool=native_tool,
                 native_arguments=native_args,
                 execution=raw,
@@ -1040,7 +1046,10 @@ class LentoRoboColiseumToolkit(Toolkit):
                 motion_attempted=attempted,
                 robot_arms=robot_arms,
             )
-            child["status"] = "completed" if cmds_done else "execution_failed"
+            native_success = group_result.get("stop_reason") == "native_success"
+            child["status"] = (
+                "completed" if (cmds_done or native_success) else "execution_failed"
+            )
             if not attempted:
                 continue
             path = paths[act.arm]
@@ -1062,7 +1071,9 @@ class LentoRoboColiseumToolkit(Toolkit):
                 child.update(
                     final_dist_m=dist, orientation_error_rad=ang, reached=reached
                 )
-                if not reached or child.get("stop_reason") == "act_budget_exhausted":
+                if (
+                    not reached or child.get("stop_reason") == "act_budget_exhausted"
+                ) and group_result.get("stop_reason") != "native_success":
                     child["status"] = "execution_failed"
             if group_result["status"] in {"interrupted", "infrastructure_error"}:
                 child["status"] = group_result["status"]
@@ -1214,14 +1225,20 @@ class LentoRoboColiseumToolkit(Toolkit):
                 group_result["motion_attempted"] = True
                 self._primitives.apply_parallel_qpos_updates(paths, progress=execution)
                 self.raise_if_cancelled()
+                raw_ep_status = execution.get("episode_status")
                 completion = self._primitives.completion(
                     requested=execution["requested_actions"],
                     executed=execution["executed_actions"],
-                    status=execution["episode_status"],
+                    status=raw_ep_status,
+                )
+                native_done = (
+                    completion.get("stop_reason") == "native_success"
+                    and isinstance(raw_ep_status, Mapping)
+                    and raw_ep_status.get("terminated") is True
                 )
                 group_result.update(
                     status="completed"
-                    if completion["completed"]
+                    if (completion["completed"] or native_done)
                     else "execution_failed",
                     **completion,
                 )
@@ -1257,6 +1274,10 @@ class LentoRoboColiseumToolkit(Toolkit):
             )
 
         self._primitives.native_actions += execution.get("executed_actions", 0)
+        if isinstance(execution.get("episode_status"), Mapping):
+            execution["episode_status"] = obs_mod.extract_episode_budget(
+                execution["episode_status"]
+            )
         has_pending = execution.get("pending_step") is not None
         if has_pending:
             group_result.update(

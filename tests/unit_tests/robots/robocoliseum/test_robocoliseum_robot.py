@@ -725,3 +725,89 @@ def test_spawn_env_server_command_and_env(
     assert d.subprocess_env["ROS_DISTRO"] == "jazzy"
     assert d.subprocess_env["LD_LIBRARY_PATH"] == f"{j / 'lib'}:/LD_LIBRARY_PATH"
     assert d.subprocess_env["PYTHONPATH"].endswith(f":{j / 'rclpy'}:/PYTHONPATH")
+
+
+def test_robocoliseum_state_task_success_non_leakage_and_parallel_budget_sanitization(
+    tmp_path: Path,
+) -> None:
+    tk, env, rpc = _make_toolkit(tmp_path / "non_leak")
+    try:
+        # Oracle task_success while episode is NOT terminated must not leak into state.
+        orig_task_status = env.task_status
+        env.task_status = lambda: {
+            **orig_task_status(),
+            "task_success": True,
+            "terminated": False,
+            "truncated": False,
+        }
+        ds = tk.execute_tool("data_state", {}).data
+        assert ds["task_success"] is False
+
+        # Real Genie Sim E2E=1 terminates the episode cleanly and surfaces task_success=True.
+        env.task_status = orig_task_status
+        rpc.facade.evaluation.result["scores"]["E2E"] = 1
+        rpc.facade.native_done = False
+        ds_done = tk.execute_tool("data_state", {}).data
+        assert ds_done["task_success"] is True
+        assert ds_done["environment_terminal"] is True
+
+        # Parallel execution must never leak task_success inside execution.episode_status.
+        rpc.facade.evaluation.result["scores"]["E2E"] = 0
+        par = tk.execute_tool(
+            "parallel",
+            {
+                "actions": [
+                    {
+                        "primitive": "set_gripper",
+                        "arm": "left",
+                        "gripper": 1.0,
+                        "steps": 2,
+                    },
+                    {
+                        "primitive": "set_gripper",
+                        "arm": "right",
+                        "gripper": 1.0,
+                        "steps": 2,
+                    },
+                ]
+            },
+        ).data["result"]
+        assert "task_success" not in (
+            par.get("execution", {}).get("episode_status") or {}
+        )
+
+        # Early native_success mid-parallel marks both group and children completed.
+        orig_apply = rpc.facade.apply_joint_target
+        step_counter = {"n": 0}
+
+        def _win_on_step_1(*a, **kw):
+            step_counter["n"] += 1
+            if step_counter["n"] == 1:
+                rpc.facade.evaluation.result["scores"]["E2E"] = 1
+            return orig_apply(*a, **kw)
+
+        rpc.facade.apply_joint_target = _win_on_step_1
+        par_win = tk.execute_tool(
+            "parallel",
+            {
+                "actions": [
+                    {
+                        "primitive": "set_gripper",
+                        "arm": "left",
+                        "gripper": 1.0,
+                        "steps": 5,
+                    },
+                    {
+                        "primitive": "set_gripper",
+                        "arm": "right",
+                        "gripper": 1.0,
+                        "steps": 5,
+                    },
+                ]
+            },
+        ).data["result"]
+        assert par_win["status"] == "completed"
+        assert par_win["stop_reason"] == "native_success"
+        assert all(c["status"] == "completed" for c in par_win["children"])
+    finally:
+        tk.close()
