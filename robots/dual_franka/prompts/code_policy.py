@@ -73,7 +73,7 @@ def system_prompt(*, action_model: bool = True) -> dict[str, PromptNode]:
         "VLA skills": (
             VLA_SKILLS
             if action_model
-            else "Use direct control. VLA skills are unavailable."
+            else "Use direct control. Do not call VLA skills in this run."
         ),
         "Safety and recovery": SAFETY_AND_RECOVERY,
         "Task success": TASK_SUCCESS,

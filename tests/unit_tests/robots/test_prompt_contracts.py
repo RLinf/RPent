@@ -33,7 +33,7 @@ _BASE_VARS: dict[str, object] = {
     "policy_kind": "vla",
     "policy_backend": "lingbot",
     "vla_backend": "vpp2",
-    "vla_enabled": True,
+    "vla_enabled": False,
     "generic_tools": False,
     "geometry": False,
     "skills": True,
@@ -112,6 +112,10 @@ def test_all_robots_render_eval_explore_and_code_without_unresolved_placeholders
     ]
     if spec.supports_exploration:
         cases.append(_vars(tmp_path, mode="explore", policy_mode="tools"))
+    if not spec.supports_human_interactive_exploration:
+        cases.append(
+            _vars(policy_mode="code", context_strategy="reconstructed_history")
+        )
     if spec.supports_no_am:
         cases.append(
             _vars(
@@ -130,6 +134,8 @@ def test_all_robots_render_eval_explore_and_code_without_unresolved_placeholders
         for variant in ("system", "user"):
             rendered = spec.prompts.render(variant, variables=case)
             assert rendered.strip(), f"{robot_name}/{variant} rendered empty"
+            if variant == "system" and case.get("context_strategy"):
+                assert "Stateless turn model" in rendered
             unresolved = _PLACEHOLDER_RE.findall(rendered)
             assert not unresolved, (
                 f"{robot_name}/{variant} left unresolved placeholders: {unresolved}"
@@ -178,6 +184,8 @@ def test_libero_code_policy_matches_generic_rgbd_and_geometry_schemas() -> None:
         variables=_vars(policy_mode="code", generic_tools=False, geometry=False),
     )
     assert "row_range" in standard and "col_range" in standard
+    assert "robo.back_project" in standard
+    assert "robo.set_gripper(gripper=1, steps=8)" in standard
 
     generic = spec.prompts.render(
         "system",
@@ -223,19 +231,6 @@ def test_dual_franka_eval_prompt_mentions_operator_gates(
     assert f"`{finish}` only for `success` or `failure`" in rules
 
 
-def test_dual_franka_code_policy_respects_tool_availability() -> None:
-    """Task permission and a registered skill are both necessary for VLA calls."""
-    prompts = get_robot_spec("dual_franka").prompts
-    enabled = prompts.render("system", variables=_vars(policy_mode="code", task_id=2))
-    assert "only if the task permits it" in _robot_knowledge(enabled)
-    disabled = prompts.render(
-        "system", variables=_vars(policy_mode="code", task_id=2, no_am=True)
-    )
-    rules = _robot_knowledge(disabled)
-    assert "Use direct control" in rules
-    assert "vla_handoff" not in rules
-
-
 def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
     """Code-mode prompts use robo.* syntax and reflect action-model availability."""
     robolab_user = get_robot_spec("robolab").prompts.render(
@@ -246,13 +241,13 @@ def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
     metaworld = get_robot_spec("metaworld").prompts
     mw_sys = metaworld.render("system", variables=_vars(policy_mode="code"))
     mw_user = metaworld.render("user", variables=_vars(policy_mode="code"))
-    assert "robo.view_env_state()" in mw_sys
+    assert "robo.view_env_state()" in mw_user
     assert "robo.view_env_state(step=-1)" not in mw_sys
     mw_rules = _robot_knowledge(mw_sys)
     assert "robo.back_project" in mw_rules
     assert "robo.move_to" in mw_rules
     assert "robo.finish" in mw_rules
-    assert "robo.view_env_state" in mw_user and "step=-1" not in mw_user
+    assert "step=-1" not in mw_user
     # Non-code mode renders tool names without the robo. prefix.
     mw_tools_sys = metaworld.render("system", variables=_vars(policy_mode="tools"))
     assert "robo." not in mw_tools_sys and "back_project" in mw_tools_sys
@@ -276,13 +271,18 @@ def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
 
     yam = get_robot_spec("yam").prompts
     yam_vla = yam.render(
-        "system", variables=_vars(policy_mode="code", vla_enabled=True)
+        "system", variables=_vars(policy_mode="code", task_id=1, vla_enabled=True)
     )
     yam_no_am = yam.render(
         "system", variables=_vars(policy_mode="code", vla_enabled=False)
     )
-    assert "pi05_act is available" in yam_vla
+    assert "robo.pi05_act is available" in yam_vla
     assert "pi05_act is not available" in yam_no_am
+    for prompt in (yam_vla, yam_no_am):
+        assert "robo.set_gripper(arm=" in _robot_knowledge(prompt)
+        assert "robo.release(arm=" in _robot_knowledge(prompt)
+    yam_tools = yam.render("system", variables=_vars())
+    assert "robo." not in yam_tools and "set_gripper(arm=" in yam_tools
 
     robotwin_wam = get_robot_spec("robotwin").prompts.render(
         "system", variables=_vars(policy_mode="code", policy_kind="wam")

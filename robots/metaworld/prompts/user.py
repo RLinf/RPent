@@ -16,6 +16,6 @@
 
 USER_CORE = """Task: {{instruction}}
 Seed: {{seed}}. Action budget: {{max_episode_steps}} simulation steps.
-Use {{tool_prefix}}view_env_state to inspect the scene, then execute the task."""
+Use {{tool_prefix}}view_env_state() to inspect the scene, then execute the task."""
 
 USER = f"{USER_CORE}\nMemory directory: {{{{memory_dir}}}}."

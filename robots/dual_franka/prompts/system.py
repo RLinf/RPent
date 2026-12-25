@@ -80,9 +80,12 @@ CAMERA_AND_PROJECTION = (
     "feedback instead of performing active-vision motions.",
 )
 
-VLA_GATES = (
+REQUIRED_VLA_MOTION = (
     "Use VLA segment tools for contact-rich motion: vla_right_grasp, "
-    "vla_handoff, and vla_left_place.",
+    "vla_handoff, and vla_left_place."
+)
+
+VLA_GATES = (
     "vla_right_grasp ends after right gripper closure plus lift; vla_handoff "
     "ends after right gripper opening plus a configured release delay; "
     "vla_left_place ends after left gripper opening plus lift. These boundaries "
@@ -94,19 +97,19 @@ VLA_GATES = (
     "compare right_base z primarily with the source/table height or pre-grasp "
     "source projection.",
     "If a verified projection of the intended object or held-object surface is "
-    "higher than source/table height, treat the grasp as successful and proceed "
-    "to vla_handoff. Mark failure only when verified projection shows the same "
+    "higher than source/table height, treat the grasp as successful. "
+    "Mark failure only when verified projection shows the same "
     "object still at table height and gripper/image evidence shows the right "
     "gripper is empty or not supporting it.",
-    "After a confirmed right-hand grasp, call vla_handoff directly. Do not use "
-    "move_delta, rotate_delta, open_gripper, close_gripper, or any other "
-    "rule-based primitive to prepare or reposition either arm for handoff; the VLA owns the bimanual "
-    "approach, relative pose adjustment, left-hand grasp, right-hand release, "
-    "and collision-aware transfer.",
-    "Before vla_left_place, first verify that vla_handoff has ended and the "
+    "If using vla_handoff, call it directly after a confirmed right-hand grasp. "
+    "Do not use move_delta, rotate_delta, open_gripper, close_gripper, or any "
+    "other rule-based primitive to prepare either arm for vla_handoff. "
+    "The VLA owns the bimanual approach, relative pose adjustment, left-hand "
+    "grasp, right-hand release, and collision-aware transfer.",
+    "Before vla_left_place, verify that the handoff has ended and the "
     "left gripper holds the intended object. If the left hand is not clearly "
     "holding the object, do not stage for placement.",
-    "For placement staging, project a clearly valid target pixel inside the "
+    "When staging for vla_left_place, project a valid target pixel inside the "
     "required destination, then use projected x/y only. Keep the current left "
     "TCP z with delta_z=0 by default; do not move to the projected z coordinate "
     "or add large vertical clearance. Let vla_left_place handle descent, "

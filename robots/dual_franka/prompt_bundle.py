@@ -28,11 +28,12 @@ from rpent.prompt.utils import Numbered, PromptNode
 def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Assemble the dual-Franka system prompt."""
     values = variables or {}
-    gates = (
-        Numbered(system_parts.VLA_GATES)
-        if values.get("requires_action_model")
-        else None
-    )
+    gates = None
+    if values.get("vla_enabled"):
+        rules = system_parts.VLA_GATES
+        if values.get("requires_action_model"):
+            rules = (system_parts.REQUIRED_VLA_MOTION, *rules)
+        gates = Numbered(rules)
     if values.get("mode") == "explore":
         return explore_parts.system_prompt(vla_gates=gates)
     return {
@@ -48,7 +49,7 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Return operating guidance for Python cells."""
     return code_parts.system_prompt(
-        action_model=not (variables or {}).get("no_am", False)
+        action_model=bool((variables or {}).get("vla_enabled"))
     )
 
 
