@@ -99,28 +99,13 @@ def test_video_recorder_slices_action_clips_and_flushes_episode_video() -> None:
     )
     assert state.save.call_count == 1
 
-    # Closing flushes all buffered frames once with an optional custom filename.
-    recorder.save_episode_video(filename="episode_001.mp4")
+    # Closing flushes all buffered frames once as episode.mp4.
+    recorder.save_episode_video()
     assert state.save.call_count == 2
     ep_name, ep_frames = state.save.call_args.args
-    assert ep_name == "episode_001.mp4"
+    assert ep_name == "episode.mp4"
     assert len(ep_frames) == 4
     assert state.save.call_args.kwargs == {"step": None, "fps": 20}
-
-
-def test_video_recorder_is_noop_when_state_is_none() -> None:
-    primitives = Mock()
-    recorder = EpisodeVideoRecorder(primitives, None)
-
-    recorder.start()
-    assert recorder.take_clip_start() == 0
-    recorder.save_action_clip(frame_start=0, action="move_to", step_idx=0, enabled=True)
-    recorder.save_episode_video()
-
-    primitives.start_recording.assert_not_called()
-    primitives.recorded_frame_count.assert_not_called()
-    primitives.frame_slice.assert_not_called()
-    primitives.stop_recording.assert_not_called()
 
 
 @pytest.mark.parametrize("failure_point", ["clip_slice", "clip_save", "stop", "save"])

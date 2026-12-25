@@ -49,16 +49,12 @@ class FrameRecordingPrimitives(Protocol):
 
 
 class EpisodeVideoRecorder:
-    """Slice per-action Dashboard clips and flush the episode video.
-
-    Passing ``state=None`` disables recording cleanly so headless runs skip
-    frame buffering and video writes without conditional checks at call sites.
-    """
+    """Slice per-action Dashboard clips and flush ``episode.mp4`` via ``EnvState``."""
 
     def __init__(
         self,
         primitives: FrameRecordingPrimitives,
-        state: EnvState | None,
+        state: EnvState,
         *,
         fps: int = 20,
         logger: logging.Logger | None = None,
@@ -73,15 +69,11 @@ class EpisodeVideoRecorder:
 
     def start(self) -> None:
         """Start buffering frames and reset the action-clip cursor."""
-        if self._state is None:
-            return
         self._primitives.start_recording()
         self._cursor = self._primitives.recorded_frame_count()
 
     def take_clip_start(self) -> int:
         """Advance the clip cursor to the current frame count and return the prior mark."""
-        if self._state is None:
-            return 0
         frame_start = self._cursor
         self._cursor = self._primitives.recorded_frame_count()
         return frame_start
@@ -95,7 +87,7 @@ class EpisodeVideoRecorder:
         enabled: bool,
     ) -> None:
         """Save frames captured since ``frame_start`` as ``action_<action>.mp4``."""
-        if self._state is None or not enabled:
+        if not enabled:
             return
         try:
             frames = self._primitives.frame_slice(frame_start)
@@ -113,13 +105,11 @@ class EpisodeVideoRecorder:
                 exc,
             )
 
-    def save_episode_video(self, *, filename: str = "episode.mp4") -> None:
-        """Stop recording and save buffered frames to ``filename``."""
-        if self._state is None:
-            return
+    def save_episode_video(self) -> None:
+        """Stop recording and save buffered frames as ``episode.mp4``."""
         try:
             frames = self._primitives.stop_recording()
             if frames:
-                self._state.save(filename, frames, step=None, fps=self._fps)
+                self._state.save("episode.mp4", frames, step=None, fps=self._fps)
         except Exception as exc:
             self._logger.warning("failed to save episode video: %s", exc)
