@@ -265,30 +265,67 @@ class LiberoEnvFacade(BaseEnvFacade):
             frame = "world"
             mode = "delta" if arm.get("control_delta", True) else "absolute"
         impedance = arm.get("impedance_mode", "fixed")
-        gains = {
-            "fixed": "",
-            "variable_kp": "6 stiffness gains, then ",
-            "variable": "6 damping ratios, 6 stiffness gains, then ",
-        }[impedance]
-        description = (
-            f"Native {arm['type']} action: {gains}"
-            "[x, y, z, rx, ry, rz], then gripper. "
-            f"Arm commands use the {frame} reference frame and {mode} control; "
-            "rotation is an axis-angle vector, not Euler angles. "
-        )
+        if impedance not in {"fixed", "variable_kp", "variable"}:
+            raise ValueError(f"unsupported LIBERO impedance_mode: {impedance!r}")
+        segments: list[dict[str, Any]] = []
+        cursor = 0
+        if impedance == "variable":
+            segments.append(
+                {
+                    "name": "damping_ratios",
+                    "kind": "gains",
+                    "start": cursor,
+                    "end": cursor + 6,
+                }
+            )
+            cursor += 6
+        if impedance in {"variable", "variable_kp"}:
+            segments.append(
+                {
+                    "name": "stiffness_gains",
+                    "kind": "gains",
+                    "start": cursor,
+                    "end": cursor + 6,
+                }
+            )
+            cursor += 6
+        arm_segment: dict[str, Any] = {
+            "name": "arm",
+            "kind": "pose",
+            "start": cursor,
+            "end": cursor + 6,
+            "axes": ["x", "y", "z", "rx", "ry", "rz"],
+            "frame": frame,
+            "control_mode": mode,
+            "rotation": "axis_angle",
+            "units": {"position": "m", "rotation": "rad"},
+        }
         if mode == "delta":
-            description += (
-                "Arm inputs are normalized controller commands, linearly mapped "
-                f"from input_min={arm['input_min']} / input_max={arm['input_max']} "
-                f"to output_min={arm['output_min']} / output_max={arm['output_max']} "
-                "(xyz in metres per action; rotation in radians per action). "
+            arm_segment["input_min"] = arm["input_min"]
+            arm_segment["input_max"] = arm["input_max"]
+            arm_segment["output_min"] = arm["output_min"]
+            arm_segment["output_max"] = arm["output_max"]
+        segments.append(arm_segment)
+        cursor += 6
+        segments.append(
+            {
+                "name": "gripper",
+                "kind": "gripper",
+                "start": cursor,
+                "end": cursor + 1,
+                "open": -1,
+                "close": 1,
+                "hold": 0,
+            }
+        )
+        return {
+            "default": box_action_spec(
+                low,
+                high,
+                controller=arm["type"],
+                segments=segments,
             )
-        else:
-            description += (
-                "Arm inputs are absolute xyz in metres and axis-angle in radians. "
-            )
-        description += "Gripper: -1 opens, +1 closes, 0 keeps the current command."
-        return {"default": box_action_spec(low, high, description)}
+        }
 
     def get_env_meta(self) -> dict:
         """Return the meta info this server was launched with."""

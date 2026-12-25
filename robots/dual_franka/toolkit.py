@@ -21,7 +21,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -546,9 +545,8 @@ class DualFrankaToolkit(FrankaToolkit):
                 )
                 if definition.name != "vla_grasp"
             ),
-            replace(
-                franka_tools.view_camera_meta,
-                description="Read camera intrinsics, serials, and projection metadata for the dual-Franka rig.",
+            franka_tools.view_camera_meta.wrap(
+                description="Read camera intrinsics, serials, and projection metadata for the dual-Franka rig."
             ),
         ]
 

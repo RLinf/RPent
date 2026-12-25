@@ -25,8 +25,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
 from rpent.code_policy.runtime import (
     TERMINATE_CELL,
     CellCallLimitError,
@@ -37,7 +35,13 @@ from rpent.code_policy.runtime import (
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture, current_tool_call
-from rpent.tools.base import Tool, ToolResult, finish_payload, tool
+from rpent.tools.base import (
+    Tool,
+    ToolResult,
+    ToolValidationError,
+    finish_payload,
+    tool,
+)
 from rpent.tools.toolkit import (
     ToolCancelled,
     Toolkit,
@@ -128,20 +132,11 @@ class CodePolicyTools(Toolkit):
             state=toolkit.optional_state,
             memory=None,
         )
-        if python_tool_description is not None or python_tool_schema is not None:
+        if python_tool_schema is not None or python_tool_description is not None:
             self.add_tool(
-                replace(
-                    self.python,
-                    description=(
-                        python_tool_description
-                        if python_tool_description is not None
-                        else self.python.description
-                    ),
-                    _input_schema=(
-                        dict(python_tool_schema)
-                        if python_tool_schema is not None
-                        else self.python._input_schema
-                    ),
+                self.python.wrap(
+                    input_schema=python_tool_schema,
+                    description=python_tool_description,
                 ),
                 replace=True,
             )
@@ -156,7 +151,7 @@ class CodePolicyTools(Toolkit):
             return
         for declaration in self._declarations.values():
             if declaration.name in OPERATOR_TOOLS:
-                self.add_tool(replace(declaration, readonly=False))
+                self.add_tool(declaration.wrap(readonly=False))
 
     def robot_tools(self) -> tuple[Tool, ...]:
         """Return the original declarations available through the Python proxy."""
@@ -309,8 +304,8 @@ class CodePolicyTools(Toolkit):
             python_tool = self._tools.get("python")
             if python_tool is not None:
                 try:
-                    python_tool.args_schema.model_validate(input_dict, strict=True)
-                except ValidationError:
+                    python_tool.validated_kwargs(input_dict)
+                except ToolValidationError:
                     return super().execute_tool(name, input_dict)
             with self._scheduler.condition:
                 if self._finish_result is not None:
@@ -369,8 +364,8 @@ class CodePolicyTools(Toolkit):
         valid_args = True
         if declaration is not None:
             try:
-                declaration.args_schema.model_validate(input_dict, strict=True)
-            except ValidationError:
+                declaration.validated_kwargs(input_dict)
+            except ToolValidationError:
                 valid_args = False
         return self._run_delegated_tool(
             name,
@@ -434,13 +429,7 @@ class CodePolicyTools(Toolkit):
     def _execute_robot_call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         declaration = self._declarations.get(name) or self._toolkit.get_tool(name)
         uncertain_on_error = (
-            True
-            if declaration is None
-            else (
-                bool(declaration.uncertain_on_error)
-                if declaration.uncertain_on_error is not None
-                else not bool(declaration.readonly)
-            )
+            declaration is None or declaration.may_have_side_effects_on_error
         )
         try:
             result = self._run_captured_robot_call(name, arguments)

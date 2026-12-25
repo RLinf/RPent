@@ -67,6 +67,26 @@ def test_check_imports_ignores_venv_and_blocks_core_to_component(tmp_path):
     assert "core must not import components.models" in findings[0].message
 
 
+def test_spatial_imports_are_isolated_even_inside_functions(tmp_path):
+    init = _write(tmp_path, "rpent/spatial/__init__.py", "import numpy\n")
+    module = _write(
+        tmp_path,
+        "rpent/spatial/transforms.py",
+        "import math\n"
+        "from numpy.linalg import norm\n"
+        "from .orientation import to_wxyz\n"
+        "def convert():\n"
+        "    from scipy.spatial.transform import Rotation\n"
+        "    from ..tools import Tool\n",
+    )
+    findings = layout.check_imports(tmp_path)
+    assert {(finding.path, finding.line) for finding in findings} == {
+        (init, 1),
+        (module, 5),
+        (module, 6),
+    }
+
+
 def test_lazy_entries_reject_type_checking_else_and_dynamic_model_import(tmp_path):
     _write(
         tmp_path,
@@ -257,3 +277,82 @@ def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "core must not import concrete robot 'alpha'" in captured.out
     assert "1 layout violation(s)" in captured.err
+
+
+def test_check_imports_forbids_pydantic_ai_in_tools_sim_and_robots(tmp_path):
+    _write(tmp_path, "rpent/tools/bad.py", "from pydantic_ai import Tool\n")
+    _write(
+        tmp_path,
+        "components/sim/alpha/env_server.py",
+        "import pydantic_ai_harness\n",
+    )
+    _write(
+        tmp_path,
+        "robots/alpha/toolkit.py",
+        "import pydantic_ai\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/planner/ok.py",
+        "from pydantic_ai import Agent\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/session/planner_capture.py",
+        "from pydantic_ai import ModelRetry\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert messages == {
+        "rpent/tools/ must not import pydantic_ai",
+        "sim 'alpha' must not import pydantic_ai",
+        "robot 'alpha' must not import pydantic_ai",
+    }
+
+
+def test_check_imports_forbids_env_servers_from_importing_tools_prompts_or_planners(
+    tmp_path,
+):
+    _write(
+        tmp_path,
+        "components/sim/demo/env_server.py",
+        "from rpent.components.env.action_spec import box_action_spec\n"
+        "from rpent.tools import direct_action\n"
+        "import rpent.prompt.workflow\n"
+        "import rpent.planner.base\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/env_server.py",
+        "from rpent.components.env.action_spec import box_action_spec\n"
+        "from rpent.tools.base import tool\n"
+        "import rpent.prompt\n"
+        "from rpent.planner import api_loop\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/rlinf_env.py",
+        "from rpent.tools import direct_action\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/rpent_env.py",
+        "import rpent.prompt\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/toolkit.py",
+        "from rpent.tools import Toolkit\nimport rpent.prompt\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert messages == {
+        "sim 'demo' must not import rpent.tools",
+        "sim 'demo' must not import rpent.prompt",
+        "sim 'demo' must not import rpent.planner",
+        "robot 'demo' env_server must not import rpent.tools",
+        "robot 'demo' env_server must not import rpent.prompt",
+        "robot 'demo' env_server must not import rpent.planner",
+        "robot 'demo' rlinf_env must not import rpent.tools",
+        "robot 'demo' rpent_env must not import rpent.prompt",
+    }
