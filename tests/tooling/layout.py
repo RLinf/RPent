@@ -18,11 +18,19 @@ Rules enforced against the current tree:
 
 - Every component directory under ``robots/`` and ``components/{sim,models,tools,infra}/``
   declares a valid ``component.toml``, and package groups carry ``__init__.py``.
+- The spatial package imports only the standard library, NumPy and its own modules.
 - Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
   ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
   or tools (except ``rpent/cli/flywheel.py``). Tools depend only on ``rpent`` and
   model clients. Sibling imports across robots require an explicit ``imports``
   declaration in ``component.toml``; sibling model/sim/tool imports are forbidden.
+- ``rpent/tools/``, ``components/sim/``, and ``robots/`` must not import
+  ``pydantic_ai`` (or ``pydantic_ai_harness``) so tool definitions and
+  environment layers stay independent of optional planner SDKs.
+- ``components/sim/`` and robot server-side environment modules
+  (``robots/*/{env_server,rlinf_env,rpent_env}.py``) must not import
+  ``rpent.tools``, ``rpent.prompt``, or ``rpent.planner`` so environment
+  servers stay free of agent-side tool and prompt logic.
 - ``robots/<name>/__init__.py`` stays lazy so robot discovery works without
   optional robot dependencies; ``components/models/<name>/__init__.py`` avoids
   eager runtime imports.
@@ -50,6 +58,8 @@ GROUP_PACKAGES = (
 )
 COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
 CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
+ENV_SERVER_FORBIDDEN_PACKAGES = ("rpent.tools", "rpent.prompt", "rpent.planner")
+ENV_SERVER_ROBOT_FILES = frozenset({"env_server.py", "rlinf_env.py", "rpent_env.py"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -250,6 +260,52 @@ def check_imports(root: Path) -> list[Finding]:
         relative = path.relative_to(root).as_posix()
         kind, name = owner
         for line, module in _imports(path, root):
+            if relative.startswith("rpent/spatial/"):
+                if relative == "rpent/spatial/__init__.py":
+                    findings.append(
+                        Finding(
+                            path, line, "rpent.spatial.__init__ must stay import-free"
+                        )
+                    )
+                elif (
+                    module.partition(".")[0] not in sys.stdlib_module_names
+                    and not _under(module, "numpy")
+                    and not _under(module, "rpent.spatial")
+                ):
+                    findings.append(
+                        Finding(path, line, f"rpent.spatial must not import {module}")
+                    )
+                continue
+            if _under(module, "pydantic_ai") or _under(module, "pydantic_ai_harness"):
+                if relative.startswith("rpent/tools/"):
+                    findings.append(
+                        Finding(path, line, "rpent/tools/ must not import pydantic_ai")
+                    )
+                elif kind in {"sim", "robot"}:
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            f"{kind} {name!r} must not import pydantic_ai",
+                        )
+                    )
+            if kind == "sim" or (
+                kind == "robot" and path.name in ENV_SERVER_ROBOT_FILES
+            ):
+                for forbidden in ENV_SERVER_FORBIDDEN_PACKAGES:
+                    if _under(module, forbidden):
+                        label = (
+                            f"sim {name!r}"
+                            if kind == "sim"
+                            else f"robot {name!r} {path.stem}"
+                        )
+                        findings.append(
+                            Finding(
+                                path,
+                                line,
+                                f"{label} must not import {forbidden}",
+                            )
+                        )
             target = _component_target(module)
             if kind == "core":
                 if _under(module, "components.models"):
