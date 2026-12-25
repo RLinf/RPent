@@ -12,4 +12,10 @@ args = [
 action_tool = "rldx_skill"
 action_count_field = "steps_applied"
 skip_tools = ["reset"]
-tool_args = { rldx_skill = { max_chunks = 1, prompt = "open the drawer" } }
+
+[cases.tool_args]
+rldx_skill = { max_chunks = 1, prompt = "open the drawer" }
+move_delta = { rotation_vector_world = [0.06, 0.0, 0.0], ori_tol = 0.01, max_steps = 2 }
+move_pose = { quaternion_xyzw = [1.0, 0.0, 0.0, 0.0], max_steps = 2 }
+move_torso = { position_m = 0.015, max_steps = 2 }
+move_base_relative = { relative_delta = [0.02, 0.0, 0.0], steps = 3 }

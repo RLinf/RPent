@@ -37,12 +37,15 @@ A single pixel may hit a background gap or edge.
 """
 
 NAVIGATION = """
-Use navigate_to for long-range base movement. The base drives toward the target
-(x,y) and stops facing it. Use tol = desired approach distance + object half-depth:
-navigate_to with tol=0.6m stops about 0.6m in front of the target, facing it.
+Use navigate_to for long-range base movement. Give the target's world (x, y)
+in meters. Set tol to the desired approach distance plus half the object's depth.
+If the base starts within tol it stays still. Check heading before reaching.
 
 Use move_base for fine adjustments (small turns, short forward/backward nudges).
 Keep each move_base modest: forward ≤ 0.4, turn ≤ 0.3, steps ≤ 20.
+For measured travel use move_base_relative([forward_m, lateral_m, yaw_rad])
+in the starting base frame. The last step brakes.
+For both tools, positive lateral moves left (+Y) and positive yaw turns counterclockwise.
 
 Use the navview camera to check if the path ahead is clear. The navview world map
 shows floor pixels at z≈0; query_world_map(z_min=0.0, z_max=0.12, camera='navview')
@@ -56,6 +59,7 @@ GRIPPER RULES:
 - +1 = actively close the gripper.
 - -1 = actively open the gripper.
 - 'hold' = maintain current finger width (safe for carrying).
+- set_gripper reports completed when all steps ran. Verify the grasp before lifting.
 - release(steps) is the safe way to drop an object.
 - Carrying with -1 silently drops the object.
 """
@@ -77,15 +81,20 @@ contact or a VLA run. Use wrist refinement for the same agentview target.
         "Navigation": NAVIGATION
         + """
 The arm reaches about 0.8 m from the base. Navigation has no path planner.
-On `stuck`, back off and try a clear approach. Positive raw lateral moves
-right and positive turn rotates counter-clockwise in the base frame.
+On `stuck`, back off and try a clear approach.
 """,
         "Gripper": GRIPPER_RULES,
         "Arm": """
 Read `ok`, `final_dist` and `eef` from `log.result` after a move. Split
-moves longer than 0.30 m. Approach vertically with 5–10 mm increments near
-contact and `step_clip=0.012` for fine moves and retreats. On a stall, change
-the approach or move the base closer. `rotate_pitch` is relative. Confirm
+moves longer than 0.30 m. Near contact, approach vertically in 5–10 mm
+increments with `move_delta`, `step_clip=0.012` and `tol=0.003`.
+To also rotate by 0.1 rad about world X, pass `rotation_vector_world=[0.1, 0, 0]`
+and check `orientation_error_rad` against `ori_tol` (default 0.05 rad).
+Use `move_pose(quaternion_xyzw=q, xyz=p)` for an absolute world TCP pose.
+Read `state.tcp_quaternion_xyzw` for the TCP orientation. Omit xyz to rotate in place.
+`move_torso(delta_m=0.03)` raises the mount 3 cm and keeps the arm pose relative
+to it. Check `state.torso_position_m` and `state.torso_limits_m`, then re-localize.
+On a stall, change the approach or move the base closer. `rotate_pitch` is relative. Confirm
 that a grasp moves the target during a small lift before carrying it.
 Use task progress to verify articulation and control changes. Preserve
 completed relations, verify position after release and recover in place.

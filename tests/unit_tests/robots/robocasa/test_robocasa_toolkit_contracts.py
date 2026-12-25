@@ -39,6 +39,8 @@ COMMON_TOOLS = {"read_text_file", "write_text_file", "list_dir", "finish"}
 EXPECTED_TOOLS = COMMON_TOOLS | {
     "move_to",
     "move_delta",
+    "move_pose",
+    "move_torso",
     "rotate_pitch",
     "set_gripper",
     "release",
@@ -47,6 +49,7 @@ EXPECTED_TOOLS = COMMON_TOOLS | {
     "rldx_arm",
     "navigate_to",
     "move_base",
+    "move_base_relative",
     "reset",
     "view_env_state",
     "back_project_batch",
@@ -284,6 +287,9 @@ def test_exploration_recipe_exports_only_winning_attempt(tmp_path):
         ("move_to", {}),
         ("reset", {}),
         ("move_delta", {}),
+        ("move_pose", {}),
+        ("move_torso", {}),
+        ("move_base_relative", {}),
         ("reset", {"error": "refused"}),
         ("move_base", {"error": "failed"}),
         ("finish", {}),
@@ -306,4 +312,9 @@ def test_exploration_recipe_exports_only_winning_attempt(tmp_path):
     name = write_recipe_from_states(state, "OpenDrawer_target_s0", output_dir=tmp_path)
     assert [
         json.loads(line) for line in (tmp_path / name).read_text().splitlines()
-    ] == [{"action": "move_delta"}]
+    ] == [
+        {"action": "move_delta"},
+        {"action": "move_pose"},
+        {"action": "move_torso"},
+        {"action": "move_base_relative"},
+    ]

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import sys
 from contextlib import nullcontext
 from copy import deepcopy
 from functools import partial
@@ -25,6 +26,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from components.models.rldx.server import _normalize_legacy_processor_geometry
 from components.sim.robocasa.env_server import DEFAULT_CAMS, RoboCasaEnvFacade
@@ -32,8 +34,8 @@ from components.tools.flywheel.flywheel import select_vla_segments
 from components.tools.flywheel.reader import iter_trajectories, read_array
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
-from robots.robocasa.prompt_bundle import system_prompt
-from robots.robocasa.toolkit import _capture_robocasa_call
+from robots.robocasa.prompt_bundle import code_system_prompt, system_prompt
+from robots.robocasa.toolkit import RoboCasaToolkit, _capture_robocasa_call
 from rpent.components.env.action_spec import box_action_spec
 from rpent.components.env.facade import BaseEnvFacade
 from rpent.dashboard.events import NullDashboardEventSink
@@ -97,8 +99,13 @@ def test_prompt_requires_live_task_language_and_fresh_geometry(tmp_path: Path) -
     assert "never shorten/paraphrase" in rendered
     assert "only after two consecutive zero-contact" in rendered
     assert "rldx_skill" in rendered
+    assert all(
+        name in rendered for name in ("move_pose", "move_torso", "move_base_relative")
+    )
     assert "previous episode" in rendered
     assert "{{" not in rendered
+    for prompt in (rendered, format_prompt(code_system_prompt())):
+        assert "positive lateral moves left (+Y)" in prompt
 
 
 def test_vla_tool_schema_hides_historical_prompt_override() -> None:
@@ -304,6 +311,7 @@ class _Backend:
         self.executed.clear()
         for value in self.obs.values():
             value.fill(0)
+        self.obs["robot0_base_quat"][3] = 1.0
         return self.obs
 
     def _get_observations(self):
@@ -516,6 +524,301 @@ def test_robocasa_tools_capture_executed_actions_and_rldx_history(
     assert first["instruction"] == second["instruction"] == "Open the left drawer."
     assert first["action_ids"] == [a["action_id"] for a in actions[1:3]]
     assert second["action_ids"] == [a["action_id"] for a in actions[3:5]]
+
+
+def _install_arm_backend(env, monkeypatch):
+    """Expose a TCP that rotates by 0.04 rad per step independently of raw observations."""
+    arm = SimpleNamespace(
+        name="OSC_POSE",
+        input_type="delta",
+        input_ref_frame="base",
+        impedance_mode="fixed",
+        origin_ori=Rotation.from_euler("z", np.pi / 2).as_matrix(),
+        input_min=-np.ones(6),
+        input_max=np.ones(6),
+        output_min=-np.array([0.05] * 3 + [0.5] * 3),
+        output_max=np.array([0.05] * 3 + [0.5] * 3),
+    )
+    controller = SimpleNamespace(
+        name="HYBRID_MOBILE_BASE",
+        part_controllers={"right": arm},
+        _action_split_indexes={
+            "right": (0, 6),
+            "right_gripper": (6, 7),
+            "base": (7, 10),
+            "torso": (10, 11),
+        },
+    )
+    env.robots = [
+        SimpleNamespace(composite_controller=controller, eef_site_id={"right": 0})
+    ]
+    env.sim = SimpleNamespace(
+        model=SimpleNamespace(_model=object()),
+        data=SimpleNamespace(qpos=env.obs["robot0_eef_pos"], qvel=np.zeros(3)),
+    )
+
+    def forward(model, data):
+        assert data is not env.sim.data
+        data.site_xpos = np.array([[0, 0, 0.8]])
+        data.site_xmat = (
+            Rotation.from_euler("x", data.qpos[0] * 0.04).as_matrix().reshape(1, 9)
+        )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "mujoco",
+        SimpleNamespace(
+            MjData=lambda model: SimpleNamespace(qpos=np.zeros(3), qvel=np.zeros(3)),
+            mj_forward=forward,
+        ),
+    )
+    return arm
+
+
+def _install_mobile_backend(env, monkeypatch):
+    """Supply Omron joint and actuator data at the simulator boundary."""
+    _install_arm_backend(env, monkeypatch)
+    mj = sys.modules["mujoco"]
+    mj.mjtJoint = SimpleNamespace(mjJNT_SLIDE=2, mjJNT_HINGE=3)
+    mj.mjtTrn = SimpleNamespace(mjTRN_JOINT=0)
+    robot = env.robots[0]
+    names = ["joint_mobile_forward", "joint_mobile_side", "joint_mobile_yaw"]
+    robot.robot_model = SimpleNamespace(
+        naming_prefix="robot0_",
+        base=SimpleNamespace(naming_prefix=""),
+        base_actuators=names,
+    )
+
+    class LegacyMobileBaseJointVelocityController:
+        impedance_mode = "fixed"
+        input_min, input_max = -1, 1
+        control_freq = 20
+        init_ori = np.eye(3)
+        joint_names = names
+
+    parts = robot.composite_controller.part_controllers
+    parts["base"] = LegacyMobileBaseJointVelocityController()
+    parts["torso"] = SimpleNamespace(
+        name="JOINT_POSITION",
+        input_type="delta",
+        impedance_mode="fixed",
+        position_limits=np.array([[0.02], [0.36]]),
+        input_min=np.array([-1]),
+        input_max=np.array([1]),
+        output_min=np.array([-0.05]),
+        output_max=np.array([0.05]),
+    )
+    joints = {name: SimpleNamespace(id=i) for i, name in enumerate(names)}
+    joints["joint_torso_height"] = SimpleNamespace(
+        name="joint_torso_height", type=[2], limited=[True], range=[0.0, 0.34]
+    )
+    bias = np.zeros((3, 10))
+    bias[:, 2] = -1000
+    env.sim.model._model = SimpleNamespace(
+        joint=joints.__getitem__,
+        actuator=joints.__getitem__,
+        jnt_axis=np.eye(3),
+        jnt_type=np.array([2, 2, 3]),
+        jnt_dofadr=np.arange(3),
+        dof_damping=np.zeros(3),
+        dof_frictionloss=np.full(3, 250.0),
+        actuator_trnid=np.arange(3)[:, None],
+        actuator_trntype=np.zeros(3),
+        actuator_biasprm=bias,
+        actuator_gainprm=-bias[:, 2:3],
+        actuator_gear=np.tile([1, 0, 0, 0, 0, 0], (3, 1)),
+        actuator_ctrlrange=np.tile([-1.0, 1.0], (3, 1)),
+    )
+    arm_forward = mj.mj_forward
+
+    def forward(model, data):
+        arm_forward(model, data)
+        data.xaxis = np.eye(3)
+        height = 0.1 + 0.005 * data.qpos[0]
+        data.body = {
+            "base": SimpleNamespace(xmat=np.eye(3)),
+            "robot0_link0": SimpleNamespace(
+                xpos=np.array([0, 0, height]), xmat=np.eye(3)
+            ),
+        }.__getitem__
+        measured = {name: SimpleNamespace(qvel=[0.0]) for name in names}
+        measured["joint_mobile_yaw"].xanchor = np.array([data.qpos[0] * 0.01, 0, 0])
+        measured["joint_torso_height"] = SimpleNamespace(qpos=[height])
+        data.joint = measured.__getitem__
+
+    mj.mj_forward = forward
+    return parts
+
+
+def test_mobile_state_limits_and_drive_validation_precede_execution(
+    facade, monkeypatch
+):
+    parts = _install_mobile_backend(facade.env, monkeypatch)
+    original = facade.env.sim.data.qpos.copy()
+    assert facade.get_motion_state("torso")["limits_m"] == [0.02, 0.34]
+    assert facade.get_motion_state("base")["state"]["xyyaw"] == [0, 0, 0]
+    parts["torso"].input_type = "absolute"
+    with pytest.raises(ValueError, match="fixed delta torso"):
+        facade.get_motion_state("torso")
+    facade.env.sim.model._model.actuator_gear[0, 0] = -1
+    with pytest.raises(ValueError, match="velocity drive"):
+        facade.get_motion_state("base")
+    np.testing.assert_array_equal(facade.env.sim.data.qpos, original)
+    assert not facade.env.executed
+
+
+def test_arm_state_requires_qualified_osc_scaling_and_layout(facade, monkeypatch):
+    arm = _install_arm_backend(facade.env, monkeypatch)
+    arm.output_max[4] = 0.0
+    with pytest.raises(ValueError, match="symmetric outputs"):
+        facade.get_arm_control_state()
+    facade.env.action_dim = 11
+    with pytest.raises(ValueError, match="12-channel layout"):
+        facade.get_arm_control_state()
+    assert not facade.env.executed
+
+
+def test_pose_motion_reads_fresh_frame_and_last_step_over_http(
+    facade, make_server_and_client, tmp_path, monkeypatch
+):
+    arm = _install_arm_backend(facade.env, monkeypatch)
+    with make_server_and_client(facade, "http") as rpc:
+        client = RoboCasaEnvClient(rpc, expected_meta=facade._meta)
+        prim = _primitives(client, tmp_path)
+        for frame, command in [("base", [0, -0.12, 0]), ("world", [0.12, 0, 0])]:
+            arm.input_ref_frame = frame
+            client.reset()
+            result = prim.move_delta(
+                rotation_vector_world=[0.06, 0, 0], ori_tol=0.025, max_steps=1
+            ).data
+            assert result["reached"] and result["steps"] == 1
+            assert result["orientation_error_rad"] == pytest.approx(0.02)
+            assert result["eef"] == [0, 0, 0.8]
+            np.testing.assert_array_equal(client.eef_pos, [1, 1, 1])
+            np.testing.assert_allclose(facade.env.executed[0][3:6], command, atol=1e-12)
+        arm.input_type = "absolute"
+        with pytest.raises(RpcError, match="fixed delta OSC"):
+            prim.move_delta(rotation_vector_world=[0.1, 0, 0])
+        assert len(facade.env.executed) == 1
+
+
+@pytest.mark.parametrize("signal", ["success", "done", "truncated"])
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        ("set_gripper", {"steps": 5}),
+        ("move_base", {"forward": 0.4, "steps": 15}),
+        ("rotate_pitch", {"n": 12}),
+        ("move_to", {"xyz": [0.1, 0, 0]}),
+        ("move_delta", {"rotation_vector_world": [0.2, 0, 0]}),
+        (
+            "move_pose",
+            {"quaternion_xyzw": Rotation.from_euler("x", 0.2).as_quat().tolist()},
+        ),
+        ("move_torso", {"delta_m": 0.04}),
+        ("move_base_relative", {"relative_delta": [0.1, 0, 0]}),
+    ],
+)
+def test_manual_motion_separates_episode_end_from_task_success(
+    facade, make_server_and_client, tmp_path, monkeypatch, signal, tool_name, arguments
+):
+    _install_mobile_backend(facade.env, monkeypatch)
+    native_step = facade.env.step
+
+    def step(action):
+        obs, reward, _, info = native_step(action)
+        ended = len(facade.env.executed) == 2
+        info["TimeLimit.truncated"] = ended and signal == "truncated"
+        return obs, reward, ended and signal == "done", info
+
+    facade.env.step = step
+    facade.env._check_success = lambda: (
+        signal == "success" and len(facade.env.executed) == 2
+    )
+    monkeypatch.setattr("rpent.utils.templates.get_output_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "robots.robocasa.tools._save_observation_artifacts", lambda *_: None
+    )
+    with make_server_and_client(facade, "socket") as rpc:
+        client = RoboCasaEnvClient(rpc, expected_meta=facade._meta)
+        toolkit = RoboCasaToolkit(
+            runtime_kwargs={"env_client": client, "workdir": tmp_path, "hi_res": False},
+            dashboard_events=NullDashboardEventSink(),
+            memory=MemoryManager(tmp_path / "memory"),
+            state_output_dir=tmp_path,
+        )
+        state = toolkit.state
+        state.start_task(instruction="Open drawer", config=Payload("test", {}))
+        tool_id = state.register_tool_call(
+            planner_id=state.register_planner(backend="api"),
+            name=tool_name,
+            arguments=Payload("json", arguments),
+        )
+        with ToolCallCapture(state, tool_id).bind():
+            observation = toolkit.execute_tool(tool_name, arguments).data
+        result = observation["log"]["result"]
+        assert result["episode_terminal"]
+        actions = state.action_records()
+        snapshot = observation["state"]
+        assert snapshot["torso_position_m"] == pytest.approx(0.11)
+        assert snapshot["torso_limits_m"] == [0.02, 0.34]
+        assert snapshot["tcp_position_world_m"] == [0, 0, 0.8]
+        np.testing.assert_allclose(
+            snapshot["tcp_quaternion_xyzw"], Rotation.from_euler("x", 0.08).as_quat()
+        )
+        if tool_name == "move_to":
+            assert not result["reached"] and result["move_status"] == "episode_ended"
+            assert all("arm_pose" not in a.result.data["info"] for a in actions)
+        elif tool_name in {"move_delta", "move_pose"}:
+            assert not result["reached"] and result["move_status"] == "episode_ended"
+            assert result["orientation_error_rad"] == pytest.approx(0.12)
+            assert all("arm_pose" in a.result.data["info"] for a in actions)
+        elif tool_name in {"move_torso", "move_base_relative"}:
+            assert not result["reached"] and result["move_status"] == "episode_ended"
+            assert all("mobile_state" in a.result.data["info"] for a in actions)
+            if tool_name == "move_torso":
+                assert result["position_error_m"] == pytest.approx(0.03)
+            else:
+                assert result["position_error_m"] == pytest.approx(0.08)
+        else:
+            assert not result["completed"]
+            assert all("arm_pose" not in a.result.data["info"] for a in actions)
+        assert result["steps"] == len(actions) == len(facade.env.executed) == 2
+        assert [a.result.data["info"]["task_success"] for a in actions] == [
+            False,
+            signal == "success",
+        ]
+        assert toolkit._primitives.recorded_frame_count() == 2
+        assert (
+            observation["success"]
+            is observation["robocasa_terminated"]
+            is (signal == "success")
+        )
+        assert toolkit.execute_tool("release", {}).data["log"]["result"]["steps"] == 0
+        assert len(facade.env.executed) == 2
+        client.reset()
+        assert not client.motion_stopped
+        _, _, _, info = client.step(np.zeros(12))
+        assert not {"task_success", "arm_pose", "mobile_state"}.intersection(info)
+
+
+@pytest.mark.parametrize("pose", [False, True])
+def test_manual_motion_does_not_retry_a_failed_step(
+    facade, make_server_and_client, tmp_path, monkeypatch, pose
+):
+    if pose:
+        _install_arm_backend(facade.env, monkeypatch)
+    with make_server_and_client(facade, "http") as rpc:
+        client = RoboCasaEnvClient(rpc, expected_meta=facade._meta)
+        primitives = _primitives(client, tmp_path)
+        facade.env.fail_at = 2
+        with pytest.raises(RpcError, match="native step failed"):
+            if pose:
+                primitives.move_delta(rotation_vector_world=[0.2, 0, 0])
+            else:
+                primitives.set_gripper(steps=5)
+        assert len(facade.env.executed) == 2
+        np.testing.assert_array_equal(client.eef_pos, [1, 1, 1])
 
 
 def test_robocasa_failed_step_keeps_prior_steps_and_ends_prediction_scope(

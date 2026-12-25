@@ -95,6 +95,68 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             )
         )
     if group == "robocasa":
+        move_to = expected["move_to"]
+        move_to["description"] = move_to["description"].replace(
+            "Holds pitch/yaw orientation (use rotate_pitch to reorient).",
+            "Use move_delta with rotation_vector_world to reorient.",
+        )
+        move = expected["move_delta"]
+        move["description"] = (
+            "Translate or rotate the end effector relative to its starting pose. "
+            "Supply dxyz, rotation_vector_world or both. For small moves set "
+            "tolerances below the requested displacement or angle."
+        )
+        del move["input_schema"]["required"]
+        props = move["input_schema"]["properties"]
+        props["dxyz"].update(
+            type=["array", "null"],
+            description="World displacement [dx, dy, dz] in meters. Omit to rotate in place.",
+        )
+        props["rotation_vector_world"] = {
+            **props["dxyz"],
+            "description": "World-axis rotation vector in radians. Use [0, 0, 0] to hold the starting orientation.",
+        }
+        props["ori_tol"] = {
+            "type": ["number", "null"],
+            "exclusiveMinimum": 0,
+            "description": "Angular tolerance in radians with rotation_vector_world (default 0.05)",
+        }
+        props["tol"] = {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Position tolerance in meters (default 0.012)",
+        }
+        expected["set_gripper"]["description"] = (
+            "Drive the gripper while holding the end effector in place. Completion "
+            "means all requested steps ran. Check contact or finger positions to "
+            "assess the grasp."
+        )
+        for name in ("set_gripper", "release"):
+            expected[name]["input_schema"]["properties"]["steps"]["minimum"] = 1
+        base = expected["move_base"]
+        base["description"] = (
+            "Drive the base with local velocity commands clamped to [-1, 1]. "
+            "Positive forward moves ahead, positive lateral moves left (+Y), "
+            "and positive turn rotates counterclockwise. Use move_base for fine "
+            "adjustments and navigate_to for longer trips. The gripper holds its "
+            "starting width by default."
+        )
+        base["input_schema"]["properties"]["lateral"]["description"] = (
+            "Lateral velocity in [-1, 1] (default 0). Positive moves left (+Y), negative moves right."
+        )
+        nav = expected["navigate_to"]
+        nav["description"] = (
+            "Drive toward a world-frame XY target. The base stops within tol of the "
+            "target. 'hold' maintains the starting finger width during calibration "
+            "and driving. control_steps includes both phases."
+        )
+        props = nav["input_schema"]["properties"]
+        props["xy"]["description"] = "World-frame target [x, y] in meters"
+        props["tol"]["exclusiveMinimum"] = 0
+        props["max_steps"].update(
+            minimum=0,
+            description="Navigation budget excluding up to 6 calibration steps (default 300)",
+        )
         # Live base_quat framing removes arm Jacobian calibration; only base
         # forward calibration remains invalidated on reset.
         expected["reset"]["description"] = expected["reset"]["description"].replace(
@@ -112,6 +174,8 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
     }
     assert len(actual) == len(declarations)
     added = {"wam_act"} if group in {"libero", "robotwin"} else set()
+    if group == "robocasa":
+        added = {"move_pose", "move_base_relative", "move_torso"}
     assert actual.keys() == expected.keys() | added
     for name in expected:
         assert actual[name] == expected[name], f"{group}/{name}"
@@ -129,6 +193,54 @@ def test_robot_tool_schemas_have_valid_object_inputs(robot_name: str) -> None:
         assert isinstance(properties, dict)
         assert len(required) == len(set(required))
         assert set(required) <= set(properties)
+
+
+def test_robocasa_motion_schemas_match_dashboard_controls() -> None:
+    from robots.robocasa.robot_spec import ROBOCASA_DASHBOARD_SPEC
+
+    schemas = {item.name: item.input_schema for item in TOOL_DECLARATIONS["robocasa"]}
+    delta = schemas["move_base_relative"]["properties"]["relative_delta"]
+    assert "positive lateral moves left (+Y)" in delta["description"]
+    for name, required, fields in (
+        (
+            "move_pose",
+            ["quaternion_xyzw"],
+            {
+                "quaternion_xyzw",
+                "xyz",
+                "gripper",
+                "max_steps",
+                "tol",
+                "ori_tol",
+                "step_clip",
+            },
+        ),
+        (
+            "move_base_relative",
+            ["relative_delta"],
+            {"relative_delta", "steps", "gripper"},
+        ),
+        ("move_torso", [], {"position_m", "delta_m", "tol", "max_steps"}),
+    ):
+        assert name in ROBOCASA_DASHBOARD_SPEC["primitives"]
+        schema = schemas[name]
+        assert schema.get("required", []) == required
+        props = schema["properties"]
+        assert props.keys() == fields
+        for key in fields & {"steps", "max_steps"}:
+            assert props[key]["minimum"] == 1 and props[key]["type"] == "integer"
+        for key in fields & {"tol", "ori_tol", "step_clip"}:
+            assert props[key]["exclusiveMinimum"] == 0
+        for key in fields & {"position_m", "delta_m"}:
+            assert props[key]["type"] == ["number", "null"]
+        for key in fields & {"relative_delta", "quaternion_xyzw", "xyz"}:
+            field = props[key]
+            assert field["items"] == {"type": "number"}
+            assert (
+                field["minItems"]
+                == field["maxItems"]
+                == (4 if key == "quaternion_xyzw" else 3)
+            )
 
 
 def test_robot_action_schemas_keep_bounded_vector_shapes() -> None:

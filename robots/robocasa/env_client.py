@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
@@ -58,16 +58,64 @@ class RoboCasaEnvClient(BaseEnvClient):
         self.last_obs = self._client.call(
             "env.reset", timeout_s=self._TIMEOUT_S["env.reset"]
         )
+        self._episode_ended = False
+        self._step_success: bool | None = None
         return self.last_obs
 
-    def step(self, flat_action):
-        result = self._client.call(
-            "env.step", args=(flat_action,), timeout_s=self._TIMEOUT_S["env.step"]
+    def get_arm_control_state(self) -> dict:
+        """Read the current TCP pose and OSC scales without stepping the simulator."""
+        return self._client.call(
+            "env.get_arm_control_state", timeout_s=self._TIMEOUT_S["default"]
         )
-        self.last_obs = result[0]
+
+    def get_motion_state(self, part: Literal["base", "torso", "snapshot"]) -> dict:
+        """Read the robot snapshot or initialize a mobile control loop."""
+        return self._client.call(
+            "env.get_motion_state", args=(part,), timeout_s=self._TIMEOUT_S["default"]
+        )
+
+    def step(
+        self,
+        flat_action: np.ndarray,
+        *,
+        motion_feedback: bool = False,
+        pose_feedback: bool = False,
+        mobile_feedback: Literal["base", "torso"] | None = None,
+    ) -> tuple[dict, float, bool, dict]:
+        """Advance the simulator with optional task success and TCP feedback."""
+        self._step_success = None
+        kwargs = {}
+        if motion_feedback:
+            kwargs["motion_feedback"] = True
+        if pose_feedback:
+            kwargs["pose_feedback"] = True
+        if mobile_feedback is not None:
+            kwargs["mobile_feedback"] = mobile_feedback
+        result = self._client.call(
+            "env.step",
+            args=(flat_action,),
+            kwargs=kwargs or None,
+            timeout_s=self._TIMEOUT_S["env.step"],
+        )
+        self.last_obs, _, done, info = result
+        self._episode_ended = bool(done or info.get("TimeLimit.truncated", False))
+        if motion_feedback:
+            self._step_success = info["task_success"]
         return result
 
-    def check_success(self):
+    @property
+    def motion_stopped(self) -> bool:
+        """Stop manual control on native success, episode end or truncation."""
+        if self._episode_ended:
+            return True
+        if self._step_success is None:
+            self._step_success = self.check_success()
+        return self._step_success
+
+    def check_success(self) -> bool:
+        """Read native task success for the current observation."""
+        if self._step_success is not None:
+            return self._step_success
         return self._client.call(
             "env.check_success", timeout_s=self._TIMEOUT_S["default"]
         )
