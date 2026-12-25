@@ -57,11 +57,11 @@ Review unrouted files directly, follow each routed area's `SKILL.md § Check` it
 
 **Always run live checks and inspect CI logs:**
 1. **CI failures**: run `gh pr checks "$N" --repo RLinf/RPent` at the start and again before finalizing. For any failed job, fetch its log (`gh api --allow-escape-sequences repos/RLinf/RPent/actions/jobs/<job_id>/logs`) and determine whether it is a PR bug or a runner flake.
-2. **Offline and host checks**: run cheap offline probes (`./tests/tooling/run.sh layout`, `./rpent-install.sh check --all`, `python3 "$SKILLS/robots/driver.py" plan --base "$BASE"`, focused `pytest` cases, `docs/check.py --check-urls` when media URLs changed). When a PR adds or changes a user-facing workflow or claims metrics and the host has free GPUs/assets (`nvidia-smi` first, plus `driver.py check-resources`), run the shortest end-to-end command from the PR's docs and record bounded completion (`finish` + daemon cleanup) separately from native environment success (`terminated`).
+2. **Offline and host checks**: run cheap offline probes (`./tests/tooling/run.sh layout`, `./rpent-install.sh check --all`, `python3 "$SKILLS/robots/driver.py" plan --base "$BASE"`, focused `pytest` cases, `python3 "$SKILLS/docs/check.py" --check-urls` when media URLs changed). When a PR adds or changes a user-facing workflow or claims metrics and the host has free GPUs/assets (`nvidia-smi` first, plus `driver.py check-resources`), run the shortest end-to-end command from the PR's docs and record bounded completion (`finish` + daemon cleanup) separately from native environment success (`terminated`).
 
 **Subagent budget and multi-round re-reviews:**
 - Default to **0 subagents** and complete steps 2–6 in one context window. Spawn a fresh read-only subagent (**at most 1–2 total, never a fork, capped at ~12 turns with batched reads**) only for:
-  - an independent correctness pass on large Round-1 PRs (`blind_pass_required=True` and > 500 changed product lines; pass only `preflight.py`, `$BASE...$PR_HEAD`, and [reference.md](reference.md)); or
+  - an independent correctness pass on large Round-1 PRs (`blind_pass_required=True`; pass only `preflight.py`, `$BASE...$PR_HEAD`, and [reference.md](reference.md)); or
   - a fresh-reader docs usability/readability pass on new or heavily rewritten EN/ZH user docs (pass only the changed doc pages, closest `main` sibling, and `docs/SKILL.md` + `docs/rules/`, with no `rpent/`/`robots/`/`components/` source context).
 - On **Round 2+ re-reviews**, if a new bug appears inside a previous round's fix or one module accumulates repeated edge-case patches across rounds, step back and read the whole module to check whether the design or ownership boundary should be simplified instead of adding another patch.
 

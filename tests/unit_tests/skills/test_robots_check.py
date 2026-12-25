@@ -161,13 +161,32 @@ def test_robots_driver_list_and_dry_run(capsys):
     assert "libero" in list_out
     assert "metaworld" in list_out
 
+    # Passing --case without --mode defaults to ci mode so the case filter is honored.
+    assert robots_driver["main"](["dry-run", "libero", "--case", "pi05"]) == 0
+    dry_ci = capsys.readouterr().out
+    assert "run_gpu_suite.sh install robot-libero" in dry_ci
+    assert "run_gpu_suite.sh eval libero pi05" in dry_ci
+
+    # Explicit --mode legacy with --case fails fast instead of emitting full-suite run.
+    try:
+        robots_driver["main"](
+            ["dry-run", "libero", "--case", "pi05", "--mode", "legacy"]
+        )
+    except SystemExit as exc:
+        assert "does not support --case" in str(exc)
+    else:
+        raise AssertionError("expected SystemExit for --mode legacy with --case")
+
+    # Pytest mode uses exact RPENT_E2E_CASE instead of substring -k matching.
     assert (
-        robots_driver["main"](["dry-run", "libero", "--case", "pi05", "--mode", "ci"])
+        robots_driver["main"](
+            ["dry-run", "libero", "--case", "pi05", "--mode", "pytest"]
+        )
         == 0
     )
-    dry_out = capsys.readouterr().out
-    assert "run_gpu_suite.sh install robot-libero" in dry_out
-    assert "run_gpu_suite.sh eval libero pi05" in dry_out
+    dry_pytest = capsys.readouterr().out
+    assert "RPENT_E2E_SUITE=libero RPENT_E2E_CASE=pi05" in dry_pytest
+    assert " -k " not in dry_pytest
 
 
 def test_robots_driver_check_resources_preserves_caller_gpus_and_rejects_unknown_case(

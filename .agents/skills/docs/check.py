@@ -30,8 +30,10 @@ when Sphinx and RPent's docs extensions are already installed, or provisions
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
+import socket
 import sys
 import tempfile
 import unicodedata
@@ -118,20 +120,35 @@ def counterpart(path: str) -> str | None:
 
 
 def _expand_file_args(files: list[str], root: Path | None = None) -> list[str]:
-    """Expand directory arguments into their ``*.rst`` files."""
-    base = root or route.REPO_ROOT
+    """Expand directory arguments into ``*.rst`` and shared ``_templates/*.html`` files."""
+    base = root.resolve() if root is not None else Path.cwd().resolve()
     expanded: list[str] = []
     for raw in files:
         candidate = Path(raw)
         if not candidate.is_absolute():
             candidate = base / candidate
         if candidate.is_dir():
-            expanded.extend(
-                p.resolve().relative_to(base.resolve()).as_posix()
-                for p in sorted(candidate.rglob("*.rst"))
+            matched = sorted(
+                {
+                    *candidate.rglob("*.rst"),
+                    *(
+                        p
+                        for p in candidate.rglob("*.html")
+                        if any(
+                            p.as_posix().endswith(suffix) for suffix in SHARED_TEMPLATES
+                        )
+                    ),
+                }
             )
+            for p in matched:
+                resolved = p.resolve()
+                expanded.append(
+                    resolved.relative_to(base).as_posix()
+                    if root is not None
+                    else str(resolved)
+                )
         else:
-            expanded.append(raw)
+            expanded.append(str(candidate.resolve()) if root is None else raw)
     return expanded
 
 
@@ -250,6 +267,8 @@ def check_toctrees(pages: list[str], root: Path | None = None) -> list[route.Fin
 
 def check_tabs(pages: list[str], root: Path | None = None) -> list[route.Finding]:
     """Ensure paired EN and ZH pages have the same number of tab-sets and tab-items."""
+    import check_rst_markup
+
     base = root or route.REPO_ROOT
     findings: list[route.Finding] = []
     pairs = {
@@ -264,15 +283,25 @@ def check_tabs(pages: list[str], root: Path | None = None) -> list[route.Finding
         mine, theirs = base / en_page, base / zh_page
         if not (mine.exists() and theirs.exists()):
             continue
-        en_text = mine.read_text(encoding="utf-8")
-        zh_text = theirs.read_text(encoding="utf-8")
+        en_lines = [
+            line
+            for _, line in check_rst_markup.non_verbatim_lines(
+                mine.read_text(encoding="utf-8")
+            )
+        ]
+        zh_lines = [
+            line
+            for _, line in check_rst_markup.non_verbatim_lines(
+                theirs.read_text(encoding="utf-8")
+            )
+        ]
         en_counts = (
-            len(TAB_SET_LINE.findall(en_text)),
-            len(TAB_ITEM_LINE.findall(en_text)),
+            sum(1 for line in en_lines if TAB_SET_LINE.match(line)),
+            sum(1 for line in en_lines if TAB_ITEM_LINE.match(line)),
         )
         zh_counts = (
-            len(TAB_SET_LINE.findall(zh_text)),
-            len(TAB_ITEM_LINE.findall(zh_text)),
+            sum(1 for line in zh_lines if TAB_SET_LINE.match(line)),
+            sum(1 for line in zh_lines if TAB_ITEM_LINE.match(line)),
         )
         if en_counts != zh_counts:
             findings.append(
@@ -346,8 +375,75 @@ def check_heading_parity(
     return findings
 
 
-def _probe_url(url: str) -> tuple[int | None, str | None]:
-    """Return ``(http_status, network_error)`` for an external image URL."""
+class _BlockedURL(Exception):
+    """Raised when an external image URL or redirect targets a non-public host."""
+
+
+def _is_non_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+        or not ip.is_global
+    )
+
+
+def _validate_public_http_url(url: str) -> tuple[str | None, str | None]:
+    """Return ``(blocked_reason, net_error)`` for an external image URL."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        return f"disallowed scheme {scheme!r}", None
+    host = parts.hostname
+    if not host:
+        return "missing hostname", None
+    host_l = host.lower().rstrip(".")
+    if host_l == "localhost" or host_l.endswith((".localhost", ".local")):
+        return f"non-public host {host_l!r}", None
+    try:
+        literal_ip = ipaddress.ip_address(host_l)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None:
+        if _is_non_public_ip(literal_ip):
+            return f"non-public IP address {literal_ip}", None
+        return None, None
+    port = parts.port or (443 if scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host_l, port, type=socket.SOCK_STREAM)
+    except OSError as err:
+        return None, str(err)
+    for info in infos:
+        try:
+            resolved_ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if _is_non_public_ip(resolved_ip):
+            return f"resolves to non-public IP {resolved_ip}", None
+    return None, None
+
+
+class _PublicRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject redirects to non-http(s) schemes or non-public/loopback addresses."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        blocked, net_err = _validate_public_http_url(target)
+        if blocked is not None:
+            raise _BlockedURL(f"redirect target blocked: {blocked}")
+        if net_err is not None:
+            raise urllib.error.URLError(net_err)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def _probe_url(url: str) -> tuple[int | None, str | None, str | None]:
+    """Return ``(http_status, blocked_reason, network_error)`` for an external URL."""
+    blocked, net_err = _validate_public_http_url(url)
+    if blocked is not None or net_err is not None:
+        return None, blocked, net_err
     parts = urllib.parse.urlsplit(url)
     safe_url = urllib.parse.urlunsplit(
         (
@@ -358,21 +454,24 @@ def _probe_url(url: str) -> tuple[int | None, str | None]:
             urllib.parse.quote(parts.fragment, safe=""),
         )
     )
+    opener = urllib.request.build_opener(_PublicRedirectHandler())
     headers = {"User-Agent": "RPent-docs-check/1.0"}
     for method, extra in (("HEAD", {}), ("GET", {"Range": "bytes=0-0"})):
         req = urllib.request.Request(
             safe_url, method=method, headers={**headers, **extra}
         )
         try:
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                return resp.status, None
+            with opener.open(req, timeout=6) as resp:
+                return resp.status, None, None
+        except _BlockedURL as err:
+            return None, str(err), None
         except urllib.error.HTTPError as err:
             if method == "HEAD" and err.code in (403, 405, 501):
                 continue
-            return err.code, None
+            return err.code, None, None
         except (urllib.error.URLError, OSError) as err:
-            return None, str(err)
-    return None, "probe failed"
+            return None, None, str(err)
+    return None, None, "probe failed"
 
 
 def check_image_urls(
@@ -396,10 +495,15 @@ def check_image_urls(
         path = base / change.path
         if not path.is_file():
             continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if is_rst:
+            import check_rst_markup
+
+            line_iter = check_rst_markup.non_verbatim_lines(text)
+        else:
+            line_iter = list(enumerate(text.splitlines(), 1))
         raw_hits: list[tuple[int, str]] = []
-        for lineno, line in enumerate(
-            path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
-        ):
+        for lineno, line in line_iter:
             if is_rst:
                 m = RST_IMAGE_URL.match(line)
                 if m:
@@ -434,16 +538,42 @@ def check_image_urls(
     if not check_http or not targets:
         return findings
 
-    cache: dict[str, tuple[int | None, str | None]] = {}
-    for rel, lineno, url in targets:
+    cache: dict[str, tuple[int | None, str | None, str | None]] = {}
+    for _, _, url in targets:
         if url not in cache:
-            status, net_err = _probe_url(url)
-            cache[url] = (status, net_err)
-            if net_err is not None and len(cache) == 1:
-                print("skipped: external image URL HTTP checks (network unavailable)")
-                break
-        status, _ = cache[url]
-        if status is not None and status >= 400 and status != 429:
+            cache[url] = _probe_url(url)
+
+    all_network_failed = bool(cache) and all(
+        net_err is not None and blocked is None
+        for _, blocked, net_err in cache.values()
+    )
+    if all_network_failed:
+        print("skipped: external image URL HTTP checks (network unavailable)")
+        return findings
+
+    for rel, lineno, url in targets:
+        status, blocked, net_err = cache[url]
+        if blocked is not None:
+            findings.append(
+                route.Finding(
+                    "major",
+                    rel,
+                    lineno,
+                    "docs/image-url",
+                    f"external image URL blocked ({blocked}): {url}",
+                )
+            )
+        elif net_err is not None:
+            findings.append(
+                route.Finding(
+                    "major",
+                    rel,
+                    lineno,
+                    "docs/image-url",
+                    f"external image URL unreachable ({net_err}): {url}",
+                )
+            )
+        elif status is not None and status >= 400 and status != 429:
             findings.append(
                 route.Finding(
                     "major",
@@ -584,26 +714,27 @@ def main(argv: list[str] | None = None) -> int:
         help="also probe external image/figure URLs over HTTP (off by default for offline CI)",
     )
     args = parser.parse_args(argv)
-    if args.files:
+    had_explicit_files = bool(args.files)
+    if had_explicit_files:
         args.files = _expand_file_args(args.files)
-    selection = route.select("docs", args)
+    if had_explicit_files and not args.files:
+        selection = route.Selection(
+            args.base or route.default_base(), (), args.all_lines
+        )
+    else:
+        selection = route.select("docs", args)
     changes = selection.changes
     pages = [
         c.path
         for c in changes
         if c.status != "D" and c.path.endswith(".rst") and c.path.startswith("docs/")
     ]
-    findings = (
-        check_parity(changes)
-        + check_toctrees(pages)
-        + check_tabs(pages)
-        + check_image_urls(changes, selection, check_http=args.check_urls)
-    )
+    findings = check_parity(changes) + check_toctrees(pages)
     if pages:
         _ensure_docutils(argv)
         import check_writing
 
-        findings += check_heading_parity(pages)
+        findings += check_tabs(pages) + check_heading_parity(pages)
 
         known = (
             check_doc_symbols.vocabulary(route.REPO_ROOT)
@@ -622,6 +753,7 @@ def main(argv: list[str] | None = None) -> int:
                 path, page, names, page in added, root=route.REPO_ROOT
             )
             findings += selection.relevant(page_findings)
+    findings += check_image_urls(changes, selection, check_http=args.check_urls)
     if args.no_build:
         print("skipped: the Sphinx build (--no-build)")
     elif any(c.path.startswith("docs/") for c in changes):

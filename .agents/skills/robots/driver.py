@@ -183,11 +183,17 @@ def cmd_dry_run(
     root: Path,
     suite_name: str,
     case_name: str | None,
-    mode: str,
+    mode: str | None,
     output_dir: str,
     venv_root: str,
 ) -> int:
     """Print the exact command sequence matching Simulator CI or local debugging."""
+    resolved_mode = mode or ("ci" if case_name else "legacy")
+    if resolved_mode == "legacy" and case_name:
+        raise SystemExit(
+            "error: --mode legacy runs the entire suite and does not support --case; "
+            "use --mode ci or --mode pytest"
+        )
     _ensure_repo_on_path(root)
     from tests.e2e_tests.suite import load_suite
 
@@ -208,12 +214,12 @@ def cmd_dry_run(
     print(f"export CUDA_VISIBLE_DEVICES={gpu_val}")
     print("export MUJOCO_GL=egl")
     print("export PYOPENGL_PLATFORM=egl")
-    if mode == "legacy":
+    if resolved_mode == "legacy":
         print(
             f"bash tests/e2e_tests/run_gpu_suite.sh {shlex.quote(suite_name)} "
             f"{shlex.quote(output_dir)} {shlex.quote(venv_root)}"
         )
-    elif mode == "ci":
+    elif resolved_mode == "ci":
         venv_dir = f"{venv_root.rstrip('/')}/{comp}"
         print(
             f"bash tests/e2e_tests/run_gpu_suite.sh install {shlex.quote(comp)} "
@@ -230,10 +236,10 @@ def cmd_dry_run(
         print(
             f"./rpent-install.sh install {shlex.quote(comp)} infra-dev --venv {venv_dir}"
         )
-        k_flag = f" -k {shlex.quote(case_name)}" if case_name else ""
+        case_env = f"RPENT_E2E_CASE={shlex.quote(case_name)} " if case_name else ""
         print(
-            f"RPENT_E2E_SUITE={shlex.quote(suite_name)} "
-            f"{venv_dir}/bin/python -m pytest tests/e2e_tests/test_suites.py -v{k_flag}"
+            f"RPENT_E2E_SUITE={shlex.quote(suite_name)} {case_env}"
+            f"{venv_dir}/bin/python -m pytest tests/e2e_tests/test_suites.py -v"
         )
     return 0
 
@@ -266,8 +272,8 @@ def main(argv: list[str] | None = None) -> int:
     p_dry.add_argument(
         "--mode",
         choices=("legacy", "ci", "pytest"),
-        default="legacy",
-        help="command mode: legacy (full suite), ci (install+eval), or pytest (dev debug)",
+        default=None,
+        help="command mode: legacy (full suite), ci (install+eval, default with --case), or pytest (dev debug)",
     )
     p_dry.add_argument(
         "--output-dir", default="/tmp/rpent-e2e-out", help="output directory path"

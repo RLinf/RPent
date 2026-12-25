@@ -36,7 +36,7 @@ pytest tests/unit_tests -v
 pytest tests/unit_tests/rpent/cli/test_main_contracts.py -k xxx -x
 ```
 
-Supported GPU end-to-end suites run through `tests/e2e_tests/run_gpu_suite.sh` on a host with dedicated NVIDIA GPU(s), EGL, and the target's assets/checkpoints (discover targets via `python3 tests/e2e_tests/suite.py list`, or preview CI selection and host resources with `python3 .agents/skills/robots/driver.py`; see [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html)):
+Supported GPU end-to-end suites run through `tests/e2e_tests/run_gpu_suite.sh` on a host with dedicated NVIDIA GPU(s), EGL, and the target's assets/checkpoints (discover targets via `python3 tests/e2e_tests/suite.py list`, or preview CI selection and host resources with `python3 .agents/skills/robots/driver.py plan` / `check-resources`; see [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html)):
 
 ```bash
 bash tests/e2e_tests/run_gpu_suite.sh <suite|all> /path/to/new-output-dir /path/to/new-venv-root

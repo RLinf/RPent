@@ -106,7 +106,8 @@ Then judge what the script cannot:
 
    ```bash
    CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
-     RPENT_E2E_SUITE=<suite> .venv-<name>-dev/bin/python -m pytest tests/e2e_tests/test_suites.py -v -k <case>
+     RPENT_E2E_SUITE=<suite> RPENT_E2E_CASE=<case> \
+     .venv-<name>-dev/bin/python -m pytest tests/e2e_tests/test_suites.py -v
    ```
 
    Inspect JUnit XML, server logs, `tool-coverage.json`, and `*-daemon-cleanup.txt` in the output directory. For opt-in suites such as `optin-gpu-e2e.yml` (`robot-robodojo-xpolicylab`), [EFE](../../../tests/e2e_tests/efe/), and [dual Franka](../../../tests/e2e_tests/dual_franka/), check prerequisites before running.

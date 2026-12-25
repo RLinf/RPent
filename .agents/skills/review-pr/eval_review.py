@@ -170,6 +170,121 @@ def _infer_class(subject: str, files: list[str]) -> str:
     return "logic-boundary"
 
 
+_KEYWORD_STOPWORDS = frozenset(
+    {
+        "after",
+        "allow",
+        "also",
+        "avoid",
+        "before",
+        "check",
+        "class",
+        "code",
+        "commit",
+        "default",
+        "else",
+        "error",
+        "false",
+        "file",
+        "files",
+        "fixed",
+        "fixes",
+        "from",
+        "handle",
+        "import",
+        "into",
+        "keep",
+        "line",
+        "lines",
+        "make",
+        "more",
+        "none",
+        "only",
+        "pass",
+        "path",
+        "return",
+        "revert",
+        "rpent",
+        "self",
+        "test",
+        "tests",
+        "that",
+        "this",
+        "true",
+        "when",
+        "with",
+    }
+)
+_BACKTICK_PATH_RE = re.compile(
+    r"`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)(?::\d+(?:-\d+)?)?`"
+)
+_FINDING_TABLE_ROW_RE = re.compile(r"^\|\s*F\d+\s*\|")
+_FINDING_BULLET_RE = re.compile(r"^\s*[-*]\s+\*\*F\d+\b")
+
+
+def _extract_keywords(subject: str, diff_text: str) -> list[str]:
+    """Extract up to 4 informative lowercase keywords from commit subject and diff."""
+    cleaned_subject = re.sub(r"^[a-z]+(?:\([^)]+\))?:\s*", "", subject)
+    cleaned_subject = PR_NUM_RE.sub("", cleaned_subject)
+    seen: list[str] = []
+
+    def collect(text: str) -> None:
+        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_-]{3,}", text):
+            low = tok.lower().strip("_-")
+            if len(low) < 4 or low in _KEYWORD_STOPWORDS or low in seen:
+                continue
+            seen.append(low)
+            if len(seen) >= 4:
+                return
+
+    collect(cleaned_subject)
+    if len(seen) < 4:
+        changed_lines = "\n".join(
+            line[1:]
+            for line in diff_text.splitlines()
+            if (line.startswith("+") or line.startswith("-"))
+            and not line.startswith(("+++", "---"))
+        )
+        collect(changed_lines)
+    return seen[:4]
+
+
+def _reported_paths(body: str, comments: list[object]) -> set[str]:
+    """Collect explicit finding file paths from inline comments and finding blocks."""
+    paths: set[str] = set()
+    for comment in comments:
+        if isinstance(comment, dict):
+            path = str(comment.get("path", "")).strip().lower()
+            if path:
+                paths.add(path)
+
+    in_finding_section = False
+    for line in body.splitlines():
+        stripped = line.strip()
+        if _FINDING_TABLE_ROW_RE.match(stripped):
+            cols = [c.strip() for c in stripped.strip("|").split("|")]
+            if len(cols) >= 4:
+                for match in _BACKTICK_PATH_RE.findall(cols[3]):
+                    paths.add(match.lower())
+            continue
+        if stripped.startswith("#### F"):
+            in_finding_section = True
+            for match in _BACKTICK_PATH_RE.findall(stripped):
+                paths.add(match.lower())
+            continue
+        if stripped.startswith(("## ", "### ")):
+            in_finding_section = False
+            continue
+        if _FINDING_BULLET_RE.match(line):
+            for match in _BACKTICK_PATH_RE.findall(line):
+                paths.add(match.lower())
+            continue
+        if in_finding_section:
+            for match in _BACKTICK_PATH_RE.findall(line):
+                paths.add(match.lower())
+    return paths
+
+
 def cmd_harvest(path: Path, since: str, ref: str, max_candidates: int) -> int:
     """Propose new stratified golden-bug candidates from recent fix/revert commits."""
     repo_root = Path(
@@ -218,6 +333,8 @@ def cmd_harvest(path: Path, since: str, ref: str, max_candidates: int) -> int:
             ).splitlines()
             if f
         ]
+        if not files:
+            continue
         fclass = _infer_class(subject, files)
         if by_class[fclass] >= max_per_class:
             continue
@@ -226,25 +343,31 @@ def cmd_harvest(path: Path, since: str, ref: str, max_candidates: int) -> int:
         # candidate bug-introducing commit so base_sha..buggy_sha is non-empty.
         buggy_sha = ""
         base_sha = ""
-        if files:
-            prior = _git(
-                "log",
-                "-n",
-                "1",
-                "--follow",
-                "--format=%H\t%P",
-                parent_sha,
-                "--",
-                files[0],
-                cwd=repo_root,
-            ).strip()
-            if prior:
-                p_parts = prior.split("\t", 1)
-                intro_sha = p_parts[0]
-                intro_parents = p_parts[1].split() if len(p_parts) > 1 else []
-                if intro_parents and intro_sha[:12] != sha[:12]:
-                    buggy_sha = intro_sha[:12]
-                    base_sha = intro_parents[0][:12]
+        prior = _git(
+            "log",
+            "-n",
+            "1",
+            "--follow",
+            "--format=%H\t%P",
+            parent_sha,
+            "--",
+            files[0],
+            cwd=repo_root,
+        ).strip()
+        if prior:
+            p_parts = prior.split("\t", 1)
+            intro_sha = p_parts[0]
+            intro_parents = p_parts[1].split() if len(p_parts) > 1 else []
+            if intro_parents and intro_sha[:12] != sha[:12]:
+                buggy_sha = intro_sha[:12]
+                base_sha = intro_parents[0][:12]
+        if not base_sha or not buggy_sha or base_sha == buggy_sha:
+            continue
+
+        diff_text = _git("show", "--unified=0", "--format=", sha, cwd=repo_root)
+        keywords = _extract_keywords(subject, diff_text)
+        if not keywords:
+            continue
 
         slug = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")[:36]
         candidates.append(
@@ -257,7 +380,7 @@ def cmd_harvest(path: Path, since: str, ref: str, max_candidates: int) -> int:
                 "failure_class": fclass,
                 "severity": "major",
                 "expected_paths": files[:3],
-                "expected_keywords": [],
+                "expected_keywords": keywords,
                 "summary": subject,
             }
         )
@@ -280,6 +403,8 @@ def cmd_score(path: Path, review_json: Path, case_id: str) -> int:
     payload = json.loads(review_json.read_text(encoding="utf-8"))
     body = str(payload.get("body", ""))
     comments = payload.get("comments", [])
+    if not isinstance(comments, list):
+        comments = []
     all_text = "\n".join(
         [body]
         + [
@@ -291,9 +416,10 @@ def cmd_score(path: Path, review_json: Path, case_id: str) -> int:
 
     expected_paths: list[str] = case["expected_paths"]  # type: ignore[assignment]
     expected_keywords: list[str] = case["expected_keywords"]  # type: ignore[assignment]
-    path_hit = any(p.lower() in all_text for p in expected_paths)
+    reported = _reported_paths(body, comments)
+    path_hit = any(p.lower() in reported for p in expected_paths)
     kw_hits = [kw for kw in expected_keywords if kw.lower() in all_text]
-    kw_ratio = len(kw_hits) / len(expected_keywords) if expected_keywords else 1.0
+    kw_ratio = len(kw_hits) / len(expected_keywords) if expected_keywords else 0.0
     caught = path_hit and kw_ratio >= 0.5
 
     result = {

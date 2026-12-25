@@ -607,6 +607,9 @@ def build_brief(
     changed_files: set[str] = set()
     total_added = 0
     total_deleted = 0
+    product_added = 0
+    product_deleted = 0
+    non_product_buckets = frozenset({"docs", "tests", "skills"})
 
     for line in numstat.splitlines():
         parts = line.split("\t")
@@ -616,11 +619,15 @@ def build_brief(
         if since and path not in pr_files:
             continue
         changed_files.add(path)
-        if ins.isdigit():
-            total_added += int(ins)
-        if dels.isdigit():
-            total_deleted += int(dels)
-        partitions[_classify_file(path)].append(path)
+        added_n = int(ins) if ins.isdigit() else 0
+        deleted_n = int(dels) if dels.isdigit() else 0
+        total_added += added_n
+        total_deleted += deleted_n
+        bucket = _classify_file(path)
+        partitions[bucket].append(path)
+        if bucket not in non_product_buckets:
+            product_added += added_n
+            product_deleted += deleted_n
 
     diff_cmd = ["diff", "-U0", f"{diff_start}..{head}", "--"]
     if since:
@@ -651,12 +658,12 @@ def build_brief(
     docs_signals = _scan_docs_signals(repo_root, head, changed_files)
     ci_plan = _scan_ci_plan(repo_root, changed_files)
 
-    total_changed_lines = total_added + total_deleted
-    needs_blind_pass = bool(
+    product_changed_lines = product_added + product_deleted
+    blind_pass_required = bool(
         partitions["shared_infra"]
         or partitions["workflows_install"]
         or len(changed_files) > 15
-        or total_changed_lines > 1000
+        or product_changed_lines > 500
     )
 
     return {
@@ -667,7 +674,8 @@ def build_brief(
         "total_files": len(changed_files),
         "total_added": total_added,
         "total_deleted": total_deleted,
-        "needs_blind_pass": needs_blind_pass,
+        "product_changed_lines": product_changed_lines,
+        "blind_pass_required": blind_pass_required,
         "partitions": {k: sorted(v) for k, v in partitions.items() if v},
         "design_signals": design_signals,
         "added_attr_probes": added_attr_probes,
@@ -683,7 +691,7 @@ def _render_text(brief: dict[str, object]) -> str:
     since_note = f" (delta since {brief['since']})" if brief.get("since") else ""
     lines = [
         f"Preflight brief: head {brief['head']} vs {brief['base']} (merge-base {brief['merge_base']}){since_note}",
-        f"Scope: {brief['total_files']} files (+{brief['total_added']}/-{brief['total_deleted']} lines) · blind_pass_required={brief['needs_blind_pass']}",
+        f"Scope: {brief['total_files']} files (+{brief['total_added']}/-{brief['total_deleted']} lines, {brief['product_changed_lines']} product) · blind_pass_required={brief['blind_pass_required']}",
         "",
         "Partitions:",
     ]

@@ -27,7 +27,7 @@ A mismatch with RPent conventions, bloated workaround, or dead boilerplate is a 
 
 ## reuse
 
-- [ ] **Duplication**: reuses existing RPent and RLinf helpers (`rpent/components/`, `rpent/robots/runtime.py`, `rpent/spatial/`, `rpent/tools/move_to/`, `rpent/utils/rpc/`, `rpent/utils/daemon.py`, `components/tools/rgbd/`, `tests/e2e_tests/runner.py`, and shared docs guides/partials); before accepting a new `server`, `client`, `transport`, or `cli` layer, verify it neither duplicates `rpent/utils/rpc/` nor belongs in an external framework.
+- [ ] **Duplication**: reuses existing RPent and RLinf helpers (`rpent/components/`, `rpent/robots/runtime.py`, `rpent/spatial/`, `rpent/tools/motion/`, `rpent/utils/rpc/`, `rpent/utils/daemon.py`, `components/tools/rgbd/`, `tests/e2e_tests/runner.py`, and shared docs guides/partials); before accepting a new `server`, `client`, `transport`, or `cli` layer, verify it neither duplicates `rpent/utils/rpc/` nor belongs in an external framework.
 - [ ] **Citation**: cite the existing helper as `main:<path>:<line>` when flagging reuse; name the closest comparison when nothing applies.
 
 ## tests, docs, and docs-style

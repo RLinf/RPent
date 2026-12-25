@@ -90,7 +90,7 @@ def test_preflight_detects_consumers_attr_probes_design_signals_and_legacy_insta
     _commit_all(tmp_path, "feat change")
 
     brief = preflight["build_brief"](tmp_path, "main", "HEAD")
-    assert brief["needs_blind_pass"] is True
+    assert brief["blind_pass_required"] is True
     assert "shared_infra" in brief["partitions"]
     assert "docs" in brief["partitions"]
 
@@ -154,7 +154,7 @@ def test_preflight_tracks_renamed_files_and_workflows_install_partition(tmp_path
     brief = preflight["build_brief"](tmp_path, "main", "HEAD")
     assert "rpent/robots/new_name.py" in brief["partitions"]["shared_infra"]
     assert ".github/workflows/ci.yml" in brief["partitions"]["workflows_install"]
-    assert brief["needs_blind_pass"] is True
+    assert brief["blind_pass_required"] is True
     assert any(
         p["path"] == "rpent/robots/new_name.py" for p in brief["added_attr_probes"]
     )
@@ -249,3 +249,218 @@ def test_eval_review_validate_real_golden_bugs_and_score(tmp_path, capsys):
         )
         == 1
     )
+
+
+def test_preflight_blind_pass_product_line_threshold(tmp_path):
+    _init_repo(tmp_path)
+    (tmp_path / "rpent" / "planner").mkdir(parents=True)
+    (tmp_path / "docs").mkdir(parents=True)
+    (tmp_path / "tests").mkdir(parents=True)
+    (tmp_path / "rpent" / "planner" / "feature.py").write_text(
+        "x = 1\n", encoding="utf-8"
+    )
+    _commit_all(tmp_path, "base")
+
+    # Docs + tests (> 600 lines) must not trigger code blind pass.
+    subprocess.run(
+        ["git", "checkout", "-b", "docs-only"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "docs" / "big.rst").write_text("line\n" * 400, encoding="utf-8")
+    (tmp_path / "tests" / "test_big.py").write_text("x = 1\n" * 250, encoding="utf-8")
+    _commit_all(tmp_path, "large docs and tests")
+    docs_brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert docs_brief["product_changed_lines"] == 0
+    assert docs_brief["blind_pass_required"] is False
+
+    # > 500 product lines in feature_code triggers blind_pass_required=True.
+    subprocess.run(
+        ["git", "checkout", "-b", "big-feature", "main"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "rpent" / "planner" / "feature.py").write_text(
+        "".join(f"v_{i} = {i}\n" for i in range(520)), encoding="utf-8"
+    )
+    _commit_all(tmp_path, "large feature change")
+    feat_brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert feat_brief["product_changed_lines"] > 500
+    assert feat_brief["blind_pass_required"] is True
+    assert "blind_pass_required=True" in preflight["_render_text"](feat_brief)
+
+
+def test_eval_review_harvest_passes_validate_and_score_tight_matching(
+    tmp_path, monkeypatch, capsys
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    (repo / "rpent" / "planner").mkdir(parents=True)
+    (repo / "rpent" / "planner" / "loop.py").write_text(
+        "def step():\n    return 1\n", encoding="utf-8"
+    )
+    _commit_all(repo, "chore: init repo")
+    (repo / "rpent" / "planner" / "loop.py").write_text(
+        "def step(timeout):\n    return timeout\n", encoding="utf-8"
+    )
+    _commit_all(repo, "feat(planner): add timeout argument (#101)")
+    (repo / "rpent" / "planner" / "loop.py").write_text(
+        "def step(timeout):\n    if timeout <= 0:\n        raise ValueError('timeout')\n    return timeout\n",
+        encoding="utf-8",
+    )
+    _commit_all(repo, "fix(planner): guard zero timeout payload (#102)")
+    # Brand-new file fix commit has no prior introducing commit -> must be skipped.
+    (repo / "rpent" / "planner" / "brand_new.py").write_text(
+        "def helper():\n    return 1\n", encoding="utf-8"
+    )
+    _commit_all(repo, "fix(planner): add brand new helper (#103)")
+
+    empty_golden = tmp_path / "empty_golden.json"
+    empty_golden.write_text(
+        json.dumps(
+            {"schema_version": 1, "max_cases": 25, "max_per_class": 4, "cases": []}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(repo)
+    assert (
+        eval_review["main"](
+            [
+                "--golden",
+                str(empty_golden),
+                "harvest",
+                "--since",
+                "10 years ago",
+                "--ref",
+                "HEAD",
+            ]
+        )
+        == 0
+    )
+    harvested = json.loads(capsys.readouterr().out)["proposed_candidates"]
+    assert len(harvested) == 1
+    assert harvested[0]["pr"] == 102
+    assert harvested[0]["base_sha"] != harvested[0]["buggy_sha"]
+    assert harvested[0]["expected_keywords"]
+
+    # Harvested candidate passes validate cleanly.
+    valid_golden = tmp_path / "valid_golden.json"
+    valid_golden.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "max_cases": 25,
+                "max_per_class": 4,
+                "cases": harvested,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert eval_review["main"](["--golden", str(valid_golden), "validate"]) == 0
+    capsys.readouterr()
+
+    # Empty expected_keywords scores 0.0 recall and caught=False.
+    empty_kw_golden = tmp_path / "empty_kw.json"
+    empty_kw_case = {**harvested[0], "expected_keywords": []}
+    empty_kw_golden.write_text(
+        json.dumps({"schema_version": 1, "cases": [empty_kw_case]}), encoding="utf-8"
+    )
+    review_with_inline = tmp_path / "inline.json"
+    review_with_inline.write_text(
+        json.dumps(
+            {
+                "body": "### Findings\n",
+                "comments": [
+                    {
+                        "path": "rpent/planner/loop.py",
+                        "body": "Guard zero timeout payload.",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        eval_review["main"](
+            [
+                "--golden",
+                str(empty_kw_golden),
+                "score",
+                str(review_with_inline),
+                "--case",
+                harvested[0]["id"],
+            ]
+        )
+        == 1
+    )
+    empty_kw_res = json.loads(capsys.readouterr().out)
+    assert empty_kw_res["caught"] is False
+    assert empty_kw_res["keyword_recall"] == 0.0
+
+    # Mentioning path only in Reproduction prose must NOT count as path_hit.
+    prose_only = tmp_path / "prose_only.json"
+    prose_only.write_text(
+        json.dumps(
+            {
+                "body": (
+                    "### Reproduction\n\n"
+                    "Checked rpent/planner/loop.py for timeout payload.\n\n"
+                    "No findings.\n"
+                ),
+                "comments": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        eval_review["main"](
+            [
+                "--golden",
+                str(valid_golden),
+                "score",
+                str(prose_only),
+                "--case",
+                harvested[0]["id"],
+            ]
+        )
+        == 1
+    )
+    prose_res = json.loads(capsys.readouterr().out)
+    assert prose_res["path_hit"] is False
+    assert prose_res["caught"] is False
+
+    # Explicit Findings table row counts as path_hit even for `here` findings.
+    table_finding = tmp_path / "table_finding.json"
+    table_finding.write_text(
+        json.dumps(
+            {
+                "body": (
+                    "### Findings\n\n"
+                    "| ID | Severity | Category | Location | Summary | Status | Posted |\n"
+                    "|---|---|---|---|---|---|---|\n"
+                    "| F1 | major | correctness | `rpent/planner/loop.py:2` | Guard zero timeout payload | confirmed | here |\n"
+                ),
+                "comments": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        eval_review["main"](
+            [
+                "--golden",
+                str(valid_golden),
+                "score",
+                str(table_finding),
+                "--case",
+                harvested[0]["id"],
+            ]
+        )
+        == 0
+    )
+    table_res = json.loads(capsys.readouterr().out)
+    assert table_res["path_hit"] is True
+    assert table_res["caught"] is True

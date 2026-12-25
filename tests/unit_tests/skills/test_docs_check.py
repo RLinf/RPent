@@ -420,7 +420,8 @@ def test_docs_checks_ignore_code_blocks_and_multiline_rst_comments(tmp_path):
         "..\n"
         "   TODO: comment continuation must be ignored\n"
         "   .. contents::\n"
-        "   .. tab-set::\n\n"
+        "   .. tab-set::\n"
+        "   .. image:: https://github.com/RLinf/misc/raw/main/pic/commented.png\n\n"
         "Section\n"
         "-------\n\n"
         ".. code-block:: python\n\n"
@@ -431,6 +432,7 @@ def test_docs_checks_ignore_code_blocks_and_multiline_rst_comments(tmp_path):
         "   '''\n\n"
         ".. code-block:: rst\n\n"
         "   .. contents::\n"
+        "   .. image:: https://github.com/RLinf/misc/raw/main/pic/example.png\n"
         "   .. tab-set::\n\n"
         "      .. tab-item:: Outer\n\n"
         "         .. tab-set::\n",
@@ -439,16 +441,21 @@ def test_docs_checks_ignore_code_blocks_and_multiline_rst_comments(tmp_path):
     zh_page = zh_dir / "example.rst"
     zh_page.write_text("示例\n====\n\n章节\n----\n", encoding="utf-8")
 
-    # Heading parity matches because code-block divider is ignored.
+    rel = "docs/source-en/rst_source/development/example.rst"
+    # Heading parity, tab parity, and RST image URL checks all skip comments & code blocks.
+    assert docs_check["check_heading_parity"]([rel], tmp_path) == []
+    assert docs_check["check_tabs"]([rel], tmp_path) == []
+    sel = route["Selection"]("main", (route["Change"]("A", rel),), True)
     assert (
-        docs_check["check_heading_parity"](
-            ["docs/source-en/rst_source/development/example.rst"], tmp_path
+        docs_check["check_image_urls"](
+            sel.changes, sel, check_http=False, root=tmp_path
         )
         == []
     )
+
     findings = writing["check_page"](
         en_page,
-        "docs/source-en/rst_source/development/example.rst",
+        rel,
         frozenset(),
         False,
         root=tmp_path,
@@ -457,3 +464,86 @@ def test_docs_checks_ignore_code_blocks_and_multiline_rst_comments(tmp_path):
     assert "docs/no-todo" not in rules
     assert "docs/heading-consistency" not in rules
     assert "docs/nested-tabset" not in rules
+
+
+def test_expand_file_args_templates_empty_dir_and_non_root_cwd(tmp_path, monkeypatch):
+    tpl_dir = tmp_path / "docs" / "source-en" / "_templates"
+    tpl_dir.mkdir(parents=True)
+    (tpl_dir / "layout.html").write_text("<html></html>\n", encoding="utf-8")
+    (tpl_dir / "other.html").write_text("<html></html>\n", encoding="utf-8")
+
+    expanded = docs_check["_expand_file_args"](["docs/source-en/_templates"], tmp_path)
+    assert expanded == ["docs/source-en/_templates/layout.html"]
+
+    # Non-root CWD resolves relative directory arguments to absolute paths.
+    monkeypatch.chdir(REPO_ROOT / "docs")
+    cwd_expanded = docs_check["_expand_file_args"](["source-en/_templates"])
+    assert any(
+        p.endswith("docs/source-en/_templates/layout.html") for p in cwd_expanded
+    )
+    assert all(Path(p).is_absolute() for p in cwd_expanded)
+
+    # Explicit directory with zero matching files must NOT fall back to git diff.
+    empty_dir = tmp_path / "empty_docs"
+    empty_dir.mkdir()
+
+    def fail_select(*args, **kwargs):
+        raise AssertionError("route.select must not fall back to git diff on empty dir")
+
+    monkeypatch.setitem(
+        docs_check["main"].__globals__["route"].__dict__, "select", fail_select
+    )
+    assert docs_check["main"](["--no-build", str(empty_dir)]) == 0
+
+
+def test_check_image_urls_http_errors_offline_and_private_host_blocking(
+    tmp_path, monkeypatch, capsys
+):
+    validate = docs_check["_validate_public_http_url"]
+    assert validate("http://127.0.0.1/img.png")[0] is not None
+    assert validate("http://169.254.169.254/latest/meta-data/")[0] is not None
+    assert validate("http://localhost/img.png")[0] is not None
+    assert validate("file:///etc/passwd")[0] is not None
+
+    handler = docs_check["_PublicRedirectHandler"]()
+    req = docs_check["urllib"].request.Request("https://example.com/a.png")
+    with pytest.raises(docs_check["_BlockedURL"]):
+        handler.redirect_request(
+            req, None, 302, "Found", {}, "http://127.0.0.1/secret.png"
+        )
+
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "![bad](https://bad-host.invalid/a.png)\n"
+        "![ok](https://good-host.example/b.png)\n",
+        encoding="utf-8",
+    )
+    sel = route["Selection"]("main", (route["Change"]("A", "README.md"),), True)
+
+    # Mixed results: first URL unreachable, second returns 200 -> report first URL.
+    def fake_probe_mixed(url: str):
+        if "bad-host" in url:
+            return None, None, "name resolution failed"
+        return 200, None, None
+
+    monkeypatch.setitem(
+        docs_check["check_image_urls"].__globals__, "_probe_url", fake_probe_mixed
+    )
+    mixed_findings = docs_check["check_image_urls"](
+        sel.changes, sel, check_http=True, root=tmp_path
+    )
+    assert len(mixed_findings) == 1
+    assert mixed_findings[0].rule == "docs/image-url"
+    assert "bad-host.invalid" in mixed_findings[0].message
+
+    # All URLs fail with network error -> offline skip with 0 findings.
+    monkeypatch.setitem(
+        docs_check["check_image_urls"].__globals__,
+        "_probe_url",
+        lambda url: (None, None, "network unreachable"),
+    )
+    offline_findings = docs_check["check_image_urls"](
+        sel.changes, sel, check_http=True, root=tmp_path
+    )
+    assert offline_findings == []
+    assert "skipped:" in capsys.readouterr().out

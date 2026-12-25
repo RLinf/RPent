@@ -117,11 +117,25 @@ def test_check_no_print_flags_runtime_and_allows_cli_and_main_guard(tmp_path):
     cli_mod.parent.mkdir(parents=True)
     cli_mod.write_text("def main():\n    print('ok in cli')\n", encoding="utf-8")
 
+    exempt_rel_paths = (
+        "rpent/install/installer.py",
+        "rpent/tools/human_in_the_loop.py",
+        "rpent/utils/logging.py",
+        "rpent/utils/rpc/rpc_facade.py",
+    )
+    for rel in exempt_rel_paths:
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            "def emit():\n    print('ok terminal io')\n", encoding="utf-8"
+        )
+
     sel = route["Selection"](
         "main",
         (
             route["Change"]("A", "rpent/planner/demo.py"),
             route["Change"]("A", "rpent/cli/demo_cli.py"),
+            *(route["Change"]("A", rel) for rel in exempt_rel_paths),
         ),
         True,
     )

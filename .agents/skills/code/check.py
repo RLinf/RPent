@@ -261,6 +261,16 @@ def _main_guard_lines(tree: ast.Module) -> set[int]:
     return guarded
 
 
+NO_PRINT_EXEMPT_PATHS = frozenset(
+    {
+        "rpent/install/installer.py",
+        "rpent/tools/human_in_the_loop.py",
+        "rpent/utils/logging.py",
+        "rpent/utils/rpc/rpc_facade.py",
+    }
+)
+
+
 def check_no_print(
     selection: route.Selection, root: Path | None = None
 ) -> list[route.Finding]:
@@ -272,6 +282,7 @@ def check_no_print(
             change.status == "D"
             or not change.path.startswith("rpent/")
             or change.path.startswith("rpent/cli/")
+            or change.path in NO_PRINT_EXEMPT_PATHS
             or not change.path.endswith(".py")
         ):
             continue
