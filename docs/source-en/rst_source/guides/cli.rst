@@ -31,6 +31,15 @@ These options control the planner, memory, output directory, and Dashboard.
    * - ``--stateless-backend``
      - ``codex``
      - Choose ``api`` or ``codex`` for ``--planner stateless``.
+   * - ``--working-memory-mode``
+     - ``off``
+     - Working-memory compaction mode for ``--planner stateless``: ``off``, ``deterministic`` (sensor-backed epoch ledger only, supported on ``api`` and ``codex``), or ``hybrid`` (epoch ledger plus visual-diff summary; requires ``--stateless-backend api`` and is rejected on ``codex``). Defaults to ``RPENT_WORKING_MEMORY_MODE`` when omitted, or ``off``.
+   * - ``--working-memory-soft-cells``
+     - ``18``
+     - Soft Python-cell window threshold for ``--planner stateless`` working-memory compaction when not holding an object (deferred while holding). Defaults to ``RPENT_WORKING_MEMORY_SOFT_CELLS`` when omitted.
+   * - ``--working-memory-hard-cells``
+     - ``24``
+     - Hard Python-cell ceiling for ``--planner stateless`` working-memory compaction even while holding; values below ``--working-memory-soft-cells`` are clamped up to the soft threshold. Defaults to ``RPENT_WORKING_MEMORY_HARD_CELLS`` when omitted.
    * - ``--model``
      - ``—``
      - Both ``--planner api`` and ``--planner stateless --stateless-backend api`` require a provider prefix. ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.
@@ -280,6 +289,8 @@ environment, recording settings, and run outcome.
      - Planner conversation, tool calls, and completion information.
    * - ``code_policy/``
      - PyRUA code, results, and logs. See :ref:`pyrua-run-records`.
+   * - ``stateless/compactions/epoch_NN.json``
+     - Working-memory compaction audit records written when ``--working-memory-mode`` is ``deterministic`` or ``hybrid``.
    * - ``trajectories/<task_id>/``
      - Task records and attachments saved by ``--record-trajectory``. Exploration records are under each ``sessions/session_*/`` directory. See :doc:`flywheel`.
    * - ``episode.mp4``

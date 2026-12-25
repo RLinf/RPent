@@ -306,6 +306,7 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         prepare_prompt_vars=None,
         supports_exploration=True,
         is_real_robot=False,
+        working_memory=None,
         parse_config=lambda args: run_config,
         init_runtime=lambda *args: ([], {}),
         prompts=PromptBundle(
@@ -397,6 +398,7 @@ def test_dashboard_task_rejects_exploration_in_code_policy_mode(tmp_path: Path) 
         name="custom_exploration_env",
         supports_exploration=True,
         is_real_robot=False,
+        working_memory=None,
         parse_config=parse_config,
     )
     args = SimpleNamespace(policy_mode="code", explore=False)

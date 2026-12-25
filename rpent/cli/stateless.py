@@ -38,6 +38,7 @@ DEFAULT_CODEX_STREAM_MAX_RETRIES = 0
 
 STATELESS_BACKENDS = ("codex", "api")
 STATELESS_TOOL_CHOICES = ("auto", "required", "python")
+WORKING_MEMORY_MODES = ("off", "deterministic", "hybrid")
 
 
 def _flag_was_passed(argv: Sequence[str], flag: str) -> bool:
@@ -228,6 +229,28 @@ def add_stateless_cli_args(parser: argparse.ArgumentParser) -> None:
             "to match a 1.5s real-robot camera stream; 0 disables planning polling)."
         ),
     )
+    parser.add_argument(
+        "--working-memory-mode",
+        choices=WORKING_MEMORY_MODES,
+        default=None,
+        help=(
+            "Working-memory compaction mode for --planner stateless "
+            "(off, deterministic, or hybrid). Defaults to RPENT_WORKING_MEMORY_MODE "
+            "when omitted, or off. Hybrid mode requires --stateless-backend api."
+        ),
+    )
+    parser.add_argument(
+        "--working-memory-soft-cells",
+        type=int,
+        default=None,
+        help="Optional soft cell-count threshold for working-memory compaction.",
+    )
+    parser.add_argument(
+        "--working-memory-hard-cells",
+        type=int,
+        default=None,
+        help="Optional hard cell-count ceiling for working-memory compaction.",
+    )
 
 
 def resolve_code_explanation(
@@ -296,6 +319,9 @@ _STATELESS_ONLY_FLAGS = (
     "--observer-mid-act-min-steps",
     "--observer-mid-act-confirm-count",
     "--observer-planning-poll-interval-s",
+    "--working-memory-mode",
+    "--working-memory-soft-cells",
+    "--working-memory-hard-cells",
 )
 
 
@@ -354,6 +380,12 @@ def validate_stateless_args(
         raise ValueError(
             "--observer-planning-poll-interval-s must be a finite number >= 0"
         )
+    wm_soft = getattr(args, "working_memory_soft_cells", None)
+    if wm_soft is not None and wm_soft <= 0:
+        raise ValueError("--working-memory-soft-cells must be greater than 0")
+    wm_hard = getattr(args, "working_memory_hard_cells", None)
+    if wm_hard is not None and wm_hard <= 0:
+        raise ValueError("--working-memory-hard-cells must be greater than 0")
     mid_act_min_steps = getattr(args, "observer_mid_act_min_steps", None)
     if mid_act_min_steps is not None and mid_act_min_steps < 1:
         raise ValueError("--observer-mid-act-min-steps must be >= 1")
@@ -372,6 +404,16 @@ def validate_stateless_args(
                 raise ValueError("--stateless-tool-choice requires --planner stateless")
             if getattr(args, "async_observer", False):
                 raise ValueError("--async-observer requires --planner stateless")
+            if getattr(args, "working_memory_mode", None) is not None:
+                raise ValueError("--working-memory-mode requires --planner stateless")
+            if getattr(args, "working_memory_soft_cells", None) is not None:
+                raise ValueError(
+                    "--working-memory-soft-cells requires --planner stateless"
+                )
+            if getattr(args, "working_memory_hard_cells", None) is not None:
+                raise ValueError(
+                    "--working-memory-hard-cells requires --planner stateless"
+                )
 
     if getattr(args, "model_settings", None) is not None:
         if planner not in {"api", "stateless"} or (
@@ -409,6 +451,34 @@ def validate_stateless_args(
         raise ValueError(
             "--model is required when --planner stateless --stateless-backend api"
         )
+    raw_wm_mode = getattr(args, "working_memory_mode", None)
+    if raw_wm_mode is None:
+        raw_wm_mode = os.environ.get("RPENT_WORKING_MEMORY_MODE")
+    if raw_wm_mode is not None:
+        resolved_wm_mode = str(raw_wm_mode).strip().lower()
+        if resolved_wm_mode not in WORKING_MEMORY_MODES:
+            raise ValueError(
+                f"Unknown working-memory mode {resolved_wm_mode!r}; "
+                f"expected one of {sorted(WORKING_MEMORY_MODES)}"
+            )
+        if resolved_wm_mode == "hybrid" and backend != "api":
+            raise ValueError(
+                "--working-memory-mode hybrid requires --stateless-backend api"
+            )
+    for env_name in (
+        "RPENT_WORKING_MEMORY_SOFT_CELLS",
+        "RPENT_WORKING_MEMORY_HARD_CELLS",
+        "RPENT_WORKING_MEMORY_SOFT_CHARS",
+        "RPENT_WORKING_MEMORY_HARD_CHARS",
+    ):
+        raw_val = os.environ.get(env_name)
+        if raw_val is not None:
+            try:
+                parsed = int(raw_val)
+            except ValueError as exc:
+                raise ValueError(f"{env_name} must be a positive integer") from exc
+            if parsed <= 0:
+                raise ValueError(f"{env_name} must be greater than 0")
 
     if getattr(args, "async_observer", False):
         if not getattr(args, "observer_model", None):
