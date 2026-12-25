@@ -109,6 +109,7 @@ def test_observation_records_mixed_views_and_platform_metadata(tmp_path, platfor
             "task_name": "pick",
             "task_language": "pick",
             "robot_state": {},
+            "truncated": False,
             "views": {
                 "top": top,
                 "left": {"depth": np.ones((3, 4))},

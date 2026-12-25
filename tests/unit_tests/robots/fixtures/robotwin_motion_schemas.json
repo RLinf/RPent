@@ -1,0 +1,41 @@
+{
+  "set_gripper": {
+    "name": "set_gripper",
+    "description": "Linearly change one gripper. Supply exactly one of val and gripper.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "arm": {"anyOf": [{"enum": ["left", "right"], "type": "string"}, {"type": "null"}], "description": "Required with val. With gripper, defaults to the configured arm."},
+        "val": {"description": "Native opening from 0 (closed) to 1 (open).", "maximum": 1, "minimum": 0, "type": ["number", "null"]},
+        "gripper": {"description": "Signed command from -1 (open) to +1 (closed). Zero holds.", "maximum": 1, "minimum": -1, "type": ["number", "null"]},
+        "steps": {"description": "Number of actions. Defaults to 10 for val and 5 for gripper.", "minimum": 1, "type": ["integer", "null"]}
+      }
+    }
+  },
+  "move_delta": {
+    "name": "move_delta",
+    "description": "Move one TCP relative to its measured world pose.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "arm": {"anyOf": [{"enum": ["left", "right"], "type": "string"}, {"type": "null"}], "description": "Select left or right. Omit to use the configured default arm."},
+        "dxyz": {"description": "World translation in metres. Omit for rotation about the TCP.", "items": {"type": "number"}, "maxItems": 3, "minItems": 3, "type": "array"},
+        "rotation_vector_world": {"description": "World-axis rotation vector in radians.", "items": {"type": "number"}, "maxItems": 3, "minItems": 3, "type": ["array", "null"]},
+        "gripper": {"anyOf": [{"maximum": 1, "minimum": -1, "type": "number"}, {"const": "hold", "type": "string"}], "description": "-1 opens, +1 closes, 0 or \"hold\" keeps the current target."},
+        "max_steps": {"default": 120, "description": "Waypoint budget, capped at 25.", "minimum": 1, "type": "integer"},
+        "tol": {"default": 0.003, "description": "TCP position tolerance in metres.", "exclusiveMinimum": 0, "type": "number"},
+        "ori_tol": {"description": "Angular tolerance in radians for a rotation (default 0.05).", "exclusiveMinimum": 0, "type": ["number", "null"]}
+      }
+    }
+  },
+  "observe": {
+    "name": "observe",
+    "description": "Read the latest recorded state and labeled head and wrist images without capturing a new step.",
+    "input_schema": {"type": "object", "properties": {}}
+  },
+  "data_state": {
+    "name": "data_state",
+    "description": "Read the latest recorded state without images. Both arms report world TCP positions in metres, XYZW orientations and native gripper targets.",
+    "input_schema": {"type": "object", "properties": {}}
+  }
+}

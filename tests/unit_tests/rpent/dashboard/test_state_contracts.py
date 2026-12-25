@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -256,6 +258,16 @@ def test_dashboard_primitives_are_available_only_while_planner_is_idle(
     assert state.snapshot()["primitives_available"] is False
     with pytest.raises(InteractionUnavailableError, match="not available"):
         state.execute_primitive("move_to", {})
+
+
+def test_dashboard_primitive_controls() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Dashboard control tests require Node.js")
+    subprocess.run(
+        [node, "--test", Path(__file__).with_name("test_primitive_controls.mjs")],
+        check=True,
+    )
 
 
 def test_dashboard_discovers_step_pngs_and_serves_only_current_frames(tmp_path):

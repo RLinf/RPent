@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from typing import Annotated, Any
+from uuid import uuid4
 
 from pydantic import Field
 
@@ -53,6 +54,7 @@ def dump_observation(
 
     state = {
         "step_idx": step_idx,
+        "observation_id": uuid4().hex,
         "task_name": observation["task_name"],
         "task_language": observation["task_language"],
         "robot_state": observation["robot_state"],
@@ -65,7 +67,7 @@ def dump_observation(
     with env_state.record_step(
         state=state,
         terminated=eval_success,
-        truncated=False,
+        truncated=observation["truncated"],
         command=(log or {}).get("command"),
         result=(log or {}).get("result"),
         elapsed_s=(log or {}).get("elapsed_s"),

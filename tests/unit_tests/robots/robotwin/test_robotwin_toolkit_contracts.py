@@ -49,12 +49,15 @@ from rpent.utils.rpc import RpcError
 COMMON_TOOLS = {"read_text_file", "write_text_file", "list_dir", "finish"}
 
 EXPECTED_TOOLS = COMMON_TOOLS | {
+    "observe",
+    "data_state",
     "view_env_state",
     "render",
     "sample_world_xyz",
     "query_world_map",
     "lingbot_act",
     "move_to",
+    "move_delta",
     "rotate_wrist",
     "set_gripper",
     "release",
@@ -69,6 +72,7 @@ PRIMITIVE_METHODS = {
     "finish",
     "lingbot_act",
     "move_to",
+    "move_delta",
     "rotate_wrist",
     "set_gripper",
     "release",
@@ -123,6 +127,9 @@ class FakeRoboTwinPrimitives:
 
     def move_to(self, **kwargs: Any) -> dict[str, Any]:
         return self._operation("move_to", **kwargs)
+
+    def move_delta(self, **kwargs: Any) -> dict[str, Any]:
+        return self._operation("move_delta", **kwargs)
 
     def rotate_wrist(self, **kwargs: Any) -> dict[str, Any]:
         return self._operation("rotate_wrist", **kwargs)
@@ -232,6 +239,8 @@ def test_toolkit_constructs_and_captures_an_initial_observation(
         expected, common = EXPECTED_TOOLS, COMMON_TOOLS
     assert _tool_names(robot_toolkit) == expected
     assert _readonly_names(robot_toolkit) == common | {
+        "observe",
+        "data_state",
         "view_env_state",
         "sample_world_xyz",
         "query_world_map",
