@@ -14,11 +14,23 @@
 
 """Shared algorithms for robot-owned move_to tools."""
 
-from rpent.tools.move_to.controller import (
-    ServoConvergence,
-    ServoResult,
-    planned_move_to,
-    servo_move_to,
-)
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from rpent.tools.move_to.controller import (
+        ServoConvergence,
+        ServoResult,
+        planned_move_to,
+        servo_move_to,
+    )
 
 __all__ = ["ServoConvergence", "ServoResult", "planned_move_to", "servo_move_to"]
+
+
+def __getattr__(name: str) -> Any:
+    """Load the motion controller when a robot requests an algorithm."""
+    if name in __all__:
+        from rpent.tools.move_to import controller
+
+        return getattr(controller, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

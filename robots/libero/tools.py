@@ -105,7 +105,7 @@ class LiberoPrimitives:
         self,
         env: LiberoEnvClient | CapturingEnvClient,
         model: BaseVLAClient | LiberoWAMClient | None,
-        sam3_client: Sam3Client,
+        sam3_client: Sam3Client | None,
         check_cancelled: Callable[[], None],
         molmo_client: MolmoClient | None = None,
         policy_kind: str | None = "vla",

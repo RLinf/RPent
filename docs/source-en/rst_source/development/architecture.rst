@@ -63,12 +63,15 @@ infrastructure manifests live under ``components/``: each component is a
 self-contained directory with a ``component.toml`` manifest, and components
 under ``components/infra/`` provide only that manifest without source code.
 
+The tool evaluation commands look for ``eval_spec.py`` in each package under
+``rpent/tools/`` and load only the selected tool's spec.
+
 Import boundaries are enforced by ``tests/tooling/layout.py`` along the layer
 order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/``:
 
-- Core ``rpent/`` discovers components dynamically and never imports concrete
-  robots, simulators, models, or tools statically; the only exception is
-  ``rpent/cli/flywheel.py``, which imports ``components/tools``.
+- Core ``rpent/`` discovers components dynamically. The only exception is
+  ``rpent/cli/flywheel.py``, which may import ``components.tools.flywheel``
+  and its submodules directly.
 - ``components/sim/`` imports only ``rpent/``, and neither ``components/sim/``
   nor robot server-side environment modules
   (``robots/*/{env_server,rlinf_env,rpent_env}.py``) may import
@@ -99,7 +102,7 @@ a source checkout builds isolated environments for ``robots/`` and
      robots/         # Discovery, descriptors, runtime components
      tools/          # ToolSpec, Toolkit, validation, and shared tool behavior
      memory/         # Memory permissions, merge, and indexing
-     evaluation/     # Evaluation result support
+     evaluation/     # Run finalization, tool case export, replay, and reports
      utils/          # Logging, config, RPC transport, and shared helpers
      install/        # Manifests, resolution, fingerprints
    robots/<name>/    # Robot package: native adapters and robot-specific features
@@ -171,3 +174,5 @@ Choose the guide for the component you want to extend.
      - :doc:`memory`
    * - Run offline unit tests, layout checks, and GPU e2e suites.
      - :doc:`testing`
+   * - Test a tool change against recorded calls.
+     - :doc:`../guides/tool_evaluation`

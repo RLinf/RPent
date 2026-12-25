@@ -53,9 +53,11 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 
 共享执行逻辑、接口和模型基类位于 ``rpent/``，各机器人的具体实现位于 ``robots/`` 下的独立包。可安装的共享仿真器、模型服务、工具和基础设施组件放在 ``components/``：每个组件各自独立成目录并包含 ``component.toml``，其中 ``components/infra/`` 下的基础设施组件仅提供清单、不含源码。
 
+工具评测命令在 ``rpent/tools/`` 的子包中查找 ``eval_spec.py``，只加载所选工具的评测配置。
+
 ``tests/tooling/layout.py`` 按 ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/`` 的依赖方向检查导入边界：
 
-- 核心 ``rpent/`` 按名称动态发现组件，不静态导入具体机器人、仿真器、模型或工具；唯一例外是 ``rpent/cli/flywheel.py`` 导入 ``components/tools``。
+- 核心 ``rpent/`` 动态发现组件。只有 ``rpent/cli/flywheel.py`` 可以直接导入工具组件，范围限于 ``components.tools.flywheel`` 及其子模块。
 - ``components/sim/`` 仅导入 ``rpent/``，且 ``components/sim/`` 与机器人服务端环境模块（``robots/*/{env_server,rlinf_env,rpent_env}.py``）均禁止导入 ``rpent.tools``、``rpent.prompt`` 和 ``rpent.planner``。
 - ``components/models/`` 仅导入 ``rpent/`` 与 ``components/sim/``。
 - ``components/tools/`` 仅导入 ``rpent/`` 与 ``components/models/`` 中的模型 client。
@@ -77,7 +79,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
      robots/         # 发现、描述符、运行时组件
      tools/          # ToolSpec、Toolkit、参数校验与共享工具行为
      memory/         # 记忆权限、合并与索引
-     evaluation/     # 评测结果支持
+     evaluation/     # 保存任务结果、导出工具评测用例、回放调用并生成报告
      utils/          # 日志、配置、RPC 传输与共享工具
      install/        # 清单、解析与指纹
    robots/<name>/    # 机器人包：原生接口适配与差异化功能
@@ -144,3 +146,5 @@ LIBERO 会话复用 Pi0.5 和 SAM3，每个任务拥有独立环境并按顺序�
      - :doc:`memory`
    * - 运行离线单元测试、仓库结构检查与 GPU 端到端套件。
      - :doc:`testing`
+   * - 用历史调用验证工具改动。
+     - :doc:`../guides/tool_evaluation`

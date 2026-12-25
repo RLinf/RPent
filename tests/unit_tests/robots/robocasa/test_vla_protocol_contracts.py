@@ -29,7 +29,6 @@ import pytest
 from components.models.rldx.server import _normalize_legacy_processor_geometry
 from components.sim.robocasa.env_server import DEFAULT_CAMS, RoboCasaEnvFacade
 from components.tools.flywheel.flywheel import select_vla_segments
-from components.tools.flywheel.reader import iter_trajectories, read_array
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
 from robots.robocasa.prompt_bundle import system_prompt
@@ -41,6 +40,7 @@ from rpent.memory import MemoryManager
 from rpent.prompt.utils import format_prompt
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
+from rpent.session.trajectory_reader import iter_trajectories, read_array
 from rpent.tools import Toolkit, ToolResult, iter_tools
 from rpent.tools.direct_action import direct_action_tool
 from rpent.utils.rpc import RpcError

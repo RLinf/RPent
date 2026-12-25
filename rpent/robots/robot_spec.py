@@ -27,9 +27,9 @@ that keep CLI orchestration independent of concrete robot implementations.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from importlib import import_module
 from pathlib import Path
@@ -71,6 +71,31 @@ class RunConfig:
     mcp_servers: tuple["McpServerSpec", ...] = ()
     #: False builds toolkits without a memory corpus or file tools.
     use_memory: bool = True
+
+
+@dataclass(frozen=True)
+class ReplaySpec:
+    """Robot-level trajectory replay and scene-reconstruction specification."""
+
+    #: Restore the tool's starting state from the full prefix or raise.
+    replay_actions: Callable[[Any, Sequence[dict[str, Any]]], None]
+    scene_arg_keys: tuple[str, ...] = ()
+    #: When True, ``env.reset()`` advances scene RNG instead of restoring the
+    #: initial seed, so replay evaluation respawns the env server per case.
+    respawn_env_per_case: bool = False
+    #: Replay bindings keyed by tool name. Each tool component defines its contract.
+    tools: Mapping[str, object] = field(default_factory=dict)
+    #: Whether a recorded action ended the episode before the next tool call.
+    is_terminal_action: Callable[[dict[str, Any]], bool] | None = None
+    #: Boolean scene arguments that prevent replay when enabled.
+    unsupported_scene_flags: tuple[str, ...] = ()
+
+    def unsupported_scene_flag(self, config: Mapping[str, Any]) -> str | None:
+        """Return the first enabled flag that prevents replay of this scene."""
+        for flag in self.unsupported_scene_flags:
+            if config.get(flag) is True:
+                return flag
+        return None
 
 
 @dataclass(frozen=True)
@@ -131,3 +156,5 @@ class RobotSpec:
     supports_no_am: bool = False
     #: Optional tool-driven simulator episode yielding a standard ``Toolkit``.
     open_episode: Callable[..., AbstractContextManager["Toolkit"]] | None = None
+    #: Robot-level trajectory replay and scene-reconstruction spec; None if unsupported.
+    replay: ReplaySpec | None = None

@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from argparse import Namespace
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +25,10 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from robots.robocasa.primitives import RoboCasaPrimitives
+from rpent.evaluation import EvalCase, ReplayBundle, run_tool_eval
+from rpent.robots import get_robot_spec
+from rpent.tools.move_to.eval_spec import get_eval_spec
+from rpent.tools.toolkit import ToolCancelled
 
 
 class _FakeRoboCasaEnv:
@@ -32,6 +38,7 @@ class _FakeRoboCasaEnv:
         self, *, base_yaw: float = np.pi / 2, step0_rebound: np.ndarray | None = None
     ) -> None:
         self.actions: list[np.ndarray] = []
+        self.resets = 0
         self.eef_pos = np.array([0.0, 0.0, 0.8], dtype=np.float64)
         self.eef_quat = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
         self.gripper_qpos = np.array([0.025, -0.025], dtype=np.float64)
@@ -42,6 +49,7 @@ class _FakeRoboCasaEnv:
         self.base_quat = Rotation.from_euler("z", yaw).as_quat()
 
     def reset(self):
+        self.resets += 1
         return {}
 
     def step(self, action: np.ndarray):
@@ -57,6 +65,70 @@ class _FakeRoboCasaEnv:
             np.clip(self.gripper_qpos[0] + 0.0003 - arr[6] * 0.004, 0.0, 0.04)
         )
         return {}, 0.0, False, {}
+
+
+def test_runner_restores_each_robocasa_prefix_with_one_reset(tmp_path):
+    envs = []
+
+    def init_runtime(args, workdir, _events, components):
+        assert components == {"env"} and args.seed == 7
+        env = _FakeRoboCasaEnv(base_yaw=0)
+        envs.append(env)
+        return [], {"env_client": env, "workdir": workdir, "hi_res": None}
+
+    cases = tuple(
+        EvalCase(
+            case_id=f"move-{direction}",
+            episode_id="kitchen",
+            prefix_actions=(
+                {"format": "robocasa.action", "data": [direction] + [0] * 11},
+            ),
+            expected={"before_xyz": [direction * 0.015, 0, 0.8]},
+            tool_args={"xyz": [direction * 0.030, 0, 0.8]},
+        )
+        for direction in (1, -1)
+    )
+    invalid = EvalCase("invalid", {"xyz": [0, 0, 0.8], "max_steps": True}, "kitchen")
+    report = run_tool_eval(
+        get_eval_spec(),
+        ReplayBundle(
+            "move_to",
+            "robocasa",
+            {"kitchen": {"env_config": {"seed": 7}}},
+            (invalid, *cases),
+        ),
+        robot_spec=replace(get_robot_spec("robocasa"), init_runtime=init_runtime),
+        args=Namespace(seed=0),
+        log_dir=tmp_path,
+    )
+
+    assert [env.resets for env in envs] == [1, 1, 1]
+    assert report.failure_breakdown == {"exception:ValidationError": 1}
+    assert "max_steps" in report.cases[0].details["error"] and not envs[0].actions
+    assert report.succeeded == 2
+    for env, case in zip(envs[1:], report.cases[1:], strict=True):
+        assert case.metrics["replay_before_error_m"] == pytest.approx(0)
+        assert case.metrics["position_error_m"] == pytest.approx(0)
+        assert case.metrics["steps_used"] == 1
+        assert len(env.actions) == 2 and env.actions[-1][6] == pytest.approx(0)
+
+
+@pytest.mark.parametrize("cancel_after", [0, 1])
+def test_move_to_checks_cancellation_before_each_step(
+    tmp_path: Path, cancel_after: int
+) -> None:
+    env = _FakeRoboCasaEnv()
+
+    def check_cancelled() -> None:
+        if len(env.actions) == cancel_after:
+            raise ToolCancelled("move cancelled")
+
+    prim = RoboCasaPrimitives(
+        env, str(tmp_path), False, check_cancelled=check_cancelled
+    )
+    with pytest.raises(ToolCancelled, match="move cancelled"):
+        prim.move_to([0.2, 0, 0.8], max_steps=4)
+    assert len(env.actions) == cancel_after
 
 
 def test_robocasa_move_to_tracks_live_base_orientation_without_probing(

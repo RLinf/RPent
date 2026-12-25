@@ -570,6 +570,58 @@ toolkit 模块通常包含四部分：
 
 endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-endpoint``）解析和环境专用服务命令，应放在拥有对应服务的钩子中。这些 spawner 应通过 ``rpent.robots.runtime.try_spawn_server`` 和 ``try_wait_server`` 组合，使各环境的状态事件、就绪失败和 owned daemon 清理保持一致；runner 不处理这些环境细节。参考模式见 ``robots/libero/robot_spec.py`` 和 ``robots/robocasa/robot_spec.py``。
 
+.. _add-robot-tool-evaluation:
+
+接入工具评测（可选）
+--------------------
+
+在 ``robots/<name>/robot_spec.py`` 中创建 ``ReplaySpec``，用 ``RobotSpec(..., replay=replay)`` 注册。评测 ``move_to`` 时，``init_runtime`` 收到 ``components={"env"}`` 后应只初始化环境服务。
+
+下面的示例取自 ``robots/libero/robot_spec.py``。接入其他机器人时，请按机器人的动作和观测格式改写回调函数。
+
+.. code-block:: python
+
+   from rpent.robots import ReplaySpec
+   from rpent.tools.move_to.eval_spec import MoveToReplay
+
+   replay = ReplaySpec(
+       replay_actions=replay_libero_actions,
+       is_terminal_action=_is_terminal_action,
+       tools={
+           "move_to": MoveToReplay(
+               bind=_bind_move_to,
+               read_xyz=lambda env, _arm: env.last_obs["states"][:3],
+               observation_xyz_path=("states",),
+           ),
+       },
+       scene_arg_keys=(
+           "suite", "task", "seed", "libero_type", "max_episode_steps",
+       ),
+   )
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 68
+
+   * - ``ReplaySpec`` 字段
+     - 配置方法
+   * - ``scene_arg_keys``
+     - 列出复现场景所需的参数名。回放时，轨迹中记录的值会覆盖同名命令行参数。
+   * - ``replay_actions``
+     - 在 ``replay_actions(env, actions)`` 中，按顺序读取每个动作的 ``format`` 和 ``data`` 并执行。若无法完整回放，抛出异常。
+   * - ``tools``
+     - 按工具名注册回放配置。评测 ``move_to`` 时，``bind(runtime)`` 应返回绑定到 ``runtime.env`` 的 ``move_to`` 工具，绑定时不要重置环境。
+   * - ``is_terminal_action``
+     - 判断动作是否结束了回合。LIBERO 检查 ``terminated`` 和 ``truncated``。如果回合已结束，导出器会跳过后续调用，直到环境完成下一次重置。
+   * - ``respawn_env_per_case``
+     - 若重置环境会重新采样场景（如 RoboCasa365），设为 ``True``，为每条用例单独启动环境进程。
+   * - ``unsupported_scene_flags``
+     - 将导致场景无法复现的命令行选项名同时填入此字段和 ``scene_arg_keys``。RoboDojo 将此字段设为 ``("random",)``，导出时跳过启用 ``--random`` 的轨迹，回放时也会拒绝启用该选项的场景。
+
+在 ``MoveToReplay`` 中，以观测记录的 ``payload.data`` 为起点填写 ``observation_xyz_path``。导出时取该路径下数组的前三项，作为末端在世界坐标系中的位置，单位为米。回放时，``read_xyz(env, arm)`` 应按相同的坐标系和单位返回末端当前位置。双臂机器人可在路径中用 ``{arm}`` 指定本次调用的机械臂。
+
+接入后，可以 :doc:`导出用例并运行评测 <../guides/tool_evaluation>` 来验证配置。
+
 保存任务结果（可选）
 --------------------
 

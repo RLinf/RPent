@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -47,12 +48,13 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.dashboard.spec import DashboardSpec
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
-from rpent.robots.robot_spec import RobotSpec, RunConfig
+from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
 from rpent.robots.runtime import (
     select_runtime_components,
     try_spawn_server,
     try_wait_server,
 )
+from rpent.tools.move_to.eval_spec import MoveToReplay
 from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,
@@ -64,6 +66,8 @@ from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 if TYPE_CHECKING:
+    from rpent.evaluation import EvalRuntime
+    from rpent.tools import Tool
     from rpent.utils.rpc import RpcClient
 
 
@@ -208,6 +212,30 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def _bind_move_to(runtime: EvalRuntime) -> Tool:
+    from robots.robocasa.primitives import RoboCasaPrimitives
+
+    return RoboCasaPrimitives(
+        env_client=runtime.env,
+        workdir=runtime.services["workdir"],
+        hi_res=runtime.services["hi_res"],
+        reset_on_init=False,
+    ).move_to
+
+
+def replay_robocasa_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
+    """Replay recorded 12-D ``robocasa.action`` entries via ``env.step``."""
+    if not actions:
+        return
+    import numpy as np
+
+    for item in actions:
+        fmt = item.get("format")
+        if fmt != "robocasa.action":
+            raise ValueError(f"expected 'robocasa.action', got {fmt!r}")
+        env.step(np.asarray(item["data"], dtype=np.float64))
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboCasa robot identity, prompt bundle, and runner hooks.
 
@@ -226,6 +254,18 @@ def get_robot_spec() -> RobotSpec:
         init_runtime=_init_runtime,
         resolve_dashboard=lambda args: ROBOCASA_DASHBOARD_SPEC,
         flywheel=FLYWHEEL_CONFIG,
+        replay=ReplaySpec(
+            replay_actions=replay_robocasa_actions,
+            tools={
+                "move_to": MoveToReplay(
+                    bind=_bind_move_to,
+                    read_xyz=lambda env, _arm: env.eef_pos,
+                    observation_xyz_path=("robot0_eef_pos",),
+                ),
+            },
+            scene_arg_keys=("task_name", "split", "seed"),
+            respawn_env_per_case=True,
+        ),
         supports_exploration=True,
         supports_no_am=True,
         finalize_run=finalize_cell_result,

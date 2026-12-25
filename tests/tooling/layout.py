@@ -21,9 +21,10 @@ Rules enforced against the current tree:
 - The spatial package imports only the standard library, NumPy and its own modules.
 - Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
   ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
-  or tools (except ``rpent/cli/flywheel.py``). Tools depend only on ``rpent`` and
-  model clients. Sibling imports across robots require an explicit ``imports``
-  declaration in ``component.toml``; sibling model/sim/tool imports are forbidden.
+  or tools, except that the flywheel CLI imports its own tool. Tools depend only
+  on ``rpent`` and model clients. Sibling imports across robots require an explicit
+  ``imports`` declaration in ``component.toml``. Sibling model, sim, and tool imports
+  are forbidden.
 - ``rpent/tools/``, ``components/sim/``, and ``robots/`` must not import
   ``pydantic_ai`` (or ``pydantic_ai_harness``) so tool definitions and
   environment layers stay independent of optional planner SDKs.
@@ -57,7 +58,6 @@ GROUP_PACKAGES = (
     "components/tools",
 )
 COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
-CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
 ENV_SERVER_FORBIDDEN_PACKAGES = ("rpent.tools", "rpent.prompt", "rpent.planner")
 ENV_SERVER_ROBOT_FILES = frozenset({"env_server.py", "rlinf_env.py", "rpent_env.py"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
@@ -317,10 +317,13 @@ def check_imports(root: Path) -> list[Finding]:
                         Finding(path, line, "core must not import components.sim")
                     )
                 elif _under(module, "components.tools"):
-                    if relative not in CORE_TOOL_ENTRY_POINTS:
-                        findings.append(
-                            Finding(path, line, "core must not import components.tools")
-                        )
+                    if relative == "rpent/cli/flywheel.py" and _under(
+                        module, "components.tools.flywheel"
+                    ):
+                        continue
+                    findings.append(
+                        Finding(path, line, "core must not import components.tools")
+                    )
                 elif target is not None:
                     findings.append(
                         Finding(
