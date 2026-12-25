@@ -19,7 +19,7 @@ inherit LIBERO's reset, simulator termination, or benchmark-solvability rules.
 """
 
 from robots.dual_franka.prompts import system as base
-from rpent.prompt.utils import Numbered
+from rpent.prompt.utils import Numbered, PromptNode
 
 MODE = """MULTI-ATTEMPT REAL-ROBOT EXPLORATION. You are session {{session_number}}
 of {{session_max}} on {{recipe_tag}}. Complete the task through bounded physical
@@ -36,9 +36,8 @@ RULES = (
     "After reset, re-read the new state and re-localize. Never reuse a pixel, "
     "point or TCP target from an earlier attempt. Reset failure does not start "
     "a new attempt; keep motion stopped until a reset completes.",
-    "Read describe_dual_franka_setup for registered tools and cameras. Use move_delta, "
-    "rotate_delta, gripper tools, recover_joint_posture, back_project, optional "
-    "segment, and the named vla_right_grasp/vla_handoff/vla_left_place skills. "
+    "Read describe_dual_franka_setup for registered tools and cameras. "
+    "Use only tools the task permits. "
     "Do not assume LIBERO primitives or the older vla_grasp tool exist.",
     "Ask request_operator_verdict after apparent success or failure. The human "
     "answers success, failure, continue or abort. Tool ok=True, gripper position, "
@@ -113,14 +112,15 @@ A physical robot setup needs fresh localization even when memory describes a
 previously successful sequence."""
 
 
-def system_prompt():
+def system_prompt(*, vla_gates: Numbered | None = None) -> dict[str, PromptNode | None]:
+    """Assemble exploration rules with the selected task's motion constraints."""
     return {
         "ROLE": base.ROLE,
         "EXPLORATION MODE": MODE,
         "RUNTIME": base.RUNTIME,
         "SAFETY RULES": Numbered(base.RULES),
         "CAMERA AND PROJECTION RULES": Numbered(base.CAMERA_AND_PROJECTION),
-        "VLA SEGMENT GATES": Numbered(base.VLA_GATES),
+        "VLA SEGMENT GATES": vla_gates,
         "EXPLORATION WORKFLOW": Numbered(RULES),
         "LAYERED MEMORY": MEMORY,
     }

@@ -28,18 +28,26 @@ from rpent.robots.base import enumerate_robots
 from rpent.robots.base import get_robot_spec as resolve_robot_spec
 
 
-@pytest.mark.parametrize("task_id", [0, 1, 2])
-def test_named_task_memory_preserves_flash_task_id(
-    monkeypatch, dual_franka_robot_config, task_id
-):
+@pytest.fixture(params=[0, 1, 2])
+def task_args(
+    request: pytest.FixtureRequest, dual_franka_robot_config: Path
+) -> argparse.Namespace:
+    """Parse each registered task with the offline calibration files."""
     from rpent.cli.main import _build_argparser
 
-    spec = get_robot_spec()
     parser = _build_argparser()
-    spec.add_cli_args(parser, use_dashboard=False)
-    args = parser.parse_args(["--robot", "dual_franka", "--task-id", str(task_id)])
+    get_robot_spec().add_cli_args(parser, use_dashboard=False)
+    args = parser.parse_args(
+        ["--robot", "dual_franka", "--task-id", str(request.param)]
+    )
     args.robot_config = str(dual_franka_robot_config)
-    config = spec.parse_config(args)
+    return args
+
+
+def test_named_task_memory_preserves_flash_task_id(monkeypatch, task_args):
+    spec = get_robot_spec()
+    task_id = task_args.task_id
+    config = spec.parse_config(task_args)
     assert (config.recipe_tag == f"dual_franka_t{task_id}") is (task_id == 0)
     assert config.prompt_vars["recipe_tag"] == config.recipe_tag
     assert Path(config.prompt_vars["memory_inbox"]).name == config.recipe_tag
@@ -54,6 +62,27 @@ def test_named_task_memory_preserves_flash_task_id(
     assert calls == [card_tag]
     with pytest.raises(ValueError, match="does not match"):
         spec.run_flash(toolkit, "different_task", lambda text: None)
+
+
+@pytest.mark.parametrize("explore", [False, True])
+def test_vla_motion_rules_follow_task_constraints(
+    task_args: argparse.Namespace, explore: bool
+) -> None:
+    """Only the sorting task that requires a model mandates VLA motion."""
+    spec = get_robot_spec()
+    task_args.explore = explore
+    config = spec.parse_config(task_args)
+    variables = {**config.prompt_vars, "output_dir": config.output_dir}
+    system = spec.prompts.render("system", variables=variables)
+    user = spec.prompts.render("user", variables=variables)
+
+    required = task_args.task_id == 1
+    assert ("VLA segment tools for contact-rich motion" in system) == required
+    assert ("vla_handoff" in system) == required
+    if task_args.task_id == 0:
+        assert "Do not call a VLA skill" in user
+    elif task_args.task_id == 2:
+        assert "direct control, or a combination" in user
 
 
 def test_dual_franka_extension_is_discoverable():

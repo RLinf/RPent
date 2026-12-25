@@ -635,6 +635,7 @@ class DualFrankaToolkit(FrankaToolkit):
                 }
             )
         if verdict == "continue":
+            self._clear_verdict()
             return ToolResult(
                 data={
                     "ok": True,

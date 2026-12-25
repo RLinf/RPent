@@ -196,12 +196,40 @@ def test_libero_code_policy_matches_generic_rgbd_and_geometry_schemas() -> None:
     assert "robo.geometry" in with_geometry
 
 
-def test_dual_franka_eval_prompt_mentions_operator_gates() -> None:
-    """Dual-Franka evaluation prompt documents required scene-reset and verdict gates."""
-    spec = get_robot_spec("dual_franka")
-    rendered = spec.prompts.render("system", variables=_vars(mode="eval"))
+def _robot_knowledge(prompt: str) -> str:
+    body = prompt.split("\nRobot operating knowledge\n", 1)[1]
+    knowledge, separator, _ = body.partition("\nAPI reference\n")
+    assert separator
+    return knowledge
+
+
+@pytest.mark.parametrize(
+    ("policy_mode", "finish"), [("tools", "finish"), ("code", "robo.finish")]
+)
+def test_dual_franka_eval_prompt_mentions_operator_gates(
+    policy_mode: str, finish: str
+) -> None:
+    """Evaluation requires a fresh terminal verdict after the operator says continue."""
+    prompts = get_robot_spec("dual_franka").prompts
+    rendered = prompts.render("system", variables=_vars(policy_mode=policy_mode))
     assert "request_scene_reset" in rendered
-    assert "request_operator_verdict" in rendered
+    rules = _robot_knowledge(rendered) if policy_mode == "code" else rendered
+    assert "`request_operator_verdict`" in rules
+    assert "`continue`" in rules and "request another verdict" in rules
+    assert f"`{finish}` only for `success` or `failure`" in rules
+
+
+def test_dual_franka_code_policy_respects_tool_availability() -> None:
+    """Task permission and a registered skill are both necessary for VLA calls."""
+    prompts = get_robot_spec("dual_franka").prompts
+    enabled = prompts.render("system", variables=_vars(policy_mode="code", task_id=2))
+    assert "only if the task permits it" in _robot_knowledge(enabled)
+    disabled = prompts.render(
+        "system", variables=_vars(policy_mode="code", task_id=2, no_am=True)
+    )
+    rules = _robot_knowledge(disabled)
+    assert "Use direct control" in rules
+    assert "vla_handoff" not in rules
 
 
 def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
@@ -214,9 +242,12 @@ def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
     metaworld = get_robot_spec("metaworld").prompts
     mw_sys = metaworld.render("system", variables=_vars(policy_mode="code"))
     mw_user = metaworld.render("user", variables=_vars(policy_mode="code"))
-    assert "robo.back_project" in mw_sys
-    assert "robo.move_to" in mw_sys
-    assert "robo.finish" in mw_sys
+    assert "robo.view_env_state()" in mw_sys
+    assert "robo.view_env_state(step=-1)" not in mw_sys
+    mw_rules = _robot_knowledge(mw_sys)
+    assert "robo.back_project" in mw_rules
+    assert "robo.move_to" in mw_rules
+    assert "robo.finish" in mw_rules
     assert "robo.view_env_state" in mw_user and "step=-1" not in mw_user
     # Non-code mode renders tool names without the robo. prefix.
     mw_tools_sys = metaworld.render("system", variables=_vars(policy_mode="tools"))
@@ -225,17 +256,19 @@ def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
     franka_sys = get_robot_spec("franka").prompts.render(
         "system", variables=_vars(policy_mode="code")
     )
-    assert "robo.view_env_state" in franka_sys
-    assert "robo.move_delta" in franka_sys
+    franka_rules = _robot_knowledge(franka_sys)
+    assert "robo.view_env_state" in franka_rules
+    assert "robo.move_delta" in franka_rules
 
     efe_sys = get_robot_spec("efe").prompts.render(
         "system",
         variables=_vars(policy_mode="code", end_episode=True),
     )
-    assert "robo.efe_observe" in efe_sys
-    assert "robo.efe_recover" in efe_sys
-    assert "robo.efe_end_episode" in efe_sys
-    assert "robo.finish" in efe_sys
+    efe_rules = _robot_knowledge(efe_sys)
+    assert "robo.efe_observe" in efe_rules
+    assert "robo.efe_recover" in efe_rules
+    assert "robo.efe_end_episode" in efe_rules
+    assert "robo.finish" in efe_rules
 
     yam = get_robot_spec("yam").prompts
     yam_vla = yam.render(
@@ -250,6 +283,7 @@ def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
     robotwin_wam = get_robot_spec("robotwin").prompts.render(
         "system", variables=_vars(policy_mode="code", policy_kind="wam")
     )
-    assert "robo.view_env_state" in robotwin_wam
-    assert "robo.wam_act" in robotwin_wam
-    assert "robo.finish" in robotwin_wam
+    wam_rules = _robot_knowledge(robotwin_wam)
+    assert "robo.view_env_state" in wam_rules
+    assert "robo.wam_act" in wam_rules
+    assert "robo.finish" in wam_rules

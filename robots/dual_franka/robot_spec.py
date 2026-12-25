@@ -260,6 +260,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         prompt_vars={
             "task_id": args.task_id,
             "task_name": task.name,
+            "requires_action_model": task.requires_action_model,
             "instruction": task.instruction,
             "setup": task.setup,
             "success_criteria": task.success_criteria,

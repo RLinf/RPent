@@ -254,24 +254,23 @@ Task Selection
 --------------
 
 The main example uses task ``2``. On first connection, use task ``0`` to check
-small translations, rotations and gripper actions. This is a planner-guided
-check, not a fixed automated sequence, and does not require VLA.
+small translations, rotations and gripper actions with the planner.
 
 .. list-table::
    :header-rows: 1
 
    * - ID
      - Task
-     - VLA required
+     - VLA use
    * - 0
      - Planner-guided primitive checks
-     - No
+     - Prohibited
    * - 1
      - Dirty/clean sorting of bowls and plates, with cup and utensils
-     - Yes
+     - Required
    * - 2
      - Dirty/clean sorting of bowls, plates, and two cups; no utensils
-     - Yes
+     - Optional
 
 .. note::
 
@@ -287,7 +286,9 @@ In task ``2``, chicken nuggets inside a bowl, or an egg-tart foil tray in a cup
 or on a plate, mark it as dirty. Dirty objects go into the metal basket; clean
 objects go into the cardboard box. There are no utensils.
 
-Both sorting tasks provide ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place`` skills.
+With VLA enabled, both sorting tasks offer ``vla_right_grasp``, ``vla_handoff``
+and ``vla_left_place``. Task ``2`` also supports direct control. To run it
+without an action model, use ``--policy-mode code --no-am``.
 
 .. _dual-franka-vla:
 
@@ -482,6 +483,11 @@ The agent first calls ``request_scene_reset``: secure held objects, restore the
 tabletop and check both reset paths, then answer ``done`` to allow reset and a
 fresh observation. Motion remains blocked if confirmation or reset fails. Each
 new run/session needs its own confirmation.
+
+In evaluation mode, reply ``success`` or ``failure`` to ``request_operator_verdict``
+to let the agent finish. If you reply ``continue``, RPent clears any previous
+verdict. The agent resumes the same attempt and must ask for a new verdict
+before finishing.
 
 The example uses Codex, ``gpt-6-astra`` and ``xhigh`` reasoning. Claude Code is
 also available: replace the planner/model options with

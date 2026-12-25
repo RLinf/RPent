@@ -79,7 +79,7 @@ Write short cells when you need to look before deciding, and bounded loops when
 you can decide from numeric feedback. Check results after each action. Stop the
 cell whenever contact, target identity or a scene change requires visual judgment;
 inspect the images before continuing. Start by reading the current observation
-with `robo.view_env_state(step=-1)` if registered. Recorded reads do not capture a
+with `robo.view_env_state()` if registered. Recorded reads do not capture a
 new scene: use the environment's observation tools to refresh when required.
 """
 

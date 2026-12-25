@@ -193,23 +193,23 @@ RPent 会将该机器人配置转换成内部双节点 RLinf cluster 和环境�
 任务选择
 --------
 
-主要示例使用任务 ``2``。首次连接时可先用任务 ``0`` 检查小幅平移、旋转和夹爪动作；该任务由规划器驱动，不是固定自动测试序列，也不需要 VLA。
+主要示例使用任务 ``2``。首次连接时，可先运行任务 ``0``，让规划器检查小幅平移、旋转和夹爪动作。
 
 .. list-table::
    :header-rows: 1
 
    * - ID
      - 内容
-     - 是否需要 VLA
+     - VLA 使用要求
    * - 0
      - 规划器驱动的单技能检查
-     - 否
+     - 禁止使用
    * - 1
      - 碗盘脏污分类，包含杯子和筷勺
-     - 是
+     - 必须使用
    * - 2
      - 碗盘及两个杯子脏污分类，无筷勺
-     - 是
+     - 可选
 
 .. note::
 
@@ -219,7 +219,7 @@ RPent 会将该机器人配置转换成内部双节点 RLinf cluster 和环境�
 
 任务 ``2`` 中，碗内的鸡块、盘子或杯子内的蛋挞锡盘标记脏污：脏物放入金属筐，干净物放入纸盒，不含筷勺。
 
-两个分类任务均提供 ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place`` 技能。
+启用 VLA 后，两个分类任务都可使用 ``vla_right_grasp``、``vla_handoff`` 和 ``vla_left_place``。任务 ``2`` 也支持直接控制。若只用直接控制，可加上 ``--policy-mode code --no-am``，关闭动作模型。
 
 .. _vla-grasp-demo:
 .. _dual-franka-vla:
@@ -361,6 +361,8 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
      --memory-profile local --memory-dir ./memory/dual_franka
 
 连接环境会初始化控制器和夹爪，但不复位机器人姿态。智能体先调用 ``request_scene_reset``：处理夹持物、恢复桌面并确认双臂回位路径安全后回复 ``done``，工具才执行复位并采集新观测。未确认或复位失败时禁止运动，每次新运行或会话都需要重新确认。
+
+评测模式下，智能体调用 ``request_operator_verdict`` 请求判定。回复 ``success`` 或 ``failure`` 后，智能体才能结束任务。回复 ``continue`` 会清除先前的判定，智能体继续本次尝试，结束前须再次请求判定。
 
 示例使用 Codex、``gpt-6-astra`` 和 ``xhigh`` 推理强度。也可将规划器和模型参数换为 ``--planner claude_code --model claude-opus-4-8``。模型与推理强度的配置见 :doc:`../guides/configure_planner`。
 

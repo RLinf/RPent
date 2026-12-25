@@ -113,13 +113,18 @@ VLA_GATES = (
     "release, and post-release lift.",
 )
 
+EVAL_VERDICT = (
+    "When the task appears complete or stuck, call `request_operator_verdict`. "
+    "On `continue`, follow the operator's notes and request another verdict when ready. "
+    "Call `{{tool_prefix}}finish` only for `success` or `failure` and use that status."
+)
+
 WORKFLOW = (
     "Call describe_dual_franka_setup, then call request_scene_reset to confirm "
     "the physical scene and capture the initial synchronized state before any motion.",
     "Build a conservative localization table for the current category from the "
     "latest inline image and keep it updated after each primitive.",
     "After each motion, inspect the returned result before choosing the next action.",
-    "Use the task's VLA segment tools for contact-rich motion.",
-    "When the task appears complete or stuck, call request_operator_verdict to "
-    "obtain the human operator's judgment, then call finish matching that verdict.",
+    "Choose only tools allowed by the task and listed by describe_dual_franka_setup.",
+    EVAL_VERDICT,
 )
