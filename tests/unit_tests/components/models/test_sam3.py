@@ -186,33 +186,54 @@ def test_sam3_segment_texts_batches_once_and_falls_back(monkeypatch) -> None:
     # Single-query segment keeps top-candidate semantics (empty top mask -> miss).
     assert not client.segment(b"frame", text_prompt="cup").found
 
-    # NumPy images are accepted consistently with Sam3Client.segment.
+    # NumPy images and long/large prompt lists are accepted (no caller-layer caps).
     (arr_result,) = client.segment_texts(np.zeros((8, 8, 3), dtype=np.uint8), ["cup"])
     assert arr_result.found and arr_result.score == 0.7
+    many = client.segment_texts(
+        b"frame", [f"object {i} " + "x" * 130 for i in range(10)]
+    )
+    assert len(many) == 10
 
-    with pytest.raises(ValueError, match="Expected 1 to 8 nonempty prompts"):
+    with pytest.raises(ValueError, match="prompts must contain only nonempty strings"):
         facade.segment_texts(_image_b64(), ["cup", "  "])
+    with pytest.raises(ValueError, match="prompts must be a nonempty list"):
+        facade.segment_texts(_image_b64(), [])
     with pytest.raises(ValueError, match="min_score must be a number"):
         facade.segment_texts(_image_b64(), ["cup"], min_score=True)
 
+    # Non-legacy RPC errors surface without disabling batching.
     unknown = RpcError("sam3.segment_texts", "unknown RPC method: 'sam3.segment_texts'")
+    rpc.call.reset_mock()
     rpc.call.side_effect = [
         [{"found": False}],
+        RpcError("sam3.segment_texts", "timeout"),
         unknown,
         {"found": False},
         {"found": False},
-        RpcError("sam3.segment_texts", "timeout"),
+        {"found": False},
+        {"found": False},
     ]
     with pytest.raises(RuntimeError, match="wrong number"):
         client.segment_texts(b"frame", ["a", "b"])
-    assert len(client.segment_texts(b"frame", ["a", "b"])) == 2
     with pytest.raises(RpcError, match="timeout"):
         client.segment_texts(b"frame", ["a", "b"])
+    assert len(client.segment_texts(b"frame", ["a", "b"])) == 2
+    # Second call goes straight to sam3.segment without retrying sam3.segment_texts.
+    assert len(client.segment_texts(b"frame", ["a", "b"])) == 2
+    assert [call.args[0] for call in rpc.call.call_args_list] == [
+        "sam3.segment_texts",
+        "sam3.segment_texts",
+        "sam3.segment_texts",
+        "sam3.segment",
+        "sam3.segment",
+        "sam3.segment",
+        "sam3.segment",
+    ]
 
     rpc.call.reset_mock()
-    for bad_prompts in ([], [" "], ["a"] * 9, ["x" * 121]):
-        with pytest.raises(ValueError, match="Expected 1 to 8 nonempty prompts"):
-            client.segment_texts(b"frame", bad_prompts)
+    for bad_prompts in ([], "cup", [" "], [123]):
+        with pytest.raises(ValueError, match="prompts must"):
+            client.segment_texts(b"frame", bad_prompts)  # type: ignore[arg-type]
     for bad_score in (1.5, -0.1, True, np.bool_(True), np.nan, None):
         with pytest.raises(ValueError, match="min_score must be between 0 and 1"):
             client.segment_texts(b"frame", ["cup"], min_score=bad_score)

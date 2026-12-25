@@ -45,6 +45,7 @@ class Sam3Client:
     def __init__(self, client: RpcClient, *, timeout_s: float = 120.0) -> None:
         self._client = client
         self._timeout_s = timeout_s
+        self._supports_segment_texts = True
 
     @staticmethod
     def _encode_image_bytes(
@@ -55,6 +56,21 @@ class Sam3Client:
             imageio.imwrite(buffer, image, format="png")
             return buffer.getvalue()
         return bytes(image)
+
+    @staticmethod
+    def _validate_prompts(prompts: list[str]) -> list[str]:
+        if not isinstance(prompts, list) or not prompts:
+            raise ValueError(
+                f"prompts must be a nonempty list of strings, got {prompts!r}"
+            )
+        cleaned: list[str] = []
+        for prompt in prompts:
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ValueError(
+                    f"prompts must contain only nonempty strings, got {prompts!r}"
+                )
+            cleaned.append(prompt.strip())
+        return cleaned
 
     @staticmethod
     def _validate_min_score(min_score: float) -> float:
@@ -79,23 +95,19 @@ class Sam3Client:
     ) -> list[Sam3Result]:
         """Return the highest-scoring nonempty mask for each text prompt on one frame.
 
-        Older servers that do not expose ``sam3.segment_texts`` fall back to
-        single ``sam3.segment`` calls, which consider only the top candidate.
+        ``prompts`` must be a nonempty list of nonempty strings. Older servers
+        that do not expose ``sam3.segment_texts`` fall back to single
+        ``sam3.segment`` calls (which consider only the top candidate), and
+        subsequent calls on this client skip the unsupported batch RPC.
         """
-        if (
-            not isinstance(prompts, list)
-            or not 1 <= len(prompts) <= 8
-            or any(
-                not isinstance(p, str) or not p.strip() or len(p) > 120 for p in prompts
-            )
-        ):
-            raise ValueError(
-                "Expected 1 to 8 nonempty prompts of at most 120 characters, "
-                f"got {prompts!r}"
-            )
+        cleaned = self._validate_prompts(prompts)
         score = self._validate_min_score(min_score)
-        cleaned = [p.strip() for p in prompts]
         image_bytes = self._encode_image_bytes(image)
+        if not self._supports_segment_texts:
+            return [
+                self.segment(image_bytes, text_prompt=prompt, min_score=score)
+                for prompt in cleaned
+            ]
         try:
             response = self._client.call(
                 "sam3.segment_texts",
@@ -109,6 +121,7 @@ class Sam3Client:
         except RpcError as exc:
             if "unknown RPC method: 'sam3.segment_texts'" not in str(exc):
                 raise
+            self._supports_segment_texts = False
             return [
                 self.segment(image_bytes, text_prompt=prompt, min_score=score)
                 for prompt in cleaned

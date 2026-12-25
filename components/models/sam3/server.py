@@ -126,6 +126,21 @@ class Sam3Facade(RpcFacade):
         self._readonly_methods.update({"sam3.segment", "sam3.segment_texts"})
 
     @staticmethod
+    def _validate_prompts(prompts: list[str]) -> list[str]:
+        if not isinstance(prompts, list) or not prompts:
+            raise ValueError(
+                f"prompts must be a nonempty list of strings, got {prompts!r}"
+            )
+        cleaned: list[str] = []
+        for prompt in prompts:
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ValueError(
+                    f"prompts must contain only nonempty strings, got {prompts!r}"
+                )
+            cleaned.append(prompt.strip())
+        return cleaned
+
+    @staticmethod
     def _validate_min_score(min_score: float) -> float:
         if isinstance(min_score, (bool, np.bool_)):
             raise ValueError(f"min_score must be a number, got {min_score!r}")
@@ -144,18 +159,11 @@ class Sam3Facade(RpcFacade):
         *,
         min_score: float = 0.2,
     ) -> list[dict[str, Any]]:
-        """Return the highest-scoring nonempty mask per text prompt on one frame."""
-        if (
-            not isinstance(prompts, list)
-            or not 1 <= len(prompts) <= 8
-            or any(
-                not isinstance(p, str) or not p.strip() or len(p) > 120 for p in prompts
-            )
-        ):
-            raise ValueError(
-                "Expected 1 to 8 nonempty prompts of at most 120 characters, "
-                f"got {prompts!r}"
-            )
+        """Return the highest-scoring nonempty mask per text prompt on one frame.
+
+        ``prompts`` must be a nonempty list of nonempty strings.
+        """
+        cleaned = self._validate_prompts(prompts)
         score = self._validate_min_score(min_score)
         if not isinstance(image_base64, str):
             raise ValueError("image_base64 must be a string")
@@ -165,10 +173,8 @@ class Sam3Facade(RpcFacade):
         with self._lock:
             state = self._state_for_image(image_bytes)
             return [
-                self._segment_text(
-                    state, prompt.strip(), score, skip_empty=True
-                ).to_dict()
-                for prompt in prompts
+                self._segment_text(state, prompt, score, skip_empty=True).to_dict()
+                for prompt in cleaned
             ]
 
     def _segment_bytes(
