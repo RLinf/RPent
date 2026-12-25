@@ -481,12 +481,12 @@ toolkit 模块通常包含四部分：
 
 用 ``rpent.spatial.projection.world_from_depth`` 计算每个像素的世界坐标。传入深度图（单位为米）、相机内参和相机到世界坐标系的变换矩阵。将 ``camera_axes`` 设为 ``"opencv"`` 或 ``"opengl"``，与矩阵采用的相机坐标轴约定一致。
 
-共享回合生命周期管理（可选）
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+共享探索预算与视频录制（可选）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-用 ``rpent.tools.lifecycle`` 中的 ``AttemptBudget`` 按会话统计探索尝试次数，配合 ``exploration_finish_refusal`` 和 ``exploration_reset_refusal`` 复用探索模式的 ``finish`` 与 ``reset`` 校验。如果显式重置后才开始首次尝试，传入 ``initial_attempt=0`` 或 ``initial_session_attempt=0``。
+用 ``rpent.tools.exploration`` 中的 ``AttemptBudget`` 按会话统计探索尝试次数，配合 ``exploration_finish_refusal`` 和 ``exploration_reset_refusal`` 复用探索模式的 ``finish`` 与 ``reset`` 校验。如果显式重置后才开始首次尝试，传入 ``initial_attempt=0`` 或 ``initial_session_attempt=0``。
 
-用 ``rpent.tools.lifecycle`` 中的 ``EpisodeVideoRecorder`` 保存 Dashboard 动作片段和回合视频（无盘运行时传入 ``state=None`` 即可关闭录制）。原语类需提供 ``start_recording``、``recorded_frame_count``、``frame_slice`` 和 ``stop_recording``；初始化原语后调用 ``start()``，每步状态采集前后分别调用 ``take_clip_start()`` 和 ``save_action_clip``，并在 ``close()`` 中调用 ``save_episode_video``。
+用 ``rpent.session.video`` 中的 ``EpisodeVideoRecorder`` 保存 Dashboard 动作片段和回合视频（无盘运行时传入 ``state=None`` 即可关闭录制）。原语类需提供 ``start_recording``、``recorded_frame_count``、``frame_slice`` 和 ``stop_recording``；初始化原语后调用 ``start()``，每步状态采集前后分别调用 ``take_clip_start()`` 和 ``save_action_clip``，并在 ``close()`` 中调用 ``save_episode_video``。
 
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~

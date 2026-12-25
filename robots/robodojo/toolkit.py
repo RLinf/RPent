@@ -26,7 +26,7 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import Toolkit, ToolResult, iter_tools, tool
-from rpent.tools.lifecycle import (
+from rpent.tools.exploration import (
     AttemptBudget,
     exploration_finish_refusal,
     exploration_reset_refusal,

@@ -25,7 +25,7 @@ from robots.yam.tasks import classify_episode
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
-from rpent.tools.lifecycle import AttemptBudget, exploration_reset_refusal
+from rpent.tools.exploration import AttemptBudget, exploration_reset_refusal
 from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:

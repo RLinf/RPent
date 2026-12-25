@@ -31,11 +31,11 @@ from robots.robocasa import tools as robocasa_tools
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
+from rpent.session.video import EpisodeVideoRecorder
 from rpent.tools import ToolResult, iter_tools
 from rpent.tools.direct_action import direct_action_tool
-from rpent.tools.lifecycle import (
+from rpent.tools.exploration import (
     AttemptBudget,
-    EpisodeVideoRecorder,
     exploration_finish_refusal,
     exploration_reset_refusal,
 )

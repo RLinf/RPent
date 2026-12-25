@@ -34,7 +34,7 @@ from robots.franka.toolkit import FrankaToolkit
 from rpent.dashboard.events import DashboardEventSink
 from rpent.tools import Tool, iter_tools
 from rpent.tools.base import tool
-from rpent.tools.lifecycle import AttemptBudget
+from rpent.tools.exploration import AttemptBudget
 from rpent.tools.toolkit import ToolCancelled, ToolResult
 from rpent.utils.logging import get_output_dir
 

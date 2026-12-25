@@ -503,8 +503,8 @@ def test_spawned_env_server_keeps_caller_mujoco_gl(
 def test_close_saves_video_and_handles_video_errors(tmp_path, failure):
     toolkit = libero_toolkit.LiberoToolkit.__new__(libero_toolkit.LiberoToolkit)
     from rpent.memory import MemoryManager
+    from rpent.session.video import EpisodeVideoRecorder
     from rpent.tools import Toolkit
-    from rpent.tools.lifecycle import EpisodeVideoRecorder
 
     Toolkit.__init__(
         toolkit, dashboard_events=None, memory=MemoryManager(tmp_path / "memory")

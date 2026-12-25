@@ -679,16 +679,16 @@ camera intrinsics and camera-to-world matrix to
 ``rpent.spatial.projection.world_from_depth``. Set ``camera_axes`` to
 ``"opencv"`` or ``"opengl"`` to match the camera axes used by the matrix.
 
-Shared Episode Lifecycle Helpers (Optional)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Shared Exploration Budget and Video Recording (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Use ``AttemptBudget`` from ``rpent.tools.lifecycle`` to track exploration
+Use ``AttemptBudget`` from ``rpent.tools.exploration`` to track exploration
 attempts in a session, and pair it with ``exploration_finish_refusal`` and
 ``exploration_reset_refusal`` for standard exploration ``finish`` and ``reset``
 guards. Pass ``initial_attempt=0`` or ``initial_session_attempt=0`` when the
 first attempt starts after an explicit reset.
 
-Use ``EpisodeVideoRecorder`` from ``rpent.tools.lifecycle`` to save per-action
+Use ``EpisodeVideoRecorder`` from ``rpent.session.video`` to save per-action
 Dashboard clips and episode videos (pass ``state=None`` to disable recording in
 headless runs). Your primitives class must expose ``start_recording``,
 ``recorded_frame_count``, ``frame_slice``, and ``stop_recording``; call

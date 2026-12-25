@@ -12,29 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared exploration attempt-budget guards and episode video recording."""
+"""Shared attempt-budget counters and refusal helpers for exploration mode."""
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Protocol
 
 from rpent.tools.base import ToolResult
-from rpent.utils.logging import get_logger
-
-if TYPE_CHECKING:
-    from rpent.session import EnvState
 
 __all__ = [
     "AttemptBudget",
-    "EpisodeVideoRecorder",
-    "FrameRecordingPrimitives",
     "exploration_finish_refusal",
     "exploration_reset_refusal",
 ]
-
-_logger = get_logger(__name__)
 
 
 def _validate_nonnegative_int(value: int, *, name: str) -> int:
@@ -143,96 +133,3 @@ def exploration_reset_refusal(
             }
         )
     return None
-
-
-class FrameRecordingPrimitives(Protocol):
-    """Primitives surface that buffers per-step RGB frames for video export."""
-
-    def start_recording(self) -> None:
-        """Start buffering frames from subsequent environment steps."""
-
-    def recorded_frame_count(self) -> int:
-        """Return the number of frames currently buffered."""
-
-    def frame_slice(self, start: int) -> list[Any]:
-        """Return buffered frames recorded from ``start`` onward."""
-
-    def stop_recording(self) -> list[Any]:
-        """Stop buffering and return all recorded frames."""
-
-
-class EpisodeVideoRecorder:
-    """Slice per-action Dashboard clips and flush the episode video.
-
-    Passing ``state=None`` disables recording cleanly so headless runs skip
-    frame buffering and video writes without conditional checks at call sites.
-    """
-
-    def __init__(
-        self,
-        primitives: FrameRecordingPrimitives,
-        state: EnvState | None,
-        *,
-        fps: int = 20,
-        logger: logging.Logger | None = None,
-    ) -> None:
-        if isinstance(fps, bool) or not isinstance(fps, int) or fps <= 0:
-            raise ValueError(f"fps must be a positive integer, got {fps!r}")
-        self._primitives = primitives
-        self._state = state
-        self._fps = fps
-        self._logger = logger or _logger
-        self._cursor = 0
-
-    def start(self) -> None:
-        """Start buffering frames and reset the action-clip cursor."""
-        if self._state is None:
-            return
-        self._primitives.start_recording()
-        self._cursor = self._primitives.recorded_frame_count()
-
-    def take_clip_start(self) -> int:
-        """Advance the clip cursor to the current frame count and return the prior mark."""
-        if self._state is None:
-            return 0
-        frame_start = self._cursor
-        self._cursor = self._primitives.recorded_frame_count()
-        return frame_start
-
-    def save_action_clip(
-        self,
-        *,
-        frame_start: int,
-        action: str,
-        step_idx: int,
-        enabled: bool,
-    ) -> None:
-        """Save frames captured since ``frame_start`` as ``action_<action>.mp4``."""
-        if self._state is None or not enabled:
-            return
-        try:
-            frames = self._primitives.frame_slice(frame_start)
-            if frames:
-                self._state.save(
-                    f"action_{action}.mp4",
-                    frames,
-                    step=step_idx,
-                    fps=self._fps,
-                )
-        except Exception as exc:
-            self._logger.warning(
-                "failed to save action clip for step %s: %s",
-                step_idx,
-                exc,
-            )
-
-    def save_episode_video(self, *, filename: str = "episode.mp4") -> None:
-        """Stop recording and save buffered frames to ``filename``."""
-        if self._state is None:
-            return
-        try:
-            frames = self._primitives.stop_recording()
-            if frames:
-                self._state.save(filename, frames, step=None, fps=self._fps)
-        except Exception as exc:
-            self._logger.warning("failed to save episode video: %s", exc)

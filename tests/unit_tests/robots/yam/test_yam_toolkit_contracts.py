@@ -14,7 +14,7 @@ from robots.yam import tools
 from robots.yam.primitives import YamPrimitives
 from rpent.session import EnvState
 from rpent.tools import tool
-from rpent.tools.lifecycle import AttemptBudget
+from rpent.tools.exploration import AttemptBudget
 
 
 def test_operator_ready_and_verdict_are_required(toolkit_factory, receipt):
