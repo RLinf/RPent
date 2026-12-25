@@ -123,6 +123,11 @@ field. The supported manifest fields are listed below:
        One of the two must declare the other in ``requires`` so both are
        installed together. Toolkits and model services share a contract rather
        than importing each other.
+   * - ``external_runtime``
+     - Set ``external_runtime = true`` on ``model-*`` components that install
+       only the RPent RPC adapter with empty ``dependencies`` and expect the
+       model server to run in a separate environment. ``rpent-install list``
+       (or ``rpent list``) tags these components with ``[external runtime]``.
 
 ``__init__.py`` is the package entry point and must stay lazy. Importing
 ``robots.<name>`` during CLI argument parsing (``rpent --robot <name> --help``),
