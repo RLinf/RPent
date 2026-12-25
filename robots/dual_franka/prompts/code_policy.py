@@ -14,6 +14,7 @@
 
 """Code-policy instructions for dual_franka."""
 
+from robots.dual_franka.prompts.system import EVAL_VERDICT
 from rpent.prompt.utils import PromptNode
 
 FRAMES_AND_UNITS = r"""
@@ -45,13 +46,11 @@ orientation, then open, approach, close, lift and verify. Use observed coordinat
 """
 
 VLA_SKILLS = r"""
-Optional VLA skills are `vla_right_grasp`, `vla_handoff` and `vla_left_place`.
-Use them only when registered with a configured endpoint; otherwise use Cartesian
-primitives. Inference uses the host's configured checkpoint instruction. These
-skills can affect both arms and do not use Cartesian delta limits. Inspect
-`boundary_reached` and visual evidence: a segment boundary is not proof of task
-success. Call handoff directly after a confirmed grasp without speculative arm
-preparation.
+Use a VLA skill only if the task permits it and the API reference lists it.
+VLA skills use the configured checkpoint instruction, can affect both arms
+and do not use Cartesian delta limits. Check `boundary_reached` and verify
+the physical result from the images. If using `robo.vla_handoff`, call it
+directly after a confirmed grasp without repositioning either arm.
 """
 
 SAFETY_AND_RECOVERY = r"""
@@ -62,11 +61,7 @@ stop. Use only the reset/recovery controls actually registered for this run.
 Obtain scene confirmation before motion and refresh observations after any reset.
 """
 
-TASK_SUCCESS = r"""
-`finish` reports the agent's assessment. Only the operator verdict determines
-physical success. Obtain the verdict through the provided operator controls
-before completing the task; do not infer it from a successful tool call.
-"""
+TASK_SUCCESS = "Only the operator verdict determines physical success. " + EVAL_VERDICT
 
 
 def system_prompt(*, action_model: bool = True) -> dict[str, PromptNode]:
@@ -75,7 +70,11 @@ def system_prompt(*, action_model: bool = True) -> dict[str, PromptNode]:
         "Frames and units": FRAMES_AND_UNITS,
         "Observation": OBSERVATION,
         "Motion": MOTION,
-        "VLA skills": VLA_SKILLS if action_model else None,
+        "VLA skills": (
+            VLA_SKILLS
+            if action_model
+            else "Use direct control. Do not call VLA skills in this run."
+        ),
         "Safety and recovery": SAFETY_AND_RECOVERY,
         "Task success": TASK_SUCCESS,
     }

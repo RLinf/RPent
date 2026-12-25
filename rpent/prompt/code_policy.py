@@ -19,11 +19,13 @@ from __future__ import annotations
 import json
 import keyword
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rpent.prompt.utils import PromptNode
-from rpent.tools.base import Tool
 from rpent.utils.templates import substitute
+
+if TYPE_CHECKING:
+    from rpent.tools.base import Tool
 
 SANDBOX_CONSTRAINTS = """
 Sandboxed Python environment: `robo` and `memo` are preloaded. Standard-library
@@ -77,7 +79,7 @@ Write short cells when you need to look before deciding, and bounded loops when
 you can decide from numeric feedback. Check results after each action. Stop the
 cell whenever contact, target identity or a scene change requires visual judgment;
 inspect the images before continuing. Start by reading the current observation
-with `robo.view_env_state(step=-1)` if registered. Recorded reads do not capture a
+with `robo.view_env_state()` if registered. Recorded reads do not capture a
 new scene: use the environment's observation tools to refresh when required.
 """
 

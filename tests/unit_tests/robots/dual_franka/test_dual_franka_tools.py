@@ -374,6 +374,41 @@ def test_scene_reset_is_required_in_both_modes(
     assert accepted.data["operator_verdict"] == "success"
 
 
+@pytest.mark.parametrize("previous", ["success", "failure"])
+def test_evaluation_continue_clears_previous_verdict(
+    tmp_path: Path, dual_franka_robot_config: Path, previous: str
+) -> None:
+    """A revised verdict keeps the attempt open until the operator judges it again."""
+    set_robot_config_path(dual_franka_robot_config)
+    replies = iter(["done", previous, "continue check again", "success confirmed"])
+    toolkit = DualFrankaToolkit(
+        runtime_kwargs={"env": FakeEnv(), "model": None, "task_description": "test"},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path,
+        operator_input=lambda prompt, cancelled: next(replies),
+    )
+    try:
+        reset = toolkit.execute_tool("request_scene_reset", {"reason": "start"})
+        assert not reset.is_error
+        first = toolkit.execute_tool("request_operator_verdict", {})
+        assert first.data["status"] == previous
+
+        revised = toolkit.execute_tool("request_operator_verdict", {}).data
+        assert revised["status"] == "continue"
+        assert revised["operator_notes"] == "check again"
+        assert not toolkit.solved()
+        finish = {"status": "success", "summary": "done"}
+        assert toolkit.execute_tool("finish", finish).is_error
+
+        final = toolkit.execute_tool("request_operator_verdict", {})
+        assert final.data["status"] == "success"
+        assert toolkit.execute_tool("finish", finish).data["_finish"]
+        assert toolkit.solved()
+    finally:
+        toolkit.close()
+
+
 def test_scene_reset_waits_for_operator_then_resets_robot(
     tmp_path: Path, dual_franka_robot_config: Path
 ):
