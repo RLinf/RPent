@@ -1224,7 +1224,7 @@ def test_vlabench_repeated_close_keeps_grip_on_held_object() -> None:
     assert np.allclose([act[7:9] for act in raw.acts], 0.0)
 
 
-def test_vlabench_repeated_instability_stays_detected() -> None:
+def test_vlabench_repeated_instability_keeps_grip_and_stays_detected() -> None:
     fac, raw = _fac(20)
     fac.execute_gripper(gripper=1.0, steps=8)
     raw.f[:] = 0.019
@@ -1258,3 +1258,4 @@ def test_vlabench_repeated_instability_stays_detected() -> None:
         assert rec["stop_reason"] == "stalled"
         assert rec["diagnostics"]["physics_instability_recovered"] is True
         assert np.allclose(d.qpos, 1.0)
+        assert np.allclose(raw.acts[-1][7:9], 0.0)

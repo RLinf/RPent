@@ -412,6 +412,7 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                             self._gravity_stats["steps"] = max(
                                 0, int(self._gravity_stats["steps"]) - 1
                             )
+                            hold_fingers, _ = self._finger_target("hold", hold_fingers)
                             hold_action = self._gravity_compensated_action(
                                 np.concatenate([hold_arm, hold_fingers])
                             )
