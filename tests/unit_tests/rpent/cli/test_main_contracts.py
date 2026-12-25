@@ -1907,7 +1907,6 @@ def test_main_forwards_base_url_to_build_planner(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from rpent.cli import policy as cli_policy
     from rpent.robots.prompt_bundle import PromptBundle
 
     cli = _cli_module()
@@ -1930,7 +1929,6 @@ def test_main_forwards_base_url_to_build_planner(
         captured_build.update(kwargs)
         raise ConfigCaptured
 
-    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
     monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
     monkeypatch.setattr(
         cli,
