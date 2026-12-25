@@ -17,14 +17,22 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from scipy.spatial.transform import Rotation
 
+from components.sim.robodojo.lento.sensors import LAYOUT
 from robots.robodojo.lento.contracts import DojoDelta, DojoMove
+from robots.robodojo.lento.motion import X5Motion
 from robots.robodojo.lento.motion import _goal as robodojo_goal
 from robots.robodojo.lento.motion import pose_feedback as robodojo_pose_feedback
-from robots.robodojo.lento.tcp_calibration import LINK6_FROM_TCP, native_from_tcp
+from robots.robodojo.lento.tcp_calibration import (
+    CALIBRATION_HASHES,
+    LINK6_FROM_TCP,
+    native_from_tcp,
+)
 from rpent.tools.move_to.gripper_symmetry import flip_goal_local_z_pi
 
 _FRANKA_LIMITS = (-2.8973, 2.8973)
@@ -99,6 +107,36 @@ def test_robodojo_symmetry_gating_and_feedback() -> None:
         dojo_move, np.array([0.1, 0.2, 0.3]), pose_wxyz
     )
     assert dojo_move_flipped is False
+
+
+@pytest.mark.parametrize(
+    ("last_target", "expect_flip"), [(1.0, True), (0.5, False), (0.0, False)]
+)
+def test_robodojo_hold_flips_only_when_last_target_is_open(
+    last_target: float, expect_flip: bool
+) -> None:
+    env = SimpleNamespace(
+        control_spec=lambda: {
+            "ee_links": {"left": "link6", "right": "link6"},
+            "layout": LAYOUT,
+            "joint_limits": [[-2.0, 2.0]] * 12,
+        },
+        runtime_versions=lambda: {"x5_asset_sha256": CALIBRATION_HASHES},
+        plan_arm_path=lambda *_args, **_kw: {"status": "Failure"},
+        episode_id="ep1",
+        control_steps=0,
+    )
+    pose = native_from_tcp(np.eye(4)).tolist()
+    model = {
+        "arm_qpos_real12": np.array(([0.0] * 5 + [1.9]) * 2),
+        "qpos_target14": np.array([0.0] * 12 + [last_target] * 2),
+        "left_eef_pose": pose,
+        "right_eef_pose": pose,
+    }
+    act = DojoDelta(arm="left", rotation_vector_world=[0.0, 0.0, 1.2], gripper="hold")
+    prepared = X5Motion(env, lambda: None).prepare_motion(act, None, model, "left")
+    flipped = prepared.native_arguments.get("orientation_symmetry_flip_z_pi", False)
+    assert flipped is expect_flip
 
 
 def test_robodojo_x5_last_arm_joint_aligns_with_tcp_z_approach_axis() -> None:

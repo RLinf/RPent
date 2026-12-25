@@ -237,7 +237,7 @@ class X5Motion:
             model[arm + "_eef_pose"],
             wrist_joint_rad=wrist_q,
             wrist_limits_rad=wrist_lim,
-            gripper_open=(resolved_grip >= 0.5),
+            gripper_open=(resolved_grip > 0.5),
         )
         args: dict[str, Any] = {
             "arm": arm,
