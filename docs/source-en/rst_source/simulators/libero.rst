@@ -357,32 +357,35 @@ LIBERO tools fall into two groups: physical action tools and read-only tools.
 - ``pi0_pick(prompt, ...)`` — use Pi0.5 to execute a closed-loop grasp.
 - ``pi0_doubled(prompt, ...)`` — use Pi0.5 for a non-pick contact action.
 - ``move_to(xyz, ...)`` — move the end effector to a world-frame position.
-- ``move_pose(xyz, target_pitch=..., target_yaw=..., ...)`` — move position
-  and orientation together.
+- ``move_pose(xyz=None, ...)`` — move position and orientation together using
+  pitch/yaw or an xyzw quaternion. Omit ``xyz`` to rotate in place.
+- ``move_delta(dxyz=None, ...)`` — translate, rotate, or do both in world
+  coordinates relative to the pose at execution start.
 - ``rotate_wrist(target_yaw=... / delta_yaw=..., ...)`` — rotate wrist yaw
   to an absolute target or by a relative amount.
 - ``rotate_pitch(target_pitch=... / delta_pitch=..., ...)`` — tilt the
   gripper to an absolute pitch or by a relative amount.
 - ``set_gripper(gripper=..., steps=...)`` — hold the pose and drive the
-  gripper for a fixed number of steps.
+  gripper. The result reports the requested step count in ``steps`` and
+  the actual count in ``steps_used``.
 - ``release(...)`` — open the gripper.
 
 Physical action tools advance the environment and record new state and images.
 
 **Read-only tools:**
 
-- ``back_project`` — back-project a pixel from a calibrated image to world
-  coordinates. Use the image's camera and step. By default, specify
-  ``row``, ``col``, and ``resolution``. With ``--rgbd-tools`` or
-  ``--geometry``, specify the image dimensions and pixel coordinates in
-  ``selection``. See :doc:`../toolkits/rgbd`.
+- ``back_project`` — convert a pixel to world coordinates. Pick a pixel on an
+  image labeled ``high`` or ``low`` and use its camera and step. By default, pass
+  ``row``, ``col``, and the label as ``resolution``. With ``--rgbd-tools`` or
+  ``--geometry``, pass the image dimensions (height, width) and pixel coordinates
+  in ``selection``. See :doc:`../toolkits/rgbd`.
 - ``segment(prompt=... / point=..., ...)`` — use SAM3 to segment an existing
   image with a text or point prompt.
 - ``view_env_state(step=-1)`` — read the state and images from any recorded
   step. Use ``0`` for the initial state and ``-1`` for the latest. Each image
   lists its camera, dimensions, and role.
-- ``view_camera_meta(camera=..., step=-1)`` — read camera metadata for a
-  recorded step. Step ``-1`` is latest.
+- ``view_camera_meta(camera=..., step=-1)`` — read the recorded calibration for
+  the image that ``view_env_state`` selects for this camera and step.
 - ``finish(status, summary)`` — end the current run.
 
 These tools do not advance the environment.

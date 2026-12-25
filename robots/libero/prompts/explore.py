@@ -22,7 +22,7 @@ from robots.libero.prompts import evaluate as evaluate_parts
 from rpent.prompt import explore
 
 INITIALIZATION = """Start with `view_env_state(step=0)` and inspect `task_language`,
-`state.robot0_eef_pos[2]`, and `agentview_high.png`. Read
+`state.robot0_eef_pos[2]`, and the `agentview` image. Read
 `{{memory_dir}}/MEMORY.md`, matching leaves under `{{memory_dir}}/`, and handoff
 notes under `{{memory_inbox}}/wip/` before acting."""
 

@@ -20,7 +20,7 @@ import threading
 from typing import Any
 
 from rpent.code_policy.runtime import MAX_SOURCE_BYTES
-from rpent.code_policy.toolkit import CodePolicyTools
+from rpent.code_policy.toolkit import FINISHED_ERROR, CodePolicyTools
 from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
     ToolCallPart,
@@ -28,7 +28,6 @@ from rpent.planner.context.types import (
 )
 
 DEFAULT_MAX_SUBMISSION_RETRIES = 3
-FINISHED_ERROR = "Task already finished; no further python cells allowed"
 
 PYTHON_TOOL_DESCRIPTION = (
     "Submit exactly one complete Python cell. This only validates and queues "

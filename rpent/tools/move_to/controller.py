@@ -23,8 +23,7 @@ from typing import Any, Literal, overload
 
 import numpy as np
 
-from rpent.tools import ToolResult
-from rpent.tools.move_to.orientation import (
+from rpent.spatial.orientation import (
     normalize_rotmat,
     quat_angle_rad,
     rotmat_to_rotvec,
@@ -32,14 +31,8 @@ from rpent.tools.move_to.orientation import (
     to_wxyz,
     wrap_angle_rad,
 )
-
-
-def _normalize_xyz(xyz: Sequence[float] | np.ndarray) -> np.ndarray:
-    """Validate and return a 3D position as float64."""
-    arr = np.asarray(xyz, dtype=np.float64)
-    if arr.shape != (3,) or not np.isfinite(arr).all():
-        raise ValueError(f"xyz must contain 3 finite numbers, got {arr.tolist()!r}")
-    return arr
+from rpent.spatial.transforms import validate_xyz
+from rpent.tools import ToolResult
 
 
 def positive_finite(value: float, name: str) -> float:
@@ -213,7 +206,7 @@ def servo_move_to(
         raise ValueError(f"max_steps must be a non-negative integer, got {max_steps!r}")
     pos_tol = positive_finite(pos_tol, "pos_tol")
 
-    goal_xyz = None if xyz is None else _normalize_xyz(xyz).copy()
+    goal_xyz = None if xyz is None else validate_xyz(xyz).copy()
     goal_rot = None if rotation is None else normalize_rotmat(rotation)
 
     history = deque(maxlen=convergence.stall_steps) if convergence.stall_steps else None
@@ -227,7 +220,7 @@ def servo_move_to(
         angular_step = 0.0
         if read_pose is not None:
             raw_xyz, raw_rot = read_pose()
-            position = _normalize_xyz(raw_xyz)
+            position = validate_xyz(raw_xyz)
             current_rot = normalize_rotmat(raw_rot)
             if goal_rot is None:
                 goal_rot = current_rot
@@ -334,7 +327,7 @@ def planned_move_to(
     pos_tol (default 0.02 m) and the orientation error is at most rot_tol
     (default 0.1 rad). Both tolerances must be finite and positive.
     """
-    position = _normalize_xyz(xyz)
+    position = validate_xyz(xyz)
     pos_tol = positive_finite(pos_tol, "pos_tol")
     rot_tol = positive_finite(rot_tol, "rot_tol")
     if isinstance(substeps, bool) or int(substeps) != substeps or substeps < 0:
@@ -365,7 +358,7 @@ def planned_move_to(
     reached = False
     try:
         final = read_pose()
-        final_xyz = _normalize_xyz(final[:3])
+        final_xyz = validate_xyz(final[:3])
         distance = float(np.linalg.norm(final_xyz - position))
         angle = quat_angle_rad(final[3:], orientation)
     except Exception as exc:

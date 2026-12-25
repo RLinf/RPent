@@ -534,9 +534,7 @@ whether the end effector reached it. Your robot's ``move_to`` tool reports
 the outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
 
 Use ``servo_move_to`` for closed-loop Cartesian servoing and
-``planned_move_to`` for joint-space motion planning. See
-``rpent/tools/move_to/orientation.py`` for quaternion, rotation vector and yaw
-calculations in NumPy.
+``planned_move_to`` for joint-space motion planning.
 
 .. dropdown:: Implement and test ``move_to``
 
@@ -668,6 +666,18 @@ calculations in NumPy.
       For planning, test the waypoint limit.
       See ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
       ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``.
+
+Shared Spatial Helpers (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``rpent.spatial.orientation`` for quaternions, rotation vectors and yaw.
+For pose conversions in ``rpent.spatial.transforms``, pass the robot's
+quaternion order as ``quat_order="wxyz"`` or ``quat_order="xyzw"``.
+
+To compute world coordinates for each pixel, pass the depth map in meters,
+camera intrinsics and camera-to-world matrix to
+``rpent.spatial.projection.world_from_depth``. Set ``camera_axes`` to
+``"opencv"`` or ``"opengl"`` to match the camera axes used by the matrix.
 
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

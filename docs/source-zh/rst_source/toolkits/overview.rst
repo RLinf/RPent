@@ -17,7 +17,7 @@
      - 示例
    * - **动作原语**
      - 通过 VLA/WAM 模型、预定义脚本或直接传入控制指令来执行机器人动作。
-     - ``pi0_pick``、``move_to``、``rotate_wrist``、``release``、``execute_action``
+     - ``pi0_pick``、``move_to``、``move_pose``、``move_delta``、``rotate_wrist``、``release``、``execute_action``
    * - **具身感知与状态工具**
      - 查看相机观测、查询三维表面坐标、分割目标物体以及测量物体部位尺寸。
      - ``view_env_state``、``back_project``、``segment``、``geometry``\ （见 :doc:`rgbd`\ ）

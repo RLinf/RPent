@@ -116,7 +116,6 @@ PLANNER_ONLY_PACKAGES = (
     "google",
     "huggingface_hub",
     "httpx",
-    "jsonschema",
     "mcp",
     "openai_codex",
     "prompt_toolkit",
@@ -517,10 +516,6 @@ def test_robot_and_env_aliases_are_mutually_exclusive(
             "--code-max-calls must be greater than 0",
         ),
         (
-            ["--robot", "libero", "--policy-mode", "code"],
-            "requires nono",
-        ),
-        (
             ["--robot", "libero", "--explore", "--memory-profile", "hf"],
             "cannot be used with --memory-profile hf",
         ),
@@ -547,12 +542,8 @@ def test_shared_cli_validation_stops_before_robot_runtime(
     argv: list[str],
     message: str,
 ) -> None:
-    from rpent.code_policy import sandbox
-
     cli = _cli_module()
     parse_called = False
-    executable = None if message == "requires nono" else "/usr/bin/nono"
-    monkeypatch.setattr(sandbox.shutil, "which", lambda _: executable)
 
     def add_cli_args(parser, use_dashboard: bool) -> None:
         del use_dashboard
@@ -1355,7 +1346,6 @@ def test_full_cli_renders_code_prompt_with_the_robot_tool_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cli = _cli_module()
-    from rpent.cli import policy
     from rpent.planner.base import PlannerResult
     from rpent.robots import PromptBundle, RobotSpec
     from rpent.session import EnvState
@@ -1401,7 +1391,6 @@ def test_full_cli_renders_code_prompt_with_the_robot_tool_api(
     monkeypatch.setattr(
         cli, "build_planner", lambda *a, **kw: SimpleNamespace(solve=solve)
     )
-    monkeypatch.setattr(policy, "nono", lambda: "nono")
     monkeypatch.setattr(
         sys, "argv", ["rpent", "--robot", spec.name, "--policy-mode", "code"]
     )
@@ -1717,7 +1706,6 @@ def test_main_applies_reconstructed_history_early_defaults(
 ) -> None:
     from rpent.cli import policy as cli_policy
 
-    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
     _name, args = _capture_validated_args(
         monkeypatch,
         [
@@ -1756,7 +1744,6 @@ def test_main_forwards_resolved_policy_to_build_planner(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from rpent.cli import policy as cli_policy
     from rpent.robots.prompt_bundle import PromptBundle
 
     cli = _cli_module()
@@ -1779,7 +1766,6 @@ def test_main_forwards_resolved_policy_to_build_planner(
         captured_build.update(kwargs)
         raise ConfigCaptured
 
-    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
     monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
     monkeypatch.setattr(
         cli,
@@ -1839,7 +1825,6 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
 ) -> None:
     from contextlib import contextmanager
 
-    from rpent.cli import policy as cli_policy
     from rpent.planner.base import Planner, PlannerResult
     from rpent.planner.context import ReconstructedHistoryStrategy
     from rpent.planner.context.reconstructed_history import (
@@ -1881,7 +1866,6 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    monkeypatch.setattr(cli_policy, "nono", lambda: "/usr/bin/nono")
     monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
     monkeypatch.setattr(
         cli,

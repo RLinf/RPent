@@ -17,7 +17,7 @@ Tool Families
      - Examples
    * - **Action primitives**
      - Execute robot motions using a VLA/WAM policy, a scripted routine, or direct control values.
-     - ``pi0_pick``, ``move_to``, ``rotate_wrist``, ``release``, ``execute_action``
+     - ``pi0_pick``, ``move_to``, ``move_pose``, ``move_delta``, ``rotate_wrist``, ``release``, ``execute_action``
    * - **Embodied perception and state tools**
      - Read camera observations, locate 3D surface points, segment objects, and measure object parts.
      - ``view_env_state``, ``back_project``, ``segment``, ``geometry`` (see :doc:`rgbd`)

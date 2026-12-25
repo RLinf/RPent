@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
+import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -30,17 +33,20 @@ import numpy as np
 import pytest
 
 from components.models.sam3.client import Sam3Result
-from robots.libero import robot_spec, toolkit
+from robots.libero import robot_spec, toolkit, tools
 from robots.libero.observations import LiberoGeometryObservations
+from robots.libero.tools import LiberoPrimitives
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.planner.stateless.observation import extract_observation
+from rpent.prompt.utils import render_template
 from rpent.robots import RunConfig
 from rpent.robots.runtime import select_runtime_components
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult
 from rpent.tools.common import CommonTools
 from rpent.utils import templates
+from rpent.utils.config import get_repo_root
 
 COMMON_TOOLS = {"read_text_file", "write_text_file", "list_dir", "finish"}
 
@@ -54,10 +60,40 @@ EVALUATION_TOOLS = COMMON_TOOLS | {
     "rotate_wrist",
     "rotate_pitch",
     "move_pose",
+    "move_delta",
     "view_camera_meta",
     "segment",
     "back_project",
 }
+
+
+def test_dashboard_accepts_numeric_and_hold_gripper_commands():
+    dashboard = robot_spec.get_robot_spec().resolve_dashboard(argparse.Namespace())
+    tools = (
+        LiberoPrimitives.move_to,
+        LiberoPrimitives.move_pose,
+        LiberoPrimitives.move_delta,
+    )
+    schemas = {tool.name: tool.input_schema for tool in tools}
+    assert schemas.keys() <= set(dashboard["primitives"])
+    if not shutil.which("node") and not os.environ.get("CI"):
+        pytest.skip("Node.js not found on PATH")
+
+    controls = get_repo_root() / "rpent/dashboard/static/primitive_controls.js"
+    subprocess.run(
+        ["node", "--input-type=module", "-", json.dumps(schemas)],
+        input=controls.read_text()
+        + """
+import assert from "node:assert/strict";
+for (const [name, input_schema] of Object.entries(JSON.parse(process.argv[2]))) {
+  const result = analyzePrimitiveSchema({input_schema});
+  assert.ok(result.supported, name + ": " + result.reason);
+  assert.equal(result.fields.find(f => f.name === "gripper").type, "number-or-string");
+}
+""",
+        text=True,
+        check=True,
+    )
 
 
 def _record(step_idx: int = 0) -> SimpleNamespace:
@@ -340,22 +376,20 @@ def test_capture_pairs_rgb_and_depth_per_camera(tmp_path):
             "extrinsic_cam2world": np.eye(4).tolist(),
         },
     )
-    primitives = toolkit.libero_tools.LiberoPrimitives(
+    primitives = LiberoPrimitives(
         env=env, model=None, sam3_client=None, check_cancelled=lambda: None
     )
     primitives.set_obs({"states": np.zeros(8), "main_images": rgb})
-    record = toolkit.libero_tools.dump_state(primitives, state)
-    view = toolkit.libero_tools.view_env_state(state=state)
+    record = tools.dump_state(primitives, state)
+    view = tools.view_env_state(state=state)
     assert [m["artifact"] for m in view.data["images"]] == [
         "agentview_policy.png",
         "agentview.png",
         "wrist_high.png",
     ]
     assert "agentview_world_high.npz" not in record.artifacts
-    assert toolkit.libero_tools.back_project(row=1, col=2, state=state).is_error
-    point = toolkit.libero_tools.back_project(
-        row=1, col=2, resolution="low", state=state
-    )
+    assert tools.back_project(row=1, col=2, state=state).is_error
+    point = tools.back_project(row=1, col=2, resolution="low", state=state)
     assert point.data["world_xyz"] == [2, 1, 1]
     provider = LiberoGeometryObservations(state)
     agentview = provider.get_observation(camera="agentview", step=record.step_idx)
@@ -363,6 +397,33 @@ def test_capture_pairs_rgb_and_depth_per_camera(tmp_path):
     wrist = provider.get_observation(camera="wrist", step=record.step_idx)
     assert "wrist_metadata_high.json" in wrist.source_refs
     assert wrist.rgb.shape == (8, 12, 3)
+    wrist_meta = tools.view_camera_meta(camera="wrist", state=state)
+    assert wrist_meta.data["camera_meta"] == state.load("wrist_metadata_high.json")
+
+
+def test_camera_metadata_follows_the_available_image_pair(tmp_path):
+    state = EnvState(tmp_path)
+    with state.record_step(state={}) as step:
+        state.save("agentview_policy.png", np.zeros((4, 6, 3), np.uint8))
+        for suffix, size in (("", 4), ("_high", 8)):
+            state.save(f"agentview{suffix}.png", np.zeros((size, size, 3), np.uint8))
+            state.save(f"agentview_world{suffix}.npz", np.ones((size, size, 3)))
+            state.save(
+                f"agentview_metadata{suffix}.json", {"height": size, "width": size}
+            )
+
+    assert tools.view_camera_meta(state=state).data["camera_meta"]["width"] == 8
+    with state.record_step(state={}) as latest:
+        state.prune_artifacts(
+            ("agentview_policy.png", "agentview_world_high.npz"),
+            step=latest,
+            keep_last=1,
+        )
+    view = tools.view_env_state(step=step, state=state)
+    assert view.images == [state.load_bytes("agentview.png", step=step)]
+    assert [image["label"] for image in view.data["images"]] == ["agentview 4x4 (low)"]
+    meta = tools.view_camera_meta(step=step, state=state)
+    assert meta.data["camera_meta"]["width"] == 4
 
 
 def test_pinned_wrist_sample_uses_its_own_calibration(tmp_path):
@@ -455,6 +516,7 @@ def test_generic_tools_and_geometry_are_opt_in(
             "row_range" in code_prompt and "col_range" in code_prompt
         ) is not generic
         assert ("points_rc" in code_prompt and "box_rc" in code_prompt) is generic
+        assert 'gripper="hold"' in code_prompt and "move_delta" in code_prompt
 
         tk = robot_spec.get_toolkit(
             config=config,
@@ -473,10 +535,13 @@ def test_generic_tools_and_geometry_are_opt_in(
         expected = {"back_project", "segment"} | ({"geometry"} if geometry else set())
         assert {name for name, _ in examples} == expected
         for name, example in examples:
+            example = example.replace("HEIGHT", "480").replace("WIDTH", "640")
             payload = json.loads(re.sub(r"\b(?:ROW|COL|NN)\b", "0", example))
             schemas[name].model_validate(payload, strict=True)
+            if generic and name == "back_project":
+                assert payload["selection"]["image_shape"] == [480, 640]
             if generic and name == "segment" and "point" in payload:
-                assert "image_shape" in payload
+                assert payload["image_shape"] == [480, 640]
 
 
 def test_no_external_markdown_guides_in_libero_or_robotwin():
@@ -504,6 +569,7 @@ def test_rgbd_menu_preserves_the_planners_task_and_memory_instructions(settings)
     rgbd = {**settings, "generic_tools": True}
     assert prompts.user(rgbd) == original_user
     rgbd_system = prompts.system(rgbd)
+    assert "_high.png" not in render_template(rgbd_system)
     if settings.get("policy_kind") == "wam":
         assert len(baseline) == 2
         assert "PERCEPTION AND LOCALIZATION" in rgbd_system
@@ -700,3 +766,10 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     result = robot_toolkit.execute_tool("segment", {"prompt": "next"})
     assert result.data["segment_artifact"] == f"segment_{calls + 1:02d}.json"
     assert state.load(result.data["segment_artifact"], step=0)["prompt"] == "next"
+
+
+def test_world_projection_preserves_unmasked_depth_and_camera_axes():
+    meta = {"intrinsic_K": np.eye(3), "extrinsic_cam2world": np.eye(4)}
+    world = tools._world_from_depth(np.array([[0, -1, 2]]), meta)
+    assert world.dtype == np.float64
+    np.testing.assert_array_equal(world, [[[0, 0, 0], [-1, 0, -1], [4, 0, 2]]])

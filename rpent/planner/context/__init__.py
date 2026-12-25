@@ -16,12 +16,15 @@
 
 from __future__ import annotations
 
-from rpent.planner.context.adapters import request_to_pydantic_ai
-from rpent.planner.context.reconstructed_history import (
-    BUDGET_SCOPE_NOTE,
-    ReconstructedHistoryStrategy,
+from typing import TYPE_CHECKING, Any
+
+from rpent.planner.context.adapters import (
+    item_to_openai_messages,
+    request_to_openai_messages,
+    request_to_pydantic_ai,
 )
 from rpent.planner.context.strategy import (
+    BaseCompactionStrategy,
     BaseContextStrategy,
     ExecutionLimits,
     Request,
@@ -50,22 +53,40 @@ from rpent.planner.context.types import (
     Part,
     Role,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     ToolResultPart,
     dump_json_strict,
     estimate_tokens,
+    format_tool_result_content,
     infer_image_media_type,
     sanitize_json_value,
 )
+
+if TYPE_CHECKING:
+    from rpent.planner.context.prefix_compaction import (
+        DEFAULT_PREFIX_COMPACTION,
+        DEFAULT_VISION_TOKENS,
+        PrefixCompactionConfig,
+        PrefixCompactionStrategy,
+        VisionTokenConfig,
+    )
+    from rpent.planner.context.reconstructed_history import (
+        BUDGET_SCOPE_NOTE,
+        ReconstructedHistoryStrategy,
+    )
 
 __all__ = [
     "BUDGET_SCOPE_NOTE",
     "DEFAULT_MAX_CELLS",
     "DEFAULT_MAX_INPUT_TOKENS",
+    "DEFAULT_PREFIX_COMPACTION",
     "DEFAULT_STATELESS_CODE_MAX_CALLS",
     "DEFAULT_STATELESS_CODE_TIMEOUT_S",
+    "DEFAULT_VISION_TOKENS",
     "IMAGE_TOKEN_ESTIMATE",
     "PYTHON_TOOL_NAME",
+    "BaseCompactionStrategy",
     "BaseContextStrategy",
     "CellRecord",
     "ContextError",
@@ -77,21 +98,49 @@ __all__ = [
     "Item",
     "ObservationSnapshot",
     "Part",
+    "PrefixCompactionConfig",
+    "PrefixCompactionStrategy",
     "ReconstructedHistoryStrategy",
     "Request",
     "Role",
     "StrategyDefaults",
     "TextPart",
+    "ThinkingPart",
     "TokenBudget",
     "ToolCallPart",
     "ToolResultPart",
     "TurnContext",
+    "VisionTokenConfig",
     "dump_json_strict",
     "estimate_request_tokens",
     "estimate_tokens",
+    "format_tool_result_content",
     "infer_image_media_type",
+    "item_to_openai_messages",
     "load_strategy",
+    "request_to_openai_messages",
     "request_to_pydantic_ai",
     "sanitize_json_value",
     "validate_request",
 ]
+
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "BUDGET_SCOPE_NOTE": "rpent.planner.context.reconstructed_history",
+    "ReconstructedHistoryStrategy": "rpent.planner.context.reconstructed_history",
+    "DEFAULT_PREFIX_COMPACTION": "rpent.planner.context.prefix_compaction",
+    "DEFAULT_VISION_TOKENS": "rpent.planner.context.prefix_compaction",
+    "PrefixCompactionConfig": "rpent.planner.context.prefix_compaction",
+    "PrefixCompactionStrategy": "rpent.planner.context.prefix_compaction",
+    "VisionTokenConfig": "rpent.planner.context.prefix_compaction",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-load optional strategy modules so core context imports stay stdlib-only."""
+    module_name = _LAZY_EXPORTS.get(name)
+    if module_name is not None:
+        from importlib import import_module
+
+        return getattr(import_module(module_name), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

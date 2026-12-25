@@ -54,6 +54,14 @@ def select_rgbd_artifacts(
     return fallback, None
 
 
+def camera_metadata_name(record: StepRecord, camera: str, image: str | None) -> str:
+    """Prefer the selected image's calibration. Older records only have base metadata."""
+    high = f"{camera}_metadata_high.json"
+    if image == f"{camera}_high.png" and high in record.artifacts:
+        return high
+    return f"{camera}_metadata.json"
+
+
 class LiberoGeometryObservations:
     """Read only RGB, metric points and calibration at the requested recorded step."""
 
@@ -62,6 +70,7 @@ class LiberoGeometryObservations:
         self.world_frame = f"libero_world/{uuid4().hex}"
 
     def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
+        """Load the selected RGB-D pair and its calibration at the recorded step."""
         from components.tools.rgbd.observation import GeometryObservation
 
         if camera not in {"agentview", "wrist"}:
@@ -69,9 +78,7 @@ class LiberoGeometryObservations:
         record = self.state.get(step)
         nn = record.step_idx
         rgb_name, world_name = select_rgbd_artifacts(self.state, record, camera)
-        meta_name = f"{camera}_metadata_high.json"
-        if rgb_name != f"{camera}_high.png" or meta_name not in record.artifacts:
-            meta_name = f"{camera}_metadata.json"
+        meta_name = camera_metadata_name(record, camera, rgb_name)
         if rgb_name is None or world_name is None or meta_name not in record.artifacts:
             raise ValueError(
                 f"no matching calibrated RGB-D pair for {camera} at step {nn}"
