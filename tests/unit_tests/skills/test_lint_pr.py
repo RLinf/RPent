@@ -220,18 +220,18 @@ def test_pr_title_workflow_uses_env_and_isolated_lint_pr():
     assert validate["env"]["PR_TITLE"] == "${{ github.event.pull_request.title }}"
     assert "github.event.pull_request." not in validate["run"]
     assert (
-        "python3 -I .agents/skills/create-pr/lint_pr.py lint --title" in validate["run"]
+        'python3 -I .agents/skills/create-pr/lint_pr.py lint --title="$PR_TITLE"'
+        in validate["run"]
     )
 
-    # Isolated-mode invocation matches CI execution on valid and invalid titles.
+    # Isolated-mode invocation matches CI execution on valid, invalid, and leading-dash titles.
     ok = subprocess.run(
         [
             sys.executable,
             "-I",
             str(SCRIPT),
             "lint",
-            "--title",
-            "feat(skills): enforce PR title check in CI",
+            "--title=feat(skills): enforce PR title check in CI",
         ],
         capture_output=True,
         text=True,
@@ -239,20 +239,21 @@ def test_pr_title_workflow_uses_env_and_isolated_lint_pr():
     )
     assert ok.returncode == 0, ok.stdout + ok.stderr
 
-    bad = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            str(SCRIPT),
-            "lint",
-            "--title",
-            "Update stuff",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert bad.returncode == 1
+    for invalid_title in ("Update stuff", "--help", "- fix foo"):
+        bad = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(SCRIPT),
+                "lint",
+                f"--title={invalid_title}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert bad.returncode == 1
+        assert "title-format" in bad.stdout
 
 
 def test_check_title_supports_multi_scope_and_rejects_malformed_or_duplicate_scopes():

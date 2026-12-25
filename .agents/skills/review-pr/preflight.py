@@ -511,7 +511,9 @@ def _find_unconsumed_new_symbols(
         grep_args = ["grep", "-n", "-w", "-F", "-e", sym]
         if head is not None:
             grep_args.append(head)
-        grep_args.extend(["--", "rpent", "robots", "components", ".agents", ".github"])
+        grep_args.extend(
+            ["--", "rpent", "robots", "components", "cli", ".agents", ".github"]
+        )
         out = _git(repo_root, *grep_args, check=False)
         if not out.strip():
             continue

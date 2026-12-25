@@ -26,7 +26,7 @@ case "${1:-}" in
 esac
 shift
 
-for candidate in "${PYTHON:-}" .venv-dev/bin/python .venv/bin/python .venv-minimal/bin/python python3; do
+for candidate in "${PYTHON:-}" "${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/python}" .venv-dev/bin/python .venv-unit-cpu/bin/python .venv/bin/python .venv-minimal/bin/python python3; do
   if [[ -n "$candidate" ]] && command -v "$candidate" >/dev/null 2>&1; then
     if "$candidate" -c 'import packaging, sys; __import__("tomllib" if sys.version_info >= (3, 11) else "tomli")' >/dev/null 2>&1; then
       exec "$candidate" -m "$module" "$@"

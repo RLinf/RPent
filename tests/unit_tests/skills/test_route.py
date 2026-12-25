@@ -79,20 +79,21 @@ def test_load_ci_target_paths_matches_ci_targets_module(tmp_path):
     assert set(loaded["install_files"]) == set(ci_targets["_INSTALL_GLOBAL_FILES"])
     assert set(loaded["runtime_files"]) == set(ci_targets["_RUNTIME_GLOBAL_FILES"])
 
-    # Synthetic ci_targets.py is parsed via AST without executing module code.
+    # Synthetic ci_targets.py is parsed via AST without executing module code,
+    # and empty constructor calls (e.g. frozenset()) return () instead of fallbacks.
     custom = tmp_path / "tests" / "tooling" / "ci_targets.py"
     custom.parent.mkdir(parents=True)
     custom.write_text(
         "raise RuntimeError('must not execute')\n"
         '_INSTALL_GLOBAL_PREFIXES = ("custom/",)\n'
-        '_INSTALL_GLOBAL_FILES = frozenset({"custom.sh"})\n'
-        '_RUNTIME_GLOBAL_FILES = frozenset({"rt.py"})\n',
+        "_INSTALL_GLOBAL_FILES = set()\n"
+        "_RUNTIME_GLOBAL_FILES = frozenset()\n",
         encoding="utf-8",
     )
     parsed = route["load_ci_target_paths"](tmp_path)
     assert parsed["install_prefixes"] == ("custom/",)
-    assert parsed["install_files"] == ("custom.sh",)
-    assert parsed["runtime_files"] == ("rt.py",)
+    assert parsed["install_files"] == ()
+    assert parsed["runtime_files"] == ()
 
     # Missing ci_targets.py falls back to built-in defaults cleanly.
     empty = tmp_path / "empty"

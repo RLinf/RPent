@@ -158,11 +158,12 @@ def test_check_layout_passes_real_repo():
 
 
 def test_check_pre_commit_falls_back_to_ruff_on_uv_sandbox_panic(monkeypatch, capsys):
-    seen_cmds: list[list[str]] = []
+    seen_calls: list[tuple[list[str], str]] = []
 
-    def fake_run(cmd, **kwargs):
-        seen_cmds.append(list(cmd))
-        if cmd[0] == "pre-commit":
+    def fake_run_pass(cmd, **kwargs):
+        skip_val = (kwargs.get("env") or {}).get("SKIP", "")
+        seen_calls.append((list(cmd), skip_val))
+        if cmd[0] == "pre-commit" and "check-layout" not in skip_val:
             return subprocess.CompletedProcess(
                 cmd,
                 1,
@@ -172,11 +173,56 @@ def test_check_pre_commit_falls_back_to_ruff_on_uv_sandbox_panic(monkeypatch, ca
             )
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(code_check["shutil"], "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(code_check["subprocess"], "run", fake_run)
+    # Even when standalone ruff is absent from PATH, retrying pre-commit with
+    # SKIP=check-layout runs pre-commit's pinned ruff hooks cleanly.
+    monkeypatch.setattr(
+        code_check["shutil"],
+        "which",
+        lambda name: "/usr/bin/pre-commit" if name == "pre-commit" else None,
+    )
+    monkeypatch.setattr(code_check["subprocess"], "run", fake_run_pass)
     findings, ran_pre_commit = code_check["check_pre_commit"](["rpent/demo.py"])
     assert findings == []
     assert ran_pre_commit is False
-    assert any(cmd[:3] == ["ruff", "check", "--preview"] for cmd in seen_cmds)
-    assert any(cmd[:3] == ["ruff", "format", "--check"] for cmd in seen_cmds)
+    assert seen_calls[1][0][:2] == ["pre-commit", "run"]
+    assert "check-layout" in seen_calls[1][1]
     assert "uv sandbox panic" in capsys.readouterr().out
+
+    # Real ruff failure during SKIP=check-layout retry must be reported (never skipped).
+    def fake_run_ruff_fail(cmd, **kwargs):
+        skip_val = (kwargs.get("env") or {}).get("SKIP", "")
+        if cmd[0] == "pre-commit" and "check-layout" not in skip_val:
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="Tokio executor failed\n", stderr=""
+            )
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout="ruff....Failed\nF401 unused import\n", stderr=""
+        )
+
+    monkeypatch.setattr(code_check["subprocess"], "run", fake_run_ruff_fail)
+    fail_findings, fail_ran = code_check["check_pre_commit"](["rpent/demo.py"])
+    assert len(fail_findings) == 1
+    assert fail_findings[0].rule == "code/pre-commit"
+    assert fail_ran is False
+    assert "F401 unused import" in capsys.readouterr().out
+
+    # Off-package changes (e.g. tests/tooling/layout.py) still run check_layout()
+    # when check-layout was bypassed in pre-commit.
+    layout_called: list[bool] = []
+    route_mod = code_check["main"].__globals__["route"]
+    sel = route_mod.Selection(
+        "main", (route_mod.Change("M", "tests/tooling/layout.py"),), False
+    )
+    monkeypatch.setattr(route_mod, "select", lambda area, args: sel)
+    monkeypatch.setitem(
+        code_check["main"].__globals__,
+        "check_pre_commit",
+        lambda paths: ([], False),
+    )
+    monkeypatch.setitem(
+        code_check["main"].__globals__,
+        "check_layout",
+        lambda: layout_called.append(True) or [],
+    )
+    assert code_check["main"]([]) == 0
+    assert layout_called == [True]

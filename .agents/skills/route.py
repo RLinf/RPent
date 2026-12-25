@@ -361,9 +361,14 @@ def _extract_string_collection(node: ast.AST) -> tuple[str, ...] | None:
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id in {"frozenset", "set", "tuple", "list"}
-        and len(node.args) == 1
+        and not node.keywords
     ):
-        target = node.args[0]
+        if len(node.args) == 0:
+            return ()
+        if len(node.args) == 1:
+            target = node.args[0]
+        else:
+            return None
     if not isinstance(target, (ast.Tuple, ast.List, ast.Set)):
         return None
     values: list[str] = []

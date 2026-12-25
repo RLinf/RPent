@@ -676,17 +676,25 @@ def test_default_docs_venv_reuses_main_worktree_and_errors_only_filters_minors(
 ):
     main_repo = tmp_path / "main_repo"
     shared_venv = main_repo / ".docs-venv"
-    shared_venv.mkdir(parents=True)
+    shared_py = shared_venv / "bin" / "python"
+    shared_py.parent.mkdir(parents=True)
+    shared_py.write_text("#!/bin/sh\n", encoding="utf-8")
     worktree = tmp_path / "linked_wt"
-    worktree.mkdir()
+    # Empty local .docs-venv dir without bin/python must be ignored in favor of shared.
+    (worktree / ".docs-venv").mkdir(parents=True)
+
+    seen_cwds: list[Path] = []
+
+    def fake_git_run(cmd, **kwargs):
+        seen_cwds.append(Path(kwargs["cwd"]))
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=str(main_repo / ".git") + "\n", stderr=""
+        )
 
     monkeypatch.delenv("DOCS_VENV", raising=False)
-    monkeypatch.setattr(
-        docs_check["route"],
-        "git",
-        lambda *args: str(main_repo / ".git"),
-    )
+    monkeypatch.setattr(docs_check["subprocess"], "run", fake_git_run)
     assert docs_check["_default_docs_venv"](worktree) == shared_venv
+    assert seen_cwds == [worktree]
 
     # --errors-only suppresses minor style warnings while keeping exit 0 on clean pages.
     minor_doc = tmp_path / "docs" / "source-en" / "rst_source" / "guides" / "demo.rst"
@@ -722,3 +730,31 @@ def test_default_docs_venv_reuses_main_worktree_and_errors_only_filters_minors(
     out = capsys.readouterr().out
     assert "docs/en-style" not in out
     assert "docs: no findings" in out
+
+
+def test_docs_check_no_build_skips_cleanly_when_docutils_missing(
+    tmp_path, monkeypatch, capsys
+):
+    import builtins
+
+    orig_import = builtins.__import__
+
+    def no_docutils(name, *args, **kwargs):
+        if name == "docutils" or name.startswith("docutils."):
+            raise ImportError("No module named 'docutils'")
+        return orig_import(name, *args, **kwargs)
+
+    def fail_ensure_venv(*args, **kwargs):
+        raise AssertionError("ensure_venv must not run under --no-build")
+
+    monkeypatch.setattr(builtins, "__import__", no_docutils)
+    monkeypatch.setitem(
+        docs_check["_ensure_docutils"].__globals__, "ensure_venv", fail_ensure_venv
+    )
+    monkeypatch.setitem(
+        docs_check["_ensure_docutils"].__globals__,
+        "_find_existing_docutils_python",
+        lambda repo_root=None: None,
+    )
+    assert docs_check["_ensure_docutils"](["--no-build"], allow_create=False) is False
+    assert "skipped: docutils not installed" in capsys.readouterr().out

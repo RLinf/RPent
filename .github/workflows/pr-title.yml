@@ -27,4 +27,4 @@ jobs:
       - name: Validate PR title
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
-        run: python3 -I .agents/skills/create-pr/lint_pr.py lint --title "$PR_TITLE"
+        run: python3 -I .agents/skills/create-pr/lint_pr.py lint --title="$PR_TITLE"

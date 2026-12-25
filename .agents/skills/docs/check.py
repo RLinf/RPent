@@ -34,6 +34,7 @@ import ipaddress
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -55,6 +56,29 @@ from build_docs import build, ensure_venv  # noqa: E402
 REQUIREMENTS = route.REPO_ROOT / "docs" / "requirements.txt"
 
 
+def _venv_python(venv_dir: Path) -> Path:
+    return venv_dir / "bin" / "python"
+
+
+def _git_common_dir(root: Path) -> Path | None:
+    res = subprocess.run(
+        ["git", "rev-parse", "--git-common-dir"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return None
+    common = res.stdout.strip()
+    if not common:
+        return None
+    common_path = Path(common)
+    if not common_path.is_absolute():
+        common_path = (root / common_path).resolve()
+    return common_path
+
+
 def _default_docs_venv(repo_root: Path | None = None) -> Path:
     """Resolve ``DOCS_VENV``, preferring local ``.docs-venv`` then main-worktree ``.docs-venv``."""
     explicit = os.environ.get("DOCS_VENV")
@@ -62,18 +86,12 @@ def _default_docs_venv(repo_root: Path | None = None) -> Path:
         return Path(explicit)
     root = repo_root or route.REPO_ROOT
     local = root / ".docs-venv"
-    if local.is_dir():
+    if _venv_python(local).is_file():
         return local
-    try:
-        common = route.git("rev-parse", "--git-common-dir").strip()
-    except Exception:
-        return local
-    if common:
-        common_path = Path(common)
-        if not common_path.is_absolute():
-            common_path = (root / common_path).resolve()
+    common_path = _git_common_dir(root)
+    if common_path is not None:
         shared = common_path.parent / ".docs-venv"
-        if shared.is_dir():
+        if _venv_python(shared).is_file():
             return shared
     return local
 
@@ -81,17 +99,68 @@ def _default_docs_venv(repo_root: Path | None = None) -> Path:
 VENV = _default_docs_venv()
 
 
-def _ensure_docutils(argv: list[str] | None) -> None:
-    """Re-exec into the docs virtualenv when ``docutils`` is not installed."""
+def _find_existing_docutils_python(repo_root: Path | None = None) -> Path | None:
+    """Probe existing local or main-worktree venvs for ``docutils`` without invoking ``uv``."""
+    root = repo_root or route.REPO_ROOT
+    candidates: list[Path] = [_default_docs_venv(root)]
+    for rel in (".docs-venv", ".venv-dev", ".venv"):
+        candidates.append(root / rel)
+    common_path = _git_common_dir(root)
+    if common_path is not None:
+        shared_root = common_path.parent
+        for rel in (".docs-venv", ".venv-dev", ".venv"):
+            candidates.append(shared_root / rel)
+
+    current_exe = Path(sys.executable).resolve()
+    seen: set[Path] = set()
+    for venv_dir in candidates:
+        py = _venv_python(venv_dir)
+        if not py.is_file():
+            continue
+        resolved = py.resolve()
+        if resolved == current_exe or resolved in seen:
+            continue
+        seen.add(resolved)
+        probe = subprocess.run(
+            [str(py), "-c", "import docutils"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode == 0:
+            return py
+    return None
+
+
+def _ensure_docutils(argv: list[str] | None, *, allow_create: bool = True) -> bool:
+    """Ensure ``docutils`` is available, re-execing into a docs venv when needed.
+
+    When ``allow_create`` is False (``--no-build``), probes existing local and
+    main-worktree venvs without running ``uv`` and returns False with a
+    ``skipped:`` notice if no environment with ``docutils`` is present.
+    """
     try:
         import docutils  # noqa: F401
+
+        return True
     except (
         ImportError
     ):  # pragma: no cover - re-exec into docs venv when docutils missing
+        if not allow_create:
+            python = _find_existing_docutils_python()
+            if python is not None:
+                args = sys.argv[1:] if argv is None else argv
+                os.execv(str(python), [str(python), __file__, *args])
+            print(
+                "skipped: docutils not installed "
+                "(install docs/requirements.txt or run docs/check.py without --no-build to create .docs-venv)"
+            )
+            return False
         explicit = bool(os.environ.get("DOCS_VENV"))
         python = ensure_venv(VENV, REQUIREMENTS, explicit=explicit)
         args = sys.argv[1:] if argv is None else argv
         os.execv(str(python), [str(python), __file__, *args])
+        return False
 
 
 LANGS = {"docs/source-en/": "docs/source-zh/", "docs/source-zh/": "docs/source-en/"}
@@ -774,8 +843,7 @@ def main(argv: list[str] | None = None) -> int:
         if c.status != "D" and c.path.endswith(".rst") and c.path.startswith("docs/")
     ]
     findings = check_parity(changes) + check_toctrees(pages)
-    if pages:
-        _ensure_docutils(argv)
+    if pages and _ensure_docutils(argv, allow_create=not args.no_build):
         import check_writing
 
         findings += check_tabs(pages) + check_heading_parity(pages)

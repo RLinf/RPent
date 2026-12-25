@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import datetime
+import os
 import re
 import shutil
 import subprocess
@@ -97,6 +98,13 @@ def _run_ruff_fallback(paths: list[str]) -> list[route.Finding]:
     return findings
 
 
+def _merge_skip_env(existing: str, hook_id: str) -> str:
+    parts = [part.strip() for part in existing.split(",") if part.strip()]
+    if hook_id not in parts:
+        parts.append(hook_id)
+    return ",".join(parts)
+
+
 def check_pre_commit(paths: list[str]) -> tuple[list[route.Finding], bool]:
     """Run pre-commit (or ruff fallback) on the changed files.
 
@@ -114,11 +122,42 @@ def check_pre_commit(paths: list[str]) -> tuple[list[route.Finding], bool]:
             return [], True
         combined = result.stdout + result.stderr
         if any(marker in combined for marker in _UV_SANDBOX_PANIC_MARKERS):
-            print(
-                "skipped: pre-commit check-layout hook hit uv sandbox panic; "
-                "falling back to ruff + direct layout check"
+            # Re-run pre-commit skipping only check-layout so pinned ruff / ruff-format
+            # hooks still run inside pre-commit's isolated env even when ruff is not on PATH.
+            retry_env = {
+                **os.environ,
+                "SKIP": _merge_skip_env(os.environ.get("SKIP", ""), "check-layout"),
+            }
+            retry = subprocess.run(
+                ["pre-commit", "run", "--files", *paths],
+                cwd=route.REPO_ROOT,
+                env=retry_env,
+                capture_output=True,
+                text=True,
             )
-            return _run_ruff_fallback(paths), False
+            if retry.returncode == 0:
+                print(
+                    "skipped: pre-commit check-layout hook hit uv sandbox panic; "
+                    "running layout check directly"
+                )
+                return [], False
+            retry_combined = retry.stdout + retry.stderr
+            if any(marker in retry_combined for marker in _UV_SANDBOX_PANIC_MARKERS):
+                print(
+                    "skipped: pre-commit hit uv sandbox panic; "
+                    "falling back to ruff + direct layout check"
+                )
+                return _run_ruff_fallback(paths), False
+            print(retry_combined)
+            return [
+                route.Finding(
+                    "major",
+                    ".pre-commit-config.yaml",
+                    None,
+                    "code/pre-commit",
+                    "pre-commit failed on the changed files (output above); fix what it reports",
+                )
+            ], False
         print(combined)
         return [
             route.Finding(
@@ -395,8 +434,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     if touches_pkg:
         findings += check_init()
-        if not ran_pre_commit:
-            findings += check_layout()
+    if (touches_pkg or present) and not ran_pre_commit:
+        findings += check_layout()
     for change in present:
         if change.status == "A" and change.path.endswith(".py"):
             findings += check_header(change.path)

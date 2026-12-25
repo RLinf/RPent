@@ -903,8 +903,13 @@ def test_preflight_classifies_ci_scripts_under_tests_as_workflows_install_and_fl
         "from rpent.tools.demo import caller_entry\nRESULT = caller_entry()\n",
         encoding="utf-8",
     )
+    (tmp_path / "cli").mkdir()
+    (tmp_path / "cli" / "entry.py").write_text(
+        "from rpent.tools.orphan import cli_used_api\ncli_used_api()\n",
+        encoding="utf-8",
+    )
     (tmp_path / "rpent" / "tools" / "orphan.py").write_text(
-        "def dead_public_api():\n    return 42\n",
+        "def cli_used_api():\n    return 1\n\ndef dead_public_api():\n    return 42\n",
         encoding="utf-8",
     )
     _commit_all(tmp_path, "edit ci scripts and add helpers")
