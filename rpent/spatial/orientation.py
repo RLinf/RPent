@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Pure-NumPy rotation and world-yaw utilities shared by ``move_to`` backends."""
+"""Quaternion, rotation matrix and world yaw conversions in NumPy."""
 
 from __future__ import annotations
 
@@ -21,32 +21,69 @@ from typing import Literal
 
 import numpy as np
 
+QuaternionOrder = Literal["wxyz", "xyzw"]
 MIN_YAW_HORIZONTAL_PROJECTION = 1e-6
+
+
+def _wxyz_components(quat: np.ndarray, order: QuaternionOrder) -> np.ndarray:
+    if order == "wxyz":
+        return quat
+    if order == "xyzw":
+        x, y, z, w = quat
+        return np.array([w, x, y, z], dtype=np.float64)
+    raise ValueError(
+        f"unsupported quaternion order {order!r}; expected 'wxyz' or 'xyzw'"
+    )
 
 
 def to_wxyz(
     quat: Sequence[float] | np.ndarray,
-    order: Literal["wxyz", "xyzw"] = "wxyz",
+    order: QuaternionOrder = "wxyz",
 ) -> np.ndarray:
     """Validate and normalize a quaternion into ``[qw, qx, qy, qz]`` order."""
     arr = np.asarray(quat, dtype=np.float64)
     if arr.shape != (4,) or not np.isfinite(arr).all():
         raise ValueError(f"quaternion must be 4 finite numbers, got {arr.tolist()!r}")
-    if order == "xyzw":
-        arr = np.array([arr[3], arr[0], arr[1], arr[2]], dtype=np.float64)
-    elif order != "wxyz":
-        raise ValueError(
-            f"unsupported quaternion order {order!r}; expected 'wxyz' or 'xyzw'"
-        )
+    arr = _wxyz_components(arr, order)
     norm = float(np.linalg.norm(arr))
     if norm == 0.0:
         raise ValueError("quaternion must be non-zero")
     return arr / norm
 
 
+def to_xyzw(quat_wxyz: Sequence[float] | np.ndarray) -> np.ndarray:
+    """Reorder a wxyz quaternion without changing its sign or magnitude."""
+    w, x, y, z = quat_wxyz
+    return np.array([x, y, z, w], dtype=np.float64)
+
+
+def quat_multiply_wxyz(
+    left: Sequence[float] | np.ndarray, right: Sequence[float] | np.ndarray
+) -> np.ndarray:
+    """Return the Hamilton product in wxyz order, without normalizing either operand."""
+    w1, x1, y1, z1 = left
+    w2, x2, y2, z2 = right
+    return np.asarray(
+        [
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        ],
+        dtype=np.float64,
+    )
+
+
 def quat_to_rotmat(quat_wxyz: Sequence[float] | np.ndarray) -> np.ndarray:
     """Convert a ``wxyz`` quaternion to a 3x3 rotation matrix."""
-    w, x, y, z = to_wxyz(quat_wxyz, "wxyz")
+    return unit_quat_to_rotmat(to_wxyz(quat_wxyz, "wxyz"))
+
+
+def unit_quat_to_rotmat(
+    quat: Sequence[float] | np.ndarray, *, quat_order: QuaternionOrder = "wxyz"
+) -> np.ndarray:
+    """Build a 3x3 rotation matrix from an already normalized quaternion."""
+    w, x, y, z = _wxyz_components(np.asarray(quat, dtype=np.float64), quat_order)
     return np.array(
         [
             [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
@@ -108,9 +145,18 @@ def normalize_rotmat(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndarr
     return u @ vt
 
 
-def rotmat_to_wxyz(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
-    """Convert a 3x3 proper rotation matrix to a unit ``[qw, qx, qy, qz]`` quaternion."""
-    r = normalize_rotmat(matrix)
+def rotmat_to_wxyz(
+    matrix: Sequence[Sequence[float]] | np.ndarray, *, orthogonalize: bool = True
+) -> np.ndarray:
+    """Return a unit wxyz quaternion, optionally projecting a noisy matrix onto SO(3).
+
+    Callers that have already checked the rotation can skip the projection.
+    """
+    r = (
+        normalize_rotmat(matrix)
+        if orthogonalize
+        else np.asarray(matrix, dtype=np.float64)
+    )
     # For a unit quaternion q, these rows form 4 q qᵀ. The largest diagonal
     # selects the best-conditioned row, including at half turns where w is zero.
     xx, xy, xz = r[0]

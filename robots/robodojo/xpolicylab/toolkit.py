@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from typing import Literal
 
 from robots.robodojo.primitives import RoboDojoPrimitives
@@ -56,9 +55,7 @@ class PolicyToolkit(RoboDojoToolkit):
         release = self._tools["release"].with_handler(self._release)
         self.add_tool(release, replace=True)
         gripper = self._tools["set_gripper"].with_handler(self._set_gripper)
-        self.add_tool(
-            dataclasses.replace(gripper, description=GRIPPER_DESCRIPTION), replace=True
-        )
+        self.add_tool(gripper.wrap(description=GRIPPER_DESCRIPTION), replace=True)
 
     def _set_gripper(
         self, *, arm: Literal["left", "right"], val: float, steps: int = 10
