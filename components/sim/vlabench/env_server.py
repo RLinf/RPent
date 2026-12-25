@@ -880,7 +880,14 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         arm_q = np.asarray(robot.get_qpos(phys), float)
         init_f = np.asarray(self.robot_model_state()["gripper_qpos"], float)
         ft, explicit = self._finger_target(gripper, init_f)
-        closing_ramp = min(8, steps) if float(np.mean(ft - init_f)) < -1e-4 else 0
+        # Start from the commanded target when it is tighter than the measured
+        # width: ramping from the width would release a held object's preload.
+        ramp_f = (
+            init_f
+            if self._finger_target_cmd is None
+            else np.minimum(init_f, self._finger_target_cmd)
+        )
+        closing_ramp = min(8, steps) if float(np.mean(ft - ramp_f)) < -1e-4 else 0
         used, intr, phys_rec = 0, False, False
         for step_idx in range(steps):
             if cancelled.is_set():
@@ -888,7 +895,7 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 break
             if closing_ramp > 0 and step_idx < closing_ramp:
                 frac = float(step_idx + 1) / float(closing_ramp)
-                step_f = init_f + frac * (ft - init_f)
+                step_f = ramp_f + frac * (ft - ramp_f)
             else:
                 step_f = ft
             action = np.r_[arm_q, step_f]

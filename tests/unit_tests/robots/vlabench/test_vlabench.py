@@ -1211,3 +1211,13 @@ def test_vlabench_mj_forward_failure_skips_stale_contact_force_and_dls_execute_p
     assert seen_d_xyz[-1][0] <= 0.035 + 1e-9
     # Pure "dls" steps must NOT increment ik_dls_recoveries.
     assert (res.get("diagnostics") or {}).get("ik_dls_recoveries", 0) == 0
+
+
+def test_vlabench_repeated_close_keeps_grip_on_held_object() -> None:
+    fac, raw = _fac(40)
+    fac.execute_gripper(gripper=1.0, steps=8)
+    raw.f[:] = 0.019  # The object keeps the fingers apart.
+    raw.acts.clear()
+    fac.execute_gripper(gripper=1.0, steps=8)
+    fac.execute_gripper(gripper=0.0, steps=8)
+    assert np.allclose([act[7:9] for act in raw.acts], 0.0)
