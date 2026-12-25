@@ -632,7 +632,7 @@ def main() -> int:
         parser.error(
             f"--explore is not supported for robot {args.robot_name!r}.{detail}"
         )
-    if args.explore and getattr(args, "explore_attempts_per_session", 0) < 0:
+    if getattr(args, "explore_attempts_per_session", 0) < 0:
         parser.error("--explore-attempts-per-session must be nonnegative")
     if human_interactive_exploration and not args.dashboard:
         if sys.stdin is None or not sys.stdin.isatty():
