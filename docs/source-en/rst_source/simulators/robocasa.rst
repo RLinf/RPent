@@ -216,8 +216,10 @@ The prompt lists the conditions with short hints, and ``data.state()`` reports
 which ones hold after each action. They follow the task's ``_check_success()``
 and do not include object coordinates. Other tasks run without this feedback.
 If the installed RoboCasa defines a task's success check differently from the
-version RPent supports, that task also runs without it, and ``env_server.log``
-records an error. The final verdict is still ``task_success``.
+version RPent supports, that task also runs without it, and the environment
+server logs an error: in its own terminal when you start it yourself, and in
+``env_server.log`` when RPent starts it. The final verdict is still
+``task_success``.
 
 The simulator runs on Python 3.10 and the stateless API planner needs Python
 3.11 or 3.12, so the run uses two terminals: the first runs the simulator and
