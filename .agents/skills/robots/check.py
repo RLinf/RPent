@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Check changed RPent robot integrations, packaging extras, and GPU e2e wiring.
+"""Check changed RPent robot integrations, manifests, layout, packaging, and GPU e2e.
 
 Usage::
 
@@ -28,6 +28,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
+
+sys.dont_write_bytecode = True
 
 try:
     import tomllib
@@ -42,6 +45,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import route  # noqa: E402
 
 PYPROJECT = "pyproject.toml"
+SETUP_PY = "setup.py"
+MANIFEST_IN = "MANIFEST.in"
+INSTALL_BOOTSTRAP_SCRIPTS = frozenset({"rpent-install.sh", "requirements/install.sh"})
+INSTALL_CLI_FILES = frozenset(
+    {"rpent/cli/checkout.py", "rpent/cli/entry.py", "rpent/cli/install.py"}
+)
 GPU_RUNNER = "tests/e2e_tests/run_gpu_suite.sh"
 GPU_TARGETS = "tests/tooling/ci_targets.py"
 GPU_SUITES_PREFIX = "tests/e2e_tests/suites/"
@@ -54,21 +63,31 @@ OPTIONAL_ROOTS = frozenset(
     {
         "curobo",
         "cv2",
+        "dm_control",
         "franky",
         "franky_control",
+        "gym",
+        "gymnasium",
         "isaacsim",
         "lerobot",
         "libero",
         "liberopro",
+        "mani_skill",
+        "metaworld",
         "mujoco",
         "omni",
+        "open3d",
         "openpi",
+        "pydantic_ai",
+        "pydantic_ai_harness",
         "pyrealsense2",
         "rlinf",
         "robocasa",
         "robosuite",
         "rospy",
         "sam3",
+        "sapien",
+        "scipy",
         "torch",
         "torchvision",
         "transformers",
@@ -77,6 +96,8 @@ OPTIONAL_ROOTS = frozenset(
 
 GIT_URL = re.compile(r"git\+https?://[^\s;]+")
 GIT_PIN = re.compile(r"@[^\s;]+$")
+GPU_INDEX_PLACEHOLDER = re.compile(r"\{gpu([0-9]+)\}")
+SUITE_PLACEHOLDER = re.compile(r"/path/to(?:/|$)|\b(?:TODO|TBD|FIXME)\b")
 
 
 def _is_type_checking_guard(test: ast.expr) -> bool:
@@ -222,14 +243,101 @@ def check_lazy_imports(rel: str, root: Path | None = None) -> list[route.Finding
                     "robots/lazy-import",
                     f"top-level import of optional dependency {pkg!r}; import it "
                     "inside the function or branch that uses it so robot discovery "
-                    "and CLI help work without this extra installed",
+                    "and CLI help work without this component installed",
                 )
             )
     return findings
 
 
+def _discover_component_names(base: Path) -> set[str] | None:
+    """Return all declared component names under ``base``, or None when no manifests exist."""
+    if tomllib is None:
+        return None
+    names: set[str] = set()
+    found_any = False
+    for pattern in ("robots/*/component.toml", "components/*/*/component.toml"):
+        for path in sorted(base.glob(pattern)):
+            found_any = True
+            try:
+                data = tomllib.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            name = data.get("name")
+            if isinstance(name, str) and name:
+                names.add(name)
+    return names if found_any else None
+
+
+def check_manifests(root: Path | None = None) -> list[route.Finding]:
+    """Validate all ``component.toml`` manifests and offline dependency resolutions."""
+    base = (root or route.REPO_ROOT).resolve()
+    if not any(base.glob("robots/*/component.toml")) and not any(
+        base.glob("components/*/*/component.toml")
+    ):
+        return []
+    install_dir = base / "rpent" / "install"
+    code_root = base if install_dir.is_dir() else route.REPO_ROOT.resolve()
+    if not (code_root / "rpent" / "install").is_dir():
+        return []
+
+    code_root_str = str(code_root)
+    added_path = False
+    if code_root_str not in sys.path:
+        sys.path.insert(0, code_root_str)
+        added_path = True
+    try:
+        from rpent.install.errors import InstallConfigError, InstallError
+        from rpent.install.installer import resolve_targets
+        from rpent.install.manifest import discover
+    except ModuleNotFoundError as exc:
+        print(f"skipped: component manifest check needs {exc.name}")
+        return []
+    finally:
+        if added_path and code_root_str in sys.path:
+            sys.path.remove(code_root_str)
+
+    try:
+        catalog = discover(base)
+    except (InstallConfigError, InstallError) as exc:
+        msg = str(exc)
+        rel = "component.toml"
+        prefix = str(base) + "/"
+        if msg.startswith(prefix):
+            raw_path, _, rest = msg[len(prefix) :].partition(":")
+            if raw_path:
+                rel = raw_path
+                msg = rest.strip() or msg
+        return [route.Finding("major", rel, None, "robots/manifest", msg)]
+
+    findings: list[route.Finding] = []
+    for name in sorted(catalog.components):
+        comp = catalog.components[name]
+        rel = comp.manifest.relative_to(base).as_posix()
+        try:
+            resolution = resolve_targets([name], catalog, root=base)
+        except ModuleNotFoundError as exc:
+            print(f"skipped: component manifest check needs {exc.name}")
+            return []
+        except (InstallConfigError, InstallError) as exc:
+            findings.append(
+                route.Finding("major", rel, None, "robots/manifest", str(exc))
+            )
+            continue
+        if not resolution.ok:
+            for err in resolution.errors:
+                findings.append(
+                    route.Finding("major", rel, None, "robots/manifest", err)
+                )
+    return findings
+
+
+def check_layout(root: Path | None = None) -> list[route.Finding]:
+    """Run ``tests/tooling/layout.py`` against ``root``."""
+    return route.run_layout_check("robots/layout", root)
+
+
 def check_packaging(root: Path | None = None) -> list[route.Finding]:
-    """Validate pyproject.toml extras, conflicts, git pins, and package discovery."""
+    """Validate pyproject.toml, setup.py, and MANIFEST.in packaging metadata."""
     if tomllib is None:
         print("skipped: pyproject.toml check needs tomllib (Python 3.11+) or tomli")
         return []
@@ -237,12 +345,50 @@ def check_packaging(root: Path | None = None) -> list[route.Finding]:
     pyproject_path = base / PYPROJECT
     if not pyproject_path.is_file():
         return []
-    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return [
+            route.Finding("critical", PYPROJECT, None, "robots/packaging", str(exc))
+        ]
     findings: list[route.Finding] = []
 
-    extras = data.get("project", {}).get("optional-dependencies", {})
+    project_section = data.get("project", {})
+    core_deps = (
+        project_section.get("dependencies", [])
+        if isinstance(project_section, dict)
+        else []
+    )
+    if isinstance(core_deps, list):
+        for dep in core_deps:
+            if not isinstance(dep, str):
+                continue
+            match = GIT_URL.search(dep)
+            if match and not GIT_PIN.search(match.group(0)):
+                findings.append(
+                    route.Finding(
+                        "major",
+                        PYPROJECT,
+                        None,
+                        "robots/packaging",
+                        f"[project].dependencies has unpinned git dependency {dep!r}; "
+                        "pin to @<commit|tag|branch>",
+                    )
+                )
+
+    extras = (
+        project_section.get("optional-dependencies", {})
+        if isinstance(project_section, dict)
+        else {}
+    )
+    if not isinstance(extras, dict):
+        extras = {}
     for extra_name, deps in extras.items():
+        if not isinstance(deps, list):
+            continue
         for dep in deps:
+            if not isinstance(dep, str):
+                continue
             match = GIT_URL.search(dep)
             if match and not GIT_PIN.search(match.group(0)):
                 findings.append(
@@ -271,10 +417,30 @@ def check_packaging(root: Path | None = None) -> list[route.Finding]:
                     )
                 )
 
+    pkg_data = data.get("tool", {}).get("setuptools", {}).get("package-data", {})
+    if isinstance(pkg_data, dict) and any(
+        (base / d).is_dir() for d in ("rpent", "robots", "components")
+    ):
+        for pkg_name in pkg_data:
+            if pkg_name == "*":
+                continue
+            pkg_dir = base.joinpath(*pkg_name.split("."))
+            if not pkg_dir.is_dir():
+                findings.append(
+                    route.Finding(
+                        "major",
+                        PYPROJECT,
+                        None,
+                        "robots/packaging",
+                        f"[tool.setuptools.package-data] references missing package directory {pkg_name!r}",
+                    )
+                )
+
+    setup_path = base / SETUP_PY
     find_section = (
         data.get("tool", {}).get("setuptools", {}).get("packages", {}).get("find")
     )
-    if find_section is not None or not (base / "setup.py").is_file():
+    if find_section is not None or not setup_path.is_file():
         includes = set((find_section or {}).get("include", []))
         for required in ("rpent*", "robots", "robots.*"):
             if required not in includes:
@@ -287,10 +453,46 @@ def check_packaging(root: Path | None = None) -> list[route.Finding]:
                         f"[tool.setuptools.packages.find] include is missing {required!r}",
                     )
                 )
+    else:
+        setup_text = setup_path.read_text(encoding="utf-8")
+        for token in ('"rpent"', '"robots"', '"components"', "RPENT_WHEEL_SCOPE"):
+            if token not in setup_text:
+                findings.append(
+                    route.Finding(
+                        "major",
+                        SETUP_PY,
+                        None,
+                        "robots/packaging",
+                        f"setup.py is missing expected package discovery token {token}",
+                    )
+                )
+
+    manifest_in = base / MANIFEST_IN
+    if manifest_in.is_file():
+        manifest_text = manifest_in.read_text(encoding="utf-8")
+        for required_line in (
+            "rpent-install.sh",
+            "requirements/install.sh",
+            "recursive-include cli",
+            "recursive-include rpent",
+            "recursive-include robots",
+            "recursive-include components",
+        ):
+            if required_line not in manifest_text:
+                findings.append(
+                    route.Finding(
+                        "major",
+                        MANIFEST_IN,
+                        None,
+                        "robots/packaging",
+                        f"MANIFEST.in is missing {required_line!r}",
+                    )
+                )
     return findings
 
 
 def check_e2e_syntax(rel: str, root: Path | None = None) -> list[route.Finding]:
+    """Verify changed shell scripts parse cleanly under bash -n."""
     base = root or route.REPO_ROOT
     result = subprocess.run(
         ["bash", "-n", rel], cwd=base, capture_output=True, text=True
@@ -300,6 +502,22 @@ def check_e2e_syntax(rel: str, root: Path | None = None) -> list[route.Finding]:
     return [
         route.Finding("critical", rel, None, "robots/e2e-syntax", result.stderr.strip())
     ]
+
+
+def _iter_strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        out: list[str] = []
+        for item in value.values():
+            out.extend(_iter_strings(item))
+        return out
+    if isinstance(value, list):
+        out = []
+        for item in value:
+            out.extend(_iter_strings(item))
+        return out
+    return []
 
 
 def check_e2e_targets(root: Path | None = None) -> list[route.Finding]:
@@ -325,6 +543,8 @@ def check_e2e_targets(root: Path | None = None) -> list[route.Finding]:
         )
         return findings
 
+    known_components = _discover_component_names(base)
+
     for path in toml_files:
         rel = path.relative_to(base).as_posix()
         try:
@@ -334,7 +554,8 @@ def check_e2e_targets(root: Path | None = None) -> list[route.Finding]:
                 route.Finding("critical", rel, None, "robots/e2e-targets", str(exc))
             )
             continue
-        if not data.get("component"):
+        component = data.get("component")
+        if not component:
             findings.append(
                 route.Finding(
                     "major",
@@ -344,16 +565,169 @@ def check_e2e_targets(root: Path | None = None) -> list[route.Finding]:
                     "suite TOML is missing required 'component' field",
                 )
             )
-        if not data.get("cases"):
+        elif known_components is not None and component not in known_components:
             findings.append(
                 route.Finding(
                     "major",
                     rel,
                     None,
                     "robots/e2e-targets",
-                    "suite TOML must define at least one [[cases]] entry",
+                    f"suite component {component!r} matches no component.toml manifest",
                 )
             )
+
+        cases = data.get("cases")
+        if not isinstance(cases, list) or not cases:
+            findings.append(
+                route.Finding(
+                    "major",
+                    rel,
+                    None,
+                    "robots/e2e-targets",
+                    "suite TOML must define a non-empty list of [[cases]] entries",
+                )
+            )
+            continue
+
+        suite_strings = (
+            _iter_strings(data.get("base_args"))
+            + _iter_strings(data.get("env"))
+            + _iter_strings(data.get("setup"))
+            + _iter_strings(data.get("require_paths"))
+        )
+        for text in suite_strings:
+            if SUITE_PLACEHOLDER.search(text):
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/e2e-targets",
+                        f"suite contains placeholder value {text!r}",
+                    )
+                )
+
+        seen_names: set[str] = set()
+        for idx, case in enumerate(cases, 1):
+            if not isinstance(case, dict):
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/e2e-targets",
+                        f"cases[{idx}] must be a table",
+                    )
+                )
+                continue
+            cname = case.get("name")
+            if not isinstance(cname, str) or not cname.strip():
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/e2e-targets",
+                        f"cases[{idx}] is missing a non-empty 'name'",
+                    )
+                )
+            elif cname in seen_names:
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/e2e-targets",
+                        f"duplicate case name {cname!r}",
+                    )
+                )
+            else:
+                seen_names.add(cname)
+
+            raw_models = case.get("models")
+            if raw_models is not None and not isinstance(raw_models, list):
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/e2e-targets",
+                        f"case {cname or idx!r} 'models' must be a list of component names",
+                    )
+                )
+            else:
+                for model in raw_models or ():
+                    if not isinstance(model, str):
+                        findings.append(
+                            route.Finding(
+                                "major",
+                                rel,
+                                None,
+                                "robots/e2e-targets",
+                                f"case {cname or idx!r} model entry must be a string, got {model!r}",
+                            )
+                        )
+                    elif known_components is not None and model not in known_components:
+                        findings.append(
+                            route.Finding(
+                                "major",
+                                rel,
+                                None,
+                                "robots/e2e-targets",
+                                f"case {cname or idx!r} references unknown model component {model!r}",
+                            )
+                        )
+
+            raw_gpus = case.get("gpus", 1)
+            if (
+                not isinstance(raw_gpus, int)
+                or isinstance(raw_gpus, bool)
+                or raw_gpus < 1
+            ):
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/e2e-targets",
+                        f"case {cname or idx!r} 'gpus' must be a positive integer, got {raw_gpus!r}",
+                    )
+                )
+                gpus: int | None = None
+            else:
+                gpus = raw_gpus
+
+            case_only_strings = (
+                _iter_strings(case.get("args"))
+                + _iter_strings(case.get("env"))
+                + _iter_strings(case.get("sidecar"))
+                + _iter_strings(case.get("require_paths"))
+            )
+            if gpus is not None:
+                for text in suite_strings + case_only_strings:
+                    for m in GPU_INDEX_PLACEHOLDER.finditer(text):
+                        gpu_idx = int(m.group(1))
+                        if gpu_idx >= gpus:
+                            findings.append(
+                                route.Finding(
+                                    "major",
+                                    rel,
+                                    None,
+                                    "robots/e2e-targets",
+                                    f"case {cname or idx!r} uses {{gpu{gpu_idx}}} but declares gpus={gpus}",
+                                )
+                            )
+            for text in case_only_strings:
+                if SUITE_PLACEHOLDER.search(text):
+                    findings.append(
+                        route.Finding(
+                            "major",
+                            rel,
+                            None,
+                            "robots/e2e-targets",
+                            f"case {cname or idx!r} contains placeholder value {text!r}",
+                        )
+                    )
     return findings
 
 
@@ -364,12 +738,19 @@ def main(argv: list[str] | None = None) -> int:
 
     touched_robots: set[str] = set()
     for change in selection.changes:
+        match = re.match(r"^(robots/[a-zA-Z0-9_]+)/", change.path)
+        if (
+            match
+            and not match.group(1).endswith("/__pycache__")
+            and (route.REPO_ROOT / match.group(1)).is_dir()
+        ):
+            touched_robots.add(match.group(1))
         if change.status == "D":
             continue
-        match = re.match(r"^(robots/[a-zA-Z0-9_]+)/", change.path)
-        if match and not match.group(1).endswith("/__pycache__"):
-            touched_robots.add(match.group(1))
-        if change.path.startswith("tests/e2e_tests/") and change.path.endswith(".sh"):
+        if (
+            change.path in INSTALL_BOOTSTRAP_SCRIPTS
+            or change.path.startswith(("tests/e2e_tests/", "tests/tooling/"))
+        ) and change.path.endswith(".sh"):
             findings += check_e2e_syntax(change.path)
 
     if selection.all_lines:
@@ -391,12 +772,55 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
     changed_paths = {c.path for c in selection.changes}
-    if selection.all_lines or PYPROJECT in changed_paths:
+    touches_manifest_or_install = selection.all_lines or any(
+        p.endswith("component.toml")
+        or p.startswith(("rpent/install/", "robots/", "components/", "cli/"))
+        or p
+        in (
+            {PYPROJECT, SETUP_PY, MANIFEST_IN}
+            | INSTALL_BOOTSTRAP_SCRIPTS
+            | INSTALL_CLI_FILES
+        )
+        for p in changed_paths
+    )
+    if touches_manifest_or_install:
+        findings += check_manifests()
+
+    touches_layout = selection.all_lines or any(
+        p.startswith(
+            (
+                "robots/",
+                "components/",
+                "rpent/robots/",
+                "rpent/components/",
+                "tests/tooling/",
+            )
+        )
+        or p.endswith("component.toml")
+        for p in changed_paths
+    )
+    if touches_layout:
+        findings += check_layout()
+
+    touches_packaging = selection.all_lines or any(
+        p.startswith("cli/")
+        or p
+        in (
+            {PYPROJECT, SETUP_PY, MANIFEST_IN}
+            | INSTALL_BOOTSTRAP_SCRIPTS
+            | INSTALL_CLI_FILES
+        )
+        for p in changed_paths
+    )
+    if touches_packaging:
         findings += check_packaging()
     if (
         selection.all_lines
         or {GPU_RUNNER, GPU_TARGETS} & changed_paths
-        or any(path.startswith(GPU_SUITES_PREFIX) for path in changed_paths)
+        or any(
+            path.startswith(GPU_SUITES_PREFIX) or path.endswith("component.toml")
+            for path in changed_paths
+        )
     ):
         findings += check_e2e_targets()
 

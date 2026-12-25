@@ -97,3 +97,24 @@ def test_even_length_asterisk_adornment_and_code_blocks_are_skipped(tmp_path):
         encoding="utf-8",
     )
     assert rst_check["check_file"](rst_file) == []
+
+
+def test_comments_containing_double_colons_are_excluded_from_lines_and_prose():
+    source = (
+        "Title\n"
+        "=====\n\n"
+        ".. .. figure:: https://github.com/RLinf/misc/raw/main/pic/commented.png\n"
+        "   :alt: ``bad``中文\n\n"
+        ".. note: this comment contains :: and should be skipped\n"
+        "   indented TODO: body\n\n"
+        "Visible paragraph.\n"
+    )
+    kept_text = "\n".join(line for _, line in rst_check["non_verbatim_lines"](source))
+    assert "commented.png" not in kept_text
+    assert "indented TODO" not in kept_text
+    assert "Visible paragraph." in kept_text
+
+    prose_text = "\n".join(b.text for b in rst_check["prose_blocks"](source))
+    assert "bad" not in prose_text
+    assert "indented TODO" not in prose_text
+    assert "Visible paragraph." in prose_text

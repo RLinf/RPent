@@ -1,6 +1,6 @@
 ---
 name: code
-description: "RPent code, tests, tools, and CI (rpent/, robots/, components/, tests/, .github/, pyproject.toml, setup.py, any .py file): read before writing or changing them, then check and verify the change. Covers RPent's design patterns (extension points, containment, daemon ownership, lazy imports, no unnecessary protection code), code conventions, offline CPU unit-test layout, license headers, and verification evidence. Use before adding or changing a planner, session, toolkit, robot adapter, evaluation hook, CLI/Dashboard path, or test, and to check or verify such a change."
+description: "RPent code, tests, tools, and CI (rpent/, robots/, components/, tests/, .github/, pyproject.toml, setup.py, MANIFEST.in, .pre-commit-config.yaml, rpent-install.sh, any .py or .sh file): read before writing or changing them, then check and verify the change. Covers RPent's design patterns (extension points, containment, daemon ownership, lazy imports, no unnecessary protection code, stateless ToolSpec, rpent/spatial purity), code conventions, offline CPU unit-test layout, license headers, and verification evidence. Use before adding or changing a planner, session, toolkit, code policy, spatial helper, robot adapter, evaluation hook, CLI/Dashboard path, or test, and to check or verify such a change."
 paths:
   - rpent/**
   - robots/**
@@ -9,7 +9,11 @@ paths:
   - .github/**
   - pyproject.toml
   - setup.py
+  - MANIFEST.in
+  - .pre-commit-config.yaml
+  - rpent-install.sh
   - "**/*.py"
+  - "**/*.sh"
 ---
 
 # Code
@@ -36,20 +40,24 @@ Findings use the shared format of [README.md](../README.md#findings):
 
 | Rule | Severity | Reports |
 |---|---|---|
-| `code/pre-commit` | major | `pre-commit run --files` (or `ruff` fallback) fails: Ruff lint (`--preview`), format, and `CPY001` headers. Ruff runs with `--fix`, so re-run after it rewrites a file. |
+| `code/pre-commit` | major | `pre-commit run --files` (or `ruff` fallback) fails: Ruff lint (`--preview`), format, `CPY001` headers, and layout hook. Ruff runs with `--fix`, so re-run after it rewrites a file. |
+| `code/layout` | major | `tests/tooling/layout.py` reports an unregistered `rpent/` top-level package (`CORE_TOP_LEVEL_PACKAGES`), component manifest omission, layer import boundary, `rpent/spatial` purity, `pydantic_ai` isolation, or lazy `__init__.py` violation (also runs automatically when `pre-commit` is unavailable) |
 | `code/init` | major | a directory with Python files under `rpent/`, `robots/`, or `components/` without `__init__.py` |
 | `code/license` | major or minor | a new Python file without `# Copyright <year> The RPent Authors.` (major), or with a year other than the current one (minor) |
+| `code/defensive-attr-probe` | major or minor | an added `hasattr` or 3-arg `getattr(..., default)` in `rpent/` product code (`major` when probing `self`, `minor` otherwise — reserve for optional external/runtime-version APIs, never to appease mocks/stubs) |
+| `code/no-print` | major | an added `print(...)` call in `rpent/` runtime code outside `rpent/cli/`, intentional terminal-I/O modules, `if __name__ == "__main__":` blocks, or lines marked `# noqa: T201` |
 | `code/test-layout` | minor | a new `test_*.py` file placed directly under `tests/unit_tests/` instead of a component subdirectory |
 | `code/shell-syntax` | critical | a changed shell script that fails `bash -n` |
 
 Then judge what a script cannot decide, comparing every changed function against its version on `main` ([mistakes.md](mistakes.md) lists the concrete forms):
 
-- [ ] Shared orchestration code (`rpent/cli/`, `rpent/dashboard/`, `rpent/session/`, `rpent/tools/`) gains no branch that names a specific robot or planner, and `rpent/planner/` gains no robot-specific branch (patterns.md § Generalize; don't special-case, § Contain component code).
-- [ ] Each resource has one owner: owned daemons tear down on partial startup failure via `rpent/robots/runtime.py`, and borrowed external endpoints are never stopped (§ Small abstractions with one owner).
-- [ ] No protection code for states callers cannot produce, validation happens once at the owning boundary, and no product code is weakened with `getattr`/`hasattr` for incomplete mocks (§ No unnecessary protection code).
-- [ ] Behavior is preserved across affected planners (`api`, `claude_code`, `codex`, `gemini_cli`, `flash`), CLI and Dashboard entry points, and robots, or the difference is named, documented, and tested (§ Preserve behavior).
-- [ ] No new function, field, CLI flag, or prompt variable without a caller or consumer, and no drive-by edits outside the task scope.
-- [ ] Code conventions hold: `rpent.utils.logging.get_logger()` instead of `print`, type hints and Google-style docstrings on public APIs, short contract-focused comments, and error messages stating expected vs. found (§ Code).
+- [ ] Shared orchestration code (`rpent/cli/`, `rpent/dashboard/`, `rpent/session/`, `rpent/tools/`, `rpent/code_policy/`) gains no branch that names a specific robot or planner, and `rpent/planner/` gains no robot-specific branch (patterns.md § Generalize; don't special-case, § Contain component code).
+- [ ] Each resource has one owner, the fix solves the root cause at the owning layer rather than stacking symptom patches, and no brittle string-parsing or error-message heuristics replace explicit types or parsers (§ Small abstractions with one owner, § Fix at the owning layer).
+- [ ] Owned daemons register via `rpent/robots/runtime.py` (`select_runtime_components`, `try_spawn_server`, `try_wait_server`, `stop_owned_daemons`), tear down on partial startup failure, and never stop borrowed external endpoints (§ Small abstractions with one owner).
+- [ ] Public APIs are minimal and intuitive with no protection code for states callers cannot produce, no bypass kwargs (`ignore_*`/`skip_*`/`allow_*`) or defensive bloat, validation once at the owning boundary, and no `getattr`/`hasattr` weakening for incomplete mocks (§ No unnecessary protection code).
+- [ ] Behavior is preserved across supported planners under `rpent/planner/` (`api`, `claude_code`, `codex`, `gemini_cli`, `opencode`, `flash`), CLI and Dashboard entry points, and robots, or the difference is named, documented, and tested (§ Preserve behavior).
+- [ ] No new function, field, CLI flag, or prompt variable without a non-test caller or consumer, and no drive-by edits outside the task scope.
+- [ ] Code conventions hold: `rpent.utils.logging.get_logger()` instead of `print`, concrete type hints (`if TYPE_CHECKING:`, `@overload`, minimal `Any`) and Google-style docstrings on public APIs, brief phase comments on core hot paths, concise contract comments elsewhere, and error messages stating expected vs. found (§ Code).
 - [ ] Tests fail without the change, run offline on CPU, use real objects or local loopback transports, and never weaken assertions (§ Tests).
 
 ## Verify

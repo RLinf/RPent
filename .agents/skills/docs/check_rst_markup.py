@@ -55,6 +55,8 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 DEFAULT_ROOTS = ("docs/source-en", "docs/source-zh")
 
 LITERAL_DIRECTIVES = frozenset(
@@ -69,6 +71,7 @@ LITERAL_DIRECTIVES = frozenset(
         "sourcecode",
     }
 )
+_DIRECTIVE_RE = re.compile(r"^\.\.\s+(?:\|[^|]+\|\s+)?([A-Za-z0-9_.-]+)::(?:\s|$)")
 
 
 def _character_classes() -> tuple[re.Pattern[str], re.Pattern[str]]:
@@ -121,6 +124,58 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
+def _iter_filtered_lines(source: str, *, skip_literal: bool) -> list[tuple[int, str]]:
+    """Return ``(1-based lineno, line)`` skipping RST comments and optionally literal blocks."""
+    lines = source.splitlines()
+    kept: list[tuple[int, str]] = []
+    skip_above: int | None = None
+    pending_literal = False
+
+    for number, line in enumerate(lines, start=1):
+        stripped = line.strip()
+
+        if skip_above is not None:
+            if not stripped or _indent(line) > skip_above:
+                continue
+            skip_above = None
+
+        if not stripped:
+            if pending_literal:
+                skip_above = _indent(lines[number - 2]) if number >= 2 else 0
+                pending_literal = False
+            kept.append((number, line))
+            continue
+
+        if stripped.startswith(".."):
+            directive = _DIRECTIVE_RE.match(stripped)
+            name = directive.group(1) if directive else ""
+            is_comment = directive is None
+            if is_comment or (skip_literal and name in LITERAL_DIRECTIVES):
+                skip_above = _indent(line)
+                continue
+            kept.append((number, line))
+            continue
+
+        if skip_literal and stripped.startswith(">>>"):
+            skip_above = _indent(line)
+            continue
+
+        kept.append((number, line))
+        pending_literal = skip_literal and stripped.endswith("::")
+
+    return kept
+
+
+def non_verbatim_lines(source: str) -> list[tuple[int, str]]:
+    """Lines outside literal directives, ``::`` literal blocks, doctests, and RST comments."""
+    return _iter_filtered_lines(source, skip_literal=True)
+
+
+def non_comment_lines(source: str) -> list[tuple[int, str]]:
+    """Lines outside RST comments (preserving code blocks for command checks)."""
+    return _iter_filtered_lines(source, skip_literal=False)
+
+
 def prose_blocks(source: str) -> list[Block]:
     """Split a document into paragraphs, dropping verbatim blocks."""
     lines = source.splitlines()
@@ -159,8 +214,9 @@ def prose_blocks(source: str) -> list[Block]:
 
         if stripped.startswith(".."):
             flush()
-            name = stripped[2:].strip().split("::", 1)[0].strip()
-            is_comment = "::" not in stripped[2:]
+            directive = _DIRECTIVE_RE.match(stripped)
+            name = directive.group(1) if directive else ""
+            is_comment = directive is None
             if is_comment or name in LITERAL_DIRECTIVES:
                 skip_above = _indent(line)
             continue

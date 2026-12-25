@@ -60,6 +60,8 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 - ``components/models/`` 仅导入 ``rpent/`` 与 ``components/sim/``。
 - ``components/tools/`` 仅导入 ``rpent/`` 与 ``components/models/`` 中的模型 client。
 - 仿真器、模型和工具各自禁止同层互导；机器人包之间的跨包导入必须在 ``component.toml`` 的 ``imports`` 中显式声明。
+- ``rpent/`` 下新增的顶级包须对应中性能力层（能在 ``v2``、``r2`` 等后续版本中复用，避免带版本号的项目或模型代号），并在 ``tests/tooling/layout.py`` 的 ``CORE_TOP_LEVEL_PACKAGES`` 与中英文 ``architecture.rst`` 中登记。
+- 核心 ``rpent/`` 不引入下游 ``components/tools/`` 的参数词汇，也不写死单一模型或训练器的默认值。新增 ``server``、``client``、``transport`` 或 ``cli`` 层前，先确认它没有重复 ``rpent/utils/rpc/`` 的能力，且不属于外部训练或编排框架。
 
 打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent-install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
 
@@ -70,9 +72,11 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
        env/          # 环境契约、client、facade、动作规格
        models/       # 模型契约、client、facade、后端注册、平台助手
      cli/            # CLI、Dashboard 启动器、记忆与安装命令
+     code_policy/    # 面向 code policy 的单次沙箱 Python 执行
      planner/        # 模型后端与 Planner 基类
      prompt/         # 共享提示词拼装
      session/        # Session 与任务生命周期
+     spatial/        # 纯几何、姿态与投影数学（仅标准库与 NumPy）
      dashboard/      # Web UI 与事件投递
      robots/         # 发现、描述符、运行时组件
      tools/          # ToolSpec、Toolkit、参数校验与共享工具行为

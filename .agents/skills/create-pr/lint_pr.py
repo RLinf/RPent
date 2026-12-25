@@ -42,6 +42,8 @@ import textwrap
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
+sys.dont_write_bytecode = True
+
 ALLOWED_TYPES = (
     "feat",
     "fix",

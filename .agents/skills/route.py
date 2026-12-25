@@ -37,6 +37,7 @@ Both take ``--base REF``; the default is ``main`` of the RPent remote.
 from __future__ import annotations
 
 import argparse
+import ast
 import functools
 import re
 import subprocess
@@ -44,10 +45,17 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 SKILLS_DIR = Path(__file__).resolve().parent
 RPENT_REMOTE = re.compile(r"github\.com[:/]RLinf/RPent(?:\.git)?\s+\(fetch\)")
 SEVERITIES = ("critical", "major", "minor")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+NAMESPACE_TARGET_NAMES = frozenset({"args", "ns", "namespace", "parsed_args"})
+LEGACY_EXTRA_INSTALL = re.compile(
+    r"\b(?:uv\s+)?pip\s+install\b[^\n]*?(?:-e\s+)?[\"']?\.\[([^\]]+)\][\"']?"
+)
+LEGACY_INSTALL_EXEMPT_SUFFIX = "/get_started/installation.rst"
 
 
 def _toplevel() -> Path:
@@ -153,10 +161,10 @@ def load_areas() -> list[Area]:
     return areas
 
 
-def _ref_timestamp(ref: str) -> int | None:
+def _ref_timestamp(ref: str, root: Path | None = None) -> int | None:
     found = subprocess.run(
         ["git", "log", "-1", "--format=%ct", ref, "--"],
-        cwd=REPO_ROOT,
+        cwd=root or REPO_ROOT,
         capture_output=True,
         text=True,
     )
@@ -165,23 +173,29 @@ def _ref_timestamp(ref: str) -> int | None:
     return None
 
 
-def default_base() -> str:
+def default_base(root: Path | None = None) -> str:
     """Return ``<remote>/main`` for the newest RPent remote, else ``origin/main`` or ``main``."""
+    target = root or REPO_ROOT
+    remote_out = subprocess.run(
+        ["git", "remote", "-v"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     remotes = {
-        line.split()[0]
-        for line in git("remote", "-v").splitlines()
-        if RPENT_REMOTE.search(line)
+        line.split()[0] for line in remote_out.splitlines() if RPENT_REMOTE.search(line)
     }
     candidates = []
     for remote in remotes:
         ref = f"{remote}/main"
-        ts = _ref_timestamp(ref)
+        ts = _ref_timestamp(ref, target)
         if ts is not None:
             candidates.append((ts, ref))
     if candidates:
         return max(candidates)[1]
     for fallback in ("origin/main", "main"):
-        if _ref_timestamp(fallback) is not None:
+        if _ref_timestamp(fallback, target) is not None:
             return fallback
     return "origin/main"
 
@@ -254,6 +268,119 @@ def report(area: str, findings: list[Finding]) -> int:
     return 1 if counts["critical"] or counts["major"] else 0
 
 
+def parse_added_lines(diff: str) -> frozenset[int]:
+    """Extract 1-based added line numbers from a ``git diff -U0`` output."""
+    lines: set[int] = set()
+    for hunk in HUNK.finditer(diff):
+        start = int(hunk[1])
+        count = int(hunk[2]) if hunk[2] is not None else 1
+        lines.update(range(start, start + count))
+    return frozenset(lines)
+
+
+def run_layout_check(rule: str, root: Path | None = None) -> list[Finding]:
+    """Run ``tests.tooling.layout`` and map violations to ``Finding`` items."""
+    base = (root or REPO_ROOT).resolve()
+    runner_root = base
+    if not (runner_root / "tests" / "tooling" / "layout.py").is_file():
+        fallback_root = SKILLS_DIR.parents[1].resolve()
+        if not (fallback_root / "tests" / "tooling" / "layout.py").is_file():
+            return []
+        runner_root = fallback_root
+    result = subprocess.run(
+        [sys.executable, "-m", "tests.tooling.layout", "--root", str(base)],
+        cwd=runner_root,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        return []
+    findings: list[Finding] = []
+    for line in result.stdout.splitlines():
+        match = re.match(r"^([^:]+?)(?::(\d+))?: (error|warning): (.+)$", line)
+        if not match:
+            continue
+        rel, raw_line, level, message = match.groups()
+        findings.append(
+            Finding(
+                "major" if level == "error" else "minor",
+                rel,
+                int(raw_line) if raw_line else None,
+                rule,
+                message,
+            )
+        )
+    if not findings:
+        missing = re.search(
+            r"ModuleNotFoundError:\s+No module named ['\"]([^'\"]+)['\"]",
+            result.stderr,
+        )
+        if missing:
+            print(f"skipped: layout check needs {missing.group(1)}")
+            return []
+        detail = (result.stderr.strip() or result.stdout.strip())[:300]
+        findings.append(
+            Finding(
+                "major",
+                "tests/tooling/layout.py",
+                None,
+                rule,
+                detail or f"layout check exited {result.returncode}",
+            )
+        )
+    return findings
+
+
+def iter_defensive_attr_probes(
+    source: str,
+    filename: str = "<string>",
+    *,
+    allowed_lines: frozenset[int] | None = None,
+) -> list[tuple[int, bool, str]]:
+    """Return ``(lineno, is_self_probe, snippet)`` for ``hasattr``/3-arg ``getattr`` calls."""
+    try:
+        tree = ast.parse(source, filename=filename)
+    except SyntaxError:
+        return []
+    probes: list[tuple[int, bool, str]] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        is_hasattr = node.func.id == "hasattr" and len(node.args) >= 2
+        is_getattr_default = node.func.id == "getattr" and len(node.args) >= 3
+        if not (is_hasattr or is_getattr_default):
+            continue
+        end_lineno = node.end_lineno or node.lineno
+        if allowed_lines is not None and not any(
+            line in allowed_lines for line in range(node.lineno, end_lineno + 1)
+        ):
+            continue
+        target = node.args[0]
+        if (
+            is_getattr_default
+            and isinstance(target, ast.Name)
+            and target.id in NAMESPACE_TARGET_NAMES
+        ):
+            continue
+        snippet = " ".join(
+            (ast.get_source_segment(source, node) or node.func.id).split()
+        )
+        is_self = isinstance(target, ast.Name) and target.id == "self"
+        probes.append((node.lineno, is_self, snippet))
+    return probes
+
+
+def find_legacy_extra_install(line: str, path: str = "") -> str | None:
+    """Return the legacy non-``planner`` pyproject extra in ``line``, if any."""
+    if path.endswith(LEGACY_INSTALL_EXEMPT_SUFFIX):
+        return None
+    match = LEGACY_EXTRA_INSTALL.search(line)
+    if not match:
+        return None
+    extra = match.group(1).strip()
+    return None if extra == "planner" else extra
+
+
 @functools.cache
 def _added_lines_for(
     root: Path, base: str, path: str, old_path: str | None = None
@@ -263,12 +390,7 @@ def _added_lines_for(
         diff = git("diff", "-U0", "-M", merge_base(base), "--", old_path, path)
     else:
         diff = git("diff", "-U0", merge_base(base), "--", path)
-    lines: set[int] = set()
-    for hunk in HUNK.finditer(diff):
-        start = int(hunk[1])
-        count = int(hunk[2]) if hunk[2] is not None else 1
-        lines.update(range(start, start + count))
-    return frozenset(lines)
+    return parse_added_lines(diff)
 
 
 def added_lines(base: str, path: str, old_path: str | None = None) -> frozenset[int]:
@@ -334,7 +456,10 @@ def select(area: str, args: argparse.Namespace) -> Selection:
     if not args.files:
         return Selection(base, tuple(area_changes(area, base)), args.all_lines)
     by_path = {c.path: c for c in changes(base)}
-    paths = [Path(f).resolve().relative_to(REPO_ROOT).as_posix() for f in args.files]
+    paths = [
+        Path(f).resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+        for f in args.files
+    ]
     selected = tuple(by_path.get(p, Change("M", p)) for p in paths)
     return Selection(base, selected, args.all_lines)
 
