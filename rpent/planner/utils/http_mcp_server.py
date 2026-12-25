@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import socket
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -51,6 +50,7 @@ from rpent.session.env_capture import ToolCallCapture
 from rpent.tools import ToolResult
 from rpent.tools.base import finish_payload
 from rpent.tools.toolkit import Toolkit
+from rpent.utils.daemon import pick_free_port
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
 
@@ -233,12 +233,6 @@ def _build_asgi_app(
     return asgi_app
 
 
-def _pick_free_port(host: str) -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind((host, 0))
-        return int(s.getsockname()[1])
-
-
 def _wait_for_ready(url: str, *, timeout_s: float) -> None:
     """POST an MCP ``initialize`` request, retrying connection failures."""
     body = {
@@ -285,7 +279,7 @@ class HttpMcpServer:
         self._toolkit = toolkit
         self._on_tool_result = on_tool_result
         self._host = host
-        self._port = port or _pick_free_port(host)
+        self._port = port or pick_free_port(host)
         self._path = path if path.startswith("/") else f"/{path}"
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None

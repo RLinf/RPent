@@ -20,39 +20,10 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from rpent.spatial.orientation import quat_to_rotmat
 from rpent.tools import ToolResult
-from rpent.tools.move_to import planned_move_to, servo_move_to
-from rpent.tools.move_to.orientation import (
-    quat_angle_rad,
-    quat_to_rotmat,
-    to_wxyz,
-    wrap_angle_rad,
-    yaw_from_quat_wxyz,
-)
+from rpent.tools.move_to import ServoConvergence, planned_move_to, servo_move_to
 from rpent.tools.toolkit import ToolCancelled
-
-
-def test_orientation_math_matches_scipy_and_flags_singularity() -> None:
-    rng = np.random.default_rng(7)
-    for _ in range(3):
-        r1 = Rotation.random(random_state=rng)
-        r2 = Rotation.random(random_state=rng)
-        q1, q2 = to_wxyz(r1.as_quat(), "xyzw"), to_wxyz(r2.as_quat(), "xyzw")
-        np.testing.assert_allclose(quat_to_rotmat(q1), r1.as_matrix(), atol=1e-12)
-        assert quat_angle_rad(q1, q2) == pytest.approx(
-            (r1.inv() * r2).magnitude(), abs=1e-12
-        )
-        assert quat_angle_rad(q1, -q1) == pytest.approx(0.0, abs=1e-12)
-
-    rot = Rotation.from_euler("z", -2.4) * Rotation.from_euler("x", np.pi)
-    yaw = yaw_from_quat_wxyz(to_wxyz(rot.as_quat(), "xyzw"))
-    assert yaw is not None and abs(wrap_angle_rad(yaw - (-2.4))) < 1e-12
-    assert (
-        yaw_from_quat_wxyz(
-            to_wxyz(Rotation.from_euler("y", np.pi / 2).as_quat(), "xyzw")
-        )
-        is None
-    )
 
 
 def test_servo_passes_measured_errors_and_grades_the_last_step() -> None:
@@ -109,6 +80,36 @@ def test_position_servo_stops_at_budget_or_episode_end(
     assert result.yaw_error_rad is None
 
 
+@pytest.mark.parametrize("reader", ["read_position", "read_pose"])
+@pytest.mark.parametrize("max_steps", [-1, True, 1.0, np.int64(1), np.nan, np.inf])
+def test_servo_rejects_invalid_step_budget_before_reading_state(
+    reader, max_steps
+) -> None:
+    with pytest.raises(ValueError, match=r"^max_steps\b"):
+        servo_move_to(
+            [0, 0, 0],
+            **{reader: pytest.fail},
+            step_towards=pytest.fail,
+            max_steps=max_steps,
+            pos_tol=0.01,
+        )
+
+
+@pytest.mark.parametrize("steps", [0, 1])
+def test_servo_reports_undefined_yaw_even_at_target(steps: int) -> None:
+    actions = []
+    result = servo_move_to(
+        [0, 0, 0],
+        read_position=lambda: np.zeros(3),
+        read_yaw_error=lambda: 0.2 if len(actions) < steps else None,
+        step_towards=lambda _, yaw: actions.append(yaw),
+        max_steps=steps,
+        pos_tol=0.01,
+    )
+    assert result.status == result.stop_reason == "degenerate_orientation"
+    assert not result.reached and result.steps_used == len(actions) == steps
+
+
 def test_servo_rejects_invalid_pos_tol_before_reading_position() -> None:
     with pytest.raises(ValueError, match=r"^pos_tol\b"):
         servo_move_to(
@@ -117,6 +118,252 @@ def test_servo_rejects_invalid_pos_tol_before_reading_position() -> None:
             step_towards=pytest.fail,
             max_steps=1,
             pos_tol=0,
+        )
+
+
+def test_pose_servo_applies_world_frame_errors_and_reads_once_per_step() -> None:
+    xyz = np.zeros(3)
+    rotation = Rotation.from_euler("x", 0.5).as_matrix()
+    goal = Rotation.from_euler("yz", [0.3, -0.2]).as_matrix()
+    reads = 0
+
+    def read_pose():
+        nonlocal reads
+        reads += 1
+        return xyz, rotation
+
+    def step_towards(delta, turn):
+        xyz[:] += delta
+        rotation[:] = Rotation.from_rotvec(turn).as_matrix() @ rotation
+
+    result = servo_move_to(
+        [0.1, 0.2, 0.3],
+        rotation=goal,
+        read_pose=read_pose,
+        step_towards=step_towards,
+        max_steps=1,
+        pos_tol=0.001,
+        rot_tol=0.001,
+    )
+    assert result.reached and result.steps_used == 1 and reads == 2
+    assert result.yaw_error_rad is None and result.stop_reason is None
+    assert result.rotation_error_rad == pytest.approx(0, abs=1e-12)
+    np.testing.assert_allclose(result.final_xyz, [0.1, 0.2, 0.3])
+    np.testing.assert_allclose(quat_to_rotmat(result.final_quat_wxyz), goal, atol=1e-12)
+
+
+@pytest.mark.parametrize("hold_position", [True, False])
+def test_pose_servo_corrects_drift_in_omitted_target(hold_position: bool) -> None:
+    xyz = np.array([0.1, 0.0, 0.0])
+    rotation = np.eye(3)
+    goal = Rotation.from_euler("y", 0.2).as_matrix()
+    corrections = []
+
+    def step_towards(delta, turn):
+        corrections.append((delta, turn))
+        if len(corrections) == 1:
+            # The simulator reuses both buffers and disturbs the held component.
+            xyz[:] = [0.2, 0.0, 0.0]
+            rotation[:] = goal
+        else:
+            xyz[:] += delta
+            rotation[:] = Rotation.from_rotvec(turn).as_matrix() @ rotation
+
+    result = servo_move_to(
+        None if hold_position else [0.2, 0, 0],
+        rotation=goal if hold_position else None,
+        read_pose=lambda: (xyz, rotation),
+        step_towards=step_towards,
+        max_steps=2,
+        pos_tol=0.001,
+    )
+    assert result.reached and result.steps_used == 2
+    delta, turn = corrections[1]
+    np.testing.assert_allclose(delta, [-0.1 if hold_position else 0, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(turn, [0, 0 if hold_position else -0.2, 0], atol=1e-12)
+
+
+@pytest.mark.parametrize("budget, reached", [(1, False), (2, True)])
+@pytest.mark.parametrize("angular", [False, True])
+def test_servo_requires_settling_even_on_the_last_step(
+    budget, reached, angular
+) -> None:
+    xyz, rotation = np.zeros(3), np.eye(3)
+    goal = Rotation.from_euler("z", 0.1).as_matrix()
+
+    def step_towards(delta, turn):
+        xyz[:] += delta
+        rotation[:] = goal
+
+    feedback = (
+        {
+            "read_pose": lambda: (xyz, rotation),
+            "rotation": goal,
+            "convergence": ServoConvergence(settle_rot_speed=0.01),
+        }
+        if angular
+        else {
+            "read_position": lambda: xyz,
+            "convergence": ServoConvergence(settle_pos_speed=0.002),
+        }
+    )
+    result = servo_move_to(
+        [0.1, 0, 0],
+        **feedback,
+        step_towards=step_towards,
+        max_steps=budget,
+        pos_tol=0.004,
+    )
+    assert result.reached is reached
+    assert result.steps_used == budget
+    assert result.stop_reason == (None if reached else "max_steps")
+
+
+@pytest.mark.parametrize(
+    "ended, budget, reason",
+    [(False, 4, "stalled"), (False, 2, "max_steps"), (True, 2, "episode_ended")],
+)
+def test_servo_stop_priority_at_stall_window(ended, budget, reason) -> None:
+    actions = []
+    result = servo_move_to(
+        [1, 0, 0],
+        read_position=lambda: np.zeros(3),
+        step_towards=lambda *args: actions.append(args),
+        max_steps=budget,
+        pos_tol=0.004,
+        convergence=ServoConvergence(
+            stall_steps=2, stall_pos_progress=0, stall_rot_progress=0
+        ),
+        is_done=lambda: ended and len(actions) == 2,
+    )
+    assert result.stop_reason == reason and len(actions) == result.steps_used == 2
+
+
+def test_servo_respects_both_custom_progress_thresholds() -> None:
+    positions = iter([0.1, 0.09])
+    yaw_errors = iter([0.2, 0.18])
+    result = servo_move_to(
+        [0, 0, 0],
+        read_position=lambda: np.array([next(positions), 0, 0]),
+        read_yaw_error=lambda: next(yaw_errors),
+        step_towards=lambda *_: None,
+        max_steps=2,
+        pos_tol=0.004,
+        convergence=ServoConvergence(
+            stall_steps=1, stall_pos_progress=0.015, stall_rot_progress=0.025
+        ),
+    )
+    assert result.stop_reason == "stalled" and result.steps_used == 1
+
+
+def test_yaw_settling_measures_motion_across_the_target() -> None:
+    yaw_errors = iter([0.1, -0.01, 0.01, 0.01])
+    result = servo_move_to(
+        [0, 0, 0],
+        read_position=lambda: np.zeros(3),
+        read_yaw_error=lambda: next(yaw_errors),
+        step_towards=lambda *_: None,
+        max_steps=3,
+        pos_tol=0.004,
+        yaw_tol=0.02,
+        convergence=ServoConvergence(settle_rot_speed=0.015),
+    )
+    assert result.reached and result.steps_used == 3
+    assert result.yaw_error_rad == 0.01 and result.rotation_error_rad is None
+
+
+def test_servo_angular_progress_prevents_stall_until_motion_stops() -> None:
+    angles = iter([0.4, 0.3, 0.2, 0.2, 0.2])
+    result = servo_move_to(
+        None,
+        rotation=np.eye(3),
+        read_pose=lambda: (
+            np.zeros(3),
+            Rotation.from_euler("x", next(angles)).as_matrix(),
+        ),
+        step_towards=lambda *_: None,
+        pos_tol=0.01,
+        max_steps=5,
+        convergence=ServoConvergence(stall_steps=2),
+    )
+    assert result.stop_reason == "stalled" and result.steps_used == 4
+    assert result.rotation_error_rad == pytest.approx(0.2)
+
+
+def test_pose_servo_initial_arrival_takes_priority_over_episode_end() -> None:
+    drifted = 1.00003 * np.eye(3)
+    result = servo_move_to(
+        None,
+        rotation=drifted,
+        read_pose=lambda: (np.zeros(3), drifted),
+        step_towards=pytest.fail,
+        max_steps=0,
+        pos_tol=0.01,
+        is_done=lambda: True,
+        convergence=ServoConvergence(settle_rot_speed=0.01),
+    )
+    assert result.status == "reached" and result.stop_reason is None
+    assert result.steps_used == 0
+
+
+@pytest.mark.parametrize(
+    "xyz, kwargs, message",
+    [
+        (None, {"read_pose": pytest.fail}, "xyz"),
+        (
+            [0] * 3,
+            {"read_position": pytest.fail, "read_pose": pytest.fail},
+            "exactly one",
+        ),
+        ([0] * 3, {"read_position": pytest.fail, "rotation": np.eye(3)}, "rotation"),
+        (
+            [0] * 3,
+            {"read_pose": pytest.fail, "read_yaw_error": pytest.fail},
+            "read_yaw_error",
+        ),
+        (
+            None,
+            {"read_pose": pytest.fail, "rotation": np.diag([1, 1, -1])},
+            "orthogonal",
+        ),
+        (
+            None,
+            {"read_pose": pytest.fail, "rotation": np.eye(3), "rot_tol": 0},
+            "rot_tol",
+        ),
+    ],
+)
+def test_servo_invalid_targets_fail_before_reading_state(xyz, kwargs, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        servo_move_to(
+            xyz, **kwargs, step_towards=pytest.fail, max_steps=1, pos_tol=0.01
+        )
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("settle_rot_speed", 0),
+        ("settle_pos_speed", np.nan),
+        ("stall_steps", 2.0),
+        ("stall_pos_progress", -1),
+        ("stall_rot_progress", np.inf),
+    ],
+)
+def test_servo_rejects_invalid_convergence_settings(name, value) -> None:
+    with pytest.raises(ValueError, match=name):
+        ServoConvergence(**{name: value})
+
+
+def test_position_only_servo_rejects_angular_settling_before_reading_state() -> None:
+    with pytest.raises(ValueError, match="settle_rot_speed"):
+        servo_move_to(
+            [0, 0, 0],
+            read_position=pytest.fail,
+            step_towards=pytest.fail,
+            max_steps=1,
+            pos_tol=0.01,
+            convergence=ServoConvergence(settle_rot_speed=0.01),
         )
 
 

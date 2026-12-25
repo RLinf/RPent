@@ -43,7 +43,7 @@ different robots.
    * - Planner
      - Select tools, manage model interaction, and return ``PlannerResult``. The ``api`` backend uses the native Pydantic AI loop and Harness tiered context compaction; ``claude_code`` and ``codex`` use their respective SDKs, and ``gemini_cli`` and ``opencode`` share the ACP driver in ``rpent/planner/utils/acp.py``. LIBERO Flash executes stored plans.
    * - Toolkit
-     - Define schemas, dispatch calls, record state, and expose results as ``ToolResult`` for the planner.
+     - Expose stateless ``ToolSpec`` contracts, validate arguments, schedule calls, capture state, and return ``ToolResult`` payloads for the planner.
    * - Environment service
      - Own the simulator or robot connection, execute actions, and expose native state and success information.
    * - VLA / perception services
@@ -69,9 +69,13 @@ order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``com
 - Core ``rpent/`` discovers components dynamically and never imports concrete
   robots, simulators, models, or tools statically; the only exception is
   ``rpent/cli/flywheel.py``, which imports ``components/tools``.
-- ``components/sim/`` imports only ``rpent/``; ``components/models/`` imports
-  only ``rpent/`` and ``components/sim/``; ``components/tools/`` imports only
-  ``rpent/`` and model clients under ``components/models/``.
+- ``components/sim/`` imports only ``rpent/``, and neither ``components/sim/``
+  nor robot server-side environment modules
+  (``robots/*/{env_server,rlinf_env,rpent_env}.py``) may import
+  ``rpent.tools``, ``rpent.prompt``, or ``rpent.planner``.
+- ``components/models/`` imports only ``rpent/`` and ``components/sim/``.
+- ``components/tools/`` imports only ``rpent/`` and model clients under
+  ``components/models/``.
 - Sibling imports across simulators, models, or tools are forbidden;
   cross-robot imports require an explicit ``imports`` entry in
   ``component.toml``.
@@ -93,7 +97,7 @@ a source checkout builds isolated environments for ``robots/`` and
      session/        # Session and task lifecycle
      dashboard/      # Web UI and event delivery
      robots/         # Discovery, descriptors, runtime components
-     tools/          # Toolkit and shared tool behavior
+     tools/          # ToolSpec, Toolkit, validation, and shared tool behavior
      memory/         # Memory permissions, merge, and indexing
      evaluation/     # Evaluation result support
      utils/          # Logging, config, RPC transport, and shared helpers

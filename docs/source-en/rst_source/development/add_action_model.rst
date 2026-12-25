@@ -119,12 +119,12 @@ primitive requires a few additional components:
    class, implement ``predict``, and register any additional model RPCs by
    extending ``_register_rpc``:
 
-   - The default transport is **HTTP** (JSON over ``POST /call``),
-     which works well for flat ``image + state`` payloads such as the
-     LIBERO / Pi0.5 pattern.
-   - Switch to **socket RPC** (``--transport socket``) if your obs is
-     a nested dict of numpy arrays with history stacks (avoids the
-     JSON re-encode overhead).
+   - The default transport is **HTTP** (``msgpack`` over ``POST /call`` for
+     NumPy arrays, with automatic fallback to JSON if the server only supports
+     JSON).
+   - Switch to **socket RPC** (``--transport socket``) if your obs requires
+     arbitrary Python objects or large nested NumPy histories on trusted local
+     endpoints.
 
    ``BaseVLAFacade`` registers ``vla.predict`` and serializes model calls.
    Passing ``model_meta=...`` to its constructor also registers the read-only

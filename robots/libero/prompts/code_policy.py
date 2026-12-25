@@ -30,8 +30,10 @@ the same candidate. `object_names` supplies no pose.
 Use `segment` (SAM3) and inspect `found`, `score` and `world_xyz`. The point
 is a visible surface. Use `back_project` on several interior pixels or a
 window with `row_range` and `col_range` for a container. Read table height
-from the scene. Re-localize after contact. Open with gripper=-1, close and
-carry with gripper=1 on every move, including `move_pose`. The sum of the
+from the scene. Re-localize after contact. Open with gripper=-1 and close
+with gripper=1. While carrying, pass gripper=1 or gripper="hold" explicitly
+to `move_to` and `move_pose`; their default is -1. `move_delta` defaults to
+"hold", which preserves the current preload. The sum of the
 absolute finger positions is about 0.08 open, 0 closed on air and 0.01–0.05
 when holding.
 
@@ -39,6 +41,12 @@ Use waypoints for x/y travel over 0.30 m and approach and retreat vertically.
 Use `step_clip` of 0.025 empty, 0.015 for cans and 0.012 for tall bottles or
 fine approaches. Change the approach or use `move_pose` when `move_to` stalls
 near a cabinet or shelf. Recover in place from fresh observations.
+
+`move_pose` accepts a full `quaternion_xyzw` instead of pitch/yaw; omit xyz
+to rotate in place. `move_delta` uses world-axis dxyz in meters (norm at most
+0.30) and optional `rotation_vector_world` in radians, or native
+delta_pitch/delta_yaw. Each delta is relative to the execution-start pose.
+Check `reached` after motion; it reports arrival, not task success.
 """
 
 SCRIPTED_GRASP = """
