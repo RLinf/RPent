@@ -38,6 +38,25 @@ CAMERA_ARTIFACTS: tuple[tuple[str, str], ...] = tuple(
 )
 
 
+ANCHOR_METHOD = "sam3_mask_centroid_floor_v1"
+
+
+def mask_geometry(mask) -> dict:
+    """Record sufficient mask moments to verify the integer centroid pixel."""
+    mask = np.asarray(mask, dtype=bool)
+    if mask.ndim != 2 or not mask.any():
+        raise ValueError("Anchor requires a nonempty two-dimensional mask")
+    rows, cols = np.nonzero(mask)
+    count = int(rows.size)
+    moments = [count, int(rows.sum()), int(cols.sum())]
+    return {
+        "anchor_method": ANCHOR_METHOD,
+        "mask_shape": list(mask.shape),
+        "mask_moments": moments,
+        "centroid_rc": [moments[1] // count, moments[2] // count],
+    }
+
+
 @tool(readonly=True, exclude=("state",))
 def view_env_state(step: int = -1, *, state: Any) -> ToolResult:
     """Read one recorded RoboDojo state: robot joint/ee state, camera shapes and available calibration, the task instruction, action budget and available camera RGB images (cam_head, cam_left_wrist, cam_right_wrist). Step -1 selects the latest record. episode_status contains native step, step_limit and remaining_steps at capture time; the top-level step is the observation index.
@@ -204,8 +223,6 @@ def segment(
             "fallback": fallback,
         }
         return ToolResult(data=payload)
-    from robots.robodojo.flash.grounding import mask_geometry
-
     mask = np.asarray(result.mask, dtype=bool)
     if mask.shape != np.asarray(color).shape[:2] or not mask.any():
         return ToolResult(

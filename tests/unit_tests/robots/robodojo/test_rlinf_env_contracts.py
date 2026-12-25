@@ -62,7 +62,9 @@ def test_server_arguments_reach_runtime_config():
     assert cfg.task_config.task_name == "fill_pen_holder"
     assert cfg.task_config.source_root == "/data/code"
     assert cfg.task_config.save_dir == "/data/output"
-    assert cfg.task_config.cuda_device == 2
+    assert cfg.task_config.cuda_device == 0
+    assert cfg.task_config.device == "cuda:0"
+    assert "--/renderer/activeGpu=2" in cfg.task_config.kit_args.split()
     assert cfg.task_config.headless and cfg.task_config.random
     assert cfg.task_config.max_episode_steps == 1200
     assert (
@@ -158,6 +160,32 @@ def test_agent_env_init_wires_vector_env_and_seed_manager(agent_module, monkeypa
     env.close()
     assert env._closed is True
     assert venv.closed_calls == [True]
+
+
+def test_agent_env_init_expands_curobo_configs_without_rlinf(
+    agent_module, monkeypatch, tmp_path
+):
+    _install_fake_bridge(monkeypatch)
+    robot_dir = tmp_path / "Assets" / "Robots" / "arx_x5"
+    robot_dir.mkdir(parents=True)
+    (robot_dir / "curobo_tmp.yml").write_text(
+        "urdf_path: ${ASSETS_PATH}/Assets/Robots/arx_x5/robot.urdf\n"
+    )
+    monkeypatch.setenv("ROBODOJO_ASSETS_ROOT", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "rlinf.envs.sim.robodojo.assets", None)
+
+    args = env_server.build_parser().parse_args(
+        ["--task", "put_bottles_into_dustbin", "--layout", "1", "--seed", "0"]
+    )
+    cfg = env_server.build_config(args)
+    env = agent_module.RoboDojoAgentEnv(
+        cfg, meta={"task": args.task, "layout": args.layout, "seed": args.seed}
+    )
+    try:
+        rendered = (robot_dir / "curobo.yml").read_text()
+        assert rendered == f"urdf_path: {tmp_path}/Assets/Robots/arx_x5/robot.urdf\n"
+    finally:
+        env.close()
 
 
 @pytest.mark.parametrize("fail_on", ["init_eval", "reset"])

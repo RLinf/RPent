@@ -43,6 +43,8 @@ if TYPE_CHECKING:
 # Robot packages live under ``<repo>/robots/``, which is not part of the installed
 # ``rpent`` distribution. Ensure the repo root is importable so ``robots.<name>``
 # resolves regardless of the process's current working directory.
+# Hardware services and Harness V2 environments have their own entry points.
+_SERVICE_PACKAGES = frozenset({"arx5", "rl"})
 _REPO_ROOT = str(get_repo_root())
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
@@ -53,6 +55,8 @@ def _resolve_robot(name: str) -> Any:
     if not name:
         raise ValueError("robot name must be non-empty")
     robot_name = name.lower()
+    if robot_name in _SERVICE_PACKAGES:
+        raise ValueError(f"unknown robot: {robot_name!r}")
     try:
         return importlib.import_module(f"robots.{robot_name}")
     except ModuleNotFoundError as e:
@@ -83,7 +87,9 @@ def enumerate_robots() -> tuple[str, ...]:
         sorted(
             module.name
             for module in pkgutil.iter_modules(robots.__path__)
-            if module.ispkg and not module.name.startswith("_")
+            if module.ispkg
+            and module.name not in _SERVICE_PACKAGES
+            and not module.name.startswith("_")
         )
     )
 

@@ -435,7 +435,7 @@ def test_libero_rpc_describes_active_controller(legacy, mode):
     facade = LiberoEnvFacade(
         SimpleNamespace(env=SimpleNamespace(workers=[worker])), meta={}
     )
-    specs = facade.get_action_spec()
+    specs = facade._rpc["env.get_action_spec"]()
     assert specs["default"]["low"] == low.tolist()
     assert specs["default"]["high"] == high.tolist()
     description = direct_action_tool(specs, lambda **kwargs: ToolResult()).description
@@ -448,7 +448,7 @@ def test_libero_rpc_describes_active_controller(legacy, mode):
     if mode == "delta":
         assert "0.02" in description and "0.25" in description
         assert "normalized" in description
-    assert "env.get_action_spec" in facade._readonly_methods
+    assert "env.get_action_spec" not in facade._readonly_methods
 
 
 @pytest.mark.parametrize("base_first", [False, True])

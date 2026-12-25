@@ -57,6 +57,31 @@ def realsense_color_intrinsics(camera: RealSenseCamera) -> dict[str, Any]:
 class RPentFrankaEnv(FrankaEnv):
     """FrankaEnv variant used as the RPent real-robot contract."""
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._rpent_camera_snapshot: dict[str, dict[str, np.ndarray]] | None = None
+        super().__init__(*args, **kwargs)
+
+    def _frames_from(
+        self, reading: dict[str, Any]
+    ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+        """Retain uncropped RGB-D alongside RLinf's cropped policy frames."""
+        raw_frames: dict[str, np.ndarray] = {}
+        raw_depths: dict[str, np.ndarray] = {}
+        for name in self._cameras:
+            if name not in reading:
+                continue
+            frame = np.asarray(reading[name]["frame"])
+            raw_frames[name] = frame[..., ::-1].copy()
+            if "depth" in reading[name]:
+                raw_depths[name] = np.asarray(
+                    reading[name]["depth"], dtype=np.float32
+                ).copy()
+        self._rpent_camera_snapshot = {
+            "raw_frames": raw_frames,
+            "raw_depths": raw_depths,
+        }
+        return super()._frames_from(reading)
+
     def get_live_camera_observation(
         self,
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
@@ -65,6 +90,71 @@ class RPentFrankaEnv(FrankaEnv):
             self._franka_state = self._read_robot()
         observation = self._get_observation()
         return observation.get("frames", {}), observation.get("depths", {})
+
+    def get_raw_camera_metadata(self) -> dict[str, dict[str, Any]]:
+        """Return uncropped full-resolution projection metadata for each camera."""
+        if self.config.is_dummy:
+            return {}
+        if self._rpent_camera_snapshot is None:
+            self.get_live_camera_observation()
+        snapshot = self._rpent_camera_snapshot or {"raw_frames": {}, "raw_depths": {}}
+        metadata: dict[str, dict[str, Any]] = {}
+        for name, camera in self._cameras.items():
+            info = camera.camera_info
+            frame = snapshot["raw_frames"].get(name)
+            depth = snapshot["raw_depths"].get(name)
+            intrinsics = (
+                realsense_color_intrinsics(camera)
+                if isinstance(camera, RealSenseCamera)
+                else None
+            )
+            if frame is not None:
+                height, width = int(frame.shape[0]), int(frame.shape[1])
+            elif intrinsics is not None:
+                width, height = int(intrinsics["width"]), int(intrinsics["height"])
+            else:
+                width, height = 0, 0
+            metadata[name] = {
+                "name": name,
+                "serial_number": info.serial_number,
+                "camera_type": info.camera_type,
+                "raw_resolution": [width, height],
+                "output_resolution": [width, height],
+                "crop_bounds_xyxy": [0, 0, width, height],
+                "crop_region": None,
+                "depth_scale": float(camera.depth_scale),
+                "depth_unit": "m" if depth is not None else None,
+                "depth_aligned_to_color": bool(info.enable_depth),
+                "extrinsic_cam2base": None,
+                "extrinsic_cam2ee": None,
+                "raw_color_intrinsics": intrinsics,
+                "intrinsic_K": (
+                    [
+                        [intrinsics["fx"], 0.0, intrinsics["ppx"]],
+                        [0.0, intrinsics["fy"], intrinsics["ppy"]],
+                        [0.0, 0.0, 1.0],
+                    ]
+                    if intrinsics is not None
+                    else None
+                ),
+                "depth_enabled": bool(info.enable_depth),
+                "depth_available": depth is not None,
+                "projection_supported": depth is not None and intrinsics is not None,
+                "rgb_shape": list(frame.shape) if frame is not None else None,
+                "depth_shape": list(depth.shape) if depth is not None else None,
+            }
+        return metadata
+
+    def get_raw_camera_snapshot(self) -> dict[str, Any]:
+        """Refresh once and return uncropped full-resolution RGB-D + metadata."""
+        if self.config.is_dummy:
+            return {"raw_frames": {}, "raw_depths": {}, "camera_meta": {}}
+        self.get_live_camera_observation()
+        snapshot = self._rpent_camera_snapshot or {"raw_frames": {}, "raw_depths": {}}
+        return {
+            **copy.deepcopy(snapshot),
+            "camera_meta": self.get_raw_camera_metadata(),
+        }
 
     @staticmethod
     def _crop_bounds(

@@ -242,11 +242,11 @@ class _SafetyMonitor:
         }
 
 
-def _obs_dict(env, recorder) -> dict[str, Any]:
+def _obs_dict(env, recorder, env_idx: int = 0) -> dict[str, Any]:
     from components.sim.robodojo.tasks import resolve_instruction
 
-    obs = env.get_obs(env_idx=0)
-    obs["instruction"] = resolve_instruction(env)
+    obs = env.get_obs(env_idx=env_idx)
+    obs["instruction"] = resolve_instruction(env, env_idx=env_idx)
     if recorder is not None:
         recorder.record(obs)
     return obs
@@ -339,31 +339,52 @@ def _gripper_value(value: float) -> float:
     return value
 
 
-def _arm_target(env, robot, value) -> list[float]:
+def _arm_target(env, robot, value, env_idx: int = 0) -> list[float]:
     """Validate joint targets against the articulation's actual joint limits."""
     target = _finite_vector(value, len(robot.arm_joint_indices), "arm_qpos")
     manager = env.robot_manager
     articulation = manager.robot_key[manager.robot_list.index(robot)]
-    limits = articulation.data.joint_pos_limits[0, robot.arm_joint_indices]
+    limits = articulation.data.joint_pos_limits[env_idx, robot.arm_joint_indices]
     if hasattr(limits, "detach"):
         limits = limits.detach().cpu().numpy()
-    limits = np.asarray(limits)
+    limits = np.asarray(limits, dtype=np.float64)
     if limits.shape != (len(target), 2) or not np.isfinite(limits).all():
         raise ValueError("articulation joint limits are invalid")
-    if np.any(target < limits[:, 0]) or np.any(target > limits[:, 1]):
+    # CuRobo plans in float32 and can overshoot articulation limits by ~1e-6..1e-5 rad.
+    # Clamp sub-1e-4 rad numerical boundary overshoots while still rejecting real violations.
+    tol = 1e-4
+    if np.any(target < limits[:, 0] - tol) or np.any(target > limits[:, 1] + tol):
         raise ValueError("arm_qpos exceeds articulation joint limits")
+    target = np.clip(target, limits[:, 0], limits[:, 1])
     return target.tolist()
 
 
-def _motion_state(env) -> dict:
+def _by_env(mapping: Any, env_idx: int) -> Any:
+    """Index a RoboDojo ``robot_manager.get_*`` result (dict keyed by env_idx or 1-elem mock)."""
+    if isinstance(mapping, dict):
+        return mapping[env_idx] if env_idx in mapping else mapping[0]
+    if env_idx < len(mapping):
+        return mapping[env_idx]
+    return mapping[0]
+
+
+def _motion_state(env, env_idx: int = 0) -> dict:
     """Read proprioception separately from the controller's held targets."""
     manager = env.robot_manager
-    previous = manager.control_manager.prev_control[0]
+    previous = manager.control_manager.prev_control[env_idx]
     state = {"targets": {}}
     for arm in ("left", "right"):
         robot = _motion_robot(env, arm)
-        pose = manager.get_real_endpose(robot, env_idx_list=[0], is_relative=False)[0]
-        real = float(manager.get_end_effector_real_val(robot, env_idx_list=[0])[0][0])
+        pose = _by_env(
+            manager.get_real_endpose(robot, env_idx_list=[env_idx], is_relative=False),
+            env_idx,
+        )
+        real = float(
+            _by_env(
+                manager.get_end_effector_real_val(robot, env_idx_list=[env_idx]),
+                env_idx,
+            )[0]
+        )
         lo, hi = robot.gripper_scale
         if not hi > lo:
             raise ValueError("gripper scale must be increasing")
@@ -377,6 +398,34 @@ def _motion_state(env) -> dict:
 
         state[f"{arm}_eef_pose"] = _finite_vector(pose, 7, "eef pose").tolist()
         state[f"{arm}_gripper"] = float(normalized(real))
+        raw_pad_cal = getattr(env, "_rpent_finger_pad_cal", None)
+        pad_cal = (
+            raw_pad_cal.get(env_idx)
+            if isinstance(raw_pad_cal, dict) and env_idx in raw_pad_cal
+            else raw_pad_cal
+        )
+        if isinstance(pad_cal, dict) and arm in pad_cal:
+            from components.sim.robodojo.coordinates import _pose_matrix as pose_matrix
+
+            finger_links, pad_offsets = pad_cal[arm]
+            world_pads = []
+            for link, local_offset in zip(finger_links, pad_offsets, strict=True):
+                mat = pose_matrix(
+                    _by_env(
+                        manager.get_link_pose(
+                            robot, link, [env_idx], is_relative=False
+                        ),
+                        env_idx,
+                    )
+                )
+                world_pads.append(mat[:3, :3] @ local_offset + mat[:3, 3])
+            state[f"{arm}_jaw_mm"] = round(
+                float(np.linalg.norm(world_pads[0] - world_pads[1])) * 1000.0, 1
+            )
+        else:
+            state[f"{arm}_jaw_mm"] = round(
+                float(np.clip(normalized(real), 0.0, 1.0)) * abs(hi - lo) * 2000.0, 1
+            )
         arm_key = manager.process_name(robot.arm_name)
         gripper_key = manager.process_name(robot.gripper_name)
         # Missing targets indicate a broken/reset-incomplete controller, not
@@ -385,12 +434,20 @@ def _motion_state(env) -> dict:
             previous[arm_key]["position"], len(robot.arm_joint_indices), arm_key
         ).tolist()
         state["targets"][gripper_key] = [
-            _gripper_value(normalized(float(previous[gripper_key]["position"][0])))
+            _gripper_value(
+                float(
+                    np.clip(
+                        normalized(float(previous[gripper_key]["position"][0])),
+                        0.0,
+                        1.0,
+                    )
+                )
+            )
         ]
     return state
 
 
-def _plan_arm_path(env, arm: str, target_pose) -> dict:
+def _plan_arm_path(env, arm: str, target_pose, env_idx: int = 0) -> dict:
     """Plan one full world pose without executing or changing its orientation."""
     robot = _motion_robot(env, arm)
     target = _finite_vector(target_pose, 7, "target_pose").copy()
@@ -401,12 +458,14 @@ def _plan_arm_path(env, arm: str, target_pose) -> dict:
     manager = env.robot_manager
     # Native planner expects environment-relative coordinates. Public inputs
     # and feedback remain world-frame, including nonzero environment origins.
-    origin = manager.scene.env_origins[0]
+    origin = manager.scene.env_origins[env_idx]
     if hasattr(origin, "detach"):
         origin = origin.detach().cpu().numpy()
     target[:3] -= np.asarray(origin)
     result = manager.planner[robot.robot_name].plan_path(
-        curr_joint_pos=manager.get_joint(robot, env_idx_list=[0])[0],
+        curr_joint_pos=_by_env(
+            manager.get_joint(robot, env_idx_list=[env_idx]), env_idx
+        ),
         target_ee_pose=target.tolist(),
         real_robot_pose=robot.entity_origin_pose,
     )
