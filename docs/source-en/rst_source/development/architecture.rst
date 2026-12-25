@@ -79,6 +79,16 @@ order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``com
 - Sibling imports across simulators, models, or tools are forbidden;
   cross-robot imports require an explicit ``imports`` entry in
   ``component.toml``.
+- New top-level packages under ``rpent/`` must represent neutral capability
+  layers (surviving ``v2`` or ``r2`` successors) rather than versioned
+  project or model codenames, and must be registered in
+  ``CORE_TOP_LEVEL_PACKAGES`` in ``tests/tooling/layout.py`` and listed in both
+  English and Chinese ``architecture.rst``.
+- Core ``rpent/`` stays free of downstream ``components/tools/`` argument
+  vocabularies and single-model or trainer defaults. Before adding a new
+  ``server``, ``client``, ``transport``, or ``cli`` layer, verify it does not
+  duplicate ``rpent/utils/rpc/`` and belongs in RPent rather than an external
+  training or orchestration framework.
 
 For packaging, the PyPI wheel (``RPENT_WHEEL_SCOPE=core``) ships only
 ``rpent/`` (the core runtime plus the optional ``rpent[planner]`` extra), while
@@ -92,9 +102,11 @@ a source checkout builds isolated environments for ``robots/`` and
        env/          # Environment contracts, client, facade, action spec
        models/       # Model contracts, client, facade, backends, platforms
      cli/            # CLI, Dashboard launcher, memory and install commands
+     code_policy/    # One-shot sandboxed Python execution for code policies
      planner/        # Model backends and Planner base class
      prompt/         # Shared prompt construction
      session/        # Session and task lifecycle
+     spatial/        # Pure geometry, orientation, and projection math (stdlib + NumPy only)
      dashboard/      # Web UI and event delivery
      robots/         # Discovery, descriptors, runtime components
      tools/          # ToolSpec, Toolkit, validation, and shared tool behavior

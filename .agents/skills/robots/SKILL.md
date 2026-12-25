@@ -56,7 +56,7 @@ Findings use the shared format of [README.md](../README.md#findings):
 | Rule | Severity | Reports |
 |---|---|---|
 | `robots/manifest` | major | invalid `component.toml` schema, unpinned/generic git ref, unknown `requires`/`env_conflicts`/`imports`, missing override file, or unresolvable component dependency graph (`rpent.install`) |
-| `robots/layout` | major | component manifest omission, layer import-direction violation, `rpent/spatial` purity break, `pydantic_ai` leak, env-server agent import, or eager `robots/*`/`components/models/*` `__init__.py` (`tests/tooling/layout.py`) |
+| `robots/layout` | major | unregistered `rpent/` top-level package (`CORE_TOP_LEVEL_PACKAGES`), component manifest omission, layer import-direction violation, `rpent/spatial` purity break, `pydantic_ai` leak, env-server agent import, or eager `robots/*`/`components/models/*` `__init__.py` (`tests/tooling/layout.py`) |
 | `robots/exports` | major | a Python package under `robots/<name>/` whose `__init__.py` does not expose both `get_robot_spec` and `get_toolkit` |
 | `robots/lazy-import` | major | a top-level import of an optional simulator, VLA, perception, or hardware SDK package in `robots/<name>/__init__.py` or `robot_spec.py` |
 | `robots/packaging` | major | `pyproject.toml` unpinned git dependencies or invalid `[tool.setuptools.package-data]`/`[tool.uv] conflicts`, or broken `setup.py` / `MANIFEST.in` package discovery |

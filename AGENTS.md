@@ -58,7 +58,7 @@ python3 .agents/skills/docs/check.py
 - `components/{sim,models,tools,infra}/<name>/` – installable simulator/model services (including manifest-only variants), tools (`flywheel`, RGB-D `rgbd`), and infrastructure environments (`rpent-install list` enumerates all components).
 - `rpent-install.sh`, `setup.py`, `MANIFEST.in`, `tests/` (`unit_tests/`, `e2e_tests/`, `tooling/`), and `docs/` (`source-en/`, `source-zh/`, `STYLE_GUIDE.md`).
 
-The dependency direction is `rpent` ← `components/sim` ← `components/models` ← `robots` (enforced by `tests/tooling/layout.py`): core `rpent/` discovers components dynamically and never imports concrete slices statically, `rpent/spatial/` imports only stdlib and NumPy, `rpent/tools/`, `components/sim/`, and `robots/` never import `pydantic_ai`, tools depend only on `rpent/` and model clients, and sibling simulators/models/tools do not import each other.
+The dependency direction is `rpent` ← `components/sim` ← `components/models` ← `robots` (enforced by `tests/tooling/layout.py`): core `rpent/` discovers components dynamically and never imports concrete slices statically, `rpent/spatial/` imports only stdlib and NumPy, `rpent/tools/`, `components/sim/`, and `robots/` never import `pydantic_ai`, tools depend only on `rpent/` and model clients, and sibling simulators/models/tools do not import each other. New top-level packages under `rpent/` must be neutral capability layers registered in `CORE_TOP_LEVEL_PACKAGES` (`tests/tooling/layout.py`) and paired EN/ZH `architecture.rst`, never versioned project or model codenames (such as `foo_v1`).
 
 ## Rules CI and reviewers enforce
 
@@ -95,6 +95,7 @@ Plug into an existing contract instead of adding robot- or planner-name branches
 - Fix root causes instead of stacking patches. When a module accumulates edge-case workarounds or defensive guards, step back and fix the owning abstraction, lifecycle, or boundary.
 - Prefer explicit structure over heuristics. Never rely on brittle string parsing, error-message substring matching, or ad-hoc prefixes where an explicit enum, dataclass, protocol field, or existing parser applies.
 - Keep public APIs small, explicit, and intuitive with one responsibility and one owner. Hide internal tuning knobs behind sensible defaults, keep robot-specific policy inside `robots/<robot>/`, and reuse RPent and RLinf components with thin adapters.
+- Keep core `rpent/` free of downstream `components/tools/*` argument vocabularies or single-model/trainer defaults. Before adding a new `server`, `client`, `transport`, or `cli` layer, verify it neither duplicates `rpent/utils/rpc/` nor belongs in an external training or orchestration framework.
 - Validate external inputs once at the owning boundary (`RobotSpec.validate_args`, CLI parsing, RPC edges). Inside RPent, trust established contracts and avoid defensive probing or bypass flags.
 - Review the whole contract, not only the newest diff: callers, subclasses, schemas, prompts, checkers, tests, and paired EN/ZH docs.
 

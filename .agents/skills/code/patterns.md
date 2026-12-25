@@ -31,6 +31,8 @@ Flag:
 - Overloading an existing capability flag or hook in shared code to trigger unrelated component behavior (one hook, one responsibility).
 - A copy of an existing client, server, toolkit, or runner with a few lines changed for a new robot or action model instead of parameterizing or subclassing the shared base.
 - A new CLI flag or config key whose only purpose is toggling a one-off branch in shared code.
+- Downstream `components/tools/*` argument vocabularies or single-model/trainer defaults leaking into core `rpent/`.
+- A new `server`, `client`, `transport`, or `cli` layer added before verifying it neither duplicates `rpent/utils/rpc/` nor belongs in an external training or orchestration framework.
 
 Ask for a hook or capability field on `RobotSpec`, a method on `Toolkit` or `Planner`, or a parameter on the shared RPC component.
 
@@ -52,7 +54,11 @@ Expect each component to live in its own module:
 | CLI, Dashboard, evaluation, installer, 2-tier RPC | `rpent/cli/`, `rpent/dashboard/`, `rpent/evaluation/`, `rpent/install/`, `rpent/utils/rpc/` |
 | Component dependencies, overrides, and conflict rules | `component.toml` manifests (`robots/`, `components/`) |
 
-Flag robot-specific prompt text, simulator assumptions, or coordinate transforms placed in `rpent/cli/`, `rpent/planner/`, or `rpent/utils/`, any `pydantic_ai` import in `rpent/tools/`, `components/sim/`, or `robots/`, any `rpent.tools`/`rpent.prompt`/`rpent.planner` import in `components/sim/` or robot `env_server.py`/`rlinf_env.py`/`rpent_env.py`, or any non-stdlib/non-NumPy import in `rpent/spatial/`.
+Flag:
+
+- Robot-specific prompt text, simulator assumptions, or coordinate transforms placed in `rpent/cli/`, `rpent/planner/`, or `rpent/utils/`.
+- A new top-level package under `rpent/` named after a versioned project or model codename (such as `foo_v1`) instead of a neutral capability that survives `v2`/`r2` successors, or missing registration in `CORE_TOP_LEVEL_PACKAGES` (`tests/tooling/layout.py`) and paired EN/ZH `architecture.rst`.
+- Any `pydantic_ai` import in `rpent/tools/`, `components/sim/`, or `robots/`, any `rpent.tools`/`rpent.prompt`/`rpent.planner` import in `components/sim/` or robot `env_server.py`/`rlinf_env.py`/`rpent_env.py`, or any non-stdlib/non-NumPy import in `rpent/spatial/`.
 
 ### Small abstractions with one owner
 
