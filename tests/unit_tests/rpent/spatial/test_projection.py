@@ -37,6 +37,44 @@ def test_equivalent_poses_project_to_the_same_world_points(axes):
     np.testing.assert_allclose(dense[rows, cols], expected)
     assert np.isnan(dense[~(np.isfinite(depth) & (depth > 0))]).all()
 
+    sparse = proj.back_project_pixels(depth, rows, cols, k, pose, camera_axes=axes)
+    assert sparse.dtype == np.float64
+    np.testing.assert_allclose(sparse, expected)
+    empty = proj.back_project_pixels(depth, [], [], k, pose, camera_axes=axes)
+    assert empty.shape == (0, 3) and empty.dtype == np.float64
+    invalid = proj.back_project_pixels(depth, [0, 1], [0, 1], k, pose, camera_axes=axes)
+    assert np.isnan(invalid).all()
+    unmasked = proj.back_project_pixels(
+        depth, [0, 1], [0, 1], k, pose, camera_axes=axes, mask_invalid=False
+    )
+    np.testing.assert_allclose(
+        unmasked,
+        proj.world_from_depth(depth, k, pose, camera_axes=axes, mask_invalid=False)[
+            [0, 1], [0, 1]
+        ],
+    )
+
+
+def test_back_project_pixels_rejects_mismatched_and_non_integer_indices():
+    with pytest.raises(ValueError, match="1D sequences of the same length"):
+        proj.back_project_pixels(
+            np.ones((2, 2)), [0, 1], [0], np.eye(3), np.eye(4), camera_axes="opencv"
+        )
+    with pytest.raises(ValueError, match="1D sequences of the same length"):
+        proj.back_project_pixels(
+            np.ones((2, 2)), [[0]], [[0]], np.eye(3), np.eye(4), camera_axes="opencv"
+        )
+    for bad_rows in ([0.5], [True]):
+        with pytest.raises(ValueError, match="integer pixel indices"):
+            proj.back_project_pixels(
+                np.ones((2, 2)),
+                bad_rows,
+                [0],
+                np.eye(3),
+                np.eye(4),
+                camera_axes="opencv",
+            )
+
 
 def test_projection_rejects_depth_with_a_channel_dimension():
     depth = np.ones((2, 3, 1))
@@ -74,3 +112,13 @@ def test_unknown_axes_do_not_silently_select_a_camera_frame():
 def test_invalid_calibration_is_rejected_before_projection(intrinsic, pose, message):
     with pytest.raises(ValueError, match=message):
         proj.world_from_depth(np.ones((1, 2)), intrinsic, pose, camera_axes="opencv")
+
+
+@pytest.mark.parametrize(
+    "rows, cols", [([-1], [0]), ([0], [-1]), ([2], [0]), ([0], [3])]
+)
+def test_back_project_pixels_rejects_out_of_bounds_and_negative_indices(rows, cols):
+    with pytest.raises(IndexError, match="pixel indices must be within"):
+        proj.back_project_pixels(
+            np.ones((2, 3)), rows, cols, np.eye(3), np.eye(4), camera_axes="opencv"
+        )

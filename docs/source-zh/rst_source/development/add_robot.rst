@@ -377,12 +377,12 @@ toolkit 模块通常包含四部分：
 
 .. _add-robot-move-to:
 
-共享 ``move_to`` 控制器（可选）
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+共享运动控制器（可选）
+~~~~~~~~~~~~~~~~~~~~~~
 
-``rpent/tools/move_to/`` 中的控制器校验输入参数并判断末端执行器是否到位。机器人的 ``move_to`` 工具通过 ``ToolResult.data`` 中的 ``reached`` 和 ``move_status`` 字段报告结果。
+``rpent/tools/motion/`` 中的控制器校验输入参数并判断机械臂或夹爪是否到位。机器人的 ``move_to`` 工具通过 ``ToolResult.data`` 中的 ``reached`` 和 ``move_status`` 字段报告结果。
 
-闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。
+闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。闭环连续夹爪控制使用 ``rpent.tools.motion`` 中的 ``servo_gripper``，按机器人自身的开度单位显式传入 ``opening_tol``\ （以及可选的 ``settle_steps`` 和 ``settle_opening``）。
 
 .. dropdown:: 实现和测试 ``move_to``
 
@@ -411,14 +411,14 @@ toolkit 模块通常包含四部分：
 
       ``step_towards`` 接收位置误差和旋转向量。两者与 ``read_pose()`` 返回的位姿使用同一坐标系。旋转向量的长度表示角度误差，单位为弧度。姿态容差 ``rot_tol`` 默认为 0.02 弧度。
 
-      要判断末端执行器是否停稳或停滞，可从 ``rpent.tools.move_to`` 导入 ``ServoConvergence``，通过 ``convergence`` 参数传入配置。多次移动可复用同一份配置。
+      要判断末端执行器是否停稳或停滞，可从 ``rpent.tools.motion`` 导入 ``ServoConvergence``，通过 ``convergence`` 参数传入配置。多次移动可复用同一份配置。
 
       以下示例仅控制位置。请在原语类中实现所需的回调方法。完整实现见 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
 
       .. code-block:: python
 
          from rpent.tools import ToolResult, tool
-         from rpent.tools.move_to import servo_move_to
+         from rpent.tools.motion import servo_move_to
 
          class MyRobotPrimitives:
              @tool
