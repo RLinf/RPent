@@ -179,13 +179,14 @@ Reuse Shared Controllers and Toolkits
 RPent provides reusable motion controllers and perception tools that platforms
 can wire directly into their toolkit.
 
-Shared ``move_to`` Controllers
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Shared Motion Controllers
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 If your ``move_to`` primitive uses closed-loop Cartesian servoing or
-joint-space motion planning, reuse the controllers in ``rpent/tools/move_to/``
-instead of reimplementing target validation and convergence checks. See
-:ref:`add-robot-move-to` for the callback contract and examples.
+joint-space motion planning, or your gripper tool uses closed-loop opening
+control, reuse the controllers in ``rpent/tools/motion/`` instead of
+reimplementing target validation and convergence checks. See
+:ref:`add-robot-move-to` for the callback contracts and examples.
 
 .. _rgbd-robot-integration:
 
