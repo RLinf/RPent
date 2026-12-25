@@ -55,6 +55,8 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 DEFAULT_ROOTS = ("docs/source-en", "docs/source-zh")
 
 LITERAL_DIRECTIVES = frozenset(

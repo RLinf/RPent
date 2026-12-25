@@ -17,12 +17,12 @@ RPent's documentation rules live in [rules/](rules/) (indexed from [docs/STYLE_G
 
 1. **Classify the page** by where it lives ([rules/base.md](rules/base.md) has the table), and open a current page of the same type in the same section, or its template in [templates/](templates/).
 2. **Read** [rules/base.md](rules/base.md), the file for the page type, [rules/english.md](rules/english.md) and [rules/chinese.md](rules/chinese.md) for the languages you write, and [rules/glossary.md](rules/glossary.md) for terms.
-3. **Check the facts** the page will state against the code (`rpent/`, `robots/`, `pyproject.toml`): every command, CLI flag, config key, install extra, default, path, and success criterion.
+3. **Check the facts** the page will state against the code (`rpent/`, `robots/`, `components/`, `component.toml`, `pyproject.toml`): every command, CLI flag, config key, install component, default, path, and success criterion.
 4. **Plan the page**: its type, its reader, the result the reader reaches, and one line per section saying what it answers.
 5. **Write the English and the Chinese page from the plan**, each in its own language. Write the Chinese natively from the plan rather than translating English sentences one by one.
 6. **Place the page** in the matching `:hidden:` toctree in `docs/source-en/index.rst` and `docs/source-zh/index.rst`, plus any directory routing table without adding a duplicate toctree ([rules/index.md](rules/index.md)). When moving or renaming a page, add the old-to-new redirect to both `conf.py` files. Add a README highlight for a major user-visible feature ([rules/readme.md](rules/readme.md)).
 7. **Go through [rules/mistakes.md](rules/mistakes.md).**
-8. **Run a simplicity and language pass.** Give a fresh agent, which has seen nothing else, only the changed pages, [rules/base.md](rules/base.md), and the language file for each. Ask it first to cut anything the reader does not need for the main path (long-winded explanations, redundant paragraphs, repeated facts, defensive caveats, internal code citations, complex shell glue, and repeated negative-contrast framing such as "this is not A, not B, but C"), and then to rewrite any remaining sentence that reads as translated, padded, or built on code names. Apply the cuts and rewrites that hold.
+8. **Run a simplicity and language pass** (required for new pages or substantive edits > ~30 lines; small single-flag or typo edits can self-check and run `check.py` directly). Give a fresh agent, which has seen nothing else, only the changed pages, [rules/base.md](rules/base.md), and the language file for each. Ask it first to cut anything the reader does not need for the main path (long-winded explanations, redundant paragraphs, repeated facts, defensive caveats, internal code citations, complex shell glue, and repeated negative-contrast framing such as "this is not A, not B, but C"), and then to rewrite any remaining sentence that reads as translated, padded, or built on code names. Apply the cuts and rewrites that hold.
 9. **Run the check** below and fix what it reports.
 
 ### A simulator guide
@@ -34,12 +34,13 @@ RPent's documentation rules live in [rules/](rules/) (indexed from [docs/STYLE_G
 ## Check
 
 ```bash
-python3 .agents/skills/docs/check.py              # docs changed against main
-python3 .agents/skills/docs/check.py FILE ...     # specific pages
-python3 .agents/skills/docs/check.py --no-build   # skip the Sphinx build while iterating
+python3 .agents/skills/docs/check.py                      # docs changed against main
+python3 .agents/skills/docs/check.py FILE_OR_DIR ...      # specific pages or directories
+python3 .agents/skills/docs/check.py --no-build           # skip the Sphinx build while iterating
+python3 .agents/skills/docs/check.py --check-urls         # also HTTP-probe external image URLs
 ```
 
-Page findings count only on the lines the change adds, because older pages may predate current rules; `--all-lines` reports every line of the selected pages. The build always covers both trees (`docs/source-en` and `docs/source-zh`) using `docs/requirements.txt` (`$DOCS_VENV`, `<repo>/.docs-venv`, or the active Python when Sphinx and extensions are already installed). Findings use the shared format of [../README.md](../README.md#findings):
+Page findings count only on the lines the change adds, because older pages may predate current rules; `--all-lines` reports every line of the selected pages. Directory arguments expand automatically to all `*.rst` files under them. The build always covers both trees (`docs/source-en` and `docs/source-zh`) using `docs/requirements.txt` (`$DOCS_VENV`, `<repo>/.docs-venv`, or the active Python when Sphinx and extensions are already installed). Findings use the shared format of [../README.md](../README.md#findings):
 
 | Rule | Severity | Reports |
 |---|---|---|
@@ -49,8 +50,18 @@ Page findings count only on the lines the change adds, because older pages may p
 | `docs/code-name` | major | internal `rpent/`, `robots/`, or `components/` classes, functions, Sphinx API roles, or source paths on a simulator, toolkit, or user guide page |
 | `docs/structure` | major | a new simulator page missing required sections (`Overview`, `Tasks`, `Observation and Action`, `Installation [and Resources]`, `Run a Task`, `View Results`) |
 | `docs/rtd-link` | major | a hardcoded `rpent.readthedocs.io` link inside `docs/` instead of `:doc:` or `:ref:` |
-| `docs/parity` | major or minor | a page without its counterpart, or toctrees that differ (major); a page, README, or CONTRIBUTING changed while its counterpart did not (minor) |
+| `docs/image-url` | major | a redirecting `github.com/<org>/<repo>/raw/` image URL instead of `raw.githubusercontent.com/...` (and HTTP 4xx/5xx when `--check-urls` is passed) |
+| `docs/parity` | major or minor | a page, `conf.py`, or shared `_templates/*.html` without its counterpart, differing toctrees, or diverged shared templates (major); a page, `conf.py`, README, or CONTRIBUTING changed while its counterpart did not (minor) |
+| `docs/tab-parity` | major | paired EN/ZH pages with mismatched `.. tab-set::` or `.. tab-item::` counts |
+| `docs/nested-tabset` | major | nested `.. tab-set::` directives creating stacked tab bars |
+| `docs/heading-consistency` | major | redundant `.. contents::` directive or mismatched EN/ZH heading-level sequence |
+| `docs/no-todo` | major | unfinished `TODO`, `TBD`, or `FIXME` marker in published docs |
+| `docs/legacy-install` | major | legacy `pip install -e ".[<extra>]"` install command outside `get_started/installation.rst` (use `./rpent-install.sh install <component>`) |
+| `docs/path-exists` | major | repository file path (`rpent/`, `robots/`, `components/`, `tests/`) cited in prose that does not exist on disk |
 | `docs/heading` | minor | a code identifier in a heading outside Development and CLI reference |
+| `docs/heading-length` | minor | an overly long heading (> 64 EN chars or > 26 ZH CJK-equiv chars) outside Development and CLI reference |
+| `docs/long-paragraph` | minor | a wall-of-text paragraph (> 140 EN words or > 300 ZH chars) on a simulator or guide page |
+| `docs/jargon` | minor | testing jargon (`smoke test` / `冒烟测试`) or informal ZH shorthand (`采数` / `数采` / `遥操`) |
 | `docs/en-style` | minor | a filler or hype word/phrase that [rules/english.md](rules/english.md) cuts |
 | `docs/zh-style` | minor | 您, 「」, 值得注意的是, 进行, 当……时, 不是/并非……而是……, half-width punctuation in a Chinese sentence, or missing spaces around English/digits ([rules/chinese.md](rules/chinese.md)) |
 | `docs/zh-hard-wrap` | minor | unescaped hard-wrapped Chinese prose inside a paragraph or list item, which renders as a visible space |
@@ -60,9 +71,9 @@ Then read every changed page in full, in both languages, as a reader new to RPen
 - [ ] The checklist in the page type's rules file holds.
 - [ ] **Readability and conciseness**: apply [rules/base.md](rules/base.md#prefer-simplicity-and-readability-over-verbosity). Flag stiff prose, machine-translated or clause-by-clause Chinese, long-winded explanations, internal code citations or developer internals leaking into user pages / duplicating `development/`, repeated negative-contrast framing, and pages bloatier than a clean `main` sibling.
 - [ ] **Code examples**: snippets and commands are complete, copyable, and runnable as written — no placeholder domains (`example.com`), fictional flags/paths, or unframed pseudo-code mixed into runnable steps (illustrative sketches on `development/` are labeled as such).
-- [ ] **Commands and sibling alignment**: one clean copyable main path; commands match actual CLI flags, install extras, and defaults; simulator guides distinguish planner `finish` from native `terminated`.
+- [ ] **Commands and sibling alignment**: one clean copyable main path; commands match actual CLI flags, `component.toml` install commands (`./rpent-install.sh install <component>`), and defaults; simulator guides distinguish planner `finish` from native `terminated`.
 - [ ] **Cross-references**: links inside `docs/` use `:doc:` / `:ref:` (no hardcoded `rpent.readthedocs.io` URLs), related guides link instead of duplicating shared setup or CLI tables, and moved/renamed pages have redirects in both `conf.py` files.
-- [ ] **Docs ↔ code accuracy**: every command, flag, env var, install extra, path, and capability claim matches `main` plus the change; public additions, renames, or removals update all affected EN/ZH pages and prompts/docstrings.
+- [ ] **Docs ↔ code accuracy**: every command, flag, env var, install component, path, and capability claim matches `main` plus the change; public additions, renames, or removals update all affected EN/ZH pages and prompts/docstrings.
 - [ ] **Parity, assets, and README**: paired EN/ZH pages agree on sections, commands, keys, claims, and numbers; media URLs return HTTP 200 directly ([reference.md § Asset and media references](reference.md#asset-and-media-references)); noteworthy features get a README highlight ([rules/readme.md](rules/readme.md)).
 - [ ] None of the mistakes in [rules/mistakes.md](rules/mistakes.md) remains.
 

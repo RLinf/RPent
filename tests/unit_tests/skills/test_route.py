@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import re
 import runpy
 import subprocess
 from pathlib import Path
@@ -30,13 +31,53 @@ def test_load_areas_discovers_all_rpent_area_skills():
     assert set(areas) == {"code", "docs", "robots"}
     assert areas["code"].owns("rpent/cli/main.py")
     assert areas["code"].owns("tests/unit_tests/skills/test_route.py")
+    assert areas["code"].owns("rpent-install.sh")
+    assert areas["code"].owns("MANIFEST.in")
+    assert areas["code"].owns(".pre-commit-config.yaml")
     assert areas["docs"].owns("docs/source-en/rst_source/simulators/libero.rst")
     assert areas["docs"].owns("README.zh-CN.md")
     assert areas["docs"].owns("CONTRIBUTING.md")
     assert areas["robots"].owns("robots/libero/robot_spec.py")
+    assert areas["robots"].owns("rpent/install/manifest.py")
+    assert areas["robots"].owns("rpent-install.sh")
+    assert areas["robots"].owns("setup.py")
+    assert areas["robots"].owns("MANIFEST.in")
+    assert areas["robots"].owns("tests/tooling/layout.py")
     assert areas["robots"].owns("pyproject.toml")
     assert areas["robots"].owns(".github/workflows/embodied-gpu-e2e.yml")
+    assert areas["robots"].owns(".github/workflows/optin-gpu-e2e.yml")
+    assert areas["robots"].owns(".github/workflows/package.yml")
     assert not areas["docs"].owns("rpent/cli/main.py")
+
+
+def test_ci_targets_global_files_are_routed_by_robots_skill():
+    ci_targets = runpy.run_path(str(REPO_ROOT / "tests/tooling/ci_targets.py"))
+    areas = {a.name: a for a in route["load_areas"]()}
+    robots = areas["robots"]
+    for rel in (
+        *ci_targets["_INSTALL_GLOBAL_FILES"],
+        *ci_targets["_RUNTIME_GLOBAL_FILES"],
+    ):
+        assert robots.owns(rel), f"robots skill paths: missing CI target file {rel}"
+
+
+def test_skill_frontmatter_names_and_relative_links_are_valid():
+    skills_dir = REPO_ROOT / ".agents/skills"
+    link_re = re.compile(r"\[[^\]]+\]\(([^)#]+?)(?:#[^)]*)?\)")
+    for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
+        text = skill_md.read_text(encoding="utf-8")
+        name_match = re.search(r"^name:\s*(\S+)\s*$", text, re.MULTILINE)
+        assert name_match is not None, f"{skill_md} missing frontmatter name"
+        assert name_match.group(1) == skill_md.parent.name
+
+    for md in sorted(skills_dir.rglob("*.md")):
+        text = md.read_text(encoding="utf-8")
+        for match in link_re.finditer(text):
+            target = match.group(1).strip()
+            if not target or target.startswith(("http://", "https://", "mailto:")):
+                continue
+            resolved = (md.parent / target).resolve()
+            assert resolved.exists(), f"broken link {target!r} in {md}"
 
 
 @pytest.mark.parametrize(

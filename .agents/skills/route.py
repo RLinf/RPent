@@ -44,6 +44,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 SKILLS_DIR = Path(__file__).resolve().parent
 RPENT_REMOTE = re.compile(r"github\.com[:/]RLinf/RPent(?:\.git)?\s+\(fetch\)")
 SEVERITIES = ("critical", "major", "minor")
@@ -334,7 +336,10 @@ def select(area: str, args: argparse.Namespace) -> Selection:
     if not args.files:
         return Selection(base, tuple(area_changes(area, base)), args.all_lines)
     by_path = {c.path: c for c in changes(base)}
-    paths = [Path(f).resolve().relative_to(REPO_ROOT).as_posix() for f in args.files]
+    paths = [
+        Path(f).resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+        for f in args.files
+    ]
     selected = tuple(by_path.get(p, Change("M", p)) for p in paths)
     return Selection(base, selected, args.all_lines)
 

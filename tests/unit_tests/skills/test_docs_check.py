@@ -320,3 +320,86 @@ def test_check_doc_symbols_uses_cwd_git_toplevel(tmp_path, monkeypatch):
         "Demo\n====\n\nUse ``MissingWorktreeSymbol``.\n", encoding="utf-8"
     )
     assert doc_symbols["main"]([]) == 1
+
+
+def test_docs_check_expands_directories_and_checks_tabs_headings_and_image_urls(
+    tmp_path,
+):
+    en_dir = tmp_path / "docs" / "source-en" / "rst_source" / "guides"
+    zh_dir = tmp_path / "docs" / "source-zh" / "rst_source" / "guides"
+    en_dir.mkdir(parents=True)
+    zh_dir.mkdir(parents=True)
+
+    (en_dir / "demo.rst").write_text(
+        "Demo\n====\n\n"
+        ".. image:: https://github.com/RLinf/misc/raw/main/pic/logo.png\n\n"
+        "Section One\n-----------\n\n"
+        ".. tab-set::\n\n"
+        "   .. tab-item:: A\n\n"
+        "      Hi\n\n"
+        "   .. tab-item:: B\n\n"
+        "      Bye\n",
+        encoding="utf-8",
+    )
+    (zh_dir / "demo.rst").write_text(
+        "示例\n====\n\n.. tab-set::\n\n   .. tab-item:: A\n\n      你好\n",
+        encoding="utf-8",
+    )
+
+    expanded = docs_check["_expand_file_args"](["docs/source-en"], tmp_path)
+    assert expanded == ["docs/source-en/rst_source/guides/demo.rst"]
+
+    tabs = docs_check["check_tabs"](expanded, tmp_path)
+    assert len(tabs) == 1
+    assert tabs[0].rule == "docs/tab-parity"
+
+    headings = docs_check["check_heading_parity"](expanded, tmp_path)
+    assert len(headings) == 1
+    assert headings[0].rule == "docs/heading-consistency"
+
+    sel = route["Selection"]("main", (route["Change"]("A", expanded[0]),), True)
+    urls = docs_check["check_image_urls"](
+        sel.changes, sel, check_http=False, root=tmp_path
+    )
+    assert len(urls) == 1
+    assert urls[0].rule == "docs/image-url"
+
+
+def test_check_writing_catches_todo_nested_tabset_legacy_install_path_and_jargon(
+    tmp_path,
+):
+    (tmp_path / "rpent").mkdir()
+    (tmp_path / "rpent" / "real.py").write_text("x = 1\n", encoding="utf-8")
+
+    page = tmp_path / "demo.rst"
+    page.write_text(
+        "Demo\n====\n\n"
+        ".. contents::\n\n"
+        "TODO: finish this section and run a smoke test.\n\n"
+        "See ``rpent/real.py`` and ``rpent/ghost.py``.\n\n"
+        ".. code-block:: bash\n\n"
+        '   uv pip install -e ".[libero]"\n\n'
+        ".. tab-set::\n\n"
+        "   .. tab-item:: Outer\n\n"
+        "      .. tab-set::\n\n"
+        "         .. tab-item:: Inner\n\n"
+        "            Nested.\n",
+        encoding="utf-8",
+    )
+    findings = writing["check_page"](
+        page,
+        "docs/source-en/rst_source/guides/demo.rst",
+        frozenset(),
+        False,
+        root=tmp_path,
+    )
+    rules = {f.rule for f in findings}
+    assert "docs/heading-consistency" in rules
+    assert "docs/no-todo" in rules
+    assert "docs/jargon" in rules
+    assert "docs/legacy-install" in rules
+    assert "docs/nested-tabset" in rules
+    assert "docs/path-exists" in rules
+    path_hits = [f.message for f in findings if f.rule == "docs/path-exists"]
+    assert len(path_hits) == 1
+    assert "rpent/ghost.py" in path_hits[0]

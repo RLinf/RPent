@@ -40,6 +40,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 
 def repo_root() -> Path:
     """The RPent checkout containing the working directory, or this script's repo."""

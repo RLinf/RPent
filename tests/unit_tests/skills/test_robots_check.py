@@ -19,9 +19,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 robots_check = runpy.run_path(str(REPO_ROOT / ".agents/skills/robots/check.py"))
+robots_driver = runpy.run_path(str(REPO_ROOT / ".agents/skills/robots/driver.py"))
 
 
-def test_real_repo_passes_exports_lazy_imports_packaging_and_e2e_targets():
+def test_real_repo_passes_exports_lazy_imports_manifests_layout_packaging_and_e2e():
     for robot_dir in sorted((REPO_ROOT / "robots").iterdir()):
         if not robot_dir.is_dir() or robot_dir.name.startswith(("_", ".")):
             continue
@@ -30,6 +31,8 @@ def test_real_repo_passes_exports_lazy_imports_packaging_and_e2e_targets():
         for entry in (f"{rel}/__init__.py", f"{rel}/robot_spec.py"):
             if (REPO_ROOT / entry).is_file():
                 assert robots_check["check_lazy_imports"](entry, REPO_ROOT) == []
+    assert robots_check["check_manifests"](REPO_ROOT) == []
+    assert robots_check["check_layout"](REPO_ROOT) == []
     assert robots_check["check_packaging"](REPO_ROOT) == []
     assert robots_check["check_e2e_targets"](REPO_ROOT) == []
 
@@ -111,3 +114,57 @@ def test_check_e2e_targets_validates_declarative_suite_tomls(tmp_path):
     findings = robots_check["check_e2e_targets"](tmp_path)
     assert len(findings) == 2
     assert all(f.rule == "robots/e2e-targets" for f in findings)
+
+    # Unknown component/model, duplicate case name, {gpu1} with gpus=1, and /path/to.
+    comp_dir = tmp_path / "robots" / "demo"
+    comp_dir.mkdir(parents=True)
+    (comp_dir / "component.toml").write_text(
+        'schema = 2\nname = "robot-demo"\nprobe = "robots.demo"\n',
+        encoding="utf-8",
+    )
+    (suites_dir / "broken.toml").write_text(
+        'component = "robot-ghost"\n'
+        "[[cases]]\n"
+        'name = "dup"\n'
+        'models = ["model-ghost"]\n'
+        'args = ["--device", "{gpu1}", "--ckpt", "/path/to/ckpt"]\n'
+        "[[cases]]\n"
+        'name = "dup"\n',
+        encoding="utf-8",
+    )
+    deep = robots_check["check_e2e_targets"](tmp_path)
+    msgs = [f.message for f in deep]
+    assert any("robot-ghost" in m for m in msgs)
+    assert any("model-ghost" in m for m in msgs)
+    assert any("duplicate case name" in m for m in msgs)
+    assert any("{gpu1}" in m for m in msgs)
+    assert any("/path/to/ckpt" in m for m in msgs)
+
+
+def test_check_manifests_catches_invalid_component_toml(tmp_path):
+    comp = tmp_path / "robots" / "bad" / "component.toml"
+    comp.parent.mkdir(parents=True)
+    comp.write_text(
+        'schema = 2\nname = "robot-bad"\nprobe = "robots.bad"\n'
+        'dependencies = ["pkg @ git+https://github.com/example/pkg.git@main"]\n',
+        encoding="utf-8",
+    )
+    findings = robots_check["check_manifests"](tmp_path)
+    assert len(findings) == 1
+    assert findings[0].rule == "robots/manifest"
+    assert "generic branch" in findings[0].message
+
+
+def test_robots_driver_list_and_dry_run(capsys):
+    assert robots_driver["main"](["list"]) == 0
+    list_out = capsys.readouterr().out
+    assert "libero" in list_out
+    assert "metaworld" in list_out
+
+    assert (
+        robots_driver["main"](["dry-run", "libero", "--case", "pi05", "--mode", "ci"])
+        == 0
+    )
+    dry_out = capsys.readouterr().out
+    assert "run_gpu_suite.sh install robot-libero" in dry_out
+    assert "run_gpu_suite.sh eval libero pi05" in dry_out

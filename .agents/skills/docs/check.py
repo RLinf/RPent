@@ -13,13 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Check changed RPent docs: build, markup, symbols, links, pairing, and writing.
+"""Check changed RPent docs: build, markup, symbols, links, parity, tabs, and writing.
 
 Usage::
 
     python3 .agents/skills/docs/check.py              # docs changed against main
-    python3 .agents/skills/docs/check.py FILE ...     # specific pages
+    python3 .agents/skills/docs/check.py FILE_OR_DIR  # specific pages or directories
     python3 .agents/skills/docs/check.py --no-build   # skip the Sphinx build
+    python3 .agents/skills/docs/check.py --check-urls # also HTTP-probe external image URLs
 
 Page findings count only on lines the change adds (``--all-lines`` counts every
 line); the build always covers both trees. The build runs in the active Python
@@ -34,7 +35,12 @@ import re
 import sys
 import tempfile
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -68,12 +74,28 @@ PAIRED_ROOT_DOCS = {
     "CONTRIBUTING.md": "CONTRIBUTING_zh.md",
     "CONTRIBUTING_zh.md": "CONTRIBUTING.md",
 }
+SHARED_TEMPLATES = (
+    "_templates/layout.html",
+    "_templates/global-sidebar-nav.html",
+    "_templates/sidebar-brand.html",
+    "_templates/sidebar-tools.html",
+)
 RTD_LINK = re.compile(r"rpent\.readthedocs\.io/(?:en|zh-cn)/latest/rst_source/")
 WARNING_AT = re.compile(
     r"^(?P<path>/[^:\s]+)(?::(?P<line>\d+))?: (?:WARNING|ERROR|SEVERE): "
 )
 LIST_MARKER = re.compile(r"^(?:\* -|[-*+]|#\.|\d+\.)\s+")
 TABLE_BORDER = re.compile(r"^\s*=+(?:\s+=+)+\s*$")
+TAB_SET_LINE = re.compile(r"^\s*\.\.\s+tab-set::", re.MULTILINE)
+TAB_ITEM_LINE = re.compile(r"^\s*\.\.\s+tab-item::", re.MULTILINE)
+RST_IMAGE_URL = re.compile(
+    r"^\s*(?:\.\.\s+(?:figure|image)::|:img-top:)\s+(https?://\S+)\s*$"
+)
+MD_IMAGE_URL = re.compile(
+    r"""(?:<img\b[^>]*\bsrc=["'](https?://[^"']+)["']|!\[[^\]]*\]\((https?://[^)\s]+)\))"""
+)
+GITHUB_RAW_REDIRECT = re.compile(r"^https?://github\.com/[^/\s]+/[^/\s]+/raw/")
+HEADING_UNDERLINE = re.compile(r"^([=\-~^\"'`#*+])\1{2,}\s*$")
 
 
 def relative(path: str, root: Path | None = None) -> str:
@@ -95,16 +117,42 @@ def counterpart(path: str) -> str | None:
     return None
 
 
+def _expand_file_args(files: list[str], root: Path | None = None) -> list[str]:
+    """Expand directory arguments into their ``*.rst`` files."""
+    base = root or route.REPO_ROOT
+    expanded: list[str] = []
+    for raw in files:
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = base / candidate
+        if candidate.is_dir():
+            expanded.extend(
+                p.resolve().relative_to(base.resolve()).as_posix()
+                for p in sorted(candidate.rglob("*.rst"))
+            )
+        else:
+            expanded.append(raw)
+    return expanded
+
+
 def check_parity(
     changes: list[route.Change] | tuple[route.Change, ...],
     root: Path | None = None,
 ) -> list[route.Finding]:
+    """Check EN/ZH page pairing, conf.py pairing, and shared template byte parity."""
     base = root or route.REPO_ROOT
     changed = {c.path for c in changes}
     findings: list[route.Finding] = []
+    checked_shared: set[str] = set()
     for change in changes:
         other = counterpart(change.path)
-        if other is None or not change.path.endswith((".rst", ".md")):
+        is_conf = change.path in ("docs/source-en/conf.py", "docs/source-zh/conf.py")
+        is_shared_tpl = any(change.path.endswith(s) for s in SHARED_TEMPLATES)
+        if other is None or (
+            not change.path.endswith((".rst", ".md"))
+            and not is_conf
+            and not is_shared_tpl
+        ):
             continue
         exists = (base / other).exists()
         if change.status == "D" and exists and other not in changed:
@@ -133,6 +181,22 @@ def check_parity(
                     f"changed while {other} did not; check whether it needs the same change",
                 )
             )
+        for suffix in SHARED_TEMPLATES:
+            if change.path.endswith(suffix) and suffix not in checked_shared:
+                checked_shared.add(suffix)
+                en_f = base / "docs/source-en" / suffix
+                zh_f = base / "docs/source-zh" / suffix
+                if en_f.exists() and zh_f.exists():
+                    if en_f.read_bytes() != zh_f.read_bytes():
+                        findings.append(
+                            route.Finding(
+                                "major",
+                                change.path,
+                                None,
+                                "docs/parity",
+                                f"EN and ZH copies of {suffix} differ; keep shared templates identical",
+                            )
+                        )
     return findings
 
 
@@ -179,6 +243,202 @@ def check_toctrees(pages: list[str], root: Path | None = None) -> list[route.Fin
             findings.append(
                 route.Finding(
                     "major", en_page, None, "docs/parity", f"toctrees differ ({only})"
+                )
+            )
+    return findings
+
+
+def check_tabs(pages: list[str], root: Path | None = None) -> list[route.Finding]:
+    """Ensure paired EN and ZH pages have the same number of tab-sets and tab-items."""
+    base = root or route.REPO_ROOT
+    findings: list[route.Finding] = []
+    pairs = {
+        (page, counterpart(page))
+        if page.startswith("docs/source-en/")
+        else (counterpart(page), page)
+        for page in pages
+        if counterpart(page)
+    }
+    for en_page, zh_page in sorted(pairs):
+        assert en_page is not None and zh_page is not None
+        mine, theirs = base / en_page, base / zh_page
+        if not (mine.exists() and theirs.exists()):
+            continue
+        en_text = mine.read_text(encoding="utf-8")
+        zh_text = theirs.read_text(encoding="utf-8")
+        en_counts = (
+            len(TAB_SET_LINE.findall(en_text)),
+            len(TAB_ITEM_LINE.findall(en_text)),
+        )
+        zh_counts = (
+            len(TAB_SET_LINE.findall(zh_text)),
+            len(TAB_ITEM_LINE.findall(zh_text)),
+        )
+        if en_counts != zh_counts:
+            findings.append(
+                route.Finding(
+                    "major",
+                    en_page,
+                    None,
+                    "docs/tab-parity",
+                    f"tab structure differs between EN ({en_counts[0]} tab-set, "
+                    f"{en_counts[1]} tab-item) and ZH ({zh_counts[0]} tab-set, "
+                    f"{zh_counts[1]} tab-item)",
+                )
+            )
+    return findings
+
+
+def _heading_levels(text: str) -> list[int]:
+    lines = text.splitlines()
+    order: dict[str, int] = {}
+    seq: list[int] = []
+    for title, under in zip(lines, lines[1:]):
+        stripped = title.strip()
+        if (
+            stripped
+            and not stripped.startswith("..")
+            and HEADING_UNDERLINE.match(under)
+            and len(under.strip()) >= max(3, len(stripped) // 2)
+        ):
+            ch = under.strip()[0]
+            if ch not in order:
+                order[ch] = len(order) + 1
+            seq.append(order[ch])
+    return seq
+
+
+def check_heading_parity(
+    pages: list[str], root: Path | None = None
+) -> list[route.Finding]:
+    """Ensure paired EN and ZH pages share the same heading-level sequence."""
+    base = root or route.REPO_ROOT
+    findings: list[route.Finding] = []
+    pairs = {
+        (page, counterpart(page))
+        if page.startswith("docs/source-en/")
+        else (counterpart(page), page)
+        for page in pages
+        if counterpart(page)
+    }
+    for en_page, zh_page in sorted(pairs):
+        assert en_page is not None and zh_page is not None
+        mine, theirs = base / en_page, base / zh_page
+        if not (mine.exists() and theirs.exists()):
+            continue
+        en_seq = _heading_levels(mine.read_text(encoding="utf-8"))
+        zh_seq = _heading_levels(theirs.read_text(encoding="utf-8"))
+        if en_seq != zh_seq:
+            findings.append(
+                route.Finding(
+                    "major",
+                    en_page,
+                    None,
+                    "docs/heading-consistency",
+                    f"heading-level sequence differs between EN ({len(en_seq)} headings) "
+                    f"and ZH ({len(zh_seq)} headings); align section structure",
+                )
+            )
+    return findings
+
+
+def _probe_url(url: str) -> tuple[int | None, str | None]:
+    """Return ``(http_status, network_error)`` for an external image URL."""
+    parts = urllib.parse.urlsplit(url)
+    safe_url = urllib.parse.urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc.encode("idna").decode("ascii"),
+            urllib.parse.quote(parts.path, safe="/:@!$&'()*+,;=-._~%"),
+            urllib.parse.quote(parts.query, safe="=/?:@!$&'()*+,;=-._~%"),
+            urllib.parse.quote(parts.fragment, safe=""),
+        )
+    )
+    headers = {"User-Agent": "RPent-docs-check/1.0"}
+    for method, extra in (("HEAD", {}), ("GET", {"Range": "bytes=0-0"})):
+        req = urllib.request.Request(
+            safe_url, method=method, headers={**headers, **extra}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                return resp.status, None
+        except urllib.error.HTTPError as err:
+            if method == "HEAD" and err.code in (403, 405, 501):
+                continue
+            return err.code, None
+        except (urllib.error.URLError, OSError) as err:
+            return None, str(err)
+    return None, "probe failed"
+
+
+def check_image_urls(
+    changes: list[route.Change] | tuple[route.Change, ...],
+    selection: route.Selection,
+    *,
+    check_http: bool = False,
+    root: Path | None = None,
+) -> list[route.Finding]:
+    """Check external figure/image URLs for github.com/.../raw/ redirects (and optional HTTP 200)."""
+    base = root or route.REPO_ROOT
+    findings: list[route.Finding] = []
+    targets: list[tuple[str, int, str]] = []
+    for change in changes:
+        if change.status == "D":
+            continue
+        is_rst = change.path.endswith(".rst") and change.path.startswith("docs/")
+        is_md = change.path in ("README.md", "README.zh-CN.md")
+        if not (is_rst or is_md):
+            continue
+        path = base / change.path
+        if not path.is_file():
+            continue
+        allowed = selection.lines(change)
+        for lineno, line in enumerate(
+            path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
+        ):
+            if allowed is not None and lineno not in allowed:
+                continue
+            urls: list[str] = []
+            if is_rst:
+                m = RST_IMAGE_URL.match(line)
+                if m:
+                    urls.append(m.group(1))
+            else:
+                for m in MD_IMAGE_URL.finditer(line):
+                    urls.append(m.group(1) or m.group(2))
+            for url in urls:
+                if GITHUB_RAW_REDIRECT.match(url):
+                    findings.append(
+                        route.Finding(
+                            "major",
+                            change.path,
+                            lineno,
+                            "docs/image-url",
+                            f"use raw.githubusercontent.com instead of redirecting github.com/.../raw/ URL: {url}",
+                        )
+                    )
+                targets.append((change.path, lineno, url))
+
+    if not check_http or not targets:
+        return findings
+
+    cache: dict[str, tuple[int | None, str | None]] = {}
+    for rel, lineno, url in targets:
+        if url not in cache:
+            status, net_err = _probe_url(url)
+            cache[url] = (status, net_err)
+            if net_err is not None and len(cache) == 1:
+                print("skipped: external image URL HTTP checks (network unavailable)")
+                break
+        status, _ = cache[url]
+        if status is not None and status >= 400 and status != 429:
+            findings.append(
+                route.Finding(
+                    "major",
+                    rel,
+                    lineno,
+                    "docs/image-url",
+                    f"external image URL returned HTTP {status}: {url}",
                 )
             )
     return findings
@@ -306,7 +566,14 @@ def check_build() -> list[route.Finding]:
 def main(argv: list[str] | None = None) -> int:
     parser = route.check_parser(__doc__.splitlines()[0])
     parser.add_argument("--no-build", action="store_true", help="skip the Sphinx build")
+    parser.add_argument(
+        "--check-urls",
+        action="store_true",
+        help="also probe external image/figure URLs over HTTP (off by default for offline CI)",
+    )
     args = parser.parse_args(argv)
+    if args.files:
+        args.files = _expand_file_args(args.files)
     selection = route.select("docs", args)
     changes = selection.changes
     pages = [
@@ -314,7 +581,13 @@ def main(argv: list[str] | None = None) -> int:
         for c in changes
         if c.status != "D" and c.path.endswith(".rst") and c.path.startswith("docs/")
     ]
-    findings = check_parity(changes) + check_toctrees(pages)
+    findings = (
+        check_parity(changes)
+        + check_toctrees(pages)
+        + check_tabs(pages)
+        + check_heading_parity(pages)
+        + check_image_urls(changes, selection, check_http=args.check_urls)
+    )
     if pages:
         _ensure_docutils(argv)
         import check_writing
@@ -332,7 +605,9 @@ def main(argv: list[str] | None = None) -> int:
         for page in pages:
             path = route.REPO_ROOT / page
             page_findings = check_page(path, page, known)
-            page_findings += check_writing.check_page(path, page, names, page in added)
+            page_findings += check_writing.check_page(
+                path, page, names, page in added, root=route.REPO_ROOT
+            )
             findings += selection.relevant(page_findings)
     if args.no_build:
         print("skipped: the Sphinx build (--no-build)")

@@ -45,6 +45,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 REQUIRED_DOCS_MODULES = (
     "sphinx",
     "pydata_sphinx_theme",

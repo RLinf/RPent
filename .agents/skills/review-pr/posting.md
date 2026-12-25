@@ -4,7 +4,7 @@ Read this file only when the user asks to post, update, or reply to a review on 
 
 ## 1. Build, lint, and post
 
-Return to the root of the RPent checkout where you loaded this skill. Write the GitHub create-review API payload as JSON (`json.dump` for clean escaping), lint it, then post it. `body` is the main comment from `review-pr/SKILL.md` step 8 (without `### Inline comments` or `## Check summary`):
+Return to the root of the RPent checkout where you loaded this skill. Write the GitHub create-review API payload as JSON (`json.dump` for clean escaping), lint it, then post it. `body` is the main comment from `review-pr/SKILL.md` step 6 (without `### Inline comments` or `## Check summary`):
 
 ```bash
 python3 .agents/skills/review-pr/lint_review.py template      # main-comment skeleton
@@ -46,7 +46,7 @@ Write for a reader who may not know both RPent internals and this module. Each i
 
 1. **Header**: first line `**F<n> · <severity> · <category>: <plain title>**` matching its row in the Findings table.
 2. **Problem (1–3 sentences)**: start from what the code or doc is trying to do, state what happens instead and why it matters, then cite identifiers or `main:<path>:<line>` as needed.
-3. **`Suggested fix:`**: one sentence stating what to change, followed by a `suggestion` block when replacing the exact commented lines (verify indentation, target lines, and syntax), or a fenced code block otherwise.
+3. **`Suggested fix:`**: state the change in one direct sentence. Use a `suggestion` block only for a small, direct replacement on the commented lines (verify indentation, target lines, and syntax). When the right fix changes the design, moves ownership, simplifies an abstraction, or spans multiple functions, describe the structural change and what code to remove—use a short fenced sketch if helpful, or omit the code block when the sentence is already clear; never shrink a design fix into a local patch just to fit a `suggestion` block.
 4. **`Evidence:`**: one short line with the check/command result or exact trace (for unresolved findings, what settles it).
 
 Keep prose plain and direct: short sentences, active voice, one line per paragraph (GitHub turns newlines into line breaks), no HTML, no hedging, no filler, and no praise. Write in English unless asked otherwise.

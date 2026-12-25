@@ -17,9 +17,10 @@
 
 Each page's type comes from where it lives (``rules/base.md``). These rules
 catch the mechanical forms of the mistakes in ``rules/mistakes.md``: internal
-code names on user-facing pages, missing simulator sections, code in headings,
-and English and Chinese phrasing that the language rules ban. ``docs/check.py``
-runs them on the lines a change adds.
+code names on user-facing pages, missing simulator sections, unfinished TODOs,
+nested tab-sets, legacy ``pyproject.toml`` extra installs, broken repo paths,
+redundant ``.. contents::``, code in headings, and English and Chinese phrasing
+that the language rules ban. ``docs/check.py`` runs them on added lines.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 import check_rst_markup
@@ -74,11 +76,29 @@ YAML_KEY = re.compile(r"^\s*([A-Za-z_]\w*)\s*:", re.MULTILINE)
 UNDERLINE = re.compile(r"^([=\-~^\"'`#*+])\1{2,}\s*$")
 MARKUP = re.compile(r"``[^`]*``|:\w+:`[^`]*`|`[^`]*`_{0,2}|\*\*|\|")
 
+TODO_MARKER = re.compile(r"\b(?:TODO|TBD|FIXME)\b")
+CONTENTS_DIRECTIVE = re.compile(r"^\s*\.\.\s+contents::")
+TAB_SET_DIRECTIVE = re.compile(r"^(\s*)\.\.\s+tab-set::\s*$")
+LEGACY_EXTRA_INSTALL = re.compile(
+    r"\b(?:uv\s+)?pip\s+install\b[^\n]*?(?:-e\s+)?[\"']?\.\[([^\]]+)\][\"']?"
+)
+REPO_PATH_LITERAL = re.compile(
+    r"``((?:rpent|robots|components|tests)/[A-Za-z0-9_./-]+\.(?:py|yaml|yml|sh|toml|json|rst))``"
+)
+ILLUSTRATIVE_PATH = re.compile(
+    r"(?:myrobot|my_|example_|your_|new_|demo|foo|bar|placeholder|exports/|<|>)"
+)
+JARGON_RE = re.compile(
+    r"(?:冒烟测试|\bsmoke\s+(?:test|check)\b|采数|数采|遥操(?!作))",
+    re.IGNORECASE,
+)
+
 #: User-facing tool and planner names that appear legitimately in user guides.
 USER_FACING_NAMES = frozenset(
     {
         "claude_code",
         "gemini_cli",
+        "opencode",
         "move_to",
         "move_to_pose",
         "set_gripper",
@@ -234,7 +254,7 @@ def _json_keys(obj: object) -> set[str]:
 
 
 def code_names(root: Path) -> frozenset[str]:
-    """Classes and functions under ``rpent/``, ``robots/``, ``components/``, and ``toolkits/``, minus config/user names."""
+    """Classes and functions under ``rpent/``, ``robots/``, ``components/``, minus config/user names."""
     defined: set[str] = set()
     keys: set[str] = set()
     for folder in ("rpent", "robots", "components", "toolkits"):
@@ -320,19 +340,100 @@ def prose_rows(source: str) -> list[tuple[int, str]]:
     return rows
 
 
+def _cjk_equiv_len(text: str) -> float:
+    return sum(
+        1.0 if unicodedata.east_asian_width(ch) in ("W", "F") else 0.5 for ch in text
+    )
+
+
+def _check_nested_tabsets(lines: list[str]) -> list[int]:
+    """Return 1-based line numbers of nested ``.. tab-set::`` directives."""
+    nested: list[int] = []
+    active_indents: list[int] = []
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        while active_indents and indent <= active_indents[-1]:
+            active_indents.pop()
+        if TAB_SET_DIRECTIVE.match(line):
+            if active_indents:
+                nested.append(number)
+            active_indents.append(indent)
+    return nested
+
+
 def check_page(
-    path: Path, rel: str, names: frozenset[str], new: bool
+    path: Path,
+    rel: str,
+    names: frozenset[str],
+    new: bool,
+    root: Path | None = None,
 ) -> list[route.Finding]:
     """The writing rules for one page, given its type and whether it is new."""
     kind = page_type(rel)
     lang = "zh" if rel.startswith("docs/source-zh/") else "en"
     source = path.read_text(encoding="utf-8")
     lines = source.splitlines()
+    blocks = check_rst_markup.prose_blocks(source)
     rows = prose_rows(source)
     findings: list[route.Finding] = []
 
     def add(severity: str, line: int | None, rule: str, message: str) -> None:
         findings.append(route.Finding(severity, rel, line, rule, message))
+
+    for number in _check_nested_tabsets(lines):
+        add(
+            "major",
+            number,
+            "docs/nested-tabset",
+            "nested .. tab-set:: directive creates stacked tab bars; flatten into one tab-set",
+        )
+
+    is_installation_doc = rel.endswith("/get_started/installation.rst")
+    for number, line in enumerate(lines, 1):
+        stripped = line.lstrip()
+        if CONTENTS_DIRECTIVE.match(line):
+            add(
+                "major",
+                number,
+                "docs/heading-consistency",
+                "redundant .. contents:: directive; the theme already renders the page TOC",
+            )
+        if not stripped.startswith(".. ") and TODO_MARKER.search(line):
+            add(
+                "major",
+                number,
+                "docs/no-todo",
+                "unfinished TODO/TBD/FIXME marker in published docs",
+            )
+        if not is_installation_doc:
+            extra_match = LEGACY_EXTRA_INSTALL.search(line)
+            if extra_match:
+                extra_val = extra_match.group(1).strip()
+                if extra_val != "planner":
+                    add(
+                        "major",
+                        number,
+                        "docs/legacy-install",
+                        f"legacy pyproject extra install '.[{extra_val}]'; use "
+                        "'./rpent-install.sh install <component>' instead",
+                    )
+
+    if root is not None and (root / "rpent").is_dir():
+        for number, text in rows:
+            for match in REPO_PATH_LITERAL.finditer(text):
+                cand = match.group(1)
+                if ILLUSTRATIVE_PATH.search(cand):
+                    continue
+                if not (root / cand).exists():
+                    add(
+                        "major",
+                        number,
+                        "docs/path-exists",
+                        f"cited repository path ``{cand}`` does not exist on disk",
+                    )
 
     if kind in CODE_NAME_SEVERITY:
         cmd_paths, cmd_dirs = _command_block_paths(source)
@@ -389,6 +490,20 @@ def check_page(
                     "docs/heading",
                     "name the task or idea, not a code identifier",
                 )
+            if lang == "en" and len(title) > 64:
+                add(
+                    "minor",
+                    number,
+                    "docs/heading-length",
+                    f"heading is {len(title)} chars (> 64); shorten for sidebar readability",
+                )
+            elif lang == "zh" and _cjk_equiv_len(title) > 26:
+                add(
+                    "minor",
+                    number,
+                    "docs/heading-length",
+                    "中文标题偏长（> 26 个汉字宽）；请精简以便侧边栏扫描",
+                )
 
     if new and SIMULATOR_PAGE.match(rel):
         titles = {title for _, title in headings(lines)}
@@ -403,7 +518,36 @@ def check_page(
                 f"a simulator guide needs the sections: {', '.join(missing)}",
             )
 
+    if kind in ("simulator", "guide"):
+        for block in blocks:
+            first_line = block.text.lstrip()
+            if first_line.startswith(("* -", "-", "*", "+", ":", "|", "=")):
+                continue
+            plain_para = MARKUP.sub(" ", block.text).strip()
+            if lang == "en" and len(plain_para.split()) > 140:
+                add(
+                    "minor",
+                    block.lines[0],
+                    "docs/long-paragraph",
+                    f"paragraph has {len(plain_para.split())} words (> 140); split or trim for scanning",
+                )
+            elif lang == "zh" and len(re.sub(r"\s+", "", plain_para)) > 300:
+                add(
+                    "minor",
+                    block.lines[0],
+                    "docs/long-paragraph",
+                    "段落超过 300 字；请拆分或精简以便阅读",
+                )
+
     for number, text in rows:
+        if JARGON_RE.search(text):
+            add(
+                "minor",
+                number,
+                "docs/jargon",
+                "avoid testing jargon or informal shorthand (smoke test/冒烟测试/采数/遥操); "
+                "describe the concrete check or action directly",
+            )
         if lang == "en":
             for match in EN_PHRASES.finditer(text):
                 add(

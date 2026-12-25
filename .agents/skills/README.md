@@ -8,9 +8,9 @@ An area skill owns part of the repository. It tells an agent what to read before
 
 | Skill | Owns |
 |---|---|
-| [code](code/SKILL.md) | code, tests, tools, and CI: `rpent/`, `robots/`, `components/`, `tests/`, `.github/`, `pyproject.toml`, any `.py` file |
+| [code](code/SKILL.md) | code, tests, tools, and CI: `rpent/`, `robots/`, `components/`, `tests/`, `.github/`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `.pre-commit-config.yaml`, `rpent-install.sh`, any `.py` or `.sh` file |
 | [docs](docs/SKILL.md) | `docs/`, `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `CONTRIBUTING_zh.md` |
-| [robots](robots/SKILL.md) | robot integrations, component manifests, and GPU e2e: `robots/`, `components/`, `rpent/robots/`, `rpent/components/`, `pyproject.toml`, `tests/e2e_tests/`, `tests/tooling/ci_targets.py`, `.github/workflows/embodied-gpu-e2e*.yml` |
+| [robots](robots/SKILL.md) | robot integrations, component manifests, installer, packaging, layout, and GPU e2e: `robots/`, `components/`, `rpent/robots/`, `rpent/components/`, `rpent/install/`, `rpent/cli/install.py`, `rpent-install.sh`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `tests/e2e_tests/`, `tests/tooling/`, `.github/workflows/{embodied-gpu-e2e*,optin-gpu-e2e,package}.yml` |
 
 A workflow skill acts on a pull request and uses the area skills.
 
@@ -58,7 +58,7 @@ Both take `--base REF`. Files no area owns, such as agent instructions, are list
 
 ## Add a skill
 
-Create `.agents/skills/<name>/SKILL.md` (`.claude/skills/<name>` resolves automatically through the directory symlink `.claude/skills -> ../.agents/skills`), register the skill in the tables above and in [AGENTS.md](../../AGENTS.md), and add offline CPU unit tests under `tests/unit_tests/skills/` for any helper script. An area skill also declares `paths:` and ships `check.py` built on `route.check_parser`, `route.select`, and `route.report`; `route.py` refuses a skill that declares `paths:` without a check.
+Create `.agents/skills/<name>/SKILL.md` (`.claude/skills/<name>` resolves automatically through the directory symlink `.claude/skills -> ../.agents/skills`), register the skill in the tables above and in [AGENTS.md](../../AGENTS.md), and add offline CPU unit tests under `tests/unit_tests/skills/` for any helper script. Skill scripts set `sys.dont_write_bytecode = True` before importing sibling helpers so `.agents/skills/` (and `.claude/skills/`) stay free of `__pycache__/` directories. An area skill also declares `paths:` and ships `check.py` built on `route.check_parser`, `route.select`, and `route.report`; `route.py` refuses a skill that declares `paths:` without a check.
 
 ## If a skill is not recognized
 
