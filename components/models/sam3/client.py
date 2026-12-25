@@ -24,7 +24,7 @@ from typing import Any
 import imageio.v2 as imageio
 import numpy as np
 
-from rpent.utils.rpc import RpcClient
+from rpent.utils.rpc import RpcClient, RpcError
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,98 @@ class Sam3Client:
     def __init__(self, client: RpcClient, *, timeout_s: float = 120.0) -> None:
         self._client = client
         self._timeout_s = timeout_s
+        self._supports_segment_texts = True
+
+    @staticmethod
+    def _encode_image_bytes(
+        image: bytes | bytearray | memoryview | np.ndarray,
+    ) -> bytes:
+        if isinstance(image, np.ndarray):
+            buffer = io.BytesIO()
+            imageio.imwrite(buffer, image, format="png")
+            return buffer.getvalue()
+        return bytes(image)
+
+    @staticmethod
+    def _validate_prompts(prompts: list[str]) -> list[str]:
+        if not isinstance(prompts, list) or not prompts:
+            raise ValueError(
+                f"prompts must be a nonempty list of strings, got {prompts!r}"
+            )
+        cleaned: list[str] = []
+        for prompt in prompts:
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ValueError(
+                    f"prompts must contain only nonempty strings, got {prompts!r}"
+                )
+            cleaned.append(prompt.strip())
+        return cleaned
+
+    @staticmethod
+    def _validate_min_score(min_score: float) -> float:
+        if isinstance(min_score, (bool, np.bool_)):
+            raise ValueError(f"min_score must be between 0 and 1, got {min_score!r}")
+        try:
+            score = float(min_score)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"min_score must be between 0 and 1, got {min_score!r}"
+            ) from exc
+        if not 0.0 <= score <= 1.0:
+            raise ValueError(f"min_score must be between 0 and 1, got {min_score!r}")
+        return score
+
+    def segment_texts(
+        self,
+        image: bytes | bytearray | memoryview | np.ndarray,
+        prompts: list[str],
+        *,
+        min_score: float = 0.2,
+    ) -> list[Sam3Result]:
+        """Return the highest-scoring nonempty mask for each text prompt on one frame.
+
+        ``prompts`` must be a nonempty list of nonempty strings. Older servers
+        that do not expose ``sam3.segment_texts`` fall back to single
+        ``sam3.segment`` calls (which consider only the top candidate), and
+        subsequent calls on this client skip the unsupported batch RPC.
+        """
+        cleaned = self._validate_prompts(prompts)
+        score = self._validate_min_score(min_score)
+        image_bytes = self._encode_image_bytes(image)
+        if not self._supports_segment_texts:
+            return [
+                self.segment(image_bytes, text_prompt=prompt, min_score=score)
+                for prompt in cleaned
+            ]
+        try:
+            response = self._client.call(
+                "sam3.segment_texts",
+                kwargs={
+                    "image_base64": base64.b64encode(image_bytes).decode("ascii"),
+                    "prompts": cleaned,
+                    "min_score": score,
+                },
+                timeout_s=self._timeout_s,
+            )
+        except RpcError as exc:
+            if "unknown RPC method: 'sam3.segment_texts'" not in str(exc):
+                raise
+            self._supports_segment_texts = False
+            return [
+                self.segment(image_bytes, text_prompt=prompt, min_score=score)
+                for prompt in cleaned
+            ]
+        if not isinstance(response, list) or len(response) != len(cleaned):
+            found = (
+                f"list of length {len(response)}"
+                if isinstance(response, list)
+                else type(response).__name__
+            )
+            raise RuntimeError(
+                "SAM3 returned the wrong number of segmentations: "
+                f"expected {len(cleaned)}, got {found}"
+            )
+        return [self._decode_result(item) for item in response]
 
     def segment(
         self,
@@ -56,7 +148,7 @@ class Sam3Client:
     ) -> Sam3Result:
         """Segment an image using exactly one text prompt or positive point.
 
-        Point coordinates use RPent's image convention: ``[row, col]``.
+        Only the top candidate is considered. Points use ``[row, col]``.
         """
         prompt = text_prompt.strip() if isinstance(text_prompt, str) else None
         has_text = bool(prompt)
@@ -65,18 +157,12 @@ class Sam3Client:
             raise ValueError("segment requires exactly one of text_prompt or point")
         if has_point and (not isinstance(point, list) or len(point) != 2):
             raise ValueError("point must be [row, col]")
-        if not 0.0 <= float(min_score) <= 1.0:
-            raise ValueError("min_score must be between 0 and 1")
+        score = self._validate_min_score(min_score)
 
-        if isinstance(image, np.ndarray):
-            buffer = io.BytesIO()
-            imageio.imwrite(buffer, image, format="png")
-            image_bytes = buffer.getvalue()
-        else:
-            image_bytes = bytes(image)
+        image_bytes = self._encode_image_bytes(image)
         body: dict[str, Any] = {
             "image_base64": base64.b64encode(image_bytes).decode("ascii"),
-            "min_score": float(min_score),
+            "min_score": score,
         }
         if has_text:
             body["text_prompt"] = prompt

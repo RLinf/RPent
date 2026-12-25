@@ -22,7 +22,7 @@ import numpy as np
 from pydantic import Field
 
 from robots.robocasa.rldx_skill import RLDXSkill
-from rpent.spatial.orientation import quat_to_rotmat, to_wxyz
+from rpent.spatial.orientation import quat_to_rotmat, rotmat_to_rpy, to_wxyz
 from rpent.tools import ToolResult, tool
 from rpent.tools.move_to.controller import positive_finite, servo_move_to
 
@@ -391,14 +391,11 @@ class RoboCasaPrimitives:
             }
         )
 
-    def _yaw(self):
-        from scipy.spatial.transform import Rotation as R
-
-        return float(
-            R.from_quat(
-                np.asarray(self.env.current_raw_obs["robot0_base_quat"])
-            ).as_euler("xyz")[2]
+    def _yaw(self) -> float:
+        rot = quat_to_rotmat(
+            to_wxyz(self.env.current_raw_obs["robot0_base_quat"], "xyzw")
         )
+        return float(rotmat_to_rpy(rot, orthogonalize=False)[2])
 
     def _calibrate_forward(self, gripper=1.0):
         """Drive forward briefly, measure the WORLD direction the base actually goes,

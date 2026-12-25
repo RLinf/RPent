@@ -191,3 +191,33 @@ def test_overlapping_cancellations_wait_for_the_same_call(scheduled):
         future.result(timeout=3)
     toolkit.resume_calls()
     assert not toolkit.execute_tool("read", {"label": "read1"}).is_error
+
+
+def test_readonly_batch_operation_atomic_admission_avoids_writer_deadlock(scheduled):
+    toolkit, pool = scheduled
+    toolkit.set_tool_budget(3)
+    entered_batch = threading.Event()
+    release_batch = threading.Event()
+
+    def _run_batch():
+        with toolkit.readonly_batch_operation(2) as admitted:
+            entered_batch.set()
+            assert release_batch.wait(3)
+            return admitted
+
+    batch_future = pool.submit(_run_batch)
+    assert entered_batch.wait(3)
+    # Queue an exclusive writer while the batch holds its single readonly lease.
+    # Atomic admission means the batch finishes without deadlocking on itself.
+    writer = submit(pool, toolkit, "write1")
+    wait_pending(toolkit, 1)
+    assert not toolkit.entered["write1"].is_set()
+    release_batch.set()
+    assert batch_future.result(timeout=3) == 2
+    assert toolkit.entered["write1"].wait(3)
+    toolkit.release_all()
+    assert not writer.result(timeout=3).is_error
+    assert toolkit.tool_calls_used == 3
+    # Subsequent batch with zero remaining budget admits 0 slots cleanly.
+    with toolkit.readonly_batch_operation(2) as admitted:
+        assert admitted == 0
