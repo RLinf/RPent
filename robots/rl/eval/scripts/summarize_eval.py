@@ -96,6 +96,9 @@ LIBERO_BASE_SUITES = frozenset(
     {"libero_spatial", "libero_object", "libero_goal", "libero_10"}
 )
 
+BENCHMARK_DIR = Path(__file__).resolve().parents[1] / "benchmarks" / "tier1"
+CORE_BENCHMARKS = ("libero", "liberopro", "robolab", "robotwin")
+
 READONLY_MEASURE_TOOLS = frozenset({"segment", "back_project"})
 
 
@@ -846,10 +849,37 @@ def summarize_env_run(
     )
 
     include_score = env_name in {"robolab", "robodojo", "robopaint"}
+    overall = _bucket_sr(eps, expected=expected, include_score=include_score)
+    if (
+        benchmark_jsonl is not None
+        and manifest
+        and benchmark_jsonl.resolve() == BENCHMARK_DIR / BENCHMARK_FILES[env_name]
+    ):
+        # Preserve the full run's statistics even when the excluded RoboTwin case completes.
+        specs = json.loads((BENCHMARK_DIR / "manifest.json").read_text())["benchmarks"]
+        spec = specs[env_name]
+        valid = manifest.keys() - set(spec.get("known_upstream_invalid", []))
+        expected_valid = spec.get("valid_count", spec["count"])
+        if len(valid) != expected_valid:
+            raise ValueError(
+                f"{env_name}: expected {expected_valid} valid benchmark IDs, found {len(valid)}"
+            )
+        matched = [e for e in eps if e["query_id"] in valid]
+        counts = Counter(e["query_id"] for e in matched)
+        missing = valid - counts.keys()
+        duplicates = [qid for qid, n in counts.items() if n > 1]
+        if missing:
+            overall["missing_query_ids"] = sorted(missing)
+        if duplicates:
+            overall["duplicate_query_ids"] = sorted(duplicates)
+        if env_name in CORE_BENCHMARKS and not missing and not duplicates:
+            overall["paper_sr_pct"] = (
+                100 * sum(e["success"] for e in matched) / len(valid)
+            )
     return {
         "env": env_name,
         "run_dir": str(run_dir),
-        "overall": _bucket_sr(eps, expected=expected, include_score=include_score),
+        "overall": overall,
         "breakdown": _env_specific_breakdown(env_name, eps, manifest),
         "efficiency_all": _aggregate_efficiency(eps),
         "efficiency_success_only": _aggregate_efficiency(succ_eps),
@@ -904,7 +934,7 @@ def _fmt(val: Any, suffix: str = "", digits: int = 2) -> str:
 def render_markdown(
     models_report: dict[str, dict[str, Any]], model_tags: list[str]
 ) -> str:
-    lines: list[str] = ["# 9-Environment Simulation Evaluation Summary\n"]
+    lines: list[str] = ["# Simulation Evaluation Summary\n"]
 
     # Table 1: Headline Success Rate Comparison
     lines.append("## 1. Headline Success Rate & Official Scores\n")
@@ -916,9 +946,11 @@ def render_markdown(
     lines.append("| " + " | ".join(hdr) + " |")
     lines.append("|" + "|".join(["---"] * len(hdr)) + "|")
 
-    def add_row(bench: str, metric: str, getter, suffix: str = "%") -> None:
+    def add_row(
+        bench: str, metric: str, getter, suffix: str = "%", digits: int = 2
+    ) -> None:
         vals = [getter(models_report[m]) for m in model_tags]
-        cells = [bench, metric] + [_fmt(v, suffix) for v in vals]
+        cells = [bench, metric] + [_fmt(v, suffix, digits) for v in vals]
         if len(model_tags) >= 2:
             if isinstance(vals[0], (int, float)) and isinstance(vals[-1], (int, float)):
                 d = vals[-1] - vals[0]
@@ -935,9 +967,17 @@ def render_markdown(
             cur = cur[k]
         return cur
 
+    if any("four_benchmark_mean_pct" in rep for rep in models_report.values()):
+        add_row(
+            "Table 2",
+            "Four-benchmark mean",
+            lambda r: r.get("four_benchmark_mean_pct"),
+            digits=1,
+        )
+
     # 1. LIBERO (200)
     add_row(
-        "LIBERO (200)",
+        "LIBERO (200, ID)",
         "Overall SR (4 Suites)",
         lambda r: _g(r, "libero", "overall", "sr_pct"),
     )
@@ -1184,7 +1224,7 @@ def main() -> None:
     parser.add_argument(
         "--benchmarks-dir",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "benchmarks" / "tier1",
+        default=BENCHMARK_DIR,
         help="Directory containing Tier-1 benchmark JSONLs",
     )
     parser.add_argument(
@@ -1232,6 +1272,14 @@ def main() -> None:
             bench_jsonl = args.benchmarks_dir / BENCHMARK_FILES[env]
             models_report[tag][env] = summarize_env_run(
                 env, env_dir, bench_jsonl, splitter
+            )
+        report = models_report[tag]
+        if all(
+            name in report and "paper_sr_pct" in report[name]["overall"]
+            for name in CORE_BENCHMARKS
+        ):
+            report["four_benchmark_mean_pct"] = statistics.mean(
+                report[name]["overall"]["paper_sr_pct"] for name in CORE_BENCHMARKS
             )
 
     md_text = render_markdown(models_report, model_tags)

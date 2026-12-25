@@ -639,11 +639,21 @@ def start_simpool(
     return pid_file, cfg_workers
 
 
-def count_completed(out_dir: Path) -> int:
+def count_completed(out_dir: Path, limit: int | None = None) -> int:
+    """Count finished episodes without letting an excluded case replace a valid one."""
     ep_root = out_dir / "episodes"
     if not ep_root.is_dir():
         return 0
-    return sum(1 for _ in ep_root.glob("*/trajectory.json"))
+    completed = {p.parent.name for p in ep_root.glob("*/trajectory.json")}
+    if limit is None:
+        specs = json.loads((BENCH_DIR / "manifest.json").read_text())["benchmarks"]
+        spec = specs.get(out_dir.name, {})
+        excluded = set(spec.get("known_upstream_invalid", []))
+        if excluded:
+            with (BENCH_DIR / spec["file"]).open() as tasks:
+                valid = {json.loads(line)["query_id"] for line in tasks} - excluded
+            completed.intersection_update(f"{qid}__r0" for qid in valid)
+    return len(completed)
 
 
 def run_rollout_env(
@@ -666,6 +676,7 @@ def run_rollout_env(
     temperature: float = 0.6,
     top_p: float = 0.90,
     top_k: int = 20,
+    robopaint_max_actions_per_call: int = 4,
     max_episode_steps: int = 25000,
     max_parallel_read_calls: int = 1,
     max_sweeps: int = 4,
@@ -716,7 +727,7 @@ def run_rollout_env(
         )
 
     for sweep in range(1, max_sweeps + 1):
-        done_before = count_completed(output_dir)
+        done_before = count_completed(output_dir, limit)
         if done_before >= min_valid:
             log(
                 f"[{env_name}] Already complete ({done_before}/{target}, min_valid={min_valid}); skipping rollout."
@@ -757,7 +768,7 @@ def run_rollout_env(
             "--context-window",
             str(context_window),
             "--max-actions-per-call",
-            "4",
+            str(robopaint_max_actions_per_call if env_name == "robopaint" else 4),
             "--max-parallel-read-calls",
             str(max_parallel_read_calls),
             "--max-output-retries",
@@ -801,7 +812,7 @@ def run_rollout_env(
                 cmd, env=env, stdout=fh, stderr=subprocess.STDOUT, check=False
             ).returncode
         dt = time.monotonic() - t0
-        done_after = count_completed(output_dir)
+        done_after = count_completed(output_dir, limit)
         log(
             f"[{env_name}] Sweep {sweep} exited rc={rc} in {dt:.1f}s -> "
             f"{done_after}/{target} completed"
@@ -812,7 +823,7 @@ def run_rollout_env(
             log(f"[WARN] [{env_name}] No progress on sweep {sweep}; stopping retries.")
             return done_after
         time.sleep(5.0)
-    return count_completed(output_dir)
+    return count_completed(output_dir, limit)
 
 
 def main() -> None:
@@ -934,6 +945,16 @@ def main() -> None:
         help="Sampling top_k forwarded to rollout.py (default: 20)",
     )
     parser.add_argument(
+        "--robopaint-max-actions-per-call",
+        type=int,
+        choices=(4, 16),
+        default=4,
+        help=(
+            "RoboPaint waypoints per call in Table 2 (16 for Stage 1, "
+            "4 for the base model and Stage 2). Other benchmarks use 4."
+        ),
+    )
+    parser.add_argument(
         "--max-episode-steps",
         type=int,
         default=25000,
@@ -951,6 +972,8 @@ def main() -> None:
         help="Do not tear down last SimPool on exit",
     )
     args = parser.parse_args()
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be positive")
 
     sglang_gpus = parse_gpu_list(args.sglang_gpus)
     sim_gpus = parse_gpu_list(args.sim_gpus)
@@ -967,7 +990,7 @@ def main() -> None:
     run_root.mkdir(parents=True, exist_ok=True)
 
     log(
-        f"=== 9-Env Sim Eval Start: model={args.model_tag} ({args.model_path}) "
+        f"=== Sim Eval Start: model={args.model_tag} ({args.model_path}) "
         f"sglang_gpus={list(sglang_gpus)} sim_gpus={list(sim_gpus)} "
         f"envs={args.envs} limit={args.limit} ==="
     )
@@ -997,9 +1020,10 @@ def main() -> None:
                 if args.limit is not None
                 else int(spec.get("min_valid", target))
             )
-            if count_completed(out_dir) >= min_valid:
+            completed = count_completed(out_dir, args.limit)
+            if completed >= min_valid:
                 log(
-                    f"[{env_name}] Already complete ({count_completed(out_dir)}/{target}); "
+                    f"[{env_name}] Already complete ({completed}/{target}); "
                     f"skipping SimPool startup."
                 )
                 continue
@@ -1036,10 +1060,11 @@ def main() -> None:
                 temperature=args.temperature,
                 top_p=args.top_p,
                 top_k=args.top_k,
+                robopaint_max_actions_per_call=args.robopaint_max_actions_per_call,
                 max_episode_steps=args.max_episode_steps,
                 max_parallel_read_calls=args.max_parallel_read_calls,
             )
-            log(f"[{env_name}] Finished: {done}/{target}")
+            log(f"[{env_name}] Recorded {done}/{target} episodes")
             sum_cmd = [
                 str(args.sglang_python),
                 str(SCRIPTS_DIR / "summarize_eval.py"),
@@ -1065,7 +1090,7 @@ def main() -> None:
                     if args.limit is not None
                     else int(nxt_spec.get("min_valid", nxt_spec["expected"]))
                 )
-                if count_completed(run_root / nxt) < nxt_min:
+                if count_completed(run_root / nxt, args.limit) < nxt_min:
                     next_shares_pool = str(nxt_spec["pool_group"]) == pool_group
                     break
             if not next_shares_pool and not args.keep_simpool:
@@ -1077,7 +1102,7 @@ def main() -> None:
         if not args.keep_simpool and active_pid_file is not None:
             teardown_simpool(active_pid_file, sim_gpus=sim_gpus)
 
-    log(f"=== Generating combined 9-env summary for {args.model_tag} ===")
+    log(f"=== Summarizing {len(args.envs)} benchmarks for {args.model_tag} ===")
     subprocess.run(
         [
             str(args.sglang_python),
@@ -1093,9 +1118,34 @@ def main() -> None:
             "--out-md",
             str(run_root / "tier1_summary.md"),
         ],
-        check=False,
+        check=True,
     )
-    log(f"=== 9-Env Sim Eval Complete: {args.model_tag} -> {run_root} ===")
+    # A successful summary can describe a partial run. Keep it for diagnosis and resume.
+    summary = run_root / "tier1_summary.json"
+    report = json.loads(summary.read_text())[args.model_tag]
+    incomplete = []
+    for name in args.envs:
+        if name not in report:
+            incomplete.append(f"{name}: no results")
+            continue
+        overall = report[name]["overall"]
+        missing = overall.get("missing_query_ids", [])
+        duplicates = overall.get("duplicate_query_ids", [])
+        if args.limit is not None and args.limit < overall["expected"]:
+            if overall["completed"] < args.limit:
+                incomplete.append(
+                    f"{name}: {overall['completed']}/{args.limit} episodes"
+                )
+        elif missing:
+            incomplete.append(f"{name}: {len(missing)} missing (e.g. {missing[0]})")
+        if duplicates:
+            incomplete.append(f"{name}: duplicate ID {duplicates[0]}")
+    if incomplete:
+        raise SystemExit(
+            f"Sim Eval incomplete: {', '.join(incomplete)}. "
+            f"See {summary} and the rollout logs. Resume with the same model tag."
+        )
+    log(f"=== Sim Eval Complete: {args.model_tag} -> {run_root} ===")
 
 
 if __name__ == "__main__":
