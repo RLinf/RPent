@@ -734,7 +734,7 @@ def test_vlabench_symmetry_hd_planner_sizes_and_prompt(tmp_path: Path) -> None:
         tk.close()
 
     # A partly closed grip on a wide object keeps the exact goal while holding.
-    tk_wide, _, raw_wide = _tk(tmp_path / "wide", mode="none")
+    tk_wide, fac_wide, raw_wide = _tk(tmp_path / "wide", mode="none")
     try:
         tk_wide.execute_tool("set_gripper", {"gripper": 0.2, "steps": 8})
         raw_wide.f[:] = 0.035
@@ -749,6 +749,22 @@ def test_vlabench_symmetry_hd_planner_sizes_and_prompt(tmp_path: Path) -> None:
         ).data["result"]["native_arguments"]
         assert res_wide.get("orientation_symmetry_flip_z_pi") is None
         assert res_wide["allow_ik_symmetry_flip"] is False
+
+        # An object at one pad also keeps the exact goal, even after an opening.
+        tk_wide.execute_tool("set_gripper", {"gripper": -1.0, "steps": 1})
+        pads = {"left": [{"token": "t"}], "right": []}
+        fac_wide._robot_contacts = lambda: {"contacts": pads, "arm_contacts": []}
+        raw_wide.q[6] = 2.6
+        res_pad = tk_wide.execute_tool(
+            "move_pose",
+            {
+                "xyz": [0.12, 0.0, 0.4],
+                "quaternion_xyzw": [0.0, 0.0, 1.0, 0.0],
+                "max_steps": 4,
+            },
+        ).data["result"]["native_arguments"]
+        assert res_pad.get("orientation_symmetry_flip_z_pi") is None
+        assert res_pad["allow_ik_symmetry_flip"] is False
     finally:
         tk_wide.close()
 
