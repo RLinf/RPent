@@ -224,7 +224,9 @@ def test_docs_check_skips_docutils_and_repo_scans_for_non_rst_changes(
 ):
     Change = route["Change"]
     Selection = route["Selection"]
-    selection = Selection("main", (Change("M", "README.md"),), False)
+    # Use a non-existent base ref so any eager git merge-base lookup fails like
+    # detached GitHub Actions checkouts without a local `main` branch.
+    selection = Selection("nonexistent-ci-base", (Change("M", "README.md"),), False)
 
     def fail(*args, **kwargs):
         raise AssertionError("must not run when no .rst page changed")
@@ -403,3 +405,55 @@ def test_check_writing_catches_todo_nested_tabset_legacy_install_path_and_jargon
     path_hits = [f.message for f in findings if f.rule == "docs/path-exists"]
     assert len(path_hits) == 1
     assert "rpent/ghost.py" in path_hits[0]
+
+
+def test_docs_checks_ignore_code_blocks_and_multiline_rst_comments(tmp_path):
+    en_dir = tmp_path / "docs" / "source-en" / "rst_source" / "development"
+    zh_dir = tmp_path / "docs" / "source-zh" / "rst_source" / "development"
+    en_dir.mkdir(parents=True)
+    zh_dir.mkdir(parents=True)
+
+    en_page = en_dir / "example.rst"
+    en_page.write_text(
+        "Example\n"
+        "=======\n\n"
+        "..\n"
+        "   TODO: comment continuation must be ignored\n"
+        "   .. contents::\n"
+        "   .. tab-set::\n\n"
+        "Section\n"
+        "-------\n\n"
+        ".. code-block:: python\n\n"
+        "   # TODO: placeholder inside code example\n"
+        "   '''\n"
+        "   Header\n"
+        "   ======\n"
+        "   '''\n\n"
+        ".. code-block:: rst\n\n"
+        "   .. contents::\n"
+        "   .. tab-set::\n\n"
+        "      .. tab-item:: Outer\n\n"
+        "         .. tab-set::\n",
+        encoding="utf-8",
+    )
+    zh_page = zh_dir / "example.rst"
+    zh_page.write_text("示例\n====\n\n章节\n----\n", encoding="utf-8")
+
+    # Heading parity matches because code-block divider is ignored.
+    assert (
+        docs_check["check_heading_parity"](
+            ["docs/source-en/rst_source/development/example.rst"], tmp_path
+        )
+        == []
+    )
+    findings = writing["check_page"](
+        en_page,
+        "docs/source-en/rst_source/development/example.rst",
+        frozenset(),
+        False,
+        root=tmp_path,
+    )
+    rules = {f.rule for f in findings}
+    assert "docs/no-todo" not in rules
+    assert "docs/heading-consistency" not in rules
+    assert "docs/nested-tabset" not in rules

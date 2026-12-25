@@ -120,18 +120,106 @@ def test_preflight_detects_consumers_attr_probes_design_signals_and_legacy_insta
     assert "Added hasattr/getattr probes in rpent/" in rendered
 
 
+def test_preflight_tracks_renamed_files_and_workflows_install_partition(tmp_path):
+    _init_repo(tmp_path)
+    (tmp_path / "rpent" / "robots").mkdir(parents=True)
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / "rpent" / "robots" / "old_name.py").write_text(
+        "def keep():\n    return 1\n", encoding="utf-8"
+    )
+    (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
+        "name: CI\n", encoding="utf-8"
+    )
+    _commit_all(tmp_path, "base")
+
+    subprocess.run(
+        ["git", "checkout", "-b", "rename-branch"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "mv", "rpent/robots/old_name.py", "rpent/robots/new_name.py"],
+        cwd=tmp_path,
+        check=True,
+    )
+    (tmp_path / "rpent" / "robots" / "new_name.py").write_text(
+        "def keep(self):\n    return hasattr(self, 'x')\n", encoding="utf-8"
+    )
+    (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
+        "name: CI v2\n", encoding="utf-8"
+    )
+    first_sha = _commit_all(tmp_path, "rename and workflow edit")
+
+    brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert "rpent/robots/new_name.py" in brief["partitions"]["shared_infra"]
+    assert ".github/workflows/ci.yml" in brief["partitions"]["workflows_install"]
+    assert brief["needs_blind_pass"] is True
+    assert any(
+        p["path"] == "rpent/robots/new_name.py" for p in brief["added_attr_probes"]
+    )
+    assert all("=>" not in p for files in brief["partitions"].values() for p in files)
+
+    # Round 2 --since delta still keeps renamed files aligned with pr_files.
+    (tmp_path / "rpent" / "robots" / "new_name.py").write_text(
+        "def keep(self):\n    return hasattr(self, 'y')\n", encoding="utf-8"
+    )
+    _commit_all(tmp_path, "round 2 tweak")
+    delta = preflight["build_brief"](tmp_path, "main", "HEAD", since=first_sha)
+    assert "rpent/robots/new_name.py" in delta["partitions"]["shared_infra"]
+
+
 def test_eval_review_validate_real_golden_bugs_and_score(tmp_path, capsys):
     assert eval_review["main"](["validate"]) == 0
     assert "golden cases" in capsys.readouterr().out
+
+    golden_path = REPO_ROOT / ".agents/skills/review-pr/golden_bugs.json"
+    golden = json.loads(golden_path.read_text(encoding="utf-8"))
+    for case in golden["cases"]:
+        assert case["base_sha"] != case["buggy_sha"]
+        assert case["buggy_sha"] != case["fix_sha"]
+        has_history = (
+            subprocess.run(
+                ["git", "cat-file", "-e", f"{case['buggy_sha']}^{{commit}}"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+            ).returncode
+            == 0
+        )
+        if has_history:
+            changed = set(
+                subprocess.check_output(
+                    [
+                        "git",
+                        "diff",
+                        "--name-only",
+                        f"{case['base_sha']}..{case['buggy_sha']}",
+                    ],
+                    cwd=REPO_ROOT,
+                    text=True,
+                ).splitlines()
+            )
+            assert any(p in changed for p in case["expected_paths"]), (
+                f"case {case['id']} base..buggy diff does not touch {case['expected_paths']}"
+            )
+
+    # Validator rejects equal base_sha == buggy_sha.
+    bad_golden = tmp_path / "bad_golden.json"
+    bad_case = {**golden["cases"][0], "buggy_sha": golden["cases"][0]["base_sha"]}
+    bad_golden.write_text(
+        json.dumps({"schema_version": 1, "cases": [bad_case]}), encoding="utf-8"
+    )
+    assert eval_review["main"](["--golden", str(bad_golden), "validate"]) == 1
+    assert "base_sha == buggy_sha" in capsys.readouterr().err
 
     review_json = tmp_path / "review.json"
     review_json.write_text(
         json.dumps(
             {
-                "body": "Found Codex bug in components/models/molmo/grounding_agent.py",
+                "body": "Found Codex bug in rpent/robots/components/grounding_agent.py",
                 "comments": [
                     {
-                        "path": "components/models/molmo/grounding_agent.py",
+                        "path": "rpent/robots/components/grounding_agent.py",
                         "body": "Drop unsupported view_image_tool Codex override.",
                     }
                 ],

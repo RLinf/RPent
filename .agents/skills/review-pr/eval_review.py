@@ -128,6 +128,19 @@ def cmd_validate(path: Path) -> int:
         sev = str(case.get("severity", ""))
         if sev not in VALID_SEVERITIES:
             errors.append(f"case '{cid}' invalid severity '{sev}'")
+        base_sha = str(case.get("base_sha", ""))
+        buggy_sha = str(case.get("buggy_sha", ""))
+        fix_sha = str(case.get("fix_sha", ""))
+        if base_sha and buggy_sha and base_sha == buggy_sha:
+            errors.append(
+                f"case '{cid}' has base_sha == buggy_sha ({base_sha}); "
+                "base_sha must precede buggy_sha so base_sha..buggy_sha is non-empty"
+            )
+        if buggy_sha and fix_sha and buggy_sha == fix_sha:
+            errors.append(
+                f"case '{cid}' has buggy_sha == fix_sha ({buggy_sha}); "
+                "buggy_sha must point to the bug-introducing commit"
+            )
         fclass = str(case.get("failure_class", ""))
         by_class[fclass] += 1
 
@@ -209,13 +222,37 @@ def cmd_harvest(path: Path, since: str, ref: str, max_candidates: int) -> int:
         if by_class[fclass] >= max_per_class:
             continue
 
+        # Trace the latest commit before fix_sha touching the primary file as a
+        # candidate bug-introducing commit so base_sha..buggy_sha is non-empty.
+        buggy_sha = ""
+        base_sha = ""
+        if files:
+            prior = _git(
+                "log",
+                "-n",
+                "1",
+                "--follow",
+                "--format=%H\t%P",
+                parent_sha,
+                "--",
+                files[0],
+                cwd=repo_root,
+            ).strip()
+            if prior:
+                p_parts = prior.split("\t", 1)
+                intro_sha = p_parts[0]
+                intro_parents = p_parts[1].split() if len(p_parts) > 1 else []
+                if intro_parents and intro_sha[:12] != sha[:12]:
+                    buggy_sha = intro_sha[:12]
+                    base_sha = intro_parents[0][:12]
+
         slug = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")[:36]
         candidates.append(
             {
                 "id": f"pr{pr_num}-{slug}" if pr_num else f"fix-{sha[:8]}-{slug}",
                 "pr": pr_num,
-                "base_sha": parent_sha[:12],
-                "buggy_sha": parent_sha[:12],
+                "base_sha": base_sha,
+                "buggy_sha": buggy_sha,
                 "fix_sha": sha[:12],
                 "failure_class": fclass,
                 "severity": "major",

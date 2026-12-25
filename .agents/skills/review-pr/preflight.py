@@ -43,23 +43,32 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+SKILLS_DIR = Path(__file__).resolve().parents[1]
+if str(SKILLS_DIR) not in sys.path:
+    sys.path.insert(0, str(SKILLS_DIR))
+
+import route  # noqa: E402
+
 SHARED_INFRA_PREFIXES = (
     "rpent/robots/",
     "rpent/tools/",
     "rpent/planner/",
     "rpent/session/",
     "rpent/components/",
-    "rpent/install/",
     "rpent/code_policy/",
     "rpent/spatial/",
     "rpent/utils/rpc/",
     "rpent/cli/main.py",
     "rpent/__init__.py",
+)
+WORKFLOW_INSTALL_PREFIXES = (
+    "rpent/install/",
+    "rpent/cli/install.py",
     "rpent-install.sh",
     "pyproject.toml",
     "setup.py",
     "MANIFEST.in",
-    ".github/workflows/",
+    ".github/",
 )
 
 REMOVED_DEF_RE = re.compile(
@@ -82,11 +91,6 @@ FEATURE_SWITCH_RE = re.compile(
     r"['\"][a-z0-9_-]+['\"]\s+in\s+[A-Za-z0-9_.]*(?:name|robot|planner|backend|mode|suite)"
 )
 UTILITY_PATH_RE = re.compile(r"(?:^|/)(?:utils?|helpers?|common)(?:/|_|\.py$)")
-NAMESPACE_TARGETS = frozenset({"args", "ns", "namespace", "parsed_args"})
-HUNK_HEADER_RE = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
-LEGACY_EXTRA_INSTALL_RE = re.compile(
-    r"\b(?:uv\s+)?pip\s+install\b[^\n]*?(?:-e\s+)?[\"']?\.\[([^\]]+)\][\"']?"
-)
 
 
 def _git(repo_root: Path, *args: str, check: bool = True) -> str:
@@ -216,7 +220,7 @@ def _scan_design_structure(
                         and len(node.args) >= 3
                         and not (
                             isinstance(node.args[0], ast.Name)
-                            and node.args[0].id in NAMESPACE_TARGETS
+                            and node.args[0].id in route.NAMESPACE_TARGET_NAMES
                         )
                     )
                 ):
@@ -292,42 +296,20 @@ def _scan_added_attr_probes(
         source = _git(repo_root, "show", f"{head}:{path}", check=False)
         if not source.strip():
             continue
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            continue
         diff = _git(
             repo_root, "diff", "-U0", f"{diff_start}..{head}", "--", path, check=False
         )
-        added_lines: set[int] = set()
-        for hunk in HUNK_HEADER_RE.finditer(diff):
-            start = int(hunk[1])
-            count = int(hunk[2]) if hunk[2] is not None else 1
-            added_lines.update(range(start, start + count))
+        added_lines = route.parse_added_lines(diff)
         if not added_lines:
             continue
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
-                continue
-            is_hasattr = node.func.id == "hasattr" and len(node.args) >= 2
-            is_getattr_default = node.func.id == "getattr" and len(node.args) >= 3
-            if not (is_hasattr or is_getattr_default):
-                continue
-            if node.lineno not in added_lines:
-                continue
-            target = node.args[0]
-            if (
-                is_getattr_default
-                and isinstance(target, ast.Name)
-                and target.id in NAMESPACE_TARGETS
-            ):
-                continue
-            snippet = " ".join((ast.get_source_segment(source, node) or "").split())
+        for lineno, is_self, snippet in route.iter_defensive_attr_probes(
+            source, path, allowed_lines=added_lines
+        ):
             probes.append(
                 {
                     "path": path,
-                    "line": node.lineno,
-                    "self_probe": isinstance(target, ast.Name) and target.id == "self",
+                    "line": lineno,
+                    "self_probe": is_self,
                     "snippet": snippet,
                 }
             )
@@ -345,7 +327,7 @@ def _scan_legacy_install_signals(
             f.startswith(("docs/", ".github/workflows/", "tests/e2e_tests/"))
             or f in ("README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md")
         )
-        and not f.endswith("/get_started/installation.rst")
+        and not f.endswith(route.LEGACY_INSTALL_EXEMPT_SUFFIX)
     )
     hits: list[dict[str, object]] = []
     for path in targets:
@@ -365,13 +347,13 @@ def _scan_legacy_install_signals(
             cur_line += 1
             if not text or text.startswith("#"):
                 continue
-            m = LEGACY_EXTRA_INSTALL_RE.search(text)
-            if m and m.group(1).strip() != "planner":
+            extra = route.find_legacy_extra_install(text, path)
+            if extra is not None:
                 hits.append(
                     {
                         "path": path,
                         "line": lineno,
-                        "extra": m.group(1).strip(),
+                        "extra": extra,
                         "snippet": text[:120],
                     }
                 )
@@ -478,12 +460,12 @@ def _classify_file(path: str) -> str:
         return "docs"
     if path.startswith("tests/"):
         return "tests"
+    if path.startswith(WORKFLOW_INSTALL_PREFIXES):
+        return "workflows_install"
     if path.startswith(SHARED_INFRA_PREFIXES):
         return "shared_infra"
     if path.startswith(("robots/", "components/")):
         return "robots_components"
-    if path.startswith(".github/"):
-        return "workflows_install"
     if path.startswith("rpent/"):
         return "feature_code"
     return "other"
@@ -601,14 +583,16 @@ def build_brief(
     pr_files = {
         line.strip()
         for line in _git(
-            repo_root, "diff", "--name-only", f"{merge_base}..{head}"
+            repo_root, "diff", "--name-only", "--no-renames", f"{merge_base}..{head}"
         ).splitlines()
         if line.strip()
     }
     diff_start = (
         _git(repo_root, "merge-base", since, head).strip() if since else merge_base
     )
-    numstat = _git(repo_root, "diff", "--numstat", f"{diff_start}..{head}")
+    numstat = _git(
+        repo_root, "diff", "--numstat", "--no-renames", f"{diff_start}..{head}"
+    )
 
     partitions: dict[str, list[str]] = {
         "shared_infra": [],
@@ -653,6 +637,7 @@ def build_brief(
 
     core_for_history = (
         partitions["shared_infra"]
+        + partitions["workflows_install"]
         + partitions["robots_components"]
         + partitions["feature_code"]
     )
@@ -669,6 +654,7 @@ def build_brief(
     total_changed_lines = total_added + total_deleted
     needs_blind_pass = bool(
         partitions["shared_infra"]
+        or partitions["workflows_install"]
         or len(changed_files) > 15
         or total_changed_lines > 1000
     )

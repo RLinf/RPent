@@ -42,7 +42,6 @@ import route  # noqa: E402
 HEADER = re.compile(r"# Copyright (\d{4}) The RPent Authors\.")
 PACKAGE_ROOTS = ("rpent", "robots", "components")
 STANDALONE_SCRIPT_DIRS = frozenset({"robots/dual_franka/calibration"})
-NAMESPACE_TARGET_NAMES = frozenset({"args", "ns", "namespace", "parsed_args"})
 
 
 def check_pre_commit(paths: list[str]) -> tuple[list[route.Finding], bool]:
@@ -118,45 +117,7 @@ def check_pre_commit(paths: list[str]) -> tuple[list[route.Finding], bool]:
 
 def check_layout(root: Path | None = None) -> list[route.Finding]:
     """Run ``tests.tooling.layout`` component, import-boundary, and lazy-entry checks."""
-    base = (root or route.REPO_ROOT).resolve()
-    layout_file = base / "tests" / "tooling" / "layout.py"
-    if not layout_file.is_file():
-        return []
-    result = subprocess.run(
-        [sys.executable, "-m", "tests.tooling.layout", "--root", str(base)],
-        cwd=base,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode == 0:
-        return []
-    findings: list[route.Finding] = []
-    for line in result.stdout.splitlines():
-        match = re.match(r"^([^:]+?)(?::(\d+))?: (error|warning): (.+)$", line)
-        if not match:
-            continue
-        rel, raw_line, level, message = match.groups()
-        findings.append(
-            route.Finding(
-                "major" if level == "error" else "minor",
-                rel,
-                int(raw_line) if raw_line else None,
-                "code/layout",
-                message,
-            )
-        )
-    if not findings:
-        detail = (result.stderr.strip() or result.stdout.strip())[:300]
-        findings.append(
-            route.Finding(
-                "major",
-                "tests/tooling/layout.py",
-                None,
-                "code/layout",
-                detail or f"layout check exited {result.returncode}",
-            )
-        )
-    return findings
+    return route.run_layout_check("code/layout", root)
 
 
 def check_init(root: Path | None = None) -> list[route.Finding]:
@@ -238,36 +199,16 @@ def check_defensive_attr_probes(
         if not path.is_file():
             continue
         source = path.read_text(encoding="utf-8")
-        try:
-            tree = ast.parse(source, filename=change.path)
-        except SyntaxError:
-            continue
-        lines = selection.lines(change)
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
-                continue
-            is_hasattr = node.func.id == "hasattr" and len(node.args) >= 2
-            is_getattr_default = node.func.id == "getattr" and len(node.args) >= 3
-            if not (is_hasattr or is_getattr_default):
-                continue
-            if lines is not None and node.lineno not in lines:
-                continue
-            target = node.args[0]
-            if (
-                is_getattr_default
-                and isinstance(target, ast.Name)
-                and target.id in NAMESPACE_TARGET_NAMES
-            ):
-                continue
-            snippet = " ".join(
-                (ast.get_source_segment(source, node) or node.func.id).split()
-            )
-            if isinstance(target, ast.Name) and target.id == "self":
+        probes = route.iter_defensive_attr_probes(
+            source, change.path, allowed_lines=selection.lines(change)
+        )
+        for lineno, is_self, snippet in probes:
+            if is_self:
                 findings.append(
                     route.Finding(
                         "major",
                         change.path,
-                        node.lineno,
+                        lineno,
                         "code/defensive-attr-probe",
                         f"defensive `{snippet}` probes `self`; initialize the attribute in "
                         "`__init__` and access it directly instead of working around "
@@ -279,7 +220,7 @@ def check_defensive_attr_probes(
                     route.Finding(
                         "minor",
                         change.path,
-                        node.lineno,
+                        lineno,
                         "code/defensive-attr-probe",
                         f"added `{snippet}`; access RPent objects directly instead of "
                         "guarding for mocks/stubs (keep only for optional external or "

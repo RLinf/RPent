@@ -6,25 +6,25 @@
     {
       "id": "pr470-unknown-codex-feature-override",
       "pr": 470,
-      "base_sha": "111ed203e317",
-      "buggy_sha": "111ed203e317",
+      "base_sha": "011c637cd4ce",
+      "buggy_sha": "53c9c08ca590",
       "fix_sha": "29754b4075f7",
       "failure_class": "untouched-consumer",
       "severity": "major",
       "expected_paths": [
-        "components/models/molmo/grounding_agent.py"
+        "rpent/robots/components/grounding_agent.py"
       ],
       "expected_keywords": [
         "view_image_tool",
         "codex"
       ],
-      "summary": "Molmo grounding agent passed an unsupported features.view_image_tool Codex override after upstream Codex removed it."
+      "summary": "Grounding agent passed an unsupported features.view_image_tool Codex override (later moved to components/models/molmo/grounding_agent.py and removed in PR #470)."
     },
     {
       "id": "pr408-gpu-ci-venv-cleanup-storage",
       "pr": 408,
-      "base_sha": "4e2b344f129e",
-      "buggy_sha": "4e2b344f129e",
+      "base_sha": "6b7255bf86df",
+      "buggy_sha": "7c9e26f93e8f",
       "fix_sha": "91291f92a614",
       "failure_class": "workflow-boundary",
       "severity": "major",
@@ -41,14 +41,14 @@
     {
       "id": "pr358-api-planner-opening-prompt-parity",
       "pr": 358,
-      "base_sha": "a6fac75b90ff",
-      "buggy_sha": "a6fac75b90ff",
+      "base_sha": "2206bec6c5c6",
+      "buggy_sha": "f2e6b1dc5ee6",
       "fix_sha": "25d859a51cc7",
       "failure_class": "planner-parity",
       "severity": "major",
       "expected_paths": [
         "rpent/planner/api_loop.py",
-        "rpent/prompt/api.py"
+        "rpent/planner/codex.py"
       ],
       "expected_keywords": [
         "prompt",
@@ -60,13 +60,13 @@
     {
       "id": "pr323-env-server-respect-mujoco-gl",
       "pr": 323,
-      "base_sha": "b96cbc15d9ba",
-      "buggy_sha": "b96cbc15d9ba",
+      "base_sha": "39234e563605",
+      "buggy_sha": "4778b98c85db",
       "fix_sha": "2206bec6c5c6",
       "failure_class": "hostile-env",
       "severity": "major",
       "expected_paths": [
-        "robots/libero/robot_spec.py",
+        "robots/libero/spec.py",
         "robots/robocasa/robot_spec.py"
       ],
       "expected_keywords": [
@@ -78,8 +78,8 @@
     {
       "id": "pr208-session-preserve-control-flow-exceptions",
       "pr": 208,
-      "base_sha": "bb8bf1ed27c3",
-      "buggy_sha": "bb8bf1ed27c3",
+      "base_sha": "202a658fce98",
+      "buggy_sha": "f29a69c9ab42",
       "fix_sha": "63c01fbf2ae9",
       "failure_class": "error-handling",
       "severity": "critical",
@@ -88,21 +88,20 @@
       ],
       "expected_keywords": [
         "exception",
-        "session"
+        "BaseException"
       ],
-      "summary": "Session wrapper caught broad exceptions and swallowed control-flow exceptions instead of letting them propagate."
+      "summary": "EnvState caught BaseException and wrapped non-Exception control-flow exceptions into RuntimeError instead of letting them propagate."
     },
     {
       "id": "pr150-serialize-concurrent-mcp-tool-calls",
       "pr": 150,
-      "base_sha": "c19f80fcbb0a",
-      "buggy_sha": "c19f80fcbb0a",
+      "base_sha": "ca1ae71af760",
+      "buggy_sha": "898504966551",
       "fix_sha": "e2e13b76cb85",
       "failure_class": "concurrency-rpc",
       "severity": "critical",
       "expected_paths": [
-        "rpent/planner/utils/http_mcp_server.py",
-        "rpent/planner/api_loop.py"
+        "rpent/cerebrum/utils/http_mcp_server.py"
       ],
       "expected_keywords": [
         "mcp",
@@ -114,26 +113,25 @@
     {
       "id": "pr144-rpc-bypass-localhost-proxies",
       "pr": 144,
-      "base_sha": "4abc54baa674",
-      "buggy_sha": "4abc54baa674",
+      "base_sha": "40db078ba5cb",
+      "buggy_sha": "940f4a73a425",
       "fix_sha": "4fff4571296b",
       "failure_class": "hostile-env",
       "severity": "major",
       "expected_paths": [
-        "rpent/utils/rpc/http_rpc.py",
-        "rpent/planner/codex.py"
+        "rpent/utils/http_rpc.py"
       ],
       "expected_keywords": [
         "proxy",
         "localhost"
       ],
-      "summary": "Localhost HTTP RPC and MCP clients routed loopback requests through shell HTTP_PROXY settings and failed on proxied hosts."
+      "summary": "Localhost HTTP RPC client routed loopback requests through shell HTTP_PROXY settings and failed on proxied hosts."
     },
     {
       "id": "pr53-daemon-fail-fast-before-ready",
       "pr": 53,
-      "base_sha": "3c7cd1629a66",
-      "buggy_sha": "3c7cd1629a66",
+      "base_sha": "40db078ba5cb",
+      "buggy_sha": "940f4a73a425",
       "fix_sha": "c01b9cf67b93",
       "failure_class": "daemon-lifecycle",
       "severity": "critical",

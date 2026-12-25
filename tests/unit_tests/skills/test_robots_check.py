@@ -168,3 +168,35 @@ def test_robots_driver_list_and_dry_run(capsys):
     dry_out = capsys.readouterr().out
     assert "run_gpu_suite.sh install robot-libero" in dry_out
     assert "run_gpu_suite.sh eval libero pi05" in dry_out
+
+
+def test_robots_driver_check_resources_preserves_caller_gpus_and_rejects_unknown_case(
+    monkeypatch, capsys
+):
+    seen_gpu_lists: list[list[str]] = []
+
+    robots_driver["_ensure_repo_on_path"](REPO_ROOT)
+    import tests.e2e_tests.suite as suite_mod
+
+    orig_resolve = suite_mod.resolve_case
+
+    def spy_resolve(suite, case, **kwargs):
+        seen_gpu_lists.append(list(kwargs.get("gpus") or []))
+        return orig_resolve(suite, case, **kwargs)
+
+    monkeypatch.setattr(suite_mod, "resolve_case", spy_resolve)
+    # 2-GPU robodojo case given only --gpus 2 must never probe unallocated GPUs 0 or 1.
+    rc = robots_driver["main"](
+        ["check-resources", "robodojo", "--case", "vpp2", "--gpus", "2"]
+    )
+    assert rc == 1
+    assert seen_gpu_lists == [["2", "2"]]
+    out = capsys.readouterr().out
+    assert "needs 2 GPUs (only 1 provided)" in out
+
+    try:
+        robots_driver["main"](["check-resources", "libero", "--case", "does-not-exist"])
+    except SystemExit as exc:
+        assert "unknown case" in str(exc)
+    else:
+        raise AssertionError("expected SystemExit for unknown --case")

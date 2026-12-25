@@ -37,6 +37,7 @@ Both take ``--base REF``; the default is ``main`` of the RPent remote.
 from __future__ import annotations
 
 import argparse
+import ast
 import functools
 import re
 import subprocess
@@ -50,6 +51,11 @@ SKILLS_DIR = Path(__file__).resolve().parent
 RPENT_REMOTE = re.compile(r"github\.com[:/]RLinf/RPent(?:\.git)?\s+\(fetch\)")
 SEVERITIES = ("critical", "major", "minor")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+NAMESPACE_TARGET_NAMES = frozenset({"args", "ns", "namespace", "parsed_args"})
+LEGACY_EXTRA_INSTALL = re.compile(
+    r"\b(?:uv\s+)?pip\s+install\b[^\n]*?(?:-e\s+)?[\"']?\.\[([^\]]+)\][\"']?"
+)
+LEGACY_INSTALL_EXEMPT_SUFFIX = "/get_started/installation.rst"
 
 
 def _toplevel() -> Path:
@@ -256,6 +262,106 @@ def report(area: str, findings: list[Finding]) -> int:
     return 1 if counts["critical"] or counts["major"] else 0
 
 
+def parse_added_lines(diff: str) -> frozenset[int]:
+    """Extract 1-based added line numbers from a ``git diff -U0`` output."""
+    lines: set[int] = set()
+    for hunk in HUNK.finditer(diff):
+        start = int(hunk[1])
+        count = int(hunk[2]) if hunk[2] is not None else 1
+        lines.update(range(start, start + count))
+    return frozenset(lines)
+
+
+def run_layout_check(rule: str, root: Path | None = None) -> list[Finding]:
+    """Run ``tests.tooling.layout`` and map violations to ``Finding`` items."""
+    base = (root or REPO_ROOT).resolve()
+    layout_file = base / "tests" / "tooling" / "layout.py"
+    if not layout_file.is_file():
+        return []
+    result = subprocess.run(
+        [sys.executable, "-m", "tests.tooling.layout", "--root", str(base)],
+        cwd=base,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        return []
+    findings: list[Finding] = []
+    for line in result.stdout.splitlines():
+        match = re.match(r"^([^:]+?)(?::(\d+))?: (error|warning): (.+)$", line)
+        if not match:
+            continue
+        rel, raw_line, level, message = match.groups()
+        findings.append(
+            Finding(
+                "major" if level == "error" else "minor",
+                rel,
+                int(raw_line) if raw_line else None,
+                rule,
+                message,
+            )
+        )
+    if not findings:
+        detail = (result.stderr.strip() or result.stdout.strip())[:300]
+        findings.append(
+            Finding(
+                "major",
+                "tests/tooling/layout.py",
+                None,
+                rule,
+                detail or f"layout check exited {result.returncode}",
+            )
+        )
+    return findings
+
+
+def iter_defensive_attr_probes(
+    source: str,
+    filename: str = "<string>",
+    *,
+    allowed_lines: frozenset[int] | None = None,
+) -> list[tuple[int, bool, str]]:
+    """Return ``(lineno, is_self_probe, snippet)`` for ``hasattr``/3-arg ``getattr`` calls."""
+    try:
+        tree = ast.parse(source, filename=filename)
+    except SyntaxError:
+        return []
+    probes: list[tuple[int, bool, str]] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        is_hasattr = node.func.id == "hasattr" and len(node.args) >= 2
+        is_getattr_default = node.func.id == "getattr" and len(node.args) >= 3
+        if not (is_hasattr or is_getattr_default):
+            continue
+        if allowed_lines is not None and node.lineno not in allowed_lines:
+            continue
+        target = node.args[0]
+        if (
+            is_getattr_default
+            and isinstance(target, ast.Name)
+            and target.id in NAMESPACE_TARGET_NAMES
+        ):
+            continue
+        snippet = " ".join(
+            (ast.get_source_segment(source, node) or node.func.id).split()
+        )
+        is_self = isinstance(target, ast.Name) and target.id == "self"
+        probes.append((node.lineno, is_self, snippet))
+    return probes
+
+
+def find_legacy_extra_install(line: str, path: str = "") -> str | None:
+    """Return the legacy non-``planner`` pyproject extra in ``line``, if any."""
+    if path.endswith(LEGACY_INSTALL_EXEMPT_SUFFIX):
+        return None
+    match = LEGACY_EXTRA_INSTALL.search(line)
+    if not match:
+        return None
+    extra = match.group(1).strip()
+    return None if extra == "planner" else extra
+
+
 @functools.cache
 def _added_lines_for(
     root: Path, base: str, path: str, old_path: str | None = None
@@ -265,12 +371,7 @@ def _added_lines_for(
         diff = git("diff", "-U0", "-M", merge_base(base), "--", old_path, path)
     else:
         diff = git("diff", "-U0", merge_base(base), "--", path)
-    lines: set[int] = set()
-    for hunk in HUNK.finditer(diff):
-        start = int(hunk[1])
-        count = int(hunk[2]) if hunk[2] is not None else 1
-        lines.update(range(start, start + count))
-    return frozenset(lines)
+    return parse_added_lines(diff)
 
 
 def added_lines(base: str, path: str, old_path: str | None = None) -> frozenset[int]:

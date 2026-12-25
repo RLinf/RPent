@@ -79,9 +79,6 @@ MARKUP = re.compile(r"``[^`]*``|:\w+:`[^`]*`|`[^`]*`_{0,2}|\*\*|\|")
 TODO_MARKER = re.compile(r"\b(?:TODO|TBD|FIXME)\b")
 CONTENTS_DIRECTIVE = re.compile(r"^\s*\.\.\s+contents::")
 TAB_SET_DIRECTIVE = re.compile(r"^(\s*)\.\.\s+tab-set::\s*$")
-LEGACY_EXTRA_INSTALL = re.compile(
-    r"\b(?:uv\s+)?pip\s+install\b[^\n]*?(?:-e\s+)?[\"']?\.\[([^\]]+)\][\"']?"
-)
 REPO_PATH_LITERAL = re.compile(
     r"``((?:rpent|robots|components|tests)/[A-Za-z0-9_./-]+\.(?:py|yaml|yml|sh|toml|json|rst))``"
 )
@@ -280,10 +277,12 @@ def code_names(root: Path) -> frozenset[str]:
     return frozenset(n for n in defined - allowed if CODE_LIKE.match(n))
 
 
-def headings(lines: list[str]) -> list[tuple[int, str]]:
-    """``(line, title)`` of every section title: a line underlined by punctuation."""
+def headings(non_verbatim: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """``(line, title)`` of every section title outside verbatim blocks and comments."""
     found = []
-    for i, (title, under) in enumerate(zip(lines, lines[1:]), 1):
+    for (num1, title), (num2, under) in zip(non_verbatim, non_verbatim[1:]):
+        if num2 != num1 + 1:
+            continue
         text = title.strip()
         if (
             text
@@ -291,7 +290,7 @@ def headings(lines: list[str]) -> list[tuple[int, str]]:
             and UNDERLINE.match(under)
             and len(under.strip()) >= len(text) // 2
         ):
-            found.append((i, text))
+            found.append((num1, text))
     return found
 
 
@@ -346,11 +345,11 @@ def _cjk_equiv_len(text: str) -> float:
     )
 
 
-def _check_nested_tabsets(lines: list[str]) -> list[int]:
+def _check_nested_tabsets(non_verbatim: list[tuple[int, str]]) -> list[int]:
     """Return 1-based line numbers of nested ``.. tab-set::`` directives."""
     nested: list[int] = []
     active_indents: list[int] = []
-    for number, line in enumerate(lines, 1):
+    for number, line in non_verbatim:
         stripped = line.strip()
         if not stripped:
             continue
@@ -375,7 +374,8 @@ def check_page(
     kind = page_type(rel)
     lang = "zh" if rel.startswith("docs/source-zh/") else "en"
     source = path.read_text(encoding="utf-8")
-    lines = source.splitlines()
+    non_verbatim = check_rst_markup.non_verbatim_lines(source)
+    non_comment = check_rst_markup.non_comment_lines(source)
     blocks = check_rst_markup.prose_blocks(source)
     rows = prose_rows(source)
     findings: list[route.Finding] = []
@@ -383,7 +383,7 @@ def check_page(
     def add(severity: str, line: int | None, rule: str, message: str) -> None:
         findings.append(route.Finding(severity, rel, line, rule, message))
 
-    for number in _check_nested_tabsets(lines):
+    for number in _check_nested_tabsets(non_verbatim):
         add(
             "major",
             number,
@@ -391,9 +391,7 @@ def check_page(
             "nested .. tab-set:: directive creates stacked tab bars; flatten into one tab-set",
         )
 
-    is_installation_doc = rel.endswith("/get_started/installation.rst")
-    for number, line in enumerate(lines, 1):
-        stripped = line.lstrip()
+    for number, line in non_verbatim:
         if CONTENTS_DIRECTIVE.match(line):
             add(
                 "major",
@@ -401,25 +399,24 @@ def check_page(
                 "docs/heading-consistency",
                 "redundant .. contents:: directive; the theme already renders the page TOC",
             )
-        if not stripped.startswith(".. ") and TODO_MARKER.search(line):
+        if TODO_MARKER.search(line):
             add(
                 "major",
                 number,
                 "docs/no-todo",
                 "unfinished TODO/TBD/FIXME marker in published docs",
             )
-        if not is_installation_doc:
-            extra_match = LEGACY_EXTRA_INSTALL.search(line)
-            if extra_match:
-                extra_val = extra_match.group(1).strip()
-                if extra_val != "planner":
-                    add(
-                        "major",
-                        number,
-                        "docs/legacy-install",
-                        f"legacy pyproject extra install '.[{extra_val}]'; use "
-                        "'./rpent-install.sh install <component>' instead",
-                    )
+
+    for number, line in non_comment:
+        extra_val = route.find_legacy_extra_install(line, rel)
+        if extra_val is not None:
+            add(
+                "major",
+                number,
+                "docs/legacy-install",
+                f"legacy pyproject extra install '.[{extra_val}]'; use "
+                "'./rpent-install.sh install <component>' instead",
+            )
 
     if root is not None and (root / "rpent").is_dir():
         for number, text in rows:
@@ -482,7 +479,7 @@ def check_page(
                     )
 
     if kind not in ("reference", "development"):
-        for number, title in headings(lines):
+        for number, title in headings(non_verbatim):
             if "``" in title:
                 add(
                     "minor",
@@ -506,7 +503,7 @@ def check_page(
                 )
 
     if new and SIMULATOR_PAGE.match(rel):
-        titles = {title for _, title in headings(lines)}
+        titles = {title for _, title in headings(non_verbatim)}
         missing = [s for s in SIMULATOR_REQUIRED[lang] if s not in titles]
         if not any(opt in titles for opt in SIMULATOR_INSTALL[lang]):
             missing.append(" / ".join(SIMULATOR_INSTALL[lang]))

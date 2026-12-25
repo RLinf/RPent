@@ -290,10 +290,14 @@ def check_tabs(pages: list[str], root: Path | None = None) -> list[route.Finding
 
 
 def _heading_levels(text: str) -> list[int]:
-    lines = text.splitlines()
+    import check_rst_markup
+
+    kept = check_rst_markup.non_verbatim_lines(text)
     order: dict[str, int] = {}
     seq: list[int] = []
-    for title, under in zip(lines, lines[1:]):
+    for (num1, title), (num2, under) in zip(kept, kept[1:]):
+        if num2 != num1 + 1:
+            continue
         stripped = title.strip()
         if (
             stripped
@@ -392,32 +396,40 @@ def check_image_urls(
         path = base / change.path
         if not path.is_file():
             continue
-        allowed = selection.lines(change)
+        raw_hits: list[tuple[int, str]] = []
         for lineno, line in enumerate(
             path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
         ):
-            if allowed is not None and lineno not in allowed:
-                continue
-            urls: list[str] = []
             if is_rst:
                 m = RST_IMAGE_URL.match(line)
                 if m:
-                    urls.append(m.group(1))
+                    raw_hits.append((lineno, m.group(1)))
             else:
                 for m in MD_IMAGE_URL.finditer(line):
-                    urls.append(m.group(1) or m.group(2))
-            for url in urls:
-                if GITHUB_RAW_REDIRECT.match(url):
-                    findings.append(
-                        route.Finding(
-                            "major",
-                            change.path,
-                            lineno,
-                            "docs/image-url",
-                            f"use raw.githubusercontent.com instead of redirecting github.com/.../raw/ URL: {url}",
-                        )
+                    raw_hits.append((lineno, m.group(1) or m.group(2)))
+        if not raw_hits:
+            continue
+        redirect_hits = [
+            (lineno, url) for lineno, url in raw_hits if GITHUB_RAW_REDIRECT.match(url)
+        ]
+        if not check_http and not redirect_hits:
+            continue
+        allowed = selection.lines(change)
+        for lineno, url in redirect_hits:
+            if allowed is None or lineno in allowed:
+                findings.append(
+                    route.Finding(
+                        "major",
+                        change.path,
+                        lineno,
+                        "docs/image-url",
+                        f"use raw.githubusercontent.com instead of redirecting github.com/.../raw/ URL: {url}",
                     )
-                targets.append((change.path, lineno, url))
+                )
+        if check_http:
+            for lineno, url in raw_hits:
+                if allowed is None or lineno in allowed:
+                    targets.append((change.path, lineno, url))
 
     if not check_http or not targets:
         return findings
@@ -585,12 +597,13 @@ def main(argv: list[str] | None = None) -> int:
         check_parity(changes)
         + check_toctrees(pages)
         + check_tabs(pages)
-        + check_heading_parity(pages)
         + check_image_urls(changes, selection, check_http=args.check_urls)
     )
     if pages:
         _ensure_docutils(argv)
         import check_writing
+
+        findings += check_heading_parity(pages)
 
         known = (
             check_doc_symbols.vocabulary(route.REPO_ROOT)

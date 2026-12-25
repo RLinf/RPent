@@ -139,16 +139,20 @@ def cmd_check_resources(
     gpu_list = [g.strip() for g in gpus_arg.split(",") if g.strip()] or ["0"]
     print(f"RPENT_SHARED_ROOT={shared_root()} · GPUs={','.join(gpu_list)}")
     any_missing = False
+    matched_cases = 0
+    known_cases: list[str] = []
     for suite_name, suite in suites.items():
         for case in suite.get("cases") or ():
             cname = str(case.get("name", ""))
+            known_cases.append(f"{suite_name}:{cname}")
             if case_filter and cname != case_filter:
                 continue
+            matched_cases += 1
             needed_gpus = int(case.get("gpus", 1))
-            padded_gpus = (
-                gpu_list
-                if len(gpu_list) >= needed_gpus
-                else [str(i) for i in range(needed_gpus)]
+            # Pad with the caller's last provided GPU so placeholder resolution
+            # works without probing unallocated GPU ordinals via nvidia-smi.
+            padded_gpus = gpu_list + [gpu_list[-1]] * max(
+                0, needed_gpus - len(gpu_list)
             )
             resolved = resolve_case(
                 suite,
@@ -167,6 +171,11 @@ def cmd_check_resources(
                 any_missing = True
             detail = "; ".join(missing) if missing else "all resources present"
             print(f"  [{status:<7}] {suite_name}:{cname} — {detail}")
+    if case_filter and matched_cases == 0:
+        raise SystemExit(
+            f"error: unknown case {case_filter!r} in {suite_arg!r}; "
+            f"known: {', '.join(known_cases) or 'none'}"
+        )
     return 1 if (any_missing and suite_arg != "all") else 0
 
 

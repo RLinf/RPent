@@ -321,45 +321,7 @@ def check_manifests(root: Path | None = None) -> list[route.Finding]:
 
 def check_layout(root: Path | None = None) -> list[route.Finding]:
     """Run ``tests/tooling/layout.py`` against ``root``."""
-    base = (root or route.REPO_ROOT).resolve()
-    layout_script = base / "tests" / "tooling" / "layout.py"
-    if not layout_script.is_file():
-        return []
-    result = subprocess.run(
-        [sys.executable, "-m", "tests.tooling.layout", "--root", str(base)],
-        cwd=base,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode == 0:
-        return []
-    findings: list[route.Finding] = []
-    for line in result.stdout.splitlines():
-        match = re.match(r"^([^:]+?)(?::(\d+))?: (error|warning): (.+)$", line)
-        if not match:
-            continue
-        rel, raw_line, level, message = match.groups()
-        findings.append(
-            route.Finding(
-                "major" if level == "error" else "minor",
-                rel,
-                int(raw_line) if raw_line else None,
-                "robots/layout",
-                message,
-            )
-        )
-    if not findings:
-        detail = (result.stderr.strip() or result.stdout.strip())[:300]
-        findings.append(
-            route.Finding(
-                "major",
-                "tests/tooling/layout.py",
-                None,
-                "robots/layout",
-                detail or f"layout check exited {result.returncode}",
-            )
-        )
-    return findings
+    return route.run_layout_check("robots/layout", root)
 
 
 def check_packaging(root: Path | None = None) -> list[route.Finding]:
