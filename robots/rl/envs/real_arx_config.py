@@ -156,6 +156,9 @@ class ArxEvaluation(_Settings):
     station: str
     can_ports: dict[str, str]
     jaw_axis_j6: list[float] = Field(min_length=3, max_length=3)
+    close_target_rad: PositiveFloat | None = None
+    left_close_rad: PositiveFloat | None = None
+    right_close_rad: PositiveFloat | None = None
     depth_range_m: dict[str, list[float]]
     arm: Literal["right", "left", "dual"]
     task: str = Field(min_length=1)
