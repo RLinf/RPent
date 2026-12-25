@@ -34,6 +34,7 @@ from robots.rl.envs.real_franka_common import (
     RobotiqGeometryConfig,
     SafetyConfig,
     compute_dual_franka_coordinates,
+    gripper_outcome,
     load_easy_handeye_entry,
     matrix_to_pose_xyzw,
     normalize_realsense_depth_m,
@@ -43,6 +44,8 @@ from robots.rl.envs.real_franka_common import (
     resolve_eye_on_hand_parent_matrix,
     resolve_parallel_jaw_orientation,
     tcp_to_o_t_ee_pose,
+    validate_controller,
+    waypoint_request,
     wrench_exceeds_limit,
 )
 from robots.rl.envs.real_perception import TabletopPerception
@@ -70,6 +73,7 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
         max_episode_steps: int = 10000,
         record_artifacts: bool = False,
         t_right_from_left: Any,
+        controller: str = "impedance",
         table_height_in_right_base_m: float = 0.0,
         robotiq_cfg: RobotiqGeometryConfig | Mapping[str, Any] | None = None,
         safety_cfg: SafetyConfig | Mapping[str, Any] | None = None,
@@ -78,6 +82,7 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
         confirm_move_fn: ConfirmMoveFn | None = None,
         sim2real: Sim2RealPerturbationConfig | Mapping[str, Any] | None = None,
     ) -> None:
+        self.controller = validate_controller(controller)
         self.robotiq = (
             robotiq_cfg
             if isinstance(robotiq_cfg, RobotiqGeometryConfig)
@@ -318,10 +323,16 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
         inv_fn = getattr(self.env, "invalidate_cache", None)
         if callable(inv_fn):
             inv_fn()
-        start_xyz, start_rot, _ = self._measure_arm(arm)
+        start_xyz, start_rot, start_opening = self._measure_arm(arm)
         req_xyz = start_xyz if xyz is None else np.asarray(xyz, dtype=np.float64)
         clipped_xyz, was_clipped = self.safety.clip_tcp_general(req_xyz)
-        if orientation_rpy is not None:
+        if self.controller == "waypoint":
+            target_rot_gen = (
+                start_rot
+                if orientation_rpy is None
+                else Rotation.from_euler("xyz", orientation_rpy).as_matrix()
+            )
+        elif orientation_rpy is not None:
             raw_target_rot_gen = Rotation.from_euler("xyz", orientation_rpy).as_matrix()
             q7_rad: float | None = None
             q_fn = getattr(self.env, "get_arm_joint_positions", None)
@@ -358,7 +369,32 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
         rot_err = 0.0
 
         use_rpc_chunks = bool(getattr(self.env, "rpc_smooth_chunks", False))
-        if use_rpc_chunks:
+        if self.controller == "waypoint":
+            self._check_cancelled()
+            request = waypoint_request(
+                target_world_xyz,
+                target_world_tool if orientation_rpy is not None else None,
+                start_opening,
+                self.robotiq,
+                self.safety,
+                self.coordinates,
+                base_from_world=self.t_left_from_right if arm == "left" else None,
+            )
+            result = self.env.move_native_pose(request, arm=arm)
+            self.env_steps += 1
+            if result.get("aborted") or result.get("blocked"):
+                reason = "blocked" if result.get("blocked") else "aborted"
+                actual_xyz, actual_rot, _ = self._measure_arm(arm)
+                pos_err = float(np.linalg.norm(clipped_xyz - actual_xyz))
+                rot_err = float(
+                    Rotation.from_matrix(target_rot_gen @ actual_rot.T).magnitude()
+                )
+            else:
+                pos_err = result["final_error_m"]
+                rot_err = result["final_error_rad"]
+                if not result["target_reached"]:
+                    reason = "tracking_error"
+        elif use_rpc_chunks:
             self._check_cancelled()
             if self.ended:
                 reason = self._ended_reason()
@@ -489,17 +525,17 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
 
         measured = self._read_opening(arm)
         err = target_opening - measured
-        if abs(measured - self._opening_targets[arm]) > self.safety.opening_tolerance:
-            status, reason = "partial", "opening_differs"
-        elif binary_mismatch:
-            status, reason = "partial", "binary_gripper"
-        else:
-            status, reason = "reached", None
+        feedback = getattr(self.env, "get_arm_gripper_feedback", None)
         return ToolResult(
             data={
                 "arm": arm,
-                "status": status,
-                **({} if reason is None else {"reason": reason}),
+                **gripper_outcome(
+                    measured=measured,
+                    target=self._opening_targets[arm],
+                    tolerance=self.safety.opening_tolerance,
+                    binary_mismatch=binary_mismatch,
+                    feedback=feedback(arm) if callable(feedback) else None,
+                ),
                 "opening": round(measured, 3),
                 "opening_error": round(err, 3),
                 "env_steps": self.env_steps - start_steps,

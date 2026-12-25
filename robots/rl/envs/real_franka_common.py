@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 from typing import Any, Literal
 
@@ -38,6 +39,45 @@ FRANKA_DEFAULT_F_T_EE_RPY_RAD: tuple[float, float, float] = (
 )
 
 EyeOnHandFrame = Literal["auto", "o_t_ee", "flange", "tcp"]
+
+
+def gripper_outcome(
+    *,
+    measured: float,
+    target: float,
+    tolerance: float,
+    binary_mismatch: bool,
+    feedback: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Report a measured stop separately from evidence of a successful grasp."""
+    result: dict[str, Any] = {}
+    reason = None
+    if feedback is not None:
+        result["gripper_feedback"] = dict(feedback)
+        if (
+            not feedback.get("ok")
+            or feedback.get("gGTO") != 1
+            or not feedback.get("gOBJ")
+        ):
+            reason = "gripper_unconfirmed"
+        elif feedback["gOBJ"] == 1:
+            reason = "opening_obstructed"
+            result["grasp_status"] = "contact_opening"
+        elif feedback["gOBJ"] == 2:
+            reason = "blocked"
+            result["grasp_status"] = "contact_closing"
+        elif feedback["position_echo"] == 255:
+            # No contact detected. Stop the batch before a queued lift.
+            reason = "no_contact"
+            result["grasp_status"] = "closed_without_contact"
+    if reason is None:
+        if abs(measured - target) > tolerance:
+            reason = "opening_differs"
+        elif binary_mismatch:
+            reason = "binary_gripper"
+    if reason:
+        return {**result, "status": "partial", "reason": reason}
+    return {**result, "status": "reached"}
 
 
 @dataclass(frozen=True)
@@ -539,3 +579,46 @@ def resolve_parallel_jaw_orientation(
     if ang0 > 2.094 and ang1 + 0.15 < ang0:
         return cand1.copy()
     return cand0.copy()
+
+
+def validate_controller(controller: str) -> str:
+    """Reject unsupported motion modes before connecting to a Franka server."""
+    if controller not in ("impedance", "waypoint"):
+        raise ValueError(f"Unknown Franka controller: {controller!r}")
+    return controller
+
+
+def waypoint_request(
+    xyz_world: np.ndarray,
+    tool_world: np.ndarray | None,
+    opening: float,
+    robotiq: RobotiqGeometryConfig,
+    safety: SafetyConfig,
+    coordinates: Coordinates,
+    *,
+    base_from_world: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Express the pad target and EE rotation in the selected arm's base."""
+    transform = np.eye(4) if base_from_world is None else base_from_world
+    rotation, offset = transform[:3, :3], transform[:3, 3]
+    xyz = rotation @ xyz_world + offset
+    quat = None
+    if tool_world is not None:
+        ee = tcp_to_o_t_ee_pose(xyz, rotation @ tool_world, opening, robotiq)
+        quat = matrix_to_pose_xyzw(ee)[3:].tolist()
+    # Clip in the original General Frame before converting. A rotated box
+    # needs all eight vertices for the native driver's local bounds.
+    corners = product(*zip(safety.workspace_min_m, safety.workspace_max_m, strict=True))
+    bounds = np.array(
+        [rotation @ coordinates.world_position(np.array(c)) + offset for c in corners]
+    )
+    return {
+        "position_xyz": xyz.tolist(),
+        "quaternion_xyzw": quat,
+        "grasp_tcp_flange_xyz_m": robotiq.pad_offset_in_flange(opening).tolist(),
+        "f_t_ee": robotiq.f_t_ee_matrix().tolist(),
+        "workspace": {
+            "ee_pose_limit_min": bounds.min(axis=0).tolist(),
+            "ee_pose_limit_max": bounds.max(axis=0).tolist(),
+        },
+    }

@@ -8,6 +8,7 @@ mode: single  # "single" -> real_franka (2 RealSense RGB-D: third_person + wrist
 # If `env_endpoint` is omitted and `robot_config` is set, `run_real_franka.py`
 # spawns the matching `env_server` automatically as a managed child process.
 hardware:
+  controller: impedance  # impedance or waypoint
   backend: "rpc"
   env_endpoint: "http://127.0.0.1:18081"
   # Optional path to robots/{franka,dual_franka}/config/*.yaml (e.g. rig.yaml):
@@ -66,9 +67,9 @@ safety:
 
 # Model & SAM3 inference endpoints (aligned with Qwen3.8-27B RL training & sim eval)
 inference:
-  model_url: "http://127.0.0.1:8000/v1"
-  model_name: "Qwen3.8-27B"
-  sam3_endpoint: "http://127.0.0.1:9000"
+  model_url: "http://127.0.0.1:30122/v1"
+  model_name: "Qwen3.8-27B-Stage2-Step200"
+  sam3_endpoint: "http://127.0.0.1:44879"
   image_size: 512            # 640x480 -> 512x384 (192 tok/img)
   max_actions_per_call: 4
   max_parallel_read_calls: 1

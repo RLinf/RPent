@@ -112,7 +112,9 @@ def load_samples(
             raise ValueError(f"{path}: camera serial or board definition changed")
         check_camera(sample["camera"], reference["camera"])
         for key in ("robot_before", "robot_after"):
-            check_state(sample[key])
+            check_state(
+                sample[key], manual_capture=sample.get("manual_capture") is True
+            )
             if not np.allclose(
                 sample[key]["F_T_EE"],
                 reference["robot_before"]["F_T_EE"],
