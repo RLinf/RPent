@@ -91,7 +91,13 @@ def cmd_plan(root: Path, base: str | None) -> int:
     from tests.tooling.ci_targets import plan_ci
 
     resolved_base = base or route.default_base()
-    changed = [c.path for c in route.changes(resolved_base)]
+    changed = list(
+        dict.fromkeys(
+            p
+            for c in route.changes(resolved_base)
+            for p in ((c.old_path, c.path) if c.old_path else (c.path,))
+        )
+    )
     plan = plan_ci(changed, root)
     install_jobs: list[dict[str, Any]] = plan["install_jobs"]
     eval_jobs: list[dict[str, Any]] = plan["eval_jobs"]
@@ -236,6 +242,24 @@ def cmd_dry_run(
         print(
             f"./rpent-install.sh install {shlex.quote(comp)} infra-dev --venv {venv_dir}"
         )
+        setup = suite.get("setup")
+        if isinstance(setup, dict):
+            notes: list[str] = []
+            if setup.get("reinstall_copy_pkg"):
+                notes.append(f"reinstall_copy_pkg={setup['reinstall_copy_pkg']!r}")
+            if setup.get("materialize_pkgs"):
+                notes.append(f"materialize_pkgs={setup['materialize_pkgs']!r}")
+            if notes:
+                print(
+                    f"# Note: suite [setup] requires {', '.join(notes)}; "
+                    f"for full venv setup run `driver.py dry-run {suite_name} --mode ci` first."
+                )
+            post_cmd = setup.get("post_install_cmd")
+            if isinstance(post_cmd, list) and post_cmd:
+                exe = str(post_cmd[0])
+                resolved_exe = f"{venv_dir}/bin/{exe}" if "/" not in exe else exe
+                args_str = " ".join(shlex.quote(str(a)) for a in post_cmd[1:])
+                print(f"{resolved_exe} {args_str}".rstrip())
         case_env = f"RPENT_E2E_CASE={shlex.quote(case_name)} " if case_name else ""
         print(
             f"RPENT_E2E_SUITE={shlex.quote(suite_name)} {case_env}"

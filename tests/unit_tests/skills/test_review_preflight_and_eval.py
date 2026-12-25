@@ -125,7 +125,8 @@ def test_preflight_tracks_renamed_files_and_workflows_install_partition(tmp_path
     (tmp_path / "rpent" / "robots").mkdir(parents=True)
     (tmp_path / ".github" / "workflows").mkdir(parents=True)
     (tmp_path / "rpent" / "robots" / "old_name.py").write_text(
-        "def keep():\n    return 1\n", encoding="utf-8"
+        "def keep(self):\n    pre = hasattr(self, 'preexisting')\n    return pre\n",
+        encoding="utf-8",
     )
     (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
         "name: CI\n", encoding="utf-8"
@@ -144,7 +145,11 @@ def test_preflight_tracks_renamed_files_and_workflows_install_partition(tmp_path
         check=True,
     )
     (tmp_path / "rpent" / "robots" / "new_name.py").write_text(
-        "def keep(self):\n    return hasattr(self, 'x')\n", encoding="utf-8"
+        "def keep(self):\n"
+        "    pre = hasattr(self, 'preexisting')\n"
+        "    added = hasattr(self, 'x')\n"
+        "    return (pre, added)\n",
+        encoding="utf-8",
     )
     (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
         "name: CI v2\n", encoding="utf-8"
@@ -152,21 +157,28 @@ def test_preflight_tracks_renamed_files_and_workflows_install_partition(tmp_path
     first_sha = _commit_all(tmp_path, "rename and workflow edit")
 
     brief = preflight["build_brief"](tmp_path, "main", "HEAD")
-    assert "rpent/robots/new_name.py" in brief["partitions"]["shared_infra"]
+    # Renamed file is counted once under new_name (not double-counted with old_name),
+    # and only the newly added probe is flagged (not the pre-existing moved line).
+    assert brief["partitions"]["shared_infra"] == ["rpent/robots/new_name.py"]
     assert ".github/workflows/ci.yml" in brief["partitions"]["workflows_install"]
+    assert brief["total_files"] == 2
     assert brief["blind_pass_required"] is True
-    assert any(
-        p["path"] == "rpent/robots/new_name.py" for p in brief["added_attr_probes"]
-    )
+    assert len(brief["added_attr_probes"]) == 1
+    assert brief["added_attr_probes"][0]["path"] == "rpent/robots/new_name.py"
+    assert "'x'" in brief["added_attr_probes"][0]["snippet"]
     assert all("=>" not in p for files in brief["partitions"].values() for p in files)
 
     # Round 2 --since delta still keeps renamed files aligned with pr_files.
     (tmp_path / "rpent" / "robots" / "new_name.py").write_text(
-        "def keep(self):\n    return hasattr(self, 'y')\n", encoding="utf-8"
+        "def keep(self):\n"
+        "    pre = hasattr(self, 'preexisting')\n"
+        "    added = hasattr(self, 'y')\n"
+        "    return (pre, added)\n",
+        encoding="utf-8",
     )
     _commit_all(tmp_path, "round 2 tweak")
     delta = preflight["build_brief"](tmp_path, "main", "HEAD", since=first_sha)
-    assert "rpent/robots/new_name.py" in delta["partitions"]["shared_infra"]
+    assert delta["partitions"]["shared_infra"] == ["rpent/robots/new_name.py"]
 
 
 def test_eval_review_validate_real_golden_bugs_and_score(tmp_path, capsys):
@@ -178,13 +190,14 @@ def test_eval_review_validate_real_golden_bugs_and_score(tmp_path, capsys):
     for case in golden["cases"]:
         assert case["base_sha"] != case["buggy_sha"]
         assert case["buggy_sha"] != case["fix_sha"]
-        has_history = (
+        has_history = all(
             subprocess.run(
-                ["git", "cat-file", "-e", f"{case['buggy_sha']}^{{commit}}"],
+                ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
                 cwd=REPO_ROOT,
                 capture_output=True,
             ).returncode
             == 0
+            for sha in (case["base_sha"], case["buggy_sha"])
         )
         if has_history:
             changed = set(
@@ -192,6 +205,7 @@ def test_eval_review_validate_real_golden_bugs_and_score(tmp_path, capsys):
                     [
                         "git",
                         "diff",
+                        "--no-renames",
                         "--name-only",
                         f"{case['base_sha']}..{case['buggy_sha']}",
                     ],
@@ -464,3 +478,137 @@ def test_eval_review_harvest_passes_validate_and_score_tight_matching(
     table_res = json.loads(capsys.readouterr().out)
     assert table_res["path_hit"] is True
     assert table_res["caught"] is True
+
+    # Keywords appearing only in Reproduction or an unrelated finding must NOT score.
+    leaked_kw = tmp_path / "leaked_kw.json"
+    leaked_kw.write_text(
+        json.dumps(
+            {
+                "body": (
+                    "### Reproduction\n\n"
+                    "Tested zero timeout payload locally.\n\n"
+                    "### Findings\n\n"
+                    "| ID | Location | Severity | Summary |\n"
+                    "|---|---|---|---|\n"
+                    "| F1 | `rpent/planner/loop.py:2` | major | Minor naming nit |\n"
+                ),
+                "comments": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        eval_review["main"](
+            [
+                "--golden",
+                str(valid_golden),
+                "score",
+                str(leaked_kw),
+                "--case",
+                harvested[0]["id"],
+            ]
+        )
+        == 1
+    )
+    leaked_res = json.loads(capsys.readouterr().out)
+    assert leaked_res["path_hit"] is True
+    assert leaked_res["keyword_recall"] == 0.0
+    assert leaked_res["caught"] is False
+
+
+def test_preflight_since_handles_merged_main_rebased_pr_and_test_token_starvation(
+    tmp_path,
+):
+    _init_repo(tmp_path)
+    (tmp_path / "rpent" / "planner").mkdir(parents=True)
+    (tmp_path / "rpent" / "cli").mkdir(parents=True)
+    (tmp_path / "tests" / "unit_tests").mkdir(parents=True)
+    (tmp_path / "rpent" / "planner" / "a.py").write_text(
+        "def real_removed_api():\n    return 1\n", encoding="utf-8"
+    )
+    (tmp_path / "rpent" / "planner" / "upstream_only.py").write_text(
+        "v = 1\n", encoding="utf-8"
+    )
+    (tmp_path / "rpent" / "cli" / "use.py").write_text(
+        "from rpent.planner.a import real_removed_api\n"
+        "# ./rpent-install.sh install infra-dev\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rpent" / "cli" / "doc_cmd.py").write_text(
+        "# ./rpent-install.sh install infra-dev\n", encoding="utf-8"
+    )
+    (tmp_path / "rpent" / "cli" / "other.py").write_text(
+        "# ./rpent-install.sh check --all\n", encoding="utf-8"
+    )
+    (tmp_path / "tests" / "unit_tests" / "test_many.py").write_text(
+        "".join(f"def test_case_{i:02d}():\n    pass\n" for i in range(15)),
+        encoding="utf-8",
+    )
+    _commit_all(tmp_path, "base")
+
+    # Round 1 on feat branch: remove 15 test_* defs + 1 real product def, edit script flags.
+    subprocess.run(
+        ["git", "checkout", "-b", "feat"], cwd=tmp_path, check=True, capture_output=True
+    )
+    (tmp_path / "rpent" / "planner" / "a.py").write_text("x = 2\n", encoding="utf-8")
+    (tmp_path / "tests" / "unit_tests" / "test_many.py").write_text(
+        "def test_remaining():\n    pass\n", encoding="utf-8"
+    )
+    (tmp_path / "rpent" / "cli" / "doc_cmd.py").write_text(
+        "# ./rpent-install.sh install infra-unit_cpu\n", encoding="utf-8"
+    )
+    round1_sha = _commit_all(tmp_path, "round 1")
+
+    r1_brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    r1_tokens = {item["token"]: item for item in r1_brief["untouched_consumers"]}
+    assert "real_removed_api" in r1_tokens
+    assert not any(t.startswith("test_case_") for t in r1_tokens)
+    assert "./rpent-install.sh" not in r1_tokens
+
+    # Upstream main advances on a separate file, then feat merges main + adds Round 2 commit.
+    subprocess.run(
+        ["git", "checkout", "main"], cwd=tmp_path, check=True, capture_output=True
+    )
+    (tmp_path / "rpent" / "planner" / "upstream_only.py").write_text(
+        "v = 2\n", encoding="utf-8"
+    )
+    _commit_all(tmp_path, "upstream main commit")
+
+    subprocess.run(
+        ["git", "checkout", "feat"], cwd=tmp_path, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "merge", "--no-edit", "main"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "rpent" / "planner" / "round2.py").write_text(
+        "y = 1\n", encoding="utf-8"
+    )
+    _commit_all(tmp_path, "round 2 fix")
+
+    merged_delta = preflight["build_brief"](tmp_path, "main", "HEAD", since=round1_sha)
+    assert merged_delta["since_warning"] is None
+    assert merged_delta["partitions"].get("shared_infra") == ["rpent/planner/round2.py"]
+    assert "rpent/planner/upstream_only.py" not in merged_delta["partitions"].get(
+        "shared_infra", []
+    )
+
+    # Rebased branch: old round1_sha is no longer an ancestor -> warn and fall back to merge_base.
+    subprocess.run(
+        ["git", "checkout", "-b", "feat-rebased", "main"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "rpent" / "planner" / "rebased.py").write_text(
+        "z = 1\n", encoding="utf-8"
+    )
+    _commit_all(tmp_path, "rebased commit")
+    rebased_brief = preflight["build_brief"](tmp_path, "main", "HEAD", since=round1_sha)
+    assert rebased_brief["since_warning"] is not None
+    assert "rebased PR" in rebased_brief["since_warning"]
+    assert rebased_brief["partitions"].get("shared_infra") == [
+        "rpent/planner/rebased.py"
+    ]

@@ -286,7 +286,11 @@ def _scan_design_structure(
 
 
 def _scan_added_attr_probes(
-    repo_root: Path, diff_start: str, head: str, py_files: list[str]
+    repo_root: Path,
+    commit_ranges: list[tuple[str, str]],
+    head: str,
+    py_files: list[str],
+    rename_map: dict[str, str],
 ) -> list[dict[str, object]]:
     """List every added hasattr() or 3-arg getattr() call in product rpent/ code."""
     probes: list[dict[str, object]] = []
@@ -296,14 +300,25 @@ def _scan_added_attr_probes(
         source = _git(repo_root, "show", f"{head}:{path}", check=False)
         if not source.strip():
             continue
-        diff = _git(
-            repo_root, "diff", "-U0", f"{diff_start}..{head}", "--", path, check=False
-        )
-        added_lines = route.parse_added_lines(diff)
+        old_path = rename_map.get(path)
+        path_args = [old_path, path] if old_path else [path]
+        added_lines: set[int] = set()
+        for start_ref, end_ref in commit_ranges:
+            diff = _git(
+                repo_root,
+                "diff",
+                "-U0",
+                "-M",
+                f"{start_ref}..{end_ref}",
+                "--",
+                *path_args,
+                check=False,
+            )
+            added_lines.update(route.parse_added_lines(diff))
         if not added_lines:
             continue
         for lineno, is_self, snippet in route.iter_defensive_attr_probes(
-            source, path, allowed_lines=added_lines
+            source, path, allowed_lines=frozenset(added_lines)
         ):
             probes.append(
                 {
@@ -317,7 +332,10 @@ def _scan_added_attr_probes(
 
 
 def _scan_legacy_install_signals(
-    repo_root: Path, diff_start: str, head: str, changed_files: set[str]
+    repo_root: Path,
+    commit_ranges: list[tuple[str, str]],
+    changed_files: set[str],
+    rename_map: dict[str, str],
 ) -> list[dict[str, object]]:
     """Flag added lines in docs, workflows, or tests that use legacy pyproject extras."""
     targets = sorted(
@@ -330,33 +348,47 @@ def _scan_legacy_install_signals(
         and not f.endswith(route.LEGACY_INSTALL_EXEMPT_SUFFIX)
     )
     hits: list[dict[str, object]] = []
+    seen_hits: set[tuple[str, int, str]] = set()
     for path in targets:
-        diff = _git(
-            repo_root, "diff", "-U0", f"{diff_start}..{head}", "--", path, check=False
-        )
-        cur_line = 0
-        for raw in diff.splitlines():
-            if raw.startswith("@@"):
-                m = re.search(r"\+(\d+)", raw)
-                cur_line = int(m.group(1)) if m else 0
-                continue
-            if not raw.startswith("+") or raw.startswith("+++"):
-                continue
-            text = raw[1:].strip()
-            lineno = cur_line
-            cur_line += 1
-            if not text or text.startswith("#"):
-                continue
-            extra = route.find_legacy_extra_install(text, path)
-            if extra is not None:
-                hits.append(
-                    {
-                        "path": path,
-                        "line": lineno,
-                        "extra": extra,
-                        "snippet": text[:120],
-                    }
-                )
+        old_path = rename_map.get(path)
+        path_args = [old_path, path] if old_path else [path]
+        for start_ref, end_ref in commit_ranges:
+            diff = _git(
+                repo_root,
+                "diff",
+                "-U0",
+                "-M",
+                f"{start_ref}..{end_ref}",
+                "--",
+                *path_args,
+                check=False,
+            )
+            cur_line = 0
+            for raw in diff.splitlines():
+                if raw.startswith("@@"):
+                    m = re.search(r"\+(\d+)", raw)
+                    cur_line = int(m.group(1)) if m else 0
+                    continue
+                if not raw.startswith("+") or raw.startswith("+++"):
+                    continue
+                text = raw[1:].strip()
+                lineno = cur_line
+                cur_line += 1
+                if not text or text.startswith("#"):
+                    continue
+                extra = route.find_legacy_extra_install(text, path)
+                if extra is not None:
+                    key = (path, lineno, extra)
+                    if key not in seen_hits:
+                        seen_hits.add(key)
+                        hits.append(
+                            {
+                                "path": path,
+                                "line": lineno,
+                                "extra": extra,
+                                "snippet": text[:120],
+                            }
+                        )
     return hits[:20]
 
 
@@ -478,19 +510,26 @@ def _extract_contract_tokens(diff_text: str) -> list[tuple[str, str]]:
     removed_flags: set[str] = set()
     added_flags: set[str] = set()
     removed_scripts: set[str] = set()
+    added_scripts: set[str] = set()
     touched_envs: set[str] = set()
+    in_tests = False
 
     for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            m_file = re.search(r" b/(.+)$", line)
+            in_tests = bool(m_file and m_file.group(1).startswith("tests/"))
+            continue
         if line.startswith(("---", "+++", "@@")):
             continue
         if line.startswith("-"):
-            m = REMOVED_DEF_RE.match(line)
-            if (
-                m
-                and not m.group(1).startswith("_")
-                and m.group(1) not in IGNORE_SYMBOLS
-            ):
-                removed_defs.add(m.group(1))
+            if not in_tests:
+                m = REMOVED_DEF_RE.match(line)
+                if (
+                    m
+                    and not m.group(1).startswith(("_", "test_", "Test"))
+                    and m.group(1) not in IGNORE_SYMBOLS
+                ):
+                    removed_defs.add(m.group(1))
             for sm in SCRIPT_REF_RE.findall(line):
                 removed_scripts.add(sm)
             for fm in CLI_FLAG_RE.findall(line):
@@ -498,26 +537,38 @@ def _extract_contract_tokens(diff_text: str) -> list[tuple[str, str]]:
             for em in ENV_VAR_RE.findall(line):
                 touched_envs.add(em)
         elif line.startswith("+"):
-            m = re.match(
-                r"^\+\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b", line
-            )
-            if m:
-                added_defs.add(m.group(1))
+            if not in_tests:
+                m = re.match(
+                    r"^\+\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+                    line,
+                )
+                if m:
+                    added_defs.add(m.group(1))
+            for sm in SCRIPT_REF_RE.findall(line):
+                added_scripts.add(sm)
             for fm in CLI_FLAG_RE.findall(line):
                 added_flags.add(fm)
             for em in ENV_VAR_RE.findall(line):
                 touched_envs.add(em)
 
     tokens: list[tuple[str, str]] = []
-    for s in sorted(removed_scripts)[:10]:
+    for s in sorted(removed_scripts - added_scripts):
         tokens.append(("script", s))
-    for sym in sorted(removed_defs - added_defs)[:12]:
+    for sym in sorted(removed_defs - added_defs):
         tokens.append(("removed_symbol", sym))
-    for flg in sorted(removed_flags - added_flags)[:10]:
+    for flg in sorted(removed_flags - added_flags):
         tokens.append(("removed_flag", flg))
-    for env_key in sorted(touched_envs)[:10]:
+    for env_key in sorted(touched_envs):
         tokens.append(("env_var", env_key))
     return tokens
+
+
+_CONSUMER_KIND_CAPS = {
+    "script": 10,
+    "removed_symbol": 12,
+    "removed_flag": 10,
+    "env_var": 10,
+}
 
 
 def _find_untouched_consumers(
@@ -529,8 +580,12 @@ def _find_untouched_consumers(
 ) -> list[dict[str, object]]:
     """Return files outside ``changed_files`` that reference contract tokens."""
     results: list[dict[str, object]] = []
+    counts_by_kind: dict[str, int] = {}
     prefix = f"{head}:"
     for kind, token in tokens:
+        cap = _CONSUMER_KIND_CAPS.get(kind, 10)
+        if counts_by_kind.get(kind, 0) >= cap:
+            continue
         out = _git(repo_root, "grep", "-l", "-F", "-e", token, head, check=False)
         if not out.strip():
             continue
@@ -551,6 +606,7 @@ def _find_untouched_consumers(
                 p,
             )
         )
+        counts_by_kind[kind] = counts_by_kind.get(kind, 0) + 1
         results.append(
             {
                 "kind": kind,
@@ -575,24 +631,85 @@ def _recent_history(
     return history
 
 
+def _parse_numstat_z(raw: str) -> list[tuple[int, int, str, str | None]]:
+    """Parse NUL-delimited ``git diff --numstat -M -z`` output without path corruption."""
+    tokens = raw.split("\0")
+    entries: list[tuple[int, int, str, str | None]] = []
+    idx = 0
+    while idx < len(tokens):
+        entry = tokens[idx]
+        idx += 1
+        if not entry:
+            continue
+        parts = entry.split("\t", 2)
+        if len(parts) < 3:
+            continue
+        ins, dels, rest = parts
+        added = int(ins) if ins.isdigit() else 0
+        deleted = int(dels) if dels.isdigit() else 0
+        if rest == "":
+            if idx + 1 >= len(tokens):
+                break
+            old_path = tokens[idx]
+            new_path = tokens[idx + 1]
+            idx += 2
+            entries.append((added, deleted, new_path, old_path))
+        else:
+            entries.append((added, deleted, rest, None))
+    return entries
+
+
+def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
+    result = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=repo_root,
+        capture_output=True,
+    )
+    return result.returncode == 0
+
+
 def build_brief(
     repo_root: Path, base: str, head: str, *, since: str | None = None
 ) -> dict[str, object]:
     """Assemble the preflight contract-graph and blast-radius brief."""
     merge_base = _git(repo_root, "merge-base", base, head).strip()
-    pr_files = {
-        line.strip()
-        for line in _git(
-            repo_root, "diff", "--name-only", "--no-renames", f"{merge_base}..{head}"
-        ).splitlines()
-        if line.strip()
-    }
-    diff_start = (
-        _git(repo_root, "merge-base", since, head).strip() if since else merge_base
-    )
-    numstat = _git(
-        repo_root, "diff", "--numstat", "--no-renames", f"{diff_start}..{head}"
-    )
+    since_warning: str | None = None
+    commit_ranges: list[tuple[str, str]]
+    if since:
+        if not _is_ancestor(repo_root, since, head):
+            since_warning = (
+                f"rebased PR ({since[:12]} is not an ancestor of {head}); "
+                "fell back to full PR diff from merge-base"
+            )
+            commit_ranges = [(merge_base, head)]
+        else:
+            has_merge = bool(
+                _git(
+                    repo_root,
+                    "rev-list",
+                    "--merges",
+                    f"{since}..{head}",
+                    check=False,
+                ).strip()
+            )
+            if has_merge:
+                round2 = _git(
+                    repo_root,
+                    "rev-list",
+                    "--first-parent",
+                    "--no-merges",
+                    head,
+                    f"^{base}",
+                    f"^{since}",
+                    check=False,
+                ).splitlines()
+                commit_ranges = [
+                    (f"{sha}^", sha) for sha in reversed(round2) if sha.strip()
+                ]
+            else:
+                commit_ranges = [(since, head)]
+    else:
+        commit_ranges = [(merge_base, head)]
 
     partitions: dict[str, list[str]] = {
         "shared_infra": [],
@@ -605,42 +722,61 @@ def build_brief(
         "other": [],
     }
     changed_files: set[str] = set()
+    rename_map: dict[str, str] = {}
     total_added = 0
     total_deleted = 0
     product_added = 0
     product_deleted = 0
     non_product_buckets = frozenset({"docs", "tests", "skills"})
 
-    for line in numstat.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 3:
-            continue
-        ins, dels, path = parts[0], parts[1], parts[-1]
-        if since and path not in pr_files:
-            continue
-        changed_files.add(path)
-        added_n = int(ins) if ins.isdigit() else 0
-        deleted_n = int(dels) if dels.isdigit() else 0
-        total_added += added_n
-        total_deleted += deleted_n
-        bucket = _classify_file(path)
-        partitions[bucket].append(path)
-        if bucket not in non_product_buckets:
-            product_added += added_n
-            product_deleted += deleted_n
-
-    diff_cmd = ["diff", "-U0", f"{diff_start}..{head}", "--"]
-    if since:
-        non_doc = sorted(
-            f
-            for f in changed_files
-            if not f.startswith("docs/") and not f.endswith((".svg", ".png"))
+    for start_ref, end_ref in commit_ranges:
+        numstat = _git(
+            repo_root,
+            "diff",
+            "--numstat",
+            "-M",
+            "-z",
+            f"{start_ref}..{end_ref}",
+            check=False,
         )
-        diff_text = _git(repo_root, *diff_cmd, *non_doc) if non_doc else ""
-    else:
-        diff_text = _git(repo_root, *diff_cmd, ":!docs/", ":!*.svg", ":!*.png")
+        for added_n, deleted_n, path, old_path in _parse_numstat_z(numstat):
+            if old_path:
+                # Chain renames across commits (a -> b -> c keeps a -> c).
+                origin_old = rename_map.pop(old_path, old_path)
+                rename_map[path] = origin_old
+                changed_files.discard(old_path)
+            changed_files.add(path)
+            total_added += added_n
+            total_deleted += deleted_n
+            bucket = _classify_file(path)
+            if bucket not in non_product_buckets:
+                product_added += added_n
+                product_deleted += deleted_n
+
+    for path in sorted(changed_files):
+        partitions[_classify_file(path)].append(path)
+
+    diff_chunks: list[str] = []
+    for start_ref, end_ref in commit_ranges:
+        chunk = _git(
+            repo_root,
+            "diff",
+            "-U0",
+            "-M",
+            f"{start_ref}..{end_ref}",
+            "--",
+            ":!docs/",
+            ":!*.svg",
+            ":!*.png",
+            check=False,
+        )
+        if chunk:
+            diff_chunks.append(chunk)
+    diff_text = "\n".join(diff_chunks)
     tokens = _extract_contract_tokens(diff_text)
-    untouched = _find_untouched_consumers(repo_root, head, changed_files, tokens)
+    untouched = _find_untouched_consumers(
+        repo_root, head, changed_files | set(rename_map.values()), tokens
+    )
 
     core_for_history = (
         partitions["shared_infra"]
@@ -651,12 +787,14 @@ def build_brief(
     history = _recent_history(repo_root, merge_base, core_for_history, limit=12)
     changed_py = [f for f in changed_files if f.endswith(".py")]
     design_signals = _scan_design_structure(repo_root, head, changed_py)
-    added_attr_probes = _scan_added_attr_probes(repo_root, diff_start, head, changed_py)
+    added_attr_probes = _scan_added_attr_probes(
+        repo_root, commit_ranges, head, changed_py, rename_map
+    )
     legacy_install = _scan_legacy_install_signals(
-        repo_root, diff_start, head, changed_files
+        repo_root, commit_ranges, changed_files, rename_map
     )
     docs_signals = _scan_docs_signals(repo_root, head, changed_files)
-    ci_plan = _scan_ci_plan(repo_root, changed_files)
+    ci_plan = _scan_ci_plan(repo_root, changed_files | set(rename_map.values()))
 
     product_changed_lines = product_added + product_deleted
     blind_pass_required = bool(
@@ -669,6 +807,7 @@ def build_brief(
     return {
         "base": base,
         "since": since,
+        "since_warning": since_warning,
         "merge_base": merge_base[:12],
         "head": _git(repo_root, "rev-parse", "--short=12", head).strip(),
         "total_files": len(changed_files),
@@ -692,9 +831,10 @@ def _render_text(brief: dict[str, object]) -> str:
     lines = [
         f"Preflight brief: head {brief['head']} vs {brief['base']} (merge-base {brief['merge_base']}){since_note}",
         f"Scope: {brief['total_files']} files (+{brief['total_added']}/-{brief['total_deleted']} lines, {brief['product_changed_lines']} product) · blind_pass_required={brief['blind_pass_required']}",
-        "",
-        "Partitions:",
     ]
+    if brief.get("since_warning"):
+        lines.append(f"Warning: {brief['since_warning']}")
+    lines.extend(["", "Partitions:"])
     partitions: dict[str, list[str]] = brief["partitions"]  # type: ignore[assignment]
     for bucket, files in partitions.items():
         preview = ", ".join(files[:6])

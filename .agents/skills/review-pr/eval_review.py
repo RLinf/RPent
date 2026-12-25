@@ -249,40 +249,98 @@ def _extract_keywords(subject: str, diff_text: str) -> list[str]:
     return seen[:4]
 
 
-def _reported_paths(body: str, comments: list[object]) -> set[str]:
-    """Collect explicit finding file paths from inline comments and finding blocks."""
-    paths: set[str] = set()
+def _file_priority(path: str) -> tuple[int, str]:
+    """Order product source files ahead of workflows, tests, and docs."""
+    if path.startswith(("rpent/", "robots/", "components/")):
+        return (0, path)
+    if path.startswith((".github/", ".agents/")) or path == "rpent-install.sh":
+        return (1, path)
+    if path.startswith(("tests/", "docs/")):
+        return (3, path)
+    return (2, path)
+
+
+def _extract_finding_entries(
+    body: str, comments: list[object]
+) -> list[tuple[str, str]]:
+    """Return ``(normalized_path, scoped_finding_text)`` pairs from inline and main findings."""
+    entries: list[tuple[str, str]] = []
     for comment in comments:
         if isinstance(comment, dict):
             path = str(comment.get("path", "")).strip().lower()
+            text = f"{path}\n{comment.get('body', '')}".lower()
             if path:
-                paths.add(path)
+                entries.append((path, text))
 
-    in_finding_section = False
-    for line in body.splitlines():
+    lines = body.splitlines()
+    loc_col = 3
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
         stripped = line.strip()
+
+        # Detect table header rows to locate the Location column dynamically.
+        if stripped.startswith("|") and "location" in stripped.lower():
+            cols = [c.strip().lower() for c in stripped.strip("|").split("|")]
+            if "location" in cols:
+                loc_col = cols.index("location")
+            idx += 1
+            continue
+
         if _FINDING_TABLE_ROW_RE.match(stripped):
             cols = [c.strip() for c in stripped.strip("|").split("|")]
-            if len(cols) >= 4:
-                for match in _BACKTICK_PATH_RE.findall(cols[3]):
-                    paths.add(match.lower())
+            if 0 <= loc_col < len(cols):
+                row_text = stripped.lower()
+                for match in _BACKTICK_PATH_RE.findall(cols[loc_col]):
+                    entries.append((match.lower(), row_text))
+            idx += 1
             continue
+
         if stripped.startswith("#### F"):
-            in_finding_section = True
-            for match in _BACKTICK_PATH_RE.findall(stripped):
-                paths.add(match.lower())
+            sec_lines = [line]
+            end = idx + 1
+            while end < len(lines) and not lines[end].strip().startswith(
+                ("## ", "### ", "#### ")
+            ):
+                sec_lines.append(lines[end])
+                end += 1
+            sec_text = "\n".join(sec_lines).lower()
+            # Harvest paths only from the heading line and the first non-empty location line.
+            loc_lines = [stripped]
+            for extra in sec_lines[1:]:
+                if extra.strip():
+                    loc_lines.append(extra.strip())
+                    break
+            seen_sec_paths: set[str] = set()
+            for loc_line in loc_lines:
+                for match in _BACKTICK_PATH_RE.findall(loc_line):
+                    p = match.lower()
+                    if p not in seen_sec_paths:
+                        seen_sec_paths.add(p)
+                        entries.append((p, sec_text))
+            idx = end
             continue
-        if stripped.startswith(("## ", "### ")):
-            in_finding_section = False
-            continue
+
         if _FINDING_BULLET_RE.match(line):
+            bullet_lines = [line]
+            end = idx + 1
+            while end < len(lines):
+                nxt = lines[end]
+                if nxt.strip().startswith(("## ", "### ", "#### ")) or (
+                    _FINDING_BULLET_RE.match(nxt)
+                ):
+                    break
+                bullet_lines.append(nxt)
+                end += 1
+            bullet_text = "\n".join(bullet_lines).lower()
             for match in _BACKTICK_PATH_RE.findall(line):
-                paths.add(match.lower())
+                entries.append((match.lower(), bullet_text))
+            idx = end
             continue
-        if in_finding_section:
-            for match in _BACKTICK_PATH_RE.findall(line):
-                paths.add(match.lower())
-    return paths
+
+        idx += 1
+
+    return entries
 
 
 def cmd_harvest(path: Path, since: str, ref: str, max_candidates: int) -> int:
@@ -307,7 +365,8 @@ def cmd_harvest(path: Path, since: str, ref: str, max_candidates: int) -> int:
     log_out = _git(
         "log",
         f"--since={since}",
-        "--grep=^fix\\|^Revert",
+        "--grep=^fix",
+        "--grep=^Revert",
         "--format=%H\t%P\t%s",
         ref,
         cwd=repo_root,
@@ -326,41 +385,54 @@ def cmd_harvest(path: Path, since: str, ref: str, max_candidates: int) -> int:
         if pr_num and pr_num in existing_prs:
             continue
 
-        files = [
-            f
-            for f in _git(
-                "diff-tree", "--no-commit-id", "--name-only", "-r", sha, cwd=repo_root
-            ).splitlines()
-            if f
-        ]
+        files = sorted(
+            (
+                f
+                for f in _git(
+                    "diff-tree",
+                    "--no-commit-id",
+                    "--name-only",
+                    "-r",
+                    sha,
+                    cwd=repo_root,
+                ).splitlines()
+                if f
+            ),
+            key=_file_priority,
+        )
         if not files:
             continue
         fclass = _infer_class(subject, files)
         if by_class[fclass] >= max_per_class:
             continue
 
-        # Trace the latest commit before fix_sha touching the primary file as a
-        # candidate bug-introducing commit so base_sha..buggy_sha is non-empty.
+        product_files = [f for f in files if not f.startswith(("tests/", "docs/"))]
+        expected_paths = product_files or files
+
+        # Trace the latest commit before fix_sha touching the highest-priority file
+        # as a candidate bug-introducing commit so base_sha..buggy_sha is non-empty.
         buggy_sha = ""
         base_sha = ""
-        prior = _git(
-            "log",
-            "-n",
-            "1",
-            "--follow",
-            "--format=%H\t%P",
-            parent_sha,
-            "--",
-            files[0],
-            cwd=repo_root,
-        ).strip()
-        if prior:
-            p_parts = prior.split("\t", 1)
-            intro_sha = p_parts[0]
-            intro_parents = p_parts[1].split() if len(p_parts) > 1 else []
-            if intro_parents and intro_sha[:12] != sha[:12]:
-                buggy_sha = intro_sha[:12]
-                base_sha = intro_parents[0][:12]
+        for primary in expected_paths:
+            prior = _git(
+                "log",
+                "-n",
+                "1",
+                "--follow",
+                "--format=%H\t%P",
+                parent_sha,
+                "--",
+                primary,
+                cwd=repo_root,
+            ).strip()
+            if prior:
+                p_parts = prior.split("\t", 1)
+                intro_sha = p_parts[0]
+                intro_parents = p_parts[1].split() if len(p_parts) > 1 else []
+                if intro_parents and intro_sha[:12] != sha[:12]:
+                    buggy_sha = intro_sha[:12]
+                    base_sha = intro_parents[0][:12]
+                    break
         if not base_sha or not buggy_sha or base_sha == buggy_sha:
             continue
 
@@ -379,7 +451,7 @@ def cmd_harvest(path: Path, since: str, ref: str, max_candidates: int) -> int:
                 "fix_sha": sha[:12],
                 "failure_class": fclass,
                 "severity": "major",
-                "expected_paths": files[:3],
+                "expected_paths": expected_paths,
                 "expected_keywords": keywords,
                 "summary": subject,
             }
@@ -405,20 +477,15 @@ def cmd_score(path: Path, review_json: Path, case_id: str) -> int:
     comments = payload.get("comments", [])
     if not isinstance(comments, list):
         comments = []
-    all_text = "\n".join(
-        [body]
-        + [
-            f"{c.get('path', '')}\n{c.get('body', '')}"
-            for c in comments
-            if isinstance(c, dict)
-        ]
-    ).lower()
 
     expected_paths: list[str] = case["expected_paths"]  # type: ignore[assignment]
     expected_keywords: list[str] = case["expected_keywords"]  # type: ignore[assignment]
-    reported = _reported_paths(body, comments)
-    path_hit = any(p.lower() in reported for p in expected_paths)
-    kw_hits = [kw for kw in expected_keywords if kw.lower() in all_text]
+    expected_lower = {p.lower() for p in expected_paths}
+    entries = _extract_finding_entries(body, comments)
+    matched_texts = [text for p, text in entries if p in expected_lower]
+    path_hit = bool(matched_texts)
+    scoped_text = "\n".join(matched_texts)
+    kw_hits = [kw for kw in expected_keywords if kw.lower() in scoped_text]
     kw_ratio = len(kw_hits) / len(expected_keywords) if expected_keywords else 0.0
     caught = path_hit and kw_ratio >= 0.5
 

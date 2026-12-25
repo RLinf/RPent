@@ -63,7 +63,7 @@ Run a Task
 
 .. code-block:: bash
 
-   rpent --robot <robot_id> --config robots/<name>/config/example.yaml --planner <planner>
+   rpent --robot <robot_id> --robot-config robots/<name>/config/example.yaml --planner <planner>
 
 View Results and Stopping
 -------------------------

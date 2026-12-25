@@ -310,7 +310,16 @@ def check_manifests(root: Path | None = None) -> list[route.Finding]:
     for name in sorted(catalog.components):
         comp = catalog.components[name]
         rel = comp.manifest.relative_to(base).as_posix()
-        resolution = resolve_targets([name], catalog, root=base)
+        try:
+            resolution = resolve_targets([name], catalog, root=base)
+        except ModuleNotFoundError as exc:
+            print(f"skipped: component manifest check needs {exc.name}")
+            return []
+        except (InstallConfigError, InstallError) as exc:
+            findings.append(
+                route.Finding("major", rel, None, "robots/manifest", str(exc))
+            )
+            continue
         if not resolution.ok:
             for err in resolution.errors:
                 findings.append(
@@ -333,12 +342,50 @@ def check_packaging(root: Path | None = None) -> list[route.Finding]:
     pyproject_path = base / PYPROJECT
     if not pyproject_path.is_file():
         return []
-    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return [
+            route.Finding("critical", PYPROJECT, None, "robots/packaging", str(exc))
+        ]
     findings: list[route.Finding] = []
 
-    extras = data.get("project", {}).get("optional-dependencies", {})
+    project_section = data.get("project", {})
+    core_deps = (
+        project_section.get("dependencies", [])
+        if isinstance(project_section, dict)
+        else []
+    )
+    if isinstance(core_deps, list):
+        for dep in core_deps:
+            if not isinstance(dep, str):
+                continue
+            match = GIT_URL.search(dep)
+            if match and not GIT_PIN.search(match.group(0)):
+                findings.append(
+                    route.Finding(
+                        "major",
+                        PYPROJECT,
+                        None,
+                        "robots/packaging",
+                        f"[project].dependencies has unpinned git dependency {dep!r}; "
+                        "pin to @<commit|tag|branch>",
+                    )
+                )
+
+    extras = (
+        project_section.get("optional-dependencies", {})
+        if isinstance(project_section, dict)
+        else {}
+    )
+    if not isinstance(extras, dict):
+        extras = {}
     for extra_name, deps in extras.items():
+        if not isinstance(deps, list):
+            continue
         for dep in deps:
+            if not isinstance(dep, str):
+                continue
             match = GIT_URL.search(dep)
             if match and not GIT_PIN.search(match.group(0)):
                 findings.append(
@@ -525,21 +572,36 @@ def check_e2e_targets(root: Path | None = None) -> list[route.Finding]:
             )
 
         cases = data.get("cases")
-        if not cases:
+        if not isinstance(cases, list) or not cases:
             findings.append(
                 route.Finding(
                     "major",
                     rel,
                     None,
                     "robots/e2e-targets",
-                    "suite TOML must define at least one [[cases]] entry",
+                    "suite TOML must define a non-empty list of [[cases]] entries",
                 )
             )
             continue
 
-        suite_strings = _iter_strings(data.get("base_args")) + _iter_strings(
-            data.get("env")
+        suite_strings = (
+            _iter_strings(data.get("base_args"))
+            + _iter_strings(data.get("env"))
+            + _iter_strings(data.get("setup"))
+            + _iter_strings(data.get("require_paths"))
         )
+        for text in suite_strings:
+            if SUITE_PLACEHOLDER.search(text):
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/e2e-targets",
+                        f"suite contains placeholder value {text!r}",
+                    )
+                )
+
         seen_names: set[str] = set()
         for idx, case in enumerate(cases, 1):
             if not isinstance(case, dict):
@@ -577,38 +639,80 @@ def check_e2e_targets(root: Path | None = None) -> list[route.Finding]:
             else:
                 seen_names.add(cname)
 
-            for model in case.get("models") or ():
-                if known_components is not None and model not in known_components:
-                    findings.append(
-                        route.Finding(
-                            "major",
-                            rel,
-                            None,
-                            "robots/e2e-targets",
-                            f"case {cname or idx!r} references unknown model component {model!r}",
-                        )
+            raw_models = case.get("models")
+            if raw_models is not None and not isinstance(raw_models, list):
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/e2e-targets",
+                        f"case {cname or idx!r} 'models' must be a list of component names",
                     )
-
-            gpus = int(case.get("gpus", 1))
-            case_strings = (
-                suite_strings
-                + _iter_strings(case.get("args"))
-                + _iter_strings(case.get("env"))
-                + _iter_strings(case.get("sidecar"))
-            )
-            for text in case_strings:
-                for m in GPU_INDEX_PLACEHOLDER.finditer(text):
-                    gpu_idx = int(m.group(1))
-                    if gpu_idx >= gpus:
+                )
+            else:
+                for model in raw_models or ():
+                    if not isinstance(model, str):
                         findings.append(
                             route.Finding(
                                 "major",
                                 rel,
                                 None,
                                 "robots/e2e-targets",
-                                f"case {cname or idx!r} uses {{gpu{gpu_idx}}} but declares gpus={gpus}",
+                                f"case {cname or idx!r} model entry must be a string, got {model!r}",
                             )
                         )
+                    elif known_components is not None and model not in known_components:
+                        findings.append(
+                            route.Finding(
+                                "major",
+                                rel,
+                                None,
+                                "robots/e2e-targets",
+                                f"case {cname or idx!r} references unknown model component {model!r}",
+                            )
+                        )
+
+            raw_gpus = case.get("gpus", 1)
+            if (
+                not isinstance(raw_gpus, int)
+                or isinstance(raw_gpus, bool)
+                or raw_gpus < 1
+            ):
+                findings.append(
+                    route.Finding(
+                        "major",
+                        rel,
+                        None,
+                        "robots/e2e-targets",
+                        f"case {cname or idx!r} 'gpus' must be a positive integer, got {raw_gpus!r}",
+                    )
+                )
+                gpus: int | None = None
+            else:
+                gpus = raw_gpus
+
+            case_only_strings = (
+                _iter_strings(case.get("args"))
+                + _iter_strings(case.get("env"))
+                + _iter_strings(case.get("sidecar"))
+                + _iter_strings(case.get("require_paths"))
+            )
+            if gpus is not None:
+                for text in suite_strings + case_only_strings:
+                    for m in GPU_INDEX_PLACEHOLDER.finditer(text):
+                        gpu_idx = int(m.group(1))
+                        if gpu_idx >= gpus:
+                            findings.append(
+                                route.Finding(
+                                    "major",
+                                    rel,
+                                    None,
+                                    "robots/e2e-targets",
+                                    f"case {cname or idx!r} uses {{gpu{gpu_idx}}} but declares gpus={gpus}",
+                                )
+                            )
+            for text in case_only_strings:
                 if SUITE_PLACEHOLDER.search(text):
                     findings.append(
                         route.Finding(
@@ -629,11 +733,15 @@ def main(argv: list[str] | None = None) -> int:
 
     touched_robots: set[str] = set()
     for change in selection.changes:
+        match = re.match(r"^(robots/[a-zA-Z0-9_]+)/", change.path)
+        if (
+            match
+            and not match.group(1).endswith("/__pycache__")
+            and (route.REPO_ROOT / match.group(1)).is_dir()
+        ):
+            touched_robots.add(match.group(1))
         if change.status == "D":
             continue
-        match = re.match(r"^(robots/[a-zA-Z0-9_]+)/", change.path)
-        if match and not match.group(1).endswith("/__pycache__"):
-            touched_robots.add(match.group(1))
         if (
             change.path == INSTALL_BOOTSTRAP
             or change.path.startswith(("tests/e2e_tests/", "tests/tooling/"))

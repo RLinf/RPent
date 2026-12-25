@@ -71,6 +71,7 @@ LITERAL_DIRECTIVES = frozenset(
         "sourcecode",
     }
 )
+_DIRECTIVE_RE = re.compile(r"^\.\.\s+(?:\|[^|]+\|\s+)?([A-Za-z0-9_.-]+)::(?:\s|$)")
 
 
 def _character_classes() -> tuple[re.Pattern[str], re.Pattern[str]]:
@@ -146,8 +147,9 @@ def _iter_filtered_lines(source: str, *, skip_literal: bool) -> list[tuple[int, 
             continue
 
         if stripped.startswith(".."):
-            name = stripped[2:].strip().split("::", 1)[0].strip()
-            is_comment = "::" not in stripped[2:]
+            directive = _DIRECTIVE_RE.match(stripped)
+            name = directive.group(1) if directive else ""
+            is_comment = directive is None
             if is_comment or (skip_literal and name in LITERAL_DIRECTIVES):
                 skip_above = _indent(line)
                 continue
@@ -212,8 +214,9 @@ def prose_blocks(source: str) -> list[Block]:
 
         if stripped.startswith(".."):
             flush()
-            name = stripped[2:].strip().split("::", 1)[0].strip()
-            is_comment = "::" not in stripped[2:]
+            directive = _DIRECTIVE_RE.match(stripped)
+            name = directive.group(1) if directive else ""
+            is_comment = directive is None
             if is_comment or name in LITERAL_DIRECTIVES:
                 skip_above = _indent(line)
             continue

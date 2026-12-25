@@ -89,6 +89,9 @@ def test_check_packaging_catches_unpinned_git_unknown_conflict_and_missing_inclu
 ):
     (tmp_path / "pyproject.toml").write_text(
         """
+[project]
+dependencies = ["corepkg @ git+https://github.com/example/corepkg.git"]
+
 [project.optional-dependencies]
 demo = ["pkg @ git+https://github.com/example/pkg.git"]
 
@@ -102,9 +105,17 @@ include = ["rpent*"]
     )
     findings = robots_check["check_packaging"](tmp_path)
     messages = [f.message for f in findings]
+    assert any("[project].dependencies" in m for m in messages)
     assert any("unpinned git dependency" in m for m in messages)
     assert any("unknown extra 'ghost'" in m for m in messages)
     assert any("missing 'robots'" in m for m in messages)
+
+    # Invalid TOML emits a critical finding instead of crashing.
+    (tmp_path / "pyproject.toml").write_text("[project\nbroken =", encoding="utf-8")
+    bad_toml = robots_check["check_packaging"](tmp_path)
+    assert len(bad_toml) == 1
+    assert bad_toml[0].severity == "critical"
+    assert bad_toml[0].rule == "robots/packaging"
 
 
 def test_check_e2e_targets_validates_declarative_suite_tomls(tmp_path):
@@ -140,6 +151,37 @@ def test_check_e2e_targets_validates_declarative_suite_tomls(tmp_path):
     assert any("{gpu1}" in m for m in msgs)
     assert any("/path/to/ckpt" in m for m in msgs)
 
+    # Malformed cases/models/gpus must emit findings instead of crashing,
+    # suite-level placeholders must report once, and setup/require_paths are scanned.
+    (suites_dir / "broken.toml").write_text(
+        'component = "robot-demo"\n'
+        'base_args = ["--dir", "/path/to/shared"]\n'
+        'require_paths = ["/path/to/asset"]\n'
+        "[setup]\n"
+        'post_install_cmd = ["tool", "/path/to/setup"]\n'
+        "[[cases]]\n"
+        'name = "c1"\n'
+        'models = "model-not-a-list"\n'
+        'gpus = "two"\n'
+        "[[cases]]\n"
+        'name = "c2"\n'
+        "gpus = true\n",
+        encoding="utf-8",
+    )
+    malformed = robots_check["check_e2e_targets"](tmp_path)
+    m_msgs = [f.message for f in malformed]
+    assert sum("/path/to/shared" in m for m in m_msgs) == 1
+    assert any("/path/to/asset" in m for m in m_msgs)
+    assert any("/path/to/setup" in m for m in m_msgs)
+    assert any("'models' must be a list" in m for m in m_msgs)
+    assert sum("'gpus' must be a positive integer" in m for m in m_msgs) == 2
+
+    (suites_dir / "broken.toml").write_text(
+        'component = "robot-demo"\ncases = 1\n', encoding="utf-8"
+    )
+    bad_cases = robots_check["check_e2e_targets"](tmp_path)
+    assert any("non-empty list of [[cases]]" in f.message for f in bad_cases)
+
 
 def test_check_manifests_catches_invalid_component_toml(tmp_path):
     comp = tmp_path / "robots" / "bad" / "component.toml"
@@ -153,6 +195,53 @@ def test_check_manifests_catches_invalid_component_toml(tmp_path):
     assert len(findings) == 1
     assert findings[0].rule == "robots/manifest"
     assert "generic branch" in findings[0].message
+
+    # Malformed pyproject.toml inside resolve_targets emits a finding instead of crashing.
+    (tmp_path / "robots" / "bad" / "component.toml").write_text(
+        'schema = 2\nname = "robot-bad"\nprobe = "robots.bad"\n', encoding="utf-8"
+    )
+    (tmp_path / "pyproject.toml").write_text("[project\nbroken =", encoding="utf-8")
+    cfg_findings = robots_check["check_manifests"](tmp_path)
+    assert len(cfg_findings) == 1
+    assert cfg_findings[0].rule == "robots/manifest"
+
+
+def test_check_manifests_skips_when_packaging_missing_in_resolve_targets(
+    tmp_path, monkeypatch, capsys
+):
+    comp = tmp_path / "robots" / "ok" / "component.toml"
+    comp.parent.mkdir(parents=True)
+    comp.write_text(
+        'schema = 2\nname = "robot-ok"\nprobe = "robots.ok"\n', encoding="utf-8"
+    )
+    import rpent.install.installer as installer_mod
+
+    def missing_pkg(*args, **kwargs):
+        raise ModuleNotFoundError("No module named 'packaging'", name="packaging")
+
+    monkeypatch.setattr(installer_mod, "resolve_targets", missing_pkg)
+    assert robots_check["check_manifests"](tmp_path) == []
+    assert "skipped:" in capsys.readouterr().out
+
+
+def test_robots_main_checks_exports_when_robot_init_is_deleted(tmp_path, monkeypatch):
+    robot_dir = tmp_path / "robots" / "ghost"
+    robot_dir.mkdir(parents=True)
+    (robot_dir / "robot_spec.py").write_text("x = 1\n", encoding="utf-8")
+
+    route_mod = robots_check["main"].__globals__["route"]
+    sel = route_mod.Selection(
+        "main", (route_mod.Change("D", "robots/ghost/__init__.py"),), False
+    )
+    monkeypatch.setattr(route_mod, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(route_mod, "select", lambda area, args: sel)
+    monkeypatch.setitem(robots_check["main"].__globals__, "check_manifests", lambda: [])
+    monkeypatch.setitem(robots_check["main"].__globals__, "check_layout", lambda: [])
+    monkeypatch.setitem(robots_check["main"].__globals__, "check_packaging", lambda: [])
+    monkeypatch.setitem(
+        robots_check["main"].__globals__, "check_e2e_targets", lambda: []
+    )
+    assert robots_check["main"]([]) == 1
 
 
 def test_robots_driver_list_and_dry_run(capsys):
@@ -177,7 +266,7 @@ def test_robots_driver_list_and_dry_run(capsys):
     else:
         raise AssertionError("expected SystemExit for --mode legacy with --case")
 
-    # Pytest mode uses exact RPENT_E2E_CASE instead of substring -k matching.
+    # Pytest mode uses exact RPENT_E2E_CASE and includes [setup] guidance/commands.
     assert (
         robots_driver["main"](
             ["dry-run", "libero", "--case", "pi05", "--mode", "pytest"]
@@ -187,6 +276,34 @@ def test_robots_driver_list_and_dry_run(capsys):
     dry_pytest = capsys.readouterr().out
     assert "RPENT_E2E_SUITE=libero RPENT_E2E_CASE=pi05" in dry_pytest
     assert " -k " not in dry_pytest
+    assert "reinstall_copy_pkg='rpent-libero'" in dry_pytest
+    assert (
+        ".venv-libero-dev/bin/libero-download-assets --link assets/libero-standard"
+        in dry_pytest
+    )
+
+
+def test_robots_driver_plan_includes_old_path_on_renames(monkeypatch, capsys):
+    seen_changed: list[list[str]] = []
+    robots_driver["_ensure_repo_on_path"](REPO_ROOT)
+    import tests.tooling.ci_targets as ci_targets_mod
+
+    def spy_plan_ci(changed, root):
+        seen_changed.append(list(changed))
+        return {"suites": [], "install_jobs": [], "eval_jobs": []}
+
+    route_mod = robots_driver["cmd_plan"].__globals__["route"]
+    monkeypatch.setattr(
+        route_mod,
+        "changes",
+        lambda base: [
+            route_mod.Change("R", "robots/new/foo.py", "robots/libero/foo.py")
+        ],
+    )
+    monkeypatch.setattr(route_mod, "merge_base", lambda base: "abcdef123456")
+    monkeypatch.setattr(ci_targets_mod, "plan_ci", spy_plan_ci)
+    assert robots_driver["main"](["plan", "--base", "main"]) == 0
+    assert seen_changed == [["robots/libero/foo.py", "robots/new/foo.py"]]
 
 
 def test_robots_driver_check_resources_preserves_caller_gpus_and_rejects_unknown_case(

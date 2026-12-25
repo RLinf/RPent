@@ -392,7 +392,7 @@ def _is_non_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool
 
 
 def _validate_public_http_url(url: str) -> tuple[str | None, str | None]:
-    """Return ``(blocked_reason, net_error)`` for an external image URL."""
+    """Return ``(hard_error, transient_net_error)`` for an external image URL."""
     parts = urllib.parse.urlsplit(url)
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https"):
@@ -400,6 +400,10 @@ def _validate_public_http_url(url: str) -> tuple[str | None, str | None]:
     host = parts.hostname
     if not host:
         return "missing hostname", None
+    try:
+        port = parts.port or (443 if scheme == "https" else 80)
+    except ValueError as err:
+        return f"invalid port ({err})", None
     host_l = host.lower().rstrip(".")
     if host_l == "localhost" or host_l.endswith((".localhost", ".local")):
         return f"non-public host {host_l!r}", None
@@ -411,9 +415,12 @@ def _validate_public_http_url(url: str) -> tuple[str | None, str | None]:
         if _is_non_public_ip(literal_ip):
             return f"non-public IP address {literal_ip}", None
         return None, None
-    port = parts.port or (443 if scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(host_l, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as err:
+        if err.errno == socket.EAI_NONAME:
+            return f"DNS lookup failed ({err})", None
+        return None, str(err)
     except OSError as err:
         return None, str(err)
     for info in infos:
@@ -431,19 +438,19 @@ class _PublicRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         target = urllib.parse.urljoin(req.full_url, newurl)
-        blocked, net_err = _validate_public_http_url(target)
-        if blocked is not None:
-            raise _BlockedURL(f"redirect target blocked: {blocked}")
+        hard_err, net_err = _validate_public_http_url(target)
+        if hard_err is not None:
+            raise _BlockedURL(f"redirect target blocked: {hard_err}")
         if net_err is not None:
             raise urllib.error.URLError(net_err)
         return super().redirect_request(req, fp, code, msg, headers, target)
 
 
 def _probe_url(url: str) -> tuple[int | None, str | None, str | None]:
-    """Return ``(http_status, blocked_reason, network_error)`` for an external URL."""
-    blocked, net_err = _validate_public_http_url(url)
-    if blocked is not None or net_err is not None:
-        return None, blocked, net_err
+    """Return ``(http_status, hard_error, transient_net_error)`` for an external URL."""
+    hard_err, net_err = _validate_public_http_url(url)
+    if hard_err is not None or net_err is not None:
+        return None, hard_err, net_err
     parts = urllib.parse.urlsplit(url)
     safe_url = urllib.parse.urlunsplit(
         (
@@ -469,7 +476,14 @@ def _probe_url(url: str) -> tuple[int | None, str | None, str | None]:
             if method == "HEAD" and err.code in (403, 405, 501):
                 continue
             return err.code, None, None
-        except (urllib.error.URLError, OSError) as err:
+        except urllib.error.URLError as err:
+            if (
+                isinstance(err.reason, socket.gaierror)
+                and err.reason.errno == socket.EAI_NONAME
+            ):
+                return None, f"DNS lookup failed ({err.reason})", None
+            return None, None, str(err)
+        except OSError as err:
             return None, None, str(err)
     return None, None, "probe failed"
 

@@ -26,6 +26,7 @@ git log --oneline "$BASE..$PR_HEAD"
 git diff --stat "$BASE...$PR_HEAD"
 gh api "repos/RLinf/RPent/pulls/$N/reviews" --paginate
 gh api "repos/RLinf/RPent/pulls/$N/comments" --paginate
+gh api "repos/RLinf/RPent/issues/$N/comments" --paginate
 ```
 
 Check out `$PR_HEAD` in a separate git worktree for area checks and verification. Without `gh`, read `<PR URL>.diff` and files on `github.com/RLinf/RPent/blob/main/<path>`.

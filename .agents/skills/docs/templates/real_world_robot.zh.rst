@@ -63,7 +63,7 @@
 
 .. code-block:: bash
 
-   rpent --robot <robot_id> --config robots/<name>/config/example.yaml --planner <planner>
+   rpent --robot <robot_id> --robot-config robots/<name>/config/example.yaml --planner <planner>
 
 查看结果与安全停止
 ------------------

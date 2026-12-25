@@ -50,7 +50,7 @@ Page findings count only on the lines the change adds, because older pages may p
 | `docs/code-name` | major | internal `rpent/`, `robots/`, or `components/` classes, functions, Sphinx API roles, or source paths on a simulator, toolkit, or user guide page |
 | `docs/structure` | major | a new simulator page missing required sections (`Overview`, `Tasks`, `Observation and Action`, `Installation [and Resources]`, `Run a Task`, `View Results`) |
 | `docs/rtd-link` | major | a hardcoded `rpent.readthedocs.io` link inside `docs/` instead of `:doc:` or `:ref:` |
-| `docs/image-url` | major | a redirecting `github.com/<org>/<repo>/raw/` image URL instead of `raw.githubusercontent.com/...` (and HTTP 4xx/5xx when `--check-urls` is passed) |
+| `docs/image-url` | major | a redirecting `github.com/<org>/<repo>/raw/` image URL instead of `raw.githubusercontent.com/...` (and, with `--check-urls`, HTTP 4xx/5xx, unreachable URLs, malformed ports, DNS NXDOMAIN, or blocked non-public/redirect hosts; skips only when all probes fail with transient network errors) |
 | `docs/parity` | major or minor | a page, `conf.py`, or shared `_templates/*.html` without its counterpart, differing toctrees, or diverged shared templates (major); a page, `conf.py`, README, or CONTRIBUTING changed while its counterpart did not (minor) |
 | `docs/tab-parity` | major | paired EN/ZH pages with mismatched `.. tab-set::` or `.. tab-item::` counts |
 | `docs/nested-tabset` | major | nested `.. tab-set::` directives creating stacked tab bars |

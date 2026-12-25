@@ -216,3 +216,32 @@ def test_selection_tracks_renames_without_flagging_unchanged_lines(
         ]
     )
     assert [f.line for f in kept] == [7]
+
+
+def test_run_layout_check_falls_back_when_root_lacks_layout_module(tmp_path):
+    bad_pkg = tmp_path / "rpent" / "proj_v1"
+    bad_pkg.mkdir(parents=True)
+    (bad_pkg / "__init__.py").write_text("", encoding="utf-8")
+    findings = route["run_layout_check"]("code/layout", tmp_path)
+    assert len(findings) == 1
+    assert findings[0].rule == "code/layout"
+    assert "rpent/proj_v1" in findings[0].message
+
+
+def test_iter_defensive_attr_probes_matches_multiline_continuation_lines():
+    source = (
+        "class Service:\n"
+        "    def run(self, obj):\n"
+        "        return getattr(\n"
+        "            self,\n"
+        "            'attr',\n"
+        "            None,\n"
+        "        )\n"
+    )
+    # Only continuation line 6 (the default argument) is in allowed_lines.
+    probes = route["iter_defensive_attr_probes"](
+        source, "rpent/demo.py", allowed_lines=frozenset({6})
+    )
+    assert len(probes) == 1
+    assert probes[0][0] == 3
+    assert probes[0][1] is True

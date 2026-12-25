@@ -275,12 +275,15 @@ def parse_added_lines(diff: str) -> frozenset[int]:
 def run_layout_check(rule: str, root: Path | None = None) -> list[Finding]:
     """Run ``tests.tooling.layout`` and map violations to ``Finding`` items."""
     base = (root or REPO_ROOT).resolve()
-    layout_file = base / "tests" / "tooling" / "layout.py"
-    if not layout_file.is_file():
-        return []
+    runner_root = base
+    if not (runner_root / "tests" / "tooling" / "layout.py").is_file():
+        fallback_root = SKILLS_DIR.parents[1].resolve()
+        if not (fallback_root / "tests" / "tooling" / "layout.py").is_file():
+            return []
+        runner_root = fallback_root
     result = subprocess.run(
         [sys.executable, "-m", "tests.tooling.layout", "--root", str(base)],
-        cwd=base,
+        cwd=runner_root,
         capture_output=True,
         text=True,
     )
@@ -334,7 +337,10 @@ def iter_defensive_attr_probes(
         is_getattr_default = node.func.id == "getattr" and len(node.args) >= 3
         if not (is_hasattr or is_getattr_default):
             continue
-        if allowed_lines is not None and node.lineno not in allowed_lines:
+        end_lineno = node.end_lineno or node.lineno
+        if allowed_lines is not None and not any(
+            line in allowed_lines for line in range(node.lineno, end_lineno + 1)
+        ):
             continue
         target = node.args[0]
         if (

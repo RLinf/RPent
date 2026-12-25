@@ -439,7 +439,10 @@ def check_page(
                 token = token.strip().removesuffix("()")
                 in_cmd_context = token in cmd_paths or (
                     not token.endswith(".py")
-                    and PurePosixPath(token).parent.as_posix() in cmd_dirs
+                    and (
+                        token.rstrip("/") in cmd_dirs
+                        or PurePosixPath(token).parent.as_posix() in cmd_dirs
+                    )
                 )
                 internal = (
                     token.startswith(("rpent/", "robots/", "components/", "toolkits/"))

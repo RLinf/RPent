@@ -504,6 +504,32 @@ def test_check_image_urls_http_errors_offline_and_private_host_blocking(
     assert validate("http://169.254.169.254/latest/meta-data/")[0] is not None
     assert validate("http://localhost/img.png")[0] is not None
     assert validate("file:///etc/passwd")[0] is not None
+    assert "invalid port" in (validate("https://example.com:badport/img.png")[0] or "")
+
+    # Definitive DNS NXDOMAIN (EAI_NONAME) is a hard error, not a transient skip.
+    def fake_nxdomain(*args, **kwargs):
+        raise docs_check["socket"].gaierror(
+            docs_check["socket"].EAI_NONAME, "Name or service not known"
+        )
+
+    monkeypatch.setattr(docs_check["socket"], "getaddrinfo", fake_nxdomain)
+    hard_err, transient_err = validate("https://no-such-domain.invalid/img.png")
+    assert hard_err is not None and "DNS lookup failed" in hard_err
+    assert transient_err is None
+
+    single_dead = tmp_path / "README.zh-CN.md"
+    single_dead.write_text(
+        "![dead](https://no-such-domain.invalid/img.png)\n", encoding="utf-8"
+    )
+    dead_sel = route["Selection"](
+        "main", (route["Change"]("A", "README.zh-CN.md"),), True
+    )
+    dead_findings = docs_check["check_image_urls"](
+        dead_sel.changes, dead_sel, check_http=True, root=tmp_path
+    )
+    assert len(dead_findings) == 1
+    assert dead_findings[0].rule == "docs/image-url"
+    assert "DNS lookup failed" in dead_findings[0].message
 
     handler = docs_check["_PublicRedirectHandler"]()
     req = docs_check["urllib"].request.Request("https://example.com/a.png")
@@ -536,7 +562,7 @@ def test_check_image_urls_http_errors_offline_and_private_host_blocking(
     assert mixed_findings[0].rule == "docs/image-url"
     assert "bad-host.invalid" in mixed_findings[0].message
 
-    # All URLs fail with network error -> offline skip with 0 findings.
+    # All URLs fail with transient network error -> offline skip with 0 findings.
     monkeypatch.setitem(
         docs_check["check_image_urls"].__globals__,
         "_probe_url",
@@ -547,3 +573,28 @@ def test_check_image_urls_http_errors_offline_and_private_host_blocking(
     )
     assert offline_findings == []
     assert "skipped:" in capsys.readouterr().out
+
+
+def test_real_world_robot_templates_use_robot_config_and_pass_code_name(tmp_path):
+    for tpl_name in ("real_world_robot.rst", "real_world_robot.zh.rst"):
+        tpl = REPO_ROOT / ".agents/skills/docs/templates" / tpl_name
+        text = tpl.read_text(encoding="utf-8")
+        assert "--robot-config" in text
+        assert "--config " not in text
+
+    guide = tmp_path / "franka_like.rst"
+    guide.write_text(
+        "Demo Robot\n"
+        "==========\n\n"
+        "Edit YAML files under ``robots/demo/config/``.\n\n"
+        ".. code-block:: bash\n\n"
+        "   rpent --robot demo --robot-config robots/demo/config/example.yaml --planner api\n",
+        encoding="utf-8",
+    )
+    findings = writing["check_page"](
+        guide,
+        "docs/source-en/rst_source/real_world/demo.rst",
+        frozenset(),
+        False,
+    )
+    assert [f for f in findings if f.rule == "docs/code-name"] == []
