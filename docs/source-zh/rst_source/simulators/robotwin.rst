@@ -137,36 +137,32 @@ LingBot-VLA 2.0
 
 准备按这一格式训练的 LingBot-VLA 2.0 权重和配套的归一化统计文件。官方发布的 14 维关节控制权重与此配置不兼容。保留导出目录结构，确保从 ``hf_ckpt`` 向上三级能找到 ``lingbotvla_cli.yaml``。
 
-两种启动方式都默认读取 ``hf_ckpt/configs/robot_configs/robotwin_eef.yaml``。如需指定其他 YAML 文件，本地运行时用 ``--lingbotvla2-robot-config``，单独启动模型服务时用 ``--robot-config``。即使单独传入统计文件路径，YAML 也需保留顶层的 ``norm_stats`` 字段。
+两种启动方式都默认从 ``hf_ckpt/configs/robot_configs/robotwin_eef.yaml`` 读取机器人配置，从 ``hf_ckpt/norm_stats/robotwin_eef.json`` 读取训练时的归一化统计。YAML 文件须保留顶层的 ``norm_stats`` 字段。
 
-按 `LingBot-VLA 2.0 安装指南 <https://github.com/Robbyant/lingbot-vla-v2/tree/be969b8fd117fb70550c5d4bf4bc328211b5b1b6#installation>`_ 创建独立的 Python 3.12 环境。在该环境中运行 ``python -m pip install -e /path/to/RPent``，将路径换成本地 RPent 仓库目录。
+在上方的安装命令中，将 ``model-lingbotvla2`` 加在 ``robot-robotwin`` 后面，一并安装 WebSocket 客户端。按 `LingBot-VLA 2.0 安装指南 <https://github.com/Robbyant/lingbot-vla-v2/tree/be969b8fd117fb70550c5d4bf4bc328211b5b1b6#installation>`_ 在独立的 Python 3.12 环境中安装模型。随后在该环境中运行 ``python -m pip install -e /path/to/RPent``，将路径换成本地 RPent 仓库目录。
 
-回到 RoboTwin 终端，用绝对路径设置以下环境变量。
-
-- ``V2_ROOT`` 和 ``V2_PYTHON`` 分别指向 LingBot-VLA 2.0 源码目录和模型环境的 Python 解释器。
-- ``LINGBOTVLA2_MODEL_PATH`` 指向导出的 ``hf_ckpt`` 目录，``LINGBOTVLA2_NORM_PATH`` 指向训练所用的归一化统计 JSON 文件。
-- 如果训练配置中的 Qwen3-VL 路径不可用，将 ``QWEN3VL_PATH`` 设为本地 Qwen3-VL 目录。
+回到 RoboTwin 终端，将 ``V2_PYTHON`` 设为模型环境中 Python 解释器的绝对路径，将 ``LINGBOTVLA2_MODEL_PATH`` 设为导出的 ``hf_ckpt`` 目录的绝对路径。如果训练配置中的 Qwen3-VL 路径不可用，用 ``export QWEN3VL_PATH=/path/to/Qwen3-VL`` 指定本地 Qwen3-VL 目录。
 
 完成 :doc:`../guides/configure_planner` 后运行任务。RPent 会启动 FP32 模型服务，任务结束后自动关闭。
 
 .. code-block:: bash
 
    rpent --robot robotwin --am-backend lingbotvla2 \
-      --am-root "$V2_ROOT" --am-python "$V2_PYTHON" \
+      --am-checkpoint "$LINGBOTVLA2_MODEL_PATH" --am-python "$V2_PYTHON" \
       --task-name beat_block_hammer --task-config demo_randomized --seed 100000 \
       --planner codex --model gpt-5.5
 
-多个任务共用模型服务时，在另一个终端设置相同的环境变量并启动服务。
+如需从源码目录运行模型，用 ``--am-root`` 指定该目录。用 ``--lingbotvla2-robot-config`` 可指定其他机器人配置。归一化统计文件优先使用 ``--lingbotvla2-norm-path`` 指定的路径，其次读取 ``LINGBOTVLA2_NORM_PATH``，两者都未设置时使用权重目录下的默认文件。
+
+多个任务共用模型服务时，在另一个终端设置相同的环境变量并启动服务。如需替换默认的机器人配置或归一化统计文件，分别使用 ``--robot-config`` 或 ``--norm-path``。
 
 .. code-block:: bash
 
-   cd "$V2_ROOT"
    "$V2_PYTHON" -m components.models.lingbotvla2.server \
       --robotwin-eef --use-length 50 --port 8116 \
-      --model-path "$LINGBOTVLA2_MODEL_PATH" \
-      --norm-path "$LINGBOTVLA2_NORM_PATH"
+      --model-path "$LINGBOTVLA2_MODEL_PATH"
 
-在 RoboTwin 终端中，将任务命令里的 ``--am-root`` 和 ``--am-python`` 换成 ``--am-endpoint ws://127.0.0.1:8116``。
+在 RoboTwin 终端中，将任务命令里的 ``--am-checkpoint`` 和 ``--am-python`` 换成 ``--am-endpoint ws://127.0.0.1:8116``。
 
 UniWAM 后端
 ~~~~~~~~~~~~~~

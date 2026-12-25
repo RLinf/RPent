@@ -189,9 +189,9 @@ def add_am_args(parser: argparse.ArgumentParser, *, platform: str) -> None:
         elif backend == "lingbotvla2":
             group = parser.add_argument_group(
                 "LingBot-VLA 2.0 local options",
-                "Set --am-root to the LingBot-VLA 2.0 checkout and --am-python to its "
-                "interpreter. Point --am-checkpoint or LINGBOTVLA2_MODEL_PATH at the "
-                "exported EEF16 hf_ckpt directory.",
+                "Set --am-python to the interpreter with LingBot-VLA 2.0 installed "
+                "and --am-checkpoint or LINGBOTVLA2_MODEL_PATH to the exported "
+                "EEF16 hf_ckpt directory. Use --am-root to run from a source checkout.",
             )
             group.add_argument(
                 "--lingbotvla2-robot-config",
@@ -199,7 +199,7 @@ def add_am_args(parser: argparse.ArgumentParser, *, platform: str) -> None:
             )
             group.add_argument(
                 "--lingbotvla2-norm-path",
-                help="EE checkpoint normalization JSON (LINGBOTVLA2_NORM_PATH)",
+                help="Normalization JSON (LINGBOTVLA2_NORM_PATH or the checkpoint's norm_stats/robotwin_eef.json)",
             )
         elif backend == "pi05" and platform not in REMOTE_ONLY_PLATFORMS:
             group = parser.add_argument_group("Pi0.5 local options")
@@ -369,18 +369,14 @@ def select_am(args: argparse.Namespace, platform: str) -> AMConfig:
             checkpoint = checkpoint or os.getenv("LINGBOT_MODEL_PATH")
         elif backend == "lingbotvla2":
             checkpoint = checkpoint or os.getenv("LINGBOTVLA2_MODEL_PATH")
-            if not checkpoint or not python or not root:
+            if not checkpoint or not python:
                 raise ValueError(
                     "LingBot-VLA 2.0 requires --am-endpoint or a local "
-                    "--am-checkpoint (LINGBOTVLA2_MODEL_PATH), --am-python and --am-root"
+                    "--am-checkpoint (LINGBOTVLA2_MODEL_PATH) and --am-python"
                 )
             norm_path = getattr(args, "lingbotvla2_norm_path", None) or os.getenv(
                 "LINGBOTVLA2_NORM_PATH"
             )
-            if not norm_path:
-                raise ValueError(
-                    "Local LingBot-VLA 2.0 requires --lingbotvla2-norm-path or LINGBOTVLA2_NORM_PATH"
-                )
             robot_config = getattr(args, "lingbotvla2_robot_config", None) or os.getenv(
                 "LINGBOTVLA2_ROBOT_CONFIG"
             )

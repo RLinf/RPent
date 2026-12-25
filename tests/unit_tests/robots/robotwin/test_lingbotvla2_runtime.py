@@ -33,6 +33,7 @@ from robots.robotwin.primitives import RoboTwinPrimitives
 from rpent.components.models.backends import select_am
 from rpent.components.models.platforms import ROBOTWIN_QPOS
 from rpent.dashboard.events import NullDashboardEventSink
+from rpent.utils.config import get_repo_root
 from rpent.utils.daemon import ProcessDaemon
 
 
@@ -71,6 +72,40 @@ def test_v2_local_options_are_exclusive_to_local_v2():
     ):
         with pytest.raises(ValueError, match="lingbotvla2-norm-path"):
             select_am(_args(*extra, *option), "robotwin")
+
+
+def test_v2_local_checkpoint_only_needs_the_model_interpreter(monkeypatch, tmp_path):
+    checkpoint = tmp_path / "hf_ckpt"
+    checkpoint.mkdir()
+    monkeypatch.delenv("LINGBOTVLA2_NORM_PATH", raising=False)
+    monkeypatch.delenv("LINGBOTVLA2_ROBOT_CONFIG", raising=False)
+    options = ("--am-backend", "lingbotvla2", "--am-checkpoint", str(checkpoint))
+    with pytest.raises(ValueError, match="--am-python"):
+        select_am(_args(*options), "robotwin")
+
+    args = _args(*options, "--am-python", sys.executable)
+    am = select_am(args, "robotwin")
+    assert am.checkpoint == str(checkpoint)
+    assert am.root == get_repo_root()
+    assert am.model_arguments == ()
+
+
+def test_v2_norm_option_takes_precedence_over_environment(monkeypatch, tmp_path):
+    monkeypatch.delenv("LINGBOTVLA2_ROBOT_CONFIG", raising=False)
+    monkeypatch.setenv("LINGBOTVLA2_NORM_PATH", str(tmp_path / "missing.json"))
+    stats = tmp_path / "custom.json"
+    stats.touch()
+    args = _args(
+        "--am-backend",
+        "lingbotvla2",
+        "--am-checkpoint",
+        str(tmp_path),
+        "--am-python",
+        sys.executable,
+        "--lingbotvla2-norm-path",
+        str(stats),
+    )
+    assert select_am(args, "robotwin").model_arguments == ("--norm-path", str(stats))
 
 
 @pytest.mark.parametrize("custom_config", [False, True])

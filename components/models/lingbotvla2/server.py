@@ -14,7 +14,7 @@
 
 """Serve LingBot-VLA 2.0 over the native LingBot WebSocket protocol.
 
-Run from the Robbyant/lingbot-vla-v2 checkout with RPent core installed.
+Use a Python environment with Robbyant/lingbot-vla-v2 and RPent core installed.
 The exported hf_ckpt directory must retain its original checkpoint tree.
 """
 
@@ -27,6 +27,7 @@ import numpy as np
 
 from components.models.lingbotvla2.contracts import (
     ROBOTWIN_CONFIG_RELPATH,
+    ROBOTWIN_NORM_RELPATH,
     ROBOTWIN_USE_LENGTH,
     robotwin_runtime_contract,
     validate_robotwin_transform,
@@ -161,7 +162,9 @@ def main() -> None:
         help="Require the RoboTwin absolute EEF16 policy and three RGB views",
     )
     parser.add_argument(
-        "--norm-path", type=Path, required=True, help="Normalization statistics JSON"
+        "--norm-path",
+        type=Path,
+        help=f"Normalization JSON (--robotwin-eef defaults to MODEL_PATH/{ROBOTWIN_NORM_RELPATH})",
     )
     parser.add_argument(
         "--qwen-path",
@@ -177,10 +180,15 @@ def main() -> None:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--parent-watch", action="store_true")
     args = parser.parse_args()
-    if args.robot_config is None:
-        if not args.robotwin_eef:
-            parser.error("--robot-config is required without --robotwin-eef")
-        args.robot_config = args.model_path / ROBOTWIN_CONFIG_RELPATH
+    if args.robotwin_eef:
+        args.robot_config = (
+            args.robot_config or args.model_path / ROBOTWIN_CONFIG_RELPATH
+        )
+        args.norm_path = args.norm_path or args.model_path / ROBOTWIN_NORM_RELPATH
+    elif args.robot_config is None or args.norm_path is None:
+        parser.error(
+            "--robot-config and --norm-path are required without --robotwin-eef"
+        )
     watcher = watch_parent_death(lambda: os._exit(0)) if args.parent_watch else None
     try:
         policy = _load_facade(args)

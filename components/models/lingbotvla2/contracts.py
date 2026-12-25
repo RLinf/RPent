@@ -23,6 +23,7 @@ from rpent.components.models.platforms import ROBOTWIN_EEF
 
 ROBOTWIN_POLICY_NAME = "lingbotvla2_robotwin_eef"
 ROBOTWIN_CONFIG_RELPATH = "configs/robot_configs/robotwin_eef.yaml"
+ROBOTWIN_NORM_RELPATH = "norm_stats/robotwin_eef.json"
 ROBOTWIN_USE_LENGTH = 50
 ROBOTWIN_IMAGES = {
     "head": "observation.images.cam_high",

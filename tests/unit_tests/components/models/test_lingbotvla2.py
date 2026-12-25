@@ -30,29 +30,46 @@ from components.models.lingbotvla2.server import LingBotVLA2Facade, main
 
 
 @pytest.mark.parametrize("override", [False, True])
-def test_worker_resolves_eef_config_before_loading_weights(
-    tmp_path, monkeypatch, override
+@pytest.mark.parametrize("missing", ["config", "stats"])
+def test_worker_resolves_eef_files_before_loading_weights(
+    tmp_path, monkeypatch, override, missing
 ):
     checkpoint = tmp_path / "checkpoints/step/hf_ckpt"
     checkpoint.mkdir(parents=True)
-    expected = checkpoint / "configs/robot_configs/robotwin_eef.yaml"
+    config = checkpoint / "configs/robot_configs/robotwin_eef.yaml"
+    stats = checkpoint / "norm_stats/robotwin_eef.json"
     options = [
         "server",
         "--robotwin-eef",
         "--model-path",
         str(checkpoint),
-        "--norm-path",
-        str(tmp_path / "stats.json"),
         "--port",
         "8116",
     ]
     if override:
-        expected = tmp_path / "custom.yaml"
-        options.extend(["--robot-config", str(expected)])
+        config = tmp_path / "custom.yaml"
+        stats = tmp_path / "custom.json"
+        options.extend(["--robot-config", str(config), "--norm-path", str(stats)])
+    expected, present = (config, stats) if missing == "config" else (stats, config)
+    present.parent.mkdir(parents=True, exist_ok=True)
+    present.touch()
     monkeypatch.setattr(sys, "argv", options)
-    with pytest.raises(FileNotFoundError) as missing:
+    with pytest.raises(FileNotFoundError) as error:
         main()
-    assert str(expected) in str(missing.value)
+    assert str(expected) in str(error.value)
+
+
+@pytest.mark.parametrize("missing", ["--robot-config", "--norm-path"])
+def test_standalone_worker_requires_explicit_files(monkeypatch, capsys, missing):
+    options = ["server", "--model-path", "hf_ckpt", "--port", "8116"]
+    for flag, path in (("--robot-config", "robot.yaml"), ("--norm-path", "stats.json")):
+        if flag != missing:
+            options.extend([flag, path])
+    monkeypatch.setattr(sys, "argv", options)
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert missing in capsys.readouterr().err.split("error:")[-1]
 
 
 @pytest.fixture

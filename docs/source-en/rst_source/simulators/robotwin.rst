@@ -151,21 +151,22 @@ Supply a LingBot-VLA 2.0 checkpoint trained for this 16-value layout and its
 normalization statistics. The upstream 14-value joint checkpoint is
 incompatible. Keep ``lingbotvla_cli.yaml`` three directories above ``hf_ckpt``.
 
-Both local and standalone workers read
-``hf_ckpt/configs/robot_configs/robotwin_eef.yaml`` by default. To use another
-file, pass ``--lingbotvla2-robot-config`` for a local run or ``--robot-config`` when
-starting the standalone worker. Keep the top-level ``norm_stats`` key in the YAML
-even when you supply the JSON path separately.
+Both launch modes read the robot configuration from
+``hf_ckpt/configs/robot_configs/robotwin_eef.yaml`` and the training statistics
+from ``hf_ckpt/norm_stats/robotwin_eef.json``. Keep the top-level ``norm_stats``
+key in the YAML.
 
-Follow the `LingBot-VLA 2.0 installation guide <https://github.com/Robbyant/lingbot-vla-v2/tree/be969b8fd117fb70550c5d4bf4bc328211b5b1b6#installation>`_
-to prepare a separate Python 3.12 environment. In that environment, run
-``python -m pip install -e /path/to/RPent`` with the path to your RPent checkout.
+Include ``model-lingbotvla2`` alongside ``robot-robotwin`` in the installation
+command above for the WebSocket client. Follow the
+`LingBot-VLA 2.0 installation guide <https://github.com/Robbyant/lingbot-vla-v2/tree/be969b8fd117fb70550c5d4bf4bc328211b5b1b6#installation>`_
+to install the model in a separate Python 3.12 environment. In that environment,
+run ``python -m pip install -e /path/to/RPent`` with the path to your RPent checkout.
 
-In the RoboTwin terminal, export the following variables as absolute paths.
-
-- ``V2_ROOT`` and ``V2_PYTHON`` point to the LingBot-VLA 2.0 checkout and its Python executable.
-- ``LINGBOTVLA2_MODEL_PATH`` points to the exported ``hf_ckpt`` directory and ``LINGBOTVLA2_NORM_PATH`` to the training statistics JSON.
-- Set ``QWEN3VL_PATH`` to the Qwen3-VL directory if the path used for training is unavailable.
+In the RoboTwin terminal, set ``V2_PYTHON`` to the absolute path of the model
+environment's Python executable and ``LINGBOTVLA2_MODEL_PATH`` to the absolute
+path of the exported ``hf_ckpt`` directory. If the Qwen3-VL path used for
+training is unavailable, run ``export QWEN3VL_PATH=/path/to/Qwen3-VL`` with
+the path to your local Qwen3-VL directory.
 
 After :doc:`configuring a planner <../guides/configure_planner>`, run the task.
 RPent starts the FP32 worker and stops it at the end of the run.
@@ -173,22 +174,26 @@ RPent starts the FP32 worker and stops it at the end of the run.
 .. code-block:: bash
 
    rpent --robot robotwin --am-backend lingbotvla2 \
-      --am-root "$V2_ROOT" --am-python "$V2_PYTHON" \
+      --am-checkpoint "$LINGBOTVLA2_MODEL_PATH" --am-python "$V2_PYTHON" \
       --task-name beat_block_hammer --task-config demo_randomized --seed 100000 \
       --planner codex --model gpt-5.5
 
+To run from a source checkout, pass its path with ``--am-root``. To override
+the robot configuration, use ``--lingbotvla2-robot-config``. For the statistics,
+``--lingbotvla2-norm-path`` takes precedence over ``LINGBOTVLA2_NORM_PATH``,
+which overrides the checkpoint default.
+
 To reuse the worker across tasks, start it in a second terminal with the
-same variables.
+same variables. Use ``--robot-config`` and ``--norm-path`` to override the
+standalone worker's default files.
 
 .. code-block:: bash
 
-   cd "$V2_ROOT"
    "$V2_PYTHON" -m components.models.lingbotvla2.server \
       --robotwin-eef --use-length 50 --port 8116 \
-      --model-path "$LINGBOTVLA2_MODEL_PATH" \
-      --norm-path "$LINGBOTVLA2_NORM_PATH"
+      --model-path "$LINGBOTVLA2_MODEL_PATH"
 
-In the task command, replace ``--am-root`` and ``--am-python`` with
+In the task command, replace ``--am-checkpoint`` and ``--am-python`` with
 ``--am-endpoint ws://127.0.0.1:8116``.
 
 UniWAM Backend

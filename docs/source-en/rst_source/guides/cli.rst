@@ -124,23 +124,23 @@ Environment Options
 
 LIBERO selects tasks with ``--suite``, ``--task``, ``--seed``, and ``--libero-type``; when omitted, the variant uses ``LIBERO_TYPE`` if set, otherwise infers ``standard`` for base suites and ``pro`` for perturbation suites. RoboCasa365 and RoboTwin use ``--task-name``. Franka uses ``--task-id`` and ``--robot-config``. See :doc:`../simulators/libero`, :doc:`../simulators/robocasa`, :doc:`../simulators/robotwin`, :doc:`../real_world_robots/franka`, and :doc:`../real_world_robots/dual_franka` for details.
 
-``--env-endpoint``, ``--am-endpoint``, and LIBERO’s ``--sam3-endpoint`` connect to existing environment, action-model (VLA or WAM), and SAM3 services respectively. RPent RPC addresses use ``[protocol://]host:port``, defaulting to ``http``. On RoboTwin, both ``lingbot`` and ``lingbotvla2`` use native WebSocket. See :doc:`advanced_deployment` for GPU assignment and remote services.
+``--env-endpoint``, ``--am-endpoint``, and LIBERO’s ``--sam3-endpoint`` connect to existing environment, action-model (VLA or WAM), and SAM3 services respectively. RPent RPC addresses use ``[protocol://]host:port``, defaulting to ``http``. LingBot and ``lingbotvla2`` use native WebSocket; see :doc:`../simulators/robotwin`. See :doc:`advanced_deployment` for GPU assignment and remote services.
 
 ``--am-backend`` selects one action model supported by the platform. LIBERO
-defaults to ``pi05``. RoboTwin supports ``lingbot`` (default), ``lingbotvla2``,
-``fast-wam`` and ``uniwam``. VLA and WAM share
+defaults to ``pi05``; RoboTwin supports ``lingbot`` (default), ``lingbotvla2``, ``fast-wam`` and
+``uniwam``. VLA and WAM share
 ``--am-endpoint`` for existing workers, and ``--am-checkpoint``, ``--am-python``,
 ``--am-root`` and ``--am-cuda-device`` for local deployment. Explicit local
 deployment options are rejected with an endpoint.
 ``--am-checkpoint`` supplies local weights or a service model identity as required
 by the backend. For UniWAM, it selects the resource root described in
-:doc:`../simulators/robotwin`.
-
-``--am-python`` selects the model interpreter and ``--am-root`` sets its working
-directory. Most VLA backends default to the current interpreter and RPent
-checkout. For :ref:`robotwin-lingbotvla2`, specify the separate Python 3.12
-interpreter, the LingBot-VLA 2.0 checkout and the ``hf_ckpt`` checkpoint
-directory. Cosmos Policy also requires its own source directory.
+:doc:`../simulators/robotwin`. ``--am-python`` selects the provisioned model interpreter;
+VLA defaults to the current interpreter. ``--am-root`` selects the working
+directory, defaulting to the RPent checkout; Cosmos Policy requires its source
+directory.
+To run :ref:`robotwin-lingbotvla2` locally, select ``--am-backend lingbotvla2``,
+set ``--am-checkpoint`` to the ``hf_ckpt`` directory, and set ``--am-python`` to the
+Python 3.12 interpreter in the model environment.
 
 Cosmos Policy, Cosmos3 and Fast-WAM use the ``local`` memory profile with memory file tools and a
 backend-specific directory; ``--memory-dir`` overrides it. WAM currently rejects
@@ -259,9 +259,10 @@ See :doc:`configure_planner` for model selection, endpoint precedence, and local
 
 Each environment reads its own resource variables, including LIBERO’s ``PI05_CHECKPOINT_PATH`` and ``SAM3_CHECKPOINT_PATH``, RoboCasa365’s ``ROBOCASA_ASSETS_PATH``, and RoboTwin’s ``ROBOTWIN_ASSETS_PATH``. RoboTwin reads ``LINGBOT_MODEL_PATH`` for the default model.
 
-For LingBot-VLA 2.0, ``--am-checkpoint`` and ``--lingbotvla2-norm-path`` default to
-``LINGBOTVLA2_MODEL_PATH`` and ``LINGBOTVLA2_NORM_PATH``. RPent reads
-``configs/robot_configs/robotwin_eef.yaml`` from the checkpoint directory.
+For LingBot-VLA 2.0, ``--am-checkpoint`` defaults to ``LINGBOTVLA2_MODEL_PATH``.
+RPent reads ``norm_stats/robotwin_eef.json`` and ``configs/robot_configs/robotwin_eef.yaml``
+from the checkpoint directory. Use ``--lingbotvla2-norm-path`` or
+``LINGBOTVLA2_NORM_PATH`` to select a different statistics file.
 Use ``--lingbotvla2-robot-config`` or ``LINGBOTVLA2_ROBOT_CONFIG`` to select a
 different YAML file. Set ``QWEN3VL_PATH`` to override the Qwen3-VL path
 in the training configuration.

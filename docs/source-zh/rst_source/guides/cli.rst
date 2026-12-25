@@ -118,13 +118,11 @@
 
 LIBERO 使用 ``--suite``、``--task``、``--seed`` 和 ``--libero-type`` 选择任务；未指定时优先读取 ``LIBERO_TYPE``，否则按 suite 推断（基础套件为 ``standard``，扰动套件为 ``pro``）。RoboCasa365 和 RoboTwin 使用 ``--task-name``。Franka 使用 ``--task-id`` 和 ``--robot-config``。具体选项见 :doc:`../simulators/libero`、:doc:`../simulators/robocasa`、:doc:`../simulators/robotwin`、:doc:`../real_world_robots/franka` 和 :doc:`../real_world_robots/dual_franka`。
 
-``--env-endpoint``、``--am-endpoint`` 和 LIBERO 的 ``--sam3-endpoint`` 分别连接已有的环境、动作模型（VLA 或 WAM）和 SAM3 服务。RPent RPC 地址格式为 ``[protocol://]host:port``，默认协议为 ``http``。RoboTwin 的 ``lingbot`` 和 ``lingbotvla2`` 都使用原生 WebSocket。GPU 分配和远程服务见 :doc:`advanced_deployment`。
+``--env-endpoint``、``--am-endpoint`` 和 LIBERO 的 ``--sam3-endpoint`` 分别连接已有的环境、动作模型（VLA 或 WAM）和 SAM3 服务。RPent RPC 地址格式为 ``[protocol://]host:port``，默认协议为 ``http``；LingBot 和 ``lingbotvla2`` 使用原生 WebSocket，见 :doc:`../simulators/robotwin`。GPU 分配和远程服务见 :doc:`advanced_deployment`。
 
-``--am-backend`` 选择当前平台支持的一个动作模型。LIBERO 默认使用 ``pi05``，RoboTwin 支持 ``lingbot``\ （默认）、``lingbotvla2``、``fast-wam`` 和 ``uniwam``。VLA 和 WAM 共用 ``--am-endpoint`` 连接已有服务，共用 ``--am-checkpoint``、``--am-python``、``--am-root`` 和 ``--am-cuda-device`` 配置本地部署。使用 endpoint 时，显式传入本地部署参数会报错。
+``--am-backend`` 选择当前平台支持的一个动作模型；LIBERO 默认使用 ``pi05``，RoboTwin 支持 ``lingbot``\ （默认）、``lingbotvla2``、``fast-wam`` 和 ``uniwam``。VLA 和 WAM 共用 ``--am-endpoint`` 连接已有服务，共用 ``--am-checkpoint``、``--am-python``、``--am-root`` 和 ``--am-cuda-device`` 配置本地部署。使用 endpoint 时，显式传入本地部署参数会报错。
 
-``--am-checkpoint`` 按后端要求提供本地权重或服务模型标识。UniWAM 使用 :doc:`../simulators/robotwin` 中说明的资源根目录。单臂 Franka 和 YAM 仅支持连接外部 VLA 服务。
-
-``--am-python`` 指定模型解释器，``--am-root`` 指定工作目录。多数 VLA 后端默认使用当前解释器和 RPent 仓库目录。本地运行 :ref:`robotwin-lingbotvla2` 时，分别指定独立环境的 Python 3.12 解释器和模型源码目录，并将 ``--am-checkpoint`` 指向 ``hf_ckpt`` 目录。Cosmos Policy 也需要指定自己的源码目录。
+``--am-checkpoint`` 按后端要求提供本地权重或服务模型标识；UniWAM 使用 :doc:`../simulators/robotwin` 中说明的资源根目录。``--am-python`` 指定已准备好的模型解释器，VLA 默认使用当前解释器；``--am-root`` 指定工作目录，默认使用 RPent 仓库目录，Cosmos Policy 则要求其源码目录。单臂 Franka 和 YAM 仅支持连接外部 VLA 服务。本地运行 :ref:`robotwin-lingbotvla2` 时，选择 ``--am-backend lingbotvla2``，用 ``--am-checkpoint`` 指定 ``hf_ckpt`` 目录，用 ``--am-python`` 指定模型环境中的 Python 3.12 解释器。
 
 Cosmos Policy、Cosmos3 和 Fast-WAM 采用 ``local`` 记忆模式并注册记忆文件工具，默认目录按后端区分，可通过 ``--memory-dir`` 指定目录；目前不支持 HF 记忆、Flash 和探索模式。UniWAM 保留 RoboTwin 的探索和 memory 选择，见 :doc:`../simulators/robotwin`。模型启动参数及支持的组合见 :doc:`../development/add_action_model`。
 
@@ -219,7 +217,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
 
 模型与资源路径由各环境读取，例如 LIBERO 的 ``PI05_CHECKPOINT_PATH``、``SAM3_CHECKPOINT_PATH``，RoboCasa365 的 ``ROBOCASA_ASSETS_PATH``，以及 RoboTwin 的 ``ROBOTWIN_ASSETS_PATH``。RoboTwin 的默认模型读取 ``LINGBOT_MODEL_PATH``。
 
-LingBot-VLA 2.0 的 ``--am-checkpoint`` 和 ``--lingbotvla2-norm-path`` 默认分别读取 ``LINGBOTVLA2_MODEL_PATH`` 和 ``LINGBOTVLA2_NORM_PATH``。RPent 默认读取权重目录下的 ``configs/robot_configs/robotwin_eef.yaml``。可用 ``--lingbotvla2-robot-config`` 或 ``LINGBOTVLA2_ROBOT_CONFIG`` 指定其他 YAML 文件，用 ``QWEN3VL_PATH`` 覆盖训练配置中的 Qwen3-VL 路径。
+LingBot-VLA 2.0 的 ``--am-checkpoint`` 默认读取 ``LINGBOTVLA2_MODEL_PATH``。RPent 默认读取权重目录下的 ``norm_stats/robotwin_eef.json`` 和 ``configs/robot_configs/robotwin_eef.yaml``。可用 ``--lingbotvla2-norm-path`` 或 ``LINGBOTVLA2_NORM_PATH`` 指定其他归一化统计文件，用 ``--lingbotvla2-robot-config`` 或 ``LINGBOTVLA2_ROBOT_CONFIG`` 指定其他 YAML 文件。设置 ``QWEN3VL_PATH`` 可覆盖训练配置中的 Qwen3-VL 路径。
 
 使用 ``--mcp-config`` 接入外部 MCP 服务时，环境变量 ``MCP_CALL_TIMEOUT_S``\ （正数，单位为秒，默认 ``60``）用于设置单次工具发现与调用的超时时间；如果 YAML 中已为单个服务配置 ``timeout_s``，则优先以 YAML 为准（见 :ref:`external-mcp-servers`\ ）。
 
