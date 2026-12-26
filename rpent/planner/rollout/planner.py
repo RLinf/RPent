@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     from rpent.components.env.scene import SceneCache
     from rpent.dashboard.interaction import DashboardInteractionPort
     from rpent.tools.base import Tool, ToolResult
+    from rpent.tools.observation import CameraMetadata
     from rpent.tools.toolkit import Toolkit
 
 # Optional framing envelope for image-bearing tool results (empty by default;
@@ -194,11 +195,13 @@ def _parse_tool_arguments(raw: Any) -> dict[str, Any]:
     return {} if raw is None else {"_raw": raw}
 
 
-def _frame_parts(tag: str, attributes: str, image: bytes) -> list[Part]:
+def _frame_parts(
+    tag: str, attributes: str, image: bytes, *, media_type: str | None = None
+) -> list[Part]:
     fid = file_id_for(image)
     return [
         TextPart(f'<{tag} {attributes} file_id="{fid}">'),
-        ImagePart(data=image, media_type=infer_image_media_type(image)),
+        ImagePart(data=image, media_type=media_type or infer_image_media_type(image)),
         TextPart(f"</{tag}>"),
     ]
 
@@ -270,6 +273,7 @@ def _tool_return_item(
     text: str,
     images: Sequence[bytes],
     image_envelope: tuple[str, str],
+    image_metadata: Sequence[CameraMetadata] = (),
 ) -> Item:
     frames = tuple(map(bytes, images))
     ids = [file_id_for(image) for image in frames]
@@ -288,8 +292,15 @@ def _tool_return_item(
         if open_tag:
             parts.append(TextPart(open_tag))
         attrs = f'tool_name="{tool_name}" tool_call_id="{tool_call_id}"'
-        for image in frames:
-            parts.extend(_frame_parts("tool_result", attrs, image))
+        for index, image in enumerate(frames):
+            media_type = (
+                image_metadata[index].media_type
+                if index < len(image_metadata)
+                else None
+            )
+            parts.extend(
+                _frame_parts("tool_result", attrs, image, media_type=media_type)
+            )
         if close_tag:
             parts.append(TextPart(close_tag))
     return Item(role="tool", parts=tuple(parts))
@@ -482,6 +493,7 @@ class _RolloutHistory:
         tool_call_id: str,
         text: str,
         images: Sequence[bytes] = (),
+        image_metadata: Sequence[CameraMetadata] = (),
     ) -> None:
         self.items.append(
             _tool_return_item(
@@ -490,6 +502,7 @@ class _RolloutHistory:
                 text=text,
                 images=images,
                 image_envelope=self.tool_image_envelope,
+                image_metadata=image_metadata,
             )
         )
 
@@ -998,12 +1011,13 @@ class RolloutPlanner(Planner):
             if initial is not None:
                 initial.data.pop("traceback", None)
                 initial_text = initial.to_text()
-                initial_images = list(initial.images)
-                initial_cameras = [
-                    str(entry["camera"])
-                    for entry in initial.data.get("images", [])
-                    if isinstance(entry, Mapping) and "camera" in entry
-                ]
+                initial_pairs = list(initial.iter_images())
+                initial_images = [raw for raw, _ in initial_pairs]
+                if initial_pairs and any(meta.camera for _, meta in initial_pairs):
+                    initial_cameras = [
+                        meta.camera or f"cam_{index}"
+                        for index, (_, meta) in enumerate(initial_pairs)
+                    ]
 
             declarations = toolkit.list_tools()
             tools = _tool_schemas(declarations)
@@ -1200,11 +1214,13 @@ class RolloutPlanner(Planner):
                             active_guard.on_tool_result(
                                 name, text, is_readonly=name in readonly_tools
                             )
+                        result_pairs = list(result.iter_images())
                         history.append_tool_result(
                             tool_name=name,
                             tool_call_id=cid,
                             text=text,
-                            images=result.images,
+                            images=[raw for raw, _ in result_pairs],
+                            image_metadata=[meta for _, meta in result_pairs],
                         )
                         code = result.data.get("code")
                         if code == "tool_limit":

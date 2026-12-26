@@ -33,12 +33,6 @@ from rpent.code_policy.runtime import (
     CellRunner,
 )
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.observation import (
-    MAX_IMAGE_BYTES,
-    MAX_IMAGES,
-    CameraMetadata,
-    select_images,
-)
 from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture, current_tool_call
 from rpent.tools.base import (
@@ -47,6 +41,12 @@ from rpent.tools.base import (
     ToolValidationError,
     finish_payload,
     tool,
+)
+from rpent.tools.observation import (
+    MAX_IMAGE_BYTES,
+    MAX_IMAGES,
+    CameraMetadata,
+    select_images,
 )
 from rpent.tools.toolkit import (
     ToolCancelled,
@@ -365,7 +365,12 @@ class CodePolicyTools(Toolkit):
         return (
             result
             if self._include_images
-            else replace(result, images=[], image_metadata=())
+            else replace(
+                result,
+                images=[],
+                image_metadata=(),
+                _recorded_step=result.recorded_step,
+            )
         )
 
     def _run_operator_tool(

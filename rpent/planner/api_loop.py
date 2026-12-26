@@ -716,7 +716,7 @@ class _HarnessToolkit(FunctionToolset):
                 if self.no_images:
                     content.append("[Image omitted: --no-images is enabled.]")
                     continue
-                if meta.camera:
+                if meta.has_label:
                     content.append(meta.label)
                 content.append(_ToolReturnImage(data=image, media_type=meta.media_type))
             result = ToolReturn(return_value=content)

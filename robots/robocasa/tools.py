@@ -30,10 +30,10 @@ import numpy as np
 from pydantic import Field
 
 from robots.robocasa.primitives import RoboCasaPrimitives
-from rpent.observation import recorded_image
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
+from rpent.tools.observation import recorded_image
 from rpent.tools.world_coordinates import validate_world_map
 
 # ---- state persistence (dump_state writes through the run's EnvState) ----

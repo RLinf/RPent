@@ -38,13 +38,6 @@ from rpent.dashboard.events import (
     NullDashboardEventSink,
     StepRecordEvent,
 )
-from rpent.observation import (
-    MAX_IMAGE_BYTES,
-    MAX_IMAGES,
-    CameraMetadata,
-    recorded_image,
-    select_images,
-)
 from rpent.session import Payload
 from rpent.session.env_capture import current_tool_call
 from rpent.tools.base import (
@@ -52,6 +45,13 @@ from rpent.tools.base import (
     ToolResult,
     ToolValidationError,
     iter_tools,
+)
+from rpent.tools.observation import (
+    MAX_IMAGE_BYTES,
+    MAX_IMAGES,
+    CameraMetadata,
+    recorded_image,
+    select_images,
 )
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
@@ -415,6 +415,11 @@ class Toolkit:
 
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Validate one call, execute it, and capture state for advancing tools."""
+        return self._execute_tool(name, input_dict, count_tool_call=True)
+
+    def _execute_tool(
+        self, name: str, input_dict: dict[str, Any], *, count_tool_call: bool = True
+    ) -> ToolResult:
         from rpent.tools.common import _WriteAccessDenied
 
         tool = self._tools.get(name)
@@ -426,7 +431,9 @@ class Toolkit:
             return exc.to_result()
 
         try:
-            operation = self._scheduler.acquire(readonly=tool.readonly)
+            operation = self._scheduler.acquire(
+                readonly=tool.readonly, count_tool_call=count_tool_call
+            )
         except ToolLimitExceeded as exc:
             return ToolResult(data={"error": str(exc), "code": "tool_limit"})
         except ToolCancelled as exc:
@@ -578,7 +585,11 @@ class Toolkit:
 
     def _read_observation_tool(self) -> tuple[str, ToolResult] | None:
         name = self.observation_tool()
-        return (name, self.execute_tool(name, {})) if name else None
+        return (
+            (name, self._execute_tool(name, {}, count_tool_call=False))
+            if name
+            else None
+        )
 
     def read_observation(
         self,
@@ -589,6 +600,7 @@ class Toolkit:
         """Read the preferred observation or recover its recorded artifacts without acting."""
         observation = self._read_observation_tool()
         record = self._state.latest_record() if self._state is not None else None
+        effective_max_images = max_images if self._include_images else 0
         if observation is not None:
             name, result = observation
             if (
@@ -604,15 +616,19 @@ class Toolkit:
                     if name == "view_env_state" and record is not None
                     else None
                 )
+                preserved_step = result.recorded_step
+                if preserved_step is None:
+                    preserved_step = fallback_step
                 images = result.iter_images(fallback_step=fallback_step)
                 return name, ToolResult.from_images(
                     result.data,
                     select_images(
                         images,
-                        max_images=max_images,
+                        max_images=effective_max_images,
                         max_total_image_bytes=max_total_image_bytes,
                     ),
                     execution_uncertain=result.execution_uncertain,
+                    recorded_step=preserved_step,
                 )
         if record is None:
             return None
@@ -620,11 +636,12 @@ class Toolkit:
             record.to_blob(),
             select_images(
                 self._artifact_images(record),
-                max_images=max_images if self._include_images else 0,
+                max_images=effective_max_images,
                 max_total_image_bytes=max_total_image_bytes,
             ),
             execution_uncertain=observation is not None
             and observation[1].execution_uncertain,
+            recorded_step=record.step_idx,
         )
 
     def _artifact_images(

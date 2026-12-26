@@ -24,11 +24,11 @@ from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
 from components.sim.robodojo.access import CAMERAS, public_episode_budget
-from rpent.observation import recorded_image
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.spatial.projection import world_from_depth
 from rpent.tools import ToolResult, tool
+from rpent.tools.observation import recorded_image
 from rpent.tools.world_coordinates import artifact_name, load_world_xyz
 from rpent.tools.world_coordinates import query_world_map as query_world_map
 from rpent.tools.world_coordinates import sample_world_xyz as sample_world_xyz

@@ -63,7 +63,7 @@ def mcp_result(result: ToolResult) -> dict[str, Any]:
     """Convert native results to ordered MCP text and image blocks."""
     content = [{"type": "text", "text": result.to_text()}]
     for data, meta in result.iter_images():
-        if meta.camera:
+        if meta.has_label:
             content.append({"type": "text", "text": meta.label})
         content.append(
             {

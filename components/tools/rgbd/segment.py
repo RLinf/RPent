@@ -33,6 +33,7 @@ from components.tools.rgbd.observation import (
 )
 from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
+from rpent.tools.observation import CameraMetadata, png_shape
 
 if TYPE_CHECKING:
     from components.models.sam3.client import Sam3Result
@@ -238,7 +239,20 @@ class SegmentTool:
             data["overlay_artifact"] = state.save(overlay_name, overlay, step=step)
             if data["overlay_artifact"] is None:
                 raise RuntimeError("failed to persist segmentation overlay")
-            images.append(state.load_bytes(overlay_name, step=step))
+            raw = state.load_bytes(overlay_name, step=step)
+            images.append(
+                (
+                    raw,
+                    CameraMetadata(
+                        camera=observation.camera,
+                        step=step,
+                        image_shape=png_shape(raw),
+                        media_type="image/png",
+                        artifact=overlay_name,
+                        role="segmentation_overlay",
+                    ),
+                )
+            )
         else:
             data["reason"] = reason or result.reason or "segmenter found no mask"
             if check_text_mask:
@@ -247,4 +261,4 @@ class SegmentTool:
         if state.save(name, data, step=step) is None:
             raise RuntimeError("failed to persist segmentation evidence")
         data["segment_artifact"] = name
-        return ToolResult(data=data, images=images)
+        return ToolResult.from_images(data=data, images=images)

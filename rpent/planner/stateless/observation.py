@@ -20,11 +20,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from rpent.code_policy.toolkit import CodePolicyTools
-from rpent.observation import (
-    MAX_IMAGE_BYTES,
-    MAX_IMAGES,
-    select_images,
-)
 from rpent.planner.context.types import (
     ImagePart,
     ObservationSnapshot,
@@ -32,9 +27,23 @@ from rpent.planner.context.types import (
 )
 from rpent.session import EnvState
 from rpent.tools.base import ToolResult
+from rpent.tools.observation import (
+    MAX_IMAGE_BYTES,
+    MAX_IMAGES,
+    CameraMetadata,
+    select_images,
+)
 from rpent.tools.toolkit import Toolkit
 
 _IMAGE_KEYS = frozenset({"image", "images"})
+
+
+def _image_part(index: int, raw: bytes, meta: CameraMetadata) -> ImagePart:
+    if meta.has_label:
+        return ImagePart(data=raw, metadata=meta)
+    fallback = f"Current camera: camera_{index}"
+    label = f"{fallback} {meta.label}" if meta.label else fallback
+    return ImagePart(data=raw, media_type=meta.media_type, label=label, metadata=meta)
 
 
 def extract_observation(
@@ -51,11 +60,13 @@ def extract_observation(
         []
         if no_images
         else [
-            ImagePart(data=raw, metadata=meta)
-            for raw, meta in select_images(
-                result.iter_images(fallback_step=step_idx),
-                max_images=max_images,
-                max_total_image_bytes=max_total_image_bytes,
+            _image_part(index, raw, meta)
+            for index, (raw, meta) in enumerate(
+                select_images(
+                    result.iter_images(fallback_step=step_idx),
+                    max_images=max_images,
+                    max_total_image_bytes=max_total_image_bytes,
+                )
             )
         ]
     )
@@ -146,7 +157,8 @@ def collect_observation(
     return ObservationSnapshot(
         state=obs_state,
         images=tuple(
-            ImagePart(data=raw, metadata=meta) for raw, meta in res.iter_images()
+            _image_part(index, raw, meta)
+            for index, (raw, meta) in enumerate(res.iter_images())
         ),
         step_index=step_idx,
         native_finish=nf,

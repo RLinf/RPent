@@ -291,3 +291,24 @@ def test_no_images_disables_artifact_fallback(unsandboxed_worker: Path) -> None:
         assert collect_observation(tools).images == ()
     finally:
         tools.close()
+
+
+def test_legacy_images_never_fabricate_xy_pixel_order_and_keep_explicit_labels():
+    from rpent.planner.utils.http_mcp_server import mcp_result
+
+    legacy = ToolResult(
+        data={"step_idx": 0, "images": ["d455", {"label": "Wrist"}]},
+        images=[TINY_PNG, TINY_PNG],
+    )
+    pairs = list(legacy.iter_images())
+    assert [meta.pixel_order for _, meta in pairs] == [None, None]
+    assert all("pixel_xy" not in meta.label for _, meta in pairs)
+    assert pairs[1][1].has_label is True
+    blocks = mcp_result(legacy)["content"]
+    texts = [b["text"] for b in blocks if b["type"] == "text"]
+    assert any("d455" in t and "pixel_xy" not in t for t in texts)
+    assert any(t.startswith("Wrist ") for t in texts)
+
+    unlabeled = ToolResult(data={"ok": True}, images=[TINY_PNG])
+    assert mcp_result(unlabeled)["content"][0]["type"] == "text"
+    assert len(mcp_result(unlabeled)["content"]) == 2

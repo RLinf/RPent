@@ -1000,3 +1000,55 @@ def test_refresh_failure_releases_scheduler_without_publishing_a_step(tmp_path):
     toolkit.capture_error = None
     assert toolkit.refresh_observation().data == {"observation": 1}
     assert len(toolkit.events.events) == 1
+
+
+def test_read_observation_preserves_budget_recorded_step_and_image_flag(tmp_path):
+    from rpent.tools.observation import CameraMetadata
+
+    toolkit = _ContractToolkit(tmp_path)
+    with toolkit.state.record_step(state={"x": 0}):
+        pass
+    with toolkit.state.record_step(state={"x": 1}):
+        pass
+
+    @tool(readonly=True)
+    def view_env_state() -> ToolResult:
+        """Return a historical observation whose step is carried only in metadata."""
+        return ToolResult.from_images(
+            data={"ok": True},
+            images=[
+                (
+                    b"\x89PNG\r\n\x1a\n" + b"\x00" * 16,
+                    CameraMetadata(
+                        camera="wrist",
+                        step=0,
+                        image_shape=(1, 1),
+                        media_type="image/png",
+                    ),
+                )
+            ],
+        )
+
+    @tool(readonly=True)
+    def ping() -> ToolResult:
+        """Ping."""
+        return ToolResult(data={"pong": True})
+
+    toolkit.add_tool(view_env_state)
+    toolkit.add_tool(ping)
+    toolkit.set_tool_budget(1)
+
+    obs = toolkit.read_observation(max_images=0)
+    assert obs is not None
+    name, result = obs
+    assert name == "view_env_state"
+    assert result.images == []
+    assert result.recorded_step == 0
+    assert toolkit.tool_calls_used == 0
+    assert toolkit.execute_tool("ping", {}).data == {"pong": True}
+
+    toolkit._include_images = False
+    suppressed = toolkit.read_observation()
+    assert suppressed is not None
+    assert suppressed[1].images == []
+    assert suppressed[1].recorded_step == 0

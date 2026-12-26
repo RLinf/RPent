@@ -20,10 +20,12 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal, Union
+from typing import TYPE_CHECKING, Any, Literal, Union
 
-from rpent.observation import CameraMetadata, infer_image_media_type
+if TYPE_CHECKING:
+    from rpent.tools.observation import CameraMetadata
 
 PYTHON_TOOL_NAME = "python"
 DEFAULT_MAX_INPUT_TOKENS = 300_000
@@ -108,6 +110,27 @@ def format_tool_result_content(content: Any) -> str:
     return dump_json_strict(content)
 
 
+def infer_image_media_type(data: bytes, *, fallback_name: str | None = None) -> str:
+    """Infer MIME media type from image header magic bytes or filename suffix."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if fallback_name is not None:
+        suffix = Path(fallback_name).suffix.lower()
+        return {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".gif": "image/gif",
+            ".webp": "image/webp",
+        }.get(suffix, "image/png")
+    return "image/png"
+
+
 class ContextError(Exception):
     """Base exception for planner context errors."""
 
@@ -162,8 +185,10 @@ class ImagePart:
 
     def __post_init__(self) -> None:
         if self.metadata is not None:
-            object.__setattr__(self, "media_type", self.metadata.media_type)
-            object.__setattr__(self, "label", self.metadata.label)
+            if not self.media_type:
+                object.__setattr__(self, "media_type", self.metadata.media_type)
+            if not self.label:
+                object.__setattr__(self, "label", self.metadata.label)
         elif not self.media_type and self.data:
             object.__setattr__(self, "media_type", infer_image_media_type(self.data))
 

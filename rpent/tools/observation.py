@@ -77,9 +77,18 @@ class CameraMetadata:
     description: str = ""
 
     @property
+    def has_label(self) -> bool:
+        """Whether this image carries an explicit camera name or description."""
+        return bool(self.camera or self.description)
+
+    @property
     def label(self) -> str:
         """Describe the image next to its model input block."""
-        fields = [self.description or f"Current camera: {self.camera}"]
+        fields: list[str] = []
+        if self.description:
+            fields.append(self.description)
+        elif self.camera:
+            fields.append(f"Current camera: {self.camera}")
         if self.artifact:
             fields.append(self.artifact)
         if self.role:
@@ -133,15 +142,17 @@ def legacy_images(
         entries = list(cameras)
     if not isinstance(entries, list) or len(entries) != len(images):
         entries = [None] * len(images)
-    for index, (raw, entry) in enumerate(zip(images, entries, strict=True)):
+    for raw, entry in zip(images, entries, strict=True):
         meta = entry if isinstance(entry, Mapping) else {}
         camera = entry if isinstance(entry, str) else meta.get("camera")
         camera = camera.strip() if isinstance(camera, str) else ""
         camera = camera or None
         label = meta.get("label")
         robot_camera = meta.get("robot_camera")
-        if not isinstance(label, str) or not label.strip():
-            label = "" if camera else f"Current camera: camera_{index}"
+        if isinstance(label, str) and label.strip():
+            label = label.strip()
+        else:
+            label = ""
             if (
                 camera
                 and isinstance(robot_camera, str)
@@ -154,6 +165,10 @@ def legacy_images(
             height, width = meta.get("height"), meta.get("width")
             if type(height) is int and type(width) is int and min(height, width) > 0:
                 shape = height, width
+        raw_order = meta.get("pixel_order")
+        pixel_order: Literal["row_col", "xy"] | None = (
+            raw_order if raw_order in ("row_col", "xy") else None
+        )
         yield (
             raw,
             CameraMetadata(
@@ -166,7 +181,7 @@ def legacy_images(
                 else None,
                 role=meta.get("role") if isinstance(meta.get("role"), str) else None,
                 description=label,
-                pixel_order="row_col" if meta.get("pixel_order") == "row_col" else "xy",
+                pixel_order=pixel_order,
             ),
         )
 

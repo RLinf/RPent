@@ -31,7 +31,6 @@ from pydantic import Field
 from components.models.molmo.client import MolmoClient
 from components.models.sam3.client import Sam3Client
 from robots.libero.env_client import LiberoEnvClient
-from rpent.observation import recorded_image
 from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.spatial.orientation import (
@@ -42,6 +41,7 @@ from rpent.spatial.orientation import (
 from rpent.spatial.projection import world_from_depth
 from rpent.tools import Tool, ToolResult, tool
 from rpent.tools.motion import positive_finite, servo_move_to
+from rpent.tools.observation import recorded_image
 from rpent.tools.world_coordinates import validate_world_map
 from rpent.utils.logging import get_logger
 

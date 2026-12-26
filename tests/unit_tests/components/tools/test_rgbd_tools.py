@@ -686,6 +686,7 @@ def test_segment_rejects_stale_step_and_wrong_raster_before_inference(tmp_path):
         ),
     )
     assert tool.segment(camera="front", prompt="cup").is_error
+    assert tool.segment(camera="front", step=True, prompt="cup").is_error
     assert tool.segment(
         camera="front", step=0, prompt="cup", image_shape=[4, 5]
     ).is_error

@@ -37,8 +37,8 @@ from pydantic_core import core_schema
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
-from rpent.observation import CameraMetadata, legacy_images
 from rpent.tools.docstring import parse_google_docstring
+from rpent.tools.observation import CameraMetadata, legacy_images
 
 ParamsT = ParamSpec("ParamsT")
 MAX_TOOL_TEXT_BYTES = 60000
@@ -74,6 +74,7 @@ class ToolResult:
     execution_uncertain: bool = False
 
     image_metadata: tuple[CameraMetadata, ...] = ()
+    _recorded_step: int | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.image_metadata and len(self.images) != len(self.image_metadata):
@@ -88,6 +89,7 @@ class ToolResult:
         images: Iterable[tuple[bytes, CameraMetadata]],
         *,
         execution_uncertain: bool = False,
+        recorded_step: int | None = None,
     ) -> ToolResult:
         """Build a result from ordered image pairs without copying image bytes."""
         payloads = []
@@ -95,7 +97,13 @@ class ToolResult:
         for raw, meta in images:
             payloads.append(raw)
             metadata.append(meta)
-        return cls(data, payloads, execution_uncertain, tuple(metadata))
+        return cls(
+            data,
+            payloads,
+            execution_uncertain,
+            tuple(metadata),
+            _recorded_step=recorded_step,
+        )
 
     @property
     def recorded_step(self) -> int | None:
@@ -105,7 +113,9 @@ class ToolResult:
             if type(step) is int and step >= 0:
                 return step
         steps = {meta.step for meta in self.image_metadata if meta.step is not None}
-        return steps.pop() if len(steps) == 1 else None
+        if len(steps) == 1:
+            return steps.pop()
+        return self._recorded_step
 
     def iter_images(
         self, *, fallback_step: int | None = None

@@ -25,7 +25,6 @@ from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.world_coordinates import (
     WorldMapQueries,
-    artifact_name,
     prepare_view_artifacts,
     view_images,
 )
@@ -75,12 +74,6 @@ def dump_observation(
         for name, value in files:
             env_state.save(name, value, step=recorded_step)
     return env_state.get(step_idx)
-
-
-def load_camera_images(state: EnvState, record: StepRecord) -> dict[str, bytes]:
-    """Load available RGB images in native camera order for one recorded step."""
-    pairs = ((camera, artifact_name(camera, "rgb")) for camera in ROBOTWIN_CAMERA_NAMES)
-    return {camera: raw for camera, _, raw in state.iter_recorded_images(record, pairs)}
 
 
 @tool(readonly=True, exclude=("state",))
