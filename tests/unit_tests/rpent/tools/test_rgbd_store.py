@@ -16,8 +16,12 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -917,3 +921,53 @@ def test_components_tools_rgbd_reexports_match_core_rpent_tools_perception():
     assert compat_segment.SegmentTool is SegmentTool
     assert compat_store.InMemoryObservationStore is InMemoryObservationStore
     assert compat_store.StoredMask is StoredMask
+
+
+def test_segment_tool_works_with_core_segment_result_protocol_without_sam3_import():
+    @dataclass(frozen=True)
+    class _LocalResult:
+        found: bool
+        score: float | None = None
+        box: tuple[float, float, float, float] | None = None
+        mask: np.ndarray | None = None
+        reason: str | None = None
+
+    obs = _pinhole_observation(camera="overhead", step=0, shape=(6, 8))
+    mask = np.zeros((6, 8), dtype=bool)
+    mask[1:5, 2:6] = True
+    provider = SimpleNamespace(get_observation=lambda **_: obs)
+    segmenter = SimpleNamespace(
+        segment=lambda image, **_: _LocalResult(
+            found=True, score=0.95, box=(2.0, 1.0, 6.0, 5.0), mask=mask
+        ),
+        segment_texts=lambda image, prompts, **_: [
+            _LocalResult(found=True, score=0.95, box=(2.0, 1.0, 6.0, 5.0), mask=mask)
+            for _ in prompts
+        ],
+    )
+    tool = SegmentTool(
+        observations=provider, segmenter=segmenter, state=None, render_overlay=False
+    )
+    calls = [
+        ("segment", {"camera": "overhead", "prompt": "cup"}),
+        ("segment", {"camera": "overhead", "prompt": "bowl"}),
+    ]
+    with tool.batch_text_queries(calls):
+        results = [tool.segment(**args) for _, args in calls]
+    assert all(r.data["found"] is True for r in results)
+    assert all(r.data["box"] == (2.0, 1.0, 6.0, 5.0) for r in results)
+
+
+def test_import_rpent_tools_perception_stays_free_of_optional_and_component_deps():
+    repo_root = Path(__file__).resolve().parents[4]
+    code = (
+        f"import sys; sys.path.insert(0, {str(repo_root)!r}); "
+        "import rpent.tools.perception; "
+        "bad = [m for m in ('PIL', 'scipy', 'pydantic_ai', 'components') "
+        "if any(k == m or k.startswith(m + '.') for k in sys.modules)]; "
+        "assert not bad, bad"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], check=False, capture_output=True, text=True
+    )
+    assert proc.returncode == 0, proc.stderr

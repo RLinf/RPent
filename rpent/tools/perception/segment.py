@@ -20,13 +20,12 @@ import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Annotated, Any, Protocol, runtime_checkable
 from uuid import uuid4
 
 import numpy as np
 from pydantic import Field, ValidationError
 
-from rpent.session import EnvState
 from rpent.tools import ToolResult, ToolValidationError, tool
 from rpent.tools.observation import CameraMetadata, png_shape
 from rpent.tools.perception.frame import (
@@ -38,6 +37,9 @@ from rpent.tools.perception.frame import (
     recorded_observation,
 )
 from rpent.utils.image import encode_png_bytes
+
+if TYPE_CHECKING:
+    from rpent.session import EnvState
 
 
 class SegmentResult(Protocol):

@@ -22,6 +22,8 @@ import sys
 
 import imageio.v2 as imageio
 import numpy as np
+import pytest
+from PIL import Image
 
 from rpent.utils.image import decode_rgb_png, encode_image_bytes, encode_png_bytes
 
@@ -59,6 +61,36 @@ def test_encode_and_decode_rgb_png_roundtrip_and_channel_normalization() -> None
     decoded_gray = decode_rgb_png(encode_png_bytes(gray))
     assert decoded_gray.shape == (2, 2, 3)
     np.testing.assert_array_equal(decoded_gray, np.repeat(gray[..., None], 3, axis=-1))
+
+    # 16-bit PNGs downscale cleanly instead of wrapping mod 256.
+    buf16 = io.BytesIO()
+    Image.fromarray(np.array([[0, 256, 32768, 65535]], dtype=np.uint16)).save(
+        buf16, format="PNG"
+    )
+    decoded16 = decode_rgb_png(buf16.getvalue())
+    assert decoded16.dtype == np.uint8
+    np.testing.assert_array_equal(
+        decoded16[:, :, 0], np.array([[0, 1, 128, 255]], dtype=np.uint8)
+    )
+    np.testing.assert_array_equal(decoded16[:, :, 0], decoded16[:, :, 1])
+    np.testing.assert_array_equal(decoded16[:, :, 0], decoded16[:, :, 2])
+
+    # 1-bit PNGs expand True pixels to 255, matching PIL convert("RGB").
+    buf1 = io.BytesIO()
+    Image.fromarray(np.array([[0, 255]], dtype=np.uint8)).convert("1").save(
+        buf1, format="PNG"
+    )
+    decoded1 = decode_rgb_png(buf1.getvalue())
+    assert decoded1.dtype == np.uint8
+    np.testing.assert_array_equal(
+        decoded1[:, :, 0], np.array([[0, 255]], dtype=np.uint8)
+    )
+
+    # Non-PNG payloads (such as JPEG bytes) are rejected.
+    jpeg_buf = io.BytesIO()
+    Image.fromarray(rgb).save(jpeg_buf, format="JPEG")
+    with pytest.raises(ValueError, match="PNG"):
+        decode_rgb_png(jpeg_buf.getvalue())
 
 
 def test_import_rpent_utils_image_stays_stdlib_only() -> None:

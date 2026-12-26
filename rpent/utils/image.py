@@ -85,10 +85,22 @@ def encode_png_bytes(image: np.ndarray, *, compress_level: int = 1) -> bytes:
 
 def decode_rgb_png(data: bytes) -> np.ndarray:
     """Decode PNG bytes into a contiguous ``[H, W, 3]`` ``uint8`` RGB array."""
+    if png_shape(data) is None:
+        raise ValueError("expected PNG image bytes")
     import imageio.v2 as imageio
     import numpy as np
 
-    arr = np.asarray(imageio.imread(io.BytesIO(data), format="png"), dtype=np.uint8)
+    raw = np.asarray(imageio.imread(io.BytesIO(data), format="png"))
+    if raw.dtype == np.bool_:
+        arr = raw.astype(np.uint8) * np.uint8(255)
+    elif raw.dtype == np.uint16:
+        arr = (raw >> 8).astype(np.uint8)
+    elif raw.dtype == np.uint8:
+        arr = raw
+    else:
+        raise ValueError(
+            f"expected 1-, 8-, or 16-bit unsigned PNG array, got dtype {raw.dtype}"
+        )
     if arr.ndim == 2:
         arr = np.repeat(arr[..., None], 3, axis=-1)
     elif arr.ndim == 3 and arr.shape[2] == 1:
