@@ -191,6 +191,27 @@ def _build_argparser() -> argparse.ArgumentParser:
         "reasoning_effort=high, codex_sandbox=read-only).",
     )
     ap.add_argument(
+        "--compaction-strategy",
+        choices=("skim",),
+        help="Request compaction for default Codex sessions. Inferred from --skim-config or --rho-*.",
+    )
+    ap.add_argument(
+        "--skim-config",
+        default=None,
+        help="JSON fixed or adaptive Skim settings for Codex account mode and supported robots (tools policy only).",
+    )
+    for channel in ("image", "action", "text"):
+        ap.add_argument(
+            f"--rho-{channel}",
+            type=float,
+            help=f"Skim {channel} score fraction in (0, 1]. Supply image, action and text together without --skim-config.",
+        )
+    ap.add_argument(
+        "--rho-memory",
+        type=float,
+        help="Optional Skim memory score fraction in (0, 1] with direct thresholds (default: 1).",
+    )
+    ap.add_argument(
         "--policy-mode",
         choices=POLICY_MODES,
         default="tools",
@@ -566,7 +587,7 @@ def main() -> int:
     args.robot_name = early.robot_name
     try:
         resolved_policy = resolve_policy_options(args, robot_spec)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if "--interactive" in sys.argv or "-i" in sys.argv:
         logger.warning("--interactive is deprecated; use --tui instead")
@@ -734,6 +755,7 @@ def main() -> int:
         interactive=args.tui,
         context_strategy=resolved_policy.context_strategy,
         strategy=resolved_policy.strategy,
+        skim=resolved_policy.skim,
     )
     prompt_vars = {**prompt_vars, "output_dir": output_dir}
     prompt_bundle = robot_spec.prompts
@@ -917,6 +939,11 @@ def main() -> int:
                     "session_number": session_number,
                     "session_max": sessions,
                 }
+            clock = None
+            if resolved_policy.skim and resolved_policy.skim.policy_checkpoint:
+                from rpent.planner.context.skim.rl.trajectory import TaskClock
+
+                clock = TaskClock(dashboard_events)
             state_output_dir = output_dir
             if getattr(args, "explore", False):
                 state_output_dir = (
@@ -926,7 +953,7 @@ def main() -> int:
                 toolkit = get_toolkit(
                     robot_name,
                     runtime_kwargs=runtime_kwargs,
-                    dashboard_events=dashboard_events,
+                    dashboard_events=clock or dashboard_events,
                     config=run_config,
                     mode="exploration" if args.explore else "evaluation",
                     attempts_per_session=getattr(
@@ -943,7 +970,7 @@ def main() -> int:
                 toolkit = get_toolkit(
                     robot_name,
                     runtime_kwargs=runtime_kwargs,
-                    dashboard_events=dashboard_events,
+                    dashboard_events=clock or dashboard_events,
                     config=run_config,
                 )
             memory_manager = toolkit.memory
@@ -995,6 +1022,8 @@ def main() -> int:
                             tools=planner_tools.list_tools(),
                         )
 
+                    if clock:
+                        clock.start()
                     result = planner.solve(
                         system_prompt=system_prompt,
                         user_message=session_msg,
@@ -1002,6 +1031,8 @@ def main() -> int:
                         max_turns=resolved_policy.max_turns,
                         input_queue=input_queue,
                     )
+                if clock:
+                    result.stats["skim_timing"] = clock.finish()
                 finish_result = result.finish_result
                 messages += result.messages
                 stats = result.stats
@@ -1122,6 +1153,7 @@ def main() -> int:
         "elapsed_s": round(elapsed, 1),
         "finish": finish_result,
         "error": agent_error,
+        **({"cancelled_reason": cancelled_reason} if "skim_timing" in stats else {}),
         "environment_success": environment_success,
         "stats": stats,
         "messages": _serialize_messages(messages),

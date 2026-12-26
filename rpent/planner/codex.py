@@ -26,13 +26,18 @@ import contextlib
 import json
 import os
 import queue
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import openai_codex
 from openai_codex.generated.v2_all import ReasoningEffort
+
+if TYPE_CHECKING:
+    from rpent.planner.context.skim.config import SkimConfig
+    from rpent.planner.context.skim.runtime import SkimProcess
 
 from rpent.dashboard.events import (
     DashboardEventSink,
@@ -77,6 +82,7 @@ from rpent.planner.utils.sdk import (
     status_field,
     unwrap,
 )
+from rpent.prompt.evaluate import CODEX_MCP_OUTPUT
 from rpent.session.codex_capture import finalize_codex_capture
 from rpent.tools.base import FINISH_TOOLS, finish_payload
 from rpent.tools.toolkit import Toolkit
@@ -105,6 +111,8 @@ class CodexPlanner(Planner):
         model: str | None = None,
         reasoning_effort: str = "none",
         sandbox: str = "full-access",
+        skim: SkimConfig | None = None,
+        skim_robot: str | None = None,
     ):
         """Initialize the Codex SDK backend."""
         self._output_dir = str(output_dir)
@@ -115,6 +123,18 @@ class CodexPlanner(Planner):
         self._model = model or os.environ.get("CODEX_MODEL", None)
         self._base_url = os.environ.get("CODEX_BASE_URL", None)
         self._api_key = os.environ.get("CODEX_API_KEY", None)
+        if skim is not None and not skim.selects_history:
+            skim = skim_robot = None
+        if (skim is None) != (skim_robot is None):
+            raise ValueError(
+                "Skim requires both settings and a robot observation adapter"
+            )
+        if skim is not None and (self._base_url or self._api_key):
+            raise ValueError(
+                "Skim requires Codex account login; unset CODEX_BASE_URL and CODEX_API_KEY"
+            )
+        self._skim = skim
+        self._skim_robot = skim_robot
         self._service_tier = os.environ.get("CODEX_SERVICE_TIER", None)
         self._dashboard_events = dashboard_events
         if reasoning_effort not in REASONING_EFFORTS:
@@ -160,6 +180,8 @@ class CodexPlanner(Planner):
             else None
         )
         prompt = f"{system_prompt}\n\n{user_message}" if system_prompt else user_message
+        if self._skim is not None and CODEX_MCP_OUTPUT not in (system_prompt or ""):
+            prompt = f"{CODEX_MCP_OUTPUT}\n\n{prompt}"
         result = None
         try:
             result = run_planner_loop(
@@ -177,7 +199,14 @@ class CodexPlanner(Planner):
         finally:
             toolkit.set_tool_budget(None)
             if trace_root is not None:
-                capture_stats = finalize_codex_capture(capture_state, trace_root)
+                resolver = None
+                if self._skim is not None:
+                    from rpent.planner.context.skim.capture import ForwardedRequests
+
+                    resolver = ForwardedRequests(trace_root / "skim").resolve
+                capture_stats = finalize_codex_capture(
+                    capture_state, trace_root, request_resolver=resolver
+                )
                 if result is not None:
                     result.stats["codex_trace"] = {
                         "sdk_version": openai_codex.__version__,
@@ -198,17 +227,45 @@ class CodexPlanner(Planner):
         artifacts = AgentArtifacts("codex_sdk", self._output_path)
         recorder = _Recorder(dashboard_events=self._dashboard_events)
 
+        skim_process = None
+
         def create_session(url, control, emit):
-            return _CodexSession(
-                config=self._build_config(url, trace_root=trace_root),
-                thread_options=self._thread_options,
-                turn_options=self._turn_options,
-                recorder=recorder,
-                emit_event=lambda event: emit(_message_to_json(event)),
-                control=control,
+            nonlocal skim_process
+            options = {
+                "thread_options": self._thread_options,
+                "turn_options": self._turn_options,
+                "recorder": recorder,
+                "emit_event": lambda event: emit(_message_to_json(event)),
+                "control": control,
+            }
+            if self._skim is None:
+                return _CodexSession(
+                    config=self._build_config(url, trace_root=trace_root), **options
+                )
+            from rpent.planner.context.skim.runtime import SkimProcess
+
+            assert self._skim_robot is not None
+            skim_process = SkimProcess(
+                self._skim,
+                self._skim_robot,
+                toolkit=toolkit,
+                log_path=artifacts.sidecar(".skim.log"),
+                capture_dir=trace_root / "skim" if trace_root is not None else None,
+            )
+            return _SkimCodexSession(
+                proxy=skim_process,
+                config_factory=lambda endpoint: self._build_config(
+                    url, trace_root=trace_root, account_proxy_url=endpoint
+                ),
+                **options,
             )
 
+        def observe_result(result):
+            if skim_process is not None:
+                skim_process.observe_result(result)
+
         error, stop_reason, cleanup_complete = await run_agent(
+            on_result=observe_result if self._skim is not None else None,
             prompt=prompt,
             toolkit=toolkit,
             max_turns=max_turns,
@@ -227,7 +284,11 @@ class CodexPlanner(Planner):
         return artifacts.result(
             finish_result=recorder.finish_result,
             final_response=recorder.final_response,
-            stats={**recorder.stats(), "turns_used": toolkit.tool_calls_used},
+            stats={
+                **recorder.stats(),
+                "turns_used": toolkit.tool_calls_used,
+                **({"skim": skim_process.stats} if skim_process is not None else {}),
+            },
             stop_reason=stop_reason,
             error=error,
             cleanup_complete=cleanup_complete,
@@ -236,7 +297,13 @@ class CodexPlanner(Planner):
 
     # -- config builder ----------------------------------------------------
 
-    def _build_config(self, mcp_url: str, *, trace_root: Path | None = None) -> Any:
+    def _build_config(
+        self,
+        mcp_url: str,
+        *,
+        trace_root: Path | None = None,
+        account_proxy_url: str | None = None,
+    ) -> Any:
         return build_codex_config(
             mcp_url=mcp_url,
             base_url=self._base_url,
@@ -244,6 +311,7 @@ class CodexPlanner(Planner):
             cwd=self._repo_root,
             sandbox=self._sandbox,
             trace_root=trace_root,
+            account_proxy_url=account_proxy_url,
         )
 
 
@@ -285,9 +353,18 @@ class _CodexSession:
         if message and message not in self.diagnostics:
             self.diagnostics.append(message)
 
+    _cancel_on_replacement = False
+
     async def run(self, prompt: str) -> None:
         self._codex = openai_codex.AsyncCodex(self._config)
         self._thread = await self._codex.thread_start(**self._thread_options)
+        if (
+            self._cancel_on_replacement
+            and self._control is not None
+            and self._control.replacement_requested
+        ):
+            await self._control.run(self)
+            return
         await self._submit_text(prompt)
         if self._control is None:
             await asyncio.shield(self._turn_task)
@@ -438,6 +515,44 @@ class _CodexSession:
 # ---------------------------------------------------------------------------
 # Observation layer
 # ---------------------------------------------------------------------------
+
+
+class _SkimCodexSession(_CodexSession):
+    """Keep the owned proxy available until the Codex SDK has closed."""
+
+    _cancel_on_replacement = True
+
+    def __init__(
+        self,
+        *,
+        proxy: SkimProcess,
+        config_factory: Callable[[str], Any],
+        **options: Any,
+    ) -> None:
+        super().__init__(config=None, **options)
+        self._proxy = proxy
+        self._config_factory = config_factory
+
+    async def run(self, prompt: str) -> None:
+        control = self._control
+        endpoint = await self._proxy.start(
+            cancelled=(lambda: control.replacement_requested)
+            if control is not None
+            else None
+        )
+        if control is not None and control.replacement_requested:
+            await control.run(self)
+            return
+        if self._closing or endpoint is None:
+            return
+        self._config = self._config_factory(endpoint)
+        await super().run(prompt)
+
+    async def close(self) -> None:
+        try:
+            await super().close()
+        finally:
+            await self._proxy.stop()
 
 
 @dataclass

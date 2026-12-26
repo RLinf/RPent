@@ -44,6 +44,7 @@ logger = get_logger("planner")
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
+    from rpent.planner.context.skim.config import SkimConfig
     from rpent.planner.context.strategy import BaseContextStrategy
 
     # These are contracts for the planner's own interfaces, not imports it
@@ -58,6 +59,7 @@ MCP_TOOL_PREFIX = "mcp__rpent__"
 REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh")
 CODEX_SANDBOX_CHOICES = ("read-only", "workspace-write", "full-access")
 CONTEXT_PLANNERS: tuple[str, ...] = ("api", "codex")
+SKIM_PLANNERS: tuple[str, ...] = ("codex",)
 
 
 def resolve_model(planner: str, model: str | None) -> str | None:
@@ -611,6 +613,7 @@ def build_planner(
     interactive: bool = False,
     context_strategy: str = "default",
     strategy: BaseContextStrategy | None = None,
+    skim: SkimConfig | None = None,
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
@@ -618,6 +621,15 @@ def build_planner(
     # Imports are deferred to avoid a circular import: api_loop / claude_code /
     # codex / gemini_cli / opencode all import from this module (PlannerResult).
     from rpent.planner.check import ACP_PLANNERS
+
+    if skim is not None and not skim.selects_history:
+        skim = None
+    if skim is not None and (
+        planner_type not in SKIM_PLANNERS
+        or context_strategy != "default"
+        or strategy is not None
+    ):
+        raise ValueError("Skim requires Codex with the default context strategy")
 
     context_strategy = context_strategy.strip()
     if strategy is not None and context_strategy == "default":
@@ -687,6 +699,15 @@ def build_planner(
     if planner_type == "codex":
         from rpent.planner.codex import CodexPlanner
 
+        if skim is not None:
+            from rpent.robots import get_robot_spec
+
+            factory = get_robot_spec(robot_name).skim_adapter
+            if factory is None:
+                raise ValueError(
+                    f"Robot {robot_name!r} has no Skim observation adapter"
+                )
+
         cx_timeout_s = (
             validated_timeout_s
             if validated_timeout_s is not None
@@ -706,6 +727,8 @@ def build_planner(
             dashboard_events=dashboard_events,
             reasoning_effort=cx_reasoning_effort,
             sandbox=effective_sandbox,
+            skim=skim,
+            skim_robot=robot_name if skim is not None else None,
         )
     if planner_type in ACP_PLANNERS:
         from rpent.planner.gemini_cli import GeminiCliPlanner

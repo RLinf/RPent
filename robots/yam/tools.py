@@ -364,12 +364,14 @@ def view_env_state(
             "elapsed_s": record.elapsed_s,
         },
     }
+    result["image_block_order"] = []
     images: list[bytes] = []
     for view in ("top", "left", "right"):
         name = _artifact_name(view, "rgb")
         if name in record.artifacts:
             try:
                 images.append(state.load_bytes(name, step=record.step_idx))
+                result["image_block_order"].append(view)
             except FileNotFoundError:
                 pass
     return ToolResult(data=result, images=images)

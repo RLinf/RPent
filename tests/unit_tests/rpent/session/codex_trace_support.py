@@ -15,6 +15,7 @@
 """Native Codex trace builders shared by capture and export tests."""
 
 import json
+import struct
 from collections.abc import Callable
 from itertools import count
 from pathlib import Path
@@ -27,18 +28,38 @@ class CodexTrace(NamedTuple):
     """A native trace directory and its payload and event writers."""
 
     root: Path
-    payload: Callable[[str, dict], dict]
+    payload: Callable[..., dict]
     event: Callable[..., None]
 
 
-def make_trace(root: Path, *, schema_version: int = 1) -> CodexTrace:
+def make_trace(
+    root: Path, *, schema_version: int = 1, sharded: bool = False
+) -> CodexTrace:
     """Write native Codex events one second apart with payloads in the same bundle."""
     payload_ids = count(1)
     (root / "payloads").mkdir(parents=True)
     sequence = count(1)
 
-    def payload(kind, data):
+    def payload(kind, data, *, parts=(), shard=1, capture=None):
         name = f"payload-{next(payload_ids)}"
+        if sharded:
+            import zstandard
+
+            raw_id = name.encode()
+            body = json.dumps(data, ensure_ascii=False).encode()
+            framed = struct.pack("<HQ", len(raw_id), len(body)) + raw_id + body
+            with (root / "payloads" / f"{shard:06d}.zst").open("ab") as file:
+                file.write(zstandard.ZstdCompressor().compress(framed))
+            reference = {
+                "raw_payload_id": name,
+                "kind": {"type": kind},
+                "shard": shard,
+            }
+            if parts:
+                reference["parts"] = list(parts)
+            if capture is not None:
+                reference["capture"] = capture
+            return reference
         path = f"payloads/{name}.json"
         (root / path).write_text(json.dumps(data), encoding="utf-8")
         return {"raw_payload_id": name, "kind": {"type": kind}, "path": path}

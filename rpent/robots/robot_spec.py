@@ -38,6 +38,7 @@ from rpent.evaluation import RunFinalizer
 from rpent.robots.prompt_bundle import PromptBundle
 
 if TYPE_CHECKING:
+    from rpent.planner.context.skim.strategy import SkimAdapter
     from rpent.utils.daemon import ProcessDaemon
     from rpent.utils.mcp_servers import McpServerSpec
 
@@ -116,3 +117,5 @@ class RobotSpec:
     flywheel: dict[str, Any] | None = None
     #: This backend can provide robot tools without an action model.
     supports_no_am: bool = False
+    #: Optional interpretation of native observations for Skim history selection.
+    skim_adapter: Callable[[], "SkimAdapter"] | None = None

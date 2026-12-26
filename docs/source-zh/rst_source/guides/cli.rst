@@ -52,6 +52,24 @@
    * - ``--max-tokens``
      - ``8192``
      - 仅 ``api``：每次模型回复的 token 上限。
+   * - ``--compaction-strategy``
+     - 未指定
+     - 仅在 Codex 账号模式下支持 ``skim``。提供阈值或配置文件时可省略。
+   * - ``--skim-config``
+     - 未指定
+     - JSON 配置文件路径，不能与命令行阈值混用。示例见 :doc:`skim`。
+   * - ``--rho-image``
+     - 未指定
+     - 图像分数覆盖比例，取值为 ``(0, 1]``。与动作和文本阈值同时指定。
+   * - ``--rho-action``
+     - 未指定
+     - 动作筛选阈值。
+   * - ``--rho-text``
+     - 未指定
+     - 文本筛选阈值。
+   * - ``--rho-memory``
+     - ``1``
+     - 固定阈值模式下的经验章节覆盖比例，默认保留全部经验。
    * - ``--context-window``
      - ``—``
      - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或 ``--context-strategy reconstructed_history`` 下的 ``codex`` 规划器（其他规划器会拒绝）。默认 ``api`` 模式下用于触发压缩（优先检测模型上下文长度，无法获取时回退至 ``200000``）；``reconstructed_history`` 模式下用作每轮历史预算（``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``\ ，``codex`` 默认为 ``300000``）。详见 :ref:`planner-api` 和 :ref:`code-as-policy-stateless`\ 。

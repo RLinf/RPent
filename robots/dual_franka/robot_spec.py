@@ -99,9 +99,16 @@ DUAL_FRANKA_DASHBOARD_SPEC: DashboardSpec = {
 }
 
 
+def _skim_adapter():
+    from .context import DualFrankaAdapter
+
+    return DualFrankaAdapter()
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the dual-Franka identity, prompts, runtime hooks, and dashboard spec."""
     return RobotSpec(
+        skim_adapter=_skim_adapter,
         name="dual_franka",
         run_flash=_run_flash,
         prompts=PromptBundle(

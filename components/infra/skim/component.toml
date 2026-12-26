@@ -1,0 +1,14 @@
+schema = 2
+name = "infra-skim"
+probe = "sentence_transformers"
+planner = true
+
+dependencies = [
+  "websockets>=15",
+  "zstandard>=0.22",
+  "openai-codex>=0.180.0",
+  "sentence-transformers>=3",
+  "Pillow>=10",
+  "uvicorn>=0.30",
+  "starlette>=0.37",
+]

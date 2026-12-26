@@ -67,6 +67,7 @@ def build_codex_config(
     cwd: str,
     sandbox: str = "full-access",
     trace_root: Path | None = None,
+    account_proxy_url: str | None = None,
 ) -> Any:
     """Build the Codex child config with optional native rollout tracing.
 
@@ -80,10 +81,15 @@ def build_codex_config(
             override to reach RPent tools under ``deny_all``.
         trace_root: Directory where Codex writes native rollout traces. If ``None``,
             the child inherits the parent's ``CODEX_ROLLOUT_TRACE_ROOT`` setting.
+        account_proxy_url: Episode-local Responses proxy using Codex account authentication.
 
     Returns:
         The ``openai_codex.CodexConfig`` to open a session with.
     """
+    if account_proxy_url and (base_url or api_key):
+        raise ValueError(
+            "Skim account mode cannot be combined with CODEX_BASE_URL or CODEX_API_KEY"
+        )
     env = agent_environment()
     if api_key:
         env[PROVIDER_ENV_KEY] = api_key
@@ -92,6 +98,18 @@ def build_codex_config(
     config_overrides = _codex_mcp_config_overrides(
         mcp_url=mcp_url, base_url=base_url, sandbox=sandbox
     )
+    if account_proxy_url:
+        config_overrides.extend(
+            f"{key}={json.dumps(value)}"
+            for key, value in (
+                ("model_provider", "rpent_skim"),
+                ("model_providers.rpent_skim.name", "RPent Skim"),
+                ("model_providers.rpent_skim.base_url", account_proxy_url.rstrip("/")),
+                ("model_providers.rpent_skim.wire_api", "responses"),
+                ("model_providers.rpent_skim.requires_openai_auth", True),
+                ("model_providers.rpent_skim.supports_websockets", True),
+            )
+        )
     # Project development instructions and skills are excluded from planner context.
     config_overrides.append("project_doc_max_bytes=0")
     skills_override = format_disabled_skills_override(

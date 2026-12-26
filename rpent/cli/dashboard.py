@@ -333,6 +333,11 @@ def _run_dashboard_task(
                         sessions,
                         robot_name=args.robot_name,
                     )
+                clock = None
+                if resolved_policy.skim and resolved_policy.skim.policy_checkpoint:
+                    from rpent.planner.context.skim.rl.trajectory import TaskClock
+
+                    clock = TaskClock(state)
                 state_output_dir = output_dir
                 if getattr(task_args, "explore", False):
                     state_output_dir = (
@@ -354,7 +359,7 @@ def _run_dashboard_task(
                     toolkit = get_toolkit(
                         args.robot_name,
                         runtime_kwargs=runtime_kwargs,
-                        dashboard_events=state,
+                        dashboard_events=clock or state,
                         config=run_config,
                         mode="exploration" if task_args.explore else "evaluation",
                         attempts_per_session=getattr(
@@ -367,7 +372,7 @@ def _run_dashboard_task(
                     toolkit = get_toolkit(
                         args.robot_name,
                         runtime_kwargs=runtime_kwargs,
-                        dashboard_events=state,
+                        dashboard_events=clock or state,
                         config=run_config,
                     )
                 solved = False
@@ -397,6 +402,7 @@ def _run_dashboard_task(
                         no_images=task_args.no_images,
                         context_strategy=resolved_policy.context_strategy,
                         strategy=resolved_policy.strategy,
+                        skim=resolved_policy.skim,
                     )
                     session_prompt_vars = {
                         **prompt_vars,
@@ -430,6 +436,8 @@ def _run_dashboard_task(
                                 ),
                                 tools=planner_tools.list_tools(),
                             )
+                        if clock:
+                            clock.start()
                         result = planner.solve(
                             system_prompt=system_prompt,
                             user_message=session_message,
@@ -437,6 +445,8 @@ def _run_dashboard_task(
                             max_turns=resolved_policy.max_turns,
                             dashboard_interaction=state,
                         )
+                    if clock:
+                        result.stats["skim_timing"] = clock.finish()
                     finish_result = result.finish_result
                     messages += result.messages
                     stats = result.stats
@@ -517,6 +527,17 @@ def _run_dashboard_task(
             except Exception as exc:
                 record_failure(exc, cleanup=True)
 
+        if state.session_state == "fatal":
+            record_failure(
+                RuntimeError(state.snapshot()["error"] or "Dashboard Session failed")
+            )
+        elif state.operator_verdict == "abort":
+            cancelled_reason = "operator"
+        elif state.operator_verdict not in ("success", "failure"):
+            if state.task_replacement_requested:
+                cancelled_reason = "task_replaced"
+            elif state.task_finalization_cancelled:
+                cancelled_reason = "operator"
         transcript_path = output_dir / f"transcript_{run_config.recipe_tag}.json"
         record = {
             **run_config.task_desc,
@@ -527,6 +548,11 @@ def _run_dashboard_task(
             "elapsed_s": round(time.time() - started, 1),
             "finish": finish_result,
             "environment_success": environment_success,
+            **(
+                {"error": agent_error, "cancelled_reason": cancelled_reason}
+                if "skim_timing" in stats
+                else {}
+            ),
             "stats": stats,
             "messages": _serialize_messages(messages),
         }
@@ -539,17 +565,6 @@ def _run_dashboard_task(
             )
         init_output_dir(session_root, verbose=args.verbose)
 
-    if state.session_state == "fatal":
-        record_failure(
-            RuntimeError(state.snapshot()["error"] or "Dashboard Session failed")
-        )
-    elif state.operator_verdict == "abort":
-        cancelled_reason = "operator"
-    elif state.operator_verdict not in ("success", "failure"):
-        if state.task_replacement_requested:
-            cancelled_reason = "task_replaced"
-        elif state.task_finalization_cancelled:
-            cancelled_reason = "operator"
     capture_result = (
         PlannerResult(
             error=agent_error, stop_info=stop_info, stop_reason=stop_reason, stats=stats

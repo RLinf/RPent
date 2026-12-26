@@ -173,6 +173,7 @@ async def run_agent(
     input_queue: queue.Queue[str | None] | None,
     interaction: DashboardInteractionPort | None,
     redact: Callable[[str], str] = str,
+    on_result: Callable[[ToolResult], None] | None = None,
     tool_event: Callable[[str, dict[str, Any], ToolResult], dict[str, Any]]
     | None = None,
 ) -> tuple[str | None, str | None, bool | None]:
@@ -245,6 +246,8 @@ async def run_agent(
                     control.end()
 
         def record_tool(name, args, result):
+            if on_result is not None:
+                on_result(result)
             if tool_event is not None:
                 emit_event(tool_event(name, args, result))
             if verdict := finish_payload(name, result.data, is_error=result.is_error):

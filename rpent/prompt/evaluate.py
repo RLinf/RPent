@@ -16,7 +16,13 @@
 
 from rpent.prompt.workflow import Workflow, user_prompt
 
-__all__ = ["system_prompt", "user_prompt"]
+__all__ = ["CODEX_MCP_OUTPUT", "system_prompt", "user_prompt"]
+
+CODEX_MCP_OUTPUT = (
+    "For each RPent MCP result in exec, forward its content blocks in order "
+    "using image(block) for images and text(block.text) for text, "
+    "without printing the whole result or Base64 image data."
+)
 
 system_prompt = Workflow(
     objective="""Solve the task in one episode without restarting. Act directly on current

@@ -97,6 +97,15 @@ def system_prompt(
 ) -> dict[str, PromptNode]:
     """Build the RoboCasa evaluation system prompt."""
     initialization = f"{INITIALIZATION_HEADER}\n\nAvailable memory files:\n{_memory_file_list(variables)}"
+    if variables and variables.get("prompt_profile") == "compact":
+        return {
+            "Runtime": f"{shared_evaluate.CODEX_MCP_OUTPUT}\n{ROLE}\n{RUNTIME}",
+            "Initialization": initialization,
+            "Perception": PERCEPTION,
+            "Action": ACTION,
+            "Recovery": RECOVERY,
+            "Finish": SUCCESS,
+        }
     return shared_evaluate.system_prompt(
         role=ROLE,
         runtime=RUNTIME,

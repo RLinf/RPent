@@ -1605,17 +1605,13 @@ def view_env_state(
     }
     if not include_images:
         return ToolResult(data=out)
-    for names in (
-        ("agentview_policy.png",),
-        ("agentview_high.png", "agentview.png"),
-        ("wrist_high.png", "wrist.png"),
-    ):
-        name = next((name for name in names if name in record.artifacts), None)
-        if name:
-            try:
-                images.append(state.load_bytes(name, step=nn))
-            except FileNotFoundError:
-                pass
+    from robots.libero.observations import observation_images
+
+    for name in observation_images(record.artifacts):
+        try:
+            images.append(state.load_bytes(name, step=nn))
+        except FileNotFoundError:
+            pass
     return ToolResult(data=out, images=images)
 
 
