@@ -445,6 +445,10 @@ def test_cancel_active_and_wait_runs_hooks_unlocked_and_skips_stop_when_idle(
         try:
             assert entered.wait(5)
             toolkit_cancel = pool.submit(toolkit.cancel_active_and_wait)
+            with toolkit._scheduler.condition:
+                assert toolkit._scheduler.condition.wait_for(
+                    lambda: toolkit._scheduler.paused, timeout=3
+                )
             release.set()
             toolkit_cancel.result(timeout=5)
             assert active.result(timeout=5).data["interrupted"] is True

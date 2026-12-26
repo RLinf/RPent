@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from rpent.dashboard.events import DashboardEventSink
@@ -145,7 +145,6 @@ async def cancel_and_wait(cancel: Callable[[], Any]) -> None:
 _T = TypeVar("_T")
 
 
-@runtime_checkable
 class CancellableToolTarget(Protocol):
     """Execution target that runs one tool call and drains on cancellation."""
 
@@ -165,10 +164,7 @@ async def run_blocking_with_cancel(
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
         try:
-            try:
-                await cancel_and_wait(cancel)
-            except Exception as exc:
-                logger.warning("Tool cancellation drain failed: %s", exc)
+            await cancel_and_wait(cancel)
         finally:
             from rpent.tools.toolkit import ToolCancelled
 

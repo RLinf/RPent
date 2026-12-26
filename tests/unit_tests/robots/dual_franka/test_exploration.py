@@ -764,11 +764,7 @@ def test_request_direct_verdict_runs_callbacks_unlocked_and_blocks_queued_calls(
             assert callback_saw_unlocked == [True]
             release.set()
             assert active.result(timeout=3).data["code"] == "tool_cancelled"
-            queued_result = queued.result(timeout=3).data
-            assert (
-                queued_result.get("code") == "tool_cancelled"
-                or queued_result.get("motion_refused") is True
-            )
+            assert queued.result(timeout=3).data["code"] == "tool_cancelled"
             assert t.tool_calls_used == 1
     finally:
         release.set()
