@@ -19,7 +19,7 @@ SKIM
    :align: center
    :width: 100%
 
-   SKIM 总览。记录数量仅作示意，右图展示了 Dual-Franka 执行摆放物品（困难）任务时的平均输入 token 数和平均耗时。
+   SKIM 总览。记录数量仅作示意，右图展示了 Dual-Franka 执行 Arrange Objects (Hard) 任务时的平均输入 token 数和平均耗时。
 
 框架
 ----------

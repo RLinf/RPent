@@ -42,23 +42,12 @@ Tune the Fixed Thresholds
 
 Set ``--rho-image``, ``--rho-action`` and ``--rho-text`` together to control past images, action feedback and text. Each threshold takes a value in ``(0, 1]``. For each category, SKIM keeps candidates in descending score order until their combined score reaches the specified fraction of the total.
 
-For example, with ``--rho-image 0.1``, a single image is enough if it accounts for at least 10% of the total image score. Raise ``--rho-image`` to retain more visual history. SKIM keeps protected images separately.
+``--rho-memory`` defaults to ``1``, which keeps all memory the agent has read and moves recognized reads into the stable prefix.
 
-``--rho-memory`` defaults to ``1``, which keeps all memory the agent has read and moves recognized reads into the stable prefix. Lower it to select sections in complete Markdown files with level-two headings. The index, JSON, JSONL and truncated reads remain intact.
+Run SKIM on RoboCasa with Local Memory
+--------------------------------------------
 
-Inspect Results
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Open ``transcript_*.json`` in the output directory and inspect ``stats.skim``. The first entry reports encoder warmup in ``warmup_s``. Each request reports selection time in ``selection_s``. Both use seconds. Compare ``selection.images.candidates`` with ``selection.images.kept`` to see how many candidate images survived selection.
-
-For a Full History comparison, remove all ``--rho-*`` flags and rerun with the same task, seed, model and memory settings. Compare model-reported tokens and record task success, elapsed time and request count for each run. The model may choose different tools and actions even with the same seed. With the default prompt, SKIM adds one instruction asking Codex to forward MCP images and text separately in order, to avoid printing encoded images as text. Full History omits that instruction.
-
-In ``result.json``, check ``valid`` before reading ``environment_success`` for LIBERO or ``success`` for RoboCasa. See the :doc:`CLI reference <cli>` for all options.
-
-Compare RoboCasa Runs with Local Memory
-----------------------------------------
-
-Install ``robot-robocasa`` and ``infra-skim`` together and follow the :doc:`RoboCasa guide <../simulators/robocasa>` to prepare the simulator and RLDX checkpoint. From the repository root, run the following example with Codex in tools mode.
+Install ``robot-robocasa`` and ``infra-skim`` in the same environment. Follow the :doc:`RoboCasa guide <../simulators/robocasa>` to prepare the simulator and RLDX checkpoint. From the repository root, run ``OpenDrawer`` with the compact prompt and local memory.
 
 .. code-block:: bash
 
@@ -69,9 +58,7 @@ Install ``robot-robocasa`` and ``infra-skim`` together and follow the :doc:`Robo
      --max-turns 80 --planner-timeout-s 900 \
      --rho-image 0.1 --rho-action 0.1 --rho-text 0.1 --rho-memory 1
 
-For Full History, remove only the last line and the preceding backslash. Both runs use the same compact prompt, including the instruction to forward MCP images and text separately. The default prompt and Hugging Face memory remain available without the profile flags.
-
-Replace ``OpenDrawer`` with ``TurnOnMicrowave``, ``PrepareCoffee`` or ``WashLettuce`` to try the other examples. Check ``memory.json`` for the available global and task notes and ``memory_reads.jsonl`` for actual reads. These Markdown examples omit the JSON audit and JSONL recipe, so warnings about missing layers are expected. Use the official Target50 protocol for benchmark results.
+Set ``--memory-dir`` to the local memory directory. To run another example, replace ``OpenDrawer`` with ``TurnOnMicrowave``, ``PrepareCoffee`` or ``WashLettuce``.
 
 Optional Adaptive Thresholds
 ---------------------------------

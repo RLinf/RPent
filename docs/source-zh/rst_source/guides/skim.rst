@@ -42,23 +42,12 @@ SKIM 在 Codex 向模型发出请求前筛选历史记录。使用固定阈值�
 
 同时指定 ``--rho-image``、``--rho-action`` 和 ``--rho-text``，分别控制历史图像、动作反馈和文本。各阈值取值范围为 ``(0, 1]``。SKIM 对每类候选记录分别按得分从高到低保留，直到累计得分达到该类总分的指定比例。
 
-例如，``--rho-image 0.1`` 表示累计得分达到 10% 即可。若最高分的一张图已达到这一比例，就只保留这一张候选图。要保留更多视觉历史，可单独提高 ``--rho-image``。受保护的图片另行保留。
+``--rho-memory`` 默认为 ``1``，保留已读取的经验，并将识别出的经验内容移到固定前缀。
 
-``--rho-memory`` 默认为 ``1``，保留已读取的经验，并将识别出的经验内容移到固定前缀。调低此值后，只筛选可按二级标题划分的完整 Markdown 经验。索引、JSON、JSONL 和截断的读取结果不拆分。
+在 RoboCasa 中使用本地经验运行 SKIM
+--------------------------------------------
 
-查看结果
-~~~~~~~~~~~~
-
-打开输出目录中的 ``transcript_*.json``，检查 ``stats.skim``。首条记录的 ``warmup_s`` 是编码器预热耗时，``selection_s`` 是每次请求的筛选耗时，单位均为秒。比较 ``selection.images.candidates`` 和 ``selection.images.kept`` 可查看参与筛选和最终保留的候选图片数。
-
-在相同任务、种子、模型和经验配置下，去掉全部 ``--rho-*`` 参数再运行一次，作为完整历史对照。用模型返回的 token 统计比较两次运行，单独记录任务成功与否、总耗时和请求数。即使种子相同，模型也可能选择不同的工具和动作。使用默认提示词时，SKIM 会额外提示 Codex 按顺序分别转发 MCP 图片和文本，避免将图片编码打印为文本。完整历史对照没有这条提示。
-
-在 ``result.json`` 中先检查 ``valid``，再查看 LIBERO 的 ``environment_success`` 或 RoboCasa 的 ``success``。参数详见 :doc:`cli`。
-
-用本地经验对比 RoboCasa 运行结果
-----------------------------------------
-
-在同一环境中安装 ``robot-robocasa`` 和 ``infra-skim``，按 :doc:`RoboCasa 指南 <../simulators/robocasa>` 准备仿真环境和 RLDX 权重。在仓库根目录用 Codex 工具模式运行以下示例。
+在同一环境中安装 ``robot-robocasa`` 和 ``infra-skim``，按 :doc:`RoboCasa 指南 <../simulators/robocasa>` 准备仿真环境和 RLDX 权重。在仓库根目录运行以下命令，使用精简提示词和本地经验执行 ``OpenDrawer`` 任务。
 
 .. code-block:: bash
 
@@ -69,9 +58,7 @@ SKIM 在 Codex 向模型发出请求前筛选历史记录。使用固定阈值�
      --max-turns 80 --planner-timeout-s 900 \
      --rho-image 0.1 --rho-action 0.1 --rho-text 0.1 --rho-memory 1
 
-去掉最后一行和上一行末尾的反斜杠即可运行完整历史对照。两组使用相同的精简提示词，都要求按顺序分别转发 MCP 图片和文本。不指定提示词和经验配置时，仍使用默认提示词和 Hugging Face 经验。
-
-将 ``OpenDrawer`` 换成 ``TurnOnMicrowave``、``PrepareCoffee`` 或 ``WashLettuce`` 即可切换任务。在 ``memory.json`` 中查看可用的全局经验和任务经验，在 ``memory_reads.jsonl`` 中核对实际读取记录。示例只提供 Markdown 文件，日志会提示缺少 JSON 审计文件和 JSONL 操作记录。正式评测请遵循官方 Target50 协议。
+用 ``--memory-dir`` 指定本地经验目录。要运行其他示例，将 ``OpenDrawer`` 换成 ``TurnOnMicrowave``、``PrepareCoffee`` 或 ``WashLettuce``。
 
 可选：自适应阈值
 --------------------
