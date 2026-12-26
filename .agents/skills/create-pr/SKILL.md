@@ -54,7 +54,7 @@ Record its result in `## Testing` alongside the unit tests and pre-commit comman
 ```
 
 - **type**: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`, `perf`, `build`, `ci`, `revert` (lowercase).
-- **scope**: lowercase `[a-z0-9_-]+` naming the touched component. Optional; omit rather than using vague scopes like `update` or `new`.
+- **scope**: lowercase `[a-z0-9_-]+` (or comma-separated components such as `tools,utils`) naming the touched component. Optional; omit rather than using vague scopes like `update` or `new`.
 - **description**: **≤ 72 characters** after `: `, starts with a lowercase ASCII letter `a-z`, imperative mood (`add`, `fix`, `support`, never `added` or `fixed`), no trailing period, plain ASCII only, and no trailing `(#123)` (GitHub appends the PR number on squash-merge).
 
 Check just the title on its own:
@@ -133,7 +133,7 @@ If the title also needs fixing, set `TITLE="..."`, run `lint` with `--title "$TI
 - **`###` subheadings stay inside their parent `##` section** (for example `### Motivation` inside `## Description`), while renaming a top-level template heading triggers `section-missing`.
 - **`fix` cannot repair an unclosed code fence.** If `body-fence` fires, close the stray fence by hand.
 - **Warnings do not fail the run** (exit 0), but reviewers notice `body-hardwrap`, `body-comments`, `section-order`, and `title-scope-vague`.
-- **Title description limit is 72 characters after `: `.** RPent checks commit messages via pre-commit (`commit-check`), and `lint_pr.py` enforces the 72-character PR description limit so titles stay concise in GitHub and `git log --oneline`.
+- **Title description limit is 72 characters after `: `.** RPent checks commit messages via pre-commit (`commit-check`), and [.github/workflows/pr-title.yml](../../../.github/workflows/pr-title.yml) runs `lint_pr.py lint --title` on pull requests so titles stay valid Conventional Commits and concise in GitHub and `git log --oneline`.
 
 ## Troubleshooting
 

@@ -180,8 +180,16 @@ test(cli): cover an offline planner run
 docs(robotwin): clarify runtime setup
 ```
 
-Pull request titles should use the same format. Keep the scope lowercase and the
-description short and specific.
+Pull request titles are checked by CI (`.github/workflows/pr-title.yml`) and
+must follow these rules:
+
+- use `<type>(<optional-scope>): <description>`, with an optional `!` before
+  `:` for breaking changes;
+- keep scope names lowercase and separate multiple components with commas
+  (for example, `tools,utils`);
+- write the description after `: ` in plain ASCII, at most 72 characters;
+- start the description with a lowercase letter (`a-z`), use the imperative
+  mood (`add`, not `added` or `adds`), and omit a trailing period.
 
 Push the branch to your fork and open a pull request against
 `RLinf/RPent:main`. A helpful pull request description includes:

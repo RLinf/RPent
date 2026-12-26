@@ -23,7 +23,9 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ROUTE_SCRIPT = REPO_ROOT / ".agents/skills/route.py"
+SHARED_AST_SCRIPT = REPO_ROOT / ".agents/skills/_shared_ast.py"
 route = runpy.run_path(str(ROUTE_SCRIPT))
+shared_ast = runpy.run_path(str(SHARED_AST_SCRIPT))
 
 
 def test_load_areas_discovers_all_rpent_area_skills():
@@ -54,6 +56,11 @@ def test_load_areas_discovers_all_rpent_area_skills():
     assert not areas["docs"].owns("rpent/cli/main.py")
 
 
+def test_route_source_does_not_hardcode_area_names():
+    source = ROUTE_SCRIPT.read_text(encoding="utf-8")
+    assert re.search(r'["\'](?:docs|robots)["\']', source) is None
+
+
 def test_ci_targets_global_files_are_routed_by_robots_skill():
     ci_targets = runpy.run_path(str(REPO_ROOT / "tests/tooling/ci_targets.py"))
     areas = {a.name: a for a in route["load_areas"]()}
@@ -68,6 +75,71 @@ def test_ci_targets_global_files_are_routed_by_robots_skill():
             assert robots.owns(sample), (
                 f"robots skill paths: missing CI target prefix {prefix!r}"
             )
+
+
+def test_read_paths_handles_comments_and_rejects_inline_lists(tmp_path):
+    skill = tmp_path / "SKILL.md"
+    skill.write_text(
+        "---\n"
+        "name: sample\n"
+        "paths:\n"
+        "  # block comment inside list\n"
+        "  - rpent/**  # inline comment\n"
+        '  - "foo#bar/**"  # quoted hash preserved\n'
+        "  - '**/*.py'\n"
+        "---\n",
+        encoding="utf-8",
+    )
+    assert route["read_paths"](skill) == ("rpent/**", "foo#bar/**", "**/*.py")
+
+    bad_skill = tmp_path / "BAD.md"
+    bad_skill.write_text("---\nname: bad\npaths: [rpent/**]\n---\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="must be a YAML block list"):
+        route["read_paths"](bad_skill)
+
+
+def test_strip_yaml_comment_handles_escaped_double_quotes():
+    assert route["_strip_yaml_comment"]('"a\\"b # c" # real') == '"a\\"b # c"'
+    assert route["_strip_yaml_comment"]("plain # comment") == "plain"
+
+
+def test_select_rejects_path_outside_repo_root(tmp_path):
+    outside = tmp_path / "outside.py"
+    outside.write_text("x = 1\n", encoding="utf-8")
+    args = route["check_parser"]("test").parse_args(["--base", "HEAD", str(outside)])
+    with pytest.raises(SystemExit, match="lies outside repository root"):
+        route["select"]("code", args)
+
+
+def test_git_reports_actionable_error_on_partial_clone_missing_blob(monkeypatch):
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd,
+            128,
+            stdout="",
+            stderr="fatal: could not fetch abcdef from promisor remote\n",
+        )
+
+    monkeypatch.setattr(route["subprocess"], "run", fake_run)
+    with pytest.raises(SystemExit, match="partial clone.*git fetch"):
+        route["git"]("diff", "HEAD")
+
+
+def test_skill_tables_in_agents_md_and_skills_readme_match_discovered_skills():
+    skills_dir = REPO_ROOT / ".agents/skills"
+    discovered = sorted(p.parent.name for p in skills_dir.glob("*/SKILL.md"))
+    area_names = {a.name for a in route["load_areas"]()}
+    assert set(discovered) >= area_names
+
+    agents_text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    readme_text = (skills_dir / "README.md").read_text(encoding="utf-8")
+    for name in discovered:
+        assert f"| `{name}` |" in agents_text, (
+            f"AGENTS.md Skills table is missing skill {name!r}"
+        )
+        assert f"| [{name}]({name}/SKILL.md) |" in readme_text, (
+            f".agents/skills/README.md table is missing skill {name!r}"
+        )
 
 
 def test_skill_frontmatter_names_and_relative_links_are_valid():
@@ -227,6 +299,17 @@ def test_selection_tracks_renames_without_flagging_unchanged_lines(
     assert [f.line for f in kept] == [7]
 
 
+def test_session_once_deduplicates_within_session_only(tmp_path, monkeypatch):
+    monkeypatch.delenv("RPENT_ROUTE_SESSION_DIR", raising=False)
+    assert route["session_once"]("layout:repo") is True
+    assert route["session_once"]("layout:repo") is True
+
+    monkeypatch.setenv("RPENT_ROUTE_SESSION_DIR", str(tmp_path))
+    assert route["session_once"]("layout:repo") is True
+    assert route["session_once"]("layout:repo") is False
+    assert route["session_once"]("bash-n:repo:run.sh") is True
+
+
 def test_run_layout_check_falls_back_when_root_lacks_layout_module(tmp_path):
     bad_pkg = tmp_path / "rpent" / "proj_v1"
     bad_pkg.mkdir(parents=True)
@@ -237,10 +320,10 @@ def test_run_layout_check_falls_back_when_root_lacks_layout_module(tmp_path):
     assert "rpent/proj_v1" in findings[0].message
 
 
-def test_run_layout_check_skips_when_optional_dependency_is_missing(
+def test_run_layout_check_skips_when_optional_dependency_or_python39(
     tmp_path, monkeypatch, capsys
 ):
-    def fake_run(*args, **kwargs):
+    def fake_run_missing_mod(*args, **kwargs):
         return subprocess.CompletedProcess(
             args=args[0],
             returncode=1,
@@ -248,9 +331,21 @@ def test_run_layout_check_skips_when_optional_dependency_is_missing(
             stderr="Traceback (most recent call last):\nModuleNotFoundError: No module named 'tomli'\n",
         )
 
-    monkeypatch.setattr(route["subprocess"], "run", fake_run)
+    monkeypatch.setattr(route["subprocess"], "run", fake_run_missing_mod)
     assert route["run_layout_check"]("code/layout", tmp_path) == []
     assert "skipped: layout check needs tomli" in capsys.readouterr().out
+
+    def fake_run_py39(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args=args[0],
+            returncode=1,
+            stdout="",
+            stderr="AttributeError: module 'sys' has no attribute 'stdlib_module_names'\n",
+        )
+
+    monkeypatch.setattr(route["subprocess"], "run", fake_run_py39)
+    assert route["run_layout_check"]("code/layout", tmp_path) == []
+    assert "skipped: layout check requires Python >=3.10" in capsys.readouterr().out
 
 
 def test_iter_defensive_attr_probes_matches_multiline_continuation_lines():
@@ -264,9 +359,68 @@ def test_iter_defensive_attr_probes_matches_multiline_continuation_lines():
         "        )\n"
     )
     # Only continuation line 6 (the default argument) is in allowed_lines.
-    probes = route["iter_defensive_attr_probes"](
+    probes = shared_ast["iter_defensive_attr_probes"](
         source, "rpent/demo.py", allowed_lines=frozenset({6})
     )
     assert len(probes) == 1
     assert probes[0][0] == 3
     assert probes[0][1] is True
+
+
+def test_route_check_dispatches_generic_ci_gates_and_ci_triggers(monkeypatch):
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(route["subprocess"], "run", fake_run)
+    monkeypatch.setitem(
+        route["main"].__globals__, "merge_base", lambda base: "abcdef123456"
+    )
+    monkeypatch.setitem(
+        route["main"].__globals__,
+        "changes",
+        lambda base: [route["Change"]("M", "components/tools/rgbd/observation.py")],
+    )
+
+    assert route["main"](["check", "--base", "main"]) == 0
+    # Product .py change triggers docs --ci via frontmatter ci_triggers:, without naming areas in route.py.
+    assert any(cmd[1].endswith("/docs/check.py") and "--ci" in cmd for cmd in seen_cmds)
+    assert not any(
+        cmd[1].endswith("/robots/check.py") and "--ci" in cmd for cmd in seen_cmds
+    )
+
+    seen_cmds.clear()
+    assert route["main"](["check", "--ci", "--base", "main"]) == 0
+    for area_name in ("code", "docs", "robots"):
+        assert any(
+            cmd[1].endswith(f"/{area_name}/check.py") and "--ci" in cmd
+            for cmd in seen_cmds
+        )
+
+
+def test_route_ci_triggers_skips_repo_wide_gate_when_area_already_routed(monkeypatch):
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(route["subprocess"], "run", fake_run)
+    monkeypatch.setitem(
+        route["main"].__globals__, "merge_base", lambda base: "abcdef123456"
+    )
+    monkeypatch.setitem(
+        route["main"].__globals__,
+        "changes",
+        lambda base: [
+            route["Change"]("M", "components/tools/rgbd/observation.py"),
+            route["Change"]("M", "docs/source-en/rst_source/guides/demo.rst"),
+        ],
+    )
+
+    assert route["main"](["check", "--base", "main"]) == 0
+    docs_cmds = [cmd for cmd in seen_cmds if cmd[1].endswith("/docs/check.py")]
+    assert len(docs_cmds) == 1
+    assert "--ci" not in docs_cmds[0]

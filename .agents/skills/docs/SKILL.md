@@ -7,6 +7,10 @@ paths:
   - README.zh-CN.md
   - CONTRIBUTING.md
   - CONTRIBUTING_zh.md
+ci_triggers:
+  - "rpent/**/*.py"
+  - "robots/**/*.py"
+  - "components/**/*.py"
 ---
 
 # Docs
@@ -37,14 +41,19 @@ RPent's documentation rules live in [rules/](rules/) (indexed from [docs/STYLE_G
 python3 .agents/skills/docs/check.py                      # docs changed against main
 python3 .agents/skills/docs/check.py FILE_OR_DIR ...      # specific pages or directories
 python3 .agents/skills/docs/check.py --no-build           # skip the Sphinx build while iterating
+python3 .agents/skills/docs/check.py --errors-only        # report only critical and major findings
+python3 .agents/skills/docs/check.py --ci                 # repo-wide static gate across all docs and root guides
+python3 .agents/skills/docs/check.py --require-tools      # fail instead of skipping when docutils/Sphinx is missing
+python3 .agents/skills/docs/check.py --provision-venv     # allow creating .docs-venv if docutils/Sphinx is missing
 python3 .agents/skills/docs/check.py --check-urls         # also HTTP-probe external image URLs
 ```
 
-Page findings count only on the lines the change adds, because older pages may predate current rules; `--all-lines` reports every line of the selected pages. Directory arguments expand automatically to all `*.rst` files under them. The build always covers both trees (`docs/source-en` and `docs/source-zh`) using `docs/requirements.txt` (`$DOCS_VENV`, `<repo>/.docs-venv`, or the active Python when Sphinx and extensions are already installed). Findings use the shared format of [../README.md](../README.md#findings):
+Page findings count only on the lines the change adds, because older pages may predate current rules; `--all-lines` reports every line of the selected pages, `--errors-only` suppresses `minor` style notices, and `--ci` runs the repo-wide static gate (`--no-build --all-lines --errors-only`) across `docs/source-en`, `docs/source-zh`, and paired root guides. Directory arguments expand automatically to all `*.rst` files and shared `_templates/*.html` files under them. By default, `check.py` is strictly read-only and never creates `.docs-venv` or installs packages over the network: when `docutils` or Sphinx is unavailable in the active Python or existing `$DOCS_VENV`, local/main-worktree `.docs-venv`, `.venv-dev`, and `.venv` environments, it prints `skipped:` and still runs all pure-stdlib checks (pass `--require-tools` to fail instead, or `--provision-venv` / run `python3 .agents/skills/docs/build_docs.py` to provision). Findings use the shared format of [../README.md](../README.md#findings):
 
 | Rule | Severity | Reports |
 |---|---|---|
 | `docs/build` | critical | a Sphinx warning in either language; both Read the Docs projects build with `fail_on_warning: true`, independently ([reference.md](reference.md#the-build-gate)) |
+| `docs/tools` | critical | `--require-tools` was passed, but required `docutils` or Sphinx is unavailable |
 | `docs/markup` | critical or major | inline markup next to CJK text that breaks the build (critical) or silently mis-renders (major) ([reference.md](reference.md#inline-markup-next-to-cjk-punctuation)) |
 | `docs/symbol` | major | a name in code font, on a Concepts & Development page, that nothing in the repository defines |
 | `docs/code-name` | major | internal `rpent/`, `robots/`, or `components/` classes, functions, Sphinx API roles, or source paths on a simulator, toolkit, or user guide page |

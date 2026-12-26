@@ -14,14 +14,50 @@
 
 from __future__ import annotations
 
+import builtins
 import runpy
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[3] / ".agents/skills/docs/check_rst_markup.py"
-rst_check = runpy.run_path(str(SCRIPT))
+
+
+def _load_rst_check():
+    pytest.importorskip("docutils")
+    return runpy.run_path(str(SCRIPT))
+
+
+def test_check_rst_markup_without_docutils_runs_pure_helpers_and_skips_cli(
+    tmp_path, monkeypatch, capsys
+):
+    real_import = builtins.__import__
+
+    def block_docutils(name, *args, **kwargs):
+        if name == "docutils" or name.startswith("docutils."):
+            raise ModuleNotFoundError("No module named 'docutils'", name="docutils")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", block_docutils)
+    rst_check = runpy.run_path(str(SCRIPT))
+    assert rst_check["non_verbatim_lines"]("Title\n=====\n\nBody.\n") == [
+        (1, "Title"),
+        (2, "====="),
+        (3, ""),
+        (4, "Body."),
+    ]
+
+    rst_file = tmp_path / "demo.rst"
+    rst_file.write_text("Title\n=====\n\n配置 ``KEY``（说明）。\n", encoding="utf-8")
+    assert rst_check["main"]([str(rst_file)]) == 0
+    out = capsys.readouterr().out
+    assert "skipped:" in out and "docutils" in out
+    with pytest.raises(ModuleNotFoundError, match="docutils"):
+        rst_check["check_file"](rst_file)
 
 
 def test_check_rst_markup_detects_cjk_adjacency_and_accepts_escaped_spaces(tmp_path):
+    rst_check = _load_rst_check()
     bad_rst = tmp_path / "bad.rst"
     bad_rst.write_text(
         "标题\n====\n\n配置 ``KEY``（说明）会导致构建报错。\n",
@@ -38,6 +74,7 @@ def test_check_rst_markup_detects_cjk_adjacency_and_accepts_escaped_spaces(tmp_p
 
 
 def test_list_table_rows_and_bullet_items_do_not_merge_blocks(tmp_path):
+    rst_check = _load_rst_check()
     # Consecutive list-table rows without blank lines must be checked as
     # independent blocks so an unclosed marker in row 1 is reported as ERROR
     # rather than paired with a marker in row 2 and downgraded to WARNING.
@@ -58,6 +95,7 @@ def test_list_table_rows_and_bullet_items_do_not_merge_blocks(tmp_path):
 
 
 def test_whitespace_after_open_delimiter_does_not_false_warn_on_cjk_prefix(tmp_path):
+    rst_check = _load_rst_check()
     # A leading space inside (** 重点**) leaves ** unparsed as a start-string;
     # the valid CJK prefix '（' must not be reported as an invalid prefix.
     rst_file = tmp_path / "prefix_ws.rst"
@@ -70,6 +108,7 @@ def test_whitespace_after_open_delimiter_does_not_false_warn_on_cjk_prefix(tmp_p
 
 
 def test_warnings_report_silent_misrenders_and_respect_errors_only(tmp_path, capsys):
+    rst_check = _load_rst_check()
     rst_file = tmp_path / "warn.rst"
     rst_file.write_text(
         "标题\n====\n\n通常**并不是**这样，配置 ``KEY``（说明）与 ``OTHER`` 正常。\n",
@@ -82,6 +121,7 @@ def test_warnings_report_silent_misrenders_and_respect_errors_only(tmp_path, cap
 
 
 def test_even_length_asterisk_adornment_and_code_blocks_are_skipped(tmp_path):
+    rst_check = _load_rst_check()
     # Even-length runs of 4+ asterisks (****) must not emit a trailing ** marker.
     rst_file = tmp_path / "adornment.rst"
     rst_file.write_text(
@@ -100,6 +140,7 @@ def test_even_length_asterisk_adornment_and_code_blocks_are_skipped(tmp_path):
 
 
 def test_comments_containing_double_colons_are_excluded_from_lines_and_prose():
+    rst_check = _load_rst_check()
     source = (
         "Title\n"
         "=====\n\n"

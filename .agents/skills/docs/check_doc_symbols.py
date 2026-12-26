@@ -35,6 +35,8 @@ Exit code is 1 when any unknown name is reported, 0 otherwise.
 from __future__ import annotations
 
 import argparse
+import ast
+import builtins
 import re
 import subprocess
 import sys
@@ -62,12 +64,13 @@ ROOT = repo_root()
 #: Pages that document RPent's own APIs and extension contracts.
 DOC_ROOTS = tuple(f"docs/source-{lang}/rst_source/development" for lang in ("en", "zh"))
 
-#: Shipped code, tests, configs, and docs config where valid names may appear.
+#: Shipped code, tooling contracts, configs, and docs config where valid names may appear.
 CODE_ROOTS = (
     "rpent",
     "robots",
     "components",
-    "tests",
+    "tests/tooling/layout.py",
+    "tests/e2e_tests/suites",
     "pyproject.toml",
     ".github/workflows",
     "docs/source-en/conf.py",
@@ -78,6 +81,7 @@ CODE_SUFFIXES = {".py", ".yaml", ".yml", ".sh", ".toml", ".cfg", ".txt", ".md", 
 
 #: Illustrative names invented in tutorials and snippets.
 ALLOWED: set[str] = {
+    "EnvClient",  # generic client name in add_robot.rst
     "MyEnvFacade",
     "MyPlanner",
     "MyRobot",
@@ -88,12 +92,28 @@ ALLOWED: set[str] = {
     "my_robot",
     "my_tool",
     "myrobot",
+    "r2",  # illustrative version suffix in architecture.rst
 }
 
-#: External project identifiers referenced in integration pages.
+#: External project, OS, and protocol identifiers referenced in integration pages.
 EXTERNAL: set[str] = {
+    "AsyncOpenAI",  # OpenAI Python SDK client
     "CUDA_HOME",
+    "CUDA_VISIBLE_DEVICES",
+    "Cosmos3SGLangAdapter",  # RLinf SGLang adapter
+    "FunctionModel",  # pydantic_ai testing model
+    "PYTHONPATH",
+    "SessionServer",  # external RL trainer server
+    "concat",  # external Fast-WAM config field
+    "flock",  # POSIX file locking utility
+    "http",
     "manylinux_2_31",
+    "manylinux_2_35",
+    "predict_action_batch",  # RLinf Fast-WAM API
+    "prepare_actions_for_libero",  # RLinf LIBERO action helper
+    "socket",
+    "thought_level",  # ACP protocol config category
+    "video_size",  # external Fast-WAM config field
 }
 
 #: Known drift waiting to be fixed in docs; delete entries once fixed.
@@ -104,9 +124,151 @@ LITERAL = re.compile(r"``([^`\n]+)``")
 WORD = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 
 
+def _extract_assign_targets(
+    target: ast.expr, known: set[str], *, include_names: bool = True
+) -> None:
+    if isinstance(target, ast.Name):
+        if include_names:
+            known.add(target.id)
+    elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+        if target.value.id in ("self", "cls"):
+            known.add(target.attr)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            _extract_assign_targets(elt, known, include_names=include_names)
+
+
+def _collect_assigned_names(
+    node: ast.AST, known: set[str], *, allow_names: bool
+) -> None:
+    """Collect assignment names in module/class scope; in functions only self/cls attrs."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        for child in node.body:
+            _collect_assigned_names(child, known, allow_names=False)
+        return
+    if isinstance(node, ast.ClassDef):
+        for child in node.body:
+            _collect_assigned_names(child, known, allow_names=True)
+        return
+    if isinstance(node, ast.Assign):
+        is_all = allow_names and any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in node.targets
+        )
+        if is_all and isinstance(node.value, (ast.List, ast.Tuple, ast.Set)):
+            for elt in node.value.elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    known.add(elt.value)
+        for target in node.targets:
+            _extract_assign_targets(target, known, include_names=allow_names)
+        return
+    if isinstance(node, ast.AnnAssign):
+        _extract_assign_targets(node.target, known, include_names=allow_names)
+        return
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
+            _collect_assigned_names(child, known, allow_names=allow_names)
+
+
+def _python_symbols(path: Path, source: str) -> set[str]:
+    """Extract defined Python identifiers from AST without scanning comments/docstrings."""
+    known: set[str] = {path.stem}
+    try:
+        tree = ast.parse(source, filename=str(path))
+    except SyntaxError:
+        return known
+
+    for stmt in tree.body:
+        _collect_assigned_names(stmt, known, allow_names=True)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            known.add(node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            known.add(node.name)
+            for arg in (
+                *node.args.posonlyargs,
+                *node.args.args,
+                *node.args.kwonlyargs,
+            ):
+                known.add(arg.arg)
+            if node.args.vararg is not None:
+                known.add(node.args.vararg.arg)
+            if node.args.kwarg is not None:
+                known.add(node.args.kwarg.arg)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.asname or alias.name.split(".")[0]
+                if IDENTIFIER.match(name):
+                    known.add(name)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                name = alias.asname or alias.name
+                if IDENTIFIER.match(name):
+                    known.add(name)
+        elif isinstance(node, ast.Dict):
+            for key in node.keys:
+                if (
+                    isinstance(key, ast.Constant)
+                    and isinstance(key.value, str)
+                    and IDENTIFIER.match(key.value)
+                ):
+                    known.add(key.value)
+        elif isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("get", "getenv", "setdefault", "pop")
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and IDENTIFIER.match(node.args[0].value)
+            ):
+                known.add(node.args[0].value)
+            elif (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "dict"
+                and node.keywords
+            ):
+                for kw in node.keywords:
+                    if kw.arg is not None:
+                        known.add(kw.arg)
+            for kw in node.keywords:
+                if (
+                    kw.arg == "name"
+                    and isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                    and IDENTIFIER.match(kw.value.value)
+                ):
+                    known.add(kw.value.value)
+        elif isinstance(node, ast.Subscript):
+            is_literal = (
+                isinstance(node.value, ast.Name) and node.value.id == "Literal"
+            ) or (
+                isinstance(node.value, ast.Attribute) and node.value.attr == "Literal"
+            )
+            if is_literal:
+                items = (
+                    node.slice.elts
+                    if isinstance(node.slice, ast.Tuple)
+                    else [node.slice]
+                )
+                for item in items:
+                    if (
+                        isinstance(item, ast.Constant)
+                        and isinstance(item.value, str)
+                        and IDENTIFIER.match(item.value)
+                    ):
+                        known.add(item.value)
+        elif hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
+            known.add(node.name.id)
+    return known
+
+
 def vocabulary(root: Path) -> set[str]:
-    """Every word spelled in RPent's shipped code and configuration."""
-    known: set[str] = set()
+    """Defined identifiers in RPent's shipped Python code and config keys."""
+    known: set[str] = set(dir(builtins))
     for entry in CODE_ROOTS:
         target = root / entry
         if target.is_file():
@@ -121,9 +283,17 @@ def vocabulary(root: Path) -> set[str]:
             continue
         for path in files:
             try:
-                known.update(WORD.findall(path.read_text(encoding="utf-8")))
+                text = path.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
+            if path.suffix == ".py":
+                known.update(_python_symbols(path, text))
+                if target.is_dir():
+                    for part in path.relative_to(root).parts[:-1]:
+                        if IDENTIFIER.match(part):
+                            known.add(part)
+            else:
+                known.update(WORD.findall(text))
     return known
 
 

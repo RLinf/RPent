@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime
 import runpy
+import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -154,3 +155,56 @@ def test_check_no_print_flags_runtime_and_allows_cli_and_main_guard(tmp_path):
 
 def test_check_layout_passes_real_repo():
     assert code_check["check_layout"](REPO_ROOT) == []
+
+
+def test_code_check_runs_layout_for_changed_non_package_file(monkeypatch):
+    sel = route["Selection"](
+        "main",
+        (route["Change"]("M", "tests/unit_tests/skills/test_route.py"),),
+        False,
+    )
+    called: list[str] = []
+    globals_ = code_check["main"].__globals__
+    monkeypatch.setattr(globals_["route"], "select", lambda area, args: sel)
+    monkeypatch.setitem(
+        globals_, "check_pre_commit", lambda paths, *, fix=False: ([], False)
+    )
+    monkeypatch.setitem(globals_, "check_init", lambda: called.append("init") or [])
+    monkeypatch.setitem(globals_, "check_layout", lambda: called.append("layout") or [])
+    monkeypatch.setitem(globals_, "check_defensive_attr_probes", lambda selection: [])
+    monkeypatch.setitem(globals_, "check_no_print", lambda selection: [])
+    assert code_check["main"]([]) == 0
+    assert called == ["layout"]
+
+
+def test_check_pre_commit_is_readonly_by_default_and_fixes_only_with_flag(monkeypatch):
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(code_check["shutil"], "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(code_check["subprocess"], "run", fake_run)
+
+    # Default mode must never invoke pre-commit or --fix; it runs read-only ruff checks.
+    findings, ran_pre_commit = code_check["check_pre_commit"](["rpent/demo.py"])
+    assert findings == []
+    assert ran_pre_commit is False
+    assert seen_cmds == [
+        ["ruff", "check", "--preview", "rpent/demo.py"],
+        ["ruff", "format", "--check", "rpent/demo.py"],
+    ]
+
+    # Explicit fix=True invokes pre-commit when available.
+    seen_cmds.clear()
+    findings, ran_pre_commit = code_check["check_pre_commit"](
+        ["rpent/demo.py"], fix=True
+    )
+    assert findings == []
+    assert ran_pre_commit is True
+    assert seen_cmds == [["pre-commit", "run", "--files", "rpent/demo.py"]]
+
+
+def test_code_check_ci_runs_init_and_layout():
+    assert code_check["main"](["--ci"]) == 0

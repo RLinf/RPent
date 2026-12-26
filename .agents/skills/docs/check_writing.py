@@ -28,11 +28,14 @@ from __future__ import annotations
 import ast
 import json
 import re
+import sys
 import unicodedata
 from pathlib import Path, PurePosixPath
 
-import check_rst_markup
-import route
+sys.dont_write_bytecode = True
+
+import check_rst_markup  # noqa: E402
+import route  # noqa: E402
 
 TYPE_PREFIXES = (
     ("get_started/", "guide"),
@@ -83,8 +86,25 @@ REPO_PATH_LITERAL = re.compile(
     r"``((?:rpent|robots|components|tests)/[A-Za-z0-9_./-]+\.(?:py|yaml|yml|sh|toml|json|rst))``"
 )
 ILLUSTRATIVE_PATH = re.compile(
-    r"(?:myrobot|my_|example_|your_|new_|demo|foo|bar|placeholder|exports/|<|>)"
+    r"(?:myrobot|my_|example_|your_|new_|(?:^|/)demo(?:_|\b)|foo|bar|placeholder|exports/|<|>)"
 )
+LEGACY_EXTRA_INSTALL = re.compile(
+    r"\b(?:uv\s+)?pip\s+install\b[^\n]*?(?:-e\s+)?[\"']?\.\[([^\]]+)\][\"']?"
+)
+LEGACY_INSTALL_EXEMPT_SUFFIX = "/get_started/installation.rst"
+
+
+def find_legacy_extra_install(line: str, path: str = "") -> str | None:
+    """Return the legacy non-``planner`` pyproject extra in ``line``, if any."""
+    if path.endswith(LEGACY_INSTALL_EXEMPT_SUFFIX):
+        return None
+    match = LEGACY_EXTRA_INSTALL.search(line)
+    if not match:
+        return None
+    extra = match.group(1).strip()
+    return None if extra == "planner" else extra
+
+
 JARGON_RE = re.compile(
     r"(?:冒烟测试|\bsmoke\s+(?:tests?|checks?)\b|采数|(?<![参函多])数采|遥操(?!作))",
     re.IGNORECASE,
@@ -104,6 +124,7 @@ USER_FACING_NAMES = frozenset(
         "back_project",
         "segment",
         "geometry",
+        "world_xyz",
         "wam_act",
         "efe_submit",
         "efe_reset",
@@ -176,64 +197,79 @@ def _decorator_is_tool(dec: ast.expr) -> bool:
     return False
 
 
-def _tool_names(root: Path) -> set[str]:
-    """Registered user-facing tool names declared with ``@tool``, ``Tool``, or ``ToolSpec``."""
-    names: set[str] = set()
-    for folder in ("rpent", "robots", "components", "toolkits"):
-        target = root / folder
-        if not target.is_dir():
-            continue
-        for path in target.rglob("*.py"):
-            try:
-                tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
-            except SyntaxError:
-                continue
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    for dec in node.decorator_list:
-                        if not _decorator_is_tool(dec):
-                            continue
-                        explicit: str | None = None
-                        if isinstance(dec, ast.Call):
-                            for kw in dec.keywords:
-                                if (
-                                    kw.arg == "name"
-                                    and isinstance(kw.value, ast.Constant)
-                                    and isinstance(kw.value.value, str)
-                                ):
-                                    explicit = kw.value.value
-                        names.add(explicit or node.name)
-                elif isinstance(node, ast.Call):
-                    callee = (
-                        node.func.id
-                        if isinstance(node.func, ast.Name)
-                        else node.func.attr
-                        if isinstance(node.func, ast.Attribute)
-                        else ""
-                    )
-                    if callee not in {"Tool", "ToolSpec"}:
-                        continue
-                    explicit = None
-                    for kw in node.keywords:
+def _extract_python_code_and_tool_names(
+    source: str, filename: str
+) -> tuple[set[str], set[str]]:
+    """Extract ``(defined_names, tool_names)`` from one Python file in a single AST pass."""
+    try:
+        tree = ast.parse(source, filename=filename)
+    except SyntaxError:
+        return set(DEFINITION.findall(source)), set()
+    defined: set[str] = set()
+    tools: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            defined.add(node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not any(_is_property_decorator(dec) for dec in node.decorator_list):
+                defined.add(node.name)
+            for dec in node.decorator_list:
+                if not _decorator_is_tool(dec):
+                    continue
+                explicit: str | None = None
+                if isinstance(dec, ast.Call):
+                    for kw in dec.keywords:
                         if (
                             kw.arg == "name"
                             and isinstance(kw.value, ast.Constant)
                             and isinstance(kw.value.value, str)
                         ):
                             explicit = kw.value.value
-                    if explicit is not None:
-                        names.add(explicit)
-                    elif node.args:
-                        first = node.args[0]
-                        if isinstance(first, ast.Constant) and isinstance(
-                            first.value, str
-                        ):
-                            names.add(first.value)
-                        elif isinstance(first, ast.Attribute):
-                            names.add(first.attr)
-                        elif isinstance(first, ast.Name):
-                            names.add(first.id)
-    return names
+                tools.add(explicit or node.name)
+        elif isinstance(node, ast.Call):
+            callee = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else node.func.attr
+                if isinstance(node.func, ast.Attribute)
+                else ""
+            )
+            if callee not in {"Tool", "ToolSpec"}:
+                continue
+            explicit = None
+            for kw in node.keywords:
+                if (
+                    kw.arg == "name"
+                    and isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                ):
+                    explicit = kw.value.value
+            if explicit is not None:
+                tools.add(explicit)
+            elif node.args:
+                first = node.args[0]
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    tools.add(first.value)
+                elif isinstance(first, ast.Attribute):
+                    tools.add(first.attr)
+                elif isinstance(first, ast.Name):
+                    tools.add(first.id)
+    return defined, tools
+
+
+def _tool_names(root: Path) -> set[str]:
+    """Registered user-facing tool names declared with ``@tool``, ``Tool``, or ``ToolSpec``."""
+    tools: set[str] = set()
+    for folder in ("rpent", "robots", "components"):
+        target = root / folder
+        if not target.is_dir():
+            continue
+        for path in target.rglob("*.py"):
+            _, file_tools = _extract_python_code_and_tool_names(
+                path.read_text(encoding="utf-8", errors="ignore"), str(path)
+            )
+            tools.update(file_tools)
+    return tools
 
 
 def _json_keys(obj: object) -> set[str]:
@@ -250,18 +286,35 @@ def _json_keys(obj: object) -> set[str]:
     return keys
 
 
+def _is_property_decorator(dec: ast.expr) -> bool:
+    if isinstance(dec, ast.Name):
+        return dec.id in {"property", "cached_property"}
+    if isinstance(dec, ast.Attribute):
+        return dec.attr in {"property", "cached_property"}
+    return False
+
+
+def _defined_code_names(source: str, filename: str) -> set[str]:
+    """Extract class and function names, excluding ``@property`` attribute accessors."""
+    defined, _ = _extract_python_code_and_tool_names(source, filename)
+    return defined
+
+
 def code_names(root: Path) -> frozenset[str]:
     """Classes and functions under ``rpent/``, ``robots/``, ``components/``, minus config/user names."""
     defined: set[str] = set()
+    tools: set[str] = set()
     keys: set[str] = set()
-    for folder in ("rpent", "robots", "components", "toolkits"):
+    for folder in ("rpent", "robots", "components"):
         target = root / folder
         if not target.is_dir():
             continue
         for path in target.rglob("*.py"):
-            defined.update(
-                DEFINITION.findall(path.read_text(encoding="utf-8", errors="ignore"))
+            file_defined, file_tools = _extract_python_code_and_tool_names(
+                path.read_text(encoding="utf-8", errors="ignore"), str(path)
             )
+            defined.update(file_defined)
+            tools.update(file_tools)
         for pattern in ("*.yaml", "*.yml"):
             for path in target.rglob(pattern):
                 keys.update(
@@ -273,7 +326,7 @@ def code_names(root: Path) -> frozenset[str]:
             except json.JSONDecodeError:
                 continue
             keys.update(_json_keys(data))
-    allowed = keys | USER_FACING_NAMES | _tool_names(root)
+    allowed = keys | USER_FACING_NAMES | tools
     return frozenset(n for n in defined - allowed if CODE_LIKE.match(n))
 
 
@@ -297,7 +350,7 @@ def headings(non_verbatim: list[tuple[int, str]]) -> list[tuple[int, str]]:
 _CMD_BLOCK_RE = re.compile(
     r"^\s*\.\.\s+code-block::\s*(?:bash|sh|shell|console|zsh)?\s*$"
 )
-_REPO_PATH_RE = re.compile(r"\b(?:rpent|robots|components|toolkits)/[A-Za-z0-9_./-]+")
+_REPO_PATH_RE = re.compile(r"\b(?:rpent|robots|components)/[A-Za-z0-9_./-]+")
 
 
 def _command_block_paths(source: str) -> tuple[set[str], set[str]]:
@@ -408,7 +461,7 @@ def check_page(
             )
 
     for number, line in non_comment:
-        extra_val = route.find_legacy_extra_install(line, rel)
+        extra_val = find_legacy_extra_install(line, rel)
         if extra_val is not None:
             add(
                 "major",
@@ -445,7 +498,7 @@ def check_page(
                     )
                 )
                 internal = (
-                    token.startswith(("rpent/", "robots/", "components/", "toolkits/"))
+                    token.startswith(("rpent/", "robots/", "components/"))
                     and ":" not in token
                     and not token.endswith((".yaml", ".yml", ".json"))
                     and not in_cmd_context
@@ -470,9 +523,9 @@ def check_page(
                     .lstrip("~")
                     .removesuffix("()")
                 )
-                if target.startswith(
-                    ("rpent.", "robots.", "components.", "toolkits.")
-                ) or any(part in names for part in target.split(".")):
+                if target.startswith(("rpent.", "robots.", "components.")) or any(
+                    part in names for part in target.split(".")
+                ):
                     add(
                         CODE_NAME_SEVERITY[kind],
                         number,

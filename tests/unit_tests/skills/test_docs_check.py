@@ -27,8 +27,12 @@ docs_check = runpy.run_path(str(REPO_ROOT / ".agents/skills/docs/check.py"))
 doc_symbols = runpy.run_path(
     str(REPO_ROOT / ".agents/skills/docs/check_doc_symbols.py")
 )
-writing = runpy.run_path(str(REPO_ROOT / ".agents/skills/docs/check_writing.py"))
 route = runpy.run_path(str(REPO_ROOT / ".agents/skills/route.py"))
+
+
+def _load_writing():
+    pytest.importorskip("docutils")
+    return runpy.run_path(str(REPO_ROOT / ".agents/skills/docs/check_writing.py"))
 
 
 def test_check_doc_symbols_passes_on_repository_development_docs():
@@ -70,6 +74,7 @@ def test_check_parity_and_toctrees(tmp_path):
 
 
 def test_check_hard_wrap_allows_escaped_newline_and_flags_bare_cjk_wrap(tmp_path):
+    pytest.importorskip("docutils")
     escaped = tmp_path / "escaped.rst"
     escaped.write_text(
         "标题\n====\n\n评测模式读取已有记忆，\\\n按环境规定判断任务结果。\n",
@@ -89,6 +94,7 @@ def test_check_hard_wrap_allows_escaped_newline_and_flags_bare_cjk_wrap(tmp_path
 
 
 def test_check_writing_catches_internal_code_names_missing_sections_and_style(tmp_path):
+    writing = _load_writing()
     sim = tmp_path / "sim.rst"
     sim.write_text(
         "NewSim\n======\n\n"
@@ -116,6 +122,7 @@ def test_check_writing_catches_internal_code_names_missing_sections_and_style(tm
 
 
 def test_check_page_flags_hardcoded_rpent_rtd_links(tmp_path):
+    pytest.importorskip("docutils")
     page = tmp_path / "guide.rst"
     page.write_text(
         "Guide\n=====\n\nSee https://rpent.readthedocs.io/en/latest/rst_source/guides/cli.html.\n",
@@ -128,6 +135,7 @@ def test_check_page_flags_hardcoded_rpent_rtd_links(tmp_path):
 
 
 def test_code_names_excludes_registered_user_facing_tools():
+    writing = _load_writing()
     names = writing["code_names"](REPO_ROOT)
     for tool_name in (
         "view_env_state",
@@ -140,6 +148,7 @@ def test_code_names_excludes_registered_user_facing_tools():
         "rotate_wrist",
         "sample_world_xyz",
         "query_world_map",
+        "world_xyz",
         "vla_grasp",
         "efe_spec",
         "efe_observe",
@@ -177,6 +186,7 @@ def test_build_docs_falls_back_to_stderr_when_sphinx_fails_without_warning_prefi
 
 
 def test_check_writing_allows_robot_config_and_eval_data_paths(tmp_path):
+    writing = _load_writing()
     guide = tmp_path / "franka.rst"
     guide.write_text(
         "Franka\n======\n\n"
@@ -197,6 +207,7 @@ def test_check_writing_allows_robot_config_and_eval_data_paths(tmp_path):
 
 
 def test_check_writing_allows_paths_in_page_command_block_directories(tmp_path):
+    writing = _load_writing()
     guide = tmp_path / "dual_franka.rst"
     guide.write_text(
         "Dual Franka\n===========\n\n"
@@ -258,11 +269,12 @@ def test_docs_check_help_does_not_provision_docs_venv(monkeypatch):
 def test_check_writing_scans_toolkits_json_keys_sphinx_roles_and_allows_cli_entries(
     tmp_path,
 ):
+    writing = _load_writing()
     assert writing["page_type"]("docs/source-en/rst_source/toolkits/mcp.rst") == "guide"
 
-    # Synthetic tree verifies toolkits/ Python definitions and *.json keys.
-    (tmp_path / "toolkits").mkdir()
-    (tmp_path / "toolkits" / "internal_helper.py").write_text(
+    # Synthetic tree verifies components/ Python definitions and *.json keys.
+    (tmp_path / "components" / "tools" / "demo_tool").mkdir(parents=True)
+    (tmp_path / "components" / "tools" / "demo_tool" / "internal_helper.py").write_text(
         "class InternalGeometryHelper:\n    pass\n\ndef json_config_key():\n    pass\n",
         encoding="utf-8",
     )
@@ -282,10 +294,10 @@ def test_check_writing_scans_toolkits_json_keys_sphinx_roles_and_allows_cli_entr
     page = tmp_path / "mcp.rst"
     page.write_text(
         "MCP Tools\n=========\n\n"
-        "See ``toolkits/back_project.py``, ``InternalGeometryHelper``, "
+        "See ``components/tools/demo_tool/back_project.py``, ``InternalGeometryHelper``, "
         ":class:`rpent.tools.toolkit.Toolkit`, "
         ":meth:`~robots.libero.toolkit.get_toolkit`, "
-        ":mod:`Label <toolkits.segment>`, "
+        ":mod:`Label <components.tools.rgbd>`, "
         "and ``RPentEfeAgent`` with ``history_length``.\n",
         encoding="utf-8",
     )
@@ -293,11 +305,11 @@ def test_check_writing_scans_toolkits_json_keys_sphinx_roles_and_allows_cli_entr
         page, "docs/source-en/rst_source/toolkits/mcp.rst", names, False
     )
     hits = [f.message for f in findings if f.rule == "docs/code-name"]
-    assert any("toolkits/back_project.py" in m for m in hits)
+    assert any("components/tools/demo_tool/back_project.py" in m for m in hits)
     assert any("InternalGeometryHelper" in m for m in hits)
     assert any("rpent.tools.toolkit.Toolkit" in m for m in hits)
     assert any("robots.libero.toolkit.get_toolkit" in m for m in hits)
-    assert any("toolkits.segment" in m for m in hits)
+    assert any("components.tools.rgbd" in m for m in hits)
     assert not any("RPentEfeAgent" in m or "history_length" in m for m in hits)
 
 
@@ -327,6 +339,7 @@ def test_check_doc_symbols_uses_cwd_git_toplevel(tmp_path, monkeypatch):
 def test_docs_check_expands_directories_and_checks_tabs_headings_and_image_urls(
     tmp_path,
 ):
+    pytest.importorskip("docutils")
     en_dir = tmp_path / "docs" / "source-en" / "rst_source" / "guides"
     zh_dir = tmp_path / "docs" / "source-zh" / "rst_source" / "guides"
     en_dir.mkdir(parents=True)
@@ -370,6 +383,7 @@ def test_docs_check_expands_directories_and_checks_tabs_headings_and_image_urls(
 def test_check_writing_catches_todo_nested_tabset_legacy_install_path_and_jargon(
     tmp_path,
 ):
+    writing = _load_writing()
     (tmp_path / "rpent").mkdir()
     (tmp_path / "rpent" / "real.py").write_text("x = 1\n", encoding="utf-8")
 
@@ -408,6 +422,7 @@ def test_check_writing_catches_todo_nested_tabset_legacy_install_path_and_jargon
 
 
 def test_docs_checks_ignore_code_blocks_and_multiline_rst_comments(tmp_path):
+    writing = _load_writing()
     en_dir = tmp_path / "docs" / "source-en" / "rst_source" / "development"
     zh_dir = tmp_path / "docs" / "source-zh" / "rst_source" / "development"
     en_dir.mkdir(parents=True)
@@ -576,6 +591,7 @@ def test_check_image_urls_http_errors_offline_and_private_host_blocking(
 
 
 def test_real_world_robot_templates_use_robot_config_and_pass_code_name(tmp_path):
+    writing = _load_writing()
     for tpl_name in ("real_world_robot.rst", "real_world_robot.zh.rst"):
         tpl = REPO_ROOT / ".agents/skills/docs/templates" / tpl_name
         text = tpl.read_text(encoding="utf-8")
@@ -611,6 +627,7 @@ def test_real_world_robot_templates_use_robot_config_and_pass_code_name(tmp_path
 
 
 def test_check_writing_jargon_avoids_false_positives_and_catches_plurals(tmp_path):
+    writing = _load_writing()
     clean_zh = tmp_path / "clean_zh.rst"
     clean_zh.write_text(
         "指南\n====\n\n"
@@ -645,3 +662,320 @@ def test_check_writing_jargon_avoids_false_positives_and_catches_plurals(tmp_pat
         if f.rule == "docs/jargon"
     ]
     assert len(jargon_findings) == 4
+
+
+def test_code_names_ignores_property_accessors_but_keeps_internal_functions(tmp_path):
+    writing = _load_writing()
+    mod = tmp_path / "components" / "demo.py"
+    mod.parent.mkdir(parents=True)
+    mod.write_text(
+        "from functools import cached_property\n\n"
+        "class DemoObs:\n"
+        "    @property\n"
+        "    def surface_points(self):\n"
+        "        return []\n\n"
+        "    @cached_property\n"
+        "    def cached_bounds(self):\n"
+        "        return ()\n\n"
+        "    def internal_helper(self):\n"
+        "        return None\n",
+        encoding="utf-8",
+    )
+    names = writing["code_names"](tmp_path)
+    assert "surface_points" not in names
+    assert "cached_bounds" not in names
+    assert "DemoObs" in names
+    assert "internal_helper" in names
+
+
+def test_default_docs_venv_reuses_main_worktree_and_lists_extra_candidates(
+    tmp_path, monkeypatch
+):
+    main_repo = tmp_path / "main_repo"
+    shared_venv = main_repo / ".docs-venv"
+    (shared_venv / "bin").mkdir(parents=True)
+    (shared_venv / "bin" / "python").write_text("", encoding="utf-8")
+    worktree = tmp_path / "linked_wt"
+    worktree.mkdir()
+    # A directory without bin/python is not a usable venv and must be ignored.
+    (worktree / ".docs-venv").mkdir()
+
+    monkeypatch.delenv("DOCS_VENV", raising=False)
+    monkeypatch.setattr(
+        build_docs["subprocess"],
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args[0], 0, stdout=f"{main_repo / '.git'}\n", stderr=""
+        ),
+    )
+    assert build_docs["default_docs_venv"](worktree) == shared_venv
+    assert docs_check["_default_docs_venv"](worktree) == shared_venv
+    candidates = build_docs["docs_venv_candidates"](worktree)
+    assert candidates[0] == shared_venv
+    assert worktree / ".venv-dev" in candidates
+    assert main_repo / ".venv" in candidates
+
+
+def test_errors_only_filters_minors(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("docutils")
+    # --errors-only suppresses minor style warnings while keeping exit 0 on clean pages.
+    minor_doc = tmp_path / "docs" / "source-en" / "rst_source" / "guides" / "demo.rst"
+    minor_doc.parent.mkdir(parents=True)
+    minor_doc.write_text(
+        "Guide\n=====\n\nThis simply works.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(docs_check["route"], "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        docs_check["route"],
+        "select",
+        lambda area, args: docs_check["route"].Selection(
+            "main",
+            (
+                docs_check["route"].Change(
+                    "A", "docs/source-en/rst_source/guides/demo.rst"
+                ),
+            ),
+            True,
+        ),
+    )
+    monkeypatch.setitem(
+        docs_check["main"].__globals__, "check_parity", lambda changes: []
+    )
+    monkeypatch.setitem(
+        docs_check["main"].__globals__, "check_toctrees", lambda pages: []
+    )
+    rc = docs_check["main"](
+        ["--no-build", "--all-lines", "--errors-only", str(minor_doc)]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "docs/en-style" not in out
+    assert "docs: no findings" in out
+
+
+def test_docs_check_offline_missing_docutils_skips_without_creating_venv(
+    tmp_path, monkeypatch, capsys
+):
+    doc = tmp_path / "docs" / "source-en" / "rst_source" / "guides" / "demo.rst"
+    doc.parent.mkdir(parents=True)
+    doc.write_text("Guide\n=====\n\nHello.\n", encoding="utf-8")
+
+    def fail_ensure_venv(*args, **kwargs):
+        raise AssertionError("ensure_venv must not run without --provision-venv")
+
+    monkeypatch.delenv("DOCS_VENV", raising=False)
+    monkeypatch.setattr(docs_check["route"], "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        docs_check["route"],
+        "select",
+        lambda area, args: docs_check["route"].Selection(
+            "main",
+            (
+                docs_check["route"].Change(
+                    "A", "docs/source-en/rst_source/guides/demo.rst"
+                ),
+            ),
+            True,
+        ),
+    )
+    monkeypatch.setitem(docs_check["main"].__globals__, "ensure_venv", fail_ensure_venv)
+    monkeypatch.setitem(
+        docs_check["main"].__globals__, "find_docs_python", lambda *a, **kw: None
+    )
+    monkeypatch.setitem(
+        docs_check["main"].__globals__, "check_parity", lambda changes: []
+    )
+    monkeypatch.setitem(
+        docs_check["main"].__globals__, "check_toctrees", lambda pages: []
+    )
+    import builtins
+
+    real_import = builtins.__import__
+
+    def block_docutils(name, *args, **kwargs):
+        if name == "docutils" or name.startswith("docutils."):
+            raise ModuleNotFoundError("No module named 'docutils'", name="docutils")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", block_docutils)
+
+    rc = docs_check["main"](["--no-build", str(doc)])
+    assert rc == 0
+    assert not (tmp_path / ".docs-venv").exists()
+    out = capsys.readouterr().out
+    assert "skipped:" in out
+    assert "docutils" in out
+
+    rc_required = docs_check["main"](["--no-build", "--require-tools", str(doc)])
+    assert rc_required == 1
+    out_required = capsys.readouterr().out
+    assert "critical docs/requirements.txt docs/tools:" in out_required
+
+
+def test_check_build_require_tools_reports_missing_sphinx(monkeypatch):
+    monkeypatch.delenv("DOCS_VENV", raising=False)
+    monkeypatch.setitem(
+        docs_check["check_build"].__globals__,
+        "find_docs_python",
+        lambda *args, **kwargs: None,
+    )
+    findings = docs_check["check_build"](require=True)
+    assert [(f.severity, f.rule) for f in findings] == [("critical", "docs/tools")]
+    assert "Sphinx" in findings[0].message
+
+
+def test_check_doc_symbols_scope_keeps_public_symbols_and_skips_function_locals(
+    tmp_path,
+):
+    source = (
+        "__all__ = ['PublicExport']\n"
+        "import imported_mod\n"
+        "MODULE_CONST = 1\n"
+        "class Demo:\n"
+        "    CLASS_ATTR = 2\n"
+        "    def __init__(self, arg_name):\n"
+        "        self.instance_attr = arg_name\n"
+        "        local_only = 3\n"
+        "        plain_attr = 4\n"
+        "        payload = {'dict_key': 1}\n"
+        "        payload.get('dict_get_key')\n"
+        "        t: Literal['literal_value']\n"
+        "        self.other_attr, local_tuple = (1, 2)\n"
+        "        if arg_name:\n"
+        "            nested_local = 5\n"
+        "if True:\n"
+        "    module_if_const = 6\n"
+    )
+    known = doc_symbols["_python_symbols"](tmp_path / "demo.py", source)
+    kept = {
+        "PublicExport",
+        "imported_mod",
+        "MODULE_CONST",
+        "module_if_const",
+        "Demo",
+        "CLASS_ATTR",
+        "__init__",
+        "arg_name",
+        "instance_attr",
+        "other_attr",
+        "dict_key",
+        "dict_get_key",
+        "literal_value",
+    }
+    dropped = {
+        "local_only",
+        "plain_attr",
+        "payload",
+        "local_tuple",
+        "nested_local",
+    }
+    assert kept <= known
+    assert not (dropped & known)
+
+
+def test_docs_check_ci_mode_expands_docs_and_root_guides(tmp_path, monkeypatch, capsys):
+    en_dir = tmp_path / "docs" / "source-en" / "rst_source" / "guides"
+    zh_dir = tmp_path / "docs" / "source-zh" / "rst_source" / "guides"
+    en_dir.mkdir(parents=True)
+    zh_dir.mkdir(parents=True)
+    (en_dir / "a.rst").write_text("Guide\n=====\n\nText.\n", encoding="utf-8")
+    (zh_dir / "a.rst").write_text("指南\n====\n\n文本。\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# RPent\n", encoding="utf-8")
+    (tmp_path / "README.zh-CN.md").write_text("# RPent\n", encoding="utf-8")
+
+    captured_files: list[str] = []
+
+    def fake_select(area, args):
+        captured_files.extend(args.files)
+        return docs_check["route"].Selection("main", (), True)
+
+    monkeypatch.setattr(docs_check["route"], "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(docs_check["route"], "select", fake_select)
+    monkeypatch.setitem(
+        docs_check["main"].__globals__,
+        "_expand_file_args",
+        lambda files: docs_check["_expand_file_args"](files, tmp_path),
+    )
+
+    rc = docs_check["main"](["--ci"])
+    assert rc == 0
+    assert "docs/source-en/rst_source/guides/a.rst" in captured_files
+    assert "docs/source-zh/rst_source/guides/a.rst" in captured_files
+    assert "README.md" in captured_files
+    assert "README.zh-CN.md" in captured_files
+    assert "docs: no findings" in capsys.readouterr().out
+
+
+def test_check_doc_symbols_catches_symbol_only_in_comments_or_tests(
+    tmp_path, monkeypatch
+):
+    subprocess.run(
+        ["git", "init", "-b", "main"], cwd=tmp_path, check=True, capture_output=True
+    )
+    (tmp_path / "rpent").mkdir()
+    (tmp_path / "rpent" / "real.py").write_text(
+        "# Historical note: DeletedCommentOnlySymbol was removed.\n"
+        '"""Docstring mentioning DeletedDocstringSymbol."""\n'
+        "class RealDefinedSymbol:\n    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests" / "unit_tests").mkdir(parents=True)
+    (tmp_path / "tests" / "unit_tests" / "test_old.py").write_text(
+        "class TestOnlySymbol:\n    pass\n",
+        encoding="utf-8",
+    )
+    dev_dir = tmp_path / "docs" / "source-en" / "rst_source" / "development"
+    dev_dir.mkdir(parents=True)
+    page = dev_dir / "demo.rst"
+    page.write_text(
+        "Demo\n====\n\n"
+        "Use ``RealDefinedSymbol``.\n"
+        "Old ``DeletedCommentOnlySymbol``, ``DeletedDocstringSymbol``, and ``TestOnlySymbol``.\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(tmp_path)
+    vocab = doc_symbols["vocabulary"](tmp_path)
+    assert "RealDefinedSymbol" in vocab
+    assert "DeletedCommentOnlySymbol" not in vocab
+    assert "DeletedDocstringSymbol" not in vocab
+    assert "TestOnlySymbol" not in vocab
+    assert doc_symbols["main"]([]) == 1
+
+
+def test_illustrative_path_does_not_exempt_demo_substring_and_legacy_extra_install(
+    tmp_path,
+):
+    writing = _load_writing()
+    (tmp_path / "rpent").mkdir()
+    page = tmp_path / "guide.rst"
+    page.write_text(
+        "Guide\n=====\n\n"
+        "Broken ``rpent/demobot_missing.py`` and ``rpent/real_demo_helper.py``.\n"
+        "Illustrative ``rpent/demo.py`` and ``rpent/demo_example.py``.\n",
+        encoding="utf-8",
+    )
+    findings = writing["check_page"](
+        page,
+        "docs/source-en/rst_source/guides/guide.rst",
+        frozenset(),
+        False,
+        root=tmp_path,
+    )
+    path_hits = [f.message for f in findings if f.rule == "docs/path-exists"]
+    assert any("rpent/demobot_missing.py" in m for m in path_hits)
+    assert any("rpent/real_demo_helper.py" in m for m in path_hits)
+    assert not any("rpent/demo.py" in m for m in path_hits)
+    assert not any("rpent/demo_example.py" in m for m in path_hits)
+
+    find_legacy = writing["find_legacy_extra_install"]
+    assert find_legacy('uv pip install -e ".[libero]"') == "libero"
+    assert find_legacy('pip install -e ".[planner]"') is None
+    assert (
+        find_legacy(
+            'pip install -e ".[libero]"',
+            "docs/source-en/rst_source/get_started/installation.rst",
+        )
+        is None
+    )

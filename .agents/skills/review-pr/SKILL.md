@@ -50,14 +50,14 @@ In the PR worktree, run the preflight contract brief, area checks, and PR linter
 ```bash
 python3 "$SKILLS/review-pr/preflight.py" --base "$BASE"
 python3 "$SKILLS/route.py" list --base "$BASE"
-python3 "$SKILLS/route.py" check --base "$BASE"
+python3 "$SKILLS/route.py" check --ci --base "$BASE"
 python3 "$SKILLS/create-pr/lint_pr.py" lint --pr "$N"
 ```
 
-Review unrouted files directly, follow each routed area's `SKILL.md § Check` items, and report any script that could not run in `Check summary`.
+When reviewing an unpushed local or rebased branch, lint the local title and draft body with `lint_pr.py lint --title "..." --body-file <file>` instead of `--pr "$N"`. Review unrouted files directly, follow each routed area's `SKILL.md § Check` items, and report any script that could not run in `Check summary`.
 
 **Always run live checks and inspect CI logs:**
-1. **CI failures**: run `gh pr checks "$N" --repo RLinf/RPent` at the start and again before finalizing. For any failed job, fetch its log (`gh api --allow-escape-sequences repos/RLinf/RPent/actions/jobs/<job_id>/logs`) and determine whether it is a PR bug or a runner flake.
+1. **CI failures**: run `gh pr checks "$N" --repo RLinf/RPent` at the start and again before finalizing. For any failed job, fetch its log (`gh api --allow-escape-sequences repos/RLinf/RPent/actions/jobs/<job_id>/logs`) and determine whether it is a PR bug or a runner flake; if log download times out on `results-receiver.actions.githubusercontent.com`, inspect failed step names and annotations via `gh api repos/RLinf/RPent/actions/jobs/<job_id>` and `gh api repos/RLinf/RPent/check-runs/<job_id>/annotations`.
 2. **Offline probes**: run cheap offline probes (`./tests/tooling/run.sh layout`, `./rpent-install.sh check --all`, `python3 "$SKILLS/robots/driver.py" plan --base "$BASE"`, focused `pytest` cases, `python3 "$SKILLS/docs/check.py" --check-urls` when media URLs changed). Unit tests and area scripts are not reproductions—put them in `Check summary`.
 3. **Workflow reproduction (fresh agent)**: when a PR adds or changes a user-facing workflow (a new robot, action model, planner, tool, or feature with docs) or claims metrics and the host has free GPUs/assets (`nvidia-smi` first, plus `driver.py check-resources`), launch a **fresh agent (never a fork)** in its own worktree at `$PR_HEAD` giving it only the PR URL, head SHA, user doc pages to follow, allowed hardware, and local install rules. It must follow only user docs, never open `rpent/`, `robots/`, or `tests/` to fill gaps, fix nothing, and report minimal setup, first failure, every intervention, and bounded functional completion (`finish` + daemon cleanup) separately from native environment/benchmark success (`terminated`). Never reproduce the PR yourself after reading the implementation; if blocked, state what hardware, assets, checkpoints, or credentials are missing.
 
@@ -87,14 +87,15 @@ Treat every candidate finding as unproven until verified. Run local checks in th
 - **Status**: `confirmed` (proven by a run or complete line-cited trace on `$PR_HEAD`), `unresolved` (needs missing hardware, assets, or author intent—state what settles it), or `dismissed` (drop silently).
 - **Severity**: strictly per [README.md § Findings](../README.md#findings); `critical` requires a concrete failure path (wrong result, crash, deadlock, data loss, broken backend/robot, failed docs build, or uncompletable workflow). Whole-page docs readability failures, developer internals leaking into user guides, or broken main-path commands are `major`.
 - **Categories** (ordered within each severity): `correctness`, `design`, `reuse`, `tests`, `docs`, `docs-style`, `style`. Script-to-category mapping:
+  - `correctness`: `code/shell-syntax`, `robots/e2e-syntax`
   - `design`: `robots/exports`, `robots/lazy-import`, `robots/layout`, `code/layout`, `code/defensive-attr-probe`
-  - `tests`: `code/test-layout`, `robots/manifest`, `robots/packaging`, `robots/e2e-syntax`, `robots/e2e-targets`
-  - `docs`: `docs/symbol`, `docs/rtd-link`, `docs/parity`, `docs/image-url`, `docs/legacy-install`, `docs/path-exists`, `docs/no-todo`, docs-to-code accuracy, command usability
-  - `docs-style`: `docs/build`, `docs/markup`, `docs/code-name`, `docs/structure`, `docs/tab-parity`, `docs/nested-tabset`, `docs/heading-consistency`, `docs/heading`, `docs/heading-length`, `docs/long-paragraph`, `docs/jargon`, `docs/en-style`, `docs/zh-style`, `docs/zh-hard-wrap`
-  - `style`: `code/pre-commit`, `code/init`, `code/license`, `code/no-print`, `code/shell-syntax`, PR lint
+  - `tests`: `code/test-layout`, `robots/manifest`, `robots/packaging`, `robots/e2e-targets`
+  - `docs`: `docs/build`, `docs/symbol`, `docs/rtd-link`, `docs/parity`, `docs/image-url`, `docs/legacy-install`, `docs/path-exists`, `docs/no-todo`, docs-to-code accuracy, command usability
+  - `docs-style`: `docs/markup`, `docs/code-name`, `docs/structure`, `docs/tab-parity`, `docs/nested-tabset`, `docs/heading-consistency`, `docs/heading`, `docs/heading-length`, `docs/long-paragraph`, `docs/jargon`, `docs/en-style`, `docs/zh-style`, `docs/zh-hard-wrap`
+  - `style`: `code/pre-commit`, `code/init`, `code/license`, `code/no-print`, PR lint
 
 ## 6. Report and post
 
 Run `python3 "$SKILLS/review-pr/lint_review.py" template` for the main-comment skeleton (verdict, 2-bullet reproduction under ~300 chars each, Findings table, and `#### F<n>` sections **only** for `Posted = here` findings; carried-forward thread replies use `Posted = thread` with no `####` section or new `comments[]` entry). Print `inline` findings once under `### Inline comments` (each with `path:line`, `**F<n> · <severity> · <category>: <title>**`, 1–3 sentence problem, `Suggested fix:`, and one-line `Evidence:`), followed by a two-bullet `## Check summary (not posted)` (`Checks:` and `Context:`). Omit dismissed lists, restated PR summaries, and passing-file tables. If nothing survives, write `No findings.` and one line on what was checked.
 
-Stop here unless the user asks to post, update, or reply on GitHub (always skip posting for local-diff reviews). When asked to post, read [posting.md](posting.md) and run `lint_review.py lint` before posting. Approve only when explicitly asked. When editing this skill, validate and score against [golden_bugs.json](golden_bugs.json) with [eval_review.py](eval_review.py).
+Stop here unless the user asks to post, update, or reply on GitHub (always skip posting for local-diff reviews). When asked to post, read [posting.md](posting.md) and run `lint_review.py lint` before posting. Approve only when explicitly asked. When editing this skill, validate [golden_bugs.json](golden_bugs.json) with [eval_review.py](eval_review.py) (`eval_review.py validate`); it serves as a reference catalog of historical failure classes, not an automated scoring gate.

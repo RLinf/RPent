@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
@@ -25,7 +26,21 @@ import pytest
 
 from rpent.robots import enumerate_robots, get_robot_spec
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
 _PLACEHOLDER_RE = re.compile(r"\{\{[^{}]+\}\}")
+_ROBO_METHOD_RE = re.compile(r"\brobo\.([a-zA-Z_][a-zA-Z0-9_]*)\b")
+_SHARED_ROBO_TOOLS = frozenset(
+    {
+        "finish",
+        "read_image",
+        "execute_action",
+        "back_project",
+        "segment",
+        "geometry",
+        "sample_world_xyz",
+        "query_world_map",
+    }
+)
 
 _BASE_VARS: dict[str, object] = {
     "mode": "eval",
@@ -116,6 +131,8 @@ def test_all_robots_render_eval_explore_and_code_without_unresolved_placeholders
         cases.append(
             _vars(policy_mode="code", context_strategy="reconstructed_history")
         )
+    if spec.supports_exploration:
+        cases.append(_vars(tmp_path, mode="explore", policy_mode="code"))
     if spec.supports_no_am:
         cases.append(
             _vars(
@@ -291,3 +308,155 @@ def test_code_policy_prompts_use_robo_namespace_and_respect_vla_flags() -> None:
     assert "robo.view_env_state" in wam_rules
     assert "robo.wam_act" in wam_rules
     assert "robo.finish" in wam_rules
+
+
+def _declared_robot_tools(robot_name: str) -> set[str]:
+    """Collect tool names declared in ``robots/<robot_name>/`` and its declared robot imports via AST."""
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    robot_dirs = [REPO_ROOT / "robots" / robot_name]
+    manifest = robot_dirs[0] / "component.toml"
+    if manifest.is_file():
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        for imp in data.get("imports") or ():
+            if isinstance(imp, str) and imp.startswith("robot-"):
+                dep_dir = REPO_ROOT / "robots" / imp.removeprefix("robot-")
+                if dep_dir.is_dir() and dep_dir not in robot_dirs:
+                    robot_dirs.append(dep_dir)
+
+    names: set[str] = set()
+    for robot_dir in robot_dirs:
+        for py_file in sorted(robot_dir.rglob("*.py")):
+            if "prompts" in py_file.parts or py_file.name == "prompt_bundle.py":
+                continue
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for dec in node.decorator_list:
+                        if (isinstance(dec, ast.Name) and dec.id == "tool") or (
+                            isinstance(dec, ast.Attribute) and dec.attr == "tool"
+                        ):
+                            names.add(node.name)
+                        elif isinstance(dec, ast.Call) and (
+                            (isinstance(dec.func, ast.Name) and dec.func.id == "tool")
+                            or (
+                                isinstance(dec.func, ast.Attribute)
+                                and dec.func.attr == "tool"
+                            )
+                        ):
+                            explicit = next(
+                                (
+                                    kw.value.value
+                                    for kw in dec.keywords
+                                    if kw.arg == "name"
+                                    and isinstance(kw.value, ast.Constant)
+                                    and isinstance(kw.value.value, str)
+                                ),
+                                None,
+                            )
+                            names.add(explicit or node.name)
+                elif (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "ToolSpec"
+                ):
+                    explicit_spec = next(
+                        (
+                            kw.value.value
+                            for kw in node.keywords
+                            if kw.arg == "name"
+                            and isinstance(kw.value, ast.Constant)
+                            and isinstance(kw.value.value, str)
+                        ),
+                        None,
+                    )
+                    if explicit_spec is not None:
+                        names.add(explicit_spec)
+                    elif (
+                        node.args
+                        and isinstance(node.args[0], ast.Constant)
+                        and isinstance(node.args[0].value, str)
+                    ):
+                        names.add(node.args[0].value)
+    return names
+
+
+@pytest.mark.parametrize("robot_name", sorted(enumerate_robots()))
+def test_all_robots_tools_mode_never_leaks_robo_prefix(
+    robot_name: str,
+    tmp_path: Path,
+) -> None:
+    """Standard tools-mode prompts must never instruct models to call ``robo.*``."""
+    spec = get_robot_spec(robot_name)
+    cases = [_vars(tmp_path, mode="eval", policy_mode="tools")]
+    if spec.supports_exploration:
+        cases.append(_vars(tmp_path, mode="explore", policy_mode="tools"))
+
+    for case in cases:
+        for variant in ("system", "user"):
+            rendered = spec.prompts.render(variant, variables=case)
+            leaked = _ROBO_METHOD_RE.findall(rendered)
+            assert not leaked, (
+                f"{robot_name}/{variant} leaked robo.* references in tools mode: {sorted(set(leaked))}"
+            )
+
+
+@pytest.mark.parametrize("robot_name", sorted(enumerate_robots()))
+def test_all_robots_code_mode_robo_references_match_exposed_tools(
+    robot_name: str,
+    tmp_path: Path,
+) -> None:
+    """Every ``robo.<tool>`` named in robot code prompts is an exposed, non-excluded tool."""
+    from rpent.code_policy.toolkit import MEMORY_TOOLS, OPERATOR_TOOLS
+
+    spec = get_robot_spec(robot_name)
+    forbidden = MEMORY_TOOLS | OPERATOR_TOOLS | {"python"}
+    known_tools = _declared_robot_tools(robot_name) | _SHARED_ROBO_TOOLS
+
+    cases: list[dict[str, object]] = [
+        _vars(tmp_path, mode="eval", policy_mode="code"),
+        _vars(
+            tmp_path,
+            mode="eval",
+            policy_mode="code",
+            vla_enabled=True,
+            end_episode=True,
+            generic_tools=True,
+            geometry=True,
+        ),
+        _vars(tmp_path, mode="eval", policy_mode="code", policy_kind="wam"),
+    ]
+    if spec.supports_exploration:
+        cases.append(_vars(tmp_path, mode="explore", policy_mode="code"))
+    if spec.supports_no_am:
+        cases.append(
+            _vars(
+                tmp_path,
+                mode="eval",
+                policy_mode="code",
+                no_am=True,
+                policy_kind=None,
+                policy_backend=None,
+                vla_backend=None,
+                vla_enabled=False,
+            )
+        )
+
+    referenced: set[str] = set()
+    for case in cases:
+        sys_prompt = spec.prompts.render("system", variables=case)
+        user_prompt = spec.prompts.render("user", variables=case)
+        referenced.update(_ROBO_METHOD_RE.findall(_robot_knowledge(sys_prompt)))
+        referenced.update(_ROBO_METHOD_RE.findall(user_prompt))
+
+    assert not (referenced & forbidden), (
+        f"{robot_name} code prompts reference non-robo tools on robo.*: "
+        f"{sorted(referenced & forbidden)}"
+    )
+    unknown = referenced - known_tools
+    assert not unknown, (
+        f"{robot_name} code prompts reference undeclared robo.* tools: {sorted(unknown)}"
+    )

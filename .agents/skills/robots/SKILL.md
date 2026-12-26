@@ -51,9 +51,14 @@ Each concrete robot integration lives under `robots/<robot>/` and plugs into RPe
 ## Check
 
 ```bash
-python3 .agents/skills/robots/check.py            # files changed against main
+./tests/tooling/run.sh static                       # authoritative CI static gate (exports, lazy imports, packaging, e2e suites, shell syntax)
+python3 .agents/skills/robots/check.py              # files changed against main
+python3 .agents/skills/robots/check.py --ci         # repo-wide CI static gate (static + manifests + layout)
+python3 .agents/skills/robots/check.py --ci-static  # backward-compatible alias for static checks only
 python3 .agents/skills/robots/check.py FILE ...
 ```
+
+Global install/runtime path triggers live in `tests/tooling/ci_paths.py` (shared by `tests/tooling/ci_targets.py` and `tests/tooling/static_checks.py`). In [unittest.yml](../../../.github/workflows/unittest.yml)'s `static` job, `./tests/tooling/run.sh static` runs alongside `./tests/tooling/run.sh layout` and `./rpent-install.sh check --all` (`static_checks.py` checks lazy imports on `robots/` entries, while `tests/tooling/layout.py` checks lazy entries across both `robots/` and `components/models/`).
 
 Findings use the shared format of [README.md](../README.md#findings):
 
@@ -61,9 +66,9 @@ Findings use the shared format of [README.md](../README.md#findings):
 |---|---|---|
 | `robots/manifest` | major | invalid `component.toml` schema, unpinned/generic git ref, unknown `requires`/`env_conflicts`/`imports`, missing override file, or unresolvable component dependency graph (`rpent.install`) |
 | `robots/layout` | major | unregistered `rpent/` top-level package (`CORE_TOP_LEVEL_PACKAGES`), component manifest omission, layer import-direction violation, `rpent/spatial` purity break, `pydantic_ai` leak, env-server agent import, or eager `robots/*`/`components/models/*` `__init__.py` (`tests/tooling/layout.py`) |
-| `robots/exports` | major | a Python package under `robots/<name>/` whose `__init__.py` does not expose both `get_robot_spec` and `get_toolkit` |
+| `robots/exports` | major or critical | a Python package under `robots/<name>/` whose `__init__.py` does not expose both `get_robot_spec` and `get_toolkit` (or has a syntax error) |
 | `robots/lazy-import` | major | a top-level import of an optional simulator, VLA, perception, or hardware SDK package in `robots/<name>/__init__.py` or `robot_spec.py` |
-| `robots/packaging` | major | `pyproject.toml` unpinned git dependencies or invalid `[tool.setuptools.package-data]`/`[tool.uv] conflicts`, or broken `setup.py` / `MANIFEST.in` package discovery |
+| `robots/packaging` | major or critical | `pyproject.toml` invalid TOML, unpinned git dependencies, or invalid `[tool.setuptools.package-data]`/`[tool.uv] conflicts`, or broken `setup.py` / `MANIFEST.in` package discovery |
 | `robots/e2e-syntax` | critical | a changed shell script under `tests/e2e_tests/`, `tests/tooling/`, or `rpent-install.sh` that fails `bash -n` |
 | `robots/e2e-targets` | major or critical | invalid TOML, missing `component` or `cases`, duplicate/missing case `name`, unknown component/model name in `suites/*.toml`, `{gpuN}` exceeding `gpus`, or placeholder paths |
 

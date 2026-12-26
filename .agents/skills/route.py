@@ -16,10 +16,13 @@
 """Map the files a change touches to the area skills that own them.
 
 Each area skill lists the files it owns under ``paths:`` in its ``SKILL.md``
-frontmatter and ships a ``check.py``. A change is the difference between the
-merge base of ``--base`` and the working tree, so uncommitted and untracked
-files count. The contract is described in ``README.md`` next to this file;
-area checks import this module for the change and for the finding format.
+frontmatter and ships a ``check.py``. An area may also declare ``ci_triggers:``
+to run its ``--ci`` static gate when matching files change outside its own
+``paths:`` and no change is routed to that area (so its diff check and repo-wide
+gate do not run twice). A change is the difference between the merge base of ``--base`` and
+the working tree, so uncommitted and untracked files count. The contract is
+described in ``README.md`` next to this file; area checks import this module for
+the change and for the finding format.
 
 The skills come from the checkout that holds this script, and the repository
 under check is the one the current directory is in. A review can therefore run
@@ -27,8 +30,9 @@ the current skills inside a worktree of a PR that predates them.
 
 Usage::
 
-    python3 .agents/skills/route.py list    # touched areas and their files
-    python3 .agents/skills/route.py check   # run each touched area's check
+    python3 .agents/skills/route.py list          # touched areas and their files
+    python3 .agents/skills/route.py check         # run each touched area's check
+    python3 .agents/skills/route.py check --ci    # also run every area's repo-wide CI gate
 
 Both take ``--base REF``; the default is ``main`` of the RPent remote.
 ``check`` exits 1 when any area's check reports a critical or major finding.
@@ -37,11 +41,13 @@ Both take ``--base REF``; the default is ``main`` of the RPent remote.
 from __future__ import annotations
 
 import argparse
-import ast
 import functools
+import hashlib
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,11 +57,13 @@ SKILLS_DIR = Path(__file__).resolve().parent
 RPENT_REMOTE = re.compile(r"github\.com[:/]RLinf/RPent(?:\.git)?\s+\(fetch\)")
 SEVERITIES = ("critical", "major", "minor")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
-NAMESPACE_TARGET_NAMES = frozenset({"args", "ns", "namespace", "parsed_args"})
-LEGACY_EXTRA_INSTALL = re.compile(
-    r"\b(?:uv\s+)?pip\s+install\b[^\n]*?(?:-e\s+)?[\"']?\.\[([^\]]+)\][\"']?"
+_SESSION_DIR_ENV = "RPENT_ROUTE_SESSION_DIR"
+_PARTIAL_CLONE_MARKERS = (
+    "promisor remote",
+    "could not fetch",
+    "missing blob",
+    "unable to read",
 )
-LEGACY_INSTALL_EXEMPT_SUFFIX = "/get_started/installation.rst"
 
 
 def _toplevel() -> Path:
@@ -79,9 +87,27 @@ def shown(path: Path) -> str:
 
 def git(*args: str) -> str:
     """Run git in the repository under check and return stdout."""
-    return subprocess.run(
-        ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True
-    ).stdout
+    result = subprocess.run(
+        ["git", "-c", "core.quotepath=false", *args],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        lower_err = result.stderr.lower()
+        if any(marker in lower_err for marker in _PARTIAL_CLONE_MARKERS):
+            raise SystemExit(
+                f"error: git {' '.join(args)} failed because required objects are "
+                "missing in this partial clone; run 'git fetch' or pass a local "
+                f"--base ref ({result.stderr.strip()})"
+            )
+        raise subprocess.CalledProcessError(
+            result.returncode,
+            result.args,
+            output=result.stdout,
+            stderr=result.stderr,
+        )
+    return result.stdout
 
 
 def glob_regex(pattern: str) -> re.Pattern[str]:
@@ -108,10 +134,11 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
 
 @dataclass(frozen=True)
 class Area:
-    """An area skill: its name, the globs it owns, and its check script."""
+    """An area skill: its name, the globs it owns, optional CI triggers, and its check script."""
 
     name: str
     patterns: tuple[str, ...]
+    ci_triggers: tuple[str, ...] = ()
 
     @property
     def skill(self) -> Path:
@@ -124,24 +151,72 @@ class Area:
     def owns(self, path: str) -> bool:
         return any(glob_regex(p).match(path) for p in self.patterns)
 
+    def triggers_ci(self, path: str) -> bool:
+        return any(glob_regex(p).match(path) for p in self.ci_triggers)
+
+
+def _strip_yaml_comment(value: str) -> str:
+    """Strip an unquoted inline ``# ...`` YAML comment from a scalar value."""
+    in_quote: str | None = None
+    idx = 0
+    while idx < len(value):
+        ch = value[idx]
+        if in_quote:
+            if in_quote == '"' and ch == "\\":
+                idx += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+        elif ch in ("'", '"'):
+            in_quote = ch
+        elif ch == "#" and (idx == 0 or value[idx - 1].isspace()):
+            return value[:idx].rstrip()
+        idx += 1
+    return value.rstrip()
+
+
+def _read_frontmatter_list(skill: Path, key: str) -> tuple[str, ...]:
+    """Read a YAML block list named ``key:`` from a ``SKILL.md`` frontmatter."""
+    lines = skill.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return ()
+    patterns: list[str] = []
+    in_key = False
+    prefix = f"{key}:"
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if line.startswith(prefix):
+            inline = _strip_yaml_comment(line[len(prefix) :]).strip()
+            if inline:
+                raise SystemExit(
+                    f"error: {skill}: `{prefix}` must be a YAML block list, "
+                    f"got inline value {inline!r}"
+                )
+            in_key = True
+        elif in_key:
+            stripped = line.lstrip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.startswith("- "):
+                item = _strip_yaml_comment(stripped[2:]).strip()
+                if len(item) >= 2 and item[0] == item[-1] and item[0] in ("'", '"'):
+                    item = item[1:-1]
+                if item:
+                    patterns.append(item)
+            else:
+                in_key = False
+    return tuple(patterns)
+
 
 def read_paths(skill: Path) -> tuple[str, ...]:
     """Return the ``paths:`` block list from a SKILL.md frontmatter."""
-    lines = skill.read_text(encoding="utf-8").splitlines()
-    if not lines or lines[0] != "---":
-        return ()
-    patterns: list[str] = []
-    in_paths = False
-    for line in lines[1:]:
-        if line == "---":
-            break
-        if line.startswith("paths:"):
-            in_paths = True
-        elif in_paths and line.lstrip().startswith("- "):
-            patterns.append(line.lstrip()[2:].strip().strip("\"'"))
-        elif in_paths and line.strip():
-            in_paths = False
-    return tuple(patterns)
+    return _read_frontmatter_list(skill, "paths")
+
+
+def read_ci_triggers(skill: Path) -> tuple[str, ...]:
+    """Return the optional ``ci_triggers:`` block list from a SKILL.md frontmatter."""
+    return _read_frontmatter_list(skill, "ci_triggers")
 
 
 def load_areas() -> list[Area]:
@@ -151,7 +226,7 @@ def load_areas() -> list[Area]:
         patterns = read_paths(skill)
         if not patterns:
             continue
-        area = Area(skill.parent.name, patterns)
+        area = Area(skill.parent.name, patterns, read_ci_triggers(skill))
         if not area.check.is_file():
             raise SystemExit(
                 f"error: {shown(area.skill)} declares paths: "
@@ -278,9 +353,38 @@ def parse_added_lines(diff: str) -> frozenset[int]:
     return frozenset(lines)
 
 
+def session_once(key: str) -> bool:
+    """Claim ``key`` once within a ``route.py check`` session.
+
+    Returns ``True`` when running standalone (outside ``route.py check``) or on
+    the first claim within a session, and ``False`` if an earlier area check in
+    the same ``route.py check`` invocation already ran the shared check.
+    """
+    session_dir = os.environ.get(_SESSION_DIR_ENV)
+    if not session_dir:
+        return True
+    marker = Path(session_dir) / hashlib.sha256(key.encode("utf-8")).hexdigest()
+    try:
+        fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    except OSError:
+        return True
+    os.close(fd)
+    return True
+
+
 def run_layout_check(rule: str, root: Path | None = None) -> list[Finding]:
     """Run ``tests.tooling.layout`` and map violations to ``Finding`` items."""
+    if sys.version_info < (3, 10):
+        print(
+            "skipped: layout check requires Python >=3.10 "
+            f"(running {sys.version_info.major}.{sys.version_info.minor})"
+        )
+        return []
     base = (root or REPO_ROOT).resolve()
+    if not session_once(f"layout:{base}"):
+        return []
     runner_root = base
     if not (runner_root / "tests" / "tooling" / "layout.py").is_file():
         fallback_root = SKILLS_DIR.parents[1].resolve()
@@ -318,6 +422,9 @@ def run_layout_check(rule: str, root: Path | None = None) -> list[Finding]:
         if missing:
             print(f"skipped: layout check needs {missing.group(1)}")
             return []
+        if "stdlib_module_names" in result.stderr:
+            print("skipped: layout check requires Python >=3.10")
+            return []
         detail = (result.stderr.strip() or result.stdout.strip())[:300]
         findings.append(
             Finding(
@@ -329,56 +436,6 @@ def run_layout_check(rule: str, root: Path | None = None) -> list[Finding]:
             )
         )
     return findings
-
-
-def iter_defensive_attr_probes(
-    source: str,
-    filename: str = "<string>",
-    *,
-    allowed_lines: frozenset[int] | None = None,
-) -> list[tuple[int, bool, str]]:
-    """Return ``(lineno, is_self_probe, snippet)`` for ``hasattr``/3-arg ``getattr`` calls."""
-    try:
-        tree = ast.parse(source, filename=filename)
-    except SyntaxError:
-        return []
-    probes: list[tuple[int, bool, str]] = []
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
-            continue
-        is_hasattr = node.func.id == "hasattr" and len(node.args) >= 2
-        is_getattr_default = node.func.id == "getattr" and len(node.args) >= 3
-        if not (is_hasattr or is_getattr_default):
-            continue
-        end_lineno = node.end_lineno or node.lineno
-        if allowed_lines is not None and not any(
-            line in allowed_lines for line in range(node.lineno, end_lineno + 1)
-        ):
-            continue
-        target = node.args[0]
-        if (
-            is_getattr_default
-            and isinstance(target, ast.Name)
-            and target.id in NAMESPACE_TARGET_NAMES
-        ):
-            continue
-        snippet = " ".join(
-            (ast.get_source_segment(source, node) or node.func.id).split()
-        )
-        is_self = isinstance(target, ast.Name) and target.id == "self"
-        probes.append((node.lineno, is_self, snippet))
-    return probes
-
-
-def find_legacy_extra_install(line: str, path: str = "") -> str | None:
-    """Return the legacy non-``planner`` pyproject extra in ``line``, if any."""
-    if path.endswith(LEGACY_INSTALL_EXEMPT_SUFFIX):
-        return None
-    match = LEGACY_EXTRA_INSTALL.search(line)
-    if not match:
-        return None
-    extra = match.group(1).strip()
-    return None if extra == "planner" else extra
 
 
 @functools.cache
@@ -443,6 +500,11 @@ def check_parser(description: str) -> argparse.ArgumentParser:
         action="store_true",
         help="report findings on every line of the files, not only on new lines",
     )
+    parser.add_argument(
+        "--ci",
+        action="store_true",
+        help="run this area's repo-wide CI static gate",
+    )
     parser.add_argument("files", nargs="*", help="files to check (default: changed)")
     return parser
 
@@ -456,10 +518,16 @@ def select(area: str, args: argparse.Namespace) -> Selection:
     if not args.files:
         return Selection(base, tuple(area_changes(area, base)), args.all_lines)
     by_path = {c.path: c for c in changes(base)}
-    paths = [
-        Path(f).resolve().relative_to(REPO_ROOT.resolve()).as_posix()
-        for f in args.files
-    ]
+    repo_resolved = REPO_ROOT.resolve()
+    paths: list[str] = []
+    for raw in args.files:
+        resolved = Path(raw).resolve()
+        try:
+            paths.append(resolved.relative_to(repo_resolved).as_posix())
+        except ValueError as exc:
+            raise SystemExit(
+                f"error: {raw} lies outside repository root {REPO_ROOT}"
+            ) from exc
     selected = tuple(by_path.get(p, Change("M", p)) for p in paths)
     return Selection(base, selected, args.all_lines)
 
@@ -468,6 +536,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("list", "check"))
     parser.add_argument("--base", help="compare against this ref (default: RPent main)")
+    parser.add_argument(
+        "--ci",
+        action="store_true",
+        help="with 'check', also run every area's repo-wide CI static gate",
+    )
     args = parser.parse_args(argv)
     base = args.base or default_base()
 
@@ -491,18 +564,40 @@ def main(argv: list[str] | None = None) -> int:
             print("No changes against the base.")
         return 0
 
-    failed = []
-    for area in areas:
-        files = [c.path for c in routed[area.name]]
-        if not files:
-            continue
-        print(f"== {area.name} ({len(files)} file(s))", flush=True)
-        result = subprocess.run(
-            [sys.executable, str(area.check), "--base", base, *files], cwd=REPO_ROOT
-        )
-        if result.returncode:
-            failed.append(area.name)
-        print(flush=True)
+    failed: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="rpent-route-") as session_dir:
+        child_env = {**os.environ, _SESSION_DIR_ENV: session_dir}
+
+        for area in areas:
+            files = [c.path for c in routed[area.name]]
+            if not files:
+                continue
+            print(f"== {area.name} ({len(files)} file(s))", flush=True)
+            result = subprocess.run(
+                [sys.executable, str(area.check), "--base", base, *files],
+                cwd=REPO_ROOT,
+                env=child_env,
+            )
+            if result.returncode:
+                failed.append(area.name)
+            print(flush=True)
+
+        for area in areas:
+            triggered = args.ci or (
+                not routed[area.name] and any(area.triggers_ci(c.path) for c in touched)
+            )
+            if not triggered:
+                continue
+            print(f"== {area.name} (repo-wide CI gate)", flush=True)
+            res = subprocess.run(
+                [sys.executable, str(area.check), "--ci", "--base", base],
+                cwd=REPO_ROOT,
+                env=child_env,
+            )
+            if res.returncode and area.name not in failed:
+                failed.append(area.name)
+            print(flush=True)
+
     if unrouted:
         print("unrouted (no area check covers these):")
         for change in unrouted:
@@ -511,7 +606,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Checks with critical or major findings: {', '.join(failed)}")
         return 1
     print(
-        "No critical or major findings." if touched else "No changes against the base."
+        "No critical or major findings."
+        if (touched or args.ci)
+        else "No changes against the base."
     )
     return 0
 
