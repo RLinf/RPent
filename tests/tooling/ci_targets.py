@@ -29,35 +29,35 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
-_INSTALL_GLOBAL_PREFIXES = ("rpent/install/",)
-_INSTALL_GLOBAL_FILES = frozenset(
-    {
-        "rpent/cli/install.py",
-        "rpent-install.sh",
-        "pyproject.toml",
-        "setup.py",
-        "MANIFEST.in",
-        "tests/e2e_tests/run_gpu_suite.sh",
-        ".github/workflows/embodied-gpu-e2e.yml",
-    }
-)
-_RUNTIME_GLOBAL_FILES = frozenset(
-    {
-        "tests/tooling/ci_targets.py",
-        "tests/tooling/gpu_slots.py",
-        ".github/workflows/optin-gpu-e2e.yml",
-    }
-)
-
-
-def _is_component_install_file(rel_path: str) -> bool:
-    """Whether a file inside a component directory affects its installation."""
-    path = Path(rel_path)
-    if path.name == "component.toml":
-        return True
-    if "requirements" in path.parts:
-        return True
-    return path.name.endswith(("requirements.txt", "override.txt", "constraints.txt"))
+try:
+    from tests.tooling.ci_paths import (
+        INSTALL_GLOBAL_FILES as _INSTALL_GLOBAL_FILES,
+    )
+    from tests.tooling.ci_paths import (
+        INSTALL_GLOBAL_PREFIXES as _INSTALL_GLOBAL_PREFIXES,
+    )
+    from tests.tooling.ci_paths import (
+        RUNTIME_GLOBAL_FILES as _RUNTIME_GLOBAL_FILES,
+    )
+    from tests.tooling.ci_paths import (
+        is_component_install_file as _is_component_install_file,
+    )
+except ModuleNotFoundError:
+    _tooling_dir = str(Path(__file__).resolve().parent)
+    if _tooling_dir not in sys.path:
+        sys.path.insert(0, _tooling_dir)
+    from ci_paths import (
+        INSTALL_GLOBAL_FILES as _INSTALL_GLOBAL_FILES,
+    )
+    from ci_paths import (
+        INSTALL_GLOBAL_PREFIXES as _INSTALL_GLOBAL_PREFIXES,
+    )
+    from ci_paths import (
+        RUNTIME_GLOBAL_FILES as _RUNTIME_GLOBAL_FILES,
+    )
+    from ci_paths import (
+        is_component_install_file as _is_component_install_file,
+    )
 
 
 def _load_suites(root: Path) -> list[dict[str, Any]]:

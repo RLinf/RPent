@@ -47,11 +47,17 @@ def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Return YAM's robot-specific operating rules for Python cells."""
+    policy = (
+        system_parts.VLA
+        if (variables or {}).get("vla_enabled", False)
+        else system_parts.PRIMITIVES_ONLY
+    )
     return {
         "ROLE": system_parts.ROLE,
         "RUNTIME SAFETY": system_parts.RUNTIME_SAFETY,
         "PERCEPTION": system_parts.PERCEPTION,
         "CONTROL": system_parts.CONTROL,
+        "POLICY AVAILABILITY": policy,
     }
 
 

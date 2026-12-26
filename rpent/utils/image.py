@@ -12,13 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared algorithms for robot-owned move_to tools."""
+"""Helpers for encoding image payloads into wire-ready bytes."""
 
-from rpent.tools.move_to.controller import (
-    ServoConvergence,
-    ServoResult,
-    planned_move_to,
-    servo_move_to,
-)
+from __future__ import annotations
 
-__all__ = ["ServoConvergence", "ServoResult", "planned_move_to", "servo_move_to"]
+import io
+
+import imageio.v2 as imageio
+import numpy as np
+
+
+def encode_image_bytes(
+    image: bytes | bytearray | memoryview | np.ndarray,
+) -> bytes:
+    """Return raw bytes for an image, encoding NumPy arrays as PNG."""
+    if isinstance(image, np.ndarray):
+        buffer = io.BytesIO()
+        imageio.imwrite(buffer, image, format="png")
+        return buffer.getvalue()
+    return bytes(image)

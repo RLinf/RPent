@@ -28,14 +28,16 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
-
-from rpent.dashboard.events import DashboardEventSink, StepRecordEvent
+from rpent.dashboard.events import (
+    DashboardEventSink,
+    NullDashboardEventSink,
+    StepRecordEvent,
+)
 from rpent.observation import (
     MAX_IMAGE_BYTES,
     MAX_IMAGES,
@@ -45,7 +47,12 @@ from rpent.observation import (
 )
 from rpent.session import Payload
 from rpent.session.env_capture import current_tool_call
-from rpent.tools.base import Tool, ToolResult, iter_tools
+from rpent.tools.base import (
+    Tool,
+    ToolResult,
+    ToolValidationError,
+    iter_tools,
+)
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
 
@@ -200,9 +207,10 @@ class Toolkit:
     Subclasses extend ``__init__`` (calling ``super().__init__()`` first)
     and register additional tools with :meth:`add_tool`. Robot-specific
     subclasses receive their env/model/etc. as constructor arguments and
-    build the underlying env Primitives in ``__init__``; the toolkit
-    base class only contributes the common file/IO tools. Override
-    :meth:`close` to release robot-side primitives / servers at the end of the run.
+    build the underlying env primitives in ``__init__``; the toolkit
+    base class optionally contributes the common file/IO and finish tools.
+    Override :meth:`close` to release robot-side primitives / servers at the
+    end of the run.
     """
 
     _capture_observations = True
@@ -211,19 +219,23 @@ class Toolkit:
     def __init__(
         self,
         *,
-        dashboard_events: DashboardEventSink,
+        dashboard_events: DashboardEventSink | None = None,
         state: Any = None,
         memory: "MemoryManager | None",
         action_model_available: bool = True,
+        include_common_tools: bool = True,
     ) -> None:
         self._tools: dict[str, Tool] = {}
         self._registered_mcp_servers: set[str] = set()
-        self._dashboard_events = dashboard_events
+        self._dashboard_events: DashboardEventSink = (
+            NullDashboardEventSink() if dashboard_events is None else dashboard_events
+        )
         self._state = state
         self._memory = memory
         self._action_model_available = action_model_available
         self._scheduler = _Scheduler()
-        self._register_common_tools()
+        if include_common_tools:
+            self._register_common_tools()
 
     # ------------------------------------------------------------------
     # Registration
@@ -312,10 +324,9 @@ class Toolkit:
         self._memory.check_layout()
         for declaration in iter_tools(common):
             if declaration.name in {"read_text_file", "list_dir"}:
-                declaration = replace(
-                    declaration,
+                declaration = declaration.wrap(
                     description=declaration.description
-                    + self._memory.file_tool_description,
+                    + self._memory.file_tool_description
                 )
             self.add_tool(declaration)
 
@@ -341,9 +352,11 @@ class Toolkit:
         return self._state
 
     def list_tools(self) -> tuple[Tool, ...]:
-        """Return the native declarations with run-specific descriptions resolved."""
+        """Return the native declarations with templated descriptions resolved."""
         return tuple(
-            replace(tool, description=substitute(tool.description))
+            tool.wrap(description=substitute(tool.description))
+            if "{{" in tool.description
+            else tool
             for tool in self._tools.values()
         )
 
@@ -408,25 +421,9 @@ class Toolkit:
         if tool is None:
             return ToolResult(data={"error": f"unknown tool: {name}"})
         try:
-            parameters = tool.args_schema.model_validate(input_dict, strict=True)
-        except ValidationError as exc:
-            return ToolResult(
-                data={
-                    "error": f"bad arguments for {name}",
-                    "errors": exc.errors(
-                        include_url=False,
-                        include_context=False,
-                        include_input=False,
-                    ),
-                }
-            )
-        kwargs = {
-            field: getattr(parameters, field) for field in type(parameters).model_fields
-        }
-        # A registered remote tool's schema may admit properties this model does
-        # not declare (``extra="allow"``); forward them so the call carries
-        # every argument the server accepted. Local schemas forbid extras.
-        kwargs.update(parameters.model_extra or {})
+            kwargs = tool.validated_kwargs(input_dict)
+        except ToolValidationError as exc:
+            return exc.to_result()
 
         try:
             operation = self._scheduler.acquire(readonly=tool.readonly)
@@ -442,11 +439,7 @@ class Toolkit:
             capture = current_tool_call.get()
             token = _current_operation.set(operation)
             handler_started = False
-            uncertain_on_error = (
-                not tool.readonly
-                if tool.uncertain_on_error is None
-                else tool.uncertain_on_error
-            )
+            uncertain_on_error = tool.may_have_side_effects_on_error
             try:
                 self.raise_if_cancelled()
                 if capture is not None:
@@ -459,7 +452,7 @@ class Toolkit:
                 native = ToolResult(
                     data={
                         "error": f"bad arguments for {name}: {exc}",
-                        "got": input_dict,
+                        "got": dict(input_dict),
                     },
                     execution_uncertain=handler_started and uncertain_on_error,
                 )
@@ -512,7 +505,9 @@ class Toolkit:
                     native.data.setdefault("traceback", traceback.format_exc())
                     native.execution_uncertain = True
                 else:
-                    record = self._state.latest_record()
+                    record = (
+                        self._state.latest_record() if self._state is not None else None
+                    )
                     if native.is_error:
                         for key, value in native.data.items():
                             observed.data.setdefault(key, value)
@@ -659,13 +654,13 @@ class Toolkit:
         operation = self._scheduler.acquire(readonly=False, count_tool_call=False)
         try:
             self.raise_if_cancelled()
-            previous = self.state.latest_record()
+            previous = self._state.latest_record() if self._state is not None else None
             observed = self.get_env_state(
                 command={"action": "refresh_observation"},
                 result={},
                 elapsed_s=0,
             )
-            record = self.state.latest_record()
+            record = self._state.latest_record() if self._state is not None else None
             if record is not None and (
                 previous is None or record.step_idx != previous.step_idx
             ):

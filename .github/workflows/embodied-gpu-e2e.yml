@@ -65,6 +65,10 @@ jobs:
             fi
             script="$RUNNER_TEMP/base_ci_targets.py"
             git show "$BASE:tests/tooling/ci_targets.py" > "$script"
+            rm -f "$RUNNER_TEMP/ci_paths.py"
+            if git cat-file -e "$BASE:tests/tooling/ci_paths.py" 2>/dev/null; then
+              git show "$BASE:tests/tooling/ci_paths.py" > "$RUNNER_TEMP/ci_paths.py"
+            fi
           fi
           python3 -I "$script" "$BASE" "$GITHUB_SHA"
 

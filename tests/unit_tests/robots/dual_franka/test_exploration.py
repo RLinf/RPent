@@ -166,7 +166,7 @@ def test_reset_failure_never_advances_attempt_or_allows_motion(setup, failure):
     else:
         env.fail_observation = True
     assert "error" in reset(t, replies)
-    assert t._attempt == 0 and not t._scene_ready and not t.solved()
+    assert t._attempt_budget.attempt == 0 and not t._scene_ready and not t.solved()
     call(t, "move_delta", arm="left", delta_xyz=[0.01, 0, 0])
     assert not env.moves
 

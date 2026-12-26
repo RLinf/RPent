@@ -1,7 +1,7 @@
 添加动作原语
 ==================
 
-在 RPent 中，*动作原语* 负责将一次工具调用转换为环境可执行的动作。它既可以基于 VLA、WAM 或 Diffusion Policy，也可以是 ``move_to``、 ``open_gripper`` 等脚本化例程。本页介绍工具声明、注册与执行。
+在 RPent 中，*动作原语* 负责将一次工具调用转换为环境可执行的动作。它既可以基于 VLA、WAM 或 Diffusion Policy，也可以是 ``move_to``、``open_gripper`` 等脚本化例程。本页介绍工具声明、注册与执行。
 
 两类原语
 --------
@@ -61,7 +61,13 @@
            self._primitives = MyRobotPrimitives(env)
            self.add_tools(iter_tools(self._primitives))
 
-参数类型注解和 docstring 生成模型可见的 schema。Toolkit 校验参数，并在执行后通过 ``get_env_state`` 采集状态。``view_env_state``、``back_project`` 等读取工具使用 ``@tool(readonly=True)``。模块级工具可用 ``@tool(exclude=("state",))`` 排除内部资源参数，再通过 ``Tool.with_handler`` 绑定。在线规划器共用注册后的工具声明。如果机器人需要 ``move_to`` 或 RGB-D 感知工具，从零编写前先查看文末的 :ref:`reuse-shared-primitives`。
+``@tool`` 根据参数类型注解、Pydantic ``Field`` 约束和 Google 风格 docstring 生成工具 schema；``Toolkit`` 在执行前校验参数，执行后调用 ``get_env_state`` 采集状态（``ToolSpec`` 与 ``Toolkit`` 契约见 :doc:`interfaces`）。常用配置项如下：
+
+- ``@tool(readonly=True)``：标记 ``view_env_state``、``back_project`` 等只读工具，允许并发执行并默认跳过 ``get_env_state``。
+- ``@tool(exclude=("state",))`` 配合 ``Tool.with_handler(...)``：在模块级工具中隐藏内部资源参数，并在注册时绑定。
+- ``Tool.wrap()``：无需修改底层实现即可调整工具的说明、schema、只读标记或入参/返回值转换。
+
+如果机器人需要 ``move_to`` 或 RGB-D 感知工具，先查看 :ref:`reuse-shared-primitives`，再决定是否自行实现。
 
 .. _add-primitive-model-based:
 
@@ -108,10 +114,10 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 ----------------
 
 - **工具名称应描述意图，而非底层动作序列。** 例如使用 ``pi0_pick``，而不是 ``execute_action_chunk_of_length_20``。
-- **改变状态的工具在返回规划器前采集状态。** Toolkit 在处理函数执行后调用 ``get_env_state``，期间继续保持独占执行。``readonly`` 工具跳过这一步，并可与其他只读工具并行。
-- **保持结果数据简短。** 返回值会以文本形式提供给 LLM；图像、深度数据和其他大型观测应通过 ``EnvState.save`` 保存；``EnvState`` 会把每个逻辑基础文件名自动加入其持有的 ``StepRecord.artifacts`` 集合。图像通过 ``view_env_state`` 提供，几何数据通过环境工具访问，不返回原始路径。
+- **改变状态的工具在返回前采集状态。** 改变状态的工具会在返回前通过 ``get_env_state`` 采集状态；纯读取工具标记为 ``readonly=True``。
+- **保持结果数据简短。** 返回值会以文本形式提供给 LLM；图像、深度数据和其他大型观测应通过 ``EnvState.save`` 保存；``EnvState`` 会自动将每个逻辑基础文件名记入 ``StepRecord.artifacts``。图像通过 ``view_env_state`` 提供，几何数据通过环境工具访问，不返回原始路径。
 - **让图像和相机信息一一对应。** 每读到一张图像，就把图像字节、步骤记录、相机名和 ``StepRecord.artifacts`` 中的名称传给 ``rpent.observation.recorded_image``，再按显示顺序把各组结果传给 ``ToolResult.from_images``。只有世界坐标图与图像来自同一相机、同一观测步，且分辨率相同，才能用 ``world`` 指定世界坐标图。图像尺寸先写高度，再写宽度。查询世界坐标图时，先传行号，再传列号。
-- **安全限制由 ``env_server`` 强制执行。** LLM 可能使用任意参数调用工具，因此工作空间边界和安全限制不能只依赖 toolkit。
+- **在服务端强制执行安全限制。** LLM 可能传入任意参数，工作空间边界和安全限制必须放在 ``env_server``，不能只依赖 ``Toolkit``。
 
 .. _reuse-shared-primitives:
 
@@ -120,10 +126,10 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 
 RPent 提供可复用的运动控制器与感知工具，各平台可直接接入到自己的 ``Toolkit`` 中。
 
-共享 ``move_to`` 控制器
-~~~~~~~~~~~~~~~~~~~~~~~
+共享运动控制器
+~~~~~~~~~~~~~~
 
-如果 ``move_to`` 原语采用闭环笛卡尔伺服或关节空间运动规划，可以直接复用 ``rpent/tools/move_to/`` 中的控制器，避免重复实现目标校验和到位判断。回调接口与接入示例见 :ref:`add-robot-move-to`。
+如果 ``move_to`` 原语采用闭环笛卡尔伺服或关节空间运动规划，或夹爪工具采用闭环开度控制，可以直接复用 ``rpent/tools/motion/`` 中的控制器，避免重复实现目标校验和到位判断。回调接口与接入示例见 :ref:`add-robot-move-to`。
 
 .. _rgbd-robot-integration:
 

@@ -25,10 +25,26 @@ from pydantic import Field
 from rpent.dashboard.events import DashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.observation import recorded_image
-from rpent.session import EnvState
+from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.toolkit import Toolkit
+
+
+def _state_fields(record: StepRecord) -> dict[str, Any]:
+    return {
+        "step": record.step_idx,
+        "task_language": record.extras["task_language"],
+        "terminated": record.terminated,
+        "truncated": record.truncated,
+        "state": record.state,
+    }
+
+
+ROBOLAB_ACTION_SEGMENT_NOTES: dict[str, str] = {
+    "arm": "DROID arm joint positions",
+    "gripper": "DROID gripper command",
+}
 
 
 class RoboLabToolkit(Toolkit):
@@ -53,7 +69,13 @@ class RoboLabToolkit(Toolkit):
             action_model_available=model is not None,
         )
         self.add_tool(self.view_env_state)
-        self.add_tool(direct_action_tool(env.action_specs, self._execute_action))
+        self.add_tool(
+            direct_action_tool(
+                env.action_specs,
+                self._execute_action,
+                segment_notes=ROBOLAB_ACTION_SEGMENT_NOTES,
+            )
+        )
         self.add_tool(self.pi05_act)
         self._capture(command=None, result=None, elapsed_s=None)
         self._publish_step(self.state.latest_record())
@@ -108,14 +130,7 @@ class RoboLabToolkit(Toolkit):
         except (KeyError, LookupError, ValueError) as exc:
             return ToolResult(data={"error": str(exc)})
         return ToolResult.from_images(
-            data={
-                "step": record.step_idx,
-                "task_language": record.extras["task_language"],
-                "terminated": record.terminated,
-                "truncated": record.truncated,
-                "state": record.state,
-                "artifacts": sorted(record.artifacts),
-            },
+            data={**_state_fields(record), "artifacts": sorted(record.artifacts)},
             images=(
                 recorded_image(
                     self.state.load_bytes(name, step=record.step_idx),

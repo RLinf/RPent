@@ -33,7 +33,7 @@ import numpy as np
 import pytest
 
 from components.models.sam3.client import Sam3Result
-from robots.libero import robot_spec, toolkit
+from robots.libero import robot_spec, toolkit, tools
 from robots.libero.observations import LiberoGeometryObservations
 from robots.libero.tools import LiberoPrimitives
 from rpent.dashboard.events import NullDashboardEventSink
@@ -684,3 +684,10 @@ def test_back_project_uses_matching_recorded_resolution(tmp_path):
             selection={"image_shape": [2 * scale, 3 * scale], "points_rc": [[1, 2]]},
         )
         assert result.data["samples_xyz"] == [[scale] * 3]
+
+
+def test_world_projection_preserves_unmasked_depth_and_camera_axes():
+    meta = {"intrinsic_K": np.eye(3), "extrinsic_cam2world": np.eye(4)}
+    world = tools._world_from_depth(np.array([[0, -1, 2]]), meta)
+    assert world.dtype == np.float64
+    np.testing.assert_array_equal(world, [[[0, 0, 0], [-1, 0, -1], [4, 0, 2]]])

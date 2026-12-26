@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Pure-NumPy rotation and world-yaw utilities shared by ``move_to`` backends."""
+"""Quaternion, rotation matrix and world yaw conversions in NumPy."""
 
 from __future__ import annotations
 
@@ -21,32 +21,69 @@ from typing import Literal
 
 import numpy as np
 
+QuaternionOrder = Literal["wxyz", "xyzw"]
 MIN_YAW_HORIZONTAL_PROJECTION = 1e-6
+
+
+def _wxyz_components(quat: np.ndarray, order: QuaternionOrder) -> np.ndarray:
+    if order == "wxyz":
+        return quat
+    if order == "xyzw":
+        x, y, z, w = quat
+        return np.array([w, x, y, z], dtype=np.float64)
+    raise ValueError(
+        f"unsupported quaternion order {order!r}; expected 'wxyz' or 'xyzw'"
+    )
 
 
 def to_wxyz(
     quat: Sequence[float] | np.ndarray,
-    order: Literal["wxyz", "xyzw"] = "wxyz",
+    order: QuaternionOrder = "wxyz",
 ) -> np.ndarray:
     """Validate and normalize a quaternion into ``[qw, qx, qy, qz]`` order."""
     arr = np.asarray(quat, dtype=np.float64)
     if arr.shape != (4,) or not np.isfinite(arr).all():
         raise ValueError(f"quaternion must be 4 finite numbers, got {arr.tolist()!r}")
-    if order == "xyzw":
-        arr = np.array([arr[3], arr[0], arr[1], arr[2]], dtype=np.float64)
-    elif order != "wxyz":
-        raise ValueError(
-            f"unsupported quaternion order {order!r}; expected 'wxyz' or 'xyzw'"
-        )
+    arr = _wxyz_components(arr, order)
     norm = float(np.linalg.norm(arr))
     if norm == 0.0:
         raise ValueError("quaternion must be non-zero")
     return arr / norm
 
 
+def to_xyzw(quat_wxyz: Sequence[float] | np.ndarray) -> np.ndarray:
+    """Reorder a wxyz quaternion without changing its sign or magnitude."""
+    w, x, y, z = quat_wxyz
+    return np.array([x, y, z, w], dtype=np.float64)
+
+
+def quat_multiply_wxyz(
+    left: Sequence[float] | np.ndarray, right: Sequence[float] | np.ndarray
+) -> np.ndarray:
+    """Return the Hamilton product in wxyz order, without normalizing either operand."""
+    w1, x1, y1, z1 = left
+    w2, x2, y2, z2 = right
+    return np.asarray(
+        [
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        ],
+        dtype=np.float64,
+    )
+
+
 def quat_to_rotmat(quat_wxyz: Sequence[float] | np.ndarray) -> np.ndarray:
     """Convert a ``wxyz`` quaternion to a 3x3 rotation matrix."""
-    w, x, y, z = to_wxyz(quat_wxyz, "wxyz")
+    return unit_quat_to_rotmat(to_wxyz(quat_wxyz, "wxyz"))
+
+
+def unit_quat_to_rotmat(
+    quat: Sequence[float] | np.ndarray, *, quat_order: QuaternionOrder = "wxyz"
+) -> np.ndarray:
+    """Build a 3x3 rotation matrix from an already normalized quaternion."""
+    w, x, y, z = _wxyz_components(np.asarray(quat, dtype=np.float64), quat_order)
     return np.array(
         [
             [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
@@ -108,9 +145,18 @@ def normalize_rotmat(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndarr
     return u @ vt
 
 
-def rotmat_to_wxyz(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
-    """Convert a 3x3 proper rotation matrix to a unit ``[qw, qx, qy, qz]`` quaternion."""
-    r = normalize_rotmat(matrix)
+def rotmat_to_wxyz(
+    matrix: Sequence[Sequence[float]] | np.ndarray, *, orthogonalize: bool = True
+) -> np.ndarray:
+    """Return a unit wxyz quaternion, optionally projecting a noisy matrix onto SO(3).
+
+    Callers that have already checked the rotation can skip the projection.
+    """
+    r = (
+        normalize_rotmat(matrix)
+        if orthogonalize
+        else np.asarray(matrix, dtype=np.float64)
+    )
     # For a unit quaternion q, these rows form 4 q qᵀ. The largest diagonal
     # selects the best-conditioned row, including at half turns where w is zero.
     xx, xy, xz = r[0]
@@ -138,3 +184,58 @@ def rotmat_to_rotvec(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndarr
         return 2.0 * vec
     angle = 2.0 * float(np.arctan2(norm, q[0]))
     return vec * (angle / norm)
+
+
+def rpy_to_rotmat(rpy: Sequence[float] | np.ndarray) -> np.ndarray:
+    """Build a 3x3 rotation matrix from fixed-axis (extrinsic) ``[roll, pitch, yaw]`` radians.
+
+    Matches ``scipy.spatial.transform.Rotation.from_euler("xyz", rpy).as_matrix()``,
+    i.e. ``R = Rz(yaw) @ Ry(pitch) @ Rx(roll)``.
+    """
+    arr = np.asarray(rpy, dtype=np.float64)
+    if arr.shape != (3,) or not np.isfinite(arr).all():
+        raise ValueError(
+            f"rpy must be 3 finite angles in radians, got {arr.tolist()!r}"
+        )
+    roll, pitch, yaw = float(arr[0]), float(arr[1]), float(arr[2])
+    cr, sr = np.cos(roll), np.sin(roll)
+    cp, sp = np.cos(pitch), np.sin(pitch)
+    cy, sy = np.cos(yaw), np.sin(yaw)
+    return np.array(
+        [
+            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+            [-sp, cp * sr, cp * cr],
+        ],
+        dtype=np.float64,
+    )
+
+
+def rotmat_to_rpy(
+    matrix: Sequence[Sequence[float]] | np.ndarray, *, orthogonalize: bool = True
+) -> np.ndarray:
+    """Extract fixed-axis (extrinsic) ``[roll, pitch, yaw]`` radians from a 3x3 rotation matrix.
+
+    Matches ``scipy.spatial.transform.Rotation.from_matrix(matrix).as_euler("xyz")``,
+    setting yaw to ``0.0`` at gimbal lock (``|pitch| == pi / 2``).
+    """
+    if orthogonalize:
+        r = normalize_rotmat(matrix)
+    else:
+        r = np.asarray(matrix, dtype=np.float64)
+        if r.shape != (3, 3) or not np.isfinite(r).all():
+            raise ValueError(
+                f"rotation matrix must be a finite 3x3 array, got shape {r.shape}"
+            )
+    cos_pitch = float(np.hypot(r[0, 0], r[1, 0]))
+    pitch = float(np.arctan2(-r[2, 0], cos_pitch))
+    if cos_pitch >= 1e-7:
+        roll = float(np.arctan2(r[2, 1], r[2, 2]))
+        yaw = float(np.arctan2(r[1, 0], r[0, 0]))
+    elif pitch > 0.0:
+        roll = float(np.arctan2(r[0, 1], r[1, 1]))
+        yaw = 0.0
+    else:
+        roll = float(np.arctan2(-r[0, 1], r[1, 1]))
+        yaw = 0.0
+    return np.array([roll, pitch, yaw], dtype=np.float64)

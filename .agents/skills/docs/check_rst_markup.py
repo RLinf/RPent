@@ -49,11 +49,14 @@ Exit code is 1 when any ERROR is reported, 0 otherwise (warnings pass).
 from __future__ import annotations
 
 import argparse
+import functools
 import re
 import sys
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 DEFAULT_ROOTS = ("docs/source-en", "docs/source-zh")
 
@@ -69,14 +72,19 @@ LITERAL_DIRECTIVES = frozenset(
         "sourcecode",
     }
 )
+_DIRECTIVE_RE = re.compile(r"^\.\.\s+(?:\|[^|]+\|\s+)?([A-Za-z0-9_.-]+)::(?:\s|$)")
 
 
+@functools.cache
 def _character_classes() -> tuple[re.Pattern[str], re.Pattern[str]]:
     """Build the character classes docutils uses around inline markup."""
     try:
         from docutils.utils import punctuation_chars as pc
-    except ImportError:  # pragma: no cover
-        sys.exit("error: this check needs docutils; run 'pip install docutils'")
+    except ImportError as exc:  # pragma: no cover
+        raise ModuleNotFoundError(
+            "docutils is required for RST markup checks; run 'pip install docutils'",
+            name="docutils",
+        ) from exc
 
     prefix = re.compile("[\\s%s%s]" % (pc.openers, pc.delimiters))
     suffix = re.compile(
@@ -85,7 +93,9 @@ def _character_classes() -> tuple[re.Pattern[str], re.Pattern[str]]:
     return prefix, suffix
 
 
-START_PREFIX_RE, END_SUFFIX_RE = _character_classes()
+def _has_valid_prefix(char: str) -> bool:
+    prefix, _ = _character_classes()
+    return prefix.match(char) is not None
 
 
 @dataclass
@@ -119,6 +129,58 @@ class Block:
 
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
+
+
+def _iter_filtered_lines(source: str, *, skip_literal: bool) -> list[tuple[int, str]]:
+    """Return ``(1-based lineno, line)`` skipping RST comments and optionally literal blocks."""
+    lines = source.splitlines()
+    kept: list[tuple[int, str]] = []
+    skip_above: int | None = None
+    pending_literal = False
+
+    for number, line in enumerate(lines, start=1):
+        stripped = line.strip()
+
+        if skip_above is not None:
+            if not stripped or _indent(line) > skip_above:
+                continue
+            skip_above = None
+
+        if not stripped:
+            if pending_literal:
+                skip_above = _indent(lines[number - 2]) if number >= 2 else 0
+                pending_literal = False
+            kept.append((number, line))
+            continue
+
+        if stripped.startswith(".."):
+            directive = _DIRECTIVE_RE.match(stripped)
+            name = directive.group(1) if directive else ""
+            is_comment = directive is None
+            if is_comment or (skip_literal and name in LITERAL_DIRECTIVES):
+                skip_above = _indent(line)
+                continue
+            kept.append((number, line))
+            continue
+
+        if skip_literal and stripped.startswith(">>>"):
+            skip_above = _indent(line)
+            continue
+
+        kept.append((number, line))
+        pending_literal = skip_literal and stripped.endswith("::")
+
+    return kept
+
+
+def non_verbatim_lines(source: str) -> list[tuple[int, str]]:
+    """Lines outside literal directives, ``::`` literal blocks, doctests, and RST comments."""
+    return _iter_filtered_lines(source, skip_literal=True)
+
+
+def non_comment_lines(source: str) -> list[tuple[int, str]]:
+    """Lines outside RST comments (preserving code blocks for command checks)."""
+    return _iter_filtered_lines(source, skip_literal=False)
 
 
 def prose_blocks(source: str) -> list[Block]:
@@ -159,8 +221,9 @@ def prose_blocks(source: str) -> list[Block]:
 
         if stripped.startswith(".."):
             flush()
-            name = stripped[2:].strip().split("::", 1)[0].strip()
-            is_comment = "::" not in stripped[2:]
+            directive = _DIRECTIVE_RE.match(stripped)
+            name = directive.group(1) if directive else ""
+            is_comment = directive is None
             if is_comment or name in LITERAL_DIRECTIVES:
                 skip_above = _indent(line)
             continue
@@ -202,7 +265,7 @@ def _valid_start(text: str, index: int, marker: str) -> bool:
         return False
     if index == 0:
         return True
-    return START_PREFIX_RE.match(text[index - 1]) is not None
+    return _has_valid_prefix(text[index - 1])
 
 
 def _valid_end(text: str, index: int, marker: str) -> bool:
@@ -211,7 +274,8 @@ def _valid_end(text: str, index: int, marker: str) -> bool:
     after = index + len(marker)
     if after >= len(text):
         return True
-    return END_SUFFIX_RE.match(text[after]) is not None
+    _, suffix = _character_classes()
+    return suffix.match(text[after]) is not None
 
 
 def _describe(char: str) -> str:
@@ -260,7 +324,7 @@ def check_block(path: Path, block: Block) -> list[Finding]:
                 and index > 0
                 and after < len(text)
                 and not text[after].isspace()
-                and START_PREFIX_RE.match(text[index - 1]) is None
+                and not _has_valid_prefix(text[index - 1])
                 and ord(text[index - 1]) > 0x7F
             ):
                 findings.append(
@@ -359,8 +423,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     findings: list[Finding] = []
-    for path in collect(args.targets or list(DEFAULT_ROOTS)):
-        findings += check_file(path)
+    try:
+        for path in collect(args.targets or list(DEFAULT_ROOTS)):
+            findings += check_file(path)
+    except ModuleNotFoundError as exc:
+        if exc.name != "docutils":
+            raise
+        print(
+            "skipped: RST markup checks need docutils "
+            "(install infra-dev or set DOCS_VENV)"
+        )
+        return 0
     if args.errors_only:
         findings = [f for f in findings if f.level == "ERROR"]
 

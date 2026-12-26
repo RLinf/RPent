@@ -16,7 +16,7 @@ Leaderboard (`leaderboard/`) and Resources (`resources/`) pages follow this file
 
 The reader of a user-facing page is an engineer running tasks with RPent who has not opened its source code.
 
-- Describe what the reader runs, configures, and observes: CLI flags, install extras, environment variables, saved artifacts, and the environment's native success criterion.
+- Describe what the reader runs, configures, and observes: CLI flags, install components (`./rpent-install.sh install <component>`), environment variables, saved artifacts, and the environment's native success criterion.
 - Name a piece of code only when the reader types, runs, opens, or edits it: commands, CLI flags, config keys, paths, and—on Development pages—the public classes and hooks a contributor implements or calls.
 - Never explain user-facing behavior by touring `rpent/`, `robots/`, or `components/` modules.
 - Rewrite code-tour sentences around observable behavior:
@@ -26,7 +26,7 @@ The reader of a user-facing page is an engineer running tasks with RPent who has
 ## Lead with the purpose
 
 - The first prose sentence (after any opening figure) states what the page lets the reader do, understand, choose, or look up.
-- State prerequisites (OS, Python version, install extra, GPU/hardware, assets, checkpoints) before the first command.
+- State prerequisites (OS, Python version, install component, GPU/hardware, assets, checkpoints) before the first command.
 - Describe current behavior and real operational constraints. Leave out review exchanges, history of replaced implementations ("previously", "the fixed installer no longer..."), and sentences that only say what is not needed. Keep negatives only when they state a real limit, failure condition, safety rule, or compatibility boundary.
 
 ## Prefer simplicity and readability over verbosity
@@ -41,7 +41,7 @@ When completeness and readability pull in opposite directions, trim the main pat
 
 ## Be accurate
 
-- Verify every command, CLI flag, config key, install extra, default, path, and success signal against `rpent/`, `robots/`, and `pyproject.toml`.
+- Verify every command, CLI flag, config key, install component, default, path, and success signal against `rpent/`, `robots/`, `components/`, and `component.toml` manifests.
 - Keep bounded functional completion (`finish`) distinct from the environment's native success criterion (`terminated` or benchmark verifier reward).
 - Update all affected EN/ZH pages, docstrings, and README entries when public behavior changes.
 - Use one term per concept ([glossary.md](glossary.md)).

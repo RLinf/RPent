@@ -27,6 +27,7 @@ from components.sim.robodojo.access import CAMERAS, public_episode_budget
 from rpent.observation import recorded_image
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
+from rpent.spatial.projection import world_from_depth
 from rpent.tools import ToolResult, tool
 from rpent.tools.world_coordinates import artifact_name, load_world_xyz
 from rpent.tools.world_coordinates import query_world_map as query_world_map
@@ -63,23 +64,18 @@ def view_env_state(step: int = -1, *, state: Any) -> ToolResult:
         "result": record.result,
         "elapsed_s": record.elapsed_s,
     }
-    images = []
-    for camera, artifact in CAMERA_ARTIFACTS:
-        if artifact in record.artifacts:
-            try:
-                raw = state.load_bytes(artifact, step=record.step_idx)
-                view = camera.removeprefix("cam_")
-                images.append(
-                    recorded_image(
-                        raw,
-                        record,
-                        camera,
-                        artifact,
-                        world=artifact_name(view, "world_xyz"),
-                    )
-                )
-            except FileNotFoundError:
-                pass
+    images = [
+        recorded_image(
+            raw,
+            record,
+            camera,
+            artifact,
+            world=artifact_name(camera.removeprefix("cam_"), "world_xyz"),
+        )
+        for camera, artifact, raw in state.iter_recorded_images(
+            record, CAMERA_ARTIFACTS
+        )
+    ]
     return ToolResult.from_images(result, images)
 
 
@@ -288,29 +284,13 @@ def _world_from_depth(depth, intrinsic, cam2world) -> np.ndarray:
     cam2world = np.asarray(cam2world, dtype=np.float64)
     if depth.ndim != 2:
         raise ValueError("depth must have shape [H,W]")
-    if (
-        intrinsic.shape != (3, 3)
-        or cam2world.shape != (4, 4)
-        or not np.isfinite(intrinsic).all()
-        or not np.isfinite(cam2world).all()
-        or intrinsic[0, 0] <= 0
-        or intrinsic[1, 1] <= 0
-    ):
+    try:
+        world = world_from_depth(depth, intrinsic, cam2world, camera_axes="opengl")
+    except ValueError as exc:
         raise ValueError(
             "camera calibration must be finite with positive focal lengths"
-        )
-    valid = np.isfinite(depth) & (depth > 0)
-    depth = np.where(valid, depth, np.nan)
-    rows, cols = np.indices(depth.shape)
-    points = np.stack(
-        (
-            (cols - intrinsic[0, 2]) * depth / intrinsic[0, 0],
-            -(rows - intrinsic[1, 2]) * depth / intrinsic[1, 1],
-            -depth,
-        ),
-        axis=-1,
-    )
-    return (points @ cam2world[:3, :3].T + cam2world[:3, 3]).astype(np.float32)
+        ) from exc
+    return world.astype(np.float32)
 
 
 def _refresh_obs(primitives) -> dict:
