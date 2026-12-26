@@ -14,6 +14,10 @@
 
 """Agent tool declarations, stateless specs, validation, and execution."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 from rpent.tools.base import (
     Tool,
     ToolResult,
@@ -23,7 +27,9 @@ from rpent.tools.base import (
     tool,
     tool_error,
 )
-from rpent.tools.toolkit import Toolkit
+
+if TYPE_CHECKING:
+    from rpent.tools.toolkit import Toolkit
 
 __all__ = [
     "Tool",
@@ -35,3 +41,11 @@ __all__ = [
     "tool",
     "tool_error",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "Toolkit":
+        from rpent.tools.toolkit import Toolkit
+
+        return Toolkit
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
