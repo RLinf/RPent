@@ -50,8 +50,11 @@ from rpent.tools.observation import (
     MAX_IMAGE_BYTES,
     MAX_IMAGES,
     CameraMetadata,
+    ImageDeliveryPolicy,
+    deliver_images,
     recorded_image,
     select_images,
+    validate_image_delivery,
 )
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
@@ -298,6 +301,7 @@ class Toolkit:
         memory: "MemoryManager | None",
         action_model_available: bool = True,
         include_common_tools: bool = True,
+        image_delivery: ImageDeliveryPolicy = "all",
     ) -> None:
         self._tools: dict[str, Tool] = {}
         self._registered_mcp_servers: set[str] = set()
@@ -307,6 +311,9 @@ class Toolkit:
         self._state = state
         self._memory = memory
         self._action_model_available = action_model_available
+        self._image_delivery: ImageDeliveryPolicy = validate_image_delivery(
+            image_delivery
+        )
         self._scheduler = _Scheduler()
         if include_common_tools:
             self._register_common_tools()
@@ -426,6 +433,15 @@ class Toolkit:
     def optional_state(self) -> "EnvState | None":
         """Return the run's artifact and step store, or None when absent."""
         return self._state
+
+    @property
+    def image_delivery(self) -> ImageDeliveryPolicy:
+        """Return which post-action observation images are attached automatically."""
+        return self._image_delivery
+
+    def set_image_delivery(self, policy: ImageDeliveryPolicy) -> None:
+        """Configure which post-action observation images are attached automatically."""
+        self._image_delivery = validate_image_delivery(policy)
 
     def list_tools(self) -> tuple[Tool, ...]:
         """Return the native declarations with templated descriptions resolved."""
@@ -733,11 +749,19 @@ class Toolkit:
                         observed.data["error"] = native.data["error"]
                     elif tool.preserve_result and native.data:
                         observed.data.setdefault("tool_result", native.data)
+                    observed_images = deliver_images(
+                        observed.iter_images(), self._image_delivery
+                    )
                     native = ToolResult.from_images(
                         data=observed.data,
-                        images=chain(native.iter_images(), observed.iter_images()),
+                        images=chain(native.iter_images(), observed_images),
                         execution_uncertain=(
                             native.execution_uncertain or observed.execution_uncertain
+                        ),
+                        recorded_step=(
+                            record.step_idx
+                            if record is not None
+                            else observed.recorded_step
                         ),
                     )
                 if record is not None:
@@ -801,7 +825,11 @@ class Toolkit:
         """Read the preferred observation or recover its recorded artifacts without acting."""
         observation = self._read_observation_tool()
         record = self._state.latest_record() if self._state is not None else None
-        effective_max_images = max_images if self._include_images else 0
+        effective_max_images = (
+            0
+            if not self._include_images or self._image_delivery == "none"
+            else max_images
+        )
         if observation is not None:
             name, result = observation
             if (
@@ -820,7 +848,10 @@ class Toolkit:
                 preserved_step = result.recorded_step
                 if preserved_step is None:
                     preserved_step = fallback_step
-                images = result.iter_images(fallback_step=fallback_step)
+                images = deliver_images(
+                    result.iter_images(fallback_step=fallback_step),
+                    self._image_delivery,
+                )
                 return name, ToolResult.from_images(
                     result.data,
                     select_images(
@@ -836,7 +867,7 @@ class Toolkit:
         return "artifacts", ToolResult.from_images(
             record.to_blob(),
             select_images(
-                self._artifact_images(record),
+                deliver_images(self._artifact_images(record), self._image_delivery),
                 max_images=effective_max_images,
                 max_total_image_bytes=max_total_image_bytes,
             ),

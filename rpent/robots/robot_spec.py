@@ -41,6 +41,7 @@ from rpent.evaluation import RunFinalizer
 from rpent.robots.prompt_bundle import PromptBundle
 
 if TYPE_CHECKING:
+    from rpent.tools.observation import ImageDeliveryPolicy
     from rpent.tools.toolkit import Toolkit
     from rpent.utils.daemon import ProcessDaemon
     from rpent.utils.mcp_servers import McpServerSpec
@@ -71,6 +72,8 @@ class RunConfig:
     mcp_servers: tuple["McpServerSpec", ...] = ()
     #: False builds toolkits without a memory corpus or file tools.
     use_memory: bool = True
+    #: Optional post-action image delivery policy applied by ``get_toolkit``.
+    image_delivery: "ImageDeliveryPolicy | None" = None
 
 
 @dataclass(frozen=True)

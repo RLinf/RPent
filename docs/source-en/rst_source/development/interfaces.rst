@@ -191,9 +191,14 @@ tools.
 Tools without ``readonly=True`` run exclusively in admission order, and waiting
 exclusive calls take priority over new readonly calls. Exclusive execution
 covers post-action ``get_env_state`` capture and Dashboard event publishing
-when ``state`` is set. A readonly handler that updates shared caches must
-synchronize those updates itself. ``EnvState.save`` writes artifacts one at a
-time. See :doc:`add_primitive` for examples and ``refresh_observation()``.
+when ``state`` is set. ``Toolkit`` filters post-action observation images
+according to ``image_delivery`` (``"all"``, ``"primary"``, or ``"none"``,
+configurable via ``set_image_delivery()`` or ``--image-delivery``) without
+affecting explicit ``view_env_state`` calls; robots mark their primary camera
+with ``recorded_image(..., is_primary=True)``. A readonly handler that updates
+shared caches must synchronize those updates itself. ``EnvState.save`` writes
+artifacts one at a time. See :doc:`add_primitive` for examples and
+``refresh_observation()``.
 
 Mark pure read-only tools with ``parallel_batchable=True`` to include them in
 ``Toolkit.parallel_readonly_tools``. ``execute_readonly_batch()`` runs batched

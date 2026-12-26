@@ -104,6 +104,9 @@
    * - ``--no-images``
      - ``false``
      - 使用 ``api`` 规划器时不向模型发送图像；在 ``--policy-mode code`` 下，所有支持的规划器均不会在 Python 代码执行结果中收到工具图像；在 ``--context-strategy reconstructed_history`` 下，``--no-images`` 会在模型请求中省略全部观测图像与工具图像。
+   * - ``--image-delivery``
+     - ``all``
+     - 控制改变状态的动作结束后自动附带的观测图像：``all``\ （全部）、``primary``\ （仅主视角）或 ``none``\ （不自动附带）。对所有机器人和在线规划器生效，显式调用 ``view_env_state`` 时仍返回全部视角。
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code 美元预算；默认取 ``MAX_BUDGET_USD`` 或 10。
