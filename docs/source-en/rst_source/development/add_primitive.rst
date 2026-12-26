@@ -208,8 +208,11 @@ the platform's observation adapter to return a
 3D data for that camera and step. The adapter can supply an aligned world XYZ
 map in meters, or an aligned optical-axis depth map in meters together with the
 camera intrinsics and the camera-to-world transform (for wrist cameras, use the
-arm's capture-time pose). See ``robots/libero/observations.py`` and
-``robots/libero/toolkit.py`` for a complete reference implementation.
+arm's capture-time pose). Pass ``camera_axes="opengl"`` for OpenGL/MuJoCo camera
+poses (+Y up, -Z forward). Depth-backed observations project only queried pixels
+for ``back_project`` and ``segment`` and compute the full ``world_xyz`` map on
+demand. See ``robots/libero/observations.py``, ``robots/metaworld/geometry.py``,
+and ``robots/libero/toolkit.py`` for reference implementations.
 
 To filter ``back_project`` samples by height, supply the world up direction
 (``up_direction``). When ``geometry`` measures the object described in ``query``,
@@ -243,6 +246,14 @@ you only need ``back_project`` and ``segment``):
            grounder=grounder, check_cancelled=self.raise_if_cancelled,
        )
        self.add_tool(geometry.geometry)
+
+To run ``back_project`` and ``segment`` without writing step files to disk, use
+``components.tools.rgbd.store.InMemoryObservationStore`` as ``observations``
+(which also provides ``register_mask`` and ``get_mask`` for bit-packed masks)
+and pass ``state=None`` to ``SegmentTool`` (set ``render_overlay=False`` to skip
+encoding overlay PNGs). When running multiple text-prompt ``segment`` calls in
+one read-only turn, wrap them in ``SegmentTool.batch_text_queries(calls)`` to
+merge prompts for the same camera view into one ``segment_texts`` RPC.
 
 ``geometry`` caches measurement results for the current observation step. If you
 reuse the same geometry tool instance across episodes and step numbers restart,
