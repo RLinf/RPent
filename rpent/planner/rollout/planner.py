@@ -38,9 +38,8 @@ from rpent.planner.base import (
     Planner,
     PlannerCancellation,
     PlannerResult,
-    _wait_for_cleanup,
-    cancel_and_wait,
     execute_tool,
+    run_blocking_with_cancel,
     run_planner_loop,
 )
 from rpent.planner.context.adapters import request_to_openai_messages
@@ -632,20 +631,7 @@ def _normalize_tool_calls(raw: Sequence[Any], turn: int) -> list[dict[str, Any]]
 
 async def _run_blocking(toolkit: Toolkit, fn: Callable[[], Any]) -> Any:
     """Run a blocking toolkit call off the event loop and drain on cancellation."""
-    worker = asyncio.create_task(asyncio.to_thread(fn))
-    try:
-        return await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        try:
-            await cancel_and_wait(toolkit.cancel_active_and_wait)
-        finally:
-            from rpent.tools.toolkit import ToolCancelled
-
-            try:
-                await _wait_for_cleanup(worker)
-            except ToolCancelled:
-                pass
-        raise
+    return await run_blocking_with_cancel(fn, cancel=toolkit.cancel_active_and_wait)
 
 
 async def _run_toolkit_calls(

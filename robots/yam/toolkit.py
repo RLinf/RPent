@@ -399,14 +399,12 @@ class YamToolkit(Toolkit):
         return captured
 
     def cancel_active_and_wait(self) -> None:
-        with self._scheduler.condition:
-            calls = self._scheduler.cancel()
-            active = bool(self._scheduler.active)
+        outcome = self._scheduler.cancel_guarded()
         try:
-            if active:
+            if outcome.had_active:
                 self._primitives.env.request_stop()
         finally:
-            self._scheduler.wait(calls)
+            self._scheduler.wait(outcome.calls)
 
     @tool
     def render(self) -> ToolResult:

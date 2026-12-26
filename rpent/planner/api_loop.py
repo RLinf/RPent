@@ -101,6 +101,7 @@ from rpent.planner.base import (
     _wait_for_cleanup,
     cancel_and_wait,
     execute_tool,
+    run_blocking_with_cancel,
     run_planner_loop,
 )
 from rpent.prompt.api import (
@@ -604,14 +605,10 @@ class _HarnessToolkit(FunctionToolset):
         """Read a saved image by artifact filename and step (-1 selects the latest)."""
         with self.capture.tool(ctx) if self.capture else nullcontext():
             self._record_call("read_image", {"name": name, "step": step}, ctx)
-            worker = asyncio.create_task(
-                asyncio.to_thread(self._read_image, name, step)
+            result = await run_blocking_with_cancel(
+                lambda: self._read_image(name, step),
+                cancel=self.toolkit.cancel_active_and_wait,
             )
-            try:
-                result = await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                await _wait_for_cleanup(worker)
-                raise
             self._record_result("read_image", ctx, json.dumps(result.return_value))
             if self.capture is not None:
                 self.capture.feedback(ctx, "pydantic_ai.tool_return", result)

@@ -23,10 +23,10 @@ import queue
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Coroutine, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_checkable
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from rpent.dashboard.events import DashboardEventSink
@@ -142,19 +142,49 @@ async def cancel_and_wait(cancel: Callable[[], Any]) -> None:
         await _wait_for_cleanup(worker)
 
 
-async def execute_tool(toolkit: Toolkit, name: str, arguments: dict) -> ToolResult:
-    """Retain tool workers, including queued executor jobs, through cancellation."""
-    worker = asyncio.create_task(
-        asyncio.to_thread(toolkit.execute_tool, name, arguments)
-    )
+_T = TypeVar("_T")
+
+
+@runtime_checkable
+class CancellableToolTarget(Protocol):
+    """Execution target that runs one tool call and drains on cancellation."""
+
+    def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult: ...
+
+    def cancel_active_and_wait(self) -> None: ...
+
+
+async def run_blocking_with_cancel(
+    fn: Callable[[], _T],
+    *,
+    cancel: Callable[[], Any],
+) -> _T:
+    """Run a blocking callable off the event loop and drain on cancellation."""
+    worker = asyncio.create_task(asyncio.to_thread(fn))
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
         try:
-            await cancel_and_wait(toolkit.cancel_active_and_wait)
+            try:
+                await cancel_and_wait(cancel)
+            except Exception as exc:
+                logger.warning("Tool cancellation drain failed: %s", exc)
         finally:
-            await _wait_for_cleanup(worker)
+            from rpent.tools.toolkit import ToolCancelled
+
+            with suppress(ToolCancelled):
+                await _wait_for_cleanup(worker)
         raise
+
+
+async def execute_tool(
+    toolkit: CancellableToolTarget, name: str, arguments: dict
+) -> ToolResult:
+    """Retain tool workers, including queued executor jobs, through cancellation."""
+    return await run_blocking_with_cancel(
+        lambda: toolkit.execute_tool(name, arguments),
+        cancel=toolkit.cancel_active_and_wait,
+    )
 
 
 class PlannerResult:
