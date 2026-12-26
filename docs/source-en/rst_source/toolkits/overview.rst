@@ -56,7 +56,7 @@ Each simulator and real-robot guide lists its own action models, checkpoint path
       * - :doc:`../simulators/robocasa`
         - RLDX-1
       * - :doc:`../simulators/robotwin`
-        - LingBot-VLA (default), UniWAM, Fast-WAM
+        - LingBot-VLA (default), LingBot-VLA 2.0, UniWAM, Fast-WAM
       * - :doc:`../simulators/robodojo`
         - VPP2, Awomo05
       * - :doc:`../simulators/robolab`

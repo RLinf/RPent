@@ -26,6 +26,7 @@ from pydantic import Field
 
 from components.models.lingbot.client import LingBotVLAClient
 from components.models.lingbot.contracts import MODEL_SPEC
+from components.models.lingbotvla2.client import RoboTwinLingBotVLA2Client
 from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
 from components.sim.robotwin.wam_client import RoboTwinWAMClient
 from robots.robotwin.env_client import RoboTwinEnvClient
@@ -48,7 +49,10 @@ class RoboTwinPrimitives:
         self,
         *,
         env: RoboTwinEnvClient,
-        model: LingBotVLAClient | RoboTwinWAMClient | None = None,
+        model: LingBotVLAClient
+        | RoboTwinLingBotVLA2Client
+        | RoboTwinWAMClient
+        | None = None,
         seed: int,
         check_cancelled: Callable[[], None],
         seed_mode: str = "exact",

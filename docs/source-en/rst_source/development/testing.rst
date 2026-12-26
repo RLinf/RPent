@@ -35,7 +35,11 @@ Run the repository layout check without activating a virtualenv:
 Run GPU Suites Locally
 ~~~~~~~~~~~~~~~~~~~~~~
 
-On a host with a dedicated NVIDIA GPU, EGL, and the target's assets and checkpoints, pass two new directories for test outputs and virtualenvs. Replace ``<target>`` with a suite basename under ``tests/e2e_tests/suites/*.toml`` (for example ``libero``, ``libero-pro``, ``robocasa``, ``robotwin``) or ``all``. Single-GPU suites need one ordinal in ``CUDA_VISIBLE_DEVICES`` (for example ``0``); ``robodojo`` and ``all`` require two physical GPUs (for example ``0,1``):
+On a host with a dedicated NVIDIA GPU, EGL, and the target's assets and checkpoints, pass two new directories for test outputs and virtualenvs. Replace ``<target>`` with a suite basename under ``tests/e2e_tests/suites/*.toml`` (for example ``libero``, ``libero-pro``, ``robocasa``, ``robotwin``) or ``all``. Single-GPU suites need one ordinal in ``CUDA_VISIBLE_DEVICES`` (for example ``0``); ``robodojo`` and ``all`` require two physical GPUs (for example ``0,1``).
+
+The suite skips ``robotwin:lingbotvla2`` by default. To include it, start the
+:ref:`robotwin-lingbotvla2` worker and set ``RPENT_LINGBOTVLA2_ENDPOINT`` to its
+WebSocket address (for example, ``ws://127.0.0.1:8116``).
 
 .. code-block:: bash
 

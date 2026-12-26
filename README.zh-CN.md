@@ -122,6 +122,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
               <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/libero.html">π₀.₅ (OpenPI)</a> ✅</li>
               <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robocasa.html">RLDX-1</a> ✅</li>
               <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html">LingBot-VLA</a> ✅</li>
+              <li><a href="https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/robotwin.html#robotwin-lingbotvla2">LingBot-VLA 2.0</a> ✅</li>
             </ul>
           </li>
           <li><b>WAM</b>

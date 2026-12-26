@@ -25,7 +25,9 @@ from rpent.prompt.utils import PromptNode
 
 def _backend(variables: Mapping[str, object]) -> str:
     default = "wam" if variables.get("policy_kind") == "wam" else "lingbot"
-    return str(variables.get("policy_backend") or default)
+    backend = str(variables.get("policy_backend") or default)
+    # Both EEF16 policies expose the same lingbot_act tool and chunk cadence.
+    return "lingbot" if backend == "lingbotvla2" else backend
 
 
 def _guidance(backend: str, variables: Mapping[str, object]) -> str:

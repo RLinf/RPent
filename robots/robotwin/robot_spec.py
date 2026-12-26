@@ -58,7 +58,9 @@ from rpent.utils.config import (
 )
 
 if TYPE_CHECKING:
+    from rpent.components.models.backends import AMConfig
     from rpent.utils.daemon import ProcessDaemon
+    from rpent.utils.rpc import RpcClient
 
 #: Episode-status keys the RoboTwin env client requires in every status mapping.
 ROBOTWIN_STATUS_KEYS = (
@@ -325,6 +327,10 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     )
     if wam is not None:
         policy_kind, policy_name, action_layout = "wam", wam.backend, "negotiated"
+    elif am is not None and am.backend == "lingbotvla2":
+        from components.models.lingbotvla2.contracts import ROBOTWIN_POLICY_NAME
+
+        policy_kind, policy_name, action_layout = "vla", ROBOTWIN_POLICY_NAME, "eef16"
     elif am is not None:
         policy_kind = "vla"
         policy_name, action_layout = MODEL_SPEC.policy_name, MODEL_SPEC.action_layout
@@ -503,6 +509,7 @@ def _init_runtime(
     owned_daemons: dict[str, ProcessDaemon] = {}
     env_pending: tuple[ProcessDaemon | None, Any] | None = None
     vla_pending: tuple[ProcessDaemon | None, tuple[str, int]] | None = None
+    v2_pending = None
     wam_pending = None
 
     if "env" in selected:
@@ -513,7 +520,14 @@ def _init_runtime(
             lambda: _spawn_env_server(args, output_dir),
         )
 
-    if "vla" in selected:
+    if "vla" in selected and am is not None and am.backend == "lingbotvla2":
+        v2_pending = try_spawn_server(
+            owned_daemons,
+            dashboard_events,
+            "vla",
+            lambda: _spawn_lingbotvla2_server(am, output_dir),
+        )
+    elif "vla" in selected:
         dashboard_events.emit(RuntimeStatusEvent("vla", "starting"))
         try:
             vla_pending = _spawn_vla_server(args, output_dir)
@@ -566,6 +580,23 @@ def _init_runtime(
             raise RuntimeError(f"[vla] wait / client connect failed: {exc}") from exc
         dashboard_events.emit(RuntimeStatusEvent("vla", "ready"))
         runtime_kwargs.update(vla_kwargs)
+
+    if v2_pending is not None:
+        from components.models.lingbotvla2.client import RoboTwinLingBotVLA2Client
+
+        v2_daemon, v2_rpc = v2_pending
+        model = try_wait_server(
+            owned_daemons,
+            dashboard_events,
+            "vla",
+            v2_rpc,
+            v2_daemon,
+            900.0 if v2_daemon else 300.0,
+            post_fn=lambda: RoboTwinLingBotVLA2Client(v2_rpc),
+        )
+        runtime_kwargs.update(
+            model=model, policy_kind="vla", policy_backend="lingbotvla2"
+        )
 
     if wam_pending is not None:
         daemon, rpc = wam_pending
@@ -661,6 +692,45 @@ def _spawn_env_server(
         from rpent.utils.rpc import make_rpc_client
 
         return None, make_rpc_client(args.env_endpoint)
+
+
+def _spawn_lingbotvla2_server(
+    am: AMConfig, output_dir: Path
+) -> tuple[ProcessDaemon | None, RpcClient]:
+    """Launch the V2 worker or open a connection to an external worker."""
+    from components.models.lingbotvla2.client import LingBotVLA2WebSocketTransport
+    from components.models.lingbotvla2.contracts import ROBOTWIN_USE_LENGTH
+    from rpent.utils.daemon import pick_free_port
+
+    if am.endpoint is not None:
+        if "://" in am.endpoint and not am.endpoint.startswith("ws://"):
+            raise ValueError(
+                f"Expected --am-endpoint [ws://]host:port, got {am.endpoint!r}"
+            )
+        host, port = _parse_vla_endpoint(am.endpoint)
+        return None, LingBotVLA2WebSocketTransport(host, port)
+
+    assert am.checkpoint is not None
+    port = pick_free_port()
+    transport = LingBotVLA2WebSocketTransport("127.0.0.1", port)
+    daemon = am.spawn_worker(
+        [
+            "-m",
+            "components.models.lingbotvla2.server",
+            "--robotwin-eef",
+            "--model-path",
+            am.checkpoint,
+            *am.model_arguments,
+            "--use-length",
+            str(ROBOTWIN_USE_LENGTH),
+            "--port",
+            str(port),
+            "--parent-watch",
+        ],
+        output_dir,
+        name="lingbotvla2_server",
+    )
+    return daemon, transport
 
 
 def _spawn_vla_server(

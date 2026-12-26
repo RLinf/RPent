@@ -162,10 +162,10 @@ Environment Options
 
 LIBERO selects tasks with ``--suite``, ``--task``, ``--seed``, and ``--libero-type``; when omitted, the variant uses ``LIBERO_TYPE`` if set, otherwise infers ``standard`` for base suites and ``pro`` for perturbation suites. RoboCasa365 and RoboTwin use ``--task-name``. Franka uses ``--task-id`` and ``--robot-config``. See :doc:`../simulators/libero`, :doc:`../simulators/robocasa`, :doc:`../simulators/robotwin`, :doc:`../real_world_robots/franka`, and :doc:`../real_world_robots/dual_franka` for details.
 
-``--env-endpoint``, ``--am-endpoint``, and LIBERO’s ``--sam3-endpoint`` connect to existing environment, action-model (VLA or WAM), and SAM3 services respectively. RPent RPC addresses use ``[protocol://]host:port``, defaulting to ``http``. LingBot uses native WebSocket; see :doc:`../simulators/robotwin`. See :doc:`advanced_deployment` for GPU assignment and remote services.
+``--env-endpoint``, ``--am-endpoint``, and LIBERO’s ``--sam3-endpoint`` connect to existing environment, action-model (VLA or WAM), and SAM3 services respectively. RPent RPC addresses use ``[protocol://]host:port``, defaulting to ``http``. LingBot and ``lingbotvla2`` use native WebSocket; see :doc:`../simulators/robotwin`. See :doc:`advanced_deployment` for GPU assignment and remote services.
 
 ``--am-backend`` selects one action model supported by the platform. LIBERO
-defaults to ``pi05``; RoboTwin supports ``lingbot`` (default), ``fast-wam`` and
+defaults to ``pi05``; RoboTwin supports ``lingbot`` (default), ``lingbotvla2``, ``fast-wam`` and
 ``uniwam``. VLA and WAM share
 ``--am-endpoint`` for existing workers, and ``--am-checkpoint``, ``--am-python``,
 ``--am-root`` and ``--am-cuda-device`` for local deployment. Explicit local
@@ -176,6 +176,9 @@ by the backend. For UniWAM, it selects the resource root described in
 VLA defaults to the current interpreter. ``--am-root`` selects the working
 directory, defaulting to the RPent checkout; Cosmos Policy requires its source
 directory.
+To run :ref:`robotwin-lingbotvla2` locally, select ``--am-backend lingbotvla2``,
+set ``--am-checkpoint`` to the ``hf_ckpt`` directory, and set ``--am-python`` to the
+Python 3.12 interpreter in the model environment.
 
 Cosmos Policy, Cosmos3 and Fast-WAM use the ``local`` memory profile with memory file tools and a
 backend-specific directory; ``--memory-dir`` overrides it. WAM currently rejects
@@ -234,7 +237,7 @@ lists hidden aliases retained for existing commands; they do not appear in
 ``--help`` and write the same configuration fields as their current names.
 
 Common deployment options use ``--am-*``. Model-specific options use
-``--pi05-*``, ``--cosmos-*``, ``--cosmos3-*``, ``--fast-wam-*`` or ``--lingbot-*``.
+``--pi05-*``, ``--cosmos-*``, ``--cosmos3-*``, ``--fast-wam-*``, ``--lingbot-*`` or ``--lingbotvla2-*``.
 Here ``fast-wam`` is the model name, distinct from the old generic ``--wam-*``
 prefix.
 
@@ -292,7 +295,15 @@ Set the credentials and endpoint for your chosen planner in the launch shell.
 
 See :doc:`configure_planner` for model selection, endpoint precedence, and local server examples.
 
-Each environment reads its own resource variables, including LIBERO’s ``PI05_CHECKPOINT_PATH`` and ``SAM3_CHECKPOINT_PATH``, RoboCasa365’s ``ROBOCASA_ASSETS_PATH``, and RoboTwin’s ``ROBOTWIN_ASSETS_PATH`` and ``LINGBOT_MODEL_PATH``.
+Each environment reads its own resource variables, including LIBERO’s ``PI05_CHECKPOINT_PATH`` and ``SAM3_CHECKPOINT_PATH``, RoboCasa365’s ``ROBOCASA_ASSETS_PATH``, and RoboTwin’s ``ROBOTWIN_ASSETS_PATH``. RoboTwin reads ``LINGBOT_MODEL_PATH`` for the default model.
+
+For LingBot-VLA 2.0, ``--am-checkpoint`` defaults to ``LINGBOTVLA2_MODEL_PATH``.
+RPent reads ``norm_stats/robotwin_eef.json`` and ``configs/robot_configs/robotwin_eef.yaml``
+from the checkpoint directory. Use ``--lingbotvla2-norm-path`` or
+``LINGBOTVLA2_NORM_PATH`` to select a different statistics file.
+Use ``--lingbotvla2-robot-config`` or ``LINGBOTVLA2_ROBOT_CONFIG`` to select a
+different YAML file. Set ``QWEN3VL_PATH`` to override the Qwen3-VL path
+in the training configuration.
 
 When using external MCP servers via ``--mcp-config``, ``MCP_CALL_TIMEOUT_S`` (positive number of seconds, default ``60``) sets the per-request timeout for tool discovery and tool calls. A server's ``timeout_s`` setting in YAML takes precedence over this variable (see :ref:`external-mcp-servers`).
 

@@ -122,6 +122,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
               <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/libero.html">π₀.₅ (OpenPI)</a> ✅</li>
               <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robocasa.html">RLDX-1</a> ✅</li>
               <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html">LingBot-VLA</a> ✅</li>
+              <li><a href="https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html#robotwin-lingbotvla2">LingBot-VLA 2.0</a> ✅</li>
             </ul>
           </li>
           <li><b>WAM</b>
