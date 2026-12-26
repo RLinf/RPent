@@ -443,6 +443,12 @@ Each RPent tool call accepted for execution counts once, including read-only too
 count separately. Invalid calls rejected before execution and the planner CLI's built-in
 tools do not count. ``turns_used`` records this count for every online planner.
 
+With the default context strategy, the API planner asks the model to correct
+unknown tool names or invalid arguments. To bound retries, ``--max-turns`` also
+limits the number of responses that contain tool calls. Each such response
+counts once toward this limit, even if it contains multiple parallel calls or
+the planner rejects them all.
+
 At the limit, RPent waits for accepted calls to finish and ends planning without
 an error. Reaching the limit does not mean the task succeeded. Each planner session
 starts a fresh budget; ``flash`` does not use this budget.
