@@ -99,6 +99,7 @@ include-package-data = true
 "components.sim.robotwin" = ["eval/*.json"]
 "robots.dual_franka" = ["config/*.yaml"]
 "robots.franka" = ["config/*.yaml"]
+"robots.r2" = ["guides/*.md", "*.sh"]
 "robots.robocasa" = ["eval/*.json"]
 "robots.robodojo" = ["guides/*.md"]
 "robots.robodojo.xpolicylab" = ["deploy.yml"]

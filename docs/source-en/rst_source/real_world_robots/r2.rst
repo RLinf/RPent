@@ -1,0 +1,197 @@
+Robbyant R2
+===========
+
+Run dual-arm 3x3 Rubik's Cube pickup, handoff, and solving tasks on a physical Robbyant R2 humanoid robot with RPent, using onboard RGB-D cameras and FoundationPose 6D tracking without external motion capture or an instrumented cube.
+
+Overview
+--------
+
+.. grid:: 2 4 4 4
+   :gutter: 2
+
+   .. grid-item-card:: Action Models
+
+      No VLA checkpoint required (``--no-am``); uses analytic IK, 96-state DP move compilation, and FoundationPose 6D tracking.
+
+   .. grid-item-card:: Planners
+
+      ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``, ``--policy-mode code``
+
+   .. grid-item-card:: Tasks
+
+      4 real-robot workflows: held solve, operator handoff + solve, autonomous tabletop pickup + solve, and primitive diagnostics.
+
+   .. grid-item-card:: Hardware
+
+      Linux (Ubuntu 22.04), ROS 2 Humble, RFrame shared memory, NVIDIA GPU with CUDA and EGL, Robbyant R2 (21 body axes + dual parallel grippers + 3 Orbbec RGB-D cameras).
+
+Tasks
+~~~~~
+
+Select a workflow with ``--task``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Task
+     - Acquisition
+     - Description
+   * - ``solve_held``
+     - Already held in gripper
+     - Inspect the held 3x3 Rubik's Cube, deduce Singmaster moves, and restore all six faces.
+   * - ``handoff_and_solve``
+     - Operator handoff
+     - Move both arms to the open start pose, wait for operator ``Enter`` confirmation, clamp the handed cube, localize its 6D pose, and restore all six faces.
+   * - ``pickup_and_solve``
+     - Four-stage tabletop pickup
+     - Scan the tabletop with the head and right-wrist cameras, align yaw to lift and level the cube, hand it to the left gripper in midair, and restore all six faces.
+   * - ``primitive_check``
+     - Already held or open start
+     - Verify controller health, dual-arm forward kinematics, 6D pose tracking, twists, and handoffs without scoring solve success.
+
+Observation and Action
+~~~~~~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+
+   * - Item
+     - Description
+   * - Observation
+     - ``view_env_state`` returns controller health, 21-axis joint and gripper readings, fused 6D cube pose in ``base_link``, the 54-sticker ``URFDLB`` state and 1-step forward table, the 2x3 unfolded sticker net (``cube_net.png``), and the 2x2 multi-camera 6D overlay (``vision_hud.png``).
+   * - Action
+     - ``compile_moves`` previews the 96-state DP plan and handoff count without motion; ``apply_moves`` compiles and executes Singmaster sequences using ``reorient_y``, ``switch_holder``, ``twist_top``, and ``twist_side`` primitives with visual slip recentering. Acquisition, inspection, and recovery tools: ``move_to_start``, ``handoff_cube``, ``pickup_cube``, ``recenter_cube``, ``normalize_posture``, ``observe``, ``diagnose_robot``, and ``recover_robot``.
+   * - Reward / success
+     - Cube-solving tasks succeed only when the environment reports ``terminated=true`` (cube acquired and all six faces uniform in color). Calling ``finish`` never overrides ``terminated``.
+   * - Task prompt
+     - Supplied automatically from the selected ``--task``, ``--scramble-steps``, and ``--seed``.
+
+Installation and Resources
+--------------------------
+
+Set up the R2 control host (or run RPent remotely and attach over ``--env-endpoint``):
+
+1. Install the ``robot-r2`` planner environment (on the R2 robot host, pin Python 3.10 to match ROS 2 Humble and run ``setup_r2_host.sh`` so ``/opt/py310`` in ``PYTHONPATH`` does not shadow the virtualenv; remote planner hosts using ``--env-endpoint`` can omit both):
+
+   .. code-block:: bash
+
+      ./rpent-install.sh install robot-r2 --python 3.10 --venv .venv-r2
+      bash robots/r2/setup_r2_host.sh --venv .venv-r2
+      source .venv-r2/bin/activate
+
+2. Confirm the R2 onboard runtime prerequisites on the robot host:
+
+   - ROS 2 Humble (``/opt/ros/humble/setup.bash``) and RFrame message packages (``/opt/robby/r-types/setup.bash``), publishing ``/robotic/joint_states``, ``/robot_description``, and ``/robby/sensors/camera/{head,wrist_left,wrist_right}``.
+   - Factory Orbbec camera intrinsics under ``/mnt/ssd/calib/{Head,LeftWrist,RightWrist}MonoDepthCamera/color_intrinsic_params.json``.
+   - Set ``FOUNDATIONPOSE_DIR`` to an ``NVlabs/FoundationPose`` checkout with pretrained weights (required for the default ``--pose-source foundationpose`` mode).
+
+Safety
+------
+
+.. warning::
+
+   Keep an operator at the physical emergency stop (E-stop) whenever R2 drives are energized. Confirm the 0.8 m workspace in front of the torso is clear before running ``--unlock``, ``move_to_start``, ``pickup_cube``, or ``apply_moves``. Software interrupts (``Ctrl+C``) command an immediate joint hold on ``/robotic/servoj_data`` and do not replace the hardware E-stop. Never run ``--unlock --force`` until you inspect the workspace and release the physical E-stop button.
+
+Hardware Checks and Calibration
+-------------------------------
+
+Use ``robots/r2/run_r2_cube.sh`` to verify drive power, the 21 EtherCAT body axes, dual-arm forward kinematics, and multi-camera 6D pose tracking before starting a planner run:
+
+.. code-block:: bash
+
+   # Read-only health, run mode, and joint check
+   bash robots/r2/run_r2_cube.sh --stage recover --status-only
+
+   # Energize drives, clear faults, wait for FAULT (state != 4) to clear, and enable 21 body axes
+   bash robots/r2/run_r2_cube.sh --stage recover
+
+   # Read-only dual-arm FK vs controller TCP table
+   bash robots/r2/run_r2_cube.sh --stage check
+
+   # Static 5-frame multi-camera FoundationPose precision check (zero arm motion)
+   bash robots/r2/run_r2_cube.sh --stage vision_static --vision-samples 5 --save-video
+
+Run the interactive joint, Cartesian, waist, neck, and gripper diagnostic tool without moving on connect:
+
+.. code-block:: bash
+
+   python -m robots.r2.check_env --unlock --no-move
+
+Run a Task
+----------
+
+Configure your planner credentials (see :doc:`../guides/configure_planner`), then solve a cube already clamped in the gripper (``--already-holding``). On an R2 host with ROS 2 Humble, RPent starts the environment service automatically:
+
+.. code-block:: bash
+
+   rpent --robot r2 --task solve_held \
+     --already-holding --unlock \
+     --scramble-steps 4 --seed 42 \
+     --pose-source foundationpose \
+     --planner api --model openai-chat:deepseek-v4.1-flash
+
+To test the planner and 96-state DP compiler offline without R2 hardware or ROS 2, pass ``--dummy``:
+
+.. code-block:: bash
+
+   rpent --robot r2 --task solve_held \
+     --dummy --scramble-steps 4 --seed 42 \
+     --planner codex --model gpt-6-astra
+
+Key flags you can adjust:
+
+- ``--task``: ``solve_held`` (default), ``handoff_and_solve``, ``pickup_and_solve``, or ``primitive_check``.
+- ``--scramble-steps`` / ``--scramble-moves`` / ``--no-scramble``: set random scramble depth, an explicit Singmaster sequence, or declare the physical cube already scrambled.
+- ``--pose-source``: ``foundationpose`` (default 3-camera RGB-D 6D tracking) or ``encoder`` (full-body kinematic fallback).
+- ``--unlock``: energize drives, clear recoverable faults, and enable all 21 body EtherCAT axes before connecting.
+- ``--no-prompt``: skip the interactive ``Enter`` confirmation before closing the holding gripper during ``handoff_and_solve``.
+- ``--env-endpoint``: attach to an external R2 environment server started with ``bash robots/r2/run_r2_env_server.sh --port 8120`` instead of spawning one per run.
+
+Append ``--policy-mode code`` for sandboxed Python :doc:`Code as Policy <../guides/code_as_policy>` execution, or ``--dashboard`` for browser-based monitoring and manual primitive control (see :doc:`../guides/dashboard`).
+
+View Results
+------------
+
+Each ``rpent --robot r2`` run writes artifacts under ``--output-dir`` (default ``logs/<timestamp>_r2_<task>_k<steps>_s<seed>/``):
+
+- ``result.json``: records ``eval_success`` and ``environment_success`` (native ``terminated`` from the 3x3 cube state) separately from ``planner_finish_status``.
+- ``states.json`` and per-step ``cube_net.png``, ``vision_hud.png``, ``head_rgb.png``, ``wrist_left_rgb.png``, and ``wrist_right_rgb.png``: capture the 54-sticker state, 6D pose overlay, and three-camera RGB views after each action.
+- ``episode.mp4`` and ``r2_env_server.log``: store the 2x2 6D tracking video and hardware controller logs.
+- ``transcript_*.json`` and ``run.log``: record planner reasoning and tool calls.
+
+Direct Stage Operations
+-----------------------
+
+To run standalone handoff, single-primitive benchmarks, tabletop pickup, or an end-to-end scripted solve without an RPent planner, run ``robots/r2/run_r2_cube.sh`` with ``--stage``:
+
+.. code-block:: bash
+
+   # Move dual arms to start pose -> operator places cube -> clamp with left gripper and register 6D pose
+   bash robots/r2/run_r2_cube.sh --stage handoff --save-video
+
+   # Closed-loop primitive evaluations while holding the cube
+   bash robots/r2/run_r2_cube.sh --stage twist_top --already-holding --roundtrip --trials 3 --save-video
+   bash robots/r2/run_r2_cube.sh --stage twist_side --already-holding --roundtrip --trials 3 --save-video
+   bash robots/r2/run_r2_cube.sh --stage switch_holder --already-holding --roundtrip --save-video
+   bash robots/r2/run_r2_cube.sh --stage reorient_y --already-holding --save-video
+
+   # Four-stage autonomous tabletop pickup
+   bash robots/r2/run_r2_cube.sh --stage pickup --table-height 0.90 --save-video
+
+   # Standalone end-to-end scramble and closed-loop solve
+   bash robots/r2/run_r2_cube.sh --unlock --stage solve --already-holding --scramble-steps 4 --seed 42 --save-video
+
+Task Memory and Exploration Mode
+--------------------------------
+
+Pass ``--explore`` to accumulate reusable solving heuristics and recovery notes under ``--memory-dir`` (R2 defaults to ``--memory-profile local``):
+
+.. code-block:: bash
+
+   rpent --robot r2 --task solve_held \
+     --already-holding --scramble-steps 4 --seed 42 \
+     --explore --explore-attempts-per-session 3 \
+     --memory-profile local --memory-dir ./memory/r2 \
+     --planner codex --model gpt-6-astra
+
+Successful runs export ``<recipe_tag>_recipe.jsonl`` and ``<recipe_tag>.json`` alongside merged memory entries. See :doc:`../guides/memory` for directory layout and reuse.

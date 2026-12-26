@@ -51,7 +51,7 @@ Choose Your Path
 
       Understand the execution flow and add robots, tools, or planners.
 
-See :doc:`Installation <rst_source/get_started/installation>` for component setup, or jump to a simulator (:doc:`LIBERO <rst_source/simulators/libero>`, :doc:`RoboCasa365 <rst_source/simulators/robocasa>`, :doc:`RoboTwin <rst_source/simulators/robotwin>`, :doc:`MetaWorld <rst_source/simulators/metaworld>`, :doc:`RoboDojo <rst_source/simulators/robodojo>`, :doc:`RoboLab <rst_source/simulators/robolab>`, :doc:`EFE <rst_source/simulators/efe>`) or real-world robot (:doc:`Single-Arm Franka <rst_source/real_world_robots/franka>`, :doc:`Dual-Arm Franka <rst_source/real_world_robots/dual_franka>`, :doc:`YAM <rst_source/real_world_robots/yam>`, :doc:`SO-101 <rst_source/real_world_robots/so101>` (planned)).
+See :doc:`Installation <rst_source/get_started/installation>` for component setup, or jump to a simulator (:doc:`LIBERO <rst_source/simulators/libero>`, :doc:`RoboCasa365 <rst_source/simulators/robocasa>`, :doc:`RoboTwin <rst_source/simulators/robotwin>`, :doc:`MetaWorld <rst_source/simulators/metaworld>`, :doc:`RoboDojo <rst_source/simulators/robodojo>`, :doc:`RoboLab <rst_source/simulators/robolab>`, :doc:`EFE <rst_source/simulators/efe>`) or real-world robot (:doc:`Single-Arm Franka <rst_source/real_world_robots/franka>`, :doc:`Dual-Arm Franka <rst_source/real_world_robots/dual_franka>`, :doc:`YAM <rst_source/real_world_robots/yam>`, :doc:`Robbyant R2 <rst_source/real_world_robots/r2>`, :doc:`SO-101 <rst_source/real_world_robots/so101>` (planned)).
 
 Why RPent
 ---------
@@ -151,6 +151,7 @@ Why RPent
    Single-Arm Franka <rst_source/real_world_robots/franka>
    Dual-Arm Franka <rst_source/real_world_robots/dual_franka>
    YAM <rst_source/real_world_robots/yam>
+   Robbyant R2 <rst_source/real_world_robots/r2>
    SO-101 <rst_source/real_world_robots/so101>
 
 .. toctree::
