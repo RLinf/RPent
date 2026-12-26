@@ -245,9 +245,10 @@ def test_optional_reading_preserves_no_reset(
 
 
 def test_exploration_attempt_budget_and_solved_guards():
+    from rpent.tools.exploration import AttemptBudget
+
     robot_toolkit = toolkit.RoboCasaToolkit.__new__(toolkit.RoboCasaToolkit)
-    robot_toolkit._attempt = 1
-    robot_toolkit._attempts_per_session = 2
+    robot_toolkit._attempt_budget = AttemptBudget(2)
     records = [SimpleNamespace(extras={"success": False})]
     robot_toolkit._state = SimpleNamespace(latest_record=lambda: records[-1])
     resets = []
@@ -307,3 +308,15 @@ def test_exploration_recipe_exports_only_winning_attempt(tmp_path):
     assert [
         json.loads(line) for line in (tmp_path / name).read_text().splitlines()
     ] == [{"action": "move_delta"}]
+
+
+def test_back_projection_rejects_transposed_camera_map(tmp_path):
+    from robots.robocasa.tools import back_project_batch
+    from rpent.session import EnvState
+
+    state = EnvState(tmp_path)
+    with state.record_step(state={}):
+        state.save("navview.png", np.zeros((3, 5, 3), np.uint8))
+        state.save("navview_world.npz", np.ones((5, 3, 3)))
+    result = back_project_batch([[1, 2]], camera="navview", state=state)
+    assert result.is_error and "shape" in result.data["error"]

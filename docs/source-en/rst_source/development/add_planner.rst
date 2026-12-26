@@ -2,10 +2,12 @@ Add a Planner
 =============
 
 Planners call models, execute robot tools, and return task results. To add a
-backend, subclass ``Planner`` for a custom API or SDK, or subclass ``AcpPlanner``
-for a CLI that supports ACP (Agent Client Protocol) to reuse session execution
-and interaction. Both paths use the RPent toolkit and require registration and
-verification after implementation.
+CLI-registered backend, subclass ``Planner`` for a custom API or SDK, or
+subclass ``AcpPlanner`` for a CLI that supports ACP (Agent Client Protocol) to
+reuse session execution and interaction; both paths use the RPent toolkit and
+require registration and verification after implementation. For programmatic or
+online RL loops against an OpenAI-compatible endpoint, you can also use the
+built-in ``RolloutPlanner`` directly without CLI registration.
 
 Custom Planners
 ----------------
@@ -165,3 +167,82 @@ After registration, use the test patterns in ``tests/unit_tests/rpent/planner/``
 to verify tool dispatch, text and image results, actual ``finish`` calls, tool-call
 budgets, errors, queued input, cancellation, and process cleanup offline. Once
 those tests pass, validate real model connectivity separately.
+
+.. _rollout-planner:
+
+Rollout Planner
+---------------
+
+``RolloutPlanner`` (``rpent/planner/rollout/``) runs a streaming multi-turn
+rollout loop directly against any OpenAI-compatible ``AsyncOpenAI`` client
+(such as vLLM, SGLang, OpenAI, or an RL trainer's ``SessionServer``) without
+depending on ``pydantic-ai``. It exists for
+programmatic rollouts and online RL evaluation where keeping prompt prefixes
+KV-cache friendly, validating a complete batch of tool calls before mutating
+the simulator, and separating scene-corrupting infrastructure failures from
+transient external service errors matter.
+
+The following illustrative sketch wraps ``asolve`` inside a coroutine (use
+``solve`` for synchronous callers); the outer harness owns opening each
+:class:`~rpent.tools.toolkit.Toolkit` and closing its shared ``SceneCache``
+(for example, via ``try/finally: cache.close()``) across episodes:
+
+.. code-block:: python
+
+   from openai import AsyncOpenAI
+   from rpent.components.env.scene import SceneCache
+   from rpent.planner.context import DEFAULT_PREFIX_COMPACTION
+   from rpent.planner.rollout import RolloutPlanner
+
+   planner = RolloutPlanner(
+       client=AsyncOpenAI(base_url="http://127.0.0.1:8000/v1", api_key="EMPTY"),
+       model="my-model",
+       max_tokens=4096,
+       compaction=DEFAULT_PREFIX_COMPACTION,
+       max_parallel_read_calls=4,
+   )
+
+   async def run_episode(
+       toolkit,
+       system_prompt: str,
+       user_message: str,
+       cache: SceneCache,
+   ):
+       return await planner.asolve(
+           system_prompt=system_prompt,
+           user_message=user_message,
+           toolkit=toolkit,
+           max_turns=32,
+           scene_cache=cache,
+       )
+
+- **Compaction and overflow retry**: Passing a ``PrefixCompactionConfig`` (such as
+  ``DEFAULT_PREFIX_COMPACTION``) wraps it in ``PrefixCompactionStrategy`` with the
+  active tool schemas and token counters bound automatically. It prunes older
+  images and reasoning before sliding turns while preserving tool-call and retry
+  pairing; on an HTTP 400 context-overflow error, the loop triggers one forced
+  compaction pass and retries without double-compacting.
+- **Validation and guards**: Every turn validates the entire tool-call batch
+  through ``validate_tool_calls_batch`` (matching each tool's strict
+  ``args_schema`` contract and an optional ``ToolGuard`` via
+  ``tool_guard_factory`` from ``rpent.planner.rollout``) before any call reaches
+  the simulator. Unlike CLI planners where ``max_turns`` counts individual tool
+  calls, ``RolloutPlanner`` counts model responses (and still honors
+  ``Toolkit.set_tool_budget()`` when set).
+- **Failure boundaries and Toolkit hooks**: Standard ``Toolkit`` subclasses
+  work directly. Mark pure read-only tools with
+  ``@tool(readonly=True, parallel_batchable=True)`` to expose them in
+  ``Toolkit.parallel_readonly_tools`` for atomic batching. Subclasses can also
+  override ``initial_observation()``, ``execute_readonly_batch()`` (using
+  ``readonly_batch_operation()``), ``episode_status()``, and
+  ``argument_hints``. Simulator or uncertain execution failures set
+  ``result.stop_info["discard_scene"] = True`` and discard ``scene_cache``;
+  external ``service_errors`` from ``episode_status()`` and transport
+  ``RolloutModelError`` exceptions set ``discard_scene = False`` so healthy
+  cached scenes stay reusable.
+- **Optional checkpoint framing**: Standard endpoints work with defaults
+  (``preserve_finish_reason=False``, empty ``tool_image_envelope``). Pass
+  ``preserve_finish_reason=True`` for SGLang-style servers or
+  ``tool_image_envelope=TAGGED_TOOL_IMAGE_ENVELOPE`` (imported from
+  ``rpent.planner.rollout``) when matching checkpoints trained with
+  ``<tool_response>`` tags around image replies.

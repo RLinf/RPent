@@ -109,7 +109,7 @@ Export ``POWER_API_TOKEN`` before launching RPent. If the variable is unset, RPe
 Synchronizing with Robot Actions
 --------------------------------
 
-By default (``sync_with_robot: false``), external MCP tools run in read-only mode: they can run concurrently with other read-only tools, skip robot state capture, and return their text, structured data, and PNG images directly to the planner. They still do not run simultaneously with robot actions; if a remote call is slow, queued robot actions wait for it to finish.
+By default (``sync_with_robot: false``), external MCP tools run alongside other read-only tools and return text, structured data, and images directly to the planner. They skip robot state capture. Queued robot actions wait for these calls to finish.
 
 Set ``sync_with_robot: true`` when an external device interacts with the physical cell (such as a charging dock, safety interlock, or lighting controller):
 
@@ -125,7 +125,7 @@ With ``sync_with_robot: true``:
 
 - Calls run mutually exclusively with robot actions so the planner cannot trigger the device while the arm is moving.
 - After each call, RPent captures a fresh robot observation and includes the remote response alongside the updated state and camera images.
-- Any ``image/png`` blocks returned by the server are forwarded alongside the robot's camera images.
+- The planner receives supported images from the server alongside the robot's camera images.
 
 If one server exposes both read-only tools and synchronized control tools, configure two differently named server entries under ``mcp_servers`` with the same ``url`` and separate ``tools`` and ``sync_with_robot`` settings.
 
@@ -147,7 +147,7 @@ External tools are exposed as ``<server>__<tool>``, time out according to YAML `
 .. dropdown:: Cancellation, payload limits, and redaction
 
    - **Cancellation:** Cancelling a run or Dashboard task interrupts in-flight MCP calls immediately without waiting for the remote server to finish.
-   - **Content types and size limit:** Text, structured JSON, and ``image/png`` blocks are forwarded to the model, with text and structured JSON automatically truncated beyond 60,000 bytes. Other media or resource blocks include metadata only, and ``--no-images`` (``api`` only) omits external PNG blocks as well.
+   - **Content types and size limit:** RPent forwards PNG, JPEG, WebP, and GIF images when the image header matches the declared media type. It keeps only metadata for other media and resources. RPent truncates text and structured JSON separately at 60,000 bytes. The ``api`` planner omits external images when you pass ``--no-images``.
    - **Credential handling and redaction:** Header values stay inside the RPent process and are never passed on child-process command lines. When written to ``task.json`` and Dashboard task records, header values as well as URL query strings and fragments are redacted.
 
 For programmatic MCP registration inside a robot integration, see :ref:`add-robot-toolkit`.

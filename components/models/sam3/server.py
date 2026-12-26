@@ -20,8 +20,9 @@ Run manually with::
         python -m components.models.sam3.server \
         --transport http --host 127.0.0.1 --port 8114
 
-RPent normally starts this process automatically. The service exposes a
-``sam3.segment`` RPC method over either HTTP or socket transport.
+RPent normally starts this process automatically. The service exposes
+``sam3.segment`` and ``sam3.segment_texts`` RPC methods over either HTTP or
+socket transport.
 """
 
 from __future__ import annotations
@@ -66,7 +67,7 @@ class Sam3Result:
 def _encode_mask_png(mask: np.ndarray) -> str:
     image = Image.fromarray(np.asarray(mask, dtype=np.uint8) * 255, mode="L")
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG", optimize=True)
+    image.save(buffer, format="PNG", compress_level=1)
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
@@ -121,7 +122,60 @@ class Sam3Facade(RpcFacade):
 
     def _register_rpc(self) -> None:
         self._rpc["sam3.segment"] = self.segment
-        self._readonly_methods.add("sam3.segment")
+        self._rpc["sam3.segment_texts"] = self.segment_texts
+        self._readonly_methods.update({"sam3.segment", "sam3.segment_texts"})
+
+    @staticmethod
+    def _validate_prompts(prompts: list[str]) -> list[str]:
+        if not isinstance(prompts, list) or not prompts:
+            raise ValueError(
+                f"prompts must be a nonempty list of strings, got {prompts!r}"
+            )
+        cleaned: list[str] = []
+        for prompt in prompts:
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ValueError(
+                    f"prompts must contain only nonempty strings, got {prompts!r}"
+                )
+            cleaned.append(prompt.strip())
+        return cleaned
+
+    @staticmethod
+    def _validate_min_score(min_score: float) -> float:
+        if isinstance(min_score, (bool, np.bool_)):
+            raise ValueError(f"min_score must be a number, got {min_score!r}")
+        try:
+            score = float(min_score)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"min_score must be a number, got {min_score!r}") from exc
+        if not 0.0 <= score <= 1.0:
+            raise ValueError(f"min_score must be between 0 and 1, got {min_score!r}")
+        return score
+
+    def segment_texts(
+        self,
+        image_base64: str,
+        prompts: list[str],
+        *,
+        min_score: float = 0.2,
+    ) -> list[dict[str, Any]]:
+        """Return the highest-scoring nonempty mask per text prompt on one frame.
+
+        ``prompts`` must be a nonempty list of nonempty strings.
+        """
+        cleaned = self._validate_prompts(prompts)
+        score = self._validate_min_score(min_score)
+        if not isinstance(image_base64, str):
+            raise ValueError("image_base64 must be a string")
+        image_bytes = base64.b64decode(image_base64, validate=True)
+        if not image_bytes:
+            raise ValueError("image_base64 is empty")
+        with self._lock:
+            state = self._state_for_image(image_bytes)
+            return [
+                self._segment_text(state, prompt, score, skip_empty=True).to_dict()
+                for prompt in cleaned
+            ]
 
     def _segment_bytes(
         self,
@@ -172,6 +226,8 @@ class Sam3Facade(RpcFacade):
         state: dict[str, Any],
         prompt: str,
         min_score: float,
+        *,
+        skip_empty: bool = False,
     ) -> Sam3Result:
         with self._inference_context():
             output = self._processor.set_text_prompt(prompt=prompt, state=state)
@@ -180,6 +236,7 @@ class Sam3Facade(RpcFacade):
             scores=output.get("scores"),
             boxes=output.get("boxes"),
             min_score=min_score,
+            skip_empty=skip_empty,
         )
 
     def _segment_point(
@@ -214,6 +271,7 @@ class Sam3Facade(RpcFacade):
         scores: Any,
         boxes: Any,
         min_score: float,
+        skip_empty: bool = False,
     ) -> Sam3Result:
         if masks is None or scores is None:
             return Sam3Result(found=False, reason="SAM3 returned no candidate")
@@ -239,6 +297,19 @@ class Sam3Facade(RpcFacade):
                 f"masks={masks_array.shape}, scores={scores_array.shape}"
             )
 
+        finite_scores = np.isfinite(scores_array)
+        if skip_empty:
+            nonempty = (masks_array > 0).any(axis=(1, 2))
+            if not nonempty.any():
+                return Sam3Result(found=False, reason="SAM3 returned no nonempty mask")
+            valid = nonempty & finite_scores
+            if not valid.any():
+                return Sam3Result(found=False, reason="SAM3 returned no finite score")
+            scores_array = np.where(valid, scores_array, -np.inf)
+        else:
+            if not finite_scores.any():
+                return Sam3Result(found=False, reason="SAM3 returned no finite score")
+            scores_array = np.where(finite_scores, scores_array, -np.inf)
         index = int(np.argmax(scores_array))
         score = float(scores_array[index])
         box: list[float] | None = None
@@ -250,7 +321,7 @@ class Sam3Facade(RpcFacade):
             )
             if boxes_array.ndim >= 2 and index < boxes_array.shape[0]:
                 box = [float(value) for value in boxes_array[index].reshape(-1)[:4]]
-        if score < min_score:
+        if not np.isfinite(score) or score < min_score:
             return Sam3Result(
                 found=False,
                 score=score,
@@ -290,12 +361,7 @@ class Sam3Facade(RpcFacade):
             text_prompt = text_prompt.strip()
         if has_point and (not isinstance(point, list) or len(point) != 2):
             raise ValueError("point must be [row, col]")
-        try:
-            min_score = float(min_score)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"min_score must be a number, got {min_score!r}") from exc
-        if not 0.0 <= min_score <= 1.0:
-            raise ValueError("min_score must be between 0 and 1")
+        min_score = self._validate_min_score(min_score)
         if not isinstance(image_base64, str):
             raise ValueError("image_base64 must be a string")
 

@@ -86,6 +86,8 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
      - 仅限本机器人独有的 Python 依赖；多个组件共用的依赖应放到 ``components/infra/`` 下的基础设施组件中。
    * - ``imports``
      - 只有本机器人直接复用另一个机器人的代码时填写对方名称，且两者之一须在 ``requires`` 中声明对方以确保一同安装。工具包与模型服务通过契约解耦，不互相 import。
+   * - ``external_runtime``
+     - 若 ``model-*`` 组件的 ``dependencies`` 为空、只安装 RPent RPC 适配层且模型服务端运行在独立环境中，须设为 ``true``；``rpent-install list``\ （或 ``rpent list``）会将其标注为 ``[external runtime]``。
 
 ``__init__.py`` 是包入口，不能在导入时加载重依赖。CLI 参数解析（``rpent --robot <name> --help``）、组件导入检查（``rpent-install doctor``）和布局检查导入 ``robots.<name>`` 时，不得提前拉起可选的仿真环境或模型依赖。通过 ``__getattr__`` 暴露工厂：
 
@@ -377,12 +379,12 @@ toolkit 模块通常包含四部分：
 
 .. _add-robot-move-to:
 
-共享 ``move_to`` 控制器（可选）
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+共享运动控制器（可选）
+~~~~~~~~~~~~~~~~~~~~~~
 
-``rpent/tools/move_to/`` 中的控制器校验输入参数并判断末端执行器是否到位。机器人的 ``move_to`` 工具通过 ``ToolResult.data`` 中的 ``reached`` 和 ``move_status`` 字段报告结果。
+``rpent/tools/motion/`` 中的控制器校验输入参数并判断机械臂或夹爪是否到位。机器人的 ``move_to`` 工具通过 ``ToolResult.data`` 中的 ``reached`` 和 ``move_status`` 字段报告结果。
 
-闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。``rpent/tools/move_to/orientation.py`` 提供用 NumPy 计算四元数、旋转向量和偏航角的函数。
+闭环笛卡尔伺服使用 ``servo_move_to``，关节空间运动规划使用 ``planned_move_to``。闭环连续夹爪控制使用 ``rpent.tools.motion`` 中的 ``servo_gripper``，按机器人自身的开度单位显式传入 ``opening_tol``\ （以及可选的 ``settle_steps`` 和 ``settle_opening``）。
 
 .. dropdown:: 实现和测试 ``move_to``
 
@@ -411,14 +413,14 @@ toolkit 模块通常包含四部分：
 
       ``step_towards`` 接收位置误差和旋转向量。两者与 ``read_pose()`` 返回的位姿使用同一坐标系。旋转向量的长度表示角度误差，单位为弧度。姿态容差 ``rot_tol`` 默认为 0.02 弧度。
 
-      要判断末端执行器是否停稳或停滞，可从 ``rpent.tools.move_to`` 导入 ``ServoConvergence``，通过 ``convergence`` 参数传入配置。多次移动可复用同一份配置。
+      要判断末端执行器是否停稳或停滞，可从 ``rpent.tools.motion`` 导入 ``ServoConvergence``，通过 ``convergence`` 参数传入配置。多次移动可复用同一份配置。
 
       以下示例仅控制位置。请在原语类中实现所需的回调方法。完整实现见 ``robots/libero/tools.py`` 和 ``robots/robocasa/primitives.py``。
 
       .. code-block:: python
 
          from rpent.tools import ToolResult, tool
-         from rpent.tools.move_to import servo_move_to
+         from rpent.tools.motion import servo_move_to
 
          class MyRobotPrimitives:
              @tool
@@ -473,6 +475,20 @@ toolkit 模块通常包含四部分：
       位置容差 ``pos_tol`` 默认为 0.02 m，姿态容差 ``rot_tol`` 默认为 0.1 rad，两者都必须是有限正数。只有整条路径执行完毕，且最终位置和姿态误差均在各自的容差范围内，``reached`` 才为 ``True``。参考 ``robots/robotwin/primitives.py`` 和 ``robots/robodojo/primitives.py``。
 
    2. 在 ``tests/unit_tests/robots/<name>/`` 下添加离线单元测试，覆盖 ``move_to`` 的到位判定、回合结束和取消操作。闭环伺服还需测试步数上限和已启用的停稳、停滞判定，运动规划还需测试路点数量上限。参考 ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` 和 ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``。
+
+共享空间计算（可选）
+~~~~~~~~~~~~~~~~~~~~
+
+用 ``rpent.spatial.orientation`` 计算四元数、旋转向量和偏航角。用 ``rpent.spatial.transforms`` 转换位姿时，按机器人的四元数顺序指定 ``quat_order="wxyz"`` 或 ``quat_order="xyzw"``。
+
+用 ``rpent.spatial.projection.world_from_depth`` 计算每个像素的世界坐标。传入深度图（单位为米）、相机内参和相机到世界坐标系的变换矩阵。将 ``camera_axes`` 设为 ``"opencv"`` 或 ``"opengl"``，与矩阵采用的相机坐标轴约定一致。
+
+共享探索预算与视频录制（可选）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+用 ``rpent.tools.exploration`` 中的 ``AttemptBudget`` 按会话统计探索尝试次数，配合 ``exploration_finish_refusal`` 和 ``exploration_reset_refusal`` 复用探索模式的 ``finish`` 与 ``reset`` 校验。如果显式重置后才开始首次尝试，传入 ``initial_attempt=0`` 或 ``initial_session_attempt=0``。
+
+用 ``rpent.session.video`` 中的 ``EpisodeVideoRecorder`` 保存 Dashboard 动作片段和 ``episode.mp4``。原语类需提供 ``start_recording``、``recorded_frame_count``、``frame_slice`` 和 ``stop_recording``。在 recorder 上，初始化原语后调用 ``start``，每步状态采集前后分别调用 ``take_clip_start`` 和 ``save_action_clip``，在 ``close`` 中调用 ``save_episode_video``。
 
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~

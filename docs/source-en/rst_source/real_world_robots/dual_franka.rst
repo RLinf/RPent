@@ -254,24 +254,25 @@ Task Selection
 --------------
 
 The main example uses task ``2``. On first connection, use task ``0`` to check
-small translations, rotations and gripper actions. This is a planner-guided
-check, not a fixed automated sequence, and does not require VLA.
+small translations, rotations and gripper actions with the planner.
+If you run ``--task-id 0`` without ``--am-endpoint``, RPent skips VLA startup.
+You can omit the VLA checkpoint settings and ``--no-am``.
 
 .. list-table::
    :header-rows: 1
 
    * - ID
      - Task
-     - VLA required
+     - VLA use
    * - 0
      - Planner-guided primitive checks
-     - No
+     - Prohibited
    * - 1
      - Dirty/clean sorting of bowls and plates, with cup and utensils
-     - Yes
+     - Required
    * - 2
      - Dirty/clean sorting of bowls, plates, and two cups; no utensils
-     - Yes
+     - Optional
 
 .. note::
 
@@ -287,7 +288,10 @@ In task ``2``, chicken nuggets inside a bowl, or an egg-tart foil tray in a cup
 or on a plate, mark it as dirty. Dirty objects go into the metal basket; clean
 objects go into the cardboard box. There are no utensils.
 
-Both sorting tasks provide ``vla_right_grasp`` / ``vla_handoff`` / ``vla_left_place`` skills.
+For tasks ``1`` and ``2``, RPent starts a local VLA service by default.
+Use ``--am-endpoint`` to connect to an existing service. Both tasks offer
+``vla_right_grasp``, ``vla_handoff`` and ``vla_left_place`` with VLA enabled.
+Task ``2`` also supports direct control.
 
 .. _dual-franka-vla:
 
@@ -466,9 +470,9 @@ Complete calibration, robot configuration and Ray startup, then configure the
 planner using :doc:`../guides/configure_planner`. Before using Codex, complete
 :ref:`planner-codex-isolation`.
 
-With the model variables set, the example below runs task ``2``. Select another
-registered task with ``--task-id``. RPent starts the required
-environment and model services automatically; do not start VLA in another terminal:
+For the task ``2`` example below, set the checkpoint and normalization
+variables described above. RPent starts the environment and VLA services
+locally. Use ``--task-id`` to select another task.
 
 .. code-block:: bash
 
@@ -477,11 +481,19 @@ environment and model services automatically; do not start VLA in another termin
      --robot-config robots/dual_franka/config/example.yaml \
      --memory-profile local --memory-dir ./memory/dual_franka
 
+To run task ``2`` without loading an action model, replace the memory options
+on the last line with ``--policy-mode code --no-am``. See :ref:`code-as-policy-no-am`.
+
 Connection initializes controllers and grippers without resetting robot posture.
 The agent first calls ``request_scene_reset``: secure held objects, restore the
 tabletop and check both reset paths, then answer ``done`` to allow reset and a
 fresh observation. Motion remains blocked if confirmation or reset fails. Each
 new run/session needs its own confirmation.
+
+In evaluation mode, reply ``success`` or ``failure`` to ``request_operator_verdict``
+to let the agent finish. If you reply ``continue``, RPent clears any previous
+verdict. The agent resumes the same attempt and must ask for a new verdict
+before finishing.
 
 The example uses Codex, ``gpt-6-astra`` and ``xhigh`` reasoning. Claude Code is
 also available: replace the planner/model options with
@@ -494,6 +506,8 @@ Append options to this same command as needed:
 * ``--explore --tui`` accepts terminal feedback during exploration;
   ordinary tasks do not support ``--tui`` on its own.
 * ``--dashboard`` accepts tasks, messages and confirmations in the web input.
+  If you omit ``--task-id``, the Dashboard starts or connects to the shared
+  VLA service by default before you select a task.
   Add ``--explore`` for exploration. Do not combine it with ``--tui``.
   See :doc:`../guides/dashboard` for interface controls.
 

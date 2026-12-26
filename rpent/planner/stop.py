@@ -28,8 +28,11 @@ STOP_REASON_CATEGORIES: dict[str, str] = {
     "native_task_success": "finish",
     "operator_finished": "finish",
     "already_finished": "finish",
+    "success": "finish",
     "completed": "completed",
     "model_output": "completed",
+    "planner_completed": "completed",
+    "terminated": "completed",
     "budget": "budget",
     "request_limit": "budget",
     "response_truncated": "budget",
@@ -37,8 +40,11 @@ STOP_REASON_CATEGORIES: dict[str, str] = {
     "token_window_exceeded": "budget",
     "act_call_limit": "budget",
     "no_code_budget": "budget",
+    "environment_step_limit": "budget",
+    "context_length_exceeded": "budget",
     "timeout": "timeout",
     "wall_budget_exhausted": "timeout",
+    "episode_timeout": "timeout",
     "interrupted": "cancelled",
     "cancelled": "cancelled",
     "error": "error",
@@ -47,6 +53,12 @@ STOP_REASON_CATEGORIES: dict[str, str] = {
     "host_error": "error",
     "execution_state_unknown": "error",
     "model_returned_without_code": "error",
+    "content_filter": "error",
+    "tool_name": "error",
+    "tool_arguments": "error",
+    "tool_parallel_violation": "error",
+    "tool_infrastructure": "error",
+    "service_error": "error",
     "stopped": "unknown",
 }
 
@@ -72,6 +84,8 @@ _INCOMPLETE_DELIVERY_REASONS = frozenset(
         "host_error",
         "planner_error",
         "execution_state_unknown",
+        "tool_infrastructure",
+        "service_error",
     }
 )
 
@@ -85,8 +99,10 @@ def build_stop_info(
     cleanup_complete: bool = True,
     allow_new_session: bool = False,
     process_interrupted: bool = False,
+    discard_scene: bool | None = None,
+    retryable: bool | None = None,
 ) -> dict[str, Any]:
-    """Build a uniform ``stop_info`` dictionary shared by API and Codex stateless runs."""
+    """Build a uniform ``stop_info`` dictionary shared across planners."""
     cat = STOP_REASON_CATEGORIES.get(reason, "error") if category is None else category
     interrupted = bool(process_interrupted)
     delivery = (
@@ -94,7 +110,7 @@ def build_stop_info(
         and cat != "error"
         and reason not in _INCOMPLETE_DELIVERY_REASONS
     )
-    return {
+    info: dict[str, Any] = {
         "reason": reason,
         "category": cat,
         "detail": detail,
@@ -106,6 +122,11 @@ def build_stop_info(
         "allow_new_session": bool(allow_new_session),
         "process_interrupted": interrupted,
     }
+    if discard_scene is not None:
+        info["discard_scene"] = bool(discard_scene)
+    if retryable is not None:
+        info["retryable"] = bool(retryable)
+    return info
 
 
 def normalize_stop_info(

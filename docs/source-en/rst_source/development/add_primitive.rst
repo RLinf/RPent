@@ -67,14 +67,21 @@ tools in the robot's ``Toolkit`` subclass:
            self._primitives = MyRobotPrimitives(env)
            self.add_tools(iter_tools(self._primitives))
 
-Type annotations and the docstring define the model-facing schema. Toolkit
-validates arguments and captures state through ``get_env_state`` after execution.
-Use ``@tool(readonly=True)`` for readers such as ``view_env_state`` and
-``back_project``. For module-level tools, exclude internal resources with
-``@tool(exclude=("state",))`` and bind them with ``Tool.with_handler``.
-All online planners use the registered declarations. If your robot uses
-``move_to`` or RGB-D perception, see :ref:`reuse-shared-primitives` below
-before writing custom implementations.
+``@tool`` derives the model-facing schema from type annotations, Pydantic
+``Field`` constraints, and Google-style docstrings. ``Toolkit`` validates
+arguments before dispatch and captures state with ``get_env_state`` afterward
+(see :doc:`interfaces` for ``ToolSpec`` and ``Toolkit`` contracts). Common
+options:
+
+- ``@tool(readonly=True)``: mark readers such as ``view_env_state`` and
+  ``back_project`` so they can run concurrently and skip ``get_env_state``.
+- ``@tool(exclude=("state",))`` with ``Tool.with_handler(...)``: hide internal
+  resources on module-level tools and bind them at registration.
+- ``Tool.wrap()``: customize a tool's description, schema, scheduling flag,
+  or argument/result transforms without editing its underlying handler.
+
+If your robot uses ``move_to`` or RGB-D perception, check
+:ref:`reuse-shared-primitives` before writing custom implementations.
 
 .. _add-primitive-model-based:
 
@@ -152,17 +159,24 @@ Design Principles for a New Primitive
 
 - **Tools describe intent, not motion.** A good tool name is
   ``pi0_pick``, not ``execute_action_chunk_of_length_20``.
-- **Stateful tools capture state before returning to the planner.** Toolkit
-  calls ``get_env_state`` after the handler while retaining exclusive execution.
-  ``readonly`` tools skip this capture and may run alongside other readonly tools.
+- **Stateful tools capture state before returning.** Keep the default
+  ``get_env_state`` capture on state-changing tools; mark read-only inspection
+  tools ``readonly=True``.
 - **Keep result data small.** Tool return values are fed back to the LLM
   as text. Save larger observations through ``EnvState.save``; ``EnvState``
   automatically records each logical base name in its owned
   ``StepRecord.artifacts`` set. Expose images through ``view_env_state`` and
   geometry through environment tools rather than returning raw paths.
-- **Guardrails belong in env_server**, not in the toolkit. The LLM
-  can and will call any tool with any arguments; workspace bounds
-  and safety clamps must be enforced on the server side.
+- **Keep camera labels with their images.** After loading each image, call
+  ``rpent.tools.observation.recorded_image`` with the bytes, step record,
+  camera name and artifact name. Supply ``world`` only for a map from the
+  same camera, step and resolution. Pass the returned pairs of image bytes
+  and camera metadata to ``ToolResult.from_images`` in display order.
+  Specify image dimensions as [height, width].
+  Index the world map by [row, column].
+- **Enforce guardrails on the server.** The LLM can call any tool with any
+  arguments; enforce workspace bounds and safety clamps in ``env_server``, not
+  in the toolkit.
 
 .. _reuse-shared-primitives:
 
@@ -172,13 +186,14 @@ Reuse Shared Controllers and Toolkits
 RPent provides reusable motion controllers and perception tools that platforms
 can wire directly into their toolkit.
 
-Shared ``move_to`` Controllers
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Shared Motion Controllers
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 If your ``move_to`` primitive uses closed-loop Cartesian servoing or
-joint-space motion planning, reuse the controllers in ``rpent/tools/move_to/``
-instead of reimplementing target validation and convergence checks. See
-:ref:`add-robot-move-to` for the callback contract and examples.
+joint-space motion planning, or your gripper tool uses closed-loop opening
+control, reuse the controllers in ``rpent/tools/motion/`` instead of
+reimplementing target validation and convergence checks. See
+:ref:`add-robot-move-to` for the callback contracts and examples.
 
 .. _rgbd-robot-integration:
 

@@ -17,9 +17,10 @@
 
 Each page's type comes from where it lives (``rules/base.md``). These rules
 catch the mechanical forms of the mistakes in ``rules/mistakes.md``: internal
-code names on user-facing pages, missing simulator sections, code in headings,
-and English and Chinese phrasing that the language rules ban. ``docs/check.py``
-runs them on the lines a change adds.
+code names on user-facing pages, missing simulator sections, unfinished TODOs,
+nested tab-sets, legacy ``pyproject.toml`` extra installs, broken repo paths,
+redundant ``.. contents::``, code in headings, and English and Chinese phrasing
+that the language rules ban. ``docs/check.py`` runs them on added lines.
 """
 
 from __future__ import annotations
@@ -27,10 +28,14 @@ from __future__ import annotations
 import ast
 import json
 import re
+import sys
+import unicodedata
 from pathlib import Path, PurePosixPath
 
-import check_rst_markup
-import route
+sys.dont_write_bytecode = True
+
+import check_rst_markup  # noqa: E402
+import route  # noqa: E402
 
 TYPE_PREFIXES = (
     ("get_started/", "guide"),
@@ -74,11 +79,43 @@ YAML_KEY = re.compile(r"^\s*([A-Za-z_]\w*)\s*:", re.MULTILINE)
 UNDERLINE = re.compile(r"^([=\-~^\"'`#*+])\1{2,}\s*$")
 MARKUP = re.compile(r"``[^`]*``|:\w+:`[^`]*`|`[^`]*`_{0,2}|\*\*|\|")
 
+TODO_MARKER = re.compile(r"\b(?:TODO|TBD|FIXME)\b")
+CONTENTS_DIRECTIVE = re.compile(r"^\s*\.\.\s+contents::")
+TAB_SET_DIRECTIVE = re.compile(r"^(\s*)\.\.\s+tab-set::\s*$")
+REPO_PATH_LITERAL = re.compile(
+    r"``((?:rpent|robots|components|tests)/[A-Za-z0-9_./-]+\.(?:py|yaml|yml|sh|toml|json|rst))``"
+)
+ILLUSTRATIVE_PATH = re.compile(
+    r"(?:myrobot|my_|example_|your_|new_|(?:^|/)demo(?:_|\b)|foo|bar|placeholder|exports/|<|>)"
+)
+LEGACY_EXTRA_INSTALL = re.compile(
+    r"\b(?:uv\s+)?pip\s+install\b[^\n]*?(?:-e\s+)?[\"']?\.\[([^\]]+)\][\"']?"
+)
+LEGACY_INSTALL_EXEMPT_SUFFIX = "/get_started/installation.rst"
+
+
+def find_legacy_extra_install(line: str, path: str = "") -> str | None:
+    """Return the legacy non-``planner`` pyproject extra in ``line``, if any."""
+    if path.endswith(LEGACY_INSTALL_EXEMPT_SUFFIX):
+        return None
+    match = LEGACY_EXTRA_INSTALL.search(line)
+    if not match:
+        return None
+    extra = match.group(1).strip()
+    return None if extra == "planner" else extra
+
+
+JARGON_RE = re.compile(
+    r"(?:冒烟测试|\bsmoke\s+(?:tests?|checks?)\b|采数|(?<![参函多])数采|遥操(?!作))",
+    re.IGNORECASE,
+)
+
 #: User-facing tool and planner names that appear legitimately in user guides.
 USER_FACING_NAMES = frozenset(
     {
         "claude_code",
         "gemini_cli",
+        "opencode",
         "move_to",
         "move_to_pose",
         "set_gripper",
@@ -87,6 +124,7 @@ USER_FACING_NAMES = frozenset(
         "back_project",
         "segment",
         "geometry",
+        "world_xyz",
         "wam_act",
         "efe_submit",
         "efe_reset",
@@ -159,64 +197,79 @@ def _decorator_is_tool(dec: ast.expr) -> bool:
     return False
 
 
-def _tool_names(root: Path) -> set[str]:
-    """Registered user-facing tool names declared with ``@tool`` or ``Tool``."""
-    names: set[str] = set()
-    for folder in ("rpent", "robots", "components", "toolkits"):
-        target = root / folder
-        if not target.is_dir():
-            continue
-        for path in target.rglob("*.py"):
-            try:
-                tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
-            except SyntaxError:
-                continue
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    for dec in node.decorator_list:
-                        if not _decorator_is_tool(dec):
-                            continue
-                        explicit: str | None = None
-                        if isinstance(dec, ast.Call):
-                            for kw in dec.keywords:
-                                if (
-                                    kw.arg == "name"
-                                    and isinstance(kw.value, ast.Constant)
-                                    and isinstance(kw.value.value, str)
-                                ):
-                                    explicit = kw.value.value
-                        names.add(explicit or node.name)
-                elif isinstance(node, ast.Call):
-                    callee = (
-                        node.func.id
-                        if isinstance(node.func, ast.Name)
-                        else node.func.attr
-                        if isinstance(node.func, ast.Attribute)
-                        else ""
-                    )
-                    if callee != "Tool":
-                        continue
-                    explicit = None
-                    for kw in node.keywords:
+def _extract_python_code_and_tool_names(
+    source: str, filename: str
+) -> tuple[set[str], set[str]]:
+    """Extract ``(defined_names, tool_names)`` from one Python file in a single AST pass."""
+    try:
+        tree = ast.parse(source, filename=filename)
+    except SyntaxError:
+        return set(DEFINITION.findall(source)), set()
+    defined: set[str] = set()
+    tools: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            defined.add(node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not any(_is_property_decorator(dec) for dec in node.decorator_list):
+                defined.add(node.name)
+            for dec in node.decorator_list:
+                if not _decorator_is_tool(dec):
+                    continue
+                explicit: str | None = None
+                if isinstance(dec, ast.Call):
+                    for kw in dec.keywords:
                         if (
                             kw.arg == "name"
                             and isinstance(kw.value, ast.Constant)
                             and isinstance(kw.value.value, str)
                         ):
                             explicit = kw.value.value
-                    if explicit is not None:
-                        names.add(explicit)
-                    elif node.args:
-                        first = node.args[0]
-                        if isinstance(first, ast.Constant) and isinstance(
-                            first.value, str
-                        ):
-                            names.add(first.value)
-                        elif isinstance(first, ast.Attribute):
-                            names.add(first.attr)
-                        elif isinstance(first, ast.Name):
-                            names.add(first.id)
-    return names
+                tools.add(explicit or node.name)
+        elif isinstance(node, ast.Call):
+            callee = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else node.func.attr
+                if isinstance(node.func, ast.Attribute)
+                else ""
+            )
+            if callee not in {"Tool", "ToolSpec"}:
+                continue
+            explicit = None
+            for kw in node.keywords:
+                if (
+                    kw.arg == "name"
+                    and isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                ):
+                    explicit = kw.value.value
+            if explicit is not None:
+                tools.add(explicit)
+            elif node.args:
+                first = node.args[0]
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    tools.add(first.value)
+                elif isinstance(first, ast.Attribute):
+                    tools.add(first.attr)
+                elif isinstance(first, ast.Name):
+                    tools.add(first.id)
+    return defined, tools
+
+
+def _tool_names(root: Path) -> set[str]:
+    """Registered user-facing tool names declared with ``@tool``, ``Tool``, or ``ToolSpec``."""
+    tools: set[str] = set()
+    for folder in ("rpent", "robots", "components"):
+        target = root / folder
+        if not target.is_dir():
+            continue
+        for path in target.rglob("*.py"):
+            _, file_tools = _extract_python_code_and_tool_names(
+                path.read_text(encoding="utf-8", errors="ignore"), str(path)
+            )
+            tools.update(file_tools)
+    return tools
 
 
 def _json_keys(obj: object) -> set[str]:
@@ -233,18 +286,35 @@ def _json_keys(obj: object) -> set[str]:
     return keys
 
 
+def _is_property_decorator(dec: ast.expr) -> bool:
+    if isinstance(dec, ast.Name):
+        return dec.id in {"property", "cached_property"}
+    if isinstance(dec, ast.Attribute):
+        return dec.attr in {"property", "cached_property"}
+    return False
+
+
+def _defined_code_names(source: str, filename: str) -> set[str]:
+    """Extract class and function names, excluding ``@property`` attribute accessors."""
+    defined, _ = _extract_python_code_and_tool_names(source, filename)
+    return defined
+
+
 def code_names(root: Path) -> frozenset[str]:
-    """Classes and functions under ``rpent/``, ``robots/``, ``components/``, and ``toolkits/``, minus config/user names."""
+    """Classes and functions under ``rpent/``, ``robots/``, ``components/``, minus config/user names."""
     defined: set[str] = set()
+    tools: set[str] = set()
     keys: set[str] = set()
-    for folder in ("rpent", "robots", "components", "toolkits"):
+    for folder in ("rpent", "robots", "components"):
         target = root / folder
         if not target.is_dir():
             continue
         for path in target.rglob("*.py"):
-            defined.update(
-                DEFINITION.findall(path.read_text(encoding="utf-8", errors="ignore"))
+            file_defined, file_tools = _extract_python_code_and_tool_names(
+                path.read_text(encoding="utf-8", errors="ignore"), str(path)
             )
+            defined.update(file_defined)
+            tools.update(file_tools)
         for pattern in ("*.yaml", "*.yml"):
             for path in target.rglob(pattern):
                 keys.update(
@@ -256,14 +326,16 @@ def code_names(root: Path) -> frozenset[str]:
             except json.JSONDecodeError:
                 continue
             keys.update(_json_keys(data))
-    allowed = keys | USER_FACING_NAMES | _tool_names(root)
+    allowed = keys | USER_FACING_NAMES | tools
     return frozenset(n for n in defined - allowed if CODE_LIKE.match(n))
 
 
-def headings(lines: list[str]) -> list[tuple[int, str]]:
-    """``(line, title)`` of every section title: a line underlined by punctuation."""
+def headings(non_verbatim: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """``(line, title)`` of every section title outside verbatim blocks and comments."""
     found = []
-    for i, (title, under) in enumerate(zip(lines, lines[1:]), 1):
+    for (num1, title), (num2, under) in zip(non_verbatim, non_verbatim[1:]):
+        if num2 != num1 + 1:
+            continue
         text = title.strip()
         if (
             text
@@ -271,14 +343,14 @@ def headings(lines: list[str]) -> list[tuple[int, str]]:
             and UNDERLINE.match(under)
             and len(under.strip()) >= len(text) // 2
         ):
-            found.append((i, text))
+            found.append((num1, text))
     return found
 
 
 _CMD_BLOCK_RE = re.compile(
     r"^\s*\.\.\s+code-block::\s*(?:bash|sh|shell|console|zsh)?\s*$"
 )
-_REPO_PATH_RE = re.compile(r"\b(?:rpent|robots|components|toolkits)/[A-Za-z0-9_./-]+")
+_REPO_PATH_RE = re.compile(r"\b(?:rpent|robots|components)/[A-Za-z0-9_./-]+")
 
 
 def _command_block_paths(source: str) -> tuple[set[str], set[str]]:
@@ -320,19 +392,98 @@ def prose_rows(source: str) -> list[tuple[int, str]]:
     return rows
 
 
+def _cjk_equiv_len(text: str) -> float:
+    return sum(
+        1.0 if unicodedata.east_asian_width(ch) in ("W", "F") else 0.5 for ch in text
+    )
+
+
+def _check_nested_tabsets(non_verbatim: list[tuple[int, str]]) -> list[int]:
+    """Return 1-based line numbers of nested ``.. tab-set::`` directives."""
+    nested: list[int] = []
+    active_indents: list[int] = []
+    for number, line in non_verbatim:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        while active_indents and indent <= active_indents[-1]:
+            active_indents.pop()
+        if TAB_SET_DIRECTIVE.match(line):
+            if active_indents:
+                nested.append(number)
+            active_indents.append(indent)
+    return nested
+
+
 def check_page(
-    path: Path, rel: str, names: frozenset[str], new: bool
+    path: Path,
+    rel: str,
+    names: frozenset[str],
+    new: bool,
+    root: Path | None = None,
 ) -> list[route.Finding]:
     """The writing rules for one page, given its type and whether it is new."""
     kind = page_type(rel)
     lang = "zh" if rel.startswith("docs/source-zh/") else "en"
     source = path.read_text(encoding="utf-8")
-    lines = source.splitlines()
+    non_verbatim = check_rst_markup.non_verbatim_lines(source)
+    non_comment = check_rst_markup.non_comment_lines(source)
+    blocks = check_rst_markup.prose_blocks(source)
     rows = prose_rows(source)
     findings: list[route.Finding] = []
 
     def add(severity: str, line: int | None, rule: str, message: str) -> None:
         findings.append(route.Finding(severity, rel, line, rule, message))
+
+    for number in _check_nested_tabsets(non_verbatim):
+        add(
+            "major",
+            number,
+            "docs/nested-tabset",
+            "nested .. tab-set:: directive creates stacked tab bars; flatten into one tab-set",
+        )
+
+    for number, line in non_verbatim:
+        if CONTENTS_DIRECTIVE.match(line):
+            add(
+                "major",
+                number,
+                "docs/heading-consistency",
+                "redundant .. contents:: directive; the theme already renders the page TOC",
+            )
+        if TODO_MARKER.search(line):
+            add(
+                "major",
+                number,
+                "docs/no-todo",
+                "unfinished TODO/TBD/FIXME marker in published docs",
+            )
+
+    for number, line in non_comment:
+        extra_val = find_legacy_extra_install(line, rel)
+        if extra_val is not None:
+            add(
+                "major",
+                number,
+                "docs/legacy-install",
+                f"legacy pyproject extra install '.[{extra_val}]'; use "
+                "'./rpent-install.sh install <component>' instead",
+            )
+
+    if root is not None and (root / "rpent").is_dir():
+        for number, text in rows:
+            for match in REPO_PATH_LITERAL.finditer(text):
+                cand = match.group(1)
+                if ILLUSTRATIVE_PATH.search(cand):
+                    continue
+                if not (root / cand).exists():
+                    add(
+                        "major",
+                        number,
+                        "docs/path-exists",
+                        f"cited repository path ``{cand}`` does not exist on disk",
+                    )
 
     if kind in CODE_NAME_SEVERITY:
         cmd_paths, cmd_dirs = _command_block_paths(source)
@@ -341,10 +492,13 @@ def check_page(
                 token = token.strip().removesuffix("()")
                 in_cmd_context = token in cmd_paths or (
                     not token.endswith(".py")
-                    and PurePosixPath(token).parent.as_posix() in cmd_dirs
+                    and (
+                        token.rstrip("/") in cmd_dirs
+                        or PurePosixPath(token).parent.as_posix() in cmd_dirs
+                    )
                 )
                 internal = (
-                    token.startswith(("rpent/", "robots/", "components/", "toolkits/"))
+                    token.startswith(("rpent/", "robots/", "components/"))
                     and ":" not in token
                     and not token.endswith((".yaml", ".yml", ".json"))
                     and not in_cmd_context
@@ -369,9 +523,9 @@ def check_page(
                     .lstrip("~")
                     .removesuffix("()")
                 )
-                if target.startswith(
-                    ("rpent.", "robots.", "components.", "toolkits.")
-                ) or any(part in names for part in target.split(".")):
+                if target.startswith(("rpent.", "robots.", "components.")) or any(
+                    part in names for part in target.split(".")
+                ):
                     add(
                         CODE_NAME_SEVERITY[kind],
                         number,
@@ -381,7 +535,7 @@ def check_page(
                     )
 
     if kind not in ("reference", "development"):
-        for number, title in headings(lines):
+        for number, title in headings(non_verbatim):
             if "``" in title:
                 add(
                     "minor",
@@ -389,9 +543,23 @@ def check_page(
                     "docs/heading",
                     "name the task or idea, not a code identifier",
                 )
+            if lang == "en" and len(title) > 64:
+                add(
+                    "minor",
+                    number,
+                    "docs/heading-length",
+                    f"heading is {len(title)} chars (> 64); shorten for sidebar readability",
+                )
+            elif lang == "zh" and _cjk_equiv_len(title) > 26:
+                add(
+                    "minor",
+                    number,
+                    "docs/heading-length",
+                    "中文标题偏长（> 26 个汉字宽）；请精简以便侧边栏扫描",
+                )
 
     if new and SIMULATOR_PAGE.match(rel):
-        titles = {title for _, title in headings(lines)}
+        titles = {title for _, title in headings(non_verbatim)}
         missing = [s for s in SIMULATOR_REQUIRED[lang] if s not in titles]
         if not any(opt in titles for opt in SIMULATOR_INSTALL[lang]):
             missing.append(" / ".join(SIMULATOR_INSTALL[lang]))
@@ -403,7 +571,36 @@ def check_page(
                 f"a simulator guide needs the sections: {', '.join(missing)}",
             )
 
+    if kind in ("simulator", "guide"):
+        for block in blocks:
+            first_line = block.text.lstrip()
+            if first_line.startswith(("* -", "-", "*", "+", ":", "|", "=")):
+                continue
+            plain_para = MARKUP.sub(" ", block.text).strip()
+            if lang == "en" and len(plain_para.split()) > 140:
+                add(
+                    "minor",
+                    block.lines[0],
+                    "docs/long-paragraph",
+                    f"paragraph has {len(plain_para.split())} words (> 140); split or trim for scanning",
+                )
+            elif lang == "zh" and len(re.sub(r"\s+", "", plain_para)) > 300:
+                add(
+                    "minor",
+                    block.lines[0],
+                    "docs/long-paragraph",
+                    "段落超过 300 字；请拆分或精简以便阅读",
+                )
+
     for number, text in rows:
+        if JARGON_RE.search(text):
+            add(
+                "minor",
+                number,
+                "docs/jargon",
+                "avoid testing jargon or informal shorthand (smoke test/冒烟测试/采数/遥操); "
+                "describe the concrete check or action directly",
+            )
         if lang == "en":
             for match in EN_PHRASES.finditer(text):
                 add(

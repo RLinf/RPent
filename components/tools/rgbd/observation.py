@@ -19,11 +19,13 @@ from __future__ import annotations
 import io
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Annotated, Protocol
+from typing import Annotated, Protocol, runtime_checkable
 
 import numpy as np
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+
+from rpent.spatial.projection import map_box, map_pixel, valid_depth
 
 
 def _snapshot(value: np.ndarray, dtype: type | None = None) -> np.ndarray:
@@ -56,7 +58,12 @@ class GeometryObservation:
     source_refs: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.camera.strip() or not self.world_frame_id.strip() or self.step < 0:
+        if (
+            not self.camera.strip()
+            or not self.world_frame_id.strip()
+            or type(self.step) is not int
+            or self.step < 0
+        ):
             raise ValueError(
                 "observation requires a camera, frame ID and recorded step"
             )
@@ -107,10 +114,10 @@ class GeometryObservation:
             raise ValueError("world_xyz must match RGB with shape [H,W,3]")
         valid = np.isfinite(world).all(axis=-1)
         if depth is not None:
-            valid &= np.isfinite(depth) & (depth > 0)
+            valid &= valid_depth(depth)
         elif transform is not None:
             optical_depth = (world - transform[:3, 3]) @ transform[:3, 2]
-            valid &= np.isfinite(optical_depth) & (optical_depth > 0)
+            valid &= valid_depth(optical_depth)
         if self.valid_mask is not None:
             supplied = np.asarray(self.valid_mask)
             if supplied.shape != shape or supplied.dtype != np.bool_:
@@ -152,6 +159,49 @@ class ObservationProvider(Protocol):
     def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
         """Return one aligned snapshot; resolve step=-1 to its recorded source step."""
         ...
+
+
+@runtime_checkable
+class _MultiResolutionProvider(ObservationProvider, Protocol):
+    def get_observation_at_shape(
+        self, *, camera: str, step: int, image_shape: list[int]
+    ) -> GeometryObservation: ...
+
+
+def recorded_observation(
+    provider: ObservationProvider,
+    *,
+    camera: str,
+    step: int,
+    image_shape: list[int] | None = None,
+) -> GeometryObservation:
+    """Resolve one recorded view and check its identity before using any pixels."""
+    if type(step) is not int or step < -1:
+        raise ValueError(f"Expected -1 or a recorded step, got {step!r}.")
+    if image_shape is not None and isinstance(provider, _MultiResolutionProvider):
+        obs = provider.get_observation_at_shape(
+            camera=camera, step=step, image_shape=image_shape
+        )
+    else:
+        obs = provider.get_observation(camera=camera, step=step)
+    if (
+        not isinstance(obs, GeometryObservation)
+        or obs.camera != camera
+        or (step >= 0 and obs.step != step)
+    ):
+        raise ValueError("Provider returned a different camera or step.")
+    if image_shape is not None:
+        _check_raster(image_shape, obs)
+    return obs
+
+
+def _check_raster(image_shape: list[int], obs: GeometryObservation) -> None:
+    h, w = image_shape
+    nh, nw = obs.rgb.shape[:2]
+    if h * nw != w * nh:
+        raise ValueError(
+            "Selection must use the full calibrated image at its original aspect ratio."
+        )
 
 
 class MultiViewObservationProvider(ObservationProvider, Protocol):
@@ -222,24 +272,10 @@ class ImageSelection(BaseModel):
 
     def native(self, obs: GeometryObservation):
         """Map pixel centers and half-open boxes to the measured raster."""
-        h, w = self.image_shape
         nh, nw = obs.rgb.shape[:2]
-        if h * nw != w * nh:
-            raise ValueError(
-                "Selection must use the full calibrated image at its original aspect ratio."
-            )
+        _check_raster(self.image_shape, obs)
         if self.points_rc is not None:
             return [
-                (
-                    min(nh - 1, (2 * r + 1) * nh // (2 * h)),
-                    min(nw - 1, (2 * c + 1) * nw // (2 * w)),
-                )
-                for r, c in self.points_rc
+                map_pixel(point, self.image_shape, (nh, nw)) for point in self.points_rc
             ], None
-        r0, c0, r1, c1 = self.box_rc
-        return [], (
-            r0 * nh // h,
-            c0 * nw // w,
-            (r1 * nh + h - 1) // h,
-            (c1 * nw + w - 1) // w,
-        )
+        return [], map_box(self.box_rc, self.image_shape, (nh, nw))

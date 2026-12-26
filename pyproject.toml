@@ -35,6 +35,7 @@ dependencies = [
     "packaging",
     "tomli>=2; python_version < '3.11'",
     "imageio>=2.0",
+    "jsonschema>=4.18",
     "pydantic>=2",
     "PyYAML>=6.0",
 ]
@@ -54,7 +55,6 @@ planner = [
     "fastapi>=0.110",
     "uvicorn>=0.27",
     "httpx>=0.27",
-    "jsonschema>=4.18",
     "claude-agent-sdk>=0.2.154",
     "openai-codex>=0.163.0",
     "agent-client-protocol>=0.12.1,<0.13",
@@ -68,7 +68,7 @@ planner = [
 ]
 
 [project.scripts]
-rpent = "rpent.cli.main:main"
+rpent = "rpent.cli.entry:main"
 rpent-install = "rpent.cli.install:main"
 rpent-memory = "rpent.cli.memory:main"
 rpent-check-llm = "rpent.cli.check_llm:main"

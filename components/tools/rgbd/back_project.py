@@ -23,6 +23,7 @@ from components.tools.rgbd.observation import (
     GeometryObservation,
     ImageSelection,
     ObservationProvider,
+    recorded_observation,
 )
 from rpent.tools import ToolResult, tool
 
@@ -49,9 +50,9 @@ def back_project(
     """
     try:
         selection = ImageSelection.model_validate(selection)
-        observation = observations.get_observation(camera=camera, step=step)
-        if observation.camera != camera or (step >= 0 and observation.step != step):
-            raise ValueError("Provider returned a different camera or step.")
+        observation = recorded_observation(
+            observations, camera=camera, step=step, image_shape=selection.image_shape
+        )
         data = measure_selection(observation, selection)
     except (ValueError, LookupError, OSError, RuntimeError) as exc:
         return ToolResult(data={"status": "error", "error": str(exc)})

@@ -57,6 +57,8 @@ import sys
 from dataclasses import dataclass
 from functools import cached_property
 
+sys.dont_write_bytecode = True
+
 RECOMMENDATIONS = ("Ready for senior review", "Changes requested", "Blocked")
 SEVERITIES = ("critical", "major", "minor")
 CATEGORIES = ("correctness", "design", "reuse", "tests", "docs", "docs-style", "style")

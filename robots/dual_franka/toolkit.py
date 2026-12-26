@@ -21,7 +21,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
@@ -35,6 +34,7 @@ from robots.franka.toolkit import FrankaToolkit
 from rpent.dashboard.events import DashboardEventSink
 from rpent.tools import Tool, iter_tools
 from rpent.tools.base import tool
+from rpent.tools.exploration import AttemptBudget
 from rpent.tools.toolkit import ToolCancelled, ToolResult
 from rpent.utils.logging import get_output_dir
 
@@ -79,13 +79,9 @@ class DualFrankaToolkit(FrankaToolkit):
     ) -> None:
         if mode not in {"evaluation", "exploration"}:
             raise ValueError(f"unsupported dual-Franka mode: {mode!r}")
-        if attempts_per_session < 0:
-            raise ValueError("attempts_per_session must be nonnegative")
+        # First attempt begins only after operator scene confirmation.
+        self._attempt_budget = AttemptBudget(attempts_per_session, initial_attempt=0)
         self._mode = mode
-        self._attempt = 0  # first attempt begins only after scene confirmation
-        self._budget = attempts_per_session
-        self._attempts_per_session = attempts_per_session
-        self._session_attempt = 1
         self._scene_ready = bool(runtime_kwargs.get("flash_options"))
         self._operator_input = operator_input
         self._operator_verdict = None
@@ -249,7 +245,7 @@ class DualFrankaToolkit(FrankaToolkit):
     def _event(self, kind, **fields):
         event = {
             "kind": kind,
-            "attempt": self._attempt,
+            "attempt": self._attempt_budget.attempt,
             "step": self.state.latest_step,
             "timestamp": time.time(),
             **fields,
@@ -280,11 +276,11 @@ class DualFrankaToolkit(FrankaToolkit):
                     )
                 }
             )
-        if self._budget and self._attempt >= self._budget:
+        if self._attempt_budget.exhausted:
             return ToolResult(
                 data={
                     "error": "scene reset refused; attempt budget spent",
-                    "attempt": self._attempt,
+                    "attempt": self._attempt_budget.attempt,
                 }
             )
         self._clear_verdict()
@@ -359,7 +355,7 @@ class DualFrankaToolkit(FrankaToolkit):
         record = self.state.latest_record()
         self._publish_step(record)
         response = self._ask_operator(
-            f"{question}\nAttempt {self._attempt}, observation step {record.step_idx}. "
+            f"{question}\nAttempt {self._attempt_budget.attempt}, observation step {record.step_idx}. "
             "Reply success, failure, continue, or abort; optional notes may follow.",
             kind="verdict",
         )
@@ -383,7 +379,7 @@ class DualFrankaToolkit(FrankaToolkit):
                 "ok": True,
                 "status": verdict,
                 "operator_notes": notes,
-                "attempt": self._attempt,
+                "attempt": self._attempt_budget.attempt,
                 "evidence_step": record.step_idx,
                 "operator_aborted": self._operator_aborted,
             }
@@ -395,13 +391,13 @@ class DualFrankaToolkit(FrankaToolkit):
                 return ToolResult(
                     data={"error": "finish refused; request_operator_verdict first"}
                 )
-            if not self.solved() and self._budget and self._attempt < self._budget:
+            if self._attempt_budget.has_remaining and not self.solved():
                 return ToolResult(
                     data={
                         "error": (
                             "finish refused; archive this attempt and request_scene_reset"
                         ),
-                        "attempt": self._attempt,
+                        "attempt": self._attempt_budget.attempt,
                     }
                 )
         # Agent-authored finish status must never override the operator verdict.
@@ -424,15 +420,15 @@ class DualFrankaToolkit(FrankaToolkit):
                 "scene_reset_confirmed"
             ):
                 self._validate_observation()
-                self._attempt += 1
+                self._attempt_budget.advance()
                 self._scene_ready = True
                 self._attempt_start_step = self.state.latest_step
                 self._event("reset_completed")
             if self._mode != "exploration":
                 return output
             status = {
-                "attempt": self._attempt,
-                "attempts_per_session": self._budget,
+                "attempt": self._attempt_budget.attempt,
+                "attempts_per_session": self._attempt_budget.limit,
                 "scene_ready": self._scene_ready,
                 "operator_verdict": self._operator_verdict,
                 "attempt_start_step": self._attempt_start_step,
@@ -511,7 +507,7 @@ class DualFrankaToolkit(FrankaToolkit):
             "success": True,
             "success_source": "operator",
             "operator_notes": self._operator_notes,
-            "attempt": self._attempt,
+            "attempt": self._attempt_budget.attempt,
             "evidence_step": self._verdict_step,
             "attempt_start_step": self._attempt_start_step,
             "state_trace": str(
@@ -546,9 +542,8 @@ class DualFrankaToolkit(FrankaToolkit):
                 )
                 if definition.name != "vla_grasp"
             ),
-            replace(
-                franka_tools.view_camera_meta,
-                description="Read camera intrinsics, serials, and projection metadata for the dual-Franka rig.",
+            franka_tools.view_camera_meta.wrap(
+                description="Read camera intrinsics, serials, and projection metadata for the dual-Franka rig."
             ),
         ]
 
@@ -621,7 +616,7 @@ class DualFrankaToolkit(FrankaToolkit):
                 data={
                     "error": "operator verdict unavailable",
                     "reason": "request_operator_verdict requires operator input so the human operator can judge the physical task state.",
-                    "attempt": self._attempt,
+                    "attempt": self._attempt_budget.attempt,
                 }
             )
         parts = response.strip().split(maxsplit=1)
@@ -633,16 +628,17 @@ class DualFrankaToolkit(FrankaToolkit):
                     "error": "invalid operator verdict",
                     "operator_response": response,
                     "expected": ["success", "failure", "continue"],
-                    "attempt": self._attempt,
+                    "attempt": self._attempt_budget.attempt,
                 }
             )
         if verdict == "continue":
+            self._clear_verdict()
             return ToolResult(
                 data={
                     "ok": True,
                     "status": "continue",
                     "operator_notes": notes,
-                    "attempt": self._attempt,
+                    "attempt": self._attempt_budget.attempt,
                     "notice": "Operator requested more action; do not finish yet.",
                 }
             )
@@ -653,7 +649,7 @@ class DualFrankaToolkit(FrankaToolkit):
                 "ok": True,
                 "status": verdict,
                 "operator_notes": notes,
-                "attempt": self._attempt,
+                "attempt": self._attempt_budget.attempt,
             }
         )
 
@@ -666,20 +662,6 @@ class DualFrankaToolkit(FrankaToolkit):
                 data={
                     "error": "finish refused",
                     "reason": "Real-robot tasks require request_operator_verdict before finish so the operator can judge the physical state.",
-                }
-            )
-        budget = self._attempts_per_session
-        if (
-            self._mode == "exploration"
-            and budget
-            and self._operator_verdict != "success"
-            and self._session_attempt < budget
-        ):
-            remaining = budget - self._session_attempt
-            return ToolResult(
-                data={
-                    "error": "finish refused",
-                    "reason": f"The operator marked this attempt as {self._operator_verdict!r}, and this session still has {remaining} of {budget} attempts left. Archive the attempt, call request_scene_reset, and try a different approach.",
                 }
             )
         result = inner(**kwargs)

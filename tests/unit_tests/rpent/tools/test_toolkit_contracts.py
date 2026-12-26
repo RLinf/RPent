@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import pytest
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from rpent.dashboard.events import StepRecordEvent
 from rpent.memory import MemoryManager
@@ -87,6 +87,24 @@ class _ContractToolkit(Toolkit):
 
     def solved(self) -> bool:
         return False
+
+
+def test_dispatch_preserves_validated_nested_actions_and_defaults(tmp_path):
+    class Action(BaseModel):
+        steps: int = 1
+
+    @tool(readonly=True)
+    def measure(actions: list[Action]) -> ToolResult:
+        """Return the duration of the proposed actions."""
+        return ToolResult(data={"steps": [action.steps for action in actions]})
+
+    toolkit = _ContractToolkit(tmp_path)
+    toolkit.add_tool(measure)
+    result = toolkit.execute_tool("measure", {"actions": [{}, {"steps": 3}]})
+    assert result.data == {"steps": [1, 3]}
+    invalid = toolkit.execute_tool("measure", {"actions": [{"steps": "3"}]})
+    assert invalid.data["error"] == "bad arguments for measure"
+    assert not invalid.execution_uncertain
 
 
 @pytest.mark.parametrize("readonly", [False, True])
@@ -749,7 +767,8 @@ def test_state_capture_preserves_action_error_and_images(
     def observe(**kwargs: Any) -> ToolResult:
         captured.append(kwargs["result"])
         return ToolResult(
-            data={"step": 1, "error": observation_error}, images=[b"observation"]
+            data={"step": 1, "error": observation_error, "images": ["wrist"]},
+            images=[b"observation"],
         )
 
     toolkit.add_tool(move)
@@ -762,6 +781,9 @@ def test_state_capture_preserves_action_error_and_images(
     assert result.is_error is (expected_error is not None)
     assert result.data["step"] == 1
     assert result.images == [b"action", b"observation"]
+    action, wrist = result.image_metadata
+    assert action.camera is None and action.step is None
+    assert (wrist.camera, wrist.step) == ("wrist", 1)
     if action_error is not None:
         assert result.data["interrupted"] is True
 
@@ -978,3 +1000,83 @@ def test_refresh_failure_releases_scheduler_without_publishing_a_step(tmp_path):
     toolkit.capture_error = None
     assert toolkit.refresh_observation().data == {"observation": 1}
     assert len(toolkit.events.events) == 1
+
+
+def test_read_observation_preserves_budget_recorded_step_and_image_flag(tmp_path):
+    from rpent.tools.observation import CameraMetadata
+
+    toolkit = _ContractToolkit(tmp_path)
+    with toolkit.state.record_step(state={"x": 0}):
+        pass
+    with toolkit.state.record_step(state={"x": 1}):
+        pass
+
+    @tool(readonly=True)
+    def view_env_state() -> ToolResult:
+        """Return a historical observation whose step is carried only in metadata."""
+        return ToolResult.from_images(
+            data={"ok": True},
+            images=[
+                (
+                    b"\x89PNG\r\n\x1a\n" + b"\x00" * 16,
+                    CameraMetadata(
+                        camera="wrist",
+                        step=0,
+                        image_shape=(1, 1),
+                        media_type="image/png",
+                    ),
+                )
+            ],
+        )
+
+    @tool(readonly=True)
+    def ping() -> ToolResult:
+        """Ping."""
+        return ToolResult(data={"pong": True})
+
+    toolkit.add_tool(view_env_state)
+    toolkit.add_tool(ping)
+    toolkit.set_tool_budget(1)
+
+    obs = toolkit.read_observation(max_images=0)
+    assert obs is not None
+    name, result = obs
+    assert name == "view_env_state"
+    assert result.images == []
+    assert result.recorded_step == 0
+    assert toolkit.tool_calls_used == 0
+    assert toolkit.execute_tool("ping", {}).data == {"pong": True}
+
+    toolkit._include_images = False
+    suppressed = toolkit.read_observation()
+    assert suppressed is not None
+    assert suppressed[1].images == []
+    assert suppressed[1].recorded_step == 0
+
+
+def test_validate_json_result_preserves_image_metadata_and_recorded_step(tmp_path):
+    from rpent.tools.observation import CameraMetadata
+
+    toolkit = _ContractToolkit(tmp_path)
+    meta = CameraMetadata(
+        camera="wrist", step=2, image_shape=(1, 1), media_type="image/png"
+    )
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+    @tool(readonly=True, parallel_batchable=True)
+    def bad_json() -> ToolResult:
+        """Return NaN alongside camera metadata."""
+        return ToolResult.from_images(
+            data={"bad": float("nan")},
+            images=[(png, meta)],
+            recorded_step=2,
+        )
+
+    toolkit.add_tool(bad_json)
+    single = toolkit.execute_tool("bad_json", {})
+    (batched,) = toolkit.execute_readonly_batch([("bad_json", {})])
+    for result in (single, batched):
+        assert result.data["code"] == "tool_result_serialization_failed"
+        assert result.images == [png]
+        assert result.image_metadata == (meta,)
+        assert result.recorded_step == 2

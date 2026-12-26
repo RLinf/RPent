@@ -8,15 +8,15 @@ Keep the same nine sidebar groups, order, and relative page paths in both `docs/
 
 | Sidebar group (EN / ZH) | Directory under `rst_source/` | Owns |
 |---|---|---|
-| Get Started / 开始使用 | `get_started/` | RPent introduction (`overview.rst`) and Quick Start (`quickstart.rst`) |
+| Get Started / 开始使用 | `get_started/` | RPent introduction (`overview.rst`), Installation (`installation.rst`), and Quick Start (`quickstart.rst`) |
 | Leaderboard / 排行榜 | `leaderboard/` | Published benchmark performance and time/token pages |
 | Real-World Demos / 真实世界演示 | `real_world_demos/` | Direct robot demo pages linking to their deployment guides |
-| Guides / 使用指南 | `guides/` | Memory, planners, CLI reference, Dashboard, Flash Mode, flywheel, remote/parallel deployment |
+| Guides / 使用指南 | `guides/` | Memory, planners, CLI reference, Dashboard, Flash Mode, Code as Policy, flywheel, remote/parallel deployment |
 | Toolkits / 工具包 | `toolkits/` | Action primitives and tools overview, embodied RGB-D toolkit, external MCP tools |
-| Simulators / 仿真环境 | `simulators/` | LIBERO, RoboCasa365, RoboTwin, RoboDojo, RoboLab, EFE |
+| Simulators / 仿真环境 | `simulators/` | LIBERO, RoboCasa365, RoboTwin, MetaWorld, RoboDojo, RoboLab, EFE |
 | Real-World Robots / 真实机器人 | `real_world_robots/` | Franka, Dual Franka, YAM, SO-101 (preserve coming-soon pages) |
-| Concepts & Development / 原理与开发 | `development/` | Architecture, interfaces, memory design, extension guides |
-| Resources / 项目资源 | `resources/` | Harness VLA paper, contributing, release notes |
+| Concepts & Development / 原理与开发 | `development/` | Architecture, interfaces, memory design, extension guides, testing and CI |
+| Resources / 项目资源 | `resources/` | Harness VLA paper, Lento 1.0, contributing, release notes |
 
 ## Index page shape
 

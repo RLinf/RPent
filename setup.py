@@ -29,7 +29,7 @@ from setuptools import find_packages, setup
 
 _SOURCE_PACKAGES = ["rpent", "rpent.*"]
 _COMPONENT_PACKAGES = ["robots", "robots.*", "components", "components.*"]
-_EXCLUDED_PACKAGES = ["tests*", "docs*", "examples*", "docker*"]
+_EXCLUDED_PACKAGES = ["tests*", "docs*", "examples*", "docker*", "cli*"]
 
 
 def _packages() -> list[str]:

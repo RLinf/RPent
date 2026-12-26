@@ -39,22 +39,25 @@ confirmation. Pair RGB, depth, and world_xyz from the same step and view.
 world_xyz is [row,col] -> [x,y,z] in metres in the YAM left-base frame; visible
 surface points are not automatically object centers."""
 
-CONTROL = """Use move_to, rotate_wrist, set_gripper, and release only after
-binding the current target from fresh perception. move_to executes all
+CONTROL = """Use {{tool_prefix}}move_to, {{tool_prefix}}rotate_wrist,
+{{tool_prefix}}set_gripper, and {{tool_prefix}}release only after binding the
+current target from fresh perception. {{tool_prefix}}move_to executes all
 server-planned safety waypoints. Do not queue several low approaches without
 observing between them. Every motion selects arm=left or arm=right; the other
 arm's commanded joints and gripper are held unchanged during that action.
-Open with set_gripper(arm=..., val=1) or release(arm=...); close with
-set_gripper(arm=..., val=0). These are RoboTwin's dual-arm tool names.
-For move_to with success=false and recoverable=true, re-observe first: a small
-stationary residual permits replanning, not a claim of arrival or clear contact.
+Open with {{tool_prefix}}set_gripper(arm=..., val=1) or {{tool_prefix}}release(arm=...).
+Close with {{tool_prefix}}set_gripper(arm=..., val=0).
+If {{tool_prefix}}move_to returns success=false and recoverable=true, re-observe
+first. A small stationary residual permits replanning. It does not confirm
+arrival or clear contact.
 When the task allows a target region, pass xyz_bounds=[lower_xyz, upper_xyz]
 containing xyz. Bounds must come from current perception and account for the
 held object's size and destination margins. At most three plans are tested;
-only one path is executed. After a recoverable residual, render again and select
-a different point within that region; at most three executed candidates per
-region, then change approach or use VLA. Do not enlarge a grasp/contact region
-just to pass a guard. Compare requested and measured before/after displacement.
+only one path is executed. After a recoverable residual, call {{tool_prefix}}render
+and select a different point within that region. Execute at most three candidates
+per region, then change approach or use VLA if available. Do not enlarge a
+grasp/contact region just to pass a guard. Compare requested and measured
+before/after displacement.
 Settled means within tolerance, not that the intended displacement occurred.
 Do not repeatedly command 5 mm translations against centimetre-scale tracking
 error. In visually clear free space prefer meaningful centimetre-scale segments
@@ -72,7 +75,7 @@ execute a rejected path. Runtime feedback faults and latched stops require stop.
 Alternate observed single-arm actions for two-arm tasks; simultaneous coordinated
 Cartesian motion is not exposed. Never claim primitive success as task success."""
 
-VLA = """A trained YAM qpos14 VLA is connected and pi05_act is available.
+VLA = """A trained YAM qpos14 VLA is connected and {{tool_prefix}}pi05_act is available.
 Treat VLA as a primitive alongside geometric tools. Use its learned approach and
 pick behavior where suitable, then use observed geometric moves for task-specific
 placement when destination choice is unreliable. Choose the number of chunks
@@ -84,12 +87,12 @@ but only the first five execute. Do not preassign a fixed number of chunks to ev
 or let the policy continue into an unverified release. Record the observed switching point
 and chunk count as evidence, not a universal rule. Omit prompt to use the full
 trained task instruction; arbitrary subgoal prompts have not been validated.
-pi05_act can command both arms together."""
+{{tool_prefix}}pi05_act can command both arms together."""
 
 PRIMITIVES_ONLY = """This session has no VLA. Solve and explore using the geometric
-primitives and current observations; pi05_act is not available. If the task needs
-unavailable coordinated motion or contact feedback, explain that limitation
-instead of requesting an untrained policy."""
+primitives and current observations. {{tool_prefix}}pi05_act is not available.
+If the task needs unavailable coordinated motion or contact feedback, explain
+that limitation instead of requesting an untrained policy."""
 
 SUCCESS = """Only fresh env eval_success=true confirms success. On the real YAM
 rig this may be an operator-confirmed flag until a perception success checker is

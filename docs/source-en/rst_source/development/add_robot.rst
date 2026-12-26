@@ -123,6 +123,11 @@ field. The supported manifest fields are listed below:
        One of the two must declare the other in ``requires`` so both are
        installed together. Toolkits and model services share a contract rather
        than importing each other.
+   * - ``external_runtime``
+     - Set ``external_runtime = true`` on ``model-*`` components that install
+       only the RPent RPC adapter with empty ``dependencies`` and expect the
+       model server to run in a separate environment. ``rpent-install list``
+       (or ``rpent list``) tags these components with ``[external runtime]``.
 
 ``__init__.py`` is the package entry point and must stay lazy. Importing
 ``robots.<name>`` during CLI argument parsing (``rpent --robot <name> --help``),
@@ -526,17 +531,18 @@ the toolkit passes verbatim to your primitives' ``__init__`` — typically
 
 .. _add-robot-move-to:
 
-Shared ``move_to`` Controllers (Optional)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Shared Motion Controllers (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The controllers in ``rpent/tools/move_to/`` validate the target and check
-whether the end effector reached it. Your robot's ``move_to`` tool reports
-the outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
+The controllers in ``rpent/tools/motion/`` validate targets and check whether
+the arm or gripper reached them. Your robot's ``move_to`` tool reports the
+outcome in ``ToolResult.data`` under ``reached`` and ``move_status``.
 
 Use ``servo_move_to`` for closed-loop Cartesian servoing and
-``planned_move_to`` for joint-space motion planning. See
-``rpent/tools/move_to/orientation.py`` for quaternion, rotation vector and yaw
-calculations in NumPy.
+``planned_move_to`` for joint-space motion planning. For closed-loop continuous
+gripper control, use ``servo_gripper`` from ``rpent.tools.motion`` with
+explicit caller-unit tolerances (``opening_tol`` and optional
+``settle_steps``/``settle_opening``).
 
 .. dropdown:: Implement and test ``move_to``
 
@@ -581,7 +587,7 @@ calculations in NumPy.
       tolerance ``rot_tol`` defaults to 0.02 radians.
 
       To check for settling or stalls, import ``ServoConvergence`` from
-      ``rpent.tools.move_to`` and pass an instance as ``convergence``.
+      ``rpent.tools.motion`` and pass an instance as ``convergence``.
       You can reuse the same configuration across moves.
 
       This example controls position only. Define the callbacks as methods
@@ -592,7 +598,7 @@ calculations in NumPy.
       .. code-block:: python
 
          from rpent.tools import ToolResult, tool
-         from rpent.tools.move_to import servo_move_to
+         from rpent.tools.motion import servo_move_to
 
          class MyRobotPrimitives:
              @tool
@@ -668,6 +674,34 @@ calculations in NumPy.
       For planning, test the waypoint limit.
       See ``tests/unit_tests/robots/robocasa/test_move_to_contracts.py`` and
       ``tests/unit_tests/robots/robotwin/test_robotwin_toolkit_contracts.py``.
+
+Shared Spatial Helpers (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``rpent.spatial.orientation`` for quaternions, rotation vectors and yaw.
+For pose conversions in ``rpent.spatial.transforms``, pass the robot's
+quaternion order as ``quat_order="wxyz"`` or ``quat_order="xyzw"``.
+
+To compute world coordinates for each pixel, pass the depth map in meters,
+camera intrinsics and camera-to-world matrix to
+``rpent.spatial.projection.world_from_depth``. Set ``camera_axes`` to
+``"opencv"`` or ``"opengl"`` to match the camera axes used by the matrix.
+
+Shared Exploration Budget and Video Recording (Optional)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``AttemptBudget`` from ``rpent.tools.exploration`` to track exploration
+attempts in a session, and pair it with ``exploration_finish_refusal`` and
+``exploration_reset_refusal`` for standard exploration ``finish`` and ``reset``
+guards. Pass ``initial_attempt=0`` or ``initial_session_attempt=0`` when the
+first attempt starts after an explicit reset.
+
+Use ``EpisodeVideoRecorder`` from ``rpent.session.video`` to save per-action
+Dashboard clips and ``episode.mp4``. Your primitives class must expose
+``start_recording``, ``recorded_frame_count``, ``frame_slice``, and
+``stop_recording``. On the recorder, call ``start`` after initializing
+primitives, ``take_clip_start`` before and ``save_action_clip`` after each
+step's state capture, and ``save_episode_video`` in ``close``.
 
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
