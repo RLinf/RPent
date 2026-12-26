@@ -432,36 +432,30 @@ Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 Train a VLA with RLinf
 ----------------------
 
-For the LIBERO example, use the LeRobot dataset exported by ``--vla`` for Pi0.5
-supervised fine-tuning in a separate RLinf environment. RPent handles collection
-and export; RLinf handles model training, logging, and checkpoint saving.
-
-For environment setup and training configuration, see the
-`RLinf OpenPI SFT guide <https://rlinf.readthedocs.io/en/latest/rst_source/examples/embodied/sft_openpi.html>`_.
-Set ``data.train_data_paths`` to the exported ``train/`` directory containing
+Fine-tune Pi0.5 on the LIBERO dataset exported with ``--vla``. Set
+``data.train_data_paths`` to the exported ``train/`` directory containing
 ``meta/info.json``.
 
-Use an RLinf environment with LIBERO LeRobot data-loading support. Prepare a
-Pi0.5 LIBERO SFT configuration at
-``/path/to/sft-config/libero_pi05_sft.yaml``, then run:
+Follow the
+`RLinf OpenPI SFT guide <https://rlinf.readthedocs.io/en/latest/rst_source/examples/embodied/sft_openpi.html>`_
+to set up a separate RLinf environment. Set ``PI05_CHECKPOINT_PATH`` as shown
+in :doc:`../get_started/quickstart` to reuse the model weights and normalization
+statistics.
+
+Run the following command to train with RLinf's built-in LIBERO configuration.
 
 .. code-block:: bash
 
    cd /path/to/RLinf
-   unset PYTHONPATH
-   export PYTHONPATH="$PWD"
-   export EMBODIED_PATH="$PWD/examples/sft"
+   source .venv/bin/activate
 
-   .venv/bin/python examples/sft/train_vla_sft.py \
-     --config-path /path/to/sft-config \
-     --config-name libero_pi05_sft \
+   rlinf train libero_sft_openpi_pi05 \
+     --log-dir /path/to/new-training-output \
      data.train_data_paths=/path/to/lerobot/goal-task-00/train \
-     actor.model.model_path=/path/to/pi05-checkpoint \
-     runner.logger.log_path=/path/to/new-training-output
+     actor.model.model_path="$PI05_CHECKPOINT_PATH" \
+     actor.model.openpi_data.norm_stats_path="$PI05_CHECKPOINT_PATH/physical-intelligence/libero/norm_stats.json"
 
-Match the configuration's resource placement and batch size to your available
-GPUs, and use the checkpoint and normalization settings for the selected model
-and dataset.
+RLinf saves training logs and checkpoints in the directory set by ``--log-dir``.
 
 .. _flywheel-sft-results:
 
