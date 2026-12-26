@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import runpy
+import subprocess
+import threading
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -377,3 +379,178 @@ def test_render_text_preserves_full_review_findings_and_handles_statuses_paginat
         raise AssertionError("expected RuntimeError on GraphQL error")
     except RuntimeError as exc:
         assert "API rate limit exceeded" in str(exc)
+
+
+def test_gh_json_retries_transient_errors_and_fails_fast_on_non_transient(monkeypatch):
+    sleeps: list[float] = []
+    calls: list[tuple[list[str], int | None]] = []
+
+    def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(fetch_feedback["time"], "sleep", fake_sleep)
+
+    # Transient timeout + EOF should retry with backoff and succeed on attempt 3.
+    outcomes = [
+        subprocess.TimeoutExpired(["gh", "api", "graphql"], 30),
+        subprocess.CompletedProcess(
+            ["gh", "api", "graphql"],
+            1,
+            stdout="",
+            stderr='Post "https://api.github.com/graphql": EOF',
+        ),
+        subprocess.CompletedProcess(
+            ["gh", "api", "graphql"], 0, stdout='{"ok": true}', stderr=""
+        ),
+    ]
+
+    def fake_run(cmd, **kwargs):
+        calls.append((list(cmd), kwargs.get("timeout")))
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(fetch_feedback["subprocess"], "run", fake_run)
+    assert fetch_feedback["_gh_json"]("api", "graphql") == {"ok": True}
+    assert len(calls) == 3
+    assert all(timeout == 30 for _, timeout in calls)
+    assert sleeps == [0.5, 1.0]
+
+    # Non-transient 404 mentioning PR number "502" must NOT trigger retries.
+    sleeps.clear()
+    calls.clear()
+
+    def fake_404(cmd, **kwargs):
+        calls.append((list(cmd), kwargs.get("timeout")))
+        return subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="GraphQL: Could not resolve to a PullRequest with the number of 502",
+        )
+
+    monkeypatch.setattr(fetch_feedback["subprocess"], "run", fake_404)
+    try:
+        fetch_feedback["_gh_json"]("api", "graphql")
+        raise AssertionError("expected RuntimeError on non-transient GraphQL error")
+    except RuntimeError as exc:
+        assert "number of 502" in str(exc)
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_fetch_pr_feedback_runs_failed_diagnostics_concurrently_and_supports_with_body(
+    monkeypatch, capsys
+):
+    node = {
+        **_sample_pr_node(),
+        "author": {"login": "pr-author"},
+        "body": "## Description\n\nAdds parallel fetch.\n\n## Testing\n\nUnit tests.",
+        "files": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [
+                {"path": "rpent/tools/toolkit.py"},
+                {"path": "tests/unit_tests/test_toolkit.py"},
+            ],
+        },
+    }
+    gql_resp = {"data": {"repository": {"pullRequest": node}}}
+    check_runs_resp = {
+        "total_count": 2,
+        "check_runs": [
+            {
+                "id": 201,
+                "name": "Unit tests (3.11)",
+                "status": "completed",
+                "conclusion": "failure",
+                "html_url": "https://example.invalid/201",
+            },
+            {
+                "id": 202,
+                "name": "Pre-commit",
+                "status": "completed",
+                "conclusion": "failure",
+                "html_url": "https://example.invalid/202",
+            },
+        ],
+    }
+
+    barrier = threading.Barrier(2, timeout=5)
+    barrier_reached = {"ok": False}
+
+    def fake_gh(*args):
+        if args[:2] == ("api", "graphql"):
+            return gql_resp
+        endpoint = args[1]
+        if "/check-runs?per_page=" in endpoint:
+            return check_runs_resp
+        if endpoint.endswith("/check-runs/201/annotations"):
+            barrier.wait()
+            barrier_reached["ok"] = True
+            return [
+                {
+                    "path": "rpent/tools/toolkit.py",
+                    "start_line": 12,
+                    "annotation_level": "failure",
+                    "message": "boom",
+                }
+            ]
+        if endpoint.endswith("/check-runs/202/annotations"):
+            barrier.wait()
+            barrier_reached["ok"] = True
+            raise RuntimeError("transient annotation error")
+        if endpoint.endswith("/actions/jobs/201"):
+            return {"steps": [{"name": "Run pytest", "conclusion": "failure"}]}
+        if endpoint.endswith("/actions/jobs/202"):
+            return {"steps": [{"name": "Run ruff", "conclusion": "failure"}]}
+        if endpoint.endswith("/status"):
+            return {
+                "statuses": [
+                    {
+                        "id": 301,
+                        "context": "docs/readthedocs.org:rpent",
+                        "state": "success",
+                    }
+                ]
+            }
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    monkeypatch.setitem(
+        fetch_feedback["fetch_pr_feedback"].__globals__, "_gh_json", fake_gh
+    )
+    report = fetch_feedback["fetch_pr_feedback"](540)
+    assert barrier_reached["ok"] is True
+    assert report["pr"]["author"] == "pr-author"
+    assert "Adds parallel fetch." in report["pr"]["body"]
+    assert report["files"] == [
+        "rpent/tools/toolkit.py",
+        "tests/unit_tests/test_toolkit.py",
+    ]
+    failed_by_id = {c["id"]: c for c in report["checks"]["failed"]}
+    assert failed_by_id[201]["failed_steps"] == ["Run pytest"]
+    assert failed_by_id[201]["annotations"][0]["message"] == "boom"
+    assert failed_by_id[202]["failed_steps"] == ["Run ruff"]
+    assert failed_by_id[202]["annotations"] == []
+
+    # Default text output omits PR description and changed files; --with-body includes both.
+    default_text = fetch_feedback["render_text"](report)
+    assert "by @pr-author" in default_text
+    assert "PR description:" not in default_text
+    assert "Changed files (2):" not in default_text
+
+    with_body_text = fetch_feedback["render_text"](report, include_body=True)
+    assert "PR description:" in with_body_text
+    assert "Adds parallel fetch." in with_body_text
+    assert "Changed files (2):" in with_body_text
+    assert "rpent/tools/toolkit.py" in with_body_text
+
+    monkeypatch.setitem(
+        fetch_feedback["main"].__globals__,
+        "fetch_pr_feedback",
+        lambda pr, repo, include_resolved: report,
+    )
+    assert fetch_feedback["main"](["540", "--with-body"]) == 0
+    cli_out = capsys.readouterr().out
+    assert "PR description:" in cli_out
+    assert "Changed files (2):" in cli_out

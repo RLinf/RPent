@@ -26,16 +26,12 @@ fi
 PR_HEAD="pr-$N"
 SKILLS="$(git rev-parse --show-toplevel)/.agents/skills"
 
-gh pr view "$N" --repo RLinf/RPent --json title,body,author,headRefOid,commits,files
-gh pr checks "$N" --repo RLinf/RPent
+python3 "$SKILLS/address-review/fetch_feedback.py" "$N" --with-body
 git log --oneline "$BASE..$PR_HEAD"
 git diff --stat "$BASE...$PR_HEAD"
-gh api "repos/RLinf/RPent/pulls/$N/reviews" --paginate
-gh api "repos/RLinf/RPent/pulls/$N/comments" --paginate
-gh api "repos/RLinf/RPent/issues/$N/comments" --paginate
 ```
 
-Check out `$PR_HEAD` in a separate git worktree for area checks and verification. Without `gh`, read `<PR URL>.diff` and files on `github.com/RLinf/RPent/blob/main/<path>`.
+Pass `--all-threads` on Round 2+ re-reviews when you also need resolved thread history. Check out `$PR_HEAD` in a separate git worktree for area checks and verification. Without `gh`, read `<PR URL>.diff` and files on `github.com/RLinf/RPent/blob/main/<path>`.
 
 On Round 2+ re-reviews, inspect earlier reviews and open inline threads first, verify every claimed fix directly in the code, keep carried-forward open threads as `Posted = thread` (reply on the thread; keep original IDs on open main-comment findings; number new findings after the highest earlier ID), and name fixed earlier findings in the verdict.
 

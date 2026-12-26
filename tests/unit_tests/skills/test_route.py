@@ -559,3 +559,59 @@ def test_find_venv_python_handles_symlinked_venvs_and_explicit_env_fail_closed(
         is None
     )
     assert probed == [str(py_a)]
+
+
+def test_route_check_surfaces_skipped_checks_in_final_summary(monkeypatch, capsys):
+    monkeypatch.setitem(
+        route["main"].__globals__, "merge_base", lambda base: "abcdef123456"
+    )
+    monkeypatch.setitem(
+        route["main"].__globals__,
+        "changes",
+        lambda base: [route["Change"]("M", "docs/source-en/rst_source/guides/cli.rst")],
+    )
+
+    def fake_run_with_skip(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=(
+                "skipped: Sphinx build needs .docs-venv\n"
+                "skipped: Sphinx build needs .docs-venv\n"
+                "docs: no findings\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(route["subprocess"], "run", fake_run_with_skip)
+    assert route["main"](["check", "--base", "main"]) == 0
+    out = capsys.readouterr().out
+    assert "Skipped checks (1):" in out
+    assert "- docs: Sphinx build needs .docs-venv" in out
+    assert "No critical or major findings (1 skipped)." in out
+
+    # When a child fails alongside a skipped check, both failure and skipped count show.
+    def fake_run_fail_and_skip(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="skipped: docutils missing\nmajor docs/x.rst docs/r: fail\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(route["subprocess"], "run", fake_run_fail_and_skip)
+    assert route["main"](["check", "--base", "main"]) == 1
+    fail_out = capsys.readouterr().out
+    assert "Skipped checks (1):" in fail_out
+    assert "Checks with critical or major findings: docs (1 skipped)" in fail_out
+
+    # Clean run with no skipped lines omits the skipped section cleanly.
+    monkeypatch.setattr(
+        route["subprocess"],
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""),
+    )
+    assert route["main"](["check", "--base", "main"]) == 0
+    clean_out = capsys.readouterr().out
+    assert "Skipped checks" not in clean_out
+    assert "No critical or major findings." in clean_out

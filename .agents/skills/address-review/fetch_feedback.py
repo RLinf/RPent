@@ -21,6 +21,7 @@ posts comments, or resolves threads.
 Usage::
 
     python3 .agents/skills/address-review/fetch_feedback.py 540
+    python3 .agents/skills/address-review/fetch_feedback.py 540 --with-body
     python3 .agents/skills/address-review/fetch_feedback.py 540 --compact
     python3 .agents/skills/address-review/fetch_feedback.py 540 --json
     python3 .agents/skills/address-review/fetch_feedback.py 540 --all-threads
@@ -29,9 +30,12 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
+import re
 import subprocess
 import sys
+import time
 from typing import Any
 
 sys.dont_write_bytecode = True
@@ -44,6 +48,16 @@ FAILED_CONCLUSIONS = frozenset(
 FAILED_STATUS_STATES = frozenset({"failure", "error"})
 _MAX_THREAD_PAGES = 20
 _MAX_CHECK_RUN_PAGES = 10
+_GH_TIMEOUT_SECONDS = 30
+_GH_MAX_ATTEMPTS = 3
+_GH_RETRY_BASE_DELAY = 0.5
+_MAX_DIAGNOSTIC_WORKERS = 4
+_TRANSIENT_GH_RE = re.compile(
+    r"\b(?:eof|timed out|i/o timeout|connection reset|tls handshake|"
+    r"context deadline exceeded|bad gateway|service unavailable|"
+    r"gateway timeout|temporary failure|http\s+50[234])\b",
+    re.IGNORECASE,
+)
 
 _PR_FEEDBACK_QUERY = """\
 query($owner: String!, $name: String!, $number: Int!) {
@@ -51,6 +65,8 @@ query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       number
       title
+      body
+      author { login }
       state
       isDraft
       mergeable
@@ -58,6 +74,12 @@ query($owner: String!, $name: String!, $number: Int!) {
       baseRefName
       headRefName
       headRefOid
+      files(first: 100) {
+        pageInfo { hasNextPage }
+        nodes {
+          path
+        }
+      }
       reviews(last: 30) {
         pageInfo { hasPreviousPage }
         nodes {
@@ -133,21 +155,34 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String!) {
 
 
 def _gh_json(*args: str) -> Any:
-    try:
-        proc = subprocess.run(
-            ["gh", *args],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError as exc:
-        raise RuntimeError(
-            "gh CLI not found on PATH; install GitHub CLI (https://cli.github.com)"
-        ) from exc
-    if proc.returncode != 0:
+    for attempt in range(1, _GH_MAX_ATTEMPTS + 1):
+        try:
+            proc = subprocess.run(
+                ["gh", *args],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_GH_TIMEOUT_SECONDS,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError(
+                "gh CLI not found on PATH; install GitHub CLI (https://cli.github.com)"
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            if attempt < _GH_MAX_ATTEMPTS:
+                time.sleep(_GH_RETRY_BASE_DELAY * (2 ** (attempt - 1)))
+                continue
+            raise RuntimeError(
+                f"gh {' '.join(args[:3])} timed out after {_GH_TIMEOUT_SECONDS}s"
+            ) from exc
+        if proc.returncode == 0:
+            return json.loads(proc.stdout)
         detail = (proc.stderr or proc.stdout).strip()
+        if attempt < _GH_MAX_ATTEMPTS and _TRANSIENT_GH_RE.search(detail):
+            time.sleep(_GH_RETRY_BASE_DELAY * (2 ** (attempt - 1)))
+            continue
         raise RuntimeError(f"gh {' '.join(args[:3])} failed: {detail}")
-    return json.loads(proc.stdout)
+    raise RuntimeError(f"gh {' '.join(args[:3])} failed after retries")
 
 
 def _split_repo(repo: str) -> tuple[str, str]:
@@ -335,10 +370,21 @@ def parse_feedback(
         elif state == "success":
             passed_count += 1
 
+    files_conn = pr_node.get("files") or {}
+    if (files_conn.get("pageInfo") or {}).get("hasNextPage"):
+        truncated.append("changed files list truncated to first 100")
+    changed_files = [
+        str(f["path"])
+        for f in (files_conn.get("nodes") or ())
+        if isinstance(f, dict) and f.get("path")
+    ]
+
     return {
         "pr": {
             "number": pr_node.get("number"),
             "title": pr_node.get("title") or "",
+            "author": ((pr_node.get("author") or {}).get("login") or ""),
+            "body": (pr_node.get("body") or "").strip(),
             "state": pr_node.get("state") or "",
             "is_draft": bool(pr_node.get("isDraft")),
             "mergeable": pr_node.get("mergeable") or "",
@@ -347,6 +393,7 @@ def parse_feedback(
             "head_sha": (pr_node.get("headRefOid") or "")[:12],
             "url": pr_node.get("url") or "",
         },
+        "files": changed_files,
         "checks": {
             "passed_or_skipped": passed_count,
             "pending": pending_checks,
@@ -368,12 +415,18 @@ def _indent_body(text: str, prefix: str) -> list[str]:
     return [f"{prefix}{line}" if line.strip() else "" for line in text.splitlines()]
 
 
-def render_text(report: dict[str, Any], *, compact: bool = False) -> str:
+def render_text(
+    report: dict[str, Any],
+    *,
+    compact: bool = False,
+    include_body: bool = False,
+) -> str:
     """Format the normalized PR feedback brief for terminal / agent reading.
 
     Prints full multi-line bodies by default so ``### Findings``, ``Posted = here``
     sections, and inline ``Suggested fix:`` / ``Evidence:`` blocks stay intact.
-    Pass ``compact=True`` for single-line truncated previews.
+    Pass ``compact=True`` for single-line truncated previews, and
+    ``include_body=True`` to also include the PR description and changed files.
     """
     pr = report["pr"]
     checks = report["checks"]
@@ -381,13 +434,31 @@ def render_text(report: dict[str, Any], *, compact: bool = False) -> str:
     if pr["is_draft"]:
         state_bits.append("draft")
     state_bits.append(f"mergeable={pr['mergeable']}")
+    author_bit = f" · by @{pr['author']}" if pr.get("author") else ""
     lines = [
         f"PR #{pr['number']} ({', '.join(state_bits)}): {pr['title']}",
-        f"Branch: {pr['head']} -> {pr['base']} (head {pr['head_sha']}) · {pr['url']}",
+        f"Branch: {pr['head']} -> {pr['base']} (head {pr['head_sha']}){author_bit} · {pr['url']}",
         f"CI: {checks['passed_or_skipped']} passed/skipped, {len(checks['pending'])} pending, {len(checks['failed'])} failed",
     ]
     if report.get("truncated"):
         lines.append(f"Warning (truncated): {'; '.join(report['truncated'])}")
+
+    if include_body:
+        pr_body = pr.get("body") or ""
+        if pr_body:
+            lines.extend(["", "PR description:"])
+            if compact:
+                lines.append(f"  {_preview(pr_body, 300)}")
+            else:
+                lines.extend(_indent_body(pr_body, "  "))
+        changed_files = report.get("files") or []
+        if changed_files:
+            lines.extend(["", f"Changed files ({len(changed_files)}):"])
+            shown = changed_files[:40] if compact else changed_files
+            for path in shown:
+                lines.append(f"  - {path}")
+            if len(changed_files) > len(shown):
+                lines.append(f"  ... (+{len(changed_files) - len(shown)} more)")
 
     if checks["failed"]:
         lines.extend(["", f"Failed CI checks ({len(checks['failed'])}):"])
@@ -578,6 +649,7 @@ def fetch_pr_feedback(
                 f"check-runs truncated ({len(check_runs)}/{total_count})"
             )
 
+        failed_run_ids: list[int] = []
         for run in check_runs:
             if (
                 run.get("status") == "completed"
@@ -585,35 +657,67 @@ def fetch_pr_feedback(
                 and isinstance(run.get("id"), int)
             ):
                 run_id = int(run["id"])
-                try:
-                    anns = _gh_json(
-                        "api", f"repos/{owner}/{name}/check-runs/{run_id}/annotations"
-                    )
-                    if isinstance(anns, list):
+                if run_id not in failed_run_ids:
+                    failed_run_ids.append(run_id)
+
+        def _fetch_annotations(run_id: int) -> list[dict[str, Any]] | None:
+            try:
+                anns = _gh_json(
+                    "api", f"repos/{owner}/{name}/check-runs/{run_id}/annotations"
+                )
+                return anns if isinstance(anns, list) else None
+            except RuntimeError:
+                return None
+
+        def _fetch_job_steps(run_id: int) -> list[str]:
+            try:
+                job = _gh_json("api", f"repos/{owner}/{name}/actions/jobs/{run_id}")
+                if not isinstance(job, dict):
+                    return []
+                return [
+                    str(s.get("name") or "")
+                    for s in (job.get("steps") or ())
+                    if isinstance(s, dict) and s.get("conclusion") in FAILED_CONCLUSIONS
+                ]
+            except RuntimeError:
+                return []
+
+        def _fetch_commit_status() -> list[dict[str, Any]]:
+            try:
+                status_resp = _gh_json(
+                    "api", f"repos/{owner}/{name}/commits/{head_sha}/status"
+                )
+                if isinstance(status_resp, dict):
+                    return list(status_resp.get("statuses") or ())
+            except RuntimeError:
+                pass
+            return []
+
+        if not failed_run_ids:
+            commit_statuses = _fetch_commit_status()
+        else:
+            max_workers = min(_MAX_DIAGNOSTIC_WORKERS, 2 * len(failed_run_ids) + 1)
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=max_workers
+            ) as executor:
+                status_future = executor.submit(_fetch_commit_status)
+                ann_futures = {
+                    run_id: executor.submit(_fetch_annotations, run_id)
+                    for run_id in failed_run_ids
+                }
+                step_futures = {
+                    run_id: executor.submit(_fetch_job_steps, run_id)
+                    for run_id in failed_run_ids
+                }
+                commit_statuses = status_future.result()
+                for run_id, fut in ann_futures.items():
+                    anns = fut.result()
+                    if anns is not None:
                         annotations_by_id[run_id] = anns
-                except RuntimeError:
-                    pass
-                try:
-                    job = _gh_json("api", f"repos/{owner}/{name}/actions/jobs/{run_id}")
-                    failed_steps = [
-                        str(s.get("name") or "")
-                        for s in (job.get("steps") or ())
-                        if isinstance(s, dict)
-                        and s.get("conclusion") in FAILED_CONCLUSIONS
-                    ]
+                for run_id, fut in step_futures.items():
+                    failed_steps = fut.result()
                     if failed_steps:
                         job_steps_by_id[run_id] = failed_steps
-                except RuntimeError:
-                    pass
-
-        try:
-            status_resp = _gh_json(
-                "api", f"repos/{owner}/{name}/commits/{head_sha}/status"
-            )
-            if isinstance(status_resp, dict):
-                commit_statuses = list(status_resp.get("statuses") or ())
-        except RuntimeError:
-            pass
 
     return parse_feedback(
         pr_node,
@@ -644,6 +748,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Truncate long comment and review bodies to single-line previews",
     )
+    parser.add_argument(
+        "--with-body",
+        action="store_true",
+        help="Include PR description and changed files list in text output",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
 
@@ -658,7 +767,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
-        print(render_text(report, compact=args.compact))
+        print(render_text(report, compact=args.compact, include_body=args.with_body))
     return 0
 
 

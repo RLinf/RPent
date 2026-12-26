@@ -599,6 +599,37 @@ def _run_test_command(test_args: list[str]) -> int:
     ).returncode
 
 
+def _run_check_script(
+    area_name: str, cmd: list[str], env: dict[str, str]
+) -> tuple[int, list[str]]:
+    """Run one area check script, forward output, and extract ``skipped:`` entries."""
+    result = subprocess.run(
+        cmd,
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if result.stdout:
+        sys.stdout.write(result.stdout)
+        sys.stdout.flush()
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+        sys.stderr.flush()
+    skipped: list[str] = []
+    for stream in (result.stdout, result.stderr):
+        if not stream:
+            continue
+        for line in stream.splitlines():
+            stripped = line.strip()
+            if stripped.lower().startswith("skipped:"):
+                reason = stripped[len("skipped:") :].strip() or "unspecified"
+                entry = f"{area_name}: {reason}"
+                if entry not in skipped:
+                    skipped.append(entry)
+    return result.returncode, skipped
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     if raw_argv and raw_argv[0] == "test":
@@ -642,6 +673,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     failed: list[str] = []
+    skipped: list[str] = []
     with tempfile.TemporaryDirectory(prefix="rpent-route-") as session_dir:
         child_env = {**os.environ, _SESSION_DIR_ENV: session_dir}
 
@@ -650,13 +682,16 @@ def main(argv: list[str] | None = None) -> int:
             if not files:
                 continue
             print(f"== {area.name} ({len(files)} file(s))", flush=True)
-            result = subprocess.run(
+            rc, area_skipped = _run_check_script(
+                area.name,
                 [sys.executable, str(area.check), "--base", base, *files],
-                cwd=REPO_ROOT,
-                env=child_env,
+                child_env,
             )
-            if result.returncode:
+            if rc:
                 failed.append(area.name)
+            for item in area_skipped:
+                if item not in skipped:
+                    skipped.append(item)
             print(flush=True)
 
         for area in areas:
@@ -666,24 +701,34 @@ def main(argv: list[str] | None = None) -> int:
             if not triggered:
                 continue
             print(f"== {area.name} (repo-wide CI gate)", flush=True)
-            res = subprocess.run(
+            rc, area_skipped = _run_check_script(
+                area.name,
                 [sys.executable, str(area.check), "--ci", "--base", base],
-                cwd=REPO_ROOT,
-                env=child_env,
+                child_env,
             )
-            if res.returncode and area.name not in failed:
+            if rc and area.name not in failed:
                 failed.append(area.name)
+            for item in area_skipped:
+                if item not in skipped:
+                    skipped.append(item)
             print(flush=True)
 
     if unrouted:
         print("unrouted (no area check covers these):")
         for change in unrouted:
             print(f"  {change.status} {change.path}")
+    if skipped:
+        print(f"Skipped checks ({len(skipped)}):")
+        for item in skipped:
+            print(f"  - {item}")
+    skipped_suffix = f" ({len(skipped)} skipped)" if skipped else ""
     if failed:
-        print(f"Checks with critical or major findings: {', '.join(failed)}")
+        print(
+            f"Checks with critical or major findings: {', '.join(failed)}{skipped_suffix}"
+        )
         return 1
     print(
-        "No critical or major findings."
+        f"No critical or major findings{skipped_suffix}."
         if (touched or args.ci)
         else "No changes against the base."
     )

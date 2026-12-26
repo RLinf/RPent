@@ -21,9 +21,10 @@ review pass starts:
 1. File partition by concern (shared infra, feature code, robots/components,
    workflows/install, tests, docs, skills) and ``blind_pass_required`` gating.
 2. High-signal AST design structure signals on changed Python modules.
-3. Untouched-consumer sweep: extracts removed public symbols, CLI flags,
-   scripts, and env vars from the diff, greps the repository, and reports
-   files **outside** the diff that still reference them.
+3. Untouched-consumer, untouched-sibling, and untouched-subclass sweeps:
+   extracts removed public symbols, CLI flags, scripts, and env vars from the
+   diff, flags untouched robot/planner siblings when multiple peers change, and
+   discovers untouched product subclasses of modified shared-infra base classes.
 4. Recent ``main`` git history on touched core/shared files to flag prior fixes
    and invariants at risk of regression.
 """
@@ -575,6 +576,177 @@ def _find_untouched_siblings(
     return untouched
 
 
+def _parse_changed_line_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
+    """Map ``b/<path>`` to 1-based new-side hunk line ranges from ``git diff -U0``."""
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    current_path: str | None = None
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            m_file = re.search(r" b/(.+)$", line)
+            current_path = m_file.group(1).strip() if m_file else None
+            continue
+        if line.startswith("+++ b/"):
+            current_path = line[6:].strip()
+            continue
+        if line.startswith("+++ /dev/null"):
+            current_path = None
+            continue
+        if current_path is None or not line.startswith("@@ "):
+            continue
+        match = route.HUNK.match(line)
+        if not match:
+            continue
+        start = int(match.group(1))
+        count = int(match.group(2)) if match.group(2) is not None else 1
+        end = start if count == 0 else start + count - 1
+        ranges.setdefault(current_path, []).append((start, end))
+    return ranges
+
+
+def _base_expr_matches(node: ast.expr, base_name: str) -> bool:
+    if isinstance(node, ast.Subscript):
+        return _base_expr_matches(node.value, base_name)
+    if isinstance(node, ast.Name):
+        return node.id == base_name
+    if isinstance(node, ast.Attribute):
+        return node.attr == base_name
+    return False
+
+
+def _shadows_or_imports_externally(tree: ast.Module, base_name: str) -> bool:
+    """Return True if ``tree`` defines ``base_name`` locally or imports it from a non-RPent package."""
+    rpent_roots = ("rpent", "robots", "components")
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ClassDef) and stmt.name == base_name:
+            return True
+        if isinstance(stmt, ast.ImportFrom) and stmt.level == 0:
+            module = stmt.module or ""
+            is_rpent = (
+                module == "rpent"
+                or module.startswith(tuple(f"{root}." for root in rpent_roots))
+                or module in rpent_roots
+            )
+            if not is_rpent and any(
+                (alias.asname or alias.name) == base_name for alias in stmt.names
+            ):
+                return True
+    return False
+
+
+def _touched_shared_base_classes(
+    repo_root: Path,
+    head: str | None,
+    shared_infra_py: list[str],
+    diff_text: str,
+) -> list[str]:
+    """Return public class names whose definitions overlap diff hunks in shared infra."""
+    changed_ranges = _parse_changed_line_ranges(diff_text)
+    found: list[str] = []
+    seen: set[str] = set()
+    for path in sorted(shared_infra_py):
+        if path.endswith("__init__.py"):
+            continue
+        source = _read_source(repo_root, head, path)
+        if not source.strip():
+            continue
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue
+        ranges = changed_ranges.get(path)
+        for stmt in tree.body:
+            if not isinstance(stmt, ast.ClassDef) or stmt.name.startswith("_"):
+                continue
+            start_line = min([stmt.lineno, *(d.lineno for d in stmt.decorator_list)])
+            end_line = stmt.end_lineno or stmt.lineno
+            if ranges and not any(s <= end_line and e >= start_line for s, e in ranges):
+                continue
+            if stmt.name not in seen:
+                seen.add(stmt.name)
+                found.append(stmt.name)
+    return found
+
+
+def _find_untouched_subclasses(
+    repo_root: Path,
+    head: str | None,
+    changed_files: set[str],
+    shared_infra_py: list[str],
+    diff_text: str,
+    *,
+    max_hops: int = 3,
+) -> dict[str, list[str]]:
+    """Find untouched product subclasses (up to ``max_hops``) of modified shared-infra bases."""
+    base_names = _touched_shared_base_classes(
+        repo_root, head, shared_infra_py, diff_text
+    )
+    if not base_names:
+        return {}
+    prefix = f"{head}:" if head is not None else ""
+    product_prefixes = ("rpent/", "robots/", "components/")
+    ast_cache: dict[str, ast.Module | None] = {}
+
+    def _parsed(path: str) -> ast.Module | None:
+        if path in ast_cache:
+            return ast_cache[path]
+        source = _read_source(repo_root, head, path)
+        if not source.strip():
+            ast_cache[path] = None
+            return None
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            tree = None
+        ast_cache[path] = tree
+        return tree
+
+    untouched: dict[str, list[str]] = {}
+    for base_name in base_names:
+        matches: set[str] = set()
+        frontier = [base_name]
+        seen_bases = {base_name}
+        for _ in range(max_hops):
+            next_frontier: list[str] = []
+            for cur_base in frontier:
+                grep_args = ["grep", "-l", "-w", "-e", cur_base]
+                if head is not None:
+                    grep_args.append(head)
+                out = _git(repo_root, *grep_args, check=False)
+                if not out.strip():
+                    continue
+                for raw in out.splitlines():
+                    path = (
+                        raw[len(prefix) :] if prefix and raw.startswith(prefix) else raw
+                    )
+                    if (
+                        not path
+                        or not path.endswith(".py")
+                        or not path.startswith(product_prefixes)
+                    ):
+                        continue
+                    tree = _parsed(path)
+                    if tree is None or _shadows_or_imports_externally(tree, cur_base):
+                        continue
+                    for stmt in tree.body:
+                        if isinstance(stmt, ast.ClassDef) and any(
+                            _base_expr_matches(b, cur_base) for b in stmt.bases
+                        ):
+                            if path not in changed_files:
+                                matches.add(f"{path}:{stmt.name}")
+                            if (
+                                not stmt.name.startswith("_")
+                                and stmt.name not in seen_bases
+                            ):
+                                seen_bases.add(stmt.name)
+                                next_frontier.append(stmt.name)
+            frontier = next_frontier
+            if not frontier:
+                break
+        if matches:
+            untouched[base_name] = sorted(matches)
+    return untouched
+
+
 def _recent_history(
     repo_root: Path, base: str, files: list[str], limit: int = 12
 ) -> dict[str, list[str]]:
@@ -844,6 +1016,13 @@ def build_brief(
         repo_root, diff_text, head=grep_head
     )
     untouched_siblings = _find_untouched_siblings(repo_root, grep_head, changed_files)
+    untouched_subclasses = _find_untouched_subclasses(
+        repo_root,
+        grep_head,
+        changed_files,
+        [f for f in partitions["shared_infra"] if f.endswith(".py")],
+        diff_text,
+    )
 
     core_for_history = (
         partitions["shared_infra"]
@@ -884,6 +1063,7 @@ def build_brief(
         "untouched_consumers": untouched,
         "new_unconsumed_symbols": new_unconsumed,
         "untouched_siblings": untouched_siblings,
+        "untouched_subclasses": untouched_subclasses,
         "recent_main_history": history,
     }
 
@@ -949,6 +1129,15 @@ def _render_text(brief: dict[str, object]) -> str:
         lines.append("Parallel-path siblings untouched by this diff:")
         for kind, names in untouched_siblings.items():
             lines.append(f"  - {kind}: {', '.join(names)}")
+
+    untouched_subclasses: dict[str, list[str]] = brief.get("untouched_subclasses", {})  # type: ignore[assignment]
+    if untouched_subclasses:
+        lines.append("")
+        lines.append("Untouched subclasses of modified base classes:")
+        for base_name, subs in untouched_subclasses.items():
+            preview = ", ".join(subs[:15])
+            suffix = f" (+{len(subs) - 15} more)" if len(subs) > 15 else ""
+            lines.append(f"  - {base_name}: {preview}{suffix}")
 
     history: dict[str, list[str]] = brief["recent_main_history"]  # type: ignore[assignment]
     if history:

@@ -656,3 +656,114 @@ def test_preflight_local_worktree_catches_untracked_unconsumed_symbols_and_ignor
     assert brief["new_unconsumed_symbols"] == [
         {"symbol": "real_untracked_orphan", "path": "rpent/tools/untracked_mod.py"}
     ]
+
+
+def test_preflight_discovers_untouched_subclasses_of_modified_shared_base_classes(
+    tmp_path,
+):
+    _init_repo(tmp_path)
+    for rel_dir in (
+        "rpent/tools",
+        "rpent/code_policy",
+        "robots/alpha",
+        "robots/alpha_child",
+        "robots/beta",
+        "robots/external",
+        "robots/local",
+        "tests/unit_tests",
+    ):
+        (tmp_path / rel_dir).mkdir(parents=True)
+
+    (tmp_path / "rpent" / "tools" / "toolkit.py").write_text(
+        "class Toolkit:\n"
+        "    def __init__(self, mode='all'):\n"
+        "        self.mode = mode\n\n"
+        "class UntouchedBase:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rpent" / "code_policy" / "toolkit.py").write_text(
+        "from rpent.tools.toolkit import Toolkit\n\n"
+        "class CodePolicyTools(Toolkit):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "alpha" / "toolkit.py").write_text(
+        "from rpent.tools import Toolkit, UntouchedBase\n\n"
+        "class AlphaToolkit(Toolkit):\n"
+        "    pass\n\n"
+        "class AlphaHelper(UntouchedBase):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "alpha_child" / "toolkit.py").write_text(
+        "from robots.alpha.toolkit import AlphaToolkit\n\n"
+        "class DualAlphaToolkit(AlphaToolkit):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "beta" / "toolkit.py").write_text(
+        "import rpent.tools.toolkit as tk\n\n"
+        "class BetaToolkit(\n"
+        "    tk.Toolkit,\n"
+        "):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "external" / "unrelated.py").write_text(
+        "from third_party_sdk import Toolkit\n\n"
+        "class ExternalSub(Toolkit):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "local" / "shadow.py").write_text(
+        "class Toolkit:\n    pass\n\nclass LocalShadowSub(Toolkit):\n    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests" / "unit_tests" / "test_toolkit.py").write_text(
+        "from rpent.tools.toolkit import Toolkit\n\n"
+        "class FakeTestToolkit(Toolkit):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    _commit_all(tmp_path, "base")
+
+    subprocess.run(
+        ["git", "checkout", "-b", "feat"], cwd=tmp_path, check=True, capture_output=True
+    )
+    # Modify only Toolkit (leaving UntouchedBase unchanged) and update AlphaToolkit only.
+    (tmp_path / "rpent" / "tools" / "toolkit.py").write_text(
+        "class Toolkit:\n"
+        "    def __init__(self, mode='primary'):\n"
+        "        self.mode = mode\n\n"
+        "class UntouchedBase:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "alpha" / "toolkit.py").write_text(
+        "from rpent.tools import Toolkit, UntouchedBase\n\n"
+        "class AlphaToolkit(Toolkit):\n"
+        "    updated = True\n\n"
+        "class AlphaHelper(UntouchedBase):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    _commit_all(tmp_path, "update Toolkit and AlphaToolkit")
+
+    brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert brief["untouched_subclasses"] == {
+        "Toolkit": [
+            "robots/alpha_child/toolkit.py:DualAlphaToolkit",
+            "robots/beta/toolkit.py:BetaToolkit",
+            "rpent/code_policy/toolkit.py:CodePolicyTools",
+        ]
+    }
+    rendered = preflight["_render_text"](brief)
+    assert "Untouched subclasses of modified base classes:" in rendered
+    assert "robots/alpha_child/toolkit.py:DualAlphaToolkit" in rendered
+    assert "rpent/code_policy/toolkit.py:CodePolicyTools" in rendered
+    assert "robots/beta/toolkit.py:BetaToolkit" in rendered
+    assert "robots/alpha/toolkit.py:AlphaToolkit" not in rendered
+    assert "ExternalSub" not in rendered
+    assert "LocalShadowSub" not in rendered
+    assert "FakeTestToolkit" not in rendered
