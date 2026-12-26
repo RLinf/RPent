@@ -37,6 +37,7 @@ from rpent.tools.base import tool
 from rpent.tools.exploration import AttemptBudget
 from rpent.tools.toolkit import ToolCancelled, ToolResult
 from rpent.utils.logging import get_output_dir
+from rpent.utils.serialization import to_jsonable_tree
 
 if TYPE_CHECKING:
     from rpent.memory import MemoryManager
@@ -251,8 +252,22 @@ class DualFrankaToolkit(FrankaToolkit):
             **fields,
         }
         self._events.append(event)
-        self.state.save("operator_events.json", self._events, step=None)
+        # Persist each event once as its own write-once artifact. Re-saving
+        # the whole list per event would archive a full growing prefix copy
+        # every time; the merged index is materialized once at close instead.
+        self.state.save(
+            f"operator_event_{len(self._events):04d}.json",
+            to_jsonable_tree(event),
+            step=None,
+        )
         return event
+
+    def _on_close_before_drain(self) -> None:
+        """Materialize the merged operator-event index once before draining."""
+        if self._events:
+            self.state.save(
+                "operator_events.json", to_jsonable_tree(self._events), step=None
+            )
 
     @tool(name="request_scene_reset")
     def _request_scene_reset(
@@ -433,7 +448,7 @@ class DualFrankaToolkit(FrankaToolkit):
                 "operator_verdict": self._operator_verdict,
                 "attempt_start_step": self._attempt_start_step,
             }
-            self.state.save("exploration.json", status)
+            self.state.save("exploration.json", to_jsonable_tree(status))
             output.data["exploration"] = status
             if result.get("error"):
                 output.data["error"] = result["error"]

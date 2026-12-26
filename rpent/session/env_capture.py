@@ -241,8 +241,10 @@ class CapturingEnvClient:
                 return value
             if isinstance(value, (np.ndarray, bytes)):
                 try:
-                    return self.state.save_trajectory_artifact(value)
-                except OSError as exc:
+                    return self.state.save_trajectory_artifact(value, background=True)
+                except FileExistsError:
+                    raise
+                except (OSError, ValueError) as exc:
                     payload.completeness = "partial"
                     payload.missing[pointer] = MissingInfo(
                         "capture_failed", f"{type(exc).__name__}: {exc}"

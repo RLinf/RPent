@@ -409,8 +409,8 @@ def toolkit_factory(tmp_path, monkeypatch):
 
     monkeypatch.setattr(logging, "_output_dir", tmp_path)
 
-    def create(mode="evaluation", attempts=5, sam3=None):
-        env = MotionEnv()
+    def create(mode="evaluation", attempts=5, sam3=None, env=None):
+        env = MotionEnv() if env is None else env
         toolkit = RoboDojoToolkit(
             primitives_kwargs={"env": env, "sam3_client": sam3},
             dashboard_events=NullDashboardEventSink(),
@@ -649,13 +649,22 @@ def test_segmentation_reports_artifact_write_failure(toolkit_factory, monkeypatc
     assert len(response.images) == 1
 
 
-def test_invalid_depth_and_half_open_regions(toolkit_factory):
-    env, toolkit = toolkit_factory()
+def test_invalid_depth_and_half_open_regions(toolkit_factory, monkeypatch):
+    real_world = tools._world_from_depth
+
+    def invalid_world(*args, **kwargs):
+        world = np.array(real_world(*args, **kwargs), copy=True)
+        world[0, 0] = np.inf
+        world[0, 1] = np.nan
+        return world
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tools, "_world_from_depth", invalid_world)
+        env, toolkit = toolkit_factory()
     record = toolkit._state.latest_record()
     world = toolkit._state.load("head_world_xyz.npy", step=0)
-    world[0, 0] = np.inf
-    world[0, 1] = np.nan
-    toolkit._state.save("head_world_xyz.npy", world, step=0)
+    assert not np.isfinite(world[0, 0]).all()
+    assert not np.isfinite(world[0, 1]).all()
     for col in (0, 1):
         assert toolkit.execute_tool("back_project", {"row": 0, "col": col}).is_error
     assert toolkit.execute_tool("back_project", {"row": 3, "col": 0}).is_error

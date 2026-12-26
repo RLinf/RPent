@@ -154,7 +154,7 @@ MetaWorld 只使用本地记忆，初始为空；用 ``--memory-dir`` 指定记�
 
 - ``result.json``：``success`` 是 MetaWorld 原生成功判定，``planner_finish`` 是规划器调用 ``finish`` 时的报告。环境结果不可用时，``success`` 为 ``null``。文件还记录任务、种子、相机、步数上限和规划器预算。
 - ``states.json``：初始 RGB 图像和深度图快照，以及每次非只读工具调用后新增的一条快照。
-- ``videos/episode_0000.mp4``：仅在 ``rpent`` 启动环境服务时录制，包含初始帧和每个已执行仿真步后的一帧。
+- ``videos/episode_0000.mp4``：仅在 ``rpent`` 启动环境服务时由环境服务端直接写入的外部回合视频（不属于 RPent 会话工件），包含初始帧和每个已执行仿真步后的一帧。
 - ``environment.json``：仿真进程的依赖版本、步数上限、动作缩放和渲染设置。
 - ``env_server.log``：环境服务日志，仅在 ``rpent`` 启动环境服务时写入。
 

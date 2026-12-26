@@ -217,6 +217,7 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
     }
     if robot == "libero":
         assert primitive._last_obs is primitive.env.last_obs
+        assert primitive.env_step_count() == 1
     elif robot == "robocasa":
         assert primitive._vla_desync is True
     else:

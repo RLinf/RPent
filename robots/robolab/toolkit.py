@@ -128,13 +128,16 @@ class RoboLabToolkit(Toolkit):
             record = self.state.get(step)
         except (KeyError, LookupError, ValueError) as exc:
             return ToolResult(data={"error": str(exc)})
+        images: list[bytes] = []
+        for name in ("main.png", "wrist.png"):
+            if name in record.artifacts:
+                try:
+                    images.append(self.state.load_bytes(name, step=record.step_idx))
+                except FileNotFoundError:
+                    pass
         return ToolResult(
             data={**_state_fields(record), "artifacts": sorted(record.artifacts)},
-            images=[
-                self.state.load_bytes(name, step=record.step_idx)
-                for name in ("main.png", "wrist.png")
-                if name in record.artifacts
-            ],
+            images=images,
         )
 
     def _execute_action(self, values: list[float]) -> ToolResult:

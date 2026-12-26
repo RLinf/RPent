@@ -32,6 +32,7 @@ from components.tools.rgbd.observation import (
 )
 from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
+from rpent.utils.serialization import to_jsonable_tree
 
 if TYPE_CHECKING:
     from components.models.sam3.client import Sam3Result
@@ -239,7 +240,7 @@ class SegmentTool:
             if check_text_mask:
                 data["status"] = "need_observation"
         name = f"{prefix}_{tag}_{index:03d}.json"
-        if state.save(name, data, step=step) is None:
+        if state.save(name, to_jsonable_tree(data), step=step) is None:
             raise RuntimeError("failed to persist segmentation evidence")
         data["segment_artifact"] = name
         return ToolResult(data=data, images=images)

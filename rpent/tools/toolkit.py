@@ -617,10 +617,22 @@ class Toolkit:
             if any(call.cancel_event.is_set() for call in self._scheduler.active):
                 raise ToolCancelled("tool operation interrupted")
 
+    def _on_close_before_drain(self) -> None:
+        """Hook for flushing robot state after tools drain, before artifacts close."""
+
     def close(self) -> None:
-        """Close admission and drain calls before subclasses release resources."""
+        """Close admission and drain tool calls and background writes."""
         self._scheduler.cancel(close=True)
-        self.cancel_active_and_wait()
+        try:
+            self.cancel_active_and_wait()
+            self._on_close_before_drain()
+        finally:
+            if self._state is not None:
+                self._state.close_artifacts()
+
+    def artifact_write_failures(self) -> dict[str, str]:
+        """Return background write failures after the toolkit has drained."""
+        return self._state.artifact_write_failures() if self._state is not None else {}
 
     def exploration_continuation(self, *, explicit: bool = False) -> str | None:
         """Return a rule-checked continuation at an idle planner boundary."""

@@ -29,16 +29,19 @@ from typing import Annotated, Literal
 import numpy as np
 from pydantic import Field
 
+from robots.robocasa.env_client import world_from_depth
 from robots.robocasa.primitives import RoboCasaPrimitives
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
+from rpent.utils.serialization import to_jsonable_tree
 
 # ---- state persistence (dump_state writes through the run's EnvState) ----
 
 # Heavy npy artifacts pruned after the ``_keep_heavy`` window elapses (the
 # agent localizes from the latest frame; old world/depth maps are dead weight
-# that once filled the 100GB root and deadlocked everything).
+# that once filled the 100GB root and deadlocked everything). Pruning runs
+# only when ``_keep_heavy > 0`` so the default keeps every step's data.
 _HEAVY_ARTIFACTS = (
     "agentview_depth.npz",
     "agentview_world.npz",
@@ -73,7 +76,7 @@ def dump_state(
     Appends a new :class:`StepRecord` (proprio + task + success + vla_desync)
     via :meth:`EnvState.record_step`, saves the rendered RGB / depth / world
     artifacts for that step, and prunes heavy npy artifacts that fell out of
-    the ``_keep_heavy`` window.
+    the ``_keep_heavy`` window when pruning is enabled.
     """
     state_dict = primitives.current_state_dict()
     log = log or {}
@@ -92,9 +95,10 @@ def dump_state(
         },
     ) as step_idx:
         _save_observation_artifacts(primitives, env_state, step_idx)
-        env_state.prune_artifacts(
-            _HEAVY_ARTIFACTS, step=step_idx, keep_last=primitives._keep_heavy
-        )
+        if primitives._keep_heavy > 0:
+            env_state.prune_artifacts(
+                _HEAVY_ARTIFACTS, step=step_idx, keep_last=primitives._keep_heavy
+            )
     return env_state.get(step_idx)
 
 
@@ -106,8 +110,9 @@ def _save_observation_artifacts(
     """Render and save all per-step observation artifacts for ``step_idx``."""
     env = primitives.env
     hi_res = primitives.hi_res
+    pending_npz = []
 
-    # ---- agentview + wrist: rgb, depth, world map, camera meta ----
+    # ---- agentview + wrist: enqueue rgb + meta first, defer heavy npz writes ----
     for cam, image_name, depth_name, world_name, meta_name in (
         (
             "agentview",
@@ -126,31 +131,58 @@ def _save_observation_artifacts(
     ):
         rgb, depth = env.render_camera(cam, depth=True)
         env_state.save(image_name, rgb, step=step_idx)
-        env_state.save(depth_name, depth.astype(np.float32), step=step_idx)
-        env_state.save(world_name, env.world_map(cam).astype(np.float32), step=step_idx)
         if cam not in primitives._cam_meta_cache or cam == "wrist":
             primitives._cam_meta_cache[cam] = env.get_camera_meta(cam)
-        env_state.save(meta_name, primitives._cam_meta_cache[cam], step=step_idx)
+        env_state.save(
+            meta_name,
+            to_jsonable_tree(primitives._cam_meta_cache[cam]),
+            step=step_idx,
+        )
+        pending_npz.append((depth_name, depth.astype(np.float32)))
+        try:
+            transform = np.asarray(env.get_camera_transform(cam)).copy()
+            world = _project_world(depth, transform, np.float32)
+        except Exception as exc:
+            env_state.record_artifact_failure(world_name, exc, step=step_idx)
+        else:
+            pending_npz.append((world_name, world))
 
     # ---- hi-res agentview (SAM grounding / fine localize) ----
     if hi_res:
-        hrgb, _ = env.render_camera("agentview", hi_res, hi_res, depth=True)
+        hrgb, depth = env.render_camera("agentview", hi_res, hi_res, depth=True)
         env_state.save("agentview_high.png", hrgb, step=step_idx)
-        env_state.save(
-            "agentview_world_high.npz",
-            env.world_map("agentview", hi_res, hi_res).astype(np.float16),
-            step=step_idx,
-        )
+        try:
+            transform = np.asarray(
+                env.get_camera_transform("agentview", hi_res, hi_res)
+            ).copy()
+            world = _project_world(depth, transform, np.float16)
+        except Exception as exc:
+            env_state.record_artifact_failure(
+                "agentview_world_high.npz", exc, step=step_idx
+            )
+        else:
+            pending_npz.append(("agentview_world_high.npz", world))
 
     # ---- navview: base-mounted forward-down floor camera (follows the base) ----
-    nrgb, _ = env.render_camera("navview", depth=True)
-    nworld = env.world_map("navview").astype(np.float32)
+    nrgb, depth = env.render_camera("navview", depth=True)
     env_state.save("navview.png", nrgb, step=step_idx)
-    env_state.save("navview_world.npz", nworld, step=step_idx)
-    floor = (nworld[:, :, 2] < 0.12) & (nworld[:, :, 2] > -0.2)
-    overlay = nrgb.copy()
-    overlay[floor] = [0, 255, 0]
-    env_state.save("navview_floor.png", overlay, step=step_idx)
+    try:
+        nworld = _project_world(depth, env.get_camera_transform("navview"), np.float32)
+    except Exception as exc:
+        env_state.record_artifact_failure("navview_world.npz", exc, step=step_idx)
+    else:
+        floor = (nworld[:, :, 2] < 0.12) & (nworld[:, :, 2] > -0.2)
+        overlay = nrgb.copy()
+        overlay[floor] = [0, 255, 0]
+        env_state.save("navview_floor.png", overlay, step=step_idx)
+        pending_npz.append(("navview_world.npz", nworld))
+
+    for name, value in pending_npz:
+        env_state.save(name, value, step=step_idx)
+
+
+def _project_world(depth: np.ndarray, transform: np.ndarray, dtype) -> np.ndarray:
+    return world_from_depth(depth, transform).astype(dtype)
 
 
 # ---- tool handlers (perception tools read the recorded EnvState) ----
@@ -548,5 +580,5 @@ def write_recipe_from_states(
         commands.append(command)
     recipe_name = f"{recipe_tag}_recipe.jsonl"
     destination = EnvState(Path(output_dir)) if output_dir is not None else state
-    destination.save(recipe_name, commands, step=None)
+    destination.save(recipe_name, to_jsonable_tree(commands), step=None)
     return recipe_name

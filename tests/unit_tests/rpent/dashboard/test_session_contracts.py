@@ -19,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from rpent.dashboard.session import DashboardSessionController
@@ -258,7 +259,12 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
                 assert task.status == "running"
             else:
                 assert task is None
+            self.state.close_artifacts()
             self.closed = True
+
+        def artifact_write_failures(self) -> dict[str, str]:
+            assert self.closed
+            return self.state.artifact_write_failures()
 
     class FakeState:
         task_replacement_requested = False
@@ -293,7 +299,8 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             return base_prompt
 
         def solve(self, **kwargs: Any) -> PlannerResult:
-            task = kwargs["toolkit"].state.get_task()
+            env_state = kwargs["toolkit"].state
+            task = env_state.get_task()
             if record_trajectory:
                 assert task.status == "running"
                 assert task.config.data["system_prompt"] == kwargs["system_prompt"]
@@ -303,6 +310,15 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
                 )
             else:
                 assert task is None
+            if not planner_runs:
+
+                def fail_write(*args, **kwargs):
+                    raise OSError("disk full")
+
+                monkeypatch.setattr(env_state._artifacts, "_commit_value", fail_write)
+                env_state.save(
+                    "missing.png", np.zeros((2, 2, 3), dtype=np.uint8), step=None
+                )
             planner_runs.append(True)
             return PlannerResult(
                 finish_result={"status": "success"},
@@ -372,6 +388,12 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         assert len(finalized) == 1
         assert finalized[0].environment_metrics == {"score": 10 * sessions}
     assert error is None
+    transcript = json.loads((output_dir / "transcript_libero_s0.json").read_text())
+    assert transcript["stats"]["artifact_write_failures"] == {
+        str(tmp_path / "state-0" / "missing.png"): "OSError: disk full"
+    }
+    if collect_metrics:
+        assert finalized[0].stats == transcript["stats"]
     assert state.toolkit_lifecycle == ["bound", "unbound"] * sessions
     assert len(stores) == sessions
     if record_trajectory:

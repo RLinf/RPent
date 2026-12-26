@@ -800,7 +800,9 @@ def test_back_project_returns_annotated_image_block(
         report = json.loads(Path(paths["report_json"]).read_text())
         assert report["projection"]["target_name"] == target
         assert report["annotated_image"] == paths["annotated_image"]
-        assert item.images == [Path(paths["annotated_image"]).read_bytes()]
+        assert item.images == [
+            state.wait_artifact(Path(paths["annotated_image"]).parent.name).read_bytes()
+        ]
 
     assert result["coordinate_frame"] == "right_base"
     assert result["tcp_delta_coordinate_frame"] == "right_base"

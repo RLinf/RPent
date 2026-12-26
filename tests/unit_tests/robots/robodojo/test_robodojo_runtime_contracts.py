@@ -420,7 +420,7 @@ def test_readers_are_readonly_and_do_not_act(saved_camera):
         "vision": {
             "cam_head": {
                 "depth": np.ones((2, 2)),
-                "color": np.zeros((2, 2, 3)),
+                "color": np.zeros((2, 2, 3), dtype=np.uint8),
                 "intrinsic_matrix": np.eye(3),
                 "extrinsic_matrix": np.eye(4),
             }

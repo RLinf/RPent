@@ -515,20 +515,24 @@ def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failu
     save = Mock()
     if failure is not None:
         {"stop": stop, "save": save}[failure].side_effect = RuntimeError(failure)
+    state = Mock(spec=EnvState, save=save)
+    toolkit._state = state
     logger = Mock()
     monkeypatch.setattr(video_mod, "logger", logger)
+    monkeypatch.setattr(video_mod, "encode_mp4", lambda frames, fps: b"encoded")
     toolkit._video = EpisodeVideoRecorder(
         SimpleNamespace(stop_recording=stop),
-        SimpleNamespace(save=save),
+        state,
     )
 
     toolkit.close()
 
+    state.close_artifacts.assert_called_once_with()
     stop.assert_called_once_with()
     if failure == "stop":
         save.assert_not_called()
     else:
-        save.assert_called_once_with("episode.mp4", frames, step=None, fps=20)
+        save.assert_called_once_with("episode.mp4", b"encoded", step=None)
     assert logger.warning.call_count == (failure is not None)
 
 

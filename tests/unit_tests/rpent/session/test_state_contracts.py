@@ -15,6 +15,9 @@
 from __future__ import annotations
 
 import json
+import math
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +29,112 @@ from rpent.session import EnvState, StepRecord
 
 class _StepFailure(Exception):
     pass
+
+
+def test_pending_observations_are_readable_before_disk_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = EnvState(tmp_path / "async")
+    synchronous = EnvState(tmp_path / "sync")
+    frame = np.full((4, 4, 3), 42, dtype=np.uint8)
+    depth = np.arange(16, dtype=np.float32).reshape(4, 4)
+    assert synchronous.save("camera.png", frame, step=None)
+    expected_png = synchronous.load_bytes("camera.png", step=None)
+    expected_depth = depth.copy()
+    release = threading.Event()
+    writing = threading.Event()
+    commit = state._artifacts._commit_value  # noqa: SLF001
+
+    def blocked_commit(*args, **kwargs):
+        writing.set()
+        assert release.wait(timeout=5)
+        commit(*args, **kwargs)
+
+    monkeypatch.setattr(state._artifacts, "_commit_value", blocked_commit)
+    try:
+        with state.record_step(state={}):
+            assert state.save("depth.npz", depth)
+            assert state.save("camera.png", frame)
+        assert writing.wait(timeout=5)
+        frame[:] = 0
+        depth[:] = 0
+        assert not state.artifact_path("camera.png").exists()
+        assert state.exists("camera.png")
+        assert state.load_bytes("camera.png") == expected_png
+        state.load("depth.npz")[:] = 33
+        np.testing.assert_array_equal(state.load("depth.npz"), expected_depth)
+    finally:
+        release.set()
+        state.close_artifacts()
+    assert state.wait_artifact("camera.png").read_bytes() == expected_png
+    np.testing.assert_array_equal(state.load("depth.npz"), expected_depth)
+
+
+def test_background_write_failure_is_reported_at_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ok_state = EnvState(tmp_path)
+    assert ok_state.save("ok.npy", np.array([1]), step=None)
+    ok_state.close_artifacts()
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    state = EnvState(tmp_path / "failed")
+    monkeypatch.setattr(state._artifacts, "_commit_value", fail_write)
+    with state.record_step(state={}):
+        assert state.save("broken.npy", np.array([1])) == "broken.npy"
+    state.close_artifacts()
+
+    assert not state.exists("broken.npy")
+    with pytest.raises(FileNotFoundError, match="disk full"):
+        state.load("broken.npy")
+    assert state.artifact_write_failures() == {
+        str(tmp_path / "failed" / "broken.npy" / "00.npy"): "OSError: disk full"
+    }
+
+
+def test_async_save_snapshots_caller_arrays_and_bytes(tmp_path: Path) -> None:
+    state = EnvState(tmp_path)
+    try:
+        with state.record_step(state={}):
+            depth = np.array([1.0, 2.0], dtype=np.float32)
+            raw = bytearray(b"original")
+            assert state.save("depth.npy", depth) == "depth.npy"
+            assert state.save("payload.bin", raw) == "payload.bin"
+        depth[:] = 99
+        raw[:] = b"mutated!"
+        np.testing.assert_array_equal(state.load("depth.npy"), [1.0, 2.0])
+        assert state.load("payload.bin") == b"original"
+    finally:
+        state.close_artifacts()
+
+
+def test_failed_step_is_rolled_back_and_archived_for_audit(
+    tmp_path: Path,
+) -> None:
+    state = EnvState(tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match="could not capture state") as exc_info:
+            with state.record_step(state={}) as step:
+                assert state.save("depth.npy", np.array([1])) == "depth.npy"
+                state.wait_artifact("depth.npy")
+                raise _StepFailure("could not capture state")
+        assert isinstance(exc_info.value.__cause__, _StepFailure)
+        assert step == 0
+        assert state.records() == []
+        assert state.latest_step is None
+        assert not state.artifact_path("depth.npy", step=0).exists()
+        aborted = tmp_path / "_history" / "aborted_steps" / "aborted_0001_step_00"
+        assert aborted.is_dir()
+        np.testing.assert_array_equal(np.load(aborted / "depth.npy"), [1])
+        with state.record_step(state={}) as next_step:
+            assert state.save("depth.npy", np.array([2])) == "depth.npy"
+        assert next_step == 0
+        assert state.latest_step == 0
+        np.testing.assert_array_equal(state.load("depth.npy", step=0), [2])
+    finally:
+        state.close_artifacts()
 
 
 def test_step_record_serializes_optional_fields_and_sorts_artifacts() -> None:
@@ -158,6 +267,52 @@ def test_env_state_rejects_invalid_steps(tmp_path: Path) -> None:
     assert env_state.exists("data.json") is False
 
 
+def test_env_state_exists_validates_name_before_step_resolution(
+    tmp_path: Path,
+) -> None:
+    env_state = EnvState(tmp_path)
+    for name in ("../escape.json", "bad.xyz", "nested/data.json", ""):
+        with pytest.raises(ValueError):
+            env_state.exists(name)
+        with pytest.raises(ValueError):
+            env_state.artifact_path(name)
+        with pytest.raises(ValueError):
+            env_state.load(name)
+
+
+def test_session_index_names_reserved_and_operator_events_are_run_artifacts(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "output"
+    env_state = EnvState(output)
+    try:
+        for reserved in ("states.json", "States.json", "_history"):
+            with pytest.raises(ValueError, match="reserved"):
+                env_state.save(reserved, [{"kind": "x"}], step=None)
+        with pytest.raises(ValueError, match="reserved"):
+            env_state.load("States.json", step=None)
+        assert (
+            env_state.save("operator_events.json", [{"kind": "x"}], step=None)
+            == "operator_events.json"
+        )
+        assert env_state.load("operator_events.json", step=None) == [{"kind": "x"}]
+        assert (
+            env_state.save("operator_events.json", [{"kind": "y"}], step=None)
+            == "operator_events.json"
+        )
+        assert env_state.load("operator_events.json", step=None) == [{"kind": "y"}]
+        archived = (
+            output / "_history" / "revisions" / "run" / "operator_events.rev0001.json"
+        )
+        assert json.loads(archived.read_text(encoding="utf-8")) == [{"kind": "x"}]
+        assert env_state.artifact_path("operator_events.json", step=None) == (
+            output / "operator_events.json"
+        )
+        assert env_state.artifact_write_failures() == {}
+    finally:
+        env_state.close_artifacts()
+
+
 def test_env_state_run_level_artifact_round_trips(tmp_path: Path) -> None:
     env_state = EnvState(tmp_path)
     array = np.array([[1, 2], [3, 4]], dtype=np.int16)
@@ -172,9 +327,9 @@ def test_env_state_run_level_artifact_round_trips(tmp_path: Path) -> None:
         (
             "metadata.json",
             {
-                "array": np.array([1, 2]),
-                "scalar": np.int64(3),
-                "path": Path("relative/file"),
+                "array": [1, 2],
+                "scalar": 3,
+                "path": "relative/file",
             },
         ),
         ("events.jsonl", [{"step": 1}, {"step": 2}]),
@@ -183,29 +338,99 @@ def test_env_state_run_level_artifact_round_trips(tmp_path: Path) -> None:
         ("notes.txt", "hello 世界"),
         ("frame.png", image),
         ("payload.bin", b"\x00\x01bytes"),
-        ("episode.mp4", b"offline-mp4-bytes"),
+        ("legacy.jpg", b"\xff\xd8legacy-jpeg"),
+        ("legacy.jpeg", b"\xff\xd8legacy-jpeg2"),
+        ("video.mp4", b"\x00\x00\x00\x18ftypmp42"),
     ]
 
-    for name, value in cases:
-        assert env_state.save(name, value, step=None) == name
-        assert env_state.exists(name, step=None)
-        assert env_state.artifact_path(name, step=None) == tmp_path / name
+    try:
+        for name, value in cases:
+            assert env_state.save(name, value, step=None) == name
+            assert env_state.exists(name, step=None)
+            assert env_state.artifact_path(name, step=None) == tmp_path / name
 
-    assert env_state.load("metadata.json", step=None) == {
-        "array": [1, 2],
-        "scalar": 3,
-        "path": "relative/file",
-    }
-    assert env_state.load("events.jsonl", step=None) == [
-        {"step": 1},
-        {"step": 2},
-    ]
-    np.testing.assert_array_equal(env_state.load("array.npy", step=None), array)
-    np.testing.assert_array_equal(env_state.load("compressed.npz", step=None), array)
-    assert env_state.load("notes.txt", step=None) == "hello 世界"
-    np.testing.assert_array_equal(env_state.load("frame.png", step=None), image)
-    assert env_state.load("payload.bin", step=None) == b"\x00\x01bytes"
-    assert env_state.load_bytes("episode.mp4", step=None) == b"offline-mp4-bytes"
+        assert env_state.load("metadata.json", step=None) == {
+            "array": [1, 2],
+            "scalar": 3,
+            "path": "relative/file",
+        }
+        assert env_state.load("events.jsonl", step=None) == [
+            {"step": 1},
+            {"step": 2},
+        ]
+        np.testing.assert_array_equal(env_state.load("array.npy", step=None), array)
+        np.testing.assert_array_equal(
+            env_state.load("compressed.npz", step=None), array
+        )
+        assert env_state.load("notes.txt", step=None) == "hello 世界"
+        np.testing.assert_array_equal(env_state.load("frame.png", step=None), image)
+        assert env_state.load("payload.bin", step=None) == b"\x00\x01bytes"
+        assert env_state.load("legacy.jpg", step=None) == b"\xff\xd8legacy-jpeg"
+        assert env_state.load("legacy.jpeg", step=None) == b"\xff\xd8legacy-jpeg2"
+        assert env_state.load("video.mp4", step=None) == b"\x00\x00\x00\x18ftypmp42"
+        state = env_state
+        # Async formats are readable before and after draining.
+        for name in (
+            "frame.png",
+            "payload.bin",
+            "legacy.jpg",
+            "legacy.jpeg",
+            "video.mp4",
+        ):
+            state.wait_artifact(name, step=None)
+        np.testing.assert_array_equal(state.load("frame.png", step=None), image)
+        assert state.load("payload.bin", step=None) == b"\x00\x01bytes"
+        assert state.load("legacy.jpg", step=None) == b"\xff\xd8legacy-jpeg"
+        assert state.load("legacy.jpeg", step=None) == b"\xff\xd8legacy-jpeg2"
+        assert state.load("video.mp4", step=None) == b"\x00\x00\x00\x18ftypmp42"
+    finally:
+        env_state.close_artifacts()
+
+
+def test_env_state_rejects_non_lossless_json_values(tmp_path: Path) -> None:
+    env_state = EnvState(tmp_path)
+    circular: dict[str, Any] = {}
+    circular["self"] = circular
+    for value in (
+        {"array": np.array([1, 2])},
+        {"scalar": np.int64(3)},
+        {"path": Path("relative/file")},
+        {"ok": (1, 2)},
+        {1: "non-string key"},
+        circular,
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            env_state.save("value.json", value, step=None)
+    with pytest.raises(TypeError):
+        env_state.save("value.jsonl", '{"step": 1}', step=None)
+    with pytest.raises(ValueError):
+        env_state.save("invalid.txt", "\ud800", step=None)
+    assert not (tmp_path / "value.json").exists()
+    assert (
+        env_state.save(
+            "nonfinite.json",
+            {"nan": float("nan"), "inf": float("inf"), "ninf": float("-inf")},
+            step=None,
+        )
+        == "nonfinite.json"
+    )
+    loaded = env_state.load("nonfinite.json", step=None)
+    assert math.isnan(loaded["nan"])
+    assert loaded["inf"] == float("inf")
+    assert loaded["ninf"] == float("-inf")
+    assert env_state.artifact_write_failures() == {}
+
+
+def test_env_state_text_preserves_newlines_and_round_trips(tmp_path: Path) -> None:
+    env_state = EnvState(tmp_path)
+    try:
+        for name in ("notes.txt", "notes.md"):
+            value = "line1\r\nline2\nline3"
+            assert env_state.save(name, value, step=None) == name
+            assert env_state.load(name, step=None) == value
+            assert env_state.load_bytes(name, step=None) == value.encode("utf-8")
+    finally:
+        env_state.close_artifacts()
 
 
 def test_env_state_per_step_paths_save_load_and_exists(tmp_path: Path) -> None:
@@ -231,190 +456,77 @@ def test_env_state_per_step_paths_save_load_and_exists(tmp_path: Path) -> None:
     assert env_state.get(1).artifacts == {"detail.json"}
 
 
-def test_env_state_frame_video_supplies_a_supported_encoder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    frames = [np.full((16, 32, 3), value, dtype=np.uint8) for value in (32, 96)]
-
-    def encode(destination, images, *, fps, codec=None):
-        if codec is None:
-            raise TypeError("expected bytes, NoneType found")
-        assert codec == "libx264"
-        assert fps == 12
-        for actual, expected in zip(images, frames, strict=True):
-            np.testing.assert_array_equal(actual, expected)
-        Path(destination).write_bytes(b"encoded-video")
-
-    monkeypatch.setattr("rpent.session.base.imageio.mimwrite", encode)
-    state = EnvState(tmp_path)
-    assert state.save("episode.mp4", iter(frames), step=None, fps=12) == "episode.mp4"
-    assert state.load_bytes("episode.mp4", step=None) == b"encoded-video"
-    assert json.loads((tmp_path / "states.json").read_text())["run_artifacts"] == [
-        "episode.mp4"
-    ]
-
-
-@pytest.mark.parametrize("backend", ["pyav", "FFMPEG"])
-@pytest.mark.parametrize("step", [None, 0])
-def test_env_state_frame_video_encodes_and_decodes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, step: int | None
-) -> None:
-    av = pytest.importorskip("av")
-    if backend == "FFMPEG":
-        pytest.importorskip("imageio_ffmpeg")
-    import rpent.session.base as state_module
-
-    writer = state_module.imageio.mimwrite
-
-    def write_video(*args, **kwargs):
-        return writer(*args, format=backend, **kwargs)
-
-    monkeypatch.setattr(state_module.imageio, "mimwrite", write_video)
-    state = EnvState(tmp_path)
-    if step is not None:
-        with state.record_step(state={"ready": True}):
-            pass
-    frames = [np.full((16, 32, 3), value, dtype=np.uint8) for value in (32, 64, 96)]
-    assert state.save("clip.mp4", frames, step=step) == "clip.mp4"
-    path = state.artifact_path("clip.mp4", step=step)
-    assert path.stat().st_size > 0
-    with av.open(str(path)) as video:
-        assert video.streams.video[0].codec_context.name == "h264"
-        assert video.streams.video[0].average_rate == 20
-        decoded = [frame.to_ndarray(format="rgb24") for frame in video.decode(video=0)]
-    assert len(decoded) == len(frames)
-    for actual, expected in zip(decoded, frames, strict=True):
-        assert actual.shape == expected.shape
-        assert np.abs(actual.astype(np.int16) - expected).max() <= 5
-    manifest = json.loads((tmp_path / "states.json").read_text())
-    artifacts = (
-        manifest["run_artifacts"]
-        if step is None
-        else manifest["steps"][step]["artifacts"]
+def test_same_path_rewrites_archive_previous_versions(tmp_path: Path) -> None:
+    env_state = EnvState(tmp_path)
+    try:
+        assert (
+            env_state.save("detail.json", {"first": True}, step=None) == "detail.json"
+        )
+        assert (
+            env_state.save("detail.json", {"second": True}, step=None) == "detail.json"
+        )
+        assert env_state.load("detail.json", step=None) == {"second": True}
+        archived = tmp_path / "_history" / "revisions" / "run" / "detail.rev0001.json"
+        assert json.loads(archived.read_text(encoding="utf-8")) == {"first": True}
+        with env_state.record_step(state={}):
+            assert (
+                env_state.save("frame.png", np.zeros((2, 2, 3), dtype=np.uint8))
+                == "frame.png"
+            )
+            assert (
+                env_state.save("frame.png", np.ones((2, 2, 3), dtype=np.uint8))
+                == "frame.png"
+            )
+        np.testing.assert_array_equal(
+            env_state.load("frame.png", step=0),
+            np.ones((2, 2, 3), dtype=np.uint8),
+        )
+    finally:
+        env_state.close_artifacts()
+    archived_frame = (
+        tmp_path
+        / "_history"
+        / "revisions"
+        / "steps"
+        / "00"
+        / "frame.png"
+        / "00.rev0001.png"
     )
-    assert artifacts == ["clip.mp4"]
-    assert not list(tmp_path.rglob(".*.tmp*"))
+    assert archived_frame.is_file()
+    assert env_state.artifact_write_failures() == {}
 
 
-@pytest.mark.parametrize(
-    "value", [b"encoded", bytearray(b"encoded"), memoryview(b"encoded")]
-)
-def test_env_state_encoded_video_bypasses_encoder(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    value: bytes | bytearray | memoryview,
-) -> None:
-    def unexpected_encoding(*args, **kwargs):
-        pytest.fail("Already encoded video must not be encoded again")
-
-    monkeypatch.setattr("rpent.session.base.imageio.mimwrite", unexpected_encoding)
-    state = EnvState(tmp_path)
-    assert state.save("episode.mp4", value, step=None) == "episode.mp4"
-    assert state.load_bytes("episode.mp4", step=None) == bytes(value)
-
-
-def test_env_state_video_encoding_failure_does_not_publish_artifact(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    def fail_encoding(destination, *args, **kwargs):
-        Path(destination).write_bytes(b"partial-video")
-        raise RuntimeError("video encoder failed")
-
-    monkeypatch.setattr("rpent.session.base.imageio.mimwrite", fail_encoding)
-    state = EnvState(tmp_path)
-    with state.record_step(state={"ready": True}):
-        pass
-    assert state.save("clip.mp4", [np.zeros((16, 32, 3), dtype=np.uint8)]) is None
-    assert not state.exists("clip.mp4")
-    assert state.get().artifacts == set()
-    assert "video encoder failed" in caplog.text
-    assert not list(tmp_path.rglob(".*.tmp*"))
-
-
-def test_prune_artifacts_keeps_recent_files_and_historical_records(
+def test_env_state_default_manifest_updates_with_deterministic_artifact_order(
     tmp_path: Path,
 ) -> None:
     env_state = EnvState(tmp_path)
-    env_state.save("session.txt", "session", step=None)
-    names = ("world.npz", "optional_world.npz")
+    try:
+        assert env_state.save("z.txt", "last", step=None) == "z.txt"
+        assert env_state.save("a.json", {"first": True}, step=None) == "a.json"
 
-    for value in range(2):
-        with env_state.record_step(state={"value": value}) as step:
-            env_state.save("world.npz", np.array([value]))
-            env_state.save("frame.png", np.zeros((2, 2, 3), dtype=np.uint8))
-            env_state.save("metadata.json", {"value": value})
-            env_state.prune_artifacts(names, step=step, keep_last=2)
+        with env_state.record_step(
+            state={"array": np.array([2, 1])},
+            command={"action": "capture"},
+        ):
+            assert env_state.save("z.bin", b"z") == "z.bin"
+            assert env_state.save("a.txt", "a") == "a.txt"
 
-    assert env_state.exists("world.npz", step=0)
-    first_record = env_state.get(0)
+        manifest = json.loads((tmp_path / "states.json").read_text())
 
-    with env_state.record_step(state={"value": 2}) as step:
-        env_state.save("world.npz", np.array([2]))
-        env_state.prune_artifacts(names, step=step, keep_last=2)
-
-    assert not env_state.exists("world.npz", step=0)
-    np.testing.assert_array_equal(env_state.load("world.npz", step=1), [1])
-    np.testing.assert_array_equal(env_state.load("world.npz", step=2), [2])
-    assert env_state.exists("frame.png", step=0)
-    assert env_state.load("metadata.json", step=0) == {"value": 0}
-    assert env_state.load("session.txt", step=None) == "session"
-    assert env_state.get(0) == first_record
-    manifest = json.loads((tmp_path / "states.json").read_text())
-    assert manifest["steps"][0] == first_record.to_blob()
-
-
-def test_prune_artifacts_logs_deletion_failure_and_continues(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    env_state = EnvState(tmp_path)
-    with env_state.record_step(state={}):
-        env_state.save("depth.npz", np.array([1]))
-        env_state.save("world.npz", np.array([2]))
-    with env_state.record_step(state={}):
-        pass
-
-    blocked = env_state.artifact_path("depth.npz", step=0)
-    original_unlink = Path.unlink
-
-    def unlink(path: Path, *, missing_ok: bool = False) -> None:
-        if path == blocked:
-            raise PermissionError("deletion denied")
-        original_unlink(path, missing_ok=missing_ok)
-
-    monkeypatch.setattr(Path, "unlink", unlink)
-    env_state.prune_artifacts(("depth.npz", "world.npz"), step=1, keep_last=1)
-
-    assert env_state.exists("depth.npz", step=0)
-    assert not env_state.exists("world.npz", step=0)
-    assert "failed to prune artifact depth.npz at step 0" in caplog.text
-
-
-def test_manifest_updates_with_deterministic_artifact_order(tmp_path: Path) -> None:
-    env_state = EnvState(tmp_path)
-    assert env_state.save("z.txt", "last", step=None) == "z.txt"
-    assert env_state.save("a.json", {"first": True}, step=None) == "a.json"
-
-    with env_state.record_step(
-        state={"array": np.array([2, 1])},
-        command={"action": "capture"},
-    ):
-        assert env_state.save("z.bin", b"z") == "z.bin"
-        assert env_state.save("a.txt", "a") == "a.txt"
-
-    manifest = json.loads((tmp_path / "states.json").read_text())
-
-    assert manifest["run_artifacts"] == ["a.json", "z.txt"]
-    assert manifest["steps"] == [
-        {
-            "step_idx": 0,
-            "state": {"array": [2, 1]},
-            "terminated": False,
-            "truncated": False,
-            "artifacts": ["a.txt", "z.bin"],
-            "command": {"action": "capture"},
-        }
-    ]
-    assert list(tmp_path.glob(".*.tmp*")) == []
+        assert manifest["run_artifacts"] == ["a.json", "z.txt"]
+        assert manifest["steps"] == [
+            {
+                "step_idx": 0,
+                "state": {"array": [2, 1]},
+                "terminated": False,
+                "truncated": False,
+                "artifacts": ["a.txt", "z.bin"],
+                "command": {"action": "capture"},
+            }
+        ]
+        assert list(tmp_path.glob(".*.tmp*")) == []
+    finally:
+        env_state.close_artifacts()
 
 
 def test_failed_artifact_write_removes_temporary_file(
@@ -423,56 +535,80 @@ def test_failed_artifact_write_removes_temporary_file(
 ) -> None:
     env_state = EnvState(tmp_path)
 
-    def fail_after_partial_write(destination: Path, value: Any) -> None:
-        Path(destination).write_bytes(b"partial")
+    def fail_after_partial_write(file: Any, value: Any, **kwargs: Any) -> None:
+        file.write(b"partial")
         raise RuntimeError("image encoder failed")
 
     monkeypatch.setattr(
-        "rpent.session.base.imageio.imwrite",
+        "rpent.session.artifacts.imageio.imwrite",
         fail_after_partial_write,
     )
 
-    assert env_state.save("broken.png", np.zeros((2, 2, 3)), step=None) is None
+    assert env_state.save(
+        "broken.png", np.zeros((2, 2, 3), dtype=np.uint8), step=None
+    ) == ("broken.png")
+    env_state.close_artifacts()
+    assert not env_state.exists("broken.png", step=None)
     assert not env_state.artifact_path("broken.png", step=None).exists()
-    assert list(tmp_path.glob(".*.tmp*")) == []
+    assert (
+        "image encoder failed"
+        in env_state.artifact_write_failures()[str(tmp_path / "broken.png")]
+    )
+    assert list(tmp_path.rglob(".*.tmp*")) == []
 
 
-def test_env_state_reset_clears_memory_but_preserves_disk_artifacts(
+def test_sync_write_failure_returns_none_and_records_ledger(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    env_state = EnvState(tmp_path)
+    env_state.close_artifacts()
+
+    def fail_publish(
+        self: Any, temporary: Path, destination: Path, archive_dir: Path
+    ) -> None:
+        raise OSError("publish failed")
+
+    monkeypatch.setattr(
+        "rpent.session.artifacts.ArtifactStore._publish_archive", fail_publish
+    )
+    assert env_state.save("notes.txt", "value", step=None) is None
+    assert not env_state.exists("notes.txt", step=None)
+    assert "publish failed" in caplog.text
+    assert env_state.artifact_write_failures() == {
+        str(tmp_path / "notes.txt"): "OSError: publish failed"
+    }
+    monkeypatch.undo()
+    assert env_state.save("notes.txt", "again", step=None) == "notes.txt"
+    assert env_state.load("notes.txt", step=None) == "again"
+    assert env_state.artifact_write_failures() == {
+        f"{tmp_path / 'notes.txt'}#attempt1": "OSError: publish failed"
+    }
+
+
+def test_record_step_wraps_caller_failure_and_rolls_back_record(
     tmp_path: Path,
 ) -> None:
     env_state = EnvState(tmp_path)
-    assert env_state.save("run.txt", "run", step=None) == "run.txt"
-    with env_state.record_step(state={"ready": True}):
-        assert env_state.save("step.bin", b"step") == "step.bin"
+    try:
+        with pytest.raises(
+            RuntimeError,
+            match="failed to record step 0: step failed",
+        ) as exc_info:
+            with env_state.record_step(state={"partial": True}):
+                raise _StepFailure("step failed")
 
-    env_state.reset()
-
-    assert env_state.latest_step is None
-    assert env_state.latest_record() is None
-    assert env_state.records() == []
-    assert env_state.exists("run.txt", step=None)
-    assert env_state.exists("step.bin", step=0)
-    assert env_state.load("step.bin", step=0) == b"step"
-    assert env_state.exists("step.bin") is False
-
-
-def test_record_step_wraps_caller_failure_after_rolling_back_record(
-    tmp_path: Path,
-) -> None:
-    env_state = EnvState(tmp_path)
-
-    with pytest.raises(
-        RuntimeError,
-        match="failed to record step 0: step failed",
-    ) as exc_info:
-        with env_state.record_step(state={"partial": True}):
-            raise _StepFailure("step failed")
-
-    assert isinstance(exc_info.value.__cause__, _StepFailure)
-    assert env_state.records() == []
+        assert isinstance(exc_info.value.__cause__, _StepFailure)
+        assert env_state.records() == []
+        assert env_state.latest_step is None
+        assert env_state.latest_record() is None
+        assert json.loads((tmp_path / "states.json").read_text())["steps"] == []
+    finally:
+        env_state.close_artifacts()
 
 
-def test_record_step_failure_removes_artifacts_written_by_discarded_step(
+def test_record_step_failure_moves_artifacts_to_aborted_steps(
     tmp_path: Path,
 ) -> None:
     env_state = EnvState(tmp_path)
@@ -480,15 +616,219 @@ def test_record_step_failure_removes_artifacts_written_by_discarded_step(
     with pytest.raises(RuntimeError) as exc_info:
         with env_state.record_step(state={"partial": True}) as step:
             assert env_state.save("partial.bin", b"partial") == "partial.bin"
+            env_state.wait_artifact("partial.bin")
             raise _StepFailure("step failed")
 
     assert isinstance(exc_info.value.__cause__, _StepFailure)
     assert env_state.records() == []
+    env_state.close_artifacts()
     assert not env_state.artifact_path("partial.bin", step=step).exists()
+    with pytest.raises(FileNotFoundError):
+        env_state.load("partial.bin", step=step)
+    aborted = tmp_path / "_history" / "aborted_steps" / "aborted_0001_step_00"
+    assert (aborted / "partial.bin").read_bytes() == b"partial"
+
+
+def test_record_step_rollback_preserves_error_when_aborted_dir_fails(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    (tmp_path / "_history").mkdir()
+    (tmp_path / "_history" / "aborted_steps").write_text("not a directory")
+    env_state = EnvState(tmp_path)
+
+    with pytest.raises(
+        RuntimeError, match="failed to record step 0: step failed"
+    ) as exc_info:
+        with env_state.record_step(state={"partial": True}) as step:
+            assert env_state.save("partial.bin", b"partial") == "partial.bin"
+            env_state.wait_artifact("partial.bin")
+            raise _StepFailure("step failed")
+
+    assert isinstance(exc_info.value.__cause__, _StepFailure)
+    assert env_state.records() == []
+    assert "failed to create aborted step dir" in caplog.text
+    env_state.close_artifacts()
+    assert json.loads((tmp_path / "states.json").read_text())["steps"] == []
+    # The unarchiveable file must not remain on the canonical step path,
+    # otherwise the next step reusing index 0 would read stale data.
+    assert not env_state.artifact_path("partial.bin", step=step).exists()
+    assert not env_state.exists("partial.bin", step=step)
+
+
+def test_record_step_rollback_cancels_queued_artifacts_without_settling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_state = EnvState(tmp_path)
+    # Keep every write queued (no background worker) so rollback must cancel
+    # queued items in memory instead of forcing them to disk.
+    monkeypatch.setattr(
+        env_state._artifacts,
+        "_ensure_worker_locked",
+        lambda: None,  # noqa: SLF001
+    )
+    error = KeyboardInterrupt("stop")
+    try:
+        with pytest.raises(KeyboardInterrupt) as exc_info:
+            with env_state.record_step(state={"partial": True}) as step:
+                assert (
+                    env_state.save("frame.png", np.zeros((2, 2, 3), np.uint8))
+                    == "frame.png"
+                )
+                assert env_state.save("depth.npy", np.zeros((2, 2))) == "depth.npy"
+                raise error
+        assert exc_info.value is error
+        assert env_state.records() == []
+        assert env_state.latest_step is None
+        assert not env_state.artifact_path("frame.png", step=step).exists()
+        assert not env_state.artifact_path("depth.npy", step=step).exists()
+        assert not (tmp_path / "_history" / "aborted_steps").exists()
+    finally:
+        env_state.close_artifacts()
+    assert json.loads((tmp_path / "states.json").read_text())["steps"] == []
+
+
+@pytest.mark.parametrize("keep_last", [0, -1])
+def test_prune_artifacts_ignores_nonpositive_keep_last(
+    tmp_path: Path,
+    keep_last: int,
+) -> None:
+    env_state = EnvState(tmp_path)
+    with env_state.record_step(state={}) as step:
+        assert (
+            env_state.save("frame.png", np.zeros((2, 2, 3), dtype=np.uint8), step=step)
+            == "frame.png"
+        )
+    env_state.close_artifacts()
+    path = env_state.artifact_path("frame.png", step=step)
+
+    env_state.prune_artifacts(("frame.png",), step=step, keep_last=keep_last)
+
+    assert path.is_file()
+    assert env_state.load("frame.png", step=step).shape == (2, 2, 3)
+    assert (
+        json.loads((tmp_path / "states.json").read_text()).get("pruned_artifacts")
+        is None
+    )
+
+
+def test_prune_artifacts_ignores_missing_and_failed_unlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    env_state = EnvState(tmp_path)
+    with env_state.record_step(state={}):
+        assert env_state.save("frame.png", np.zeros((2, 2, 3), np.uint8)) == "frame.png"
+    with env_state.record_step(state={}):
+        pass
+    env_state.close_artifacts()
+
+    # An artifact that was never generated must not create a prune record.
+    env_state.prune_artifacts(("never.bin",), step=1, keep_last=1)
+    assert env_state._pruned_artifacts == []  # noqa: SLF001
+    manifest = json.loads((tmp_path / "states.json").read_text())
+    assert "pruned_artifacts" not in manifest
+
+    # A failed unlink must warn without recording a prune entry.
+    real_unlink = Path.unlink
+
+    def fail_unlink(self: Path, *args: Any, **kwargs: Any) -> None:
+        if self.parent.name == "frame.png":
+            raise OSError("permission denied")
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+    env_state.prune_artifacts(("frame.png",), step=1, keep_last=1)
+    assert env_state._pruned_artifacts == []  # noqa: SLF001
+    assert "failed to prune artifact" in caplog.text
+    assert (tmp_path / "frame.png" / "00.png").is_file()
+
+    # A successful unlink after the failure is recorded exactly once.
+    monkeypatch.undo()
+    env_state.prune_artifacts(("frame.png",), step=1, keep_last=1)
+    expected = {"step": 0, "name": "frame.png"}
+    assert env_state._pruned_artifacts == [expected]  # noqa: SLF001
+    assert not (tmp_path / "frame.png" / "00.png").exists()
+    assert "pruned_artifacts" in json.loads((tmp_path / "states.json").read_text())
+
+
+def test_reset_archives_epoch_and_clears_episode_state(tmp_path: Path) -> None:
+    env_state = EnvState(tmp_path)
+    try:
+        with env_state.record_step(state={}):
+            assert (
+                env_state.save("frame.png", np.zeros((2, 2, 3), np.uint8))
+                == "frame.png"
+            )
+        for _ in range(3):
+            with env_state.record_step(state={}):
+                pass
+        with env_state.record_step(state={}) as last_step:
+            assert env_state.save("detail.json", {"step": last_step}) == "detail.json"
+        assert env_state.save("events.json", [{"kind": "run"}], step=None)
+        env_state.record_artifact_failure("broken.bin", RuntimeError("boom"))
+        env_state.prune_artifacts(("frame.png",), step=last_step, keep_last=4)
+        assert env_state._pruned_artifacts == [  # noqa: SLF001
+            {"step": 0, "name": "frame.png"}
+        ]
+        broken_path = env_state.artifact_path("broken.bin", step=last_step)
+        assert str(broken_path) in env_state.artifact_write_failures()
+
+        env_state.reset()
+
+        # Episode state is fully cleared, including prune records and the
+        # previously recorded active write failure.
+        assert env_state.records() == []
+        assert env_state.latest_step is None
+        assert env_state.latest_record() is None
+        assert env_state._pruned_artifacts == []  # noqa: SLF001
+        assert env_state._open_step_failed_artifacts == set()  # noqa: SLF001
+        failures = env_state.artifact_write_failures()
+        assert str(broken_path) not in failures
+        assert any(key.startswith(f"{broken_path}#") for key in failures)
+
+        # Old steps of the previous episode are unreachable in the new one.
+        assert not env_state.exists("detail.json", step=last_step)
+        assert not env_state.exists("frame.png", step=0)
+        assert not env_state.exists("events.json", step=None)
+        with pytest.raises(FileNotFoundError):
+            env_state.load("detail.json", step=last_step)
+
+        # The epoch archive is self-contained and keeps every file.
+        epoch = tmp_path / "_history" / "epochs" / "epoch_0001"
+        assert epoch.is_dir()
+        assert (epoch / "detail.json" / "04.json").is_file()
+        assert (epoch / "events.json").is_file()
+        assert not (tmp_path / "detail.json").exists()
+        assert not (tmp_path / "events.json").exists()
+        archived = json.loads((epoch / "states.json").read_text())
+        assert len(archived["steps"]) == 5
+        assert archived["run_artifacts"] == ["events.json"]
+        assert archived["pruned_artifacts"] == [{"step": 0, "name": "frame.png"}]
+
+        # A new episode starts from a clean root.
+        with env_state.record_step(state={}):
+            assert env_state.save("fresh.json", {"fresh": True}) == "fresh.json"
+        assert env_state.load("fresh.json", step=0) == {"fresh": True}
+        manifest = json.loads((tmp_path / "states.json").read_text())
+        assert len(manifest["steps"]) == 1
+        assert "pruned_artifacts" not in manifest
+    finally:
+        env_state.close_artifacts()
+
+
+def test_reset_without_state_is_a_noop(tmp_path: Path) -> None:
+    env_state = EnvState(tmp_path)
+    try:
+        env_state.reset()
+        assert env_state.records() == []
+        assert env_state.latest_step is None
+        assert not (tmp_path / "_history" / "epochs").exists()
+    finally:
+        env_state.close_artifacts()
 
 
 @pytest.mark.parametrize("error_type", [KeyboardInterrupt, SystemExit])
-def test_record_step_preserves_control_flow_exceptions_after_rollback(
+def test_record_step_preserves_control_flow_exceptions(
     tmp_path: Path,
     error_type: type[BaseException],
 ) -> None:
@@ -498,26 +838,35 @@ def test_record_step_preserves_control_flow_exceptions_after_rollback(
     with pytest.raises(error_type) as exc_info:
         with env_state.record_step(state={"partial": True}) as step:
             assert env_state.save("partial.bin", b"partial") == "partial.bin"
+            env_state.wait_artifact("partial.bin")
             raise error
 
     assert exc_info.value is error
     assert env_state.records() == []
+    env_state.close_artifacts()
     assert not env_state.artifact_path("partial.bin", step=step).exists()
-    assert json.loads((tmp_path / "states.json").read_text()) == {
-        "run_artifacts": [],
-        "steps": [],
-    }
+    aborted = tmp_path / "_history" / "aborted_steps" / "aborted_0001_step_00"
+    assert (aborted / "partial.bin").read_bytes() == b"partial"
+    assert json.loads((tmp_path / "states.json").read_text())["steps"] == []
 
 
 def test_env_state_rejects_nested_step_records(tmp_path: Path) -> None:
     env_state = EnvState(tmp_path)
+    try:
+        with pytest.raises(
+            RuntimeError,
+            match="failed to record step 0: a step record is already open",
+        ) as exc_info:
+            with env_state.record_step(state={"outer": True}):
+                with env_state.record_step(state={"inner": True}):
+                    pass
 
-    with pytest.raises(RuntimeError, match="already open"):
-        with env_state.record_step(state={"outer": True}):
-            with env_state.record_step(state={"inner": True}):
-                pass
-
-    assert env_state.records() == []
+        assert isinstance(exc_info.value.__cause__, RuntimeError)
+        assert "a step record is already open" in str(exc_info.value.__cause__)
+        assert env_state.records() == []
+        assert env_state.latest_step is None
+    finally:
+        env_state.close_artifacts()
 
 
 @pytest.mark.parametrize("second_name", ["first.json", "second.json"])
@@ -525,8 +874,6 @@ def test_concurrent_saves_keep_artifacts_and_manifest_consistent(
     tmp_path, monkeypatch, second_name
 ):
     import os
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
 
     state = EnvState(tmp_path)
     with state.record_step(state={}):
@@ -559,5 +906,23 @@ def test_concurrent_saves_keep_artifacts_and_manifest_consistent(
         assert first.result(timeout=3) == "first.json"
         assert second.result(timeout=3) == second_name
     manifest = json.loads((tmp_path / "states.json").read_text())
-    assert set(manifest["steps"][0]["artifacts"]) == {"first.json", second_name}
-    assert state.load(second_name) == {"value": 2}
+    expected = (
+        {"first.json"} if second_name == "first.json" else {"first.json", second_name}
+    )
+    assert set(manifest["steps"][0]["artifacts"]) == expected
+    if second_name == "first.json":
+        history = list(
+            (tmp_path / "_history" / "revisions" / "steps" / "00" / "first.json").glob(
+                "00.rev*.json"
+            )
+        )
+        assert len(history) == 1
+        archived = json.loads(history[0].read_text(encoding="utf-8"))
+        current = state.load("first.json")
+        assert {json.dumps(current), json.dumps(archived)} == {
+            json.dumps({"value": 1}),
+            json.dumps({"value": 2}),
+        }
+    else:
+        assert state.load("first.json") == {"value": 1}
+        assert state.load(second_name) == {"value": 2}

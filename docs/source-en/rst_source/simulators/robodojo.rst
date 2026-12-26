@@ -259,7 +259,7 @@ Set up VPP2 and SAM3 and configure Codex with :doc:`../guides/configure_planner`
 View Results
 ------------
 
-Open ``runs/bottle-disposal/result.json`` (or ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/result.json`` when ``--output-dir`` is omitted). Check that ``environment_result_available=true`` and ``agent_error_present=false``, then read ``success`` for RoboDojo's verdict; a planner call to ``finish`` only ends the planning loop and does not mark the task successful. Open ``videos/`` to replay the head and left/right wrist camera recordings.
+Open ``runs/bottle-disposal/result.json`` (or ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/result.json`` when ``--output-dir`` is omitted). Check that ``environment_result_available=true`` and ``agent_error_present=false``, then read ``success`` for RoboDojo's verdict; a planner call to ``finish`` only ends the planning loop and does not mark the task successful. Open ``videos/`` to replay the head and left/right wrist camera recordings written by the environment server (outside the RPent artifact store).
 
 ``score`` reports task progress on a 0–100 scale (unreadable by the planner): successful episodes score 100, while failed episodes receive partial credit for completed stages or 0 when a task has no stage scores. When a score is missing (``score_available=false`` and ``score=null``), check ``score_error`` for read failures; in ``eval-fair`` mode (fair-evaluation mode, which blocks access to environment evaluation results), no progress score is recorded.
 

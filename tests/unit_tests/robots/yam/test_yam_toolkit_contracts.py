@@ -394,3 +394,119 @@ def test_recipe_keeps_issued_motion_unless_execution_was_refused(
     toolkit.execute_tool("render", {})
     text = Path(toolkit.write_recipe("solved")).read_text()
     assert ('"action": "move_to"' in text) == included
+
+
+def test_video_encode_failure_does_not_block_close_or_reset(
+    toolkit_factory, monkeypatch
+):
+    from robots.yam import toolkit as yam_toolkit
+
+    toolkit = toolkit_factory()
+    frames = [np.zeros((2, 2, 3), dtype=np.uint8)]
+    stops = []
+    monkeypatch.setattr(toolkit._primitives, "stop_recording", lambda: frames)
+    monkeypatch.setattr(
+        toolkit._primitives.env, "request_stop", lambda: stops.append(True)
+    )
+    monkeypatch.setattr(
+        yam_toolkit, "encode_mp4", Mock(side_effect=RuntimeError("ffmpeg"))
+    )
+    logger = Mock()
+    monkeypatch.setattr(yam_toolkit, "logger", logger)
+
+    toolkit._save_episode_video()
+    toolkit.close()
+
+    assert stops == [True]
+    assert logger.warning.call_count == 2
+
+
+def _record_close_order(toolkit, monkeypatch, encode):
+    """Patch the YAM recording pair so ``close()`` ordering is observable."""
+    from robots.yam import toolkit as yam_toolkit
+
+    order = []
+    monkeypatch.setattr(
+        toolkit._primitives,
+        "stop_recording",
+        lambda: [np.zeros((2, 2, 3), dtype=np.uint8)],
+    )
+
+    def stop():
+        order.append("stop")
+
+    def recorded_encode(frames, fps=20):
+        order.append("encode")
+        return encode(frames)
+
+    monkeypatch.setattr(toolkit._primitives.env, "request_stop", stop)
+    monkeypatch.setattr(yam_toolkit, "encode_mp4", recorded_encode)
+    return order
+
+
+def test_close_requests_stop_while_a_video_encode_is_still_running(
+    toolkit_factory, monkeypatch
+):
+    toolkit = toolkit_factory()
+    encoding_started = threading.Event()
+    release_encode = threading.Event()
+
+    def encode(frames):
+        encoding_started.set()
+        assert release_encode.wait(5)
+        return b"clip"
+
+    order = _record_close_order(toolkit, monkeypatch, encode)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        closing = pool.submit(toolkit.close)
+        try:
+            assert encoding_started.wait(5)
+            # The hardware must already be halted while the whole-episode
+            # encode is still blocking; recording never gates request_stop().
+            assert order == ["stop", "encode"]
+        finally:
+            release_encode.set()
+        closing.result(timeout=5)
+    assert order == ["stop", "encode"]
+
+
+def test_keyboard_interrupt_during_video_encode_still_stops_hardware(
+    toolkit_factory, monkeypatch
+):
+    toolkit = toolkit_factory()
+    interrupted = False
+
+    def encode(frames):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            raise KeyboardInterrupt()
+        return b"clip"
+
+    order = _record_close_order(toolkit, monkeypatch, encode)
+    with pytest.raises(KeyboardInterrupt):
+        toolkit.close()
+    assert order == ["stop", "encode"]
+
+
+def test_close_reports_a_failed_stop_after_recording_has_drained(
+    toolkit_factory, monkeypatch
+):
+    toolkit = toolkit_factory()
+    order = _record_close_order(toolkit, monkeypatch, lambda frames: b"clip")
+
+    stop_attempts = 0
+
+    def failed_stop():
+        nonlocal stop_attempts
+        order.append("stop")
+        stop_attempts += 1
+        if stop_attempts == 1:
+            raise TimeoutError("stop RPC failed")
+
+    monkeypatch.setattr(toolkit._primitives.env, "request_stop", failed_stop)
+
+    with pytest.raises(RuntimeError, match="Could not deliver YAM stop request"):
+        toolkit.close()
+    assert order == ["stop", "encode"]

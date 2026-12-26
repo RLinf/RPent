@@ -21,6 +21,7 @@ import re
 import threading
 from collections.abc import Callable
 from contextlib import nullcontext
+from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -42,6 +43,7 @@ from rpent.spatial.projection import world_from_depth
 from rpent.tools import Tool, ToolResult, tool
 from rpent.tools.motion import positive_finite, servo_move_to
 from rpent.utils.logging import get_logger
+from rpent.utils.serialization import to_jsonable_tree
 
 if TYPE_CHECKING:
     from components.sim.libero.wam_client import LiberoWAMClient
@@ -123,6 +125,7 @@ class LiberoPrimitives:
         self._last_obs_eef_pos = None
         self._last_obs_eef_z = None
         self._last_obs_gripper = None
+        self._env_steps = 0
         # Per-env-step frame buffer for diagnostic video rendering.
         # Toggled via start_recording() / stop_recording().
         self._recording = False
@@ -148,6 +151,10 @@ class LiberoPrimitives:
     def frame_slice(self, start: int) -> list[np.ndarray]:
         return list(self._frames[int(start) :])
 
+    def env_step_count(self) -> int:
+        """Return the number of environment steps executed by this primitive."""
+        return self._env_steps
+
     def set_obs(self, obs):
         self._last_obs = obs
         states_arr = np.asarray(obs["states"])
@@ -170,12 +177,13 @@ class LiberoPrimitives:
         """Execute one env action between cancellation checkpoints."""
         self._check_cancelled()
         obs, *_ = self.env.step(action)
+        self._env_steps += 1
         self.set_obs(obs)
         if self._recording:
             self.record_frame(obs)
 
     def execute_action(self, values: list[float]) -> ToolResult:
-        """Execute one native action and refresh observations and recording."""
+        """Execute one native action and refresh observations."""
         action = self.env.validate_action(values)
         self._step_env(action)
         return ToolResult(data={"executed_steps": 1})
@@ -197,13 +205,21 @@ class LiberoPrimitives:
         policy_obs["task_descriptions"] = instruction
         policy_obs.setdefault("extra_view_images", None)
         prediction = self.env.prediction(instruction) if capturing else nullcontext()
+        all_frames = self._recording
         with prediction:
             actions = self.model.predict(policy_obs, options={"mode": "eval"})
             self._check_cancelled()
-            all_frames = self._recording
-            chunk_obs, *_ = self.env.chunk_step(
+            chunk_obs, _, term, _, infos = self.env.chunk_step(
                 actions, return_all_frames=True if all_frames else None
             )
+        if isinstance(chunk_obs, (list, tuple)):
+            executed = len(chunk_obs)
+        elif isinstance(infos, (list, tuple)):
+            executed = len(infos)
+        else:
+            term_array = np.asarray(term)
+            executed = int(term_array.shape[0]) if term_array.ndim > 0 else len(actions)
+        self._env_steps += executed
         if not all_frames:
             self.set_obs(chunk_obs[-1] if self.env.return_all_frames else chunk_obs)
         else:
@@ -1189,9 +1205,7 @@ class LiberoPrimitives:
             segment_blob["error"] = data.reason or "SAM3 found no mask"
         segment_blob.update(world_result)
         saved_segment = state.save(
-            segment_name,
-            segment_blob,
-            step=nn,
+            segment_name, to_jsonable_tree(segment_blob), step=nn
         )
 
         result = {
@@ -1217,8 +1231,14 @@ class LiberoPrimitives:
             result["error"] = segment_blob["error"]
             result["fallback"] = "Use manual visual localization and back_project."
         if saved_overlay is not None:
-            result["overlay_artifact"] = saved_overlay
-            images.append(state.load_bytes(saved_overlay, step=nn))
+            try:
+                images.append(state.load_bytes(saved_overlay, step=nn))
+            except OSError as exc:
+                logger.warning(
+                    "could not return segment overlay %s: %s", saved_overlay, exc
+                )
+            else:
+                result["overlay_artifact"] = saved_overlay
         return ToolResult(data=result, images=images)
 
 
@@ -1322,14 +1342,18 @@ def _metric_depth(depth: Any, camera_meta: dict) -> np.ndarray:
     return d
 
 
-def _world_from_depth(depth_metric: np.ndarray, camera_meta: dict) -> np.ndarray:
+def _world_from_depth(
+    depth: np.ndarray, camera_meta: dict, *, dtype=np.float64, raw: bool = False
+) -> np.ndarray:
+    if raw:
+        depth = _metric_depth(depth, camera_meta)[::-1]
     return world_from_depth(
-        depth_metric,
+        depth,
         camera_meta["intrinsic_K"],
         camera_meta["extrinsic_cam2world"],
         camera_axes="opencv",
         mask_invalid=False,
-    )
+    ).astype(dtype)
 
 
 def dump_state(
@@ -1371,11 +1395,86 @@ def _save_observation_artifacts(
     step_idx: int,
     raw: dict[str, Any],
 ) -> None:
+    # Enqueue images before heavy NPZ artifacts so background PNG encoding starts early.
     env_state.save(
         "agentview_policy.png",
         primitives._last_obs["main_images"],
         step=step_idx,
     )
+
+    agentview_hi_world: tuple[Any, dict] | None = None
+    try:
+        rgb_hi, depth_hi = primitives.env.render_camera(
+            camera_name="agentview",
+            height=1024,
+            width=1024,
+            depth=True,
+        )
+        meta_hi = primitives.env.get_camera_meta("agentview", 1024, 1024)
+        if meta_hi is None:
+            raise RuntimeError("agentview camera metadata missing")
+        env_state.save(
+            "agentview_high.png",
+            np.asarray(rgb_hi)[::-1],
+            step=step_idx,
+        )
+        agentview_hi_world = (depth_hi, meta_hi)
+    except Exception as e:
+        logger.warning("agentview high-res dump failed: %s", e)
+
+    wrist_hi_world: tuple[Any, dict] | None = None
+    try:
+        rgb_wrist_hi, depth_wrist_hi = primitives.env.render_camera(
+            camera_name="robot0_eye_in_hand",
+            height=1024,
+            width=1024,
+            depth=True,
+        )
+        meta_wrist_hi = primitives.env.get_camera_meta("robot0_eye_in_hand", 1024, 1024)
+        if meta_wrist_hi is None:
+            raise RuntimeError("robot0_eye_in_hand camera metadata missing")
+        env_state.save(
+            "wrist_high.png",
+            np.asarray(rgb_wrist_hi)[::-1],
+            step=step_idx,
+        )
+        wrist_hi_world = (depth_wrist_hi, meta_wrist_hi)
+    except Exception as e:
+        logger.warning("wrist high-res dump failed: %s", e)
+
+    # --- per-step RGB in the depth/K frame (vertical-flip of the raw buffer) ---
+    # Agentview pixels align with the matching depth and calibration. The policy
+    # image uses Pi0 orientation and must not supply back-projection pixels.
+    try:
+        ci = raw.get("agentview_image")
+        if ci is not None:
+            ci = np.asarray(ci)
+            if ci.dtype != np.uint8:
+                ci = ci.astype(np.uint8)
+            env_state.save(
+                "agentview.png",
+                ci[::-1],
+                step=step_idx,
+            )
+    except Exception as e:
+        logger.warning("image_cam dump failed: %s", e)
+
+    # --- per-step wrist camera (robot0_eye_in_hand), calibration frame ---
+    try:
+        wimg = raw.get("robot0_eye_in_hand_image")
+        if wimg is None:
+            logger.warning("wrist image missing from raw_obs")
+        else:
+            wimg = np.asarray(wimg)
+            if wimg.dtype != np.uint8:
+                wimg = wimg.astype(np.uint8)
+            env_state.save(
+                "wrist.png",
+                wimg[::-1],
+                step=step_idx,
+            )
+    except Exception as e:
+        logger.warning("wrist image dump failed: %s", e)
 
     # --- camera calibration (static for agentview): fetch metadata as needed ---
     agentview_meta = (
@@ -1399,26 +1498,9 @@ def _save_observation_artifacts(
         )
         env_state.save(
             "agentview_metadata.json",
-            cam_meta_out,
+            to_jsonable_tree(cam_meta_out),
             step=step_idx,
         )
-
-    # --- per-step RGB in the depth/K frame (vertical-flip of the raw buffer) ---
-    # Agentview pixels align with the matching depth and calibration. The policy
-    # image uses Pi0 orientation and must not supply back-projection pixels.
-    try:
-        ci = raw.get("agentview_image")
-        if ci is not None:
-            ci = np.asarray(ci)
-            if ci.dtype != np.uint8:
-                ci = ci.astype(np.uint8)
-            env_state.save(
-                "agentview.png",
-                ci[::-1],
-                step=step_idx,
-            )
-    except Exception as e:
-        logger.warning("image_cam dump failed: %s", e)
 
     # --- per-step metric depth (agentview), native orientation, in meters ---
     try:
@@ -1437,31 +1519,17 @@ def _save_observation_artifacts(
                 d.astype(np.float32),
                 step=step_idx,
             )
-            world = _world_from_depth(d, agentview_meta).astype(np.float32)
             env_state.save(
                 "agentview_world.npz",
-                world,
+                _world_from_depth(
+                    d,
+                    camera_meta=deepcopy(agentview_meta),
+                    dtype=np.float32,
+                ),
                 step=step_idx,
             )
     except Exception as e:
         logger.warning("depth dump failed: %s", e)
-
-    # --- per-step wrist camera (robot0_eye_in_hand), calibration frame ---
-    try:
-        wimg = raw.get("robot0_eye_in_hand_image")
-        if wimg is None:
-            logger.warning("wrist image missing from raw_obs")
-        else:
-            wimg = np.asarray(wimg)
-            if wimg.dtype != np.uint8:
-                wimg = wimg.astype(np.uint8)
-            env_state.save(
-                "wrist.png",
-                wimg[::-1],
-                step=step_idx,
-            )
-    except Exception as e:
-        logger.warning("wrist image dump failed: %s", e)
 
     try:
         wdpt = raw.get("robot0_eye_in_hand_depth")
@@ -1484,10 +1552,11 @@ def _save_observation_artifacts(
                     wdpt_metric.astype(np.float32),
                     step=step_idx,
                 )
-                world_w = _world_from_depth(wdpt_metric, wmeta).astype(np.float32)
                 env_state.save(
                     "wrist_world.npz",
-                    world_w,
+                    _world_from_depth(
+                        wdpt_metric, camera_meta=deepcopy(wmeta), dtype=np.float32
+                    ),
                     step=step_idx,
                 )
 
@@ -1500,65 +1569,43 @@ def _save_observation_artifacts(
                 )
                 env_state.save(
                     "wrist_metadata.json",
-                    wmeta_out,
+                    to_jsonable_tree(wmeta_out),
                     step=step_idx,
                 )
     except Exception as e:
         logger.warning("wrist depth/world dump failed: %s", e)
 
-    try:
-        rgb_hi, depth_hi = primitives.env.render_camera(
-            camera_name="agentview",
-            height=1024,
-            width=1024,
-            depth=True,
-        )
-        meta_hi = primitives.env.get_camera_meta("agentview", 1024, 1024)
-        if meta_hi is None:
-            raise RuntimeError("agentview camera metadata missing")
-        env_state.save(
-            "agentview_high.png",
-            np.asarray(rgb_hi)[::-1],
-            step=step_idx,
-        )
-        world_hi = _world_from_depth(
-            _metric_depth(depth_hi, meta_hi)[::-1],
-            meta_hi,
-        ).astype(np.float16)
-        env_state.save(
-            "agentview_world_high.npz",
-            world_hi,
-            step=step_idx,
-        )
-    except Exception as e:
-        logger.warning("agentview high-res dump failed: %s", e)
+    if agentview_hi_world is not None:
+        depth_hi, meta_hi = agentview_hi_world
+        try:
+            env_state.save(
+                "agentview_world_high.npz",
+                _world_from_depth(
+                    depth_hi,
+                    camera_meta=deepcopy(meta_hi),
+                    dtype=np.float16,
+                    raw=True,
+                ),
+                step=step_idx,
+            )
+        except Exception as e:
+            logger.warning("agentview high-res dump failed: %s", e)
 
-    try:
-        rgb_wrist_hi, depth_wrist_hi = primitives.env.render_camera(
-            camera_name="robot0_eye_in_hand",
-            height=1024,
-            width=1024,
-            depth=True,
-        )
-        meta_wrist_hi = primitives.env.get_camera_meta("robot0_eye_in_hand", 1024, 1024)
-        if meta_wrist_hi is None:
-            raise RuntimeError("robot0_eye_in_hand camera metadata missing")
-        env_state.save(
-            "wrist_high.png",
-            np.asarray(rgb_wrist_hi)[::-1],
-            step=step_idx,
-        )
-        world_wrist_hi = _world_from_depth(
-            _metric_depth(depth_wrist_hi, meta_wrist_hi)[::-1],
-            meta_wrist_hi,
-        ).astype(np.float16)
-        env_state.save(
-            "wrist_world_high.npz",
-            world_wrist_hi,
-            step=step_idx,
-        )
-    except Exception as e:
-        logger.warning("wrist high-res dump failed: %s", e)
+    if wrist_hi_world is not None:
+        depth_wrist_hi, meta_wrist_hi = wrist_hi_world
+        try:
+            env_state.save(
+                "wrist_world_high.npz",
+                _world_from_depth(
+                    depth_wrist_hi,
+                    camera_meta=deepcopy(meta_wrist_hi),
+                    dtype=np.float16,
+                    raw=True,
+                ),
+                step=step_idx,
+            )
+        except Exception as e:
+            logger.warning("wrist high-res dump failed: %s", e)
 
 
 # ---------------------------------------------------------------------------

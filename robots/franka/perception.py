@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -230,9 +231,9 @@ def _save_selected_pixel_overlay(
         image_name = _CAMERA_ARTIFACTS[camera_key][0]
         if not state.exists(image_name, step=step_idx):
             return None
-        source = state.artifact_path(image_name, step=step_idx)
-
-        image = Image.open(source).convert("RGB")
+        image = Image.open(
+            io.BytesIO(state.load_bytes(image_name, step=step_idx))
+        ).convert("RGB")
         draw = ImageDraw.Draw(image)
         width, height = image.size
         x = max(0, min(width - 1, int(col)))
@@ -715,18 +716,6 @@ def _camera_meta_for_key(
     )
 
 
-def _depth_artifact_path(
-    state: EnvState,
-    step_idx: int,
-    camera_key: str,
-) -> Path:
-    depth_name = _CAMERA_ARTIFACTS[camera_key][1]
-    depth_path = state.artifact_path(depth_name, step=step_idx)
-    if not depth_path.exists():
-        raise ValueError(f"depth artifact not found: {depth_path}")
-    return depth_path
-
-
 def _load_cached_depth(
     *,
     state: EnvState,
@@ -736,8 +725,15 @@ def _load_cached_depth(
 ) -> tuple[np.ndarray, Path]:
     if depth_cache is not None and camera_key in depth_cache:
         return depth_cache[camera_key]
-    depth_path = _depth_artifact_path(state, step_idx, camera_key)
-    depth = np.asarray(np.load(depth_path), dtype=np.float32)
+    depth_name = _CAMERA_ARTIFACTS[camera_key][1]
+    depth_path = state.artifact_path(depth_name, step=step_idx)
+    if not state.exists(depth_name, step=step_idx):
+        raise ValueError(f"depth artifact not found: {depth_path}")
+    try:
+        raw_depth = state.load(depth_name, step=step_idx)
+    except FileNotFoundError as exc:
+        raise ValueError(f"depth artifact not found: {depth_path}") from exc
+    depth = np.asarray(raw_depth, dtype=np.float32)
     if depth_cache is not None:
         depth_cache[camera_key] = (depth, depth_path)
     return depth, depth_path

@@ -302,7 +302,7 @@ def measure(
     if circ is None:
         return None, {"reason": "circular_face_not_resolved"}
     center, r, active = circ
-    quality = {"n_support": int(active.sum()), "radius": r}
+    quality = {"n_support": int(active.sum()), "radius": float(r)}
     if resolved_cap:
         quality["warnings"] = ["upper_lid_plane_selected_above_side_wall"]
     return center.tolist(), quality

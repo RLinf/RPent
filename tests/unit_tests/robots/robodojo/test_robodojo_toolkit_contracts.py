@@ -87,7 +87,7 @@ def test_partial_rgb_delivery_is_independent_of_policy_history(
             result = kit.execute_tool("render", {})
         assert "cam_head.png" not in kit.state.get().artifacts
     else:
-        kit.state.artifact_path("cam_head.png").unlink()
+        kit.state.wait_artifact("cam_head.png").unlink()
         result = kit.execute_tool("view_env_state", {})
     assert not result.is_error
     assert len(result.images) == 2

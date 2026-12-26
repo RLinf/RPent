@@ -32,6 +32,7 @@ from rpent.tools.exploration import (
     exploration_reset_refusal,
 )
 from rpent.utils.logging import get_logger, get_output_dir
+from rpent.utils.serialization import to_jsonable_tree
 
 logger = get_logger(__name__)
 
@@ -278,7 +279,7 @@ class RoboDojoToolkit(Toolkit):
             if self._mode == "exploration"
             else self._state
         )
-        destination.save(name, recipe, step=None)
+        destination.save(name, to_jsonable_tree(recipe), step=None)
         return str(destination.artifact_path(name, step=None))
 
     def get_env_state(

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -274,7 +275,7 @@ def test_dashboard_discovers_step_pngs_and_serves_only_current_frames(tmp_path):
             env_state.save("depth.npz", np.zeros((2, 2)))
             env_state.save("metadata.json", {"camera": "overhead"})
             env_state.save("expired.png", np.zeros((2, 2, 3), dtype=np.uint8))
-        env_state.artifact_path("expired.png").unlink()
+        env_state.wait_artifact("expired.png").unlink()
         state.emit(StepRecordEvent(env_state.get(0), env_state))
         assert client.get("/api/session/state").json()["frame_available"] == {
             "navview": True,
@@ -350,7 +351,7 @@ def test_dashboard_events_project_runtime_usage_timeline_and_frames(
         state.emit(RuntimeStatusEvent("model", "unknown"))
 
 
-def test_dashboard_step_events_offset_new_traces_and_resolve_action_video(
+def test_dashboard_step_events_offset_new_traces_and_show_latest_frame(
     tmp_path: Path,
 ) -> None:
     state = _ready_state(tmp_path / "dashboard")
@@ -364,7 +365,6 @@ def test_dashboard_step_events_offset_new_traces_and_resolve_action_video(
         elapsed_s=0.25,
     ):
         first_env.save("camera.png", np.zeros((2, 2, 3), dtype=np.uint8))
-        first_env.save("action.mp4", b"first-video")
     first_record = first_env.latest_record()
     assert first_record is not None
     state.emit(StepRecordEvent(first_record, first_env))
@@ -387,7 +387,37 @@ def test_dashboard_step_events_offset_new_traces_and_resolve_action_video(
     assert detail["timeline"][0]["result"] == {"position": [1, 2, 3]}
     assert detail["timeline"][1]["terminated"] is True
     assert state.frame("camera") == second_env.load_bytes("camera.png")
-    assert state.action_video_path(0) == first_env.artifact_path("action.mp4", step=0)
+
+
+def test_dashboard_reads_pending_png_while_artifact_worker_is_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dashboard = _ready_state(tmp_path / "dashboard")
+    _claim_started_task(dashboard)
+    state = EnvState(tmp_path / "env")
+    release = threading.Event()
+    entered = threading.Event()
+    loop = state._artifacts._worker_loop
+
+    def blocked_loop() -> None:
+        entered.set()
+        assert release.wait(timeout=5)
+        loop()
+
+    monkeypatch.setattr(state._artifacts, "_worker_loop", blocked_loop)
+    try:
+        with state.record_step(state={}, command={"action": "move"}):
+            state.save("camera.png", np.zeros((2, 2, 3), dtype=np.uint8))
+            state.save("camera.npy", np.zeros((2, 2)))
+        assert entered.wait(timeout=5)
+        assert not state.artifact_path("camera.png").exists()
+        dashboard.emit(StepRecordEvent(state.get(), state))
+        assert dashboard.frame("camera") == state.load_bytes("camera.png")
+        assert not state.artifact_path("camera.png").is_file()
+        assert dashboard.session_detail()["timeline"][0]["has_action_video"] is False
+    finally:
+        release.set()
+        state.close_artifacts()
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

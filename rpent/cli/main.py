@@ -836,6 +836,7 @@ def main() -> int:
     stop_info: dict | None = None
     stop_reason: str | None = None
     stats: dict = {}
+    write_failures: dict[str, str] = {}
     first_user_msg: str | None = user_msg
     if await_first_prompt is not None:
         # Block until the opening prompt typed during startup is ready.
@@ -1055,6 +1056,8 @@ def main() -> int:
                     toolkit.close()
                 except Exception as exc:
                     record_failure(exc, cleanup=True)
+                finally:
+                    write_failures.update(toolkit.artifact_write_failures())
             if task_exception is not None:
                 break
             if (
@@ -1095,6 +1098,8 @@ def main() -> int:
             except Exception as exc:
                 record_failure(exc, cleanup=True)
 
+    if write_failures:
+        stats["artifact_write_failures"] = write_failures
     capture_result = (
         PlannerResult(
             error=agent_error, stop_info=stop_info, stop_reason=stop_reason, stats=stats

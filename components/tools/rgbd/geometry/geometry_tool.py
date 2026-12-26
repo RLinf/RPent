@@ -37,6 +37,7 @@ from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.logging import get_logger
+from rpent.utils.serialization import to_jsonable_tree
 
 if TYPE_CHECKING:
     from components.tools.rgbd.geometry.local_point_agent import VisualGrounder
@@ -388,6 +389,8 @@ class GeometryTool:
             data.pop("reason", None)
 
     def _save(self, name: str, value: Any, step: int) -> str:
+        if name.endswith(".json"):
+            value = to_jsonable_tree(value)
         saved = self._state.save(name, value, step=step)
         if saved is None:
             raise RuntimeError(f"failed to persist geometry evidence {name}")

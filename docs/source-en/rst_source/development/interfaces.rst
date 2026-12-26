@@ -192,15 +192,60 @@ Tools without ``readonly=True`` run exclusively in admission order, and waiting
 exclusive calls take priority over new readonly calls. Exclusive execution
 covers post-action ``get_env_state`` capture and Dashboard event publishing
 when ``state`` is set. A readonly handler that updates shared caches must
-synchronize those updates itself. ``EnvState.save`` writes artifacts one at a
-time. See :doc:`add_primitive` for examples and ``refresh_observation()``.
+synchronize those updates itself. See :doc:`add_primitive` for examples and
+``refresh_observation()``.
+
+``EnvState.save()`` stores artifacts through a fixed lossless codec table
+covering 11 suffixes: PNG images (uint8 arrays with shape ``(H, W)``,
+``(H, W, 3)``, or ``(H, W, 4)``), JPG/JPEG and MP4 videos (opaque ``bytes``
+encoded by the caller, typically via ``rpent.session.converters``), NPY/NPZ
+arrays (non-object numeric or boolean NumPy arrays), BIN bytes (bytes-like
+values written as immutable bytes), strict JSON/JSONL (``dict`` with string
+keys, ``list``, ``str``, ``int``, ``float``, ``bool``, and ``None``), and
+UTF-8 text (``.txt``/``.md`` strings). JSON/JSONL files serialize with
+``allow_nan=True``, so ``NaN``/``Infinity`` floats are accepted and round
+trip losslessly, although the resulting files are not interoperable with
+strict JSON parsers; tuples, non-string keys, NumPy, ``Path``, and other
+non-JSON values are still rejected unless converted explicitly by the caller.
+PNG, JPG/JPEG, MP4, NPY/NPZ, and BIN writes run asynchronously through a
+lazy single worker by default, and queued names enter ``StepRecord.artifacts``
+immediately. JSON/JSONL/text writes, oversized payloads, and writes after
+``EnvState.close_artifacts()`` run synchronously. Saving to a path that
+already exists is lossless: the previous file is archived under
+``_history/revisions`` and the new value replaces it. Custom formats register
+via ``EnvState.register_format()`` with exactly one of a ``LosslessCodec``,
+an ``encode``/``decode`` pair, or a ``write``/``read`` pair, and
+``EnvState.prune_artifacts()`` removes artifacts older than a bounded step
+window (RoboCasa drives it from ``RLDX_KEEP_HEAVY_NPY``, which defaults to
+``0`` and keeps everything).
+
+``EnvState.load()`` and ``EnvState.load_bytes()`` return lossless snapshots
+for pending writes or wait for and decode the committed file. File-based
+readers call ``EnvState.wait_artifact()``; ``EnvState.exists()`` reports
+whether an artifact is pending or committed. Run-level records such as
+``operator_events.json`` are ordinary run-level JSON artifacts saved through
+``EnvState.save(..., step=None)``; rewriting the same path archives the previous
+version under ``_history/revisions`` like any other artifact. The dual-Franka
+exploration toolkit writes each operator event once as
+``operator_event_NNNN.json`` and materializes the merged ``operator_events.json``
+index when the toolkit closes. ``Toolkit.close()``
+drains pending writes via ``EnvState.close_artifacts()``; standalone
+``EnvState`` callers must call ``EnvState.close_artifacts()`` before process
+exit and inspect ``EnvState.artifact_write_failures()``. Parameter errors
+raise immediately; synchronous I/O failures log a warning and make
+``EnvState.save()`` return ``None``, while asynchronous writes return the
+artifact name and report failures through ``artifact_write_failures()`` after
+draining; a failed path may be written again to retry, and superseded failures
+stay in the failure report.
 
 ``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
 and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``
 at safe boundaries. After the planner drains its old requests,
 ``resume_calls()`` accepts new calls. ``close()`` permanently stops accepting
-calls; subclasses call ``super().close()`` before saving recordings or
-releasing resources.
+calls; subclasses flush remaining robot-side artifacts in the
+``_on_close_before_drain()`` hook, which runs after tool calls drain and
+before background artifact writes close (for example, saving the episode
+video).
 
 Inter-process Communication
 ---------------------------

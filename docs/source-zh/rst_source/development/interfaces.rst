@@ -124,9 +124,13 @@ RPent 将无状态工具契约（``ToolSpec``）、绑定处理函数的 ``Tool`
 
 调用 ``super().__init__()`` 时须显式传入 ``memory``\ （``MemoryManager`` 或 ``None``）。``dashboard_events`` 与 ``state`` 均为可选；传入 ``include_common_tools=False`` 可跳过 ``finish`` 和记忆文件工具。
 
-未设置 ``readonly=True`` 的工具按排队顺序独占执行，等待中的独占调用优先于新的只读调用。独占范围涵盖动作后的 ``get_env_state`` 观测采集，以及配置了 ``state`` 时的 Dashboard 事件发布。只读工具若更新共享缓存，应自行加锁同步。``EnvState.save`` 会串行写入产物文件。工具示例与 ``refresh_observation()`` 见 :doc:`add_primitive`。
+未设置 ``readonly=True`` 的工具按排队顺序独占执行，等待中的独占调用优先于新的只读调用。独占范围涵盖动作后的 ``get_env_state`` 观测采集，以及配置了 ``state`` 时的 Dashboard 事件发布。只读工具若更新共享缓存，应自行加锁同步。工具示例与 ``refresh_observation()`` 见 :doc:`add_primitive`。
 
-``cancel_active_and_wait()`` 暂停接收新调用，向排队中和运行中的调用发送取消信号，并等待清理完成。长时间运行的处理函数应在安全边界检查 ``raise_if_cancelled()``。规划器清空旧请求后，调用 ``resume_calls()`` 恢复接收调用。``close()`` 永久停止接收调用，子类应先调用 ``super().close()``，再保存录像或释放资源。
+``cancel_active_and_wait()`` 暂停接收新调用，向排队中和运行中的调用发送取消信号，并等待清理完成。长时间运行的处理函数应在安全边界检查 ``raise_if_cancelled()``。规划器清空旧请求后，调用 ``resume_calls()`` 恢复接收调用。``close()`` 永久停止接收调用；子类应在 ``_on_close_before_drain()`` 钩子中保存剩余的机器人侧工件，该钩子在工具调用清空之后、后台工件写入关闭之前执行（例如保存回合录像）。
+
+``EnvState.save()`` 通过固定无损编解码表保存工件，覆盖 11 种后缀：PNG 图像（形状为 ``(H, W)``、``(H, W, 3)`` 或 ``(H, W, 4)`` 的 uint8 数组）、JPG/JPEG 与 MP4 视频（由调用方编码后以不透明 ``bytes`` 写入，通常经 ``rpent.session.converters``）、NPY/NPZ 数组（非 object 数值或布尔 NumPy 数组）、BIN 字节（bytes-like 值按不可变 bytes 写入）、严格 JSON/JSONL\ （键为字符串的 ``dict``、``list``、``str``、``int``、``float``、``bool`` 和 ``None``）与 UTF-8 文本（``.txt``/``.md`` 字符串）。JSON/JSONL 以 ``allow_nan=True`` 序列化，``NaN``/``Infinity`` 浮点值可被接受并无损读回，但产出文件不能与严格 JSON 解析器互操作；tuple、非字符串键、NumPy、``Path`` 等非 JSON 值仍需调用方显式转换，否则拒绝。PNG、JPG/JPEG、MP4、NPY/NPZ 和 BIN 默认通过惰性单线程后台写入，入队时名称即加入 ``StepRecord.artifacts``；JSON/JSONL/文本写入、超过缓冲上限的写入以及调用 ``EnvState.close_artifacts()`` 之后的写入同步落盘。向已存在路径再次保存是无损覆盖：旧文件先归档到 ``_history/revisions``，新值随即替换。自定义格式通过 ``EnvState.register_format()`` 注册，``LosslessCodec``、``encode``/``decode`` 对与 ``write``/``read`` 对三者只能提供其一；``EnvState.prune_artifacts()`` 按步数窗口显式清理旧工件（RoboCasa 由 ``RLDX_KEEP_HEAVY_NPY`` 驱动，默认 ``0`` 表示全部保留）。
+
+``EnvState.load()`` 和 ``EnvState.load_bytes()`` 对排队中的写入直接返回无损快照，或等待并解码已提交文件。基于路径读取的调用方使用 ``EnvState.wait_artifact()``；``EnvState.exists()`` 报告工件处于待写入或已提交状态。``operator_events.json`` 等运行级记录就是普通的运行级 JSON 工件，通过 ``EnvState.save(..., step=None)`` 保存；同一路径重写时会像其他工件一样把旧版本归档到 ``_history/revisions``\ （双臂 Franka 探索工具先把每条事件写成单独的一次性 ``operator_event_NNNN.json``，关闭时再一次性合并为 ``operator_events.json``）。``Toolkit.close()`` 会调用 ``EnvState.close_artifacts()`` 排空队列；独立使用 ``EnvState`` 时，退出前须调用 ``EnvState.close_artifacts()``，并通过 ``EnvState.artifact_write_failures()`` 检查写入失败。参数错误立即抛出；同步写入的 I/O 失败会记录 warning 并使 ``EnvState.save()`` 返回 ``None``，异步写入会先返回工件名，并在排空后通过 ``artifact_write_failures()`` 报告失败；失败路径可以再次写入重试，被覆盖的历史失败仍保留在失败报告中。
 
 进程间通信
 ----------

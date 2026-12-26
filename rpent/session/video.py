@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Protocol
 
+from rpent.session.converters import encode_mp4
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -91,9 +92,8 @@ class EpisodeVideoRecorder:
             if frames:
                 self._state.save(
                     f"action_{action}.mp4",
-                    frames,
+                    encode_mp4(frames, fps=self._fps),
                     step=step_idx,
-                    fps=self._fps,
                 )
         except Exception as exc:
             logger.warning(
@@ -107,6 +107,10 @@ class EpisodeVideoRecorder:
         try:
             frames = self._primitives.stop_recording()
             if frames:
-                self._state.save("episode.mp4", frames, step=None, fps=self._fps)
+                self._state.save(
+                    "episode.mp4",
+                    encode_mp4(frames, fps=self._fps),
+                    step=None,
+                )
         except Exception as exc:
             logger.warning("failed to save episode video: %s", exc)

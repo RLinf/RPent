@@ -238,6 +238,7 @@ def _run_dashboard_task(
     finish_result = None
     messages: list[dict] = []
     stats: dict = {}
+    write_failures: dict[str, str] = {}
     agent_error: str | None = None
     stop_info: dict | None = None
     stop_reason: str | None = None
@@ -476,6 +477,8 @@ def _run_dashboard_task(
                         toolkit.close()
                     except Exception as exc:
                         record_failure(exc, cleanup=True)
+                    finally:
+                        write_failures.update(toolkit.artifact_write_failures())
                 if task_exception is not None:
                     break
                 if (
@@ -517,6 +520,8 @@ def _run_dashboard_task(
             except Exception as exc:
                 record_failure(exc, cleanup=True)
 
+        if write_failures:
+            stats["artifact_write_failures"] = write_failures
         transcript_path = output_dir / f"transcript_{run_config.recipe_tag}.json"
         record = {
             **run_config.task_desc,

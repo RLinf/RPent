@@ -234,9 +234,11 @@ class EfeTools:
                 artifact = depth_artifact(name, episode, sim_step)
                 saved = self._state.save(artifact, np.asarray(frame), step=None)
                 if saved is not None:
-                    data.setdefault("depth_paths", {})[name] = str(
-                        self._state.artifact_path(saved, step=None)
-                    )
+                    # EFE has no in-process depth consumer: planners open these
+                    # files straight from the shell, so wait for the queued
+                    # write to land before the path leaves the tool.
+                    depth_path = self._state.wait_artifact(saved, step=None)
+                    data.setdefault("depth_paths", {})[name] = str(depth_path)
         return ToolResult(data=data, images=images)
 
     @tool(readonly=True)

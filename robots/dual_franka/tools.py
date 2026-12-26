@@ -26,6 +26,7 @@ from pydantic import BeforeValidator, Field
 from robots.franka.tools import FrankaPrimitives, coerce_vec3
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
+from rpent.utils.serialization import to_jsonable_tree
 
 
 def coerce_arm(value: Any) -> str:
@@ -574,7 +575,7 @@ def dump_state(
                 if alias and alias not in {"main", "extra_view", "raw_camera"}:
                     state.save(f"{alias}_depth.npy", np.asarray(value), step=step)
         if metadata is not None:
-            state.save("camera_meta.json", metadata, step=step)
+            state.save("camera_meta.json", to_jsonable_tree(metadata), step=step)
     return state.get(step)
 
 

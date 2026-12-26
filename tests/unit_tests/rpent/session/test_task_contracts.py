@@ -133,7 +133,7 @@ def test_concurrent_registrations_keep_distinct_ids_and_their_planner(state):
         } == set(tools[index::2])
 
 
-def test_legacy_rollback_and_reset_preserve_executed_actions(state, tool_id):
+def test_failed_step_preserves_executed_actions_and_record(state, tool_id):
     with pytest.raises(RuntimeError, match="failed to record step"):
         with state.record_step(state={}):
             action = state.register_action(
@@ -144,8 +144,8 @@ def test_legacy_rollback_and_reset_preserve_executed_actions(state, tool_id):
                 after_observation_id=None,
             )
             raise ValueError("failure after execution")
-    state.reset()
     assert state.records() == []
+    assert state.latest_step is None
     assert state.get_task().status == "running"
     assert state.get_action(action).tool_call_id == tool_id
 
@@ -353,3 +353,64 @@ def test_trajectory_save_preserves_live_artifacts_even_on_retry(state, name):
         assert (root / existing["path"]).read_bytes() == b"live"
         assert (root / other["path"]).read_bytes() == b"other"
     assert len(list((root / "artifacts").iterdir())) == 2
+
+
+def test_planner_trajectory_retries_export_sequence_on_file_exists(
+    state, monkeypatch
+) -> None:
+    state.register_planner(
+        backend="api",
+        request=Payload("test.request", {"camera": b"image"}, completeness="complete"),
+    )
+    state.end_task(status="failed", stop_reason="execution_error")
+    original = state.save_trajectory_artifact
+    calls: list[str | None] = []
+
+    def flaky(value, *, name=None):
+        calls.append(name)
+        if len(calls) == 1:
+            raise FileExistsError(name)
+        return original(value, name=name)
+
+    monkeypatch.setattr(state, "save_trajectory_artifact", flaky)
+    root = state.save_planner_trajectory()
+    request = json.loads((root / "planners.jsonl").read_text())["request"]
+    assert calls == ["payload-000001.bin", "payload-000002.bin"]
+    assert request["completeness"] == "complete"
+    assert request["missing"] == {}
+    assert (root / request["data"]["camera"]["path"]).read_bytes() == b"image"
+
+
+def test_planner_trajectory_stops_retrying_when_artifact_parent_not_directory(
+    state, monkeypatch
+) -> None:
+    state.register_planner(
+        backend="api",
+        request=Payload("test.request", {"camera": b"image"}, completeness="complete"),
+    )
+    state.end_task(status="failed", stop_reason="execution_error")
+    calls = 0
+
+    def sabotage(value, *, name=None):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise RuntimeError("retry loop did not stop")
+        artifacts = state.trajectory_dir / "artifacts"
+        artifacts.rmdir()
+        artifacts.write_text("not a directory")
+        raise FileExistsError(name)
+
+    monkeypatch.setattr(state, "save_trajectory_artifact", sabotage)
+    root = state.save_planner_trajectory()
+    assert calls == 1
+    request = json.loads((root / "planners.jsonl").read_text())["request"]
+    assert request["completeness"] == "partial"
+    assert request["missing"]["/camera"]["reason"] == "capture_failed"
+
+
+def test_trajectory_artifact_suffix_is_case_insensitive(state) -> None:
+    reference = state.save_trajectory_artifact(b"data", name="payload.BIN")
+    assert reference.path == "artifacts/payload.BIN"
+    state.close_artifacts()
+    assert (state.trajectory_dir / reference.path).read_bytes() == b"data"

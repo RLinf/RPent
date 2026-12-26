@@ -381,6 +381,8 @@ Target50 包含 50 个厨房任务，共运行 340 次。以下使用 Codex、GP
         - 8
         - 每个预测动作块中执行的动作数。
 
+``RLDX_KEEP_HEAVY_NPY`` 默认值为 ``0``，保留全部重型 ``.npy`` 观测产物；设为正数时仅保留最近该步数内的产物。该默认值不同于此前的 ``25``。
+
 .. dropdown:: 评测协议
 
    .. _robocasa-protocol-history:
