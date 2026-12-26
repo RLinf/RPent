@@ -576,3 +576,214 @@ def test_preflight_classifies_ci_scripts_under_tests_as_workflows_install_and_fl
     ]
     rendered = preflight["_render_text"](brief)
     assert "dead_public_api" in rendered
+
+
+def test_preflight_reports_untouched_robot_and_planner_siblings(tmp_path):
+    _init_repo(tmp_path)
+    for robot in ("alpha", "beta", "gamma"):
+        rdir = tmp_path / "robots" / robot
+        rdir.mkdir(parents=True)
+        (rdir / "__init__.py").write_text("", encoding="utf-8")
+        (rdir / "tools.py").write_text("x = 1\n", encoding="utf-8")
+    # Manifest-only robot dir without __init__.py must not be listed as a Python robot.
+    (tmp_path / "robots" / "manifest_only").mkdir(parents=True)
+    (tmp_path / "robots" / "manifest_only" / "component.toml").write_text(
+        'name = "robot-manifest-only"\n', encoding="utf-8"
+    )
+    pdir = tmp_path / "rpent" / "planner"
+    (pdir / "stateless").mkdir(parents=True)
+    (pdir / "rollout").mkdir(parents=True)
+    (pdir / "utils").mkdir(parents=True)
+    for rel in (
+        "__init__.py",
+        "base.py",
+        "api_loop.py",
+        "codex.py",
+        "stateless/obs.py",
+        "rollout/planner.py",
+        "utils/mcp.py",
+    ):
+        (pdir / rel).write_text("x = 1\n", encoding="utf-8")
+    _commit_all(tmp_path, "base")
+
+    # Touching only 1 robot and 1 planner must NOT trigger untouched_siblings.
+    subprocess.run(
+        ["git", "checkout", "-b", "single"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "robots" / "alpha" / "tools.py").write_text("x = 2\n", encoding="utf-8")
+    (pdir / "api_loop.py").write_text("x = 2\n", encoding="utf-8")
+    _commit_all(tmp_path, "single peer edit")
+    single_brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert single_brief["untouched_siblings"] == {}
+
+    # Touching >=2 robots and >=2 planners reports the remaining untouched siblings.
+    (tmp_path / "robots" / "beta" / "tools.py").write_text("x = 2\n", encoding="utf-8")
+    (pdir / "stateless" / "obs.py").write_text("x = 2\n", encoding="utf-8")
+    _commit_all(tmp_path, "multi peer edit")
+    multi_brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert multi_brief["untouched_siblings"] == {
+        "robots": ["gamma"],
+        "planners": ["codex", "rollout"],
+    }
+    rendered = preflight["_render_text"](multi_brief)
+    assert "Parallel-path siblings untouched by this diff:" in rendered
+    assert "robots: gamma" in rendered
+    assert "planners: codex, rollout" in rendered
+
+
+def test_preflight_local_worktree_catches_untracked_unconsumed_symbols_and_ignores_docstrings(
+    tmp_path,
+):
+    _init_repo(tmp_path)
+    (tmp_path / "rpent" / "tools").mkdir(parents=True)
+    (tmp_path / "rpent" / "tools" / "base.py").write_text("x = 1\n", encoding="utf-8")
+    _commit_all(tmp_path, "base")
+
+    # Untracked new product file with a real orphan symbol and a docstring code example.
+    (tmp_path / "rpent" / "tools" / "untracked_mod.py").write_text(
+        '"""Usage:\n'
+        "    def docstring_example_only():\n"
+        "        pass\n"
+        '"""\n\n'
+        "def real_untracked_orphan():\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    brief = preflight["build_brief"](tmp_path, "main", None)
+    assert brief["new_unconsumed_symbols"] == [
+        {"symbol": "real_untracked_orphan", "path": "rpent/tools/untracked_mod.py"}
+    ]
+
+
+def test_preflight_discovers_untouched_subclasses_of_modified_shared_base_classes(
+    tmp_path,
+):
+    _init_repo(tmp_path)
+    for rel_dir in (
+        "rpent/tools",
+        "rpent/code_policy",
+        "robots/alpha",
+        "robots/alpha_child",
+        "robots/beta",
+        "robots/external",
+        "robots/local",
+        "tests/unit_tests",
+    ):
+        (tmp_path / rel_dir).mkdir(parents=True)
+
+    (tmp_path / "rpent" / "tools" / "toolkit.py").write_text(
+        "class Toolkit:\n"
+        "    def __init__(self, mode='all'):\n"
+        "        self.mode = mode\n\n"
+        "class UntouchedBase:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rpent" / "code_policy" / "toolkit.py").write_text(
+        "from rpent.tools.toolkit import Toolkit\n\n"
+        "class CodePolicyTools(Toolkit):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "alpha" / "toolkit.py").write_text(
+        "from rpent.tools import Toolkit, UntouchedBase\n\n"
+        "class AlphaToolkit(Toolkit):\n"
+        "    pass\n\n"
+        "class AlphaHelper(UntouchedBase):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "alpha_child" / "toolkit.py").write_text(
+        "from robots.alpha.toolkit import AlphaToolkit\n\n"
+        "class DualAlphaToolkit(AlphaToolkit):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "beta" / "toolkit.py").write_text(
+        "import rpent.tools.toolkit as tk\n\n"
+        "class BetaToolkit(\n"
+        "    tk.Toolkit,\n"
+        "):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "external" / "unrelated.py").write_text(
+        "from third_party_sdk import Toolkit\n\n"
+        "class ExternalSub(Toolkit):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "local" / "shadow.py").write_text(
+        "class Toolkit:\n    pass\n\nclass LocalShadowSub(Toolkit):\n    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tests" / "unit_tests" / "test_toolkit.py").write_text(
+        "from rpent.tools.toolkit import Toolkit\n\n"
+        "class FakeTestToolkit(Toolkit):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    _commit_all(tmp_path, "base")
+
+    subprocess.run(
+        ["git", "checkout", "-b", "feat"], cwd=tmp_path, check=True, capture_output=True
+    )
+    # Modify only Toolkit (leaving UntouchedBase unchanged) and update AlphaToolkit only.
+    (tmp_path / "rpent" / "tools" / "toolkit.py").write_text(
+        "class Toolkit:\n"
+        "    def __init__(self, mode='primary'):\n"
+        "        self.mode = mode\n\n"
+        "class UntouchedBase:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "robots" / "alpha" / "toolkit.py").write_text(
+        "from rpent.tools import Toolkit, UntouchedBase\n\n"
+        "class AlphaToolkit(Toolkit):\n"
+        "    updated = True\n\n"
+        "class AlphaHelper(UntouchedBase):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    _commit_all(tmp_path, "update Toolkit and AlphaToolkit")
+
+    brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert brief["untouched_subclasses"] == {
+        "Toolkit": [
+            "robots/alpha_child/toolkit.py:DualAlphaToolkit",
+            "robots/beta/toolkit.py:BetaToolkit",
+            "rpent/code_policy/toolkit.py:CodePolicyTools",
+        ]
+    }
+    rendered = preflight["_render_text"](brief)
+    assert "Untouched subclasses of modified base classes:" in rendered
+    assert "robots/alpha_child/toolkit.py:DualAlphaToolkit" in rendered
+    assert "rpent/code_policy/toolkit.py:CodePolicyTools" in rendered
+    assert "robots/beta/toolkit.py:BetaToolkit" in rendered
+    assert "robots/alpha/toolkit.py:AlphaToolkit" not in rendered
+    assert "ExternalSub" not in rendered
+    assert "LocalShadowSub" not in rendered
+    assert "FakeTestToolkit" not in rendered
+
+
+def test_preflight_removed_def_regex_keeps_methods_and_skips_nested_local_helpers():
+    diff_text = (
+        "diff --git a/components/tools/rgbd/agent.py b/components/tools/rgbd/agent.py\n"
+        "@@ -1,8 +1,2 @@\n"
+        "-def removed_top_fn():\n"
+        "-    pass\n"
+        "-class Agent:\n"
+        "-    def removed_method(self):\n"
+        "-        def respond(messages, info):\n"
+        "-            return None\n"
+    )
+    tokens = {
+        tok
+        for kind, tok in preflight["_extract_contract_tokens"](diff_text)
+        if kind == "removed_symbol"
+    }
+    assert {"removed_top_fn", "Agent", "removed_method"} <= tokens
+    assert "respond" not in tokens

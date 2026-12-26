@@ -292,6 +292,15 @@ def test_check_core_top_level_packages_allows_registered_and_rejects_unregistere
     assert "CORE_TOP_LEVEL_PACKAGES" in findings[0].message
     assert "architecture.rst" in findings[0].message
 
+    # Stray top-level Python modules under rpent/ (other than __init__.py) are also rejected.
+    _write(tmp_path, "rpent/observation.py", "X = 1\n")
+    stray_findings = layout.check_core_top_level_packages(tmp_path)
+    assert any(
+        f.path == tmp_path / "rpent/observation.py"
+        and "unregistered core top-level module rpent/observation.py" in f.message
+        for f in stray_findings
+    )
+
 
 def test_layout_main_returns_nonzero_on_unregistered_core_package(tmp_path, capsys):
     _write(tmp_path, "rpent/proj_v1/__init__.py", "")
@@ -303,7 +312,7 @@ def test_layout_main_returns_nonzero_on_unregistered_core_package(tmp_path, caps
 
 
 def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
-    _write(tmp_path, "rpent/bad.py", "import robots.alpha\n")
+    _write(tmp_path, "rpent/cli/bad.py", "import robots.alpha\n")
 
     assert layout.main(["--root", str(tmp_path)]) == 1
     captured = capsys.readouterr()

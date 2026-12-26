@@ -424,6 +424,78 @@ def check_shell_syntax(path: str, root: Path | None = None) -> list[route.Findin
     ]
 
 
+def check_unconsumed_new_symbols(
+    selection: route.Selection, root: Path | None = None
+) -> list[route.Finding]:
+    """Warn (minor) on newly added public product symbols with zero non-test callers."""
+    base_dir = root or route.REPO_ROOT
+    product_prefixes = tuple(f"{r}/" for r in PACKAGE_ROOTS)
+    product_py = sorted(
+        c.path
+        for c in selection.changes
+        if c.status != "D"
+        and c.path.endswith(".py")
+        and c.path.startswith(product_prefixes)
+    )
+    if not product_py:
+        return []
+    # Include old_path and deleted product modules so git -M pairs renames and
+    # preserves -def/-class lines when symbols move across files.
+    diff_paths: set[str] = set(product_py)
+    for c in selection.changes:
+        if (
+            c.status == "D"
+            and c.path.endswith(".py")
+            and c.path.startswith(product_prefixes)
+        ):
+            diff_paths.add(c.path)
+        if (
+            c.old_path
+            and c.old_path.endswith(".py")
+            and c.old_path.startswith(product_prefixes)
+        ):
+            diff_paths.add(c.old_path)
+
+    mb = subprocess.run(
+        ["git", "merge-base", selection.base, "HEAD"],
+        cwd=base_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if mb.returncode != 0 or not mb.stdout.strip():
+        return []
+    diff = subprocess.run(
+        ["git", "diff", "-U0", "-M", mb.stdout.strip(), "--", *sorted(diff_paths)],
+        cwd=base_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    raw_diff = diff.stdout if diff.returncode == 0 and diff.stdout else ""
+    untracked_candidates = [
+        c.path for c in selection.changes if c.status == "A" and c.path in product_py
+    ]
+    diff_text = _shared_ast.append_untracked_product_diffs(
+        base_dir, untracked_candidates, raw_diff
+    )
+    if not diff_text.strip():
+        return []
+    unconsumed = _shared_ast.find_unconsumed_new_symbols(base_dir, diff_text, head=None)
+    return [
+        route.Finding(
+            "minor",
+            item["path"],
+            None,
+            "code/unconsumed-symbol",
+            f"new public symbol {item['symbol']!r} has no non-test caller; wire a "
+            f"production caller, make it private (_{item['symbol']}), or explain the "
+            "consumer PR in the PR description",
+        )
+        for item in unconsumed
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = route.check_parser(__doc__.splitlines()[0])
     parser.add_argument(
@@ -463,6 +535,7 @@ def main(argv: list[str] | None = None) -> int:
             findings += check_shell_syntax(change.path)
     findings += check_defensive_attr_probes(selection)
     findings += check_no_print(selection)
+    findings += check_unconsumed_new_symbols(selection)
     return route.report("code", findings)
 
 

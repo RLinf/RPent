@@ -47,6 +47,12 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+_SKILLS_DIR = Path(__file__).resolve().parents[1]
+if str(_SKILLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SKILLS_DIR))
+
+import _shared_venv  # noqa: E402
+
 REQUIRED_DOCS_MODULES = (
     "sphinx",
     "pydata_sphinx_theme",
@@ -73,26 +79,11 @@ def repo_root() -> Path:
 
 
 def _venv_python(venv: Path) -> Path:
-    return venv / "bin" / "python"
+    return _shared_venv.venv_python(venv)
 
 
 def _git_common_dir(root: Path) -> Path | None:
-    try:
-        common = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return None
-    if not common:
-        return None
-    common_path = Path(common)
-    if not common_path.is_absolute():
-        common_path = (root / common_path).resolve()
-    return common_path
+    return _shared_venv.git_common_dir(root, run=subprocess.run)
 
 
 def default_docs_venv(repo_root_path: Path | None = None) -> Path:
@@ -101,15 +92,12 @@ def default_docs_venv(repo_root_path: Path | None = None) -> Path:
     if explicit:
         return Path(explicit)
     root = repo_root_path or repo_root()
-    local = root / ".docs-venv"
-    if _venv_python(local).is_file():
-        return local
-    common_path = _git_common_dir(root)
-    if common_path is not None:
-        shared = common_path.parent / ".docs-venv"
-        if _venv_python(shared).is_file():
-            return shared
-    return local
+    for candidate in _shared_venv.venv_dir_candidates(
+        (".docs-venv",), root=root, run=subprocess.run
+    ):
+        if _venv_python(candidate).is_file():
+            return candidate
+    return root / ".docs-venv"
 
 
 def docs_venv_candidates(repo_root_path: Path | None = None) -> tuple[Path, ...]:
@@ -119,28 +107,16 @@ def docs_venv_candidates(repo_root_path: Path | None = None) -> tuple[Path, ...]
         return (Path(explicit),)
     root = repo_root_path or repo_root()
     candidates: list[Path] = [default_docs_venv(root)]
-    roots = [root]
-    common_path = _git_common_dir(root)
-    if common_path is not None and common_path.parent != root.resolve():
-        roots.append(common_path.parent)
-    for base in roots:
-        for name in (".docs-venv", ".venv-dev", ".venv"):
-            candidates.append(base / name)
-    unique: list[Path] = []
-    for candidate in candidates:
-        if candidate not in unique:
-            unique.append(candidate)
-    return tuple(unique)
+    for candidate in _shared_venv.venv_dir_candidates(
+        (".docs-venv", ".venv-dev", ".venv"), root=root, run=subprocess.run
+    ):
+        if candidate not in candidates:
+            candidates.append(candidate)
+    return tuple(candidates)
 
 
 def _has_modules(python: Path, modules: tuple[str, ...]) -> bool:
-    if not python.exists():
-        return False
-    probe = subprocess.run(
-        [str(python), "-c", "; ".join(f"import {mod}" for mod in modules)],
-        capture_output=True,
-    )
-    return probe.returncode == 0
+    return _shared_venv.has_modules(python, modules, run=subprocess.run)
 
 
 def _has_docs_stack(python: Path) -> bool:

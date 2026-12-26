@@ -23,7 +23,7 @@ RPent's design patterns live in [patterns.md](patterns.md), and the rules CI and
 ## Write
 
 1. Find the closest current sibling on `main` and start from it (`git log <base> -- <dir>` shows which sibling is recent, so you follow current contracts rather than legacy code).
-2. Plug into the extension point the component kind already has (AGENTS.md § Extending RPent) instead of adding robot- or planner-name branches to shared code.
+2. Plug into the extension point the component kind already has (AGENTS.md § Extending RPent) instead of adding robot- or planner-name branches to shared code. Keep PRs vertically sliced: every new public function, class, hook, or parameter should have a real in-PR production caller (otherwise keep it private, reuse an existing helper under `rpent/utils/` or sibling modules, or land it with the consumer PR).
 3. Read [patterns.md](patterns.md): its design philosophy first, then the Design, Code, and Tests patterns that apply to the change.
 4. Mirror the production module layout under `tests/unit_tests/` (`rpent/`, `robots/<robot>/`, `components/`, `installs/`, `tooling/`, `skills/`), test through the public contract offline on CPU, and mock only external edges ([Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html)).
 5. Keep optional simulator, VLA, and hardware imports inside the function or branch that uses them so `import rpent`, `enumerate_robots()`, and `rpent --help` work in a core-only environment.
@@ -36,6 +36,7 @@ python3 .agents/skills/code/check.py              # read-only checks on files ch
 python3 .agents/skills/code/check.py --fix        # auto-fix via pre-commit / ruff --fix + format
 python3 .agents/skills/code/check.py --ci         # repo-wide init + layout gate
 python3 .agents/skills/code/check.py FILE ...
+python3 .agents/skills/route.py test tests/unit_tests/... -v  # run pytest in local/main-worktree venv
 ```
 
 Findings use the shared format of [README.md](../README.md#findings):
@@ -48,6 +49,7 @@ Findings use the shared format of [README.md](../README.md#findings):
 | `code/license` | major or minor | a new Python file without `# Copyright <year> The RPent Authors.` (major), or with a year other than the current one (minor) |
 | `code/defensive-attr-probe` | major or minor | an added `hasattr` or 3-arg `getattr(..., default)` in `rpent/` product code (`major` when probing `self`, `minor` otherwise — reserve for optional external/runtime-version APIs, never to appease mocks/stubs) |
 | `code/no-print` | major | an added `print(...)` call in `rpent/` runtime code outside `rpent/cli/`, intentional terminal-I/O modules, `if __name__ == "__main__":` blocks, or lines marked `# noqa: T201` |
+| `code/unconsumed-symbol` | minor | a newly added public `def`/`class` under `rpent/`, `robots/`, or `components/` with no non-test caller (wire a production caller, privatize with `_`, or explain the follow-up consumer in the PR description) |
 | `code/test-layout` | minor | a new `test_*.py` file placed directly under `tests/unit_tests/` instead of a component subdirectory |
 | `code/shell-syntax` | critical | a changed shell script that fails `bash -n` |
 

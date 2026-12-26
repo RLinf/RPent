@@ -342,3 +342,20 @@ def test_title_bang_position_catches_misplaced_and_allows_inline(
     else:
         assert "title-bang-position" not in errors
         assert errors == []
+
+
+def test_check_body_warns_on_partially_unchecked_checklist():
+    partial = (
+        "## Description\n\nAdd feature.\n\n"
+        "## Testing\n\n- `pytest`\n\n"
+        "## Manual verification\n\nNot needed\n\n"
+        "## Checklist\n\n"
+        "- [x] My code follows the code style of this project.\n"
+        "- [ ] All new and existing tests passed.\n"
+    )
+    findings = lint_pr["check_body"](partial)
+    assert any(f.level == "WARN" and f.code == "checkbox-unchecked" for f in findings)
+    assert not any(f.level == "ERROR" for f in findings)
+
+    complete = partial.replace("- [ ] All new", "- [x] All new")
+    assert lint_pr["check_body"](complete) == []

@@ -30,12 +30,14 @@ the current skills inside a worktree of a PR that predates them.
 
 Usage::
 
-    python3 .agents/skills/route.py list          # touched areas and their files
-    python3 .agents/skills/route.py check         # run each touched area's check
-    python3 .agents/skills/route.py check --ci    # also run every area's repo-wide CI gate
+    python3 .agents/skills/route.py list              # touched areas and their files
+    python3 .agents/skills/route.py check             # run each touched area's check
+    python3 .agents/skills/route.py check --ci        # also run every area's repo-wide CI gate
+    python3 .agents/skills/route.py test [pytest...]  # run pytest in local or main-worktree venv
 
-Both take ``--base REF``; the default is ``main`` of the RPent remote.
+``list`` and ``check`` take ``--base REF``; the default is ``main`` of the RPent remote.
 ``check`` exits 1 when any area's check reports a critical or major finding.
+``test`` discovers an existing Python with ``pytest`` (never invoking ``uv``) and exits 2 if none is available.
 """
 
 from __future__ import annotations
@@ -54,6 +56,11 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 SKILLS_DIR = Path(__file__).resolve().parent
+if str(SKILLS_DIR) not in sys.path:
+    sys.path.insert(0, str(SKILLS_DIR))
+
+import _shared_venv  # noqa: E402
+
 RPENT_REMOTE = re.compile(r"github\.com[:/]RLinf/RPent(?:\.git)?\s+\(fetch\)")
 SEVERITIES = ("critical", "major", "minor")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
@@ -269,7 +276,7 @@ def default_base(root: Path | None = None) -> str:
             candidates.append((ts, ref))
     if candidates:
         return max(candidates)[1]
-    for fallback in ("origin/main", "main"):
+    for fallback in ("upstream/main", "origin/main", "main"):
         if _ref_timestamp(fallback, target) is not None:
             return fallback
     return "origin/main"
@@ -532,8 +539,109 @@ def select(area: str, args: argparse.Namespace) -> Selection:
     return Selection(base, selected, args.all_lines)
 
 
+def _run_test_command(test_args: list[str]) -> int:
+    """Run ``pytest`` using a discovered local or main-worktree venv."""
+    if test_args in (["-h"], ["--help"]):
+        print(
+            "usage: route.py test [--print-python] [--] [pytest_args ...]\n\n"
+            "Run pytest using RPENT_TEST_VENV, VIRTUAL_ENV, a local/main-worktree\n"
+            "venv (.venv-unit-cpu, .venv-dev, .venv), or the active Python.\n"
+            "Exits 2 without invoking uv when no environment provides pytest."
+        )
+        return 0
+    print_only = False
+    forwarded = list(test_args)
+    if forwarded and forwarded[0] == "--print-python":
+        print_only = True
+        forwarded = forwarded[1:]
+        if forwarded:
+            print(
+                "error: --print-python does not accept extra pytest arguments",
+                file=sys.stderr,
+            )
+            return 2
+    if forwarded and forwarded[0] == "--":
+        forwarded = forwarded[1:]
+
+    py = _shared_venv.find_venv_python(
+        (".venv-unit-cpu", ".venv-dev", ".venv"),
+        modules=("pytest",),
+        root=REPO_ROOT,
+        explicit_env="RPENT_TEST_VENV",
+        allow_current=True,
+        run=subprocess.run,
+    )
+    if py is None:
+        explicit = os.environ.get("RPENT_TEST_VENV")
+        if explicit:
+            print(
+                f"error: pytest not found in RPENT_TEST_VENV={explicit!r}; "
+                "point RPENT_TEST_VENV to a Python or venv with pytest installed",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "error: pytest not found in active Python or local/main-worktree venvs "
+                "(.venv-unit-cpu, .venv-dev, .venv); install via "
+                "./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu",
+                file=sys.stderr,
+            )
+        return 2
+    if print_only:
+        print(py)
+        return 0
+
+    pytest_args = forwarded or ["tests/unit_tests", "-v"]
+    print(f"Running pytest with {py}", flush=True)
+    return subprocess.run(
+        [str(py), "-m", "pytest", *pytest_args],
+        cwd=REPO_ROOT,
+    ).returncode
+
+
+def _run_check_script(
+    area_name: str, cmd: list[str], env: dict[str, str]
+) -> tuple[int, list[str]]:
+    """Run one area check script, forward output, and extract ``skipped:`` entries."""
+    result = subprocess.run(
+        cmd,
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if result.stdout:
+        sys.stdout.write(result.stdout)
+        sys.stdout.flush()
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+        sys.stderr.flush()
+    skipped: list[str] = []
+    for stream in (result.stdout, result.stderr):
+        if not stream:
+            continue
+        for line in stream.splitlines():
+            stripped = line.strip()
+            if stripped.lower().startswith("skipped:"):
+                reason = stripped[len("skipped:") :].strip() or "unspecified"
+                entry = f"{area_name}: {reason}"
+                if entry not in skipped:
+                    skipped.append(entry)
+    return result.returncode, skipped
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    if raw_argv and raw_argv[0] == "test":
+        return _run_test_command(raw_argv[1:])
+
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        usage=(
+            "%(prog)s [-h] [--base BASE] [--ci] {list,check} | "
+            "%(prog)s test [--print-python] [--] [pytest_args ...]"
+        ),
+    )
     parser.add_argument("command", choices=("list", "check"))
     parser.add_argument("--base", help="compare against this ref (default: RPent main)")
     parser.add_argument(
@@ -541,7 +649,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="with 'check', also run every area's repo-wide CI static gate",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     base = args.base or default_base()
 
     areas = load_areas()
@@ -565,6 +673,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     failed: list[str] = []
+    skipped: list[str] = []
     with tempfile.TemporaryDirectory(prefix="rpent-route-") as session_dir:
         child_env = {**os.environ, _SESSION_DIR_ENV: session_dir}
 
@@ -573,13 +682,16 @@ def main(argv: list[str] | None = None) -> int:
             if not files:
                 continue
             print(f"== {area.name} ({len(files)} file(s))", flush=True)
-            result = subprocess.run(
+            rc, area_skipped = _run_check_script(
+                area.name,
                 [sys.executable, str(area.check), "--base", base, *files],
-                cwd=REPO_ROOT,
-                env=child_env,
+                child_env,
             )
-            if result.returncode:
+            if rc:
                 failed.append(area.name)
+            for item in area_skipped:
+                if item not in skipped:
+                    skipped.append(item)
             print(flush=True)
 
         for area in areas:
@@ -589,24 +701,34 @@ def main(argv: list[str] | None = None) -> int:
             if not triggered:
                 continue
             print(f"== {area.name} (repo-wide CI gate)", flush=True)
-            res = subprocess.run(
+            rc, area_skipped = _run_check_script(
+                area.name,
                 [sys.executable, str(area.check), "--ci", "--base", base],
-                cwd=REPO_ROOT,
-                env=child_env,
+                child_env,
             )
-            if res.returncode and area.name not in failed:
+            if rc and area.name not in failed:
                 failed.append(area.name)
+            for item in area_skipped:
+                if item not in skipped:
+                    skipped.append(item)
             print(flush=True)
 
     if unrouted:
         print("unrouted (no area check covers these):")
         for change in unrouted:
             print(f"  {change.status} {change.path}")
+    if skipped:
+        print(f"Skipped checks ({len(skipped)}):")
+        for item in skipped:
+            print(f"  - {item}")
+    skipped_suffix = f" ({len(skipped)} skipped)" if skipped else ""
     if failed:
-        print(f"Checks with critical or major findings: {', '.join(failed)}")
+        print(
+            f"Checks with critical or major findings: {', '.join(failed)}{skipped_suffix}"
+        )
         return 1
     print(
-        "No critical or major findings."
+        f"No critical or major findings{skipped_suffix}."
         if (touched or args.ci)
         else "No changes against the base."
     )

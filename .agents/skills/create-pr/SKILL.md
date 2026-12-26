@@ -42,10 +42,10 @@ Record concretely:
 Then run the check of every area the branch touches, and fix every critical or major finding or explain in the description why it stays:
 
 ```bash
-python3 .agents/skills/route.py check
+python3 .agents/skills/route.py check --ci
 ```
 
-Record its result in `## Testing` alongside the unit tests and pre-commit commands you ran.
+If `code/unconsumed-symbol` reports newly added public APIs with no non-test callers, wire a production caller, privatize them, or explicitly name the follow-up consumer PR in `## Description`. Record the check result in `## Testing` alongside the unit tests (`python3 .agents/skills/route.py test ...`) and pre-commit commands you ran.
 
 ## 2. Title
 

@@ -21,9 +21,10 @@ review pass starts:
 1. File partition by concern (shared infra, feature code, robots/components,
    workflows/install, tests, docs, skills) and ``blind_pass_required`` gating.
 2. High-signal AST design structure signals on changed Python modules.
-3. Untouched-consumer sweep: extracts removed public symbols, CLI flags,
-   scripts, and env vars from the diff, greps the repository, and reports
-   files **outside** the diff that still reference them.
+3. Untouched-consumer, untouched-sibling, and untouched-subclass sweeps:
+   extracts removed public symbols, CLI flags, scripts, and env vars from the
+   diff, flags untouched robot/planner siblings when multiple peers change, and
+   discovers untouched product subclasses of modified shared-infra base classes.
 4. Recent ``main`` git history on touched core/shared files to flag prior fixes
    and invariants at risk of regression.
 """
@@ -95,7 +96,7 @@ def _workflow_install_scope(
 WORKFLOW_INSTALL_PREFIXES, WORKFLOW_INSTALL_FILES = _workflow_install_scope()
 
 REMOVED_DEF_RE = re.compile(
-    r"^-\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+    r"^-(?:(?:async\s+)?(?:def|class)| {4}(?:async\s+)?def)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 
 
@@ -220,7 +221,7 @@ def _scan_design_structure(
         long_elifs = 0
         max_elif = 0
         feature_switches = 0
-        defensive_guards = 0
+        defensive_guards = len(_shared_ast.iter_defensive_attr_probes(source, path))
         bypass_kwargs = 0
         daemon_threads = 0
         max_class_locks = 0
@@ -256,19 +257,7 @@ def _scan_design_structure(
                     if arg.arg.startswith(("ignore_", "skip_", "allow_")):
                         bypass_kwargs += 1
             elif isinstance(node, ast.Call):
-                if isinstance(node.func, ast.Name) and (
-                    node.func.id == "hasattr"
-                    or (
-                        node.func.id == "getattr"
-                        and len(node.args) >= 3
-                        and not (
-                            isinstance(node.args[0], ast.Name)
-                            and node.args[0].id in _shared_ast.NAMESPACE_TARGET_NAMES
-                        )
-                    )
-                ):
-                    defensive_guards += 1
-                elif (
+                if (
                     isinstance(node.func, ast.Attribute)
                     and node.func.attr == "Thread"
                     and any(
@@ -475,96 +464,287 @@ def _find_untouched_consumers(
     return results
 
 
-_DEF_LINE_RE = re.compile(
-    r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+_PLANNER_SHARED_ENTRIES = frozenset(
+    {"__init__", "base", "check", "stop", "context", "utils"}
 )
-_ALL_LINE_RE = re.compile(
-    r"^\s*__all__\b|^\s*[\"'][A-Za-z_][A-Za-z0-9_]*[\"']\s*,?\s*$"
-)
-_PRODUCT_ROOTS = ("rpent/", "robots/", "components/")
 
 
-def _find_unconsumed_new_symbols(
+def _discover_python_robots(repo_root: Path, head: str | None) -> set[str]:
+    """Return Python robot package names under ``robots/<name>/__init__.py``."""
+    if head is not None:
+        out = _git(
+            repo_root, "ls-tree", "-r", "--name-only", head, "--", "robots", check=False
+        )
+        return {
+            parts[1]
+            for line in out.splitlines()
+            if len(parts := line.split("/")) == 3
+            and parts[0] == "robots"
+            and parts[2] == "__init__.py"
+            and not parts[1].startswith((".", "_"))
+        }
+    robots_dir = repo_root / "robots"
+    if not robots_dir.is_dir():
+        return set()
+    return {
+        child.name
+        for child in robots_dir.iterdir()
+        if child.is_dir()
+        and not child.name.startswith((".", "_"))
+        and (child / "__init__.py").is_file()
+    }
+
+
+def _planner_backend_name(rel_path: str) -> str | None:
+    """Map a path under ``rpent/planner/`` to its concrete planner backend name, if any."""
+    if not rel_path.startswith("rpent/planner/"):
+        return None
+    parts = rel_path.split("/")
+    if len(parts) < 3:
+        return None
+    entry = parts[2]
+    if entry.startswith((".", "_")):
+        return None
+    if len(parts) == 3 and entry.endswith(".py"):
+        stem = entry[:-3]
+        if stem in _PLANNER_SHARED_ENTRIES:
+            return None
+        return "api" if stem == "api_loop" else stem
+    if len(parts) >= 4 and entry not in _PLANNER_SHARED_ENTRIES:
+        return entry
+    return None
+
+
+def _discover_planner_backends(repo_root: Path, head: str | None) -> set[str]:
+    """Return concrete planner backend names under ``rpent/planner/``."""
+    if head is not None:
+        out = _git(
+            repo_root,
+            "ls-tree",
+            "-r",
+            "--name-only",
+            head,
+            "--",
+            "rpent/planner",
+            check=False,
+        )
+        paths = out.splitlines()
+    else:
+        planner_dir = repo_root / "rpent" / "planner"
+        if not planner_dir.is_dir():
+            return set()
+        paths = [
+            p.relative_to(repo_root).as_posix()
+            for p in planner_dir.rglob("*.py")
+            if "__pycache__" not in p.parts
+        ]
+    return {name for path in paths if (name := _planner_backend_name(path)) is not None}
+
+
+def _find_untouched_siblings(
     repo_root: Path,
     head: str | None,
-    diff_text: str,
-    *,
-    cap: int = 12,
-) -> list[dict[str, str]]:
-    """Find newly added public product ``def``/``class`` symbols with no non-test callers."""
-    added_by_sym: dict[str, str] = {}
-    removed_syms: set[str] = set()
-    cur_file = ""
+    changed_files: set[str],
+) -> dict[str, list[str]]:
+    """Flag untouched robot or planner siblings when a diff updates >=2 peers."""
+    untouched: dict[str, list[str]] = {}
+
+    all_robots = _discover_python_robots(repo_root, head)
+    touched_robots = {
+        parts[1]
+        for path in changed_files
+        if path.startswith("robots/")
+        and len(parts := path.split("/")) >= 3
+        and parts[1] in all_robots
+    }
+    if len(touched_robots) >= 2:
+        missing_robots = sorted(all_robots - touched_robots)
+        if missing_robots:
+            untouched["robots"] = missing_robots
+
+    all_planners = _discover_planner_backends(repo_root, head)
+    touched_planners = {
+        name
+        for path in changed_files
+        if (name := _planner_backend_name(path)) is not None and name in all_planners
+    }
+    if len(touched_planners) >= 2:
+        missing_planners = sorted(all_planners - touched_planners)
+        if missing_planners:
+            untouched["planners"] = missing_planners
+
+    return untouched
+
+
+def _parse_changed_line_ranges(diff_text: str) -> dict[str, list[tuple[int, int]]]:
+    """Map ``b/<path>`` to 1-based new-side hunk line ranges from ``git diff -U0``."""
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    current_path: str | None = None
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
             m_file = re.search(r" b/(.+)$", line)
-            cur_file = m_file.group(1) if m_file else ""
+            current_path = m_file.group(1).strip() if m_file else None
             continue
-        if not cur_file.startswith(_PRODUCT_ROOTS) or not cur_file.endswith(".py"):
+        if line.startswith("+++ b/"):
+            current_path = line[6:].strip()
             continue
-        if line.startswith(("---", "+++", "@@")):
+        if line.startswith("+++ /dev/null"):
+            current_path = None
             continue
-        if line.startswith("-"):
-            m = REMOVED_DEF_RE.match(line)
-            if m:
-                removed_syms.add(m.group(1))
-        elif line.startswith("+"):
-            m = re.match(
-                r"^\+\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
-                line,
+        if current_path is None or not line.startswith("@@ "):
+            continue
+        match = route.HUNK.match(line)
+        if not match:
+            continue
+        start = int(match.group(1))
+        count = int(match.group(2)) if match.group(2) is not None else 1
+        end = start if count == 0 else start + count - 1
+        ranges.setdefault(current_path, []).append((start, end))
+    return ranges
+
+
+def _base_expr_matches(node: ast.expr, base_name: str) -> bool:
+    if isinstance(node, ast.Subscript):
+        return _base_expr_matches(node.value, base_name)
+    if isinstance(node, ast.Name):
+        return node.id == base_name
+    if isinstance(node, ast.Attribute):
+        return node.attr == base_name
+    return False
+
+
+def _shadows_or_imports_externally(tree: ast.Module, base_name: str) -> bool:
+    """Return True if ``tree`` defines ``base_name`` locally or imports it from a non-RPent package."""
+    rpent_roots = ("rpent", "robots", "components")
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ClassDef) and stmt.name == base_name:
+            return True
+        if isinstance(stmt, ast.ImportFrom) and stmt.level == 0:
+            module = stmt.module or ""
+            is_rpent = (
+                module == "rpent"
+                or module.startswith(tuple(f"{root}." for root in rpent_roots))
+                or module in rpent_roots
             )
-            if (
-                m
-                and not m.group(1).startswith(("_", "test_", "Test"))
-                and m.group(1) not in IGNORE_SYMBOLS
+            if not is_rpent and any(
+                (alias.asname or alias.name) == base_name for alias in stmt.names
             ):
-                added_by_sym.setdefault(m.group(1), cur_file)
+                return True
+    return False
 
-    candidates = [
-        (sym, path)
-        for sym, path in sorted(added_by_sym.items())
-        if sym not in removed_syms
-    ]
-    if not candidates:
-        return []
 
-    prefix = f"{head}:" if head is not None else ""
-    unconsumed: list[dict[str, str]] = []
-    for sym, def_path in candidates:
-        if len(unconsumed) >= cap:
-            break
-        grep_args = ["grep", "-n", "-w", "-F", "-e", sym]
-        if head is not None:
-            grep_args.append(head)
-        grep_args.extend(
-            ["--", "rpent", "robots", "components", "cli", ".agents", ".github"]
-        )
-        out = _git(repo_root, *grep_args, check=False)
-        if not out.strip():
+def _touched_shared_base_classes(
+    repo_root: Path,
+    head: str | None,
+    shared_infra_py: list[str],
+    diff_text: str,
+) -> list[str]:
+    """Return public class names whose definitions overlap diff hunks in shared infra."""
+    changed_ranges = _parse_changed_line_ranges(diff_text)
+    found: list[str] = []
+    seen: set[str] = set()
+    for path in sorted(shared_infra_py):
+        if path.endswith("__init__.py"):
             continue
-        has_consumer = False
-        for raw in out.splitlines():
-            trimmed = raw[len(prefix) :] if prefix and raw.startswith(prefix) else raw
-            parts = trimmed.split(":", 2)
-            if len(parts) < 3:
+        source = _read_source(repo_root, head, path)
+        if not source.strip():
+            continue
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue
+        ranges = changed_ranges.get(path)
+        for stmt in tree.body:
+            if not isinstance(stmt, ast.ClassDef) or stmt.name.startswith("_"):
                 continue
-            hit_path, _lineno, text = parts
-            stripped = text.strip()
-            if stripped.startswith("#"):
+            start_line = min([stmt.lineno, *(d.lineno for d in stmt.decorator_list)])
+            end_line = stmt.end_lineno or stmt.lineno
+            if ranges and not any(s <= end_line and e >= start_line for s, e in ranges):
                 continue
-            if hit_path != def_path:
-                has_consumer = True
+            if stmt.name not in seen:
+                seen.add(stmt.name)
+                found.append(stmt.name)
+    return found
+
+
+def _find_untouched_subclasses(
+    repo_root: Path,
+    head: str | None,
+    changed_files: set[str],
+    shared_infra_py: list[str],
+    diff_text: str,
+    *,
+    max_hops: int = 3,
+) -> dict[str, list[str]]:
+    """Find untouched product subclasses (up to ``max_hops``) of modified shared-infra bases."""
+    base_names = _touched_shared_base_classes(
+        repo_root, head, shared_infra_py, diff_text
+    )
+    if not base_names:
+        return {}
+    prefix = f"{head}:" if head is not None else ""
+    product_prefixes = ("rpent/", "robots/", "components/")
+    ast_cache: dict[str, ast.Module | None] = {}
+
+    def _parsed(path: str) -> ast.Module | None:
+        if path in ast_cache:
+            return ast_cache[path]
+        source = _read_source(repo_root, head, path)
+        if not source.strip():
+            ast_cache[path] = None
+            return None
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            tree = None
+        ast_cache[path] = tree
+        return tree
+
+    untouched: dict[str, list[str]] = {}
+    for base_name in base_names:
+        matches: set[str] = set()
+        frontier = [base_name]
+        seen_bases = {base_name}
+        for _ in range(max_hops):
+            next_frontier: list[str] = []
+            for cur_base in frontier:
+                grep_args = ["grep", "-l", "-w", "-e", cur_base]
+                if head is not None:
+                    grep_args.append(head)
+                out = _git(repo_root, *grep_args, check=False)
+                if not out.strip():
+                    continue
+                for raw in out.splitlines():
+                    path = (
+                        raw[len(prefix) :] if prefix and raw.startswith(prefix) else raw
+                    )
+                    if (
+                        not path
+                        or not path.endswith(".py")
+                        or not path.startswith(product_prefixes)
+                    ):
+                        continue
+                    tree = _parsed(path)
+                    if tree is None or _shadows_or_imports_externally(tree, cur_base):
+                        continue
+                    for stmt in tree.body:
+                        if isinstance(stmt, ast.ClassDef) and any(
+                            _base_expr_matches(b, cur_base) for b in stmt.bases
+                        ):
+                            if path not in changed_files:
+                                matches.add(f"{path}:{stmt.name}")
+                            if (
+                                not stmt.name.startswith("_")
+                                and stmt.name not in seen_bases
+                            ):
+                                seen_bases.add(stmt.name)
+                                next_frontier.append(stmt.name)
+            frontier = next_frontier
+            if not frontier:
                 break
-            m_def = _DEF_LINE_RE.match(text)
-            if m_def and m_def.group(1) == sym:
-                continue
-            if _ALL_LINE_RE.match(text):
-                continue
-            has_consumer = True
-            break
-        if not has_consumer:
-            unconsumed.append({"symbol": sym, "path": def_path})
-    return unconsumed
+        if matches:
+            untouched[base_name] = sorted(matches)
+    return untouched
 
 
 def _recent_history(
@@ -753,6 +933,7 @@ def build_brief(
                 product_added += added_n
                 product_deleted += deleted_n
 
+    untracked_files: list[str] = []
     if local_worktree:
         untracked = _git(
             repo_root, "ls-files", "--others", "--exclude-standard", check=False
@@ -765,6 +946,7 @@ def build_brief(
             if not file_path.is_file():
                 continue
             changed_files.add(path)
+            untracked_files.append(path)
             added_n = len(
                 file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
             )
@@ -820,12 +1002,27 @@ def build_brief(
             check=False,
         )
 
+    if local_worktree and untracked_files:
+        diff_text = _shared_ast.append_untracked_product_diffs(
+            repo_root, untracked_files, diff_text
+        )
+
     tokens = _extract_contract_tokens(diff_text, script_ref_re=script_ref_re)
     grep_head = None if local_worktree else head_ref
     untouched = _find_untouched_consumers(
         repo_root, grep_head, changed_files | set(rename_map.values()), tokens
     )
-    new_unconsumed = _find_unconsumed_new_symbols(repo_root, grep_head, diff_text)
+    new_unconsumed = _shared_ast.find_unconsumed_new_symbols(
+        repo_root, diff_text, head=grep_head
+    )
+    untouched_siblings = _find_untouched_siblings(repo_root, grep_head, changed_files)
+    untouched_subclasses = _find_untouched_subclasses(
+        repo_root,
+        grep_head,
+        changed_files,
+        [f for f in partitions["shared_infra"] if f.endswith(".py")],
+        diff_text,
+    )
 
     core_for_history = (
         partitions["shared_infra"]
@@ -865,6 +1062,8 @@ def build_brief(
         "design_signals": design_signals,
         "untouched_consumers": untouched,
         "new_unconsumed_symbols": new_unconsumed,
+        "untouched_siblings": untouched_siblings,
+        "untouched_subclasses": untouched_subclasses,
         "recent_main_history": history,
     }
 
@@ -923,6 +1122,22 @@ def _render_text(brief: dict[str, object]) -> str:
         )
         for item in new_unconsumed:
             lines.append(f"  - `{item['symbol']}` ({item['path']})")
+
+    untouched_siblings: dict[str, list[str]] = brief.get("untouched_siblings", {})  # type: ignore[assignment]
+    if untouched_siblings:
+        lines.append("")
+        lines.append("Parallel-path siblings untouched by this diff:")
+        for kind, names in untouched_siblings.items():
+            lines.append(f"  - {kind}: {', '.join(names)}")
+
+    untouched_subclasses: dict[str, list[str]] = brief.get("untouched_subclasses", {})  # type: ignore[assignment]
+    if untouched_subclasses:
+        lines.append("")
+        lines.append("Untouched subclasses of modified base classes:")
+        for base_name, subs in untouched_subclasses.items():
+            preview = ", ".join(subs[:15])
+            suffix = f" (+{len(subs) - 15} more)" if len(subs) > 15 else ""
+            lines.append(f"  - {base_name}: {preview}{suffix}")
 
     history: dict[str, list[str]] = brief["recent_main_history"]  # type: ignore[assignment]
     if history:

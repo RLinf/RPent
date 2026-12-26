@@ -708,7 +708,8 @@ def check_body(
     checklist = find_section(sections, "Checklist")
     if checklist is not None:
         checked = [ln for ln in checklist.lines if CHECKED_RE.match(ln)]
-        boxes = checked + [ln for ln in checklist.lines if UNCHECKED_RE.match(ln)]
+        unchecked = [ln for ln in checklist.lines if UNCHECKED_RE.match(ln)]
+        boxes = checked + unchecked
         if not boxes:
             out.append(
                 Finding(
@@ -728,6 +729,17 @@ def check_body(
                     "Nothing is ticked in `## Checklist`.",
                     "Tick every box that applies; an all-empty list reads as "
                     "'not self-reviewed'.",
+                )
+            )
+        elif unchecked:
+            out.append(
+                Finding(
+                    "WARN",
+                    "body",
+                    "checkbox-unchecked",
+                    f"{len(unchecked)} checklist item(s) remain unticked in `## Checklist`.",
+                    "Tick remaining applicable boxes before marking the PR ready "
+                    "for review (or explain any unrun tests in `## Testing`).",
                 )
             )
 
