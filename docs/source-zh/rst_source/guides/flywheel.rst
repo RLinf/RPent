@@ -10,7 +10,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
 ``rpent-flywheel`` 支持导出 VLA 或 VLM 训练数据：
 
 - ``--vla``\ （默认）：从确认成功的轨迹中导出 VLA 动作片段，保存为 LeRobot 数据集供 RLinf 监督微调（SFT）。
-- ``--vlm``：将记录的规划器轮次导出为 VLM 训练样本，保存到 ``samples.jsonl``，图像去重后保存在 ``images/`` 目录中。支持 ``api``\ （Pydantic AI）；``codex`` 仅支持以 :doc:`code_as_policy` 和默认上下文策略（``--policy-mode code --context-strategy default``）采集的轨迹，不支持 ``--context-strategy reconstructed_history``。不支持 ``claude_code``。
+- ``--vlm``：将记录的规划器轮次导出为 VLM 训练样本，保存到 ``samples.jsonl``，图像去重后保存在 ``images/`` 目录中。支持 ``api``\ （Pydantic AI）；``codex`` 仅支持以 :doc:`code_as_policy` 和默认上下文策略（``--policy-mode code --context-strategy default``）采集的轨迹，不支持非默认 ``--context-strategy``\ （如 ``reconstructed_history`` 或 ``prefix_compaction``）。不支持 ``claude_code``。
 
 在对照评测中，使用导出数据微调后的任务成功率提升如下（完整配置与结果见 :ref:`flywheel-sft-results`）：
 
@@ -292,7 +292,7 @@ RPent 数据飞轮用于记录从任务规划到动作执行的轨迹，并从�
       * - ``no_confirmed_environment_success``
         - 轨迹未确认 ``environment_success: true``。未传 ``--include-unsuccessful`` 时，未选中轨迹中的每个轮次都会记为此原因。
       * - ``unsupported_backend``
-        - 所用的规划器或运行模式不支持 VLM 导出，例如 ``claude_code``、未启用 Code as Policy 模式的 ``codex``，或启用 ``--context-strategy reconstructed_history`` 的 ``codex``。
+        - 所用的规划器或运行模式不支持 VLM 导出，例如 ``claude_code``、未启用 Code as Policy 模式的 ``codex``，或搭配非默认 ``--context-strategy``\ （如 ``reconstructed_history`` 或 ``prefix_compaction``）的 ``codex``。
       * - ``internal_turn``
         - Codex 本轮没有调用 RPent 工具，因此不生成训练样本，例如仅查询可用工具或等待执行结果。
       * - ``incomplete_response``

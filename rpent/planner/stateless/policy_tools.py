@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,6 @@ from rpent.planner.context.types import (
     DEFAULT_STATELESS_CODE_MAX_CALLS,
     DEFAULT_STATELESS_CODE_TIMEOUT_S,
     PYTHON_TOOL_NAME,
-    CellRecord,
 )
 from rpent.planner.stateless.gate import (
     PYTHON_TOOL_DESCRIPTION,
@@ -61,6 +61,21 @@ def _format_exception(exc: CellException | None) -> str | None:
     tb = exc.traceback.strip()
     header = f"{exc.type}: {message}" if message else exc.type
     return f"{header}\n{tb}" if tb else header
+
+
+@dataclass
+class CellRecord:
+    """Structured record of one executed Python cell for stateless context builders."""
+
+    cell_id: int
+    turn: int
+    code: str
+    calls: tuple[dict[str, Any], ...] = ()
+    elapsed_s: float = 0.0
+    stop_reason: str = "completed"
+    error: str | None = None
+    finished: bool = False
+    assistant_note: str | None = None
 
 
 class StatelessCodePolicyTools(CodePolicyTools):

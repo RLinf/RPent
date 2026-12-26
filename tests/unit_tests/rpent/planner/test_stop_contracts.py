@@ -137,7 +137,7 @@ def test_planners_without_stop_info_retain_legacy_handoff(error, expected):
     ],
 )
 def test_stateless_stop_reasons_normalize_to_canonical_categories(reason, category):
-    from rpent.planner.stateless.planner import build_stop_info
+    from rpent.planner.stop import build_stop_info
 
     assert normalize_stop_info(None, reason=reason) == {
         "reason": reason,

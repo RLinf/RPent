@@ -566,3 +566,77 @@ def test_codex_teardown_timeout_non_retryable_override_and_inflight_cancel(
             asyncio.run(b_cancel.aclose())
     finally:
         tools.close()
+
+
+def test_codex_multi_request_last_request_tokens_uses_last_bucket(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multi-request Codex turn sets last_request_tokens from last_token_usage.input_tokens."""
+    monkeypatch.setenv("CODEX_HOME", str(unsandboxed_worker / "clean_codex_home_last"))
+    tools = make_policy_tools(unsandboxed_worker / "codex_last_usage")
+    backend = CodexTextBackend(cwd=unsandboxed_worker / "cwd_last_usage")
+
+    class _MultiReqTurn:
+        async def interrupt(self) -> None:
+            return None
+
+        async def stream(self):
+            yield types.SimpleNamespace(
+                method="thread/tokenUsage/updated",
+                payload={
+                    "token_usage": {
+                        "total_token_usage": {
+                            "input_tokens": 1200,
+                            "cached_input_tokens": 200,
+                            "output_tokens": 80,
+                        },
+                        "last_token_usage": {
+                            "input_tokens": 700,
+                            "cached_input_tokens": 150,
+                            "output_tokens": 45,
+                        },
+                    }
+                },
+            )
+            res = backend._mcp._toolkit.execute_tool("python", {"code": "x = 7"})
+            assert res.data["accepted"] is True
+            yield types.SimpleNamespace(
+                method="thread/tokenUsage/updated",
+                payload={
+                    "token_usage": {
+                        "total_token_usage": {
+                            "input_tokens": 2050,
+                            "cached_input_tokens": 500,
+                            "output_tokens": 140,
+                        },
+                        "last_token_usage": {
+                            "input_tokens": 850,
+                            "cached_input_tokens": 300,
+                            "output_tokens": 60,
+                        },
+                    }
+                },
+            )
+            yield make_mcp_completed_event("x = 7")
+            yield types.SimpleNamespace(
+                method="turn/completed", payload={"turn": {"status": "interrupted"}}
+            )
+
+    install_fake_codex(monkeypatch, lambda *a: _MultiReqTurn())
+    try:
+        try:
+            gate = _ToolGate(tools)
+            gate.begin_turn(turn=1, next_cell_index=1)
+            res = asyncio.run(
+                backend.submit_turn(request=_sample_request(), tools=gate)
+            )
+        finally:
+            asyncio.run(backend.aclose())
+    finally:
+        tools.close()
+
+    assert res.status == "completed" and res.code == "x = 7"
+    assert res.requests == 2
+    assert res.input_tokens == 2050
+    assert res.output_tokens == 140
+    assert res.last_request_tokens == 850

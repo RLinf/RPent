@@ -21,7 +21,8 @@ the robot executes, and the corresponding observations.
   images in ``images/`` for VLM training. It supports ``api`` (Pydantic AI) and
   accepts ``codex`` trajectories only if recorded in :doc:`code_as_policy` mode
   with the default context strategy (``--policy-mode code --context-strategy
-  default``; ``reconstructed_history`` is not supported for ``codex``).
+  default``; non-default strategies such as ``reconstructed_history`` and
+  ``prefix_compaction`` are not supported for ``codex``).
   ``claude_code`` is not supported.
 
 In controlled evaluations, fine-tuning on exported trajectories improved task
@@ -401,7 +402,8 @@ Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
       * - ``unsupported_backend``
         - The planner or mode does not support VLM export, such as
           ``claude_code``, ``codex`` without Code as Policy mode, or ``codex``
-          with ``--context-strategy reconstructed_history``.
+          with a non-default ``--context-strategy`` (such as
+          ``reconstructed_history`` or ``prefix_compaction``).
       * - ``internal_turn``
         - The Codex turn did not call an RPent tool, so it produces no training
           sample. Examples include only checking available tools or waiting for

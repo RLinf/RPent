@@ -217,16 +217,16 @@ class CodexTextBackend:
             {"codex_trace": self._trace_stats} if self._trace_stats is not None else {}
         )
 
-    def attach_capture(self, state: Any | None, conversation_id: str = "") -> None:
+    def attach_capture(self, env_state: Any | None, conversation_id: str = "") -> None:
         del conversation_id
         self._trace_stats = None
-        self._mcp.bind_state(state)
-        if state is None or state.get_task() is None:
+        self._mcp.bind_state(env_state)
+        if env_state is None or env_state.get_task() is None:
             self._capture_state = None
             self._trace_root = None
             return
-        self._capture_state = state
-        self._trace_root = state.trajectory_dir / "codex" / uuid.uuid4().hex
+        self._capture_state = env_state
+        self._trace_root = env_state.trajectory_dir / "codex" / uuid.uuid4().hex
 
     def resolve_cwd(self) -> str:
         if self._explicit_cwd is not None:
@@ -251,11 +251,11 @@ class CodexTextBackend:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(task.cancel)
 
-    def adapt_system_prompt(self, raw_system_prompt: str) -> str:
-        if not raw_system_prompt:
+    def adapt_system_prompt(self, system_prompt: str) -> str:
+        if not system_prompt:
             return ""
         return adapt_stateless_system_prompt(
-            raw_system_prompt, transport="codex", python_tool_format=False
+            system_prompt, transport="codex", python_tool_format=False
         )
 
     @staticmethod

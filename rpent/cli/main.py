@@ -185,8 +185,9 @@ def _build_argparser() -> argparse.ArgumentParser:
         choices=BUILTIN_CONTEXT_STRATEGIES,
         default="default",
         help="Context construction strategy: 'default' (planner-managed "
-        "conversation history) or 'reconstructed_history' (one Python cell per "
-        "turn with structured history rebuilt each turn; defaults: "
+        "conversation history), 'prefix_compaction' (KV-cache-friendly history "
+        "pruning and sliding window), or 'reconstructed_history' (one Python "
+        "cell per turn with structured history rebuilt each turn; defaults: "
         "max_turns=120, code_timeout_s=600s, code_max_calls=32, "
         "reasoning_effort=high, codex_sandbox=read-only).",
     )
@@ -251,12 +252,14 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--context-window",
         type=int,
         default=None,
-        help="Context window override in tokens (api, or codex with "
-        "--context-strategy reconstructed_history). Use when the model registry "
-        "is missing or inaccurate for your endpoint. With reconstructed_history, "
-        "history budget is estimated via UTF-8 bytes // 3 + 1200 tokens/image; "
-        "api uses the model's context length when known (falling back to 300000) "
-        "and codex defaults to 300000.",
+        help="Context window override in tokens (api, or codex with a "
+        "non-default --context-strategy such as reconstructed_history or "
+        "prefix_compaction). Use when the model registry is missing or "
+        "inaccurate for your endpoint. With a non-default strategy, api uses "
+        "the model's context length when known (falling back to 300000) and "
+        "codex defaults to 300000; reconstructed_history estimates the history "
+        "budget via UTF-8 bytes // 3 + 1200 tokens/image, while "
+        "prefix_compaction compacts at 0.75x the window.",
     )
     ap.add_argument(
         "--reasoning-effort",
@@ -273,9 +276,10 @@ def _build_argparser() -> argparse.ArgumentParser:
         action="store_true",
         help="Omit images from API planner requests. With --policy-mode code, "
         "omit tool images from Python cell replies for every supported planner. "
-        "With --context-strategy reconstructed_history, also skip attaching "
-        "per-turn observation images. Use for text-only models. The API "
-        "planner's read_image then returns the image name with a notice.",
+        "With a non-default --context-strategy (reconstructed_history or "
+        "prefix_compaction), also skip attaching per-turn observation images. "
+        "Use for text-only models. The API planner's read_image then returns "
+        "the image name with a notice.",
     )
     ap.add_argument(
         "--planner-timeout-s",
@@ -284,17 +288,19 @@ def _build_argparser() -> argparse.ArgumentParser:
         help="Wall-clock cap in seconds for online planner runs. "
         "Default terminal interactive API/Claude sessions are exempt. "
         "Defaults to CODEX_TIMEOUT_S (codex only), GEMINI_CLI_TIMEOUT_S "
-        "(gemini_cli only), CELL_TIMEOUT_S, or 1200. With --context-strategy "
-        "reconstructed_history, per-turn timeouts default to 180s for api and "
-        "300s for codex (overridable via RPENT_TURN_TIMEOUT_S).",
+        "(gemini_cli only), CELL_TIMEOUT_S, or 1200. With a non-default "
+        "--context-strategy (reconstructed_history or prefix_compaction), "
+        "per-turn timeouts default to 180s for api and 300s for codex "
+        "(overridable via RPENT_TURN_TIMEOUT_S).",
     )
     ap.add_argument(
         "--codex-sandbox",
         choices=CODEX_SANDBOX_CHOICES,
         default=None,
         help="Shell sandbox for the Codex planner (default: full-access; "
-        "read-only with --context-strategy reconstructed_history). Ignored by "
-        "other planners.",
+        "read-only with a non-default --context-strategy such as "
+        "reconstructed_history or prefix_compaction). Ignored by other "
+        "planners.",
     )
     ap.add_argument(
         "--claude-code-max-budget-usd",

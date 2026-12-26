@@ -284,9 +284,9 @@ def test_api_backend_validation_capture_and_finish_reason_errors(
 def test_external_cancel_propagates_on_python_310(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from rpent.planner.stateless._types import external_cancel_requested
+    from rpent.planner.engine import external_cancel_requested
 
-    monkeypatch.setattr("rpent.planner.stateless._types.sys.version_info", (3, 10, 12))
+    monkeypatch.setattr("rpent.planner.engine.sys.version_info", (3, 10, 12))
     assert external_cancel_requested(cancel_requested=False) is True
     assert external_cancel_requested(cancel_requested=True) is False
 

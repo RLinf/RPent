@@ -17,6 +17,9 @@
 from rpent.planner.rollout.planner import (
     DEFAULT_TOOL_IMAGE_ENVELOPE,
     TAGGED_TOOL_IMAGE_ENVELOPE,
+    ChatToolBackend,
+    ChatTurnResult,
+    OpenAIChatBackend,
     RolloutModelError,
     RolloutPlanner,
 )
@@ -28,8 +31,11 @@ from rpent.planner.rollout.validation import (
 )
 
 __all__ = [
+    "ChatToolBackend",
+    "ChatTurnResult",
     "DEFAULT_MAX_PARALLEL_READ_CALLS",
     "DEFAULT_TOOL_IMAGE_ENVELOPE",
+    "OpenAIChatBackend",
     "RolloutModelError",
     "RolloutPlanner",
     "TAGGED_TOOL_IMAGE_ENVELOPE",

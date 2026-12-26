@@ -95,27 +95,88 @@ Planner Context
 ---------------
 
 Pydantic AI, OpenAI Chat Completions, and Codex each expect a different input
-format. To avoid writing the same history construction or compaction logic once
+format. To avoid writing history construction or prefix-compaction logic once
 per SDK, ``rpent/planner/context/`` defines a backend-neutral ``Request``
-contract translated by per-backend adapters. With ``--context-strategy default``,
-``load_strategy`` returns ``None`` and leaves history management to each planner
-SDK.
+contract translated by per-backend adapters, paired with a unified history model
+and a single strategy interface:
 
-Pick the base class that matches how your planner manages history:
+- **Unified history (``ConversationHistory``)**:
+  ``rpent.planner.context.history.ConversationHistory`` stores conversation
+  items as ``list[Item]`` (with optional ``Item.turn: int | None = None``).
+  Python cell executions and tool calls are recorded as paired ``assistant``
+  and ``tool`` ``Item`` entries, and ``cell_summary_messages()`` provides a
+  read-only summary projection derived from ``items``.
+- **Execution engine (``ContextPlanner``)**:
+  ``ContextPlanner`` in ``rpent/planner/engine.py`` runs the shared turn loop
+  over a ``TurnProtocol`` (``ToolkitTurnProtocol`` for ``RolloutPlanner`` /
+  ``ChatToolBackend``, and ``CodePolicyTurnProtocol`` for ``StatelessPlanner``
+  / ``Backend``). ``RolloutPlanner`` (using ``OpenAIChatBackend``) and
+  ``StatelessPlanner`` (using ``ApiBackend`` or ``CodexTextBackend``) are
+  preset subclasses of ``ContextPlanner``.
+- **Strategy interface (``BaseContextStrategy``)**:
+  Context strategies subclass ``BaseContextStrategy(ABC)`` and receive a
+  ``TurnContext`` with a 1-based ``turn`` index:
 
-- ``BaseContextStrategy``: rebuilds a fresh ``Request`` from structured
-  execution history each turn via ``build_request``, suited to stateless
-  long-horizon runs (for example, ``ReconstructedHistoryStrategy``, which powers
-  :ref:`code-as-policy-stateless`).
-- ``BaseCompactionStrategy``: compacts an existing multi-turn ``Request`` via
-  ``compact_request`` when approaching a ``TokenBudget``, suited to multi-turn
-  tool-call loops with reasoning traces (for example,
-  ``PrefixCompactionStrategy`` in ``rpent/planner/context/prefix_compaction.py``, used
-  by :ref:`rollout-planner`). ``compact_request`` accepts optional
-  server-measured ``current_tokens``; when retrying after a backend
-  context-overflow error, pass ``force=True`` to bypass threshold checks and
-  force a compaction pass. ``compact_request`` returns a new ``Request``
-  when it trims the input, or ``None`` when no compaction is needed.
+  - ``build_request(self, ctx: TurnContext) -> Request`` (abstract): builds
+    the turn's ``Request`` from ``ctx``.
+  - ``adapt_system_prompt(self, system_prompt: str) -> str``: optionally
+    adapts the system prompt (returns it unchanged by default).
+  - ``persist_history: ClassVar[bool] = True``: ``True`` for in-place
+    KV cache preserving strategies such as ``PrefixCompactionStrategy``;
+    ``False`` for per-turn view-rebuilding strategies such as
+    ``ReconstructedHistoryStrategy``.
+  - ``token_counters(self) -> tuple[Callable[[str], int] | None, Callable[[bytes], int] | None]``:
+    returns optional ``(count_text, count_image_tokens)`` callables.
+  - ``default_tools(self) -> tuple[Mapping[str, Any], ...] | None``: returns
+    optional default tool schemas owned by the strategy (``None`` by default).
+
+.. dropdown:: ``TurnContext`` fields
+
+   ``TurnContext`` carries ``turn`` (1-based), ``system_prompt``, ``items``,
+   ``task_prompt``, ``tools`` (``tuple[Mapping[str, Any], ...] | None = None``,
+   distinguishing ``None`` fallback from an explicit ``()`` override),
+   ``observation``, ``memo``, ``limits``, ``budget``, ``current_tokens``,
+   ``force_compact``, ``extra_instruction``, ``output_dir``, ``count_text``,
+   and ``count_image_tokens``.
+
+``BUILTIN_CONTEXT_STRATEGIES`` defines ``("default", "reconstructed_history",
+"prefix_compaction")``:
+
+- ``default``: ``load_strategy`` returns ``None`` and leaves history management
+  to each planner SDK.
+- ``reconstructed_history`` (``ReconstructedHistoryStrategy``,
+  ``persist_history = False``): rebuilds a fresh ``Request`` from structured
+  execution history each turn (see :ref:`code-as-policy-stateless`).
+- ``prefix_compaction`` (``PrefixCompactionStrategy``,
+  ``persist_history = True``): preserves the multi-turn ``Request`` prefix for
+  KV cache reuse and compacts older images, reasoning, and turns when
+  approaching a ``TokenBudget``. ``ctx.current_tokens`` may supply
+  server-measured token counts; setting ``ctx.force_compact=True`` triggers an
+  emergency compaction pass (for example, on an HTTP 400 context-overflow
+  retry).
+
+Both ``ReconstructedHistoryStrategy`` and ``PrefixCompactionStrategy`` work
+across both ``StatelessPlanner`` and ``RolloutPlanner``.
+
+.. dropdown:: ``DEFAULT_PREFIX_COMPACTION`` defaults and compaction heuristics
+
+   ``DEFAULT_PREFIX_COMPACTION`` sets ``max_messages=None``,
+   ``keep_messages=6``, ``keep_recent_images=2``, ``keep_recent_thinking=2``,
+   ``context_window=64_000``, ``max_fraction=0.75``, and ``max_tokens=None``.
+   The effective limit defaults to ``48_000`` when ``context_window`` is
+   omitted and scales as ``0.75 * context_window`` when provided.
+   ``RolloutPlanner`` uses ``48_000`` (``64_000 * 0.75``) by default, while
+   ``StatelessPlanner`` defaults ``context_window`` to ``300_000``
+   (``300_000 * 0.75 = 225_000``).
+
+   Under the default estimator (``count_text=None``), ``request_token_size``
+   compares ``(tokens, total_chars)``. Small character reductions within the
+   same 4-character bucket (for example, dropping short thinking text) are
+   accepted, while token-count regressions are rejected.
+
+   Under ``force_compact=True``, emergency pruning runs Step 1 (dropping
+   remaining thinking) and proceeds to Step 2 (dropping remaining images) only
+   if the request is still over limit or has not yet been reduced.
 
 Before sending a request, call ``validate_request`` to verify tool pairing and
 ``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,
@@ -125,7 +186,8 @@ Before sending a request, call ``validate_request`` to verify tool pairing and
 .. dropdown:: Request structure, pairing rules, and adapter details
 
    A ``Request(system, items)`` carries ordered ``Item`` entries, each with a
-   role and a tuple of typed ``Part`` values:
+   role, a tuple of typed ``Part`` values, and an optional
+   ``turn: int | None = None`` marker:
 
    .. list-table::
       :header-rows: 1
