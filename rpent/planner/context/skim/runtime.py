@@ -18,7 +18,9 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from rpent.evaluation.result import write_json_atomic
+from rpent.tools import Toolkit, ToolResult
 from rpent.utils.daemon import ProcessDaemon, watch_parent_death
+from rpent.utils.logging import get_logger
 
 from .config import SkimConfig
 
@@ -32,14 +34,29 @@ class SkimProcess:
         robot: str,
         *,
         log_path: Path,
+        toolkit: Toolkit | None = None,
         capture_dir: Path | None = None,
     ) -> None:
         self.config, self.robot = config, robot
+        self.toolkit = toolkit
         self.log_path, self.capture_dir = log_path, capture_dir
         self.stats: list[dict[str, Any]] = []
+        self._results = 0
         self._stop_lock = asyncio.Lock()
         self._daemon: ProcessDaemon | None = None
         self._directory: TemporaryDirectory | None = None
+
+    def observe_result(self, result: ToolResult) -> None:
+        """Record MCP evidence in the session-private directory before the next turn."""
+        from .evidence import publish_result
+
+        if self._directory is not None:
+            path = Path(self._directory.name) / f"result-{self._results}.json"
+            try:
+                if publish_result(path, result):
+                    self._results += 1
+            except (OSError, TypeError, ValueError):
+                get_logger("skim").warning("Cannot record MCP evidence", exc_info=True)
 
     async def start(self, *, cancelled: Callable[[], bool] | None = None) -> str | None:
         """Wait for readiness inside the caller's timeout and cancellation scope."""
@@ -66,7 +83,16 @@ class SkimProcess:
             from rpent.robots import get_robot_spec
 
             factory = get_robot_spec(self.robot).skim_adapter
-            ranges = getattr(factory(), "action_ranges", None) if factory else None
+            adapter = factory() if factory else None
+            ranges = getattr(adapter, "action_ranges", None)
+            names = getattr(adapter, "reference_tools", set)()
+            if self.toolkit is not None and any(
+                self.toolkit.get_tool(name) is not None for name in names
+            ):
+                from .cache_prefix import tool_reference
+
+                reference = tool_reference(self.toolkit.list_tools(), names)
+                write_json_atomic(root / "reference.json", reference)
             if ranges:
                 cmd.extend(["--action-ranges", json.dumps(ranges)])
             if self.capture_dir is not None:
@@ -113,11 +139,14 @@ class SkimProcess:
 
 
 async def _serve(args: argparse.Namespace) -> None:
+    from rpent.install.require import require
     from rpent.robots import get_robot_spec
 
     from .capture import ForwardedRequests
-    from .proxy import SkimProxy
     from .strategy import SkimSelectionStrategy
+
+    require("infra-skim", "websockets.asyncio.client")
+    from .proxy import SkimProxy
 
     factory = get_robot_spec(args.robot).skim_adapter
     if factory is None:
@@ -130,7 +159,16 @@ async def _serve(args: argparse.Namespace) -> None:
         adapter.action_ranges = {
             key: tuple(value) for key, value in json.loads(args.action_ranges).items()
         }
-    strategy = SkimSelectionStrategy(config, adapter)
+    root = Path(args.config).parent
+    reference = root / "reference.json"
+    strategy = SkimSelectionStrategy(
+        config,
+        adapter,
+        evidence_dir=root,
+        tool_reference=json.loads(reference.read_text(encoding="utf-8"))
+        if reference.exists()
+        else None,
+    )
     capture = ForwardedRequests(Path(args.capture_dir)) if args.capture_dir else None
     proxy = SkimProxy(strategy, stats_path=Path(args.stats), capture=capture)
     stop = asyncio.Event()

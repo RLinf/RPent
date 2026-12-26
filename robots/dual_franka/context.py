@@ -140,6 +140,16 @@ class DualFrankaAdapter(BimanualAdapter):
 
     def compact(self, observation, call, latest):
         value = super().compact(observation, call, latest)
+        if observation.step == latest.step:
+            # Non-inline views remain accessible via read_image.
+            value.update(
+                {
+                    key: item
+                    for key, item in observation.payload.items()
+                    if key in {"available_camera_views", "artifact_images"}
+                    or (key.startswith("image_") and key.endswith("_path"))
+                }
+            )
         result = value["log"]["result"]
         nested = result.get("robot_state")
         if isinstance(nested, dict) and all(

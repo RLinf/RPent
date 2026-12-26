@@ -166,9 +166,7 @@ def transitions_from_trajectory(
     if boundary not in {"agent", "task"}:
         raise ValueError("boundary must be agent or task")
     token_config = (
-        CostRewardConfig(1000000, beta=0)
-        if savings or components
-        else CostRewardConfig(reward_config.token_scale, reward_config.beta)
+        CostRewardConfig(1000000, beta=0) if savings or components else reward_config
     )
     decisions = trajectory.get("decisions") or []
     if not decisions:
@@ -196,7 +194,9 @@ def transitions_from_trajectory(
                     sum(costs), outcome["timing"]["task_duration_s"], success
                 )
             else:
-                rewards, _ = rewards_and_returns(costs, success, token_config)
+                rewards, _ = rewards_and_returns(
+                    costs, success, token_config, outcome["timing"]["task_duration_s"]
+                )
         n = len(attempts)
         next_states = transitions.next_states[:n].clone()
         next_states[-1].zero_()
@@ -208,17 +208,6 @@ def transitions_from_trajectory(
             torch.tensor(rewards, dtype=transitions.rewards.dtype),
             next_states,
             done,
-        )
-    if not (savings or components) and reward_config.latency_beta:
-        duration = (trajectory["outcome"].get("timing") or {}).get("task_duration_s")
-        if (
-            type(duration) not in (int, float)
-            or not math.isfinite(duration)
-            or duration < 0
-        ):
-            raise ValueError("valid task_duration_s required")
-        transitions.rewards[-1] -= (
-            reward_config.latency_beta * duration / reward_config.latency_scale
         )
     return transitions
 

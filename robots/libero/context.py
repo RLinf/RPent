@@ -10,6 +10,14 @@ from rpent.planner.context.skim.adapter import SnapshotAdapter
 class LiberoSkimAdapter(SnapshotAdapter):
     """Recognize simulator snapshots only when artifact names are available."""
 
+    @staticmethod
+    def reference_tools():
+        """Use registered LIBERO primitives, leaving general file tools discoverable."""
+        from robots.libero import tools
+        from rpent.tools import iter_tools
+
+        return {t.name for t in iter_tools(tools, tools.LiberoPrimitives)}
+
     def camera_order(self, payload):
         artifacts = payload.get("artifacts")
         if not isinstance(artifacts, list) or not all(

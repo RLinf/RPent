@@ -65,13 +65,24 @@ class PolicyState:
         )
         if self.policy.vla_costs:
             raise ValueError("This policy needs a native VLA episode clock")
+        if config.fixed_memory is not None and (
+            self.policy.legacy or config.fixed_memory != self.policy.model.fixed_memory
+        ):
+            raise ValueError("fixed_memory does not match the policy checkpoint")
         self.config = config
         self.count = 0
         self.previous = {}
         self.seen = {name: set() for name in ("image", "text", "action")}
         self.decision = {}
+        self.generator_state = self.policy.generator.get_state()
 
-    def decide(self, request, snapshots, current, protected, text):
+    def decide(self, request, snapshots, current, protected, text, memory_count):
+        # HTTP retries of a WebSocket create must reuse the same policy sample.
+        request = dict(request)
+        if request.get("type") == "response.create":
+            request.pop("type")
+        request.pop("stream", None)
+        request.pop("stream_options", None)
         digest = hashlib.sha256(
             json.dumps(request, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()
@@ -79,13 +90,18 @@ class PolicyState:
             "image": {
                 f"{r.key}:{j}": r.item in protected for r in snapshots for j in r.images
             },
-            "action": {r.key: r.item in current for r in snapshots},
+            "action": {
+                r.key: r.item in current for r in snapshots if r.block is not None
+            },
             "text": {
                 str(j): r.protected or r.item in text[1] for j, r in enumerate(text[0])
             },
         }
         feedback = {
-            name: {key: {"id": key, "selected": True} for key in group}
+            name: {
+                key: {"id": key, "selected": True, "protected": flag}
+                for key, flag in group.items()
+            }
             for name, group in rows.items()
         }
         if digest == self.decision.get("request_digest"):
@@ -98,38 +114,51 @@ class PolicyState:
             self.previous,
             Thresholds(c.rho_image, c.rho_text, c.rho_action, c.rho_memory),
             self.count,
+            memory_count,
         )
         if self.policy.vla_execution:
             from .vla_probe import extend_observation
 
-            obs = extend_observation(obs, [r.observation.payload for r in snapshots])
+            obs = extend_observation(
+                obs, [r.observation.payload for r in snapshots if r.block is not None]
+            )
+        self.policy.generator.set_state(self.generator_state)
         decision = self.policy.decide(obs)
         rho = decision.thresholds
         if self.policy.legacy:
             rho = replace(rho, memory=c.rho_memory)
             decision = replace(decision, thresholds=rho)
-        self.config = replace(
+        config = replace(
             c,
             rho_image=rho.image,
             rho_text=rho.text,
             rho_action=rho.action,
             rho_memory=rho.memory,
         )
-        self.count += 1
-        self.decision = {
-            "id": self.count,
-            "request_digest": digest,
-            "reused": False,
-            "scoring_version": SCORING_VERSION,
-            "observation": asdict(obs),
-            **asdict(decision),
-        }
-        return self.config, feedback, self.decision
+        return (
+            config,
+            feedback,
+            {
+                "id": self.count + 1,
+                "request_digest": digest,
+                "reused": False,
+                "scoring_version": SCORING_VERSION,
+                "checkpoint_features": self.policy.source_version,
+                "observation": asdict(obs),
+                **asdict(decision),
+            },
+        )
 
-    def finish(self, feedback, memory):
+    def finish(self, config, decision, feedback, memory):
+        if decision["reused"]:
+            return self.previous.copy()
+        self.config = config
+        self.decision = decision
+        self.count = decision["id"]
+        self.generator_state = self.policy.generator.get_state()
         self.previous = {}
         for name, rows in feedback.items():
-            scores = [r for r in rows.values() if "score" in r]
+            scores = [r for r in rows.values() if "score" in r and not r["protected"]]
             total = sum(r["score"] for r in scores)
             retained = sum(r["score"] for r in scores if r["selected"])
             self.previous[name] = {

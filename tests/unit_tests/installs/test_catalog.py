@@ -52,6 +52,15 @@ def test_documented_multi_component_and_variant_installs_resolve(catalog):
     core = read_core_dependencies(catalog.root)
     planner = read_planner_dependencies(catalog.root)
 
+    for robot in ("libero", "robocasa", "dual_franka", "yam"):
+        skim = resolve(
+            [f"robot-{robot}", "infra-skim"],
+            catalog,
+            core_dependencies=core,
+            planner_dependencies=planner,
+        )
+        assert skim.ok, skim.errors
+
     # Standalone OpenPI server requires infra-rlinf alongside model-openpi.
     openpi = resolve(
         ["model-openpi", "infra-rlinf"],

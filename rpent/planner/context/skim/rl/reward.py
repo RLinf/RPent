@@ -19,7 +19,8 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 from math import isfinite
 
-from ..text import _evidence, execution_status, is_plain_text, public_text
+from ..memory import is_memory_read, is_read_call
+from ..text import _evidence, execution_status, is_plain_text, mcp_payload, public_text
 
 
 def robot_calls(req):
@@ -41,10 +42,18 @@ def robot_calls(req):
     return result
 
 
+def _memory_block(text):
+    try:
+        return is_memory_read(mcp_payload(json.loads(text)), selected=True)
+    except (ValueError, TypeError):
+        return False
+
+
 def account(req, usage):
     """Partition attributed input; never disguise unknown costs as protocol.
 
     Recognize Skim memory references by their structured block metadata.
+    For requests with anonymous items, supply attribution.items in input order.
     The exact server input total includes cached input; output tokens are separate.
     """
 
@@ -55,10 +64,23 @@ def account(req, usage):
 
     count(usage["input_tokens"])
     groups = Counter()
-    attrs = usage["attribution"]["items"]
+    attribution = usage.get("attribution")
+    if not isinstance(attribution, dict) or not isinstance(
+        attribution.get("items"), (dict, list)
+    ):
+        raise ValueError("component reward requires per-item token attribution")
+    attrs = attribution["items"]
     calls = robot_calls(req)
-    for item in req["input"]:
-        a = attrs[item["id"]]
+    reads = {i["call_id"] for i in req["input"] if "call_id" in i and is_read_call(i)}
+    if isinstance(attrs, list) and len(attrs) != len(req["input"]):
+        raise ValueError("Attribution item count mismatch")
+    for index, item in enumerate(req["input"]):
+        if isinstance(attrs, dict) and (not item.get("id") or item["id"] not in attrs):
+            raise ValueError(
+                "Missing item attribution. Use ordered items for anonymous messages."
+            )
+        a = attrs[index] if isinstance(attrs, list) else attrs[item["id"]]
+        read = item.get("call_id") in reads and "output" in item
         n = count(a["input_tokens"])
         kind, role = item.get("type"), item.get("role")
         if kind == "reasoning":
@@ -76,7 +98,7 @@ def account(req, usage):
             continue
         blocks = item.get("output", item.get("content", []))
         if not isinstance(blocks, list):
-            groups["unmanaged"] += n
+            groups["memory" if read and _memory_block(blocks) else "unmanaged"] += n
             continue
         parts = a.get("content", [])
         if len(parts) != len(blocks):
@@ -95,11 +117,25 @@ def account(req, usage):
             ):
                 groups["tool_rules"] += token
                 continue
+            if read and _memory_block(text):
+                groups["memory"] += token
+                continue
             if role == "user" and block.get("type") == "input_text":
                 try:
                     data = json.loads(text)
                 except (ValueError, TypeError):
                     data = None
+                if (
+                    isinstance(data, list)
+                    and data
+                    and all(
+                        isinstance(d, dict)
+                        and {"name", "description", "inputSchema"} <= d.keys()
+                        for d in data
+                    )
+                ):
+                    groups["tool_rules"] += token
+                    continue
                 memory = (
                     isinstance(data, dict)
                     and {"untrusted_memory_read", "path", "content"} <= data.keys()

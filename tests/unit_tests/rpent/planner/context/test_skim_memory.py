@@ -16,16 +16,8 @@ from rpent.planner.context.skim.config import SkimConfig
 from rpent.planner.context.skim.features import Features
 from rpent.planner.context.skim.strategy import SkimSelectionStrategy
 
-from .skim_support import _exec_pair, _history, _projection, _snapshot
+from .skim_support import _exec_pair, _history, _memory_request, _projection, _snapshot
 from .skim_support import session as session
-
-
-def _memory_request(path, body):
-    request = _history()
-    data = {"path": path, "size": len(body), "content": body}
-    request["input"][2]["name"] = "mcp__rpent__read_text_file"
-    request["input"][3]["output"] = json.dumps(data)
-    return request, data
 
 
 def _memory_strategy(rho):
@@ -34,17 +26,17 @@ def _memory_strategy(rho):
     )
 
 
-def _mcp_block(payload):
-    text = json.dumps(
-        {
-            "content": [{"type": "text", "text": json.dumps(payload)}],
-            "isError": False,
-        }
-    )
-    return {"type": "input_text", "text": text}
+def _mcp_block(payload, *, settled=False):
+    result = {
+        "content": [{"type": "text", "text": json.dumps(payload)}],
+        "isError": False,
+    }
+    if settled:
+        result = {"status": "fulfilled", "value": result}
+    return {"type": "input_text", "text": json.dumps(result)}
 
 
-@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("wrapped", [None, "mcp", "settled"])
 def test_memory_selects_whole_sections_from_original_reads(monkeypatch, wrapped):
     header = "---\nscope: global\n---\nIntro\n"
     grasp = "## Grasp\n1. Align.\n2. Close.\n### Check\nVerify.\n"
@@ -55,7 +47,7 @@ def test_memory_selects_whole_sections_from_original_reads(monkeypatch, wrapped)
         items[2:4] = _exec_pair(
             "memory",
             "text(await tools.mcp__rpent__read_text_file({path: '/memory/global/cup.md'}))",
-            [_mcp_block(data)],
+            [_mcp_block(data, settled=wrapped == "settled")],
         )
     original = copy.deepcopy(request)
     session = _memory_strategy(0.6)
@@ -67,7 +59,11 @@ def test_memory_selects_whole_sections_from_original_reads(monkeypatch, wrapped)
         result = session.compact_request(request)
         output = result["input"][3]["output"]
         if wrapped:
-            output = json.loads(output[0]["text"])["content"][0]["text"]
+            envelope = json.loads(output[0]["text"])
+            if wrapped == "settled":
+                assert envelope["status"] == "fulfilled"
+                envelope = envelope["value"]
+            output = envelope["content"][0]["text"]
         assert json.loads(output) == {**data, "content": header + section}
         assert session.last_stats["memory"] == {"candidates": 2, "kept": 1}
         assert result["input"][4:] == items[4:]
@@ -104,7 +100,7 @@ def test_fixed_memory_prefix_preserves_mixed_results_and_deduplicates_reads(sess
     items[2:4] = _exec_pair(
         "memory",
         "await tools.mcp__rpent__read_text_file({path:'/memory/MEMORY.md'})",
-        [result, other, result],
+        [result, other, _mcp_block(data, settled=True)],
     )
     original = copy.deepcopy(request)
     short = session.compact_request({**request, "input": items[:4]})
@@ -124,11 +120,7 @@ def test_fixed_memory_prefix_preserves_mixed_results_and_deduplicates_reads(sess
 
 
 @pytest.mark.parametrize("rho", [1, 0.6])
-def test_mixed_file_read_does_not_protect_old_projections(session, rho, monkeypatch):
-    # Give only the ten projection candidates positive relevance.
-    monkeypatch.setattr(
-        session.features, "similarity", lambda text, query: float("world_xyz" in text)
-    )
+def test_mixed_file_read_preserves_all_projection_coordinates(session, rho):
     session.config = replace(session.config, rho_memory=rho)
     request = _history()
     items = request["input"]
@@ -158,9 +150,105 @@ def test_mixed_file_read_does_not_protect_old_projections(session, rho, monkeypa
         )
     else:
         assert blocks[0] == memory
-    assert 0 < len(blocks[3:]) < 10
-    for block in blocks[3:]:
+    assert len(blocks[3:]) == len(projections)
+    for i, block in enumerate(blocks[3:]):
         data = json.loads(json.loads(block["text"])["content"][0]["text"])
+        assert data["pixel"] == [i, 1]
         assert data["world_xyz"] == [1, 2, 3]
         assert data["camera"] == "wrist" and data["step"] == 0
         assert "source_artifact" not in data and "image_size" not in data
+
+
+def test_robot_reference_uses_enabled_schemas_only(monkeypatch):
+    from robots.libero import tools
+    from rpent.planner.context.skim.cache_prefix import tool_reference
+    from rpent.tools import iter_tools
+
+    monkeypatch.setattr("rpent.utils.templates.default_variables", lambda: {})
+    enabled = [t for t in iter_tools(tools.LiberoPrimitives) if t.name == "move_pose"]
+    ref = tool_reference(enabled, LiberoSkimAdapter.reference_tools())
+    assert list(ref) == ["mcp__rpent__move_pose"]
+    schema = ref["mcp__rpent__move_pose"]["inputSchema"]
+    assert "xyz" not in schema.get("required", ())
+    assert "quaternion_xyzw" in schema["properties"]
+
+
+def test_robot_prefix_and_lookup_preserve_unknown_tools_and_evidence(session):
+    name = "mcp__rpent__test"
+    session.tool_reference = {
+        name: {
+            "description": "Test",
+            "inputSchema": {"properties": {"x": {"type": "number"}}},
+        }
+    }
+
+    def block(text):
+        return {"type": "input_text", "text": text}
+
+    definition = {
+        "name": name,
+        "description": "Test\n\nexec tool declaration:\n```ts\ndeclare const tools: { "
+        + name
+        + "(args: {\n  x?: number;\n}): Promise<CallToolResult>; };\n```",
+    }
+    changed = {
+        **definition,
+        "description": definition["description"].replace("x?:", "x:"),
+    }
+    retyped = {
+        **definition,
+        "description": definition["description"].replace("number", "string"),
+    }
+    others = [changed, retyped, {"name": "unrelated", "description": "Other"}]
+    runtime = [
+        {"type": "namespace", "name": "clock"},
+        {
+            "type": "namespace",
+            "name": "functions",
+            "tools": [{"name": "exec"}, {"name": "request_user_input"}],
+        },
+    ]
+    task = {
+        "type": "message",
+        "role": "user",
+        "content": [block("<multi_agent_mode>user data")],
+    }
+    source = {
+        "tools": runtime,
+        "input": [
+            {"type": "additional_tools", "tools": runtime},
+            {
+                "type": "message",
+                "role": "developer",
+                "content": [block("<multi_agent_role>agent"), block("keep")],
+            },
+            task,
+        ],
+    }
+    original = copy.deepcopy(source)
+    first = session.compact_request(source)
+    assert original == source
+    assert (
+        first["tools"]
+        == first["input"][0]["tools"]
+        == [{**runtime[1], "tools": [{"name": "exec"}]}]
+    )
+    assert first["input"][1]["content"] == [block("keep")]
+    assert first["input"][3] == task
+    projection = block(json.dumps(_projection()))
+    source["input"] += _exec_pair(
+        "lookup",
+        "text(ALL_TOOLS)",
+        [
+            block(json.dumps([definition, *others])),
+            projection,
+            block(json.dumps(definition)),
+        ],
+    )
+    result = session.compact_request(source)
+    assert result["input"][:4] == first["input"]
+    output = result["input"][-1]["output"]
+    assert json.loads(output[0]["text"]) == [{"name": name}, *others]
+    assert output[1] == projection
+    assert json.loads(output[2]["text"]) == {"name": name}
+    assert session.compact_request(result) is None

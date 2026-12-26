@@ -132,6 +132,7 @@ class SkimProxy:
                 )
 
     def _select(self, original, source):
+        started_at = time.time()
         started = time.perf_counter()
         selected = self.strategy.compact_request(source)
         if selected is None:
@@ -145,11 +146,12 @@ class SkimProxy:
         row = {
             **({"warmup_s": self.warmup_s} if not self.stats else {}),
             "selection_s": elapsed,
+            "timing": {"started_at": started_at},
             "selection": getattr(self.strategy, "last_stats", {}),
         }
         return selected, row
 
-    def _rewrite(self, body: bytes, encoding: str) -> bytes:
+    def _rewrite(self, body: bytes, encoding: str) -> tuple[bytes, dict]:
         decoded = _decode(body, encoding)
         original = json.loads(decoded)
         if not isinstance(original, dict):
@@ -163,9 +165,9 @@ class SkimProxy:
         row.update(
             transport="http", input_bytes=len(decoded), output_bytes=len(serialized)
         )
-        self.stats.append(row)
-        self._save_stats()
-        return _encode(serialized, encoding) if rewritten is not original else body
+        return (
+            _encode(serialized, encoding) if rewritten is not original else body
+        ), row
 
     async def _feedback(self, response, row, started):
         """Pass through decoded HTTP chunks and keep only bounded usage evidence."""
@@ -185,23 +187,36 @@ class SkimProxy:
             if event.get("type") in {"response.failed", "response.incomplete", "error"}:
                 row["terminal_event"] = event["type"]
 
+        async def save():
+            row.setdefault("timing", {}).update(
+                status=response.status_code,
+                latency_s=time.perf_counter() - started,
+                transport_error=bool(row.get("terminal_event")),
+            )
+            await asyncio.to_thread(self._work, self._save_stats)
+
+        saved = False
+        document = (
+            response.headers.get("content-type", "").split(";")[0].strip().lower()
+            == "application/json"
+        )
         async for chunk in response.aiter_bytes():
-            yield chunk
-            for i, part in enumerate(chunk.split(b"\n")):
+            for i, part in enumerate([chunk] if document else chunk.split(b"\n")):
                 if i:
                     if len(pending) <= limit:
                         observe(bytes(pending))
                     pending.clear()
                 if len(pending) <= limit:
                     pending.extend(part[: limit + 1 - len(pending)])
-        if pending and len(pending) <= limit:
-            observe(bytes(pending))
-        row["timing"] = {
-            "status": response.status_code,
-            "latency_s": time.perf_counter() - started,
-            "transport_error": bool(row.get("terminal_event")),
-        }
-        await asyncio.to_thread(self._work, self._save_stats)
+            # Codex can stop reading immediately after the final SSE event.
+            if not saved and ("usage" in row or "terminal_event" in row):
+                await save()
+                saved = True
+            yield chunk
+        if not saved:
+            if pending and len(pending) <= limit:
+                observe(bytes(pending))
+            await save()
 
     def _websocket_request(self, frame, history):
         raw = history.expand(frame)
@@ -220,8 +235,6 @@ class SkimProxy:
             wire_items=len(wire["input"]),
             sent_bytes=len(body.encode()),
         )
-        self.stats.append(row)
-        self._save_stats()
         history.begin(raw)
         return body, row
 
@@ -243,16 +256,19 @@ class SkimProxy:
         row = None
         sent_at = None
         preparing = False
+        cancelled = False
         incoming = asyncio.Queue(maxsize=1)
 
         async def receive(upstream):
+            nonlocal cancelled
             while True:
                 message = await downstream.receive_text()
                 request = json.loads(message)
                 if not isinstance(request, dict):
                     raise ValueError("Expected a WebSocket request object")
                 if request.get("type") == "response.cancel":
-                    if preparing:
+                    if preparing or not incoming.empty():
+                        cancelled = True
                         return
                     await upstream.send(message)
                 else:
@@ -262,6 +278,8 @@ class SkimProxy:
             nonlocal row, sent_at, preparing
             while True:
                 request = await incoming.get()
+                if cancelled:
+                    return
                 try:
                     preparing = True
                     async with lock:
@@ -282,7 +300,10 @@ class SkimProxy:
                     continue
                 finally:
                     preparing = False
+                if cancelled:
+                    return
                 row = prepared
+                self.stats.append(row)
                 sent_at = time.perf_counter()
                 await upstream.send(body)
                 prepared["sent"] = True
@@ -363,8 +384,15 @@ class SkimProxy:
             await downstream.close(
                 code=1008, reason="Expected sequential Responses requests"
             )
-        except (WebSocketException, OSError, TimeoutError):
-            await downstream.close(code=1011, reason="Skim upstream connection failed")
+        except (WebSocketException, OSError, TimeoutError) as exc:
+            if downstream.application_state == WebSocketState.CONNECTING:
+                await downstream.send_denial_response(
+                    Response(status_code=504 if isinstance(exc, TimeoutError) else 502)
+                )
+            else:
+                await downstream.close(
+                    code=1011, reason="Skim upstream connection failed"
+                )
         finally:
             if (
                 downstream.client_state == WebSocketState.CONNECTED
@@ -393,15 +421,19 @@ class SkimProxy:
                     )
                     try:
                         async with lock:
-                            body = await asyncio.to_thread(
+                            body, prepared = await asyncio.to_thread(
                                 self._work, self._rewrite, body, encoding
                             )
+                            if await request.is_disconnected():
+                                return Response(status_code=499)
+                            self.stats.append(prepared)
+                            await asyncio.to_thread(self._work, self._save_stats)
                             if getattr(
                                 getattr(self.strategy, "config", None),
                                 "policy_checkpoint",
                                 None,
                             ):
-                                row = self.stats[-1]
+                                row = prepared
                     except (ValueError, OSError, EOFError, zlib.error) as exc:
                         return JSONResponse(
                             {
@@ -438,12 +470,13 @@ class SkimProxy:
                 if row is not None:
                     response_headers.pop("content-encoding", None)
                     stream = self._feedback(upstream, row, started)
-                return StreamingResponse(
+                response = StreamingResponse(
                     stream,
                     status_code=upstream.status_code,
-                    headers=response_headers,
                     background=BackgroundTask(upstream.aclose),
                 )
+                response.raw_headers = response_headers.raw
+                return response
 
             async def ready_response(request: Request):
                 return JSONResponse({"ready": True})

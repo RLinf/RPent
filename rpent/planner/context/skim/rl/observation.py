@@ -17,7 +17,8 @@
 from dataclasses import dataclass
 from math import log1p
 
-FEATURE_VERSION = "counts-full-history-toolrules-chronological-pose-v3"
+V01_FEATURE_VERSION = "counts-full-history-toolrules-chronological-pose-v3"
+FEATURE_VERSION = "skim-markdown-sections-v4"
 SCORING_VERSION = "score-mass-full-history-toolrules-chronological-pose-v3"
 
 
@@ -37,6 +38,7 @@ def observe(
     previous: dict,
     thresholds: object,
     decision_count: int,
+    memory_count: int = 0,
 ) -> Observation:
     """Read state without scoring or committing a selection.
 
@@ -76,18 +78,18 @@ def observe(
             values[prefix + "previous_" + field + "_missing"] = 1 - len(measured) / max(
                 1, len(old_rows)
             )
-    # Preserve checkpoint input positions. Official file reads have no v01
-    # fragment IDs or per-fragment scores.
+    # A Markdown section is both the scoring unit and the indivisible retained block.
     memory = previous.get("memory", {})
     count = memory.get("candidates", 0)
-    values["memory.enabled"] = float(bool(memory))
-    values["memory.blocks_log"] = log1p(count)
-    values["memory.fragments_log"] = 0.0
+    values["memory.enabled"] = float(memory_count > 0)
+    values["memory.blocks_log"] = log1p(memory_count)
+    values["memory.fragments_log"] = log1p(memory_count)
     values["memory.previous_rho"] = thresholds.memory
     values["memory.previous_selection_available"] = float(count > 0)
     values["memory.previous_retained_fraction"] = memory.get("kept", 0) / max(1, count)
-    values["memory.previous_relevance_mean"] = 0.0
-    values["memory.previous_relevance_missing"] = 1.0
-    values["memory.previous_nc"] = 0.0
-    values["memory.previous_nc_missing"] = 1.0
+    for field in ("relevance_mean", "nc"):
+        metric = memory.get(field)
+        values["memory.previous_" + field] = metric if metric is not None else 0.0
+        missing = "relevance_missing" if field == "relevance_mean" else "nc_missing"
+        values["memory.previous_" + missing] = float(metric is None)
     return Observation(tuple(values), tuple(float(x) for x in values.values()))

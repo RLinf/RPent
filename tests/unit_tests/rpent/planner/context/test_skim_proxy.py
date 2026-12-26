@@ -44,6 +44,8 @@ def test_proxy_compression_streaming_auth_and_cleanup(session, encoding, route):
             received.append((dict(self.headers), body, self.path))
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Set-Cookie", "a=1; Path=/")
+            self.send_header("Set-Cookie", "b=2; Path=/")
             self.end_headers()
             self.wfile.write(b"data: first\n\n")
             self.wfile.flush()
@@ -85,6 +87,7 @@ def test_proxy_compression_streaming_auth_and_cleanup(session, encoding, route):
                     },
                 ) as response:
                     assert response.status_code == 200
+                    assert dict(response.cookies) == {"a": "1", "b": "2"}
                     lines = response.aiter_lines()
                     assert await anext(lines) == "data: first"
                     assert (
@@ -125,7 +128,7 @@ def test_http_trace_io_failure_does_not_block_selection(session, tmp_path, monke
     proxy = SkimProxy(session, capture=capture)
     request = _history()
     assert json.loads(
-        proxy._rewrite(json.dumps(request).encode(), "")
+        proxy._rewrite(json.dumps(request).encode(), "")[0]
     ) == session.compact_request(request)
 
 
@@ -140,3 +143,20 @@ def test_unchanged_request_is_forwarded_without_selection_stats():
     forwarded, stats = SkimProxy(NoChange())._select(request, request)
     assert forwarded is request
     assert stats["selection"] == {}
+
+
+def test_http_feedback_reads_multiline_json(session):
+    proxy = SkimProxy(session)
+    row = {}
+    body = json.dumps({"usage": {"input_tokens": 42}, "id": "cmp_1"}, indent=2).encode()
+
+    async def exercise():
+        response = httpx.Response(
+            200, content=body, headers={"content-type": "application/json"}
+        )
+        chunks = [b async for b in proxy._feedback(response, row, 0)]
+        assert b"".join(chunks) == body
+
+    asyncio.run(exercise())
+    assert row["response_id"] == "cmp_1"
+    assert row["usage"]["input_tokens"] == 42

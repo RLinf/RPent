@@ -171,3 +171,11 @@ def snapshot_at(request, step):
 
 def put_snapshot(request, step, value):
     request["input"][2 + 2 * step]["output"][0]["text"] = json.dumps(value)
+
+
+def _memory_request(path, body):
+    request = _history()
+    data = {"path": path, "size": len(body), "content": body}
+    request["input"][2]["name"] = "mcp__rpent__read_text_file"
+    request["input"][3]["output"] = json.dumps(data)
+    return request, data

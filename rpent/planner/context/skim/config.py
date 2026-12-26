@@ -24,6 +24,7 @@ class SkimConfig:
     policy_checkpoint: str | None = None
     sample: bool = False
     seed: int = 0
+    fixed_memory: bool | None = None
 
     @property
     def selects_history(self) -> bool:
@@ -49,6 +50,13 @@ class SkimConfig:
             raise ValueError(
                 "Expected boolean sample and a nonnegative 63-bit integer seed"
             )
+        if self.fixed_memory is not None:
+            if type(self.fixed_memory) is not bool or not self.policy_checkpoint:
+                raise ValueError(
+                    "fixed_memory requires a boolean and policy_checkpoint"
+                )
+            if self.fixed_memory and self.rho_memory != 1:
+                raise ValueError("fixed_memory requires rho_memory=1")
         if self.sample and not self.policy_checkpoint:
             raise ValueError("Sampling requires a policy_checkpoint")
         for value in (self.rho_image, self.rho_text, self.rho_action, self.rho_memory):

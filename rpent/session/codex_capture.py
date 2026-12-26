@@ -78,8 +78,7 @@ def import_codex_trace(
             continue
         events.sort(key=lambda event: event["seq"])
         stats["bundles"] += 1
-        # Only projected requests need to decode the account SDK's sharded trace.
-        reader = _CodexPayloadReader(trace_file, sharded=request_resolver is not None)
+        reader = _CodexPayloadReader(trace_file)
         planner_ids = _import_codex_planners(
             state, events, reader, stats, request_resolver
         )
@@ -134,8 +133,7 @@ def finalize_codex_capture(
 class _CodexPayloadReader:
     """Read legacy JSON or framed zstd payloads, caching two shards per bundle."""
 
-    def __init__(self, trace_file: Path, *, sharded: bool) -> None:
-        self.sharded = sharded
+    def __init__(self, trace_file: Path) -> None:
         self.trace_file = trace_file
         self.bundle = trace_file.parent.resolve()
         self.shards: OrderedDict[int, tuple[bytes, dict[str, tuple[int, int]]]] = (
@@ -219,13 +217,10 @@ class _CodexPayloadReader:
 
     def read(self, reference: dict[str, Any]) -> dict[str, Any]:
         """Decode a complete payload, including media stored in other shards."""
-        if self.sharded:
-            try:
-                data = json.loads(self._bytes(reference))
-            except (KeyError, TypeError, ImportError) as exc:
-                raise ValueError(f"invalid shard reference: {exc}") from exc
-        else:
-            data = json.loads(self._path(reference["path"]).read_text(encoding="utf-8"))
+        try:
+            data = json.loads(self._bytes(reference))
+        except (KeyError, TypeError, ImportError) as exc:
+            raise ValueError(f"invalid payload reference: {exc}") from exc
         if not isinstance(data, dict):
             raise ValueError("expected a native payload object")
         return data
@@ -244,8 +239,11 @@ def _read_codex_payload(
         try:
             data = reader.read(reference)
         except (OSError, ValueError) as exc:
-            key = "raw_payload_id" if reader.sharded else "path"
-            identifier = reference.get(key) if isinstance(reference, dict) else None
+            identifier = (
+                reference.get("path", reference.get("raw_payload_id"))
+                if isinstance(reference, dict)
+                else None
+            )
             detail = f"{reader.trace_file}: {identifier}: {exc}"
             errors.append(detail)
             reason = MissingInfo("capture_failed", detail)

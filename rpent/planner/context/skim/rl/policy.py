@@ -27,7 +27,13 @@ from torch import nn
 from torch.distributions import Normal
 
 from .controller import Decision, Thresholds
-from .observation import FEATURE_VERSION, SCORING_VERSION, Observation, observe
+from .observation import (
+    FEATURE_VERSION,
+    SCORING_VERSION,
+    V01_FEATURE_VERSION,
+    Observation,
+    observe,
+)
 
 
 @cache
@@ -244,6 +250,10 @@ class MLPController:
         version = (
             checkpoint.get("feature_version") if isinstance(checkpoint, dict) else None
         )
+        # Warm-start v01 actors with the same ordered inputs. Replay remains version-strict.
+        self.source_version = version
+        if isinstance(version, str) and version.startswith(V01_FEATURE_VERSION):
+            version = FEATURE_VERSION + version.removeprefix(V01_FEATURE_VERSION)
         self.legacy = version == feature_schema(legacy=True)[0]
         self.vla_execution, self.vla_costs = vla_flags(version)
         self.expected_version, self.expected_names = feature_schema(
@@ -251,7 +261,7 @@ class MLPController:
         )
         if not isinstance(checkpoint, dict) or (
             checkpoint.get("format_version") not in ((1,) if self.legacy else (2, 3, 4))
-            or checkpoint.get("feature_version") != self.expected_version
+            or version != self.expected_version
             or checkpoint.get("scoring_version") != SCORING_VERSION
             or checkpoint.get("feature_names") != list(self.expected_names)
         ):

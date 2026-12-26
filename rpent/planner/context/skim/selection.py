@@ -18,8 +18,9 @@ def select_by_score_mass(scores: dict[str, float], rho: float) -> set[str]:
 
     Keep all entries when their total score is zero.
     """
-    if type(rho) not in (int, float) or not 0 < rho <= 1:
-        raise ValueError("rho must be in (0, 1]")
+    if not _real(rho) or not 0 < rho <= 1:
+        raise ValueError(f"rho must be a finite real number in (0, 1], got {rho!r}")
+    rho = float(rho)
     if any(not isfinite(score) or score < 0 for score in scores.values()):
         raise ValueError("Skim scores must be finite and nonnegative")
     total = sum(scores.values())
@@ -42,7 +43,7 @@ def flatten(
     leaves = {}
 
     def visit(item, path):
-        if isinstance(item, dict):
+        if isinstance(item, Mapping):
             entries = item.items()
         elif isinstance(item, (list, tuple)) and path not in preserve:
             entries = enumerate(item)
@@ -70,8 +71,8 @@ def _subtract(a, b):
 
 
 def difference(
-    current: dict[str, Any],
-    previous: dict[str, Any],
+    current: Mapping[str, Any],
+    previous: Mapping[str, Any],
     ranges: Mapping[str, tuple[float, float]],
     features: Features | None = None,
 ) -> float | None:
@@ -101,7 +102,7 @@ def difference(
 
 
 def orientation_difference(
-    current: dict[str, Any], previous: dict[str, Any], *, fields: tuple[str, ...]
+    current: Mapping[str, Any], previous: Mapping[str, Any], *, fields: tuple[str, ...]
 ) -> float | None:
     """Measure quaternion rotation independently of sign and scalar normalization."""
     return _rotation(
@@ -130,8 +131,8 @@ def _rotation(current, previous, fields):
 
 
 def physical_change(
-    current: dict[str, Any],
-    previous: dict[str, Any],
+    current: Mapping[str, Any],
+    previous: Mapping[str, Any],
     ranges: Mapping[str, tuple[float, float]],
     features: Features | None = None,
     *,

@@ -82,6 +82,7 @@ from rpent.planner.utils.sdk import (
     status_field,
     unwrap,
 )
+from rpent.prompt.evaluate import CODEX_MCP_OUTPUT
 from rpent.session.codex_capture import finalize_codex_capture
 from rpent.tools.base import FINISH_TOOLS, finish_payload
 from rpent.tools.toolkit import Toolkit
@@ -179,6 +180,8 @@ class CodexPlanner(Planner):
             else None
         )
         prompt = f"{system_prompt}\n\n{user_message}" if system_prompt else user_message
+        if self._skim is not None and CODEX_MCP_OUTPUT not in (system_prompt or ""):
+            prompt = f"{CODEX_MCP_OUTPUT}\n\n{prompt}"
         result = None
         try:
             result = run_planner_loop(
@@ -245,6 +248,7 @@ class CodexPlanner(Planner):
             skim_process = SkimProcess(
                 self._skim,
                 self._skim_robot,
+                toolkit=toolkit,
                 log_path=artifacts.sidecar(".skim.log"),
                 capture_dir=trace_root / "skim" if trace_root is not None else None,
             )
@@ -256,7 +260,12 @@ class CodexPlanner(Planner):
                 **options,
             )
 
+        def observe_result(result):
+            if skim_process is not None:
+                skim_process.observe_result(result)
+
         error, stop_reason, cleanup_complete = await run_agent(
+            on_result=observe_result if self._skim is not None else None,
             prompt=prompt,
             toolkit=toolkit,
             max_turns=max_turns,

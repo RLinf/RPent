@@ -14,7 +14,11 @@ from rpent.planner.base import strip_mcp_prefix
 from rpent.planner.context.skim.features import Features
 from rpent.planner.context.skim.selection import physical_change
 from rpent.planner.context.skim.strategy import Observation
-from rpent.planner.context.skim.text import mcp_payload, tool_failed
+from rpent.planner.context.skim.text import (
+    mcp_payload,
+    result_envelope,
+    tool_failed,
+)
 
 
 class SnapshotAdapter:
@@ -25,6 +29,8 @@ class SnapshotAdapter:
     action_ranges = {}
     fixed_thresholds_only = False
     preserve_tool_outputs = False
+    extra_memory_read = None
+    trim_runtime = False
 
     def camera_order(self, payload):
         order = payload.get("image_block_order", [])
@@ -57,6 +63,10 @@ class SnapshotAdapter:
     def protect_transition(current, previous):
         return False
 
+    @staticmethod
+    def _result_failed(command, result):
+        return result.get("ok") is False
+
     def observation(self, payload: dict[str, Any]) -> Observation | None:
         """Ignore unknown tool results and malformed snapshots."""
         state, log = payload.get("state"), payload.get("log")
@@ -82,7 +92,7 @@ class SnapshotAdapter:
             or payload.get("interrupted")
             or result.get("interrupted")
             or result.get("error")
-            or result.get("ok") is False
+            or self._result_failed(command, result)
         )
         protected = (
             fault
@@ -123,6 +133,7 @@ class SnapshotAdapter:
             wrapper = json.loads(block["text"])
         except (KeyError, ValueError, TypeError):
             return block
+        envelope = result_envelope(wrapper)
         value = mcp_payload(wrapper)
         if not isinstance(value, dict) or not (
             {"world_xyz", "center_xyz"} & value.keys()
@@ -134,8 +145,8 @@ class SnapshotAdapter:
             return block
         value.pop("image_size", None)
         value.pop("source_artifact", None)
-        if value is not wrapper:
-            wrapper["content"][0]["text"] = json.dumps(
+        if value is not envelope:
+            envelope["content"][0]["text"] = json.dumps(
                 value, ensure_ascii=False, separators=(",", ":")
             )
         return {
@@ -215,7 +226,13 @@ class SnapshotAdapter:
     def action_score(
         self, observation: Observation, previous: Observation | None, features: Features
     ) -> float:
-        """Compare commands and poses only on known scales."""
+        """Return the scalar importance used in fixed-threshold selection."""
+        return self.action_metrics(observation, previous, features)[0]
+
+    def action_metrics(
+        self, observation: Observation, previous: Observation | None, features: Features
+    ) -> tuple[float, int]:
+        """Compute the score and its event signal in one pass."""
         changes = []
         if previous is not None:
             command, old_command = observation.command, previous.command
@@ -264,7 +281,7 @@ class SnapshotAdapter:
             for key in ("gripper_closed", "holding"):
                 a, b = observation.state.get(key), previous.state.get(key)
                 event |= isinstance(a, bool) and isinstance(b, bool) and a != b
-        return (delta + int(event)) / 2
+        return (delta + int(event)) / 2, int(event)
 
 
 class BimanualAdapter(SnapshotAdapter):

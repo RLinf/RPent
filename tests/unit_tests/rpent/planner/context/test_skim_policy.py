@@ -66,10 +66,13 @@ def test_sampled_skim_stats_train_sac(tmp_path, monkeypatch):
     import sys
     import time
 
+    from rpent.dashboard.events import NullDashboardEventSink, StepRecordEvent
     from rpent.planner.context.skim.proxy import SkimProxy
     from rpent.planner.context.skim.rl.returns import CostRewardConfig
+    from rpent.planner.context.skim.rl.reward import TotalSavingsRewardConfig
     from rpent.planner.context.skim.rl.sac import SACTrainer
-    from rpent.planner.context.skim.rl.trajectory import from_stats, main
+    from rpent.planner.context.skim.rl.trajectory import TaskClock, from_stats, main
+    from rpent.session.base import StepRecord
 
     path = checkpoint(tmp_path)
     config = tmp_path / "config.json"
@@ -99,6 +102,7 @@ def test_sampled_skim_stats_train_sac(tmp_path, monkeypatch):
 
     class Stream:
         status_code = 200
+        headers = {"content-type": "text/event-stream"}
 
         async def aiter_bytes(self):
             for chunk in chunks:
@@ -106,10 +110,18 @@ def test_sampled_skim_stats_train_sac(tmp_path, monkeypatch):
 
     async def http():
         stream = proxy._feedback(Stream(), proxy.stats[0], time.perf_counter())
-        assert b"".join([chunk async for chunk in stream]) == b"".join(chunks)
+        for chunk in chunks:
+            assert await anext(stream) == chunk
+        await stream.aclose()
+        assert proxy.stats[0]["usage"] == usage
 
+    clock = TaskClock(NullDashboardEventSink())
+    clock.start()
     body = json.dumps(source).encode()
-    assert proxy._rewrite(body, "") == proxy._rewrite(body, "")
+    first, row = proxy._rewrite(body, "")
+    second, retry = proxy._rewrite(body, "")
+    assert first == second
+    proxy.stats.extend([row, retry])
     assert proxy.stats[1]["selection"]["decision"]["reused"]
     asyncio.run(http())
     proxy.stats[1].update(
@@ -120,11 +132,18 @@ def test_sampled_skim_stats_train_sac(tmp_path, monkeypatch):
         response_id="resp2",
     )
     rows = json.loads(json.dumps(proxy.stats))
-    outcome = {"environment_success": True, "agent_error": None}
+    clock.emit(StepRecordEvent(StepRecord(0, {}, terminated=True), None))
+    clock.emit(StepRecordEvent(StepRecord(1, {}, truncated=True), None))
+    timing = clock.finish()
+    assert timing["task_end_reason"] == "environment_terminated"
+    outcome = {"environment_success": True, "agent_error": None, "timing": timing}
     trajectory = from_stats(rows, outcome, episode_id="demo")
     assert trajectory["audit_complete"]
     assert len(trajectory["decisions"]) == 1
     assert len(trajectory["decisions"][0]["attempts"]) == 2
+    task = SACTrainer(MLPController(path), boundary="task")
+    task.add(trajectory, TotalSavingsRewardConfig(10000, 60))
+    assert task.update()["actor_updated"]
     trainer = SACTrainer(MLPController(path))
     trainer.add(trajectory, CostRewardConfig(1000))
     assert len(trainer.replay.actions) == 1
@@ -134,7 +153,15 @@ def test_sampled_skim_stats_train_sac(tmp_path, monkeypatch):
     assert MLPController(updated).version != MLPController(path).version
     transcript = tmp_path / "transcript.json"
     output = tmp_path / "episode.json"
-    transcript.write_text(json.dumps({"stats": {"skim": rows}, **outcome}))
+    transcript.write_text(
+        json.dumps(
+            {
+                "stats": {"skim": rows, "skim_timing": timing},
+                "environment_success": True,
+                "error": None,
+            }
+        )
+    )
     monkeypatch.setattr(
         sys,
         "argv",
@@ -150,6 +177,15 @@ def test_sampled_skim_stats_train_sac(tmp_path, monkeypatch):
     )
     main()
     assert json.loads(output.read_text()) == trajectory
+    output.unlink()
+    transcript.write_text(
+        json.dumps(
+            {**json.loads(transcript.read_text()), "cancelled_reason": "task_replaced"}
+        )
+    )
+    with pytest.raises(SystemExit):
+        main()
+    assert not output.exists()
     del rows[0]["usage"]
     assert not from_stats(rows, outcome, episode_id="demo")["audit_complete"]
 
@@ -192,3 +228,55 @@ def test_incompatible_stage_weights_fail_before_inference(tmp_path):
     torch.save(data, path)
     with pytest.raises(ValueError, match="schema/version mismatch"):
         MLPController(path)
+
+
+def test_policy_feedback_commits_only_after_selection(tmp_path, monkeypatch):
+    from math import log1p
+
+    from .skim_support import _memory_request
+
+    config = SkimConfig(
+        1, 1, 1, policy_checkpoint=str(checkpoint(tmp_path)), sample=True
+    )
+    adapter = get_robot_spec("libero").skim_adapter()
+    strategy = SkimSelectionStrategy(config, adapter)
+    request, _ = _memory_request(
+        "/memory/global/cup.md", "## Hold\nGrip.\n## Release\nOpen.\n"
+    )
+
+    def fail(*args):
+        raise ValueError("failed selection")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(strategy, "_images", fail)
+        with pytest.raises(ValueError, match="failed selection"):
+            strategy.compact_request(request)
+    assert strategy.policy.count == 0
+    strategy.features.similarity = lambda a, b: 0.5
+    strategy.compact_request({**request, "type": "response.create"})
+    assert strategy.last_stats["memory"]["candidates"] == 2
+    reference = SkimSelectionStrategy(config, adapter)
+    reference.features.similarity = strategy.features.similarity
+    reference.compact_request(request)
+    assert strategy.last_stats["decision"] == reference.last_stats["decision"]
+    strategy.compact_request({**request, "stream": True, "stream_options": {}})
+    assert strategy.last_stats["decision"]["reused"]
+    strategy.compact_request({**request, "model": "changed"})
+    obs = strategy.last_stats["decision"]["observation"]
+    values = dict(zip(obs["names"], obs["values"], strict=True))
+    assert len(values) == 66
+    assert values["memory.blocks_log"] == log1p(2)
+    assert values["memory.previous_relevance_mean"] == 0.5
+    for key in (
+        "image.previous_score_missing",
+        "action.previous_event_missing",
+        "action.previous_score_missing",
+    ):
+        assert values[key] == 0
+    with pytest.raises(ValueError, match="fixed_memory"):
+        SkimSelectionStrategy(
+            SkimConfig(
+                1, 1, 1, policy_checkpoint=config.policy_checkpoint, fixed_memory=True
+            ),
+            adapter,
+        )

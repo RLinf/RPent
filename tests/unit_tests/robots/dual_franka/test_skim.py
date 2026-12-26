@@ -74,6 +74,11 @@ def test_handoff_and_hardware_faults(flat):
     critical = snapshot_at(req, 3)
     critical["state"]["joint_health"]["left"]["status"] = "critical"
     put_snapshot(req, 3, critical)
+    cameras = {
+        "image_left_wrist_path": "left.png",
+        "available_camera_views": ["left_wrist", "d455"],
+    }
+    put_snapshot(req, 7, {**snapshot_at(req, 7), **cameras})
     if flat:
         for step in range(8):
             row = snapshot_at(req, step)
@@ -86,6 +91,7 @@ def test_handoff_and_hardware_faults(flat):
     assert req == original
     for step in (1, 2, 3):
         assert out["input"][2 + 2 * step] == req["input"][2 + 2 * step]
+    assert cameras.items() <= snapshot_at(out, 7).items()
     assert len(snapshot_at(out, 7)["state"]) >= 3
     assert snapshot_at(out, 7)["image_cameras"] == ["d455"]
     assert any(snapshot_at(out, i).get("context_omitted") for i in (0, 1, 4, 5))

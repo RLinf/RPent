@@ -198,7 +198,7 @@ def _build_argparser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--skim-config",
         default=None,
-        help="JSON fixed-threshold Skim settings for Codex account mode and supported robots (tools policy only).",
+        help="JSON fixed or adaptive Skim settings for Codex account mode and supported robots (tools policy only).",
     )
     for channel in ("image", "action", "text"):
         ap.add_argument(
@@ -939,6 +939,11 @@ def main() -> int:
                     "session_number": session_number,
                     "session_max": sessions,
                 }
+            clock = None
+            if resolved_policy.skim and resolved_policy.skim.policy_checkpoint:
+                from rpent.planner.context.skim.rl.trajectory import TaskClock
+
+                clock = TaskClock(dashboard_events)
             state_output_dir = output_dir
             if getattr(args, "explore", False):
                 state_output_dir = (
@@ -948,7 +953,7 @@ def main() -> int:
                 toolkit = get_toolkit(
                     robot_name,
                     runtime_kwargs=runtime_kwargs,
-                    dashboard_events=dashboard_events,
+                    dashboard_events=clock or dashboard_events,
                     config=run_config,
                     mode="exploration" if args.explore else "evaluation",
                     attempts_per_session=getattr(
@@ -965,7 +970,7 @@ def main() -> int:
                 toolkit = get_toolkit(
                     robot_name,
                     runtime_kwargs=runtime_kwargs,
-                    dashboard_events=dashboard_events,
+                    dashboard_events=clock or dashboard_events,
                     config=run_config,
                 )
             memory_manager = toolkit.memory
@@ -1017,6 +1022,8 @@ def main() -> int:
                             tools=planner_tools.list_tools(),
                         )
 
+                    if clock:
+                        clock.start()
                     result = planner.solve(
                         system_prompt=system_prompt,
                         user_message=session_msg,
@@ -1024,6 +1031,8 @@ def main() -> int:
                         max_turns=resolved_policy.max_turns,
                         input_queue=input_queue,
                     )
+                if clock:
+                    result.stats["skim_timing"] = clock.finish()
                 finish_result = result.finish_result
                 messages += result.messages
                 stats = result.stats
@@ -1144,6 +1153,7 @@ def main() -> int:
         "elapsed_s": round(elapsed, 1),
         "finish": finish_result,
         "error": agent_error,
+        **({"cancelled_reason": cancelled_reason} if "skim_timing" in stats else {}),
         "environment_success": environment_success,
         "stats": stats,
         "messages": _serialize_messages(messages),

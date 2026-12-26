@@ -15,9 +15,50 @@
 """Assemble decision feedback from existing audit records, without rewards."""
 
 import json
+import threading
+import time
 from pathlib import Path
 
+from rpent.dashboard.events import DashboardEvent, DashboardEventSink, StepRecordEvent
 from rpent.evaluation.result import write_json_atomic
+
+
+class TaskClock:
+    """Forward native events and record the first environment boundary."""
+
+    def __init__(self, sink: DashboardEventSink):
+        self.sink = sink
+        self.enabled = sink.enabled
+        self._lock = threading.Lock()
+        self.timing = {}
+
+    def start(self):
+        """Exclude robot setup from the charged interval."""
+        with self._lock:
+            self.started = time.perf_counter()
+            self.timing = {"started_at": time.time()}
+
+    def _end(self, reason):
+        with self._lock:
+            if self.timing and "task_end_at" not in self.timing:
+                self.timing.update(
+                    task_duration_s=time.perf_counter() - self.started,
+                    task_end_at=time.time(),
+                    task_end_reason=reason,
+                )
+
+    def emit(self, event: DashboardEvent):
+        if isinstance(event, StepRecordEvent):
+            if event.record.terminated or event.record.extras.get("success") is True:
+                self._end("environment_terminated")
+            elif event.record.truncated:
+                self._end("environment_truncated")
+        self.sink.emit(event)
+
+    def finish(self):
+        """Use solve completion only if no native verdict arrived."""
+        self._end("planner_ended_without_earlier_task_verdict")
+        return dict(self.timing)
 
 
 def from_stats(rows: list[dict], outcome: dict, *, episode_id: str) -> dict:
@@ -149,11 +190,18 @@ def main() -> None:
         parser.error("choose a fresh output and a nonempty episode id")
     try:
         record = json.loads(args.transcript.read_text(encoding="utf-8"))
+        if record.get("cancelled_reason"):
+            parser.error("cancelled episodes are not training data")
         trajectory = from_stats(
             record["stats"]["skim"],
             {
                 "environment_success": record.get("environment_success"),
-                "agent_error": record.get("error"),
+                "agent_error": record["error"],
+                **(
+                    {"timing": record["stats"]["skim_timing"]}
+                    if "skim_timing" in record["stats"]
+                    else {}
+                ),
             },
             episode_id=args.episode_id,
         )

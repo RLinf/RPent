@@ -51,7 +51,8 @@ def _planner(tmp_path, monkeypatch, timeout=0.1):
 
 def test_capture_records_forwarded_input_and_marks_missing_mapping(session, tmp_path):
     source = _history()
-    rewritten = session.compact_request(source)
+    source["tools"] = [{"type": "namespace", "name": "clock"}]
+    rewritten = {**session.compact_request(source), "tools": []}
     capture = ForwardedRequests(tmp_path / "forwarded")
     capture.save(source, rewritten)
     trace = make_trace(tmp_path / "trace")
@@ -66,6 +67,7 @@ def test_capture_records_forwarded_input_and_marks_missing_mapping(session, tmp_
     assert selected.request.completeness == "complete"
     assert selected.request.data["input"] == rewritten["input"]
     assert selected.request.data["store"] is False
+    assert selected.request.data["tools"] == []
     assert missing.request.completeness == "partial"
     assert "input" not in missing.request.data
     assert missing.request.missing["/input"].reason == "capture_failed"
@@ -213,7 +215,11 @@ def test_interactive_timeout_interrupts_sdk_before_stopping_proxy(
     assert result.stop_reason == "timeout"
     assert result.error == "Codex SDK timed out after 0.1s"
     assert order == ["interrupt", "sdk_close", "proxy_stop"]
-    assert FakeCodex.instances[-1].thread.turn_prompts[0][0] == "original\n\ntest"
+    instruction, original = (
+        FakeCodex.instances[-1].thread.turn_prompts[0][0].split("\n\n", 1)
+    )
+    assert "image(block)" in instruction and "text(block.text)" in instruction
+    assert original == "original\n\ntest"
 
 
 def test_unmodified_http_capture_reuses_native_input(tmp_path):

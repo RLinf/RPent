@@ -59,6 +59,12 @@ def test_config_defaults_and_local_encoder(tmp_path):
 
 
 def test_cumulative_score_and_ties():
+    from types import MappingProxyType
+
+    from rpent.planner.context.skim.selection import flatten
+
+    assert select_by_score_mass({"a": 1, "b": 2}, np.float32(0.5)) == {"b"}
+    assert flatten({"state": MappingProxyType({"x": 1})}) == {"state.x": 1}
     assert select_by_score_mass({"old": 1, "new": 1, "zero": 0}, 0.5) == {"new"}
     assert select_by_score_mass({"a": 0, "b": 0}, 0.01) == {"a", "b"}
     assert select_by_score_mass({"a": 0.2, "b": 0.8}, 0.81) == {"a", "b"}

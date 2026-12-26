@@ -132,7 +132,7 @@ class BaseCompactionStrategy(Generic[_RequestT]):
         current_tokens: int | None = None,
         force: bool = False,
     ) -> _RequestT | None:
-        """Return a compacted request preserving pairing invariants, or None if unchanged."""
+        """Return a request of the same type, or None when no change is needed."""
         raise NotImplementedError
 
 

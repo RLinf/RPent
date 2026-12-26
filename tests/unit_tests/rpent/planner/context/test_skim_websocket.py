@@ -325,7 +325,7 @@ def test_interruption_during_selection_does_not_send_upstream(
             finally:
                 closed.set()
 
-        async with _loopback(session, upstream) as (_, target):
+        async with _loopback(session, upstream) as (proxy, target):
             async with connect(target, proxy=None) as client:
                 await client.send(_EMPTY_REQUEST)
                 assert await asyncio.to_thread(entered.wait, 3)
@@ -335,6 +335,7 @@ def test_interruption_during_selection_does_not_send_upstream(
                     await client.send(json.dumps({"type": "response.cancel"}))
                 await asyncio.wait_for(closed.wait(), 3)
                 release.set()
+        assert proxy.stats == []
 
     asyncio.run(exercise())
     assert received == []
@@ -387,3 +388,25 @@ def test_reconnect_waits_for_cancelled_selection_worker(session, blocked_selecti
     asyncio.run(exercise())
     assert len(received) == 1
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("exc", "status"), [(ConnectionRefusedError(), 502), (TimeoutError(), 504)]
+)
+def test_unavailable_upstream_is_not_an_auth_denial(session, monkeypatch, exc, status):
+    def unavailable(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr("rpent.planner.context.skim.proxy.connect", unavailable)
+
+    async def exercise():
+        proxy = SkimProxy(session, upstream="http://127.0.0.1:1")
+        async with proxy.serve() as url:
+            with pytest.raises(InvalidStatus) as err:
+                async with connect(
+                    url.replace("http://", "ws://") + "/responses", proxy=None
+                ):
+                    pytest.fail("Unavailable upstream")
+            assert err.value.response.status_code == status
+
+    asyncio.run(exercise())

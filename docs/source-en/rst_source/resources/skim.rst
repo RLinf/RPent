@@ -10,7 +10,9 @@ When a robot clears a table, consecutive views may look nearly identical. The fr
 
 **Selective Key Information Management (SKIM)** selects records from visual observations, textual plans, action feedback and experience memory before each request. The planner sees the current observation and can inspect original images from earlier decisions. SKIM-Zero works without training. A lightweight reinforcement learning policy can also adjust coverage at each step. Both approaches keep the planner weights frozen.
 
-Across long-horizon simulation tasks, SKIM increased average success rates by **8.3 percentage points**, reduced input tokens by **53.0%** and cut task duration by **24.4%** compared with Full History.
+The paper evaluates configurations beyond those available in this release. See the :doc:`user guide <../guides/skim>` for supported configurations.
+
+Across long-horizon simulation tasks, the paper reports that SKIM increased average success rates by **8.3 percentage points**, reduced input tokens by **53.0%** and cut task duration by **24.4%** compared with Full History.
 
 .. figure:: https://arxiv.org/html/2612.39037v1/fig1_1218.png
    :alt: SKIM places selected history after a stable prefix. Charts compare input tokens and latency for arranging objects.

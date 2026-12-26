@@ -54,7 +54,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``api`` only: token limit per model response.
    * - ``--compaction-strategy``
      - Unset
-     - Select ``skim`` explicitly or let RPent infer it from thresholds or a configuration file.
+     - In Codex account mode only, select ``skim`` explicitly or let RPent infer it from thresholds or a configuration file.
    * - ``--skim-config``
      - Unset
      - JSON configuration file. See :doc:`skim`. Omit all command-line thresholds.

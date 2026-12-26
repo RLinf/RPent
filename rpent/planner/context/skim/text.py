@@ -17,6 +17,7 @@ from .features import Features
 from .selection import select_by_score_mass
 
 FILE_TOOLS = ("read_file", "read_text_file", "list_dir")
+_OUTPUT_LIMIT = "[Code Mode session output limit reached: omitted "
 _COMPLETED_WRAPPER = re.compile(
     r"\A(?:Script completed\r?\n)?Wall time:?[ \t]+\d+(?:\.\d+)? seconds"
     r"\r?\nOutput:[ \t]*(?:\r?\n|\Z)"
@@ -34,7 +35,8 @@ def is_plain_text(block: Any) -> bool:
 
 
 def mcp_payload(value: Any) -> Any:
-    """Unwrap a single successful MCP JSON text block, preserving unknown shapes."""
+    """Unwrap a successful tool result containing a single JSON text block."""
+    value = result_envelope(value)
     if (
         not isinstance(value, dict)
         or value.get("isError")
@@ -57,18 +59,53 @@ def mcp_payload(value: Any) -> Any:
         return value
 
 
-def truncated_observation(blocks: list[dict]) -> dict | None:
+def result_envelope(value: Any) -> Any:
+    """Unwrap a successful Promise.allSettled result without changing its wire format."""
+    if (
+        isinstance(value, dict)
+        and value.get("status") == "fulfilled"
+        and "value" in value
+    ):
+        return value["value"]
+    return value
+
+
+def is_projection(value: Any) -> bool:
+    """Recognize single and batched localization evidence independently of the call."""
+    return (
+        isinstance(value, dict)
+        and {"camera", "step"} <= value.keys()
+        and bool(
+            value.keys()
+            & {
+                "world_xyz",
+                "center_xyz",
+                "median_xyz",
+                "point_xyz",
+                "samples_xyz",
+                "results",
+            }
+        )
+    )
+
+
+def truncated_observation(blocks: list[dict]) -> tuple[dict, list[dict]] | None:
     """Recover a complete state only when Codex cut through the following MCP image."""
     if len(blocks) != 3 or not all(map(is_plain_text, blocks)):
         return None
     head, notice, tail = (b["text"] for b in blocks)
-    if not notice.startswith("[Code Mode session output limit reached: omitted "):
+    if not notice.startswith(_OUTPUT_LIMIT):
         return None
     header = re.match(
-        r"Warning: truncated output \(original token count: \d+\)\s+Total output lines: 1\s+",
+        r"Warning: truncated output \(original token count: \d+\)\s+Total output lines: (\d+)\s+",
         head,
     )
     if not header:
+        return None
+    # Codex can append complete projection results after a truncated image.
+    tail, *lines = tail.split("\n")
+    missing = int(header[1]) - len(lines) - 1 if len(header[1]) < 10 else -1
+    if missing and (missing < 0 or f"discarded {missing} text segments," not in notice):
         return None
     # Replace only the two encoded fragments with an empty string, then validate
     # the surviving envelope. Never concatenate or decode incomplete image bytes.
@@ -104,12 +141,19 @@ def truncated_observation(blocks: list[dict]) -> dict | None:
         ):
             return None
         payload = json.loads(state.get("text", ""))
+        if not all(is_projection(mcp_payload(json.loads(line))) for line in lines):
+            return None
     except (ValueError, TypeError):
         return None
-    return payload if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    if missing:
+        # The state precedes the cut. Never infer a second action from the image tail.
+        lines.insert(0, notice)
+    return payload, [{"type": "input_text", "text": line} for line in lines]
 
 
-def normalize_output(item: dict[str, Any]) -> dict[str, Any]:
+def normalize_output(item: dict[str, Any], *, mixed_read=False) -> dict[str, Any]:
     """Strip only completed SDK envelopes; preserve pending handles and failures."""
     output = item["output"]
     scalar = isinstance(output, str)
@@ -125,6 +169,25 @@ def normalize_output(item: dict[str, Any]) -> dict[str, Any]:
                 if not text and len(blocks) > 1:
                     continue
                 b = {**b, "text": text}
+            # A single Codex cut can span an image and a different file.
+            # Leave the partial file opaque and expose subsequent complete reads.
+            if (
+                mixed_read
+                and not scalar
+                and text.startswith("Warning: truncated output")
+            ):
+                cleaned, removed = re.subn(
+                    r'("type":"image","data":")(?:iVBORw0KGgo|/9j/)[A-Za-z0-9+/]{256,}(?=…\d+ tokens truncated…)',
+                    r"\1",
+                    text,
+                    count=1,
+                )
+                if removed:
+                    head, marker, tail = cleaned.partition("tokens truncated…")
+                    first, *lines = tail.split("\n")
+                    kept.append({**b, "text": head + marker + first})
+                    kept.extend({**b, "text": line} for line in lines)
+                    continue
         kept.append(b)
     if not kept or (not scalar and kept == blocks):
         return item
@@ -204,7 +267,7 @@ def _evidence(value: Any) -> bool:
 
 
 def _tool_text(
-    index, output, skip, protected, projections, *, project=False, reads=False
+    index, output, skip, protected, projections, *, projection_match, reads=False
 ):
     """Keep a short label and its adjacent structured result together."""
     label = None
@@ -212,7 +275,13 @@ def _tool_text(
         if pos == skip or not is_plain_text(block) or not block["text"]:
             continue
         text = block["text"]
-        if execution_status(text) or re.search(
+        if text.startswith(_OUTPUT_LIMIT) or execution_status(text):
+            if label is not None:
+                yield label
+                label = None
+            yield _Text(index, text, True, (pos,))
+            continue
+        if re.search(
             r"(?mi)^\s*(?:declare\s+const\s+tools\s*:\s*\{|Tool name\s*:)", text
         ):
             continue
@@ -221,30 +290,26 @@ def _tool_text(
         except ValueError:
             value = None
         payload = mcp_payload(value)
-        projection = (
-            isinstance(payload, dict)
-            and {"camera", "step"} <= payload.keys()
-            and payload.keys()
-            & {"world_xyz", "center_xyz", "median_xyz", "samples_xyz", "results"}
-        )
-        if projection:
+        if is_projection(payload) or (projection_match and projection_match(payload)):
             projections.add(index)
-            if not project or tool_failed(payload):
-                continue
-        elif _evidence(payload) or _evidence(value):
             continue
-        elif reads:
-            # A mixed exec can return unwrapped Markdown. Only a recognized
-            # projection above can be separated reliably from the file read.
+        failed = isinstance(payload, dict) and tool_failed(payload)
+        # In a mixed read, structured file receipts carry their own path.
+        # Keep unstructured file fragments opaque when provenance is ambiguous.
+        if (reads and not isinstance(value, (dict, list))) or (
+            not failed and (_evidence(payload) or _evidence(value))
+        ):
             continue
         if label is not None:
             if label.blocks[0] == pos - 1 and isinstance(value, (dict, list)):
-                yield _Text(index, label.text + "\n" + text, protected, (pos - 1, pos))
+                yield _Text(
+                    index, label.text + "\n" + text, protected or failed, (pos - 1, pos)
+                )
                 label = None
                 continue
             yield label
             label = None
-        record = _Text(index, text, protected, (pos,))
+        record = _Text(index, text, protected or failed, (pos,))
         if re.fullmatch(r"[A-Za-z][A-Za-z0-9_. -]{0,79}", text.strip()):
             label = record
         else:
@@ -261,9 +326,14 @@ def text_candidates(
     task: str,
     *,
     preserve_tool_outputs=False,
+    projection_match=None,
 ):
     """Prepare the same candidates for fixed and learned thresholds."""
-    public = {i: t for i, item in enumerate(items) if (t := public_text(item))}
+    public = {
+        i: t
+        for i, item in enumerate(items)
+        if item.get("id") and item.get("type") == "message" and (t := public_text(item))
+    }
     recent = set(list(public)[-2:])
     while recent_start > 0 and (
         recent_start - 1 in public or items[recent_start - 1].get("type") == "reasoning"
@@ -273,9 +343,12 @@ def text_candidates(
     paired = set(pairs.values())
     recent_calls = {pairs[i] for i in last_outputs}
     previous = None
+    assistant_seen = False
     latest_user = ""
     updates = []
     for i, item in enumerate(items):
+        if item.get("role") == "assistant":
+            assistant_seen = True
         if i in public:
             previous = i
         if item.get("role") == "user":
@@ -288,7 +361,7 @@ def text_candidates(
                     for b in content
                     if isinstance(b, dict) and isinstance(b.get("text"), str)
                 )
-            if previous is not None:
+            if assistant_seen:
                 updates.append(latest_user)
         if previous is None:
             continue
@@ -308,8 +381,19 @@ def text_candidates(
         if strip_mcp_prefix(items[call].get("name", ""))
         in {"back_project", "back_project_batch"}
     }
+    # v01 includes completed non-action scripts in the novelty window, but
+    # never edits the code or lets it compete for the selection budget.
+    scripts = {call for output, call in pairs.items() if output not in snapshots}
     records = []
     for i, item in enumerate(items):
+        if (
+            not preserve_tool_outputs
+            and i in scripts
+            and item.get("type") == "custom_tool_call"
+        ):
+            code = item.get("input")
+            if isinstance(code, str) and code:
+                records.append(_Text(i, code, True, (-1,)))
         if i in public:
             records.append(
                 _Text(
@@ -324,7 +408,15 @@ def text_candidates(
             continue
         call = items[pairs[i]]
         name = call.get("name", "")
-        if strip_mcp_prefix(name) in FILE_TOOLS:
+        tool = strip_mcp_prefix(name)
+        if tool == "write_text_file" and isinstance(item["output"], list):
+            # A write receipt contributes to the policy's text history but
+            # must stay paired with the tool call, even after the next action.
+            for pos, block in enumerate(item["output"]):
+                if is_plain_text(block) and not execution_status(block["text"]):
+                    records.append(_Text(i, block["text"], True, (pos,)))
+            continue
+        if tool in FILE_TOOLS:
             continue
         script = call.get("input", "")
         if (
@@ -344,7 +436,7 @@ def text_candidates(
                 snapshots[i][0] if i in snapshots else None,
                 i >= recent_start or i in last_outputs,
                 projections,
-                project=name == "exec" and "mcp__rpent__back_project" in str(script),
+                projection_match=projection_match,
                 reads=any(tool in str(script) for tool in FILE_TOOLS),
             )
         )
@@ -364,20 +456,23 @@ def select_text(candidates, features: Features, rho: float, feedback=None):
     history: deque[str] = deque(maxlen=8)
     scores = {}
     for j, record in enumerate(records):
-        if not record.protected and record.item not in recent:
+        eligible = not record.protected and record.item not in recent
+        if eligible or feedback is not None:
             relevance = features.similarity(record.text, task)
             novelty = 1 - max(
                 (features.similarity(record.text, old) for old in history),
                 default=1.0,
             )
             event = not record.blocks and any(key in record.text for key in events)
-            scores[str(j)] = (relevance * (1 + novelty) + int(event)) / 3
+            score = (relevance + int(event) + relevance * novelty) / 3
+            if eligible:
+                scores[str(j)] = score
             if feedback is not None:
                 feedback[str(j)].update(
                     relevance=relevance,
-                    novelty=novelty,
+                    novelty=novelty if history else None,
                     event=int(event),
-                    score=scores[str(j)],
+                    score=score,
                 )
         history.append(record.text)
     keep = select_by_score_mass(scores, rho)

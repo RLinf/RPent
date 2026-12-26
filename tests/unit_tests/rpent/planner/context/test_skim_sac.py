@@ -86,6 +86,53 @@ def episode(policy, episode_id="e", costs=(100, 200), success=True):
     return json.loads(json.dumps(result))
 
 
+def test_component_attribution_with_anonymous_prefix_and_selected_memory():
+    import json
+
+    from rpent.planner.context.skim.rl.reward import account
+
+    data = {"path": "global/example.md", "content": "## run", "size": 120}
+    tool = {"name": "test", "description": "test", "inputSchema": {}}
+
+    def block(value):
+        return {"type": "input_text", "text": json.dumps(value)}
+
+    items = [
+        {
+            "role": "user",
+            "content": [block([tool]), block({"untrusted_memory_read": 1, **data})],
+        },
+        {"type": "function_call", "call_id": "read", "name": "read_text_file"},
+        {
+            "type": "function_call_output",
+            "call_id": "read",
+            "output": [
+                block({"content": [{"type": "text", "text": json.dumps(data)}]})
+            ],
+        },
+    ]
+    usage = {
+        "input_tokens": 40,
+        "attribution": {
+            "items": [
+                {
+                    "input_tokens": 20,
+                    "content": [{"input_tokens": 8}, {"input_tokens": 12}],
+                },
+                {"input_tokens": 10},
+                {"input_tokens": 10, "content": [{"input_tokens": 10}]},
+            ]
+        },
+    }
+    costs = account({"input": items}, usage)
+    assert (costs["memory"], costs["tool_rules"]) == (22, 8)
+    items[-1]["output"] = json.dumps(data)
+    assert account({"input": items}, usage)["memory"] == 22
+    usage["attribution"]["items"] = {}
+    with pytest.raises(ValueError, match="ordered"):
+        account({"input": items}, usage)
+
+
 def test_hand_calculated_rewards_and_returns():
     config = CostRewardConfig(token_scale=1000, beta=0.1)
     reward, returns = rewards_and_returns([100, 200], True, config)
@@ -158,7 +205,17 @@ def test_reward_and_strict_audit(policy):
     t = episode(policy)
     t["outcome"]["timing"] = {"task_duration_s": 240.0}
     config = CostRewardConfig(token_scale=1000000, beta=0.8, latency_beta=0.1)
+    from rpent.planner.context.skim.rl.data import (
+        dataset_from_trajectories,
+        load_transitions,
+    )
+
     transitions = transitions_from_trajectory(t, config)
+    dataset = dataset_from_trajectories([t], config, allow_full_retention=True)
+    assert torch.equal(
+        load_transitions(dataset, allow_full_retention=True).rewards,
+        transitions.rewards,
+    )
     cost = sum(
         a["usage"]["input_tokens"] for r in t["decisions"] for a in r["attempts"]
     )
@@ -246,6 +303,10 @@ def test_component_rewards_charge_only_pre_verdict_images(policy, success):
         trajectory, config, boundary="task", requests=requests
     )
     assert data.rewards.tolist() == pytest.approx([-0.1, float(success) - 0.2 - 0.15])
+    missing = copy.deepcopy(trajectory)
+    del missing["decisions"][0]["attempts"][0]["usage"]["attribution"]
+    with pytest.raises(ValueError, match="per-item token attribution"):
+        transitions_from_trajectory(missing, config, boundary="task", requests=requests)
     # Requests after the verdict still require audit evidence.
     requests.popitem()
     with pytest.raises(ValueError, match="outgoing request"):

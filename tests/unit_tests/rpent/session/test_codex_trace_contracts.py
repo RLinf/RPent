@@ -91,11 +91,7 @@ def test_import_links_executed_mcp_calls_in_model_order(
             mcp_call_id=f"bridge-{name}",
         )
 
-    stats = (
-        _import_projected_trace(state, root)
-        if sharded
-        else import_codex_trace(state, root)
-    )
+    stats = import_codex_trace(state, root)
     (plan,) = state.planner_records()
     assert stats["errors"] == [] and stats["linked_tool_calls"] == 2
     left, right = plan.tool_calls

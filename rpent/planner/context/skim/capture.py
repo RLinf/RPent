@@ -45,6 +45,7 @@ class ForwardedRequests:
             self._path(source),
             {
                 "input": forwarded.get("input"),
+                **({"tools": forwarded["tools"]} if "tools" in forwarded else {}),
             },
         )
 
@@ -62,6 +63,8 @@ class ForwardedRequests:
             # The wire input is already complete. Do not expand it a second time.
             data.pop("previous_response_id", None)
             data["input"] = forwarded["input"]
+            if "tools" in forwarded:
+                data["tools"] = forwarded["tools"]
         except (OSError, ValueError, KeyError) as exc:
             data.pop("input", None)
             data.pop("previous_response_id", None)

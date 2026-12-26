@@ -4,7 +4,7 @@
 """Shared transition tensors and audited trajectory conversion."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import torch
 
@@ -43,7 +43,12 @@ def load_transitions(
     reward = dataset["reward"]
     if reward.get("gamma") != 1.0 or reward.get("boundary") != "complete_agent_session":
         raise ValueError("unsupported reward/terminal boundary")
-    config = CostRewardConfig(reward["token_scale"], reward["beta"])
+    config = CostRewardConfig(
+        reward["token_scale"],
+        reward["beta"],
+        latency_beta=reward.get("latency_beta", 0.0),
+        latency_scale=reward.get("latency_scale", 1200.0),
+    )
     rows, seen = [], set()
     for episode in dataset["episodes"]:
         if not episode.get("episode_id") or episode["episode_id"] in seen:
@@ -54,6 +59,7 @@ def load_transitions(
             [t["input_tokens"] for t in transitions],
             episode["environment_success"],
             config,
+            episode.get("task_duration_s"),
         )
         for i, t in enumerate(transitions):
             terminal = i == len(transitions) - 1
@@ -168,8 +174,9 @@ def validated_trajectories(
                     "input_tokens": cost,
                 }
             )
+        duration = (outcome.get("timing") or {}).get("task_duration_s")
         rewards, _ = rewards_and_returns(
-            [r["input_tokens"] for r in transitions], success, config
+            [r["input_tokens"] for r in transitions], success, config, duration
         )
         for i, row in enumerate(transitions):
             terminal = i == len(transitions) - 1
@@ -184,6 +191,7 @@ def validated_trajectories(
             {
                 "episode_id": trajectory["episode_id"],
                 "environment_success": success,
+                "task_duration_s": duration,
                 "transitions": transitions,
             }
         )
@@ -193,8 +201,7 @@ def validated_trajectories(
         "scoring_version": SCORING_VERSION,
         "feature_names": list(names),
         "reward": {
-            "beta": config.beta,
-            "token_scale": config.token_scale,
+            **asdict(config),
             "gamma": 1.0,
             "boundary": "complete_agent_session",
         },
