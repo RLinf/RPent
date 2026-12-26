@@ -58,7 +58,7 @@ def png_shape(data: bytes) -> tuple[int, int] | None:
     return None
 
 
-def image_shape(data: bytes) -> tuple[int, int] | None:
+def read_image_shape(data: bytes) -> tuple[int, int] | None:
     """Read (height, width) without decoding pixels, keeping PNG independent of Pillow."""
     if (shape := png_shape(data)) is not None:
         return shape

@@ -36,7 +36,7 @@ from rpent.planner.context.types import (
     ThinkingPart,
     ToolResultPart,
 )
-from rpent.utils.image import image_shape
+from rpent.utils.image import read_image_shape
 
 IMAGE_OMITTED = "[image omitted]"
 IMAGE_PLACEHOLDER_PREFIX = "rpent-image://"
@@ -132,7 +132,7 @@ def count_image_tokens(
     config: VisionTokenConfig = DEFAULT_VISION_TOKENS,
 ) -> int:
     """Return estimated merged-patch visual tokens for encoded image bytes."""
-    shape = image_shape(png_bytes)
+    shape = read_image_shape(png_bytes)
     if shape is None:
         return config.fallback_tokens
     height, width = shape

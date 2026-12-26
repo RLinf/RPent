@@ -52,7 +52,7 @@ from rpent.tools.toolkit import (
     _ToolOperation,
     current_tool_operation,
 )
-from rpent.utils.image import image_shape, infer_image_media_type, png_shape
+from rpent.utils.image import infer_image_media_type, png_shape, read_image_shape
 from rpent.utils.logging import get_logger
 from rpent.utils.mcp_servers import ALL_TOOLS, McpServerSpec
 
@@ -549,7 +549,7 @@ def _decode_image(block: ImageContent) -> tuple[bytes, CameraMetadata] | None:
     if block.mimeType == "image/png":
         shape = png_shape(raw)
     elif infer_image_media_type(raw) == block.mimeType:
-        shape = image_shape(raw)
+        shape = read_image_shape(raw)
     else:
         return None
     if shape is None:

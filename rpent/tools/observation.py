@@ -20,7 +20,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from rpent.utils.image import image_shape, infer_image_media_type
+from rpent.utils.image import infer_image_media_type, read_image_shape
 from rpent.utils.image import png_shape as png_shape
 
 if TYPE_CHECKING:
@@ -87,7 +87,7 @@ def recorded_image(
     return data, CameraMetadata(
         camera=camera,
         step=record.step_idx,
-        image_shape=image_shape(data),
+        image_shape=read_image_shape(data),
         media_type=infer_image_media_type(data, fallback_name=artifact),
         artifact=artifact,
         world_artifact=world if world in record.artifacts else None,
@@ -128,7 +128,7 @@ def legacy_images(
                 and robot_camera != camera
             ):
                 label = f"Current camera: {camera} ({robot_camera})"
-        shape = image_shape(raw)
+        shape = read_image_shape(raw)
         if shape is None:
             height, width = meta.get("height"), meta.get("width")
             if type(height) is int and type(width) is int and min(height, width) > 0:
