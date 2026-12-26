@@ -26,7 +26,10 @@ import pytest
 from PIL import Image
 
 from rpent.cli import main as cli_main
+from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
+from rpent.planner.stateless.observation import collect_observation
+from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
 from rpent.robots import RunConfig
 from rpent.robots import base as robots_base
 from rpent.session import EnvState
@@ -34,6 +37,7 @@ from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.observation import (
     CameraMetadata,
     deliver_images,
+    reconcile_delivered_image_data,
     recorded_image,
     validate_image_delivery,
 )
@@ -81,7 +85,24 @@ class _MultiCameraToolkit(Toolkit):
         record = self._state.latest_record()
         assert record is not None
         return ToolResult.from_images(
-            data={"step": record.step_idx},
+            data={
+                "step": record.step_idx,
+                "images": [
+                    {"role": "policy", "camera": "agentview", "artifact": "policy.png"},
+                    {
+                        "role": "calibration_frame",
+                        "camera": "agentview",
+                        "artifact": "agentview.png",
+                    },
+                    {
+                        "role": "calibration_frame",
+                        "camera": "wrist",
+                        "artifact": "wrist.png",
+                    },
+                ],
+                "image_block_order": ["policy", "agentview", "wrist"],
+                "artifact_images": ["policy", "agentview", "wrist"],
+            },
             images=(
                 recorded_image(
                     self._state.load_bytes("policy.png", step=record.step_idx),
@@ -180,6 +201,11 @@ def test_toolkit_image_delivery_filters_post_action_but_keeps_explicit_view(
         assert kit.image_delivery == "primary"
         res_primary = kit.execute_tool("move", {})
         assert [m.artifact for m in res_primary.image_metadata] == ["agentview.png"]
+        assert [entry["artifact"] for entry in res_primary.data["images"]] == [
+            "agentview.png"
+        ]
+        assert res_primary.data["image_block_order"] == ["agentview"]
+        assert res_primary.data["artifact_images"] == ["policy", "agentview", "wrist"]
         assert res_primary.recorded_step == res_primary.data["step"]
 
         # Explicit readonly view_env_state always returns every camera view.
@@ -189,23 +215,30 @@ def test_toolkit_image_delivery_filters_post_action_but_keeps_explicit_view(
             "agentview.png",
             "wrist.png",
         ]
+        assert explicit.data["image_block_order"] == ["policy", "agentview", "wrist"]
 
         kit.set_image_delivery("none")
         res_none = kit.execute_tool("move", {})
         assert res_none.images == []
         assert res_none.image_metadata == ()
+        assert res_none.data["images"] == []
+        assert res_none.data["image_block_order"] == []
+        assert res_none.data["artifact_images"] == ["policy", "agentview", "wrist"]
 
         # Tool-native images are preserved even when post-action observation images are suppressed.
         res_tool_img = kit.execute_tool("move_with_overlay", {})
         assert [m.camera for m in res_tool_img.image_metadata] == ["overlay"]
 
-        # Stateless read_observation honors the same policy.
+        # Stateless read_observation honors the same policy and reconciles metadata.
         _, obs_none = kit.read_observation() or ("", ToolResult(data={}))
         assert obs_none.images == []
+        assert obs_none.data["images"] == []
+        assert obs_none.data["image_block_order"] == []
 
         kit.set_image_delivery("primary")
         _, obs_primary = kit.read_observation() or ("", ToolResult(data={}))
         assert [m.artifact for m in obs_primary.image_metadata] == ["agentview.png"]
+        assert obs_primary.data["image_block_order"] == ["agentview"]
 
         with pytest.raises(ValueError, match="image_delivery"):
             kit.set_image_delivery("bogus")  # type: ignore[arg-type]
@@ -271,6 +304,7 @@ def test_cli_with_image_delivery_helper_and_robot_primary_views(tmp_path: Path) 
         libero_state.save("agentview_high.png", _rgb_array((0, 255, 0)))
         libero_state.save("wrist_high.png", _rgb_array((0, 0, 255)))
     libero_res = libero_view(state=libero_state)
+    assert [m.is_primary for m in libero_res.image_metadata] == [False, True, False]
     libero_primary = deliver_images(libero_res.iter_images(), "primary")
     assert [m.artifact for _, m in libero_primary] == ["agentview_high.png"]
 
@@ -280,5 +314,46 @@ def test_cli_with_image_delivery_helper_and_robot_primary_views(tmp_path: Path) 
         robocasa_state.save("agentview_high.png", _rgb_array((0, 255, 0)))
         robocasa_state.save("wrist_high.png", _rgb_array((0, 0, 255)))
     robocasa_res = robocasa_view(state=robocasa_state)
+    assert [m.is_primary for m in robocasa_res.image_metadata] == [True, False, False]
     robocasa_primary = deliver_images(robocasa_res.iter_images(), "primary")
     assert [m.artifact for _, m in robocasa_primary] == ["agentview_high.png"]
+    reconciled_robocasa = reconcile_delivered_image_data(
+        robocasa_res.data, list(robocasa_res.iter_images()), robocasa_primary
+    )
+    assert [entry["artifact"] for entry in reconciled_robocasa["images"]] == [
+        "agentview_high.png"
+    ]
+
+
+def test_code_policy_and_stateless_collect_observation_delegate_image_delivery(
+    tmp_path: Path,
+) -> None:
+    kit = _MultiCameraToolkit(tmp_path, image_delivery="primary")
+    code_tools = CodePolicyTools(kit, output_dir=tmp_path / "code")
+    stateless_tools = StatelessCodePolicyTools(kit, output_dir=tmp_path / "stateless")
+    try:
+        assert code_tools.image_delivery == "primary"
+        assert stateless_tools.image_delivery == "primary"
+
+        snap_primary = collect_observation(stateless_tools)
+        assert [img.label for img in snap_primary.images] == [
+            "Current camera: agentview agentview.png calibration_frame step=0 image_shape=[4, 6]"
+        ]
+
+        # Updating through the wrapper updates the underlying toolkit and vice versa.
+        stateless_tools.set_image_delivery("none")
+        assert kit.image_delivery == "none"
+        assert code_tools.image_delivery == "none"
+        assert collect_observation(stateless_tools).images == ()
+
+        kit.set_image_delivery("all")
+        assert stateless_tools.image_delivery == "all"
+        snap_all = collect_observation(stateless_tools)
+        assert len(snap_all.images) == 3
+
+        # --no-images takes precedence over image_delivery="all".
+        assert collect_observation(stateless_tools, no_images=True).images == ()
+    finally:
+        stateless_tools.close()
+        code_tools.close()
+        kit.close()

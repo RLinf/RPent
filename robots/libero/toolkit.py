@@ -79,6 +79,7 @@ class LiberoToolkit(Toolkit):
             state=state,
             memory=memory,
             action_model_available=policy_kind is not None,
+            image_delivery="none" if policy_kind is None else "all",
         )
         self._mode = mode
         self._policy_kind = policy_kind
@@ -248,7 +249,7 @@ class LiberoToolkit(Toolkit):
         out = libero_tools.view_env_state(
             record.step_idx,
             state=self._state,
-            include_images=self._policy_kind is not None,
+            include_images=self.image_delivery != "none",
         )
         out.data["agent_elapsed_s"] = elapsed_s
         if self._require_native_success and (record.terminated or record.truncated):

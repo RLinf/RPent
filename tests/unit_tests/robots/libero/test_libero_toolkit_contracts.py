@@ -691,3 +691,61 @@ def test_world_projection_preserves_unmasked_depth_and_camera_axes():
     world = tools._world_from_depth(np.array([[0, -1, 2]]), meta)
     assert world.dtype == np.float64
     np.testing.assert_array_equal(world, [[[0, 0, 0], [-1, 0, -1], [4, 0, 2]]])
+
+
+def test_libero_no_am_defaults_to_none_image_delivery_and_honors_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_single_arm_primitives: Any
+) -> None:
+    fake = fake_single_arm_primitives.for_robot(toolkit.libero_tools.LiberoPrimitives)
+    monkeypatch.setattr(toolkit.libero_tools, "LiberoPrimitives", fake)
+    monkeypatch.setattr(
+        templates, "default_variables", lambda: {"output_dir": str(tmp_path)}
+    )
+
+    def _dump_state(primitives, state: EnvState, *, log: dict[str, Any] | None):
+        del primitives
+        with state.record_step(
+            state={"eef": [0.0, 0.0, 0.0]},
+            command=log["command"] if log else None,
+            result=log["result"] if log else None,
+            elapsed_s=log["elapsed_s"] if log else None,
+        ) as step:
+            state.save(
+                "agentview_policy.png", np.zeros((4, 6, 3), dtype=np.uint8), step=step
+            )
+            state.save(
+                "agentview_high.png", np.ones((4, 6, 3), dtype=np.uint8), step=step
+            )
+            state.save(
+                "wrist_high.png", np.full((4, 6, 3), 2, dtype=np.uint8), step=step
+            )
+        return state.get(-1)
+
+    monkeypatch.setattr(toolkit.libero_tools, "dump_state", _dump_state)
+    tk = toolkit.LiberoToolkit(
+        runtime_kwargs={"env": object(), "sam3_client": object()},
+        policy_kind=None,
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "memory"),
+        state_output_dir=tmp_path / "state",
+    )
+    try:
+        assert tk.image_delivery == "none"
+        default_res = tk.execute_tool("release", {})
+        assert default_res.images == []
+
+        tk.set_image_delivery("primary")
+        primary_res = tk.execute_tool("release", {})
+        assert [m.artifact for m in primary_res.image_metadata] == [
+            "agentview_high.png"
+        ]
+
+        tk.set_image_delivery("all")
+        all_res = tk.execute_tool("release", {})
+        assert [m.artifact for m in all_res.image_metadata] == [
+            "agentview_policy.png",
+            "agentview_high.png",
+            "wrist_high.png",
+        ]
+    finally:
+        tk.close()

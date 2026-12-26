@@ -1070,3 +1070,63 @@ def test_code_policy_preserves_dual_franka_operator_gates(
             provider.close()
     finally:
         toolkit.close()
+
+
+def test_dual_franka_observe_preserves_images_while_motion_reconciles_image_delivery(
+    tmp_path, dual_franka_robot_config, monkeypatch
+):
+    from rpent.utils import logging as logging_module
+
+    class _MultiInlineEnv(FakeEnv):
+        def get_camera_meta(self):
+            meta = super().get_camera_meta()
+            meta["agent_observation"] = {
+                "inline_cameras": ["d455", "left_wrist"],
+                "auxiliary_cameras": ["base", "right_wrist"],
+            }
+            return meta
+
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    set_robot_config_path(dual_franka_robot_config)
+    env = _MultiInlineEnv()
+    toolkit = DualFrankaToolkit(
+        runtime_kwargs={"env": env, "model": None, "task_description": "test"},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        mode="evaluation",
+        state_output_dir=tmp_path / "state",
+    )
+    try:
+        toolkit._read_operator_line = lambda prompt: "done"
+        reset = toolkit.execute_tool("request_scene_reset", {"reason": "test"})
+        assert not reset.is_error
+
+        toolkit.set_image_delivery("primary")
+        obs_primary = toolkit.execute_tool("observe", {})
+        assert [m.camera for m in obs_primary.image_metadata] == ["d455", "left_wrist"]
+        assert obs_primary.data["images"] == ["d455", "left_wrist"]
+        assert obs_primary.data["image_block_order"] == ["d455", "left_wrist"]
+
+        move_primary = toolkit.execute_tool(
+            "move_delta", {"arm": "right", "delta_xyz": [0.0, 0.0, 0.01]}
+        )
+        assert [m.camera for m in move_primary.image_metadata] == ["d455"]
+        assert move_primary.data["images"] == ["d455"]
+        assert move_primary.data["image_block_order"] == ["d455"]
+        assert set(move_primary.data["artifact_images"]) >= {"d455", "left_wrist"}
+
+        toolkit.set_image_delivery("none")
+        obs_none = toolkit.execute_tool("observe", {})
+        assert [m.camera for m in obs_none.image_metadata] == ["d455", "left_wrist"]
+        assert obs_none.data["images"] == ["d455", "left_wrist"]
+        assert obs_none.data["image_block_order"] == ["d455", "left_wrist"]
+
+        move_none = toolkit.execute_tool(
+            "move_delta", {"arm": "right", "delta_xyz": [0.0, 0.0, 0.01]}
+        )
+        assert move_none.images == []
+        assert move_none.data["images"] == []
+        assert move_none.data["image_block_order"] == []
+        assert set(move_none.data["artifact_images"]) >= {"d455", "left_wrist"}
+    finally:
+        toolkit.close()

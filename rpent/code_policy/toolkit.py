@@ -46,6 +46,7 @@ from rpent.tools.observation import (
     MAX_IMAGE_BYTES,
     MAX_IMAGES,
     CameraMetadata,
+    ImageDeliveryPolicy,
     select_images,
 )
 from rpent.tools.toolkit import (
@@ -191,6 +192,15 @@ class CodePolicyTools(Toolkit):
         """Borrow the robot's reader outside the cell and its call budget."""
         name = self._toolkit.observation_tool()
         return (name, self.execute_host_tool(name, {})) if name else None
+
+    @property
+    def image_delivery(self) -> ImageDeliveryPolicy:
+        """Delegate post-action and observation image delivery to the wrapped toolkit."""
+        return self._toolkit.image_delivery
+
+    def set_image_delivery(self, policy: ImageDeliveryPolicy) -> None:
+        """Update image delivery on the wrapped robot toolkit."""
+        self._toolkit.set_image_delivery(policy)
 
     @property
     def finish_result(self) -> dict[str, Any] | None:

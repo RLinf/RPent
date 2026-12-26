@@ -52,6 +52,7 @@ from rpent.tools.observation import (
     CameraMetadata,
     ImageDeliveryPolicy,
     deliver_images,
+    reconcile_delivered_image_data,
     recorded_image,
     select_images,
     validate_image_delivery,
@@ -672,6 +673,11 @@ class Toolkit:
                     )
         return [result for result in results if result is not None]
 
+    def _post_action_image_delivery(self, tool: Tool) -> ImageDeliveryPolicy:
+        """Return the image delivery policy applied to post-action observations for ``tool``."""
+        del tool
+        return self.image_delivery
+
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Validate one call, execute it, and capture state for advancing tools."""
         return self._execute_tool(name, input_dict, count_tool_call=True)
@@ -749,11 +755,14 @@ class Toolkit:
                         observed.data["error"] = native.data["error"]
                     elif tool.preserve_result and native.data:
                         observed.data.setdefault("tool_result", native.data)
-                    observed_images = deliver_images(
-                        observed.iter_images(), self._image_delivery
+                    policy = self._post_action_image_delivery(tool)
+                    observed_all = list(observed.iter_images())
+                    observed_images = deliver_images(observed_all, policy)
+                    observed_data = reconcile_delivered_image_data(
+                        observed.data, observed_all, observed_images
                     )
                     native = ToolResult.from_images(
-                        data=observed.data,
+                        data=observed_data,
                         images=chain(native.iter_images(), observed_images),
                         execution_uncertain=(
                             native.execution_uncertain or observed.execution_uncertain
@@ -825,10 +834,9 @@ class Toolkit:
         """Read the preferred observation or recover its recorded artifacts without acting."""
         observation = self._read_observation_tool()
         record = self._state.latest_record() if self._state is not None else None
+        policy = self.image_delivery
         effective_max_images = (
-            0
-            if not self._include_images or self._image_delivery == "none"
-            else max_images
+            0 if not self._include_images or policy == "none" else max_images
         )
         if observation is not None:
             name, result = observation
@@ -848,17 +856,17 @@ class Toolkit:
                 preserved_step = result.recorded_step
                 if preserved_step is None:
                     preserved_step = fallback_step
-                images = deliver_images(
-                    result.iter_images(fallback_step=fallback_step),
-                    self._image_delivery,
-                )
-                return name, ToolResult.from_images(
-                    result.data,
+                all_images = list(result.iter_images(fallback_step=fallback_step))
+                selected = list(
                     select_images(
-                        images,
+                        deliver_images(all_images, policy),
                         max_images=effective_max_images,
                         max_total_image_bytes=max_total_image_bytes,
-                    ),
+                    )
+                )
+                return name, ToolResult.from_images(
+                    reconcile_delivered_image_data(result.data, all_images, selected),
+                    selected,
                     execution_uncertain=result.execution_uncertain,
                     recorded_step=preserved_step,
                 )
@@ -867,7 +875,7 @@ class Toolkit:
         return "artifacts", ToolResult.from_images(
             record.to_blob(),
             select_images(
-                deliver_images(self._artifact_images(record), self._image_delivery),
+                deliver_images(self._artifact_images(record), policy),
                 max_images=effective_max_images,
                 max_total_image_bytes=max_total_image_bytes,
             ),

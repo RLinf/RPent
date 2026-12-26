@@ -639,6 +639,11 @@ def main() -> int:
                 "--mcp-config is not supported with --planner flash; "
                 "Flash Mode replays recorded plans without an LLM planner"
             )
+        if args.image_delivery is not None:
+            parser.error(
+                "--image-delivery is not supported with --planner flash; "
+                "Flash Mode replays recorded plans without an LLM planner"
+            )
         if robot_spec.run_flash is None:
             parser.error(f"Flash Mode is not supported for robot {args.robot_name!r}")
     if args.explore and not robot_spec.supports_exploration:

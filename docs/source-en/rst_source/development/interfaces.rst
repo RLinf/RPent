@@ -191,11 +191,14 @@ tools.
 Tools without ``readonly=True`` run exclusively in admission order, and waiting
 exclusive calls take priority over new readonly calls. Exclusive execution
 covers post-action ``get_env_state`` capture and Dashboard event publishing
-when ``state`` is set. ``Toolkit`` filters post-action observation images
-according to ``image_delivery`` (``"all"``, ``"primary"``, or ``"none"``,
-configurable via ``set_image_delivery()`` or ``--image-delivery``) without
-affecting explicit ``view_env_state`` calls; robots mark their primary camera
-with ``recorded_image(..., is_primary=True)``. A readonly handler that updates
+when ``state`` is set. ``Toolkit`` filters post-action observation images and ``read_observation()``
+snapshots according to ``image_delivery`` (``"all"``, ``"primary"``, or
+``"none"``, configurable via ``set_image_delivery()`` or ``--image-delivery``;
+``CodePolicyTools`` delegates to its wrapped toolkit, and ``--no-images`` takes
+precedence) without affecting explicit ``view_env_state`` calls. Robots mark
+their primary camera with ``recorded_image(..., is_primary=True)``; if no image
+is marked primary, ``"primary"`` falls back to the first attached image. A
+readonly handler that updates
 shared caches must synchronize those updates itself. ``EnvState.save`` writes
 artifacts one at a time. See :doc:`add_primitive` for examples and
 ``refresh_observation()``.

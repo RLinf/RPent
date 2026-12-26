@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -128,6 +128,31 @@ def deliver_images(
         if pair[1].is_primary:
             return [pair]
     return pairs[:1]
+
+
+def reconcile_delivered_image_data(
+    data: Mapping[str, Any],
+    original: Sequence[tuple[bytes, CameraMetadata]],
+    delivered: Sequence[tuple[bytes, CameraMetadata]],
+) -> dict[str, Any]:
+    """Filter parallel ``images`` and ``image_block_order`` lists to match delivered blocks."""
+    out = dict(data)
+    total = len(original)
+    if total == 0 or len(delivered) == total:
+        return out
+    kept_indices: list[int] = []
+    search_from = 0
+    for target in delivered:
+        for idx in range(search_from, total):
+            if original[idx] is target or original[idx] == target:
+                kept_indices.append(idx)
+                search_from = idx + 1
+                break
+    for key in ("images", "image_block_order"):
+        value = out.get(key)
+        if isinstance(value, list) and len(value) == total:
+            out[key] = [value[i] for i in kept_indices]
+    return out
 
 
 def legacy_images(
