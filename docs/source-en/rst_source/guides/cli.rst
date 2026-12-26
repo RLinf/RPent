@@ -117,6 +117,9 @@ These options control the planner, memory, output directory, and Dashboard.
    * - ``--no-images``
      - ``false``
      - Omit images from API planner requests. With ``--policy-mode code``, omit tool images from Python cell replies for every supported planner. With ``--context-strategy reconstructed_history``, ``--no-images`` omits all observation and tool images from model requests.
+   * - ``--image-delivery``
+     - ``all``
+     - Choose which observation images are attached automatically after state-changing actions: ``all``, ``primary``, or ``none``. Supported by online planners (rejected by ``flash``); ``--no-images`` takes precedence. Explicit ``view_env_state`` calls (and ``observe`` on dual-arm Franka) keep returning all configured views, while robots that do not attach post-action images are unaffected. With ``--context-strategy reconstructed_history``, this also filters the automatic per-turn observation images.
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code dollar budget; defaults to ``MAX_BUDGET_USD`` or 10.

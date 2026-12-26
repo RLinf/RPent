@@ -73,6 +73,11 @@ from rpent.planner.check import (
 from rpent.planner.context.strategy import BUILTIN_CONTEXT_STRATEGIES
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
+from rpent.tools.observation import (
+    IMAGE_DELIVERY_POLICIES,
+    ImageDeliveryPolicy,
+    validate_image_delivery,
+)
 from rpent.utils.logging import get_logger, init_output_dir
 from rpent.utils.mcp_servers import (
     McpServerSpec,
@@ -278,6 +283,15 @@ def _build_argparser() -> argparse.ArgumentParser:
         "planner's read_image then returns the image name with a notice.",
     )
     ap.add_argument(
+        "--image-delivery",
+        choices=IMAGE_DELIVERY_POLICIES,
+        default=None,
+        help="Observation images attached automatically after state-changing "
+        "actions: all (default), primary, or none. Applies across all robots "
+        "and online planners; explicit view_env_state calls still return all "
+        "views.",
+    )
+    ap.add_argument(
         "--planner-timeout-s",
         type=int,
         default=None,
@@ -443,6 +457,16 @@ def _with_shared_mcp_servers(
         run_config,
         mcp_servers=merge_mcp_servers(run_config.mcp_servers, shared_servers),
     )
+
+
+def _with_image_delivery(
+    run_config: RunConfig,
+    image_delivery: ImageDeliveryPolicy | None,
+) -> RunConfig:
+    """Apply a CLI-selected post-action image delivery policy to ``run_config``."""
+    if image_delivery is None:
+        return run_config
+    return replace(run_config, image_delivery=validate_image_delivery(image_delivery))
 
 
 def _start_continuation_session(
@@ -615,6 +639,11 @@ def main() -> int:
                 "--mcp-config is not supported with --planner flash; "
                 "Flash Mode replays recorded plans without an LLM planner"
             )
+        if args.image_delivery is not None:
+            parser.error(
+                "--image-delivery is not supported with --planner flash; "
+                "Flash Mode replays recorded plans without an LLM planner"
+            )
         if robot_spec.run_flash is None:
             parser.error(f"Flash Mode is not supported for robot {args.robot_name!r}")
     if args.explore and not robot_spec.supports_exploration:
@@ -690,8 +719,11 @@ def main() -> int:
 
     try:
         run_config = configure_policy(
-            _with_shared_mcp_servers(
-                robot_spec.parse_config(args), args.shared_mcp_servers
+            _with_image_delivery(
+                _with_shared_mcp_servers(
+                    robot_spec.parse_config(args), args.shared_mcp_servers
+                ),
+                args.image_delivery,
             ),
             args,
             policy=resolved_policy,

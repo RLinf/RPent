@@ -93,18 +93,21 @@ def get_robot_spec(name: str) -> RobotSpec:
 
 
 def get_toolkit(name: str, **kwargs) -> Toolkit:
-    """Build the robot toolkit and attach configured external MCP servers."""
+    """Build the robot toolkit and apply shared run-level delivery and MCP settings."""
     toolkit = _resolve_robot(name).get_toolkit(**kwargs)
     config = kwargs.get("config")
-    if config is not None and config.mcp_servers:
+    if config is not None and (config.image_delivery is not None or config.mcp_servers):
         try:
-            toolkit.add_mcp_servers(config.mcp_servers)
+            if config.image_delivery is not None:
+                toolkit.set_image_delivery(config.image_delivery)
+            if config.mcp_servers:
+                toolkit.add_mcp_servers(config.mcp_servers)
         except BaseException:
             try:
                 toolkit.close()
             except Exception:
                 logger.warning(
-                    "Failed to close toolkit after MCP registration error",
+                    "Failed to close toolkit after configuration error",
                     exc_info=True,
                 )
             raise

@@ -1622,7 +1622,15 @@ def view_env_state(
                 world = f"{camera}_world{suffix}.npz"
                 role = "calibration_frame" if world in record.artifacts else "rgb_only"
             images.append(
-                recorded_image(raw, record, camera, name, world=world, role=role)
+                recorded_image(
+                    raw,
+                    record,
+                    camera,
+                    name,
+                    world=world,
+                    role=role,
+                    is_primary=camera == "agentview" and name != "agentview_policy.png",
+                )
             )
             break
     return ToolResult.from_images(out, images)

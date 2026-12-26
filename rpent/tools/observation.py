@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -28,6 +28,12 @@ if TYPE_CHECKING:
 
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
+ImageDeliveryPolicy = Literal["all", "primary", "none"]
+IMAGE_DELIVERY_POLICIES: tuple[ImageDeliveryPolicy, ...] = (
+    "all",
+    "primary",
+    "none",
+)
 
 
 @dataclass(frozen=True)
@@ -43,6 +49,7 @@ class CameraMetadata:
     role: str | None = None
     pixel_order: Literal["row_col", "xy"] | None = None
     description: str = ""
+    is_primary: bool = False
 
     @property
     def has_label(self) -> bool:
@@ -82,6 +89,7 @@ def recorded_image(
     *,
     world: str | None = None,
     role: str | None = None,
+    is_primary: bool = False,
 ) -> tuple[bytes, CameraMetadata]:
     """Bind a loaded RGB image to its recorded step and optional aligned world map."""
     return data, CameraMetadata(
@@ -93,7 +101,58 @@ def recorded_image(
         world_artifact=world if world in record.artifacts else None,
         role=role,
         pixel_order="row_col" if world in record.artifacts else None,
+        is_primary=is_primary,
     )
+
+
+def validate_image_delivery(policy: str) -> ImageDeliveryPolicy:
+    """Validate a toolkit post-action image delivery policy."""
+    if policy not in IMAGE_DELIVERY_POLICIES:
+        expected = ", ".join(IMAGE_DELIVERY_POLICIES)
+        raise ValueError(f"image_delivery must be one of {expected}, got {policy!r}")
+    return policy
+
+
+def deliver_images(
+    images: Iterable[tuple[bytes, CameraMetadata]],
+    policy: ImageDeliveryPolicy,
+) -> list[tuple[bytes, CameraMetadata]]:
+    """Filter observation images according to ``policy``."""
+    resolved = validate_image_delivery(policy)
+    if resolved == "none":
+        return []
+    pairs = list(images)
+    if resolved == "all" or not pairs:
+        return pairs
+    for pair in pairs:
+        if pair[1].is_primary:
+            return [pair]
+    return pairs[:1]
+
+
+def reconcile_delivered_image_data(
+    data: Mapping[str, Any],
+    original: Sequence[tuple[bytes, CameraMetadata]],
+    delivered: Sequence[tuple[bytes, CameraMetadata]],
+) -> dict[str, Any]:
+    """Filter parallel ``images`` and ``image_block_order`` lists to match delivered blocks."""
+    out = dict(data)
+    total = len(original)
+    if total == 0 or len(delivered) == total:
+        return out
+    kept_indices: list[int] = []
+    search_from = 0
+    for target in delivered:
+        for idx in range(search_from, total):
+            if original[idx] is target or original[idx] == target:
+                kept_indices.append(idx)
+                search_from = idx + 1
+                break
+    for key in ("images", "image_block_order"):
+        value = out.get(key)
+        if isinstance(value, list) and len(value) == total:
+            out[key] = [value[i] for i in kept_indices]
+    return out
 
 
 def legacy_images(

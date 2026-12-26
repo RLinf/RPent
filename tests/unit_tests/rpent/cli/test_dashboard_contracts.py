@@ -232,6 +232,7 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         explore=False,
         no_am=False,
         no_images=True,
+        image_delivery=None,
         code_timeout_s=120.0,
         code_max_calls=100,
         max_turns=50,

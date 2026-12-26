@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 from rpent.cli.main import (
     _handoff_message,
     _serialize_messages,
+    _with_image_delivery,
     _with_shared_mcp_servers,
 )
 from rpent.cli.policy import (
@@ -227,6 +228,7 @@ def _run_dashboard_task(
         robot_spec.parse_config(task_args),
         getattr(task_args, "shared_mcp_servers", ()),
     )
+    run_config = _with_image_delivery(run_config, task_args.image_delivery)
     run_config = configure_policy(run_config, task_args, policy=resolved_policy)
     from rpent.memory.loading import prepare_run_memory
 

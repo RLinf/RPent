@@ -40,6 +40,7 @@ from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
     from rpent.memory import MemoryManager
+    from rpent.tools.observation import ImageDeliveryPolicy
 
 OperatorReader = Callable[[str, Callable[[], None]], str | None]
 
@@ -526,6 +527,12 @@ class DualFrankaToolkit(FrankaToolkit):
         }
         audit_path.write_text(json.dumps(audit, indent=2) + "\n")
         return str(recipe)
+
+    def _post_action_image_delivery(self, tool: Tool) -> ImageDeliveryPolicy:
+        """Keep all configured inline views for explicit ``observe`` calls."""
+        if tool.name == "observe":
+            return "all"
+        return super()._post_action_image_delivery(tool)
 
     @tool
     def observe(self) -> ToolResult:

@@ -124,7 +124,7 @@ RPent 将无状态工具契约（``ToolSpec``）、绑定处理函数的 ``Tool`
 
 调用 ``super().__init__()`` 时须显式传入 ``memory``\ （``MemoryManager`` 或 ``None``）。``dashboard_events`` 与 ``state`` 均为可选；传入 ``include_common_tools=False`` 可跳过 ``finish`` 和记忆文件工具。
 
-未设置 ``readonly=True`` 的工具按排队顺序独占执行，等待中的独占调用优先于新的只读调用。独占范围涵盖动作后的 ``get_env_state`` 观测采集，以及配置了 ``state`` 时的 Dashboard 事件发布。只读工具若更新共享缓存，应自行加锁同步。``EnvState.save`` 会串行写入产物文件。工具示例与 ``refresh_observation()`` 见 :doc:`add_primitive`。
+未设置 ``readonly=True`` 的工具按排队顺序独占执行，等待中的独占调用优先于新的只读调用。独占范围涵盖动作后的 ``get_env_state`` 观测采集，以及配置了 ``state`` 时的 Dashboard 事件发布。``Toolkit`` 按 ``image_delivery``\ （``"all"``、``"primary"`` 或 ``"none"``，可通过 ``set_image_delivery()`` 或 ``--image-delivery`` 设置；``CodePolicyTools`` 透传至底层工具集，且 ``--no-images`` 优先级更高）过滤动作后自动附带的观测图像以及 ``read_observation()`` 返回的观测快照，不影响显式调用 ``view_env_state``。机器人可通过 ``recorded_image(..., is_primary=True)`` 标记主视角相机；若未标记主视角，``"primary"`` 会回退到第一张图像。只读工具若更新共享缓存，应自行加锁同步。``EnvState.save`` 会串行写入产物文件。工具示例与 ``refresh_observation()`` 见 :doc:`add_primitive`。
 
 需要单轮批量执行的纯只读工具可标记 ``parallel_batchable=True``，统一汇总在 ``Toolkit.parallel_readonly_tools`` 中。``execute_readonly_batch()`` 会在单次共享租约下原子执行整批调用；子类如需自定义批量执行逻辑，可调用 ``readonly_batch_operation()`` 获取同一租约。程序化 rollout 工具集还可按需覆写 ``initial_observation()``、``episode_status()`` 和 ``argument_hints``。
 

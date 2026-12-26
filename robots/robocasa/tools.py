@@ -201,7 +201,15 @@ def view_env_state(step: int | None = None, *, state: EnvState) -> ToolResult:
             low, high = _CAMERA_WORLD_ARTIFACTS[camera]
             world = high if name.endswith("_high.png") else low
             images.append(
-                recorded_image(raw, record, camera, name, world=world, role=role)
+                recorded_image(
+                    raw,
+                    record,
+                    camera,
+                    name,
+                    world=world,
+                    role=role,
+                    is_primary=camera == "agentview",
+                )
             )
             out["images"].append({"role": role, "camera": camera, "artifact": name})
             break
