@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -452,8 +454,6 @@ def test_targets_step_fails_closed_when_base_selector_missing(tmp_path: Path) ->
 def test_targets_step_loads_trusted_base_ci_paths_under_isolated_python(
     tmp_path: Path,
 ) -> None:
-    import sys
-
     workflow = _load_workflow()
     _, targets_step = _find_step(workflow["jobs"]["select"]["steps"], step_id="targets")
 
@@ -503,7 +503,14 @@ def test_targets_step_loads_trusted_base_ci_paths_under_isolated_python(
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "python3").symlink_to(sys.executable)
+    # Use a wrapper script rather than a symlink so sys.executable preserves its
+    # virtualenv pyvenv.cfg (needed for tomli on Python 3.10 under `python3 -I`).
+    python3_wrapper = bin_dir / "python3"
+    python3_wrapper.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        encoding="utf-8",
+    )
+    python3_wrapper.chmod(0o755)
     runner_temp = tmp_path / "runner_temp"
     runner_temp.mkdir()
     gh_output = tmp_path / "gh_output.txt"
