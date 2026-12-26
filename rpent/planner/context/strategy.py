@@ -37,6 +37,7 @@ from rpent.planner.context.types import (
     dump_json_strict,
     estimate_tokens,
     format_tool_result_content,
+    sanitize_json_value,
 )
 
 BUILTIN_CONTEXT_STRATEGIES: tuple[str, ...] = ("default", "reconstructed_history")
@@ -231,24 +232,42 @@ def estimate_request_tokens(request: Request) -> int:
     """Estimate input tokens for a Request using UTF-8 bytes // 3 plus images."""
     text_parts: list[str] = [request.system] if request.system else []
     image_count = 0
+    extra_tokens = 0
     for item in request.items:
         for part in item.parts:
-            if isinstance(part, (TextPart, ThinkingPart)):
+            if isinstance(part, TextPart):
                 text_parts.append(part.text)
+            elif isinstance(part, ThinkingPart):
+                if part.text:
+                    text_parts.append(part.text)
+                if part.signature:
+                    extra_tokens += max(1, len(part.signature.encode("utf-8")) // 4)
+                if part.provider_details:
+                    remaining = sanitize_json_value(
+                        part.provider_details,
+                        strip_keys=(
+                            frozenset({"summary", "raw_content"})
+                            if part.text
+                            else frozenset()
+                        ),
+                    )
+                    if remaining:
+                        text_parts.append(dump_json_strict(remaining))
+                    elif not part.text and not part.signature:
+                        extra_tokens += 1
             elif isinstance(part, ImagePart):
                 image_count += 1
             elif isinstance(part, ToolCallPart):
                 text_parts.append(part.name)
-                if part.raw_arguments is not None:
-                    if part.raw_arguments:
-                        text_parts.append(part.raw_arguments)
+                if part.raw_arguments is not None and part.raw_arguments.strip():
+                    text_parts.append(part.raw_arguments)
                 elif part.arguments:
                     text_parts.append(dump_json_strict(dict(part.arguments)))
             elif isinstance(part, ToolResultPart):
                 text_parts.append(part.name)
                 if part.content is not None:
                     text_parts.append(format_tool_result_content(part.content))
-    return estimate_tokens(*text_parts, image_count=image_count)
+    return estimate_tokens(*text_parts, image_count=image_count) + extra_tokens
 
 
 def validate_request(
@@ -294,9 +313,9 @@ def validate_request(
                     raise InvalidRequestError(
                         f"Item {idx}: ThinkingPart is only allowed in 'assistant' items"
                     )
-                if not part.text:
+                if not part.text and not part.signature and not part.provider_details:
                     raise InvalidRequestError(
-                        f"Item {idx}: ThinkingPart.text must not be empty"
+                        f"Item {idx}: ThinkingPart must include text, signature, or provider_details"
                     )
             elif isinstance(part, ToolCallPart):
                 if item.role != "assistant":
@@ -307,11 +326,12 @@ def validate_request(
                     raise InvalidRequestError(
                         f"Item {idx}: ToolCallPart requires non-empty call_id and name"
                     )
-                if part.raw_arguments is not None and not isinstance(
-                    part.raw_arguments, str
+                if part.raw_arguments is not None and (
+                    not isinstance(part.raw_arguments, str)
+                    or not part.raw_arguments.strip()
                 ):
                     raise InvalidRequestError(
-                        f"Item {idx}: ToolCallPart.raw_arguments must be a string or None"
+                        f"Item {idx}: ToolCallPart.raw_arguments must be a non-empty JSON string or None"
                     )
                 if part.call_id in seen_assistant_calls:
                     raise InvalidRequestError(

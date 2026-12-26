@@ -396,3 +396,91 @@ def test_build_context_planner_rejects_message_source_and_forwards_base_url(
     )
     assert isinstance(p_text.backend, CodexTextBackend)
     assert p_text.backend.base_url == "https://example.invalid/v1"
+
+
+def test_build_context_planner_and_build_planner_codex_transport(
+    tmp_path, monkeypatch
+) -> None:
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.base import build_context_planner, build_planner
+    from rpent.planner.stateless.model_backends.codex import (
+        CodexItemsBackend,
+        CodexTextBackend,
+    )
+
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
+
+    for transport, expected_cls in (
+        (None, CodexTextBackend),
+        ("text", CodexTextBackend),
+        ("items", CodexItemsBackend),
+    ):
+        p_ctx = build_context_planner(
+            "codex",
+            context_strategy="reconstructed_history",
+            output_dir=tmp_path,
+            codex_transport=transport,
+        )
+        assert isinstance(p_ctx.backend, expected_cls)
+
+        p_full = build_planner(
+            "codex",
+            output_dir=tmp_path,
+            recipe_tag="tag",
+            robot_name="demo",
+            dashboard_events=NullDashboardEventSink(),
+            context_strategy="reconstructed_history",
+            codex_transport=transport,
+        )
+        assert isinstance(p_full.backend, expected_cls)
+
+    with pytest.raises(ValueError, match="codex_transport"):
+        build_context_planner(
+            "codex",
+            context_strategy="reconstructed_history",
+            output_dir=tmp_path,
+            codex_transport="bogus",  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="codex_transport"):
+        build_planner(
+            "codex",
+            output_dir=tmp_path,
+            recipe_tag="tag",
+            robot_name="demo",
+            dashboard_events=NullDashboardEventSink(),
+            context_strategy="reconstructed_history",
+            codex_transport="bogus",  # type: ignore[arg-type]
+        )
+
+    # Non-codex planner with non-None codex_transport raises ValueError.
+    with pytest.raises(ValueError, match="codex_transport"):
+        build_context_planner(
+            "api",
+            context_strategy="reconstructed_history",
+            output_dir=tmp_path,
+            model="openai:gpt-5.4",
+            codex_transport="items",
+        )
+    with pytest.raises(ValueError, match="codex_transport"):
+        build_planner(
+            "api",
+            output_dir=tmp_path,
+            recipe_tag="tag",
+            robot_name="demo",
+            model="openai:gpt-5.4",
+            dashboard_events=NullDashboardEventSink(),
+            context_strategy="reconstructed_history",
+            codex_transport="text",
+        )
+
+    # Default planner path with non-None codex_transport raises ValueError.
+    with pytest.raises(ValueError, match="codex_transport"):
+        build_planner(
+            "codex",
+            output_dir=tmp_path,
+            recipe_tag="tag",
+            robot_name="demo",
+            dashboard_events=NullDashboardEventSink(),
+            context_strategy="default",
+            codex_transport="items",
+        )

@@ -79,12 +79,24 @@ Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格�
 
 所有可插拔的上下文构造与压缩策略统一继承泛型 ``BaseContextStrategy[CtxT]``\ ，并实现 ``build_request(ctx: CtxT) -> Request``\ 。类属性 ``context_type`` 声明输入上下文类型，自动从泛型参数推断：
 
-- ``BaseContextStrategy[TurnContext]``\ ：事件驱动策略，从结构化执行历史重建完整 ``Request``\ （例如支撑 :ref:`code-as-policy-stateless` 的 ``StatelessPlanner`` 与 ``ReconstructedHistoryStrategy``\ ）。调用方传入 10 字段的 ``TurnContext``\ （``turn``\ 、``task_prompt``\ 、``system_prompt``\ 、``events``\ 、``observation``\ 、``limits``\ 、``budget``\ 、``extra_instruction``\ 、``output_dir`` 和 ``memo``\ ），其中 ``limits: ExecutionLimits`` 为必填项，``budget`` 为 ``TokenBudget(window: int)``\ 。
+- ``BaseContextStrategy[TurnContext]``\ ：事件驱动策略，从结构化执行历史重建完整
+  ``Request``\ （例如支撑 :ref:`code-as-policy-stateless` 的 ``StatelessPlanner``
+  与 ``ReconstructedHistoryStrategy``\ ）。调用方传入 10 字段的 ``TurnContext``\ （
+  ``turn``\ 、``task_prompt``\ 、``system_prompt``\ 、``events``\ 、
+  ``observation``\ 、``limits``\ 、``budget``\ 、``extra_instruction``\ 、
+  ``output_dir`` 和 ``memo``\ ），其中 ``limits: ExecutionLimits`` 为必填项，
+  ``budget`` 为 ``TokenBudget(window: int)``\ 。已记录的执行单元在
+  ``HistoryStore`` 中通过 ``CellRecord.thinking_parts`` 保存结构化推理片段，\
+  供事件驱动的多轮策略回放使用。
 - ``BaseContextStrategy[MessageContext]``\ ：消息压缩策略，裁剪已有多轮 ``Request``\ （例如 ``rpent/planner/context/prefix_compaction.py`` 中供 :ref:`rollout-planner` 使用的 ``PrefixCompactionStrategy``\ ，经 ``RolloutPlanner(context_strategy=..., context_window=...)`` 配置）。调用方传入 ``MessageContext(request, turn=0, tools=(), budget=None, current_tokens=None, force_compact=False, count_text=None, count_image_tokens=None)``\ 。服务端返回实测 token 数时填入 ``current_tokens``\ ；后端报上下文溢出、重试压缩时设 ``force_compact=True``\ ，跳过常规阈值检查。
 
 ``RolloutPlanner`` 将适配后的基准 ``system_prompt`` 与每轮渲染的 ``Request.system`` 分开维护，保留 ``PrefixCompactionStrategy`` 子类实例，并在 ``force_compact=True`` 时要求 token 数严格净减少。
 
-发送前先用 ``validate_request`` 校验工具调用配对和 ``max_input_tokens``\ ，再通过 ``request_to_pydantic_ai`` 或 ``request_to_openai_messages``\ （供 :ref:`rollout-planner` 使用）转换为目标后端输入。
+发送前先用 ``validate_request`` 校验工具调用配对和 ``max_input_tokens``\ ，\
+再通过 ``request_to_pydantic_ai``\ 、``request_to_openai_messages``\ （供
+:ref:`rollout-planner` 使用）或 ``request_to_responses_payload``\ （返回
+``ResponsesPayload(base_instructions, injected_items, final_user_item)``\ ，\
+供 ``CodexItemsBackend`` 与 ``CodexTextBackend`` 使用）转换为目标后端输入。
 
 .. dropdown:: Request 结构、配对校验与后端转换规则
 
@@ -102,14 +114,36 @@ Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格�
         - 承载用户输入与观测图像。
       * - ``assistant``
         - ``TextPart``、``ThinkingPart``、``ToolCallPart``
-        - 同一 ``Item`` 内 ``call_id`` 不能重复；若设置 ``ToolCallPart.raw_arguments`` 用于原样回放，调用方需自行保证其为合法 JSON 且与 ``arguments`` 一致。
+        - 同一 ``Item`` 内 ``call_id`` 不能重复；``ThinkingPart`` 包含 ``text``\ 、
+          ``signature``\ 、``id``\ 、``provider_name`` 与 ``provider_details``\ （\
+          冻结为 ``FrozenMapping`` 以保证深层不可变性与可序列化）；若设置
+          ``ToolCallPart.raw_arguments`` 用于原样回放，调用方需自行保证其为合法
+          JSON 且与 ``arguments`` 一致。
       * - ``tool``
         - ``ToolResultPart``、``TextPart``、``ImagePart``
         - 至少包含一个 ``ToolResultPart``，且每个 ``ToolResultPart`` 的 ``call_id`` 与 ``name`` 均须匹配前一条 ``assistant`` ``Item`` 中未返回的 ``ToolCallPart``。
 
    下一条 ``user`` 或 ``assistant`` ``Item`` 出现前，所有未返回的 ``ToolCallPart`` 必须配对完毕，且 ``Request.items`` 须以 ``user`` 或 ``tool`` 结尾。``validate_request`` 遇到结构或配对错误时抛出 ``InvalidRequestError``，在 ``estimate_request_tokens`` 超过 ``max_input_tokens`` 时抛出 ``InputTokenBudgetExceeded``。
 
-   连续的 ``tool`` ``Item`` 在 ``request_to_pydantic_ai`` 中会合并为单个 ``ModelRequest``；在 ``request_to_openai_messages`` 中则会先输出全部 ``role="tool"`` 消息，再追加附带图像或文本的 ``role="user"`` 消息，并将 ``ThinkingPart`` 序列化为面向 DeepSeek / vLLM 风格接口的 ``reasoning_content`` 字段。``CodexTextBackend`` 则将文本、推理、工具调用、工具结果与图像展平为单轮输入。
+   连续的 ``tool`` ``Item`` 在 ``request_to_pydantic_ai`` 中合并为单个
+   ``ModelRequest``\ ，并保留 ``ThinkingPart`` 元数据（``id``\ 、``signature``\ 、
+   ``provider_name`` 与 ``provider_details``\ ）。
+
+   在 ``request_to_openai_messages`` 中，连续的 ``tool`` ``Item`` 会先输出全部
+   ``role="tool"`` 消息，再追加附带图像或文本的 ``role="user"`` 消息。该适配器将
+   ``ThinkingPart.text`` 序列化为面向 DeepSeek / vLLM 风格接口的
+   ``reasoning_content`` 字段，并丢弃仅含 ``signature`` 或 ``provider_details``
+   的 ``ThinkingPart``\ 。
+
+   ``request_to_responses_payload`` 返回
+   ``ResponsesPayload(base_instructions, injected_items, final_user_item)``\ ，\
+   将末尾的 ``"user"`` ``Item`` 拆分为 ``final_user_item`` 供
+   ``CodexItemsBackend`` 使用。转换 ``ThinkingPart`` 时，遇到
+   ``provider_name=None`` 或非 OpenAI/Codex 提供商按 fail-closed 策略丢弃
+   ``"encrypted_content"`` 与原生 ``"rs_"`` ID；遇到重复 ``"rs_"`` ID 时剥离
+   ``"encrypted_content"``\ 。``CodexItemsBackend`` 要求 ``Request.items``
+   以 ``"user"`` ``Item`` 结尾，否则抛出 ``InvalidRequestError``\ 。
+   ``CodexTextBackend`` 则将文本、推理、工具调用、工具结果与图像展平为单轮输入。
 
 工具集
 ------

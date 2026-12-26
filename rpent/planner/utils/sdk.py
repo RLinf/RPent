@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -40,10 +41,15 @@ def jsonable(value: Any, *, by_alias: bool = False) -> Any:
         value = value.model_dump(mode="json", exclude_none=True, by_alias=by_alias)
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
         value = dataclasses.asdict(value)
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {str(k): jsonable(v, by_alias=by_alias) for k, v in value.items()}
     if isinstance(value, list | tuple):
         return [jsonable(v, by_alias=by_alias) for v in value]
+    if isinstance(value, set | frozenset):
+        return [
+            jsonable(v, by_alias=by_alias)
+            for v in sorted(value, key=lambda x: (type(x).__qualname__, str(x)))
+        ]
     if isinstance(value, bytes):
         return {"type": "bytes", "size": len(value)}
     return value

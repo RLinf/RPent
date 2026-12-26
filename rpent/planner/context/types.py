@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -164,11 +165,92 @@ class TextPart:
     cache_boundary: bool = False
 
 
+class FrozenMapping(Mapping[str, Any]):
+    """Immutable, hashable, picklable mapping for frozen part metadata."""
+
+    __slots__ = ("_data", "_hash")
+
+    def __init__(
+        self, data: Mapping[str, Any] | Iterable[tuple[str, Any]] = ()
+    ) -> None:
+        items = data.items() if isinstance(data, Mapping) else data
+        self._data: dict[str, Any] = {k: _freeze_value(v) for k, v in items}
+        self._hash: int | None = None
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        return f"FrozenMapping({self._data!r})"
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, FrozenMapping):
+            return self._data == other._data
+        if isinstance(other, Mapping):
+            return self._data == other
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        if self._hash is None:
+            self._hash = hash(frozenset(self._data.items()))
+        return self._hash
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> FrozenMapping:
+        return self
+
+    def __reduce__(self) -> tuple[type[FrozenMapping], tuple[dict[str, Any]]]:
+        return (type(self), (self._data,))
+
+
+def _freeze_value(value: Any) -> Any:
+    if isinstance(value, FrozenMapping):
+        return value
+    if isinstance(value, Mapping):
+        return FrozenMapping(value)
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_value(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_freeze_value(item) for item in value)
+    return deepcopy(value)
+
+
+def _thaw_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _thaw_value(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw_value(item) for item in value]
+    if isinstance(value, frozenset):
+        return {_thaw_value(item) for item in value}
+    return deepcopy(value)
+
+
 @dataclass(frozen=True)
 class ThinkingPart:
-    """Model-emitted reasoning or thinking text part."""
+    """Model-emitted reasoning or thinking text part with optional signature/metadata."""
 
-    text: str
+    text: str = ""
+    signature: str | None = None
+    id: str | None = None
+    provider_name: str | None = None
+    provider_details: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.provider_details is not None:
+            if not isinstance(self.provider_details, Mapping):
+                raise TypeError(
+                    "ThinkingPart.provider_details must be a Mapping or None"
+                )
+            object.__setattr__(
+                self,
+                "provider_details",
+                _freeze_value(self.provider_details),
+            )
 
 
 @dataclass(frozen=True)
@@ -260,6 +342,7 @@ class CellRecord:
     error: str | None = None
     finished: bool = False
     assistant_note: str | None = None
+    thinking_parts: tuple[ThinkingPart, ...] = ()
 
 
 TimelineEntry = Union[CellRecord, tuple[int, str]]

@@ -566,3 +566,319 @@ def test_codex_teardown_timeout_non_retryable_override_and_inflight_cancel(
             asyncio.run(b_cancel.aclose())
     finally:
         tools.close()
+
+
+def test_codex_backend_captures_reasoning_and_encrypted_content_without_duplication(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(unsandboxed_worker / "clean_codex_home_rs"))
+    tools = make_policy_tools(unsandboxed_worker / "codex_reasoning")
+
+    class _ReasoningTurn:
+        async def interrupt(self) -> None:
+            return None
+
+        async def stream(self):
+            # Case 1: item/completed arrives before rawResponseItem/completed for same id.
+            yield types.SimpleNamespace(
+                method="item/completed",
+                payload={
+                    "item": {
+                        "type": "reasoning",
+                        "id": "rs_1",
+                        "summary": ["step one"],
+                        "content": ["detailed reasoning"],
+                    }
+                },
+            )
+            yield types.SimpleNamespace(
+                method="rawResponseItem/completed",
+                payload={
+                    "item": {
+                        "type": "reasoning",
+                        "id": "rs_1",
+                        "summary": [{"type": "summary_text", "text": "step one"}],
+                        "encrypted_content": "enc_blob_1",
+                    }
+                },
+            )
+            # Case 2: rawResponseItem/completed arrives before item/completed for same id.
+            yield types.SimpleNamespace(
+                method="rawResponseItem/completed",
+                payload={
+                    "item": {
+                        "type": "reasoning",
+                        "id": "rs_2",
+                        "summary": [],
+                        "encrypted_content": "enc_blob_2",
+                    }
+                },
+            )
+            yield types.SimpleNamespace(
+                method="item/completed",
+                payload={
+                    "item": {
+                        "type": "reasoning",
+                        "id": "rs_2",
+                        "summary": ["second step"],
+                        "content": [],
+                    }
+                },
+            )
+            yield types.SimpleNamespace(
+                method="turn/completed",
+                payload={"turn": {"status": "completed"}},
+            )
+
+    install_fake_codex(monkeypatch, lambda *a: _ReasoningTurn())
+    backend = CodexTextBackend(cwd=unsandboxed_worker / "cwd_rs")
+    try:
+        try:
+            gate = _ToolGate(tools)
+            gate.begin_turn(turn=1, next_cell_index=1)
+            res = asyncio.run(
+                backend.submit_turn(request=_sample_request(), tools=gate)
+            )
+        finally:
+            asyncio.run(backend.aclose())
+    finally:
+        tools.close()
+
+    assert res.status == "no_code"
+    assert len(res.thinking_parts) == 2
+    p1, p2 = res.thinking_parts
+    assert p1.id == "rs_1"
+    assert p1.text == "step one\ndetailed reasoning"
+    assert p1.signature == "enc_blob_1"
+    assert p1.provider_name == "codex"
+    assert p2.id == "rs_2"
+    assert p2.text == "second step"
+    assert p2.signature == "enc_blob_2"
+    assert p2.provider_name == "codex"
+
+
+def test_codex_runtime_unwraps_real_response_item_and_handles_text_none(
+    unsandboxed_worker: Path,
+) -> None:
+    from openai_codex.generated.v2_all import ResponseItem
+
+    from rpent.planner.stateless.model_backends._codex_runtime import (
+        _CodexTurnState,
+        _extract_reasoning_text,
+        dispatch_stream_event,
+    )
+
+    tools = make_policy_tools(unsandboxed_worker / "codex_real_item")
+    try:
+        gate = _ToolGate(tools)
+        gate.begin_turn(turn=1, next_cell_index=1)
+        state = _CodexTurnState()
+        real_item = ResponseItem.model_validate(
+            {
+                "type": "reasoning",
+                "id": "rs_real_1",
+                "summary": [{"type": "summary_text", "text": "plan summary"}],
+                "content": [
+                    {"type": "reasoning_text", "text": "detailed chain"},
+                    {"type": "text", "text": "extra text"},
+                ],
+                "encrypted_content": "enc_real_1",
+            }
+        )
+        evt = types.SimpleNamespace(
+            method="rawResponseItem/completed",
+            payload={"item": real_item},
+        )
+        assert dispatch_stream_event(evt, state, gate) is None
+        assert len(state.thinking_parts) == 1
+        part = state.thinking_parts[0]
+        assert part.id == "rs_real_1"
+        assert part.text == "plan summary\ndetailed chain\nextra text"
+        assert part.signature == "enc_real_1"
+        assert part.provider_name == "codex"
+
+        # text=None must never be coerced into the literal string "None".
+        none_item = {
+            "type": "reasoning",
+            "id": "rs_none",
+            "summary": [{"type": "summary_text", "text": None}],
+            "content": [{"type": "reasoning_text", "text": None}, "valid"],
+        }
+        assert _extract_reasoning_text(none_item) == "valid"
+
+        # Repeated lines are preserved verbatim without value-based deduplication.
+        repeated_item = {
+            "type": "reasoning",
+            "id": "rs_rep",
+            "summary": [{"type": "summary_text", "text": "same line"}],
+            "content": [
+                {"type": "reasoning_text", "text": "same line"},
+                {"type": "reasoning_text", "text": "same line"},
+            ],
+        }
+        assert (
+            _extract_reasoning_text(repeated_item) == "same line\nsame line\nsame line"
+        )
+    finally:
+        tools.close()
+
+
+def test_codex_turn_state_record_thinking_no_idless_cross_merge_and_per_field_merge(
+    unsandboxed_worker: Path,
+) -> None:
+    from rpent.planner.stateless.model_backends._codex_runtime import (
+        _CodexTurnState,
+        dispatch_stream_event,
+    )
+
+    # 1. Negative test: ID-less entry is NOT cross-merged into a subsequent/preceding
+    #    entry that has an item_id or signature; only adjacent exact duplicate ID-less
+    #    entries are deduplicated.
+    state = _CodexTurnState()
+    state.record_thinking(text="step one", signature=None, item_id=None)
+    state.record_thinking(text="step one", signature=None, item_id=None)
+    assert len(state.thinking_parts) == 1
+
+    state.record_thinking(text="step one\ndetail", signature="enc_1", item_id="rs_1")
+    assert len(state.thinking_parts) == 2
+    assert state.thinking_parts[0].id is None
+    assert state.thinking_parts[0].signature is None
+    assert state.thinking_parts[1].id == "rs_1"
+    assert state.thinking_parts[1].signature == "enc_1"
+
+    state.record_thinking(text="step two", signature="enc_2", item_id="rs_2")
+    state.record_thinking(text="step two", signature=None, item_id=None)
+    assert len(state.thinking_parts) == 4
+    assert state.thinking_parts[2].id == "rs_2"
+    assert state.thinking_parts[2].signature == "enc_2"
+    assert state.thinking_parts[3].id is None
+    assert state.thinking_parts[3].signature is None
+
+    # 2. Same-ID per-field summary/raw_content merge preserves non-substring text;
+    #    conflicting non-empty signatures are kept separately without overwriting.
+    merged_state = _CodexTurnState()
+    merged_state.record_thinking(
+        text="alpha",
+        signature="sig_first",
+        item_id="rs_m",
+        summary=("alpha",),
+        raw_content=(),
+    )
+    merged_state.record_thinking(
+        text="beta",
+        signature=None,
+        item_id="rs_m",
+        summary=("gamma",),
+        raw_content=("raw line 1", "raw line 1"),
+    )
+    assert len(merged_state.thinking_parts) == 1
+    mp = merged_state.thinking_parts[0]
+    assert mp.id == "rs_m"
+    assert mp.signature == "sig_first"
+    assert mp.text == "alpha\ngamma\nraw line 1\nraw line 1"
+    assert mp.provider_details is not None
+    assert mp.provider_details["summary"] == ("alpha", "gamma")
+    assert mp.provider_details["raw_content"] == ("raw line 1", "raw line 1")
+
+    merged_state.record_thinking(
+        text="delta",
+        signature="sig_conflict",
+        item_id="rs_m",
+        summary=("delta",),
+        raw_content=(),
+    )
+    assert len(merged_state.thinking_parts) == 2
+    assert merged_state.thinking_parts[0].signature == "sig_first"
+    assert merged_state.thinking_parts[1].signature == "sig_conflict"
+    assert merged_state.thinking_parts[1].text == "delta"
+
+    # 3. Single summary without raw_content leaves provider_details as None.
+    simple_state = _CodexTurnState()
+    simple_state.record_thinking(
+        text="only one",
+        signature="sig_only",
+        item_id="rs_simple",
+        summary=("only one",),
+        raw_content=(),
+    )
+    assert simple_state.thinking_parts[0].provider_details is None
+
+    # 4. Rejected mcpToolCall clears thinking ONLY when tools.accepted_cell is None.
+    tools = make_policy_tools(unsandboxed_worker / "codex_reject_clear")
+    try:
+        gate_open = _ToolGate(tools)
+        gate_open.begin_turn(turn=1, next_cell_index=1)
+        gate_open._submit_python({"code": "def bad(:"})
+        s_clear = _CodexTurnState()
+        s_clear.record_thinking(text="bad attempt", signature="sig_b", item_id="rs_b")
+        rejected_evt = types.SimpleNamespace(
+            method="item/completed",
+            payload={
+                "item": {
+                    "type": "mcpToolCall",
+                    "server": "rpent",
+                    "tool": "python",
+                    "status": "completed",
+                    "arguments": {"code": "def bad(:"},
+                }
+            },
+        )
+        dispatch_stream_event(rejected_evt, s_clear, gate_open)
+        assert s_clear.thinking_parts == []
+
+        gate_accepted = _ToolGate(tools)
+        gate_accepted.begin_turn(turn=2, next_cell_index=1)
+        gate_accepted._submit_python({"code": "x = 1"})
+        s_keep = _CodexTurnState()
+        s_keep.record_thinking(
+            text="accepted thought", signature="sig_a", item_id="rs_a"
+        )
+        dispatch_stream_event(rejected_evt, s_keep, gate_accepted)
+        assert [p.id for p in s_keep.thinking_parts] == ["rs_a"]
+    finally:
+        tools.close()
+
+
+def test_codex_text_backend_rejects_empty_thread_id(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    monkeypatch.setenv("CODEX_HOME", str(unsandboxed_worker / "clean_codex_home_eid"))
+    tools = make_policy_tools(unsandboxed_worker / "codex_empty_tid")
+
+    class _FakeTurn:
+        async def interrupt(self) -> None:
+            return None
+
+        async def stream(self):
+            if False:
+                yield None
+
+    install_fake_codex(monkeypatch, lambda *a: _FakeTurn())
+    fake_sdk = sys.modules["openai_codex"]
+    orig_cls = fake_sdk.AsyncCodex
+
+    class _EmptyThreadIdCodex(orig_cls):  # type: ignore[misc,valid-type]
+        async def thread_start(self, **kwargs: Any) -> Any:
+            thread = await super().thread_start(**kwargs)
+            thread.id = ""
+            return thread
+
+    monkeypatch.setattr(fake_sdk, "AsyncCodex", _EmptyThreadIdCodex)
+    backend = CodexTextBackend(cwd=unsandboxed_worker / "cwd_empty_tid")
+    try:
+        try:
+            gate = _ToolGate(tools)
+            gate.begin_turn(turn=1, next_cell_index=1)
+            res = asyncio.run(
+                backend.submit_turn(request=_sample_request(), tools=gate)
+            )
+        finally:
+            asyncio.run(backend.aclose())
+    finally:
+        tools.close()
+
+    assert res.status == "error"
+    assert "thread_start did not return a thread id" in (res.error or "")
+    assert backend._needs_reset is True

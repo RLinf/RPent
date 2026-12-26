@@ -126,6 +126,16 @@ ACP CLI 适配器
 
 注册后，参考 ``tests/unit_tests/rpent/planner/`` 编写离线测试，覆盖工具调用、文本和图像返回、真实的 ``finish`` 调用、工具调用额度、错误结果、消息排队、中断及进程清理。离线测试通过后，再单独验证真实模型连接。
 
+对于无状态上下文策略，``build_context_planner(..., codex_transport=...)`` 与
+``build_planner(..., codex_transport=...)`` 接受
+``Literal["text", "items"] | None = None`` 用于选择 Codex 传输后端：
+``None`` 或 ``"text"`` 构建 ``CodexTextBackend``\ （单轮展平输入），\
+``"items"`` 构建 ``CodexItemsBackend``\ （通过
+``request_to_responses_payload`` 与 ``thread/inject_items`` 注入结构化历史）。\
+对非 ``"codex"`` 规划器或 ``"default"`` 上下文策略传入非 ``None`` 的
+``codex_transport`` 会被拒绝。``CodexItemsBackend`` 要求 ``Request.items``
+以 ``"user"`` ``Item`` 结尾，否则抛出 ``InvalidRequestError``\ 。
+
 .. _rollout-planner:
 
 Rollout 规划器

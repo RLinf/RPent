@@ -168,6 +168,17 @@ to verify tool dispatch, text and image results, actual ``finish`` calls, tool-c
 budgets, errors, queued input, cancellation, and process cleanup offline. Once
 those tests pass, validate real model connectivity separately.
 
+For stateless context strategies, ``build_context_planner(..., codex_transport=...)``
+and ``build_planner(..., codex_transport=...)`` accept
+``Literal["text", "items"] | None = None`` to select the Codex transport:
+``None`` or ``"text"`` builds ``CodexTextBackend`` (single-turn flattened
+input), and ``"items"`` builds ``CodexItemsBackend`` (structured history
+injected via ``request_to_responses_payload`` and ``thread/inject_items``).
+Passing a non-``None`` ``codex_transport`` is rejected for non-``"codex"``
+planners or the ``"default"`` context strategy. ``CodexItemsBackend`` requires
+``Request.items`` to end with a ``"user"`` item and raises
+``InvalidRequestError`` otherwise.
+
 .. _rollout-planner:
 
 Rollout Planner

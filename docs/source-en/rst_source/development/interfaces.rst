@@ -115,7 +115,9 @@ parameter:
   (``turn``, ``task_prompt``, ``system_prompt``, ``events``, ``observation``,
   ``limits``, ``budget``, ``extra_instruction``, ``output_dir``, and ``memo``),
   where ``limits: ExecutionLimits`` is required and ``budget`` is a
-  ``TokenBudget(window: int)``.
+  ``TokenBudget(window: int)``. Recorded cells keep structured reasoning in
+  ``CellRecord.thinking_parts`` inside ``HistoryStore`` for event-sourced
+  multi-turn strategies.
 - ``BaseContextStrategy[MessageContext]``: message-compaction strategies that
   compact an existing multi-turn ``Request`` (for example,
   ``PrefixCompactionStrategy`` in ``rpent/planner/context/prefix_compaction.py``,
@@ -131,8 +133,11 @@ per-turn rendered ``Request.system``, preserves ``PrefixCompactionStrategy``
 subclasses, and requires strict net token reduction when ``force_compact=True``.
 
 Before sending a request, call ``validate_request`` to verify tool pairing and
-``max_input_tokens``, then translate it with ``request_to_pydantic_ai`` or
-``request_to_openai_messages`` (used by :ref:`rollout-planner`).
+``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,
+``request_to_openai_messages`` (used by :ref:`rollout-planner`), or
+``request_to_responses_payload`` (returning
+``ResponsesPayload(base_instructions, injected_items, final_user_item)`` for
+``CodexItemsBackend`` alongside ``CodexTextBackend``).
 
 .. dropdown:: Request structure, pairing rules, and adapter details
 
@@ -151,7 +156,7 @@ Before sending a request, call ``validate_request`` to verify tool pairing and
         - Carries user prompts and observation images.
       * - ``assistant``
         - ``TextPart``, ``ThinkingPart``, ``ToolCallPart``
-        - ``call_id`` values must be unique within an ``Item``. When setting ``ToolCallPart.raw_arguments`` for verbatim replay, callers are responsible for keeping it valid JSON that matches ``arguments``.
+        - ``call_id`` values must be unique within an ``Item``. ``ThinkingPart`` carries ``text``, ``signature``, ``id``, ``provider_name``, and ``provider_details`` (frozen as ``FrozenMapping`` for deep immutability and serialization). When setting ``ToolCallPart.raw_arguments`` for verbatim replay, callers are responsible for keeping it valid JSON that matches ``arguments``.
       * - ``tool``
         - ``ToolResultPart``, ``TextPart``, ``ImagePart``
         - Must include at least one ``ToolResultPart``; every ``ToolResultPart`` must match a pending ``ToolCallPart`` (both ``call_id`` and ``name``) from the preceding ``assistant`` ``Item``.
@@ -163,12 +168,25 @@ Before sending a request, call ``validate_request`` to verify tool pairing and
    ``estimate_request_tokens`` exceeds ``max_input_tokens``.
 
    ``request_to_pydantic_ai`` coalesces consecutive ``tool`` items into one
-   ``ModelRequest``. ``request_to_openai_messages`` emits all ``role="tool"``
-   messages for consecutive ``tool`` items before any trailing ``role="user"``
-   image or text message, and serializes ``ThinkingPart`` into
-   ``reasoning_content`` for DeepSeek- and vLLM-style endpoints.
-   ``CodexTextBackend`` flattens text, reasoning, tool calls, tool results, and
-   images into a single-turn input.
+   ``ModelRequest`` and preserves ``ThinkingPart`` metadata (``id``,
+   ``signature``, ``provider_name``, and ``provider_details``).
+
+   ``request_to_openai_messages`` emits all ``role="tool"`` messages for
+   consecutive ``tool`` items before any trailing ``role="user"`` image or text
+   message, serializes ``ThinkingPart.text`` into ``reasoning_content`` for
+   DeepSeek- and vLLM-style endpoints, and drops signature-only or
+   ``provider_details``-only ``ThinkingPart`` entries.
+
+   ``request_to_responses_payload`` returns
+   ``ResponsesPayload(base_instructions, injected_items, final_user_item)`` for
+   ``CodexItemsBackend``, splitting off a trailing ``"user"`` item as
+   ``final_user_item``. For ``ThinkingPart`` entries, it fails closed on
+   ``provider_name=None`` or non-OpenAI/Codex providers (dropping
+   ``"encrypted_content"`` and native ``"rs_"`` IDs) and strips
+   ``"encrypted_content"`` on duplicate ``"rs_"`` IDs. ``CodexItemsBackend``
+   requires ``Request.items`` to end with a ``"user"`` item and raises
+   ``InvalidRequestError`` otherwise. ``CodexTextBackend`` flattens text,
+   reasoning, tool calls, tool results, and images into a single-turn input.
 
 Toolkit
 -------

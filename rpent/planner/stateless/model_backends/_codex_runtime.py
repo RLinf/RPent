@@ -37,7 +37,7 @@ from rpent.planner._codex_shared import (
     build_codex_config,
 )
 from rpent.planner.base import strip_mcp_prefix
-from rpent.planner.context.types import PYTHON_TOOL_NAME, ToolCallPart
+from rpent.planner.context.types import PYTHON_TOOL_NAME, ThinkingPart, ToolCallPart
 from rpent.planner.stateless._types import BackendTurnResult
 from rpent.planner.stateless.gate import PYTHON_TOOL_DESCRIPTION, PYTHON_TOOL_SCHEMA
 from rpent.planner.stateless.retry import (
@@ -369,12 +369,71 @@ class _McpBridge:
 
 
 @dataclass
+class _ReasoningEntry:
+    """Internal per-item reasoning buffer preserving summary/raw_content separation."""
+
+    id: str | None
+    summary: tuple[str, ...]
+    raw_content: tuple[str, ...]
+    signature: str | None
+    provider_name: str | None = "codex"
+
+
+def _merge_reasoning_field(
+    prev: tuple[str, ...], new: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Merge same-ID reasoning text tuples without dropping distinct text."""
+    if not prev:
+        return new
+    if not new:
+        return prev
+    if prev == new:
+        return prev
+    if len(new) > len(prev) and new[: len(prev)] == prev:
+        return new
+    if len(prev) > len(new) and prev[: len(new)] == new:
+        return prev
+    prev_joined = "\n".join(prev)
+    new_joined = "\n".join(new)
+    if len(new_joined) > len(prev_joined) and new_joined.startswith(prev_joined):
+        return new
+    if len(prev_joined) > len(new_joined) and prev_joined.startswith(new_joined):
+        return prev
+    return (*prev, *new)
+
+
+def _entry_to_thinking_part(entry: _ReasoningEntry) -> ThinkingPart:
+    """Convert an internal ``_ReasoningEntry`` into a neutral ``ThinkingPart``."""
+    text = "\n".join((*entry.summary, *entry.raw_content))
+    provider_details: dict[str, list[str]] | None
+    if entry.raw_content:
+        provider_details = {
+            "summary": list(entry.summary),
+            "raw_content": list(entry.raw_content),
+        }
+    elif len(entry.summary) > 1:
+        provider_details = {"summary": list(entry.summary)}
+    else:
+        provider_details = None
+    return ThinkingPart(
+        text=text,
+        signature=entry.signature,
+        id=entry.id,
+        provider_name=entry.provider_name,
+        provider_details=provider_details,
+    )
+
+
+@dataclass
 class _CodexTurnState:
     """Mutable per-turn telemetry and stream outcome collected from Codex events."""
 
     usage: tuple[int, int, int, int] = (0, 0, 0, 0)
     seen_usage: set[tuple[int, int, int, int]] = field(default_factory=set)
     agent_texts: list[str] = field(default_factory=list)
+    thinking_parts: list[ThinkingPart] = field(default_factory=list)
+    _thinking_entries: list[_ReasoningEntry] = field(default_factory=list)
+    _thinking_index_by_id: dict[str, int] = field(default_factory=dict)
     stream_error: str | None = None
     stream_error_payload: Any = None
     turn_failed_msg: str | None = None
@@ -386,6 +445,80 @@ class _CodexTurnState:
     accepted_confirmed: bool = False
     turn_finished: bool = False
     cleanup_incomplete: bool = False
+
+    def _sync_thinking_parts(self) -> None:
+        self.thinking_parts[:] = [
+            _entry_to_thinking_part(entry) for entry in self._thinking_entries
+        ]
+
+    def clear_thinking(self) -> None:
+        """Clear accumulated reasoning entries and synchronized ``thinking_parts``."""
+        self._thinking_entries.clear()
+        self._thinking_index_by_id.clear()
+        self.thinking_parts.clear()
+
+    def record_thinking(
+        self,
+        *,
+        text: str = "",
+        summary: tuple[str, ...] = (),
+        raw_content: tuple[str, ...] = (),
+        signature: str | None = None,
+        item_id: str | None = None,
+        provider_name: str = "codex",
+    ) -> None:
+        """Record or merge a reasoning item by ID without cross-block heuristics."""
+        if not summary and not raw_content and text:
+            summary = (text,)
+        if not (summary or raw_content or signature):
+            return
+        norm_id = str(item_id) if item_id else None
+        if norm_id is not None and norm_id in self._thinking_index_by_id:
+            match_idx = self._thinking_index_by_id[norm_id]
+            prev = self._thinking_entries[match_idx]
+            if prev.signature and signature and prev.signature != signature:
+                # Conflicting signatures for the same ID: do not overwrite.
+                self._thinking_entries.append(
+                    _ReasoningEntry(
+                        id=norm_id,
+                        summary=summary,
+                        raw_content=raw_content,
+                        signature=signature,
+                        provider_name=provider_name,
+                    )
+                )
+                self._sync_thinking_parts()
+                return
+            self._thinking_entries[match_idx] = _ReasoningEntry(
+                id=prev.id,
+                summary=_merge_reasoning_field(prev.summary, summary),
+                raw_content=_merge_reasoning_field(prev.raw_content, raw_content),
+                signature=prev.signature or signature,
+                provider_name=prev.provider_name or provider_name,
+            )
+            self._sync_thinking_parts()
+            return
+        if norm_id is None and self._thinking_entries:
+            prev = self._thinking_entries[-1]
+            if (
+                prev.id is None
+                and prev.summary == summary
+                and prev.raw_content == raw_content
+                and prev.signature == signature
+                and prev.provider_name == provider_name
+            ):
+                return
+        entry = _ReasoningEntry(
+            id=norm_id,
+            summary=summary,
+            raw_content=raw_content,
+            signature=signature,
+            provider_name=provider_name,
+        )
+        if norm_id is not None:
+            self._thinking_index_by_id[norm_id] = len(self._thinking_entries)
+        self._thinking_entries.append(entry)
+        self._sync_thinking_parts()
 
     def update_usage(self, usage: Any) -> None:
         if usage is None:
@@ -441,10 +574,61 @@ class _CodexTurnState:
             reasoning_output_tokens=reasoning,
             requests=len(self.seen_usage),
             assistant_text=text,
+            thinking_parts=tuple(self.thinking_parts),
             elapsed_s=elapsed_s,
             metadata=metadata,
             **kwargs,
         )
+
+
+def _extract_reasoning_field(item: Any, field_name: str) -> tuple[str, ...]:
+    raw = unwrap(get_field(item, field_name))
+    if isinstance(raw, str):
+        text = raw.strip()
+        return (text,) if text else ()
+    if isinstance(raw, (list, tuple)):
+        chunks: list[str] = []
+        for entry in raw:
+            entry = unwrap(entry)
+            if isinstance(entry, str):
+                text = entry.strip()
+            else:
+                raw_text = get_field(entry, "text")
+                text = raw_text.strip() if isinstance(raw_text, str) else ""
+            if text:
+                chunks.append(text)
+        return tuple(chunks)
+    return ()
+
+
+def _extract_reasoning_blocks(
+    item: Any,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Extract ``(summary, raw_content)`` blocks without value-based deduplication."""
+    return (
+        _extract_reasoning_field(item, "summary"),
+        _extract_reasoning_field(item, "content"),
+    )
+
+
+def _extract_reasoning_text(item: Any) -> str:
+    """Extract non-empty reasoning text from ``summary`` and ``content`` fields."""
+    summary, raw_content = _extract_reasoning_blocks(item)
+    return "\n".join((*summary, *raw_content))
+
+
+def _record_reasoning_item(state: _CodexTurnState, item: Any) -> None:
+    item_id = get_field(item, "id")
+    encrypted = get_field(item, "encrypted_content")
+    sig = str(encrypted) if isinstance(encrypted, str) and encrypted else None
+    summary, raw_content = _extract_reasoning_blocks(item)
+    state.record_thinking(
+        summary=summary,
+        raw_content=raw_content,
+        signature=sig,
+        item_id=str(item_id) if item_id else None,
+        provider_name="codex",
+    )
 
 
 def dispatch_stream_event(
@@ -463,6 +647,8 @@ def dispatch_stream_event(
         if item_type == "agentMessage":
             if text := str(get_field(item, "text", "")).strip():
                 state.agent_texts.append(text)
+        elif item_type == "reasoning":
+            _record_reasoning_item(state, item)
         elif (
             item_type == "mcpToolCall"
             and not state.accepted_confirmed
@@ -479,11 +665,14 @@ def dispatch_stream_event(
             ):
                 state.accepted_confirmed = True
                 return "interrupt"
-            if (
-                tools.accepted_cell is None
-                and tools.rejected_submissions >= _MAX_CODEX_SUBMISSION_RETRIES
-            ):
-                return "interrupt"
+            if tools.accepted_cell is None:
+                state.clear_thinking()
+                if tools.rejected_submissions >= _MAX_CODEX_SUBMISSION_RETRIES:
+                    return "interrupt"
+    elif method == "rawResponseItem/completed":
+        item = unwrap(get_field(payload, "item"))
+        if str(get_field(item, "type", "")) == "reasoning":
+            _record_reasoning_item(state, item)
     elif method in {"error", "fatal"}:
         summary = json.dumps(jsonable(payload), ensure_ascii=False, default=str)[:500]
         if bool(get_field(payload, "will_retry", False)):

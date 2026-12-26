@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Stateless text-flattening submission backend over ephemeral Codex SDK threads."""
+"""Stateless Codex SDK backends (text-flattened and structured-items)."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,16 +33,22 @@ from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
     REASONING_EFFORTS,
     _wait_for_cleanup,
+    add_mcp_prefix,
+)
+from rpent.planner.context.adapters import (
+    _tool_call_arguments_json,
+    request_to_responses_payload,
 )
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
     ImagePart,
+    InvalidRequestError,
+    Item,
     TextPart,
     ThinkingPart,
     ToolCallPart,
     ToolResultPart,
-    dump_json_strict,
     format_tool_result_content,
     infer_image_media_type,
 )
@@ -72,6 +79,81 @@ DEFAULT_CODEX_STATELESS_EFFORT = "high"
 DEFAULT_CODEX_TURN_TIMEOUT_S = 300.0
 _POST_INTERRUPT_TIMEOUT_S = 15.0
 _CLEANUP_TIMEOUT_S = 5.0
+
+PreTurnHook = Callable[[Any, str], Awaitable[None]]
+
+
+def _resolve_inject_requester(
+    codex: Any,
+) -> tuple[Callable[..., Awaitable[Any]], type[Any], type[Any], type[Any]]:
+    """Resolve Codex ``thread/inject_items`` RPC requester and schema models."""
+    import openai_codex
+
+    try:
+        sdk_version = str(openai_codex.__version__)
+    except AttributeError:
+        sdk_version = "unknown"
+    try:
+        from openai_codex.generated.v2_all import (
+            ResponseItem,
+            ThreadInjectItemsParams,
+            ThreadInjectItemsResponse,
+        )
+
+        request = codex._client.request
+    except (ImportError, AttributeError) as exc:
+        raise RuntimeError(
+            f"openai_codex=={sdk_version} does not expose thread/inject_items "
+            f"RPC support ({type(exc).__name__}: {exc})"
+        ) from exc
+    if not callable(request):
+        raise RuntimeError(
+            f"openai_codex=={sdk_version} does not expose a callable "
+            "codex._client.request for thread/inject_items"
+        )
+    return request, ResponseItem, ThreadInjectItemsParams, ThreadInjectItemsResponse
+
+
+async def _inject_items(
+    client: Any,
+    thread_id: str,
+    items: Sequence[dict[str, Any]],
+) -> None:
+    """Invoke Codex ``thread/inject_items`` RPC for non-empty ``items``."""
+    if not thread_id:
+        raise ValueError("thread_id must be a non-empty string")
+    request, response_item_cls, params_cls, response_cls = _resolve_inject_requester(
+        client
+    )
+    item_list = list(items)
+    for item in item_list:
+        response_item_cls.model_validate(item)
+    params: dict[str, Any] = {"threadId": thread_id, "items": item_list}
+    params_cls.model_validate(params)
+    await request(
+        "thread/inject_items",
+        params,
+        response_model=response_cls,
+    )
+
+
+def _user_item_to_turn_input(item: Item, *, no_images: bool) -> list[dict[str, Any]]:
+    """Validate and convert a final user ``Item`` into Codex turn entries."""
+    if item.role != "user":
+        raise InvalidRequestError(
+            f"CodexItemsBackend requires final turn item with role='user', "
+            f"got {item.role!r}"
+        )
+    for part in item.parts:
+        if not isinstance(part, (TextPart, ImagePart)):
+            raise InvalidRequestError(
+                "CodexItemsBackend final user item only supports TextPart and "
+                f"ImagePart, got {type(part).__name__}"
+            )
+    return _flatten_request_to_turn_input(
+        Request(system="", items=(item,)),
+        no_images=no_images,
+    )
 
 
 def _flatten_request_to_turn_input(
@@ -106,11 +188,7 @@ def _flatten_request_to_turn_input(
             elif isinstance(part, ToolCallPart):
                 if text_buf and not text_buf[-1].endswith("\n"):
                     text_buf.append("\n")
-                args_json = (
-                    part.raw_arguments
-                    if part.raw_arguments is not None
-                    else dump_json_strict(dict(part.arguments))
-                )
+                args_json = _tool_call_arguments_json(part)
                 text_buf.append(
                     f"[Tool Call: {part.name} (id={part.call_id})]\n{args_json}"
                 )
@@ -158,8 +236,8 @@ def _to_codex_sdk_input(entries: list[dict[str, Any]], openai_codex: Any) -> lis
     return sdk_items
 
 
-class CodexTextBackend:
-    """Stateless text-flattening submission backend over ephemeral Codex SDK threads."""
+class _BaseCodexBackend:
+    """Shared ephemeral Codex SDK + MCP transport and lifecycle for stateless backends."""
 
     transport_name = "codex"
     submission_tool_name = f"tools.mcp__rpent__{PYTHON_TOOL_NAME}"
@@ -439,6 +517,7 @@ class CodexTextBackend:
         turn_input: list[dict[str, Any]],
         tools: _ToolGate,
         state: _CodexTurnState,
+        pre_turn_hook: PreTurnHook | None = None,
     ) -> Exception | None:
         import openai_codex
         from openai_codex.generated.v2_all import ReasoningEffort
@@ -466,6 +545,10 @@ class CodexTextBackend:
                 base_instructions=base_instructions or None,
             )
             state.thread_id = str(get_field(thread, "id", "") or "") or None
+            if not state.thread_id:
+                raise RuntimeError("Codex thread_start did not return a thread id")
+            if pre_turn_hook is not None:
+                await pre_turn_hook(codex, state.thread_id)
             active_turn = await thread.turn(
                 _to_codex_sdk_input(turn_input, openai_codex),
                 **common_kwargs,
@@ -476,21 +559,22 @@ class CodexTextBackend:
             return exc
         return None
 
-    async def submit_turn(
+    async def _run_transport_turn(
         self,
         *,
-        request: Request,
+        base_instructions: str | None,
+        turn_input: list[dict[str, Any]],
         tools: _ToolGate,
         timeout_s: float | None = None,
+        pre_turn_hook: PreTurnHook | None = None,
     ) -> BackendTurnResult:
-        """Flatten ``request`` into a text/image turn and run over Codex transport."""
+        """Execute one ephemeral Codex thread/turn with optional ``pre_turn_hook``."""
         if isinstance(timeout_s, bool):
             raise ValueError("timeout_s must be finite and positive")
         eff_timeout = self.timeout_s if timeout_s is None else float(timeout_s)
         if not math.isfinite(eff_timeout) or eff_timeout <= 0:
             raise ValueError("timeout_s must be finite and positive")
 
-        turn_input = _flatten_request_to_turn_input(request, no_images=self.no_images)
         loop = asyncio.get_running_loop()
         started = time.monotonic()
         state = _CodexTurnState()
@@ -502,10 +586,11 @@ class CodexTextBackend:
                 )
             inner_task = asyncio.create_task(
                 self._run_turn_inner(
-                    base_instructions=request.system or None,
+                    base_instructions=base_instructions,
                     turn_input=turn_input,
                     tools=tools,
                     state=state,
+                    pre_turn_hook=pre_turn_hook,
                 )
             )
             self._active_loop, self._active_task = loop, inner_task
@@ -576,7 +661,92 @@ class CodexTextBackend:
         return result
 
 
+class CodexTextBackend(_BaseCodexBackend):
+    """Stateless text-flattening submission backend over ephemeral Codex SDK threads."""
+
+    transport_name = "codex"
+    submission_tool_name = f"tools.mcp__rpent__{PYTHON_TOOL_NAME}"
+
+    async def submit_turn(
+        self,
+        *,
+        request: Request,
+        tools: _ToolGate,
+        timeout_s: float | None = None,
+    ) -> BackendTurnResult:
+        """Flatten ``request`` into a text/image turn and run over Codex transport."""
+        turn_input = _flatten_request_to_turn_input(request, no_images=self.no_images)
+        return await self._run_transport_turn(
+            base_instructions=request.system or None,
+            turn_input=turn_input,
+            tools=tools,
+            timeout_s=timeout_s,
+        )
+
+
+class CodexItemsBackend(_BaseCodexBackend):
+    """Structured Codex backend injecting history items via ``thread/inject_items``."""
+
+    transport_name = "codex-items"
+    submission_tool_name = f"tools.mcp__rpent__{PYTHON_TOOL_NAME}"
+
+    async def _ensure_runtime(self) -> Any:
+        codex = await super()._ensure_runtime()
+        try:
+            _resolve_inject_requester(codex)
+        except Exception:
+            await self._teardown_runtime(raise_errors=False)
+            raise
+        return codex
+
+    async def submit_turn(
+        self,
+        *,
+        request: Request,
+        tools: _ToolGate,
+        timeout_s: float | None = None,
+    ) -> BackendTurnResult:
+        """Inject structured history via ``thread/inject_items`` and run the turn."""
+        payload = request_to_responses_payload(
+            request,
+            include_images=not self.no_images,
+            tool_name_fn=add_mcp_prefix,
+        )
+        if payload.final_user_item is None:
+            tools.abort_accepted_capture()
+            tools.close()
+            raise InvalidRequestError(
+                "CodexItemsBackend requires Request.items to end with a 'user' item"
+            )
+        try:
+            turn_input = _user_item_to_turn_input(
+                payload.final_user_item, no_images=self.no_images
+            )
+        except InvalidRequestError:
+            tools.abort_accepted_capture()
+            tools.close()
+            raise
+
+        pre_turn_hook: PreTurnHook | None = None
+        if payload.injected_items:
+            injected_list = list(payload.injected_items)
+
+            async def _inject_hook(client: Any, thread_id: str) -> None:
+                await _inject_items(client, thread_id, injected_list)
+
+            pre_turn_hook = _inject_hook
+
+        return await self._run_transport_turn(
+            base_instructions=payload.base_instructions or None,
+            turn_input=turn_input,
+            tools=tools,
+            timeout_s=timeout_s,
+            pre_turn_hook=pre_turn_hook,
+        )
+
+
 __all__ = [
+    "CodexItemsBackend",
     "CodexTextBackend",
     "DEFAULT_CODEX_STATELESS_EFFORT",
     "DEFAULT_CODEX_TURN_TIMEOUT_S",

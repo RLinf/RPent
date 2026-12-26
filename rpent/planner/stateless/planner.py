@@ -58,6 +58,7 @@ from rpent.planner.context.types import (
     InputTokenBudgetExceeded,
     InvalidRequestError,
     ObservationSnapshot,
+    ThinkingPart,
 )
 from rpent.planner.stateless._types import (
     Backend as Backend,
@@ -563,7 +564,10 @@ class StatelessPlanner(Planner):
             cell_error = f"{type(exc).__name__}: {exc}"
 
         record = self._record_cell_if_new(
-            state, policy_tools, assistant_text=turn_result.assistant_text
+            state,
+            policy_tools,
+            assistant_text=turn_result.assistant_text,
+            thinking_parts=turn_result.thinking_parts,
         )
         if record is not None and record.stop_reason == "error" and cell_error is None:
             cell_error = record.error or "cell execution error"
@@ -662,6 +666,7 @@ class StatelessPlanner(Planner):
         policy_tools: StatelessCodePolicyTools,
         *,
         assistant_text: str | None = None,
+        thinking_parts: tuple[ThinkingPart, ...] = (),
     ) -> Any:
         record = policy_tools.last_cell_record
         if record is None or any(
@@ -670,6 +675,8 @@ class StatelessPlanner(Planner):
             return record
         if assistant_text and not record.assistant_note:
             record.assistant_note = assistant_text
+        if thinking_parts and not record.thinking_parts:
+            record.thinking_parts = tuple(thinking_parts)
         state.history.append_cell(record)
         state.messages.append(
             {

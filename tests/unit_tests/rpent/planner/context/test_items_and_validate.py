@@ -16,12 +16,16 @@
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import json
 import math
+import pickle
 
 import numpy as np
 import pytest
 
+from rpent.planner.context import FrozenMapping as ExportedFrozenMapping
 from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
 from rpent.planner.context.strategy import (
     BaseContextStrategy,
@@ -37,6 +41,7 @@ from rpent.planner.context.strategy import (
 from rpent.planner.context.types import (
     IMAGE_TOKEN_ESTIMATE,
     CellRecord,
+    FrozenMapping,
     HistoryStore,
     ImagePart,
     InputTokenBudgetExceeded,
@@ -51,6 +56,7 @@ from rpent.planner.context.types import (
     infer_image_media_type,
     sanitize_json_value,
 )
+from rpent.planner.utils.sdk import jsonable
 
 _PNG_HEADER = b"\x89PNG\r\n\x1a\npayload"
 _JPEG_HEADER = b"\xff\xd8\xff\xe0payload"
@@ -103,8 +109,13 @@ def test_infer_image_media_type_and_estimate_tokens() -> None:
 
 def test_history_store_tracks_cells_notes_and_act_range() -> None:
     store = HistoryStore()
+    thought = ThinkingPart(text="plan", signature="enc_1", provider_name="codex")
     c1 = CellRecord(
-        cell_id=1, turn=1, code="robo.a()", calls=({"tool": "a"}, {"tool": "b"})
+        cell_id=1,
+        turn=1,
+        code="robo.a()",
+        calls=({"tool": "a"}, {"tool": "b"}),
+        thinking_parts=(thought,),
     )
     c2 = CellRecord(cell_id=2, turn=3, code="robo.c()", calls=({"tool": "c"},))
     store.append_cell(c1)
@@ -113,11 +124,17 @@ def test_history_store_tracks_cells_notes_and_act_range() -> None:
     store.append_cell(c2)
 
     assert c1.act_range == (0, 2)
+    assert c1.thinking_parts == (thought,)
     assert c2.act_range == (2, 3)
+    assert c2.thinking_parts == ()
     assert store.cell_count == 2
     assert store.total_act_calls == 3
     assert store.notes == [(2, "thinking")]
     assert store.entries == (c1, (2, "thinking"), c2)
+    assert not hasattr(store, "thinking_for_turn")
+    assert not hasattr(store, "_note_thinking")
+    with pytest.raises(TypeError):
+        store.append_note(4, "note", thinking_parts=(thought,))  # type: ignore[call-arg]
 
 
 def test_load_strategy_builtins_and_errors() -> None:
@@ -414,16 +431,127 @@ def test_validate_request_checks_tool_call_raw_arguments() -> None:
         estimate_tokens(raw) - estimate_tokens(dump_json_strict(args))
     )
 
-    bad = _req(
-        Item(role="user", parts=(TextPart("hi"),)),
+    for bad_raw in (123, "", "   "):
+        bad = _req(
+            Item(role="user", parts=(TextPart("hi"),)),
+            Item(
+                role="assistant",
+                parts=(ToolCallPart("c1", "view_env", {}, raw_arguments=bad_raw),),  # type: ignore[arg-type]
+            ),
+            Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+        )
+        with pytest.raises(InvalidRequestError, match="raw_arguments"):
+            validate_request(bad)
+
+
+def test_frozen_mapping_immutability_hash_pickle_and_jsonable() -> None:
+    assert ExportedFrozenMapping is FrozenMapping
+    raw = {"budget": 1024, "nested": {"k": "v", "items": [1, {"x": 2}]}}
+    fm = FrozenMapping(raw)
+    # Mutating source does not affect FrozenMapping.
+    raw["budget"] = 0
+    raw["nested"]["items"].append(3)  # type: ignore[attr-defined]
+
+    assert fm["budget"] == 1024
+    assert isinstance(fm["nested"], FrozenMapping)
+    assert isinstance(fm["nested"]["items"], tuple)
+    assert isinstance(fm["nested"]["items"][1], FrozenMapping)
+    assert fm["nested"]["items"] == (1, FrozenMapping({"x": 2}))
+
+    with pytest.raises(TypeError):
+        fm["budget"] = 2  # type: ignore[index]
+    with pytest.raises(TypeError):
+        fm["nested"]["k"] = "other"  # type: ignore[index]
+
+    fm_equal = FrozenMapping(
+        {"budget": 1024, "nested": {"k": "v", "items": (1, {"x": 2})}}
+    )
+    assert fm == fm_equal
+    assert hash(fm) == hash(fm_equal)
+
+    copied = copy.deepcopy(fm)
+    assert isinstance(copied, FrozenMapping)
+    assert copied == fm
+
+    unpickled = pickle.loads(pickle.dumps(fm))
+    assert isinstance(unpickled, FrozenMapping)
+    assert unpickled == fm
+
+    tp = ThinkingPart(text="plan", signature="enc_1", provider_details=raw)
+    assert isinstance(tp.provider_details, FrozenMapping)
+    as_dict = dataclasses.asdict(tp)
+    assert as_dict["provider_details"]["budget"] == 0
+    dumped = json.dumps(jsonable(tp))
+    assert json.loads(dumped)["provider_details"]["nested"]["items"] == [
+        1,
+        {"x": 2},
+        3,
+    ]
+
+
+def test_validate_request_thinking_metadata_and_estimate_tokens() -> None:
+    sig_only = _req(
+        Item(role="user", parts=(TextPart("go"),)),
         Item(
             role="assistant",
-            parts=(ToolCallPart("c1", "view_env", {}, raw_arguments=123),),  # type: ignore[arg-type]
+            parts=(ThinkingPart(signature="ab", provider_name="codex"),),
         ),
-        Item(role="tool", parts=(ToolResultPart("c1", "view_env", "{}"),)),
+        Item(role="user", parts=(TextPart("next"),)),
     )
-    with pytest.raises(InvalidRequestError, match="raw_arguments"):
-        validate_request(bad)
+    details_only = _req(
+        Item(role="user", parts=(TextPart("go"),)),
+        Item(
+            role="assistant",
+            parts=(ThinkingPart(provider_details={"budget": 1}),),
+        ),
+        Item(role="user", parts=(TextPart("next"),)),
+    )
+    empty_meta = _req(
+        Item(role="user", parts=(TextPart("go"),)),
+        Item(
+            role="assistant",
+            parts=(ThinkingPart(text="", signature="", provider_details={}),),
+        ),
+        Item(role="user", parts=(TextPart("next"),)),
+    )
+    base_req = _req(
+        Item(role="user", parts=(TextPart("go"),)),
+        Item(role="user", parts=(TextPart("next"),)),
+    )
+    base_tokens = validate_request(base_req)
+    assert validate_request(sig_only) == base_tokens + 1
+    assert validate_request(details_only) >= base_tokens + 1
+    with pytest.raises(InvalidRequestError):
+        validate_request(empty_meta)
+
+    # Non-empty part.text avoids double-counting summary/raw_content in provider_details.
+    text_only_req = _req(
+        Item(role="user", parts=(TextPart("go"),)),
+        Item(
+            role="assistant",
+            parts=(ThinkingPart(text="thought body here"),),
+        ),
+        Item(role="user", parts=(TextPart("next"),)),
+    )
+    text_with_redundant_meta = _req(
+        Item(role="user", parts=(TextPart("go"),)),
+        Item(
+            role="assistant",
+            parts=(
+                ThinkingPart(
+                    text="thought body here",
+                    provider_details={
+                        "summary": ("summary one", "summary two"),
+                        "raw_content": ("detail one", "detail two"),
+                    },
+                ),
+            ),
+        ),
+        Item(role="user", parts=(TextPart("next"),)),
+    )
+    assert estimate_request_tokens(text_with_redundant_meta) == estimate_request_tokens(
+        text_only_req
+    )
 
 
 def test_context_package_import_stays_lightweight() -> None:

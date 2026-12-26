@@ -19,9 +19,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from rpent.planner.context.adapters import (
+    ResponsesPayload,
     item_to_openai_messages,
+    item_to_response_items,
     request_to_openai_messages,
     request_to_pydantic_ai,
+    request_to_responses_payload,
 )
 from rpent.planner.context.strategy import (
     BaseContextStrategy,
@@ -44,6 +47,7 @@ from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
     CellRecord,
     ContextError,
+    FrozenMapping,
     HistoryStore,
     ImagePart,
     InputTokenBudgetExceeded,
@@ -90,6 +94,7 @@ __all__ = [
     "CellRecord",
     "ContextError",
     "ExecutionLimits",
+    "FrozenMapping",
     "HistoryStore",
     "ImagePart",
     "InputTokenBudgetExceeded",
@@ -102,6 +107,7 @@ __all__ = [
     "PrefixCompactionStrategy",
     "ReconstructedHistoryStrategy",
     "Request",
+    "ResponsesPayload",
     "Role",
     "StrategyDefaults",
     "TextPart",
@@ -117,9 +123,11 @@ __all__ = [
     "format_tool_result_content",
     "infer_image_media_type",
     "item_to_openai_messages",
+    "item_to_response_items",
     "load_strategy",
     "request_to_openai_messages",
     "request_to_pydantic_ai",
+    "request_to_responses_payload",
     "sanitize_json_value",
     "validate_request",
 ]

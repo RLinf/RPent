@@ -501,10 +501,39 @@ def build_context_planner(
     planner_timeout_s: float | None = None,
     reasoning_effort: str | None = None,
     codex_sandbox: str | None = None,
+    codex_transport: Literal["text", "items"] | None = None,
     dashboard_events: DashboardEventSink | None = None,
     no_images: bool = False,
 ) -> Planner:
-    """Assemble ``StatelessPlanner`` from a context strategy and backend."""
+    """Assemble ``StatelessPlanner`` from a context strategy and backend.
+
+    Args:
+        planner_type: Backend family (``"api"`` or ``"codex"``).
+        context_strategy: Registered stateless strategy name.
+        strategy: Pre-constructed ``BaseContextStrategy`` instance.
+        output_dir: Optional directory for planner artifacts.
+        base_url: Optional provider endpoint override.
+        model: Optional model identifier.
+        max_tokens: Maximum output tokens per model call.
+        context_window: Optional input token window override.
+        planner_timeout_s: Optional total planner wall-clock timeout in seconds.
+        reasoning_effort: Optional reasoning effort override.
+        codex_sandbox: Optional Codex sandbox mode override.
+        codex_transport: Optional Codex stateless transport mode: ``"text"``
+            (default when ``None``) uses ``CodexTextBackend`` and ``"items"``
+            uses ``CodexItemsBackend`` (``thread/inject_items``). Only valid
+            when ``planner_type == "codex"``.
+        dashboard_events: Optional dashboard event sink.
+        no_images: Omit images from model requests when ``True``.
+
+    Returns:
+        Configured ``StatelessPlanner`` instance.
+
+    Raises:
+        ValueError: If ``codex_transport`` is not ``"text"``, ``"items"``, or
+            ``None``; if ``codex_transport`` is set for a non-``"codex"``
+            ``planner_type``; or if strategy/planner arguments are invalid.
+    """
     from rpent.planner.context.strategy import (
         TurnContext,
         load_strategy,
@@ -515,6 +544,13 @@ def build_context_planner(
 
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
     validated_max_tokens = _validate_max_tokens(max_tokens)
+    if codex_transport is not None and codex_transport not in ("text", "items"):
+        raise ValueError(
+            f"unsupported codex_transport: {codex_transport!r} "
+            "(expected 'text' or 'items')"
+        )
+    if codex_transport is not None and planner_type != "codex":
+        raise ValueError("codex_transport is only supported when planner_type='codex'")
 
     if strategy is None:
         if context_strategy is None:
@@ -561,14 +597,20 @@ def build_context_planner(
             timeout_s=effective_turn_timeout,
         )
     else:
-        from rpent.planner.stateless.model_backends.codex import CodexTextBackend
+        from rpent.planner.stateless.model_backends.codex import (
+            CodexItemsBackend,
+            CodexTextBackend,
+        )
 
         effective_ctx = (
             DEFAULT_MAX_INPUT_TOKENS if context_window is None else context_window
         )
         effective_sandbox = resolve_codex_sandbox("codex", codex_sandbox, strategy)
         assert effective_sandbox is not None
-        backend = CodexTextBackend(
+        backend_cls = (
+            CodexItemsBackend if codex_transport == "items" else CodexTextBackend
+        )
+        backend = backend_cls(
             model=model,
             reasoning_effort=effective_reasoning,
             base_url=base_url,
@@ -613,6 +655,7 @@ def build_planner(
     planner_timeout_s: int | float | None = None,
     reasoning_effort: str | None = None,
     codex_sandbox: str | None = None,
+    codex_transport: Literal["text", "items"] | None = None,
     claude_code_max_budget_usd: float | None = None,
     dashboard_events: DashboardEventSink,
     no_images: bool = False,
@@ -643,8 +686,14 @@ def build_planner(
             planner_timeout_s=validated_timeout_s,
             reasoning_effort=reasoning_effort,
             codex_sandbox=codex_sandbox,
+            codex_transport=codex_transport,
             dashboard_events=dashboard_events,
             no_images=no_images,
+        )
+
+    if codex_transport is not None:
+        raise ValueError(
+            "codex_transport requires a non-default stateless context_strategy"
         )
 
     # CLI planners reach the memory corpus only through these extra directories.
