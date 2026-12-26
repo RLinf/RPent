@@ -44,6 +44,8 @@ RPent 会直接加载这些 YAML 文件：在机器人配置的 ``perception.cal
 
 路径可以是绝对路径、以 ``~`` 开头的路径或相对路径；相对路径会相对启动 RPent 时的工作目录解析。
 
+调用 ``view_perception_setup`` 查看设置或只用外部相机反投影时，可以省略 ``wrist``。用腕部相机或同时用两台相机反投影时，需要两份标定文件。配置中列出的 YAML 文件都必须有效。
+
 开发配置
 --------
 
@@ -104,16 +106,18 @@ RPent 提供了一个使用 VLA 抓取物品的演示。任务 ``1`` 提供 ``vl
 工具与状态产物
 --------------
 
-Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_grasp``。所有会改变环境状态的工具都会把机器人状态、腕部与外部 RGB 图像、可选的对齐深度数组和相机元数据保存到 ``states.json`` 及每步的图像和深度文件中。
+Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``view_perception_setup``、``back_project``、``back_project_correspondence``、``move_delta``、``rotate_delta``、``set_gripper`` 和 ``vla_grasp``。所有会改变环境状态的工具都会把机器人状态、腕部与外部 RGB 图像、可选的对齐深度数组和相机元数据保存到 ``states.json`` 及每步的图像和深度文件中。
 
 .. _franka-flash:
 
 Franka Flash 任务卡
 ------------------------
 
-单臂和双臂 Franka 可通过 ``--planner flash`` 回放经过人工审阅的 v1 JSON
-任务卡。任务卡固定动作顺序和运动意图；每次平移前，Molmo 在最新相机图像中
-选点，再通过已有的深度反投影和标定转换为机器人坐标。回放不调用规划模型。
+单臂和双臂 Franka 可通过 ``--planner flash`` 回放经过人工审阅的 JSON 任务卡。单臂 Franka 生成 v2 任务卡，双臂 Franka 仍使用 v1 任务卡。任务卡固定动作顺序和运动意图。每次平移前，Molmo 在最新相机图像中选点，再通过已有的深度反投影和标定转换为机器人坐标。回放不调用规划模型。
+
+.. warning::
+
+   如果单臂 v1 任务卡包含 ``move_delta``，Flash 会在连接硬件前拒绝回放。请根据原始记录和标注重新生成 v2 任务卡，并复核偏移量。其余单臂 v1 任务卡仍可回放。
 
 平移偏移取自示范中 **实际到达的 TCP 终点** 与示范锚点位置之差。回放时，
 用当前定位的锚点加上该偏移得到新目标，再减去当前 TCP 位置得到移动量。
@@ -163,9 +167,7 @@ Franka Flash 任务卡
 左臂工作空间检查使用左臂基座坐标系。RPC 成功不代表任务成功，最终结果由操作员
 确认。``flash_outcome.json`` 和 ``flash_recipe.jsonl`` 保存结果和已下发动作。
 
-仅支持审阅后的 v1 任务卡；实验版 v2 的分阶段监督回放、阶段拼接、参考图选点及
-历史点复用不属于本接口。运行需要对应机器人环境及操作员验证；离线单测不能证明
-真机任务成功。
+Flash 不支持实验性的分阶段监督回放、阶段拼接、参考图选点或复用历史选点。请在操作员值守下用目标机器人验证任务卡。
 
 .. _agent:
 .. _optional-agent-grounding-fallback:

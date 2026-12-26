@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from pydantic import Field
@@ -34,6 +34,21 @@ def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:
     if not np.isfinite(array).all():
         raise ValueError(f"{name} must contain only finite values")
     return array
+
+
+def resolve_gripper_open(
+    *, open: bool | None = None, mode: Literal["open", "close"] | None = None
+) -> bool:
+    """Resolve the boolean and named forms of a gripper command."""
+    if open is not None and not isinstance(open, bool):
+        raise ValueError(f"open must be a boolean, got {open!r}")
+    if mode is not None and mode not in ("open", "close"):
+        raise ValueError(f"mode must be 'open' or 'close', got {mode!r}")
+    if open is None and mode is None:
+        raise ValueError("set_gripper requires either open or mode")
+    if open is not None and mode is not None and open != (mode == "open"):
+        raise ValueError("open and mode disagree")
+    return open if open is not None else mode == "open"
 
 
 class FrankaPrimitives:
@@ -74,18 +89,31 @@ class FrankaPrimitives:
         return ToolResult(data=data)
 
     @tool
-    def open_gripper(self) -> ToolResult:
-        """Open the Franka gripper and wait for the command to settle."""
+    def set_gripper(
+        self,
+        open: bool | None = None,
+        mode: Literal["open", "close"] | None = None,
+    ) -> ToolResult:
+        """Open or close the gripper and wait for feedback.
+
+        Supply open=True/False or mode='open'/'close'. Both must agree if given.
+        """
+        target_open = resolve_gripper_open(open=open, mode=mode)
         self._check_cancelled()
-        data = self.env.set_gripper(open=True)
+        data = self.env.set_gripper(open=target_open)
+        if data.get("aborted") or data.get("interrupted"):
+            self._check_cancelled()
+        elif data.get("ok") is not True and data.get("error") is None:
+            data = {**data, "error": "Franka did not confirm gripper arrival"}
         return ToolResult(data=data)
 
-    @tool
+    def open_gripper(self) -> ToolResult:
+        """Open the gripper and wait for feedback."""
+        return self.set_gripper(open=True)
+
     def close_gripper(self) -> ToolResult:
-        """Close the Franka gripper and wait for the command to settle."""
-        self._check_cancelled()
-        data = self.env.set_gripper(open=False)
-        return ToolResult(data=data)
+        """Close the gripper and wait for feedback."""
+        return self.set_gripper(open=False)
 
     @tool(requires_action_model=True)
     def vla_grasp(
