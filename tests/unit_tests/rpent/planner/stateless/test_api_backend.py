@@ -385,3 +385,143 @@ def test_external_cancel_propagates_on_python_310(
         assert anthropic_backend._settings["max_tokens"] > 16384
     finally:
         tools.close()
+
+
+def test_api_backend_captures_thinking_parts_and_skips_empty(
+    unsandboxed_worker: Path,
+) -> None:
+    from pydantic_ai.messages import ThinkingPart as PydanticThinkingPart
+
+    from rpent.planner.context.types import FrozenMapping
+
+    raw_details = {"budget": 1024, "nested": {"k": "v"}}
+
+    def _model_fn(messages: list[Any], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[
+                PydanticThinkingPart(
+                    content="analyze pose",
+                    id="rs_api_1",
+                    signature="sig_abc",
+                    provider_name="anthropic",
+                    provider_details=raw_details,
+                ),
+                PydanticThinkingPart(
+                    content="",
+                    id="rs_empty",
+                    signature=None,
+                    provider_name="anthropic",
+                    provider_details=None,
+                ),
+                PydanticThinkingPart(
+                    content="",
+                    id="rs_sig_only",
+                    signature="sig_only_1",
+                    provider_name="openai",
+                ),
+                PydanticToolCallPart(
+                    tool_name="python",
+                    args={"code": "x = 1"},
+                    tool_call_id="c_think",
+                ),
+            ]
+        )
+
+    tools = make_policy_tools(unsandboxed_worker / "api_thinking")
+    try:
+        gate = _ToolGate(tools)
+        gate.begin_turn(turn=1, next_cell_index=1)
+        backend = ApiBackend(model=FunctionModel(_model_fn), reasoning_effort="none")
+        res = asyncio.run(backend.submit_turn(request=_simple_request(), tools=gate))
+    finally:
+        tools.close()
+
+    assert res.status == "completed"
+    assert len(res.thinking_parts) == 2
+    first, second = res.thinking_parts
+    assert first.text == "analyze pose"
+    assert first.id == "rs_api_1"
+    assert first.signature == "sig_abc"
+    assert first.provider_name == "anthropic"
+    assert isinstance(first.provider_details, FrozenMapping)
+    assert first.provider_details == FrozenMapping(
+        {"budget": 1024, "nested": {"k": "v"}}
+    )
+    assert second.text == ""
+    assert second.id == "rs_sig_only"
+    assert second.signature == "sig_only_1"
+    assert second.provider_name == "openai"
+
+
+def test_api_backend_repair_retry_isolates_thinking_parts_and_clears_on_error(
+    unsandboxed_worker: Path,
+) -> None:
+    from pydantic_ai.messages import ThinkingPart as PydanticThinkingPart
+
+    # 1. Across repair retries, token usage is cumulative while thinking_parts
+    #    reflect only the final accepted response.
+    calls = 0
+
+    def _repair_fn(messages: list[Any], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        code = "def broken(:" if calls == 1 else "x = 2"
+        return ModelResponse(
+            parts=[
+                PydanticThinkingPart(
+                    content=f"thought attempt {calls}",
+                    id=f"rs_attempt_{calls}",
+                    signature=f"sig_{calls}",
+                    provider_name="openai",
+                ),
+                PydanticToolCallPart(
+                    tool_name="python",
+                    args={"code": code},
+                    tool_call_id=f"c_rep_{calls}",
+                ),
+            ],
+            usage=RequestUsage(input_tokens=40, output_tokens=15),
+        )
+
+    tools = make_policy_tools(unsandboxed_worker / "api_think_repair")
+    try:
+        gate = _ToolGate(tools)
+        gate.begin_turn(turn=1, next_cell_index=1)
+        res = asyncio.run(
+            ApiBackend(
+                model=FunctionModel(_repair_fn), reasoning_effort="none"
+            ).submit_turn(request=_simple_request(), tools=gate)
+        )
+        assert res.status == "completed"
+        assert res.requests == 2
+        assert res.input_tokens == 80 and res.output_tokens == 30
+        assert [p.id for p in res.thinking_parts] == ["rs_attempt_2"]
+        assert [p.text for p in res.thinking_parts] == ["thought attempt 2"]
+
+        # 2. finish_reason='error' and 'content_filter' clear thinking_parts.
+        for reason in ("error", "content_filter"):
+            err_gate = _ToolGate(tools)
+            err_gate.begin_turn(turn=2, next_cell_index=1)
+            err_res = asyncio.run(
+                ApiBackend(
+                    model=FunctionModel(
+                        lambda m, i, r=reason: ModelResponse(
+                            parts=[
+                                PydanticThinkingPart(
+                                    content="partial thought",
+                                    id="rs_err",
+                                    signature="sig_err",
+                                    provider_name="openai",
+                                ),
+                                TextPart(content="blocked"),
+                            ],
+                            finish_reason=r,
+                        )
+                    ),
+                    reasoning_effort="none",
+                ).submit_turn(request=_simple_request(), tools=err_gate)
+            )
+            assert err_res.status == "error"
+            assert err_res.thinking_parts == ()
+    finally:
+        tools.close()

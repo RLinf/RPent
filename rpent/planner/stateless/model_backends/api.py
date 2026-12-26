@@ -38,6 +38,7 @@ from rpent.planner.context.adapters import request_to_pydantic_ai
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
+    ThinkingPart,
     ToolCallPart,
 )
 from rpent.planner.stateless._types import (
@@ -80,6 +81,7 @@ class _TurnUsage:
     reasoning_output_tokens: int = 0
     requests: int = 0
     assistant_texts: list[str] = field(default_factory=list)
+    thinking_parts: list[ThinkingPart] = field(default_factory=list)
 
 
 def _extract_reasoning_tokens(usage: Any) -> int:
@@ -390,6 +392,9 @@ class ApiBackend:
             TextPart as PydanticTextPart,
         )
         from pydantic_ai.messages import (
+            ThinkingPart as PydanticThinkingPart,
+        )
+        from pydantic_ai.messages import (
             ToolCallPart as PydanticToolCallPart,
         )
 
@@ -425,6 +430,7 @@ class ApiBackend:
                     if Agent.is_model_request_node(node):
                         if toolset.end_turn:
                             break
+                        usage.thinking_parts.clear()
                         if (
                             toolset.repair_attempts > _MAX_REPAIR_ATTEMPTS
                             or usage.requests >= _MAX_REPAIR_ATTEMPTS + 1
@@ -454,11 +460,27 @@ class ApiBackend:
                             usage.reasoning_output_tokens += _extract_reasoning_tokens(
                                 resp.usage
                             )
+                        resp_thinking: list[ThinkingPart] = []
                         for part in resp.parts:
                             if isinstance(part, PydanticTextPart) and part.content:
                                 usage.assistant_texts.append(part.content)
+                            elif isinstance(part, PydanticThinkingPart):
+                                text = part.content or ""
+                                signature = part.signature
+                                provider_details = part.provider_details
+                                if text or signature or provider_details:
+                                    resp_thinking.append(
+                                        ThinkingPart(
+                                            text=text,
+                                            signature=signature,
+                                            id=part.id,
+                                            provider_name=part.provider_name,
+                                            provider_details=provider_details,
+                                        )
+                                    )
                             elif isinstance(part, PydanticToolCallPart):
                                 saw_tool_call = True
+                        usage.thinking_parts = resp_thinking
                         finish_reason = resp.finish_reason
                         if finish_reason not in {
                             None,
@@ -467,6 +489,7 @@ class ApiBackend:
                             "tool_calls",
                         }:
                             if finish_reason in {"error", "content_filter"}:
+                                usage.thinking_parts.clear()
                                 return self._make_result(
                                     code=None,
                                     usage=usage,
@@ -569,6 +592,7 @@ class ApiBackend:
             error=error,
             retryable=retryable,
             assistant_text="\n".join(usage.assistant_texts).strip() or None,
+            thinking_parts=tuple(usage.thinking_parts),
             elapsed_s=round(time.monotonic() - usage.started, 4),
             metadata=dict(metadata) if metadata is not None else {},
         )

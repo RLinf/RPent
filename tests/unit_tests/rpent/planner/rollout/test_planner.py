@@ -33,12 +33,17 @@ from rpent.components.env.scene import SceneCache
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.planner.base import PlannerCancellation
+from rpent.planner.context import (
+    BaseContextStrategy,
+    MessageContext,
+    Request,
+)
 from rpent.planner.context.prefix_compaction import (
     PrefixCompactionConfig,
     PrefixCompactionStrategy,
 )
-from rpent.planner.context.strategy import BaseCompactionStrategy, Request, TokenBudget
-from rpent.planner.context.types import Item, TextPart
+from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
+from rpent.planner.context.types import ImagePart, Item, TextPart
 from rpent.planner.rollout import (
     TAGGED_TOOL_IMAGE_ENVELOPE,
     RolloutModelError,
@@ -228,6 +233,11 @@ def test_rollout_planner_constructor_validation() -> None:
         RolloutPlanner(client=stub, model="m", max_output_retries=-1)
     with pytest.raises(ValueError, match="max_parallel_read_calls"):
         RolloutPlanner(client=stub, model="m", max_parallel_read_calls=True)  # type: ignore[arg-type]
+    for bad_window in (0, -1, True):
+        with pytest.raises(ValueError, match="context_window"):
+            RolloutPlanner(client=stub, model="m", context_window=bad_window)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="BaseContextStrategy"):
+        RolloutPlanner(client=stub, model="m", context_strategy="invalid")  # type: ignore[arg-type]
 
 
 def test_rollout_planner_streams_parallel_reads_and_completes() -> None:
@@ -470,7 +480,7 @@ def test_rollout_planner_overflow_retries_once_without_double_compacting(
             # Turn 1 builds history
             [
                 _chunk(
-                    reasoning_content="r1",
+                    reasoning_content="r1 reasoning trace to prune on overflow",
                     tool_calls=[
                         _tc_delta(
                             0, call_id="c1", name="read_sensor", arguments='{"key":"x"}'
@@ -499,7 +509,7 @@ def test_rollout_planner_overflow_retries_once_without_double_compacting(
         keep_recent_images=0,
         keep_recent_thinking=0,
     )
-    planner = RolloutPlanner(client=client, model="m", compaction=cfg)
+    planner = RolloutPlanner(client=client, model="m", context_strategy=cfg)
     result = asyncio.run(
         planner.asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=4)
     )
@@ -509,7 +519,7 @@ def test_rollout_planner_overflow_retries_once_without_double_compacting(
 
     # Non-overflow HTTP error raises RolloutModelError with discard_scene=False.
     err_client = _StubOpenAIClient([_FakeStatusError(502, "bad gateway")])
-    err_planner = RolloutPlanner(client=err_client, model="m", compaction=None)
+    err_planner = RolloutPlanner(client=err_client, model="m", context_strategy=None)
     with pytest.raises(RolloutModelError) as exc_info:
         asyncio.run(
             err_planner.asolve(
@@ -793,7 +803,7 @@ def test_rollout_planner_wire_format_verbatim_args_jpeg_envelope_and_guard() -> 
     planner = RolloutPlanner(
         client=client,
         model="m",
-        compaction=None,
+        context_strategy=None,
         max_output_retries=1,
         tool_guard_factory=_SpyGuard,
         tool_image_envelope=TAGGED_TOOL_IMAGE_ENVELOPE,
@@ -833,20 +843,12 @@ def test_rollout_planner_wire_format_verbatim_args_jpeg_envelope_and_guard() -> 
 
 
 def test_rollout_planner_polymorphic_and_direct_prefix_compaction() -> None:
-    class _CustomCompaction(BaseCompactionStrategy):
+    class _CustomCompaction(BaseContextStrategy[MessageContext]):
         name = "custom"
 
-        def compact_request(
-            self,
-            request: Request,
-            *,
-            budget: TokenBudget | None = None,
-            current_tokens: int | None = None,
-            force: bool = False,
-        ) -> Request | None:
-            del budget, current_tokens, force
+        def build_request(self, ctx: MessageContext) -> Request:
             return Request(
-                system=request.system,
+                system=ctx.request.system,
                 items=(Item(role="user", parts=(TextPart("trimmed"),)),),
             )
 
@@ -867,9 +869,9 @@ def test_rollout_planner_polymorphic_and_direct_prefix_compaction() -> None:
     )
     kit = _EpisodeToolkit(solve_on_act=False)
     res = asyncio.run(
-        RolloutPlanner(client=client, model="m", compaction=_CustomCompaction()).asolve(
-            system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3
-        )
+        RolloutPlanner(
+            client=client, model="m", context_strategy=_CustomCompaction()
+        ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3)
     )
     assert res.stop_reason == "planner_completed"
     assert res.stats["compactions"] >= 1
@@ -878,7 +880,7 @@ def test_rollout_planner_polymorphic_and_direct_prefix_compaction() -> None:
         for m in client.calls[-1]["messages"]
     )
 
-    # Direct PrefixCompactionStrategy binds active tool schemas and custom counters.
+    # Direct PrefixCompactionStrategy binds active tool schemas via TurnContext.tools.
     seen_texts: list[str] = []
     seen_images: list[bytes] = []
 
@@ -919,16 +921,16 @@ def test_rollout_planner_polymorphic_and_direct_prefix_compaction() -> None:
         RolloutPlanner(
             client=client2,
             model="m",
-            compaction=PrefixCompactionStrategy(
+            context_strategy=PrefixCompactionStrategy(
                 PrefixCompactionConfig(
                     max_tokens=10,
                     keep_recent_images=0,
                     keep_recent_thinking=0,
                     preserve_opening_images=True,
-                )
+                ),
+                count_text=_count_text,
+                count_image_tokens_fn=_count_image,
             ),
-            count_text=_count_text,
-            count_image_tokens=_count_image,
         ).asolve(
             system_prompt="Sys",
             user_message="Go",
@@ -945,6 +947,67 @@ def test_rollout_planner_polymorphic_and_direct_prefix_compaction() -> None:
     assert res2.stats["compactions"] >= 1
     assert any("Read sensor key." in text for text in seen_texts)
     assert opening_png in seen_images
+
+    # Bare PrefixCompactionStrategy(cfg) re-binds planner-level custom token counters.
+    rebound_texts: list[str] = []
+    rebound_images: list[bytes] = []
+
+    def _planner_count_text(text: str) -> int:
+        rebound_texts.append(text)
+        return len(text)
+
+    def _planner_count_image(raw: bytes) -> int:
+        rebound_images.append(raw)
+        return 500
+
+    bare_cfg = PrefixCompactionConfig(
+        max_tokens=10,
+        keep_recent_images=0,
+        keep_recent_thinking=0,
+        preserve_opening_images=True,
+    )
+    bare_strategy = PrefixCompactionStrategy(bare_cfg)
+    client3 = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c1", name="read_sensor", arguments='{"key":"a"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                    usage=(10, 5, 15, 0),
+                )
+            ],
+            [_chunk(content="Done.", finish_reason="stop")],
+        ]
+    )
+    res3 = asyncio.run(
+        RolloutPlanner(
+            client=client3,
+            model="m",
+            context_strategy=bare_strategy,
+            count_text=_planner_count_text,
+            count_image_tokens=_planner_count_image,
+        ).asolve(
+            system_prompt="Sys",
+            user_message="Go",
+            toolkit=_ImgKit(
+                initial_obs=ToolResult(
+                    data={"images": [{"camera": "cam_a"}]}, images=[opening_png]
+                ),
+                solve_on_act=False,
+            ),
+            max_turns=3,
+        )
+    )
+    assert res3.stop_reason == "planner_completed"
+    assert res3.stats["compactions"] >= 1
+    assert bare_strategy.count_text is None
+    assert bare_strategy.count_image_tokens is None
+    assert any("Read sensor key." in text for text in rebound_texts)
+    assert opening_png in rebound_images
 
 
 def test_rollout_planner_preflight_enforces_strict_args_schema_atomically() -> None:
@@ -1184,13 +1247,15 @@ def test_rollout_planner_incremental_tokens_reuse_strategy_vision_counter() -> N
             RolloutPlanner(
                 client=client,
                 model="m",
-                compaction=PrefixCompactionStrategy(cfg, count_image_tokens_fn=counter),
+                context_strategy=PrefixCompactionStrategy(
+                    cfg, count_image_tokens_fn=counter
+                ),
             )
             if pass_on_strategy
             else RolloutPlanner(
                 client=client,
                 model="m",
-                compaction=cfg,
+                context_strategy=cfg,
                 count_image_tokens=counter,
             )
         )
@@ -1350,6 +1415,753 @@ def test_rollout_planner_plain_toolkit_parallel_batchable_without_overrides() ->
     assert res.stats["parallel_read_calls_total"] == 2
     assert res.stats["tool_calls"] == 2
     kit.close()
+
+
+def test_rollout_planner_rejects_event_sourced_strategy() -> None:
+    from rpent.planner.rollout.planner import _RolloutHistory
+
+    stub = _StubOpenAIClient([])
+    with pytest.raises(ValueError, match="MessageContext"):
+        RolloutPlanner(
+            client=stub,
+            model="m",
+            context_strategy=ReconstructedHistoryStrategy(),
+        )
+    with pytest.raises(ValueError, match="MessageContext"):
+        _RolloutHistory(
+            system_prompt="Sys",
+            user_message="Go",
+            tools=[],
+            context_strategy=ReconstructedHistoryStrategy(),
+        )
+
+
+def test_rollout_planner_custom_strategy_rewrites_system_prompt() -> None:
+    from rpent.planner.rollout.planner import _RolloutHistory
+
+    class _SystemRewriteStrategy(BaseContextStrategy[MessageContext]):
+        name = "sys_rewrite"
+
+        def build_request(self, ctx: MessageContext) -> Request:
+            return Request(
+                system=f"{ctx.request.system} [turn={ctx.turn}]",
+                items=ctx.request.items,
+            )
+
+    history = _RolloutHistory(
+        system_prompt="Base",
+        user_message="Go",
+        tools=[],
+        context_strategy=_SystemRewriteStrategy(),
+    )
+    history.last_usage = 50
+    assert history.compact(tools=[], turn=0) is False
+    assert history.system_prompt == "Base"
+    assert history.compaction_count == 0
+    assert history.last_usage == 0
+    assert history.wire_messages()[0] == {"role": "system", "content": "Base [turn=0]"}
+
+    client = _StubOpenAIClient([[_chunk(content="Done.", finish_reason="stop")]])
+    kit = _EpisodeToolkit(solve_on_act=False)
+    res = asyncio.run(
+        RolloutPlanner(
+            client=client,
+            model="m",
+            context_strategy=_SystemRewriteStrategy(),
+        ).asolve(system_prompt="Base", user_message="Go", toolkit=kit, max_turns=2)
+    )
+    assert res.stop_reason == "planner_completed"
+    assert res.stats["compactions"] == 0
+    assert client.calls[0]["messages"][0] == {
+        "role": "system",
+        "content": "Base [turn=0]",
+    }
+    assert res.messages[0] == {"role": "system", "content": "Base [turn=0]"}
+
+
+def test_rollout_planner_unchanged_fresh_tuple_no_count_and_no_400_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rpent.planner.rollout.planner import _RolloutHistory
+
+    class _FreshTupleNoopStrategy(BaseContextStrategy[MessageContext]):
+        name = "fresh_tuple_noop"
+
+        def build_request(self, ctx: MessageContext) -> Request:
+            return Request(
+                system=ctx.request.system,
+                items=tuple(m for m in ctx.request.items),
+            )
+
+    history = _RolloutHistory(
+        system_prompt="Sys",
+        user_message="Go",
+        tools=[],
+        context_strategy=_FreshTupleNoopStrategy(),
+    )
+    history.last_usage = 123
+    assert history.compact(tools=[], force=False, turn=0) is False
+    assert history.compaction_count == 0
+    assert history.last_usage == 123
+    assert history.compact(tools=[], force=True, turn=0) is False
+    assert history.compaction_count == 0
+    assert history.last_usage == 123
+
+    class _FakeStatusError(Exception):
+        def __init__(self, status_code: int, body: str) -> None:
+            super().__init__(body)
+            self.status_code = status_code
+            self.body = body
+
+    monkeypatch.setattr(
+        "rpent.planner.rollout.planner._transport_error_types",
+        lambda: (_FakeStatusError, (_FakeStatusError,)),
+    )
+    client = _StubOpenAIClient([_FakeStatusError(400, "context_length_exceeded")])
+    kit = _EpisodeToolkit(solve_on_act=False)
+    res = asyncio.run(
+        RolloutPlanner(
+            client=client,
+            model="m",
+            context_strategy=_FreshTupleNoopStrategy(),
+        ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=2)
+    )
+    assert res.stop_reason == "context_length_exceeded"
+    assert res.stats["compactions"] == 0
+    assert len(client.calls) == 1
+
+    # Non-shrinking fresh Item on force=True also avoids duplicate HTTP 400 resend.
+    class _NonShrinkingStrategy(BaseContextStrategy[MessageContext]):
+        name = "non_shrinking"
+
+        def build_request(self, ctx: MessageContext) -> Request:
+            if not ctx.force_compact:
+                return ctx.request
+            return Request(
+                system=ctx.request.system,
+                items=(Item(role="user", parts=(TextPart("even longer text " * 10),)),),
+            )
+
+    client2 = _StubOpenAIClient([_FakeStatusError(400, "context_length_exceeded")])
+    res2 = asyncio.run(
+        RolloutPlanner(
+            client=client2,
+            model="m",
+            context_strategy=_NonShrinkingStrategy(),
+        ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=2)
+    )
+    assert res2.stop_reason == "context_length_exceeded"
+    assert res2.stats["compactions"] == 0
+    assert len(client2.calls) == 1
+
+
+def test_rollout_planner_context_window_scales_default_prefix_compaction() -> None:
+    from rpent.planner.rollout.planner import _RolloutHistory
+
+    history = _RolloutHistory(
+        system_prompt="Sys",
+        user_message="Go",
+        tools=[],
+        context_window=128_000,
+    )
+    for i in range(4):
+        history.append_assistant(
+            content=f"reply {i}",
+            reasoning_content=f"thought {i} " * 10,
+            tool_calls=[
+                {
+                    "id": f"c{i}",
+                    "type": "function",
+                    "function": {"name": "read_sensor", "arguments": '{"key":"a"}'},
+                }
+            ],
+        )
+        history.append_tool_result(
+            tool_name="read_sensor", tool_call_id=f"c{i}", text=f"ok {i}"
+        )
+    # 60_000 exceeds default 48K (64K * 0.75) but stays under 96K (128K * 0.75).
+    history.last_usage = 60_000
+    assert history.compact(tools=[], turn=4) is False
+    assert history.compaction_count == 0
+    assert history.last_usage == 60_000
+
+    # Once usage exceeds 96K (128K * 0.75), compaction triggers.
+    history.last_usage = 100_000
+    assert history.compact(tools=[], turn=4) is True
+    assert history.compaction_count == 1
+    assert history.last_usage == 0
+
+
+def test_rollout_planner_turn0_force_compact_drops_opening_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeStatusError(Exception):
+        def __init__(self, status_code: int, body: str) -> None:
+            super().__init__(body)
+            self.status_code = status_code
+            self.body = body
+
+    monkeypatch.setattr(
+        "rpent.planner.rollout.planner._transport_error_types",
+        lambda: (_FakeStatusError, (_FakeStatusError,)),
+    )
+
+    opening_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\rIHDR"
+        + (64).to_bytes(4, "big")
+        + (64).to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00open"
+    )
+    client = _StubOpenAIClient(
+        [
+            _FakeStatusError(400, "maximum context length exceeded"),
+            [_chunk(content="Recovered.", finish_reason="stop")],
+        ]
+    )
+    kit = _EpisodeToolkit(
+        initial_obs=ToolResult(
+            data={"images": [{"camera": "cam_a"}]},
+            images=[opening_png],
+        ),
+        solve_on_act=False,
+    )
+    res = asyncio.run(
+        RolloutPlanner(client=client, model="m").asolve(
+            system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=2
+        )
+    )
+    assert res.stop_reason == "planner_completed"
+    assert res.stats["compactions"] == 1
+    assert len(client.calls) == 2
+    retry_user = client.calls[1]["messages"][1]["content"]
+    assert not any(
+        isinstance(part, dict) and part.get("type") == "image_url"
+        for part in retry_user
+    )
+
+
+def test_rollout_planner_filters_empty_images_and_opening_text() -> None:
+    from rpent.planner.rollout.planner import _opening_item, _tool_return_item
+
+    # All-empty text and empty image bytes produce None (no empty TextPart or Item).
+    assert _opening_item("", "", [b"", b""], ["cam_0", "cam_1"]) is None
+
+    # Empty image bytes are skipped while preserving camera name alignment.
+    valid_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    opening = _opening_item(
+        "Go",
+        "",
+        [b"", valid_png],
+        ["cam_empty", "cam_valid"],
+    )
+    assert opening is not None
+    images = [p for p in opening.parts if isinstance(p, ImagePart)]
+    texts = [p.text for p in opening.parts if isinstance(p, TextPart)]
+    assert len(images) == 1
+    assert images[0].data == valid_png
+    assert any('camera="cam_valid"' in t for t in texts)
+    assert not any("cam_empty" in t for t in texts)
+
+    # Empty user_message with valid image does not emit empty TextPart("").
+    img_only = _opening_item("", "", [valid_png], ["cam_only"])
+    assert img_only is not None
+    assert all(p.text for p in img_only.parts if isinstance(p, TextPart))
+
+    # Tool return filters empty image bytes from both parts and payload references.
+    tool_item = _tool_return_item(
+        tool_name="read_sensor",
+        tool_call_id="c1",
+        text="ok",
+        images=[b"", valid_png, b""],
+        image_envelope=TAGGED_TOOL_IMAGE_ENVELOPE,
+    )
+    tool_images = [p for p in tool_item.parts if isinstance(p, ImagePart)]
+    assert len(tool_images) == 1
+    assert tool_images[0].data == valid_png
+    assert "See file" in tool_item.parts[0].content  # type: ignore[union-attr]
+    assert tool_item.parts[0].content.count("See file") == 1  # type: ignore[union-attr]
+
+
+def test_rollout_planner_system_rewrite_does_not_accumulate_across_turns_or_400(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rpent.planner.rollout.planner import _RolloutHistory
+
+    class _FakeStatusError(Exception):
+        def __init__(self, status_code: int, body: str) -> None:
+            super().__init__(body)
+            self.status_code = status_code
+            self.body = body
+
+    monkeypatch.setattr(
+        "rpent.planner.rollout.planner._transport_error_types",
+        lambda: (_FakeStatusError, (_FakeStatusError,)),
+    )
+
+    class _TrackingRewrite(BaseContextStrategy[MessageContext]):
+        name = "tracking_rewrite"
+
+        def __init__(self) -> None:
+            self.adapt_calls = 0
+            self.seen_systems: list[str] = []
+
+        def adapt_system_prompt(self, system_prompt: str) -> str:
+            self.adapt_calls += 1
+            return f"{system_prompt} [adapted]"
+
+        def build_request(self, ctx: MessageContext) -> Request:
+            self.seen_systems.append(ctx.request.system)
+            items = (
+                ctx.request.items[:1]
+                if ctx.force_compact and len(ctx.request.items) > 1
+                else ctx.request.items
+            )
+            return Request(
+                system=f"{ctx.request.system} [turn={ctx.turn}]",
+                items=items,
+            )
+
+    direct_strat = _TrackingRewrite()
+    history = _RolloutHistory(
+        system_prompt="Base",
+        user_message="Go",
+        tools=[],
+        context_strategy=direct_strat,
+    )
+    assert direct_strat.adapt_calls == 1
+    assert history.system_prompt == "Base [adapted]"
+    assert history.compact(tools=[], turn=0) is False
+    assert history.compaction_count == 0
+    assert history.wire_messages()[0]["content"] == "Base [adapted] [turn=0]"
+    history.append_assistant(
+        content="ok",
+        reasoning_content=None,
+        tool_calls=[
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "read_sensor", "arguments": '{"key":"a"}'},
+            }
+        ],
+    )
+    history.append_tool_result(tool_name="read_sensor", tool_call_id="c1", text="val")
+    assert history.compact(tools=[], turn=1) is False
+    assert history.compaction_count == 0
+    assert history.system_prompt == "Base [adapted]"
+    assert history.wire_messages()[0]["content"] == "Base [adapted] [turn=1]"
+    assert history.compact(tools=[], force=True, turn=2) is True
+    assert history.compaction_count == 1
+    assert history.system_prompt == "Base [adapted]"
+    assert history.wire_messages()[0]["content"] == "Base [adapted] [turn=2]"
+    assert direct_strat.adapt_calls == 1
+    assert direct_strat.seen_systems == ["Base [adapted]"] * 3
+
+    strat = _TrackingRewrite()
+    client = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c1", name="read_sensor", arguments='{"key":"a"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c2", name="read_sensor", arguments='{"key":"b"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+            _FakeStatusError(400, "maximum context length exceeded"),
+            [_chunk(content="Recovered.", finish_reason="stop")],
+        ]
+    )
+    kit = _EpisodeToolkit(solve_on_act=False)
+    res = asyncio.run(
+        RolloutPlanner(
+            client=client,
+            model="m",
+            context_strategy=strat,
+        ).asolve(system_prompt="Base", user_message="Go", toolkit=kit, max_turns=4)
+    )
+    assert res.stop_reason == "planner_completed"
+    assert strat.adapt_calls == 1
+    assert res.stats["compactions"] == 1
+    assert [call["messages"][0]["content"] for call in client.calls] == [
+        "Base [adapted] [turn=0]",
+        "Base [adapted] [turn=1]",
+        "Base [adapted] [turn=2]",
+        "Base [adapted] [turn=2]",
+    ]
+    assert all(s == "Base [adapted]" for s in strat.seen_systems)
+
+
+def test_rollout_planner_preserves_prefix_compaction_subclass_with_planner_counters() -> (
+    None
+):
+    subclass_calls: list[int] = []
+    seen_texts: list[str] = []
+    seen_images: list[bytes] = []
+
+    class _TrackedPrefix(PrefixCompactionStrategy):
+        def build_request(self, ctx: MessageContext) -> Request:
+            subclass_calls.append(ctx.turn)
+            return super().build_request(ctx)
+
+    def _count_text(text: str) -> int:
+        seen_texts.append(text)
+        return len(text)
+
+    def _count_image(raw: bytes) -> int:
+        seen_images.append(raw)
+        return 500
+
+    opening_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    tool_jpeg = b"\xff\xd8\xff\xe0jpeg"
+
+    class _ImgKit(_EpisodeToolkit):
+        @tool(readonly=True)
+        def read_sensor(self, key: str) -> ToolResult:
+            """Read sensor key."""
+            return ToolResult(data={"key": key}, images=[tool_jpeg])
+
+    sub = _TrackedPrefix(
+        PrefixCompactionConfig(
+            max_tokens=10,
+            keep_recent_images=0,
+            keep_recent_thinking=0,
+            preserve_opening_images=True,
+        )
+    )
+    client = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c1", name="read_sensor", arguments='{"key":"a"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                    usage=(10, 5, 15, 0),
+                )
+            ],
+            [_chunk(content="Done.", finish_reason="stop")],
+        ]
+    )
+    res = asyncio.run(
+        RolloutPlanner(
+            client=client,
+            model="m",
+            context_strategy=sub,
+            count_text=_count_text,
+            count_image_tokens=_count_image,
+        ).asolve(
+            system_prompt="Sys",
+            user_message="Go",
+            toolkit=_ImgKit(
+                initial_obs=ToolResult(
+                    data={"images": [{"camera": "cam_a"}]}, images=[opening_png]
+                ),
+                solve_on_act=False,
+            ),
+            max_turns=3,
+        )
+    )
+    assert res.stop_reason == "planner_completed"
+    assert subclass_calls
+    assert any("Read sensor key." in text for text in seen_texts)
+    assert opening_png in seen_images
+    assert sub.count_text is None
+    assert sub.count_image_tokens is None
+
+
+def test_rollout_planner_force_compact_requires_net_token_reduction_not_item_or_system_len(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeStatusError(Exception):
+        def __init__(self, status_code: int, body: str) -> None:
+            super().__init__(body)
+            self.status_code = status_code
+            self.body = body
+
+    monkeypatch.setattr(
+        "rpent.planner.rollout.planner._transport_error_types",
+        lambda: (_FakeStatusError, (_FakeStatusError,)),
+    )
+    kit = _EpisodeToolkit(solve_on_act=False)
+
+    # 1. Fewer items on force=True, but higher net tokens -> rejected.
+    class _FewerItemsMoreTokens(BaseContextStrategy[MessageContext]):
+        name = "fewer_items_more_tokens"
+
+        def build_request(self, ctx: MessageContext) -> Request:
+            if not ctx.force_compact:
+                return ctx.request
+            return Request(
+                system=ctx.request.system,
+                items=(
+                    Item(
+                        role="user",
+                        parts=(TextPart("MUCH LONGER REPLACEMENT " * 20),),
+                    ),
+                ),
+            )
+
+    client1 = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c1", name="read_sensor", arguments='{"key":"a"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+            _FakeStatusError(400, "context_length_exceeded"),
+        ]
+    )
+    res1 = asyncio.run(
+        RolloutPlanner(
+            client=client1, model="m", context_strategy=_FewerItemsMoreTokens()
+        ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3)
+    )
+    assert res1.stop_reason == "context_length_exceeded"
+    assert res1.stats["compactions"] == 0
+    assert len(client1.calls) == 2
+
+    # 2. Shorter system prompt on force=True, but inflated items -> rejected.
+    class _ShorterSystemMoreTokens(BaseContextStrategy[MessageContext]):
+        name = "shorter_system_more_tokens"
+
+        def build_request(self, ctx: MessageContext) -> Request:
+            if not ctx.force_compact:
+                return ctx.request
+            return Request(
+                system="S",
+                items=(Item(role="user", parts=(TextPart("INFLATED " * 40),)),),
+            )
+
+    client2 = _StubOpenAIClient([_FakeStatusError(400, "context_length_exceeded")])
+    res2 = asyncio.run(
+        RolloutPlanner(
+            client=client2, model="m", context_strategy=_ShorterSystemMoreTokens()
+        ).asolve(
+            system_prompt="Long system " * 10,
+            user_message="Go",
+            toolkit=kit,
+            max_turns=2,
+        )
+    )
+    assert res2.stop_reason == "context_length_exceeded"
+    assert res2.stats["compactions"] == 0
+    assert len(client2.calls) == 1
+
+    # 3. System already shrunk on force=False; same payload on force=True -> rejected.
+    class _AlreadyShrankSystem(BaseContextStrategy[MessageContext]):
+        name = "already_shrank_system"
+
+        def build_request(self, ctx: MessageContext) -> Request:
+            return Request(system="Base", items=ctx.request.items)
+
+    client3 = _StubOpenAIClient([_FakeStatusError(400, "context_length_exceeded")])
+    res3 = asyncio.run(
+        RolloutPlanner(
+            client=client3, model="m", context_strategy=_AlreadyShrankSystem()
+        ).asolve(
+            system_prompt="Base " + ("S" * 200),
+            user_message="Go",
+            toolkit=kit,
+            max_turns=2,
+        )
+    )
+    assert res3.stop_reason == "context_length_exceeded"
+    assert res3.stats["compactions"] == 0
+    assert len(client3.calls) == 1
+
+
+def test_rollout_planner_non_force_tiny_image_expansion_does_not_count_or_reset_usage() -> (
+    None
+):
+    from rpent.planner.rollout.planner import _RolloutHistory
+
+    opening_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    tiny_png = b"\x89PNG\r\n\x1a\n" + b"\x01" * 16
+    cfg = PrefixCompactionConfig(
+        max_messages=None,
+        keep_messages=4,
+        context_window=4096,
+        max_fraction=None,
+        max_tokens=10,
+        keep_recent_images=0,
+        keep_recent_thinking=0,
+        preserve_opening_images=True,
+    )
+    history = _RolloutHistory(
+        system_prompt="Sys",
+        user_message="Go",
+        tools=[],
+        initial_images=[opening_png],
+        initial_image_cameras=["cam_0"],
+        context_strategy=PrefixCompactionStrategy(
+            cfg, count_image_tokens_fn=lambda _raw: 1
+        ),
+    )
+    history.append_assistant(
+        content=None,
+        reasoning_content=None,
+        tool_calls=[
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "read_sensor", "arguments": '{"key":"a"}'},
+            }
+        ],
+    )
+    history.append_tool_result(
+        tool_name="read_sensor",
+        tool_call_id="c1",
+        text="ok",
+        images=[tiny_png],
+    )
+    history.last_usage = 500
+    assert history.compact(tools=[], force=False, turn=1) is False
+    assert history.compaction_count == 0
+    assert history.last_usage == 500
+    tool_user_msg = history.wire_messages()[-1]
+    assert isinstance(tool_user_msg["content"], list)
+    assert any(
+        part.get("type") == "image_url"
+        for part in tool_user_msg["content"]
+        if isinstance(part, dict)
+    )
+
+
+def test_rollout_planner_turn1_force_compact_drops_images_after_sliding_short_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeStatusError(Exception):
+        def __init__(self, status_code: int, body: str) -> None:
+            super().__init__(body)
+            self.status_code = status_code
+            self.body = body
+
+    monkeypatch.setattr(
+        "rpent.planner.rollout.planner._transport_error_types",
+        lambda: (_FakeStatusError, (_FakeStatusError,)),
+    )
+
+    opening_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\rIHDR"
+        + (512).to_bytes(4, "big")
+        + (512).to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00open"
+    )
+    recent_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\rIHDR"
+        + (256).to_bytes(4, "big")
+        + (256).to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00rcnt"
+    )
+
+    class _MixedKit(_EpisodeToolkit):
+        def __init__(self) -> None:
+            super().__init__(
+                initial_obs=ToolResult(
+                    data={"images": [{"camera": "cam_a"}]}, images=[opening_png]
+                ),
+                solve_on_act=False,
+            )
+            self.add_tool(self.read_img)
+
+        @tool(readonly=True)
+        def read_img(self, label: str) -> ToolResult:
+            """Return an image."""
+            return ToolResult(data={"label": label}, images=[recent_png])
+
+    cfg = PrefixCompactionConfig(
+        max_messages=None,
+        keep_messages=2,
+        context_window=4096,
+        max_fraction=None,
+        max_tokens=200,
+        keep_recent_images=1,
+        keep_recent_thinking=0,
+        preserve_opening_images=True,
+    )
+    client = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c1", name="read_sensor", arguments='{"key":"a"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                    usage=(10, 5, 15, 0),
+                )
+            ],
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c2", name="read_img", arguments='{"label":"r1"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                    usage=(20, 5, 25, 0),
+                )
+            ],
+            _FakeStatusError(400, "maximum context length exceeded"),
+            [_chunk(content="Recovered.", finish_reason="stop")],
+        ]
+    )
+    res = asyncio.run(
+        RolloutPlanner(client=client, model="m", context_strategy=cfg).asolve(
+            system_prompt="Sys", user_message="Go", toolkit=_MixedKit(), max_turns=4
+        )
+    )
+    assert res.stop_reason == "planner_completed"
+    assert res.stats["compactions"] == 1
+    retry_msgs = client.calls[-1]["messages"]
+    assert not any(
+        isinstance(part, dict) and part.get("type") == "image_url"
+        for msg in retry_msgs
+        if isinstance(msg.get("content"), list)
+        for part in msg["content"]
+    )
+
+
+def test_rollout_planner_effective_system_prompt_delegates_to_strategy() -> None:
+    class _AdaptStrategy(BaseContextStrategy[MessageContext]):
+        name = "adapt"
+
+        def adapt_system_prompt(self, system_prompt: str) -> str:
+            return f"ADAPTED:{system_prompt}"
+
+        def build_request(self, ctx: MessageContext) -> Request:
+            return ctx.request
+
+    adapted = RolloutPlanner(
+        client=_StubOpenAIClient([]), model="m", context_strategy=_AdaptStrategy()
+    )
+    assert adapted.effective_system_prompt("hello") == "ADAPTED:hello"
+
+    default_planner = RolloutPlanner(client=_StubOpenAIClient([]), model="m")
+    assert default_planner.effective_system_prompt("hello") == "hello"
 
 
 def test_rollout_planner_import_stays_lightweight() -> None:

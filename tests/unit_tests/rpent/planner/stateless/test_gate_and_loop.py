@@ -678,3 +678,163 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
         assert tools.finish_result is None
     finally:
         tools.close()
+
+
+def test_stateless_planner_rejects_message_source_strategy() -> None:
+    from rpent.planner.context.prefix_compaction import PrefixCompactionStrategy
+
+    with pytest.raises(ValueError, match="TurnContext"):
+        StatelessPlanner(ScriptedBackend([]), strategy=PrefixCompactionStrategy())
+
+
+def test_stateless_planner_replays_cell_thinking_parts_into_codex_items_backend(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+    from types import SimpleNamespace
+
+    from openai_codex.generated.v2_all import (
+        ResponseItem,
+        ThreadInjectItemsParams,
+        ThreadInjectItemsResponse,
+    )
+
+    from rpent.planner.context.strategy import (
+        BaseContextStrategy,
+        Request,
+        TurnContext,
+    )
+    from rpent.planner.context.types import Item, TextPart, ToolResultPart
+    from rpent.planner.stateless.model_backends.codex import CodexItemsBackend
+
+    from .conftest import install_fake_codex, make_mcp_completed_event
+
+    class _ThinkingReplayStrategy(BaseContextStrategy[TurnContext]):
+        name = "thinking_replay_test"
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            items: list[Item] = [Item(role="user", parts=(TextPart(ctx.task_prompt),))]
+            for cell in ctx.events.cells:
+                cid = f"cell_{cell.cell_id}"
+                items.append(
+                    Item(
+                        role="assistant",
+                        parts=(
+                            *cell.thinking_parts,
+                            ToolCallPart(
+                                call_id=cid,
+                                name="python",
+                                arguments={"code": cell.code},
+                            ),
+                        ),
+                    )
+                )
+                items.append(
+                    Item(
+                        role="tool",
+                        parts=(
+                            ToolResultPart(
+                                call_id=cid, name="python", content=cell.stop_reason
+                            ),
+                        ),
+                    )
+                )
+            if ctx.events.cells:
+                items.append(
+                    Item(role="user", parts=(TextPart(f"Continue turn {ctx.turn}."),))
+                )
+            return Request(system=ctx.system_prompt, items=tuple(items))
+
+    monkeypatch.setenv("CODEX_HOME", str(unsandboxed_worker / "clean_codex_home_e2e"))
+    rpc_calls: list[tuple[str, dict[str, Any]]] = []
+    turn_idx = 0
+    robot = DummyRobotToolkit()
+    tools = make_policy_tools(unsandboxed_worker / "e2e_thinking_replay", robot)
+    backend = CodexItemsBackend(cwd=unsandboxed_worker / "e2e_cwd")
+
+    class _Turn:
+        def __init__(self, idx: int) -> None:
+            self._idx = idx
+
+        async def interrupt(self) -> None:
+            return None
+
+        async def stream(self):
+            if self._idx == 1:
+                yield types.SimpleNamespace(
+                    method="rawResponseItem/completed",
+                    payload={
+                        "item": {
+                            "type": "reasoning",
+                            "id": "rs_e2e_1",
+                            "summary": [{"type": "summary_text", "text": "plan move"}],
+                            "encrypted_content": "enc_e2e_1",
+                        }
+                    },
+                )
+                code = "robo.move(dx=0.1)"
+            else:
+                code = "robo.finish(status='done', summary='replayed')"
+            accepted = backend._mcp._toolkit.execute_tool("python", {"code": code})
+            assert accepted.data["accepted"] is True
+            yield make_mcp_completed_event(code, item_id=f"mcp_{self._idx}")
+            yield types.SimpleNamespace(
+                method="turn/completed", payload={"turn": {"status": "interrupted"}}
+            )
+
+    def _turn_factory(*args: Any) -> _Turn:
+        nonlocal turn_idx
+        turn_idx += 1
+        return _Turn(turn_idx)
+
+    install_fake_codex(monkeypatch, _turn_factory)
+    fake_v2 = sys.modules["openai_codex.generated.v2_all"]
+    fake_v2.ResponseItem = ResponseItem
+    fake_v2.ThreadInjectItemsParams = ThreadInjectItemsParams
+    fake_v2.ThreadInjectItemsResponse = ThreadInjectItemsResponse
+    fake_sdk = sys.modules["openai_codex"]
+    orig_cls = fake_sdk.AsyncCodex
+
+    class _RpcClient:
+        async def request(
+            self, method: str, params: dict[str, Any], **kwargs: Any
+        ) -> Any:
+            rpc_calls.append((method, params))
+            if method == "thread/inject_items":
+                ThreadInjectItemsParams.model_validate(params)
+                return ThreadInjectItemsResponse.model_validate({})
+            return SimpleNamespace()
+
+    class _FakeCodexWithRpc(orig_cls):  # type: ignore[misc,valid-type]
+        def __init__(self, cfg: Any) -> None:
+            super().__init__(cfg)
+            self._client = _RpcClient()
+
+    monkeypatch.setattr(fake_sdk, "AsyncCodex", _FakeCodexWithRpc)
+
+    try:
+        planner = StatelessPlanner(backend, strategy=_ThinkingReplayStrategy())
+        res = planner.solve(
+            system_prompt="Rules.",
+            user_message="Move then finish.",
+            toolkit=tools,
+            max_turns=3,
+        )
+    finally:
+        tools.close()
+
+    assert res.stop_reason == "finish"
+    assert robot.moves == [0.1]
+    assert len(rpc_calls) == 1
+    method, params = rpc_calls[0]
+    assert method == "thread/inject_items"
+    reasoning_items = [i for i in params["items"] if i["type"] == "reasoning"]
+    assert reasoning_items == [
+        {
+            "type": "reasoning",
+            "id": "rs_e2e_1",
+            "summary": [{"type": "summary_text", "text": "plan move"}],
+            "encrypted_content": "enc_e2e_1",
+        }
+    ]

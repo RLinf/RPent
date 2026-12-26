@@ -168,6 +168,17 @@ to verify tool dispatch, text and image results, actual ``finish`` calls, tool-c
 budgets, errors, queued input, cancellation, and process cleanup offline. Once
 those tests pass, validate real model connectivity separately.
 
+For stateless context strategies, ``build_context_planner(..., codex_transport=...)``
+and ``build_planner(..., codex_transport=...)`` accept
+``Literal["text", "items"] | None = None`` to select the Codex transport:
+``None`` or ``"text"`` builds ``CodexTextBackend`` (single-turn flattened
+input), and ``"items"`` builds ``CodexItemsBackend`` (structured history
+injected via ``request_to_responses_payload`` and ``thread/inject_items``).
+Passing a non-``None`` ``codex_transport`` is rejected for non-``"codex"``
+planners or the ``"default"`` context strategy. ``CodexItemsBackend`` requires
+``Request.items`` to end with a ``"user"`` item and raises
+``InvalidRequestError`` otherwise.
+
 .. _rollout-planner:
 
 Rollout Planner
@@ -198,7 +209,8 @@ The following illustrative sketch wraps ``asolve`` inside a coroutine (use
        client=AsyncOpenAI(base_url="http://127.0.0.1:8000/v1", api_key="EMPTY"),
        model="my-model",
        max_tokens=4096,
-       compaction=DEFAULT_PREFIX_COMPACTION,
+       context_strategy=DEFAULT_PREFIX_COMPACTION,
+       context_window=64000,
        max_parallel_read_calls=4,
    )
 
@@ -216,12 +228,21 @@ The following illustrative sketch wraps ``asolve`` inside a coroutine (use
            scene_cache=cache,
        )
 
-- **Compaction and overflow retry**: Passing a ``PrefixCompactionConfig`` (such as
-  ``DEFAULT_PREFIX_COMPACTION``) wraps it in ``PrefixCompactionStrategy`` with the
-  active tool schemas and token counters bound automatically. It prunes older
-  images and reasoning before sliding turns while preserving tool-call and retry
-  pairing; on an HTTP 400 context-overflow error, the loop triggers one forced
-  compaction pass and retries without double-compacting.
+- **Context strategy and overflow retry**: ``RolloutPlanner(context_strategy=..., context_window=...)``
+  accepts a ``BaseContextStrategy[MessageContext]`` instance, a
+  ``PrefixCompactionConfig`` (such as ``DEFAULT_PREFIX_COMPACTION``), or
+  ``None``. Passing a ``PrefixCompactionConfig`` wraps it in
+  ``PrefixCompactionStrategy``, and ``PrefixCompactionStrategy`` subclasses are
+  preserved as passed. ``RolloutPlanner`` keeps the adapted baseline
+  ``system_prompt`` separate from per-turn rendered ``Request.system``. Each
+  turn passes ``MessageContext(request, turn=..., tools=..., budget=..., current_tokens=..., force_compact=False, count_text=..., count_image_tokens=...)``
+  to ``build_request``. ``PrefixCompactionStrategy`` prunes older images and
+  reasoning before sliding turns while preserving tool-call and retry pairing;
+  on an HTTP 400 context-overflow error, the loop calls ``build_request`` with
+  ``force_compact=True`` for one forced compaction pass, requires strict net
+  token reduction, and retries without double-compacting. For comparison,
+  ``ApiAgentLoop`` continues using its native
+  ``pydantic_ai_harness.TieredCompaction``.
 - **Validation and guards**: Every turn validates the entire tool-call batch
   through ``validate_tool_calls_batch`` (matching each tool's strict
   ``args_schema`` contract and an optional ``ToolGuard`` via

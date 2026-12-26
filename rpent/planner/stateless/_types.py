@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
-from rpent.planner.context.types import HistoryStore
+from rpent.planner.context.types import HistoryStore, ThinkingPart
 
 if TYPE_CHECKING:
     from rpent.planner.context.strategy import Request
@@ -72,6 +72,7 @@ class BackendTurnResult:
     error: str | None = None
     retryable: bool = False
     assistant_text: str | None = None
+    thinking_parts: tuple[ThinkingPart, ...] = ()
     elapsed_s: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
 

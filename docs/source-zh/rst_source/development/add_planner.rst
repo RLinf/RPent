@@ -126,6 +126,16 @@ ACP CLI 适配器
 
 注册后，参考 ``tests/unit_tests/rpent/planner/`` 编写离线测试，覆盖工具调用、文本和图像返回、真实的 ``finish`` 调用、工具调用额度、错误结果、消息排队、中断及进程清理。离线测试通过后，再单独验证真实模型连接。
 
+对于无状态上下文策略，``build_context_planner(..., codex_transport=...)`` 与
+``build_planner(..., codex_transport=...)`` 接受
+``Literal["text", "items"] | None = None`` 用于选择 Codex 传输后端：
+``None`` 或 ``"text"`` 构建 ``CodexTextBackend``\ （单轮展平输入），\
+``"items"`` 构建 ``CodexItemsBackend``\ （通过
+``request_to_responses_payload`` 与 ``thread/inject_items`` 注入结构化历史）。\
+对非 ``"codex"`` 规划器或 ``"default"`` 上下文策略传入非 ``None`` 的
+``codex_transport`` 会被拒绝。``CodexItemsBackend`` 要求 ``Request.items``
+以 ``"user"`` ``Item`` 结尾，否则抛出 ``InvalidRequestError``\ 。
+
 .. _rollout-planner:
 
 Rollout 规划器
@@ -146,7 +156,8 @@ Rollout 规划器
        client=AsyncOpenAI(base_url="http://127.0.0.1:8000/v1", api_key="EMPTY"),
        model="my-model",
        max_tokens=4096,
-       compaction=DEFAULT_PREFIX_COMPACTION,
+       context_strategy=DEFAULT_PREFIX_COMPACTION,
+       context_window=64000,
        max_parallel_read_calls=4,
    )
 
@@ -164,7 +175,7 @@ Rollout 规划器
            scene_cache=cache,
        )
 
-- **前缀压缩与溢出重试**：传入 ``PrefixCompactionConfig``\ （如 ``DEFAULT_PREFIX_COMPACTION``）时，规划器会自动以当前工具 schema 与 token 计数器构造 ``PrefixCompactionStrategy``。它会先裁剪较早的图像和推理内容，再按安全边界滑动窗口，保持工具调用与重试配对；若服务端仍返回 HTTP 400 上下文溢出错误，循环会触发一次强制压缩后重试，避免重复压缩。
+- **上下文策略与溢出重试**：``RolloutPlanner(context_strategy=..., context_window=...)`` 接受 ``BaseContextStrategy[MessageContext]`` 实例、``PrefixCompactionConfig``\ （如 ``DEFAULT_PREFIX_COMPACTION``\ ）或 ``None``\ 。传入 ``PrefixCompactionConfig`` 时自动包装为 ``PrefixCompactionStrategy``\ ；传入 ``PrefixCompactionStrategy`` 子类时直接保留原实例。``RolloutPlanner`` 将适配后的基准 ``system_prompt`` 与每轮渲染的 ``Request.system`` 分开维护。每轮向 ``build_request`` 传入 ``MessageContext(request, turn=..., tools=..., budget=..., current_tokens=..., force_compact=False, count_text=..., count_image_tokens=...)``\ 。``PrefixCompactionStrategy`` 会先裁剪较早的图像和推理内容，再按安全边界滑动窗口，保持工具调用与重试配对。若服务端返回 HTTP 400 上下文溢出错误，循环以 ``force_compact=True`` 触发一次强制压缩，要求 token 数严格净减少，再重试请求，避免重复压缩。作为对比，``ApiAgentLoop`` 继续使用原生的 ``pydantic_ai_harness.TieredCompaction``\ 。
 - **批量预检与工具守卫**：每轮在任意调用到达仿真器前，都会通过 ``validate_tool_calls_batch``\ （对齐每个工具的严格 ``args_schema`` 契约，并支持通过 ``tool_guard_factory`` 注入 ``rpent.planner.rollout`` 中的 ``ToolGuard``）校验整批调用。与 CLI 规划器按工具调用总次数计数不同，``RolloutPlanner`` 的 ``max_turns`` 按模型回复轮数计数，并同时遵守 ``Toolkit.set_tool_budget()``。
 - **故障边界与 Toolkit 钩子**：标准 ``Toolkit`` 子类可直接接入。给纯只读工具加上 ``@tool(readonly=True, parallel_batchable=True)`` 即可纳入 ``Toolkit.parallel_readonly_tools`` 并支持原子批量执行；子类还可按需覆写 ``initial_observation()``、``execute_readonly_batch()``\ （配合 ``readonly_batch_operation()``）、``episode_status()`` 和 ``argument_hints``。仿真器故障或执行结果不确定时，``result.stop_info["discard_scene"]`` 为 ``True`` 并丢弃 ``scene_cache``；由 ``episode_status()`` 上报的外部 ``service_errors`` 与网络层 ``RolloutModelError`` 均保持 ``discard_scene = False``，避免误杀健康场景缓存。
 - **按需配置协议细节**：默认参数适配通用 OpenAI 兼容服务端（``preserve_finish_reason=False``、空的 ``tool_image_envelope``）。对接 SGLang 等服务端时可传 ``preserve_finish_reason=True``；需要对齐带 ``<tool_response>`` 图像包装训练的权重时，可从 ``rpent.planner.rollout`` 导入并传入 ``tool_image_envelope=TAGGED_TOOL_IMAGE_ENVELOPE``。

@@ -24,6 +24,7 @@ import sys
 import pytest
 
 from rpent.planner.context.prefix_compaction import (
+    DEFAULT_PREFIX_COMPACTION,
     IMAGE_OMITTED,
     PrefixCompactionConfig,
     PrefixCompactionStrategy,
@@ -33,10 +34,19 @@ from rpent.planner.context.prefix_compaction import (
     next_prompt_tokens,
     smart_resize_dimensions,
 )
-from rpent.planner.context.strategy import Request
+from rpent.planner.context.strategy import (
+    BaseContextStrategy,
+    ExecutionLimits,
+    MessageContext,
+    Request,
+    TokenBudget,
+    TurnContext,
+)
 from rpent.planner.context.types import (
+    HistoryStore,
     ImagePart,
     Item,
+    ObservationSnapshot,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -135,10 +145,16 @@ def test_prefix_compaction_prunes_old_images_and_thinking_then_slides_safely() -
         keep_recent_thinking=1,
         preserve_opening_images=True,
     )
-    compacted = PrefixCompactionStrategy(cfg, tools=_SIMPLE_TOOLS).compact_request(
-        req, force=True
+    strategy = PrefixCompactionStrategy(cfg, tools=_SIMPLE_TOOLS)
+    assert isinstance(strategy, BaseContextStrategy)
+    assert strategy.context_type is MessageContext
+
+    compacted = strategy.build_request(
+        MessageContext(
+            request=req,
+            force_compact=True,
+        )
     )
-    assert compacted is not None
     kept_imgs = [img for item in compacted.items for img in item_images(item)]
     assert kept_imgs == [img0, img3]
     assert any(
@@ -165,10 +181,336 @@ def test_prefix_compaction_prunes_old_images_and_thinking_then_slides_safely() -
         keep_recent_thinking=0,
         preserve_first_user_message=True,
     )
-    slid = PrefixCompactionStrategy(slide_cfg, tools=_SIMPLE_TOOLS).compact_request(req)
-    assert slid is not None
+    slid = PrefixCompactionStrategy(slide_cfg, tools=_SIMPLE_TOOLS).build_request(
+        MessageContext(request=req)
+    )
     assert [item.role for item in slid.items] == ["user", "assistant", "tool"]
     assert next_prompt_tokens(req, _SIMPLE_TOOLS, last_usage=500) > 500
+
+
+def test_prefix_compaction_token_limits_and_no_trigger_identity() -> None:
+    default_strategy = PrefixCompactionStrategy()
+    assert DEFAULT_PREFIX_COMPACTION.max_tokens is None
+    assert default_strategy._token_limit(None) == 48_000
+    assert default_strategy.config.resolve_token_limit(None) == 48_000
+    assert default_strategy._token_limit(TokenBudget(window=262_144)) == 196_608
+    assert default_strategy.config.resolve_token_limit(262_144) == 196_608
+
+    capped = PrefixCompactionStrategy(
+        PrefixCompactionConfig(
+            max_messages=None,
+            context_window=64_000,
+            max_fraction=0.75,
+            max_tokens=32_000,
+        )
+    )
+    assert capped._token_limit(TokenBudget(window=262_144)) == 32_000
+    assert capped.config.resolve_token_limit(262_144) == 32_000
+
+    msgs = (Item(role="user", parts=(TextPart("hello"),)),)
+    req = Request(system="sys", items=msgs)
+    out = default_strategy.build_request(
+        MessageContext(
+            request=req,
+            budget=TokenBudget(window=262_144),
+        )
+    )
+    assert out.items is msgs
+
+
+def test_prefix_compaction_turn_zero_force_compact_and_zero_saved_noop() -> None:
+    big_img = _fake_png(512, 512, b"big")
+    msgs = (
+        Item(
+            role="user",
+            parts=(TextPart("Start."), ImagePart(data=big_img, media_type="image/png")),
+        ),
+    )
+    strategy = PrefixCompactionStrategy()
+    compacted = strategy.build_request(
+        MessageContext(
+            request=Request(system="sys", items=msgs),
+            force_compact=True,
+        )
+    )
+    assert compacted.items != msgs
+    assert any(
+        isinstance(part, TextPart) and part.text == IMAGE_OMITTED
+        for part in compacted.items[0].parts
+    )
+
+    text_only = (Item(role="user", parts=(TextPart("Cannot shrink"),)),)
+    text_req = Request(system="sys", items=text_only)
+    noop = strategy.build_request(
+        MessageContext(
+            request=text_req,
+            force_compact=True,
+        )
+    )
+    assert noop.items is text_only
+
+
+def test_prefix_compaction_force_compact_triggers_emergency_prune_when_still_over_limit() -> (
+    None
+):
+    opening_img = _fake_png(512, 512, b"open")
+    recent_img = _fake_png(256, 256, b"recent")
+    msgs = (
+        Item(
+            role="user",
+            parts=(
+                TextPart("Start."),
+                ImagePart(data=opening_img, media_type="image/png"),
+            ),
+        ),
+        Item(
+            role="assistant",
+            parts=(
+                ThinkingPart(text="older thought " * 20),
+                ToolCallPart(call_id="c1", name="ping", arguments={"x": 1}),
+            ),
+        ),
+        Item(
+            role="tool",
+            parts=(
+                ToolResultPart(call_id="c1", name="ping", content="ok"),
+                ImagePart(data=recent_img, media_type="image/png"),
+            ),
+        ),
+    )
+    cfg = PrefixCompactionConfig(
+        max_messages=None,
+        keep_messages=6,
+        context_window=4096,
+        max_fraction=None,
+        max_tokens=100,
+        keep_recent_images=1,
+        keep_recent_thinking=0,
+        preserve_opening_images=True,
+    )
+    strategy = PrefixCompactionStrategy(cfg)
+    compacted = strategy.build_request(
+        MessageContext(
+            request=Request(system="sys", items=msgs),
+            budget=TokenBudget(window=4096),
+            current_tokens=5000,
+            force_compact=True,
+        )
+    )
+    # Normal prune drops the older thinking (saved > 0) while still > limit (100),
+    # so emergency prune must run and drop both opening and recent images as well.
+    assert [img for item in compacted.items for img in item_images(item)] == []
+    assert not any(
+        isinstance(part, ThinkingPart)
+        for item in compacted.items
+        for part in item.parts
+    )
+
+
+def test_prefix_compaction_force_compact_runs_emergency_prune_even_after_sliding_short_messages() -> (
+    None
+):
+    opening_img = _fake_png(512, 512, b"open")
+    recent_img = _fake_png(256, 256, b"recent")
+    msgs = (
+        Item(
+            role="user",
+            parts=(
+                TextPart("Start."),
+                ImagePart(data=opening_img, media_type="image/png"),
+            ),
+        ),
+        Item(
+            role="assistant",
+            parts=(ToolCallPart(call_id="c1", name="ping", arguments={"x": 1}),),
+        ),
+        Item(
+            role="tool",
+            parts=(ToolResultPart(call_id="c1", name="ping", content="ok"),),
+        ),
+        Item(
+            role="assistant",
+            parts=(ToolCallPart(call_id="c2", name="ping", arguments={"x": 2}),),
+        ),
+        Item(
+            role="tool",
+            parts=(
+                ToolResultPart(call_id="c2", name="ping", content="ok"),
+                ImagePart(data=recent_img, media_type="image/png"),
+            ),
+        ),
+    )
+    cfg = PrefixCompactionConfig(
+        max_messages=None,
+        keep_messages=2,
+        context_window=4096,
+        max_fraction=None,
+        max_tokens=100,
+        keep_recent_images=1,
+        keep_recent_thinking=0,
+        preserve_opening_images=True,
+    )
+    strategy = PrefixCompactionStrategy(cfg)
+    compacted = strategy.build_request(
+        MessageContext(
+            request=Request(system="sys", items=msgs),
+            turn=2,
+            budget=TokenBudget(window=4096),
+            current_tokens=5000,
+            force_compact=True,
+        )
+    )
+    assert len(compacted.items) < len(msgs)
+    assert [img for item in compacted.items for img in item_images(item)] == []
+
+
+def test_prefix_compaction_token_trigger_matches_token_limit_consistently() -> None:
+    cfg_cap_gt_frac = PrefixCompactionConfig(
+        context_window=10_000,
+        max_fraction=0.5,
+        max_tokens=8_000,
+    )
+    strat_cap_gt_frac = PrefixCompactionStrategy(cfg_cap_gt_frac)
+    assert cfg_cap_gt_frac.token_trigger == 5_000
+    assert cfg_cap_gt_frac.resolve_token_limit() == 5_000
+    assert strat_cap_gt_frac._token_limit(None) == 5_000
+    assert (
+        cfg_cap_gt_frac.resolve_token_limit(10_000)
+        == strat_cap_gt_frac._token_limit(TokenBudget(window=10_000))
+        == 5_000
+    )
+    assert (
+        cfg_cap_gt_frac.resolve_token_limit(20_000)
+        == strat_cap_gt_frac._token_limit(TokenBudget(window=20_000))
+        == 8_000
+    )
+
+    cfg_no_frac = PrefixCompactionConfig(
+        context_window=10_000,
+        max_fraction=None,
+        max_tokens=6_000,
+    )
+    strat_no_frac = PrefixCompactionStrategy(cfg_no_frac)
+    assert cfg_no_frac.token_trigger == 6_000
+    assert cfg_no_frac.resolve_token_limit() == 6_000
+    assert strat_no_frac._token_limit(None) == 6_000
+    assert (
+        cfg_no_frac.resolve_token_limit(4_000)
+        == strat_no_frac._token_limit(TokenBudget(window=4_000))
+        == 6_000
+    )
+    assert (
+        cfg_no_frac.resolve_token_limit(12_000)
+        == strat_no_frac._token_limit(TokenBudget(window=12_000))
+        == 6_000
+    )
+
+    cfg_no_max = PrefixCompactionConfig(
+        context_window=10_000,
+        max_fraction=0.7,
+        max_tokens=None,
+    )
+    strat_no_max = PrefixCompactionStrategy(cfg_no_max)
+    assert cfg_no_max.token_trigger == 7_000
+    assert cfg_no_max.resolve_token_limit() == 7_000
+    assert strat_no_max._token_limit(None) == 7_000
+    assert (
+        cfg_no_max.resolve_token_limit(20_000)
+        == strat_no_max._token_limit(TokenBudget(window=20_000))
+        == 14_000
+    )
+
+
+def test_prefix_compaction_non_force_rejects_negative_or_zero_net_token_savings() -> (
+    None
+):
+    opening_img = _fake_png(32, 32, b"open")
+    tiny_img = _fake_png(32, 32, b"tiny")
+    msgs = (
+        Item(
+            role="user",
+            parts=(
+                TextPart("Start."),
+                ImagePart(data=opening_img, media_type="image/png"),
+            ),
+        ),
+        Item(
+            role="assistant",
+            parts=(ToolCallPart(call_id="c1", name="ping", arguments={"x": 1}),),
+        ),
+        Item(
+            role="tool",
+            parts=(
+                ToolResultPart(call_id="c1", name="ping", content="ok"),
+                ImagePart(data=tiny_img, media_type="image/png"),
+            ),
+        ),
+    )
+    req = Request(system="sys", items=msgs)
+    cfg = PrefixCompactionConfig(
+        max_messages=None,
+        keep_messages=4,
+        context_window=4096,
+        max_fraction=None,
+        max_tokens=10,
+        keep_recent_images=0,
+        keep_recent_thinking=0,
+        preserve_opening_images=True,
+    )
+    strategy = PrefixCompactionStrategy(cfg, count_image_tokens_fn=lambda _raw: 1)
+    out = strategy.build_request(
+        MessageContext(
+            request=req,
+            budget=TokenBudget(window=4096),
+            current_tokens=100,
+            force_compact=False,
+        )
+    )
+    assert out is req
+    assert not any(
+        isinstance(part, TextPart) and part.text == IMAGE_OMITTED
+        for item in out.items
+        for part in item.parts
+    )
+    assert [img for item in out.items for img in item_images(item)] == [
+        opening_img,
+        tiny_img,
+    ]
+
+
+def test_prefix_compaction_composes_with_event_sourced_strategy_request() -> None:
+    from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
+
+    obs_img = _fake_png(512, 512, b"obs")
+    event_req = ReconstructedHistoryStrategy().build_request(
+        TurnContext(
+            turn=1,
+            task_prompt="Pick up the cup.",
+            system_prompt="sys",
+            events=HistoryStore(),
+            observation=ObservationSnapshot(
+                state=None,
+                text="cup on table",
+                images=(ImagePart(data=obs_img, label="top"),),
+            ),
+            limits=ExecutionLimits(max_turns=5, code_timeout_s=10.0, code_max_calls=3),
+            budget=TokenBudget(window=4096),
+            extra_instruction=None,
+        )
+    )
+    compacted = PrefixCompactionStrategy().build_request(
+        MessageContext(
+            request=event_req,
+            force_compact=True,
+        )
+    )
+    assert compacted.system == event_req.system
+    assert [img for item in compacted.items for img in item_images(item)] == []
+    assert any(
+        isinstance(part, TextPart) and "Pick up the cup." in part.text
+        for item in compacted.items
+        for part in item.parts
+    )
 
 
 def test_text_token_estimation_does_not_hash_prefix_images(

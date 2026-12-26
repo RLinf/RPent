@@ -425,3 +425,104 @@ def test_openai_adapter_options_and_image_url_fn() -> None:
         {"type": "text", "text": "[Image: top]"},
         {"type": "image_url", "image_url": {"url": "placeholder://top"}},
     ]
+
+
+def test_pydantic_ai_adapter_preserves_thinking_metadata() -> None:
+    req = Request(
+        system="sys",
+        items=(
+            Item(role="user", parts=(TextPart("think"),)),
+            Item(
+                role="assistant",
+                parts=(
+                    ThinkingPart(
+                        text="reasoning",
+                        id="rs_abc",
+                        signature="enc_sig",
+                        provider_name="anthropic",
+                        provider_details={
+                            "budget": 1024,
+                            "nested": {"tags": ["a", "b"]},
+                        },
+                    ),
+                    TextPart("answer"),
+                ),
+            ),
+            Item(role="user", parts=(TextPart("next"),)),
+        ),
+    )
+    _, history = request_to_pydantic_ai(req)
+    thinking = history[2].parts[0]
+    assert isinstance(thinking, PydanticThinkingPart)
+    assert thinking.content == "reasoning"
+    assert thinking.id == "rs_abc"
+    assert thinking.signature == "enc_sig"
+    assert thinking.provider_name == "anthropic"
+    assert isinstance(thinking.provider_details, dict)
+    assert isinstance(thinking.provider_details["nested"], dict)
+    assert isinstance(thinking.provider_details["nested"]["tags"], list)
+    assert thinking.provider_details == {
+        "budget": 1024,
+        "nested": {"tags": ["a", "b"]},
+    }
+    # Mutating thawed provider_details does not affect the source ThinkingPart.
+    thinking.provider_details["nested"]["tags"].append("c")
+    src = req.items[1].parts[0]
+    assert isinstance(src, ThinkingPart)
+    assert src.provider_details is not None
+    assert src.provider_details["nested"]["tags"] == ("a", "b")
+
+
+def test_adapters_fall_back_on_blank_raw_arguments_and_dedup_error_prefix() -> None:
+    args = {"z": 1, "a": 2}
+    req = Request(
+        system="sys",
+        items=(
+            Item(role="user", parts=(TextPart("go"),)),
+            Item(
+                role="assistant",
+                parts=(ToolCallPart("c1", "move_to", args, raw_arguments="   "),),
+            ),
+            Item(
+                role="tool",
+                parts=(
+                    ToolResultPart("c1", "move_to", "Error: bad target", is_error=True),
+                ),
+            ),
+        ),
+    )
+    openai_msgs = request_to_openai_messages(req)
+    assert json.loads(openai_msgs[2]["tool_calls"][0]["function"]["arguments"]) == args
+    assert openai_msgs[3]["content"] == "Error: bad target"
+
+    _, pydantic_history = request_to_pydantic_ai(req)
+    assert pydantic_history[2].parts[0].args == args
+
+    codex_entries = _flatten_request_to_turn_input(req, no_images=True)
+    assert '[Tool Call: move_to (id=c1)]\n{"a": 2, "z": 1}' in codex_entries[0]["text"]
+
+
+def test_openai_adapter_skips_signature_only_thinking_assistant_item() -> None:
+    from rpent.planner.context import item_to_openai_messages
+
+    sig_only = Item(
+        role="assistant",
+        parts=(ThinkingPart(signature="enc_only", provider_name="openai"),),
+    )
+    assert item_to_openai_messages(sig_only) == ()
+
+    mixed = Item(
+        role="assistant",
+        parts=(
+            ThinkingPart(signature="enc_only", provider_name="openai"),
+            ThinkingPart(text="visible thought"),
+            TextPart("reply"),
+        ),
+    )
+    assert item_to_openai_messages(mixed) == (
+        {
+            "role": "assistant",
+            "content": "reply",
+            "reasoning_content": "visible thought",
+        },
+    )

@@ -21,13 +21,14 @@ import io
 import json
 import math
 import struct
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from rpent.planner.context.adapters import item_to_openai_messages
 from rpent.planner.context.strategy import (
-    BaseCompactionStrategy,
+    BaseContextStrategy,
+    MessageContext,
     Request,
     TokenBudget,
 )
@@ -218,20 +219,30 @@ class PrefixCompactionConfig:
         if self.max_fraction is not None and not 0 < self.max_fraction <= 1:
             raise ValueError("max_fraction must be in (0, 1]")
 
-    @property
-    def token_trigger(self) -> int | None:
+    def resolve_token_limit(self, window: int | None = None) -> int | None:
+        """Return the effective token compaction trigger for ``window`` or ``context_window``."""
+        effective_window = self.context_window if window is None else window
+        frac_limit = (
+            int(effective_window * self.max_fraction)
+            if effective_window is not None and self.max_fraction is not None
+            else None
+        )
+        if self.max_tokens is not None and frac_limit is not None:
+            return min(int(self.max_tokens), frac_limit)
         if self.max_tokens is not None:
             return int(self.max_tokens)
-        if self.max_fraction is not None and self.context_window is not None:
-            return int(self.context_window * self.max_fraction)
-        return None
+        return frac_limit
+
+    @property
+    def token_trigger(self) -> int | None:
+        return self.resolve_token_limit(None)
 
 
 DEFAULT_PREFIX_COMPACTION = PrefixCompactionConfig(
     max_messages=None,
-    context_window=65_536,
+    context_window=64_000,
     max_fraction=0.75,
-    max_tokens=48_000,
+    max_tokens=None,
 )
 
 
@@ -253,10 +264,13 @@ def _text_chunks(
     items: Sequence[Item],
     *,
     system: str | None = None,
-    tools: Sequence[dict[str, Any]] | None = None,
+    tools: Sequence[Mapping[str, Any]] | None = None,
 ) -> Iterator[str]:
     if tools:
-        yield json.dumps(tools, ensure_ascii=False)
+        yield json.dumps(
+            [dict(tool) if not isinstance(tool, dict) else tool for tool in tools],
+            ensure_ascii=False,
+        )
     if system:
         yield system
     for item in items:
@@ -281,7 +295,7 @@ def _text_chunks(
 
 def estimate_openai_request_tokens(
     request: Request,
-    tools: Sequence[dict[str, Any]] | None = None,
+    tools: Sequence[Mapping[str, Any]] | None = None,
     count_text: Callable[[str], int] | None = None,
     count_image_tokens_fn: Callable[[bytes], int] | None = None,
 ) -> int:
@@ -305,7 +319,7 @@ def estimate_openai_request_tokens(
 
 def next_prompt_tokens(
     request: Request,
-    tools: Sequence[dict[str, Any]],
+    tools: Sequence[Mapping[str, Any]],
     last_usage: int = 0,
     *,
     count_text: Callable[[str], int] | None = None,
@@ -351,25 +365,45 @@ def next_prompt_tokens(
     )
 
 
-def _prune_request_items(items: list[Item], cfg: PrefixCompactionConfig) -> bool:
+def _prune_request_items(
+    items: list[Item],
+    cfg: PrefixCompactionConfig,
+    *,
+    preserve_opening_images: bool | None = None,
+    keep_recent_images: int | None = None,
+    keep_recent_thinking: int | None = None,
+) -> bool:
     """Keep recent image observations and reasoning independently, newest first."""
-    images, thinking = cfg.keep_recent_images, cfg.keep_recent_thinking
+    eff_preserve_opening = (
+        cfg.preserve_opening_images
+        if preserve_opening_images is None
+        else preserve_opening_images
+    )
+    images = (
+        cfg.keep_recent_images if keep_recent_images is None else keep_recent_images
+    )
+    thinking = (
+        cfg.keep_recent_thinking
+        if keep_recent_thinking is None
+        else keep_recent_thinking
+    )
     changed = False
     for i in reversed(range(len(items))):
         item = items[i]
         has_images = any(isinstance(part, ImagePart) for part in item.parts)
-        if has_images and (i or not cfg.preserve_opening_images):
-            if images:
+        if has_images and (i > 0 or not eff_preserve_opening):
+            if images == 0:
+                items[i] = Item(
+                    role=item.role,
+                    parts=tuple(
+                        TextPart(IMAGE_OMITTED) if isinstance(part, ImagePart) else part
+                        for part in item.parts
+                    ),
+                )
+                changed = True
+            else:
                 images -= 1
                 continue
-            items[i] = Item(
-                role=item.role,
-                parts=tuple(
-                    TextPart(IMAGE_OMITTED) if isinstance(part, ImagePart) else part
-                    for part in item.parts
-                ),
-            )
-            changed = True
         elif item.role == "assistant" and any(
             isinstance(part, ThinkingPart) for part in item.parts
         ):
@@ -388,8 +422,8 @@ def _prune_request_items(items: list[Item], cfg: PrefixCompactionConfig) -> bool
     return changed
 
 
-class PrefixCompactionStrategy(BaseCompactionStrategy):
-    """Request-level compaction pruning older images/thinking first, then sliding turns."""
+class PrefixCompactionStrategy(BaseContextStrategy[MessageContext]):
+    """Message-sourced compaction strategy pruning older images/thinking, then sliding turns."""
 
     name: str = "prefix_compaction"
 
@@ -397,7 +431,7 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
         self,
         config: PrefixCompactionConfig = DEFAULT_PREFIX_COMPACTION,
         *,
-        tools: Sequence[dict[str, Any]] = (),
+        tools: Sequence[Mapping[str, Any]] = (),
         count_text: Callable[[str], int] | None = None,
         count_image_tokens_fn: Callable[[bytes], int] | None = None,
     ) -> None:
@@ -407,72 +441,105 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
         self.count_image_tokens = count_image_tokens_fn
 
     def _token_limit(self, budget: TokenBudget | None) -> int | None:
-        cfg_limit = self.config.token_trigger
-        if budget is None:
-            return cfg_limit
-        budget_limit = (
-            int(budget.window * self.config.max_fraction)
-            if self.config.max_fraction is not None
-            else budget.window
+        return self.config.resolve_token_limit(
+            None if budget is None else budget.window
         )
-        return budget_limit if cfg_limit is None else min(cfg_limit, budget_limit)
 
-    def compact_request(
-        self,
-        request: Request,
-        *,
-        budget: TokenBudget | None = None,
-        current_tokens: int | None = None,
-        force: bool = False,
-    ) -> Request | None:
-        """Compact ``request`` while preserving tool-call/retry pairing invariants."""
+    def build_request(self, ctx: MessageContext) -> Request:
+        """Build a compacted ``Request`` from ``ctx.request`` while preserving pairing invariants."""
+        request = ctx.request
+        raw_items = request.items
+        if not raw_items:
+            return request
+
         cfg = self.config
-        tools = self.tools or None
-        text_counter = self.count_text
-        image_counter = self.count_image_tokens
-        limit = self._token_limit(budget)
-        over_items = (
-            cfg.max_messages is not None and len(request.items) > cfg.max_messages
+        tools = ctx.tools if ctx.tools else (self.tools or None)
+        text_counter = (
+            self.count_text if self.count_text is not None else ctx.count_text
         )
-        estimated: int | None = None
-        if force and current_tokens is None:
-            estimated = estimate_openai_request_tokens(
-                request, tools, text_counter, image_counter
-            )
-            window = budget.window if budget is not None else cfg.context_window
-            current_tokens = max(estimated, window) if window is not None else estimated
-        elif current_tokens is None and limit is not None:
-            estimated = estimate_openai_request_tokens(
-                request, tools, text_counter, image_counter
-            )
-            current_tokens = estimated
-        if not (force or over_items or (limit is not None and current_tokens > limit)):
-            return None
+        image_counter = (
+            self.count_image_tokens
+            if self.count_image_tokens is not None
+            else ctx.count_image_tokens
+        )
+        budget = ctx.budget
+        current_tokens = ctx.current_tokens
+        force = ctx.force_compact
+        limit = self._token_limit(budget)
+        over_items = cfg.max_messages is not None and len(raw_items) > cfg.max_messages
 
-        kept = list(request.items)
+        base_chunks = tuple(_text_chunks((), system=request.system, tools=tools))
+        base_chars = sum(map(len, base_chunks))
+        item_cache: dict[int, tuple[Item, tuple[str, ...], int, int]] = {}
+
+        def _item_metrics(item: Item) -> tuple[tuple[str, ...], int, int]:
+            key = id(item)
+            cached = item_cache.get(key)
+            if cached is not None and cached[0] is item:
+                return cached[1], cached[2], cached[3]
+            chunks = tuple(_text_chunks((item,)))
+            chars = sum(map(len, chunks))
+            img_tokens = item_image_tokens(item, image_counter)
+            item_cache[key] = (item, chunks, chars, img_tokens)
+            return chunks, chars, img_tokens
+
+        def _estimate(seq: Sequence[Item]) -> int:
+            if text_counter is not None:
+                parts = list(base_chunks)
+                img_tokens = 0
+                for item in seq:
+                    chunks, _, item_imgs = _item_metrics(item)
+                    parts.extend(chunks)
+                    img_tokens += item_imgs
+                return text_counter("\n".join(parts)) + img_tokens
+            total_chars = base_chars
+            img_tokens = 0
+            for item in seq:
+                _, chars, item_imgs = _item_metrics(item)
+                total_chars += chars
+                img_tokens += item_imgs
+            return math.ceil(total_chars / 4) + img_tokens
+
+        estimated: int | None = None
+
+        def _before() -> int:
+            nonlocal estimated
+            if estimated is None:
+                estimated = _estimate(raw_items)
+            return estimated
+
+        if force and current_tokens is None:
+            window = budget.window if budget is not None else cfg.context_window
+            current_tokens = max(_before(), window) if window is not None else _before()
+        elif current_tokens is None and limit is not None:
+            current_tokens = _before()
+
+        if not (
+            force
+            or over_items
+            or (
+                limit is not None
+                and current_tokens is not None
+                and current_tokens > limit
+            )
+        ):
+            return request
+
+        kept = list(raw_items)
         changed = _prune_request_items(kept, cfg)
-        if changed and not over_items:
-            candidate = Request(system=request.system, items=tuple(kept))
-            before = (
-                estimated
-                if estimated is not None
-                else estimate_openai_request_tokens(
-                    request, tools, text_counter, image_counter
-                )
-            )
-            saved = max(
-                0,
-                before
-                - estimate_openai_request_tokens(
-                    candidate, tools, text_counter, image_counter
-                ),
-            )
-            if (
+        net_saved = 0
+        if changed:
+            net_saved = _before() - _estimate(kept)
+            if net_saved <= 0:
+                kept = list(raw_items)
+                changed = False
+                net_saved = 0
+            elif not over_items and (
                 limit is None
                 or current_tokens is None
-                or current_tokens - saved <= limit
-            ) and (not force or saved):
-                return candidate
+                or current_tokens - net_saved <= limit
+            ):
+                return Request(system=request.system, items=tuple(kept))
 
         cutoff = find_safe_cutoff(kept, cfg.keep_messages)
         start = (
@@ -480,7 +547,37 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
             if cfg.preserve_first_user_message and kept and kept[0].role == "user"
             else 0
         )
-        del kept[start:cutoff]
-        if not changed and len(kept) == len(request.items):
-            return None
+        if cutoff > start:
+            del kept[start:cutoff]
+            net_saved = _before() - _estimate(kept)
+
+        still_over = (
+            limit is not None
+            and current_tokens is not None
+            and current_tokens - net_saved > limit
+        )
+        if force and (net_saved <= 0 or still_over):
+            before_emergency = list(kept)
+            emergency_changed = _prune_request_items(
+                kept,
+                cfg,
+                preserve_opening_images=False,
+                keep_recent_images=0,
+                keep_recent_thinking=0,
+            )
+            if emergency_changed:
+                candidate_saved = _before() - _estimate(kept)
+                if candidate_saved <= net_saved:
+                    kept = before_emergency
+                else:
+                    changed = True
+                    net_saved = candidate_saved
+
+        if net_saved < 0:
+            return request
+        if net_saved == 0 and (force or not over_items or len(kept) >= len(raw_items)):
+            return request
+        if not changed and len(kept) == len(raw_items):
+            return request
+
         return Request(system=request.system, items=tuple(kept))

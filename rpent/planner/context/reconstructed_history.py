@@ -133,7 +133,7 @@ def _format_cell_event(
     }
 
 
-class ReconstructedHistoryStrategy(BaseContextStrategy):
+class ReconstructedHistoryStrategy(BaseContextStrategy[TurnContext]):
     """Prompt-only strategy rebuilding deterministic JSONL history each turn."""
 
     name: str = "reconstructed_history"
