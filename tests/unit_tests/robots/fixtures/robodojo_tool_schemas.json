@@ -310,30 +310,51 @@
   },
   "set_gripper": {
     "name": "set_gripper",
-    "description": "Move one gripper from measured opening to val (0 closed, 1 open). steps counts gradual native action targets, not physics steps. Other controller targets are retained.",
+    "description": "Move one gripper. Supply exactly one of val and gripper.",
     "input_schema": {
       "properties": {
         "arm": {
-          "enum": [
-            "left",
-            "right"
+          "anyOf": [
+            {
+              "enum": [
+                "left",
+                "right"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "type": "string"
+          "description": "Required for val. Signed commands use the configured arm if omitted."
         },
         "val": {
+          "description": "Opening from 0 (closed) to 1 (open). Starts at measured opening.",
           "maximum": 1,
           "minimum": 0,
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gripper": {
+          "description": "Signed command from -1 (open) to +1 (closed). Starts at the\nprevious controller target. Zero preserves that target.",
+          "maximum": 1,
+          "minimum": -1,
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "steps": {
+          "description": "Action count. Defaults to 10 for val and 5 for gripper (1 to 1000).",
           "minimum": 1,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
-      "required": [
-        "arm",
-        "val"
-      ],
       "type": "object"
     }
   },
@@ -397,6 +418,76 @@
     "description": "Retry the same task/seed/layout in exploration. Re-perceive after reset.",
     "input_schema": {
       "properties": {},
+      "type": "object"
+    }
+  },
+  "move_delta": {
+    "name": "move_delta",
+    "description": "Move the nominal X5 TCP between the fingers relative to its measured pose.",
+    "input_schema": {
+      "properties": {
+        "arm": {
+          "anyOf": [
+            {
+              "enum": [
+                "left",
+                "right"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Select left or right. Omit to use the configured default arm."
+        },
+        "dxyz": {
+          "description": "World translation in metres. Defaults to zero.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "rotation_vector_world": {
+          "description": "World-axis rotation vector in radians about the TCP.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "gripper": {
+          "description": "-1 opens, +1 closes, 0 (default) holds the controller target.",
+          "maximum": 1,
+          "minimum": -1,
+          "type": "number"
+        },
+        "max_steps": {
+          "default": 120,
+          "description": "Waypoint budget, capped at 25.",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tol": {
+          "default": 0.003,
+          "description": "TCP position tolerance in metres.",
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "ori_tol": {
+          "default": 0.05,
+          "description": "TCP orientation tolerance in radians.",
+          "exclusiveMinimum": 0,
+          "type": "number"
+        }
+      },
       "type": "object"
     }
   }

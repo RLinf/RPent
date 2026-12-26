@@ -21,6 +21,7 @@ segment = { text_prompt = "the pink bottle on the table", step = 0 }
 sample_world_xyz = { view = "head", pixels = [[240, 320]], step = 0 }
 query_world_map = { view = "head", bbox = [230, 310, 250, 330], step = 0 }
 set_gripper = { arm = "left", val = 0.5, steps = 2 }
+move_delta = { arm = "left", dxyz = [0.0, 0.0, 0.005], max_steps = 5 }
 
 [[cases]]
 name = "vpp2"
@@ -41,6 +42,7 @@ gpus = 2
 models = ["model-awomo05", "model-sam3", "model-xpolicylab"]
 args = ["--am-backend", "awomo05", "--am-checkpoint", "models/awomo05", "--am-python", "venvs/awomo05/bin/python", "--am-cuda-device", "{gpu1}"]
 require_paths = ["models/awomo05/checkpoints/model.pt"]
+tool_args = { set_gripper = { arm = "left", gripper = 0.0, steps = 2 } }
 action_tool = "awomo05_act"
 action_count_field = "executed_actions"
 require_post_action_image = true

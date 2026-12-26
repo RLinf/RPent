@@ -23,6 +23,7 @@ import numpy as np
 from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
+from components.sim.robodojo import x5_tcp
 from components.sim.robodojo.access import CAMERAS, public_episode_budget
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
@@ -55,6 +56,7 @@ def view_env_state(step: int = -1, *, state: Any) -> ToolResult:
         "truncated": record.truncated,
         "state": record.state,
         "artifacts": sorted(record.artifacts),
+        "images": [],
         "task_language": record.extras.get("task_language"),
         "episode_status": record.extras.get("episode_status"),
     }
@@ -63,9 +65,12 @@ def view_env_state(step: int = -1, *, state: Any) -> ToolResult:
         "result": record.result,
         "elapsed_s": record.elapsed_s,
     }
-    images = [
-        image for _, _, image in state.iter_recorded_images(record, CAMERA_ARTIFACTS)
-    ]
+    images: list[bytes] = []
+    for camera, _, image in state.iter_recorded_images(record, CAMERA_ARTIFACTS):
+        images.append(image)
+        result["images"].append(
+            {"camera": camera.removeprefix("cam_"), "robot_camera": camera}
+        )
     return ToolResult(data=result, images=images)
 
 
@@ -436,7 +441,14 @@ def _jsonable(obj):
     return obj
 
 
-def dump_state(primitives, state, *, log: dict | None = None, perception=None):
+def dump_state(
+    primitives,
+    state,
+    *,
+    log: dict | None = None,
+    perception=None,
+    include_tcp: bool = False,
+):
     """Record one RoboDojo observation and save its camera artifacts.
 
     Fetches a live observation, appends a :class:`StepRecord` through
@@ -449,6 +461,12 @@ def dump_state(primitives, state, *, log: dict | None = None, perception=None):
     primitives.env.accept_observation_step(before["step"], status["step"])
     log = log or {}
     summary = _summarize_obs(obs)
+    if include_tcp:
+        summary["tcp"] = {
+            arm: x5_tcp.tcp_from_native(pose).tolist()
+            for arm, pose in summary["eef"].items()
+            if pose is not None and len(pose) == 7
+        }
     step_idx = 0 if state.latest_step is None else state.latest_step + 1
     summary.update(step_idx=step_idx, artifacts={}, view_specs={})
     views = {}

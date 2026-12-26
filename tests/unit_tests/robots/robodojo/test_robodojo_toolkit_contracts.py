@@ -39,6 +39,7 @@ def test_backend_alone_exposes_policy_primitives_geometry_and_memory(
         "finish",
         policy_tool,
         "move_to",
+        "move_delta",
         "rotate_wrist",
         "set_gripper",
         "release",
@@ -53,7 +54,7 @@ def test_backend_alone_exposes_policy_primitives_geometry_and_memory(
     other_policy = "vpp2_act" if backend == "awomo05" else "awomo05_act"
     assert other_policy not in kit._tools
     assert other_policy not in prompt
-    for name in (policy_tool, "move_to", "sample_world_xyz"):
+    for name in (policy_tool, "move_to", "move_delta", "sample_world_xyz"):
         assert name in prompt
     assert "{{" not in prompt
     assert all(
@@ -91,6 +92,10 @@ def test_partial_rgb_delivery_is_independent_of_policy_history(
         result = kit.execute_tool("view_env_state", {})
     assert not result.is_error
     assert len(result.images) == 2
+    assert result.data["images"] == [
+        {"camera": "left_wrist", "robot_camera": "cam_left_wrist"},
+        {"camera": "right_wrist", "robot_camera": "cam_right_wrist"},
+    ]
     assert result.data["step"] == kit.state.latest_step
     assert result.data["state"]["cameras"]["cam_left_wrist"]["shape"] == [2, 2, 3]
     assert env.frame == 0 and policy.events == before
@@ -266,6 +271,7 @@ def test_environment_only_toolkit_keeps_motion_and_observation_tools(
 ):
     env, policy, kit = policy_toolkit(backend=backend, vla_client=None)
     assert not {"vpp2_act", "awomo05_act"} & kit._tools.keys()
+    assert "move_delta" in kit._tools
     assert env._execution.policy_observer is None
     assert not kit.execute_tool("view_env_state", {}).is_error
     result = kit.execute_tool("set_gripper", {"arm": "left", "val": 0.5, "steps": 1})

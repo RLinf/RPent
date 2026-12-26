@@ -339,17 +339,25 @@ def _gripper_value(value: float) -> float:
     return value
 
 
-def _arm_target(env, robot, value) -> list[float]:
-    """Validate joint targets against the articulation's actual joint limits."""
-    target = _finite_vector(value, len(robot.arm_joint_indices), "arm_qpos")
+def _arm_limits(env, robot) -> np.ndarray:
     manager = env.robot_manager
     articulation = manager.robot_key[manager.robot_list.index(robot)]
     limits = articulation.data.joint_pos_limits[0, robot.arm_joint_indices]
     if hasattr(limits, "detach"):
         limits = limits.detach().cpu().numpy()
     limits = np.asarray(limits)
-    if limits.shape != (len(target), 2) or not np.isfinite(limits).all():
+    if (
+        limits.shape != (len(robot.arm_joint_indices), 2)
+        or not np.isfinite(limits).all()
+    ):
         raise ValueError("articulation joint limits are invalid")
+    return limits
+
+
+def _arm_target(env, robot, value) -> list[float]:
+    """Validate joint targets against the articulation's actual joint limits."""
+    target = _finite_vector(value, len(robot.arm_joint_indices), "arm_qpos")
+    limits = _arm_limits(env, robot)
     if np.any(target < limits[:, 0]) or np.any(target > limits[:, 1]):
         raise ValueError("arm_qpos exceeds articulation joint limits")
     return target.tolist()
@@ -390,7 +398,7 @@ def _motion_state(env) -> dict:
     return state
 
 
-def _plan_arm_path(env, arm: str, target_pose) -> dict:
+def _plan_arm_path(env, arm: str, target_pose, *, validate_path: bool = False) -> dict:
     """Plan one full world pose without executing or changing its orientation."""
     robot = _motion_robot(env, arm)
     target = _finite_vector(target_pose, 7, "target_pose").copy()
@@ -405,8 +413,11 @@ def _plan_arm_path(env, arm: str, target_pose) -> dict:
     if hasattr(origin, "detach"):
         origin = origin.detach().cpu().numpy()
     target[:3] -= np.asarray(origin)
+    start = manager.get_joint(robot, env_idx_list=[0])[0]
+    if validate_path:
+        start = _finite_vector(start, 6, "measured joints")
     result = manager.planner[robot.robot_name].plan_path(
-        curr_joint_pos=manager.get_joint(robot, env_idx_list=[0])[0],
+        curr_joint_pos=start,
         target_ee_pose=target.tolist(),
         real_robot_pose=robot.entity_origin_pose,
     )
@@ -420,6 +431,13 @@ def _plan_arm_path(env, arm: str, target_pose) -> dict:
         or not np.isfinite(path).all()
     ):
         raise ValueError("native planner returned an invalid joint trajectory")
+    if validate_path:
+        # Sampling can remove both the initial waypoint and interior violations.
+        if np.max(np.abs(path[0] - start)) > 1e-3:
+            return {"status": "trajectory_start_mismatch"}
+        limits = _arm_limits(env, robot)
+        if np.any(path < limits[:, 0]) or np.any(path > limits[:, 1]):
+            return {"status": "trajectory_outside_joint_limits"}
     return {"status": "Success", "position": path.tolist()}
 
 

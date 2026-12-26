@@ -241,6 +241,27 @@ observations override memory. Protect achieved relations and correct only the
 remaining blocker when a reference strategy no longer fits the scene."""
 
 
+def x5_motion(variables: Mapping[str, object] | None) -> str | None:
+    """Describe relative motion only for the native X5 tools."""
+    config = variables or {}
+    if config.get("mode") == "eval-fair" or not config.get("native_motion", True):
+        return None
+    arm = config.get("default_arm", "right")
+    return f"""Use view_env_state to read each arm's state.tcp for move_delta and
+state.eef (link6) for move_to. Both poses use XYZ in metres followed by a
+wxyz quaternion in the same frame. The *_ee_joint_state fields hold gripper
+targets (0 closed, 1 open). For measured opening, check gripper_val from
+set_gripper.
+
+Use move_delta for small corrections at the TCP between the fingers.
+dxyz is a world translation in metres. rotation_vector_world rotates about that
+point in radians around world axes. Check reached and orientation_error_rad.
+move_delta and set_gripper(gripper=...) default to the {arm} arm. Both use
+-1 to open, +1 to close and 0 to hold the previous target. Signed set_gripper
+takes 5 steps by default. Supply either gripper or val. With move_to and
+rotate_wrist, gripper=0 closes the fingers."""
+
+
 def system_prompt(
     variables: Mapping[str, object] | None = None,
 ) -> PromptNode:
@@ -251,6 +272,7 @@ def system_prompt(
         "TOOL ACCESS": TOOL_ACCESS,
         "PERCEPTION": PERCEPTION,
         "AVAILABLE OPERATIONS": TOOLS,
+        "X5 RELATIVE MOTION": x5_motion(variables),
         "MEMORY": MEMORY,
         "VLA AND PRIMITIVE CONTROL": CONTROL,
         "PHASE CHECKS AND COMPLETION": PHASE_CHECKS,

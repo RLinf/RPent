@@ -40,7 +40,10 @@ def system_prompt(
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Return operating guidance for Python cells."""
-    return code_parts.system_prompt(backend=(variables or {}).get("vla_backend"))
+    return {
+        **code_parts.system_prompt(backend=(variables or {}).get("vla_backend")),
+        "X5 relative motion": evaluate_parts.x5_motion(variables),
+    }
 
 
 def user_prompt(

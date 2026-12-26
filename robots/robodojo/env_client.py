@@ -291,12 +291,18 @@ class RoboDojoEnvClient(BaseEnvClient):
     def get_motion_state(self) -> dict[str, Any]:
         return self._client.call("env.get_motion_state")
 
-    def plan_arm_path(self, arm: str, target_pose: list[float]) -> dict[str, Any]:
-        return self._client.call(
-            "env.plan_arm_path",
-            kwargs={"arm": arm, "target_pose": target_pose},
-            timeout_s=120,
-        )
+    def plan_arm_path(
+        self,
+        arm: str,
+        target_pose: list[float],
+        *,
+        pose_reference: str | None = None,
+    ) -> dict[str, Any]:
+        """Plan a world pose in the native frame or at the nominal X5 TCP."""
+        kwargs = {"arm": arm, "target_pose": target_pose}
+        if pose_reference is not None:
+            kwargs["pose_reference"] = pose_reference
+        return self._client.call("env.plan_arm_path", kwargs=kwargs, timeout_s=120)
 
     def step_joint_update(
         self,

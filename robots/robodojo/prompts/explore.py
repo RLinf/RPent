@@ -141,6 +141,7 @@ def system_prompt(
         "TOOL ACCESS": base.TOOL_ACCESS,
         "PERCEPTION": base.PERCEPTION,
         "AVAILABLE OPERATIONS": base.TOOLS,
+        "X5 RELATIVE MOTION": base.x5_motion(variables),
         "VLA AND PRIMITIVE CONTROL": base.CONTROL,
         "PHASE CHECKS AND COMPLETION": base.PHASE_CHECKS,
         "SAFETY": base.SAFETY,

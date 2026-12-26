@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from functools import partial
 from threading import Lock
@@ -24,18 +24,43 @@ from typing import Annotated, Any, Literal
 
 import numpy as np
 from pydantic import Field
+from pydantic.json_schema import SkipJsonSchema
 
+from components.sim.robodojo import x5_tcp
 from components.sim.robodojo.access import public_episode_budget
 from components.sim.robodojo.tasks import validate_instruction
 from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from rpent.session.env_capture import CapturingEnvClient
-from rpent.spatial.orientation import quat_multiply_wxyz
+from rpent.spatial.orientation import quat_multiply_wxyz, to_wxyz
 from rpent.tools import ToolResult, tool
 from rpent.tools.motion import planned_move_to
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+Arm = Literal["left", "right"]
+Vector3 = Annotated[
+    Sequence[Annotated[float, Field(allow_inf_nan=False)]],
+    Field(min_length=3, max_length=3),
+]
+Opening = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+SignedGrip = Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False)]
+
+
+def _gripper_target(state: dict, arm: Arm) -> float:
+    target = float(state["targets"][f"{arm}_ee_joint_state"][0])
+    if not 0 <= target <= 1:
+        raise ValueError(f"Expected a normalized {arm} gripper target, got {target}")
+    return target
+
+
+def _native_gripper(command: float | Literal["hold"], previous: float) -> float:
+    if command == "hold" or command == 0:
+        return previous
+    if not -1 <= command <= 1:
+        raise ValueError(f"Expected gripper in [-1, 1], got {command!r}")
+    return (1.0 - command) / 2
 
 
 class RoboDojoPrimitives:
@@ -50,12 +75,14 @@ class RoboDojoPrimitives:
         vla_client=None,
         vla_backend="vpp2",
         exploration=False,
+        default_arm: Arm = "right",
     ):
         self.env = env
         self._check_cancelled = check_cancelled
         self.sam3_client = sam3_client
         self.vla_client = vla_client
         self.exploration = exploration
+        self.default_arm = default_arm
         self._last_obs = None
         self._segment_index = 0
         self._segment_index_lock = Lock()
@@ -413,6 +440,76 @@ class RoboDojoPrimitives:
         )
 
     @tool
+    def move_delta(
+        self,
+        *,
+        arm: Arm | None = None,
+        dxyz: Vector3 = (0.0, 0.0, 0.0),
+        rotation_vector_world: Vector3 | None = None,
+        gripper: SignedGrip | SkipJsonSchema[Literal["hold"]] = 0.0,
+        max_steps: Annotated[
+            int, Field(ge=1, le=1000, json_schema_extra={"default": 120})
+        ] = 120,
+        tol: Annotated[
+            float,
+            Field(gt=0, allow_inf_nan=False, json_schema_extra={"default": 0.003}),
+        ] = 0.003,
+        ori_tol: Annotated[
+            float, Field(gt=0, allow_inf_nan=False, json_schema_extra={"default": 0.05})
+        ] = 0.05,
+    ) -> ToolResult:
+        """Move the nominal X5 TCP between the fingers relative to its measured pose.
+
+        Args:
+            arm: Select left or right. Omit to use the configured default arm.
+            dxyz: World translation in metres. Defaults to zero.
+            rotation_vector_world: World-axis rotation vector in radians about the TCP.
+            gripper: -1 opens, +1 closes, 0 (default) holds the controller target.
+            max_steps: Waypoint budget, capped at 25.
+            tol: TCP position tolerance in metres.
+            ori_tol: TCP orientation tolerance in radians.
+        """
+        arm = arm or self.default_arm
+        key = f"{arm}_eef_pose"
+        self._check_cancelled()
+        try:
+            state = self.env.get_motion_state()
+            goal = x5_tcp.tcp_from_native(state[key])
+            goal[:3] += dxyz
+            if rotation_vector_world is not None:
+                from scipy.spatial.transform import Rotation
+
+                rotation = Rotation.from_rotvec(rotation_vector_world)
+                goal[3:] = quat_multiply_wxyz(
+                    to_wxyz(rotation.as_quat(), "xyzw"), goal[3:]
+                )
+            grip = _native_gripper(gripper, _gripper_target(state, arm))
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            return ToolResult(data={"error": f"Cannot prepare {arm} TCP move: {exc}"})
+
+        def read_pose() -> np.ndarray:
+            return x5_tcp.tcp_from_native(self.env.get_motion_state()[key])
+
+        result = planned_move_to(
+            goal[:3],
+            goal[3:],
+            substeps=min(max_steps, 25),
+            read_pose=read_pose,
+            plan_path=lambda pose: self.env.plan_arm_path(
+                arm, pose.tolist(), pose_reference=x5_tcp.POSE_REFERENCE
+            ),
+            execute_path=lambda path: self._execute_path(path, arm=arm, gripper=grip),
+            check_cancelled=self._check_cancelled,
+            pos_tol=tol,
+            rot_tol=ori_tol,
+        )
+        data = result.data
+        data["pose_reference"] = x5_tcp.POSE_REFERENCE
+        if "final_eef_xyz" in data:
+            data["final_tcp_xyz"] = data.pop("final_eef_xyz")
+        return result
+
+    @tool
     def rotate_wrist(
         self,
         *,
@@ -446,24 +543,29 @@ class RoboDojoPrimitives:
         steps: int = 10,
         state_key: str | None = None,
         result_key: str = "gripper_val",
+        initial_target: float | None = None,
     ) -> ToolResult:
-        """Interpolate a gripper command from ``state_key`` to ``val``."""
+        """Interpolate to val from the reported opening or a held controller target."""
         if arm not in ("left", "right") or not np.isfinite(val) or not 0 <= val <= 1:
             raise ValueError("val must be finite and in [0,1]")
         if type(steps) is not int or steps < 1:
             raise ValueError("steps must be a positive integer")
-        self._check_cancelled()
         key = state_key or f"{arm}_gripper"
-        measured = float(self.env.get_motion_state()[key])
-        if not np.isfinite(measured):
-            raise ValueError(f"Non-finite {key}: {measured!r}")
-        # Physical overshoot is possible. Saturate the interpolation start,
-        # never the user's input; keep the actual value in feedback.
-        current = float(np.clip(measured, 0, 1))
+        current = initial_target
+        if current is None:
+            self._check_cancelled()
+            measured = float(self.env.get_motion_state()[key])
+            if not np.isfinite(measured):
+                raise ValueError(f"Non-finite {key}: {measured!r}")
+            # Physical overshoot is possible. Saturate only the interpolation start.
+            current = float(np.clip(measured, 0, 1))
         values = np.linspace(current, val, steps + 1)[1:]
         result = self._execute([{"arm": arm, "gripper": float(v)} for v in values])
         try:
-            result[result_key] = self.env.get_motion_state()[key]
+            state = self.env.get_motion_state()
+            result[result_key] = state[key]
+            if initial_target is not None:
+                result["gripper_target"] = _gripper_target(state, arm)
         except Exception as exc:
             result["feedback_error"] = str(exc)
         return ToolResult(
@@ -474,12 +576,46 @@ class RoboDojoPrimitives:
     def set_gripper(
         self,
         *,
-        arm: Literal["left", "right"],
-        val: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)],
-        steps: Annotated[int, Field(ge=1)] = 10,
+        arm: Arm | None = None,
+        val: Opening | None = None,
+        gripper: SignedGrip | None = None,
+        steps: Annotated[int, Field(ge=1)] | None = None,
     ) -> ToolResult:
-        """Move one gripper from measured opening to val (0 closed, 1 open). steps counts gradual native action targets, not physics steps. Other controller targets are retained."""
-        return self.interpolate_gripper(arm=arm, val=val, steps=steps)
+        """Move one gripper. Supply exactly one of val and gripper.
+
+        Args:
+            arm: Required for val. Signed commands use the configured arm if omitted.
+            val: Opening from 0 (closed) to 1 (open). Starts at measured opening.
+            gripper: Signed command from -1 (open) to +1 (closed). Starts at the
+                previous controller target. Zero preserves that target.
+            steps: Action count. Defaults to 10 for val and 5 for gripper (1 to 1000).
+        """
+        if (val is None) == (gripper is None):
+            return ToolResult(data={"error": "Supply exactly one of val and gripper"})
+        if val is not None:
+            if arm is None:
+                return ToolResult(data={"error": "val requires an explicit arm"})
+            return self.interpolate_gripper(
+                arm=arm, val=val, steps=10 if steps is None else steps
+            )
+
+        arm = arm or self.default_arm
+        steps = 5 if steps is None else steps
+        if type(steps) is not int or not 1 <= steps <= 1000:
+            return ToolResult(
+                data={"error": f"Expected 1 to 1000 gripper steps, got {steps!r}"}
+            )
+        self._check_cancelled()
+        try:
+            current = _gripper_target(self.env.get_motion_state(), arm)
+            goal = _native_gripper(gripper, current)
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            return ToolResult(
+                data={"error": f"Cannot prepare {arm} gripper command: {exc}"}
+            )
+        return self.interpolate_gripper(
+            arm=arm, val=goal, steps=steps, initial_target=current
+        )
 
     @tool
     def release(
