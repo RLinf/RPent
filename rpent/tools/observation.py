@@ -18,28 +18,16 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from struct import unpack_from
 from typing import TYPE_CHECKING, Any, Literal
 
-from rpent.utils.image import infer_image_media_type as infer_image_media_type
+from rpent.utils.image import image_shape, infer_image_media_type
+from rpent.utils.image import png_shape as png_shape
 
 if TYPE_CHECKING:
     from rpent.session import StepRecord
 
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
-
-
-def png_shape(data: bytes) -> tuple[int, int] | None:
-    """Read [height, width] from the PNG header without decoding the raster."""
-    if (
-        len(data) >= 24
-        and data.startswith(b"\x89PNG\r\n\x1a\n")
-        and data[12:16] == b"IHDR"
-    ):
-        width, height = unpack_from(">II", data, 16)
-        return height, width
-    return None
 
 
 @dataclass(frozen=True)
@@ -99,7 +87,7 @@ def recorded_image(
     return data, CameraMetadata(
         camera=camera,
         step=record.step_idx,
-        image_shape=png_shape(data),
+        image_shape=image_shape(data),
         media_type=infer_image_media_type(data, fallback_name=artifact),
         artifact=artifact,
         world_artifact=world if world in record.artifacts else None,
@@ -140,7 +128,7 @@ def legacy_images(
                 and robot_camera != camera
             ):
                 label = f"Current camera: {camera} ({robot_camera})"
-        shape = png_shape(raw)
+        shape = image_shape(raw)
         if shape is None:
             height, width = meta.get("height"), meta.get("width")
             if type(height) is int and type(width) is int and min(height, width) > 0:

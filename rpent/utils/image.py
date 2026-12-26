@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from struct import unpack_from
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -43,6 +44,34 @@ def infer_image_media_type(data: bytes, *, fallback_name: str | None = None) -> 
             ".webp": "image/webp",
         }.get(suffix, "image/png")
     return "image/png"
+
+
+def png_shape(data: bytes) -> tuple[int, int] | None:
+    """Read [height, width] from the PNG header without decoding the raster."""
+    if (
+        len(data) >= 24
+        and data.startswith(b"\x89PNG\r\n\x1a\n")
+        and data[12:16] == b"IHDR"
+    ):
+        width, height = unpack_from(">II", data, 16)
+        return height, width
+    return None
+
+
+def image_shape(data: bytes) -> tuple[int, int] | None:
+    """Read (height, width) without decoding pixels, keeping PNG independent of Pillow."""
+    if (shape := png_shape(data)) is not None:
+        return shape
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            return image.height, image.width
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
 
 
 def encode_image_bytes(
