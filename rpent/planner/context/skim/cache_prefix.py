@@ -109,6 +109,18 @@ def _listing(text, reference):
     return text if compact == entries else json.dumps(compact, ensure_ascii=False)
 
 
+def _standalone_runtime_block(block):
+    if not is_plain_text(block):
+        return False
+    text = block["text"].strip()
+    for tag in ("multi_agent_role", "multi_agent_mode"):
+        opening, closing = f"<{tag}>", f"</{tag}>"
+        if text.startswith(opening) and text.endswith(closing):
+            body = text[len(opening) : -len(closing)]
+            return "<multi_agent_" not in body and "</multi_agent_" not in body
+    return False
+
+
 def apply_prefix(request, pairs, reference):
     """Trim unused runtime blocks and deduplicate only matched tool lookups."""
     result = dict(request)
@@ -121,16 +133,7 @@ def apply_prefix(request, pairs, reference):
         ):
             item = {**item, "tools": _trim(item["tools"])}
         elif item.get("role") == "developer" and isinstance(item.get("content"), list):
-            content = [
-                b
-                for b in item["content"]
-                if not (
-                    is_plain_text(b)
-                    and b["text"]
-                    .lstrip()
-                    .startswith(("<multi_agent_role>", "<multi_agent_mode>"))
-                )
-            ]
+            content = [b for b in item["content"] if not _standalone_runtime_block(b)]
             if not content and item["content"]:
                 continue
             item = {**item, "content": content}

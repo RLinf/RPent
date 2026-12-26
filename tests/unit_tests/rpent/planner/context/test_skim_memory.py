@@ -173,6 +173,26 @@ def test_robot_reference_uses_enabled_schemas_only(monkeypatch):
     assert "quaternion_xyzw" in schema["properties"]
 
 
+@pytest.mark.parametrize("tag", ["multi_agent_role", "multi_agent_mode"])
+def test_trim_only_standalone_runtime_blocks(tag):
+    from rpent.planner.context.skim.cache_prefix import apply_prefix
+
+    def block(text):
+        return {"type": "input_text", "text": text}
+
+    runtime = f"<{tag}>\nagent\n</{tag}>"
+    keep = [
+        block(f"{runtime}\nKeep this instruction."),
+        block(f"{runtime}\nKeep this instruction.\n{runtime}"),
+        block(f"<{tag}>unfinished"),
+        block(f"<{tag}>mismatched</other>"),
+    ]
+    developer = {"role": "developer", "content": [block(f"  {runtime}\n"), *keep]}
+    user = {"role": "user", "content": [block(runtime)]}
+    result = apply_prefix({"input": [developer, user]}, {}, None)
+    assert result["input"] == [{**developer, "content": keep}, user]
+
+
 def test_robot_prefix_and_lookup_preserve_unknown_tools_and_evidence(session):
     name = "mcp__rpent__test"
     session.tool_reference = {
@@ -220,7 +240,10 @@ def test_robot_prefix_and_lookup_preserve_unknown_tools_and_evidence(session):
             {
                 "type": "message",
                 "role": "developer",
-                "content": [block("<multi_agent_role>agent"), block("keep")],
+                "content": [
+                    block("<multi_agent_role>agent</multi_agent_role>"),
+                    block("keep"),
+                ],
             },
             task,
         ],
