@@ -18,8 +18,8 @@ from uuid import uuid4
 
 import numpy as np
 
-from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState
+from rpent.tools.perception import GeometryObservation
 
 
 def geometry_observation(rgb, depth, meta, step, frame) -> GeometryObservation:

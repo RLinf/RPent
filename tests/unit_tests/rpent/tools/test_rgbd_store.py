@@ -23,13 +23,24 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import components.tools.rgbd.observation as observation_mod
+import rpent.tools.perception.frame as frame_mod
 from components.models.sam3.client import Sam3Result
-from components.tools.rgbd.back_project import back_project
-from components.tools.rgbd.observation import GeometryObservation
-from components.tools.rgbd.segment import SegmentTool
-from components.tools.rgbd.store import InMemoryObservationStore
 from rpent.session import EnvState
+from rpent.tools.perception import (
+    BatchSegmenter,
+    GeometryObservation,
+    ImageSelection,
+    InMemoryObservationStore,
+    MultiViewObservationProvider,
+    ObservationProvider,
+    Segmenter,
+    SegmentResult,
+    SegmentTool,
+    StoredMask,
+    back_project,
+    measure_selection,
+    recorded_observation,
+)
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -77,14 +88,14 @@ def test_depth_backed_observation_projects_lazily_for_back_project_and_segment(
     monkeypatch,
 ):
     full_calls = 0
-    orig_world_from_depth = observation_mod.world_from_depth
+    orig_world_from_depth = frame_mod.world_from_depth
 
     def counting_world_from_depth(*args, **kwargs):
         nonlocal full_calls
         full_calls += 1
         return orig_world_from_depth(*args, **kwargs)
 
-    monkeypatch.setattr(observation_mod, "world_from_depth", counting_world_from_depth)
+    monkeypatch.setattr(frame_mod, "world_from_depth", counting_world_from_depth)
 
     obs = _pinhole_observation(shape=(8, 10), depth_value=2.0)
     assert full_calls == 0
@@ -883,3 +894,26 @@ def test_batch_text_queries_overlapping_nested_scopes_and_non_runtime_bugs():
         recovered = tool.segment(**scope_a[1][1])
     assert recovered.data["found"] is True
     assert seg.batch_calls == [["a1", "a2"], ["a1", "a2"]]
+
+
+def test_components_tools_rgbd_reexports_match_core_rpent_tools_perception():
+    import components.tools.rgbd.back_project as compat_back_project
+    import components.tools.rgbd.observation as compat_observation
+    import components.tools.rgbd.segment as compat_segment
+    import components.tools.rgbd.store as compat_store
+
+    assert compat_observation.GeometryObservation is GeometryObservation
+    assert compat_observation.ImageSelection is ImageSelection
+    assert compat_observation.ObservationProvider is ObservationProvider
+    assert (
+        compat_observation.MultiViewObservationProvider is MultiViewObservationProvider
+    )
+    assert compat_observation.recorded_observation is recorded_observation
+    assert compat_back_project.back_project is back_project
+    assert compat_back_project.measure_selection is measure_selection
+    assert compat_segment.SegmentResult is SegmentResult
+    assert compat_segment.Segmenter is Segmenter
+    assert compat_segment.BatchSegmenter is BatchSegmenter
+    assert compat_segment.SegmentTool is SegmentTool
+    assert compat_store.InMemoryObservationStore is InMemoryObservationStore
+    assert compat_store.StoredMask is StoredMask

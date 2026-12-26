@@ -23,12 +23,12 @@ from typing import TYPE_CHECKING, Annotated, Any
 import numpy as np
 from pydantic import Field
 
-from components.tools.rgbd.back_project import back_project
 from robots.metaworld.geometry import MetaWorldGeometryObservations
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, iter_tools, tool
 from rpent.tools.observation import recorded_image
+from rpent.tools.perception import back_project
 
 if TYPE_CHECKING:
     from rpent.memory import MemoryManager

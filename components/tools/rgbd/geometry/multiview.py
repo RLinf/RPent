@@ -21,8 +21,8 @@ import time
 import numpy as np
 from scipy.spatial import cKDTree
 
-from components.tools.rgbd.observation import GeometryObservation, recorded_observation
 from rpent.tools import ToolResult
+from rpent.tools.perception import GeometryObservation, recorded_observation
 
 
 def _missing(result):

@@ -22,9 +22,9 @@ from uuid import uuid4
 
 import numpy as np
 
-from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState
 from rpent.tools.observation import png_shape
+from rpent.tools.perception import GeometryObservation
 
 
 class LiberoGeometryObservations:
