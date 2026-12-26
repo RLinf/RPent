@@ -227,3 +227,122 @@ def test_repeated_cancellation_keeps_loop_responsive_until_worker_finishes(
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(scenario())
+
+
+def test_execute_tool_accepts_duck_typed_cancellable_target():
+    target = SimpleNamespace(
+        execute_tool=lambda name, arguments: ToolResult(data={"name": name}),
+        cancel_active_and_wait=lambda: None,
+    )
+    assert asyncio.run(execute_tool(target, "ping", {})).data == {"name": "ping"}
+
+
+def test_run_blocking_with_cancel_drains_worker_and_propagates_drain_error():
+    from rpent.planner.base import run_blocking_with_cancel
+    from rpent.tools.toolkit import ToolCancelled
+
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def blocked_fn():
+        started.set()
+        assert release.wait(5)
+        finished.set()
+        raise ToolCancelled("cancelled in worker")
+
+    def failing_cancel():
+        release.set()
+        raise RuntimeError("drain boom")
+
+    async def scenario():
+        task = asyncio.create_task(
+            run_blocking_with_cancel(blocked_fn, cancel=failing_cancel)
+        )
+        while not started.is_set():
+            await asyncio.sleep(0.001)
+        task.cancel()
+        with pytest.raises(RuntimeError, match="drain boom"):
+            await task
+
+    asyncio.run(scenario())
+    assert finished.is_set()
+
+
+def test_run_blocking_with_cancel_propagates_tool_cancelled_without_cancel():
+    from rpent.planner.base import run_blocking_with_cancel
+    from rpent.tools.toolkit import ToolCancelled
+
+    def raise_cancelled():
+        raise ToolCancelled("not cancelled by caller")
+
+    with pytest.raises(ToolCancelled, match="not cancelled by caller"):
+        asyncio.run(run_blocking_with_cancel(raise_cancelled, cancel=lambda: None))
+
+
+def test_api_read_image_cancellation_triggers_toolkit_cancel_and_drains(tmp_path):
+    from rpent.planner.api_loop import _HarnessToolkit
+    from rpent.tools.toolkit import ToolCancelled, current_tool_operation
+
+    class ImageToolkit(Toolkit):
+        def _register_common_tools(self):
+            pass
+
+    toolkit = ImageToolkit(
+        dashboard_events=NullDashboardEventSink(),
+        state=EnvState(tmp_path),
+        memory=None,
+    )
+    cancel_called = threading.Event()
+    orig_cancel = toolkit.cancel_active_and_wait
+
+    def tracked_cancel():
+        cancel_called.set()
+        orig_cancel()
+
+    toolkit.cancel_active_and_wait = tracked_cancel
+
+    session = object.__new__(_HarnessToolkit)
+    session.toolkit = toolkit
+    session.capture = None
+    session.no_images = True
+    session.stopping = threading.Event()
+    session._record_call = lambda *args: None
+    session._record_result = lambda *args: None
+
+    holder_entered = threading.Event()
+    holder_release = threading.Event()
+
+    def hold_exclusive():
+        with toolkit.tool_operation(readonly=False):
+            op = current_tool_operation()
+            assert op is not None
+            op.on_cancel(holder_release.set)
+            holder_entered.set()
+            assert holder_release.wait(timeout=3)
+            toolkit.raise_if_cancelled()
+
+    async def scenario():
+        holder = asyncio.create_task(asyncio.to_thread(hold_exclusive))
+        try:
+            while not holder_entered.is_set():
+                await asyncio.sleep(0.001)
+            read_task = asyncio.create_task(
+                session.read_image(SimpleNamespace(tool_call_id="c1"), "cam.png")
+            )
+            while True:
+                with toolkit._scheduler.condition:
+                    if len(toolkit._scheduler.pending) == 1:
+                        break
+                await asyncio.sleep(0.001)
+            read_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await read_task
+            assert cancel_called.is_set()
+            assert session.stopping.is_set()
+            with pytest.raises(ToolCancelled):
+                await holder
+        finally:
+            holder_release.set()
+
+    asyncio.run(scenario())

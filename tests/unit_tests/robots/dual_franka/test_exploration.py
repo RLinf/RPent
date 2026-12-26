@@ -711,3 +711,60 @@ def test_explore_task_is_only_in_user_prompt():
     for section in ("TASK", "TASK CONSTRAINTS"):
         assert section not in system
         assert section in user
+
+
+def test_request_direct_verdict_runs_callbacks_unlocked_and_blocks_queued_calls(setup):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rpent.tools import ToolResult, tool
+    from rpent.tools.toolkit import current_tool_operation
+
+    t, _env, _ = setup
+    entered = threading.Event()
+    release = threading.Event()
+    callback_saw_unlocked = []
+
+    @tool
+    def blocking_op() -> ToolResult:
+        op = current_tool_operation()
+        assert op is not None
+
+        def on_cancel():
+            acquired = []
+
+            def probe():
+                if t._scheduler.condition.acquire(timeout=1):
+                    acquired.append(True)
+                    t._scheduler.condition.release()
+
+            worker = threading.Thread(target=probe)
+            worker.start()
+            worker.join(timeout=2)
+            callback_saw_unlocked.append(bool(acquired))
+
+        op.on_cancel(on_cancel)
+        entered.set()
+        release.wait(timeout=3)
+        t.raise_if_cancelled()
+        return ToolResult(data={"ok": True})
+
+    t.add_tool(blocking_op)
+    t.set_tool_budget(2)
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            active = pool.submit(t.execute_tool, "blocking_op", {})
+            assert entered.wait(timeout=3)
+            queued = pool.submit(t.execute_tool, "blocking_op", {})
+            with t._scheduler.condition:
+                assert t._scheduler.condition.wait_for(
+                    lambda: len(t._scheduler.pending) == 1, timeout=3
+                )
+            assert t.request_direct_verdict("failure")
+            assert callback_saw_unlocked == [True]
+            release.set()
+            assert active.result(timeout=3).data["code"] == "tool_cancelled"
+            assert queued.result(timeout=3).data["code"] == "tool_cancelled"
+            assert t.tool_calls_used == 1
+    finally:
+        release.set()
