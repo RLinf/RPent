@@ -197,10 +197,16 @@ time. See :doc:`add_primitive` for examples and ``refresh_observation()``.
 
 Mark pure read-only tools with ``parallel_batchable=True`` to include them in
 ``Toolkit.parallel_readonly_tools``. ``execute_readonly_batch()`` runs batched
-calls atomically under one shared lease, and subclasses that override it can
-acquire that lease with ``readonly_batch_operation()``. Programmatic rollout
-toolkits can also override ``initial_observation()``, ``episode_status()``,
-and ``argument_hints``.
+calls atomically under one shared lease, ``execute_batch()`` dispatches a
+single call or read-only batch through one entry point, and subclasses that
+override batch execution can acquire the lease with
+``readonly_batch_operation()``. Use ``rpent.tools.batch``
+(``validate_tool_calls_batch()`` and ``ToolGuard``) to validate a full turn of
+calls before execution, and ``Toolkit.inspect_episode_status()`` (backed by
+``inspect_episode_status()`` and ``EpisodeOutcome``) to classify terminal
+verdicts and faults from ``episode_status()`` and tool results. Programmatic
+rollout toolkits can also override ``initial_observation()``,
+``episode_status()``, and ``argument_hints``.
 
 ``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
 and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``

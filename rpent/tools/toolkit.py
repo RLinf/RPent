@@ -46,6 +46,7 @@ from rpent.tools.base import (
     ToolValidationError,
     iter_tools,
 )
+from rpent.tools.batch import EpisodeOutcome, inspect_episode_status
 from rpent.tools.observation import (
     MAX_IMAGE_BYTES,
     MAX_IMAGES,
@@ -460,6 +461,15 @@ class Toolkit:
         """Return optional structured native episode status and fault metadata."""
         return None
 
+    def inspect_episode_status(
+        self,
+        results: Sequence[ToolResult] = (),
+        *,
+        init: bool = False,
+    ) -> EpisodeOutcome:
+        """Classify terminal completion or faults from episode_status() and tool results."""
+        return inspect_episode_status(self.episode_status(), results, init=init)
+
     def set_tool_budget(self, limit: int | None) -> None:
         """Start a task's budget, or clear its limit with None after cleanup."""
         if limit is not None and limit < 1:
@@ -655,6 +665,17 @@ class Toolkit:
                         }
                     )
         return [result for result in results if result is not None]
+
+    def execute_batch(
+        self, calls: Sequence[tuple[str, dict[str, Any]]]
+    ) -> list[ToolResult]:
+        """Run one validated turn's calls, batching multi-call readonly turns."""
+        if not calls:
+            return []
+        if len(calls) == 1:
+            name, arguments = calls[0]
+            return [self.execute_tool(name, arguments)]
+        return self.execute_readonly_batch(calls)
 
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Validate one call, execute it, and capture state for advancing tools."""

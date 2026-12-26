@@ -25,10 +25,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import math
-import numbers
 import queue
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -38,7 +36,6 @@ from rpent.planner.base import (
     Planner,
     PlannerCancellation,
     PlannerResult,
-    execute_tool,
     run_blocking_with_cancel,
     run_planner_loop,
 )
@@ -63,12 +60,13 @@ from rpent.planner.context.types import (
     ToolResultPart,
     infer_image_media_type,
 )
-from rpent.planner.rollout.validation import (
+from rpent.planner.stop import build_stop_info
+from rpent.tools.batch import (
     DEFAULT_MAX_PARALLEL_READ_CALLS,
+    EpisodeFault,
     ToolGuard,
     validate_tool_calls_batch,
 )
-from rpent.planner.stop import build_stop_info
 from rpent.utils.templates import substitute
 
 if TYPE_CHECKING:
@@ -637,83 +635,7 @@ async def _run_blocking(toolkit: Toolkit, fn: Callable[[], Any]) -> Any:
 async def _run_toolkit_calls(
     toolkit: Toolkit, calls: Sequence[tuple[str, dict[str, Any]]]
 ) -> list[ToolResult]:
-    if len(calls) == 1:
-        name, arguments = calls[0]
-        return [await execute_tool(toolkit, name, arguments)]
-    return await _run_blocking(
-        toolkit, lambda: toolkit.execute_readonly_batch(list(calls))
-    )
-
-
-def _inspect_status(
-    status: Mapping[str, Any] | None,
-    results: Sequence[ToolResult],
-    *,
-    init: bool,
-) -> tuple[str | None, dict[str, Any] | None, tuple[str, str, bool] | None]:
-    """Inspect toolkit status & results for faults or native completion.
-
-    Returns ``(stop_reason, finish_result, fault)``, where ``fault`` is
-    ``(reason, detail, discard_scene)``.
-    """
-    infra = status.get("infrastructure_error") if status else None
-    if infra or any(r.execution_uncertain for r in results):
-        uncertain = any(r.execution_uncertain for r in results) or bool(
-            (infra or {}).get("execution_uncertain", True)
-        )
-        reason = "execution_state_unknown" if uncertain else "tool_infrastructure"
-        if init:
-            detail = "Simulator initialization failed."
-        elif uncertain:
-            detail = "Native action outcome unknown. Discard this episode."
-        else:
-            detail = "Simulator or perception failed. Discard this episode."
-        return None, None, (reason, detail, True)
-
-    if status and status.get("service_errors"):
-        return None, None, ("service_error", "External service failed.", False)
-
-    if not status or not status.get("done"):
-        return None, None, None
-
-    completion = status.get("completion") or {}
-    if completion.get("status") == "error":
-        return (
-            None,
-            None,
-            (
-                "tool_infrastructure",
-                str(completion.get("error") or "Simulator returned error status."),
-                True,
-            ),
-        )
-    if "reward" in completion:
-        value = completion["reward"]
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, numbers.Real)
-            or not math.isfinite(float(value))
-        ):
-            return (
-                None,
-                None,
-                ("tool_infrastructure", "Non-finite terminal reward.", True),
-            )
-
-    solved = bool(status.get("success", False))
-    truncated = bool(status.get("truncated", False))
-    reason = (
-        "success"
-        if solved
-        else ("environment_step_limit" if truncated else "terminated")
-    )
-    verdict = {
-        **completion,
-        "success": solved,
-        "truncated": truncated,
-        "progress_score": status.get("progress"),
-    }
-    return reason, verdict, None
+    return await _run_blocking(toolkit, lambda: toolkit.execute_batch(list(calls)))
 
 
 def _require_positive_int(name: str, value: Any) -> int:
@@ -917,37 +839,35 @@ class RolloutPlanner(Planner):
 
         def _fault_result(
             history: _RolloutHistory | None,
-            fault: tuple[str, str, bool],
+            fault: EpisodeFault,
             *,
             retryable: bool,
         ) -> PlannerResult:
-            reason, detail, discard = fault
-            if discard and scene_cache is not None:
+            if fault.discard_scene and scene_cache is not None:
                 scene_cache.discard()
             return _finish(
                 history,
-                reason=reason,
+                reason=fault.reason,
                 info=build_stop_info(
-                    reason=reason,
-                    detail=detail,
-                    execution_certain=reason != "execution_state_unknown",
-                    discard_scene=discard,
+                    reason=fault.reason,
+                    detail=fault.detail,
+                    execution_certain=fault.reason != "execution_state_unknown",
+                    discard_scene=fault.discard_scene,
                     retryable=retryable,
                 ),
-                err=detail,
+                err=fault.detail,
             )
 
         from rpent.tools.base import finish_payload
 
         try:
             initial = await _run_blocking(toolkit, toolkit.initial_observation)
-            init_reason, init_verdict, init_fault = _inspect_status(
-                toolkit.episode_status(),
+            init_outcome = toolkit.inspect_episode_status(
                 () if initial is None else (initial,),
                 init=True,
             )
-            if init_fault is not None:
-                return _fault_result(None, init_fault, retryable=True)
+            if init_outcome.fault is not None:
+                return _fault_result(None, init_outcome.fault, retryable=True)
 
             initial_text = ""
             initial_images: list[bytes] = []
@@ -1005,8 +925,12 @@ class RolloutPlanner(Planner):
                 count_text=self._count_text,
                 count_image_tokens=self._count_image_tokens,
             )
-            if init_reason is not None:
-                return _finish(history, reason=init_reason, verdict=init_verdict)
+            if init_outcome.stop_reason is not None:
+                return _finish(
+                    history,
+                    reason=init_outcome.stop_reason,
+                    verdict=init_outcome.verdict,
+                )
 
             client = self._client.with_options(max_retries=0)
             status_err_cls, transport_errors = _transport_error_types()
@@ -1140,13 +1064,9 @@ class RolloutPlanner(Planner):
                         not in ("tool_limit", "tool_cancelled")
                     )
 
-                    native_reason, native_verdict, fault = _inspect_status(
-                        toolkit.episode_status(),
-                        results,
-                        init=False,
-                    )
-                    if fault is not None:
-                        return _fault_result(history, fault, retryable=False)
+                    outcome = toolkit.inspect_episode_status(results, init=False)
+                    if outcome.fault is not None:
+                        return _fault_result(history, outcome.fault, retryable=False)
 
                     finish_verdict: dict[str, Any] | None = None
                     hit_tool_limit = False
@@ -1177,9 +1097,9 @@ class RolloutPlanner(Planner):
                         if verdict is not None:
                             finish_verdict = verdict
 
-                    if native_reason is not None:
-                        stop_reason = native_reason
-                        finish_result = native_verdict
+                    if outcome.stop_reason is not None:
+                        stop_reason = outcome.stop_reason
+                        finish_result = outcome.verdict
                         break
                     if finish_verdict is not None:
                         stop_reason = "finish"
