@@ -520,7 +520,9 @@ Use a new ``--output-dir`` for each run. Inspect:
 * ``run.log`` and component ``*_server.log`` files for runtime/startup errors.
 * ``states.json`` and its referenced image, depth and robot-state artifacts for
   the evidence after each step.
-* ``operator_events.json`` for reset confirmations and human verdicts.
+* ``operator_events.json`` for reset confirmations and human verdicts; each
+  event is first written once as ``operator_event_NNNN.json``, and the merged
+  index is written once when the toolkit closes.
 
 Exploration keeps per-session state and operator records under
 ``sessions/session_<NNN>/``. Physical task success comes from the operator's
@@ -565,7 +567,9 @@ Records and Memory
 ~~~~~~~~~~~~~~~~~~
 
 Find camera and robot state in ``sessions/session_<NNN>/``, attempt boundaries in
-``exploration.json`` and human feedback in ``operator_events.json``.
+``exploration.json`` and human feedback in per-event ``operator_event_NNNN.json``
+artifacts, with the merged index materialized as ``operator_events.json`` when
+the toolkit closes.
 Failed attempts are retained; working notes are in
 ``<memory-dir>/_internal/inbox/<recipe_tag>/wip/``.
 

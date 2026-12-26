@@ -24,6 +24,7 @@ from pydantic import Field
 
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
+from rpent.utils.serialization import to_jsonable_tree
 
 
 def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:
@@ -162,7 +163,7 @@ def dump_state(
                 depth_array = depth_array[0]
             state.save("camera_depth.npy", depth_array, step=step)
         if metadata is not None:
-            state.save("camera_meta.json", metadata, step=step)
+            state.save("camera_meta.json", to_jsonable_tree(metadata), step=step)
     return state.get(step)
 
 

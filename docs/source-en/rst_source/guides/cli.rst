@@ -321,8 +321,8 @@ environment, recording settings, and run outcome.
      - Submitted Python cells (``cell_*.py``), results (``cell_*.json``), and call log (``calls.jsonl``) for Code as Policy mode (``--policy-mode code``). See :ref:`code-as-policy-run-records`.
    * - ``trajectories/<task_id>/``
      - Task records and attachments saved by ``--record-trajectory``. Exploration records are under each ``sessions/session_*/`` directory. See :doc:`flywheel`.
-   * - ``episode.mp4``
-     - Episode video.
+   * - ``episode.mp4`` / ``episode_*.mp4``
+     - Episode video saved during toolkit shutdown. LIBERO, RoboCasa, and RoboTwin write ``episode.mp4``; YAM writes one ``episode_<NNN>.mp4`` per attempt.
    * - ``run.log``
      - RPent process log.
    * - ``env_server.log`` / ``vla_server.log`` / ``wam_server.log`` / ``sam3_server.log``
@@ -335,3 +335,9 @@ environment, recording settings, and run outcome.
      - Example step artifact: the directory uses the logical artifact name and contains numbered steps such as ``00.npz`` and ``01.npz``.
 
 Run-level files live at the output root; step observations live in their own subdirectories. Use the native success criterion documented for each environment; a recipe, video, or planner summary does not replace it.
+
+.. dropdown:: Background artifact writes and failure diagnostics
+
+   RPent writes step images, episode videos, numeric arrays, and raw binary files asynchronously through a single background worker; JSON, JSONL, and text artifacts are written synchronously. Rewriting an existing artifact archives the previous version under ``_history/revisions`` instead of failing. External scripts that read output files directly from disk should wait until the run finishes; otherwise they may read missing or incomplete files. Built-in geometry tools wait automatically for any pending files they need.
+
+   If an artifact write fails, RPent logs the warning in ``run.log`` and records it under ``stats.artifact_write_failures`` in ``transcript_*.json``, even when ``--record-trajectory`` is not enabled. A failed path may be written again to retry; superseded failures stay in the report.

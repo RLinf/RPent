@@ -522,8 +522,10 @@ filenames rather than maintaining a parallel observation index.
 - register bound tools with ``self.add_tools(iter_tools(self._primitives))``
   or ``self.add_tool(definition)``. Use ``definition.with_handler(...)`` to
   bind internal resources or execution guards; Toolkit captures post-action state,
-- override ``close()`` to save remaining agent-side artifacts through
-  ``EnvState`` (for example ``state.save("episode.mp4", frames, step=None)``).
+- save remaining agent-side artifacts through ``EnvState`` in the
+  ``_on_close_before_drain()`` hook, which runs after tool calls drain and
+  before background artifact writes close (for example, LIBERO saves its
+  episode video with ``state.save("episode.mp4", encode_mp4(frames), step=None)``).
 
 ``runtime_kwargs`` (forwarded from ``robot_spec.py:get_toolkit``) is the dict
 the toolkit passes verbatim to your primitives' ``__init__`` — typically

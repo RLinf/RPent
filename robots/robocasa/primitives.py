@@ -48,10 +48,10 @@ class RoboCasaPrimitives:
         # operation stops promptly instead of draining the whole episode.
         self._check_cancelled = check_cancelled
         # World maps (per-pixel world xyz) are dumped EVERY step — they are how the agent
-        # localizes every object, so they are never optional. Disk is bounded by keeping only
-        # the last `_keep_heavy` steps' heavy npy on disk (pruned in dump_state) + each
-        # launcher's per-cell workdir cleanup.
-        self._keep_heavy = int(os.environ.get("RLDX_KEEP_HEAVY_NPY", "25"))
+        # localizes every object, so they are never optional. Default 0 retains all heavy
+        # npz artifacts; positive values prune older steps in dump_state, and each
+        # launcher's per-cell workdir cleanup bounds disk usage.
+        self._keep_heavy = int(os.environ.get("RLDX_KEEP_HEAVY_NPY", "0"))
         # reset (restart the episode) is ONLY legitimate in EXPLORE mode (reset-based recipe
         # search). It is FORBIDDEN in multi-seed / matched-scene evaluation (a give-up-and-
         # restart). Gated by RLDX_ALLOW_RESET (default 0 = off); explore runs opt in.

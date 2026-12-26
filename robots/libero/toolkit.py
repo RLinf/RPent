@@ -296,9 +296,8 @@ class LiberoToolkit(Toolkit):
         self._primitives = primitives
         self._publish_step(record)
 
-    def close(self) -> None:
-        """Save the episode video on close."""
-        super().close()
+    def _on_close_before_drain(self) -> None:
+        """Save the episode video before artifact writes are drained."""
         self._video.save_episode_video()
 
     def solved(self) -> bool:

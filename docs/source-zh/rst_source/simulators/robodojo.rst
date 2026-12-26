@@ -237,7 +237,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 查看结果
 --------
 
-打开 ``runs/bottle-disposal/result.json``\ （未指定 ``--output-dir`` 时输出在 ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``）。先确认 ``environment_result_available=true`` 且 ``agent_error_present=false``，再以 ``success`` 判断任务是否成功；规划器调用 ``finish`` 仅表示结束规划循环，不代表任务成功。头部和左右腕部三路相机录像保存在 ``videos/``。
+打开 ``runs/bottle-disposal/result.json``\ （未指定 ``--output-dir`` 时输出在 ``logs/<timestamp>_robodojo_<task>_s<seed>_l<layout>/``）。先确认 ``environment_result_available=true`` 且 ``agent_error_present=false``，再以 ``success`` 判断任务是否成功；规划器调用 ``finish`` 仅表示结束规划循环，不代表任务成功。环境服务端写入的头部和左右腕部三路相机录像保存在 ``videos/``\ （由环境服务端直接写入，不属于 RPent 工件）。
 
 ``score`` 是 RoboDojo 的任务进度分（0–100，规划器不可读取）：成功回合得 100 分，失败回合按已完成阶段计分，无阶段评分的任务记为 0。若 ``score_available=false`` 且 ``score=null``\ （未取得分数），可查看 ``score_error`` 排查读取失败；在 ``eval-fair`` 公平评测模式下，RPent 禁止访问环境评测结果，因此不记录进度分。
 

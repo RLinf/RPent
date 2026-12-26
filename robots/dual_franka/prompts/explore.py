@@ -56,8 +56,9 @@ Record which memories applied and which did not; no matching entry is acceptable
 
 Preserve the real-robot logs. Session traces are in
 {{output_dir}}/sessions/session_<NNN>/states.json, with the existing RGB/depth,
-camera metadata and robot-state artifacts. operator_events.json records human
-feedback against an attempt and observation step. Treat these as evidence,
+camera metadata and robot-state artifacts. operator_event_NNNN.json records each
+human feedback event against an attempt and observation step; these merge into
+operator_events.json on session close. Treat these as evidence,
 never replace them with a fabricated simulator trace.
 
 DURING exploration, archive each failed attempt as

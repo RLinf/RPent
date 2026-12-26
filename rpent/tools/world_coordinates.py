@@ -24,6 +24,7 @@ from pydantic import Field
 
 from rpent.session import EnvState
 from rpent.tools.base import ToolResult, tool, tool_error
+from rpent.utils.serialization import to_jsonable_tree
 
 _ARTIFACT_SUFFIXES = {
     "rgb": ".png",
@@ -63,7 +64,10 @@ def prepare_view_artifacts(
             if field in view:
                 name = artifact_name(view_name, field)
                 view_paths[field] = str(env_state.artifact_path(name, step=step))
-                files.append((name, view[field]))
+                value = view[field]
+                if _ARTIFACT_SUFFIXES[field] == ".json":
+                    value = to_jsonable_tree(value)
+                files.append((name, value))
         paths[view_name] = view_paths
         shape_source = next(
             (

@@ -20,6 +20,7 @@ RoboCasa primitives (``move_to``, ``rldx_skill``, ``release``, ...) on top.
 
 from __future__ import annotations
 
+import os
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -76,6 +77,11 @@ class RoboCasaToolkit(Toolkit):
         if mode not in {"evaluation", "exploration"}:
             raise ValueError(f"unsupported RoboCasa toolkit mode: {mode!r}")
         state = EnvState(Path(state_output_dir or get_output_dir()))
+        if "RLDX_KEEP_HEAVY_NPY" not in os.environ:
+            logger.info(
+                "RLDX_KEEP_HEAVY_NPY is unset; keeping all heavy npy artifacts "
+                "(older default of 25 pruned data and is intentionally changed)"
+            )
         super().__init__(
             dashboard_events=dashboard_events,
             state=state,
@@ -211,9 +217,8 @@ class RoboCasaToolkit(Toolkit):
         self._primitives = primitives
         self._publish_step(record)
 
-    def close(self) -> None:
+    def _on_close_before_drain(self) -> None:
         """Flush the agent-side video buffer through ``EnvState``."""
-        super().close()
         self._video.save_episode_video()
 
     def solved(self) -> bool:

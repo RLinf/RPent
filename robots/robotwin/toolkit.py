@@ -39,10 +39,12 @@ from rpent.tools.exploration import (
 )
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
+from rpent.utils.serialization import to_jsonable_tree
 
 if TYPE_CHECKING:
     from robots.robotwin.env_client import RoboTwinEnvClient
     from rpent.memory.manager import MemoryManager
+
 
 # State-advancing RoboTwin primitives eligible for the recipe. ``reset``,
 # ``render``, and read-only tools are intentionally excluded so the recipe
@@ -223,7 +225,7 @@ class RoboTwinToolkit(Toolkit):
         )
 
     def _capture_full_observation(self) -> dict[str, Any]:
-        """Assemble the full observation (rgb + depth + camera_meta + world_xyz).
+        """Capture RGB, depth and calibration for saved observations.
 
         This is the dump/recording path consumed by ``tools.dump_observation``
         and the ``sample_world_xyz`` agent tool. It deliberately fetches depth
@@ -243,8 +245,7 @@ class RoboTwinToolkit(Toolkit):
             camera_meta = env.get_camera_meta(camera_name)
             views[camera_name] = {
                 "rgb": np.asarray(rgb),
-                "depth": np.asarray(depth, dtype=np.float32),
-                "world_xyz": _world_from_depth(depth, camera_meta),
+                "depth": np.asarray(depth),
                 "camera_meta": camera_meta,
             }
         return {
@@ -285,9 +286,8 @@ class RoboTwinToolkit(Toolkit):
         )
         return tools.view_env_state(record.step_idx, state=self._state)
 
-    def close(self) -> None:
+    def _on_close_before_drain(self) -> None:
         """Flush the per-step frame buffer into ``episode.mp4`` (LIBERO parity)."""
-        super().close()
         self._video.save_episode_video()
 
     def solved(self) -> bool:
@@ -338,7 +338,7 @@ class RoboTwinToolkit(Toolkit):
             if self._mode == "exploration"
             else self._state
         )
-        saved = destination.save(name, recipe, step=None)
+        saved = destination.save(name, to_jsonable_tree(recipe), step=None)
         if saved is None:
             raise RuntimeError(f"failed to save RoboTwin recipe artifact: {name}")
         return str(destination.artifact_path(name, step=None))

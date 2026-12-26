@@ -272,8 +272,8 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - Code as Policy 模式（``--policy-mode code``）保存的代码（``cell_*.py``）、执行结果（``cell_*.json``）与调用日志（``calls.jsonl``）。详见 :ref:`code-as-policy-run-records`。
    * - ``trajectories/<task_id>/``
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
-   * - ``episode.mp4``
-     - 本次任务的录像。
+   * - ``episode.mp4`` / ``episode_*.mp4``
+     - 工具集关闭时保存的回合录像。LIBERO、RoboCasa 与 RoboTwin 写 ``episode.mp4``；YAM 每次尝试写一个 ``episode_<NNN>.mp4``。
    * - ``run.log``
      - RPent 运行日志。
    * - ``env_server.log`` / ``vla_server.log`` / ``wam_server.log`` / ``sam3_server.log``
@@ -286,3 +286,9 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - 逐步保存的观测示例：目录名是逻辑文件名，目录内按步数编号，如 ``00.npz``、``01.npz``。
 
 整次运行的文件保存在输出目录根部，逐步观测保存在各自的子目录中。成功判定以各环境页的原生判定为准；动作序列、录像和规划器总结本身都不能替代该判定。
+
+.. dropdown:: 后台写入与失败排查
+
+   RPent 通过单个后台线程异步写入各步的图像、回合录像、数值数组和原始二进制文件；JSON、JSONL 和文本工件同步写入。重复保存已存在的工件是无损覆盖：旧版本归档到 ``_history/revisions`` 下，而不会失败。因此，直接读盘的外部脚本应在运行结束后再访问输出目录，否则可能读到尚未写入或不完整的文件，而内置几何工具会自动等待所需的后台文件就绪。
+
+   若工件写入失败，warning 会记入 ``run.log``，并写入 ``transcript_*.json`` 的 ``stats.artifact_write_failures`` 字段；即使未启用 ``--record-trajectory`` 也会记录。失败路径可以再次写入重试；被覆盖的历史失败仍保留在报告中。

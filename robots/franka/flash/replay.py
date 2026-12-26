@@ -34,6 +34,7 @@ from robots.franka.flash.common import (
     validate_card,
     vector,
 )
+from rpent.utils.serialization import to_jsonable_tree
 
 
 def ask_human(question: str, choices: tuple[str, ...]) -> str:
@@ -273,14 +274,16 @@ def replay(
         outcome.update(status="failure", error=f"{type(exc).__name__}: {exc}")
         raise
     finally:
-        toolkit.state.save("flash_outcome.json", outcome, step=None)
+        toolkit.state.save("flash_outcome.json", to_jsonable_tree(outcome), step=None)
         toolkit.state.save(
             "flash_recipe.jsonl",
-            [
-                {"action": event["action"], **event["arguments"]}
-                for event in events
-                if "action" in event
-            ],
+            to_jsonable_tree(
+                [
+                    {"action": event["action"], **event["arguments"]}
+                    for event in events
+                    if "action" in event
+                ]
+            ),
             step=None,
         )
 

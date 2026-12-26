@@ -476,6 +476,63 @@ def test_geometry_verifies_identity_and_reuses_evidence_only_within_a_step(tmp_p
     assert printed["status"] == "insufficient_evidence" and "world_xyz" not in printed
 
 
+def test_lid_center_geometry_artifact_round_trips(tmp_path):
+    """A fitted lid radius must survive the strict JSON artifact boundary."""
+    from components.tools.rgbd.geometry.rgbd_parts import measure
+
+    height, width = 70, 110
+    rows, cols = np.indices((height, width))
+    rgb = np.full((height, width, 3), 140, dtype=np.uint8)
+    xyz = np.stack((cols * 0.001, rows * 0.001, np.zeros((height, width))), axis=2)
+    lid = (rows - 35) ** 2 + (cols - 55) ** 2 <= 16**2
+    rgb[lid] = [215, 15, 13]
+    xyz[lid, 2] = 0.038
+    pose = np.diag([1.0, -1.0, -1.0, 1.0])
+    pose[2, 3] = 1.0
+
+    def snapshot(*, camera, step):
+        return GeometryObservation(
+            camera,
+            step,
+            "bench",
+            rgb,
+            world_xyz=xyz,
+            camera_to_world=pose,
+            up_direction=np.array([0.0, 0.0, 1.0]),
+        )
+
+    class Grounder:
+        def ground(self, image, query):
+            return MolmoResult(True, (55.0, 35.0), (width, height))
+
+        def verify(self, image, query, *, isolated=False):
+            return "yes"
+
+    state = EnvState(tmp_path)
+    tool = GeometryTool(
+        state=state,
+        observations=SimpleNamespace(get_observation=snapshot),
+        grounder=LocalPointAgent(Grounder()),
+    )
+    with state.record_step(state={}):
+        pass
+
+    result = tool.geometry(
+        "the red can with a sealed lid", "overhead", required_geometry=["lid_center"]
+    ).data
+    assert result["status"] in {"usable", "warning"}
+
+    saved = state.load(result["geometry_artifact"], step=result["step"])
+    radius = saved["geometry"]["lid_center"]["quality"]["radius"]
+    assert type(radius) is float
+    assert 0.010 < radius < 0.022
+
+    # The fitter itself reports native scalars, so the boundary conversion stays
+    # a lossless normalization instead of masking a numpy leak.
+    _, measured = measure(xyz[lid], np.array([0.0, 0.0, 1.0]), "lid_center")
+    assert type(measured["radius"]) is float
+
+
 def test_back_project_uses_the_calibrated_frame_and_optical_depth():
     from components.tools.rgbd.back_project import back_project
 

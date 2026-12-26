@@ -404,8 +404,32 @@ def test_policy_tool_executes_until_native_success_and_records_state(tmp_path):
     assert toolkit.state.get(0).state["success"] is None
     result = toolkit.execute_tool("pi05_act", {"steps": 5})
     assert result.data["state"]["success"] is True
+    assert len(result.images) == 2
+    assert len(toolkit.execute_tool("view_env_state", {"step": 1}).images) == 2
     assert len(env.actions) == 2
     assert toolkit.evaluation_metrics(success=True) == {"success": True}
     assert toolkit.solved()
     assert toolkit.state.get(1).terminated
     assert {"main.png", "wrist.png"} <= toolkit.state.get(1).artifacts
+
+
+def test_view_env_state_skips_failed_background_png(tmp_path, monkeypatch):
+    env = _FakeEnv()
+    toolkit = RoboLabToolkit(
+        env=env,
+        model=_FakeModel(),
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "memory"),
+        output_dir=tmp_path / "run",
+    )
+    try:
+        toolkit.state.close_artifacts()
+        failed = toolkit.state.artifact_path("main.png", step=0)
+        failed.unlink()
+        toolkit.state.record_artifact_failure("main.png", OSError("disk full"), step=0)
+        viewed = toolkit.execute_tool("view_env_state", {"step": 0})
+        assert not viewed.is_error
+        assert viewed.data["step"] == 0
+        assert len(viewed.images) == 1
+    finally:
+        toolkit.close()

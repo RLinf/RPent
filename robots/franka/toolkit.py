@@ -28,6 +28,7 @@ from rpent.session import EnvState
 from rpent.tools import ToolResult, iter_tools
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
+from rpent.utils.serialization import to_jsonable_tree
 
 if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
@@ -64,7 +65,11 @@ class FrankaToolkit(Toolkit):
         )
         self._register_tools()
         self._state.reset()
-        self._state.save("recording_fingerprint.json", recording_fingerprint, step=None)
+        self._state.save(
+            "recording_fingerprint.json",
+            to_jsonable_tree(recording_fingerprint),
+            step=None,
+        )
         record = self._tools_module.dump_state(
             self._primitives,
             self._state,

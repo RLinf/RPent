@@ -205,7 +205,7 @@ def test_toolkit_constructs_and_captures_an_initial_observation(
         toolkit.tools,
         "view_env_state",
         toolkit.tools.view_env_state.with_handler(
-            lambda step=-1, *, state: ToolResult(data={"step": step})
+            lambda step=-1, *, state: ToolResult(data={"step": step}, images=[b"image"])
         ),
     )
 
@@ -803,6 +803,54 @@ def test_move_to_counts_acknowledged_actions_on_cancellation():
     with pytest.raises(ToolCancelled, match="cancel after two waypoints"):
         prim.move_to(arm="left", xyz=[0.2, -0.1, 0.6], substeps=4)
     assert prim.native_actions == prim.recorded_frame_count() == len(actions) == 2
+
+
+def test_video_encode_failures_do_not_drop_state_or_close(monkeypatch):
+    from rpent.session import video as video_mod
+    from rpent.session.video import EpisodeVideoRecorder
+
+    frames = [np.zeros((2, 2, 3), dtype=np.uint8)]
+    robot_toolkit = toolkit.RoboTwinToolkit.__new__(toolkit.RoboTwinToolkit)
+    robot_toolkit._dashboard_events = SimpleNamespace(enabled=True)
+    robot_toolkit._primitives = SimpleNamespace(
+        recorded_frame_count=lambda: 1,
+        frame_slice=lambda start: frames,
+        stop_recording=lambda: frames,
+        status=lambda: {
+            "eval_success": False,
+            "take_action_cnt": 0,
+            "step_lim": 100,
+            "actual_seed": 7,
+        },
+    )
+    robot_toolkit._latest_status = {}
+    robot_toolkit._state = Mock()
+    robot_toolkit._video = EpisodeVideoRecorder(
+        robot_toolkit._primitives, robot_toolkit._state
+    )
+    robot_toolkit._capture_full_observation = lambda: {}
+    monkeypatch.setattr(
+        toolkit.tools,
+        "dump_observation",
+        lambda observation, env_state, status, log: _record(),
+    )
+    view = Mock(return_value=ToolResult(data={"step": 0}))
+    monkeypatch.setattr(toolkit.tools, "view_env_state", view)
+    monkeypatch.setattr(
+        video_mod, "encode_mp4", Mock(side_effect=RuntimeError("ffmpeg"))
+    )
+    logger = Mock()
+    monkeypatch.setattr(video_mod, "logger", logger)
+
+    result = robot_toolkit.get_env_state(
+        command={"action": "move_to"}, result={"success": True}, elapsed_s=0.1
+    )
+    robot_toolkit._on_close_before_drain()
+
+    assert result.data == {"step": 0}
+    view.assert_called_once_with(0, state=robot_toolkit._state)
+    robot_toolkit._state.save.assert_not_called()
+    assert logger.warning.call_count == 2
 
 
 def test_move_to_stops_when_episode_ends():

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 import imageio.v2 as imageio
 import numpy as np
@@ -109,7 +110,29 @@ def test_observe_depth_is_saved_as_an_artifact(tools, tmp_path):
 
     saved = result.data["depth_paths"]["wrist_cam"]
     assert saved.endswith("depth_wrist_cam_ep000_s000000.npy")
+    # Planners read the returned depth path straight from the shell, so the
+    # file must be complete the moment the tool returns, with no need to
+    # drain the background writer first.
+    assert Path(saved).is_file()
     assert np.load(saved).shape == (4, 4)
+
+
+def test_observe_reuses_artifacts_at_the_same_step(tools):
+    service, _ = tools
+
+    first = service.efe_observe(cameras=["wrist_cam"], depth=True)
+    second = service.efe_observe(cameras=["wrist_cam"], depth=True)
+    third = service.efe_observe(cameras=["wrist_cam"], resolution="low")
+    # Drain the background frame writes so the failure assertion below is real.
+    service._state.close_artifacts()
+
+    assert first.data["camera_paths"] == second.data["camera_paths"]
+    assert first.data["camera_paths"] == third.data["camera_paths"]
+    assert first.data["depth_paths"] == second.data["depth_paths"]
+    assert service.latest_frames() == {
+        "wrist_cam": "camera_wrist_cam_ep000_s000000.png"
+    }
+    assert service._state.artifact_write_failures() == {}
 
 
 def test_observe_keeps_the_labels_in_response_order(tools):

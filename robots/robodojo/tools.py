@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from functools import partial
 from typing import Annotated, Any, Literal
 
 import numpy as np
@@ -31,6 +32,7 @@ from rpent.tools import ToolResult, tool
 from rpent.tools.world_coordinates import artifact_name, load_world_xyz
 from rpent.tools.world_coordinates import query_world_map as query_world_map
 from rpent.tools.world_coordinates import sample_world_xyz as sample_world_xyz
+from rpent.utils.serialization import to_jsonable_tree
 
 # (camera key in the obs dict, artifact base name). Mirrors the ``frame_channels``
 # declared in ``robot_spec.ROBODOJO_DASHBOARD_SPEC``.
@@ -238,7 +240,9 @@ def segment(
         overlay_name = f"segment_overlay_{index:02d}.png"
         segment_name = f"segment_{index:02d}.json"
         saved_overlay = state.save(overlay_name, overlay, step=step_idx)
-        saved_segment = state.save(segment_name, payload, step=step_idx)
+        saved_segment = state.save(
+            segment_name, to_jsonable_tree(payload), step=step_idx
+        )
         if saved_overlay is None or saved_segment is None:
             return ToolResult(
                 data={
@@ -267,20 +271,28 @@ def _recorded_camera(
     return cam or None, record.step_idx
 
 
-def _world_from_depth(depth, intrinsic, cam2world) -> np.ndarray:
-    """Project optical-axis metres using USD camera axes (+X, +Y up, -Z)."""
-    depth = np.asarray(depth, dtype=np.float64)
-    intrinsic = np.asarray(intrinsic, dtype=np.float64)
-    cam2world = np.asarray(cam2world, dtype=np.float64)
-    if depth.ndim != 2:
+def _camera_matrices(depth, intrinsic, cam2world) -> tuple[np.ndarray, np.ndarray]:
+    intrinsic = np.array(intrinsic, dtype=np.float64)
+    cam2world = np.array(cam2world, dtype=np.float64)
+    if np.ndim(depth) != 2:
         raise ValueError("depth must have shape [H,W]")
     try:
-        world = world_from_depth(depth, intrinsic, cam2world, camera_axes="opengl")
+        # Validate upfront before deferring projection to the background worker.
+        world_from_depth(depth, intrinsic, cam2world, camera_axes="opengl")
     except ValueError as exc:
         raise ValueError(
             "camera calibration must be finite with positive focal lengths"
         ) from exc
-    return world.astype(np.float32)
+    return intrinsic, cam2world
+
+
+def _world_from_depth(
+    depth: np.ndarray, intrinsic: np.ndarray, cam2world: np.ndarray
+) -> np.ndarray:
+    """Project optical-axis metres using USD camera axes (+X, +Y up, -Z)."""
+    return world_from_depth(depth, intrinsic, cam2world, camera_axes="opengl").astype(
+        np.float32
+    )
 
 
 def _refresh_obs(primitives) -> dict:
@@ -452,6 +464,7 @@ def dump_state(primitives, state, *, log: dict | None = None, perception=None):
     step_idx = 0 if state.latest_step is None else state.latest_step + 1
     summary.update(step_idx=step_idx, artifacts={}, view_specs={})
     views = {}
+    projections = {}
     for camera, cam in obs.get("vision", {}).items():
         if camera not in dict(CAMERA_ARTIFACTS):
             continue
@@ -471,27 +484,31 @@ def dump_state(primitives, state, *, log: dict | None = None, perception=None):
             depth = cam.get("depth")
         if depth is not None:
             try:
-                if np.asarray(depth).shape != shape:
+                depth = np.asarray(depth)
+                if depth.shape != shape:
                     raise ValueError(
                         "RGB and depth must have the same image dimensions"
                     )
-                world = _world_from_depth(
+                intrinsic, cam2world = _camera_matrices(
                     depth, cam.get("intrinsic_matrix"), cam.get("extrinsic_matrix")
                 )
             except (ValueError, TypeError) as exc:
                 summary["cameras"][camera]["geometry_error"] = str(exc)
                 continue
             views[view] = {
-                "depth": np.asarray(depth),
-                "world_xyz": world,
+                "depth": depth,
                 "camera_meta": {
                     "intrinsic_matrix": _jsonable(cam.get("intrinsic_matrix")),
                     "extrinsic_matrix": _jsonable(cam.get("extrinsic_matrix")),
                 },
             }
+            projections[view] = partial(
+                _world_from_depth, intrinsic=intrinsic, cam2world=cam2world
+            )
             summary["artifacts"][view].update(
                 {field: artifact_name(view, field) for field in views[view]}
             )
+            summary["artifacts"][view]["world_xyz"] = artifact_name(view, "world_xyz")
     with state.record_step(
         state=summary,
         # Exploration records termination for successful-attempt recipe export.
@@ -521,4 +538,8 @@ def dump_state(primitives, state, *, log: dict | None = None, perception=None):
                 artifact = artifact_name(view, field)
                 if state.save(artifact, value, step=step_idx) is None:
                     raise OSError(f"could not save observation artifact: {artifact}")
+            world = artifact_name(view, "world_xyz")
+            world_value = projections[view](fields["depth"])
+            if state.save(world, world_value, step=step_idx) is None:
+                raise OSError(f"could not save observation artifact: {world}")
     return state.get(step_idx)

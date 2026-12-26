@@ -50,6 +50,7 @@ def scene(request, tmp_path):
     state = SimpleNamespace(
         get=lambda *a: SimpleNamespace(state=state_data),
         artifact_path=lambda *a, **kw: image,
+        load_bytes=lambda *a, **kw: image.read_bytes(),
         latest_step=0,
         latest_record=lambda: SimpleNamespace(result={"ok": True}),
         save=lambda name, value, **kw: saved.update({name: value}),

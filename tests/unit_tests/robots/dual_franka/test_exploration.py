@@ -135,7 +135,31 @@ def test_failed_attempt_reset_success_preserves_logs_and_exports_only_winner(
     audit = json.loads((tmp_path / "dual_franka_t0.json").read_text())
     assert audit["success_source"] == "operator"
     assert audit["command_sequence"] == commands
+    t.close()
     assert len(t.state.load("operator_events.json", step=None)) >= 7
+
+
+def test_operator_events_append_incrementally_and_merge_once_at_close(setup, tmp_path):
+    t, _, replies = setup
+    reset(t, replies)
+    verdict(t, replies, "success")
+    session_dir = tmp_path / "sessions" / "session_001"
+
+    # Every operator event is durable the moment it happens, as its own
+    # write-once artifact, so a crash cannot lose operator evidence.
+    assert t._events
+    for index, event in enumerate(t._events, start=1):
+        path = session_dir / f"operator_event_{index:04d}.json"
+        assert json.loads(path.read_text()) == event
+    # Appending events must never re-archive growing full-list prefixes.
+    revisions = session_dir / "_history" / "revisions" / "run"
+    assert not list(revisions.glob("operator_events*"))
+    assert not (session_dir / "operator_events.json").exists()
+
+    t.close()
+
+    assert t.state.load("operator_events.json", step=None) == t._events
+    assert t.artifact_write_failures() == {}
 
 
 def test_old_verdict_clears_on_continue_and_motion(setup):

@@ -17,7 +17,82 @@
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from typing import Any
+
+
+def to_jsonable_tree(value: Any) -> Any:
+    """Explicitly convert numpy/Path values into strict JSON native types.
+
+    This is a caller-side boundary conversion for artifact payloads; unknown
+    values pass through unchanged so the strict JSON codec still rejects them.
+    """
+    import numpy as np
+
+    def _convert(obj: Any, ancestors: set[int]) -> Any:
+        obj_type = type(obj)
+        if (
+            obj is None
+            or obj_type is bool
+            or obj_type is int
+            or obj_type is float
+            or obj_type is str
+        ):
+            return obj
+        if isinstance(obj, np.generic):
+            return obj.item()
+        if isinstance(obj, np.ndarray):
+            raw = obj.tolist()
+            return _convert(raw, ancestors) if obj.dtype.hasobject else raw
+        if isinstance(obj, Path):
+            return str(obj)
+        if isinstance(obj, str):
+            return str.__str__(obj)
+        if isinstance(obj, int):
+            return int.__int__(obj)
+        if isinstance(obj, float):
+            return float.__float__(obj)
+        if isinstance(obj, dict):
+            ident = id(obj)
+            if ident in ancestors:
+                raise ValueError("value contains a circular reference")
+            ancestors.add(ident)
+            try:
+                result: dict[str, Any] = {}
+                for key, item in obj.items():
+                    if not isinstance(key, str):
+                        raise TypeError(
+                            f"JSON object keys must be str, got {type(key).__name__}"
+                        )
+                    norm_key = key if type(key) is str else str.__str__(key)
+                    result[norm_key] = _convert(item, ancestors)
+                return result
+            finally:
+                ancestors.remove(ident)
+        if isinstance(obj, (list, tuple)):
+            ident = id(obj)
+            if ident in ancestors:
+                raise ValueError("value contains a circular reference")
+            ancestors.add(ident)
+            try:
+                return [_convert(item, ancestors) for item in obj]
+            finally:
+                ancestors.remove(ident)
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            ident = id(obj)
+            if ident in ancestors:
+                raise ValueError("value contains a circular reference")
+            ancestors.add(ident)
+            try:
+                return {
+                    f.name: _convert(getattr(obj, f.name), ancestors)
+                    for f in dataclasses.fields(obj)
+                }
+            finally:
+                ancestors.remove(ident)
+        return obj
+
+    return _convert(value, set())
 
 
 def to_numpy_tree(value: Any) -> Any:

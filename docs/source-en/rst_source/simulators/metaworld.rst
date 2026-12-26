@@ -154,7 +154,7 @@ Each run writes its records to ``--output-dir``:
 
 - ``result.json``: ``success`` holds MetaWorld's native success, and ``planner_finish`` holds the planner's ``finish`` report. ``success`` is ``null`` when the environment result is unavailable. The file also records the task, seed, camera, step limit, and planner budget.
 - ``states.json``: the manifest of the initial RGB and depth snapshot plus one more recorded after each non-readonly tool call.
-- ``videos/episode_0000.mp4``: recorded when ``rpent`` starts the environment, with the initial frame and one frame per executed simulation step.
+- ``videos/episode_0000.mp4``: external episode video written by the environment server when ``rpent`` starts it (not an RPent session artifact), with the initial frame and one frame per executed simulation step.
 - ``environment.json``: the simulator's dependency versions, step limit, action scale, and rendering settings.
 - ``env_server.log``: the environment log, written when ``rpent`` starts the environment.
 

@@ -497,6 +497,10 @@ Expand the details below for task names, evaluation settings and score reference
         - 8
         - Actions executed from each prediction chunk.
 
+``RLDX_KEEP_HEAVY_NPY`` defaults to ``0``, which keeps all heavy ``.npy``
+observation artifacts; set a positive value to prune artifacts older than that
+many steps. This differs from the earlier default of ``25``.
+
 .. dropdown:: Evaluation Protocol
 
    .. _robocasa-protocol-history:

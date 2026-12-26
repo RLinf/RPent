@@ -45,6 +45,10 @@ from rpent.spatial.transforms import (
 )
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
+from rpent.utils.logging import get_logger
+from rpent.utils.serialization import to_jsonable_tree
+
+logger = get_logger("dual_franka_perception")
 
 _segment_index_lock = threading.Lock()
 _segment_indices = count()
@@ -191,7 +195,7 @@ def segment(
     saved_overlay = None
     if data.found and isinstance(mask, np.ndarray):
         try:
-            depth = np.asarray(np.load(state.artifact_path(depth_name, step=step_idx)))
+            depth = np.asarray(state.load(depth_name, step=step_idx))
             localization = _mask_to_camera_world(
                 mask,
                 depth.squeeze(),
@@ -257,7 +261,9 @@ def segment(
     segment_blob["segment_index"] = segment_index
     if overlay is not None and state.save(overlay_name, overlay, step=step_idx):
         saved_overlay = overlay_name
-    saved_segment = state.save(segment_name, segment_blob, step=step_idx)
+    saved_segment = state.save(
+        segment_name, to_jsonable_tree(segment_blob), step=step_idx
+    )
     result = {
         "ok": segment_blob["ok"],
         "found": segment_blob["found"],
@@ -292,12 +298,17 @@ def segment(
     else:
         result["segment_artifact"] = saved_segment
     if saved_overlay is not None:
-        result["overlay_artifact"] = saved_overlay
-        images.append(state.load_bytes(saved_overlay, step=step_idx))
-        result["image_block_order"] = [f"{camera}_segment_overlay"]
-        result["image_delivery"] = (
-            f"sam3_{camera}_segment_overlay_returned_for_verification"
-        )
+        try:
+            overlay_bytes = state.load_bytes(saved_overlay, step=step_idx)
+        except OSError as exc:
+            logger.warning("failed to read segment overlay %s: %s", saved_overlay, exc)
+        else:
+            result["overlay_artifact"] = saved_overlay
+            images.append(overlay_bytes)
+            result["image_block_order"] = [f"{camera}_segment_overlay"]
+            result["image_delivery"] = (
+                f"sam3_{camera}_segment_overlay_returned_for_verification"
+            )
     if segment_blob.get("error"):
         result["error"] = segment_blob["error"]
         result["fallback"] = f"Use manual {camera} image inspection and back_project."
@@ -334,7 +345,9 @@ def _back_project_camera_pixel(
             "call view_driver_state/reset again."
         )
     depth_path = state.artifact_path(depth_name, step=step_idx)
-    depth = np.asarray(np.load(depth_path), dtype=np.float32).squeeze()
+    depth = np.asarray(
+        state.load(depth_name, step=step_idx), dtype=np.float32
+    ).squeeze()
     if depth.ndim != 2:
         raise ValueError(f"expected 2D {camera} depth, got {depth.shape}")
     r = int(row)
@@ -425,7 +438,9 @@ def _back_project_camera_pixel(
         )
         annotated_path = out["diagnostic_artifacts"].get("annotated_image")
         if annotated_path:
-            images.append(Path(annotated_path).read_bytes())
+            images.append(
+                state.load_bytes(Path(annotated_path).parent.name, step=step_idx)
+            )
             out["image_block_order"] = [f"{camera}_selection_diagnostic"]
             out["image_delivery"] = (
                 f"annotated_{camera}_selection_returned_for_verification"
@@ -741,7 +756,9 @@ def _save_back_project_diagnostic(
     row, col = int(pixel[0]), int(pixel[1])
     radius = int(projection.get("depth_window_radius") or 0)
 
-    image = Image.open(image_path).convert("RGB")
+    image = Image.fromarray(
+        np.asarray(state.load(image_name, step=step_idx), dtype=np.uint8)
+    ).convert("RGB")
     draw = ImageDraw.Draw(image)
     width, height = image.size
     x = max(0, min(width - 1, col))
@@ -787,7 +804,7 @@ def _save_back_project_diagnostic(
         "depth_patch": _depth_patch_stats(depth, row=row, col=col, radius=radius),
     }
     report_artifact = f"{camera_alias}_back_project_{artifact_index:02d}.json"
-    report_name = state.save(report_artifact, report, step=step_idx)
+    report_name = state.save(report_artifact, to_jsonable_tree(report), step=step_idx)
     if report_name is None:
         raise ValueError("failed to save back-project report")
     return {

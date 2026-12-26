@@ -24,13 +24,17 @@ from robots.yam.projection import world_from_depth as _world_from_depth_cv
 from robots.yam.tasks import classify_episode
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
+from rpent.session.converters import encode_mp4
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.exploration import AttemptBudget, exploration_reset_refusal
-from rpent.utils.logging import get_output_dir
+from rpent.utils.logging import get_logger, get_output_dir
+from rpent.utils.serialization import to_jsonable_tree
 
 if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
 
+
+logger = get_logger("yam_toolkit")
 
 _RECIPE_ACTIONS = {
     "pi05_act",
@@ -503,28 +507,37 @@ class YamToolkit(Toolkit):
         payload = getattr(self._primitives, name)(**kwargs)
         return ToolResult(data=payload)
 
+    def _on_close_before_drain(self) -> None:
+        self._save_episode_video()
+
     def close(self) -> None:
-        super().close()
+        # Hardware stop outranks recording and drain I/O: an operator interrupt or a
+        # slow ``encode_mp4`` must never delay or skip ``request_stop()``.
+        self._scheduler.cancel(close=True)
+        self.cancel_active_and_wait()
         stop_error = None
         try:
             self._primitives.env.request_stop()
         except Exception as error:
             stop_error = error
-        self._save_episode_video()
-        if stop_error:
+        finally:
+            super().close()
+        if stop_error is not None:
             raise RuntimeError(
                 "Could not deliver YAM stop request during toolkit close"
             ) from stop_error
 
     def _save_episode_video(self) -> None:
-        frames = self._primitives.stop_recording()
-        if frames:
-            self._state.save(
-                f"episode_{self._attempt_budget.attempt:03d}.mp4",
-                frames,
-                step=None,
-                fps=MODEL_SPEC.control_hz,
-            )
+        try:
+            frames = self._primitives.stop_recording()
+            if frames:
+                self._state.save(
+                    f"episode_{self._attempt_budget.attempt:03d}.mp4",
+                    encode_mp4(frames, fps=MODEL_SPEC.control_hz),
+                    step=None,
+                )
+        except Exception as e:
+            logger.warning("failed to save episode video: %s", e)
 
     def solved(self) -> bool:
         return self.status().data.get("eval_success") is True
@@ -558,7 +571,7 @@ class YamToolkit(Toolkit):
             recipe.append(command)
         artifacts = EnvState(self._run_output_dir)
         name = f"{recipe_tag}_recipe.jsonl"
-        if artifacts.save(name, recipe, step=None) is None:
+        if artifacts.save(name, to_jsonable_tree(recipe), step=None) is None:
             raise RuntimeError("failed to save YAM recipe")
         audit = {
             "robot": "yam",
@@ -573,6 +586,9 @@ class YamToolkit(Toolkit):
             "session_state_dir": str(self._state_output_dir),
             "coordinate_scope": "episode-local; re-localize before reuse",
         }
-        if artifacts.save(f"{recipe_tag}.json", audit, step=None) is None:
+        if (
+            artifacts.save(f"{recipe_tag}.json", to_jsonable_tree(audit), step=None)
+            is None
+        ):
             raise RuntimeError("failed to save YAM audit")
         return str(artifacts.artifact_path(name, step=None))

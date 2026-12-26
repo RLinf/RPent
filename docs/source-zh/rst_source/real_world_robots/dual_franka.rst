@@ -382,7 +382,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 * ``transcript_*.json``：规划器消息、工具调用与结束结果。
 * ``run.log`` 及各组件 ``*_server.log``：运行或启动错误。
 * ``states.json`` 及其引用的图像、深度和机器人状态文件：每步执行后的观测证据。
-* ``operator_events.json``：复位确认与人工判定。
+* ``operator_events.json``：复位确认与人工判定；每条事件先以一次性工件 ``operator_event_NNNN.json`` 写入，工具关闭时再一次性合并写入 ``operator_events.json`` 索引。
 
 探索模式的逐会话状态和人工记录位于 ``sessions/session_<NNN>/``。真机任务成功以操作员判定为准，RPC 成功或规划器自己的 ``finish`` 文本不能替代该判定。通用目录说明见 :ref:`run-output-files`。
 
@@ -405,7 +405,7 @@ RLinf 按配置的节点创建相机句柄，不会跨节点搜索被移动的 U
 日志与记忆
 ~~~~~~~~~~
 
-``sessions/session_<NNN>/`` 保存相机和机器人状态，``exploration.json`` 记录尝试边界，``operator_events.json`` 记录人工反馈。失败尝试的记录会保留，工作笔记位于 ``<memory-dir>/_internal/inbox/<recipe_tag>/wip/``。
+``sessions/session_<NNN>/`` 保存相机和机器人状态，``exploration.json`` 记录尝试边界，人工反馈保存在逐事件的一次性工件 ``operator_event_NNNN.json`` 中，工具关闭时再一次性合并写入 ``operator_events.json`` 索引。失败尝试的记录会保留，工作笔记位于 ``<memory-dir>/_internal/inbox/<recipe_tag>/wip/``。
 
 默认启用 memory 合并。正常结束后合并合法的 ``global`` / ``task-family`` 草稿，包括失败尝试的经验；成功时还将完整的 audit/recipe 文件对保存到 ``task-specific``。使用 ``--no-auto-merge-memory`` 可保留记录而不合并。运行错误、中止、切换任务或关闭 Dashboard 会话时不合并。记忆目录说明见 :doc:`../guides/memory`。
 

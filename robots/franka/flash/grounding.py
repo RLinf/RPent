@@ -19,6 +19,7 @@ from typing import Any, Callable
 import numpy as np
 
 from robots.franka.flash.common import GroundingError, localize
+from rpent.utils.serialization import to_jsonable_tree
 
 
 def localize_with_fallback(
@@ -69,6 +70,7 @@ def localize_with_fallback(
                 return point
     finally:
         toolkit.state.save(
-            "flash_grounding.json", {"anchor": anchor, "attempts": attempts}
+            "flash_grounding.json",
+            to_jsonable_tree({"anchor": anchor, "attempts": attempts}),
         )
     raise GroundingError("no point selector produced a valid target")

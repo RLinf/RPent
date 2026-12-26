@@ -481,11 +481,11 @@ def replay(
             gripper_closed = False
             look()
         elif name in {"rotate_wrist", "rotate_pitch"}:
-            frame_start = toolkit.primitives.recorded_frame_count()
+            step_start = toolkit.primitives.env_step_count()
             execute(toolkit, name, arguments)
             look()
-            # Rotation receipts count convergence checks; frames count env steps.
-            if toolkit.primitives.recorded_frame_count() > frame_start:
+            # Rotation receipts count convergence checks; env steps exclude them.
+            if toolkit.primitives.env_step_count() > step_start:
                 grip = arguments.get("gripper", 1)
                 if grip != 0:
                     gripper_closed = grip > 0
