@@ -22,7 +22,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -43,7 +43,6 @@ from rpent.planner.rollout import (
     TAGGED_TOOL_IMAGE_ENVELOPE,
     RolloutModelError,
     RolloutPlanner,
-    RolloutToolkitHooks,
 )
 from rpent.tools.base import ToolResult, tool
 from rpent.tools.toolkit import Toolkit
@@ -166,7 +165,7 @@ class _EpisodeToolkit(Toolkit):
     def _register_common_tools(self) -> None:
         return
 
-    @tool(readonly=True)
+    @tool(readonly=True, parallel_batchable=True)
     def read_sensor(self, key: str) -> ToolResult:
         """Read sensor key."""
         return ToolResult(data={"key": key, "value": 42})
@@ -190,14 +189,6 @@ class _EpisodeToolkit(Toolkit):
             self._solved = True
         return ToolResult(data={"step": step, "ok": True})
 
-    @property
-    def readonly_tools(self) -> tuple[str, ...]:
-        return ("read_sensor",)
-
-    @property
-    def argument_hints(self) -> Mapping[str, str]:
-        return {}
-
     def initial_observation(self) -> ToolResult | None:
         if self._slow_initial_event is not None:
             with self.tool_operation(readonly=True, count_tool_call=False):
@@ -211,7 +202,7 @@ class _EpisodeToolkit(Toolkit):
         self, calls: Sequence[tuple[str, dict[str, Any]]]
     ) -> list[ToolResult]:
         self.batches_seen.append(list(calls))
-        return [self.execute_tool(name, args) for name, args in calls]
+        return super().execute_readonly_batch(calls)
 
     def episode_status(self) -> dict[str, Any]:
         return {
@@ -273,7 +264,7 @@ def test_rollout_planner_streams_parallel_reads_and_completes() -> None:
         ]
     )
     kit = _EpisodeToolkit(initial_obs=ToolResult(data={"task": "demo"}))
-    assert isinstance(kit, RolloutToolkitHooks)
+    assert kit.parallel_readonly_tools == ("read_sensor",)
     planner = RolloutPlanner(
         client=client,
         model="test-model",
@@ -378,7 +369,7 @@ def test_rollout_planner_standard_toolkit_schema_placeholders_and_readonly_filte
         ]
     )
     kit = _StandardKit()
-    assert not isinstance(kit, RolloutToolkitHooks)
+    assert kit.parallel_readonly_tools == ()
     planner = RolloutPlanner(
         client=client, model="m", max_output_retries=2, max_parallel_read_calls=2
     )
@@ -756,7 +747,7 @@ def test_rollout_planner_wire_format_verbatim_args_jpeg_envelope_and_guard() -> 
             events.append(f"result:{tool_name}")
 
     class _ImgKit(_EpisodeToolkit):
-        @tool(readonly=True)
+        @tool(readonly=True, parallel_batchable=True)
         def read_sensor(self, key: str) -> ToolResult:
             """Read sensor key."""
             return ToolResult(data={"key": key}, images=[b"\xff\xd8\xff\xe0jpeg"])
@@ -1378,6 +1369,54 @@ def test_rollout_planner_uses_tool_result_image_metadata_for_opening_cameras() -
     opening_texts = [p["text"] for p in opening if p.get("type") == "text"]
     assert any('camera="agentview"' in t for t in opening_texts)
     assert any('camera="wrist"' in t for t in opening_texts)
+
+
+def test_rollout_planner_plain_toolkit_parallel_batchable_without_overrides() -> None:
+    """A plain Toolkit with @tool(readonly=True, parallel_batchable=True) batches natively."""
+    seen: list[str] = []
+
+    class _PlainBatchKit(Toolkit):
+        def __init__(self) -> None:
+            super().__init__(memory=None, include_common_tools=False)
+            self.add_tool(self.probe)
+
+        @tool(readonly=True, parallel_batchable=True)
+        def probe(self, target: str) -> ToolResult:
+            """Inspect target."""
+            seen.append(target)
+            return ToolResult(data={"target": target})
+
+    kit = _PlainBatchKit()
+    client = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c1", name="probe", arguments='{"target":"cup"}'
+                        ),
+                        _tc_delta(
+                            1, call_id="c2", name="probe", arguments='{"target":"mug"}'
+                        ),
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+            [_chunk(content="Done.", finish_reason="stop")],
+        ]
+    )
+    res = asyncio.run(
+        RolloutPlanner(client=client, model="m", max_parallel_read_calls=2).asolve(
+            system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3
+        )
+    )
+    assert client.calls[0]["parallel_tool_calls"] is True
+    assert seen == ["cup", "mug"]
+    assert res.stop_reason == "planner_completed"
+    assert res.stats["parallel_read_turns"] == 1
+    assert res.stats["parallel_read_calls_total"] == 2
+    assert res.stats["tool_calls"] == 2
+    kit.close()
 
 
 def test_rollout_planner_import_stays_lightweight() -> None:

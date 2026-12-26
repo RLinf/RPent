@@ -21,7 +21,7 @@ import pytest
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
-from rpent.tools.toolkit import ToolCancelled
+from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 
 class ScheduledToolkit(Toolkit):
@@ -191,3 +191,257 @@ def test_overlapping_cancellations_wait_for_the_same_call(scheduled):
         future.result(timeout=3)
     toolkit.resume_calls()
     assert not toolkit.execute_tool("read", {"label": "read1"}).is_error
+
+
+def test_readonly_batch_operation_avoids_writer_deadlock_and_enforces_budget(
+    tmp_path,
+):
+    toolkit = ScheduledToolkit(tmp_path)
+    toolkit.set_tool_budget(3)
+    batch_entered = threading.Event()
+    release_batch = threading.Event()
+    writer_started = threading.Event()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+
+        def run_batch() -> list[ToolResult]:
+            with toolkit.readonly_batch_operation(2) as admitted:
+                assert admitted == 2
+                batch_entered.set()
+                assert release_batch.wait(3)
+                # Executing multiple work items under the same shared lease does
+                # not re-acquire the scheduler while a writer is queued.
+                toolkit.raise_if_cancelled()
+                return [ToolResult(data={"i": i}) for i in range(admitted)]
+
+        def run_writer() -> ToolResult:
+            writer_started.set()
+            return toolkit.execute_tool("write", {"label": "write1"})
+
+        try:
+            batch_future = pool.submit(run_batch)
+            assert batch_entered.wait(3)
+            writer_future = pool.submit(run_writer)
+            assert writer_started.wait(3)
+            wait_pending(toolkit, 1)
+            assert not toolkit.entered["write1"].is_set()
+            release_batch.set()
+            assert [r.data["i"] for r in batch_future.result(timeout=3)] == [0, 1]
+            assert toolkit.entered["write1"].wait(3)
+            toolkit.release_all()
+            assert not writer_future.result(timeout=3).is_error
+            assert toolkit.tool_calls_used == 3
+            assert toolkit.tool_limit_reached
+
+            # Budget exhausted -> yields 0 without blocking or incrementing calls.
+            with toolkit.readonly_batch_operation(2) as admitted:
+                assert admitted == 0
+            assert toolkit.tool_calls_used == 3
+        finally:
+            release_batch.set()
+            toolkit.release_all()
+            toolkit.close()
+
+    with pytest.raises(ValueError, match="non-negative integer"):
+        with toolkit.readonly_batch_operation(-1):
+            pass
+    with pytest.raises(ValueError, match="non-negative integer"):
+        with toolkit.readonly_batch_operation(True):  # type: ignore[arg-type]
+            pass
+    with toolkit.readonly_batch_operation(0) as admitted:
+        assert admitted == 0
+
+
+def test_execute_readonly_batch_validation_partial_budget_and_cancellation() -> None:
+    calls_executed: list[str] = []
+
+    class _BatchKit(Toolkit):
+        def __init__(self) -> None:
+            super().__init__(memory=None, include_common_tools=False)
+            self.add_tools(
+                (self.read, self.read_single, self.bad_json, self.side_effect, self.act)
+            )
+
+        @tool(readonly=True, parallel_batchable=True)
+        def read(self, key: str) -> ToolResult:
+            calls_executed.append(key)
+            return ToolResult(data={"key": key})
+
+        @tool(readonly=True)
+        def read_single(self) -> ToolResult:
+            return ToolResult(data={"ok": True})
+
+        @tool(readonly=True, parallel_batchable=True)
+        def bad_json(self) -> ToolResult:
+            return ToolResult(data={"value": float("nan")})
+
+        @tool(readonly=True, uncertain_on_error=True)
+        def side_effect(self) -> ToolResult:
+            return ToolResult(data={"ok": True})
+
+        @tool
+        def act(self) -> ToolResult:
+            return ToolResult(data={"ok": True})
+
+    kit = _BatchKit()
+    assert kit.execute_readonly_batch([]) == []
+
+    # Invalid or non-batchable calls do not consume budget; valid calls admit partially.
+    kit.set_tool_budget(2)
+    out = kit.execute_readonly_batch(
+        [
+            ("missing", {}),
+            ("act", {}),
+            ("side_effect", {}),
+            ("read_single", {}),
+            ("read", {"key": 123}),
+            ("read", {"key": "a"}),
+            ("bad_json", {}),
+            ("read", {"key": "overflow"}),
+        ]
+    )
+    assert len(out) == 8
+    assert "unknown tool" in out[0].data["error"]
+    assert "parallel_batchable=True" in out[1].data["error"]
+    assert "parallel_batchable=True" in out[2].data["error"]
+    assert "parallel_batchable=True" in out[3].data["error"]
+    assert "bad arguments" in out[4].data["error"]
+    assert out[5].data == {"key": "a"}
+    assert out[6].data["code"] == "tool_result_serialization_failed"
+    assert out[7].data["code"] == "tool_limit"
+    assert calls_executed == ["a"]
+    assert kit.tool_calls_used == 2
+
+    # Closed toolkit returns independent tool_cancelled results for valid entries.
+    kit.close()
+    cancelled = kit.execute_readonly_batch(
+        [("read", {"key": "x"}), ("read", {"key": "y"})]
+    )
+    assert len(cancelled) == 2
+    assert all(r.data["code"] == "tool_cancelled" for r in cancelled)
+    assert cancelled[0].data is not cancelled[1].data
+
+
+def test_readonly_batch_writer_priority_cancellation_and_exception_cleanup(
+    scheduled,
+) -> None:
+    toolkit, pool = scheduled
+
+    # 1. Batch queued behind a pending writer waits for the writer (writer priority).
+    first_reader = submit(pool, toolkit, "read1")
+    assert toolkit.entered["read1"].wait(3)
+    writer = submit(pool, toolkit, "write1")
+    wait_pending(toolkit, 1)
+
+    batch_entered = threading.Event()
+    batch_release = threading.Event()
+
+    def queued_batch() -> int:
+        with toolkit.readonly_batch_operation(2) as admitted:
+            batch_entered.set()
+            assert batch_release.wait(3)
+            return admitted
+
+    batch_future = pool.submit(queued_batch)
+    wait_pending(toolkit, 2)
+    toolkit.release["read1"].set()
+    assert not first_reader.result(timeout=3).is_error
+    assert toolkit.entered["write1"].wait(3)
+    assert not batch_entered.is_set()
+    toolkit.release["write1"].set()
+    assert toolkit.captured.wait(3)
+    assert not batch_entered.is_set()
+    toolkit.release_capture.set()
+    assert not writer.result(timeout=3).is_error
+    assert batch_entered.wait(3)
+    batch_release.set()
+    assert batch_future.result(timeout=3) == 2
+
+    # 2. Exception inside readonly_batch_operation releases lease and restores context.
+    assert current_tool_operation() is None
+    with pytest.raises(RuntimeError, match="boom"):
+        with toolkit.readonly_batch_operation(1) as admitted:
+            assert admitted == 1
+            assert current_tool_operation() is not None
+            raise RuntimeError("boom")
+    assert current_tool_operation() is None
+    toolkit.wait_for_calls()
+
+    # 3. Cancellation drains a queued batch and an active mid-batch execution.
+    call1_entered = threading.Event()
+    call1_release = threading.Event()
+    executed: list[str] = []
+
+    class _CancelBatchKit(Toolkit):
+        def __init__(self) -> None:
+            super().__init__(memory=None, include_common_tools=False)
+            self.add_tools((self.slow_read, self.write_op))
+            self.write_entered = threading.Event()
+            self.write_release = threading.Event()
+
+        @tool(readonly=True, parallel_batchable=True)
+        def slow_read(self, label: str) -> ToolResult:
+            executed.append(label)
+            if label == "first":
+                call1_entered.set()
+                assert call1_release.wait(3)
+                self.raise_if_cancelled()
+            return ToolResult(data={"label": label})
+
+        @tool
+        def write_op(self) -> ToolResult:
+            self.write_entered.set()
+            assert self.write_release.wait(3)
+            self.raise_if_cancelled()
+            return ToolResult(data={"ok": True})
+
+        def get_env_state(self, *, command, result, elapsed_s):
+            del command, elapsed_s
+            return ToolResult(data=result)
+
+    kit = _CancelBatchKit()
+    try:
+        # 3a. Queued behind an active writer, then cancelled.
+        active_writer = pool.submit(kit.execute_tool, "write_op", {})
+        assert kit.write_entered.wait(3)
+        queued = pool.submit(
+            kit.execute_readonly_batch,
+            [("slow_read", {"label": "queued1"}), ("slow_read", {"label": "queued2"})],
+        )
+        wait_pending(kit, 1)
+        cancel_future = pool.submit(kit.cancel_active_and_wait)
+        queued_out = queued.result(timeout=3)
+        assert [r.data["code"] for r in queued_out] == [
+            "tool_cancelled",
+            "tool_cancelled",
+        ]
+        kit.write_release.set()
+        assert active_writer.result(timeout=3).data["code"] == "tool_cancelled"
+        cancel_future.result(timeout=3)
+        kit.resume_calls()
+
+        # 3b. Active mid-batch execution interrupted on first call; second never runs.
+        executed.clear()
+        running = pool.submit(
+            kit.execute_readonly_batch,
+            [("slow_read", {"label": "first"}), ("slow_read", {"label": "second"})],
+        )
+        assert call1_entered.wait(3)
+        cancel2 = pool.submit(kit.cancel_active_and_wait)
+        with kit._scheduler.condition:
+            assert kit._scheduler.condition.wait_for(
+                lambda: kit._scheduler.paused, timeout=3
+            )
+        call1_release.set()
+        out = running.result(timeout=3)
+        cancel2.result(timeout=3)
+        assert [r.data["code"] for r in out] == ["tool_cancelled", "tool_cancelled"]
+        assert executed == ["first"]
+        kit.resume_calls()
+        assert kit.execute_readonly_batch([("slow_read", {"label": "ok"})])[0].data == {
+            "label": "ok"
+        }
+    finally:
+        kit.write_release.set()
+        call1_release.set()
+        kit.close()

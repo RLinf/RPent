@@ -160,6 +160,55 @@ class _Scheduler:
                 self.condition.notify_all()
                 raise
 
+    def acquire_readonly_batch(self, count: int) -> tuple[_ToolOperation | None, int]:
+        """Atomically admit up to ``count`` read-only calls under one shared lease.
+
+        Holding one shared operation prevents a batch from acquiring a second
+        read-only lease while already holding one, which would self-deadlock
+        under this writer-preferring scheduler if an exclusive call queues in
+        between.
+        """
+        if type(count) is not int or count < 0:
+            raise ValueError(f"count must be a non-negative integer, got {count!r}")
+        if count == 0:
+            return None, 0
+        with self.condition:
+            if self.closed:
+                raise ToolCancelled("Toolkit is closed.")
+            if self.paused:
+                raise ToolCancelled("Tool calls are paused.")
+            call = _ToolOperation(readonly=True, _condition=self.condition)
+            self.pending.append(call)
+            self.condition.notify_all()
+            try:
+                while True:
+                    if call.cancel_event.is_set():
+                        raise ToolCancelled("tool operation interrupted")
+                    if self.limit is not None and self.calls >= self.limit:
+                        self.pending.remove(call)
+                        call.done = True
+                        self.condition.notify_all()
+                        return None, 0
+                    exclusive = next(
+                        (item for item in self.pending if not item.readonly), None
+                    )
+                    if exclusive is None and all(item.readonly for item in self.active):
+                        admitted = (
+                            min(count, self.limit - self.calls)
+                            if self.limit is not None
+                            else count
+                        )
+                        self.pending.remove(call)
+                        self.active.add(call)
+                        self.calls += admitted
+                        return call, admitted
+                    self.condition.wait()
+            except BaseException:
+                self.pending.remove(call)
+                call.done = True
+                self.condition.notify_all()
+                raise
+
     def release(self, call: _ToolOperation) -> None:
         with self.condition:
             self.active.remove(call)
@@ -364,6 +413,26 @@ class Toolkit:
         """Return the registered declaration for ``name``, if any."""
         return self._tools.get(name)
 
+    @property
+    def parallel_readonly_tools(self) -> tuple[str, ...]:
+        """Return tool names explicitly opted into parallel read-only batching."""
+        return tuple(
+            tool.name for tool in self._tools.values() if tool.parallel_batchable
+        )
+
+    @property
+    def argument_hints(self) -> Mapping[str, str]:
+        """Return optional per-tool retry hints appended to validation errors."""
+        return {}
+
+    def initial_observation(self) -> ToolResult | None:
+        """Return an optional step-0 observation captured before the first turn."""
+        return None
+
+    def episode_status(self) -> Mapping[str, Any] | None:
+        """Return optional structured native episode status and fault metadata."""
+        return None
+
     def set_tool_budget(self, limit: int | None) -> None:
         """Start a task's budget, or clear its limit with None after cleanup."""
         if limit is not None and limit < 1:
@@ -413,6 +482,153 @@ class Toolkit:
             _current_operation.reset(token)
             self._scheduler.release(operation)
 
+    @contextmanager
+    def readonly_batch_operation(self, count: int) -> Iterator[int]:
+        """Atomically admit up to ``count`` read-only calls under one shared lease.
+
+        Yields the number of admitted calls charged to the tool-call budget.
+        When ``count == 0`` or the budget is already exhausted, yields ``0``
+        without acquiring a scheduler lease or setting
+        :func:`current_tool_operation`; callers must not run tool work in that
+        case. Raises :class:`ToolCancelled` when ``count > 0`` and the toolkit
+        is paused, closed, or cancelled while waiting.
+        """
+        operation, admitted = self._scheduler.acquire_readonly_batch(count)
+        if operation is None:
+            yield 0
+            return
+        token = _current_operation.set(operation)
+        try:
+            yield admitted
+        finally:
+            _current_operation.reset(token)
+            self._scheduler.release(operation)
+
+    def _invoke_handler(
+        self,
+        tool: Tool,
+        name: str,
+        input_dict: dict[str, Any],
+        kwargs: dict[str, Any],
+        *,
+        capture: Any = None,
+    ) -> tuple[ToolResult, bool]:
+        from rpent.tools.common import _WriteAccessDenied
+
+        handler_started = False
+        uncertain_on_error = tool.may_have_side_effects_on_error
+        try:
+            self.raise_if_cancelled()
+            if capture is not None:
+                capture.start(action_source=tool.action_source)
+            handler_started = True
+            native = tool(**kwargs)
+        except _WriteAccessDenied as exc:
+            native = ToolResult(data={"error": str(exc)})
+        except TypeError as exc:
+            native = ToolResult(
+                data={
+                    "error": f"bad arguments for {name}: {exc}",
+                    "got": dict(input_dict),
+                },
+                execution_uncertain=handler_started and uncertain_on_error,
+            )
+        except ToolCancelled as exc:
+            native = ToolResult(
+                data={
+                    "error": str(exc),
+                    "code": "tool_cancelled",
+                    "interrupted": True,
+                },
+                execution_uncertain=handler_started and uncertain_on_error,
+            )
+        except Exception as exc:
+            logger.exception("Tool %s failed", name)
+            native = ToolResult(
+                data={"error": str(exc), "traceback": traceback.format_exc()},
+                execution_uncertain=handler_started and uncertain_on_error,
+            )
+        return native, handler_started
+
+    @staticmethod
+    def _validate_json_result(native: ToolResult) -> ToolResult:
+        try:
+            json.dumps(native.to_dict(), allow_nan=False, default=str)
+        except (TypeError, ValueError) as exc:
+            return ToolResult(
+                data={
+                    "error": f"Tool result serialization failed: {exc}",
+                    "code": "tool_result_serialization_failed",
+                },
+                images=native.images,
+                image_metadata=native.image_metadata,
+                execution_uncertain=native.execution_uncertain,
+                _recorded_step=native._recorded_step,
+            )
+        return native
+
+    def execute_readonly_batch(
+        self, calls: Sequence[tuple[str, dict[str, Any]]]
+    ) -> list[ToolResult]:
+        """Validate and execute read-only calls atomically under one shared lease.
+
+        Subclasses that batch work across calls (for example, grouping multiple
+        segmentation queries on one frame) can override this method using
+        :meth:`readonly_batch_operation`.
+        """
+        if not calls:
+            return []
+        results: list[ToolResult | None] = [None] * len(calls)
+        valid_calls: list[tuple[int, Tool, str, dict[str, Any], dict[str, Any]]] = []
+        for index, (name, input_dict) in enumerate(calls):
+            tool = self._tools.get(name)
+            if tool is None:
+                results[index] = ToolResult(data={"error": f"unknown tool: {name}"})
+                continue
+            if not tool.parallel_batchable:
+                results[index] = ToolResult(
+                    data={
+                        "error": (
+                            f"tool {name!r} is not marked parallel_batchable=True "
+                            "and cannot run in a readonly batch"
+                        )
+                    }
+                )
+                continue
+            try:
+                kwargs = tool.validated_kwargs(input_dict)
+            except ToolValidationError as exc:
+                results[index] = exc.to_result()
+                continue
+            valid_calls.append((index, tool, name, input_dict, kwargs))
+
+        if not valid_calls:
+            return [result for result in results if result is not None]
+
+        try:
+            with self.readonly_batch_operation(len(valid_calls)) as admitted:
+                for index, tool, name, input_dict, kwargs in valid_calls[:admitted]:
+                    native, _ = self._invoke_handler(tool, name, input_dict, kwargs)
+                    results[index] = self._validate_json_result(native)
+                for index, *_ in valid_calls[admitted:]:
+                    results[index] = ToolResult(
+                        data={
+                            "error": "RPent tool-call budget exhausted.",
+                            "code": "tool_limit",
+                        }
+                    )
+        except ToolCancelled as exc:
+            for index, *_ in valid_calls:
+                if results[index] is None:
+                    results[index] = ToolResult(
+                        data={
+                            "error": str(exc),
+                            "code": "tool_cancelled",
+                            "interrupted": True,
+                        }
+                    )
+        return [result for result in results if result is not None]
+
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Validate one call, execute it, and capture state for advancing tools."""
         return self._execute_tool(name, input_dict, count_tool_call=True)
@@ -420,8 +636,6 @@ class Toolkit:
     def _execute_tool(
         self, name: str, input_dict: dict[str, Any], *, count_tool_call: bool = True
     ) -> ToolResult:
-        from rpent.tools.common import _WriteAccessDenied
-
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(data={"error": f"unknown tool: {name}"})
@@ -445,38 +659,9 @@ class Toolkit:
             started = time.perf_counter()
             capture = current_tool_call.get()
             token = _current_operation.set(operation)
-            handler_started = False
-            uncertain_on_error = tool.may_have_side_effects_on_error
             try:
-                self.raise_if_cancelled()
-                if capture is not None:
-                    capture.start(action_source=tool.action_source)
-                handler_started = True
-                native = tool(**kwargs)
-            except _WriteAccessDenied as exc:
-                native = ToolResult(data={"error": str(exc)})
-            except TypeError as exc:
-                native = ToolResult(
-                    data={
-                        "error": f"bad arguments for {name}: {exc}",
-                        "got": dict(input_dict),
-                    },
-                    execution_uncertain=handler_started and uncertain_on_error,
-                )
-            except ToolCancelled as exc:
-                native = ToolResult(
-                    data={
-                        "error": str(exc),
-                        "code": "tool_cancelled",
-                        "interrupted": True,
-                    },
-                    execution_uncertain=handler_started and uncertain_on_error,
-                )
-            except Exception as exc:
-                logger.exception("Tool %s failed", name)
-                native = ToolResult(
-                    data={"error": str(exc), "traceback": traceback.format_exc()},
-                    execution_uncertain=handler_started and uncertain_on_error,
+                native, handler_started = self._invoke_handler(
+                    tool, name, input_dict, kwargs, capture=capture
                 )
             finally:
                 _current_operation.reset(token)
@@ -531,18 +716,7 @@ class Toolkit:
                 if record is not None:
                     self._publish_step(record)
 
-            try:
-                json.dumps(native.to_dict(), allow_nan=False, default=str)
-            except (TypeError, ValueError) as exc:
-                native = ToolResult(
-                    data={
-                        "error": f"Tool result serialization failed: {exc}",
-                        "code": "tool_result_serialization_failed",
-                    },
-                    images=native.images,
-                    image_metadata=native.image_metadata,
-                    execution_uncertain=native.execution_uncertain,
-                )
+            native = self._validate_json_result(native)
             if capture is not None:
                 interrupted = native.data.get("interrupted") is True
                 timed_out = native.data.get("timed_out") is True

@@ -1052,3 +1052,31 @@ def test_read_observation_preserves_budget_recorded_step_and_image_flag(tmp_path
     assert suppressed is not None
     assert suppressed[1].images == []
     assert suppressed[1].recorded_step == 0
+
+
+def test_validate_json_result_preserves_image_metadata_and_recorded_step(tmp_path):
+    from rpent.tools.observation import CameraMetadata
+
+    toolkit = _ContractToolkit(tmp_path)
+    meta = CameraMetadata(
+        camera="wrist", step=2, image_shape=(1, 1), media_type="image/png"
+    )
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+    @tool(readonly=True, parallel_batchable=True)
+    def bad_json() -> ToolResult:
+        """Return NaN alongside camera metadata."""
+        return ToolResult.from_images(
+            data={"bad": float("nan")},
+            images=[(png, meta)],
+            recorded_step=2,
+        )
+
+    toolkit.add_tool(bad_json)
+    single = toolkit.execute_tool("bad_json", {})
+    (batched,) = toolkit.execute_readonly_batch([("bad_json", {})])
+    for result in (single, batched):
+        assert result.data["code"] == "tool_result_serialization_failed"
+        assert result.images == [png]
+        assert result.image_metadata == (meta,)
+        assert result.recorded_step == 2
