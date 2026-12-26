@@ -235,3 +235,145 @@ def test_fetch_feedback_main_handles_invalid_repo_missing_gh_and_json_output(
     parsed = json.loads(capsys.readouterr().out)
     assert parsed["pr"]["number"] == 540
     assert parsed["unresolved_threads"][0]["thread_id"] == "PRRT_open"
+
+
+def test_render_text_preserves_full_review_findings_and_handles_statuses_pagination_and_nulls(
+    monkeypatch,
+):
+    lint_review = runpy.run_path(
+        str(REPO_ROOT / ".agents/skills/review-pr/lint_review.py")
+    )
+    node = _sample_pr_node()
+    node["reviews"]["nodes"].append(
+        {
+            "databaseId": 99,
+            "author": {"login": "bot-reviewer"},
+            "state": "COMMENTED",
+            "submittedAt": "2026-12-26T05:00:00Z",
+            "body": lint_review["TEMPLATE"],
+        }
+    )
+    # Nullable GraphQL nodes lists may include None entries on partial errors.
+    node["reviewThreads"]["nodes"].append(None)
+    node["comments"]["nodes"].append(None)
+    node["reviews"]["nodes"].append(None)
+    node["comments"]["pageInfo"] = {"hasPreviousPage": True}
+
+    commit_statuses = [
+        {
+            "id": 7001,
+            "context": "docs/readthedocs.org:rpent",
+            "state": "failure",
+            "description": "Sphinx build failed",
+            "target_url": "https://app.readthedocs.org/builds/1",
+        },
+        {
+            "id": 7002,
+            "context": "docs/readthedocs.org:rpent-cn",
+            "state": "success",
+            "description": "Passed",
+        },
+        {
+            "id": 7003,
+            "context": "external/pending",
+            "state": "pending",
+            "description": "Queued",
+        },
+    ]
+
+    report = fetch_feedback["parse_feedback"](node, [], commit_statuses=commit_statuses)
+    assert report["checks"]["passed_or_skipped"] == 1
+    assert report["checks"]["pending"] == ["external/pending"]
+    assert len(report["checks"]["failed"]) == 1
+    assert report["checks"]["failed"][0]["name"] == "docs/readthedocs.org:rpent"
+    assert any("comments truncated" in w for w in report["truncated"])
+
+    # Default text mode must keep the full review body (### Findings and #### F2),
+    # whereas compact=True truncates long reviews to a one-line preview.
+    full_text = fetch_feedback["render_text"](report)
+    assert "### Findings" in full_text
+    assert "#### F2" in full_text
+    assert "docs/readthedocs.org:rpent" in full_text
+    assert "Warning (truncated):" in full_text
+
+    compact_text = fetch_feedback["render_text"](report, compact=True)
+    assert "#### F2" not in compact_text
+
+    # Test reviewThreads cursor pagination and GraphQL error surfacing in fetch_pr_feedback.
+    page1 = {
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    **_sample_pr_node(),
+                    "reviewThreads": {
+                        "pageInfo": {"hasNextPage": True, "endCursor": "CUR_1"},
+                        "nodes": [_sample_pr_node()["reviewThreads"]["nodes"][0]],
+                    },
+                }
+            }
+        }
+    }
+    page2 = {
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "reviewThreads": {
+                        "pageInfo": {"hasNextPage": False, "endCursor": None},
+                        "nodes": [
+                            {
+                                "id": "PRRT_page2",
+                                "isResolved": False,
+                                "isOutdated": False,
+                                "path": "rpent/y.py",
+                                "line": 12,
+                                "originalLine": 12,
+                                "comments": {
+                                    "pageInfo": {"hasNextPage": False},
+                                    "nodes": [
+                                        {
+                                            "databaseId": 6001,
+                                            "author": {"login": "reviewer-z"},
+                                            "createdAt": "2026-12-26T06:00:00Z",
+                                            "body": "Second page thread.",
+                                        }
+                                    ],
+                                },
+                            }
+                        ],
+                    }
+                }
+            }
+        }
+    }
+    responses = [
+        page1,
+        page2,
+        {"total_count": 0, "check_runs": []},
+        {"statuses": commit_statuses},
+    ]
+    monkeypatch.setitem(
+        fetch_feedback["fetch_pr_feedback"].__globals__,
+        "_gh_json",
+        lambda *args: responses.pop(0),
+    )
+    paged = fetch_feedback["fetch_pr_feedback"](540)
+    assert [t["thread_id"] for t in paged["unresolved_threads"]] == [
+        "PRRT_open",
+        "PRRT_page2",
+    ]
+    assert paged["checks"]["failed"][0]["name"] == "docs/readthedocs.org:rpent"
+
+    # GraphQL errors with missing pullRequest must surface the GraphQL error message.
+    monkeypatch.setitem(
+        fetch_feedback["fetch_pr_feedback"].__globals__,
+        "_gh_json",
+        lambda *args: {
+            "errors": [{"message": "API rate limit exceeded"}],
+            "data": None,
+        },
+    )
+    try:
+        fetch_feedback["fetch_pr_feedback"](540)
+        raise AssertionError("expected RuntimeError on GraphQL error")
+    except RuntimeError as exc:
+        assert "API rate limit exceeded" in str(exc)

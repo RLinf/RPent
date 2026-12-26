@@ -28,8 +28,14 @@ Before editing, check whether `RLinf/RPent:main` advanced with changes that affe
 
 ```bash
 REMOTE=$(git remote -v | awk '/github\.com[:\/]RLinf\/RPent(\.git)? \(fetch\)/ {print $1; exit}')
-git fetch "${REMOTE:-origin}" main
-git log --oneline "HEAD..${REMOTE:-origin}/main" -- tests/tooling/ pyproject.toml rpent/ robots/ components/
+if [ -n "$REMOTE" ]; then
+  git fetch "$REMOTE" main
+  BASE="$REMOTE/main"
+else
+  git fetch git@github.com:RLinf/RPent.git main:refs/remotes/upstream/main
+  BASE="upstream/main"
+fi
+git log --oneline "HEAD..$BASE" -- tests/tooling/ pyproject.toml rpent/ robots/ components/
 ```
 
 Tell the user if a rebase onto latest `main` is needed (especially when CI failures stem from upstream drift). Use `git rebase --signoff` when rebasing so every commit keeps its DCO trailer.
@@ -55,9 +61,11 @@ If the user asked only to inspect whether comments are reasonable, stop here and
 Run the full local gate and affected unit tests (reusing an existing local or main-worktree venv via `route.py test`):
 
 ```bash
-python3 .agents/skills/route.py check --ci --base main
+python3 .agents/skills/route.py check --ci
 python3 .agents/skills/route.py test <affected_test_paths> -v
 ```
+
+(`route.py` resolves `RLinf/RPent` `main` automatically via `default_base()`; pass `--base "$BASE"` if you fetched into an explicit ref such as `upstream/main`.)
 
 Report exact commands, pass/fail counts, and any skipped checks honestly. If the fixes removed or renamed user-visible APIs, flags, or scope (for example trimming unconsumed APIs), check whether the PR description still matches the diff and re-lint it with [create-pr](../create-pr/SKILL.md) before asking to update GitHub.
 

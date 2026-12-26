@@ -543,7 +543,7 @@ def _run_test_command(test_args: list[str]) -> int:
     """Run ``pytest`` using a discovered local or main-worktree venv."""
     if test_args in (["-h"], ["--help"]):
         print(
-            "usage: route.py test [--print-python] [pytest_args ...]\n\n"
+            "usage: route.py test [--print-python] [--] [pytest_args ...]\n\n"
             "Run pytest using RPENT_TEST_VENV, VIRTUAL_ENV, a local/main-worktree\n"
             "venv (.venv-unit-cpu, .venv-dev, .venv), or the active Python.\n"
             "Exits 2 without invoking uv when no environment provides pytest."
@@ -554,6 +554,14 @@ def _run_test_command(test_args: list[str]) -> int:
     if forwarded and forwarded[0] == "--print-python":
         print_only = True
         forwarded = forwarded[1:]
+        if forwarded:
+            print(
+                "error: --print-python does not accept extra pytest arguments",
+                file=sys.stderr,
+            )
+            return 2
+    if forwarded and forwarded[0] == "--":
+        forwarded = forwarded[1:]
 
     py = _shared_venv.find_venv_python(
         (".venv-unit-cpu", ".venv-dev", ".venv"),
@@ -561,14 +569,23 @@ def _run_test_command(test_args: list[str]) -> int:
         root=REPO_ROOT,
         explicit_env="RPENT_TEST_VENV",
         allow_current=True,
+        run=subprocess.run,
     )
     if py is None:
-        print(
-            "error: pytest not found in active Python or local/main-worktree venvs "
-            "(.venv-unit-cpu, .venv-dev, .venv); install via "
-            "./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu",
-            file=sys.stderr,
-        )
+        explicit = os.environ.get("RPENT_TEST_VENV")
+        if explicit:
+            print(
+                f"error: pytest not found in RPENT_TEST_VENV={explicit!r}; "
+                "point RPENT_TEST_VENV to a Python or venv with pytest installed",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "error: pytest not found in active Python or local/main-worktree venvs "
+                "(.venv-unit-cpu, .venv-dev, .venv); install via "
+                "./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu",
+                file=sys.stderr,
+            )
         return 2
     if print_only:
         print(py)
@@ -587,8 +604,14 @@ def main(argv: list[str] | None = None) -> int:
     if raw_argv and raw_argv[0] == "test":
         return _run_test_command(raw_argv[1:])
 
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("list", "check", "test"))
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        usage=(
+            "%(prog)s [-h] [--base BASE] [--ci] {list,check} | "
+            "%(prog)s test [--print-python] [--] [pytest_args ...]"
+        ),
+    )
+    parser.add_argument("command", choices=("list", "check"))
     parser.add_argument("--base", help="compare against this ref (default: RPent main)")
     parser.add_argument(
         "--ci",

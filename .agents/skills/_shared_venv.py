@@ -19,7 +19,9 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -29,17 +31,28 @@ def venv_python(venv_dir: Path) -> Path:
     return venv_dir / "bin" / "python"
 
 
-def git_common_dir(root: Path) -> Path | None:
+def _canonical_python_key(path: Path) -> Path:
+    """Canonicalize parent directories without dereferencing the Python symlink.
+
+    Virtualenv interpreters are symlinks to a shared base Python, and Python
+    locates ``../pyvenv.cfg`` from the unresolved ``argv[0]`` path. Resolving
+    ``path`` itself would collapse distinct venvs into the same base binary.
+    """
+    return path.parent.resolve() / path.name
+
+
+def git_common_dir(root: Path, *, run: Callable[..., Any] | None = None) -> Path | None:
     """Return the resolved git common dir for ``root`` (works in linked worktrees)."""
+    runner = run or subprocess.run
     try:
-        res = subprocess.run(
+        res = runner(
             ["git", "rev-parse", "--git-common-dir"],
             cwd=root,
             capture_output=True,
             text=True,
             check=False,
         )
-    except FileNotFoundError:
+    except (FileNotFoundError, subprocess.CalledProcessError):
         return None
     if res.returncode != 0:
         return None
@@ -52,6 +65,47 @@ def git_common_dir(root: Path) -> Path | None:
     return common_path
 
 
+def has_modules(
+    python: Path,
+    modules: tuple[str, ...],
+    *,
+    run: Callable[..., Any] | None = None,
+) -> bool:
+    """Return whether ``python`` exists and can import every module in ``modules``."""
+    if not python.is_file():
+        return False
+    if not modules:
+        return True
+    runner = run or subprocess.run
+    probe = runner(
+        [str(python), "-c", "; ".join(f"import {mod}" for mod in modules)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return probe.returncode == 0
+
+
+def venv_dir_candidates(
+    venv_names: tuple[str, ...],
+    *,
+    root: Path,
+    run: Callable[..., Any] | None = None,
+) -> tuple[Path, ...]:
+    """Return local then main-worktree virtualenv directories for ``venv_names``."""
+    roots = [root]
+    common_path = git_common_dir(root, run=run)
+    if common_path is not None and common_path.parent != root.resolve():
+        roots.append(common_path.parent)
+    dirs: list[Path] = []
+    for base in roots:
+        for name in venv_names:
+            candidate = base / name
+            if candidate not in dirs:
+                dirs.append(candidate)
+    return tuple(dirs)
+
+
 def find_venv_python(
     venv_names: tuple[str, ...],
     *,
@@ -59,52 +113,41 @@ def find_venv_python(
     root: Path,
     explicit_env: str | None = None,
     allow_current: bool = True,
+    run: Callable[..., Any] | None = None,
 ) -> Path | None:
     """Find an existing Python (explicit, active, local, or main-worktree venv) importing ``modules``.
 
-    Never creates a virtualenv or invokes ``uv``.
+    When ``explicit_env`` is set in the environment, only that explicit Python
+    or virtualenv path is probed (failing closed instead of silently falling
+    back to another environment). Never creates a virtualenv or invokes ``uv``.
     """
     candidates: list[Path] = []
-    if explicit_env:
-        explicit = os.environ.get(explicit_env)
-        if explicit:
-            explicit_path = Path(explicit)
-            candidates.append(
-                explicit_path if explicit_path.is_file() else venv_python(explicit_path)
-            )
-    active_venv = os.environ.get("VIRTUAL_ENV")
-    if active_venv:
-        candidates.append(venv_python(Path(active_venv)))
-    for name in venv_names:
-        candidates.append(venv_python(root / name))
-    common_path = git_common_dir(root)
-    if common_path is not None:
-        shared_root = common_path.parent
-        for name in venv_names:
-            candidates.append(venv_python(shared_root / name))
-    if allow_current:
-        candidates.append(Path(sys.executable))
+    explicit = os.environ.get(explicit_env) if explicit_env else None
+    if explicit:
+        explicit_path = Path(explicit)
+        candidates.append(
+            explicit_path if explicit_path.is_file() else venv_python(explicit_path)
+        )
+    else:
+        active_venv = os.environ.get("VIRTUAL_ENV")
+        if active_venv:
+            candidates.append(venv_python(Path(active_venv)))
+        for venv_dir in venv_dir_candidates(venv_names, root=root, run=run):
+            candidates.append(venv_python(venv_dir))
+        if allow_current:
+            candidates.append(Path(sys.executable))
 
-    current_exe = Path(sys.executable).resolve()
+    current_key = _canonical_python_key(Path(sys.executable))
     seen: set[Path] = set()
-    probe_code = f"import {', '.join(modules)}" if modules else None
     for py in candidates:
         if not py.is_file():
             continue
-        resolved = py.resolve()
-        if not allow_current and resolved == current_exe:
+        key = _canonical_python_key(py)
+        if not explicit and not allow_current and key == current_key:
             continue
-        if resolved in seen:
+        if key in seen:
             continue
-        seen.add(resolved)
-        if probe_code is None:
-            return py
-        probe = subprocess.run(
-            [str(py), "-c", probe_code],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if probe.returncode == 0:
+        seen.add(key)
+        if has_modules(py, modules, run=run):
             return py
     return None

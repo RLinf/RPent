@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import runpy
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -478,9 +479,21 @@ def test_find_venv_python_and_route_test_command(tmp_path, monkeypatch, capsys):
         [str(shared_py), "-m", "pytest", "tests/unit_tests/skills", "-k", "demo", "-x"]
     ]
 
+    # Leading '--' separator is stripped before forwarding to pytest; extra args with --print-python fail.
+    seen_pytest_cmds.clear()
+    assert route["main"](["test", "--", "-k", "demo"]) == 0
+    assert seen_pytest_cmds == [[str(shared_py), "-m", "pytest", "-k", "demo"]]
+    assert route["main"](["test", "--print-python", "tests/unit_tests/skills"]) == 2
+    assert "does not accept extra" in capsys.readouterr().err
+
+    # Flags before 'test' must error cleanly instead of falling through into 'check'.
+    with pytest.raises(SystemExit) as exc_info:
+        route["main"](["--base", "main", "test"])
+    assert exc_info.value.code == 2
+
     # When no environment has pytest, route.py test exits 2 with an actionable hint.
     monkeypatch.setattr(
-        route["_shared_venv"].subprocess,
+        route["subprocess"],
         "run",
         lambda cmd, **kwargs: subprocess.CompletedProcess(
             cmd, 1, stdout="", stderr="No module named pytest"
@@ -488,3 +501,61 @@ def test_find_venv_python_and_route_test_command(tmp_path, monkeypatch, capsys):
     )
     assert route["main"](["test"]) == 2
     assert "pytest not found" in capsys.readouterr().err
+
+
+def test_find_venv_python_handles_symlinked_venvs_and_explicit_env_fail_closed(
+    tmp_path, monkeypatch
+):
+    # Two distinct venvs whose bin/python symlinks share the same base sys.executable
+    # must NOT be collapsed by resolve() deduplication.
+    base_py = Path(sys.executable)
+    venv_a = tmp_path / ".venv-unit-cpu" / "bin"
+    venv_b = tmp_path / ".venv-dev" / "bin"
+    venv_a.mkdir(parents=True)
+    venv_b.mkdir(parents=True)
+    py_a = venv_a / "python"
+    py_b = venv_b / "python"
+    py_a.symlink_to(base_py)
+    py_b.symlink_to(base_py)
+
+    probed: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["git", "rev-parse", "--git-common-dir"]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        if len(cmd) >= 3 and cmd[1] == "-c":
+            probed.append(cmd[0])
+            # First symlinked venv fails; second symlinked venv succeeds.
+            rc = 0 if cmd[0] == str(py_b) else 1
+            return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.delenv("RPENT_TEST_VENV", raising=False)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    found = route["_shared_venv"].find_venv_python(
+        (".venv-unit-cpu", ".venv-dev"),
+        modules=("pytest",),
+        root=tmp_path,
+        explicit_env="RPENT_TEST_VENV",
+        allow_current=False,
+        run=fake_run,
+    )
+    assert found == py_b
+    assert probed == [str(py_a), str(py_b)]
+
+    # Explicit RPENT_TEST_VENV pointing to a venv without pytest must fail closed
+    # instead of silently falling back to .venv-dev.
+    probed.clear()
+    monkeypatch.setenv("RPENT_TEST_VENV", str(tmp_path / ".venv-unit-cpu"))
+    assert (
+        route["_shared_venv"].find_venv_python(
+            (".venv-unit-cpu", ".venv-dev"),
+            modules=("pytest",),
+            root=tmp_path,
+            explicit_env="RPENT_TEST_VENV",
+            allow_current=True,
+            run=fake_run,
+        )
+        is None
+    )
+    assert probed == [str(py_a)]

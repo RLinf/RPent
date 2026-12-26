@@ -264,3 +264,61 @@ def test_check_unconsumed_new_symbols_flags_orphan_and_allows_consumed_and_priva
     assert "untracked_orphan" in msgs
     assert "used_api" not in msgs
     assert "_private_api" not in msgs
+
+
+def test_check_unconsumed_new_symbols_ignores_renames_cross_file_moves_and_docstrings(
+    tmp_path,
+):
+    subprocess.run(
+        ["git", "init", "-b", "main"], cwd=tmp_path, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    (tmp_path / "rpent" / "tools").mkdir(parents=True)
+    (tmp_path / "rpent" / "tools" / "old.py").write_text(
+        "def renamed_existing():\n    return 1\n", encoding="utf-8"
+    )
+    (tmp_path / "rpent" / "tools" / "moved_from.py").write_text(
+        "def moved_existing():\n    return 2\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "base"], cwd=tmp_path, check=True, capture_output=True
+    )
+
+    # Pure git mv must not flag pre-existing symbols.
+    subprocess.run(
+        ["git", "mv", "rpent/tools/old.py", "rpent/tools/renamed.py"],
+        cwd=tmp_path,
+        check=True,
+    )
+    # Moving a symbol out of a deleted module plus adding a docstring code snippet
+    # must also produce 0 findings.
+    subprocess.run(
+        ["git", "rm", "rpent/tools/moved_from.py"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "rpent" / "tools" / "moved_to.py").write_text(
+        '"""Example:\n'
+        "    def docstring_only_example():\n"
+        "        pass\n"
+        '"""\n\n'
+        "def moved_existing():\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+
+    sel = route["Selection"](
+        "main",
+        (
+            route["Change"]("R", "rpent/tools/renamed.py", "rpent/tools/old.py"),
+            route["Change"]("D", "rpent/tools/moved_from.py"),
+            route["Change"]("A", "rpent/tools/moved_to.py"),
+        ),
+        False,
+    )
+    assert code_check["check_unconsumed_new_symbols"](sel, tmp_path) == []

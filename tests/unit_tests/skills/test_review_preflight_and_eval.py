@@ -632,3 +632,27 @@ def test_preflight_reports_untouched_robot_and_planner_siblings(tmp_path):
     assert "Parallel-path siblings untouched by this diff:" in rendered
     assert "robots: gamma" in rendered
     assert "planners: codex, rollout" in rendered
+
+
+def test_preflight_local_worktree_catches_untracked_unconsumed_symbols_and_ignores_docstrings(
+    tmp_path,
+):
+    _init_repo(tmp_path)
+    (tmp_path / "rpent" / "tools").mkdir(parents=True)
+    (tmp_path / "rpent" / "tools" / "base.py").write_text("x = 1\n", encoding="utf-8")
+    _commit_all(tmp_path, "base")
+
+    # Untracked new product file with a real orphan symbol and a docstring code example.
+    (tmp_path / "rpent" / "tools" / "untracked_mod.py").write_text(
+        '"""Usage:\n'
+        "    def docstring_example_only():\n"
+        "        pass\n"
+        '"""\n\n'
+        "def real_untracked_orphan():\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    brief = preflight["build_brief"](tmp_path, "main", None)
+    assert brief["new_unconsumed_symbols"] == [
+        {"symbol": "real_untracked_orphan", "path": "rpent/tools/untracked_mod.py"}
+    ]

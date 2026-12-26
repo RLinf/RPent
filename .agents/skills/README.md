@@ -57,7 +57,7 @@ python3 .agents/skills/route.py check --ci        # also run every area's repo-w
 python3 .agents/skills/route.py test [pytest...]  # run pytest in local or main-worktree venv
 ```
 
-Both take `--base REF`. Files no area owns, such as agent instructions, are listed as unrouted. The skills come from the checkout that holds `route.py`, and the repository under check is the one the current directory is in, so a review can run the current skills inside the worktree of an older PR.
+`list` and `check` take `--base REF`. Files no area owns, such as agent instructions, are listed as unrouted. The skills come from the checkout that holds `route.py`, and the repository under check is the one the current directory is in, so a review can run the current skills inside the worktree of an older PR.
 
 ## Add a skill
 

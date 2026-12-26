@@ -220,7 +220,7 @@ def _scan_design_structure(
         long_elifs = 0
         max_elif = 0
         feature_switches = 0
-        defensive_guards = 0
+        defensive_guards = len(_shared_ast.iter_defensive_attr_probes(source, path))
         bypass_kwargs = 0
         daemon_threads = 0
         max_class_locks = 0
@@ -256,19 +256,7 @@ def _scan_design_structure(
                     if arg.arg.startswith(("ignore_", "skip_", "allow_")):
                         bypass_kwargs += 1
             elif isinstance(node, ast.Call):
-                if isinstance(node.func, ast.Name) and (
-                    node.func.id == "hasattr"
-                    or (
-                        node.func.id == "getattr"
-                        and len(node.args) >= 3
-                        and not (
-                            isinstance(node.args[0], ast.Name)
-                            and node.args[0].id in _shared_ast.NAMESPACE_TARGET_NAMES
-                        )
-                    )
-                ):
-                    defensive_guards += 1
-                elif (
+                if (
                     isinstance(node.func, ast.Attribute)
                     and node.func.attr == "Thread"
                     and any(
@@ -478,19 +466,6 @@ def _find_untouched_consumers(
 _PLANNER_SHARED_ENTRIES = frozenset(
     {"__init__", "base", "check", "stop", "context", "utils"}
 )
-
-
-def _find_unconsumed_new_symbols(
-    repo_root: Path,
-    head: str | None,
-    diff_text: str,
-    *,
-    cap: int = 12,
-) -> list[dict[str, str]]:
-    """Find newly added public product ``def``/``class`` symbols with no non-test callers."""
-    return _shared_ast.find_unconsumed_new_symbols(
-        repo_root, diff_text, head=head, cap=cap
-    )
 
 
 def _discover_python_robots(repo_root: Path, head: str | None) -> set[str]:
@@ -786,6 +761,7 @@ def build_brief(
                 product_added += added_n
                 product_deleted += deleted_n
 
+    untracked_files: list[str] = []
     if local_worktree:
         untracked = _git(
             repo_root, "ls-files", "--others", "--exclude-standard", check=False
@@ -798,6 +774,7 @@ def build_brief(
             if not file_path.is_file():
                 continue
             changed_files.add(path)
+            untracked_files.append(path)
             added_n = len(
                 file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
             )
@@ -853,12 +830,19 @@ def build_brief(
             check=False,
         )
 
+    if local_worktree and untracked_files:
+        diff_text = _shared_ast.append_untracked_product_diffs(
+            repo_root, untracked_files, diff_text
+        )
+
     tokens = _extract_contract_tokens(diff_text, script_ref_re=script_ref_re)
     grep_head = None if local_worktree else head_ref
     untouched = _find_untouched_consumers(
         repo_root, grep_head, changed_files | set(rename_map.values()), tokens
     )
-    new_unconsumed = _find_unconsumed_new_symbols(repo_root, grep_head, diff_text)
+    new_unconsumed = _shared_ast.find_unconsumed_new_symbols(
+        repo_root, diff_text, head=grep_head
+    )
     untouched_siblings = _find_untouched_siblings(repo_root, grep_head, changed_files)
 
     core_for_history = (

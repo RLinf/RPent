@@ -21,6 +21,7 @@ posts comments, or resolves threads.
 Usage::
 
     python3 .agents/skills/address-review/fetch_feedback.py 540
+    python3 .agents/skills/address-review/fetch_feedback.py 540 --compact
     python3 .agents/skills/address-review/fetch_feedback.py 540 --json
     python3 .agents/skills/address-review/fetch_feedback.py 540 --all-threads
 """
@@ -40,6 +41,9 @@ IGNORED_COMMENT_AUTHORS = frozenset({"read-the-docs-community", "readthedocs"})
 FAILED_CONCLUSIONS = frozenset(
     {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
 )
+FAILED_STATUS_STATES = frozenset({"failure", "error"})
+_MAX_THREAD_PAGES = 20
+_MAX_CHECK_RUN_PAGES = 10
 
 _PR_FEEDBACK_QUERY = """\
 query($owner: String!, $name: String!, $number: Int!) {
@@ -55,6 +59,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       headRefName
       headRefOid
       reviews(last: 30) {
+        pageInfo { hasPreviousPage }
         nodes {
           databaseId
           author { login }
@@ -64,6 +69,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         }
       }
       reviewThreads(first: 100) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           isResolved
@@ -71,7 +77,8 @@ query($owner: String!, $name: String!, $number: Int!) {
           path
           line
           originalLine
-          comments(first: 20) {
+          comments(first: 50) {
+            pageInfo { hasNextPage }
             nodes {
               databaseId
               author { login }
@@ -82,11 +89,41 @@ query($owner: String!, $name: String!, $number: Int!) {
         }
       }
       comments(last: 50) {
+        pageInfo { hasPreviousPage }
         nodes {
           databaseId
           author { login }
           createdAt
           body
+        }
+      }
+    }
+  }
+}
+"""
+
+_REVIEW_THREADS_PAGE_QUERY = """\
+query($owner: String!, $name: String!, $number: Int!, $cursor: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          isOutdated
+          path
+          line
+          originalLine
+          comments(first: 50) {
+            pageInfo { hasNextPage }
+            nodes {
+              databaseId
+              author { login }
+              createdAt
+              body
+            }
+          }
         }
       }
     }
@@ -120,23 +157,51 @@ def _split_repo(repo: str) -> tuple[str, str]:
     return parts[0], parts[1]
 
 
+def _graphql_error_summary(gql: Any) -> str | None:
+    if not isinstance(gql, dict):
+        return None
+    errors = gql.get("errors")
+    if not isinstance(errors, list) or not errors:
+        return None
+    messages = [str(err.get("message") or err) for err in errors if err is not None]
+    return "; ".join(messages) if messages else None
+
+
 def parse_feedback(
     pr_node: dict[str, Any],
     check_runs: list[dict[str, Any]],
     *,
+    commit_statuses: list[dict[str, Any]] | None = None,
     annotations_by_id: dict[int, list[dict[str, Any]]] | None = None,
     job_steps_by_id: dict[int, list[str]] | None = None,
     include_resolved: bool = False,
+    truncation_warnings: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Normalize raw GitHub GraphQL and Check Runs payloads into a compact triage brief."""
+    """Normalize raw GitHub GraphQL, Check Runs, and Commit Status payloads into a triage brief."""
     annotations_map = annotations_by_id or {}
     steps_map = job_steps_by_id or {}
+    truncated = list(truncation_warnings or ())
+
+    threads_conn = pr_node.get("reviewThreads") or {}
+    if (threads_conn.get("pageInfo") or {}).get("hasNextPage"):
+        msg = "reviewThreads truncated after pagination limit"
+        if msg not in truncated:
+            truncated.append(msg)
 
     threads: list[dict[str, Any]] = []
-    for node in (pr_node.get("reviewThreads") or {}).get("nodes") or ():
+    for node in threads_conn.get("nodes") or ():
+        if not isinstance(node, dict):
+            continue
         if not include_resolved and node.get("isResolved"):
             continue
-        raw_comments = (node.get("comments") or {}).get("nodes") or ()
+        comments_conn = node.get("comments") or {}
+        if (comments_conn.get("pageInfo") or {}).get("hasNextPage"):
+            truncated.append(
+                f"thread {node.get('id') or node.get('path') or '?'} has >50 comments"
+            )
+        raw_comments = [
+            c for c in (comments_conn.get("nodes") or ()) if isinstance(c, dict)
+        ]
         if not raw_comments:
             continue
         comments = [
@@ -160,8 +225,14 @@ def parse_feedback(
             }
         )
 
+    comments_conn = pr_node.get("comments") or {}
+    if (comments_conn.get("pageInfo") or {}).get("hasPreviousPage"):
+        truncated.append("top-level issue comments truncated to latest 50")
+
     issue_comments: list[dict[str, Any]] = []
-    for c in (pr_node.get("comments") or {}).get("nodes") or ():
+    for c in comments_conn.get("nodes") or ():
+        if not isinstance(c, dict):
+            continue
         author = ((c.get("author") or {}).get("login") or "ghost").strip()
         if author in IGNORED_COMMENT_AUTHORS:
             continue
@@ -177,8 +248,14 @@ def parse_feedback(
             }
         )
 
+    reviews_conn = pr_node.get("reviews") or {}
+    if (reviews_conn.get("pageInfo") or {}).get("hasPreviousPage"):
+        truncated.append("reviews truncated to latest 30")
+
     reviews: list[dict[str, Any]] = []
-    for rev in (pr_node.get("reviews") or {}).get("nodes") or ():
+    for rev in reviews_conn.get("nodes") or ():
+        if not isinstance(rev, dict):
+            continue
         body = (rev.get("body") or "").strip()
         state = rev.get("state") or ""
         if not body and state not in {"APPROVED", "CHANGES_REQUESTED"}:
@@ -197,6 +274,8 @@ def parse_feedback(
     pending_checks: list[str] = []
     passed_count = 0
     for run in check_runs:
+        if not isinstance(run, dict):
+            continue
         name = str(run.get("name") or "")
         status = str(run.get("status") or "")
         conclusion = str(run.get("conclusion") or "")
@@ -215,9 +294,11 @@ def parse_feedback(
                 for a in (
                     annotations_map.get(run_id, []) if isinstance(run_id, int) else []
                 )[:10]
+                if isinstance(a, dict)
             ]
             failed_checks.append(
                 {
+                    "kind": "check_run",
                     "id": run_id,
                     "name": name,
                     "conclusion": conclusion,
@@ -229,6 +310,29 @@ def parse_feedback(
                 }
             )
         elif conclusion in {"success", "neutral", "skipped"}:
+            passed_count += 1
+
+    for st in commit_statuses or ():
+        if not isinstance(st, dict):
+            continue
+        context = str(st.get("context") or "")
+        state = str(st.get("state") or "").lower()
+        if state == "pending":
+            pending_checks.append(context)
+        elif state in FAILED_STATUS_STATES:
+            desc = (st.get("description") or "").strip()
+            failed_checks.append(
+                {
+                    "kind": "status",
+                    "id": st.get("id"),
+                    "name": context,
+                    "conclusion": state,
+                    "html_url": st.get("target_url") or "",
+                    "failed_steps": [desc] if desc else [],
+                    "annotations": [],
+                }
+            )
+        elif state == "success":
             passed_count += 1
 
     return {
@@ -251,6 +355,7 @@ def parse_feedback(
         "unresolved_threads": threads,
         "issue_comments": issue_comments,
         "reviews": reviews,
+        "truncated": truncated,
     }
 
 
@@ -259,8 +364,17 @@ def _preview(text: str, limit: int = 240) -> str:
     return clean if len(clean) <= limit else clean[: limit - 3] + "..."
 
 
-def render_text(report: dict[str, Any]) -> str:
-    """Format the normalized PR feedback brief for terminal / agent reading."""
+def _indent_body(text: str, prefix: str) -> list[str]:
+    return [f"{prefix}{line}" if line.strip() else "" for line in text.splitlines()]
+
+
+def render_text(report: dict[str, Any], *, compact: bool = False) -> str:
+    """Format the normalized PR feedback brief for terminal / agent reading.
+
+    Prints full multi-line bodies by default so ``### Findings``, ``Posted = here``
+    sections, and inline ``Suggested fix:`` / ``Evidence:`` blocks stay intact.
+    Pass ``compact=True`` for single-line truncated previews.
+    """
     pr = report["pr"]
     checks = report["checks"]
     state_bits = [pr["state"]]
@@ -272,17 +386,26 @@ def render_text(report: dict[str, Any]) -> str:
         f"Branch: {pr['head']} -> {pr['base']} (head {pr['head_sha']}) · {pr['url']}",
         f"CI: {checks['passed_or_skipped']} passed/skipped, {len(checks['pending'])} pending, {len(checks['failed'])} failed",
     ]
+    if report.get("truncated"):
+        lines.append(f"Warning (truncated): {'; '.join(report['truncated'])}")
 
     if checks["failed"]:
         lines.extend(["", f"Failed CI checks ({len(checks['failed'])}):"])
         for chk in checks["failed"]:
             steps = ", ".join(chk["failed_steps"]) or "see job log"
-            lines.append(
-                f"  - [{chk['conclusion']}] {chk['name']} (id={chk['id']}, failed steps: {steps})"
-            )
+            if chk.get("kind") == "status":
+                url = f", url={chk['html_url']}" if chk.get("html_url") else ""
+                lines.append(
+                    f"  - [{chk['conclusion']}] {chk['name']} (status: {steps}{url})"
+                )
+            else:
+                lines.append(
+                    f"  - [{chk['conclusion']}] {chk['name']} (id={chk['id']}, failed steps: {steps})"
+                )
             for ann in chk["annotations"][:5]:
                 loc = f"{ann['path']}:{ann['line']} " if ann["path"] else ""
-                lines.append(f"      * {loc}{_preview(ann['message'], 160)}")
+                msg = _preview(ann["message"], 160) if compact else ann["message"]
+                lines.append(f"      * {loc}{msg}")
 
     threads = report["unresolved_threads"]
     if threads:
@@ -300,11 +423,17 @@ def render_text(report: dict[str, Any]) -> str:
                 f"  {idx}. {loc}{flag_str} by @{first['author']} "
                 f"(thread={t['thread_id']}, reply_to={t['reply_to_id']}):"
             )
-            lines.append(f"     {_preview(first['body'])}")
-            for follow in t["comments"][1:]:
-                lines.append(
-                    f"     -> @{follow['author']}: {_preview(follow['body'], 160)}"
-                )
+            if compact:
+                lines.append(f"     {_preview(first['body'])}")
+                for follow in t["comments"][1:]:
+                    lines.append(
+                        f"     -> @{follow['author']}: {_preview(follow['body'], 160)}"
+                    )
+            else:
+                lines.extend(_indent_body(first["body"], "     "))
+                for follow in t["comments"][1:]:
+                    lines.append(f"     -> @{follow['author']}:")
+                    lines.extend(_indent_body(follow["body"], "        "))
     else:
         lines.extend(["", "Review threads: none unresolved."])
 
@@ -312,7 +441,13 @@ def render_text(report: dict[str, Any]) -> str:
     if issue_comments:
         lines.extend(["", f"Top-level PR comments ({len(issue_comments)}):"])
         for c in issue_comments:
-            lines.append(f"  - @{c['author']} (id={c['id']}): {_preview(c['body'])}")
+            if compact:
+                lines.append(
+                    f"  - @{c['author']} (id={c['id']}): {_preview(c['body'])}"
+                )
+            else:
+                lines.append(f"  - @{c['author']} (id={c['id']}):")
+                lines.extend(_indent_body(c["body"], "      "))
 
     reviews = [
         r
@@ -322,10 +457,14 @@ def render_text(report: dict[str, Any]) -> str:
     if reviews:
         lines.extend(["", f"Reviews ({len(reviews)}):"])
         for r in reviews:
-            summary = _preview(r["body"], 180) if r["body"] else "(no body)"
-            lines.append(
-                f"  - @{r['author']} [{r['state']}] {r['submitted_at'][:16]}: {summary}"
-            )
+            header = f"  - @{r['author']} [{r['state']}] {r['submitted_at'][:16]}:"
+            if not r["body"]:
+                lines.append(f"{header} (no body)")
+            elif compact:
+                lines.append(f"{header} {_preview(r['body'], 180)}")
+            else:
+                lines.append(header)
+                lines.extend(_indent_body(r["body"], "      "))
 
     return "\n".join(lines)
 
@@ -350,20 +489,95 @@ def fetch_pr_feedback(
         "-F",
         f"number={pr_number}",
     )
-    pr_node = ((gql.get("data") or {}).get("repository") or {}).get("pullRequest")
+    gql_errors = _graphql_error_summary(gql)
+    pr_node = (
+        ((gql.get("data") or {}).get("repository") or {}).get("pullRequest")
+        if isinstance(gql, dict)
+        else None
+    )
     if not pr_node:
+        if gql_errors:
+            raise RuntimeError(
+                f"GraphQL query failed for PR #{pr_number}: {gql_errors}"
+            )
         raise RuntimeError(f"PR #{pr_number} not found in {repo}")
+
+    truncation_warnings: list[str] = []
+    if gql_errors:
+        truncation_warnings.append(f"partial GraphQL errors: {gql_errors}")
+
+    # Cursor-paginate reviewThreads so multi-round PRs with >100 total threads
+    # never silently drop newer unresolved threads.
+    threads_conn = pr_node.get("reviewThreads") or {}
+    all_thread_nodes = list(threads_conn.get("nodes") or ())
+    page_info = threads_conn.get("pageInfo") or {}
+    pages_fetched = 1
+    while (
+        page_info.get("hasNextPage")
+        and page_info.get("endCursor")
+        and pages_fetched < _MAX_THREAD_PAGES
+    ):
+        page_gql = _gh_json(
+            "api",
+            "graphql",
+            "-f",
+            f"query={_REVIEW_THREADS_PAGE_QUERY}",
+            "-f",
+            f"owner={owner}",
+            "-f",
+            f"name={name}",
+            "-F",
+            f"number={pr_number}",
+            "-f",
+            f"cursor={page_info['endCursor']}",
+        )
+        page_err = _graphql_error_summary(page_gql)
+        if page_err:
+            truncation_warnings.append(f"reviewThreads pagination error: {page_err}")
+        page_pr = (
+            ((page_gql.get("data") or {}).get("repository") or {}).get("pullRequest")
+            if isinstance(page_gql, dict)
+            else None
+        )
+        if not isinstance(page_pr, dict):
+            break
+        next_conn = page_pr.get("reviewThreads") or {}
+        all_thread_nodes.extend(next_conn.get("nodes") or ())
+        page_info = next_conn.get("pageInfo") or {}
+        pages_fetched += 1
+    pr_node = {
+        **pr_node,
+        "reviewThreads": {
+            "pageInfo": page_info,
+            "nodes": all_thread_nodes,
+        },
+    }
 
     head_sha = pr_node.get("headRefOid") or ""
     check_runs: list[dict[str, Any]] = []
+    commit_statuses: list[dict[str, Any]] = []
     annotations_by_id: dict[int, list[dict[str, Any]]] = {}
     job_steps_by_id: dict[int, list[str]] = {}
     if head_sha:
-        checks_resp = _gh_json(
-            "api",
-            f"repos/{owner}/{name}/commits/{head_sha}/check-runs?per_page=100",
-        )
-        check_runs = list(checks_resp.get("check_runs") or ())
+        total_count: int | None = None
+        for page in range(1, _MAX_CHECK_RUN_PAGES + 1):
+            checks_resp = _gh_json(
+                "api",
+                f"repos/{owner}/{name}/commits/{head_sha}/check-runs?per_page=100&page={page}",
+            )
+            batch = list(checks_resp.get("check_runs") or ())
+            check_runs.extend(batch)
+            if isinstance(checks_resp.get("total_count"), int):
+                total_count = int(checks_resp["total_count"])
+            if len(batch) < 100 or (
+                total_count is not None and len(check_runs) >= total_count
+            ):
+                break
+        if total_count is not None and len(check_runs) < total_count:
+            truncation_warnings.append(
+                f"check-runs truncated ({len(check_runs)}/{total_count})"
+            )
+
         for run in check_runs:
             if (
                 run.get("status") == "completed"
@@ -384,19 +598,31 @@ def fetch_pr_feedback(
                     failed_steps = [
                         str(s.get("name") or "")
                         for s in (job.get("steps") or ())
-                        if s.get("conclusion") in FAILED_CONCLUSIONS
+                        if isinstance(s, dict)
+                        and s.get("conclusion") in FAILED_CONCLUSIONS
                     ]
                     if failed_steps:
                         job_steps_by_id[run_id] = failed_steps
                 except RuntimeError:
                     pass
 
+        try:
+            status_resp = _gh_json(
+                "api", f"repos/{owner}/{name}/commits/{head_sha}/status"
+            )
+            if isinstance(status_resp, dict):
+                commit_statuses = list(status_resp.get("statuses") or ())
+        except RuntimeError:
+            pass
+
     return parse_feedback(
         pr_node,
         check_runs,
+        commit_statuses=commit_statuses,
         annotations_by_id=annotations_by_id,
         job_steps_by_id=job_steps_by_id,
         include_resolved=include_resolved,
+        truncation_warnings=truncation_warnings,
     )
 
 
@@ -413,6 +639,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Include resolved review threads in addition to unresolved ones",
     )
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="Truncate long comment and review bodies to single-line previews",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
 
@@ -427,7 +658,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
-        print(render_text(report))
+        print(render_text(report, compact=args.compact))
     return 0
 
 
