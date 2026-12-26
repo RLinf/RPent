@@ -99,28 +99,40 @@ format. To avoid writing the same history construction or compaction logic once
 per SDK, ``rpent/planner/context/`` defines a backend-neutral ``Request``
 contract translated by per-backend adapters. With ``--context-strategy default``,
 ``load_strategy`` returns ``None`` and leaves history management to each planner
-SDK.
+SDK (for example, ``ApiAgentLoop`` continues using its native
+``pydantic_ai_harness.TieredCompaction``).
 
-Pick the base class that matches how your planner manages history:
+All pluggable context-construction and compaction strategies subclass the
+generic ``BaseContextStrategy[CtxT]`` and implement
+``build_request(ctx: CtxT) -> Request``. The ``context_type`` class attribute
+declares the input context class and is auto-inferred from the generic
+parameter:
 
-- ``BaseContextStrategy``: rebuilds a fresh ``Request`` from structured
-  execution history each turn via ``build_request``, suited to stateless
-  long-horizon runs (for example, ``ReconstructedHistoryStrategy``, which powers
-  :ref:`code-as-policy-stateless`).
-- ``BaseCompactionStrategy``: compacts an existing multi-turn ``Request`` via
-  ``compact_request`` when approaching a ``TokenBudget``, suited to multi-turn
-  tool-call loops with reasoning traces (for example,
-  ``PrefixCompactionStrategy`` in ``rpent/planner/context/prefix_compaction.py``, used
-  by :ref:`rollout-planner`). ``compact_request`` accepts optional
-  server-measured ``current_tokens``; when retrying after a backend
-  context-overflow error, pass ``force=True`` to bypass threshold checks and
-  force a compaction pass. ``compact_request`` returns a new ``Request``
-  when it trims the input, or ``None`` when no compaction is needed.
+- ``BaseContextStrategy[TurnContext]``: event-sourced strategies that rebuild a
+  fresh ``Request`` from structured execution history (for example,
+  ``ReconstructedHistoryStrategy`` used by ``StatelessPlanner``, which powers
+  :ref:`code-as-policy-stateless`). Callers pass a 10-field ``TurnContext``
+  (``turn``, ``task_prompt``, ``system_prompt``, ``events``, ``observation``,
+  ``limits``, ``budget``, ``extra_instruction``, ``output_dir``, and ``memo``),
+  where ``limits: ExecutionLimits`` is required and ``budget`` is a
+  ``TokenBudget(window: int)``.
+- ``BaseContextStrategy[MessageContext]``: message-compaction strategies that
+  compact an existing multi-turn ``Request`` (for example,
+  ``PrefixCompactionStrategy`` in ``rpent/planner/context/prefix_compaction.py``,
+  used by :ref:`rollout-planner` via
+  ``RolloutPlanner(context_strategy=..., context_window=...)``). Callers pass
+  ``MessageContext(request, turn=0, tools=(), budget=None, current_tokens=None, force_compact=False, count_text=None, count_image_tokens=None)``.
+  Set ``current_tokens`` to a server-measured count when available, and set
+  ``force_compact=True`` to bypass threshold checks when retrying after a
+  backend context-overflow error.
+
+``RolloutPlanner`` keeps the adapted baseline ``system_prompt`` separate from
+per-turn rendered ``Request.system``, preserves ``PrefixCompactionStrategy``
+subclasses, and requires strict net token reduction when ``force_compact=True``.
 
 Before sending a request, call ``validate_request`` to verify tool pairing and
-``max_input_tokens``, then translate it with ``request_to_pydantic_ai``,
-``request_to_openai_messages`` (used by :ref:`rollout-planner`), or
-``CodexTextBackend``.
+``max_input_tokens``, then translate it with ``request_to_pydantic_ai`` or
+``request_to_openai_messages`` (used by :ref:`rollout-planner`).
 
 .. dropdown:: Request structure, pairing rules, and adapter details
 
@@ -155,8 +167,8 @@ Before sending a request, call ``validate_request`` to verify tool pairing and
    messages for consecutive ``tool`` items before any trailing ``role="user"``
    image or text message, and serializes ``ThinkingPart`` into
    ``reasoning_content`` for DeepSeek- and vLLM-style endpoints.
-   ``CodexTextBackend`` flattens text, thinking, tool calls, tool results, and
-   images into its turn input.
+   ``CodexTextBackend`` flattens text, reasoning, tool calls, tool results, and
+   images into a single-turn input.
 
 Toolkit
 -------

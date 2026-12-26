@@ -372,3 +372,27 @@ def test_planner_cancellation_closed_loop_does_not_raise() -> None:
     cancellation.cancel()
     assert cancellation.requested is True
     task._log_destroy_pending = False
+
+
+def test_build_context_planner_rejects_message_source_and_forwards_base_url(
+    tmp_path,
+) -> None:
+    from rpent.planner.base import build_context_planner
+    from rpent.planner.context.prefix_compaction import PrefixCompactionStrategy
+    from rpent.planner.stateless.model_backends.codex import CodexTextBackend
+
+    with pytest.raises(ValueError, match="TurnContext"):
+        build_context_planner(
+            "codex",
+            strategy=PrefixCompactionStrategy(),
+            output_dir=tmp_path,
+        )
+
+    p_text = build_context_planner(
+        "codex",
+        context_strategy="reconstructed_history",
+        output_dir=tmp_path,
+        base_url="https://example.invalid/v1",
+    )
+    assert isinstance(p_text.backend, CodexTextBackend)
+    assert p_text.backend.base_url == "https://example.invalid/v1"

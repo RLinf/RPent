@@ -21,6 +21,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import rpent.planner.context as context_mod
+import rpent.planner.context.strategy as strategy_mod
 from rpent.cli.check_llm import _parser as build_check_llm_parser
 from rpent.code_policy import POLICY_MODES
 from rpent.planner.base import (
@@ -35,6 +37,8 @@ from rpent.planner.check import (
     DEFAULT_TIMEOUT_S,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
+from rpent.planner.context.prefix_compaction import PrefixCompactionStrategy
+from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
 from rpent.planner.context.strategy import (
     BUILTIN_CONTEXT_STRATEGIES,
     BaseContextStrategy,
@@ -241,3 +245,42 @@ def test_context_window_override_gating_across_all_planners(planner: str) -> Non
             context_window=128000,
         )
         assert resolve_policy_options(stateless_args, robot).uses_stateless_loop is True
+
+
+def test_unified_context_strategy_hierarchy_contract() -> None:
+    """All built-in context strategies inherit BaseContextStrategy without legacy aliases."""
+    from rpent.planner.base import build_context_planner
+    from rpent.planner.context import MessageContext, TurnContext
+    from rpent.planner.rollout import RolloutPlanner
+    from rpent.planner.stateless.planner import StatelessPlanner
+
+    assert not hasattr(context_mod, "BaseCompactionStrategy")
+    assert not hasattr(strategy_mod, "BaseCompactionStrategy")
+    assert not hasattr(context_mod, "ContextSource")
+    assert not hasattr(strategy_mod, "ContextSource")
+    assert not hasattr(BaseContextStrategy, "compact_request")
+    assert "prefix_compaction" not in BUILTIN_CONTEXT_STRATEGIES
+
+    prefix = PrefixCompactionStrategy()
+    assert isinstance(prefix, BaseContextStrategy)
+    assert prefix.context_type is MessageContext
+    assert not hasattr(prefix, "compact_request")
+
+    reconstructed = ReconstructedHistoryStrategy()
+    assert isinstance(reconstructed, BaseContextStrategy)
+    assert reconstructed.context_type is TurnContext
+    assert not hasattr(reconstructed, "compact_request")
+
+    # Bidirectional context-type rejection across planners and builders.
+    class _DummyBackend:
+        pass
+
+    class _DummyClient:
+        pass
+
+    with pytest.raises(ValueError, match="TurnContext"):
+        StatelessPlanner(_DummyBackend(), strategy=prefix)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="TurnContext"):
+        build_context_planner("codex", strategy=prefix, output_dir=".")
+    with pytest.raises(ValueError, match="MessageContext"):
+        RolloutPlanner(client=_DummyClient(), model="m", context_strategy=reconstructed)

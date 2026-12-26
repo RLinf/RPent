@@ -48,6 +48,7 @@ from rpent.planner.context.strategy import (
     ExecutionLimits,
     TokenBudget,
     TurnContext,
+    require_strategy_context,
     validate_request,
 )
 from rpent.planner.context.types import (
@@ -140,8 +141,10 @@ class StatelessPlanner(Planner):
         ):
             raise ValueError("turn_timeout_s must be finite and positive")
         self.backend = backend
-        self.strategy = (
-            strategy if strategy is not None else ReconstructedHistoryStrategy()
+        self.strategy = require_strategy_context(
+            strategy if strategy is not None else ReconstructedHistoryStrategy(),
+            TurnContext,
+            caller="StatelessPlanner",
         )
         self.context_window = (
             DEFAULT_MAX_INPUT_TOKENS if context_window is None else int(context_window)

@@ -43,17 +43,24 @@ from rpent.planner.base import (
     execute_tool,
     run_planner_loop,
 )
+from rpent.planner.context import (
+    BaseContextStrategy,
+    MessageContext,
+    Request,
+    TokenBudget,
+)
 from rpent.planner.context.adapters import request_to_openai_messages
 from rpent.planner.context.prefix_compaction import (
     DEFAULT_PREFIX_COMPACTION,
     RETRY_FEEDBACK_PREFIX,
     PrefixCompactionConfig,
     PrefixCompactionStrategy,
+    estimate_openai_request_tokens,
     file_id_for,
     next_prompt_tokens,
     placeholder_image_url,
 )
-from rpent.planner.context.strategy import BaseCompactionStrategy, Request, TokenBudget
+from rpent.planner.context.strategy import require_strategy_context
 from rpent.planner.context.types import (
     ImagePart,
     Item,
@@ -182,22 +189,18 @@ def _opening_item(
     initial_observation_text: str,
     initial_images: Sequence[bytes],
     initial_image_cameras: Sequence[str],
-) -> Item:
-    text = (
-        f"{user_message}\n\n{initial_observation_text}"
-        if initial_observation_text
-        else user_message
+) -> Item | None:
+    text = "\n\n".join(
+        chunk for chunk in (user_message, initial_observation_text) if chunk
     )
-    images = tuple(map(bytes, initial_images))
-    if not images:
-        return Item(role="user", parts=(TextPart(text),))
-    if len(initial_image_cameras) == len(images):
+    raw_images = tuple(map(bytes, initial_images))
+    if len(initial_image_cameras) == len(raw_images):
         cameras = [str(c) for c in initial_image_cameras]
     else:
         obs_images = (_json_object(initial_observation_text) or {}).get("images")
         if (
             isinstance(obs_images, list)
-            and len(obs_images) == len(images)
+            and len(obs_images) == len(raw_images)
             and all(isinstance(i, dict) for i in obs_images)
         ):
             cameras = [
@@ -205,9 +208,16 @@ def _opening_item(
                 for i, entry in enumerate(obs_images)
             ]
         else:
-            cameras = [f"cam_{i}" for i in range(len(images))]
-    parts: list[Part] = [TextPart(text + "\n")]
-    for image, camera in zip(images, cameras, strict=True):
+            cameras = [f"cam_{i}" for i in range(len(raw_images))]
+    image_pairs = [
+        (image, camera)
+        for image, camera in zip(raw_images, cameras, strict=True)
+        if image
+    ]
+    if not image_pairs:
+        return Item(role="user", parts=(TextPart(text),)) if text else None
+    parts: list[Part] = [TextPart(text + "\n")] if text else []
+    for image, camera in image_pairs:
         parts.extend(_frame_parts("observation", f'step="0" camera="{camera}"', image))
     return Item(role="user", parts=tuple(parts))
 
@@ -231,7 +241,9 @@ def _assistant_item(
                 call_id=str(call.get("id") or ""),
                 name=str(fn.get("name") or ""),
                 arguments=_parse_tool_arguments(raw_args),
-                raw_arguments=raw_args if isinstance(raw_args, str) else None,
+                raw_arguments=raw_args
+                if isinstance(raw_args, str) and raw_args.strip()
+                else None,
             )
         )
     return Item(role="assistant", parts=tuple(parts))
@@ -245,7 +257,7 @@ def _tool_return_item(
     images: Sequence[bytes],
     image_envelope: tuple[str, str],
 ) -> Item:
-    frames = tuple(map(bytes, images))
+    frames = tuple(raw for raw in map(bytes, images) if raw)
     ids = [file_id_for(image) for image in frames]
     payload = json.dumps(
         [text, *(f"See file {fid}." for fid in ids)],
@@ -282,6 +294,16 @@ def _retry_item(feedback: str, pending_calls: Sequence[tuple[str, str]]) -> Item
     return Item(role="user", parts=(TextPart(text),))
 
 
+def _validate_context_strategy(
+    context_strategy: BaseContextStrategy[MessageContext]
+    | PrefixCompactionConfig
+    | None,
+) -> None:
+    if context_strategy is None or isinstance(context_strategy, PrefixCompactionConfig):
+        return
+    require_strategy_context(context_strategy, MessageContext, caller="RolloutPlanner")
+
+
 @dataclass
 class _RolloutHistory:
     """Internal multi-turn Chat Completions history with wire image caching."""
@@ -292,62 +314,60 @@ class _RolloutHistory:
     initial_observation_text: str = ""
     initial_images: Sequence[bytes] = ()
     initial_image_cameras: Sequence[str] = ()
-    compaction: BaseCompactionStrategy | PrefixCompactionConfig | None = (
+    context_strategy: BaseContextStrategy | PrefixCompactionConfig | None = (
         DEFAULT_PREFIX_COMPACTION
     )
+    context_window: int | None = None
     tool_image_envelope: tuple[str, str] = DEFAULT_TOOL_IMAGE_ENVELOPE
     count_text: Callable[[str], int] | None = None
     count_image_tokens: Callable[[bytes], int] | None = None
     items: list[Item] = field(default_factory=list)
     compaction_count: int = 0
+    last_usage: int = 0
 
     def __post_init__(self) -> None:
-        effective_count_text = self.count_text
-        effective_count_image_tokens = self.count_image_tokens
-        if isinstance(self.compaction, PrefixCompactionStrategy):
-            if self.compaction.count_text is not None:
-                effective_count_text = self.compaction.count_text
-            if self.compaction.count_image_tokens is not None:
-                effective_count_image_tokens = self.compaction.count_image_tokens
-        self._count_text = effective_count_text
-        self._count_image_tokens = effective_count_image_tokens
-
-        if self.compaction is None:
-            self._strategy: BaseCompactionStrategy | None = None
-        elif isinstance(self.compaction, PrefixCompactionConfig):
+        if self.context_window is not None:
+            _require_positive_int("context_window", self.context_window)
+        _validate_context_strategy(self.context_strategy)
+        if self.context_strategy is None:
+            self._strategy: BaseContextStrategy[MessageContext] | None = None
+        elif isinstance(self.context_strategy, PrefixCompactionConfig):
             self._strategy = PrefixCompactionStrategy(
-                self.compaction,
+                self.context_strategy,
                 tools=self.tools,
-                count_text=self._count_text,
-                count_image_tokens_fn=self._count_image_tokens,
+                count_text=self.count_text,
+                count_image_tokens_fn=self.count_image_tokens,
             )
-        elif type(self.compaction) is PrefixCompactionStrategy:
-            self._strategy = PrefixCompactionStrategy(
-                self.compaction.config,
-                tools=self.compaction.tools or self.tools,
-                count_text=self._count_text,
-                count_image_tokens_fn=self._count_image_tokens,
-            )
-        elif isinstance(self.compaction, BaseCompactionStrategy):
-            self._strategy = self.compaction
         else:
-            raise TypeError(
-                "compaction must be a BaseCompactionStrategy, PrefixCompactionConfig, or None; "
-                f"got {type(self.compaction).__name__}"
-            )
+            self._strategy = self.context_strategy
+        self._count_text = (
+            self._strategy.count_text
+            if isinstance(self._strategy, PrefixCompactionStrategy)
+            and self._strategy.count_text is not None
+            else self.count_text
+        )
+        self._count_image_tokens = (
+            self._strategy.count_image_tokens
+            if isinstance(self._strategy, PrefixCompactionStrategy)
+            and self._strategy.count_image_tokens is not None
+            else self.count_image_tokens
+        )
+        if self._strategy is not None:
+            self.system_prompt = self._strategy.adapt_system_prompt(self.system_prompt)
+        self._rendered_system: str = self.system_prompt
         self._image_data_urls: dict[tuple[bytes, str | None], str] = {}
         if not self.items:
-            self.items = [
-                _opening_item(
-                    self.user_message,
-                    self.initial_observation_text,
-                    self.initial_images,
-                    self.initial_image_cameras,
-                )
-            ]
+            opening = _opening_item(
+                self.user_message,
+                self.initial_observation_text,
+                self.initial_images,
+                self.initial_image_cameras,
+            )
+            if opening is not None:
+                self.items = [opening]
 
     def to_request(self) -> Request:
-        return Request(system=self.system_prompt, items=tuple(self.items))
+        return Request(system=self._rendered_system, items=tuple(self.items))
 
     def _encode_image_url(self, part: ImagePart) -> str:
         key = (part.data, part.media_type)
@@ -373,30 +393,16 @@ class _RolloutHistory:
             messages.insert(0, {"role": "system", "content": ""})
         return messages
 
-    def chat_payload(self, *, current_tokens: int | None = None) -> dict[str, Any]:
-        if len(self.items) > 1:
-            self.maybe_compact(current_tokens)
+    def chat_payload(self, *, turn: int = 0) -> dict[str, Any]:
+        if self._strategy is not None:
+            self.compact(tools=self.tools, turn=turn)
         return {"messages": self.wire_messages(inline_base64=True), "tools": self.tools}
 
-    def maybe_compact(
-        self,
-        current_tokens: int | None = None,
-        *,
-        budget: TokenBudget | None = None,
-        force: bool = False,
-    ) -> bool:
-        if self._strategy is None:
-            return False
-        compacted = self._strategy.compact_request(
-            self.to_request(),
-            budget=budget,
-            current_tokens=current_tokens,
-            force=force,
-        )
-        if compacted is None:
-            return False
-        self.items = list(compacted.items)
+    def _commit_compacted(self, req: Request) -> None:
+        self.items = list(req.items)
+        self._rendered_system = req.system
         self.compaction_count += 1
+        self.last_usage = 0
         active_images = {
             (p.data, p.media_type)
             for item in self.items
@@ -406,7 +412,81 @@ class _RolloutHistory:
         self._image_data_urls = {
             k: v for k, v in self._image_data_urls.items() if k in active_images
         }
-        return True
+
+    def compact(
+        self,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        *,
+        force: bool = False,
+        turn: int = 0,
+    ) -> bool:
+        if self._strategy is None:
+            return False
+        active_tools = tuple(self.tools if tools is None else tools)
+        raw_items = tuple(self.items)
+        prev_wire_req = Request(system=self._rendered_system, items=raw_items)
+        base_req = Request(system=self.system_prompt, items=raw_items)
+        current_tokens = (
+            None
+            if force or not self.last_usage
+            else next_prompt_tokens(
+                prev_wire_req,
+                active_tools,
+                self.last_usage,
+                count_text=self._count_text,
+                count_image_tokens_fn=self._count_image_tokens,
+            )
+        )
+        ctx = MessageContext(
+            request=base_req,
+            turn=turn,
+            tools=active_tools,
+            budget=(
+                TokenBudget(window=self.context_window)
+                if self.context_window is not None
+                else None
+            ),
+            current_tokens=current_tokens,
+            force_compact=force,
+            count_text=self._count_text,
+            count_image_tokens=self._count_image_tokens,
+        )
+        req = self._strategy.build_request(ctx)
+        items_changed = len(req.items) != len(raw_items) or (
+            req.items is not raw_items
+            and any(a is not b for a, b in zip(req.items, raw_items, strict=True))
+        )
+        system_changed = req.system != self._rendered_system
+        if not items_changed and not system_changed:
+            return False
+        if force:
+            if not (
+                type(self._strategy) is PrefixCompactionStrategy
+                and req.system == self._rendered_system
+                and items_changed
+            ):
+                before_tokens = estimate_openai_request_tokens(
+                    prev_wire_req,
+                    active_tools,
+                    count_text=self._count_text,
+                    count_image_tokens_fn=self._count_image_tokens,
+                )
+                after_tokens = estimate_openai_request_tokens(
+                    req,
+                    active_tools,
+                    count_text=self._count_text,
+                    count_image_tokens_fn=self._count_image_tokens,
+                )
+                if not (after_tokens < before_tokens):
+                    return False
+            self._commit_compacted(req)
+            return True
+        if items_changed:
+            self._commit_compacted(req)
+            return True
+        self._rendered_system = req.system
+        self.last_usage = 0
+        return False
 
     def next_prompt_tokens(self, last_usage: int = 0) -> int:
         return next_prompt_tokens(
@@ -738,9 +818,10 @@ class RolloutPlanner(Planner):
         client: Any,
         model: str,
         max_tokens: int = 8192,
-        compaction: BaseCompactionStrategy
+        context_strategy: BaseContextStrategy
         | PrefixCompactionConfig
         | None = DEFAULT_PREFIX_COMPACTION,
+        context_window: int | None = None,
         reasoning_effort: str | None = None,
         preserve_finish_reason: bool = False,
         max_output_retries: int = 1,
@@ -758,10 +839,14 @@ class RolloutPlanner(Planner):
             or max_output_retries < 0
         ):
             raise ValueError("max_output_retries must be a non-negative integer")
+        if context_window is not None:
+            _require_positive_int("context_window", context_window)
+        _validate_context_strategy(context_strategy)
         self._client = client
         self._model = model
         self._max_tokens = _require_positive_int("max_tokens", max_tokens)
-        self._compaction = compaction
+        self._context_strategy = context_strategy
+        self._context_window = context_window
         self._reasoning_effort = reasoning_effort
         self._preserve_finish_reason = bool(preserve_finish_reason)
         self._max_output_retries = max_output_retries
@@ -772,6 +857,12 @@ class RolloutPlanner(Planner):
         self._tool_image_envelope = tool_image_envelope
         self._count_text = count_text
         self._count_image_tokens = count_image_tokens
+
+    def effective_system_prompt(self, system_prompt: str) -> str:
+        """Return the system prompt actually sent to the model backend."""
+        if isinstance(self._context_strategy, BaseContextStrategy):
+            return self._context_strategy.adapt_system_prompt(system_prompt)
+        return system_prompt
 
     def solve(
         self,
@@ -823,7 +914,7 @@ class RolloutPlanner(Planner):
         client: Any,
         history: _RolloutHistory,
         *,
-        next_tokens: int | None,
+        turn: int,
         parallel_tool_calls: bool,
         status_err_cls: type[BaseException] | None,
         transport_errors: tuple[type[BaseException], ...],
@@ -837,7 +928,7 @@ class RolloutPlanner(Planner):
                     "tools": history.tools,
                 }
                 if overflow_retried
-                else history.chat_payload(current_tokens=next_tokens)
+                else history.chat_payload(turn=turn)
             )
             try:
                 return await _stream_completion(
@@ -856,10 +947,11 @@ class RolloutPlanner(Planner):
                     and getattr(exc, "status_code", None) == 400
                     and _context_overflow(getattr(exc, "body", None) or str(exc))
                 ):
-                    if overflow_retried or not history.maybe_compact(force=True):
+                    if overflow_retried or not history.compact(
+                        tools=history.tools, force=True, turn=turn
+                    ):
                         return None
                     overflow_retried = True
-                    next_tokens = None
                     continue
                 if transport_errors and isinstance(exc, transport_errors):
                     raise RolloutModelError(
@@ -1000,7 +1092,8 @@ class RolloutPlanner(Planner):
                 initial_observation_text=initial_text,
                 initial_images=initial_images,
                 initial_image_cameras=initial_cameras,
-                compaction=self._compaction,
+                context_strategy=self._context_strategy,
+                context_window=self._context_window,
                 tool_image_envelope=self._tool_image_envelope,
                 count_text=self._count_text,
                 count_image_tokens=self._count_image_tokens,
@@ -1013,7 +1106,6 @@ class RolloutPlanner(Planner):
             parallel_tool_calls = self._max_parallel_read_calls > 1 and bool(
                 readonly_tools
             )
-            next_tokens: int | None = None
             output_retries = 0
             stop_reason: str | None = None
             finish_result: dict[str, Any] | None = None
@@ -1028,7 +1120,7 @@ class RolloutPlanner(Planner):
                 reply = await self._request_turn(
                     client,
                     history,
-                    next_tokens=next_tokens,
+                    turn=stats["turns_used"],
                     parallel_tool_calls=parallel_tool_calls,
                     status_err_cls=status_err_cls,
                     transport_errors=transport_errors,
@@ -1205,9 +1297,7 @@ class RolloutPlanner(Planner):
                 if turns >= max_turns:
                     stop_reason = "request_limit"
                     break
-                next_tokens = history.next_prompt_tokens(
-                    reply.total_tokens if reply.input_tokens else 0
-                )
+                history.last_usage = reply.total_tokens if reply.input_tokens else 0
 
             return _finish(
                 history,

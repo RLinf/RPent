@@ -75,14 +75,16 @@ Planner
 规划器上下文
 ------------
 
-Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格式。为了避免同一套历史构造或压缩策略按后端重复实现，``rpent/planner/context/`` 定义了与后端无关的 ``Request`` 中间格式，并通过适配器统一转换。使用默认的 ``--context-strategy default`` 时，``load_strategy`` 返回 ``None``，对话历史仍由各规划器 SDK 自行管理。
+Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格式。为了避免同一套历史构造或压缩策略按后端重复实现，``rpent/planner/context/`` 定义了与后端无关的 ``Request`` 中间格式，并通过适配器统一转换。使用默认的 ``--context-strategy default`` 时，``load_strategy`` 返回 ``None``，对话历史仍由各规划器 SDK 自行管理（例如 ``ApiAgentLoop`` 继续使用其原生的 ``pydantic_ai_harness.TieredCompaction``\ ）。
 
-按历史管理方式选择对应基类：
+所有可插拔的上下文构造与压缩策略统一继承泛型 ``BaseContextStrategy[CtxT]``\ ，并实现 ``build_request(ctx: CtxT) -> Request``\ 。类属性 ``context_type`` 声明输入上下文类型，自动从泛型参数推断：
 
-- ``BaseContextStrategy``：每轮通过 ``build_request`` 从结构化执行历史重新拼出完整 ``Request``，适合无状态长任务（例如支撑 :ref:`code-as-policy-stateless` 的 ``ReconstructedHistoryStrategy``）。
-- ``BaseCompactionStrategy``：保留已有多轮对话，在接近 ``TokenBudget`` 上限时通过 ``compact_request`` 裁剪 ``Request``，适合带工具调用和推理过程的多轮循环（例如 ``rpent/planner/context/prefix_compaction.py`` 中供 :ref:`rollout-planner` 使用的 ``PrefixCompactionStrategy``）。调用 ``compact_request`` 时可传入服务端实测的 ``current_tokens``；请求因超出上下文窗口被服务端拒绝、需要重试时，可传入 ``force=True`` 跳过常规阈值判断并强制执行一次压缩。``compact_request`` 触发裁剪时返回新的 ``Request``，无需裁剪时返回 ``None``。
+- ``BaseContextStrategy[TurnContext]``\ ：事件驱动策略，从结构化执行历史重建完整 ``Request``\ （例如支撑 :ref:`code-as-policy-stateless` 的 ``StatelessPlanner`` 与 ``ReconstructedHistoryStrategy``\ ）。调用方传入 10 字段的 ``TurnContext``\ （``turn``\ 、``task_prompt``\ 、``system_prompt``\ 、``events``\ 、``observation``\ 、``limits``\ 、``budget``\ 、``extra_instruction``\ 、``output_dir`` 和 ``memo``\ ），其中 ``limits: ExecutionLimits`` 为必填项，``budget`` 为 ``TokenBudget(window: int)``\ 。
+- ``BaseContextStrategy[MessageContext]``\ ：消息压缩策略，裁剪已有多轮 ``Request``\ （例如 ``rpent/planner/context/prefix_compaction.py`` 中供 :ref:`rollout-planner` 使用的 ``PrefixCompactionStrategy``\ ，经 ``RolloutPlanner(context_strategy=..., context_window=...)`` 配置）。调用方传入 ``MessageContext(request, turn=0, tools=(), budget=None, current_tokens=None, force_compact=False, count_text=None, count_image_tokens=None)``\ 。服务端返回实测 token 数时填入 ``current_tokens``\ ；后端报上下文溢出、重试压缩时设 ``force_compact=True``\ ，跳过常规阈值检查。
 
-发送前先用 ``validate_request`` 校验工具调用配对和 ``max_input_tokens``，再通过 ``request_to_pydantic_ai``、``request_to_openai_messages``\ （供 :ref:`rollout-planner` 使用）或 ``CodexTextBackend`` 转换为目标后端输入。
+``RolloutPlanner`` 将适配后的基准 ``system_prompt`` 与每轮渲染的 ``Request.system`` 分开维护，保留 ``PrefixCompactionStrategy`` 子类实例，并在 ``force_compact=True`` 时要求 token 数严格净减少。
+
+发送前先用 ``validate_request`` 校验工具调用配对和 ``max_input_tokens``\ ，再通过 ``request_to_pydantic_ai`` 或 ``request_to_openai_messages``\ （供 :ref:`rollout-planner` 使用）转换为目标后端输入。
 
 .. dropdown:: Request 结构、配对校验与后端转换规则
 

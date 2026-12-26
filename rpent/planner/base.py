@@ -505,7 +505,11 @@ def build_context_planner(
     no_images: bool = False,
 ) -> Planner:
     """Assemble ``StatelessPlanner`` from a context strategy and backend."""
-    from rpent.planner.context.strategy import load_strategy
+    from rpent.planner.context.strategy import (
+        TurnContext,
+        load_strategy,
+        require_strategy_context,
+    )
     from rpent.planner.context.types import DEFAULT_MAX_INPUT_TOKENS
     from rpent.planner.stateless.planner import StatelessPlanner
 
@@ -528,6 +532,9 @@ def build_context_planner(
             "build_context_planner requires a stateless context_strategy "
             "(not 'default')"
         )
+    strategy = require_strategy_context(
+        strategy, TurnContext, caller="build_context_planner"
+    )
     if planner_type not in CONTEXT_PLANNERS:
         raise ValueError(
             f"Stateless context strategy {strategy.name!r} is only supported for "
@@ -564,6 +571,7 @@ def build_context_planner(
         backend = CodexTextBackend(
             model=model,
             reasoning_effort=effective_reasoning,
+            base_url=base_url,
             timeout_s=effective_turn_timeout,
             sandbox=effective_sandbox,
             no_images=no_images,

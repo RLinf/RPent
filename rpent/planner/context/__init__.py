@@ -24,9 +24,9 @@ from rpent.planner.context.adapters import (
     request_to_pydantic_ai,
 )
 from rpent.planner.context.strategy import (
-    BaseCompactionStrategy,
     BaseContextStrategy,
     ExecutionLimits,
+    MessageContext,
     Request,
     StrategyDefaults,
     TokenBudget,
@@ -86,7 +86,6 @@ __all__ = [
     "DEFAULT_VISION_TOKENS",
     "IMAGE_TOKEN_ESTIMATE",
     "PYTHON_TOOL_NAME",
-    "BaseCompactionStrategy",
     "BaseContextStrategy",
     "CellRecord",
     "ContextError",
@@ -96,6 +95,7 @@ __all__ = [
     "InputTokenBudgetExceeded",
     "InvalidRequestError",
     "Item",
+    "MessageContext",
     "ObservationSnapshot",
     "Part",
     "PrefixCompactionConfig",

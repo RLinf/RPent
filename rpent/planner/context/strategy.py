@@ -16,12 +16,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, ClassVar, Generic, TypeVar, get_args, get_origin
 
 from rpent.planner.context.types import (
     HistoryStore,
@@ -69,10 +69,18 @@ class TokenBudget:
 
     window: int
 
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.window, bool)
+            or not isinstance(self.window, int)
+            or self.window < 1
+        ):
+            raise ValueError("TokenBudget.window must be a positive integer")
+
 
 @dataclass(frozen=True)
 class TurnContext:
-    """Immutable snapshot of planner state passed to ``BaseContextStrategy.build_request``."""
+    """Immutable snapshot of planner state passed to ``BaseContextStrategy[TurnContext].build_request``."""
 
     turn: int
     task_prompt: str
@@ -101,13 +109,76 @@ class Request:
             object.__setattr__(self, "items", tuple(self.items))
 
 
-class BaseContextStrategy:
-    """Base class for planner context-construction strategies."""
+@dataclass(frozen=True)
+class MessageContext:
+    """Immutable message-history snapshot passed to ``BaseContextStrategy[MessageContext].build_request``."""
+
+    request: Request
+    turn: int = 0
+    tools: tuple[Mapping[str, Any], ...] = ()
+    budget: TokenBudget | None = None
+    current_tokens: int | None = None
+    force_compact: bool = False
+    count_text: Callable[[str], int] | None = None
+    count_image_tokens: Callable[[bytes], int] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tools, tuple):
+            object.__setattr__(self, "tools", tuple(self.tools))
+
+
+CtxT = TypeVar("CtxT", TurnContext, MessageContext)
+
+
+class BaseContextStrategy(Generic[CtxT]):
+    """Base class for planner context-construction and compaction strategies."""
 
     name: str = "base"
+    context_type: ClassVar[type[TurnContext | MessageContext]] = TurnContext
+    _resolved_context_type: ClassVar[type[TurnContext | MessageContext] | None] = None
     defaults: StrategyDefaults = StrategyDefaults()
 
-    def build_request(self, ctx: TurnContext) -> Request:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        candidates: set[Any] = set()
+        if "context_type" in cls.__dict__:
+            candidates.add(cls.__dict__["context_type"])
+        for orig_base in cls.__dict__.get("__orig_bases__", ()):
+            origin = get_origin(orig_base)
+            if origin is BaseContextStrategy or (
+                isinstance(origin, type) and issubclass(origin, BaseContextStrategy)
+            ):
+                args = get_args(orig_base)
+                if len(args) == 1 and not isinstance(args[0], TypeVar):
+                    candidates.add(args[0])
+        for base in cls.__bases__:
+            if (
+                issubclass(base, BaseContextStrategy)
+                and base._resolved_context_type is not None
+            ):
+                candidates.add(base._resolved_context_type)
+        for candidate in candidates:
+            if not (
+                isinstance(candidate, type)
+                and issubclass(candidate, (TurnContext, MessageContext))
+            ):
+                raise TypeError(
+                    f"{cls.__name__} context_type must be TurnContext or MessageContext, "
+                    f"got {candidate!r}"
+                )
+        if len(candidates) > 1:
+            names = ", ".join(sorted(c.__name__ for c in candidates))
+            raise TypeError(
+                f"{cls.__name__} declares conflicting context types: {names}"
+            )
+        if len(candidates) == 1:
+            resolved = next(iter(candidates))
+            cls.context_type = resolved
+            cls._resolved_context_type = resolved
+        else:
+            cls._resolved_context_type = None
+
+    def build_request(self, ctx: CtxT) -> Request:
         """Build the model Request for the current turn."""
         raise NotImplementedError
 
@@ -116,24 +187,26 @@ class BaseContextStrategy:
         return system_prompt
 
 
-class BaseCompactionStrategy:
-    """Base class for request-level context compaction strategies."""
+def require_strategy_context(
+    strategy: Any,
+    expected: type[CtxT],
+    *,
+    caller: str,
+) -> BaseContextStrategy[CtxT]:
+    """Validate that ``strategy`` is a ``BaseContextStrategy`` bound to ``expected``."""
+    if not isinstance(strategy, BaseContextStrategy):
+        raise TypeError(
+            f"{caller} requires a BaseContextStrategy, got {type(strategy).__name__}"
+        )
+    if not issubclass(strategy.context_type, expected):
+        raise ValueError(
+            f"{caller} requires a {expected.__name__} context strategy; "
+            f"got {type(strategy).__name__} with context_type={strategy.context_type.__name__}"
+        )
+    return strategy
 
-    name: str = "base"
 
-    def compact_request(
-        self,
-        request: Request,
-        *,
-        budget: TokenBudget | None = None,
-        current_tokens: int | None = None,
-        force: bool = False,
-    ) -> Request | None:
-        """Return a compacted Request preserving pairing invariants, or None if unchanged."""
-        raise NotImplementedError
-
-
-def load_strategy(spec: str) -> BaseContextStrategy | None:
+def load_strategy(spec: str) -> BaseContextStrategy[TurnContext] | None:
     """Load a built-in context strategy (``'default'`` or ``'reconstructed_history'``)."""
     if not isinstance(spec, str) or not spec.strip():
         raise ValueError("Strategy spec must be a non-empty string")
@@ -145,7 +218,9 @@ def load_strategy(spec: str) -> BaseContextStrategy | None:
             ReconstructedHistoryStrategy,
         )
 
-        return ReconstructedHistoryStrategy()
+        return require_strategy_context(
+            ReconstructedHistoryStrategy(), TurnContext, caller="load_strategy"
+        )
     raise ValueError(
         f"Unsupported context strategy {spec!r}; expected one of: "
         f"{', '.join(BUILTIN_CONTEXT_STRATEGIES)}"

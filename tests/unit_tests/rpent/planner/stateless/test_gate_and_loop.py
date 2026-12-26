@@ -678,3 +678,10 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
         assert tools.finish_result is None
     finally:
         tools.close()
+
+
+def test_stateless_planner_rejects_message_source_strategy() -> None:
+    from rpent.planner.context.prefix_compaction import PrefixCompactionStrategy
+
+    with pytest.raises(ValueError, match="TurnContext"):
+        StatelessPlanner(ScriptedBackend([]), strategy=PrefixCompactionStrategy())
