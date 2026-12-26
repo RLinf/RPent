@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 from collections.abc import Collection, Mapping
 from copy import deepcopy
@@ -26,12 +27,15 @@ from pathlib import Path
 from typing import Any
 
 from rpent.code_policy.runtime import (
+    MAX_SOURCE_BYTES,
     TERMINATE_CELL,
     CellCallLimitError,
     CellOutcome,
     CellResult,
     CellRunner,
+    StreamingCell,
 )
+from rpent.code_policy.streaming import CodeStreamParser
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture, current_tool_call
@@ -74,6 +78,20 @@ class _CellRun:
     images: list[bytes] = field(default_factory=list)
     last_result: dict[str, Any] | None = None
     verdict: dict[str, Any] | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    parent_tool_call_id: str | None = None
+    child_tool_call_ids: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _ActiveCodeStream:
+    call_id: str
+    parser: CodeStreamParser
+    run: _CellRun
+    cell: StreamingCell
+    cell_before: int
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    started: bool = False
 
 
 class CodePolicyTools(Toolkit):
@@ -118,6 +136,7 @@ class CodePolicyTools(Toolkit):
         self._include_images = include_images
         self._include_operator_tools = bool(include_operator_tools)
         self._latch_finish = bool(latch_finish)
+        self._active_stream: _ActiveCodeStream | None = None
         self._timeout_s = timeout_s
         self._max_calls = max_calls
         self._output_dir = Path(output_dir) / "code_policy"
@@ -232,6 +251,102 @@ class CodePolicyTools(Toolkit):
     ) -> None:
         """Hook invoked when executing a Python cell raises an unexpected exception."""
 
+    def _can_stream_locked(self) -> bool:
+        return not (
+            self._scheduler.paused
+            or self._scheduler.closed
+            or (
+                self._scheduler.limit is not None
+                and self._scheduler.calls >= self._scheduler.limit
+            )
+            or bool(self._scheduler.active)
+            or bool(self._scheduler.pending)
+            or (self._latch_finish and self._finish_result is not None)
+        )
+
+    def begin_code_stream(self, call_id: str) -> None:
+        """Open a streaming Python cell before tool-call JSON completes."""
+        if not call_id:
+            return
+        with self._scheduler.condition:
+            if not self._can_stream_locked():
+                return
+            previous = self._active_stream
+            memo_in = deepcopy(self._memo)
+            self._active_stream = None
+        if previous is not None:
+            self._abort_stream_instance(previous)
+        run = _CellRun()
+        cell_before = self._runner.cell
+        cell = self._runner.start_stream(
+            dispatch=lambda name, arguments: self._dispatch(run, name, arguments),
+            memo=memo_in,
+            timeout_s=self._timeout_s,
+            max_calls=self._max_calls,
+        )
+        active = _ActiveCodeStream(
+            call_id=call_id,
+            parser=CodeStreamParser(),
+            run=run,
+            cell=cell,
+            cell_before=cell_before,
+        )
+        with self._scheduler.condition:
+            if not self._can_stream_locked():
+                abort_now = True
+            else:
+                self._active_stream = active
+                abort_now = False
+        if abort_now:
+            self._abort_stream_instance(active)
+
+    def feed_code_json_delta(self, call_id: str, partial_json: str) -> None:
+        """Feed a partial JSON fragment for ``python`` arguments and execute ready statements."""
+        if not partial_json:
+            return
+        with self._scheduler.condition:
+            active = self._active_stream
+            if active is None or active.call_id != call_id:
+                return
+            if not self._can_stream_locked():
+                return
+        oversized = False
+        with active.lock:
+            batches = active.parser.feed_json(partial_json)
+            if len(active.parser.decoded_text.encode("utf-8")) > MAX_SOURCE_BYTES:
+                oversized = True
+            else:
+                for batch in batches:
+                    if not batch.calls_robo:
+                        continue
+                    if not active.started:
+                        active.started = True
+                        self._on_cell_started()
+                    active.cell.push_statement(batch.source)
+        if oversized:
+            self.abort_code_stream(call_id)
+
+    def abort_code_stream(self, call_id: str | None = None) -> None:
+        """Abort and discard an unjoined streaming Python cell."""
+        with self._scheduler.condition:
+            active = self._active_stream
+            if active is None:
+                return
+            if call_id is not None and active.call_id != call_id:
+                return
+            self._active_stream = None
+        self._abort_stream_instance(active)
+
+    def _finish_abort_stream(self, active: _ActiveCodeStream) -> None:
+        active.cell.join()
+        if active.run.calls:
+            with self._scheduler.condition:
+                self._execution_uncertain = True
+
+    def _abort_stream_instance(self, active: _ActiveCodeStream) -> None:
+        active.cell.request_abort()
+        self._finish_abort_stream(active)
+
     @tool(uncertain_on_error=False)
     def python(self, code: str) -> ToolResult:
         """Execute a one-shot Python cell with the robot API `robo` and transactional JSON `memo`.
@@ -242,21 +357,62 @@ class CodePolicyTools(Toolkit):
         operation = current_tool_operation()
         register_cancel = operation.on_cancel if operation is not None else None
         is_cancelled = operation.cancel_event.is_set if operation is not None else None
-        run = _CellRun()
-        cell_before = self._runner.cell
-        self._on_cell_started()
+        with self._scheduler.condition:
+            active = self._active_stream
+            self._active_stream = None
+        trailing: list[str] | None = None
+        if active is not None and not active.cell.started:
+            # Nothing pre-executed: abort the idle stream and run on this thread
+            # so current_tool_call is natively bound for EnvState capture.
+            self._abort_stream_instance(active)
+            active = None
+        elif (
+            active is not None
+            and isinstance(code, str)
+            and len(code.encode("utf-8")) <= MAX_SOURCE_BYTES
+        ):
+            with active.lock:
+                parsed_tail = active.parser.finish(code)
+            if parsed_tail is not None:
+                trailing = [batch.source for batch in parsed_tail]
+        use_stream = trailing is not None
+        if active is not None and not use_stream:
+            self._abort_stream_instance(active)
+            active = None
+
+        if use_stream and active is not None:
+            run = active.run
+            cell_before = active.cell_before
+            with active.lock:
+                if not active.started:
+                    active.started = True
+                    self._on_cell_started()
+            self._bind_stream_parent(run)
+        else:
+            run = _CellRun()
+            cell_before = self._runner.cell
+            self._on_cell_started()
         try:
-            with self._scheduler.condition:
-                memo_in = deepcopy(self._memo)
-            cell_result = self._runner.execute(
-                code,
-                dispatch=lambda name, arguments: self._dispatch(run, name, arguments),
-                memo=memo_in,
-                timeout_s=self._timeout_s,
-                max_calls=self._max_calls,
-                register_cancel=register_cancel,
-                is_cancelled=is_cancelled,
-            )
+            if use_stream and active is not None and trailing is not None:
+                detach = active.cell.attach_cancel_hook(register_cancel, is_cancelled)
+                try:
+                    cell_result = active.cell.finish(code, trailing_statements=trailing)
+                finally:
+                    detach()
+            else:
+                with self._scheduler.condition:
+                    memo_in = deepcopy(self._memo)
+                cell_result = self._runner.execute(
+                    code,
+                    dispatch=lambda name, arguments: self._dispatch(
+                        run, name, arguments
+                    ),
+                    memo=memo_in,
+                    timeout_s=self._timeout_s,
+                    max_calls=self._max_calls,
+                    register_cancel=register_cancel,
+                    is_cancelled=is_cancelled,
+                )
             with self._scheduler.condition:
                 verdict = run.verdict
                 if verdict is not None:
@@ -392,7 +548,7 @@ class CodePolicyTools(Toolkit):
             "arguments": arguments,
         }
         try:
-            result = self._execute_robot_call(name, arguments)
+            result = self._execute_robot_call(run, name, arguments)
             result_dict = result.to_dict()
             entry["result"] = result_dict
             run.last_result = result_dict
@@ -408,8 +564,6 @@ class CodePolicyTools(Toolkit):
             verdict = finish_payload(name, result.data, is_error=result.is_error)
             if verdict is not None:
                 run.verdict = verdict
-                with self._scheduler.condition:
-                    self._finish_result = verdict
                 return TERMINATE_CELL
             if _is_interrupted_result(result):
                 self._scheduler.cancel()
@@ -426,13 +580,30 @@ class CodePolicyTools(Toolkit):
             with (self._output_dir / "calls.jsonl").open("a", encoding="utf-8") as file:
                 file.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
 
-    def _execute_robot_call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+    @staticmethod
+    def _bind_stream_parent(run: _CellRun) -> None:
+        parent = current_tool_call.get()
+        if parent is None:
+            return
+        with run.lock:
+            run.parent_tool_call_id = parent.tool_call_id
+            pending_child_ids = list(run.child_tool_call_ids)
+            run.child_tool_call_ids.clear()
+        for child_id in pending_child_ids:
+            parent.state.update_tool_call(
+                child_id,
+                source_ids={"rpent.parent_tool_call_id": parent.tool_call_id},
+            )
+
+    def _execute_robot_call(
+        self, run: _CellRun, name: str, arguments: dict[str, Any]
+    ) -> ToolResult:
         declaration = self._declarations.get(name) or self._toolkit.get_tool(name)
         uncertain_on_error = (
             declaration is None or declaration.may_have_side_effects_on_error
         )
         try:
-            result = self._run_captured_robot_call(name, arguments)
+            result = self._run_captured_robot_call(run, name, arguments)
         except BaseException:
             if uncertain_on_error:
                 with self._scheduler.condition:
@@ -446,25 +617,37 @@ class CodePolicyTools(Toolkit):
         return result
 
     def _run_captured_robot_call(
-        self, name: str, arguments: dict[str, Any]
+        self, run: _CellRun, name: str, arguments: dict[str, Any]
     ) -> ToolResult:
         parent = current_tool_call.get()
-        if parent is None:
-            return self._toolkit.execute_tool(name, arguments)
+        if parent is not None:
+            state = parent.state
+            parent_id: str | None = parent.tool_call_id
+        else:
+            state = self._toolkit.optional_state
+            if state is None or state.get_task() is None:
+                return self._toolkit.execute_tool(name, arguments)
+            with run.lock:
+                parent_id = run.parent_tool_call_id
 
-        state = parent.state
-        child = ToolCallCapture(
-            state,
-            state.register_tool_call(
-                planner_id=None,
-                name=name,
-                origin="program",
-                arguments=Payload(
-                    "rpent.tool_args", arguments, completeness="complete"
-                ),
-                source_ids={"rpent.parent_tool_call_id": parent.tool_call_id},
-            ),
+        child_id = state.register_tool_call(
+            planner_id=None,
+            name=name,
+            origin="program",
+            arguments=Payload("rpent.tool_args", arguments, completeness="complete"),
+            source_ids={"rpent.parent_tool_call_id": parent_id} if parent_id else {},
         )
+        if parent is None and parent_id is None:
+            with run.lock:
+                bound_parent_id = run.parent_tool_call_id
+                if bound_parent_id is None:
+                    run.child_tool_call_ids.append(child_id)
+            if bound_parent_id is not None:
+                state.update_tool_call(
+                    child_id,
+                    source_ids={"rpent.parent_tool_call_id": bound_parent_id},
+                )
+        child = ToolCallCapture(state, child_id)
         with child.bind():
             try:
                 result = self._toolkit.execute_tool(name, arguments)
@@ -485,15 +668,23 @@ class CodePolicyTools(Toolkit):
     def cancel_active_and_wait(self) -> None:
         """Pause admission, cancel Python and underlying robot calls, and wait."""
         with self._scheduler.condition:
+            active = self._active_stream
+            self._active_stream = None
+            stream_started = active is not None and active.cell.started
             already_finished = (
                 self._finish_result is not None
                 and not self._scheduler.active
                 and not self._scheduler.pending
+                and not stream_started
             )
             if not already_finished:
                 self._paused_underlying = True
-        calls = self._scheduler.cancel()
+            calls = self._scheduler.cancel()
+        if active is not None:
+            active.cell.request_abort()
         if already_finished:
+            if active is not None:
+                self._finish_abort_stream(active)
             return
         try:
             self._toolkit.cancel_active_and_wait()
@@ -502,6 +693,8 @@ class CodePolicyTools(Toolkit):
                 self._execution_uncertain = True
             raise
         finally:
+            if active is not None:
+                self._finish_abort_stream(active)
             self._scheduler.wait(calls)
 
     def resume_calls(self) -> None:
@@ -519,12 +712,17 @@ class CodePolicyTools(Toolkit):
 
     def close(self) -> None:
         """Close admission, drain active calls, and restore underlying if paused by us."""
-        calls = self._scheduler.cancel(close=True)
-        need_drain = bool(calls)
         with self._scheduler.condition:
+            active = self._active_stream
+            self._active_stream = None
+            stream_started = active is not None and active.cell.started
+            calls = self._scheduler.cancel(close=True)
+            need_drain = bool(calls) or stream_started
             if need_drain:
                 self._paused_underlying = True
             need_resume = self._paused_underlying or need_drain
+        if active is not None:
+            active.cell.request_abort()
         try:
             if need_drain:
                 try:
@@ -534,7 +732,11 @@ class CodePolicyTools(Toolkit):
                         self._execution_uncertain = True
                     raise
                 finally:
+                    if active is not None:
+                        self._finish_abort_stream(active)
                     self._scheduler.wait(calls)
+            elif active is not None:
+                self._finish_abort_stream(active)
         finally:
             for _ in range(2):
                 with self._scheduler.condition:
