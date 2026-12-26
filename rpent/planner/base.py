@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     # These are contracts for the planner's own interfaces, not imports it
     # executes; keeping them here lets the CLI read this module's constants
     # without the planner packages installed.
+    from rpent.planner.model_settings import ModelRequestOverrides
     from rpent.tools.base import ToolResult
     from rpent.tools.toolkit import Toolkit
 
@@ -503,6 +504,7 @@ def build_context_planner(
     codex_sandbox: str | None = None,
     dashboard_events: DashboardEventSink | None = None,
     no_images: bool = False,
+    model_overrides: ModelRequestOverrides | None = None,
 ) -> Planner:
     """Assemble ``StatelessPlanner`` from a context strategy and backend."""
     from rpent.planner.context.strategy import load_strategy
@@ -511,6 +513,10 @@ def build_context_planner(
 
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
     validated_max_tokens = _validate_max_tokens(max_tokens)
+    if model_overrides is not None and planner_type != "api":
+        from rpent.planner.model_settings import model_settings_planner_error
+
+        raise ValueError(model_settings_planner_error(planner_type))
 
     if strategy is None:
         if context_strategy is None:
@@ -552,6 +558,7 @@ def build_context_planner(
             reasoning_effort=effective_reasoning,
             no_images=no_images,
             timeout_s=effective_turn_timeout,
+            model_overrides=model_overrides,
         )
     else:
         from rpent.planner.stateless.model_backends.codex import CodexTextBackend
@@ -611,6 +618,7 @@ def build_planner(
     interactive: bool = False,
     context_strategy: str = "default",
     strategy: BaseContextStrategy | None = None,
+    model_overrides: ModelRequestOverrides | None = None,
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
@@ -622,6 +630,10 @@ def build_planner(
     context_strategy = context_strategy.strip()
     if strategy is not None and context_strategy == "default":
         context_strategy = strategy.name
+    if model_overrides is not None and planner_type != "api":
+        from rpent.planner.model_settings import model_settings_planner_error
+
+        raise ValueError(model_settings_planner_error(planner_type))
     if context_strategy != "default" or strategy is not None:
         return build_context_planner(
             planner_type,
@@ -637,6 +649,7 @@ def build_planner(
             codex_sandbox=codex_sandbox,
             dashboard_events=dashboard_events,
             no_images=no_images,
+            model_overrides=model_overrides,
         )
 
     # CLI planners reach the memory corpus only through these extra directories.
@@ -660,6 +673,7 @@ def build_planner(
             no_images=no_images,
             timeout_s=api_timeout_s,
             interactive=interactive,
+            model_overrides=model_overrides,
         )
     if planner_type == "claude_code":
         from rpent.planner.claude_code import ClaudeCodePlanner

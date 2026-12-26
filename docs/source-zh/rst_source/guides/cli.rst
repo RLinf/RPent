@@ -86,9 +86,12 @@
    * - ``--context-window``
      - ``—``
      - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或 ``--context-strategy reconstructed_history`` 下的 ``codex`` 规划器（其他规划器会拒绝）。默认 ``api`` 模式下用于触发压缩（优先检测模型上下文长度，无法获取时回退至 ``200000``）；``reconstructed_history`` 模式下用作每轮历史预算（``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``\ ，``codex`` 默认为 ``300000``）。详见 :ref:`planner-api` 和 :ref:`code-as-policy-stateless`\ 。
+   * - ``--model-settings``
+     - ``—``
+     - 仅 ``api``：以 JSON 对象或 ``@path/to/file.json`` 覆盖模型请求参数。其他规划器会拒绝此参数。支持字段、校验规则和推理设置见 :ref:`planner-model-settings`\ 。
    * - ``--reasoning-effort``
      - ``api``：``high``；``claude_code``、``codex``、``gemini_cli``、``opencode``：``none``
-     - 在线规划器的推理强度（``--context-strategy reconstructed_history`` 下 ``api`` 与 ``codex`` 均默认为 ``high``\ ）：``none``、``low``、``medium``、``high`` 或 ``xhigh``，实际支持取决于后端和模型（Gemini CLI 最高支持 ``high``；对 Gemini CLI 和 OpenCode，``none`` 表示沿用 CLI 配置）。在我们的 LIBERO Pro Long 评测中，关闭 reasoning 将平均运行时间从约 13.2 分钟缩短至 7.9 分钟（约 40%）。较高强度可能提升任务成功率，但也有可能增大任务完成时间。
+     - 在线规划器的推理强度（``--context-strategy reconstructed_history`` 下 ``api`` 与 ``codex`` 均默认为 ``high``\ ）：``none``、``low``、``medium``、``high`` 或 ``xhigh``，实际支持取决于后端和模型（Gemini CLI 最高支持 ``high``；对 Gemini CLI 和 OpenCode，``none`` 表示沿用 CLI 配置）。在我们的 LIBERO Pro Long 评测中，关闭 reasoning 将平均运行时间从约 13.2 分钟缩短至 7.9 分钟（约 40%）。较高强度可能提升任务成功率，但也有可能增大任务完成时间。相关推理设置覆盖见 :ref:`planner-model-settings`。
    * - ``--planner-timeout-s``
      - ``—``
      - 在线规划器整回合墙钟超时（秒；默认终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ 。在 ``--context-strategy reconstructed_history`` 下，单轮超时默认 ``api`` 为 ``180`` 秒、``codex`` 为 ``300`` 秒，可通过 ``RPENT_TURN_TIMEOUT_S`` 覆盖。

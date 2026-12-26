@@ -50,7 +50,7 @@
 Dashboard
 ---------
 
-Dashboard 支持 ``api``、``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 规划器。在命令行传递 ``--planner`` 与 ``--model``，配置方式和普通运行一致，详见 :doc:`configure_planner`。
+Dashboard 支持 ``api``、``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 规划器。在命令行传递 ``--planner`` 与 ``--model``，配置方式和普通运行一致，详见 :doc:`configure_planner`。使用 ``api`` 时，启动 Dashboard 时传入的 ``--model-settings`` 会作用于 Dashboard 任务运行；其他规划器会拒绝该参数。
 
 搭配 ``api`` 或 ``codex`` 规划器时，``--dashboard`` 也支持 ``--policy-mode code --context-strategy reconstructed_history``\ ，可用于运行并中断初始任务（交互限制见 :ref:`code-as-policy-stateless`\ ）。
 

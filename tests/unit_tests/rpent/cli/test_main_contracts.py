@@ -659,6 +659,198 @@ def test_run_cli_validates_context_window(
     assert expected_error in capsys.readouterr().err
 
 
+def test_cli_model_settings_accepts_json_and_file_for_api(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    _, args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "api",
+            "--model",
+            "openai-chat:qwen3",
+            "--model-settings",
+            '{"temperature": 0.4, "parallel_tool_calls": false}',
+        ],
+    )
+    assert args.model_overrides == ModelRequestOverrides(
+        temperature=0.4, parallel_tool_calls=False
+    )
+
+    cfg = tmp_path / "settings.json"
+    cfg.write_text('{"seed": 7, "omit_reasoning_effort": true}', encoding="utf-8")
+    _, file_args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "api",
+            "--model",
+            "openai-chat:qwen3",
+            "--model-settings",
+            f"@{cfg}",
+        ],
+    )
+    assert file_args.model_overrides == ModelRequestOverrides(
+        seed=7, omit_reasoning_effort=True
+    )
+
+
+def test_cli_model_settings_allows_extra_body_reasoning_effort_matching_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An omitted ``--reasoning-effort`` resolves to the api default ``high``."""
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    _, args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "api",
+            "--model",
+            "anthropic:claude-sonnet-4-5",
+            "--model-settings",
+            '{"extra_body": {"reasoning_effort": "high"}}',
+        ],
+    )
+    assert args.reasoning_effort is None
+    assert args.model_overrides == ModelRequestOverrides(
+        extra_body={"reasoning_effort": "high"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_error"),
+    [
+        *[
+            (
+                [
+                    "--planner",
+                    planner,
+                    "--model-settings",
+                    '{"temperature": 0.2}',
+                ],
+                "applies to the 'api' planner only",
+            )
+            for planner in (
+                "claude_code",
+                "codex",
+                "gemini_cli",
+                "opencode",
+                "flash",
+            )
+        ],
+        (
+            ["--planner", "api", "--model-settings", "{bad-json"],
+            "must be valid JSON",
+        ),
+        (
+            ["--planner", "api", "--model-settings", '{"unknown_param": 1}'],
+            "unknown_param",
+        ),
+        (
+            [
+                "--planner",
+                "api",
+                "--model-settings",
+                '{"extra_body": {"tool_choice": "none"}}',
+            ],
+            "extra_body must not set 'tool_choice'",
+        ),
+        (
+            [
+                "--planner",
+                "api",
+                "--reasoning-effort",
+                "high",
+                "--model-settings",
+                '{"extra_body": {"reasoning_effort": "low"}}',
+            ],
+            "conflicts with --reasoning-effort",
+        ),
+        (
+            [
+                "--planner",
+                "api",
+                "--policy-mode",
+                "code",
+                "--context-strategy",
+                "reconstructed_history",
+                "--model-settings",
+                '{"parallel_tool_calls": true}',
+            ],
+            "parallel_tool_calls=True is not supported by the stateless API planner",
+        ),
+    ],
+)
+def test_cli_model_settings_rejects_invalid_and_unsupported_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    expected_error: str,
+) -> None:
+    cli = _cli_module()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--suite",
+            "libero_object",
+            "--task",
+            "0",
+            *extra_args,
+        ],
+    )
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert expected_error in capsys.readouterr().err
+
+
+def test_cli_reports_planner_build_rejections_as_usage_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """A backend that rejects a request combination must not traceback."""
+    cli = _cli_module()
+
+    def _reject(planner_type: str, **kwargs: Any) -> None:
+        raise ValueError("parallel_tool_calls=True is not supported")
+
+    monkeypatch.setattr(cli, "build_planner", _reject)
+    # Keep the run off the HF memory corpus so it reaches the planner build.
+    monkeypatch.setattr("rpent.memory.loading.prepare_run_memory", lambda *a, **k: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--suite",
+            "libero_object",
+            "--task",
+            "0",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert "parallel_tool_calls=True is not supported" in capsys.readouterr().err
+
+
 def test_transcript_serialization_strips_nested_images_without_mutating_input() -> None:
     cli = _cli_module()
     messages = [
@@ -1744,6 +1936,7 @@ def test_main_forwards_resolved_policy_to_build_planner(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from rpent.planner.model_settings import ModelRequestOverrides
     from rpent.robots.prompt_bundle import PromptBundle
 
     cli = _cli_module()
@@ -1808,6 +2001,8 @@ def test_main_forwards_resolved_policy_to_build_planner(
             "code",
             "--context-strategy",
             "reconstructed_history",
+            "--model-settings",
+            '{"temperature": 0.4, "parallel_tool_calls": false}',
         ],
     )
 
@@ -1817,6 +2012,59 @@ def test_main_forwards_resolved_policy_to_build_planner(
     assert captured_build["planner_type"] == "api"
     assert captured_build["context_strategy"] == "reconstructed_history"
     assert captured_build["codex_sandbox"] is None
+    assert captured_build["model_overrides"] == ModelRequestOverrides(
+        temperature=0.4, parallel_tool_calls=False
+    )
+
+
+def test_exploration_handoff_forwards_model_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    cli = _cli_module()
+    overrides = ModelRequestOverrides(temperature=0.2)
+    captured: dict[str, Any] = {}
+
+    def _build_planner(planner_type: str, **kwargs: Any) -> Any:
+        captured["planner_type"] = planner_type
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(cli, "build_planner", _build_planner)
+    output_dir = tmp_path / "session"
+    output_dir.mkdir()
+    args = SimpleNamespace(
+        planner="api",
+        robot_name="libero",
+        policy_mode="tools",
+        base_url=None,
+        model="openai:gpt-5.4",
+        max_tokens=1024,
+        context_window=None,
+        planner_timeout_s=None,
+        claude_code_max_budget_usd=None,
+        no_images=False,
+        tui=False,
+        model_overrides=overrides,
+    )
+
+    planner, message = cli._start_continuation_session(
+        args,
+        output_dir=output_dir,
+        recipe_tag="demo",
+        dashboard_events=None,
+        prompt_vars={},
+        session_number=2,
+        session_max=3,
+        reasoning_effort="high",
+    )
+
+    assert planner is not None
+    assert message
+    assert captured["planner_type"] == "api"
+    assert captured["model_overrides"] == overrides
 
 
 def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapshot(

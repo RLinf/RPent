@@ -267,6 +267,7 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     )
     assert captured_build[-1]["context_strategy"] == "reconstructed_history"
     assert captured_build[-1]["reasoning_effort"] == "low"
+    assert captured_build[-1]["model_overrides"] is None
     assert captured_solve[-1]["max_turns"] == 50
     assert captured_configs[-1]["code_timeout_s"] == 120.0
     assert captured_configs[-1]["code_max_calls"] == 100
@@ -308,6 +309,138 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     assert captured_finalize[-1].reasoning_effort == "high"
     assert captured_finalize[-1].max_turns == 120
     assert stateless_args.context_strategy == "reconstructed_history"
+
+    # 3) Dashboard reuses model_overrides parsed at startup instead of re-reading @file.
+    from rpent.planner.model_settings import ModelRequestOverrides, parse_model_settings
+
+    cfg = tmp_path / "model_settings.json"
+    cfg.write_text('{"temperature": 0.15}', encoding="utf-8")
+    api_args = argparse.Namespace(**vars(standard_args))
+    api_args.policy_mode = "code"
+    api_args.model_settings = f"@{cfg}"
+    api_args.model_overrides = parse_model_settings(api_args.model_settings)
+    cfg.unlink()
+    claimed_api = SimpleNamespace(
+        number=3,
+        request={},
+        output_dir=tmp_path / "to_api",
+    )
+    dashboard._run_dashboard_task(
+        args=api_args,
+        robot_spec=spec,
+        state=state,
+        claimed=claimed_api,
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+    assert captured_build[-1]["model_overrides"] == ModelRequestOverrides(
+        temperature=0.15
+    )
+
+    # 4) Dashboard validates extra_body.reasoning_effort against the resolved
+    # effort, so an omitted --reasoning-effort matching the api default passes.
+    resolved_args = argparse.Namespace(**vars(standard_args))
+    resolved_args.policy_mode = "code"
+    resolved_args.model_overrides = ModelRequestOverrides(
+        extra_body={"reasoning_effort": "high"}
+    )
+    resolved_args.reasoning_effort = None
+    dashboard._run_dashboard_task(
+        args=resolved_args,
+        robot_spec=spec,
+        state=state,
+        claimed=SimpleNamespace(
+            number=4,
+            request={},
+            output_dir=tmp_path / "to_resolved",
+        ),
+        shared_runtime_kwargs={},
+        unique_components=set(),
+        session_root=tmp_path,
+    )
+    assert captured_build[-1]["reasoning_effort"] == "high"
+    assert captured_build[-1]["model_overrides"] == resolved_args.model_overrides
+
+
+@pytest.mark.parametrize(
+    ("planner", "overrides", "expected_error", "policy_mode", "context_strategy"),
+    [
+        (
+            "api",
+            {"extra_body": {"reasoning_effort": "low"}},
+            "conflicts with --reasoning-effort",
+            "tools",
+            "default",
+        ),
+        (
+            "api",
+            {"parallel_tool_calls": True},
+            "parallel_tool_calls=True is not supported",
+            "code",
+            "reconstructed_history",
+        ),
+        (
+            "codex",
+            {"temperature": 0.2},
+            "applies to the 'api' planner only",
+            "tools",
+            "default",
+        ),
+    ],
+)
+def test_dashboard_task_rejects_invalid_model_overrides_before_setup(
+    tmp_path,
+    monkeypatch,
+    planner,
+    overrides,
+    expected_error,
+    policy_mode,
+    context_strategy,
+):
+    from rpent.planner.model_settings import ModelRequestOverrides
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("invalid overrides must fail before task setup")
+
+    monkeypatch.setattr(dashboard, "build_planner", _fail)
+    monkeypatch.setattr(dashboard, "init_output_dir", _fail)
+    args = argparse.Namespace(
+        robot_name="demo_robot",
+        planner=planner,
+        policy_mode=policy_mode,
+        context_strategy=context_strategy,
+        explore=False,
+        no_am=False,
+        code_timeout_s=None,
+        code_max_calls=None,
+        max_turns=None,
+        max_tokens=1024,
+        context_window=None,
+        planner_timeout_s=None,
+        reasoning_effort=None,
+        codex_sandbox=None,
+        model_overrides=ModelRequestOverrides(**overrides),
+    )
+    spec = SimpleNamespace(
+        name="demo_robot",
+        is_real_robot=False,
+        supports_exploration=False,
+        supports_human_interactive_exploration=False,
+        supports_no_am=False,
+        parse_config=_fail,
+    )
+
+    with pytest.raises(ValueError, match=expected_error):
+        dashboard._run_dashboard_task(
+            args=args,
+            robot_spec=spec,
+            state=SimpleNamespace(),
+            claimed=SimpleNamespace(request={}, output_dir=tmp_path),
+            shared_runtime_kwargs={},
+            unique_components=set(),
+            session_root=tmp_path,
+        )
 
 
 def test_validate_policy_options_rejects_flash_code_and_invalid_context_window():
