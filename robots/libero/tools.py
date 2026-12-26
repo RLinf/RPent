@@ -247,7 +247,7 @@ class LiberoPrimitives:
             }
         )
 
-    @tool(requires_action_model=True)
+    @tool(requires_action_model=True, background=True)
     def pi0_pick(
         self,
         prompt: str,
@@ -405,7 +405,7 @@ class LiberoPrimitives:
         action[6] = gripper
         self._step_env(action)
 
-    @tool
+    @tool(background=True)
     def move_to(
         self,
         xyz: Annotated[list[float], Field(min_length=3, max_length=3)],
@@ -993,7 +993,7 @@ class LiberoPrimitives:
         )
         return result
 
-    @tool
+    @tool(background=True)
     def release(self, *, max_steps: int = 20) -> ToolResult:
         """Open the gripper for up to max_steps env steps while holding EEF in place. Triggers libero termination if the matching On/In predicate is met.
 

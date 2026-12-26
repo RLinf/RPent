@@ -105,6 +105,7 @@ class CodexPlanner(Planner):
         model: str | None = None,
         reasoning_effort: str = "none",
         sandbox: str = "full-access",
+        async_tools: bool = False,
     ):
         """Initialize the Codex SDK backend."""
         self._output_dir = str(output_dir)
@@ -121,6 +122,7 @@ class CodexPlanner(Planner):
             raise ValueError(f"unsupported reasoning effort: {reasoning_effort}")
         resolved_sandbox = _resolve_sandbox(sandbox)
         self._sandbox = sandbox
+        self._async_tools = async_tools
         self._thread_options = {
             "approval_mode": openai_codex.ApprovalMode.deny_all,
             "cwd": self._repo_root,
@@ -220,6 +222,7 @@ class CodexPlanner(Planner):
             label="Codex SDK",
             input_queue=input_queue,
             interaction=interaction,
+            async_tools=self._async_tools,
         )
         last_message_path = artifacts.sidecar(".last")
         if recorder.final_response is not None:
@@ -244,6 +247,7 @@ class CodexPlanner(Planner):
             cwd=self._repo_root,
             sandbox=self._sandbox,
             trace_root=trace_root,
+            async_tools=self._async_tools,
         )
 
 

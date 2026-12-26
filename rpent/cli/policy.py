@@ -173,6 +173,8 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
         )
 
     if strategy is not None:
+        if getattr(args, "async_tools", False):
+            raise ValueError("--async-tools requires --context-strategy default")
         if policy_mode != "code":
             raise ValueError(
                 f"--context-strategy {strategy.name} requires --policy-mode code, "

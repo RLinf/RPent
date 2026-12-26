@@ -415,6 +415,7 @@ class Tool(Generic[ParamsT]):
     spec: ToolSpec
     handler: Callable[ParamsT, ToolResult]
     _unbound_method: bool = False
+    background: bool = False
 
     @property
     def name(self) -> str:
@@ -559,6 +560,7 @@ def tool(
     name: str | None = None,
     readonly: bool = False,
     requires_action_model: bool = False,
+    background: bool = False,
     uncertain_on_error: bool | None = None,
     exclude: tuple[str, ...] = (),
     json_schema_extra: dict[str, Any] | None = None,
@@ -570,7 +572,8 @@ def tool(
     with Field(json_schema_extra={"default": ...}). A leading
     self is bound by Python and excluded from model inputs. Use
     @tool(readonly=True) to allow concurrent readonly calls and skip Toolkit's
-    automatic observation capture. Other calls execute exclusively.
+    automatic observation capture. Other calls execute exclusively. Mark an
+    action with background=True to allow opt-in planner submission.
     uncertain_on_error declares whether a failed handler may leave side effects;
     None defaults to not readonly. Explicitly enable it for readonly tools that
     write persistent resources. This metadata does not affect scheduling or the
@@ -590,6 +593,7 @@ def tool(
             tool_name=name,
             readonly=readonly,
             requires_action_model=requires_action_model,
+            background=background,
             uncertain_on_error=uncertain_on_error,
             json_schema_extra=json_schema_extra,
         )
@@ -600,6 +604,7 @@ def tool(
         tool_name=name,
         readonly=readonly,
         requires_action_model=requires_action_model,
+        background=background,
         uncertain_on_error=uncertain_on_error,
         json_schema_extra=json_schema_extra,
     )
@@ -613,6 +618,7 @@ def _declare_tool(
     tool_name: str | None,
     readonly: bool,
     requires_action_model: bool,
+    background: bool,
     uncertain_on_error: bool | None,
     json_schema_extra: dict[str, Any] | None,
 ) -> Tool:
@@ -680,6 +686,7 @@ def _declare_tool(
             _validate_json_schema=bool(json_schema_extra),
         ),
         handler=function,
+        background=background,
         _unbound_method=unbound_method,
     )
 

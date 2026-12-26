@@ -611,6 +611,7 @@ def build_planner(
     interactive: bool = False,
     context_strategy: str = "default",
     strategy: BaseContextStrategy | None = None,
+    async_tools: bool = False,
 ) -> Planner:
     """Build a planner for the given backend, resolving credentials from env vars."""
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
@@ -623,6 +624,8 @@ def build_planner(
     if strategy is not None and context_strategy == "default":
         context_strategy = strategy.name
     if context_strategy != "default" or strategy is not None:
+        if async_tools:
+            raise ValueError("--async-tools requires --context-strategy default")
         return build_context_planner(
             planner_type,
             context_strategy=context_strategy,
@@ -660,7 +663,10 @@ def build_planner(
             no_images=no_images,
             timeout_s=api_timeout_s,
             interactive=interactive,
+            async_tools=async_tools,
         )
+    if async_tools and planner_type != "codex":
+        raise ValueError("--async-tools requires --planner api or codex")
     if planner_type == "claude_code":
         from rpent.planner.claude_code import ClaudeCodePlanner
 
@@ -706,6 +712,7 @@ def build_planner(
             dashboard_events=dashboard_events,
             reasoning_effort=cx_reasoning_effort,
             sandbox=effective_sandbox,
+            async_tools=async_tools,
         )
     if planner_type in ACP_PLANNERS:
         from rpent.planner.gemini_cli import GeminiCliPlanner

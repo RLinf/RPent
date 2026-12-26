@@ -229,6 +229,7 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         planner="api",
         policy_mode="tools",
         context_strategy="default",
+        async_tools=False,
         explore=False,
         no_am=False,
         no_images=True,
@@ -335,6 +336,19 @@ def test_validate_policy_options_rejects_flash_code_and_invalid_context_window()
         cli_policy.resolve_policy_options(
             argparse.Namespace(
                 planner="codex", policy_mode="code", context_window=64000
+            ),
+            robot,
+        )
+
+    with pytest.raises(
+        ValueError, match="--async-tools requires --context-strategy default"
+    ):
+        cli_policy.resolve_policy_options(
+            argparse.Namespace(
+                planner="api",
+                policy_mode="code",
+                context_strategy="reconstructed_history",
+                async_tools=True,
             ),
             robot,
         )

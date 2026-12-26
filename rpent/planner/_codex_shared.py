@@ -67,6 +67,7 @@ def build_codex_config(
     cwd: str,
     sandbox: str = "full-access",
     trace_root: Path | None = None,
+    async_tools: bool = False,
 ) -> Any:
     """Build the Codex child config with optional native rollout tracing.
 
@@ -80,6 +81,7 @@ def build_codex_config(
             override to reach RPent tools under ``deny_all``.
         trace_root: Directory where Codex writes native rollout traces. If ``None``,
             the child inherits the parent's ``CODEX_ROLLOUT_TRACE_ROOT`` setting.
+        async_tools: Disable shell access and allow longer conditional MCP actions.
 
     Returns:
         The ``openai_codex.CodexConfig`` to open a session with.
@@ -90,7 +92,7 @@ def build_codex_config(
     if trace_root is not None:
         env["CODEX_ROLLOUT_TRACE_ROOT"] = str(trace_root.resolve())
     config_overrides = _codex_mcp_config_overrides(
-        mcp_url=mcp_url, base_url=base_url, sandbox=sandbox
+        mcp_url=mcp_url, base_url=base_url, sandbox=sandbox, async_tools=async_tools
     )
     # Project development instructions and skills are excluded from planner context.
     config_overrides.append("project_doc_max_bytes=0")
@@ -121,10 +123,13 @@ def _codex_mcp_config_overrides(
     mcp_url: str | None,
     base_url: str | None,
     sandbox: str = "full-access",
+    async_tools: bool = False,
 ) -> list[str]:
     config: list[tuple[str, Any]] = []
     if mcp_url:
         config.append(("mcp_servers.rpent.url", mcp_url))
+        if async_tools:
+            config.append(("mcp_servers.rpent.tool_timeout_sec", 180))
         # A restricted sandbox asks for approval before every MCP call, and
         # RPent's policy denies all prompts. The server is the planner's own
         # tool boundary, so approve its tools explicitly. This does not grant
@@ -144,6 +149,8 @@ def _codex_mcp_config_overrides(
                 (f"model_providers.{PROVIDER_ID}.env_key", PROVIDER_ENV_KEY),
             ]
         )
+    if async_tools:
+        config.append(("features.shell_tool", False))
     model_context_window = os.environ.get("CODEX_MODEL_CONTEXT_WINDOW", None)
     if model_context_window is not None:
         config.append(("model_context_window", int(model_context_window)))

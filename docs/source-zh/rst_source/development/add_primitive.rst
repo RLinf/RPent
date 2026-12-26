@@ -69,6 +69,8 @@
 
 如果机器人需要 ``move_to`` 或 RGB-D 感知工具，先查看 :ref:`reuse-shared-primitives`，再决定是否自行实现。
 
+如果仿真动作可以与规划器基于已有观测的推理重叠，可用 ``@tool(background=True)`` 声明。Dashboard 的 API 或 Codex 规划器启用 ``--async-tools`` 后，可以在动作执行期间提交成功预案。执行器根据动作反馈判断成功条件。条件不满足或反馈不足时，把结果和观测交回规划器。若一开始就需要看新观测才能决定下一步，规划器直接调用普通动作工具，动作结束后即可收到结果和观测。已启动后台动作但无法提交预案时，可用 ``wait_for_action`` 取回结果。两种调用方式均遵循 Toolkit 的调度、取消和观测采集规则。
+
 .. _add-primitive-model-based:
 
 基于模型的工具

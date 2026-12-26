@@ -131,6 +131,9 @@
    * - ``--dashboard``
      - ``false``
      - 启动 Dashboard 会话。
+   * - ``--async-tools``
+     - ``false``
+     - 在 Dashboard 中用 API 或 Codex 规划器评测 LIBERO 时，在后台执行受支持的动作，需使用 ``--context-strategy default``。
    * - ``--dashboard-host``
      - ``127.0.0.1``
      - Dashboard 监听地址。

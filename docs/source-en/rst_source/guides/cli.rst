@@ -144,6 +144,9 @@ These options control the planner, memory, output directory, and Dashboard.
    * - ``--dashboard``
      - ``false``
      - Start a Dashboard session.
+   * - ``--async-tools``
+     - ``false``
+     - Run supported actions in the background when evaluating LIBERO in the Dashboard with ``--planner api`` or ``--planner codex`` and ``--context-strategy default``.
    * - ``--dashboard-host``
      - ``127.0.0.1``
      - Dashboard bind address.
