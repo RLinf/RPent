@@ -198,7 +198,7 @@ def test_pr_title_workflow_uses_env_and_isolated_lint_pr():
     import subprocess
     import sys
 
-    import yaml
+    yaml = pytest.importorskip("yaml")
 
     wf_path = REPO_ROOT / ".github" / "workflows" / "pr-title.yml"
     wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
@@ -273,3 +273,72 @@ def test_check_title_supports_multi_scope_and_rejects_malformed_or_duplicate_sco
     vague = lint_pr["check_title"]("fix(tools,misc): clean up helpers")
     assert any(f.level == "WARN" and f.code == "title-scope-vague" for f in vague)
     assert not any(f.level == "ERROR" for f in vague)
+
+
+def test_builtin_template_matches_repo_pr_template():
+    template_path = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
+    raw = template_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    parsed_sections = lint_pr["split_sections"](raw)
+    assert [sec.name for sec in parsed_sections] == [
+        name for name, _ in lint_pr["TEMPLATE_SECTIONS"]
+    ]
+
+    repo_checklist = [
+        ln.strip()
+        for ln in lint_pr["find_section"](parsed_sections, "Checklist").lines
+        if lint_pr["UNCHECKED_RE"].match(ln)
+    ]
+    builtin_checklist = [
+        ln.strip()
+        for ln in lint_pr["TEMPLATE"].splitlines()
+        if lint_pr["UNCHECKED_RE"].match(ln)
+    ]
+    assert builtin_checklist == repo_checklist
+
+
+def test_load_repo_pr_template_reads_custom_sections(tmp_path):
+    github_dir = tmp_path / ".github"
+    github_dir.mkdir()
+    (github_dir / "PULL_REQUEST_TEMPLATE.md").write_text(
+        "## Description\n\n## Impact\n\n## Checklist\n\n- [ ] Custom check.\n",
+        encoding="utf-8",
+    )
+    sections, checklist = lint_pr["_load_repo_pr_template"](tmp_path)
+    assert sections == (
+        ("Description", True),
+        ("Impact", False),
+        ("Checklist", True),
+    )
+    assert checklist == ("- [ ] Custom check.",)
+
+    body = "## Description\n\nAdd feature.\n\n## Checklist\n\n- [x] Custom check.\n"
+    findings = lint_pr["check_body"](body, repo_root=tmp_path)
+    assert any(
+        f.code == "section-missing" and "`## Impact`" in f.message for f in findings
+    )
+
+    # Falls back to built-in template outside a checkout.
+    empty_dir = tmp_path / "no-template"
+    empty_dir.mkdir()
+    fb_sections, _ = lint_pr["_load_repo_pr_template"](empty_dir)
+    assert fb_sections == lint_pr["TEMPLATE_SECTIONS"]
+
+
+@pytest.mark.parametrize(
+    ("title", "expect_bang_error"),
+    [
+        ("feat(cli)!: drop legacy flag", False),
+        ("feat(cli): add a! option", False),
+        ("feat(cli): !drop legacy flag", True),
+        ("feat(cli): drop legacy flag!", True),
+    ],
+)
+def test_title_bang_position_catches_misplaced_and_allows_inline(
+    title, expect_bang_error
+):
+    errors = [f.code for f in lint_pr["check_title"](title) if f.level == "ERROR"]
+    if expect_bang_error:
+        assert "title-bang-position" in errors
+    else:
+        assert "title-bang-position" not in errors
+        assert errors == []

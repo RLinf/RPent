@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import json
 import re
 import subprocess
@@ -44,6 +45,7 @@ SKILLS_DIR = Path(__file__).resolve().parents[1]
 if str(SKILLS_DIR) not in sys.path:
     sys.path.insert(0, str(SKILLS_DIR))
 
+import _shared_ast  # noqa: E402
 import route  # noqa: E402
 
 SHARED_INFRA_PREFIXES = (
@@ -60,13 +62,33 @@ SHARED_INFRA_PREFIXES = (
 )
 
 
+def _load_ci_paths(repo_root: Path | None = None):
+    """Load ``tests/tooling/ci_paths.py`` from ``repo_root`` or the skills checkout."""
+    candidates: list[Path] = []
+    if repo_root is not None:
+        candidates.append(repo_root / "tests" / "tooling" / "ci_paths.py")
+    fallback = SKILLS_DIR.parents[1] / "tests" / "tooling" / "ci_paths.py"
+    if fallback not in candidates:
+        candidates.append(fallback)
+    for path in candidates:
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("_rpent_ci_paths", path)
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    raise FileNotFoundError(
+        f"Could not locate tests/tooling/ci_paths.py (checked: {', '.join(str(p) for p in candidates)})"
+    )
+
+
 def _workflow_install_scope(
     repo_root: Path | None = None,
 ) -> tuple[tuple[str, ...], frozenset[str]]:
-    """Derive workflow/install/CI-runtime partition rules from ``tests/tooling/ci_targets.py``."""
-    ci_paths = route.load_ci_target_paths(repo_root)
-    prefixes = (*ci_paths["install_prefixes"], ".github/")
-    files = frozenset((*ci_paths["install_files"], *ci_paths["runtime_files"]))
+    """Derive workflow/install/CI-runtime partition rules from ``tests/tooling/ci_paths.py``."""
+    ci_paths = _load_ci_paths(repo_root)
+    prefixes = (*ci_paths.INSTALL_GLOBAL_PREFIXES, ".github/")
+    files = frozenset((*ci_paths.INSTALL_GLOBAL_FILES, *ci_paths.RUNTIME_GLOBAL_FILES))
     return prefixes, files
 
 
@@ -241,7 +263,7 @@ def _scan_design_structure(
                         and len(node.args) >= 3
                         and not (
                             isinstance(node.args[0], ast.Name)
-                            and node.args[0].id in route.NAMESPACE_TARGET_NAMES
+                            and node.args[0].id in _shared_ast.NAMESPACE_TARGET_NAMES
                         )
                     )
                 ):
@@ -415,7 +437,10 @@ def _find_untouched_consumers(
         cap = _CONSUMER_KIND_CAPS.get(kind, 10)
         if counts_by_kind.get(kind, 0) >= cap:
             continue
-        grep_args = ["grep", "-l", "-F", "-e", token]
+        grep_args = ["grep", "-l", "-F"]
+        if kind in {"removed_symbol", "env_var"}:
+            grep_args.append("-w")
+        grep_args.extend(["-e", token])
         if head is not None:
             grep_args.append(head)
         out = _git(repo_root, *grep_args, check=False)

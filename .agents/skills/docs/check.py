@@ -17,15 +17,25 @@
 
 Usage::
 
-    python3 .agents/skills/docs/check.py              # docs changed against main
-    python3 .agents/skills/docs/check.py FILE_OR_DIR  # specific pages or directories
-    python3 .agents/skills/docs/check.py --no-build   # skip the Sphinx build
-    python3 .agents/skills/docs/check.py --check-urls # also HTTP-probe external image URLs
+    python3 .agents/skills/docs/check.py                  # docs changed against main
+    python3 .agents/skills/docs/check.py FILE_OR_DIR      # specific pages or directories
+    python3 .agents/skills/docs/check.py --no-build       # skip the Sphinx build
+    python3 .agents/skills/docs/check.py --errors-only    # report only critical/major findings
+    python3 .agents/skills/docs/check.py --ci             # repo-wide static gate across all docs
+    python3 .agents/skills/docs/check.py --require-tools  # fail when docutils or Sphinx is unavailable
+    python3 .agents/skills/docs/check.py --provision-venv # allow creating .docs-venv if missing
+    python3 .agents/skills/docs/check.py --check-urls     # also HTTP-probe external image URLs
 
 Page findings count only on lines the change adds (``--all-lines`` counts every
-line); the build always covers both trees. The build runs in the active Python
-when Sphinx and RPent's docs extensions are already installed, or provisions
-``DOCS_VENV`` (default ``<repo>/.docs-venv``) from ``docs/requirements.txt``.
+line); ``--errors-only`` suppresses ``minor`` style notices, and ``--ci`` runs
+``--no-build --all-lines --errors-only`` across ``docs/source-en``,
+``docs/source-zh``, and paired root guides. By default, this script is strictly
+read-only: it reuses the active Python, ``$DOCS_VENV``, local or main-worktree
+``.docs-venv``, and other existing ``.venv-dev``/``.venv`` environments, and
+prints ``skipped:`` instead of creating a virtualenv or installing packages when
+``docutils`` or Sphinx is absent. Pass ``--require-tools`` to turn a missing
+required tool into a ``docs/tools`` finding, or ``--provision-venv`` (or run
+``build_docs.py``) to provision ``.docs-venv`` from ``docs/requirements.txt``.
 """
 
 from __future__ import annotations
@@ -34,7 +44,6 @@ import ipaddress
 import os
 import re
 import socket
-import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -51,115 +60,54 @@ sys.path.insert(0, str(HERE))
 
 import check_doc_symbols  # noqa: E402
 import route  # noqa: E402
-from build_docs import build, ensure_venv  # noqa: E402
+from build_docs import (  # noqa: E402
+    build,
+    default_docs_venv,
+    docs_venv_candidates,
+    ensure_venv,
+    find_docs_python,
+)
 
 REQUIREMENTS = route.REPO_ROOT / "docs" / "requirements.txt"
 
 
-def _venv_python(venv_dir: Path) -> Path:
-    return venv_dir / "bin" / "python"
-
-
-def _git_common_dir(root: Path) -> Path | None:
-    res = subprocess.run(
-        ["git", "rev-parse", "--git-common-dir"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
-        return None
-    common = res.stdout.strip()
-    if not common:
-        return None
-    common_path = Path(common)
-    if not common_path.is_absolute():
-        common_path = (root / common_path).resolve()
-    return common_path
-
-
 def _default_docs_venv(repo_root: Path | None = None) -> Path:
     """Resolve ``DOCS_VENV``, preferring local ``.docs-venv`` then main-worktree ``.docs-venv``."""
-    explicit = os.environ.get("DOCS_VENV")
-    if explicit:
-        return Path(explicit)
-    root = repo_root or route.REPO_ROOT
-    local = root / ".docs-venv"
-    if _venv_python(local).is_file():
-        return local
-    common_path = _git_common_dir(root)
-    if common_path is not None:
-        shared = common_path.parent / ".docs-venv"
-        if _venv_python(shared).is_file():
-            return shared
-    return local
+    return default_docs_venv(repo_root or route.REPO_ROOT)
 
 
-VENV = _default_docs_venv()
+def _ensure_docutils(argv: list[str] | None, *, provision: bool = False) -> bool:
+    """Ensure ``docutils`` is available, re-execing into an existing venv when found.
 
-
-def _find_existing_docutils_python(repo_root: Path | None = None) -> Path | None:
-    """Probe existing local or main-worktree venvs for ``docutils`` without invoking ``uv``."""
-    root = repo_root or route.REPO_ROOT
-    candidates: list[Path] = [_default_docs_venv(root)]
-    for rel in (".docs-venv", ".venv-dev", ".venv"):
-        candidates.append(root / rel)
-    common_path = _git_common_dir(root)
-    if common_path is not None:
-        shared_root = common_path.parent
-        for rel in (".docs-venv", ".venv-dev", ".venv"):
-            candidates.append(shared_root / rel)
-
-    current_exe = Path(sys.executable).resolve()
-    seen: set[Path] = set()
-    for venv_dir in candidates:
-        py = _venv_python(venv_dir)
-        if not py.is_file():
-            continue
-        resolved = py.resolve()
-        if resolved == current_exe or resolved in seen:
-            continue
-        seen.add(resolved)
-        probe = subprocess.run(
-            [str(py), "-c", "import docutils"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if probe.returncode == 0:
-            return py
-    return None
-
-
-def _ensure_docutils(argv: list[str] | None, *, allow_create: bool = True) -> bool:
-    """Ensure ``docutils`` is available, re-execing into a docs venv when needed.
-
-    When ``allow_create`` is False (``--no-build``), probes existing local and
-    main-worktree venvs without running ``uv`` and returns False with a
-    ``skipped:`` notice if no environment with ``docutils`` is present.
+    Returns ``True`` when ``docutils`` is importable in the current process. When
+    missing and no existing virtualenv provides it, prints ``skipped:`` and
+    returns ``False`` unless ``provision=True``.
     """
     try:
         import docutils  # noqa: F401
 
         return True
-    except (
-        ImportError
-    ):  # pragma: no cover - re-exec into docs venv when docutils missing
-        if not allow_create:
-            python = _find_existing_docutils_python()
-            if python is not None:
-                args = sys.argv[1:] if argv is None else argv
-                os.execv(str(python), [str(python), __file__, *args])
-            print(
-                "skipped: docutils not installed "
-                "(install docs/requirements.txt or run docs/check.py without --no-build to create .docs-venv)"
-            )
-            return False
+    except ImportError:
         explicit = bool(os.environ.get("DOCS_VENV"))
-        python = ensure_venv(VENV, REQUIREMENTS, explicit=explicit)
-        args = sys.argv[1:] if argv is None else argv
-        os.execv(str(python), [str(python), __file__, *args])
+        python = None
+        for venv in docs_venv_candidates(route.REPO_ROOT):
+            python = find_docs_python(venv, explicit=True, modules=("docutils",))
+            if python is not None:
+                break
+        if python is None and provision:
+            venv = _default_docs_venv()
+            try:
+                python = ensure_venv(venv, REQUIREMENTS, explicit=explicit)
+            except RuntimeError as exc:
+                print(f"skipped: {exc}")
+                return False
+        if python is not None and python.resolve() != Path(sys.executable).resolve():
+            args = sys.argv[1:] if argv is None else argv
+            os.execv(str(python), [str(python), __file__, *args])
+        print(
+            "skipped: RST markup and writing checks need docutils "
+            "(install infra-dev or set DOCS_VENV)"
+        )
         return False
 
 
@@ -242,7 +190,13 @@ def _expand_file_args(files: list[str], root: Path | None = None) -> list[str]:
                     else str(resolved)
                 )
         else:
-            expanded.append(str(candidate.resolve()) if root is None else raw)
+            resolved = candidate.resolve()
+            if root is None:
+                expanded.append(str(resolved))
+            elif resolved.is_relative_to(base):
+                expanded.append(resolved.relative_to(base).as_posix())
+            else:
+                expanded.append(raw)
     return expanded
 
 
@@ -739,21 +693,9 @@ def check_hard_wrap(page: Path, rel: str) -> list[route.Finding]:
     return findings
 
 
-def check_page(page: Path, rel: str, known: set[str]) -> list[route.Finding]:
-    """Markup, symbols (on Development pages), RTD links, and Chinese wrapping."""
-    import check_rst_markup
-
+def check_stdlib_page(page: Path, rel: str, known: set[str]) -> list[route.Finding]:
+    """Pure-stdlib page checks: symbols (on Development pages) and RTD links."""
     findings = [
-        route.Finding(
-            "critical" if f.level == "ERROR" else "major",
-            rel,
-            f.line,
-            "docs/markup",
-            f.message,
-        )
-        for f in check_rst_markup.check_file(page)
-    ]
-    findings += [
         route.Finding(
             "major",
             rel,
@@ -776,18 +718,61 @@ def check_page(page: Path, rel: str, known: set[str]) -> list[route.Finding]:
                     "hardcoded Read the Docs link to an RPent page; use :doc: or :ref:",
                 )
             )
+    return findings
+
+
+def check_page(page: Path, rel: str, known: set[str]) -> list[route.Finding]:
+    """Markup, symbols (on Development pages), RTD links, and Chinese wrapping."""
+    import check_rst_markup
+
+    findings = [
+        route.Finding(
+            "critical" if f.level == "ERROR" else "major",
+            rel,
+            f.line,
+            "docs/markup",
+            f.message,
+        )
+        for f in check_rst_markup.check_file(page)
+    ]
+    findings += check_stdlib_page(page, rel, known)
     if rel.startswith("docs/source-zh/"):
         findings += check_hard_wrap(page, rel)
     return findings
 
 
-def check_build() -> list[route.Finding]:
-    explicit_venv = (
-        Path(os.environ["DOCS_VENV"]) if os.environ.get("DOCS_VENV") else None
-    )
-    python = ensure_venv(
-        explicit_venv or VENV, REQUIREMENTS, explicit=explicit_venv is not None
-    )
+def check_build(
+    *, provision: bool = False, require: bool = False
+) -> list[route.Finding]:
+    explicit = bool(os.environ.get("DOCS_VENV"))
+    venv = _default_docs_venv()
+    python = find_docs_python(venv, explicit=explicit)
+    if python is None:
+        if not provision:
+            message = (
+                "Sphinx build needs .docs-venv "
+                "(run 'python3 .agents/skills/docs/build_docs.py' or pass --provision-venv)"
+            )
+            if require:
+                return [
+                    route.Finding(
+                        "critical",
+                        "docs/requirements.txt",
+                        None,
+                        "docs/tools",
+                        f"Sphinx is required (--require-tools) but unavailable: {message}",
+                    )
+                ]
+            print(f"skipped: {message}")
+            return []
+        try:
+            python = ensure_venv(venv, REQUIREMENTS, explicit=explicit)
+        except RuntimeError as exc:
+            return [
+                route.Finding(
+                    "critical", "docs/requirements.txt", None, "docs/build", str(exc)
+                )
+            ]
     findings: list[route.Finding] = []
     with tempfile.TemporaryDirectory(prefix="rpent-docs-") as output:
         for lang in ("en", "zh"):
@@ -822,11 +807,31 @@ def main(argv: list[str] | None = None) -> int:
         help="report only critical and major findings (suppress minor style notices)",
     )
     parser.add_argument(
+        "--require-tools",
+        action="store_true",
+        help="fail with a docs/tools finding when required docutils or Sphinx is unavailable",
+    )
+    parser.add_argument(
+        "--provision-venv",
+        action="store_true",
+        help="create .docs-venv and install docs/requirements.txt when docutils or Sphinx is missing",
+    )
+    parser.add_argument(
         "--check-urls",
         action="store_true",
         help="also probe external image/figure URLs over HTTP (off by default for offline CI)",
     )
     args = parser.parse_args(argv)
+    if args.ci:
+        args.no_build = True
+        args.all_lines = True
+        args.errors_only = True
+        if not args.files:
+            args.files = [
+                str(route.REPO_ROOT / d)
+                for d in ("docs/source-en", "docs/source-zh", *PAIRED_ROOT_DOCS)
+                if (route.REPO_ROOT / d).exists()
+            ]
     had_explicit_files = bool(args.files)
     if had_explicit_files:
         args.files = _expand_file_args(args.files)
@@ -843,11 +848,7 @@ def main(argv: list[str] | None = None) -> int:
         if c.status != "D" and c.path.endswith(".rst") and c.path.startswith("docs/")
     ]
     findings = check_parity(changes) + check_toctrees(pages)
-    if pages and _ensure_docutils(argv, allow_create=not args.no_build):
-        import check_writing
-
-        findings += check_tabs(pages) + check_heading_parity(pages)
-
+    if pages:
         known = (
             check_doc_symbols.vocabulary(route.REPO_ROOT)
             | check_doc_symbols.ALLOWED
@@ -856,21 +857,43 @@ def main(argv: list[str] | None = None) -> int:
             if any(p.startswith(check_doc_symbols.DOC_ROOTS) for p in pages)
             else set()
         )
-        names = check_writing.code_names(route.REPO_ROOT)
-        added = {c.path for c in changes if c.status == "A"}
-        for page in pages:
-            path = route.REPO_ROOT / page
-            page_findings = check_page(path, page, known)
-            page_findings += check_writing.check_page(
-                path, page, names, page in added, root=route.REPO_ROOT
-            )
-            findings += selection.relevant(page_findings)
+        has_docutils = _ensure_docutils(argv, provision=args.provision_venv)
+        findings += check_tabs(pages) + check_heading_parity(pages)
+        if has_docutils:
+            import check_writing
+
+            names = check_writing.code_names(route.REPO_ROOT)
+            added = {c.path for c in changes if c.status == "A"}
+            for page in pages:
+                path = route.REPO_ROOT / page
+                page_findings = check_page(path, page, known)
+                page_findings += check_writing.check_page(
+                    path, page, names, page in added, root=route.REPO_ROOT
+                )
+                findings += selection.relevant(page_findings)
+        else:
+            if args.require_tools:
+                findings.append(
+                    route.Finding(
+                        "critical",
+                        "docs/requirements.txt",
+                        None,
+                        "docs/tools",
+                        "docutils is required (--require-tools) but unavailable; "
+                        "install infra-dev or set DOCS_VENV",
+                    )
+                )
+            for page in pages:
+                path = route.REPO_ROOT / page
+                findings += selection.relevant(check_stdlib_page(path, page, known))
     findings += check_image_urls(changes, selection, check_http=args.check_urls)
     if args.no_build:
         if not args.errors_only:
             print("skipped: the Sphinx build (--no-build)")
     elif any(c.path.startswith("docs/") for c in changes):
-        findings += check_build()
+        findings += check_build(
+            provision=args.provision_venv, require=args.require_tools
+        )
     if args.errors_only:
         findings = [f for f in findings if f.severity in ("critical", "major")]
     return route.report("docs", findings)

@@ -41,6 +41,7 @@ import sys
 import textwrap
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 sys.dont_write_bytecode = True
 
@@ -80,13 +81,21 @@ VAGUE_SCOPES = {
     "pr",
 }
 
-# Section headings of RPent's .github/PULL_REQUEST_TEMPLATE.md, in order.
+# Fallback section headings when running outside a checkout lacking
+# .github/PULL_REQUEST_TEMPLATE.md.
 TEMPLATE_SECTIONS = (
     ("Description", True),
     ("Testing", False),
     ("Manual verification", False),
     ("Checklist", True),
 )
+_REQUIRED_SECTION_KEYS = frozenset(
+    name.lower().rstrip(":?").strip()
+    for name, required in TEMPLATE_SECTIONS
+    if required
+)
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_TEMPLATE_REL_PATH = Path(".github") / "PULL_REQUEST_TEMPLATE.md"
 
 TITLE_DESC_MAX = 72
 SCOPE_RE = re.compile(r"^[a-z0-9_-]+(?:,[a-z0-9_-]+)*$")
@@ -273,6 +282,43 @@ def imperative_of(word: str) -> str:
     return stem
 
 
+def _load_repo_pr_template(
+    root: Path | None = None,
+) -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
+    """Parse section headings and checklist items from ``.github/PULL_REQUEST_TEMPLATE.md``.
+
+    Falls back to the built-in ``TEMPLATE_SECTIONS`` and checklist items when
+    run outside a checkout that contains the template file.
+    """
+    template_path = (root or _REPO_ROOT) / _TEMPLATE_REL_PATH
+    fallback_checklist = tuple(
+        ln for ln in TEMPLATE.splitlines() if UNCHECKED_RE.match(ln)
+    )
+    if not template_path.is_file():
+        return TEMPLATE_SECTIONS, fallback_checklist
+    raw = template_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    sections = split_sections(raw)
+    if not sections:
+        return TEMPLATE_SECTIONS, fallback_checklist
+    parsed_sections = tuple(
+        (
+            sec.name,
+            sec.name.lower().rstrip(":?").strip() in _REQUIRED_SECTION_KEYS,
+        )
+        for sec in sections
+    )
+    checklist_sec = find_section(sections, "Checklist")
+    if checklist_sec is not None:
+        items = tuple(
+            ln.strip()
+            for ln in checklist_sec.lines
+            if CHECKED_RE.match(ln) or UNCHECKED_RE.match(ln)
+        )
+    else:
+        items = ()
+    return parsed_sections, items or fallback_checklist
+
+
 def check_title(title: str) -> list[Finding]:
     out: list[Finding] = []
     if not title.strip():
@@ -399,14 +445,14 @@ def check_title(title: str) -> list[Finding]:
                 "Use exactly one space after the colon.",
             )
         )
-    if "!" in desc:
+    if desc.startswith("!") or desc.rstrip().endswith("!"):
         out.append(
             Finding(
                 "ERROR",
                 "title",
                 "title-bang-position",
                 "`!` may only appear right before the colon as the breaking-"
-                "change marker — never inside the description.",
+                "change marker — not at the start or end of the description.",
             )
         )
 
@@ -574,7 +620,9 @@ def check_indentation(body: str) -> list[Finding]:
     return out
 
 
-def check_body(body: str, *, docs_only: bool = False) -> list[Finding]:
+def check_body(
+    body: str, *, docs_only: bool = False, repo_root: Path | None = None
+) -> list[Finding]:
     out: list[Finding] = []
     if not body.strip():
         return [
@@ -602,8 +650,9 @@ def check_body(body: str, *, docs_only: bool = False) -> list[Finding]:
         )
 
     sections = split_sections(body)
+    template_sections, _ = _load_repo_pr_template(repo_root)
 
-    for name, must_fill in TEMPLATE_SECTIONS:
+    for name, must_fill in template_sections:
         sec = find_section(sections, name)
         if sec is None:
             out.append(
@@ -630,7 +679,7 @@ def check_body(body: str, *, docs_only: bool = False) -> list[Finding]:
 
     positions = [
         sec.start
-        for name, _ in TEMPLATE_SECTIONS
+        for name, _ in template_sections
         if (sec := find_section(sections, name)) is not None
     ]
     if len(positions) > 1 and positions != sorted(positions):

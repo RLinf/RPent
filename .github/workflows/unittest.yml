@@ -47,7 +47,7 @@ jobs:
           .venv-minimal/bin/rpent-install list >/dev/null
           ./rpent-install.sh doctor --venv .venv-minimal
       - name: Check robot exports, packaging, e2e suites, and scripts
-        run: .venv-minimal/bin/python .agents/skills/robots/check.py --ci-static
+        run: ./tests/tooling/run.sh static
 
   test:
     name: Unit tests (${{ matrix.python-version }})

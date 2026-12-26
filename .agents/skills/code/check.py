@@ -17,18 +17,20 @@
 
 Usage::
 
-    python3 .agents/skills/code/check.py            # files changed against main
+    python3 .agents/skills/code/check.py            # read-only checks on files changed against main
+    python3 .agents/skills/code/check.py --fix      # auto-fix via pre-commit / ruff --fix + format
+    python3 .agents/skills/code/check.py --ci       # repo-wide static checks (init + layout)
     python3 .agents/skills/code/check.py FILE ...
 
-``pre-commit`` runs Ruff with ``--fix``, so it may rewrite files in place; run
-the check again after it does.
+Default mode is strictly read-only and never rewrites working-tree files. Pass
+``--fix`` when you explicitly want ``pre-commit`` or ``ruff --fix`` to rewrite
+files in place.
 """
 
 from __future__ import annotations
 
 import ast
 import datetime
-import os
 import re
 import shutil
 import subprocess
@@ -38,6 +40,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import _shared_ast  # noqa: E402
 import route  # noqa: E402
 
 HEADER = re.compile(r"# Copyright (\d{4}) The RPent Authors\.")
@@ -45,19 +48,14 @@ PACKAGE_ROOTS = ("rpent", "robots", "components")
 STANDALONE_SCRIPT_DIRS = frozenset({"robots/dual_franka/calibration"})
 
 
-_UV_SANDBOX_PANIC_MARKERS = (
-    "system-configuration",
-    "Tokio executor failed",
-)
-
-
-def _run_ruff_fallback(paths: list[str]) -> list[route.Finding]:
+def _run_ruff_readonly(paths: list[str]) -> list[route.Finding]:
+    """Run read-only Ruff lint and format checks on Python files."""
     py_paths = [p for p in paths if p.endswith(".py")]
     if not py_paths:
         return []
     if not shutil.which("ruff"):
         print(
-            "skipped: pre-commit (and ruff) not installed (uv pip install pre-commit==4.6.2)"
+            "skipped: ruff not installed (install infra-dev or run 'uv pip install ruff')"
         )
         return []
     findings: list[route.Finding] = []
@@ -98,19 +96,8 @@ def _run_ruff_fallback(paths: list[str]) -> list[route.Finding]:
     return findings
 
 
-def _merge_skip_env(existing: str, hook_id: str) -> str:
-    parts = [part.strip() for part in existing.split(",") if part.strip()]
-    if hook_id not in parts:
-        parts.append(hook_id)
-    return ",".join(parts)
-
-
-def check_pre_commit(paths: list[str]) -> tuple[list[route.Finding], bool]:
-    """Run pre-commit (or ruff fallback) on the changed files.
-
-    Returns ``(findings, ran_pre_commit)`` so the caller knows whether the
-    pre-commit ``check-layout`` hook already ran.
-    """
+def _run_fix_tools(paths: list[str]) -> tuple[list[route.Finding], bool]:
+    """Run auto-fixing pre-commit (or ruff --fix + format) when ``--fix`` is requested."""
     if shutil.which("pre-commit"):
         result = subprocess.run(
             ["pre-commit", "run", "--files", *paths],
@@ -120,45 +107,7 @@ def check_pre_commit(paths: list[str]) -> tuple[list[route.Finding], bool]:
         )
         if result.returncode == 0:
             return [], True
-        combined = result.stdout + result.stderr
-        if any(marker in combined for marker in _UV_SANDBOX_PANIC_MARKERS):
-            # Re-run pre-commit skipping only check-layout so pinned ruff / ruff-format
-            # hooks still run inside pre-commit's isolated env even when ruff is not on PATH.
-            retry_env = {
-                **os.environ,
-                "SKIP": _merge_skip_env(os.environ.get("SKIP", ""), "check-layout"),
-            }
-            retry = subprocess.run(
-                ["pre-commit", "run", "--files", *paths],
-                cwd=route.REPO_ROOT,
-                env=retry_env,
-                capture_output=True,
-                text=True,
-            )
-            if retry.returncode == 0:
-                print(
-                    "skipped: pre-commit check-layout hook hit uv sandbox panic; "
-                    "running layout check directly"
-                )
-                return [], False
-            retry_combined = retry.stdout + retry.stderr
-            if any(marker in retry_combined for marker in _UV_SANDBOX_PANIC_MARKERS):
-                print(
-                    "skipped: pre-commit hit uv sandbox panic; "
-                    "falling back to ruff + direct layout check"
-                )
-                return _run_ruff_fallback(paths), False
-            print(retry_combined)
-            return [
-                route.Finding(
-                    "major",
-                    ".pre-commit-config.yaml",
-                    None,
-                    "code/pre-commit",
-                    "pre-commit failed on the changed files (output above); fix what it reports",
-                )
-            ], False
-        print(combined)
+        print(result.stdout + result.stderr)
         return [
             route.Finding(
                 "major",
@@ -169,7 +118,63 @@ def check_pre_commit(paths: list[str]) -> tuple[list[route.Finding], bool]:
             )
         ], True
 
-    return _run_ruff_fallback(paths), False
+    py_paths = [p for p in paths if p.endswith(".py")]
+    if not py_paths:
+        return [], False
+    if not shutil.which("ruff"):
+        print(
+            "skipped: pre-commit (and ruff) not installed (uv pip install pre-commit==4.6.2)"
+        )
+        return [], False
+    findings: list[route.Finding] = []
+    check_res = subprocess.run(
+        ["ruff", "check", "--preview", "--fix", *py_paths],
+        cwd=route.REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if check_res.returncode != 0:
+        print(check_res.stdout + check_res.stderr)
+        findings.append(
+            route.Finding(
+                "major",
+                "pyproject.toml",
+                None,
+                "code/pre-commit",
+                "ruff check --preview --fix failed on changed Python files (output above)",
+            )
+        )
+    fmt_res = subprocess.run(
+        ["ruff", "format", *py_paths],
+        cwd=route.REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if fmt_res.returncode != 0:
+        print(fmt_res.stdout + fmt_res.stderr)
+        findings.append(
+            route.Finding(
+                "major",
+                "pyproject.toml",
+                None,
+                "code/pre-commit",
+                "ruff format failed on changed Python files (output above)",
+            )
+        )
+    return findings, False
+
+
+def check_pre_commit(
+    paths: list[str], *, fix: bool = False
+) -> tuple[list[route.Finding], bool]:
+    """Run read-only Ruff checks by default, or auto-fixing pre-commit under ``fix=True``.
+
+    Returns ``(findings, ran_pre_commit)`` so the caller knows whether the
+    pre-commit ``check-layout`` hook already ran.
+    """
+    if fix:
+        return _run_fix_tools(paths)
+    return _run_ruff_readonly(paths), False
 
 
 def check_layout(root: Path | None = None) -> list[route.Finding]:
@@ -256,7 +261,7 @@ def check_defensive_attr_probes(
         if not path.is_file():
             continue
         source = path.read_text(encoding="utf-8")
-        probes = route.iter_defensive_attr_probes(
+        probes = _shared_ast.iter_defensive_attr_probes(
             source, change.path, allowed_lines=selection.lines(change)
         )
         for lineno, is_self, snippet in probes:
@@ -420,12 +425,23 @@ def check_shell_syntax(path: str, root: Path | None = None) -> list[route.Findin
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = route.check_parser(__doc__.splitlines()[0]).parse_args(argv)
+    parser = route.check_parser(__doc__.splitlines()[0])
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="rewrite files in place with pre-commit (or ruff --fix + format)",
+    )
+    args = parser.parse_args(argv)
+    if args.ci:
+        return route.report("code", check_init() + check_layout())
+
     selection = route.select("code", args)
     changes = selection.changes
     present = [c for c in changes if c.status != "D"]
     if present:
-        findings, ran_pre_commit = check_pre_commit([c.path for c in present])
+        findings, ran_pre_commit = check_pre_commit(
+            [c.path for c in present], fix=args.fix
+        )
     else:
         findings, ran_pre_commit = [], False
 
@@ -436,11 +452,14 @@ def main(argv: list[str] | None = None) -> int:
         findings += check_init()
     if (touches_pkg or present) and not ran_pre_commit:
         findings += check_layout()
+    repo_resolved = route.REPO_ROOT.resolve()
     for change in present:
         if change.status == "A" and change.path.endswith(".py"):
             findings += check_header(change.path)
         findings += check_test_layout(change)
-        if change.path.endswith(".sh"):
+        if change.path.endswith(".sh") and route.session_once(
+            f"bash-n:{repo_resolved}:{change.path}"
+        ):
             findings += check_shell_syntax(change.path)
     findings += check_defensive_attr_probes(selection)
     findings += check_no_print(selection)

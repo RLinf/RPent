@@ -32,7 +32,9 @@ RPent's design patterns live in [patterns.md](patterns.md), and the rules CI and
 ## Check
 
 ```bash
-python3 .agents/skills/code/check.py              # files changed against main
+python3 .agents/skills/code/check.py              # read-only checks on files changed against main
+python3 .agents/skills/code/check.py --fix        # auto-fix via pre-commit / ruff --fix + format
+python3 .agents/skills/code/check.py --ci         # repo-wide init + layout gate
 python3 .agents/skills/code/check.py FILE ...
 ```
 
@@ -40,8 +42,8 @@ Findings use the shared format of [README.md](../README.md#findings):
 
 | Rule | Severity | Reports |
 |---|---|---|
-| `code/pre-commit` | major | `pre-commit run --files` (or `ruff` fallback) fails: Ruff lint (`--preview`), format, `CPY001` headers, and layout hook. Ruff runs with `--fix`, so re-run after it rewrites a file. |
-| `code/layout` | major | `tests/tooling/layout.py` reports an unregistered `rpent/` top-level package (`CORE_TOP_LEVEL_PACKAGES`), component manifest omission, layer import boundary, `rpent/spatial` purity, `pydantic_ai` isolation, or lazy `__init__.py` violation (also runs automatically when `pre-commit` is unavailable) |
+| `code/pre-commit` | major | read-only `ruff check --preview` and `ruff format --check` fail (default), or `pre-commit run --files` fails when `--fix` is explicitly passed |
+| `code/layout` | major | `tests/tooling/layout.py` reports an unregistered `rpent/` top-level package (`CORE_TOP_LEVEL_PACKAGES`), component manifest omission, layer import boundary, `rpent/spatial` purity, `pydantic_ai` isolation, or lazy `__init__.py` violation (runs automatically in default read-only mode and under `--ci`) |
 | `code/init` | major | a directory with Python files under `rpent/`, `robots/`, or `components/` without `__init__.py` |
 | `code/license` | major or minor | a new Python file without `# Copyright <year> The RPent Authors.` (major), or with a year other than the current one (minor) |
 | `code/defensive-attr-probe` | major or minor | an added `hasattr` or 3-arg `getattr(..., default)` in `rpent/` product code (`major` when probing `self`, `minor` otherwise — reserve for optional external/runtime-version APIs, never to appease mocks/stubs) |

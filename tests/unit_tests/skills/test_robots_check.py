@@ -364,13 +364,13 @@ def test_robots_check_ci_static_and_dynamic_ci_targets_sync(
     assert "robots: no findings" in capsys.readouterr().out
 
     # Synthetic repo verifies run_ci_static catches missing export, bad shell syntax
-    # on a dynamically declared ci_targets install script, missing MANIFEST.in line,
+    # on a dynamically declared ci_paths install script, missing MANIFEST.in line,
     # and broken suite TOML — all without any git repo.
     (tmp_path / "tests" / "tooling").mkdir(parents=True)
-    (tmp_path / "tests" / "tooling" / "ci_targets.py").write_text(
-        '_INSTALL_GLOBAL_PREFIXES = ("custom_pkg/",)\n'
-        '_INSTALL_GLOBAL_FILES = frozenset({"custom_install.sh"})\n'
-        "_RUNTIME_GLOBAL_FILES = frozenset()\n",
+    (tmp_path / "tests" / "tooling" / "ci_paths.py").write_text(
+        'INSTALL_GLOBAL_PREFIXES = ("custom_pkg/",)\n'
+        'INSTALL_GLOBAL_FILES = frozenset({"custom_install.sh"})\n'
+        "RUNTIME_GLOBAL_FILES = frozenset()\n",
         encoding="utf-8",
     )
     (tmp_path / "custom_install.sh").write_text(
@@ -405,7 +405,7 @@ def test_robots_check_ci_static_and_dynamic_ci_targets_sync(
     } <= rules
     assert any(f.path == "custom_install.sh" for f in findings)
 
-    # main() picks up custom_pkg/ from ci_targets.py for manifest & packaging triggers.
+    # main() picks up custom_pkg/ from ci_paths.py for manifest & packaging triggers.
     route_mod = robots_check["main"].__globals__["route"]
     called: list[str] = []
     sel = route_mod.Selection(
@@ -484,3 +484,34 @@ def test_robots_driver_check_resources_preserves_caller_gpus_and_rejects_unknown
         assert "unknown case" in str(exc)
     else:
         raise AssertionError("expected SystemExit for unknown --case")
+
+
+def test_robots_check_ci_runs_static_manifests_and_layout(monkeypatch, capsys):
+    called: list[str] = []
+    monkeypatch.setitem(
+        robots_check["main"].__globals__,
+        "run_ci_static",
+        lambda: called.append("static") or [],
+    )
+    monkeypatch.setitem(
+        robots_check["main"].__globals__,
+        "check_manifests",
+        lambda: called.append("manifests") or [],
+    )
+    monkeypatch.setitem(
+        robots_check["main"].__globals__,
+        "check_layout",
+        lambda: called.append("layout") or [],
+    )
+    assert robots_check["main"](["--ci"]) == 0
+    assert called == ["static", "manifests", "layout"]
+    assert "robots: no findings" in capsys.readouterr().out
+
+
+def test_robots_check_e2e_targets_prints_skipped_without_tomllib(
+    tmp_path, monkeypatch, capsys
+):
+    static_mod = robots_check["_static_checks"]
+    monkeypatch.setattr(static_mod, "tomllib", None)
+    assert robots_check["check_e2e_targets"](tmp_path) == []
+    assert "skipped:" in capsys.readouterr().out
