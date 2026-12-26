@@ -496,6 +496,11 @@ def _start_continuation_session(
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["tui"]:
+        from rpent.dashboard.terminal.launch import main as terminal_main
+
+        return terminal_main(sys.argv[2:])
+
     parser = _build_argparser()
     help_requested = "-h" in sys.argv or "--help" in sys.argv
     robot_requested = any(
