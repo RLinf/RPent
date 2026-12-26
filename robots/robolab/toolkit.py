@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -25,9 +26,14 @@ from pydantic import Field
 from rpent.dashboard.events import DashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.session import EnvState, StepRecord
-from rpent.tools import ToolResult, tool
+from rpent.tools import ToolResult, iter_tools, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.toolkit import Toolkit
+
+_CAMERA_ARTIFACTS = (
+    ("over_shoulder_left_camera", "main.png"),
+    ("wrist_cam", "wrist.png"),
+)
 
 
 def _state_fields(record: StepRecord) -> dict[str, Any]:
@@ -76,6 +82,16 @@ class RoboLabToolkit(Toolkit):
             )
         )
         self.add_tool(self.pi05_act)
+        if env.supports_droid_motion:
+            from robots.robolab.primitives import RoboLabPrimitives
+
+            primitives = RoboLabPrimitives(env, self.raise_if_cancelled)
+            self.add_tools(
+                replace(declaration.spec, preserve_result=True).bind(
+                    declaration.handler
+                )
+                for declaration in iter_tools(primitives)
+            )
         self._capture(command=None, result=None, elapsed_s=None)
         self._publish_step(self.state.latest_record())
 
@@ -87,7 +103,18 @@ class RoboLabToolkit(Toolkit):
         elapsed_s: float | None,
     ) -> None:
         obs = self.env.last_obs
-        status = self.env.get_status()
+        if self.env.supports_droid_motion:
+            motion = self.env.motion_state()
+            status = {
+                **motion["task_status"],
+                "episode_id": motion["episode_id"],
+                "state_id": motion["state_id"],
+                "control_steps": motion["control_steps"],
+                "gripper_target_native": motion["gripper_target_native"],
+                "robot": motion["robot"],
+            }
+        else:
+            status = self.env.get_status()
         with self.state.record_step(
             state={"robot_state": np.asarray(obs["states"]).tolist(), **status},
             terminated=bool(status["terminated"]),
@@ -97,12 +124,8 @@ class RoboLabToolkit(Toolkit):
             elapsed_s=elapsed_s,
             extras={"task_language": obs["task_descriptions"]},
         ) as step:
-            self.state.save(
-                "main.png",
-                self.env.render_camera("over_shoulder_left_camera"),
-                step=step,
-            )
-            self.state.save("wrist.png", self.env.render_camera("wrist_cam"), step=step)
+            for camera, artifact in _CAMERA_ARTIFACTS:
+                self.state.save(artifact, self.env.render_camera(camera), step=step)
 
     def get_env_state(
         self,
@@ -131,9 +154,10 @@ class RoboLabToolkit(Toolkit):
         return ToolResult(
             data={**_state_fields(record), "artifacts": sorted(record.artifacts)},
             images=[
-                self.state.load_bytes(name, step=record.step_idx)
-                for name in ("main.png", "wrist.png")
-                if name in record.artifacts
+                image
+                for _, _, image in self.state.iter_recorded_images(
+                    record, _CAMERA_ARTIFACTS
+                )
             ],
         )
 

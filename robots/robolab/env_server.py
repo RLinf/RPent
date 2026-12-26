@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
@@ -39,13 +41,15 @@ from rpent.utils.serialization import to_numpy_tree  # noqa: E402
 def make_env(task: str, seed: int, device: str, output_dir: str) -> Any:
     """Create one RLinf environment governed by the native task's time limit."""
     from omegaconf import OmegaConf
-    from rlinf.envs.sim.robolab.robolab_env import RoboLabEnv
+
+    from robots.robolab.rlinf_env import DroidRoboLabEnv
 
     cfg = OmegaConf.create(
         {
             "auto_reset": False,
             "ignore_terminations": False,
             "max_episode_steps": None,
+            "video_cfg": {"save_video": False},
             "seed": seed,
             "init_params": {
                 "task": task,
@@ -54,13 +58,14 @@ def make_env(task: str, seed: int, device: str, output_dir: str) -> Any:
                 "renderer": "realtime",
                 "kit_args": (
                     "--/renderer/multiGpu/enabled=false "
-                    "--/renderer/multiGpu/autoEnable=false"
+                    "--/renderer/multiGpu/autoEnable=false "
+                    "--/app/fastShutdown=false"
                 ),
                 "enable_subtask": True,
             },
         }
     )
-    return RoboLabEnv(
+    return DroidRoboLabEnv(
         cfg=cfg, num_envs=1, seed_offset=0, total_num_processes=1, worker_info=None
     )
 
@@ -77,6 +82,48 @@ class RoboLabEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         super()._register_rpc()
         self._rpc["env.get_status"] = self.get_status
         self._readonly_methods.add("env.get_status")
+        if self.env.supports_droid_motion:
+            self._rpc["env.motion_state"] = self.env.motion_state
+            self._rpc["env.solve_ik"] = self.env.solve_ik
+            self._readonly_methods.update(("env.motion_state", "env.solve_ik"))
+            self._rpc["env.apply_joint_target"] = self.apply_joint_target
+
+    def apply_joint_target(self, action: Any, *, expected_state_id: str) -> dict:
+        """Check freshness and step under the same exclusive RPC lock."""
+        state = self.env.motion_state()
+        status = state["task_status"]
+
+        def reject(reason: str) -> dict:
+            return {
+                "accepted": False,
+                "reason": reason,
+                "executed_steps": 0,
+                "state": state,
+            }
+
+        if status["terminated"] or status["truncated"]:
+            return reject("episode_ended")
+        if state["state_id"] != expected_state_id:
+            return reject("stale_state")
+        values = np.asarray(action, dtype=float)
+        limits = np.asarray(state["arm_limits_rad"])
+        if (
+            values.shape != (8,)
+            or not np.isfinite(values).all()
+            or values[-1] not in (0, 1)
+            or np.any(values[:7] < limits[:, 0])
+            or np.any(values[:7] > limits[:, 1])
+        ):
+            return reject("invalid_joint_target")
+
+        obs, _, _, _, _ = self.step(values)
+        after = self.env.motion_state()
+        if (
+            after["episode_id"] != state["episode_id"]
+            or after["control_steps"] != state["control_steps"] + 1
+        ):
+            raise RuntimeError("Expected one DROID step in the same episode")
+        return {"accepted": True, "executed_steps": 1, "state": after, "obs": obs}
 
     def get_env_meta(self) -> dict[str, Any]:
         return dict(self.meta)
@@ -115,7 +162,10 @@ class RoboLabEnvFacade(MainThreadServeMixin, BaseEnvFacade):
 
     def reset(self) -> dict[str, Any]:
         obs, _ = self.env.reset()
-        return self._observation(obs)
+        initial = self._observation(obs)
+        if self.env.supports_droid_motion:
+            initial["_rpent_droid_motion"] = 1
+        return initial
 
     def step(self, action: Any) -> tuple[dict[str, Any], float, bool, bool, dict]:
         status = self.get_status()
@@ -177,8 +227,20 @@ def main() -> None:
     args = parser.parse_args()
     init_output_dir(args.output_dir)
 
-    env = make_env(args.task, args.seed, args.device, args.output_dir)
-    try:
+    import ray
+
+    with ExitStack() as stack:
+        if not ray.is_initialized():
+            # Keep Ray's Unix-domain socket paths short.
+            tmp = stack.enter_context(
+                TemporaryDirectory(prefix="rpent_ray_", dir="/tmp")
+            )
+            stack.callback(ray.shutdown)
+            ray.init(
+                address="local", num_cpus=1, include_dashboard=False, _temp_dir=tmp
+            )
+        env = make_env(args.task, args.seed, args.device, args.output_dir)
+        stack.callback(env.close)
         facade = RoboLabEnvFacade(env, {"task": args.task, "seed": args.seed})
         facade.serve(
             transport="http",
@@ -186,8 +248,6 @@ def main() -> None:
             port=args.port,
             parent_watch=args.parent_watch,
         )
-    finally:
-        env.close()
 
 
 if __name__ == "__main__":

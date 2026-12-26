@@ -1,6 +1,19 @@
 component = "robot-robolab"
 env = { ROBOLAB_ASSETS_PATH = "assets/robolab" }
 
+[tool_args]
+set_gripper = { gripper = -1.0, steps = 25 }
+move_delta = { dxyz = [0.0, 0.0, 0.01], gripper = -1.0, max_steps = 10 }
+# Exercise a bounded turn toward the downward-facing TCP orientation.
+move_pose = { quaternion_xyzw = [0.0, 1.0, 0.0, 0.0], gripper = "hold", max_steps = 1 }
+
+[[cases]]
+name = "pose"
+args = ["--task", "BananaInBowlTask", "--seed", "0", "--sim-python", "venvs/robolab-sim/bin/python", "--policy-backend", "none"]
+action_tool = "move_delta"
+action_count_field = "steps_used"
+require_post_action_image = true
+
 [[cases]]
 name = "pi05"
 models = ["model-openpi"]

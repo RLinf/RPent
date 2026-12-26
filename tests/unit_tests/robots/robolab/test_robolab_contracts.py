@@ -183,6 +183,7 @@ def test_explicit_memory_repository_sets_prompt_and_runtime_root(monkeypatch, tm
 @pytest.mark.parametrize("chunk", [False, True])
 def test_native_episode_survives_artifact_reset_and_freezes(success, chunk):
     class RLinfEnv:
+        supports_droid_motion = False
         task_descriptions = ["Task"]
         action_bounds = {"low": np.full(8, -10), "high": np.full(8, 10)}
 
@@ -293,6 +294,7 @@ def test_robolab_pi05_encoder_preserves_droid_contract():
 
 
 class _FakeEnv:
+    supports_droid_motion = False
     action_specs = {
         "default": box_action_spec(
             np.full(8, -10),
@@ -389,6 +391,22 @@ def test_code_policy_builds_robolab_toolkit_without_memory(tmp_path):
     )
     assert "robo.execute_action" in no_model_prompt
     assert "robo.pi05_act" not in no_model_prompt
+
+
+def test_saved_view_keeps_camera_order_and_skips_pruned_images(tmp_path):
+    toolkit = RoboLabToolkit(
+        env=_FakeEnv(),
+        model=None,
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        output_dir=tmp_path,
+    )
+    main, wrist = (toolkit.state.load_bytes(name) for name in ("main.png", "wrist.png"))
+    assert toolkit.view_env_state(0).images == [main, wrist]
+    toolkit.state.prune_artifacts(("main.png",), step=1, keep_last=1)
+    replay = toolkit.view_env_state(0)
+    assert replay.images == [wrist]
+    assert replay.data["artifacts"] == ["main.png", "wrist.png"]
 
 
 def test_policy_tool_executes_until_native_success_and_records_state(tmp_path):
