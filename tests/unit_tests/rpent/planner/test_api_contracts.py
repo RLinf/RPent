@@ -24,6 +24,7 @@ import math
 import queue
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from types import SimpleNamespace
 from xml.etree import ElementTree
@@ -1327,8 +1328,9 @@ def dashboard_interrupt_order(request, monkeypatch):
     monkeypatch.setattr(_Session, "interrupt", interrupt_after_tool_stop)
 
 
+@pytest.mark.parametrize("full_pool", [False, True])
 def test_dashboard_interrupt_drains_tool_before_followup(
-    tmp_path, dashboard_interrupt_order
+    tmp_path, dashboard_interrupt_order, full_pool
 ):
     state = dashboard(tmp_path)
     toolkit = RobotToolkit(state, state=EnvState(tmp_path / "observations"))
@@ -1341,6 +1343,10 @@ def test_dashboard_interrupt_drains_tool_before_followup(
 
     def move():
         try:
+            with toolkit._scheduler.condition:
+                assert toolkit._scheduler.condition.wait_for(
+                    lambda: bool(toolkit._scheduler.pending), timeout=2
+                )
             state.submit_input("Old instruction 1.")
             state.submit_input("Old instruction 2.")
             while any(
@@ -1350,10 +1356,6 @@ def test_dashboard_interrupt_drains_tool_before_followup(
                 toolkit.raise_if_cancelled()
                 state.wait_for_interaction_change(
                     state.interaction_version, timeout=0.05
-                )
-            with toolkit._scheduler.condition:
-                assert toolkit._scheduler.condition.wait_for(
-                    lambda: bool(toolkit._scheduler.pending), timeout=2
                 )
             state.request_interrupt()
             state.submit_input("Continue after stopping the move.")
@@ -1369,6 +1371,12 @@ def test_dashboard_interrupt_drains_tool_before_followup(
         nonlocal calls
         calls += 1
         if calls == 1:
+            if full_pool:
+                # The move and queued observation occupy both workers when
+                # the Dashboard needs to listen again after the first input.
+                asyncio.get_running_loop().set_default_executor(
+                    ThreadPoolExecutor(max_workers=2)
+                )
             yield tool("move") | tool("observe", index=1)
         else:
             assert stopped.is_set()
