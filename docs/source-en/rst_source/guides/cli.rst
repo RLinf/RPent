@@ -71,10 +71,10 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``api`` requires a provider prefix; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their backend defaults unless overridden.
    * - ``--max-turns``
      - ``100``
-     - Positive integer (``>= 1``) RPent tool-call budget for the whole task. Resolved by precedence: explicit ``--max-turns`` flag > the selected ``--context-strategy`` default (``120`` for ``reconstructed_history``) > ``100``. In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
+     - Positive integer (``>= 1``) RPent tool-call budget for the whole task. Resolved by precedence: explicit ``--max-turns`` flag > the selected ``--context-strategy`` default (``120`` for stateless strategies) > ``100``. In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
    * - ``--context-strategy``
      - ``default``
-     - Context construction strategy for ``--policy-mode code``: ``default`` (planner-managed conversation loop) or ``reconstructed_history`` (one Python cell per turn, rebuilding each turn's prompt from structured history; ``api`` and ``codex`` only). See :ref:`code-as-policy-stateless`.
+     - With ``--policy-mode code``, choose ``default`` for planner-managed history, ``reconstructed_history`` for full structured history or ``adaptive_history`` for selected events and recent cells. Both stateless strategies require ``api`` or ``codex`` and share the defaults below. See :ref:`code-as-policy-stateless`.
    * - ``--policy-mode``
      - ``tools``
      - ``tools`` (direct tool calls) or ``code`` (sandboxed Python cells with transactional ``memo``; pair with ``--context-strategy``). ``code`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`code_as_policy` for supported planners and execution limits.
@@ -83,19 +83,19 @@ These options control the planner, memory, output directory, and Dashboard.
      - Skip the action model and expose the tools that work without it. Requires ``--policy-mode code`` (errors if passed alone). See :doc:`code_as_policy` for supported robots and simulators.
    * - ``--code-timeout-s``
      - ``120``
-     - With ``--policy-mode code``, per-cell wall-clock timeout in seconds, including robot tool calls (defaults to ``600`` with ``--context-strategy reconstructed_history``). See :ref:`code-as-policy-sandbox` for deadline and rollback semantics.
+     - With ``--policy-mode code``, per-cell wall-clock timeout in seconds, including robot tool calls (defaults to ``600`` with a stateless strategy). See :ref:`code-as-policy-sandbox` for deadline and rollback semantics.
    * - ``--code-max-calls``
      - ``100``
-     - With ``--policy-mode code``, maximum number of robot tool calls per Python cell (defaults to ``32`` with ``--context-strategy reconstructed_history``).
+     - With ``--policy-mode code``, maximum number of robot tool calls per Python cell (defaults to ``32`` with a stateless strategy).
    * - ``--max-tokens``
      - ``8192``
      - ``api`` only: token limit per model response.
    * - ``--context-window``
      - ``—``
-     - Context window limit in tokens for ``api``, or for ``codex`` with ``--context-strategy reconstructed_history`` (other planners reject this flag). Controls compaction for default ``api`` runs (detecting the model's context length, or falling back to ``200000`` when unavailable) and per-turn history budgeting for ``reconstructed_history`` (detecting the model's context length, or falling back to ``300000`` for ``api``; defaulting to ``300000`` for ``codex``). See :ref:`planner-api` and :ref:`code-as-policy-stateless`.
+     - Context window limit in tokens for ``api``, or for ``codex`` with a stateless strategy (other planners reject this flag). Controls compaction for default ``api`` runs (detecting the model's context length, or falling back to ``200000`` when unavailable) and per-turn input budgeting for stateless strategies (detecting the model's context length, or falling back to ``300000`` for ``api``; defaulting to ``300000`` for ``codex``). See :ref:`planner-api` and :ref:`code-as-policy-stateless`.
    * - ``--reasoning-effort``
      - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
-     - Reasoning effort for online planners (defaults to ``high`` for both ``api`` and ``codex`` with ``--context-strategy reconstructed_history``):
+     - Reasoning effort for online planners (defaults to ``high`` for both ``api`` and ``codex`` with a stateless strategy):
        ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend
        and model support. Gemini CLI supports up to ``high``; for Gemini CLI and
        OpenCode, ``none`` keeps the CLI configuration. Disabling reasoning
@@ -104,10 +104,10 @@ These options control the planner, memory, output directory, and Dashboard.
        success rate but can also increase task duration.
    * - ``--planner-timeout-s``
      - ``—``
-     - Wall-clock episode timeout in seconds for online planner runs (default terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With ``--context-strategy reconstructed_history``, per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex``, and can be overridden with ``RPENT_TURN_TIMEOUT_S``.
+     - Wall-clock episode timeout in seconds for online planner runs (default terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With a stateless strategy, per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex``, and can be overridden with ``RPENT_TURN_TIMEOUT_S``.
    * - ``--codex-sandbox``
      - ``full-access``
-     - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access`` (defaults to ``read-only`` with ``--context-strategy reconstructed_history``). Other planners ignore this flag.
+     - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access`` (defaults to ``read-only`` with a stateless strategy). Other planners ignore this flag.
    * - ``--base-url``
      - ``—``
      - ``api`` only: override the model endpoint. ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their existing backend configuration and reject this flag.
@@ -116,7 +116,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Path to an external MCP YAML file whose ``mcp_servers`` section is registered on the robot's toolkit for every run; supported by online planners (rejected by ``flash``). See :ref:`external-mcp-servers`.
    * - ``--no-images``
      - ``false``
-     - Omit images from API planner requests. With ``--policy-mode code``, omit tool images from Python cell replies for every supported planner. With ``--context-strategy reconstructed_history``, ``--no-images`` omits all observation and tool images from model requests.
+     - Omit images from API planner requests. With ``--policy-mode code``, omit tool images from Python cell replies for every supported planner. With a stateless strategy, ``--no-images`` omits all observation and tool images from model requests.
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code dollar budget; defaults to ``MAX_BUDGET_USD`` or 10.

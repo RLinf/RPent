@@ -27,14 +27,17 @@ You can pair ``--policy-mode code`` with ``--context-strategy``:
   prompt rebuilt from structured execution history across CLI, ``--tui``, and
   :doc:`Dashboard <dashboard>` with ``api`` and ``codex``
   (see :ref:`code-as-policy-stateless`).
+- ``--context-strategy adaptive_history``: use the same single-cell loop and
+  defaults as ``reconstructed_history``, with a shorter prompt for repetitive
+  tasks (see :ref:`adaptive-history`).
 
 ``--policy-mode code`` (with any ``--context-strategy``) does not support task memory, action sequence
 export, ``--explore``, or ``--planner flash``; use the default ``tools`` mode
 when you need those features.
 
 Under ``--context-strategy default``, tool images are returned in cell replies;
-under ``reconstructed_history``, only the latest observation images are
-attached. Pass ``--no-images`` to omit images in either strategy. See the
+with either stateless strategy, only the latest observation images are
+attached. Pass ``--no-images`` to omit images in any strategy. See the
 :doc:`CLI reference <cli>` for all options.
 
 Run a Task (LIBERO-PRO Example)
@@ -122,8 +125,8 @@ such as NumPy.
      - Cumulative ``sleep``: up to ``10 s`` per cell (capped at ``--code-timeout-s`` if shorter)
      - Output capture: ``24 KiB`` per stream (``stdout`` and ``stderr`` each; excess is marked ``\n[output truncated]``)
      - ``memo`` size: ``64 KiB`` (dict with string keys and standard JSON values, no ``NaN``/``Inf``)
-     - Cell timeout: ``--code-timeout-s`` (``120 s`` in ``default``, ``600 s`` in ``reconstructed_history``). RPent enforces a per-cell wall-clock deadline that includes robot tool calls. Pure Python stops at the limit; an already-started robot tool call finishes normally (or via its own timeout or cancellation) before the cell ends as ``outcome: "timed_out"``.
-     - Robot call budget: ``--code-max-calls`` (``100`` in ``default``, ``32`` in ``reconstructed_history``)
+     - Cell timeout: ``--code-timeout-s`` (``120 s`` in ``default``, ``600 s`` with either stateless strategy). RPent enforces a per-cell wall-clock deadline that includes robot tool calls. Pure Python stops at the limit; an already-started robot tool call finishes normally (or via its own timeout or cancellation) before the cell ends as ``outcome: "timed_out"``.
+     - Robot call budget: ``--code-max-calls`` (``100`` in ``default``, ``32`` with either stateless strategy)
 
    - **External interruption**: Pressing ``Esc`` in :doc:`Dashboard <dashboard>` or running ``/interrupt`` in ``--tui`` cancels pure Python immediately and interrupts active robot tool calls.
    - **State rollback**: ``memo`` saves only when a cell finishes cleanly.
@@ -172,18 +175,18 @@ Example command on LIBERO-PRO with Codex:
      --planner codex --policy-mode code --context-strategy reconstructed_history \
      --output-dir ./runs/reconstructed-history
 
-.. dropdown:: ``reconstructed_history`` Default Overrides
+.. dropdown:: Stateless Strategy Defaults
 
-   ``--context-strategy reconstructed_history`` adjusts several CLI defaults (explicit user
+   Both stateless strategies adjust several CLI defaults (explicit user
    CLI flags always override):
 
-   .. list-table:: ``reconstructed_history`` default overrides
+   .. list-table:: Stateless strategy defaults
       :header-rows: 1
       :widths: 30 25 45
 
       * - Option
         - ``default``
-        - ``reconstructed_history``
+        - ``reconstructed_history`` and ``adaptive_history``
       * - ``--max-turns``
         - ``100``
         - ``120``
@@ -227,14 +230,60 @@ Example command on LIBERO-PRO with Codex:
 
 To implement a custom context or compaction strategy, see :ref:`planner-context`.
 
+.. _adaptive-history:
+
+Adaptive History
+----------------
+
+Use ``--policy-mode code --context-strategy adaptive_history`` with ``api`` or
+``codex`` when successive actions return similar state. The task and selected
+earlier events form the cacheable prefix. The last three cells, latest
+observation and images, and remaining budget follow. Compression runs locally
+and leaves ``memo``, recorded cells and tool calls intact.
+
+For older cells, RPent skips repeated tool results and shows changed fields with
+their new values. RPent prioritizes failures, timeouts and changes in grasp
+or contact state. It fills the remaining space under ``--context-window`` with
+other events, newest first. If required content alone exceeds the budget,
+the planner stops with ``token_window_exceeded``. Use ``reconstructed_history``
+when the model needs every earlier line of code or numeric reading.
+
+.. dropdown:: Compare history strategies
+
+   To compare both strategies with a 12-cell sliding window, cache the tokenizer
+   once in the CPU test environment, then run the synthetic replay offline:
+
+   .. code-block:: bash
+
+      python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")'
+      python -m tests.tooling.benchmark_history
+
+   The replay measures cumulative text tokens, median prompt construction time,
+   the share of input tokens in the common prefix of consecutive prompts, and retention
+   of past obstructions and grasp changes. Shared prefixes do not measure provider
+   cache hits.
+
+   To compare native task success on MetaWorld, run the following command in
+   the ``robot-metaworld`` environment with a new output directory:
+
+   .. code-block:: bash
+
+      python -m tests.tooling.benchmark_history_metaworld runs/history-ab
+
+   A scripted policy locates the red marker in the first image and reads its
+   3D position from the prompt before each move. Both strategies run
+   ``reach-v3`` on seeds 0 through 9. The check fails if ``reconstructed_history``
+   never succeeds or if ``adaptive_history`` fails on any seed where
+   ``reconstructed_history`` succeeds. This tests whether the original coordinates
+   survive compression. Model performance requires a separate evaluation.
+
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:
 
 Run Without an Action Model
 ---------------------------
 
-Pass ``--policy-mode code --no-am`` (optionally with
-``--context-strategy reconstructed_history``) to
+Pass ``--policy-mode code --no-am`` (optionally with either stateless strategy) to
 skip starting the action model and hide action-model tools (such as
 ``pi0_pick`` and ``pi0_doubled`` on LIBERO) while keeping perception and native
 controls available.
@@ -297,19 +346,19 @@ Troubleshoot a Run
   and ``code_policy/calls.jsonl``. Adjust limits with ``--code-timeout-s`` and
   ``--code-max-calls``; see :ref:`code-as-policy-sandbox` for defaults and
   timeout boundary behavior.
-- **Codex refuses to start due to host MCP servers** (``reconstructed_history``).
+- **Codex refuses to start due to host MCP servers** (stateless strategies).
   Remove ``[mcp_servers.rpent]`` and disable or remove any active extra
   ``mcp_servers`` from your Codex config, or isolate user config with a clean
   ``CODEX_HOME``. See :ref:`planner-codex-isolation` for the scanned config
   paths.
 - **Run hits the token-window budget** (``token_window_exceeded``).
   See *Prompt Structure and Token Budget* under :ref:`code-as-policy-stateless`
-  for how the budget is enforced. Increase ``--context-window`` if your model
+  and :ref:`adaptive-history` for how the budget is enforced. Increase ``--context-window`` if your model
   supports a larger window, or pass ``--no-images`` to reduce per-turn image
   tokens.
 - **Run ends without code or rejects extra tool calls**
-  (``no_code_budget`` / ``model_returned_without_code``). Under
-  ``--context-strategy reconstructed_history``, RPent accepts at most one
+  (``no_code_budget`` / ``model_returned_without_code``). With
+  either stateless strategy, RPent accepts at most one
   ``python(code=...)`` call per turn and rejects extra calls in the same turn.
   Inspect ``transcript_*.json`` to see the model replies: exhausting retries on
   invalid submissions ends with ``model_returned_without_code``, while
