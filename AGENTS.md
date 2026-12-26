@@ -80,7 +80,7 @@ Plug into an existing contract instead of adding robot- or planner-name branches
 | Planner | `rpent/planner/` subclassing `Planner` | `docs/source-en/rst_source/development/add_planner.rst` |
 | Action model (VLA/WAM) | `BaseVLAClient`/`BaseVLAFacade` in `rpent/components/models/` | `docs/source-en/rst_source/development/add_action_model.rst` |
 | Primitive / tool | Stateless `ToolSpec` (`rpent/tools/base.py`) registered via `Toolkit.add_tool` (`rpent/tools/toolkit.py`) | `docs/source-en/rst_source/development/add_primitive.rst` |
-| RGB-D perception tool | `components/tools/rgbd/` adapters over robot observations | `docs/source-en/rst_source/toolkits/rgbd.rst` |
+| RGB-D perception tool | `rpent/tools/perception/` core tools and `components/tools/rgbd/` optional geometry | `docs/source-en/rst_source/toolkits/rgbd.rst` |
 
 ## Tests
 

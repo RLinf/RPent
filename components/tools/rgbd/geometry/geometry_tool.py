@@ -28,13 +28,14 @@ from pydantic import Field
 from components.tools.rgbd.geometry import object_features
 from components.tools.rgbd.geometry.geometry import FitOptions
 from components.tools.rgbd.geometry.multiview import observe_with_alternatives
-from components.tools.rgbd.observation import (
-    GeometryObservation,
-    ObservationProvider,
-)
-from components.tools.rgbd.segment import Segmenter, SegmentTool
 from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
+from rpent.tools.perception import (
+    GeometryObservation,
+    ObservationProvider,
+    Segmenter,
+    SegmentTool,
+)
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.logging import get_logger
 

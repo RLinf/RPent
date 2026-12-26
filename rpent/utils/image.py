@@ -74,17 +74,54 @@ def read_image_shape(data: bytes) -> tuple[int, int] | None:
         return None
 
 
+def encode_png_bytes(image: np.ndarray, *, compress_level: int = 1) -> bytes:
+    """Encode a NumPy image array as PNG bytes."""
+    import imageio.v2 as imageio
+
+    buffer = io.BytesIO()
+    imageio.imwrite(buffer, image, format="png", compress_level=compress_level)
+    return buffer.getvalue()
+
+
+def decode_rgb_png(data: bytes) -> np.ndarray:
+    """Decode PNG bytes into a contiguous ``[H, W, 3]`` ``uint8`` RGB array."""
+    if png_shape(data) is None:
+        raise ValueError("expected PNG image bytes")
+    import imageio.v2 as imageio
+    import numpy as np
+
+    raw = np.asarray(imageio.imread(io.BytesIO(data), format="png"))
+    if raw.dtype == np.bool_:
+        arr = raw.astype(np.uint8) * np.uint8(255)
+    elif raw.dtype == np.uint16:
+        arr = (raw >> 8).astype(np.uint8)
+    elif raw.dtype == np.uint8:
+        arr = raw
+    else:
+        raise ValueError(
+            f"expected 1-, 8-, or 16-bit unsigned PNG array, got dtype {raw.dtype}"
+        )
+    if arr.ndim == 2:
+        arr = np.repeat(arr[..., None], 3, axis=-1)
+    elif arr.ndim == 3 and arr.shape[2] == 1:
+        arr = np.repeat(arr, 3, axis=-1)
+    elif arr.ndim == 3 and arr.shape[2] == 2:
+        arr = np.repeat(arr[..., :1], 3, axis=-1)
+    elif arr.ndim == 3 and arr.shape[2] == 4:
+        arr = arr[..., :3]
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError(f"expected RGB-convertible PNG array, got shape {arr.shape}")
+    return np.ascontiguousarray(arr)
+
+
 def encode_image_bytes(
     image: bytes | bytearray | memoryview | np.ndarray,
 ) -> bytes:
     """Return raw bytes for an image, encoding NumPy arrays as PNG."""
     if isinstance(image, (bytes, bytearray, memoryview)):
         return bytes(image)
-    import imageio.v2 as imageio
     import numpy as np
 
     if isinstance(image, np.ndarray):
-        buffer = io.BytesIO()
-        imageio.imwrite(buffer, image, format="png")
-        return buffer.getvalue()
+        return encode_png_bytes(image)
     return bytes(image)

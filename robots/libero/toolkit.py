@@ -90,9 +90,8 @@ class LiberoToolkit(Toolkit):
         self._register_libero_tools(generic_tools=generic_tools)
         self._geometry = None
         if generic_tools:
-            from components.tools.rgbd.back_project import back_project
-            from components.tools.rgbd.segment import SegmentTool
             from robots.libero.observations import LiberoGeometryObservations
+            from rpent.tools.perception import SegmentTool, back_project
 
             observations = LiberoGeometryObservations(state)
             self.add_tool(

@@ -14,10 +14,14 @@
 
 """Offline contracts for calibrated measurements, target identity and passive views."""
 
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from components.models.molmo.client import MolmoResult
 from components.models.sam3.client import Sam3Result
@@ -690,3 +694,55 @@ def test_segment_rejects_stale_step_and_wrong_raster_before_inference(tmp_path):
     assert tool.segment(
         camera="front", step=0, prompt="cup", image_shape=[4, 5]
     ).is_error
+
+
+def test_local_point_agent_validates_output_without_pydantic_ai():
+    valid_agent = LocalPointAgent(
+        SimpleNamespace(
+            ground=lambda image, query: MolmoResult(True, (12.5, 8.0), (64, 48), "ok")
+        )
+    )
+    res = valid_agent.ground(b"png", "cup")
+    assert res == MolmoResult(True, (12.5, 8.0), (64, 48), "ok")
+
+    absent_agent = LocalPointAgent(
+        SimpleNamespace(
+            ground=lambda image, query: MolmoResult(False, (1.0, 2.0), (64, 48), None)
+        )
+    )
+    assert absent_agent.ground(b"png", "cup") == MolmoResult(
+        False, None, (64, 48), None
+    )
+
+    bad_xy_agent = LocalPointAgent(
+        SimpleNamespace(
+            ground=lambda image, query: MolmoResult(True, (float("nan"), 1.0), (64, 48))
+        )
+    )
+    with pytest.raises(ValidationError):
+        bad_xy_agent.ground(b"png", "cup")
+
+    bad_size_agent = LocalPointAgent(
+        SimpleNamespace(
+            ground=lambda image, query: MolmoResult(True, (1.0, 1.0), (0, 48))
+        )
+    )
+    with pytest.raises(ValidationError):
+        bad_size_agent.ground(b"png", "cup")
+
+    repo_root = Path(__file__).resolve().parents[4]
+    code = (
+        f"import sys; sys.path.insert(0, {str(repo_root)!r}); "
+        "sys.modules['pydantic_ai'] = None; "
+        "from types import SimpleNamespace; "
+        "from components.models.molmo.client import MolmoResult; "
+        "from components.tools.rgbd.geometry.local_point_agent import LocalPointAgent; "
+        "agent = LocalPointAgent(SimpleNamespace("
+        "ground=lambda img, q: MolmoResult(True, (3.0, 4.0), (10, 10)))); "
+        "out = agent.ground(b'img', 'cup'); "
+        "assert out.found and out.point_xy == (3.0, 4.0) and out.image_size == (10, 10)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], check=False, capture_output=True, text=True
+    )
+    assert proc.returncode == 0, proc.stderr

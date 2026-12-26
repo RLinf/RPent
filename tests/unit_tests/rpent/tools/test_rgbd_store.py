@@ -16,20 +16,35 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-import components.tools.rgbd.observation as observation_mod
+import rpent.tools.perception.frame as frame_mod
 from components.models.sam3.client import Sam3Result
-from components.tools.rgbd.back_project import back_project
-from components.tools.rgbd.observation import GeometryObservation
-from components.tools.rgbd.segment import SegmentTool
-from components.tools.rgbd.store import InMemoryObservationStore
 from rpent.session import EnvState
+from rpent.tools.perception import (
+    BatchSegmenter,
+    GeometryObservation,
+    ImageSelection,
+    InMemoryObservationStore,
+    MultiViewObservationProvider,
+    ObservationProvider,
+    Segmenter,
+    SegmentResult,
+    SegmentTool,
+    StoredMask,
+    back_project,
+    measure_selection,
+    recorded_observation,
+)
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -77,14 +92,14 @@ def test_depth_backed_observation_projects_lazily_for_back_project_and_segment(
     monkeypatch,
 ):
     full_calls = 0
-    orig_world_from_depth = observation_mod.world_from_depth
+    orig_world_from_depth = frame_mod.world_from_depth
 
     def counting_world_from_depth(*args, **kwargs):
         nonlocal full_calls
         full_calls += 1
         return orig_world_from_depth(*args, **kwargs)
 
-    monkeypatch.setattr(observation_mod, "world_from_depth", counting_world_from_depth)
+    monkeypatch.setattr(frame_mod, "world_from_depth", counting_world_from_depth)
 
     obs = _pinhole_observation(shape=(8, 10), depth_value=2.0)
     assert full_calls == 0
@@ -883,3 +898,76 @@ def test_batch_text_queries_overlapping_nested_scopes_and_non_runtime_bugs():
         recovered = tool.segment(**scope_a[1][1])
     assert recovered.data["found"] is True
     assert seg.batch_calls == [["a1", "a2"], ["a1", "a2"]]
+
+
+def test_components_tools_rgbd_reexports_match_core_rpent_tools_perception():
+    import components.tools.rgbd.back_project as compat_back_project
+    import components.tools.rgbd.observation as compat_observation
+    import components.tools.rgbd.segment as compat_segment
+    import components.tools.rgbd.store as compat_store
+
+    assert compat_observation.GeometryObservation is GeometryObservation
+    assert compat_observation.ImageSelection is ImageSelection
+    assert compat_observation.ObservationProvider is ObservationProvider
+    assert (
+        compat_observation.MultiViewObservationProvider is MultiViewObservationProvider
+    )
+    assert compat_observation.recorded_observation is recorded_observation
+    assert compat_back_project.back_project is back_project
+    assert compat_back_project.measure_selection is measure_selection
+    assert compat_segment.SegmentResult is SegmentResult
+    assert compat_segment.Segmenter is Segmenter
+    assert compat_segment.BatchSegmenter is BatchSegmenter
+    assert compat_segment.SegmentTool is SegmentTool
+    assert compat_store.InMemoryObservationStore is InMemoryObservationStore
+    assert compat_store.StoredMask is StoredMask
+
+
+def test_segment_tool_works_with_core_segment_result_protocol_without_sam3_import():
+    @dataclass(frozen=True)
+    class _LocalResult:
+        found: bool
+        score: float | None = None
+        box: tuple[float, float, float, float] | None = None
+        mask: np.ndarray | None = None
+        reason: str | None = None
+
+    obs = _pinhole_observation(camera="overhead", step=0, shape=(6, 8))
+    mask = np.zeros((6, 8), dtype=bool)
+    mask[1:5, 2:6] = True
+    provider = SimpleNamespace(get_observation=lambda **_: obs)
+    segmenter = SimpleNamespace(
+        segment=lambda image, **_: _LocalResult(
+            found=True, score=0.95, box=(2.0, 1.0, 6.0, 5.0), mask=mask
+        ),
+        segment_texts=lambda image, prompts, **_: [
+            _LocalResult(found=True, score=0.95, box=(2.0, 1.0, 6.0, 5.0), mask=mask)
+            for _ in prompts
+        ],
+    )
+    tool = SegmentTool(
+        observations=provider, segmenter=segmenter, state=None, render_overlay=False
+    )
+    calls = [
+        ("segment", {"camera": "overhead", "prompt": "cup"}),
+        ("segment", {"camera": "overhead", "prompt": "bowl"}),
+    ]
+    with tool.batch_text_queries(calls):
+        results = [tool.segment(**args) for _, args in calls]
+    assert all(r.data["found"] is True for r in results)
+    assert all(r.data["box"] == (2.0, 1.0, 6.0, 5.0) for r in results)
+
+
+def test_import_rpent_tools_perception_stays_free_of_optional_and_component_deps():
+    repo_root = Path(__file__).resolve().parents[4]
+    code = (
+        f"import sys; sys.path.insert(0, {str(repo_root)!r}); "
+        "import rpent.tools.perception; "
+        "bad = [m for m in ('PIL', 'scipy', 'pydantic_ai', 'components') "
+        "if any(k == m or k.startswith(m + '.') for k in sys.modules)]; "
+        "assert not bad, bad"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], check=False, capture_output=True, text=True
+    )
+    assert proc.returncode == 0, proc.stderr

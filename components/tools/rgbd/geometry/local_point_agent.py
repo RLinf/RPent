@@ -12,16 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Use a local Molmo point service as the sole model of a typed Pydantic AI agent."""
+"""Validate structured grounding output from a local Molmo point service."""
 
 from __future__ import annotations
 
 from typing import Protocol
 
 from pydantic import BaseModel, FiniteFloat, PositiveInt
-from pydantic_ai import Agent, BinaryContent
-from pydantic_ai.messages import ModelResponse, ToolCallPart, UserPromptPart
-from pydantic_ai.models.function import FunctionModel
 
 from components.models.molmo.client import MolmoResult
 
@@ -43,35 +40,10 @@ class PointOutput(BaseModel):
 
 
 class LocalPointAgent:
-    """Translate structured agent I/O to one local native point call without a text planner."""
+    """Validate structured point output from one local native point backend."""
 
     def __init__(self, backend: VisualGrounder):
         self._backend = backend
-
-        def respond(messages, info):
-            request = next(
-                p for p in messages[-1].parts if isinstance(p, UserPromptPart)
-            )
-            query, image = request.content
-            result = backend.ground(image.data, query)
-            output = PointOutput(
-                xy=result.point_xy if result.found else None,
-                image_size=result.image_size,
-                answer=result.answer,
-            )
-            return ModelResponse(
-                parts=[
-                    ToolCallPart(
-                        info.output_tools[0].name, output.model_dump(mode="json")
-                    )
-                ]
-            )
-
-        self._agent = Agent(
-            FunctionModel(respond, model_name="local-molmo-point"),
-            output_type=PointOutput,
-            retries=0,
-        )
 
     def verify(
         self, image: bytes, query: str | None, *, isolated: bool = False
@@ -83,12 +55,16 @@ class LocalPointAgent:
         return verify(image, query, isolated=True) if isolated else verify(image, query)
 
     def ground(self, image: bytes, query: str) -> MolmoResult:
-        result = self._agent.run_sync(
-            [query, BinaryContent(data=image, media_type="image/png")]
-        ).output
+        """Call the local point backend and validate its coordinates and image size."""
+        raw = self._backend.ground(image, query)
+        output = PointOutput(
+            xy=raw.point_xy if raw.found else None,
+            image_size=raw.image_size,
+            answer=raw.answer,
+        )
         return MolmoResult(
-            found=result.xy is not None,
-            point_xy=result.xy,
-            image_size=result.image_size,
-            answer=result.answer,
+            found=output.xy is not None,
+            point_xy=output.xy,
+            image_size=output.image_size,
+            answer=output.answer,
         )

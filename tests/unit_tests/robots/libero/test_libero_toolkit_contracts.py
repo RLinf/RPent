@@ -658,7 +658,7 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
 
 
 def test_back_project_uses_matching_recorded_resolution(tmp_path):
-    from components.tools.rgbd.back_project import back_project
+    from rpent.tools.perception import back_project
 
     state = EnvState(tmp_path)
     with state.record_step(state={}):

@@ -201,16 +201,18 @@ Register the RGB-D Perception Toolkit
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 To expose the shared RGB-D tools (:doc:`../toolkits/rgbd`) on a simulator or
-real robot, first declare ``tool-rgbd`` under ``requires`` in your robot's
-``component.toml``. Next, implement ``get_observation(camera=..., step=...)`` on
-the platform's observation adapter to return a
-``components.tools.rgbd.observation.GeometryObservation`` with the RGB image and
-3D data for that camera and step. The adapter can supply an aligned world XYZ
-map in meters, or an aligned optical-axis depth map in meters together with the
-camera intrinsics and the camera-to-world transform (for wrist cameras, use the
-arm's capture-time pose). Pass ``camera_axes="opengl"`` for OpenGL/MuJoCo camera
-poses (+Y up, -Z forward). Depth-backed observations project only queried pixels
-for ``back_project`` and ``segment`` and compute the full ``world_xyz`` map on
+real robot, implement ``get_observation(camera=..., step=...)`` on the
+platform's observation adapter to return a
+``rpent.tools.perception.GeometryObservation`` with the RGB image and 3D
+data for that camera and step. ``back_project``, ``segment``, and
+``InMemoryObservationStore`` ship with core ``rpent``; declare ``tool-rgbd``
+under ``requires`` in your robot's ``component.toml`` when you also enable the
+optional ``geometry`` tool. The adapter can supply an aligned world XYZ map in
+meters, or an aligned optical-axis depth map in meters together with the camera
+intrinsics and the camera-to-world transform (for wrist cameras, use the arm's
+capture-time pose). Pass ``camera_axes="opengl"`` for OpenGL/MuJoCo camera poses
+(+Y up, -Z forward). Depth-backed observations project only queried pixels for
+``back_project`` and ``segment`` and compute the full ``world_xyz`` map on
 demand. See ``robots/libero/observations.py``, ``robots/metaworld/geometry.py``,
 and ``robots/libero/toolkit.py`` for reference implementations.
 
@@ -230,8 +232,7 @@ you only need ``back_project`` and ``segment``):
 
    from functools import partial
 
-   from components.tools.rgbd.back_project import back_project
-   from components.tools.rgbd.segment import SegmentTool
+   from rpent.tools.perception import SegmentTool, back_project
 
    sample = back_project.with_handler(partial(back_project, observations=observations))
    self.add_tool(sample)
@@ -248,12 +249,12 @@ you only need ``back_project`` and ``segment``):
        self.add_tool(geometry.geometry)
 
 To run ``back_project`` and ``segment`` without writing step files to disk, use
-``components.tools.rgbd.store.InMemoryObservationStore`` as ``observations``
-(which also provides ``register_mask`` and ``get_mask`` for bit-packed masks)
-and pass ``state=None`` to ``SegmentTool`` (set ``render_overlay=False`` to skip
-encoding overlay PNGs). When running multiple text-prompt ``segment`` calls in
-one read-only turn, wrap them in ``SegmentTool.batch_text_queries(calls)`` to
-merge prompts for the same camera view into one ``segment_texts`` RPC.
+``rpent.tools.perception.InMemoryObservationStore`` as ``observations`` (which
+also provides ``register_mask`` and ``get_mask`` for bit-packed masks) and pass
+``state=None`` to ``SegmentTool`` (set ``render_overlay=False`` to skip encoding
+overlay PNGs). When running multiple text-prompt ``segment`` calls in one
+read-only turn, wrap them in ``SegmentTool.batch_text_queries(calls)`` to merge
+prompts for the same camera view into one ``segment_texts`` RPC.
 
 ``geometry`` caches measurement results for the current observation step. If you
 reuse the same geometry tool instance across episodes and step numbers restart,
