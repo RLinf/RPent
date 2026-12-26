@@ -55,6 +55,7 @@ from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 if TYPE_CHECKING:
+    from robots.libero.context import LiberoSkimAdapter
     from rpent.utils.rpc import RpcClient
 
 
@@ -150,6 +151,12 @@ def _run_flash(toolkit, cell_tag: str, note) -> dict:
     return run_flash(toolkit, cell_tag, note)
 
 
+def _skim_adapter() -> LiberoSkimAdapter:
+    from robots.libero.context import LiberoSkimAdapter
+
+    return LiberoSkimAdapter()
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the LIBERO robot identity, prompt bundle, and runner hooks.
 
@@ -177,6 +184,7 @@ def get_robot_spec() -> RobotSpec:
         validate_args=validate_options,
         prepare_memory=prepare_memory,
         finalize_run=finalize_libero_result,
+        skim_adapter=_skim_adapter,
     )
 
 

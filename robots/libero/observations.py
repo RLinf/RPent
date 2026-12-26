@@ -26,6 +26,21 @@ from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState
 
 
+def observation_images(artifacts: Iterable[str]) -> list[str]:
+    """Return the actual image artifacts in view_env_state camera order."""
+    available = set(artifacts)
+    images = []
+    for names in (
+        ("agentview_policy.png",),
+        ("agentview_high.png", "agentview.png"),
+        ("wrist_high.png", "wrist.png"),
+    ):
+        name = next((name for name in names if name in available), None)
+        if name:
+            images.append(name)
+    return images
+
+
 class LiberoGeometryObservations:
     """Read only RGB, metric points and calibration at the requested recorded step."""
 

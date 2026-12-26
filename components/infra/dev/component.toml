@@ -6,6 +6,8 @@ probe = "pytest"
 planner = true
 
 dependencies = [
+  "websockets>=15",
+  "zstandard>=0.22",
   "coverage",
   "docutils",
   "pytest",

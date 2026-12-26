@@ -51,12 +51,17 @@ class PlannerInteractionControl:
         self._outstanding_completions = 0
         self._interrupting = False
 
+    @property
+    def replacement_requested(self) -> bool:
+        """Allow a starting backend to stop before submitting its first turn."""
+        return self._interaction.task_replacement_requested
+
     async def start(self) -> None:
         """Open input after the initial backend submission succeeds."""
         self._outstanding_completions = 1
         self._interaction.set_planner_activity(
             "busy",
-            accepting_input=not self._interaction.task_replacement_requested,
+            accepting_input=not self.replacement_requested,
         )
         self._emit_initial_user()
 

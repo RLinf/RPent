@@ -79,8 +79,15 @@ YAM_DASHBOARD_SPEC: DashboardSpec = {
 }
 
 
+def _skim_adapter():
+    from .context import YamAdapter
+
+    return YamAdapter()
+
+
 def get_robot_spec() -> RobotSpec:
     return RobotSpec(
+        skim_adapter=_skim_adapter,
         name="yam",
         resolve_dashboard=lambda args: YAM_DASHBOARD_SPEC,
         supports_exploration=True,

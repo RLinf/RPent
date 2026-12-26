@@ -208,6 +208,12 @@ FLYWHEEL_CONFIG = {
 }
 
 
+def _skim_adapter():
+    from .context import RoboCasaSkimAdapter
+
+    return RoboCasaSkimAdapter()
+
+
 def get_robot_spec() -> RobotSpec:
     """Return the RoboCasa robot identity, prompt bundle, and runner hooks.
 
@@ -215,6 +221,7 @@ def get_robot_spec() -> RobotSpec:
     the RoboCasa toolkit (see :func:`get_toolkit`).
     """
     return RobotSpec(
+        skim_adapter=_skim_adapter,
         name="robocasa",
         prompts=PromptBundle(
             system=system_prompt,
@@ -276,6 +283,12 @@ def get_toolkit(
 def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     """Register RoboCasa CLI flags on the shared ``parser``."""
     add_cuda_device_arg(parser)
+    parser.add_argument(
+        "--prompt-profile",
+        choices=("default", "compact"),
+        default="default",
+        help="Use compact instructions for RoboCasa Codex tool evaluation.",
+    )
     parser.add_argument(
         "--memory-version",
         choices=MEMORY_VERSIONS,
@@ -371,6 +384,14 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         "reference_tag": reference_tag,
         "memory_dir": str(memory_dir),
     }
+    if getattr(args, "prompt_profile", "default") == "compact":
+        if (
+            explore
+            or args.planner != "codex"
+            or getattr(args, "policy_mode", "tools") != "tools"
+        ):
+            raise ValueError("--prompt-profile compact requires Codex tools evaluation")
+        prompt_vars["prompt_profile"] = "compact"
     if explore:
         prompt_vars.update(
             {

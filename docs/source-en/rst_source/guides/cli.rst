@@ -52,6 +52,24 @@ These options control the planner, memory, output directory, and Dashboard.
    * - ``--max-tokens``
      - ``8192``
      - ``api`` only: token limit per model response.
+   * - ``--compaction-strategy``
+     - Unset
+     - In Codex account mode only, select ``skim`` explicitly or let RPent infer it from thresholds or a configuration file.
+   * - ``--skim-config``
+     - Unset
+     - JSON configuration file. See :doc:`skim`. Omit all command-line thresholds.
+   * - ``--rho-image``
+     - Unset
+     - Image score coverage in ``(0, 1]``. Set together with action and text thresholds.
+   * - ``--rho-action``
+     - Unset
+     - Action threshold.
+   * - ``--rho-text``
+     - Unset
+     - Text threshold.
+   * - ``--rho-memory``
+     - ``1``
+     - Memory section coverage for fixed thresholds. Keeps all memory by default.
    * - ``--context-window``
      - ``—``
      - Context window limit in tokens for ``api``, or for ``codex`` with ``--context-strategy reconstructed_history`` (other planners reject this flag). Controls compaction for default ``api`` runs (detecting the model's context length, or falling back to ``200000`` when unavailable) and per-turn history budgeting for ``reconstructed_history`` (detecting the model's context length, or falling back to ``300000`` for ``api``; defaulting to ``300000`` for ``codex``). See :ref:`planner-api` and :ref:`code-as-policy-stateless`.

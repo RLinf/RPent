@@ -721,3 +721,38 @@ def test_eval_prompt_fails_fast_when_memory_dir_missing(tmp_path):
                 "split": "target",
             },
         )
+
+
+@pytest.mark.parametrize(
+    "task", ["OpenDrawer", "TurnOnMicrowave", "PrepareCoffee", "WashLettuce"]
+)
+def test_compact_examples_use_only_current_task_and_global(tmp_path, task):
+    from robots.robocasa.memory import memory_from_variables
+    from robots.robocasa.robot_spec import get_robot_spec
+    from rpent.prompt.evaluate import CODEX_MCP_OUTPUT
+
+    root = Path(__file__).resolve().parents[4] / "examples/skim/robocasa/memory"
+    args = _args(tmp_path, memory_dir=root)
+    args.task_name = task
+    args.prompt_profile = "compact"
+    config = _parse_config(args)
+    selection = memory_from_variables(config.prompt_vars)
+    assert set(selection.selected) == {
+        f"task-specific/{task}.md",
+        "global/GLOBAL_MEMORY.md",
+    }
+    prompt = get_robot_spec().prompts.render("system", variables=config.prompt_vars)
+    assert all(str(root / name) in prompt for name in selection.selected)
+    assert prompt.count(CODEX_MCP_OUTPUT) == 1
+    assert "read_text_file" in prompt and "state.success" in prompt
+
+
+@pytest.mark.parametrize(
+    "option,value", [("explore", True), ("planner", "api"), ("policy_mode", "code")]
+)
+def test_compact_prompt_requires_codex_tool_evaluation(tmp_path, option, value):
+    args = _args(tmp_path, memory_dir=tmp_path)
+    args.prompt_profile = "compact"
+    setattr(args, option, value)
+    with pytest.raises(ValueError, match="Codex tools evaluation"):
+        _parse_config(args)
