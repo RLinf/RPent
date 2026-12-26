@@ -767,3 +767,23 @@ def test_preflight_discovers_untouched_subclasses_of_modified_shared_base_classe
     assert "ExternalSub" not in rendered
     assert "LocalShadowSub" not in rendered
     assert "FakeTestToolkit" not in rendered
+
+
+def test_preflight_removed_def_regex_keeps_methods_and_skips_nested_local_helpers():
+    diff_text = (
+        "diff --git a/components/tools/rgbd/agent.py b/components/tools/rgbd/agent.py\n"
+        "@@ -1,8 +1,2 @@\n"
+        "-def removed_top_fn():\n"
+        "-    pass\n"
+        "-class Agent:\n"
+        "-    def removed_method(self):\n"
+        "-        def respond(messages, info):\n"
+        "-            return None\n"
+    )
+    tokens = {
+        tok
+        for kind, tok in preflight["_extract_contract_tokens"](diff_text)
+        if kind == "removed_symbol"
+    }
+    assert {"removed_top_fn", "Agent", "removed_method"} <= tokens
+    assert "respond" not in tokens

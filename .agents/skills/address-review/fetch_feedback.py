@@ -307,7 +307,8 @@ def parse_feedback(
 
     failed_checks: list[dict[str, Any]] = []
     pending_checks: list[str] = []
-    passed_count = 0
+    passed_checks: list[str] = []
+    skipped_checks: list[str] = []
     for run in check_runs:
         if not isinstance(run, dict):
             continue
@@ -344,8 +345,10 @@ def parse_feedback(
                     "annotations": anns,
                 }
             )
-        elif conclusion in {"success", "neutral", "skipped"}:
-            passed_count += 1
+        elif conclusion in {"success", "neutral"}:
+            passed_checks.append(name)
+        elif conclusion == "skipped":
+            skipped_checks.append(name)
 
     for st in commit_statuses or ():
         if not isinstance(st, dict):
@@ -368,7 +371,7 @@ def parse_feedback(
                 }
             )
         elif state == "success":
-            passed_count += 1
+            passed_checks.append(context)
 
     files_conn = pr_node.get("files") or {}
     if (files_conn.get("pageInfo") or {}).get("hasNextPage"):
@@ -395,7 +398,9 @@ def parse_feedback(
         },
         "files": changed_files,
         "checks": {
-            "passed_or_skipped": passed_count,
+            "passed_or_skipped": len(passed_checks) + len(skipped_checks),
+            "passed": passed_checks,
+            "skipped": skipped_checks,
             "pending": pending_checks,
             "failed": failed_checks,
         },
@@ -435,11 +440,30 @@ def render_text(
         state_bits.append("draft")
     state_bits.append(f"mergeable={pr['mergeable']}")
     author_bit = f" · by @{pr['author']}" if pr.get("author") else ""
+    passed_names: list[str] = list(checks.get("passed") or ())
+    skipped_names: list[str] = list(checks.get("skipped") or ())
+    if "passed" in checks or "skipped" in checks:
+        ci_summary = (
+            f"CI: {len(passed_names)} passed, {len(skipped_names)} skipped, "
+            f"{len(checks['pending'])} pending, {len(checks['failed'])} failed"
+        )
+    else:
+        ci_summary = (
+            f"CI: {checks['passed_or_skipped']} passed/skipped, "
+            f"{len(checks['pending'])} pending, {len(checks['failed'])} failed"
+        )
     lines = [
         f"PR #{pr['number']} ({', '.join(state_bits)}): {pr['title']}",
         f"Branch: {pr['head']} -> {pr['base']} (head {pr['head_sha']}){author_bit} · {pr['url']}",
-        f"CI: {checks['passed_or_skipped']} passed/skipped, {len(checks['pending'])} pending, {len(checks['failed'])} failed",
+        ci_summary,
     ]
+    if include_body:
+        if passed_names:
+            lines.append(f"  Passed: {', '.join(passed_names)}")
+        if skipped_names:
+            lines.append(f"  Skipped: {', '.join(skipped_names)}")
+    if checks["pending"]:
+        lines.append(f"  Pending: {', '.join(checks['pending'])}")
     if report.get("truncated"):
         lines.append(f"Warning (truncated): {'; '.join(report['truncated'])}")
 

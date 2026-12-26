@@ -96,7 +96,7 @@ def _workflow_install_scope(
 WORKFLOW_INSTALL_PREFIXES, WORKFLOW_INSTALL_FILES = _workflow_install_scope()
 
 REMOVED_DEF_RE = re.compile(
-    r"^-\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+    r"^-(?:(?:async\s+)?(?:def|class)| {4}(?:async\s+)?def)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 
 

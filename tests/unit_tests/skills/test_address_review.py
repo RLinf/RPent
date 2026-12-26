@@ -177,6 +177,8 @@ def test_parse_feedback_filters_resolved_threads_bot_comments_and_extracts_faile
     )
     assert report["pr"]["head_sha"] == "abcdef123456"
     assert report["checks"]["passed_or_skipped"] == 2
+    assert report["checks"]["passed"] == ["Pre-commit"]
+    assert report["checks"]["skipped"] == ["Simulator CI"]
     assert report["checks"]["pending"] == ["Docs"]
     assert len(report["checks"]["failed"]) == 1
     assert report["checks"]["failed"][0]["failed_steps"] == [
@@ -195,6 +197,9 @@ def test_parse_feedback_filters_resolved_threads_bot_comments_and_extracts_faile
     ]
 
     rendered = fetch_feedback["render_text"](report)
+    assert "CI: 1 passed, 1 skipped, 1 pending, 1 failed" in rendered
+    assert "Pending: Docs" in rendered
+    assert "Passed: Pre-commit" not in rendered
     assert "Unit tests (3.11)" in rendered
     assert "PRRT_open" in rendered
     assert "reply_to=5001" in rendered
@@ -202,6 +207,10 @@ def test_parse_feedback_filters_resolved_threads_bot_comments_and_extracts_faile
     assert "@reviewer-c [CHANGES_REQUESTED]" in rendered
     assert "read-the-docs-community" not in rendered
     assert "PRRT_closed" not in rendered
+
+    with_body = fetch_feedback["render_text"](report, include_body=True)
+    assert "Passed: Pre-commit" in with_body
+    assert "Skipped: Simulator CI" in with_body
 
     # include_resolved=True keeps resolved threads too.
     all_report = fetch_feedback["parse_feedback"](
