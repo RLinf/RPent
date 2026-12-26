@@ -57,7 +57,11 @@ def test_backend_alone_exposes_policy_primitives_geometry_and_memory(
         assert name in prompt
     assert "{{" not in prompt
     assert all(
-        "world_xyz" in fields for fields in kit.state.get().state["artifacts"].values()
+        "depth" in fields and "camera_meta" in fields and "world_xyz" not in fields
+        for fields in kit.state.get().state["artifacts"].values()
+    )
+    assert not any(
+        name.endswith("_world_xyz.npy") for name in kit.state.get().artifacts
     )
     assert len(kit.execute_tool("view_env_state", {}).images) == 3
     assert env.frame == 0

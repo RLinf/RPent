@@ -523,7 +523,9 @@ filenames rather than maintaining a parallel observation index.
   or ``self.add_tool(definition)``. Use ``definition.with_handler(...)`` to
   bind internal resources or execution guards; Toolkit captures post-action state,
 - override ``close()`` to save remaining agent-side artifacts through
-  ``EnvState`` (for example ``state.save("episode.mp4", frames, step=None)``).
+  ``EnvState`` (prefer ``EpisodeVideoRecorder``, calling
+  ``save_episode_video()`` and ``close()`` on the recorder so MP4 encoding runs
+  off-thread).
 
 ``runtime_kwargs`` (forwarded from ``robot_spec.py:get_toolkit``) is the dict
 the toolkit passes verbatim to your primitives' ``__init__`` — typically
@@ -682,8 +684,12 @@ Use ``rpent.spatial.orientation`` for quaternions, rotation vectors and yaw.
 For pose conversions in ``rpent.spatial.transforms``, pass the robot's
 quaternion order as ``quat_order="wxyz"`` or ``quat_order="xyzw"``.
 
-To compute world coordinates for each pixel, pass the depth map in meters,
-camera intrinsics and camera-to-world matrix to
+For on-demand projection from stored depth and per-step ``camera_meta`` JSON
+calibration artifacts, prefer ``rpent.spatial.projection.back_project_pixels``
+and the lazy helpers (``DepthWorldSource`` and ``WorldMapQueries``) in
+``rpent.tools.world_coordinates`` instead of persisting per-pixel
+``world_xyz`` arrays. To compute world coordinates for a full frame, pass the
+depth map in meters, camera intrinsics and camera-to-world matrix to
 ``rpent.spatial.projection.world_from_depth``. Set ``camera_axes`` to
 ``"opencv"`` or ``"opengl"`` to match the camera axes used by the matrix.
 
@@ -700,8 +706,15 @@ Use ``EpisodeVideoRecorder`` from ``rpent.session.video`` to save per-action
 Dashboard clips and ``episode.mp4``. Your primitives class must expose
 ``start_recording``, ``recorded_frame_count``, ``frame_slice``, and
 ``stop_recording``. On the recorder, call ``start`` after initializing
-primitives, ``take_clip_start`` before and ``save_action_clip`` after each
-step's state capture, and ``save_episode_video`` in ``close``.
+primitives, and call ``take_clip_start`` before and ``save_action_clip`` after
+each step's state capture. Pass the returned ``ActionClipHandle`` to
+``self.attach_action_video(handle)``; clips are encoded on a background thread
+and written to ``_dashboard_clips/``. In your toolkit's ``close()``, call
+``save_episode_video()`` (which stops recording, submits encoding, and drains
+pending tasks) and ``close()`` on the recorder. For incremental multi-episode
+recording, use ``submit_episode_video()`` together with non-blocking
+``flush_completed()`` between episodes, then call ``close()`` on the recorder
+at shutdown.
 
 Customizing External MCP Registration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

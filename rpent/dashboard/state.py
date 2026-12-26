@@ -45,6 +45,7 @@ from rpent.dashboard.interaction import (
     UnknownDashboardMessageError,
 )
 from rpent.dashboard.spec import DashboardSpec, TaskSpec
+from rpent.session.video import ActionClipHandle
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
 
@@ -213,7 +214,7 @@ class DashboardState:
         self._frame_idx = -1
         self.env_state: EnvState | None = None
         self._state_step_offset = 0
-        self._action_video_paths: dict[int, Path] = {}
+        self._action_video_paths: dict[int, Path | ActionClipHandle] = {}
         self._accepting_input = False
         self._planner_activity: PlannerActivity = "starting"
         self._interrupt_requested = False
@@ -1008,7 +1009,11 @@ class DashboardState:
                     self._state_step_offset = max(0, self._frame_idx + 1)
                     self.env_state = event.env_state
                 step_offset = self._state_step_offset
-            self.on_step(event.record, step_offset=step_offset)
+            self.on_step(
+                event.record,
+                step_offset=step_offset,
+                action_video=event.action_video,
+            )
             return
         if isinstance(event, RunStartedEvent):
             self._start()
@@ -1040,17 +1045,31 @@ class DashboardState:
                 "error": None,
             }
 
-    def on_step(self, record: StepRecord, *, step_offset: int = 0) -> None:
+    def on_step(
+        self,
+        record: StepRecord,
+        *,
+        step_offset: int = 0,
+        action_video: ActionClipHandle | None = None,
+    ) -> None:
         """Project one recorded robot step into frames and timeline."""
         display_step = step_offset + record.step_idx
         self._update_step_frames(record, display_step=display_step)
         command = record.command
         if not isinstance(command, dict) or not command.get("action"):
             return
-        action_video = min(
-            (name for name in record.artifacts if name.endswith(".mp4")),
-            default=None,
-        )
+        if action_video is not None:
+            video_entry: Path | ActionClipHandle | None = action_video
+        else:
+            artifact_video = min(
+                (name for name in record.artifacts if name.endswith(".mp4")),
+                default=None,
+            )
+            video_entry = (
+                self.env_state.artifact_path(artifact_video, step=record.step_idx)
+                if artifact_video is not None and self.env_state is not None
+                else None
+            )
         item = {
             "step": display_step,
             "action": str(command.get("action")),
@@ -1059,15 +1078,12 @@ class DashboardState:
             "elapsed_s": record.elapsed_s,
             "terminated": record.terminated,
             "truncated": record.truncated,
-            "has_action_video": action_video is not None,
+            "has_action_video": video_entry is not None,
         }
         with self._condition:
             self._timeline.append(item)
-            if action_video is not None and self.env_state is not None:
-                self._action_video_paths[display_step] = self.env_state.artifact_path(
-                    action_video,
-                    step=record.step_idx,
-                )
+            if video_entry is not None:
+                self._action_video_paths[display_step] = video_entry
             self._terminated = self._terminated or record.terminated
             self._truncated = self._truncated or record.truncated
             self._projection_changed_locked()
@@ -1205,8 +1221,12 @@ class DashboardState:
 
     def action_video_path(self, step: int) -> Path | None:
         with self._lock:
-            path = self._action_video_paths.get(int(step))
-        return path if path is not None and path.exists() else None
+            entry = self._action_video_paths.get(int(step))
+        if entry is None:
+            return None
+        if isinstance(entry, ActionClipHandle):
+            return entry.wait(timeout=15.0)
+        return entry if entry.exists() else None
 
     def has_video(self) -> bool:
         with self._lock:

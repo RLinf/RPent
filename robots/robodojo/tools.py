@@ -26,10 +26,14 @@ from pydantic.json_schema import SkipJsonSchema
 from components.sim.robodojo.access import CAMERAS, public_episode_budget
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
-from rpent.spatial.projection import world_from_depth
+from rpent.spatial.projection import validate_calibration
 from rpent.tools import ToolResult, tool
 from rpent.tools.media import recorded_image
-from rpent.tools.world_coordinates import artifact_name, load_world_xyz
+from rpent.tools.world_coordinates import (
+    DepthWorldSource,
+    artifact_name,
+    load_world_source,
+)
 from rpent.tools.world_coordinates import query_world_map as query_world_map
 from rpent.tools.world_coordinates import sample_world_xyz as sample_world_xyz
 
@@ -70,7 +74,7 @@ def view_env_state(step: int = -1, *, state: Any) -> ToolResult:
             record,
             camera,
             artifact,
-            world=artifact_name(camera.removeprefix("cam_"), "world_xyz"),
+            depth=artifact_name(camera.removeprefix("cam_"), "depth"),
         )
         for camera, artifact, raw in state.iter_recorded_images(
             record, CAMERA_ARTIFACTS
@@ -127,24 +131,30 @@ def back_project(
         col: Pixel col (0=left)
         camera: Camera to project from"""
     view = camera.removeprefix("cam_")
-    record, world, error = load_world_xyz(state, view=view, step=step)
+    record, source, error = load_world_source(state, view=view, step=step)
     if error is not None:
         return error
+    assert record is not None and source is not None
     step_idx = record["step_idx"]
     if type(row) is not int or type(col) is not int:
         return ToolResult(data={"error": "pixel must be integer [row,col]"})
-    h, w = world.shape[:2]
+    h, w = source.shape[:2]
     if not (0 <= row < h and 0 <= col < w):
         payload = {"error": f"pixel out of range: row 0..{h - 1}, col 0..{w - 1}"}
         return ToolResult(data=payload)
-    try:
-        d = float(state.load(artifact_name(view, "depth"), step=step_idx)[row, col])
-    except Exception as exc:
-        return ToolResult(data={"error": f"saved depth unavailable: {exc}"})
-    if not np.isfinite(d) or d <= 0:
-        payload = {"error": f"invalid depth at pixel: {d}"}
-        return ToolResult(data=payload)
-    point = world[row, col]
+    if isinstance(source, DepthWorldSource):
+        d = float(source.depth[row, col])
+        if not np.isfinite(d) or d <= 0:
+            return ToolResult(data={"error": f"invalid depth at pixel: {d}"})
+        point = source.project_pixels([row], [col])[0]
+    else:
+        try:
+            d = float(state.load(artifact_name(view, "depth"), step=step_idx)[row, col])
+        except Exception as exc:
+            return ToolResult(data={"error": f"saved depth unavailable: {exc}"})
+        if not np.isfinite(d) or d <= 0:
+            return ToolResult(data={"error": f"invalid depth at pixel: {d}"})
+        point = source[row, col]
     if not np.isfinite(point).all():
         return ToolResult(data={"error": f"invalid world xyz at pixel ({row},{col})"})
     payload = {
@@ -275,22 +285,6 @@ def _recorded_camera(
     if name in record.artifacts:
         cam["color"] = state.load(name, step=record.step_idx)
     return cam or None, record.step_idx
-
-
-def _world_from_depth(depth, intrinsic, cam2world) -> np.ndarray:
-    """Project optical-axis metres using USD camera axes (+X, +Y up, -Z)."""
-    depth = np.asarray(depth, dtype=np.float64)
-    intrinsic = np.asarray(intrinsic, dtype=np.float64)
-    cam2world = np.asarray(cam2world, dtype=np.float64)
-    if depth.ndim != 2:
-        raise ValueError("depth must have shape [H,W]")
-    try:
-        world = world_from_depth(depth, intrinsic, cam2world, camera_axes="opengl")
-    except ValueError as exc:
-        raise ValueError(
-            "camera calibration must be finite with positive focal lengths"
-        ) from exc
-    return world.astype(np.float32)
 
 
 def _refresh_obs(primitives) -> dict:
@@ -485,15 +479,14 @@ def dump_state(primitives, state, *, log: dict | None = None, perception=None):
                     raise ValueError(
                         "RGB and depth must have the same image dimensions"
                     )
-                world = _world_from_depth(
-                    depth, cam.get("intrinsic_matrix"), cam.get("extrinsic_matrix")
+                validate_calibration(
+                    cam.get("intrinsic_matrix"), cam.get("extrinsic_matrix"), "opengl"
                 )
             except (ValueError, TypeError) as exc:
                 summary["cameras"][camera]["geometry_error"] = str(exc)
                 continue
             views[view] = {
-                "depth": np.asarray(depth),
-                "world_xyz": world,
+                "depth": np.asarray(depth, dtype=np.float32),
                 "camera_meta": {
                     "intrinsic_matrix": _jsonable(cam.get("intrinsic_matrix")),
                     "extrinsic_matrix": _jsonable(cam.get("extrinsic_matrix")),

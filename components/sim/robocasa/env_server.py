@@ -131,7 +131,6 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         """Register all RPC methods."""
         super()._register_rpc()
         self._rpc["env.check_success"] = self.check_success
-        self._rpc["env.get_camera_transform"] = self.get_camera_transform
         self._rpc["env.grasp_contact"] = self.grasp_contact
         self._rpc["env.reassemble_env_action"] = self.reassemble_env_action
         self._rpc["env.get_success_criteria_text"] = self.get_success_criteria_text
@@ -140,7 +139,6 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         self._readonly_methods.update(
             [
                 "env.check_success",
-                "env.get_camera_transform",
                 "env.grasp_contact",
                 "env.get_success_criteria_text",
                 "env.get_task_progress",
@@ -295,12 +293,6 @@ class RoboCasaEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             "depth_near": float(m.vis.map.znear * extent),
             "depth_far": float(m.vis.map.zfar * extent),
         }
-
-    def get_camera_transform(self, camera_name, height=None, width=None):
-        import robosuite.utils.camera_utils as CU
-
-        T = CU.get_camera_transform_matrix(self.env.sim, camera_name, height, width)
-        return np.linalg.inv(T)  # T_p2w
 
     def get_task_language(self) -> str | None:
         return self.env.get_ep_meta().get("lang")

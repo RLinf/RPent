@@ -373,7 +373,7 @@ toolkit 模块通常包含四部分：
 - 在 ``super().__init__(...)`` 中传入 ``memory``\ （``MemoryManager | None``）和 ``state``。仅在 ``config.use_memory`` 为真时构造 ``MemoryManager``，构造时设置 ``memory_access`` 和 ``inbox_cell_tag``。评测默认以只读方式访问记忆。
 - 在 ``__init__`` 中通过自定义的初始化辅助方法构建 primitives（LIBERO 中的方法名为 ``init_primitives``；它会调用 ``EnvState.reset()``、构造原语并 dump 第 0 步）,
 - 用 ``self.add_tools(iter_tools(self._primitives))`` 或 ``self.add_tool(definition)`` 注册绑定后的工具；通过 ``definition.with_handler(...)`` 绑定内部资源或执行检查，由 Toolkit 采集动作后的状态；
-- 重写 ``close()``，通过 ``EnvState`` 保存 agent 侧剩余工件（例如 ``state.save("episode.mp4", frames, step=None)``）。
+- 重写 ``close()``，通过 ``EnvState`` 保存 agent 侧剩余工件。建议优先使用 ``EpisodeVideoRecorder``，在其中调用 ``save_episode_video()`` 与 ``close()``，让 MP4 编码在后台线程执行。
 
 ``runtime_kwargs`` 由 ``robot_spec.py:get_toolkit`` 转发给 toolkit，再原样传入 primitives 的 ``__init__``。其中通常包含 ``{"env": MyEnvClient(...), "model": VLAClient(...), ...}``。
 
@@ -481,14 +481,14 @@ toolkit 模块通常包含四部分：
 
 用 ``rpent.spatial.orientation`` 计算四元数、旋转向量和偏航角。用 ``rpent.spatial.transforms`` 转换位姿时，按机器人的四元数顺序指定 ``quat_order="wxyz"`` 或 ``quat_order="xyzw"``。
 
-用 ``rpent.spatial.projection.world_from_depth`` 计算每个像素的世界坐标。传入深度图（单位为米）、相机内参和相机到世界坐标系的变换矩阵。将 ``camera_axes`` 设为 ``"opencv"`` 或 ``"opengl"``，与矩阵采用的相机坐标轴约定一致。
+若需按需反投影，优先使用 ``rpent.spatial.projection.back_project_pixels``，以及 ``rpent.tools.world_coordinates`` 中的 ``DepthWorldSource`` 与 ``WorldMapQueries``。它们直接读取已保存的深度图和每步 ``camera_meta`` JSON 标定文件，无需预先落盘逐像素 ``world_xyz`` 数组。若需计算整帧世界坐标，则调用 ``rpent.spatial.projection.world_from_depth``。调用时传入深度图（单位为米）、相机内参和相机到世界坐标系的变换矩阵，并将 ``camera_axes`` 设为 ``"opencv"`` 或 ``"opengl"``，以匹配矩阵采用的相机坐标轴约定。
 
 共享探索预算与视频录制（可选）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 用 ``rpent.tools.exploration`` 中的 ``AttemptBudget`` 按会话统计探索尝试次数，配合 ``exploration_finish_refusal`` 和 ``exploration_reset_refusal`` 复用探索模式的 ``finish`` 与 ``reset`` 校验。如果显式重置后才开始首次尝试，传入 ``initial_attempt=0`` 或 ``initial_session_attempt=0``。
 
-用 ``rpent.session.video`` 中的 ``EpisodeVideoRecorder`` 保存 Dashboard 动作片段和 ``episode.mp4``。原语类需提供 ``start_recording``、``recorded_frame_count``、``frame_slice`` 和 ``stop_recording``。在 recorder 上，初始化原语后调用 ``start``，每步状态采集前后分别调用 ``take_clip_start`` 和 ``save_action_clip``，在 ``close`` 中调用 ``save_episode_video``。
+用 ``rpent.session.video`` 中的 ``EpisodeVideoRecorder`` 保存 Dashboard 动作片段和 ``episode.mp4``。原语类需提供 ``start_recording``、``recorded_frame_count``、``frame_slice`` 和 ``stop_recording``。初始化原语后在 recorder 上调用 ``start()``。每步状态采集前后分别调用 ``take_clip_start()`` 和 ``save_action_clip()``，再将返回的 ``ActionClipHandle`` 传给 ``self.attach_action_video(handle)``。片段会在后台线程编码并写入 ``_dashboard_clips/``。在 toolkit 的 ``close()`` 中调用 ``save_episode_video()`` 和 recorder 的 ``close()``。``save_episode_video()`` 已包含停止录制、提交编码和排空待处理任务。多回合增量录制时，可在回合间搭配 ``submit_episode_video()`` 与非阻塞的 ``flush_completed()``，并在退出时调用 recorder 的 ``close()``。
 
 自定义外部 MCP 注册
 ~~~~~~~~~~~~~~~~~~~

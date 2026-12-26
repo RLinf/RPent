@@ -519,7 +519,7 @@ def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failu
     monkeypatch.setattr(video_mod, "logger", logger)
     toolkit._video = EpisodeVideoRecorder(
         SimpleNamespace(stop_recording=stop),
-        SimpleNamespace(save=save),
+        SimpleNamespace(save=save, output_dir=tmp_path),
     )
 
     toolkit.close()
@@ -528,7 +528,11 @@ def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failu
     if failure == "stop":
         save.assert_not_called()
     else:
-        save.assert_called_once_with("episode.mp4", frames, step=None, fps=20)
+        assert save.call_count == 1
+        args, kwargs = save.call_args
+        assert args[0] == "episode.mp4"
+        assert isinstance(args[1], (bytes, bytearray)) and len(args[1]) > 0
+        assert kwargs == {"step": None}
     assert logger.warning.call_count == (failure is not None)
 
 

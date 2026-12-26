@@ -423,7 +423,9 @@ def test_failed_artifact_write_removes_temporary_file(
 ) -> None:
     env_state = EnvState(tmp_path)
 
-    def fail_after_partial_write(destination: Path, value: Any) -> None:
+    def fail_after_partial_write(destination: Path, value: Any, **kwargs: Any) -> None:
+        del value
+        assert kwargs.get("compress_level") == 1
         Path(destination).write_bytes(b"partial")
         raise RuntimeError("image encoder failed")
 
@@ -435,6 +437,25 @@ def test_failed_artifact_write_removes_temporary_file(
     assert env_state.save("broken.png", np.zeros((2, 2, 3)), step=None) is None
     assert not env_state.artifact_path("broken.png", step=None).exists()
     assert list(tmp_path.glob(".*.tmp*")) == []
+
+
+def test_env_state_uses_fast_compress_level_only_for_png(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_imwrite(destination: Path, value: Any, **kwargs: Any) -> None:
+        del value
+        calls.append((Path(destination).suffix, dict(kwargs)))
+        Path(destination).write_bytes(b"img")
+
+    monkeypatch.setattr("rpent.session.base.imageio.imwrite", fake_imwrite)
+    env_state = EnvState(tmp_path)
+    image = np.zeros((2, 2, 3), dtype=np.uint8)
+
+    assert env_state.save("fast.png", image, step=None) == "fast.png"
+    assert env_state.save("photo.jpg", image, step=None) == "photo.jpg"
+    assert calls == [(".png", {"compress_level": 1}), (".jpg", {})]
 
 
 def test_env_state_reset_clears_memory_but_preserves_disk_artifacts(

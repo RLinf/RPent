@@ -286,15 +286,15 @@ def test_generic_localization_is_registered_with_libero_observations(
         tk.state.save("agentview_policy.png", np.ones((4, 4, 3), np.uint8), step=step)
         tk.state.save("agentview_high.png", np.zeros((4, 4, 3), np.uint8), step=step)
         tk.state.save("wrist_high.png", np.zeros((600, 800, 3), np.uint8), step=step)
-        points = np.ones((4, 4, 3))
-        points[3, 1] = [0.25, 0.5, 0.75]
-        tk.state.save("agentview_world_high.npz", points, step=step)
+        depth = np.full((4, 4), 0.5, np.float32)
+        depth[3, 1] = 0.75
+        tk.state.save("agentview_depth_high.npy", depth, step=step)
         tk.state.save(
             "agentview_metadata.json",
             {
                 "height": 4,
                 "width": 4,
-                "intrinsic_K": np.eye(3).tolist(),
+                "intrinsic_K": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
                 "extrinsic_cam2world": np.eye(4).tolist(),
             },
             step=step,
@@ -303,8 +303,12 @@ def test_generic_localization_is_registered_with_libero_observations(
     assert tk.execute_tool("view_env_state", {"step": step}) == expected_view
     policy, calibrated, rgb_only = expected_view.image_metadata
     assert policy.role == "policy" and policy.world_artifact is None
-    assert calibrated.world_artifact == "agentview_world_high.npz"
+    assert policy.pixel_order is None
+    assert calibrated.role == "calibration_frame"
+    assert calibrated.world_artifact is None
+    assert calibrated.pixel_order == "row_col"
     assert rgb_only.role == "rgb_only" and rgb_only.world_artifact is None
+    assert rgb_only.pixel_order is None
     after_action = tk.get_env_state(
         command={"action": "release"}, result={}, elapsed_s=0.5
     )
@@ -322,7 +326,7 @@ def test_generic_localization_is_registered_with_libero_observations(
             "selection": {"image_shape": [2, 2], "points_rc": [[1, 0]]},
         },
     )
-    assert selected.data["samples_xyz"] == [[0.25, 0.5, 0.75]]
+    assert selected.data["samples_xyz"] == [[0.75, 2.25, 0.75]]
     segmented = tk.execute_tool(
         "segment", {"camera": "agentview", "step": step, "prompt": "cup"}
     )
@@ -340,8 +344,7 @@ def test_pinned_wrist_sample_uses_its_own_calibration(tmp_path):
         pose[0, 3] = x
         with state.record_step(state={}) as step:
             state.save("wrist_high.png", np.zeros((8, 8, 3), dtype=np.uint8), step=step)
-            xyz = np.ones((8, 8, 3))
-            state.save("wrist_world_high.npz", xyz, step=step)
+            state.save("wrist_depth_high.npy", np.ones((8, 8), np.float32), step=step)
             state.save(
                 "wrist_metadata.json",
                 {
@@ -582,15 +585,24 @@ def test_parallel_segments_preserve_artifacts_without_capturing_state(
     state = EnvState(tmp_path / "state")
     with state.record_step(state={}):
         state.save("agentview.png", np.zeros((4, 4, 3), dtype=np.uint8))
-        state.save("agentview_world.npz", np.ones((4, 4, 3)))
+        state.save("agentview_depth.npy", np.ones((4, 4), np.float32))
+        state.save(
+            "agentview_metadata.json",
+            {
+                "width": 4,
+                "height": 4,
+                "intrinsic_K": np.eye(3).tolist(),
+                "extrinsic_cam2world": np.eye(4).tolist(),
+            },
+        )
     calls = 4
     inference_barrier = threading.Barrier(calls, timeout=5)
     projection_barrier = threading.Barrier(calls, timeout=5)
     project = toolkit.libero_tools._mask_to_world
 
-    def project_together(mask, world_map):
+    def project_together(mask, depth_map, camera_meta):
         projection_barrier.wait()
-        return project(mask, world_map)
+        return project(mask, depth_map, camera_meta)
 
     monkeypatch.setattr(toolkit.libero_tools, "_mask_to_world", project_together)
 
@@ -672,7 +684,10 @@ def test_back_project_uses_matching_recorded_resolution(tmp_path):
         for suffix, scale in (("", 1), ("_high", 2)):
             shape = (2 * scale, 3 * scale, 3)
             state.save(f"wrist{suffix}.png", np.zeros(shape, np.uint8))
-            state.save(f"wrist_world{suffix}.npz", np.full(shape, float(scale)))
+            state.save(
+                f"wrist_depth{suffix}.npy",
+                np.full(shape[:2], float(scale), np.float32),
+            )
         state.save(
             "wrist_metadata.json",
             {
@@ -690,11 +705,248 @@ def test_back_project_uses_matching_recorded_resolution(tmp_path):
             observations=provider,
             selection={"image_shape": [2 * scale, 3 * scale], "points_rc": [[1, 2]]},
         )
-        assert result.data["samples_xyz"] == [[scale] * 3]
+        assert result.data["samples_xyz"] == [[2.0, 1.0, float(scale)]]
 
 
 def test_world_projection_preserves_unmasked_depth_and_camera_axes():
+    from rpent.spatial.projection import world_from_depth
+
     meta = {"intrinsic_K": np.eye(3), "extrinsic_cam2world": np.eye(4)}
-    world = tools._world_from_depth(np.array([[0, -1, 2]]), meta)
+    world = world_from_depth(
+        np.array([[0, -1, 2]]),
+        meta["intrinsic_K"],
+        meta["extrinsic_cam2world"],
+        camera_axes="opencv",
+        mask_invalid=False,
+    )
     assert world.dtype == np.float64
     np.testing.assert_array_equal(world, [[[0, 0, 0], [-1, 0, -1], [4, 0, 2]]])
+
+
+def test_save_observation_artifacts_writes_float32_depth_npy_without_world_npz(
+    tmp_path,
+):
+    class FakeEnv:
+        terminated = False
+        truncated = False
+
+        def raw_obs(self):
+            return {
+                "agentview_image": np.arange(4 * 4 * 3, dtype=np.uint8).reshape(
+                    4, 4, 3
+                ),
+                "agentview_depth": np.linspace(0.2, 0.8, 16, dtype=np.float32).reshape(
+                    4, 4
+                ),
+                "robot0_eye_in_hand_image": np.zeros((4, 4, 3), dtype=np.uint8),
+                "robot0_eye_in_hand_depth": np.full((4, 4), 0.5, dtype=np.float32),
+                "robot0_eef_pos": [0.0, 0.0, 0.5],
+                "robot0_eef_quat": [0.0, 0.0, 0.0, 1.0],
+                "robot0_gripper_qpos": [0.02, -0.02],
+            }
+
+        def get_task_language(self):
+            return "test"
+
+        def get_camera_meta(self, camera_name, height, width):
+            return {
+                "camera_name": camera_name,
+                "height": height,
+                "width": width,
+                "intrinsic_K": [
+                    [float(width), 0.0, width / 2],
+                    [0.0, float(height), height / 2],
+                    [0.0, 0.0, 1.0],
+                ],
+                "extrinsic_cam2world": np.eye(4).tolist(),
+            }
+
+        def render_camera(self, camera_name, height, width, depth=True):
+            rgb = np.zeros((height, width, 3), dtype=np.uint8)
+            d = np.full((height, width), 0.75, dtype=np.float32)
+            return rgb, d
+
+    state = EnvState(tmp_path)
+    primitives = toolkit.libero_tools.LiberoPrimitives(
+        env=FakeEnv(),
+        model=None,
+        sam3_client=None,
+        check_cancelled=lambda: None,
+    )
+    primitives.set_obs(
+        {"main_images": np.zeros((4, 4, 3), np.uint8), "states": np.zeros(8)}
+    )
+    record = tools.dump_state(primitives, state)
+
+    for expected in (
+        "agentview_depth.npy",
+        "wrist_depth.npy",
+        "agentview_depth_high.npy",
+        "wrist_depth_high.npy",
+        "agentview_metadata.json",
+        "wrist_metadata.json",
+        "agentview_metadata_high.json",
+        "wrist_metadata_high.json",
+    ):
+        assert expected in record.artifacts
+    for forbidden in (
+        "agentview_world.npz",
+        "wrist_world.npz",
+        "agentview_world_high.npz",
+        "wrist_world_high.npz",
+        "agentview_depth.npz",
+        "wrist_depth.npz",
+    ):
+        assert forbidden not in record.artifacts
+
+    raw_d = primitives.env.raw_obs()["agentview_depth"]
+    saved_d = state.load("agentview_depth.npy", step=record.step_idx)
+    assert saved_d.dtype == np.float32
+    np.testing.assert_array_equal(saved_d, raw_d[::-1])
+
+    for name in ("wrist_depth.npy", "agentview_depth_high.npy", "wrist_depth_high.npy"):
+        assert state.load(name, step=record.step_idx).dtype == np.float32
+
+
+def test_libero_back_project_and_segment_math_equivalence(tmp_path):
+    state = EnvState(tmp_path)
+    height, width = 8, 10
+    rng = np.random.default_rng(7)
+    depth = rng.uniform(0.3, 2.0, size=(height, width)).astype(np.float32)
+    depth[0, 0] = 15.0  # beyond far clip (> 10m)
+    k = np.array([[12.0, 0.0, 5.0], [0.0, 11.0, 4.0], [0.0, 0.0, 1.0]])
+    pose = np.array(
+        [
+            [0.0, -1.0, 0.0, 0.2],
+            [1.0, 0.0, 0.0, -0.1],
+            [0.0, 0.0, 1.0, 0.8],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    )
+    meta = {
+        "height": height,
+        "width": width,
+        "intrinsic_K": k.tolist(),
+        "extrinsic_cam2world": pose.tolist(),
+    }
+    from rpent.spatial.projection import world_from_depth
+
+    expected_world = world_from_depth(
+        depth,
+        meta["intrinsic_K"],
+        meta["extrinsic_cam2world"],
+        camera_axes="opencv",
+        mask_invalid=False,
+    )
+
+    with state.record_step(state={}) as step:
+        state.save(
+            "agentview_high.png", np.zeros((height, width, 3), np.uint8), step=step
+        )
+        state.save("agentview_depth_high.npy", depth, step=step)
+        state.save("agentview_metadata_high.json", meta, step=step)
+
+    # Far-clip rejection (> 10m).
+    clipped = tools.back_project(
+        row=0, col=0, step=step, camera="agentview", resolution="high", state=state
+    )
+    assert "error" in clipped.data and "invalid" in clipped.data["error"]
+
+    # Single pixel mathematical equivalence.
+    single = tools.back_project(
+        row=3, col=6, step=step, camera="agentview", resolution="high", state=state
+    )
+    assert single.data["source_artifact"] == "agentview_depth_high.npy"
+    assert single.data["depth_m"] == round(float(depth[3, 6]), 4)
+    np.testing.assert_allclose(
+        single.data["world_xyz"],
+        [round(float(v), 4) for v in expected_world[3, 6]],
+        atol=1e-6,
+    )
+
+    # Region bbox mode.
+    region = tools.back_project(
+        row_range=[2, 6],
+        col_range=[3, 8],
+        step=step,
+        camera="agentview",
+        resolution="high",
+        state=state,
+    )
+    assert region.data["mode"] == "region"
+    pts_ref = expected_world[2:6, 3:8].reshape(-1, 3)
+    np.testing.assert_allclose(
+        region.data["median_xyz"],
+        [round(float(v), 4) for v in np.median(pts_ref, axis=0)],
+        atol=1e-6,
+    )
+
+    # Mask projection mathematical equivalence.
+    mask = np.zeros((height, width), dtype=bool)
+    mask[1:5, 2:6] = True
+    mask_res = tools._mask_to_world(mask, depth, meta)
+    mask_pts = expected_world[mask]
+    np.testing.assert_allclose(
+        mask_res["world_xyz"],
+        [round(float(v), 4) for v in np.median(mask_pts, axis=0)],
+        atol=1e-6,
+    )
+
+    # GeometryObservation lazy depth-backed equivalence (< 1e-6).
+    obs = LiberoGeometryObservations(state).get_observation(
+        camera="agentview", step=step
+    )
+    assert obs.depth_m is not None
+    np.testing.assert_allclose(
+        obs.world_xyz[1:5, 2:6], expected_world[1:5, 2:6], atol=1e-6
+    )
+    assert not bool(obs.valid_mask[0, 0])
+
+
+@pytest.mark.parametrize(
+    "bad_meta",
+    [
+        {"height": 4, "width": 4, "extrinsic_cam2world": np.eye(4).tolist()},
+        {
+            "height": 4,
+            "width": 4,
+            "intrinsic_K": [[0.0, 0.0, 2.0], [0.0, 4.0, 2.0], [0.0, 0.0, 1.0]],
+            "extrinsic_cam2world": np.eye(4).tolist(),
+        },
+        {
+            "height": 0,
+            "width": 4,
+            "intrinsic_K": [[4.0, 0.0, 2.0], [0.0, 4.0, 2.0], [0.0, 0.0, 1.0]],
+            "extrinsic_cam2world": np.eye(4).tolist(),
+        },
+        {
+            "height": 4,
+            "width": -4,
+            "intrinsic_K": [[4.0, 0.0, 2.0], [0.0, 4.0, 2.0], [0.0, 0.0, 1.0]],
+            "extrinsic_cam2world": np.eye(4).tolist(),
+        },
+        {
+            "height": True,
+            "width": 4,
+            "intrinsic_K": [[4.0, 0.0, 2.0], [0.0, 4.0, 2.0], [0.0, 0.0, 1.0]],
+            "extrinsic_cam2world": np.eye(4).tolist(),
+        },
+        {
+            "height": 4,
+            "width": 4,
+            "intrinsic_K": [[4.0, 0.0, 2.0], [0.0, 4.0, 2.0], [0.0, 0.0, 1.0]],
+        },
+    ],
+)
+def test_back_project_rejects_malformed_calibration(tmp_path, bad_meta):
+    state = EnvState(tmp_path)
+    with state.record_step(state={}) as step:
+        state.save("agentview_high.png", np.zeros((4, 4, 3), np.uint8), step=step)
+        state.save("agentview_depth_high.npy", np.ones((4, 4), np.float32), step=step)
+        state.save("agentview_metadata_high.json", bad_meta, step=step)
+
+    result = tools.back_project(
+        row=1, col=1, step=step, camera="agentview", resolution="high", state=state
+    )
+    assert "error" in result.data
+    assert "artifact not found" not in result.data["error"]

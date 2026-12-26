@@ -123,7 +123,6 @@ def test_observation_records_mixed_views_and_platform_metadata(tmp_path, platfor
     assert record.truncated is (platform is yam)
     assert record.artifacts == {
         "top_rgb.png",
-        "top_world_xyz.npy",
         "left_depth.npy",
         "right_camera_meta.json",
     }

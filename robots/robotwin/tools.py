@@ -33,6 +33,7 @@ _queries = WorldMapQueries(
     missing_state_message="The requested RoboTwin state artifact does not exist.",
     invalid_shape_message="A RoboTwin world map must have shape [H,W,3].",
     per_axis_median=True,
+    mask_invalid=False,
 )
 sample_world_xyz = _queries.sample_world_xyz
 query_world_map = _queries.query_world_map

@@ -118,7 +118,7 @@
      - Claude Code 美元预算；默认取 ``MAX_BUDGET_USD`` 或 10。
    * - ``--output-dir``
      - ``—``
-     - 保存本次运行文件的目录；默认目录名由环境生成。
+     - 保存本次运行文件的目录；默认目录名由环境生成。若目录中已存在运行产物（含 ``transcript_*.json`` 和 ``episode_*.mp4``），RPent 会拒绝覆盖；请传入新目录。
    * - ``--record-trajectory``
      - ``false``
      - 使用 ``api``、``claude_code`` 或 ``codex`` 时，记录任务、模型请求与回复，以及工具调用。评测模式下，支持动作采集的环境还会记录实际执行的动作及其观测。采集和导出方法见 :doc:`flywheel`。
@@ -283,6 +283,8 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - ``--record-trajectory`` 保存的任务记录及附件。探索模式的记录位于各 ``sessions/session_*/`` 目录下。详见 :doc:`flywheel`。
    * - ``episode.mp4``
      - 本次任务的录像。
+   * - ``_dashboard_clips/``
+     - 按动作生成的 Dashboard 视频片段（每个录制动作一个 MP4 文件；不写入 ``states.json``）。
    * - ``run.log``
      - RPent 运行日志。
    * - ``env_server.log`` / ``vla_server.log`` / ``wam_server.log`` / ``sam3_server.log``
@@ -291,7 +293,7 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - 支持此功能的机器人在 ``tools`` 模式下成功完成任务后导出的动作序列；失败运行及 ``--policy-mode code`` 模式下不生成。
    * - ``states.json``
      - ``EnvState`` 的内部状态索引。通过 Dashboard 或 ``view_env_state`` 查看状态，调用方不要直接解析此文件。
-   * - ``agentview_depth.npz/00.npz``
-     - 逐步保存的观测示例：目录名是逻辑文件名，目录内按步数编号，如 ``00.npz``、``01.npz``。
+   * - ``agentview_depth.npy/00.npy``
+     - 逐步保存的观测示例：目录名是逻辑文件名，目录内按步数编号，如 ``00.npy``、``01.npy``。
 
 整次运行的文件保存在输出目录根部，逐步观测保存在各自的子目录中。成功判定以各环境页的原生判定为准；动作序列、录像和规划器总结本身都不能替代该判定。

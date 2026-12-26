@@ -233,12 +233,14 @@ class LiberoToolkit(Toolkit):
             log={"command": command, "result": result, "elapsed_s": elapsed_s},
         )
         self._solved |= record.terminated
-        self._video.save_action_clip(
+        clip = self._video.save_action_clip(
             frame_start=frame_start,
             action=command["action"],
             step_idx=record.step_idx,
             enabled=self._dashboard_events.enabled,
         )
+        if clip is not None:
+            self.attach_action_video(clip)
         out = libero_tools.view_env_state(
             record.step_idx,
             state=self._state,
@@ -294,6 +296,7 @@ class LiberoToolkit(Toolkit):
         """Save the episode video on close."""
         super().close()
         self._video.save_episode_video()
+        self._video.close()
 
     def solved(self) -> bool:
         """Return whether this run has completed the task."""

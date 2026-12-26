@@ -32,6 +32,7 @@ from rpent.cli.main import (
     _handoff_message,
     _serialize_messages,
     _with_shared_mcp_servers,
+    check_output_dir_clean,
 )
 from rpent.cli.policy import (
     configure_policy,
@@ -131,6 +132,8 @@ def run_dashboard_session(
         session_root = get_repo_root() / "logs" / f"{timestamp}_dashboard_session"
     else:
         session_root = Path(args.output_dir)
+    if check_output_dir_clean(session_root):
+        return 1
     session_root = init_output_dir(session_root, verbose=args.verbose)
     logger.info("physical agent cmd: %s", shlex.join([sys.executable, *sys.argv]))
 

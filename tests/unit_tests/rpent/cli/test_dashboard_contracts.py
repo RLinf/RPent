@@ -128,6 +128,77 @@ def test_shared_runtime_gets_memory_before_startup(
         assert args.memory_dir == str(root)
 
 
+@pytest.mark.parametrize("artifact", ["tasks", "states.json"])
+def test_run_dashboard_session_refuses_existing_run_artifacts(
+    artifact, tmp_path, monkeypatch, capsys
+):
+    output_dir = tmp_path / "existing_dashboard_run"
+    target = output_dir / artifact
+    if artifact == "tasks":
+        target.mkdir(parents=True)
+    else:
+        output_dir.mkdir(parents=True)
+        target.write_text("{}")
+
+    monkeypatch.setattr(
+        dashboard,
+        "init_output_dir",
+        lambda path, **kw: pytest.fail("init_output_dir should not run"),
+    )
+    monkeypatch.setattr(
+        DashboardServer,
+        "start",
+        lambda self: pytest.fail("DashboardServer.start should not run"),
+    )
+    monkeypatch.setattr(
+        MemoryManager,
+        "sync",
+        lambda self, **kw: pytest.fail("MemoryManager.sync should not run"),
+    )
+    spec = SimpleNamespace(
+        name="libero",
+        is_real_robot=False,
+        supports_human_interactive_exploration=False,
+        memory_repo_id="test/memory",
+        prepare_memory=None,
+        resolve_dashboard=lambda args: {
+            "task": {
+                "command": "/rpent-task",
+                "usage": "/rpent-task <seed>",
+                "fields": ({"name": "seed", "kind": "integer", "minimum": 0},),
+                "display": "seed {seed}",
+                "output_slug": "s{seed}",
+            },
+            "runtime_components": ({"name": "vla", "scope": "shared"},),
+            "primitives": (),
+        },
+        init_runtime=lambda *a, **kw: pytest.fail("init_runtime should not run"),
+    )
+    args = _build_argparser().parse_args(
+        [
+            "--robot",
+            "libero",
+            "--dashboard",
+            "--planner",
+            "api",
+            "--model",
+            "test",
+            "--output-dir",
+            str(output_dir),
+        ]
+    )
+    assert (
+        dashboard.run_dashboard_session(args, spec, parser=argparse.ArgumentParser())
+        == 1
+    )
+    err = capsys.readouterr().err
+    assert (
+        f"refusing to overwrite output directory {output_dir} with existing run artifact(s):"
+        in err
+    )
+    assert artifact in err
+
+
 def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
     tmp_path, monkeypatch
 ):

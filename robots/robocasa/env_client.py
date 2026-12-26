@@ -109,8 +109,7 @@ class RoboCasaEnvClient(BaseEnvClient):
 
     # ---- rendering / perception ----
     def render_camera(self, camera_name, height=None, width=None, depth=False):
-        """Agent-facing: vertically flip to top-down so the rgb reads naturally and
-        is pixel-aligned with world_map()."""
+        """Agent-facing: vertically flip to top-down so the rgb reads naturally."""
         cam = self._resolve_cam(camera_name)
         h = height or self.camera_h
         w = width or self.camera_w
@@ -124,32 +123,6 @@ class RoboCasaEnvClient(BaseEnvClient):
         h = height or self.camera_h
         w = width or self.camera_w
         return super().get_camera_meta(cam, height=h, width=w)
-
-    def world_map(self, camera_name, height=None, width=None):
-        """HxWx3 world xyz per pixel, TOP-DOWN (row 0 = image top), pixel-aligned
-        with render_camera()'s rgb. Uses robosuite's camera transform matrix; the
-        sim's OpenGL depth is bottom-up, so it is vertically flipped to match the
-        transform's top-down convention (VERIFIED: GT object back-projects within
-        ~2cm). Dense vectorized: world = T_p2w @ [col*z, row*z, z, 1]."""
-        cam = self._resolve_cam(camera_name)
-        h = height or self.camera_h
-        w = width or self.camera_w
-        _, z_native = super().render_camera(
-            cam, height=h, width=w, depth=True
-        )  # metric depth, bottom-up
-        z = z_native[::-1]  # -> top-down
-        T_p2w = self._client.call(
-            "env.get_camera_transform",
-            kwargs={"camera_name": cam, "height": h, "width": w},
-            timeout_s=self._TIMEOUT_S["default"],
-        )
-        rows, cols = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
-        homog = np.stack([cols * z, rows * z, z, np.ones_like(z)], axis=-1)  # HxWx4
-        world = homog @ T_p2w.T  # HxWx4
-        return world[..., :3]  # top-down, aligned with rgb
-
-    def world_xyz_at(self, camera_name, row, col, height=None, width=None):
-        return self.world_map(camera_name, height, width)[row, col]
 
     # ---- other ----
     def grasp_contact(self):

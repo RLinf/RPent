@@ -51,7 +51,7 @@ def valid_depth(depth: np.ndarray) -> np.ndarray:
     return np.isfinite(depth) & (depth > 0)
 
 
-def _validate_calibration(
+def validate_calibration(
     intrinsic: np.ndarray,
     cam2world: np.ndarray,
     camera_axes: CameraAxes,
@@ -97,7 +97,7 @@ def back_project_pixels(
     depth = np.asarray(depth_m)
     if depth.ndim != 2:
         raise ValueError(f"depth_m must have shape [H, W], got {depth.shape}")
-    k, pose = _validate_calibration(intrinsic, cam2world, camera_axes)
+    k, pose = validate_calibration(intrinsic, cam2world, camera_axes)
 
     rows_raw = np.asarray(rows)
     cols_raw = np.asarray(cols)
@@ -154,7 +154,7 @@ def world_from_depth(
     depth = np.asarray(depth_m)
     if depth.ndim != 2:
         raise ValueError(f"depth_m must have shape [H, W], got {depth.shape}")
-    k, pose = _validate_calibration(intrinsic, cam2world, camera_axes)
+    k, pose = validate_calibration(intrinsic, cam2world, camera_axes)
 
     z = np.asarray(depth, dtype=np.float64)
     if mask_invalid:

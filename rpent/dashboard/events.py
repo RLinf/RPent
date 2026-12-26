@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
 
 if TYPE_CHECKING:
     from rpent.session import EnvState, StepRecord
+    from rpent.session.video import ActionClipHandle
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +55,7 @@ class StepRecordEvent:
 
     record: StepRecord
     env_state: EnvState
+    action_video: ActionClipHandle | None = None
 
 
 @dataclass(frozen=True, slots=True)

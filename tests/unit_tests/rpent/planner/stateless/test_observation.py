@@ -227,15 +227,42 @@ def test_recorded_views_reach_planner_without_positional_labels(
     from robots.robocasa import tools as robocasa
     from robots.robotwin import tools as robotwin
 
-    for module, camera, artifact, world in (
-        (libero, "wrist", "wrist_high.png", "wrist_world_high.npz"),
-        (robocasa, "navview", "navview.png", "navview_world.npz"),
-        (robotwin, "right_wrist", "right_wrist_rgb.png", "right_wrist_world_xyz.npy"),
+    for module, camera, artifact, world, depth, meta_name in (
+        (
+            libero,
+            "wrist",
+            "wrist_high.png",
+            None,
+            "wrist_depth_high.npy",
+            "wrist_metadata_high.json",
+        ),
+        (robocasa, "navview", "navview.png", None, "navview_depth.npy", None),
+        (
+            robotwin,
+            "right_wrist",
+            "right_wrist_rgb.png",
+            None,
+            "right_wrist_depth.npy",
+            None,
+        ),
     ):
         state = EnvState(unsandboxed_worker / camera)
         with state.record_step(state={}):
             state.save(artifact, np.zeros((3, 7, 3), np.uint8))
-            state.save(world, np.ones((3, 7, 3)))
+            if world is not None:
+                state.save(world, np.ones((3, 7, 3)))
+            if depth is not None:
+                state.save(depth, np.ones((3, 7), np.float32))
+            if meta_name is not None:
+                state.save(
+                    meta_name,
+                    {
+                        "height": 3,
+                        "width": 7,
+                        "intrinsic_K": np.eye(3).tolist(),
+                        "extrinsic_cam2world": np.eye(4).tolist(),
+                    },
+                )
         with state.record_step(state={}):
             pass
         result = module.view_env_state(0, state=state)
@@ -250,9 +277,40 @@ def test_recorded_views_reach_planner_without_positional_labels(
             meta = image.metadata
             assert (meta.camera, meta.step, meta.image_shape) == (camera, 0, (3, 7))
             assert (meta.artifact, meta.world_artifact) == (artifact, world)
+            assert meta.pixel_order == "row_col"
             assert collect_observation(tools, no_images=True).images == ()
         finally:
             tools.close()
+
+
+def test_recorded_image_depth_and_pixel_order(tmp_path: Path) -> None:
+    from rpent.tools.observation import recorded_image
+
+    state = EnvState(tmp_path)
+    with state.record_step(state={}) as step:
+        state.save("wrist_depth.npy", np.ones((2, 2), np.float32), step=step)
+    record = state.get(step)
+
+    _, with_depth = recorded_image(
+        TINY_PNG, record, "wrist", "wrist.png", depth="wrist_depth.npy"
+    )
+    assert with_depth.world_artifact is None
+    assert with_depth.pixel_order == "row_col"
+
+    _, explicit_xy = recorded_image(
+        TINY_PNG,
+        record,
+        "wrist",
+        "wrist.png",
+        depth="wrist_depth.npy",
+        pixel_order="xy",
+    )
+    assert explicit_xy.pixel_order == "xy"
+
+    _, missing_depth = recorded_image(
+        TINY_PNG, record, "wrist", "wrist.png", depth="missing_depth.npy"
+    )
+    assert missing_depth.pixel_order is None
 
 
 def test_code_cell_preserves_latest_image_identity(

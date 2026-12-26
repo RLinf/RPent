@@ -390,6 +390,39 @@ def test_dashboard_step_events_offset_new_traces_and_resolve_action_video(
     assert state.action_video_path(0) == first_env.artifact_path("action.mp4", step=0)
 
 
+def test_dashboard_step_event_supports_async_action_clip_handle(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    from rpent.session.video import ActionClipHandle
+
+    state = _ready_state(tmp_path / "dashboard")
+    _claim_started_task(state)
+    env_state = EnvState(tmp_path / "env")
+    with env_state.record_step(
+        state={"phase": 1},
+        command={"action": "move_to"},
+        result={"ok": True},
+    ):
+        pass
+    record = env_state.latest_record()
+    assert record is not None
+
+    clip_path = tmp_path / "env" / "_dashboard_clips" / "step_00_move_to.mp4"
+    ready = threading.Event()
+    handle = ActionClipHandle(path=clip_path, ready=ready)
+    state.emit(StepRecordEvent(record, env_state, action_video=handle))
+
+    detail = state.session_detail()
+    assert detail["timeline"][0]["has_action_video"] is True
+
+    clip_path.parent.mkdir(parents=True, exist_ok=True)
+    clip_path.write_bytes(b"mp4-bytes")
+    ready.set()
+    assert state.action_video_path(0) == clip_path
+
+
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_manual_primitive_blocks_resume_and_hands_off_result(tmp_path, wrapped):
     state = _ready_state(tmp_path)

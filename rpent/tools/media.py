@@ -115,20 +115,29 @@ def recorded_image(
     artifact: str,
     *,
     world: str | None = None,
+    depth: str | None = None,
     role: str | None = None,
+    pixel_order: Literal["row_col", "xy"] | None = None,
     kind: ImageKind = "observation_image",
     is_primary: bool = False,
 ) -> tuple[bytes, CameraMetadata]:
-    """Bind a loaded RGB image to its recorded step and optional aligned world map."""
+    """Bind a loaded RGB image to its recorded step and optional aligned world or depth map."""
+    world_artifact = world if (world and world in record.artifacts) else None
+    has_depth = bool(depth and depth in record.artifacts)
+    resolved_pixel_order = (
+        pixel_order
+        if pixel_order is not None
+        else ("row_col" if (world_artifact is not None or has_depth) else None)
+    )
     return data, CameraMetadata(
         camera=camera,
         step=record.step_idx,
         image_shape=read_image_shape(data),
         media_type=infer_image_media_type(data, fallback_name=artifact),
         artifact=artifact,
-        world_artifact=world if world in record.artifacts else None,
+        world_artifact=world_artifact,
         role=role,
-        pixel_order="row_col" if world in record.artifacts else None,
+        pixel_order=resolved_pixel_order,
         kind=kind,
         is_primary=is_primary or role == "primary",
     )
