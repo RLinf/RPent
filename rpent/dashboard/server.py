@@ -165,16 +165,25 @@ class DashboardServer:
                 )
             try:
                 # Imported here so the module's import cost stays unchanged.
-                from rpent.planner.check import LlmCheckRequest, check_llm
+                from rpent.planner.check import (
+                    BASE_URL_PLANNERS,
+                    LlmCheckRequest,
+                    check_llm,
+                )
 
                 configured = self._planner_config
+                planner = str(
+                    payload.get("planner") or configured.get("planner") or "api"
+                )
                 result = check_llm(
                     LlmCheckRequest(
-                        planner=str(
-                            payload.get("planner") or configured.get("planner") or "api"
-                        ),
+                        planner=planner,
                         model=(payload.get("model") or configured.get("model") or None),
-                        base_url=self._llm_check_base_url or None,
+                        base_url=(
+                            (self._llm_check_base_url or None)
+                            if planner in BASE_URL_PLANNERS
+                            else None
+                        ),
                     )
                 )
             finally:

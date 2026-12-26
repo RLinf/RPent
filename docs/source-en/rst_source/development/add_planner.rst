@@ -158,6 +158,9 @@ no separate integration. Registration depends on the base class:
   in ``rpent/planner/check.py`` with a diagnostic timeout and connection probe;
   the CLI derives its online planner choices from that list. If the CLI/SDK owns
   its provider configuration, also add it to ``EXTERNALLY_CONFIGURED_PLANNERS``.
+  If the planner accepts ``--base-url``, first make its constructor accept and
+  use the endpoint, then add it to ``BASE_URL_PLANNERS``; both ``rpent`` and
+  ``rpent-check-llm`` reject the flag for planners outside that list.
 - ``AcpPlanner`` adapter: add its name to ``ACP_PLANNERS`` in
   ``rpent/planner/check.py``, set its diagnostic timeout, and select its class in
   ``build_planner`` and ``_check_acp``. ``ACP_PLANNERS`` supplies online planner

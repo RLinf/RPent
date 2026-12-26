@@ -564,6 +564,7 @@ def build_context_planner(
         backend = CodexTextBackend(
             model=model,
             reasoning_effort=effective_reasoning,
+            base_url=base_url,
             timeout_s=effective_turn_timeout,
             sandbox=effective_sandbox,
             no_images=no_images,
@@ -700,6 +701,7 @@ def build_planner(
             output_dir=output_dir,
             repo_root=get_repo_root(),
             model=model,
+            base_url=base_url,
             timeout_s=cx_timeout_s,
             extra_dirs=memory_dirs,
             output_path=Path(output_dir) / f"codex_{recipe_tag}.txt",

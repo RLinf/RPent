@@ -97,7 +97,7 @@
      - Codex Shell 沙箱，可选 ``read-only``、``workspace-write`` 或 ``full-access``\ （``--context-strategy reconstructed_history`` 下默认为 ``read-only``）。其他规划器会忽略此参数。
    * - ``--base-url``
      - ``—``
-     - 仅 ``api``：覆盖模型服务地址。``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 使用各自已有的后端配置，并拒绝此参数。
+     - 仅适用于 ``api`` 和 ``codex``：覆盖模型服务地址。该参数优先于所选规划器或 API 协议对应的地址环境变量（``api`` 为 ``ANTHROPIC_BASE_URL``、``GEMINI_BASE_URL`` 或 ``OPENAI_BASE_URL``，``codex`` 为 ``CODEX_BASE_URL``）。对 ``codex``，设置此参数或 ``CODEX_BASE_URL`` 后必须提供 ``CODEX_API_KEY``，且不再使用已缓存的 Codex 登录（见 :ref:`planner-codex`）。``claude_code``、``gemini_cli``、``opencode`` 和 ``flash`` 都会拒绝此参数。
    * - ``--mcp-config``
      - ``—``
      - 外部 MCP 配置文件（YAML）路径，其中的 ``mcp_servers`` 会自动注册到当前机器人的 ``toolkit`` 中；支持在线规划器，``flash`` 会拒绝此参数。参见 :ref:`external-mcp-servers`。
@@ -245,6 +245,8 @@ RPent CLI 保留原有 ``--cuda-device`` 作为本地服务的共享默认值；
      - ``CODEX_BASE_URL``
 
 模型选择、地址优先级和本地服务示例见 :doc:`configure_planner`。
+
+使用 ``rpent-check-llm`` 时可传入 ``--planner``、``--model``、``--base-url``、``--timeout-s`` 和 ``--json``。``--base-url`` 的规则与 ``rpent`` 相同，仅适用于 ``api`` 和 ``codex``。
 
 模型与资源路径由各环境读取，例如 LIBERO 的 ``PI05_CHECKPOINT_PATH``、``SAM3_CHECKPOINT_PATH``，RoboCasa365 的 ``ROBOCASA_ASSETS_PATH``，以及 RoboTwin 的 ``ROBOTWIN_ASSETS_PATH``、``LINGBOT_MODEL_PATH``。
 

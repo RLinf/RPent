@@ -25,7 +25,7 @@ Select a backend with ``--planner`` and follow its setup section:
      - Claude login, or ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``.
    * - :ref:`codex <planner-codex>`
      - Use Codex with an OpenAI Responses-compatible service.
-     - Codex login, or ``CODEX_API_KEY`` / ``CODEX_BASE_URL``.
+     - Codex login for the default endpoint, or ``CODEX_API_KEY`` with a custom endpoint (``CODEX_BASE_URL`` / ``--base-url``).
    * - :ref:`gemini_cli <planner-gemini-cli>`
      - Use an existing Gemini CLI setup.
      - Configure in Gemini CLI.
@@ -39,7 +39,7 @@ Select a backend with ``--planner`` and follow its setup section:
 
 Configuration depends on the backend:
 
-- ``--base-url`` applies to ``api`` only; ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` reject it.
+- ``--base-url`` is supported by ``api`` and ``codex``; ``claude_code``, ``gemini_cli``, ``opencode``, and ``flash`` reject it.
 - RPent starts and manages CLI backends automatically, so you do not need to
   start a background process yourself.
 
@@ -154,14 +154,39 @@ The Codex Planner
 ----------------------
 
 The Codex planner reuses an existing login by default. For a custom service,
-first confirm that it supports the OpenAI Responses API, then set
-``CODEX_BASE_URL`` and ``CODEX_API_KEY``. This planner does not read
-``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
+first confirm that it supports the OpenAI Responses API. Setting
+``CODEX_BASE_URL`` or a non-empty ``--base-url`` switches Codex to that
+endpoint, stops using cached Codex login, and requires ``CODEX_API_KEY``. When
+both are set, ``--base-url`` takes precedence. RPent removes a trailing slash
+from a custom endpoint and appends ``/v1`` unless its path already ends in
+``/v1``. This planner does not read ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY``.
+
+The flag is not stored in configuration, so pass ``--base-url`` to both
+``rpent-check-llm`` and ``rpent`` when you use it. ``rpent-check-llm`` reports
+a missing key before launch; a direct ``rpent`` run instead surfaces the error
+through the Codex SDK. When a custom endpoint is set, RPent overrides any
+``model_provider`` configured in Codex's ``config.toml`` for the run, so
+provider-specific settings and credentials from that file do not apply.
+
+With an existing Codex login:
 
 .. code-block:: bash
 
    rpent-check-llm --planner codex --model gpt-5.5
    rpent --robot libero --planner codex --model gpt-5.5 \
+     --suite libero_goal_task --task 1 --seed 0
+
+With a custom endpoint, replace ``<your-api-key>`` and ``<endpoint-url>`` with
+your service key and an OpenAI Responses-compatible URL before exporting the key
+and running the commands:
+
+.. code-block:: bash
+
+   export CODEX_API_KEY="<your-api-key>"
+   rpent-check-llm --planner codex --model gpt-5.5 \
+     --base-url <endpoint-url>
+   rpent --robot libero --planner codex --model gpt-5.5 \
+     --base-url <endpoint-url> \
      --suite libero_goal_task --task 1 --seed 0
 
 Model selection follows ``--model``, then ``CODEX_MODEL``, then Codex's default.
@@ -364,9 +389,17 @@ need separate verification.
    in the launch environment. Without that key, the wait is shorter at 25 seconds,
    but stored CLI logins still work.
 
-   Claude Code and Codex report missing authentication immediately if neither a
-   key nor a login configuration is detected.
+   Claude Code reports missing authentication immediately if neither a key nor a
+   login configuration is detected. Codex also requires ``CODEX_API_KEY`` when
+   ``CODEX_BASE_URL`` or a non-empty ``--base-url`` is set; in that
+   configuration RPent does not inspect cached Codex logins.
    ``--timeout-s`` overrides these limits independently of the task timeout.
+
+   The JSON output always includes ``base_url`` and ``base_url_env``:
+   ``base_url`` is the endpoint recorded for the check (the ``--base-url``
+   value for ``api``, the resolved flag or ``CODEX_BASE_URL`` for ``codex``,
+   and ``ANTHROPIC_BASE_URL`` for ``claude_code``), and ``base_url_env`` names
+   the environment variable that can supply the endpoint.
 
    Scripts can branch on the ``status`` field and read ``detail`` for diagnostics:
 

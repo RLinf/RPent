@@ -170,6 +170,60 @@ def test_the_server_planner_default_applies_when_the_form_omits_it(
     assert captured["request"].planner == "codex"
 
 
+@pytest.mark.parametrize(
+    ("planner", "expected_base_url"),
+    [
+        ("api", "https://gw.example"),
+        ("codex", "https://gw.example"),
+        ("claude_code", None),
+    ],
+)
+def test_server_base_url_is_forwarded_only_for_base_url_planners(
+    monkeypatch: pytest.MonkeyPatch,
+    state: DashboardState,
+    planner: str,
+    expected_base_url: str | None,
+) -> None:
+    captured = _stub_check(
+        monkeypatch,
+        LlmCheckResult(ok=True, status=STATUS_OK, planner=planner),
+    )
+    server = _server(state, planner="api", base_url="https://gw.example")
+
+    _client(server).post("/api/llm/check", json={"planner": planner})
+
+    request = captured["request"]
+    assert request.planner == planner
+    assert request.base_url == expected_base_url
+
+
+@pytest.mark.parametrize(
+    ("configured_planner", "expected_base_url"),
+    [
+        ("api", "https://gw.example"),
+        ("codex", "https://gw.example"),
+        ("claude_code", None),
+    ],
+)
+def test_omitted_planner_falls_back_to_configured_planner_for_base_url_gating(
+    monkeypatch: pytest.MonkeyPatch,
+    state: DashboardState,
+    configured_planner: str,
+    expected_base_url: str | None,
+) -> None:
+    captured = _stub_check(
+        monkeypatch,
+        LlmCheckResult(ok=True, status=STATUS_OK, planner=configured_planner),
+    )
+    server = _server(state, planner=configured_planner, base_url="https://gw.example")
+
+    _client(server).post("/api/llm/check", json={})
+
+    request = captured["request"]
+    assert request.planner == configured_planner
+    assert request.base_url == expected_base_url
+
+
 def test_the_run_timeout_is_never_inherited_by_the_check(
     monkeypatch: pytest.MonkeyPatch, state: DashboardState
 ) -> None:

@@ -20,7 +20,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
      - Claude 登录，或 ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_BASE_URL``。
    * - :ref:`codex <planner-codex>`
      - 使用 Codex；支持 OpenAI Responses 兼容服务。
-     - Codex 登录，或 ``CODEX_API_KEY`` / ``CODEX_BASE_URL``。
+     - 默认地址使用 Codex 登录；自定义地址使用 ``CODEX_API_KEY`` 搭配 ``CODEX_BASE_URL`` / ``--base-url``。
    * - :ref:`gemini_cli <planner-gemini-cli>`
      - 使用已配置好的 Gemini CLI。
      - 在 Gemini CLI 中配置。
@@ -33,7 +33,7 @@ RPent 可以直接调用模型 API，也可以通过 Claude Code、Codex 等工�
 
 不同后端的配置方式如下：
 
-- ``--base-url`` 仅适用于 ``api``\ ，``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode`` 会拒绝此参数。
+- ``--base-url`` 适用于 ``api`` 和 ``codex``；``claude_code``、``gemini_cli``、``opencode`` 和 ``flash`` 会拒绝该参数。
 - 使用 CLI 后端时，RPent 会自动启动并管理对应的 CLI，因此无需手动启动后台进程。
 
 .. _planner-interaction:
@@ -129,12 +129,27 @@ RPent 已包含 Claude Code 所需依赖，因此无需单独安装 CLI。先配
 Codex 规划器
 ------------------
 
-Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API，再设置 ``CODEX_BASE_URL`` 和 ``CODEX_API_KEY``。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
+Codex 规划器默认复用已有登录。使用自定义服务时，先确认服务兼容 OpenAI Responses API。设置 ``CODEX_BASE_URL`` 或非空的 ``--base-url`` 后，Codex 改用该地址并停止使用已缓存的 Codex 登录，此时必须设置 ``CODEX_API_KEY``；两者同时设置时，以 ``--base-url`` 为准。RPent 会去掉自定义地址末尾的斜杠，若路径不以 ``/v1`` 结尾则补上 ``/v1``。Codex 规划器不读取 ``OPENAI_BASE_URL`` 或 ``OPENAI_API_KEY``。
+
+``--base-url`` 不会写入配置文件，因此使用时需在 ``rpent-check-llm`` 和 ``rpent`` 两条命令中都传入。``rpent-check-llm`` 会在启动前报告缺少密钥；直接运行 ``rpent`` 时，该错误改由 Codex SDK 抛出。设置自定义地址后，RPent 会在本次运行中覆盖 Codex ``config.toml`` 中配置的 ``model_provider``，因此该文件中针对原提供商的设置与凭据不再生效。
+
+使用已有 Codex 登录时：
 
 .. code-block:: bash
 
    rpent-check-llm --planner codex --model gpt-5.5
    rpent --robot libero --planner codex --model gpt-5.5 \
+     --suite libero_goal_task --task 1 --seed 0
+
+使用自定义服务时，先将 ``<your-api-key>`` 和 ``<endpoint-url>`` 替换为实际的服务密钥和兼容 OpenAI Responses API 的地址，再导出密钥并运行以下命令：
+
+.. code-block:: bash
+
+   export CODEX_API_KEY="<your-api-key>"
+   rpent-check-llm --planner codex --model gpt-5.5 \
+     --base-url <endpoint-url>
+   rpent --robot libero --planner codex --model gpt-5.5 \
+     --base-url <endpoint-url> \
      --suite libero_goal_task --task 1 --seed 0
 
 模型按 ``--model``、``CODEX_MODEL``、Codex 默认模型的顺序选择。
@@ -285,7 +300,9 @@ RPent 需要 OpenCode 的 ``acp`` 子命令支持 ``--pure``，已测试版本�
 
    诊断默认时限为：``api`` 30 秒，``opencode`` 90 秒。Claude Code、Codex、Gemini CLI 在启动环境中有对应密钥时为 90 秒；未设置密钥时，等待时间缩短为 25 秒，但仍可使用保存的 CLI 登录。
 
-   Claude Code 和 Codex 若既未检测到密钥，也未检测到登录配置，会直接报告缺少认证。``--timeout-s`` 可覆盖诊断时限，与任务的运行时限独立。
+   Claude Code 若既未检测到密钥，也未检测到登录配置，会直接报告缺少认证。Codex 在设置 ``CODEX_BASE_URL`` 或非空 ``--base-url`` 后同样必须提供 ``CODEX_API_KEY``，此时 RPent 不会检查缓存中的 Codex 登录。``--timeout-s`` 可覆盖诊断时限，与任务的运行时限独立。
+
+   JSON 输出始终包含 ``base_url`` 与 ``base_url_env`` 字段：``base_url`` 给出本次检查记录的端点（``api`` 为传入的 ``--base-url``，``codex`` 为解析后的 ``--base-url`` 或 ``CODEX_BASE_URL``，``claude_code`` 为 ``ANTHROPIC_BASE_URL``），``base_url_env`` 给出可提供端点的环境变量名。
 
    脚本可根据 ``status`` 字段判断结果，并读取 ``detail`` 获取诊断信息：
 

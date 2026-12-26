@@ -110,7 +110,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access`` (defaults to ``read-only`` with ``--context-strategy reconstructed_history``). Other planners ignore this flag.
    * - ``--base-url``
      - ``—``
-     - ``api`` only: override the model endpoint. ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their existing backend configuration and reject this flag.
+     - ``api`` and ``codex`` only: override the model endpoint. It takes precedence over the endpoint environment variable for the selected planner or API protocol (``ANTHROPIC_BASE_URL``, ``GEMINI_BASE_URL``, or ``OPENAI_BASE_URL`` for ``api``; ``CODEX_BASE_URL`` for ``codex``). For ``codex``, setting this flag or ``CODEX_BASE_URL`` requires ``CODEX_API_KEY`` and stops using cached Codex login (see :ref:`planner-codex`). ``claude_code``, ``gemini_cli``, ``opencode``, and ``flash`` reject this flag.
    * - ``--mcp-config``
      - ``—``
      - Path to an external MCP YAML file whose ``mcp_servers`` section is registered on the robot's toolkit for every run; supported by online planners (rejected by ``flash``). See :ref:`external-mcp-servers`.
@@ -291,6 +291,8 @@ Set the credentials and endpoint for your chosen planner in the launch shell.
      - ``CODEX_BASE_URL``
 
 See :doc:`configure_planner` for model selection, endpoint precedence, and local server examples.
+
+``rpent-check-llm`` accepts ``--planner``, ``--model``, ``--base-url``, ``--timeout-s``, and ``--json``. ``--base-url`` follows the same rules as ``rpent`` and applies only to ``api`` and ``codex``.
 
 Each environment reads its own resource variables, including LIBERO’s ``PI05_CHECKPOINT_PATH`` and ``SAM3_CHECKPOINT_PATH``, RoboCasa365’s ``ROBOCASA_ASSETS_PATH``, and RoboTwin’s ``ROBOTWIN_ASSETS_PATH`` and ``LINGBOT_MODEL_PATH``.
 

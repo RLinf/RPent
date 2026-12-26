@@ -25,7 +25,6 @@ from typing import Any
 
 import pytest
 
-from rpent.planner.check import EXTERNALLY_CONFIGURED_PLANNERS
 from rpent.robots import RunConfig
 from rpent.utils.mcp_servers import McpServerSpec
 
@@ -583,18 +582,21 @@ def test_shared_cli_validation_stops_before_robot_runtime(
 
 @pytest.mark.parametrize(
     "planner",
-    EXTERNALLY_CONFIGURED_PLANNERS,
+    ["claude_code", "gemini_cli", "opencode", "flash"],
 )
+@pytest.mark.parametrize("base_url", ["https://gateway.example", ""])
 def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     planner: str,
+    base_url: str,
 ) -> None:
-    """build_planner forwards base_url to the api planner alone.
+    """build_planner forwards base_url to api and codex only.
 
-    Accepting the flag for these other backends would drop it without a word,
-    which is how a run ends up talking to an endpoint the user thought they had
-    overridden.
+    Accepting the flag for other backends would drop it without a word, which is
+    how a run ends up talking to an endpoint the user thought they had
+    overridden. An explicitly empty value counts as passing the flag, not as
+    leaving it out.
     """
     cli = _cli_module()
     monkeypatch.setattr(
@@ -611,14 +613,96 @@ def test_run_cli_rejects_base_url_for_the_backends_that_ignore_it(
             "--planner",
             planner,
             "--base-url",
-            "https://gateway.example",
+            base_url,
         ],
     )
 
     with pytest.raises(SystemExit):
         cli.main()
 
-    assert "uses its existing backend configuration" in capsys.readouterr().err
+    assert "does not accept --base-url" in capsys.readouterr().err
+
+
+def test_run_cli_accepts_base_url_for_codex(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CLI accepts --base-url for codex without error."""
+    robot_name, args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "codex",
+            "--model",
+            "gpt-5.5",
+            "--base-url",
+            "https://codex-gateway.example/v1",
+        ],
+    )
+    assert robot_name == "libero"
+    assert args.planner == "codex"
+    assert args.base_url == "https://codex-gateway.example/v1"
+
+
+@pytest.mark.parametrize(
+    ("env_url", "expected_url"),
+    [
+        ("https://env.example.invalid/v1", "https://env.example.invalid/v1"),
+        (None, None),
+    ],
+)
+def test_run_cli_keeps_blank_base_url_and_build_planner_falls_back_for_codex(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    env_url: str | None,
+    expected_url: str | None,
+) -> None:
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner._codex_shared import PROVIDER_ID
+    from rpent.planner.base import build_planner
+
+    if env_url is None:
+        monkeypatch.delenv("CODEX_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("CODEX_BASE_URL", env_url)
+    _robot_name, args = _capture_validated_args(
+        monkeypatch,
+        [
+            "--robot",
+            "libero",
+            "--planner",
+            "codex",
+            "--model",
+            "gpt-5.5",
+            "--base-url",
+            "   ",
+        ],
+    )
+    assert args.base_url == "   "
+
+    planner = build_planner(
+        args.planner,
+        output_dir=tmp_path,
+        recipe_tag="demo",
+        robot_name="libero",
+        base_url=args.base_url,
+        model=args.model,
+        use_memory=False,
+        dashboard_events=NullDashboardEventSink(),
+    )
+    config = planner._build_config("http://fake.invalid/mcp/")
+    overrides = [
+        entry
+        for entry in config.config_overrides
+        if entry.startswith(f"model_providers.{PROVIDER_ID}.base_url=")
+    ]
+    expected = (
+        [f"model_providers.{PROVIDER_ID}.base_url={json.dumps(expected_url)}"]
+        if expected_url is not None
+        else []
+    )
+    assert overrides == expected
 
 
 @pytest.mark.parametrize(
@@ -1817,6 +1901,85 @@ def test_main_forwards_resolved_policy_to_build_planner(
     assert captured_build["planner_type"] == "api"
     assert captured_build["context_strategy"] == "reconstructed_history"
     assert captured_build["codex_sandbox"] is None
+
+
+def test_main_forwards_base_url_to_build_planner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from rpent.robots.prompt_bundle import PromptBundle
+
+    cli = _cli_module()
+    captured_build: dict[str, Any] = {}
+
+    def _add_cli_args(parser, use_dashboard: bool) -> None:
+        del use_dashboard
+
+    def _parse_config(args) -> RunConfig:
+        return RunConfig(
+            recipe_tag="demo",
+            output_dir=tmp_path / "out",
+            prompt_vars={},
+            task_desc={},
+            use_memory=False,
+        )
+
+    def _build_planner(planner_type: str, **kwargs: Any) -> Any:
+        captured_build["planner_type"] = planner_type
+        captured_build.update(kwargs)
+        raise ConfigCaptured
+
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
+    monkeypatch.setattr(
+        cli,
+        "get_robot_spec",
+        lambda name: SimpleNamespace(
+            name=name,
+            add_cli_args=_add_cli_args,
+            parse_config=_parse_config,
+            supports_exploration=False,
+            supports_human_interactive_exploration=False,
+            supports_no_am=True,
+            is_real_robot=False,
+            validate_args=None,
+            resolve_dashboard=None,
+            prompts=PromptBundle(
+                system=lambda _: "sys",
+                user=lambda _: "user",
+                code_system=lambda _: "code_sys",
+            ),
+            prepare_prompt_vars=None,
+            prepare_memory=None,
+            init_runtime=lambda *a, **kw: ([], {}),
+            finalize_run=None,
+        ),
+    )
+    monkeypatch.setattr("rpent.memory.loading.prepare_run_memory", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "init_output_dir", lambda path, **kw: path)
+    monkeypatch.setattr(cli, "build_planner", _build_planner)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--planner",
+            "codex",
+            "--model",
+            "gpt-5.5",
+            "--base-url",
+            "https://codex-gateway.example/v1",
+            "--policy-mode",
+            "code",
+        ],
+    )
+
+    with pytest.raises(ConfigCaptured):
+        cli.main()
+
+    assert captured_build["planner_type"] == "codex"
+    assert captured_build["base_url"] == "https://codex-gateway.example/v1"
 
 
 def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapshot(

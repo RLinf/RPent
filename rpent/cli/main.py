@@ -67,6 +67,7 @@ from rpent.planner.base import (
     resolve_model,
 )
 from rpent.planner.check import (
+    BASE_URL_PLANNERS,
     CHECK_PLANNERS,
     EXTERNALLY_CONFIGURED_PLANNERS,
 )
@@ -233,10 +234,14 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--base-url",
         default=None,
         help=(
-            "API base URL, for the 'api' planner only. Overrides "
-            "ANTHROPIC_BASE_URL / GEMINI_BASE_URL / OPENAI_BASE_URL. "
-            "Other planners use their existing backend configuration; passing this "
-            "flag with one of them is an error rather than a silent no-op."
+            "API base URL, for the 'api' and 'codex' planners only. Overrides the "
+            "endpoint environment variable for the selected planner or API protocol "
+            "(ANTHROPIC_BASE_URL, GEMINI_BASE_URL, or OPENAI_BASE_URL for 'api'; "
+            "CODEX_BASE_URL for 'codex'). For 'codex', a custom endpoint "
+            "(CODEX_BASE_URL or a non-empty --base-url) disables cached login "
+            "authentication and requires CODEX_API_KEY. Other planners do not "
+            "accept --base-url; passing it with one of them is an error rather "
+            "than a silent no-op."
         ),
     )
     ap.add_argument(
@@ -602,10 +607,10 @@ def main() -> int:
     native_cli = (
         args.tui and args.planner == "api" and not resolved_policy.uses_stateless_loop
     )
-    if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:
+    if args.base_url is not None and args.planner not in BASE_URL_PLANNERS:
         parser.error(
-            "--base-url applies to the 'api' planner only; "
-            f"{args.planner} uses its existing backend configuration instead"
+            "--base-url applies to the 'api' and 'codex' planners only; "
+            f"{args.planner} does not accept --base-url"
         )
     if args.planner == "flash":
         if args.explore:

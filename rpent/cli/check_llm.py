@@ -25,9 +25,9 @@ import argparse
 import json
 
 from rpent.planner.check import (
+    BASE_URL_PLANNERS,
     CHECK_PLANNERS,
     DEFAULT_TIMEOUT_S,
-    EXTERNALLY_CONFIGURED_PLANNERS,
     STATUS_AUTH_FAILED,
     STATUS_INVALID_MODEL,
     STATUS_MISSING_API_KEY,
@@ -70,10 +70,14 @@ def _parser() -> argparse.ArgumentParser:
         "--base-url",
         default=None,
         help=(
-            "API base URL, for the 'api' planner only. Overrides "
-            "ANTHROPIC_BASE_URL / GEMINI_BASE_URL / OPENAI_BASE_URL. Other planners use "
-            "their existing backend configuration; passing this flag with "
-            "one of them is an error rather than a silent no-op."
+            "API base URL, for the 'api' and 'codex' planners only. Overrides the "
+            "endpoint environment variable for the selected planner or API protocol "
+            "(ANTHROPIC_BASE_URL, GEMINI_BASE_URL, or OPENAI_BASE_URL for 'api'; "
+            "CODEX_BASE_URL for 'codex'). For 'codex', a custom endpoint "
+            "(CODEX_BASE_URL or a non-empty --base-url) disables cached login "
+            "authentication and requires CODEX_API_KEY. Other planners do not "
+            "accept --base-url; passing it with one of them is an error rather "
+            "than a silent no-op."
         ),
     )
     parser.add_argument(
@@ -109,6 +113,17 @@ def _remediation(result: LlmCheckResult) -> str:
         if result.credential_env
         else "Configure authentication in the backend configuration, then retry."
     )
+    if result.planner == "codex" and result.status == STATUS_MISSING_API_KEY:
+        if result.base_url:
+            missing_credential_hint = (
+                "Set CODEX_API_KEY in this shell, then retry. Cached Codex login "
+                "is not used with a custom endpoint (CODEX_BASE_URL or --base-url)."
+            )
+        else:
+            missing_credential_hint = (
+                "Set CODEX_API_KEY in this shell, or log in with the Codex CLI, "
+                "then retry."
+            )
     hints = {
         STATUS_MISSING_CONFIG: (
             "Pass --model with a provider prefix, e.g. "
@@ -187,12 +202,12 @@ def main() -> int:
     """Run one connectivity check and report it. Returns 0 on success."""
     parser = _parser()
     args = parser.parse_args()
-    # Mirrors the run CLI: the flag reaches the api model only, so accepting
-    # it for the other backends would test an endpoint the run cannot use.
-    if args.base_url and args.planner in EXTERNALLY_CONFIGURED_PLANNERS:
+    # Mirrors the run CLI: the flag reaches the api and codex planners only, so
+    # accepting it for the other backends would test an endpoint the run cannot use.
+    if args.base_url is not None and args.planner not in BASE_URL_PLANNERS:
         parser.error(
-            "--base-url applies to the 'api' planner only; "
-            f"{args.planner} uses its existing backend configuration instead"
+            "--base-url applies to the 'api' and 'codex' planners only; "
+            f"{args.planner} does not accept --base-url"
         )
     result = check_llm(
         LlmCheckRequest(
