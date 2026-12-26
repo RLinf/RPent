@@ -905,6 +905,9 @@ class EnvState:
     def _resolve_read_step(self, step: int | None) -> int | None:
         if step is None:
             return None
+        if isinstance(step, bool) or not isinstance(step, (int, np.integer)):
+            raise ValueError(f"step must be an integer, -1, or None, got {step!r}")
+        step = int(step)
         if step == -1:
             latest = self.latest_step
             if latest is None:

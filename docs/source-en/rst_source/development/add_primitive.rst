@@ -167,6 +167,13 @@ Design Principles for a New Primitive
   automatically records each logical base name in its owned
   ``StepRecord.artifacts`` set. Expose images through ``view_env_state`` and
   geometry through environment tools rather than returning raw paths.
+- **Keep camera labels with their images.** After loading each image, call
+  ``rpent.tools.observation.recorded_image`` with the bytes, step record,
+  camera name and artifact name. Supply ``world`` only for a map from the
+  same camera, step and resolution. Pass the returned pairs of image bytes
+  and camera metadata to ``ToolResult.from_images`` in display order.
+  Specify image dimensions as [height, width].
+  Index the world map by [row, column].
 - **Enforce guardrails on the server.** The LLM can call any tool with any
   arguments; enforce workspace bounds and safety clamps in ``env_server``, not
   in the toolkit.

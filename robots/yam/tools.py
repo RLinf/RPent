@@ -18,11 +18,11 @@ from robots.yam.contracts import YAM_CAMERA_NAMES
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.world_coordinates import (
-    artifact_name,
     box_statistics,
     load_world_xyz,
     pixel_statistics,
     prepare_view_artifacts,
+    view_images,
 )
 
 _MAP_ERROR_MESSAGES = {
@@ -242,6 +242,4 @@ def view_env_state(
             "elapsed_s": record.elapsed_s,
         },
     }
-    cameras = ((view, artifact_name(view, "rgb")) for view in YAM_CAMERA_NAMES)
-    images = [image for _, _, image in state.iter_recorded_images(record, cameras)]
-    return ToolResult(data=result, images=images)
+    return ToolResult.from_images(result, view_images(state, record, YAM_CAMERA_NAMES))

@@ -29,6 +29,8 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from itertools import chain
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rpent.dashboard.events import (
@@ -43,6 +45,13 @@ from rpent.tools.base import (
     ToolResult,
     ToolValidationError,
     iter_tools,
+)
+from rpent.tools.observation import (
+    MAX_IMAGE_BYTES,
+    MAX_IMAGES,
+    CameraMetadata,
+    recorded_image,
+    select_images,
 )
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
@@ -254,6 +263,7 @@ class Toolkit:
     """
 
     _capture_observations = True
+    _include_images = True
 
     def __init__(
         self,
@@ -551,7 +561,9 @@ class Toolkit:
                     "code": "tool_result_serialization_failed",
                 },
                 images=native.images,
+                image_metadata=native.image_metadata,
                 execution_uncertain=native.execution_uncertain,
+                _recorded_step=native._recorded_step,
             )
         return native
 
@@ -619,6 +631,11 @@ class Toolkit:
 
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Validate one call, execute it, and capture state for advancing tools."""
+        return self._execute_tool(name, input_dict, count_tool_call=True)
+
+    def _execute_tool(
+        self, name: str, input_dict: dict[str, Any], *, count_tool_call: bool = True
+    ) -> ToolResult:
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(data={"error": f"unknown tool: {name}"})
@@ -628,7 +645,9 @@ class Toolkit:
             return exc.to_result()
 
         try:
-            operation = self._scheduler.acquire(readonly=tool.readonly)
+            operation = self._scheduler.acquire(
+                readonly=tool.readonly, count_tool_call=count_tool_call
+            )
         except ToolLimitExceeded as exc:
             return ToolResult(data={"error": str(exc), "code": "tool_limit"})
         except ToolCancelled as exc:
@@ -687,9 +706,9 @@ class Toolkit:
                         observed.data["error"] = native.data["error"]
                     elif tool.preserve_result and native.data:
                         observed.data.setdefault("tool_result", native.data)
-                    native = ToolResult(
+                    native = ToolResult.from_images(
                         data=observed.data,
-                        images=native.images + observed.images,
+                        images=chain(native.iter_images(), observed.iter_images()),
                         execution_uncertain=(
                             native.execution_uncertain or observed.execution_uncertain
                         ),
@@ -722,6 +741,95 @@ class Toolkit:
             return native
         finally:
             self._scheduler.release(operation)
+
+    def observation_tool(self) -> str | None:
+        """Select a readonly reader, skipping recorded views on an empty trace."""
+        for name in ("observe", "view_env_state"):
+            declaration = self.get_tool(name)
+            if declaration is None or not declaration.readonly:
+                continue
+            if (
+                name == "view_env_state"
+                and self._state is not None
+                and self._state.latest_record() is None
+            ):
+                return None
+            return name
+        return None
+
+    def _read_observation_tool(self) -> tuple[str, ToolResult] | None:
+        name = self.observation_tool()
+        return (
+            (name, self._execute_tool(name, {}, count_tool_call=False))
+            if name
+            else None
+        )
+
+    def read_observation(
+        self,
+        *,
+        max_images: int = MAX_IMAGES,
+        max_total_image_bytes: int = MAX_IMAGE_BYTES,
+    ) -> tuple[str, ToolResult] | None:
+        """Read the preferred observation or recover its recorded artifacts without acting."""
+        observation = self._read_observation_tool()
+        record = self._state.latest_record() if self._state is not None else None
+        effective_max_images = max_images if self._include_images else 0
+        if observation is not None:
+            name, result = observation
+            if (
+                name == "observe"
+                or not result.is_error
+                or record is None
+                or result.data.get("code") in ("tool_cancelled", "cancelled")
+            ):
+                if not result.images:
+                    return observation
+                fallback_step = (
+                    record.step_idx
+                    if name == "view_env_state" and record is not None
+                    else None
+                )
+                preserved_step = result.recorded_step
+                if preserved_step is None:
+                    preserved_step = fallback_step
+                images = result.iter_images(fallback_step=fallback_step)
+                return name, ToolResult.from_images(
+                    result.data,
+                    select_images(
+                        images,
+                        max_images=effective_max_images,
+                        max_total_image_bytes=max_total_image_bytes,
+                    ),
+                    execution_uncertain=result.execution_uncertain,
+                    recorded_step=preserved_step,
+                )
+        if record is None:
+            return None
+        return "artifacts", ToolResult.from_images(
+            record.to_blob(),
+            select_images(
+                self._artifact_images(record),
+                max_images=effective_max_images,
+                max_total_image_bytes=max_total_image_bytes,
+            ),
+            execution_uncertain=observation is not None
+            and observation[1].execution_uncertain,
+            recorded_step=record.step_idx,
+        )
+
+    def _artifact_images(
+        self, record: StepRecord
+    ) -> Iterator[tuple[bytes, CameraMetadata]]:
+        for name in sorted(record.artifacts):
+            path = Path(name)
+            if path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                continue
+            try:
+                raw = self.state.load_bytes(name, step=record.step_idx)
+            except OSError:
+                continue
+            yield recorded_image(raw, record, path.stem, name)
 
     def refresh_observation(self) -> ToolResult:
         """Capture and publish a fresh observation without executing an action.

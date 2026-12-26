@@ -21,7 +21,7 @@ import json
 import math
 import re
 import sys
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -38,6 +38,7 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from rpent.tools.docstring import parse_google_docstring
+from rpent.tools.observation import CameraMetadata, legacy_images
 
 ParamsT = ParamSpec("ParamsT")
 MAX_TOOL_TEXT_BYTES = 60000
@@ -62,7 +63,7 @@ def finish_payload(
 
 @dataclass
 class ToolResult:
-    """Tool payload and PNG images; errors stay in the payload's ``error`` key."""
+    """Tool payload and ordered images; errors stay in the payload's ``error`` key."""
 
     data: dict[str, Any] = field(default_factory=dict)
     images: list[bytes] = field(default_factory=list)
@@ -71,6 +72,61 @@ class ToolResult:
     # declared persistent resource. Post-action capture exceptions are uncertain;
     # a pure observation/cache handler failure alone does not imply side effects.
     execution_uncertain: bool = False
+
+    image_metadata: tuple[CameraMetadata, ...] = ()
+    _recorded_step: int | None = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.image_metadata and len(self.images) != len(self.image_metadata):
+            raise ValueError(
+                f"Expected metadata for {len(self.images)} images, got {len(self.image_metadata)}"
+            )
+
+    @classmethod
+    def from_images(
+        cls,
+        data: dict[str, Any],
+        images: Iterable[tuple[bytes, CameraMetadata]],
+        *,
+        execution_uncertain: bool = False,
+        recorded_step: int | None = None,
+    ) -> ToolResult:
+        """Build a result from ordered image pairs without copying image bytes."""
+        payloads = []
+        metadata = []
+        for raw, meta in images:
+            payloads.append(raw)
+            metadata.append(meta)
+        return cls(
+            data,
+            payloads,
+            execution_uncertain,
+            tuple(metadata),
+            _recorded_step=recorded_step,
+        )
+
+    @property
+    def recorded_step(self) -> int | None:
+        """Prefer a recorded index over any caller's latest-step fallback."""
+        for key in ("step", "step_idx"):
+            step = self.data.get(key)
+            if type(step) is int and step >= 0:
+                return step
+        steps = {meta.step for meta in self.image_metadata if meta.step is not None}
+        if len(steps) == 1:
+            return steps.pop()
+        return self._recorded_step
+
+    def iter_images(
+        self, *, fallback_step: int | None = None
+    ) -> Iterator[tuple[bytes, CameraMetadata]]:
+        """Pair each image with its metadata before filtering or combining results."""
+        if self.image_metadata:
+            return zip(self.images, self.image_metadata, strict=True)
+        step = self.recorded_step
+        return legacy_images(
+            self.data, self.images, step if step is not None else fallback_step
+        )
 
     @property
     def is_error(self) -> bool:

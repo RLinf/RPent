@@ -839,6 +839,32 @@ def test_move_to_refuses_to_step_a_terminal_episode():
 
 
 @pytest.mark.parametrize(
+    "wrong",
+    [
+        {"image_shape": [3, 2]},
+        {"pixel_order": "xy"},
+        {"coordinate_space": "left_wrist"},
+    ],
+)
+def test_world_query_rejects_mismatched_view_spec(tmp_path, wrong):
+    from robots.robotwin.tools import sample_world_xyz
+    from rpent.session import EnvState
+
+    state = EnvState(tmp_path)
+    spec = {"image_shape": [2, 3], "pixel_order": "row_col", "coordinate_space": "head"}
+    with state.record_step(
+        state={
+            "step_idx": 0,
+            "artifacts": {"head": {}},
+            "view_specs": {"head": {**spec, **wrong}},
+        }
+    ):
+        state.save("head_world_xyz.npy", np.ones((2, 3, 3)))
+    result = sample_world_xyz(state, view="head", pixels=[[0, 1]])
+    assert result.is_error
+
+
+@pytest.mark.parametrize(
     "invalid",
     [
         {"arm": "both", "gripper": 0.3},

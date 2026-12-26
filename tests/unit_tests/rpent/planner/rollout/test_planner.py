@@ -1304,6 +1304,73 @@ def test_rollout_planner_supports_schema_only_tool_spec() -> None:
     assert seen == [2]
 
 
+def test_rollout_planner_uses_tool_result_image_metadata_for_opening_cameras() -> None:
+    from rpent.tools.observation import CameraMetadata
+
+    seen_cameras: list[list[str]] = []
+
+    class _CameraGuard:
+        def on_opening(
+            self,
+            initial_observation_text,
+            initial_image_cameras,
+            validators,
+            readonly_tools,
+            *,
+            max_parallel_read_calls,
+        ) -> None:
+            del initial_observation_text, validators, readonly_tools
+            del max_parallel_read_calls
+            seen_cameras.append(list(initial_image_cameras))
+
+        def validate_call(self, name, arguments, *, is_readonly, batch_size):
+            del name, arguments, is_readonly, batch_size
+            return None
+
+        def on_tool_result(self, tool_name, text, *, is_readonly) -> None:
+            del tool_name, text, is_readonly
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    kit = _EpisodeToolkit(
+        initial_obs=ToolResult.from_images(
+            data={"step": 0},
+            images=[
+                (
+                    png,
+                    CameraMetadata(
+                        camera="agentview",
+                        step=0,
+                        image_shape=(1, 1),
+                        media_type="image/png",
+                    ),
+                ),
+                (
+                    png,
+                    CameraMetadata(
+                        camera="wrist",
+                        step=0,
+                        image_shape=(1, 1),
+                        media_type="image/png",
+                    ),
+                ),
+            ],
+        ),
+        solve_on_act=False,
+    )
+    client = _StubOpenAIClient([[_chunk(content="Done.", finish_reason="stop")]])
+    res = asyncio.run(
+        RolloutPlanner(
+            client=client, model="m", compaction=None, tool_guard_factory=_CameraGuard
+        ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=2)
+    )
+    assert res.stop_reason == "planner_completed"
+    assert seen_cameras == [["agentview", "wrist"]]
+    opening = client.calls[0]["messages"][1]["content"]
+    opening_texts = [p["text"] for p in opening if p.get("type") == "text"]
+    assert any('camera="agentview"' in t for t in opening_texts)
+    assert any('camera="wrist"' in t for t in opening_texts)
+
+
 def test_rollout_planner_plain_toolkit_parallel_batchable_without_overrides() -> None:
     """A plain Toolkit with @tool(readonly=True, parallel_batchable=True) batches natively."""
     seen: list[str] = []

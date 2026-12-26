@@ -19,7 +19,7 @@ from __future__ import annotations
 import io
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Annotated, Protocol
+from typing import Annotated, Protocol, runtime_checkable
 
 import numpy as np
 from PIL import Image
@@ -58,7 +58,12 @@ class GeometryObservation:
     source_refs: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.camera.strip() or not self.world_frame_id.strip() or self.step < 0:
+        if (
+            not self.camera.strip()
+            or not self.world_frame_id.strip()
+            or type(self.step) is not int
+            or self.step < 0
+        ):
             raise ValueError(
                 "observation requires a camera, frame ID and recorded step"
             )
@@ -156,6 +161,49 @@ class ObservationProvider(Protocol):
         ...
 
 
+@runtime_checkable
+class _MultiResolutionProvider(ObservationProvider, Protocol):
+    def get_observation_at_shape(
+        self, *, camera: str, step: int, image_shape: list[int]
+    ) -> GeometryObservation: ...
+
+
+def recorded_observation(
+    provider: ObservationProvider,
+    *,
+    camera: str,
+    step: int,
+    image_shape: list[int] | None = None,
+) -> GeometryObservation:
+    """Resolve one recorded view and check its identity before using any pixels."""
+    if type(step) is not int or step < -1:
+        raise ValueError(f"Expected -1 or a recorded step, got {step!r}.")
+    if image_shape is not None and isinstance(provider, _MultiResolutionProvider):
+        obs = provider.get_observation_at_shape(
+            camera=camera, step=step, image_shape=image_shape
+        )
+    else:
+        obs = provider.get_observation(camera=camera, step=step)
+    if (
+        not isinstance(obs, GeometryObservation)
+        or obs.camera != camera
+        or (step >= 0 and obs.step != step)
+    ):
+        raise ValueError("Provider returned a different camera or step.")
+    if image_shape is not None:
+        _check_raster(image_shape, obs)
+    return obs
+
+
+def _check_raster(image_shape: list[int], obs: GeometryObservation) -> None:
+    h, w = image_shape
+    nh, nw = obs.rgb.shape[:2]
+    if h * nw != w * nh:
+        raise ValueError(
+            "Selection must use the full calibrated image at its original aspect ratio."
+        )
+
+
 class MultiViewObservationProvider(ObservationProvider, Protocol):
     """Optionally enumerate additional calibrated snapshots; acquisition belongs to the caller."""
 
@@ -224,12 +272,8 @@ class ImageSelection(BaseModel):
 
     def native(self, obs: GeometryObservation):
         """Map pixel centers and half-open boxes to the measured raster."""
-        h, w = self.image_shape
         nh, nw = obs.rgb.shape[:2]
-        if h * nw != w * nh:
-            raise ValueError(
-                "Selection must use the full calibrated image at its original aspect ratio."
-            )
+        _check_raster(self.image_shape, obs)
         if self.points_rc is not None:
             return [
                 map_pixel(point, self.image_shape, (nh, nw)) for point in self.points_rc

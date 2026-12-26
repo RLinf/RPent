@@ -712,12 +712,13 @@ class _HarnessToolkit(FunctionToolset):
             if verdict := finish_payload(name, result.data):
                 self.finish_result = self.finish_result or verdict
             content: list[str | BinaryContent] = [result.to_text()]
-            for image in result.images:
-                content.append(
-                    "[Image omitted: --no-images is enabled.]"
-                    if self.no_images
-                    else _ToolReturnImage(data=image, media_type="image/png")
-                )
+            for image, meta in result.iter_images():
+                if self.no_images:
+                    content.append("[Image omitted: --no-images is enabled.]")
+                    continue
+                if meta.has_label:
+                    content.append(meta.label)
+                content.append(_ToolReturnImage(data=image, media_type=meta.media_type))
             result = ToolReturn(return_value=content)
             if self.capture is not None:
                 self.capture.feedback(ctx, "pydantic_ai.tool_return", result)

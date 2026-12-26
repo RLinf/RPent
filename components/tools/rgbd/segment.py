@@ -29,9 +29,11 @@ from components.tools.rgbd.observation import (
     Index,
     ObservationProvider,
     Size,
+    recorded_observation,
 )
 from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
+from rpent.tools.observation import CameraMetadata, png_shape
 
 if TYPE_CHECKING:
     from components.models.sam3.client import Sam3Result
@@ -97,9 +99,13 @@ class SegmentTool:
                 raise ValueError(
                     "Give the image_shape of the image where the point was selected."
                 )
-            observation = self._observations.get_observation(camera=camera, step=step)
-            if observation.camera != camera or (step >= 0 and observation.step != step):
-                raise ValueError("Provider returned a different camera or step.")
+            recorded_step = self._state.get(step).step_idx
+            observation = recorded_observation(
+                self._observations,
+                camera=camera,
+                step=recorded_step,
+                image_shape=image_shape,
+            )
             return self.segment_observation(
                 observation,
                 observation.png_bytes(),
@@ -233,7 +239,20 @@ class SegmentTool:
             data["overlay_artifact"] = state.save(overlay_name, overlay, step=step)
             if data["overlay_artifact"] is None:
                 raise RuntimeError("failed to persist segmentation overlay")
-            images.append(state.load_bytes(overlay_name, step=step))
+            raw = state.load_bytes(overlay_name, step=step)
+            images.append(
+                (
+                    raw,
+                    CameraMetadata(
+                        camera=observation.camera,
+                        step=step,
+                        image_shape=png_shape(raw),
+                        media_type="image/png",
+                        artifact=overlay_name,
+                        role="segmentation_overlay",
+                    ),
+                )
+            )
         else:
             data["reason"] = reason or result.reason or "segmenter found no mask"
             if check_text_mask:
@@ -242,4 +261,4 @@ class SegmentTool:
         if state.save(name, data, step=step) is None:
             raise RuntimeError("failed to persist segmentation evidence")
         data["segment_artifact"] = name
-        return ToolResult(data=data, images=images)
+        return ToolResult.from_images(data=data, images=images)

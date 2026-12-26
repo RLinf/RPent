@@ -32,6 +32,7 @@ from pydantic import Field
 from robots.efe.env_client import EfeEnvClient
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
+from rpent.tools.observation import recorded_image
 
 # Downsampling factors for the tool's ``resolution`` argument. Camera
 # coordinates scale by the same integer, so a model that sees a frame at
@@ -429,13 +430,15 @@ def view_env_state(
     except (LookupError, ValueError) as exc:
         return ToolResult(data={"error": f"state step not available: {exc}"})
     data = record.to_blob()
-    images: list[bytes] = []
+    images = []
     frame_paths: dict[str, str] = {}
     for camera, name in (record.state.get("frames") or {}).items():
         if not state.exists(name, step=None):
             continue
-        images.append(state.load_bytes(name, step=None))
+        images.append(
+            recorded_image(state.load_bytes(name, step=None), record, camera, name)
+        )
         frame_paths[camera] = str(state.artifact_path(name, step=None))
     if frame_paths:
         data["camera_images"] = frame_paths
-    return ToolResult(data=data, images=images)
+    return ToolResult.from_images(data, images)
