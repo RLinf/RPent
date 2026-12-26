@@ -173,14 +173,16 @@ those tests pass, validate real model connectivity separately.
 Rollout Planner
 ---------------
 
-``RolloutPlanner`` (``rpent/planner/rollout/``) runs a streaming multi-turn
-rollout loop directly against any OpenAI-compatible ``AsyncOpenAI`` client
-(such as vLLM, SGLang, OpenAI, or an RL trainer's ``SessionServer``) without
-depending on ``pydantic-ai``. It exists for
-programmatic rollouts and online RL evaluation where keeping prompt prefixes
-KV-cache friendly, validating a complete batch of tool calls before mutating
-the simulator, and separating scene-corrupting infrastructure failures from
-transient external service errors matter.
+``RolloutPlanner`` (``rpent/planner/rollout/``) runs multi-turn streaming
+Chat Completions rollouts against any OpenAI-compatible ``AsyncOpenAI``
+endpoint (such as vLLM, SGLang, OpenAI, or an RL trainer's ``SessionServer``)
+without depending on ``pydantic-ai``. It keeps prompt prefixes KV cache
+friendly, validates a complete batch of tool calls before mutating the
+simulator, and separates scene-corrupting infrastructure failures from
+transient external service errors.
+
+For the shared execution engine (``rpent/planner/engine.py``) and context
+strategy contracts, see :ref:`planner-context`.
 
 The following illustrative sketch wraps ``asolve`` inside a coroutine (use
 ``solve`` for synchronous callers); the outer harness owns opening each
@@ -198,7 +200,7 @@ The following illustrative sketch wraps ``asolve`` inside a coroutine (use
        client=AsyncOpenAI(base_url="http://127.0.0.1:8000/v1", api_key="EMPTY"),
        model="my-model",
        max_tokens=4096,
-       compaction=DEFAULT_PREFIX_COMPACTION,
+       context_strategy=DEFAULT_PREFIX_COMPACTION,
        max_parallel_read_calls=4,
    )
 
@@ -217,11 +219,10 @@ The following illustrative sketch wraps ``asolve`` inside a coroutine (use
        )
 
 - **Compaction and overflow retry**: Passing a ``PrefixCompactionConfig`` (such as
-  ``DEFAULT_PREFIX_COMPACTION``) wraps it in ``PrefixCompactionStrategy`` with the
-  active tool schemas and token counters bound automatically. It prunes older
-  images and reasoning before sliding turns while preserving tool-call and retry
-  pairing; on an HTTP 400 context-overflow error, the loop triggers one forced
-  compaction pass and retries without double-compacting.
+  ``DEFAULT_PREFIX_COMPACTION``) enables prefix-preserving compaction with
+  overflow retry on HTTP 400 context-window errors; see :ref:`planner-context`
+  for defaults and compaction behavior. Both ``PrefixCompactionStrategy`` and
+  ``ReconstructedHistoryStrategy`` are supported.
 - **Validation and guards**: Every turn validates the entire tool-call batch
   through ``validate_tool_calls_batch`` (matching each tool's strict
   ``args_schema`` contract and an optional ``ToolGuard`` via

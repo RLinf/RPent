@@ -74,7 +74,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Positive integer (``>= 1``) RPent tool-call budget for the whole task. Resolved by precedence: explicit ``--max-turns`` flag > the selected ``--context-strategy`` default (``120`` for ``reconstructed_history``) > ``100``. In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it; see :ref:`planner-limits`.
    * - ``--context-strategy``
      - ``default``
-     - Context construction strategy for ``--policy-mode code``: ``default`` (planner-managed conversation loop) or ``reconstructed_history`` (one Python cell per turn, rebuilding each turn's prompt from structured history; ``api`` and ``codex`` only). See :ref:`code-as-policy-stateless`.
+     - Context construction strategy for ``--policy-mode code``: ``default`` (planner-managed conversation loop), ``reconstructed_history`` (one Python cell per turn, rebuilding each turn's prompt from structured history; ``api`` and ``codex`` only), or ``prefix_compaction`` (preserving multi-turn prefixes for KV cache reuse; ``api`` and ``codex`` only). See :ref:`code-as-policy-stateless` and :ref:`code-as-policy-prefix-compaction`.
    * - ``--policy-mode``
      - ``tools``
      - ``tools`` (direct tool calls) or ``code`` (sandboxed Python cells with transactional ``memo``; pair with ``--context-strategy``). ``code`` cannot be combined with ``--explore`` or ``--planner flash``. See :doc:`code_as_policy` for supported planners and execution limits.
@@ -92,7 +92,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - ``api`` only: token limit per model response.
    * - ``--context-window``
      - ``—``
-     - Context window limit in tokens for ``api``, or for ``codex`` with ``--context-strategy reconstructed_history`` (other planners reject this flag). Controls compaction for default ``api`` runs (detecting the model's context length, or falling back to ``200000`` when unavailable) and per-turn history budgeting for ``reconstructed_history`` (detecting the model's context length, or falling back to ``300000`` for ``api``; defaulting to ``300000`` for ``codex``). See :ref:`planner-api` and :ref:`code-as-policy-stateless`.
+     - Context window limit in tokens for ``api``, or for ``codex`` with a non-default ``--context-strategy`` (``reconstructed_history`` or ``prefix_compaction``; other planners reject this flag). Controls compaction for default ``api`` runs (detecting the model's context length, or falling back to ``200000`` when unavailable) and budgeting for non-default strategies (detecting the model's context length, or falling back to ``300000`` for ``api``; defaulting to ``300000`` for ``codex``; ``prefix_compaction`` compacts at 75% of the window). See :ref:`planner-api`, :ref:`code-as-policy-stateless`, and :ref:`code-as-policy-prefix-compaction`.
    * - ``--reasoning-effort``
      - ``api``: ``high``; ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``: ``none``
      - Reasoning effort for online planners (defaults to ``high`` for both ``api`` and ``codex`` with ``--context-strategy reconstructed_history``):
@@ -104,10 +104,10 @@ These options control the planner, memory, output directory, and Dashboard.
        success rate but can also increase task duration.
    * - ``--planner-timeout-s``
      - ``—``
-     - Wall-clock episode timeout in seconds for online planner runs (default terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With ``--context-strategy reconstructed_history``, per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex``, and can be overridden with ``RPENT_TURN_TIMEOUT_S``.
+     - Wall-clock episode timeout in seconds for online planner runs (default terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With a non-default ``--context-strategy`` (``reconstructed_history`` or ``prefix_compaction``), per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex``, and can be overridden with ``RPENT_TURN_TIMEOUT_S``.
    * - ``--codex-sandbox``
      - ``full-access``
-     - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access`` (defaults to ``read-only`` with ``--context-strategy reconstructed_history``). Other planners ignore this flag.
+     - Codex shell sandbox: ``read-only``, ``workspace-write``, or ``full-access`` (defaults to ``read-only`` with a non-default ``--context-strategy``, i.e. ``reconstructed_history`` or ``prefix_compaction``). Other planners ignore this flag.
    * - ``--base-url``
      - ``—``
      - ``api`` only: override the model endpoint. ``claude_code``, ``codex``, ``gemini_cli``, and ``opencode`` use their existing backend configuration and reject this flag.
@@ -116,7 +116,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Path to an external MCP YAML file whose ``mcp_servers`` section is registered on the robot's toolkit for every run; supported by online planners (rejected by ``flash``). See :ref:`external-mcp-servers`.
    * - ``--no-images``
      - ``false``
-     - Omit images from API planner requests. With ``--policy-mode code``, omit tool images from Python cell replies for every supported planner. With ``--context-strategy reconstructed_history``, ``--no-images`` omits all observation and tool images from model requests.
+     - Omit images from API planner requests. With ``--policy-mode code``, omit tool images from Python cell replies for every supported planner. With a non-default ``--context-strategy`` (``reconstructed_history`` or ``prefix_compaction``), ``--no-images`` omits all observation and tool images from model requests.
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code dollar budget; defaults to ``MAX_BUDGET_USD`` or 10.

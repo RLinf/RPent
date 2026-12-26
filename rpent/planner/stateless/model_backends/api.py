@@ -78,6 +78,7 @@ class _TurnUsage:
     cached_input_tokens: int = 0
     output_tokens: int = 0
     reasoning_output_tokens: int = 0
+    last_request_tokens: int = 0
     requests: int = 0
     assistant_texts: list[str] = field(default_factory=list)
 
@@ -254,14 +255,14 @@ class ApiBackend:
         """Return backend-specific stats (none for API backend)."""
         return {}
 
-    def attach_capture(self, state: EnvState | None, conversation_id: str) -> None:
+    def attach_capture(self, env_state: EnvState | None, conversation_id: str) -> None:
         """Wrap the underlying model in ``CapturingModel`` for ``planners.jsonl``."""
-        if state is None or state.get_task() is None:
+        if env_state is None or env_state.get_task() is None:
             self._capture = None
             return
         from rpent.session.planner_capture import CapturingModel
 
-        self._capture = CapturingModel(self.model, state, conversation_id)
+        self._capture = CapturingModel(self.model, env_state, conversation_id)
 
     def cancel(self) -> None:
         """Cancel any active turn and mark the backend cancelled."""
@@ -308,10 +309,10 @@ class ApiBackend:
         base["tool_choice"] = [PYTHON_TOOL_NAME] if tool_choice == "python" else "auto"
         return tool_choice, base
 
-    def adapt_system_prompt(self, raw_system_prompt: str) -> str:
+    def adapt_system_prompt(self, system_prompt: str) -> str:
         """Adapt the shared stateless system prompt for the API transport."""
         return adapt_stateless_system_prompt(
-            raw_system_prompt,
+            system_prompt,
             transport=self.transport_name,
             python_tool_format=(self._tool_choice == "auto"),
         )
@@ -446,14 +447,18 @@ class ApiBackend:
                         usage.requests += 1
                         resp = node.model_response
                         if resp.usage is not None:
-                            usage.input_tokens += int(resp.usage.input_tokens or 0)
+                            req_in = int(resp.usage.input_tokens or 0)
+                            req_out = int(resp.usage.output_tokens or 0)
+                            usage.input_tokens += req_in
                             usage.cached_input_tokens += int(
                                 resp.usage.cache_read_tokens or 0
                             )
-                            usage.output_tokens += int(resp.usage.output_tokens or 0)
+                            usage.output_tokens += req_out
                             usage.reasoning_output_tokens += _extract_reasoning_tokens(
                                 resp.usage
                             )
+                            if req_in > 0:
+                                usage.last_request_tokens = req_in
                         for part in resp.parts:
                             if isinstance(part, PydanticTextPart) and part.content:
                                 usage.assistant_texts.append(part.content)
@@ -564,6 +569,7 @@ class ApiBackend:
             cached_input_tokens=usage.cached_input_tokens,
             output_tokens=usage.output_tokens,
             reasoning_output_tokens=usage.reasoning_output_tokens,
+            last_request_tokens=usage.last_request_tokens,
             requests=usage.requests,
             status=status,
             error=error,

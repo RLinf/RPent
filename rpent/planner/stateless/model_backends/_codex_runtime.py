@@ -34,6 +34,7 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.planner._codex_shared import (
     PROVIDER_ID,
     _extract_usage_tuple,
+    _int_any,
     build_codex_config,
 )
 from rpent.planner.base import strip_mcp_prefix
@@ -373,6 +374,7 @@ class _CodexTurnState:
     """Mutable per-turn telemetry and stream outcome collected from Codex events."""
 
     usage: tuple[int, int, int, int] = (0, 0, 0, 0)
+    last_request_input_tokens: int = 0
     seen_usage: set[tuple[int, int, int, int]] = field(default_factory=set)
     agent_texts: list[str] = field(default_factory=list)
     stream_error: str | None = None
@@ -390,6 +392,18 @@ class _CodexTurnState:
     def update_usage(self, usage: Any) -> None:
         if usage is None:
             return
+        last_bucket = next(
+            (
+                v
+                for k in ("last", "last_token_usage", "lastTokenUsage")
+                if (v := get_field(usage, k)) is not None
+            ),
+            None,
+        )
+        if last_bucket is not None:
+            last_in = _int_any(last_bucket, "input_tokens", "inputTokens")
+            if last_in > 0:
+                self.last_request_input_tokens = last_in
         key = _extract_usage_tuple(usage)
         if any(key) and key not in self.seen_usage:
             self.seen_usage.add(key)
@@ -439,6 +453,7 @@ class _CodexTurnState:
             cached_input_tokens=cached,
             output_tokens=out,
             reasoning_output_tokens=reasoning,
+            last_request_tokens=self.last_request_input_tokens,
             requests=len(self.seen_usage),
             assistant_text=text,
             elapsed_s=elapsed_s,

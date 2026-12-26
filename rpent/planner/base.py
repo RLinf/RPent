@@ -561,10 +561,15 @@ def build_context_planner(
         )
 
     effective_turn_timeout = _resolve_context_turn_timeout(planner_type)
+    default_effort = "high" if planner_type == "api" else "none"
     effective_reasoning = (
-        strategy.defaults.reasoning_effort
-        if reasoning_effort is None and strategy.defaults.reasoning_effort is not None
-        else ("high" if reasoning_effort is None else reasoning_effort)
+        reasoning_effort
+        if reasoning_effort is not None
+        else (
+            strategy.defaults.reasoning_effort
+            if strategy.defaults.reasoning_effort is not None
+            else default_effort
+        )
     )
 
     if planner_type == "api":

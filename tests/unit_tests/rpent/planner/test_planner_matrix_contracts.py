@@ -209,10 +209,22 @@ def test_policy_resolution_matrix_across_all_planners_modes_and_strategies(
         )
     else:
         assert resolved.codex_sandbox is None
-    if is_stateless:
-        assert resolved.reasoning_effort == "high"
-    else:
-        assert resolved.reasoning_effort == ("high" if planner == "api" else "none")
+    expected_reasoning_effort = {
+        ("default", "api"): "high",
+        ("default", "codex"): "none",
+        ("default", "claude_code"): "none",
+        ("default", "gemini_cli"): "none",
+        ("default", "opencode"): "none",
+        ("default", "flash"): "none",
+        ("reconstructed_history", "api"): "high",
+        ("reconstructed_history", "codex"): "high",
+        ("prefix_compaction", "api"): "high",
+        ("prefix_compaction", "codex"): "none",
+    }
+    assert (
+        resolved.reasoning_effort
+        == expected_reasoning_effort[(context_strategy, planner)]
+    )
 
 
 @pytest.mark.parametrize("planner", ALL_CLI_PLANNERS)
@@ -241,3 +253,183 @@ def test_context_window_override_gating_across_all_planners(planner: str) -> Non
             context_window=128000,
         )
         assert resolve_policy_options(stateless_args, robot).uses_stateless_loop is True
+
+
+@pytest.mark.parametrize(
+    "strategy_name",
+    ("prefix_compaction", "reconstructed_history"),
+)
+def test_builtin_strategies_load_and_bind_to_stateless_and_rollout_planners(
+    strategy_name: str,
+    tmp_path,
+) -> None:
+    """Both built-in non-default strategies execute turns on both StatelessPlanner and RolloutPlanner."""
+    import asyncio
+
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.planner.rollout.planner import RolloutPlanner
+    from rpent.planner.stateless._types import BackendTurnResult
+    from rpent.planner.stateless.planner import StatelessPlanner
+    from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
+    from rpent.tools.base import ToolResult, tool
+    from rpent.tools.toolkit import Toolkit
+    from rpent.utils.logging import init_output_dir
+
+    init_output_dir(tmp_path)
+    strategy = load_strategy(strategy_name)
+    assert isinstance(strategy, BaseContextStrategy)
+    assert strategy.name == strategy_name
+
+    class _RobotKit(Toolkit):
+        _capture_observations = False
+
+        def __init__(self) -> None:
+            super().__init__(dashboard_events=NullDashboardEventSink(), memory=None)
+            self.add_tool(self.finish)
+
+        def _register_common_tools(self) -> None:
+            return
+
+        @tool
+        def finish(self, status: str = "done", summary: str = "ok") -> ToolResult:
+            """Finish the task."""
+            return ToolResult(
+                data={"_finish": True, "status": status, "summary": summary}
+            )
+
+    class _SingleTurnStatelessBackend:
+        transport_name = "dummy"
+        submission_tool_name = "python"
+        model_name = "dummy-model"
+
+        def __init__(self) -> None:
+            self.requests_seen: list[object] = []
+
+        def extra_stats(self) -> dict[str, object]:
+            return {}
+
+        def adapt_system_prompt(self, system_prompt: str) -> str:
+            return system_prompt
+
+        def attach_capture(self, env_state: object, conversation_id: str) -> None:
+            return None
+
+        async def submit_turn(
+            self, *, request: object, tools: object, timeout_s: float | None = None
+        ) -> BackendTurnResult:
+            self.requests_seen.append(request)
+            code = "robo.finish(status='done', summary='stateless ok')"
+            tools._submit_python({"code": code})  # type: ignore[attr-defined]
+            return BackendTurnResult(code=code, requests=1)
+
+        def cancel(self) -> None:
+            return None
+
+        async def aclose(self) -> None:
+            return None
+
+    class _FakeStream:
+        def __init__(self, chunks: list[object]) -> None:
+            self._chunks = chunks
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+        def __aiter__(self):
+            return self._iterate()
+
+        async def _iterate(self):
+            for chunk in self._chunks:
+                yield chunk
+
+    class _SingleTurnOpenAIClient:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self._create)
+            )
+
+        def with_options(self, *, max_retries: int = 0):
+            return self
+
+        async def _create(self, **kwargs: object) -> _FakeStream:
+            self.calls.append(dict(kwargs))
+            chunk = SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(
+                            content="Done.", reasoning_content=None, tool_calls=None
+                        ),
+                        finish_reason="stop",
+                    )
+                ],
+                usage=None,
+            )
+            return _FakeStream([chunk])
+
+    backend = _SingleTurnStatelessBackend()
+    stateless = StatelessPlanner(backend, strategy=strategy)
+    assert stateless.strategy is strategy
+    policy_tools = StatelessCodePolicyTools(
+        _RobotKit(),
+        output_dir=tmp_path / strategy_name,
+        timeout_s=10.0,
+        max_calls=4,
+        include_images=False,
+    )
+    try:
+        s_res = stateless.solve(
+            system_prompt="Rules.",
+            user_message="Finish task.",
+            toolkit=policy_tools,
+            max_turns=2,
+        )
+    finally:
+        policy_tools.close()
+    assert s_res.stop_reason == "finish"
+    assert len(backend.requests_seen) == 1
+
+    rollout_client = _SingleTurnOpenAIClient()
+    rollout = RolloutPlanner(
+        client=rollout_client,
+        model="dummy-model",
+        context_strategy=strategy,
+    )
+    assert rollout.strategy is strategy
+    r_res = asyncio.run(
+        rollout.asolve(
+            system_prompt="Rules.",
+            user_message="Finish task.",
+            toolkit=_RobotKit(),
+            max_turns=2,
+        )
+    )
+    assert r_res.stop_reason == "planner_completed"
+    assert len(rollout_client.calls) == 1
+
+
+def test_build_context_planner_and_policy_agree_on_codex_prefix_compaction_reasoning_effort(
+    tmp_path,
+) -> None:
+    """build_context_planner and resolve_policy_options agree on codex+prefix_compaction effort."""
+    from rpent.cli.policy import resolve_policy_options
+    from rpent.planner.base import build_context_planner
+
+    resolved = resolve_policy_options(
+        _policy_args(
+            planner="codex",
+            policy_mode="code",
+            context_strategy="prefix_compaction",
+        ),
+        _dummy_robot(),
+    )
+    planner = build_context_planner(
+        "codex",
+        context_strategy="prefix_compaction",
+        output_dir=tmp_path,
+    )
+    assert resolved.reasoning_effort == "none"
+    assert planner.backend.reasoning_effort == "none"  # type: ignore[attr-defined]

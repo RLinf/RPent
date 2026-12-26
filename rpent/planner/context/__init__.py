@@ -24,7 +24,7 @@ from rpent.planner.context.adapters import (
     request_to_pydantic_ai,
 )
 from rpent.planner.context.strategy import (
-    BaseCompactionStrategy,
+    BUILTIN_CONTEXT_STRATEGIES,
     BaseContextStrategy,
     ExecutionLimits,
     Request,
@@ -42,9 +42,7 @@ from rpent.planner.context.types import (
     DEFAULT_STATELESS_CODE_TIMEOUT_S,
     IMAGE_TOKEN_ESTIMATE,
     PYTHON_TOOL_NAME,
-    CellRecord,
     ContextError,
-    HistoryStore,
     ImagePart,
     InputTokenBudgetExceeded,
     InvalidRequestError,
@@ -64,6 +62,11 @@ from rpent.planner.context.types import (
 )
 
 if TYPE_CHECKING:
+    from rpent.planner.context.history import (
+        DEFAULT_TOOL_IMAGE_ENVELOPE,
+        TAGGED_TOOL_IMAGE_ENVELOPE,
+        ConversationHistory,
+    )
     from rpent.planner.context.prefix_compaction import (
         DEFAULT_PREFIX_COMPACTION,
         DEFAULT_VISION_TOKENS,
@@ -78,20 +81,21 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BUDGET_SCOPE_NOTE",
+    "BUILTIN_CONTEXT_STRATEGIES",
     "DEFAULT_MAX_CELLS",
     "DEFAULT_MAX_INPUT_TOKENS",
     "DEFAULT_PREFIX_COMPACTION",
     "DEFAULT_STATELESS_CODE_MAX_CALLS",
     "DEFAULT_STATELESS_CODE_TIMEOUT_S",
+    "DEFAULT_TOOL_IMAGE_ENVELOPE",
     "DEFAULT_VISION_TOKENS",
     "IMAGE_TOKEN_ESTIMATE",
     "PYTHON_TOOL_NAME",
-    "BaseCompactionStrategy",
+    "TAGGED_TOOL_IMAGE_ENVELOPE",
     "BaseContextStrategy",
-    "CellRecord",
     "ContextError",
+    "ConversationHistory",
     "ExecutionLimits",
-    "HistoryStore",
     "ImagePart",
     "InputTokenBudgetExceeded",
     "InvalidRequestError",
@@ -128,6 +132,9 @@ __all__ = [
 _LAZY_EXPORTS: dict[str, str] = {
     "BUDGET_SCOPE_NOTE": "rpent.planner.context.reconstructed_history",
     "ReconstructedHistoryStrategy": "rpent.planner.context.reconstructed_history",
+    "ConversationHistory": "rpent.planner.context.history",
+    "DEFAULT_TOOL_IMAGE_ENVELOPE": "rpent.planner.context.history",
+    "TAGGED_TOOL_IMAGE_ENVELOPE": "rpent.planner.context.history",
     "DEFAULT_PREFIX_COMPACTION": "rpent.planner.context.prefix_compaction",
     "DEFAULT_VISION_TOKENS": "rpent.planner.context.prefix_compaction",
     "PrefixCompactionConfig": "rpent.planner.context.prefix_compaction",

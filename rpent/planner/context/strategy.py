@@ -16,15 +16,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, ClassVar
 
 from rpent.planner.context.types import (
-    HistoryStore,
     ImagePart,
     InputTokenBudgetExceeded,
     InvalidRequestError,
@@ -39,7 +39,11 @@ from rpent.planner.context.types import (
     format_tool_result_content,
 )
 
-BUILTIN_CONTEXT_STRATEGIES: tuple[str, ...] = ("default", "reconstructed_history")
+BUILTIN_CONTEXT_STRATEGIES: tuple[str, ...] = (
+    "default",
+    "reconstructed_history",
+    "prefix_compaction",
+)
 
 
 @dataclass(frozen=True)
@@ -69,24 +73,46 @@ class TokenBudget:
 
     window: int
 
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.window, bool)
+            or not isinstance(self.window, int)
+            or self.window < 1
+        ):
+            raise ValueError("TokenBudget.window must be a positive integer")
+
 
 @dataclass(frozen=True)
 class TurnContext:
     """Immutable snapshot of planner state passed to ``BaseContextStrategy.build_request``."""
 
     turn: int
-    task_prompt: str
     system_prompt: str
-    events: HistoryStore
-    observation: ObservationSnapshot | None
-    limits: ExecutionLimits
-    budget: TokenBudget
-    extra_instruction: str | None
-    output_dir: Path | None = None
+    items: tuple[Item, ...] = ()
+    task_prompt: str = ""
+    tools: tuple[Mapping[str, Any], ...] | None = None
+    observation: ObservationSnapshot | None = None
     memo: Mapping[str, Any] = field(default_factory=dict)
+    limits: ExecutionLimits | None = None
+    budget: TokenBudget | None = None
+    current_tokens: int | None = None
+    force_compact: bool = False
+    extra_instruction: str | None = None
+    output_dir: Path | None = None
+    count_text: Callable[[str], int] | None = None
+    count_image_tokens: Callable[[bytes], int] | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "memo", MappingProxyType(deepcopy(dict(self.memo))))
+        if not isinstance(self.items, tuple):
+            object.__setattr__(self, "items", tuple(self.items))
+        if self.tools is not None and not isinstance(self.tools, tuple):
+            object.__setattr__(self, "tools", tuple(self.tools))
+        if self.memo:
+            object.__setattr__(
+                self, "memo", MappingProxyType(deepcopy(dict(self.memo)))
+            )
+        else:
+            object.__setattr__(self, "memo", MappingProxyType({}))
 
 
 @dataclass(frozen=True)
@@ -101,40 +127,34 @@ class Request:
             object.__setattr__(self, "items", tuple(self.items))
 
 
-class BaseContextStrategy:
+class BaseContextStrategy(ABC):
     """Base class for planner context-construction strategies."""
 
     name: str = "base"
     defaults: StrategyDefaults = StrategyDefaults()
+    persist_history: ClassVar[bool] = True
 
+    @abstractmethod
     def build_request(self, ctx: TurnContext) -> Request:
         """Build the model Request for the current turn."""
-        raise NotImplementedError
 
     def adapt_system_prompt(self, system_prompt: str) -> str:
         """Return the system prompt unchanged by default."""
         return system_prompt
 
-
-class BaseCompactionStrategy:
-    """Base class for request-level context compaction strategies."""
-
-    name: str = "base"
-
-    def compact_request(
+    def token_counters(
         self,
-        request: Request,
-        *,
-        budget: TokenBudget | None = None,
-        current_tokens: int | None = None,
-        force: bool = False,
-    ) -> Request | None:
-        """Return a compacted Request preserving pairing invariants, or None if unchanged."""
-        raise NotImplementedError
+    ) -> tuple[Callable[[str], int] | None, Callable[[bytes], int] | None]:
+        """Return optional ``(count_text, count_image_tokens)`` callbacks."""
+        return None, None
+
+    def default_tools(self) -> tuple[Mapping[str, Any], ...] | None:
+        """Return optional default tool schemas owned by this strategy."""
+        return None
 
 
 def load_strategy(spec: str) -> BaseContextStrategy | None:
-    """Load a built-in context strategy (``'default'`` or ``'reconstructed_history'``)."""
+    """Load a built-in context strategy by name."""
     if not isinstance(spec, str) or not spec.strip():
         raise ValueError("Strategy spec must be a non-empty string")
     cleaned = spec.strip()
@@ -146,6 +166,10 @@ def load_strategy(spec: str) -> BaseContextStrategy | None:
         )
 
         return ReconstructedHistoryStrategy()
+    if cleaned == "prefix_compaction":
+        from rpent.planner.context.prefix_compaction import PrefixCompactionStrategy
+
+        return PrefixCompactionStrategy()
     raise ValueError(
         f"Unsupported context strategy {spec!r}; expected one of: "
         f"{', '.join(BUILTIN_CONTEXT_STRATEGIES)}"

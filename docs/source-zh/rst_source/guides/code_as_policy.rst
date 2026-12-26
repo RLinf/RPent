@@ -12,10 +12,11 @@ Code as Policy 模式
 
 - ``--context-strategy default``\ （默认）：规划器自管理对话循环，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。
 - ``--context-strategy reconstructed_history``\ ：每轮执行一个 Python 代码单元，并按结构化执行历史重建提示词，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api`` 和 ``codex``\ （详见 :ref:`code-as-policy-stateless`\ ）。
+- ``--context-strategy prefix_compaction``\ ：保留多轮对话前缀以复用 KV cache，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api`` 和 ``codex`` 规划器（详见 :ref:`code-as-policy-prefix-compaction`\ ）。
 
 ``--policy-mode code``\ （无论搭配哪种 ``--context-strategy``\ ）均不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
 
-``--context-strategy default`` 下工具返回的图像会随代码执行结果一并返回；``reconstructed_history`` 下仅附带最新观测图像。两种策略均可传入 ``--no-images`` 关闭图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
+``--context-strategy default`` 下工具返回的图像会随代码执行结果一并返回；``reconstructed_history`` 下仅附带最新观测图像；``prefix_compaction`` 下保留近期图像，并在压缩时裁剪较早的图像。三种策略均可传入 ``--no-images`` 关闭图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
 
 运行任务（以 LIBERO-PRO 为例）
 ------------------------------
@@ -150,7 +151,59 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
 
    ``reconstructed_history`` 策略每轮重建提示词时不截断历史。一旦超出 ``--context-window``\ （``codex`` 默认 ``300000``\ ，``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``），运行即直接以 ``token_window_exceeded`` 中止，确保提示词前缀与 KV cache 保持不变。
 
-如需开发自定义上下文或压缩策略，见 :ref:`planner-context`\ 。
+如需开发自定义上下文策略，见 :ref:`planner-context`\ 。
+
+.. _code-as-policy-prefix-compaction:
+
+前缀压缩上下文策略
+------------------
+
+启用 ``--policy-mode code --context-strategy prefix_compaction`` 后，RPent 会保留多轮对话前缀以复用 KV cache，同时控制上下文长度。该策略不每轮重建提示词；占用达到 ``--context-window`` 的 75% 时，会自动裁剪较早的图像、推理内容和轮次。
+
+- **适用规划器与交互模式：** 支持 ``api`` 和 ``codex``\ （不支持 ``claude_code``\ 、``gemini_cli``\ 、``opencode``\ 、``flash`` 及需人工确认的真机任务）。可搭配 ``--tui`` 和 ``--dashboard`` 启动并中断初始任务，不支持运行中追加消息或任务结束后的多轮追问。
+- **每轮单个代码单元与图像处理：** 每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。使用 ``codex`` 时，每轮在临时线程中运行，并禁用客户端工具与宿主机 skills，详见 :ref:`planner-codex-isolation`\ 。压缩时会保留近期图像并裁剪较早的图像；传入 ``--no-images`` 可省略全部观测图像和工具图像。
+
+在 LIBERO-PRO 上使用 Codex 的示例命令：
+
+.. code-block:: bash
+
+   rpent --robot libero --libero-type pro \
+     --suite libero_object_swap --task 2 --seed 0 \
+     --planner codex --policy-mode code --context-strategy prefix_compaction \
+     --output-dir ./runs/prefix-compaction
+
+.. dropdown:: ``prefix_compaction`` 默认参数
+
+   用户显式传入的 CLI 参数始终优先。与 ``reconstructed_history`` 不同，``prefix_compaction`` 保留常规的执行预算与推理强度默认值：
+
+   .. list-table:: ``prefix_compaction`` 默认参数
+      :header-rows: 1
+      :widths: 30 25 45
+
+      * - 参数
+        - ``default``
+        - ``prefix_compaction``
+      * - ``--max-turns``
+        - ``100``
+        - ``100``
+      * - ``--code-timeout-s``
+        - ``120``
+        - ``120``
+      * - ``--code-max-calls``
+        - ``100``
+        - ``100``
+      * - ``--planner-timeout-s``
+        - 整回合超时：``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``CELL_TIMEOUT_S`` 或 ``1200``
+        - 整回合墙钟上限保持不变。单轮超时默认 ``api`` 为 ``180`` 秒、``codex`` 为 ``300`` 秒，可通过 ``RPENT_TURN_TIMEOUT_S`` 覆盖。
+      * - ``--reasoning-effort``
+        - ``high``\ （``api``），``none``\ （``codex``）
+        - ``high``\ （``api``），``none``\ （``codex``）
+      * - ``--codex-sandbox``
+        - ``full-access``
+        - ``read-only``
+      * - ``--context-window``
+        - 模型上下文长度，无法获取时回退至 200K（仅 ``api``）
+        - ``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``；``codex`` 默认 ``300000``\ （达到 75% 时触发压缩）
 
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:
@@ -195,9 +248,9 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
 
 - **代码因沙箱或资源限制被拦截或失败。** 可查看 ``code_policy/cell_*.json`` 获取具体报错信息；允许导入的模块、``memo`` 规则与资源上限见 :ref:`code-as-policy-sandbox`\ 。
 - **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限；默认值与超时规则见 :ref:`code-as-policy-sandbox`\ 。
-- **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
+- **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history`` 或 ``prefix_compaction``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
 - **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
-- **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``reconstructed_history`` 策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
+- **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。非默认 ``--context-strategy``\ （``reconstructed_history`` 或 ``prefix_compaction``）每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
 
 失败或中断时仅回滚该单元对 ``memo`` 的修改；已执行的机器人动作永不回滚，继续前请先检查机器人当前状态。
 

@@ -27,6 +27,10 @@ You can pair ``--policy-mode code`` with ``--context-strategy``:
   prompt rebuilt from structured execution history across CLI, ``--tui``, and
   :doc:`Dashboard <dashboard>` with ``api`` and ``codex``
   (see :ref:`code-as-policy-stateless`).
+- ``--context-strategy prefix_compaction``: preserves multi-turn conversation
+  prefixes for KV cache reuse with ``--policy-mode code`` and ``api`` or
+  ``codex`` planners across CLI, ``--tui``, and :doc:`Dashboard <dashboard>`
+  (see :ref:`code-as-policy-prefix-compaction`).
 
 ``--policy-mode code`` (with any ``--context-strategy``) does not support task memory, action sequence
 export, ``--explore``, or ``--planner flash``; use the default ``tools`` mode
@@ -34,8 +38,9 @@ when you need those features.
 
 Under ``--context-strategy default``, tool images are returned in cell replies;
 under ``reconstructed_history``, only the latest observation images are
-attached. Pass ``--no-images`` to omit images in either strategy. See the
-:doc:`CLI reference <cli>` for all options.
+attached; under ``prefix_compaction``, recent images are kept and older ones
+are pruned during compaction. Pass ``--no-images`` to omit images in all three
+strategies. See the :doc:`CLI reference <cli>` for all options.
 
 Run a Task (LIBERO-PRO Example)
 -------------------------------
@@ -140,7 +145,7 @@ Reconstructed History Context Strategy
 Use ``--policy-mode code --context-strategy reconstructed_history`` for
 long-horizon tasks where raw tool logs and historical images bloat the
 conversation context. On every turn, RPent rebuilds a deterministic prompt from
-structured execution history so the prompt prefix stays stable for KV-cache
+structured execution history so the prompt prefix stays stable for KV cache
 reuse, while each Python cell runs in an isolated sandbox with
 transactional ``memo`` state persisted across turns.
 
@@ -225,7 +230,74 @@ Example command on LIBERO-PRO with Codex:
    for ``api``), the run stops immediately with ``token_window_exceeded`` so
    the prompt prefix and KV cache stay intact.
 
-To implement a custom context or compaction strategy, see :ref:`planner-context`.
+To implement a custom context strategy, see :ref:`planner-context`.
+
+.. _code-as-policy-prefix-compaction:
+
+Prefix Compaction Context Strategy
+----------------------------------
+
+Use ``--policy-mode code --context-strategy prefix_compaction`` to keep
+multi-turn conversation prefixes stable for KV cache reuse while bounding
+context growth. Rather than rebuilding the prompt from scratch on every turn,
+RPent retains the conversation prefix and compacts older images, reasoning,
+and turns once usage reaches 75% of ``--context-window``.
+
+- **Supported planners and interactive modes:** Available with ``api`` and
+  ``codex`` (not supported for ``claude_code``, ``gemini_cli``, ``opencode``,
+  ``flash``, or operator-gated real robots). Works with ``--tui`` and
+  ``--dashboard`` for running and interrupting the initial task; in-run and
+  post-run follow-up messages are disabled.
+- **One cell per turn and image handling:** At most one ``python(code=...)``
+  call is accepted per turn; extra calls in the same turn are rejected. For
+  ``codex``, each turn runs on an ephemeral Codex thread with client-side
+  tools and host skills disabled (see :ref:`planner-codex-isolation`). Recent
+  images are kept and older ones are pruned during compaction; pass
+  ``--no-images`` to omit all observation and tool images.
+
+Example command on LIBERO-PRO with Codex:
+
+.. code-block:: bash
+
+   rpent --robot libero --libero-type pro \
+     --suite libero_object_swap --task 2 --seed 0 \
+     --planner codex --policy-mode code --context-strategy prefix_compaction \
+     --output-dir ./runs/prefix-compaction
+
+.. dropdown:: ``prefix_compaction`` Default Options
+
+   Explicit CLI flags always take precedence. Unlike ``reconstructed_history``,
+   ``prefix_compaction`` keeps the standard execution-budget and reasoning
+   defaults:
+
+   .. list-table:: ``prefix_compaction`` default options
+      :header-rows: 1
+      :widths: 30 25 45
+
+      * - Option
+        - ``default``
+        - ``prefix_compaction``
+      * - ``--max-turns``
+        - ``100``
+        - ``100``
+      * - ``--code-timeout-s``
+        - ``120``
+        - ``120``
+      * - ``--code-max-calls``
+        - ``100``
+        - ``100``
+      * - ``--planner-timeout-s``
+        - Episode limit: ``CODEX_TIMEOUT_S`` (``codex`` only), ``CELL_TIMEOUT_S``, or ``1200``
+        - Same episode wall-clock limit. Per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex`` (overridable via ``RPENT_TURN_TIMEOUT_S``).
+      * - ``--reasoning-effort``
+        - ``high`` (``api``), ``none`` (``codex``)
+        - ``high`` (``api``), ``none`` (``codex``)
+      * - ``--codex-sandbox``
+        - ``full-access``
+        - ``read-only``
+      * - ``--context-window``
+        - Model length, or 200K fallback (``api`` only)
+        - ``api``: detected model context length, or ``300000`` when unavailable; ``codex``: ``300000`` (compaction triggers at 75%)
 
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:
@@ -297,7 +369,7 @@ Troubleshoot a Run
   and ``code_policy/calls.jsonl``. Adjust limits with ``--code-timeout-s`` and
   ``--code-max-calls``; see :ref:`code-as-policy-sandbox` for defaults and
   timeout boundary behavior.
-- **Codex refuses to start due to host MCP servers** (``reconstructed_history``).
+- **Codex refuses to start due to host MCP servers** (``reconstructed_history`` or ``prefix_compaction``).
   Remove ``[mcp_servers.rpent]`` and disable or remove any active extra
   ``mcp_servers`` from your Codex config, or isolate user config with a clean
   ``CODEX_HOME``. See :ref:`planner-codex-isolation` for the scanned config
@@ -308,9 +380,10 @@ Troubleshoot a Run
   supports a larger window, or pass ``--no-images`` to reduce per-turn image
   tokens.
 - **Run ends without code or rejects extra tool calls**
-  (``no_code_budget`` / ``model_returned_without_code``). Under
-  ``--context-strategy reconstructed_history``, RPent accepts at most one
-  ``python(code=...)`` call per turn and rejects extra calls in the same turn.
+  (``no_code_budget`` / ``model_returned_without_code``). Under a non-default
+  ``--context-strategy`` (``reconstructed_history`` or ``prefix_compaction``),
+  RPent accepts at most one ``python(code=...)`` call per turn and rejects
+  extra calls in the same turn.
   Inspect ``transcript_*.json`` to see the model replies: exhausting retries on
   invalid submissions ends with ``model_returned_without_code``, while
   consecutive plain-text replies without a tool call end with

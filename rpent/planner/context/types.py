@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Core context types, items, errors, history store, and shared utilities."""
+"""Core context types, items, errors, and shared utilities."""
 
 from __future__ import annotations
 
@@ -225,79 +225,12 @@ Part = Union[TextPart, ImagePart, ThinkingPart, ToolCallPart, ToolResultPart]
 
 @dataclass(frozen=True)
 class Item:
-    """Immutable conversation item containing a role and parts."""
+    """Immutable conversation item containing a role, parts, and optional 1-based turn."""
 
     role: Role
     parts: tuple[Part, ...]
+    turn: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.parts, tuple):
             object.__setattr__(self, "parts", tuple(self.parts))
-
-
-@dataclass
-class CellRecord:
-    """Recorded structured outcome of one Python cell executed in a stateless turn."""
-
-    cell_id: int
-    turn: int
-    code: str
-    calls: tuple[dict[str, Any], ...] = ()
-    act_range: tuple[int, int] | None = None
-    elapsed_s: float = 0.0
-    stop_reason: str = "completed"
-    error: str | None = None
-    finished: bool = False
-    assistant_note: str | None = None
-
-
-TimelineEntry = Union[CellRecord, tuple[int, str]]
-
-
-class HistoryStore:
-    """In-memory timeline of executed cells and assistant notes with continuous ``act_range``."""
-
-    def __init__(self) -> None:
-        self._entries: list[tuple[int, int, TimelineEntry]] = []
-        self._next_act_index: int = 0
-
-    @property
-    def entries(self) -> tuple[TimelineEntry, ...]:
-        """Return unified timeline entries ordered by turn and insertion order."""
-        return tuple(
-            item for _, _, item in sorted(self._entries, key=lambda x: (x[0], x[1]))
-        )
-
-    @property
-    def cells(self) -> tuple[CellRecord, ...]:
-        """Return executed cell records in insertion order."""
-        return tuple(
-            item for _, _, item in self._entries if isinstance(item, CellRecord)
-        )
-
-    @property
-    def notes(self) -> list[tuple[int, str]]:
-        """Return recorded no-code assistant notes."""
-        return [item for _, _, item in self._entries if isinstance(item, tuple)]
-
-    @property
-    def cell_count(self) -> int:
-        return sum(1 for _, _, item in self._entries if isinstance(item, CellRecord))
-
-    @property
-    def total_act_calls(self) -> int:
-        return self._next_act_index
-
-    def append_cell(self, record: CellRecord) -> None:
-        """Record an executed Python cell and assign its continuous ``act_range``."""
-        start = self._next_act_index
-        end = start + len(record.calls)
-        record.act_range = (start, end)
-        self._next_act_index = end
-        self._entries.append((record.turn, len(self._entries), record))
-
-    def append_note(self, turn: int, note: str) -> None:
-        """Record a no-code assistant note for a turn."""
-        cleaned = note.strip()
-        if cleaned:
-            self._entries.append((turn, len(self._entries), (turn, cleaned)))

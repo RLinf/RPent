@@ -131,7 +131,9 @@ ACP CLI 适配器
 Rollout 规划器
 --------------
 
-``RolloutPlanner``\ （``rpent/planner/rollout/``）直接基于任意兼容 OpenAI 接口的 ``AsyncOpenAI`` 客户端（如 vLLM、SGLang、OpenAI 或 RL 训练框架的 ``SessionServer``）运行多轮流式 rollout 循环，无需依赖 ``pydantic-ai``。它面向程序化 rollout 与在线 RL 评测，用来保持上下文前缀对 KV-cache 友好、在改动仿真状态前整批预检工具调用，并将破坏仿真场景的基础设施错误与可恢复的外部服务异常分开处理。
+``RolloutPlanner``\ （``rpent/planner/rollout/``）直接基于任意兼容 OpenAI 接口的 ``AsyncOpenAI`` 客户端（如 vLLM、SGLang、OpenAI 或 RL 训练框架的 ``SessionServer``）运行多轮流式 Chat Completions rollout 循环，无需依赖 ``pydantic-ai``\ 。它用于程序化 rollout 与在线 RL 评测，保持上下文前缀对 KV cache 友好，在改动仿真状态前整批预检工具调用，并将破坏仿真场景的基础设施错误与可恢复的外部服务异常分开处理。
+
+共享执行引擎（``rpent/planner/engine.py``）与上下文策略契约见 :ref:`planner-context`\ 。
 
 以下示意代码将 ``asolve`` 封装在协程中（同步调用请使用 ``solve``）；外层框架负责打开每回合的 :class:`~rpent.tools.toolkit.Toolkit`，并在多回合结束时关闭共享的 ``SceneCache``\ （例如通过 ``try/finally: cache.close()``）：
 
@@ -146,7 +148,7 @@ Rollout 规划器
        client=AsyncOpenAI(base_url="http://127.0.0.1:8000/v1", api_key="EMPTY"),
        model="my-model",
        max_tokens=4096,
-       compaction=DEFAULT_PREFIX_COMPACTION,
+       context_strategy=DEFAULT_PREFIX_COMPACTION,
        max_parallel_read_calls=4,
    )
 
@@ -164,7 +166,7 @@ Rollout 规划器
            scene_cache=cache,
        )
 
-- **前缀压缩与溢出重试**：传入 ``PrefixCompactionConfig``\ （如 ``DEFAULT_PREFIX_COMPACTION``）时，规划器会自动以当前工具 schema 与 token 计数器构造 ``PrefixCompactionStrategy``。它会先裁剪较早的图像和推理内容，再按安全边界滑动窗口，保持工具调用与重试配对；若服务端仍返回 HTTP 400 上下文溢出错误，循环会触发一次强制压缩后重试，避免重复压缩。
+- **前缀压缩与溢出重试**：传入 ``PrefixCompactionConfig``\ （如 ``DEFAULT_PREFIX_COMPACTION``\ ）可启用前缀压缩，并在服务端返回 HTTP 400 上下文溢出错误时自动触发压缩重试；默认值与裁剪规则见 :ref:`planner-context`\ 。同时支持 ``PrefixCompactionStrategy`` 与 ``ReconstructedHistoryStrategy``\ 。
 - **批量预检与工具守卫**：每轮在任意调用到达仿真器前，都会通过 ``validate_tool_calls_batch``\ （对齐每个工具的严格 ``args_schema`` 契约，并支持通过 ``tool_guard_factory`` 注入 ``rpent.planner.rollout`` 中的 ``ToolGuard``）校验整批调用。与 CLI 规划器按工具调用总次数计数不同，``RolloutPlanner`` 的 ``max_turns`` 按模型回复轮数计数，并同时遵守 ``Toolkit.set_tool_budget()``。
 - **故障边界与 Toolkit 钩子**：标准 ``Toolkit`` 子类可直接接入。给纯只读工具加上 ``@tool(readonly=True, parallel_batchable=True)`` 即可纳入 ``Toolkit.parallel_readonly_tools`` 并支持原子批量执行；子类还可按需覆写 ``initial_observation()``、``execute_readonly_batch()``\ （配合 ``readonly_batch_operation()``）、``episode_status()`` 和 ``argument_hints``。仿真器故障或执行结果不确定时，``result.stop_info["discard_scene"]`` 为 ``True`` 并丢弃 ``scene_cache``；由 ``episode_status()`` 上报的外部 ``service_errors`` 与网络层 ``RolloutModelError`` 均保持 ``discard_scene = False``，避免误杀健康场景缓存。
 - **按需配置协议细节**：默认参数适配通用 OpenAI 兼容服务端（``preserve_finish_reason=False``、空的 ``tool_image_envelope``）。对接 SGLang 等服务端时可传 ``preserve_finish_reason=True``；需要对齐带 ``<tool_response>`` 图像包装训练的权重时，可从 ``rpent.planner.rollout`` 导入并传入 ``tool_image_envelope=TAGGED_TOOL_IMAGE_ENVELOPE``。

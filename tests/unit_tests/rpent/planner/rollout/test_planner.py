@@ -37,8 +37,20 @@ from rpent.planner.context.prefix_compaction import (
     PrefixCompactionConfig,
     PrefixCompactionStrategy,
 )
-from rpent.planner.context.strategy import BaseCompactionStrategy, Request, TokenBudget
-from rpent.planner.context.types import Item, TextPart
+from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
+from rpent.planner.context.strategy import (
+    BaseContextStrategy,
+    Request,
+    TurnContext,
+)
+from rpent.planner.context.types import (
+    ImagePart,
+    Item,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolResultPart,
+)
 from rpent.planner.rollout import (
     TAGGED_TOOL_IMAGE_ENVELOPE,
     RolloutModelError,
@@ -499,7 +511,7 @@ def test_rollout_planner_overflow_retries_once_without_double_compacting(
         keep_recent_images=0,
         keep_recent_thinking=0,
     )
-    planner = RolloutPlanner(client=client, model="m", compaction=cfg)
+    planner = RolloutPlanner(client=client, model="m", context_strategy=cfg)
     result = asyncio.run(
         planner.asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=4)
     )
@@ -509,7 +521,7 @@ def test_rollout_planner_overflow_retries_once_without_double_compacting(
 
     # Non-overflow HTTP error raises RolloutModelError with discard_scene=False.
     err_client = _StubOpenAIClient([_FakeStatusError(502, "bad gateway")])
-    err_planner = RolloutPlanner(client=err_client, model="m", compaction=None)
+    err_planner = RolloutPlanner(client=err_client, model="m", context_strategy=None)
     with pytest.raises(RolloutModelError) as exc_info:
         asyncio.run(
             err_planner.asolve(
@@ -793,7 +805,7 @@ def test_rollout_planner_wire_format_verbatim_args_jpeg_envelope_and_guard() -> 
     planner = RolloutPlanner(
         client=client,
         model="m",
-        compaction=None,
+        context_strategy=None,
         max_output_retries=1,
         tool_guard_factory=_SpyGuard,
         tool_image_envelope=TAGGED_TOOL_IMAGE_ENVELOPE,
@@ -833,20 +845,12 @@ def test_rollout_planner_wire_format_verbatim_args_jpeg_envelope_and_guard() -> 
 
 
 def test_rollout_planner_polymorphic_and_direct_prefix_compaction() -> None:
-    class _CustomCompaction(BaseCompactionStrategy):
+    class _CustomStrategy(BaseContextStrategy):
         name = "custom"
 
-        def compact_request(
-            self,
-            request: Request,
-            *,
-            budget: TokenBudget | None = None,
-            current_tokens: int | None = None,
-            force: bool = False,
-        ) -> Request | None:
-            del budget, current_tokens, force
+        def build_request(self, ctx: TurnContext) -> Request:
             return Request(
-                system=request.system,
+                system=ctx.system_prompt,
                 items=(Item(role="user", parts=(TextPart("trimmed"),)),),
             )
 
@@ -867,9 +871,9 @@ def test_rollout_planner_polymorphic_and_direct_prefix_compaction() -> None:
     )
     kit = _EpisodeToolkit(solve_on_act=False)
     res = asyncio.run(
-        RolloutPlanner(client=client, model="m", compaction=_CustomCompaction()).asolve(
-            system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3
-        )
+        RolloutPlanner(
+            client=client, model="m", context_strategy=_CustomStrategy()
+        ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3)
     )
     assert res.stop_reason == "planner_completed"
     assert res.stats["compactions"] >= 1
@@ -919,7 +923,7 @@ def test_rollout_planner_polymorphic_and_direct_prefix_compaction() -> None:
         RolloutPlanner(
             client=client2,
             model="m",
-            compaction=PrefixCompactionStrategy(
+            context_strategy=PrefixCompactionStrategy(
                 PrefixCompactionConfig(
                     max_tokens=10,
                     keep_recent_images=0,
@@ -1184,13 +1188,15 @@ def test_rollout_planner_incremental_tokens_reuse_strategy_vision_counter() -> N
             RolloutPlanner(
                 client=client,
                 model="m",
-                compaction=PrefixCompactionStrategy(cfg, count_image_tokens_fn=counter),
+                context_strategy=PrefixCompactionStrategy(
+                    cfg, count_image_tokens_fn=counter
+                ),
             )
             if pass_on_strategy
             else RolloutPlanner(
                 client=client,
                 model="m",
-                compaction=cfg,
+                context_strategy=cfg,
                 count_image_tokens=counter,
             )
         )
@@ -1360,7 +1366,10 @@ def test_rollout_planner_uses_tool_result_image_metadata_for_opening_cameras() -
     client = _StubOpenAIClient([[_chunk(content="Done.", finish_reason="stop")]])
     res = asyncio.run(
         RolloutPlanner(
-            client=client, model="m", compaction=None, tool_guard_factory=_CameraGuard
+            client=client,
+            model="m",
+            context_strategy=None,
+            tool_guard_factory=_CameraGuard,
         ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=2)
     )
     assert res.stop_reason == "planner_completed"
@@ -1419,14 +1428,707 @@ def test_rollout_planner_plain_toolkit_parallel_batchable_without_overrides() ->
     kit.close()
 
 
+def test_rollout_planner_context_window_scales_default_threshold() -> None:
+    def _run(*, context_window: int | None, usage_prompt: int) -> int:
+        kit = _EpisodeToolkit(solve_on_act=False)
+        client = _StubOpenAIClient(
+            [
+                [
+                    _chunk(
+                        reasoning_content="thinking",
+                        tool_calls=[
+                            _tc_delta(
+                                0,
+                                call_id="c1",
+                                name="read_sensor",
+                                arguments='{"key":"a"}',
+                            )
+                        ],
+                        finish_reason="tool_calls",
+                    ),
+                    _chunk(usage=(usage_prompt, 50, usage_prompt + 50, 0)),
+                ],
+                [_chunk(content="Done.", finish_reason="stop")],
+            ]
+        )
+        # Keep recent thinking=0 so compaction shrinks the history when triggered.
+        cfg = PrefixCompactionConfig(
+            context_window=64_000,
+            max_fraction=0.75,
+            max_tokens=None,
+            keep_messages=10,
+            keep_recent_images=4,
+            keep_recent_thinking=0,
+        )
+        res = asyncio.run(
+            RolloutPlanner(
+                client=client,
+                model="m",
+                context_strategy=cfg,
+                context_window=context_window,
+            ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3)
+        )
+        assert res.stop_reason == "planner_completed"
+        return int(res.stats["compactions"])
+
+    # 60k exceeds default 48k (64k*0.75) but stays under scaled 96k (128k*0.75).
+    assert _run(context_window=None, usage_prompt=60_000) == 1
+    assert _run(context_window=128_000, usage_prompt=60_000) == 0
+    assert _run(context_window=128_000, usage_prompt=100_000) == 1
+
+
+def test_rollout_planner_supports_reconstructed_history_strategy() -> None:
+    open_img = (
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\rIHDR"
+        + (32).to_bytes(4, "big")
+        + (32).to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00open"
+    )
+    tool_img = (
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\rIHDR"
+        + (32).to_bytes(4, "big")
+        + (32).to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00tool"
+    )
+
+    class _ImgSensorKit(_EpisodeToolkit):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.add_tool(self.read_text)
+
+        @tool(readonly=True)
+        def read_sensor(self, key: str) -> ToolResult:
+            """Read sensor key."""
+            return ToolResult(data={"key": key, "reading": 42}, images=[tool_img])
+
+        @tool(readonly=True)
+        def read_text(self, key: str) -> ToolResult:
+            """Read plain text key without images."""
+            return ToolResult(data={"key": key, "text": "plain"})
+
+    kit = _ImgSensorKit(
+        initial_obs=ToolResult(
+            data={"scene": "tabletop", "target": "mug"},
+            images=[open_img],
+        ),
+        solve_on_act=False,
+    )
+    client = _StubOpenAIClient(
+        [
+            # Turn 1: valid tool call producing tool result image
+            [
+                _chunk(
+                    content="Checking sensor.",
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c1", name="read_sensor", arguments='{"key":"a"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+            # Turn 2: malformed tool call (empty name) triggers user retry feedback
+            [
+                _chunk(
+                    tool_calls=[_tc_delta(0, call_id="c_bad", name="", arguments="{}")],
+                    finish_reason="tool_calls",
+                )
+            ],
+            # Turn 3: successful text-only tool call after retry drops stale image
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c2", name="read_text", arguments='{"key":"b"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+            # Turn 4: completes cleanly
+            [_chunk(content="Done.", finish_reason="stop")],
+        ]
+    )
+    res = asyncio.run(
+        RolloutPlanner(
+            client=client,
+            model="m",
+            context_strategy=ReconstructedHistoryStrategy(),
+            max_output_retries=1,
+        ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=5)
+    )
+    assert res.stop_reason == "planner_completed"
+    assert res.stats["compactions"] == 0
+    assert len(client.calls) == 4
+
+    import base64
+
+    def _msg_text_and_images(call_idx: int) -> tuple[str, list[str]]:
+        user_msg = client.calls[call_idx]["messages"][-1]
+        assert user_msg["role"] == "user"
+        content = user_msg["content"]
+        if isinstance(content, str):
+            return content, []
+        text = "\n".join(p["text"] for p in content if p.get("type") == "text")
+        imgs = [p["image_url"]["url"] for p in content if p.get("type") == "image_url"]
+        return text, imgs
+
+    open_b64 = base64.b64encode(open_img).decode("ascii")
+    tool_b64 = base64.b64encode(tool_img).decode("ascii")
+
+    text1, imgs1 = _msg_text_and_images(0)
+    assert "tabletop" in text1 and "mug" in text1
+    assert any(open_b64 in url for url in imgs1)
+
+    text2, imgs2 = _msg_text_and_images(1)
+    assert "tabletop" in text2
+    assert "read_sensor" in text2
+    assert any(tool_b64 in url for url in imgs2)
+
+    text3, imgs3 = _msg_text_and_images(2)
+    assert "FULL_FEEDBACK" in text3
+    assert "tabletop" in text3 and "mug" in text3
+    assert "read_sensor" in text3
+    assert "user_feedback" in text3
+    assert "Tool name must be non-empty" in text3
+    assert "CURRENT_CONTEXT" in text3
+    # Turn 2 was a malformed tool call (validation retry), so turn 1's image is preserved.
+    assert any(tool_b64 in url for url in imgs3)
+
+    text4, imgs4 = _msg_text_and_images(3)
+    assert "read_text" in text4
+    assert "plain" in text4
+    # After a successful text-only tool turn, stale images from turn 1 are dropped.
+    assert imgs4 == []
+
+
+def test_openai_chat_backend_fallback_last_request_tokens_when_total_zero() -> None:
+    from rpent.planner.rollout.planner import OpenAIChatBackend, ToolkitTurnProtocol
+
+    client = _StubOpenAIClient(
+        [
+            [
+                _chunk(content="ok", finish_reason="stop"),
+                _chunk(usage=(120, 30, 0, 10)),
+            ]
+        ]
+    )
+    backend = OpenAIChatBackend(client=client, model="m")
+    protocol = ToolkitTurnProtocol(
+        backend, strategy=None, context_window=None, close_backend_on_exit=False
+    )
+    planner = RolloutPlanner(client=client, model="m")
+    state = planner._new_state(
+        system_prompt="Sys",
+        user_message="Go",
+        toolkit=_EpisodeToolkit(),
+        max_turns=2,
+        cancellation=PlannerCancellation(),
+        budget_exhausted=None,
+        scene_cache=None,
+    )
+    state.history = asyncio.run(
+        protocol.on_start(
+            state,
+            input_queue=None,
+            dashboard_interaction=None,
+            tool_guard=None,
+        )
+    )
+    req = asyncio.run(protocol.before_turn(state))
+    assert req is not None
+    outcome = asyncio.run(protocol.submit_turn(state, req, overflow_retried=False))
+    state.accumulate_usage(outcome)
+    assert outcome.input_tokens == 120
+    assert outcome.output_tokens == 30
+    assert outcome.last_request_tokens == 120
+    assert state.history.last_usage == 120
+
+
+def test_rollout_planner_explicit_count_text_overrides_strategy_counters() -> None:
+    strat_calls: list[str] = []
+    explicit_calls: list[str] = []
+    seen_ctx_counters: list[object] = []
+
+    def _strat_count_text(text: str) -> int:
+        strat_calls.append(text)
+        return 1
+
+    def _explicit_count_text(text: str) -> int:
+        explicit_calls.append(text)
+        return len(text) + 1
+
+    class _CustomCounterStrategy(BaseContextStrategy):
+        name = "custom_override"
+
+        def token_counters(self):
+            return _strat_count_text, None
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            seen_ctx_counters.append(ctx.count_text)
+            return Request(system=ctx.system_prompt, items=ctx.items)
+
+    class _RecordingPrefixStrategy(PrefixCompactionStrategy):
+        def build_request(self, ctx: TurnContext) -> Request:
+            seen_ctx_counters.append(ctx.count_text)
+            return super().build_request(ctx)
+
+    for strat in (
+        _RecordingPrefixStrategy(
+            PrefixCompactionConfig(
+                context_window=64_000,
+                max_fraction=0.75,
+                keep_messages=4,
+                keep_recent_images=1,
+                keep_recent_thinking=1,
+            ),
+            count_text=_strat_count_text,
+        ),
+        _CustomCounterStrategy(),
+    ):
+        strat_calls.clear()
+        explicit_calls.clear()
+        seen_ctx_counters.clear()
+        kit = _EpisodeToolkit(solve_on_act=False)
+        client = _StubOpenAIClient(
+            [
+                [
+                    _chunk(
+                        tool_calls=[
+                            _tc_delta(
+                                0,
+                                call_id="c1",
+                                name="read_sensor",
+                                arguments='{"key":"a"}',
+                            )
+                        ],
+                        finish_reason="tool_calls",
+                        usage=(100, 10, 110, 0),
+                    )
+                ],
+                [_chunk(content="Done.", finish_reason="stop")],
+            ]
+        )
+        res = asyncio.run(
+            RolloutPlanner(
+                client=client,
+                model="m",
+                context_strategy=strat,
+                count_text=_explicit_count_text,
+            ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3)
+        )
+        assert res.stop_reason == "planner_completed"
+        assert seen_ctx_counters == [_explicit_count_text, _explicit_count_text]
+        assert explicit_calls
+        assert strat_calls == []
+
+
+def test_rollout_planner_backend_aclose_error_marks_cleanup_incomplete(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from rpent.planner.engine import ContextPlanner
+    from rpent.planner.rollout.planner import ChatTurnResult, ToolkitTurnProtocol
+
+    class _FailingCloseBackend:
+        model_name = "failing-close"
+
+        async def submit_turn(
+            self,
+            *,
+            request: Request,
+            tools: Sequence[Any],
+            parallel_tool_calls: bool = False,
+            timeout_s: float | None = None,
+        ) -> ChatTurnResult:
+            return ChatTurnResult(
+                status="completed",
+                content="Done.",
+                finish_reason="stop",
+                requests=1,
+            )
+
+        async def aclose(self) -> None:
+            raise RuntimeError("close boom")
+
+    protocol = ToolkitTurnProtocol(
+        _FailingCloseBackend(),
+        strategy=None,
+        context_window=None,
+        close_backend_on_exit=True,
+    )
+    planner = ContextPlanner(protocol=protocol)
+    with caplog.at_level("WARNING"):
+        res = asyncio.run(
+            planner.asolve(
+                system_prompt="Sys",
+                user_message="Go",
+                toolkit=_EpisodeToolkit(solve_on_act=False),
+                max_turns=2,
+            )
+        )
+    assert res.stop_reason == "planner_completed"
+    assert res.stop_info is not None
+    assert res.stop_info["cleanup_complete"] is False
+    assert any("close boom" in rec.getMessage() for rec in caplog.records)
+
+
+def test_rollout_planner_respects_custom_strategy_token_counters_and_1based_turns() -> (
+    None
+):
+    seen_turns: list[int] = []
+    seen_text_calls: list[str] = []
+    seen_image_calls: list[bytes] = []
+    seen_ctx_counters: list[tuple[object, object]] = []
+
+    def _count_text(text: str) -> int:
+        seen_text_calls.append(text)
+        return len(text) + 1
+
+    def _count_image(raw: bytes) -> int:
+        seen_image_calls.append(raw)
+        return 77
+
+    class _CountingStrategy(BaseContextStrategy):
+        name = "custom_counter"
+
+        def token_counters(self):
+            return _count_text, _count_image
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            seen_turns.append(ctx.turn)
+            seen_ctx_counters.append((ctx.count_text, ctx.count_image_tokens))
+            return Request(system=ctx.system_prompt, items=ctx.items)
+
+    img = (
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\rIHDR"
+        + (32).to_bytes(4, "big")
+        + (32).to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00test"
+    )
+
+    class _ImgKit(_EpisodeToolkit):
+        @tool(readonly=True)
+        def read_sensor(self, key: str) -> ToolResult:
+            """Read sensor key."""
+            return ToolResult(data={"key": key}, images=[img])
+
+    client = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c1", name="read_sensor", arguments='{"key":"a"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                    usage=(100, 10, 110, 0),
+                )
+            ],
+            [_chunk(content="Done.", finish_reason="stop")],
+        ]
+    )
+    res = asyncio.run(
+        RolloutPlanner(
+            client=client, model="m", context_strategy=_CountingStrategy()
+        ).asolve(
+            system_prompt="Sys",
+            user_message="Go",
+            toolkit=_ImgKit(solve_on_act=False),
+            max_turns=3,
+        )
+    )
+    assert res.stop_reason == "planner_completed"
+    assert seen_turns == [1, 2]
+    assert seen_ctx_counters == [
+        (_count_text, _count_image),
+        (_count_text, _count_image),
+    ]
+    assert seen_text_calls
+    assert img in seen_image_calls
+
+
+def test_rollout_planner_cloning_noop_strategy_does_not_compact_or_double_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeStatusError(Exception):
+        def __init__(self, status_code: int, body: str) -> None:
+            super().__init__(body)
+            self.status_code = status_code
+            self.body = body
+
+    monkeypatch.setattr(
+        "rpent.planner.rollout.planner._transport_error_types",
+        lambda: (_FakeStatusError, (_FakeStatusError,)),
+    )
+
+    def _clone_item(item: Item) -> Item:
+        cloned_parts = []
+        for part in item.parts:
+            if isinstance(part, TextPart):
+                cloned_parts.append(
+                    TextPart(text=part.text, cache_boundary=part.cache_boundary)
+                )
+            elif isinstance(part, ThinkingPart):
+                cloned_parts.append(ThinkingPart(text=part.text))
+            elif isinstance(part, ImagePart):
+                cloned_parts.append(
+                    ImagePart(
+                        data=bytes(part.data),
+                        media_type=part.media_type,
+                        label=part.label,
+                    )
+                )
+            elif isinstance(part, ToolCallPart):
+                cloned_parts.append(
+                    ToolCallPart(
+                        call_id=part.call_id,
+                        name=part.name,
+                        arguments=dict(part.arguments),
+                        raw_arguments=part.raw_arguments,
+                    )
+                )
+            elif isinstance(part, ToolResultPart):
+                cloned_parts.append(
+                    ToolResultPart(
+                        call_id=part.call_id,
+                        name=part.name,
+                        content=part.content,
+                        is_error=part.is_error,
+                    )
+                )
+        return Item(role=item.role, parts=tuple(cloned_parts), turn=item.turn)
+
+    class _CloningNoopStrategy(BaseContextStrategy):
+        name = "cloning_noop"
+
+        def build_request(self, ctx: TurnContext) -> Request:
+            return Request(
+                system=ctx.system_prompt,
+                items=tuple(_clone_item(item) for item in ctx.items),
+            )
+
+    kit = _EpisodeToolkit(solve_on_act=False)
+    client = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0, call_id="c1", name="read_sensor", arguments='{"key":"a"}'
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+            _FakeStatusError(400, "maximum context length exceeded"),
+        ]
+    )
+    res = asyncio.run(
+        RolloutPlanner(
+            client=client, model="m", context_strategy=_CloningNoopStrategy()
+        ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3)
+    )
+    assert res.stop_reason == "context_length_exceeded"
+    assert res.stats["compactions"] == 0
+    assert len(client.calls) == 2
+
+
 def test_rollout_planner_import_stays_lightweight() -> None:
     code = (
         "import json, sys; "
-        "import rpent.planner.rollout; "
-        "loaded = sorted(m for m in ('openai', 'pydantic_ai', 'PIL', 'numpy', 'imageio', 'rpent.tools.toolkit') if m in sys.modules); "
+        "import rpent.planner.engine, rpent.planner.rollout; "
+        "loaded = sorted(m for m in ('openai', 'pydantic_ai', 'PIL', 'numpy', 'imageio', 'rpent.tools.toolkit', 'rpent.code_policy') if m in sys.modules); "
         "print(json.dumps(loaded))"
     )
     proc = subprocess.run(
         [sys.executable, "-c", code], check=True, capture_output=True, text=True
     )
     assert json.loads(proc.stdout) == []
+
+
+def test_rollout_planner_backend_error_result_halts_with_planner_error() -> None:
+    """ChatTurnResult(status='error', finish_reason=None) halts cleanly with planner_error."""
+    from rpent.planner.engine import ContextPlanner
+    from rpent.planner.rollout.planner import ChatTurnResult, ToolkitTurnProtocol
+
+    class _ErrorResultBackend:
+        model_name = "error-result"
+
+        async def submit_turn(
+            self,
+            *,
+            request: Request,
+            tools: Sequence[Any],
+            parallel_tool_calls: bool = False,
+            timeout_s: float | None = None,
+        ) -> ChatTurnResult:
+            del request, tools, parallel_tool_calls, timeout_s
+            return ChatTurnResult(status="error", error="boom", finish_reason=None)
+
+        async def aclose(self) -> None:
+            return None
+
+    protocol = ToolkitTurnProtocol(
+        _ErrorResultBackend(),
+        strategy=None,
+        context_window=None,
+        close_backend_on_exit=False,
+    )
+    planner = ContextPlanner(protocol=protocol)
+    res = asyncio.run(
+        planner.asolve(
+            system_prompt="Sys",
+            user_message="Go",
+            toolkit=_EpisodeToolkit(solve_on_act=False),
+            max_turns=2,
+        )
+    )
+    assert res.stop_reason == "planner_error"
+    assert res.error == "boom"
+
+
+def test_openai_chat_backend_non_callable_with_options_falls_back_to_client() -> None:
+    """Non-callable client.with_options falls back to self._client without crashing."""
+    from rpent.planner.rollout.planner import OpenAIChatBackend
+
+    client = _StubOpenAIClient([[_chunk(content="ok", finish_reason="stop")]])
+    client.with_options = "not-callable"  # type: ignore[assignment]
+    backend = OpenAIChatBackend(client=client, model="m")
+    assert backend._no_retry_client is None
+    res = asyncio.run(
+        backend.submit_turn(
+            request=Request(
+                system="Sys",
+                items=(Item(role="user", parts=(TextPart("Go"),)),),
+            ),
+            tools=(),
+        )
+    )
+    assert res.status == "completed"
+    assert res.content == "ok"
+    assert len(client.calls) == 1
+
+
+def test_rollout_planner_asolve_cancellation_and_external_cancel() -> None:
+    """Token cancel discards scene and preserves stats/messages; external cancel propagates."""
+
+    class _CountingSceneCache:
+        def __init__(self) -> None:
+            self.discards = 0
+
+        def discard(self) -> None:
+            self.discards += 1
+
+    class _BlockingStream:
+        def __init__(self, entered: asyncio.Event) -> None:
+            self._entered = entered
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            self._entered.set()
+            await asyncio.sleep(60)
+            raise StopAsyncIteration
+
+    class _CancelOnSecondClient:
+        def __init__(self, entered: asyncio.Event) -> None:
+            self._entered = entered
+            self.call_count = 0
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self._create)
+            )
+
+        def with_options(self, *, max_retries: int = 0):
+            del max_retries
+            return self
+
+        async def _create(self, **kwargs):
+            del kwargs
+            self.call_count += 1
+            if self.call_count == 1:
+                return _FakeStream(
+                    [
+                        _chunk(
+                            tool_calls=[
+                                _tc_delta(
+                                    0,
+                                    call_id="c1",
+                                    name="read_sensor",
+                                    arguments='{"key":"a"}',
+                                )
+                            ],
+                            finish_reason="tool_calls",
+                            usage=(42, 7, 49, 0),
+                        )
+                    ]
+                )
+            return _BlockingStream(self._entered)
+
+    async def _run_token_cancel() -> tuple[Any, _CountingSceneCache]:
+        entered = asyncio.Event()
+        tok = PlannerCancellation()
+        cache = _CountingSceneCache()
+        planner = RolloutPlanner(
+            client=_CancelOnSecondClient(entered), model="m", context_strategy=None
+        )
+        task = asyncio.create_task(
+            planner.asolve(
+                system_prompt="Sys",
+                user_message="Go",
+                toolkit=_EpisodeToolkit(solve_on_act=False),
+                max_turns=3,
+                cancellation=tok,
+                scene_cache=cache,  # type: ignore[arg-type]
+            )
+        )
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+        tok.cancel()
+        return await task, cache
+
+    res, cache = asyncio.run(_run_token_cancel())
+    assert cache.discards >= 1
+    assert res.stop_reason == "cancelled"
+    assert res.stop_info is not None
+    assert res.stop_info["process_interrupted"] is True
+    assert res.stop_info["discard_scene"] is True
+    assert res.stats["turns_used"] == 1
+    assert res.stats["tool_calls"] == 1
+    assert res.stats["total_input_tokens"] == 42
+    assert res.messages
+
+    async def _run_external_cancel() -> _CountingSceneCache:
+        entered = asyncio.Event()
+        tok = PlannerCancellation()
+        cache = _CountingSceneCache()
+        planner = RolloutPlanner(
+            client=_CancelOnSecondClient(entered), model="m", context_strategy=None
+        )
+        task = asyncio.create_task(
+            planner.asolve(
+                system_prompt="Sys",
+                user_message="Go",
+                toolkit=_EpisodeToolkit(solve_on_act=False),
+                max_turns=3,
+                cancellation=tok,
+                scene_cache=cache,  # type: ignore[arg-type]
+            )
+        )
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return cache
+
+    ext_cache = asyncio.run(_run_external_cancel())
+    assert ext_cache.discards >= 1

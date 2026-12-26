@@ -740,14 +740,13 @@ def test_api_turn_to_sample_handles_cache_point_from_reconstructed_history_strat
     from rpent.planner.context.adapters import request_to_pydantic_ai
     from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
     from rpent.planner.context.strategy import ExecutionLimits, TokenBudget, TurnContext
-    from rpent.planner.context.types import HistoryStore
 
     strategy = ReconstructedHistoryStrategy()
     ctx = TurnContext(
         turn=1,
         task_prompt=TASK,
         system_prompt="Robot instructions.",
-        events=HistoryStore(),
+        items=(),
         observation=None,
         limits=ExecutionLimits(max_turns=120, code_timeout_s=600.0, code_max_calls=32),
         budget=TokenBudget(window=300000),

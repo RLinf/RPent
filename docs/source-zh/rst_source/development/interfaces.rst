@@ -75,18 +75,45 @@ Planner
 规划器上下文
 ------------
 
-Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格式。为了避免同一套历史构造或压缩策略按后端重复实现，``rpent/planner/context/`` 定义了与后端无关的 ``Request`` 中间格式，并通过适配器统一转换。使用默认的 ``--context-strategy default`` 时，``load_strategy`` 返回 ``None``，对话历史仍由各规划器 SDK 自行管理。
+Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格式。为了避免同一套历史构造或前缀压缩逻辑按后端重复实现，``rpent/planner/context/`` 定义了与后端无关的 ``Request`` 中间格式（由各后端适配器转换），并提供统一的历史模型与单一策略接口：
 
-按历史管理方式选择对应基类：
+- **统一历史模型（\ ``ConversationHistory``\ ）**：``rpent.planner.context.history.ConversationHistory`` 以 ``list[Item]`` 保存对话记录，每个 ``Item`` 可选携带 ``turn: int | None = None``。Python 代码单元执行与工具调用均以配对的 ``assistant`` / ``tool`` ``Item`` 存储；``cell_summary_messages()`` 从 ``items`` 派生只读摘要投影。
+- **执行引擎（\ ``ContextPlanner``\ ）**：``rpent/planner/engine.py`` 中的 ``ContextPlanner`` 运行共享回合循环，驱动 ``TurnProtocol``\ 。``RolloutPlanner`` / ``ChatToolBackend`` 使用 ``ToolkitTurnProtocol``，``StatelessPlanner`` / ``Backend`` 使用 ``CodePolicyTurnProtocol``。``RolloutPlanner``\ （接入 ``OpenAIChatBackend``）与 ``StatelessPlanner``\ （接入 ``ApiBackend`` 或 ``CodexTextBackend``）均为 ``ContextPlanner`` 的预设子类。
+- **策略接口（\ ``BaseContextStrategy``\ ）**：上下文策略继承 ``BaseContextStrategy(ABC)``，并接收 ``TurnContext``\ （``turn`` 从 1 开始计数）：
 
-- ``BaseContextStrategy``：每轮通过 ``build_request`` 从结构化执行历史重新拼出完整 ``Request``，适合无状态长任务（例如支撑 :ref:`code-as-policy-stateless` 的 ``ReconstructedHistoryStrategy``）。
-- ``BaseCompactionStrategy``：保留已有多轮对话，在接近 ``TokenBudget`` 上限时通过 ``compact_request`` 裁剪 ``Request``，适合带工具调用和推理过程的多轮循环（例如 ``rpent/planner/context/prefix_compaction.py`` 中供 :ref:`rollout-planner` 使用的 ``PrefixCompactionStrategy``）。调用 ``compact_request`` 时可传入服务端实测的 ``current_tokens``；请求因超出上下文窗口被服务端拒绝、需要重试时，可传入 ``force=True`` 跳过常规阈值判断并强制执行一次压缩。``compact_request`` 触发裁剪时返回新的 ``Request``，无需裁剪时返回 ``None``。
+  - ``build_request(self, ctx: TurnContext) -> Request``\ （抽象方法）：根据 ``ctx`` 构造本轮的 ``Request``。
+  - ``adapt_system_prompt(self, system_prompt: str) -> str``\ ：按需调整系统提示词（默认原样返回）。
+  - ``persist_history: ClassVar[bool] = True``\ ：原地维护并复用 KV cache 的策略（如 ``PrefixCompactionStrategy``）设为 ``True``；每轮重建视图的策略（如 ``ReconstructedHistoryStrategy``）设为 ``False``。
+  - ``token_counters(self) -> tuple[Callable[[str], int] | None, Callable[[bytes], int] | None]``\ ：返回可选的 ``(count_text, count_image_tokens)`` 计数回调。
+  - ``default_tools(self) -> tuple[Mapping[str, Any], ...] | None``\ ：返回策略自有的可选默认工具 schema（默认为 ``None``\ ）。
+
+.. dropdown:: ``TurnContext`` 字段
+
+   ``TurnContext`` 携带 ``turn``\ （从 1 开始）、``system_prompt``、``items``、``task_prompt``、``tools``\ （``tuple[Mapping[str, Any], ...] | None = None``，区分 ``None`` 回退与显式 ``()`` 覆盖）。其余字段为 ``observation``、``memo``、``limits``、``budget``、``current_tokens``、``force_compact``、``extra_instruction``、``output_dir``、``count_text`` 和 ``count_image_tokens``。
+
+``BUILTIN_CONTEXT_STRATEGIES`` 定义为 ``("default", "reconstructed_history", "prefix_compaction")``\ ：
+
+- ``default``\ ：``load_strategy`` 返回 ``None``，对话历史仍由各规划器 SDK 自行管理。
+- ``reconstructed_history``\ （``ReconstructedHistoryStrategy``，``persist_history = False``）：每轮从结构化执行历史重新拼出完整 ``Request``\ （见 :ref:`code-as-policy-stateless`）。
+- ``prefix_compaction``\ （``PrefixCompactionStrategy``，``persist_history = True``）：保留多轮 ``Request`` 前缀以复用 KV cache，并在接近 ``TokenBudget`` 时裁剪较早的图像、推理内容和轮次。``ctx.current_tokens`` 可传入服务端实测的 token 数；``ctx.force_compact=True`` 会触发紧急压缩（例如 HTTP 400 上下文溢出重试）。
+
+``ReconstructedHistoryStrategy`` 与 ``PrefixCompactionStrategy`` 均可同时用于 ``StatelessPlanner`` 和 ``RolloutPlanner``。
+
+.. dropdown:: ``DEFAULT_PREFIX_COMPACTION`` 默认值与压缩策略
+
+   ``DEFAULT_PREFIX_COMPACTION`` 设为 ``max_messages=None``、``keep_messages=6``、``keep_recent_images=2``、``keep_recent_thinking=2``、``context_window=64_000``、``max_fraction=0.75`` 和 ``max_tokens=None``。省略 ``context_window`` 时上限为 ``48_000``；传入 ``context_window`` 后按 ``0.75 * context_window`` 计算。
+
+   具体到规划器：``RolloutPlanner`` 省略 ``context_window`` 时采用 ``48_000``\ （``64_000 * 0.75``）；``StatelessPlanner`` 将 ``context_window`` 默认设为 ``300_000``\ （``300_000 * 0.75 = 225_000``）。
+
+   使用默认估算器（``count_text=None``）时，``request_token_size`` 比较 ``(tokens, total_chars)``。同一 4 字符分桶内的细小字符缩减（例如丢弃较短推理文本）会被接受，token 数回升会被拒绝。
+
+   启用 ``force_compact=True`` 后，紧急裁剪先执行第一步（移除剩余推理文本）。仅在请求仍超过上限或尚未缩减时，才继续执行第二步（移除剩余图像）。
 
 发送前先用 ``validate_request`` 校验工具调用配对和 ``max_input_tokens``，再通过 ``request_to_pydantic_ai``、``request_to_openai_messages``\ （供 :ref:`rollout-planner` 使用）或 ``CodexTextBackend`` 转换为目标后端输入。
 
 .. dropdown:: Request 结构、配对校验与后端转换规则
 
-   ``Request(system, items)`` 按顺序保存多条 ``Item``，每条 ``Item`` 包含一个角色与一组类型化 ``Part``：
+   ``Request(system, items)`` 按顺序保存多条 ``Item``，每条 ``Item`` 包含一个角色、一组类型化 ``Part``，以及可选的 ``turn: int | None = None`` 轮次标记：
 
    .. list-table::
       :header-rows: 1
