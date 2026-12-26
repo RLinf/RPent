@@ -119,6 +119,7 @@ Skills live in `.agents/skills/<name>/SKILL.md` ([.agents/skills/README.md](.age
 |---|---|
 | Open a PR, or fix a PR title or description | `create-pr` |
 | Review a PR (or local diff), or post review comments on it | `review-pr` |
+| Triage or fix review comments / CI failures on an open PR, or reply and resolve threads | `address-review` |
 
 Before reporting a change as done, run `python3 .agents/skills/route.py check`. It finds the areas the change touches and runs each one's check; fix every critical or major finding, or tell the user why it stays.
 

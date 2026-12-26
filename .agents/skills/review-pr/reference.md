@@ -2,6 +2,8 @@
 
 Checklist for steps 2–4 of [SKILL.md](SKILL.md), ordered by finding category. Architectural patterns live in [code/patterns.md](../code/patterns.md); area checks live in `code`, `robots`, and `docs`. Cross-reference `main` via `git show "$BASE:<path>"` and `git grep "<pattern>" "$BASE"`, citing `path:line` on `$PR_HEAD` (plus `main:path:line` for cross-checks).
 
+> **Verification rule (including blind-pass subagents):** Before reporting any finding that cites an untouched file, symbol, camera/tool name, or parameter name, directly read or `git grep` that file on `$PR_HEAD`—never fill in untouched-file identifiers from memory. Check `preflight.py`'s `untouched_siblings` list alongside `untouched_consumers` whenever a diff updates multiple robots or planners.
+
 ## correctness
 
 - [ ] **Logic & boundaries**: off-by-one, inverted conditions, wrong defaults, swapped args, mutated shared state, empty/`None` inputs, missing optional config, first/last step, timeout/step limit, real-robot vs. simulator reset semantics.

@@ -424,3 +424,67 @@ def test_route_ci_triggers_skips_repo_wide_gate_when_area_already_routed(monkeyp
     docs_cmds = [cmd for cmd in seen_cmds if cmd[1].endswith("/docs/check.py")]
     assert len(docs_cmds) == 1
     assert "--ci" not in docs_cmds[0]
+
+
+def test_find_venv_python_and_route_test_command(tmp_path, monkeypatch, capsys):
+    main_repo = tmp_path / "main-repo"
+    worktree = tmp_path / "worktree"
+    (main_repo / ".git").mkdir(parents=True)
+    shared_py = main_repo / ".venv-unit-cpu" / "bin" / "python"
+    shared_py.parent.mkdir(parents=True)
+    shared_py.write_text("", encoding="utf-8")
+    # Empty local venv dir without bin/python must be skipped in favor of main worktree.
+    (worktree / ".venv-unit-cpu").mkdir(parents=True)
+
+    seen_pytest_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["git", "rev-parse", "--git-common-dir"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=f"{main_repo / '.git'}\n", stderr=""
+            )
+        if len(cmd) >= 3 and cmd[1] == "-c" and "pytest" in cmd[2]:
+            # Both shared_py and sys.executable support pytest; shared_py must win
+            # over system sys.executable so project deps are preferred.
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if len(cmd) >= 3 and cmd[1:3] == ["-m", "pytest"]:
+            seen_pytest_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.delenv("RPENT_TEST_VENV", raising=False)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setattr(route["_shared_venv"].subprocess, "run", fake_run)
+    monkeypatch.setattr(route["subprocess"], "run", fake_run)
+    monkeypatch.setitem(route["main"].__globals__, "REPO_ROOT", worktree)
+
+    assert route["main"](["test", "--help"]) == 0
+    assert "--print-python" in capsys.readouterr().out
+
+    found = route["_shared_venv"].find_venv_python(
+        (".venv-unit-cpu", ".venv-dev", ".venv"),
+        modules=("pytest",),
+        root=worktree,
+        explicit_env="RPENT_TEST_VENV",
+        allow_current=True,
+    )
+    assert found == shared_py
+
+    assert route["main"](["test", "--print-python"]) == 0
+    assert capsys.readouterr().out.strip() == str(shared_py)
+
+    assert route["main"](["test", "tests/unit_tests/skills", "-k", "demo", "-x"]) == 0
+    assert seen_pytest_cmds == [
+        [str(shared_py), "-m", "pytest", "tests/unit_tests/skills", "-k", "demo", "-x"]
+    ]
+
+    # When no environment has pytest, route.py test exits 2 with an actionable hint.
+    monkeypatch.setattr(
+        route["_shared_venv"].subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="No module named pytest"
+        ),
+    )
+    assert route["main"](["test"]) == 2
+    assert "pytest not found" in capsys.readouterr().err

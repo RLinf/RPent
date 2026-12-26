@@ -511,13 +511,26 @@ def check_lazy_entries(root: Path) -> list[Finding]:
 
 
 def check_core_top_level_packages(root: Path) -> list[Finding]:
-    """Reject unregistered top-level directories under ``rpent/``."""
+    """Reject unregistered top-level packages and stray top-level modules under ``rpent/``."""
     findings: list[Finding] = []
     rpent_dir = root / "rpent"
     if not rpent_dir.is_dir():
         return findings
     for child in sorted(rpent_dir.iterdir()):
-        if not child.is_dir() or child.name.startswith((".", "_")):
+        if child.name.startswith((".", "_")):
+            continue
+        if child.is_file() and child.suffix == ".py":
+            findings.append(
+                Finding(
+                    child,
+                    0,
+                    f"unregistered core top-level module rpent/{child.name}; "
+                    "place shared code inside an existing registered package under rpent/ "
+                    "or register a new package in CORE_TOP_LEVEL_PACKAGES and EN/ZH architecture.rst",
+                )
+            )
+            continue
+        if not child.is_dir():
             continue
         if not any(child.rglob("*.py")):
             continue

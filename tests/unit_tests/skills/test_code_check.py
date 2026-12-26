@@ -208,3 +208,59 @@ def test_check_pre_commit_is_readonly_by_default_and_fixes_only_with_flag(monkey
 
 def test_code_check_ci_runs_init_and_layout():
     assert code_check["main"](["--ci"]) == 0
+
+
+def test_check_unconsumed_new_symbols_flags_orphan_and_allows_consumed_and_private(
+    tmp_path,
+):
+    subprocess.run(
+        ["git", "init", "-b", "main"], cwd=tmp_path, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    (tmp_path / "rpent" / "tools").mkdir(parents=True)
+    (tmp_path / "rpent" / "tools" / "demo.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "base"], cwd=tmp_path, check=True, capture_output=True
+    )
+
+    (tmp_path / "rpent" / "tools" / "demo.py").write_text(
+        "def used_api():\n"
+        "    return 1\n\n"
+        "def orphan_api():\n"
+        "    return 2\n\n"
+        "def _private_api():\n"
+        "    return 3\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "cli").mkdir()
+    (tmp_path / "cli" / "entry.py").write_text(
+        "from rpent.tools.demo import used_api\nused_api()\n", encoding="utf-8"
+    )
+    # Untracked new product file with an orphan public symbol should also be caught,
+    # while untracked cli/entry.py still counts as a valid consumer of used_api.
+    (tmp_path / "rpent" / "tools" / "brand_new.py").write_text(
+        "def untracked_orphan():\n    return 4\n", encoding="utf-8"
+    )
+
+    sel = route["Selection"](
+        "main",
+        (
+            route["Change"]("M", "rpent/tools/demo.py"),
+            route["Change"]("A", "rpent/tools/brand_new.py"),
+        ),
+        False,
+    )
+    findings = code_check["check_unconsumed_new_symbols"](sel, tmp_path)
+    assert len(findings) == 2
+    assert all(
+        f.severity == "minor" and f.rule == "code/unconsumed-symbol" for f in findings
+    )
+    msgs = " ".join(f.message for f in findings)
+    assert "orphan_api" in msgs
+    assert "untracked_orphan" in msgs
+    assert "used_api" not in msgs
+    assert "_private_api" not in msgs

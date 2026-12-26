@@ -30,12 +30,14 @@ the current skills inside a worktree of a PR that predates them.
 
 Usage::
 
-    python3 .agents/skills/route.py list          # touched areas and their files
-    python3 .agents/skills/route.py check         # run each touched area's check
-    python3 .agents/skills/route.py check --ci    # also run every area's repo-wide CI gate
+    python3 .agents/skills/route.py list              # touched areas and their files
+    python3 .agents/skills/route.py check             # run each touched area's check
+    python3 .agents/skills/route.py check --ci        # also run every area's repo-wide CI gate
+    python3 .agents/skills/route.py test [pytest...]  # run pytest in local or main-worktree venv
 
-Both take ``--base REF``; the default is ``main`` of the RPent remote.
+``list`` and ``check`` take ``--base REF``; the default is ``main`` of the RPent remote.
 ``check`` exits 1 when any area's check reports a critical or major finding.
+``test`` discovers an existing Python with ``pytest`` (never invoking ``uv``) and exits 2 if none is available.
 """
 
 from __future__ import annotations
@@ -54,6 +56,11 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 SKILLS_DIR = Path(__file__).resolve().parent
+if str(SKILLS_DIR) not in sys.path:
+    sys.path.insert(0, str(SKILLS_DIR))
+
+import _shared_venv  # noqa: E402
+
 RPENT_REMOTE = re.compile(r"github\.com[:/]RLinf/RPent(?:\.git)?\s+\(fetch\)")
 SEVERITIES = ("critical", "major", "minor")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
@@ -269,7 +276,7 @@ def default_base(root: Path | None = None) -> str:
             candidates.append((ts, ref))
     if candidates:
         return max(candidates)[1]
-    for fallback in ("origin/main", "main"):
+    for fallback in ("upstream/main", "origin/main", "main"):
         if _ref_timestamp(fallback, target) is not None:
             return fallback
     return "origin/main"
@@ -532,16 +539,63 @@ def select(area: str, args: argparse.Namespace) -> Selection:
     return Selection(base, selected, args.all_lines)
 
 
+def _run_test_command(test_args: list[str]) -> int:
+    """Run ``pytest`` using a discovered local or main-worktree venv."""
+    if test_args in (["-h"], ["--help"]):
+        print(
+            "usage: route.py test [--print-python] [pytest_args ...]\n\n"
+            "Run pytest using RPENT_TEST_VENV, VIRTUAL_ENV, a local/main-worktree\n"
+            "venv (.venv-unit-cpu, .venv-dev, .venv), or the active Python.\n"
+            "Exits 2 without invoking uv when no environment provides pytest."
+        )
+        return 0
+    print_only = False
+    forwarded = list(test_args)
+    if forwarded and forwarded[0] == "--print-python":
+        print_only = True
+        forwarded = forwarded[1:]
+
+    py = _shared_venv.find_venv_python(
+        (".venv-unit-cpu", ".venv-dev", ".venv"),
+        modules=("pytest",),
+        root=REPO_ROOT,
+        explicit_env="RPENT_TEST_VENV",
+        allow_current=True,
+    )
+    if py is None:
+        print(
+            "error: pytest not found in active Python or local/main-worktree venvs "
+            "(.venv-unit-cpu, .venv-dev, .venv); install via "
+            "./rpent-install.sh install infra-unit_cpu --venv .venv-unit-cpu",
+            file=sys.stderr,
+        )
+        return 2
+    if print_only:
+        print(py)
+        return 0
+
+    pytest_args = forwarded or ["tests/unit_tests", "-v"]
+    print(f"Running pytest with {py}", flush=True)
+    return subprocess.run(
+        [str(py), "-m", "pytest", *pytest_args],
+        cwd=REPO_ROOT,
+    ).returncode
+
+
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    if raw_argv and raw_argv[0] == "test":
+        return _run_test_command(raw_argv[1:])
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("list", "check"))
+    parser.add_argument("command", choices=("list", "check", "test"))
     parser.add_argument("--base", help="compare against this ref (default: RPent main)")
     parser.add_argument(
         "--ci",
         action="store_true",
         help="with 'check', also run every area's repo-wide CI static gate",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     base = args.base or default_base()
 
     areas = load_areas()

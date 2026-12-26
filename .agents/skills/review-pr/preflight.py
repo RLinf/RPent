@@ -475,13 +475,9 @@ def _find_untouched_consumers(
     return results
 
 
-_DEF_LINE_RE = re.compile(
-    r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+_PLANNER_SHARED_ENTRIES = frozenset(
+    {"__init__", "base", "check", "stop", "context", "utils"}
 )
-_ALL_LINE_RE = re.compile(
-    r"^\s*__all__\b|^\s*[\"'][A-Za-z_][A-Za-z0-9_]*[\"']\s*,?\s*$"
-)
-_PRODUCT_ROOTS = ("rpent/", "robots/", "components/")
 
 
 def _find_unconsumed_new_symbols(
@@ -492,79 +488,116 @@ def _find_unconsumed_new_symbols(
     cap: int = 12,
 ) -> list[dict[str, str]]:
     """Find newly added public product ``def``/``class`` symbols with no non-test callers."""
-    added_by_sym: dict[str, str] = {}
-    removed_syms: set[str] = set()
-    cur_file = ""
-    for line in diff_text.splitlines():
-        if line.startswith("diff --git "):
-            m_file = re.search(r" b/(.+)$", line)
-            cur_file = m_file.group(1) if m_file else ""
-            continue
-        if not cur_file.startswith(_PRODUCT_ROOTS) or not cur_file.endswith(".py"):
-            continue
-        if line.startswith(("---", "+++", "@@")):
-            continue
-        if line.startswith("-"):
-            m = REMOVED_DEF_RE.match(line)
-            if m:
-                removed_syms.add(m.group(1))
-        elif line.startswith("+"):
-            m = re.match(
-                r"^\+\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
-                line,
-            )
-            if (
-                m
-                and not m.group(1).startswith(("_", "test_", "Test"))
-                and m.group(1) not in IGNORE_SYMBOLS
-            ):
-                added_by_sym.setdefault(m.group(1), cur_file)
+    return _shared_ast.find_unconsumed_new_symbols(
+        repo_root, diff_text, head=head, cap=cap
+    )
 
-    candidates = [
-        (sym, path)
-        for sym, path in sorted(added_by_sym.items())
-        if sym not in removed_syms
-    ]
-    if not candidates:
-        return []
 
-    prefix = f"{head}:" if head is not None else ""
-    unconsumed: list[dict[str, str]] = []
-    for sym, def_path in candidates:
-        if len(unconsumed) >= cap:
-            break
-        grep_args = ["grep", "-n", "-w", "-F", "-e", sym]
-        if head is not None:
-            grep_args.append(head)
-        grep_args.extend(
-            ["--", "rpent", "robots", "components", "cli", ".agents", ".github"]
+def _discover_python_robots(repo_root: Path, head: str | None) -> set[str]:
+    """Return Python robot package names under ``robots/<name>/__init__.py``."""
+    if head is not None:
+        out = _git(
+            repo_root, "ls-tree", "-r", "--name-only", head, "--", "robots", check=False
         )
-        out = _git(repo_root, *grep_args, check=False)
-        if not out.strip():
-            continue
-        has_consumer = False
-        for raw in out.splitlines():
-            trimmed = raw[len(prefix) :] if prefix and raw.startswith(prefix) else raw
-            parts = trimmed.split(":", 2)
-            if len(parts) < 3:
-                continue
-            hit_path, _lineno, text = parts
-            stripped = text.strip()
-            if stripped.startswith("#"):
-                continue
-            if hit_path != def_path:
-                has_consumer = True
-                break
-            m_def = _DEF_LINE_RE.match(text)
-            if m_def and m_def.group(1) == sym:
-                continue
-            if _ALL_LINE_RE.match(text):
-                continue
-            has_consumer = True
-            break
-        if not has_consumer:
-            unconsumed.append({"symbol": sym, "path": def_path})
-    return unconsumed
+        return {
+            parts[1]
+            for line in out.splitlines()
+            if len(parts := line.split("/")) == 3
+            and parts[0] == "robots"
+            and parts[2] == "__init__.py"
+            and not parts[1].startswith((".", "_"))
+        }
+    robots_dir = repo_root / "robots"
+    if not robots_dir.is_dir():
+        return set()
+    return {
+        child.name
+        for child in robots_dir.iterdir()
+        if child.is_dir()
+        and not child.name.startswith((".", "_"))
+        and (child / "__init__.py").is_file()
+    }
+
+
+def _planner_backend_name(rel_path: str) -> str | None:
+    """Map a path under ``rpent/planner/`` to its concrete planner backend name, if any."""
+    if not rel_path.startswith("rpent/planner/"):
+        return None
+    parts = rel_path.split("/")
+    if len(parts) < 3:
+        return None
+    entry = parts[2]
+    if entry.startswith((".", "_")):
+        return None
+    if len(parts) == 3 and entry.endswith(".py"):
+        stem = entry[:-3]
+        if stem in _PLANNER_SHARED_ENTRIES:
+            return None
+        return "api" if stem == "api_loop" else stem
+    if len(parts) >= 4 and entry not in _PLANNER_SHARED_ENTRIES:
+        return entry
+    return None
+
+
+def _discover_planner_backends(repo_root: Path, head: str | None) -> set[str]:
+    """Return concrete planner backend names under ``rpent/planner/``."""
+    if head is not None:
+        out = _git(
+            repo_root,
+            "ls-tree",
+            "-r",
+            "--name-only",
+            head,
+            "--",
+            "rpent/planner",
+            check=False,
+        )
+        paths = out.splitlines()
+    else:
+        planner_dir = repo_root / "rpent" / "planner"
+        if not planner_dir.is_dir():
+            return set()
+        paths = [
+            p.relative_to(repo_root).as_posix()
+            for p in planner_dir.rglob("*.py")
+            if "__pycache__" not in p.parts
+        ]
+    return {name for path in paths if (name := _planner_backend_name(path)) is not None}
+
+
+def _find_untouched_siblings(
+    repo_root: Path,
+    head: str | None,
+    changed_files: set[str],
+) -> dict[str, list[str]]:
+    """Flag untouched robot or planner siblings when a diff updates >=2 peers."""
+    untouched: dict[str, list[str]] = {}
+
+    all_robots = _discover_python_robots(repo_root, head)
+    touched_robots = {
+        parts[1]
+        for path in changed_files
+        if path.startswith("robots/")
+        and len(parts := path.split("/")) >= 3
+        and parts[1] in all_robots
+    }
+    if len(touched_robots) >= 2:
+        missing_robots = sorted(all_robots - touched_robots)
+        if missing_robots:
+            untouched["robots"] = missing_robots
+
+    all_planners = _discover_planner_backends(repo_root, head)
+    touched_planners = {
+        name
+        for path in changed_files
+        if (name := _planner_backend_name(path)) is not None and name in all_planners
+    }
+    if len(touched_planners) >= 2:
+        missing_planners = sorted(all_planners - touched_planners)
+        if missing_planners:
+            untouched["planners"] = missing_planners
+
+    return untouched
 
 
 def _recent_history(
@@ -826,6 +859,7 @@ def build_brief(
         repo_root, grep_head, changed_files | set(rename_map.values()), tokens
     )
     new_unconsumed = _find_unconsumed_new_symbols(repo_root, grep_head, diff_text)
+    untouched_siblings = _find_untouched_siblings(repo_root, grep_head, changed_files)
 
     core_for_history = (
         partitions["shared_infra"]
@@ -865,6 +899,7 @@ def build_brief(
         "design_signals": design_signals,
         "untouched_consumers": untouched,
         "new_unconsumed_symbols": new_unconsumed,
+        "untouched_siblings": untouched_siblings,
         "recent_main_history": history,
     }
 
@@ -923,6 +958,13 @@ def _render_text(brief: dict[str, object]) -> str:
         )
         for item in new_unconsumed:
             lines.append(f"  - `{item['symbol']}` ({item['path']})")
+
+    untouched_siblings: dict[str, list[str]] = brief.get("untouched_siblings", {})  # type: ignore[assignment]
+    if untouched_siblings:
+        lines.append("")
+        lines.append("Parallel-path siblings untouched by this diff:")
+        for kind, names in untouched_siblings.items():
+            lines.append(f"  - {kind}: {', '.join(names)}")
 
     history: dict[str, list[str]] = brief["recent_main_history"]  # type: ignore[assignment]
     if history:

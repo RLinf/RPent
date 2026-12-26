@@ -15,6 +15,9 @@ Coding agents repeat a small set of mistakes in RPent, and reviewers send them b
 | Brittle string parsing, error-message substring matching, or magic-prefix heuristics | Use an explicit enum, dataclass, protocol field, or existing authoritative parser | § Fix at the owning layer |
 | Public constructors cluttered with internal buffer sizes or tuning knobs (`*_bytes`, `*_threshold*`) | Keep internal constants private with sensible defaults; expose only caller-facing choices | § Small abstractions with one owner |
 | A refactor that changes behavior on an untouched planner (`rpent/planner/`: `api`, `codex`, `claude_code`, `gemini_cli`, `opencode`, `flash`), Code as Policy, or Dashboard path | Trace every entry point and planner against `main`; name, document, and test intended differences | § Preserve behavior |
+| Shipping new public functions, classes, hooks, or parameters with zero in-repo production callers (horizontal split without a consumer), or adding overlapping helpers instead of extending an existing one | Wire a production caller in the same PR, keep internal helpers private (`_name`), reuse `rpent/utils/` / sibling helpers, or land with the consumer PR (`code/unconsumed-symbol` warns on these) | § Small abstractions with one owner |
+| Adding a new status string literal or physical threshold default (such as normalized `[0, 1]` gripper tolerances) without checking sibling dataclasses or metric robots | Reuse sibling status vocabularies (e.g. `ServoResult.status`) and validate/document units across both normalized and metric robots | § Small abstractions with one owner |
+| Mutating in-flight synchronization state (`Event`, `Condition`, `in_flight` map) without `try ... finally` wakeup/cleanup, or adding a batch path (`batch_*`, `execute_readonly_batch`) that diverges from single-call budget, cancellation, `reset()`, or error semantics | Always notify waiters (`done.set()`) and clean up inside `try ... finally`; enforce identical budget, cancellation, episode-reset, and error contracts on single and batch paths | § Small abstractions with one owner |
 
 ## Defensive and dead code
 
@@ -22,7 +25,7 @@ Coding agents repeat a small set of mistakes in RPent, and reviewers send them b
 |---|---|---|
 | `hasattr`, `getattr(x, "y", None)`, `isinstance` ladders, or `None` checks for guaranteed internal contracts | Trust internal contracts; validate external inputs once at the owning boundary | § No unnecessary protection code |
 | Replacing `obj.attr` with `getattr`/`hasattr` or adding fallback guards in product code so incomplete test mocks pass | Keep direct member access; construct the real object or satisfy its contract in the test | § No unnecessary protection code |
-| `try: ... except Exception:` that logs and continues in a broken state, or bare `except: pass` | Let the error surface, or raise a contextual error with `raise ... from exc` | § No unnecessary protection code |
+| `try: ... except Exception:` that logs and continues in a broken state, bare `except: pass`, or wrapping arbitrary exceptions into a broad `RuntimeError` that outer tool handlers silently turn into `ToolResult` errors | Let unexpected errors propagate, or raise a dedicated typed exception with `raise ... from exc` | § No unnecessary protection code |
 | Retries, `time.sleep` waits, background sweep threads, cascading bypass kwargs (`ignore_*`/`skip_*`/`allow_*`), or compatibility shims for unproven failures | Enforce ownership at the boundary and fail fast, or add a test demonstrating the failure | § No unnecessary protection code |
 | Unused helpers, CLI flags, prompt variables, or commented-out code | Delete them | patterns.md § Code |
 | Returning base64 images or huge arrays in tool-result text | Save artifacts to disk and return concise paths/metadata | § Prompts and tool contracts |
@@ -53,6 +56,8 @@ Coding agents repeat a small set of mistakes in RPent, and reviewers send them b
 | Unit tests that require GPUs, network access, model checkpoints, or simulator extras | Keep `tests/unit_tests/` offline on CPU with local loopback or edge fakes; put GPU checks under `tests/e2e_tests/` | AGENTS.md § Tests |
 | Tests that mostly assert mocks were called or mirror internal implementation details | Test observable behavior through the public contract | patterns.md § Tests |
 | Weakening an assertion or skipping a failing test so CI goes green | Fix the underlying bug, or explain to the user why the contract changed | CONTRIBUTING.md § Project red lines |
+| Writing vacuous tests that still pass if the fix or check is removed (e.g. placing a line-threshold test in an always-triggered path, matching a wrong path/token, or omitting negative/empty cases) | Pair positive and negative/boundary assertions in the same test (below vs. above threshold, empty `frozenset()`, leading `-`, invalid inputs) so reverting the fix fails the test | AGENTS.md § Tests |
+| Writing skill, tooling, or CLI scripts that assume Python 3.11+, installed optional packages, a local `main` branch, repo-root `CWD`, or online `uv` access | Support Python 3.10 (`tomli` fallback), degrade with `skipped:` when optional deps are missing, handle detached/shallow checkouts, resolve paths against `root`, and pass `--flag="$VAL"` for untrusted values | AGENTS.md § Optional dependencies and lazy imports |
 
 ## Process
 

@@ -576,3 +576,59 @@ def test_preflight_classifies_ci_scripts_under_tests_as_workflows_install_and_fl
     ]
     rendered = preflight["_render_text"](brief)
     assert "dead_public_api" in rendered
+
+
+def test_preflight_reports_untouched_robot_and_planner_siblings(tmp_path):
+    _init_repo(tmp_path)
+    for robot in ("alpha", "beta", "gamma"):
+        rdir = tmp_path / "robots" / robot
+        rdir.mkdir(parents=True)
+        (rdir / "__init__.py").write_text("", encoding="utf-8")
+        (rdir / "tools.py").write_text("x = 1\n", encoding="utf-8")
+    # Manifest-only robot dir without __init__.py must not be listed as a Python robot.
+    (tmp_path / "robots" / "manifest_only").mkdir(parents=True)
+    (tmp_path / "robots" / "manifest_only" / "component.toml").write_text(
+        'name = "robot-manifest-only"\n', encoding="utf-8"
+    )
+    pdir = tmp_path / "rpent" / "planner"
+    (pdir / "stateless").mkdir(parents=True)
+    (pdir / "rollout").mkdir(parents=True)
+    (pdir / "utils").mkdir(parents=True)
+    for rel in (
+        "__init__.py",
+        "base.py",
+        "api_loop.py",
+        "codex.py",
+        "stateless/obs.py",
+        "rollout/planner.py",
+        "utils/mcp.py",
+    ):
+        (pdir / rel).write_text("x = 1\n", encoding="utf-8")
+    _commit_all(tmp_path, "base")
+
+    # Touching only 1 robot and 1 planner must NOT trigger untouched_siblings.
+    subprocess.run(
+        ["git", "checkout", "-b", "single"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "robots" / "alpha" / "tools.py").write_text("x = 2\n", encoding="utf-8")
+    (pdir / "api_loop.py").write_text("x = 2\n", encoding="utf-8")
+    _commit_all(tmp_path, "single peer edit")
+    single_brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert single_brief["untouched_siblings"] == {}
+
+    # Touching >=2 robots and >=2 planners reports the remaining untouched siblings.
+    (tmp_path / "robots" / "beta" / "tools.py").write_text("x = 2\n", encoding="utf-8")
+    (pdir / "stateless" / "obs.py").write_text("x = 2\n", encoding="utf-8")
+    _commit_all(tmp_path, "multi peer edit")
+    multi_brief = preflight["build_brief"](tmp_path, "main", "HEAD")
+    assert multi_brief["untouched_siblings"] == {
+        "robots": ["gamma"],
+        "planners": ["codex", "rollout"],
+    }
+    rendered = preflight["_render_text"](multi_brief)
+    assert "Parallel-path siblings untouched by this diff:" in rendered
+    assert "robots: gamma" in rendered
+    assert "planners: codex, rollout" in rendered

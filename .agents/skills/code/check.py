@@ -424,6 +424,72 @@ def check_shell_syntax(path: str, root: Path | None = None) -> list[route.Findin
     ]
 
 
+def check_unconsumed_new_symbols(
+    selection: route.Selection, root: Path | None = None
+) -> list[route.Finding]:
+    """Warn (minor) on newly added public product symbols with zero non-test callers."""
+    base_dir = root or route.REPO_ROOT
+    product_py = sorted(
+        c.path
+        for c in selection.changes
+        if c.status != "D"
+        and c.path.endswith(".py")
+        and c.path.startswith(tuple(f"{r}/" for r in PACKAGE_ROOTS))
+    )
+    if not product_py:
+        return []
+    mb = subprocess.run(
+        ["git", "merge-base", selection.base, "HEAD"],
+        cwd=base_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if mb.returncode != 0 or not mb.stdout.strip():
+        return []
+    diff = subprocess.run(
+        ["git", "diff", "-U0", "-M", mb.stdout.strip(), "--", *product_py],
+        cwd=base_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    diff_chunks: list[str] = (
+        [diff.stdout] if diff.returncode == 0 and diff.stdout else []
+    )
+    for change in selection.changes:
+        if (
+            change.status == "A"
+            and change.path in product_py
+            and f" b/{change.path}\n" not in (diff.stdout or "")
+        ):
+            target_file = base_dir / change.path
+            if target_file.is_file():
+                body = "\n".join(
+                    f"+{line}"
+                    for line in target_file.read_text(encoding="utf-8").splitlines()
+                )
+                diff_chunks.append(
+                    f"diff --git a/{change.path} b/{change.path}\n{body}\n"
+                )
+    diff_text = "\n".join(diff_chunks)
+    if not diff_text.strip():
+        return []
+    unconsumed = _shared_ast.find_unconsumed_new_symbols(base_dir, diff_text, head=None)
+    return [
+        route.Finding(
+            "minor",
+            item["path"],
+            None,
+            "code/unconsumed-symbol",
+            f"new public symbol {item['symbol']!r} has no non-test caller; wire a "
+            f"production caller, make it private (_{item['symbol']}), or explain the "
+            "consumer PR in the PR description",
+        )
+        for item in unconsumed
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = route.check_parser(__doc__.splitlines()[0])
     parser.add_argument(
@@ -463,6 +529,7 @@ def main(argv: list[str] | None = None) -> int:
             findings += check_shell_syntax(change.path)
     findings += check_defensive_attr_probes(selection)
     findings += check_no_print(selection)
+    findings += check_unconsumed_new_symbols(selection)
     return route.report("code", findings)
 
 

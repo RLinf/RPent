@@ -18,6 +18,7 @@ A workflow skill acts on a pull request and uses the area skills.
 |---|---|
 | [create-pr](create-pr/SKILL.md) | writes and lints a PR title and description, after the area checks pass |
 | [review-pr](review-pr/SKILL.md) | reviews a PR (or selected local diff), runs the check of every area it touches, and posts the review after asking |
+| [address-review](address-review/SKILL.md) | triages and fixes review comments and CI failures on an open PR, verifies locally, and (when asked) pushes, replies, and resolves threads |
 
 ## The area skill contract
 
@@ -50,9 +51,10 @@ A check exits 1 when it reports a critical or major finding. A check that cannot
 [route.py](route.py) maps the changed files to the areas that own them and runs their checks:
 
 ```bash
-python3 .agents/skills/route.py list          # touched areas, the SKILL.md to read, and their files
-python3 .agents/skills/route.py check         # run each touched area's check
-python3 .agents/skills/route.py check --ci    # also run every area's repo-wide CI static gate
+python3 .agents/skills/route.py list              # touched areas, the SKILL.md to read, and their files
+python3 .agents/skills/route.py check             # run each touched area's check
+python3 .agents/skills/route.py check --ci        # also run every area's repo-wide CI static gate
+python3 .agents/skills/route.py test [pytest...]  # run pytest in local or main-worktree venv
 ```
 
 Both take `--base REF`. Files no area owns, such as agent instructions, are listed as unrouted. The skills come from the checkout that holds `route.py`, and the repository under check is the one the current directory is in, so a review can run the current skills inside the worktree of an older PR.
