@@ -462,7 +462,7 @@ class RoboColiseumPrimitives:
         *, requested: int, executed: int, status: dict[str, Any]
     ) -> dict[str, Any]:
         """Report confirmed steps and the native or execution stop reason."""
-        if status["task_success"]:
+        if status["terminated"] and not status["truncated"] and status["task_success"]:
             reason = "native_success"
         elif status["truncated"]:
             reason = "budget_exhausted"

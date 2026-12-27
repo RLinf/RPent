@@ -809,5 +809,33 @@ def test_robocoliseum_state_task_success_non_leakage_and_parallel_budget_sanitiz
         assert par_win["status"] == "completed"
         assert par_win["stop_reason"] == "native_success"
         assert all(c["status"] == "completed" for c in par_win["children"])
+
+        # RoboColiseumPrimitives.completion() must gate native_success on terminated & not truncated.
+        from robots.robocoliseum.primitives import RoboColiseumPrimitives
+
+        non_terminal = RoboColiseumPrimitives.completion(
+            requested=5,
+            executed=5,
+            status={"task_success": True, "terminated": False, "truncated": False},
+        )
+        assert non_terminal["stop_reason"] == "completed"
+        non_terminal_short = RoboColiseumPrimitives.completion(
+            requested=5,
+            executed=2,
+            status={"task_success": True, "terminated": False, "truncated": False},
+        )
+        assert non_terminal_short["stop_reason"] == "execution_rejected"
+        truncated_win = RoboColiseumPrimitives.completion(
+            requested=5,
+            executed=5,
+            status={"task_success": True, "terminated": True, "truncated": True},
+        )
+        assert truncated_win["stop_reason"] == "budget_exhausted"
+        terminal_win = RoboColiseumPrimitives.completion(
+            requested=5,
+            executed=2,
+            status={"task_success": True, "terminated": True, "truncated": False},
+        )
+        assert terminal_win["stop_reason"] == "native_success"
     finally:
         tk.close()

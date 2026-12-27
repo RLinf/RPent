@@ -215,6 +215,8 @@ def prepare_step_capture(
             "world_from_camera": np.ascontiguousarray(wfc).copy(),
         }
         if depth is not None:
+            # When validate_depth=False, unavailable depth is omitted above while a
+            # present depth array is intentionally retained unvalidated for callers.
             cam_arrays["depth"] = depth
         arrays[cam] = cam_arrays
         sizes[cam] = [int(rgb.shape[1]), int(rgb.shape[0])]
