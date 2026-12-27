@@ -7,9 +7,9 @@ Pages under `get_started/`, `guides/`, `toolkits/`, and `real_world_demos/` help
 Follow this fixed sequence:
 
 1. Requirements (OS, Python, GPU, credentials).
-2. Installation (`./rpent-install.sh install robot-libero --venv .venv-libero` and activate).
+2. Installation (`uv tool install ./cli`, `rpent install --robot libero --venv .venv-libero`, and activate).
 3. Assets and checkpoints.
-4. Planner connection check (`rpent-check-llm`).
+4. Planner connection check (`rpent check-llm`).
 5. One runnable LIBERO-PRO task.
 6. Expected artifacts and native success criterion.
 7. Common failures.

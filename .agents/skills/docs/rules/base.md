@@ -16,7 +16,7 @@ Leaderboard (`leaderboard/`) and Resources (`resources/`) pages follow this file
 
 The reader of a user-facing page is an engineer running tasks with RPent who has not opened its source code.
 
-- Describe what the reader runs, configures, and observes: CLI flags, install components (`./rpent-install.sh install <component>`), environment variables, saved artifacts, and the environment's native success criterion.
+- Describe what the reader runs, configures, and observes: CLI flags, install commands (`rpent install --robot <name>`), environment variables, saved artifacts, and the environment's native success criterion.
 - Name a piece of code only when the reader types, runs, opens, or edits it: commands, CLI flags, config keys, paths, and—on Development pages—the public classes and hooks a contributor implements or calls.
 - Never explain user-facing behavior by touring `rpent/`, `robots/`, or `components/` modules.
 - Rewrite code-tour sentences around observable behavior:

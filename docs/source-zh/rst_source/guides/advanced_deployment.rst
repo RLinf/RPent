@@ -16,7 +16,7 @@ LIBERO 环境服务
 
 .. code-block:: bash
 
-   ./rpent-install.sh install sim-libero --venv .venv-sim-libero
+   rpent install --sim libero --venv .venv-sim-libero
    source .venv-sim-libero/bin/activate
    export LIBERO_TYPE=pro
    python -m components.sim.libero.env_server \
@@ -34,7 +34,7 @@ Pi0.5 VLA 服务
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-openpi infra-rlinf --venv .venv-openpi
+   rpent install --model openpi --infra rlinf --venv .venv-openpi
    source .venv-openpi/bin/activate
    export PI05_CHECKPOINT_PATH=/path/to/rlinf-pi05-libero-130-fullshot-sft
    python -m components.models.openpi.server \
@@ -83,7 +83,7 @@ SAM3 服务
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-sam3 --venv .venv-sam3
+   rpent install --model sam3 --venv .venv-sam3
    source .venv-sam3/bin/activate
    export SAM3_CHECKPOINT_PATH=/path/to/sam3/sam3.pt
    python -m components.models.sam3.server \

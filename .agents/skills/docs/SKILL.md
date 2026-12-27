@@ -65,7 +65,7 @@ Page findings count only on the lines the change adds, because older pages may p
 | `docs/nested-tabset` | major | nested `.. tab-set::` directives creating stacked tab bars |
 | `docs/heading-consistency` | major | redundant `.. contents::` directive or mismatched EN/ZH heading-level sequence |
 | `docs/no-todo` | major | unfinished `TODO`, `TBD`, or `FIXME` marker in published docs |
-| `docs/legacy-install` | major | legacy `pip install -e ".[<extra>]"` install command outside `get_started/installation.rst` (use `./rpent-install.sh install <component>`) |
+| `docs/legacy-install` | major | legacy `pip install -e ".[<extra>]"` install command outside `get_started/installation.rst` (use `rpent install --robot <name>`) |
 | `docs/path-exists` | major | repository file path (`rpent/`, `robots/`, `components/`, `tests/`) cited in prose that does not exist on disk |
 | `docs/heading` | minor | a code identifier in a heading outside Development and CLI reference |
 | `docs/heading-length` | minor | an overly long heading (> 64 EN chars or > 26 ZH CJK-equiv chars) outside Development and CLI reference |
@@ -80,7 +80,7 @@ Then read every changed page in full, in both languages, as a reader new to RPen
 - [ ] The checklist in the page type's rules file holds.
 - [ ] **Readability and conciseness**: apply [rules/base.md](rules/base.md#prefer-simplicity-and-readability-over-verbosity). Flag stiff prose, machine-translated or clause-by-clause Chinese, long-winded explanations, internal code citations or developer internals leaking into user pages / duplicating `development/`, repeated negative-contrast framing, and pages bloatier than a clean `main` sibling.
 - [ ] **Code examples**: snippets and commands are complete, copyable, and runnable as written — no placeholder domains (`example.com`), fictional flags/paths, or unframed pseudo-code mixed into runnable steps (illustrative sketches on `development/` are labeled as such).
-- [ ] **Commands and sibling alignment**: one clean copyable main path; commands match actual CLI flags, `component.toml` install commands (`./rpent-install.sh install <component>`), and defaults; simulator guides distinguish planner `finish` from native `terminated`.
+- [ ] **Commands and sibling alignment**: one clean copyable main path; commands match actual CLI flags, `component.toml` install commands (`rpent install --robot <name>`), and defaults; simulator guides distinguish planner `finish` from native `terminated`.
 - [ ] **Cross-references**: links inside `docs/` use `:doc:` / `:ref:` (no hardcoded `rpent.readthedocs.io` URLs), related guides link instead of duplicating shared setup or CLI tables, and moved/renamed pages have redirects in both `conf.py` files.
 - [ ] **Docs ↔ code accuracy**: every command, flag, env var, install component, path, and capability claim matches `main` plus the change; public additions, renames, or removals update all affected EN/ZH pages and prompts/docstrings.
 - [ ] **Parity, assets, and README**: paired EN/ZH pages agree on sections, commands, keys, claims, and numbers; media URLs return HTTP 200 directly ([reference.md § Asset and media references](reference.md#asset-and-media-references)); noteworthy features get a README highlight ([rules/readme.md](rules/readme.md)).

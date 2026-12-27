@@ -85,7 +85,7 @@ RoboDojo 要求 Python 3.11。宿主机需安装兼容 `Isaac Sim 5.1 <https://d
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robodojo --venv .venv-robodojo
+   rpent install --robot robodojo --venv .venv-robodojo
    source .venv-robodojo/bin/activate
 
 .. dropdown:: Blackwell GPU 安装
@@ -225,7 +225,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 
 .. code-block:: bash
 
-   rpent-check-llm --planner codex --model gpt-6.2-astra
+   rpent check-llm --planner codex --model gpt-6.2-astra
    export ROBODOJO_PLACEMENT_SETTLE_STEPS=1000  # 推荐：让物体充分稳定；不设置时默认等待 20 步
    export OMNI_KIT_ACCEPT_EULA=YES  # 推荐用于首次非交互启动，提前接受 Kit 许可；已接受时可省略
    rpent --robot robodojo --am-backend vpp2 \
@@ -313,7 +313,7 @@ SAM3 用于物体分割。先在 `facebook/sam3 模型页面 <https://huggingfac
 单回合验证
 ~~~~~~~~~~
 
-1. **准备运行环境和规划器。** 在 RPent 的 ``main`` 分支源码目录中按 `安装与资源准备`_ 激活 ``.venv-robodojo`` 环境，确认命令行能运行录制视频所需的 ``ffmpeg``。按 :doc:`../guides/configure_planner` 配置 Codex 凭据，再用 ``rpent-check-llm --planner codex --model gpt-6.2-astra`` 检查连接。首次以非交互方式启动 Isaac Sim 前，运行 ``export OMNI_KIT_ACCEPT_EULA=YES``。
+1. **准备运行环境和规划器。** 在 RPent 的 ``main`` 分支源码目录中按 `安装与资源准备`_ 激活 ``.venv-robodojo`` 环境，确认命令行能运行录制视频所需的 ``ffmpeg``。按 :doc:`../guides/configure_planner` 配置 Codex 凭据，再用 ``rpent check-llm --planner codex --model gpt-6.2-astra`` 检查连接。首次以非交互方式启动 Isaac Sim 前，运行 ``export OMNI_KIT_ACCEPT_EULA=YES``。
 2. **准备仿真资源和官方评测客户端。** 按 `下载仿真资源`_ 下载资源并设置 ``ROBODOJO_ASSETS_ROOT``，然后按下面的说明检出源码、生成 cuRobo 配置并开启相机输出。这些配置只需做一次。
 
    .. dropdown:: 首次运行必做：配置 RoboDojo 官方评测客户端

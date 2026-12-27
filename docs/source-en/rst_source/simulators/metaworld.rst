@@ -94,7 +94,7 @@ Install the ``robot-metaworld`` component into its own environment. MetaWorld sh
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-metaworld --venv .venv-metaworld
+   rpent install --robot metaworld --venv .venv-metaworld
    source .venv-metaworld/bin/activate
 
 .. note::

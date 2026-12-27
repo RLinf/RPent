@@ -45,7 +45,7 @@
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-<name> --venv .venv-<name>
+   rpent install --robot <name> --venv .venv-<name>
    source .venv-<name>/bin/activate
 
 标定与配置

@@ -37,7 +37,7 @@ Molmo 需要 ``transformers>=4.57``，与 OpenPI/Pi0.5\ （锁定 ``4.53.2``）�
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-molmo --venv .venv-molmo
+   rpent install --model molmo --venv .venv-molmo
 
 从 `Hugging Face <https://huggingface.co/allenai/Molmo2-8B>`_ 或 `ModelScope <https://modelscope.cn/models/allenai/Molmo2-8B>`_ 下载 ``allenai/Molmo2-8B``，然后启动服务：
 

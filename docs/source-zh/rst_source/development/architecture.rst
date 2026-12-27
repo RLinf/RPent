@@ -63,7 +63,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 - ``rpent/`` 下新增的顶级包须对应中性能力层（能在 ``v2``、``r2`` 等后续版本中复用，避免带版本号的项目或模型代号），并在 ``tests/tooling/layout.py`` 的 ``CORE_TOP_LEVEL_PACKAGES`` 与中英文 ``architecture.rst`` 中登记。
 - 核心 ``rpent/`` 不引入下游 ``components/tools/`` 的参数词汇，也不写死单一模型或训练器的默认值。新增 ``server``、``client``、``transport`` 或 ``cli`` 层前，先确认它没有重复 ``rpent/utils/rpc/`` 的能力，且不属于外部训练或编排框架。
 
-打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent-install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
+打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
 
 .. code-block:: text
 

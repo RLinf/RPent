@@ -46,7 +46,7 @@ its usual command. The walkthrough below uses LIBERO-PRO as an example.
 Check the GPU requirements in :doc:`../get_started/quickstart` and follow
 steps 1 and 2 to install LIBERO-PRO and download assets and checkpoints.
 In the same environment, configure :ref:`Codex <planner-codex>` and run
-``rpent-check-llm --planner codex``.
+``rpent check-llm --planner codex``.
 
 The command below runs Object Swap task 2 with seed 0. RPent starts the
 LIBERO-PRO, Pi0.5, and SAM3 services automatically and writes submitted

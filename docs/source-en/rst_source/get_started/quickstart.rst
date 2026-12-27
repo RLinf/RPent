@@ -3,32 +3,29 @@ Quick Start
 
 Install RPent, run one LIBERO-PRO task, and inspect its result. This example uses the Claude Code planner, Pi0.5 for robot actions, and SAM3 for visual segmentation.
 
-For another platform, follow :doc:`../simulators/robocasa`, :doc:`../simulators/robotwin`, or :doc:`real-world robot deployment <../real_world_robots/index>` and use that platform’s requirements.
+For another platform, follow :doc:`../simulators/robocasa`, :doc:`../simulators/robotwin`, or :doc:`real-world robot deployment <../real_world_robots/index>`.
 
 Requirements
 ------------
 
 - Linux, an NVIDIA GPU, and a driver compatible with the selected PyTorch CUDA build.
 - ``git``, ``bash``, and a C/C++ toolchain.
-- `uv <https://docs.astral.sh/uv/getting-started/installation/>`_ to create the environment and install the components. The installer picks the newest Python minor the components support (3.12 for this example) and has uv install it.
+- `uv <https://docs.astral.sh/uv/getting-started/installation/>`_ to create the environment and install components. ``rpent install`` selects the newest Python minor the components support (3.12 here) and installs it with ``uv``.
 - An Anthropic API key with access to the example model, and network access to download assets and weights. Model calls incur API charges.
 
 1. Install RPent
 ----------------
 
-Create the LIBERO-PRO environment and activate it:
+Clone the repository, install the ``rpent-cli`` launcher once, then create and activate the LIBERO-PRO environment:
 
 .. code-block:: bash
 
-   git clone https://github.com/RLinf/RPent.git
-   cd RPent
-   ./rpent-install.sh install robot-libero --venv .venv-libero
+   git clone https://github.com/RLinf/RPent rpent && cd rpent
+   uv tool install ./cli
+   rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-The components pin Python, the RLinf revision, Pi0.5, SAM3, and the LIBERO
-packages together. Pass ``--torch-backend <backend>`` (for example ``cu126`` or
-``cu128``) if your driver needs a specific PyTorch CUDA build. See
-:doc:`installation` for every component, its install command, and diagnostics.
+``rpent install`` pins Python, RLinf, Pi0.5, SAM3, and LIBERO together. Add ``--use-mirror`` for China mirrors or ``--torch-backend <backend>`` (for example ``cu126`` or ``cu128``) if your driver needs a specific PyTorch CUDA build. See :doc:`installation` for all components and diagnostics.
 
 Run the remaining commands in this terminal from the RPent repository root. In a new terminal, activate ``.venv-libero`` and set the checkpoint paths and API key again.
 
@@ -55,19 +52,19 @@ Download Pi0.5 and SAM3, then set their paths:
    export PI05_CHECKPOINT_PATH="$PWD/checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT"
    export SAM3_CHECKPOINT_PATH="$PWD/checkpoints/sam3/sam3.pt"
 
-Pi0.5 executes robot actions; SAM3 locates objects in images. SAM3 is also available on Hugging Face; see :doc:`../simulators/libero` for access and alternative download instructions.
+SAM3 is also available on Hugging Face; see :doc:`../simulators/libero` for access and alternative download instructions.
 
 3. Configure and Check the Planner
 ----------------------------------
 
-Replace ``YOUR_API_KEY`` with your key:
+Set your Anthropic API key (replace ``YOUR_API_KEY``) and verify connectivity:
 
 .. code-block:: bash
 
    export ANTHROPIC_API_KEY="YOUR_API_KEY"
-   rpent-check-llm --planner claude_code --model claude-opus-4-8
+   rpent check-llm --planner claude_code --model claude-opus-4-8
 
-The official Anthropic endpoint needs no ``ANTHROPIC_BASE_URL`` setting. See :doc:`../guides/configure_planner` for custom endpoints and other planners. Proceed after the check passes; it verifies model-service authentication and connectivity.
+Proceed after the check passes. See :doc:`../guides/configure_planner` for a custom ``ANTHROPIC_BASE_URL`` or other planners.
 
 4. Run Your First Task
 ----------------------
@@ -81,20 +78,20 @@ Run task ``2`` in ``libero_object_swap`` with scene seed ``0``:
      --planner claude_code --model claude-opus-4-8 \
      --output-dir ./logs/first-libero-pro
 
-The terminal shows environment, VLA, and SAM3 service startup, followed by planner messages and tool calls. Inspect ``logs/first-libero-pro/`` when the run ends. Choose a new output directory for later runs to preserve this record.
+The terminal shows environment, VLA, and SAM3 service startup, followed by planner messages and tool calls. Choose a new output directory for later runs to preserve this record.
 
 5. Inspect the Result
 ---------------------
 
-- ``episode.mp4``: replay the robot’s actions.
+Open ``logs/first-libero-pro/`` when the run ends to check the saved artifacts:
+
+- ``episode.mp4``: replay the robot's actions.
 - ``transcript_*.json``: inspect planner messages, tool calls, and the finish state.
 - ``run.log``: inspect runtime messages and errors.
 
-For LIBERO, success is the top-level ``terminated`` value in the final environment state, available in the result of ``view_env_state(step=-1)``. The planner’s ``finish`` status alone does not establish environment success.
+For LIBERO, success is the top-level ``terminated`` value in the final environment state, available in the result of ``view_env_state(step=-1)``. The planner's ``finish`` status alone does not establish environment success.
 
-See :ref:`run-output-files` for default directory names, exported action sequences, and step artifacts.
-
-See :ref:`dashboard-usage` to watch cameras and actions live. For more tasks, exploration, and experiment reproduction, continue with :doc:`../simulators/libero`.
+See :ref:`run-output-files` for default directory names, exported action sequences, and step artifacts, :ref:`dashboard-usage` to watch cameras and actions live, and :doc:`../simulators/libero` for more tasks, exploration, and experiment reproduction.
 
 .. _quickstart-interactive:
 
@@ -112,9 +109,9 @@ If a Step Fails
    * - Symptom
      - Action
    * - Model connection fails
-     - Check the key, model access, and endpoint; rerun ``rpent-check-llm``.
+     - Check the key, model access, and endpoint; rerun ``rpent check-llm``.
    * - Asset download fails
-     - Rerun the download. If Hugging Face is slow, optionally set ``HF_ENDPOINT=https://hf-mirror.com`` for that command.
+     - Rerun the download. If Hugging Face is slow, set ``HF_ENDPOINT=https://hf-mirror.com`` for that command.
    * - Environment or model fails to start
      - Check both checkpoint paths, then inspect ``env_server.log``, ``vla_server.log``, or ``sam3_server.log``. For out-of-memory errors, check other GPU processes.
    * - Task runs but does not succeed

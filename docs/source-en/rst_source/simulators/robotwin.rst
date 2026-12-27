@@ -85,26 +85,23 @@ to run the RLinf installer or clone RoboTwin separately:
 
 .. code-block:: bash
 
-   git clone https://github.com/RLinf/RPent.git
-   cd RPent
-   ./rpent-install.sh install robot-robotwin --venv .venv-robotwin
+   git clone https://github.com/RLinf/RPent rpent && cd rpent
+   uv tool install ./cli
+   rpent install --robot robotwin --venv .venv-robotwin
    source .venv-robotwin/bin/activate
 
-For networks closer to Chinese PyPI mirrors, pass ``--index-url`` (see
-:doc:`../get_started/installation` for mirror and CUDA backend options):
+For China mirrors (PyPI, Python downloads, and GitHub clones), add
+``--use-mirror`` (see :doc:`../get_started/installation` for mirror and CUDA
+backend options):
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robotwin --venv .venv-robotwin \
-     --index-url https://mirrors.aliyun.com/pypi/simple
+   rpent install --robot robotwin --venv .venv-robotwin --use-mirror
 
 .. note::
 
-   - ``sim-robotwin`` pins SAPIEN 3.0.0b1; other versions can change simulator
-     observations and reduce model performance.
-   - The RoboTwin and LingBot runtimes come from PyPI, but cuRobo is still
-     built from a GitHub tag, so installation requires GitHub access even with
-     a PyPI mirror.
+   ``sim-robotwin`` pins SAPIEN 3.0.0b1; other versions can change simulator
+   observations and reduce model performance.
 
 Download Assets
 ---------------
@@ -150,8 +147,8 @@ In a separate Python 3.11 model environment, install the policy dependencies
 following the official
 `UniWAM RoboTwin deployment guide <https://github.com/UniWAM/UniWAM/tree/8dcd3401bccda8c002fc558e356b975b1789eecd/inference/robotwin/uniwam>`_,
 then install RPent with ``pip install -e /path/to/RPent``. That environment
-belongs to the UniWAM deployment rather than to an ``rpent-install`` component,
-so ``rpent-install doctor`` does not cover it.
+belongs to the UniWAM deployment rather than to an ``rpent install`` component,
+so ``rpent doctor`` does not cover it.
 A verified dependency combination is Torch 2.6.0+cu124, torchvision 0.21.0+cu124,
 FlashAttention 2.7.4.post1, Transformers 4.57.3, Diffusers 0.35.1,
 DeepSpeed 0.16.9 and NumPy 1.26.4.

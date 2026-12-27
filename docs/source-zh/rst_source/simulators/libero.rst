@@ -104,13 +104,13 @@ LIBERO
      - 安装命令
      - 资源下载
    * - ``standard``
-     - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+     - ``rpent install --robot libero --venv .venv-libero``
      - ``libero-download-assets --skip-existing``
    * - ``pro``
-     - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+     - ``rpent install --robot libero --venv .venv-libero``
      - ``liberopro-download-assets --skip-existing``
    * - ``plus``
-     - ``./rpent-install.sh install robot-libero_plus --venv .venv-libero-plus``
+     - ``rpent install --robot libero_plus --venv .venv-libero-plus``
      - ``liberoplus-download-assets --skip-existing``
 
 上述环境均已包含 Pi0.5（``rpent-openpi``）、SAM3 与 RLinf 运行时（``infra-rlinf``）。模型权重需按下文单独下载。

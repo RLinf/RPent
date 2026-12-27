@@ -80,7 +80,7 @@ Install the ``robot-<name>`` component into an isolated virtual environment:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-<name> --venv .venv-<name>
+   rpent install --robot <name> --venv .venv-<name>
    source .venv-<name>/bin/activate
 
 Download the required simulator assets and action-model weights:

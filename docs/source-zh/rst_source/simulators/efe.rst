@@ -128,7 +128,7 @@ Linux 宿主机前置要求：
       test -f "$EFE_TASK/task.toml"
 
    - ``MODEL_HOST``：传给 ``--allow-agent-host`` 的模型 API 纯主机名（不带 ``https://`` 或路径），用于放行容器网络访问。使用自定义端点时需同步修改 ``OPENAI_BASE_URL`` 与 ``MODEL_HOST``。
-   - 可选连通性自检：在宿主机执行 ``rpent-check-llm --planner codex --model <模型> --json``\ （宿主机需设置 ``CODEX_API_KEY``；容器内若未设置 ``CODEX_*``，适配器会自动从 ``OPENAI_*`` 映射）。
+   - 可选连通性自检：在宿主机执行 ``rpent check-llm --planner codex --model <模型> --json``\ （宿主机需设置 ``CODEX_API_KEY``；容器内若未设置 ``CODEX_*``，适配器会自动从 ``OPENAI_*`` 映射）。
 
 运行一个任务
 ------------
@@ -311,7 +311,7 @@ IK 技能（**Skills**）：
 ----------------
 
 不经过 Harbor 时，可直接用 ``rpent`` 连接已启动的 EFE 任务服务以调试 Prompt 或\
-工具调用（该命令不会启动仿真环境，也不运行评分程序）。若需在 ``$EFE_ROOT/.venv`` 之外创建独立的宿主机调试环境，可执行 ``./rpent-install.sh install robot-efe --venv .venv-efe``：
+工具调用（该命令不会启动仿真环境，也不运行评分程序）。若需在 ``$EFE_ROOT/.venv`` 之外创建独立的宿主机调试环境，可执行 ``rpent install --robot efe --venv .venv-efe``：
 
 .. code-block:: bash
 

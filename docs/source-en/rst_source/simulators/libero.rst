@@ -110,13 +110,13 @@ in its own virtual environment. Choose the variant at runtime with
      - Install
      - Assets
    * - ``standard``
-     - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+     - ``rpent install --robot libero --venv .venv-libero``
      - ``libero-download-assets --skip-existing``
    * - ``pro``
-     - ``./rpent-install.sh install robot-libero --venv .venv-libero``
+     - ``rpent install --robot libero --venv .venv-libero``
      - ``liberopro-download-assets --skip-existing``
    * - ``plus``
-     - ``./rpent-install.sh install robot-libero_plus --venv .venv-libero-plus``
+     - ``rpent install --robot libero_plus --venv .venv-libero-plus``
      - ``liberoplus-download-assets --skip-existing``
 
 Each environment includes Pi0.5 (``rpent-openpi``), SAM3, and the RLinf runtime

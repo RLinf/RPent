@@ -9,7 +9,7 @@
 前置条件
 --------
 
-- 已安装开发环境（``./rpent-install.sh install infra-dev --venv .venv-dev``）。
+- 已安装开发环境（``rpent install --infra dev --venv .venv-dev``）。
 - <所需的上游依赖、权重或仿真/硬件条件。>
 
 扩展点与改动文件
@@ -47,5 +47,5 @@
 .. code-block:: bash
 
    ./tests/tooling/run.sh layout
-   ./rpent-install.sh check --all
+   rpent check --all
    pytest tests/unit_tests/<area>/ -v

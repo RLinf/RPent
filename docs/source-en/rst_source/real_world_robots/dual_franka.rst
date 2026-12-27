@@ -21,23 +21,13 @@ arms, local SAM3, and their dependencies:
 
 .. code-block:: bash
 
-   git clone https://github.com/RLinf/RPent.git
-   cd RPent
-   ./rpent-install.sh install robot-dual_franka \
-     --venv .venv-dual-franka-real
+   git clone https://github.com/RLinf/RPent rpent && cd rpent
+   uv tool install ./cli
+   rpent install --robot dual_franka --venv .venv-dual-franka-real
    source .venv-dual-franka-real/bin/activate
 
-If Python package downloads are slow, set the
-`Tsinghua PyPI mirror <https://mirrors.tuna.tsinghua.edu.cn/help/pypi/>`_
-before running that install command (see :doc:`../get_started/installation` for
-other mirror and CUDA backend options):
-
-.. code-block:: bash
-
-   export UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-
-The mirror changes only the Python package index; it does not proxy Git
-repositories, direct download URLs or model weights.
+For China mirrors, add ``--use-mirror`` to ``rpent install`` (see
+:doc:`../get_started/installation` for mirror and CUDA backend options).
 
 Check libfranka compatibility with the robot firmware before connecting.
 The calibration state reader also needs libfranka development files; see the

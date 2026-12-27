@@ -79,7 +79,7 @@
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-<name> --venv .venv-<name>
+   rpent install --robot <name> --venv .venv-<name>
    source .venv-<name>/bin/activate
 
 下载所需的仿真资源和动作模型权重：

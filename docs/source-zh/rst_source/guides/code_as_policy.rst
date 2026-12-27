@@ -22,7 +22,7 @@ Code as Policy 模式
 
 Code as Policy 模式适用于 RPent 支持的任意仿真环境或真实机器人，在原有运行命令中加上 ``--policy-mode code`` 即可启用。下面以 LIBERO-PRO 为例演示完整流程。
 
-请先查看 :doc:`../get_started/quickstart` 中的 GPU 要求，并按前两步安装 LIBERO-PRO、下载仿真资源和模型权重。接着在同一个虚拟环境中配置 :ref:`Codex <planner-codex>`\ ，运行 ``rpent-check-llm --planner codex`` 确认连通。
+请先查看 :doc:`../get_started/quickstart` 中的 GPU 要求，并按前两步安装 LIBERO-PRO、下载仿真资源和模型权重。接着在同一个虚拟环境中配置 :ref:`Codex <planner-codex>`\ ，运行 ``rpent check-llm --planner codex`` 确认连通。
 
 以下命令运行 Object Swap 套件的任务 2（seed 0）。运行后，RPent 会自动启动 LIBERO-PRO、Pi0.5 和 SAM3 服务，并把规划器提交的代码与工具调用记录保存到 ``./runs/code-as-policy/code_policy/``\ 。每次运行请用 ``--output-dir`` 指定新的输出目录。
 

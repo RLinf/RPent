@@ -10,37 +10,36 @@ Requirements
 ------------
 
 - Linux ``x86_64`` and `uv <https://docs.astral.sh/uv/getting-started/installation/>`_.
-- Python 3.10–3.12. ``rpent install`` automatically selects the newest supported
-  minor accepted by all requested components and asks ``uv`` to provision it.
+- Python 3.10–3.12. ``rpent install`` picks the newest version supported by
+  all requested components and installs it with ``uv``.
 - An NVIDIA GPU and driver compatible with the selected component's PyTorch build.
 
 Install an Environment
 ----------------------
 
-Clone the repository and install the zero-dependency ``rpent-cli`` launcher
-once outside your robot virtual environments (so ``rpent`` is available before
-any ``.venv-*`` exists):
+Clone the repository, install the ``rpent-cli`` launcher once, then create and
+activate your robot environment:
 
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent rpent && cd rpent
-   uv tool install ./cli      # or: pip install ./cli
+   uv tool install ./cli
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-``--env`` is an alias for ``--robot`` (matching RLinf). You can also run tasks
-without manually activating the environment:
-``rpent --venv .venv-libero --robot libero ...``. Without ``rpent-cli``, every
-``install`` / ``list`` / ``check`` / ``doctor`` command works through
-``bash requirements/install.sh`` or ``./rpent-install.sh``—both accept the same
-options, including repeatable selectors (``--robot libero``) and prefixed
-component IDs (``robot-libero``).
+To run tasks without activating the environment, pass ``--venv``:
+``rpent --venv .venv-libero --robot libero ...``.
+
+.. note::
+
+   Without ``rpent-cli``, run the same ``install``, ``list``, ``check``, and
+   ``doctor`` commands through ``bash requirements/install.sh`` (for example,
+   ``bash requirements/install.sh install --robot libero --venv .venv-libero``).
 
 Common installer options:
 
-- **Compose components:** Combine repeatable selectors (``--robot``/``--env``,
-  ``--sim``, ``--model``, ``--tool``, ``--infra``) or prefixed component IDs
-  (such as ``robot-libero``) to share one environment—for example,
+- **Compose components:** Pass multiple flags (``--robot``, ``--sim``,
+  ``--model``, ``--tool``, ``--infra``) in one environment—for example,
   ``--model openpi --infra rlinf`` for a standalone Pi0.5 VLA host, or
   ``--robot libero --infra dev`` for development with test tools.
 - **Select Python:** Pass ``--python <version>`` (such as ``3.11``) to choose a
@@ -52,8 +51,7 @@ Mirrors and CUDA PyTorch Backends
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Pass ``--use-mirror`` to route PyPI packages, Python downloads, and GitHub
-clones through China mirrors without modifying ``~/.gitconfig`` (set
-``GITHUB_PREFIX`` to override the default ``https://gh-proxy.com/`` proxy).
+clones through China mirrors without modifying ``~/.gitconfig``.
 Pass ``--torch-backend`` to select a PyTorch wheel index (``auto``, ``cpu``,
 ``cu124``, ``cu126``, ``cu128``):
 
@@ -70,9 +68,9 @@ To use a custom PyPI mirror, pass
 Common Environments
 -------------------
 
-Installing a ``robot-*`` component pulls in the planner layer, tools,
-simulator, and required model services into one virtual environment. Check each
-platform's guide for extra system prerequisites or asset downloads.
+Installing a ``--robot`` target pulls in the planner layer, tools, simulator,
+and required model services into one virtual environment. Check each platform's
+guide for extra system prerequisites or asset downloads.
 
 .. list-table::
    :header-rows: 1
@@ -147,8 +145,8 @@ platform's guide for extra system prerequisites or asset downloads.
 Verify an Environment
 ---------------------
 
-Run ``doctor`` to check that the installed environment matches its manifests,
-passes dependency checks, and can import every installed component:
+Run ``rpent doctor`` to verify that the installed environment matches its
+manifests, passes dependency checks, and imports every installed component:
 
 .. code-block:: bash
 
@@ -179,11 +177,11 @@ passes dependency checks, and can import every installed component:
 
    If you added extra packages to the environment (such as ``modelscope`` or a
    custom CUDA PyTorch wheel) and both ``uv pip check`` and all component
-   probes succeed, ``doctor`` reports a ``warn`` line instead of failing.
+   probes succeed, ``rpent doctor`` reports a ``warn`` line instead of failing.
 
-   In CI or scripts that run ``rpent doctor`` right after ``install``,
-   pass ``--no-probe`` to ``install`` to skip redundant post-install component
-   import probes.
+   In CI or scripts that run ``rpent doctor`` right after ``rpent install``,
+   pass ``--no-probe`` to ``rpent install`` to skip redundant post-install
+   component import probes.
 
 .. dropdown:: Migrating from Legacy ``pyproject.toml`` Extras
 
@@ -195,7 +193,7 @@ passes dependency checks, and can import every installed component:
       :widths: 36 64
 
       * - Former extra
-        - Current command
+        - Install command
       * - ``.[libero]``, ``.[libero-pro]``
         - ``rpent install --robot libero --venv .venv-libero``
       * - ``.[libero-plus]``
@@ -229,26 +227,26 @@ passes dependency checks, and can import every installed component:
 
    - **Default path:** omitting ``--venv`` installs into
      ``.rpent/venvs/<components joined by +>`` inside the checkout.
-   - **Reuse and extra packages:** re-running ``install`` for the same set of
-     components updates packages in place and preserves extra installed
+   - **Reuse and extra packages:** re-running ``rpent install`` for the same set
+     of components updates packages in place and preserves extra installed
      packages (such as ``modelscope``, ``pre-commit``, or editable RLinf
      checkouts). Pass ``--force`` to recreate the virtual environment cleanly;
      if recreation fails, the previous environment is restored.
    - **Foreign virtual environments:** ``rpent install`` refuses to overwrite a
-     non-empty non-venv directory, and it will not write into a virtualenv
-     created by another tool unless ``--force`` is passed. For externally
-     managed environments, run ``uv pip install -e .`` on service-only hosts
-     (such as the YAM inference machine in :doc:`../real_world_robots/yam`), or
+     non-empty directory that is not a virtual environment, and it will not
+     write into a virtual environment created by another tool without
+     ``--force``. For externally managed environments, run
+     ``uv pip install -e .`` on service-only hosts (such as the YAM inference
+     machine in :doc:`../real_world_robots/yam`), or
      ``uv pip install -e ".[planner]"`` when running the ``rpent`` CLI (such as
      Harbor in :doc:`../simulators/efe`).
    - **PyPI wheel vs. checkout:** ``pip install rpent`` installs the core
-     runtime only (``rpent[planner]`` adds planner adapters and the dashboard)
+     runtime only (``rpent[planner]`` adds planner adapters and the Dashboard)
      without robot integrations or simulator/model components. Run robots from a
-     source checkout built with ``rpent install`` (or
-     ``bash requirements/install.sh``).
+     source checkout built with ``rpent install``.
 
-For contributor manifest checks (``list``, ``check --all``, ``--resolve``), see
-:doc:`../development/testing`.
+For contributor manifest checks (``rpent list``, ``rpent check --all``,
+``--resolve``), see :doc:`../development/testing`.
 
 FAQ
 ---
@@ -270,7 +268,7 @@ When ``UV_LINK_MODE=symlink`` is enabled, ``rpent-liberopro`` and
 ``rpent-libero`` files inside the virtual environment are symlinks into the
 read-only ``uv`` cache, so relative asset lookups resolve into the cache
 directory instead of the environment. Recreate the environment in ``copy``
-mode, or materialize just the affected package from its ``uv pip freeze`` line:
+mode, or reinstall only the affected package from its ``uv pip freeze`` line:
 
 .. code-block:: bash
 
@@ -287,7 +285,7 @@ Slow Installs, GitHub Clone Stalls, or Cache Lock Timeouts
   same PyPI mirror URL; switching mirrors misses the existing cache and forces
   large wheels to re-download.
 - **Lock timeouts:** Running multiple installs for the same Python version
-  against a shared cache at the same time can hit cache lock timeouts. Run them
+  against a shared cache concurrently can hit cache lock timeouts. Run them
   sequentially and raise ``UV_LOCK_TIMEOUT`` (for example,
   ``UV_LOCK_TIMEOUT=1200``).
 - **Slow GitHub clones:** Pass ``--use-mirror`` to route clones through

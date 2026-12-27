@@ -94,7 +94,7 @@ MetaWorld
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-metaworld --venv .venv-metaworld
+   rpent install --robot metaworld --venv .venv-metaworld
    source .venv-metaworld/bin/activate
 
 .. note::

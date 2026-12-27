@@ -8,7 +8,7 @@ Check the implementation rather than copying lists from another page:
 
 - **Robots**: subdirectories under `robots/` discovered by `enumerate_robots()` in `rpent/robots/base.py`.
 - **Planners**: modules under `rpent/planner/` (`api`, `claude_code`, `codex`, `gemini_cli`, `opencode`, `flash`, plus `rollout`).
-- **Install components and pins**: `component.toml` (`schema = 2`) manifests under `robots/*/` and `components/{sim,models,tools,infra}/*/` (listed by `./rpent-install.sh list`); `pyproject.toml` carries only core runtime dependencies and the `planner` extra.
+- **Install components and pins**: `component.toml` (`schema = 2`) manifests under `robots/*/` and `components/{sim,models,tools,infra}/*/` (listed by `rpent list`); `pyproject.toml` carries only core runtime dependencies and the `planner` extra.
 - **CLI flags and defaults**: `rpent/cli/main.py` and each robot's `add_cli_args`.
 
 ## The build gate

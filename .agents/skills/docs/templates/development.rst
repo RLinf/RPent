@@ -9,7 +9,7 @@
 Prerequisites
 -------------
 
-- RPent checkout with the development environment installed (``./rpent-install.sh install infra-dev --venv .venv-dev``).
+- RPent checkout with the development environment installed (``rpent install --infra dev --venv .venv-dev``).
 - <Upstream package, checkpoint, or hardware/simulator requirements.>
 
 Extension Points and Files
@@ -47,5 +47,5 @@ Run layout, manifest, and offline CPU unit tests:
 .. code-block:: bash
 
    ./tests/tooling/run.sh layout
-   ./rpent-install.sh check --all
+   rpent check --all
    pytest tests/unit_tests/<area>/ -v

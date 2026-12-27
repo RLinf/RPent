@@ -82,22 +82,20 @@ RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVC
 
 .. code-block:: bash
 
-   git clone https://github.com/RLinf/RPent.git
-   cd RPent
-   ./rpent-install.sh install robot-robotwin --venv .venv-robotwin
+   git clone https://github.com/RLinf/RPent rpent && cd rpent
+   uv tool install ./cli
+   rpent install --robot robotwin --venv .venv-robotwin
    source .venv-robotwin/bin/activate
 
-国内网络可通过 ``--index-url`` 指定 PyPI 镜像（更多镜像与 CUDA 后端参数见 :doc:`../get_started/installation`）：
+国内网络可加 ``--use-mirror`` 自动切换 PyPI、Python 下载与 GitHub 镜像（更多镜像与 CUDA 后端参数见 :doc:`../get_started/installation`）：
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robotwin --venv .venv-robotwin \
-     --index-url https://mirrors.aliyun.com/pypi/simple
+   rpent install --robot robotwin --venv .venv-robotwin --use-mirror
 
 .. note::
 
-   - ``sim-robotwin`` 固定使用 SAPIEN 3.0.0b1，其他版本可能改变仿真观测并导致模型效果下降。
-   - RoboTwin 与 LingBot 运行时已上架 PyPI，但 cuRobo 仍从 GitHub 官方 tag 源码构建，因此即使配置了 PyPI 镜像，安装时仍需能访问 GitHub。
+   ``sim-robotwin`` 固定使用 SAPIEN 3.0.0b1，其他版本可能改变仿真观测并导致模型效果下降。
 
 下载仿真资源
 ------------
@@ -136,7 +134,7 @@ UniWAM 后端
 支持 RoboTwin 的评估、探索和记忆配置。
 不传 ``prompt`` 时使用原生任务指令，也可以通过该参数指定本次调用的子任务指令。
 
-在独立的 Python 3.11 模型环境中，按 `UniWAM 官方 RoboTwin 部署说明 <https://github.com/UniWAM/UniWAM/tree/8dcd3401bccda8c002fc558e356b975b1789eecd/inference/robotwin/uniwam>`_ 安装策略依赖，再安装 RPent：``pip install -e /path/to/RPent``。该环境由 UniWAM 部署维护，不由 ``rpent-install`` 组件管理，``rpent-install doctor`` 不覆盖它。已验证的依赖组合为 Torch 2.6.0+cu124、torchvision 0.21.0+cu124、FlashAttention 2.7.4.post1、Transformers 4.57.3、Diffusers 0.35.1、DeepSpeed 0.16.9 和 NumPy 1.26.4。
+在独立的 Python 3.11 模型环境中，按 `UniWAM 官方 RoboTwin 部署说明 <https://github.com/UniWAM/UniWAM/tree/8dcd3401bccda8c002fc558e356b975b1789eecd/inference/robotwin/uniwam>`_ 安装策略依赖，再安装 RPent：``pip install -e /path/to/RPent``。该环境由 UniWAM 部署维护，不由 ``rpent install`` 组件管理，``rpent doctor`` 不覆盖它。已验证的依赖组合为 Torch 2.6.0+cu124、torchvision 0.21.0+cu124、FlashAttention 2.7.4.post1、Transformers 4.57.3、Diffusers 0.35.1、DeepSpeed 0.16.9 和 NumPy 1.26.4。
 
 从 `UniWAM 模型集合 <https://huggingface.co/collections/chenpyyy/uniwam>`_
 获取 RoboTwin-clean history-flow checkpoint，并准备
@@ -198,7 +196,7 @@ Fast-WAM 配置
 运行一个任务
 ------------
 
-先按 :doc:`../guides/configure_planner` 配置模型服务，并用 ``rpent-check-llm`` 检查连接。在已激活的虚拟环境中运行一个任务：
+先按 :doc:`../guides/configure_planner` 配置模型服务，并用 ``rpent check-llm`` 检查连接。在已激活的虚拟环境中运行一个任务：
 
 .. code-block:: bash
 

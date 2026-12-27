@@ -89,7 +89,7 @@ For example, set an Anthropic key, check the connection, and run a task:
 .. code-block:: bash
 
    export ANTHROPIC_API_KEY="your-api-key"
-   rpent-check-llm --planner api --model anthropic:claude-opus-4-8
+   rpent check-llm --planner api --model anthropic:claude-opus-4-8
    rpent --robot libero --planner api --model anthropic:claude-opus-4-8 \
      --suite libero_goal_task --task 1 --seed 0
 
@@ -117,7 +117,7 @@ needed. Configure a Claude login or ``ANTHROPIC_API_KEY``, then run:
 
 .. code-block:: bash
 
-   rpent-check-llm --planner claude_code --model claude-opus-4-8
+   rpent check-llm --planner claude_code --model claude-opus-4-8
    rpent --robot libero --planner claude_code --model claude-opus-4-8 \
      --suite libero_goal_task --task 1 --seed 0
 
@@ -160,7 +160,7 @@ first confirm that it supports the OpenAI Responses API, then set
 
 .. code-block:: bash
 
-   rpent-check-llm --planner codex --model gpt-5.5
+   rpent check-llm --planner codex --model gpt-5.5
    rpent --robot libero --planner codex --model gpt-5.5 \
      --suite libero_goal_task --task 1 --seed 0
 
@@ -294,7 +294,7 @@ Confirm that Gemini CLI can answer a message, exit it, then check and run RPent:
 
 .. code-block:: bash
 
-   rpent-check-llm --planner gemini_cli
+   rpent check-llm --planner gemini_cli
    rpent --robot libero --planner gemini_cli \
      --suite libero_goal_task --task 1 --seed 0
 
@@ -325,7 +325,7 @@ Once the help output confirms ``--pure`` support, check the connection and run a
 
 .. code-block:: bash
 
-   rpent-check-llm --planner opencode
+   rpent check-llm --planner opencode
    rpent --robot libero --planner opencode \
      --suite libero_goal_task --task 1 --seed 0
 
@@ -340,7 +340,7 @@ Set ``OPENCODE_BIN`` if the executable is not on ``PATH``.
 Verify Your Configuration
 -------------------------
 
-Run ``rpent-check-llm`` in a terminal with the same online planner and model before
+Run ``rpent check-llm`` in a terminal with the same online planner and model before
 starting a task or opening ``--dashboard``.
 The check sends a real model request without starting a robot, calling tools, or
 sending images.
@@ -350,7 +350,7 @@ also uses ``--json`` to produce diagnostic output for scripts:
 
 .. code-block:: bash
 
-   rpent-check-llm --planner gemini_cli --timeout-s 120 --json
+   rpent check-llm --planner gemini_cli --timeout-s 120 --json
 
 The exit code is ``0`` on success and ``1`` on failure. If it fails, follow the hints
 to check authentication, the model ID, endpoint, or network. A successful check
