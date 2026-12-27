@@ -1,0 +1,885 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Offline contracts for lazy RGB-D projection, diskless/batched segmentation, and in-memory storage."""
+
+from __future__ import annotations
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+import components.tools.rgbd.observation as observation_mod
+from components.models.sam3.client import Sam3Result
+from components.tools.rgbd.back_project import back_project
+from components.tools.rgbd.observation import GeometryObservation
+from components.tools.rgbd.segment import SegmentTool
+from components.tools.rgbd.store import InMemoryObservationStore
+from rpent.session import EnvState
+from rpent.tools.toolkit import ToolCancelled
+
+
+def _pinhole_observation(
+    *,
+    camera: str = "overhead",
+    step: int = 0,
+    shape: tuple[int, int] = (8, 10),
+    depth_value: float = 1.5,
+    world_frame_id: str = "table_world",
+    camera_axes: str = "opencv",
+    intrinsics: np.ndarray | None = None,
+    pose: np.ndarray | None = None,
+    depth_m: np.ndarray | None = None,
+    valid_mask: np.ndarray | None = None,
+) -> GeometryObservation:
+    h, w = shape
+    rgb = np.zeros((h, w, 3), dtype=np.uint8)
+    rgb[:, :, 0] = np.arange(w, dtype=np.uint8) * 10
+    rgb[:, :, 1] = (np.arange(h, dtype=np.uint8) * 10)[:, None]
+    depth = (
+        np.full((h, w), depth_value, dtype=np.float64) if depth_m is None else depth_m
+    )
+    k = (
+        np.array([[20.0, 0.0, w / 2], [0.0, 20.0, h / 2], [0.0, 0.0, 1.0]])
+        if intrinsics is None
+        else intrinsics
+    )
+    cam2world = np.eye(4, dtype=np.float64) if pose is None else pose
+    return GeometryObservation(
+        camera=camera,
+        step=step,
+        world_frame_id=world_frame_id,
+        rgb=rgb,
+        depth_m=depth,
+        intrinsics=k,
+        camera_to_world=cam2world,
+        up_direction=np.array([0.0, 0.0, 1.0]),
+        valid_mask=valid_mask,
+        camera_axes=camera_axes,
+    )
+
+
+def test_depth_backed_observation_projects_lazily_for_back_project_and_segment(
+    monkeypatch,
+):
+    full_calls = 0
+    orig_world_from_depth = observation_mod.world_from_depth
+
+    def counting_world_from_depth(*args, **kwargs):
+        nonlocal full_calls
+        full_calls += 1
+        return orig_world_from_depth(*args, **kwargs)
+
+    monkeypatch.setattr(observation_mod, "world_from_depth", counting_world_from_depth)
+
+    obs = _pinhole_observation(shape=(8, 10), depth_value=2.0)
+    assert full_calls == 0
+    assert obs.optical_depth() is obs.depth_m
+    assert full_calls == 0
+
+    provider = SimpleNamespace(get_observation=lambda **_: obs)
+    pts_res = back_project(
+        camera="overhead",
+        step=0,
+        selection={
+            "image_shape": [8, 10],
+            "points_rc": [[1, 2], [4, 6]],
+            "height_m": [1.5, 2.5],
+        },
+        observations=provider,
+    ).data
+    assert pts_res["status"] == "sampled"
+    assert full_calls == 0
+
+    box_res = back_project(
+        camera="overhead",
+        step=0,
+        selection={"image_shape": [8, 10], "box_rc": [1, 2, 5, 7]},
+        observations=provider,
+    ).data
+    assert box_res["status"] == "sampled"
+    assert box_res["n_valid"] == 20
+    assert full_calls == 0
+
+    mask = np.zeros((8, 10), dtype=bool)
+    mask[2:6, 3:7] = True
+    seg = SegmentTool(
+        observations=provider,
+        segmenter=SimpleNamespace(
+            segment=lambda image, **_: Sam3Result(found=True, score=0.9, mask=mask)
+        ),
+        state=None,
+        render_overlay=False,
+    )
+    seg_res = seg.segment(camera="overhead", step=0, prompt="cup")
+    assert seg_res.data["found"] is True
+    assert seg_res.data["n_valid"] == 16
+    assert seg_res.images == []
+    assert full_calls == 0
+
+    # Full projection materializes once on demand and matches every sparse sample.
+    full = obs.world_xyz
+    assert full_calls == 1
+    assert full is obs.world_xyz
+    assert full_calls == 1
+    assert not full.flags.writeable
+    np.testing.assert_allclose(pts_res["samples_xyz"][0], full[1, 2])
+    np.testing.assert_allclose(pts_res["samples_xyz"][1], full[4, 6])
+    np.testing.assert_allclose(seg_res.data["world_xyz"], np.median(full[mask], axis=0))
+
+
+def test_geometry_observation_opengl_skew_overflow_numpy_ints_and_empty_queries():
+    rot = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    pose_gl = np.eye(4)
+    pose_gl[:3, :3] = rot
+    pose_gl[:3, 3] = [1.0, 2.0, 3.0]
+    obs_gl = _pinhole_observation(
+        step=np.int64(0),
+        shape=(4, 4),
+        depth_value=2.0,
+        camera_axes="opengl",
+        intrinsics=np.array([[2.0, 0.0, 1.0], [0.0, 2.0, 1.0], [0.0, 0.0, 1.0]]),
+        pose=pose_gl,
+    )
+    pts, valid = obs_gl.sample_pixels([2], [1])
+    assert valid.tolist() == [True]
+    np.testing.assert_allclose(pts[0], [2.0, 2.0, 1.0])
+    np.testing.assert_allclose(obs_gl.world_xyz[2, 1], [2.0, 2.0, 1.0])
+
+    # world_xyz + camera_axes="opengl" normalizes camera_to_world for optical depth checks.
+    world_gl = np.tile(np.array([1.0, 2.0, 1.0]), (2, 2, 1))
+    obs_world_gl = GeometryObservation(
+        "overhead",
+        0,
+        "world",
+        np.zeros((2, 2, 3), dtype=np.uint8),
+        world_xyz=world_gl,
+        camera_to_world=pose_gl,
+        camera_axes="opengl",
+    )
+    assert obs_world_gl.valid_mask.all()
+    np.testing.assert_allclose(obs_world_gl.optical_depth(), 2.0)
+
+    # Non-zero skew intrinsics stay exact across sparse and lazy full projection.
+    skewed_k = np.array([[10.0, 1.5, 2.0], [0.0, 10.0, 2.0], [0.0, 0.0, 1.0]])
+    obs_skew = _pinhole_observation(shape=(4, 4), depth_value=1.5, intrinsics=skewed_k)
+    skew_pts, skew_valid = obs_skew.sample_pixels([1, 3], [2, 0])
+    assert skew_valid.tolist() == [True, True]
+    np.testing.assert_allclose(skew_pts[0], obs_skew.world_xyz[1, 2])
+    np.testing.assert_allclose(skew_pts[1], obs_skew.world_xyz[3, 0])
+
+    # Overflowing depths stay excluded consistently before and after .world_xyz materialization.
+    overflow_depth = np.full((3, 3), 1.0, dtype=np.float64)
+    overflow_depth[0, 0] = 1e308
+    small_f = np.array([[1e-2, 0.0, 1.0], [0.0, 1e-2, 1.0], [0.0, 0.0, 1.0]])
+    obs_ovf = _pinhole_observation(
+        shape=(3, 3), depth_m=overflow_depth, intrinsics=small_f
+    )
+    _, before_valid = obs_ovf.sample_pixels([0, 1], [0, 1])
+    before_box = obs_ovf.sample_box(0, 0, 3, 3)
+    before_mask = obs_ovf.sample_mask(np.ones((3, 3), dtype=bool))
+    _ = obs_ovf.world_xyz
+    _, after_valid = obs_ovf.sample_pixels([0, 1], [0, 1])
+    after_box = obs_ovf.sample_box(0, 0, 3, 3)
+    after_mask = obs_ovf.sample_mask(np.ones((3, 3), dtype=bool))
+    assert before_valid.tolist() == after_valid.tolist() == [False, True]
+    assert len(before_box) == len(after_box) == 8
+    assert len(before_mask) == len(after_mask) == 8
+
+    # Empty queries and numpy integer bounds.
+    empty_pts, empty_valid = obs_gl.sample_pixels([], [])
+    assert empty_pts.shape == (0, 3) and empty_valid.shape == (0,)
+    assert obs_gl.sample_box(
+        np.int64(1), np.int64(1), np.int64(1), np.int64(3)
+    ).shape == (0, 3)
+    assert obs_gl.sample_mask(np.zeros((4, 4), dtype=bool)).shape == (0, 3)
+
+    # Caller valid_mask excludes masked-out pixels even with positive depth.
+    partial_valid = np.ones((4, 4), dtype=bool)
+    partial_valid[1, 1] = False
+    obs_masked = _pinhole_observation(shape=(4, 4), valid_mask=partial_valid)
+    _, pv = obs_masked.sample_pixels([1, 2], [1, 2])
+    assert pv.tolist() == [False, True]
+
+    with pytest.raises(AttributeError):
+        obs_gl.step = 1  # type: ignore[misc]
+    with pytest.raises(ValueError, match="camera_axes"):
+        _pinhole_observation(camera_axes="invalid")
+    with pytest.raises(ValueError, match="camera_to_world"):
+        GeometryObservation(
+            "overhead",
+            0,
+            "world",
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            world_xyz=np.ones((2, 2, 3)),
+            camera_axes="opengl",
+        )
+    with pytest.raises(ValueError, match="recorded step"):
+        GeometryObservation(
+            "overhead",
+            True,  # type: ignore[arg-type]
+            "world",
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            world_xyz=np.ones((2, 2, 3)),
+        )
+    with pytest.raises(IndexError):
+        obs_gl.sample_pixels([4], [0])
+    with pytest.raises(ValueError, match="box"):
+        obs_gl.sample_box(2, 0, 1, 2)
+    with pytest.raises(ValueError, match="mask"):
+        obs_gl.sample_mask(np.ones((2, 2), dtype=bool))
+
+
+def test_png_caching_compaction_and_concurrent_lazy_properties():
+    obs = _pinhole_observation(shape=(6, 8), depth_value=1.2)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        pngs = list(pool.map(lambda _: obs.png_bytes(), range(8)))
+        worlds = list(pool.map(lambda _: obs.world_xyz, range(8)))
+    assert all(p is pngs[0] and p.startswith(b"\x89PNG") for p in pngs)
+    assert all(w is worlds[0] for w in worlds)
+
+    compact_png = obs.compact_rgb(keep_png=True)
+    assert compact_png.image_shape == (6, 8)
+    assert compact_png.png_bytes() is pngs[0]
+    np.testing.assert_array_equal(compact_png.rgb, obs.rgb)
+    pts, valid = compact_png.sample_pixels([2], [3])
+    assert valid.tolist() == [True]
+    np.testing.assert_allclose(pts[0], obs.world_xyz[2, 3])
+    assert compact_png.compact_rgb(keep_png=True) is compact_png
+
+    compact_drop = compact_png.compact_rgb(keep_png=False)
+    assert compact_drop.image_shape == (6, 8)
+    assert compact_drop.compact_rgb(keep_png=False) is compact_drop
+    with pytest.raises(RuntimeError, match="released"):
+        _ = compact_drop.rgb
+    with pytest.raises(RuntimeError, match="released"):
+        compact_drop.png_bytes()
+    with pytest.raises(RuntimeError, match="already released"):
+        compact_drop.compact_rgb(keep_png=True)
+    res = back_project(
+        camera="overhead",
+        step=0,
+        selection={"image_shape": [6, 8], "points_rc": [[2, 3]]},
+        observations=SimpleNamespace(get_observation=lambda **_: compact_drop),
+    ).data
+    assert res["status"] == "sampled"
+    np.testing.assert_allclose(res["samples_xyz"][0], obs.world_xyz[2, 3])
+
+
+def test_segment_tool_diskless_mode_and_overlay_toggle(tmp_path):
+    obs = _pinhole_observation(shape=(6, 8), depth_value=1.0)
+    mask = np.zeros((6, 8), dtype=bool)
+    mask[1:5, 1:5] = True
+    provider = SimpleNamespace(get_observation=lambda **_: obs)
+    segmenter = SimpleNamespace(
+        segment=lambda image, **_: Sam3Result(found=True, score=0.88, mask=mask)
+    )
+
+    with_overlay = SegmentTool(
+        observations=provider, segmenter=segmenter, state=None, render_overlay=True
+    )
+    res_overlay = with_overlay.segment(camera="overhead", prompt="cup")
+    assert res_overlay.data["found"] is True
+    assert res_overlay.data["mask_artifact"] is None
+    assert res_overlay.data["segment_artifact"] is None
+    assert "overlay_artifact" not in res_overlay.data
+    assert len(res_overlay.images) == 1
+    assert res_overlay.images[0].startswith(b"\x89PNG")
+    assert len(res_overlay.image_metadata) == 1
+    overlay_meta = res_overlay.image_metadata[0]
+    assert overlay_meta.camera == "overhead"
+    assert overlay_meta.step == 0
+    assert overlay_meta.image_shape == (6, 8)
+    assert overlay_meta.media_type == "image/png"
+    assert overlay_meta.artifact is None
+    assert overlay_meta.role == "segmentation_overlay"
+
+    # Diskless mode still enforces recorded_observation step and raster checks before inference.
+    strict_diskless = SegmentTool(
+        observations=provider,
+        segmenter=SimpleNamespace(
+            segment=lambda *a, **kw: pytest.fail("invalid reference reached inference")
+        ),
+        state=None,
+    )
+    assert strict_diskless.segment(camera="overhead", step=True, prompt="cup").is_error
+    assert strict_diskless.segment(
+        camera="overhead", step=0, prompt="cup", image_shape=[4, 5]
+    ).is_error
+
+    no_overlay = SegmentTool(
+        observations=provider, segmenter=segmenter, state=None, render_overlay=False
+    )
+    res_fast = no_overlay.segment(camera="overhead", prompt="cup")
+    assert res_fast.data["found"] is True
+    assert res_fast.data["world_xyz"] == res_overlay.data["world_xyz"]
+    assert res_fast.images == []
+    assert res_fast.image_metadata == ()
+
+    # With EnvState and render_overlay=False: mask and JSON persist, overlay is skipped.
+    state = EnvState(tmp_path)
+    with state.record_step(state={}):
+        pass
+    disk_no_overlay = SegmentTool(
+        observations=provider, segmenter=segmenter, state=state, render_overlay=False
+    )
+    res_disk = disk_no_overlay.segment(camera="overhead", prompt="cup")
+    assert res_disk.data["mask_artifact"] is not None
+    assert res_disk.data["segment_artifact"] is not None
+    assert "overlay_artifact" not in res_disk.data
+    assert res_disk.images == []
+    assert res_disk.image_metadata == ()
+
+
+def test_segment_tool_batch_text_queries_multithreaded_validation_and_errors():
+    obs_a = _pinhole_observation(camera="overhead", step=0, shape=(6, 8))
+    obs_b = _pinhole_observation(camera="wrist", step=0, shape=(6, 8))
+    obs_a_alt = _pinhole_observation(camera="overhead", step=1, shape=(6, 8))
+    # Change one pixel on obs_a_alt so its PNG bytes differ from obs_a.
+    alt_rgb = obs_a_alt.rgb.copy()
+    alt_rgb[0, 0] = [255, 255, 255]
+    obs_a_alt = GeometryObservation(
+        "overhead",
+        1,
+        "table_world",
+        alt_rgb,
+        depth_m=obs_a_alt.depth_m,
+        intrinsics=obs_a_alt.intrinsics,
+        camera_to_world=obs_a_alt.camera_to_world,
+    )
+    views = {"overhead": obs_a, "wrist": obs_b}
+    provider = SimpleNamespace(get_observation=lambda *, camera, step: views[camera])
+
+    mask_cup = np.zeros((6, 8), dtype=bool)
+    mask_cup[0:4, 0:4] = True
+    mask_bowl = np.zeros((6, 8), dtype=bool)
+    mask_bowl[2:6, 4:8] = True
+    masks = {"cup": mask_cup, "bowl": mask_bowl}
+
+    class _FakeBatchSegmenter:
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+            self.single_calls: list[tuple[str | None, list[int] | None, float]] = []
+            self.batch_calls: list[tuple[list[str], float]] = []
+            self.mode = "ok"
+
+        def segment(
+            self,
+            image: bytes,
+            *,
+            text_prompt: str | None = None,
+            point: list[int] | None = None,
+            min_score: float = 0.2,
+        ) -> Sam3Result:
+            with self._lock:
+                self.single_calls.append((text_prompt, point, min_score))
+            if text_prompt is not None:
+                return Sam3Result(
+                    found=text_prompt in masks, score=0.9, mask=masks.get(text_prompt)
+                )
+            return Sam3Result(found=True, score=0.9, mask=mask_cup)
+
+        def segment_texts(
+            self,
+            image: bytes,
+            prompts: list[str],
+            *,
+            min_score: float = 0.2,
+        ) -> list[Sam3Result]:
+            with self._lock:
+                self.batch_calls.append((list(prompts), min_score))
+            if self.mode == "error":
+                raise RuntimeError("sam3 unavailable")
+            if self.mode == "cancel":
+                raise ToolCancelled("cancelled")
+            if self.mode == "short":
+                return [Sam3Result(found=True, score=0.9, mask=mask_cup)]
+            return [
+                Sam3Result(found=p in masks, score=0.9, mask=masks.get(p))
+                for p in prompts
+            ]
+
+    seg_client = _FakeBatchSegmenter()
+    tool = SegmentTool(
+        observations=provider,
+        segmenter=seg_client,
+        state=None,
+        render_overlay=False,
+    )
+
+    # Coalescing works across ThreadPoolExecutor worker threads (not just caller thread).
+    calls = [
+        ("segment", {"camera": "overhead", "prompt": " cup "}),
+        (
+            "segment",
+            {
+                "camera": "overhead",
+                "prompt": "bowl",
+                "point": [3, 5],
+                "image_shape": [6, 8],
+            },
+        ),
+        ("segment", {"camera": "overhead", "prompt": "cup"}),
+        ("segment", {"camera": "wrist", "prompt": "cup"}),
+        ("segment", {"camera": "overhead", "prompt": "cup", "min_score": 0.5}),
+        ("segment", {"camera": "overhead", "point": [1, 1], "image_shape": [6, 8]}),
+    ]
+    with tool.batch_text_queries(calls), ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda item: tool.segment(**item[1]), calls))
+
+    assert all(r.data["found"] is True for r in results)
+    assert seg_client.batch_calls == [(["cup", "bowl"], 0.2)]
+    assert sorted(seg_client.single_calls, key=lambda x: str(x)) == sorted(
+        [("cup", None, 0.2), ("cup", None, 0.5), (None, [1, 1], 0.2)],
+        key=lambda x: str(x),
+    )
+
+    # Invalid sibling calls (overlong prompt or out-of-bounds point) cannot poison a bucket.
+    seg_client.batch_calls.clear()
+    seg_client.single_calls.clear()
+    poisoned_calls = [
+        ("segment", {"camera": "overhead", "prompt": "cup"}),
+        ("segment", {"camera": "overhead", "prompt": "x" * 1025}),
+        (
+            "segment",
+            {
+                "camera": "overhead",
+                "prompt": "bowl",
+                "point": [99, 99],
+                "image_shape": [6, 8],
+            },
+        ),
+    ]
+    with tool.batch_text_queries(poisoned_calls):
+        valid_res = tool.segment(**poisoned_calls[0][1])
+    assert valid_res.data["found"] is True
+    assert seg_client.batch_calls == []
+    assert seg_client.single_calls == [("cup", None, 0.2)]
+
+    # Duplicate identical prompts share one single-prompt call.
+    seg_client.single_calls.clear()
+    dup_calls = [
+        ("segment", {"camera": "overhead", "prompt": "cup"}),
+        ("segment", {"camera": "overhead", "prompt": "cup"}),
+    ]
+    with tool.batch_text_queries(dup_calls):
+        dup_results = [tool.segment(**args) for _, args in dup_calls]
+    assert all(r.data["found"] is True for r in dup_results)
+    assert seg_client.batch_calls == []
+    assert seg_client.single_calls == [("cup", None, 0.2)]
+
+    # Frame change between calls with step=-1 falls back instead of reusing stale masks.
+    seg_client.batch_calls.clear()
+    seg_client.single_calls.clear()
+    pair_calls = [
+        ("segment", {"camera": "overhead", "prompt": "cup"}),
+        ("segment", {"camera": "overhead", "prompt": "bowl"}),
+    ]
+    with tool.batch_text_queries(pair_calls):
+        first = tool.segment(**pair_calls[0][1])
+        views["overhead"] = obs_a_alt
+        second = tool.segment(**pair_calls[1][1])
+    views["overhead"] = obs_a
+    assert first.data["found"] is True and second.data["found"] is True
+    assert seg_client.batch_calls == [(["cup", "bowl"], 0.2)]
+    assert seg_client.single_calls == [("bowl", None, 0.2)]
+
+    # Multi-threaded batch failures cache the error once and raise fresh exceptions per thread.
+    seg_client.batch_calls.clear()
+    seg_client.mode = "error"
+    with tool.batch_text_queries(pair_calls), ThreadPoolExecutor(max_workers=2) as pool:
+        err_results = list(pool.map(lambda item: tool.segment(**item[1]), pair_calls))
+    assert len(seg_client.batch_calls) == 1
+    assert all(
+        r.data["status"] == "error" and "sam3 unavailable" in r.data["error"]
+        for r in err_results
+    )
+
+    # Wrong-length segment_texts response reports an error cleanly.
+    seg_client.batch_calls.clear()
+    seg_client.mode = "short"
+    with tool.batch_text_queries(pair_calls):
+        short_res = tool.segment(**pair_calls[0][1])
+    assert short_res.data["status"] == "error"
+    assert "wrong number of masks" in short_res.data["error"]
+
+    # ToolCancelled propagates immediately and is never cached as a bucket error.
+    seg_client.batch_calls.clear()
+    seg_client.mode = "cancel"
+    with tool.batch_text_queries(pair_calls):
+        with pytest.raises(ToolCancelled):
+            tool.segment(**pair_calls[0][1])
+        seg_client.mode = "ok"
+        recovered = tool.segment(**pair_calls[1][1])
+    assert recovered.data["found"] is True
+    assert len(seg_client.batch_calls) == 2
+
+    # Legacy segmenters without segment_texts work transparently inside batch_text_queries.
+    legacy_calls: list[str | None] = []
+    legacy = SimpleNamespace(
+        segment=lambda image, *, text_prompt=None, point=None, min_score=0.2: (
+            legacy_calls.append(text_prompt)
+            or Sam3Result(found=True, score=0.8, mask=mask_cup)
+        )
+    )
+    legacy_tool = SegmentTool(
+        observations=provider, segmenter=legacy, state=None, render_overlay=False
+    )
+    with legacy_tool.batch_text_queries(pair_calls):
+        for _, args in pair_calls:
+            assert legacy_tool.segment(**args).data["found"] is True
+    assert legacy_calls == ["cup", "bowl"]
+
+
+def test_in_memory_store_lazy_capture_compaction_multiview_and_packed_masks():
+    store = InMemoryObservationStore(
+        cameras=("agentview", "wrist"), keep_rgb_steps=2, keep_png=True
+    )
+    with pytest.raises(LookupError):
+        _ = store.latest_step
+    with pytest.raises(LookupError):
+        store.get_observation(camera="agentview", step=-1)
+
+    capture_log: list[tuple[str, int]] = []
+
+    def lazy_capture(camera: str, step: int) -> GeometryObservation:
+        capture_log.append((camera, step))
+        return _pinhole_observation(camera=camera, step=step, shape=(5, 7))
+
+    assert store.record_step(capture=lazy_capture) == 0
+    obs0 = store.get_observation(camera="agentview", step=-1)
+    assert obs0 is store.get_observation(camera="agentview", step=np.int64(0))
+    assert capture_log == [("agentview", 0)]
+
+    others = list(store.additional_observations(obs0))
+    assert [o.camera for o in others] == ["wrist"]
+    assert capture_log == [("agentview", 0), ("wrist", 0)]
+
+    assert (
+        store.record_step(
+            {
+                "agentview": _pinhole_observation(
+                    camera="agentview", step=1, shape=(5, 7)
+                )
+            }
+        )
+        == 1
+    )
+    assert (
+        store.record_step(
+            {
+                "agentview": _pinhole_observation(
+                    camera="agentview", step=2, shape=(5, 7)
+                ),
+                "wrist": _pinhole_observation(camera="wrist", step=2, shape=(5, 7)),
+            }
+        )
+        == 2
+    )
+    assert store.step_count == 3
+    assert store.latest_step == 2
+    with pytest.raises(LookupError, match="not captured"):
+        store.get_observation(camera="wrist", step=1)
+
+    # Step 0 aged out of keep_rgb_steps=2 while retaining PNG and sparse depth queries.
+    step0_after = store.get_observation(camera="agentview", step=0)
+    assert step0_after.png_bytes().startswith(b"\x89PNG")
+    assert len(step0_after.sample_box(0, 0, 5, 7)) == 35
+
+    # Bit-packed mask round-trip on a non-byte-aligned 5x7 shape integrates with sample_mask.
+    mask = np.zeros((5, 7), dtype=bool)
+    mask[1:4, 2:6] = True
+    mask[4, 6] = True
+    mask_id = store.register_mask(step=np.int64(0), camera="agentview", mask=mask)
+    stored = store.get_mask(mask_id)
+    assert stored is not None
+    assert stored.step == 0 and stored.camera == "agentview"
+    assert not stored.mask.flags.writeable
+    np.testing.assert_array_equal(stored.mask, mask)
+    assert len(step0_after.sample_mask(stored.mask)) == int(mask.sum())
+    assert store.get_mask("missing") is None
+
+    # Validation checks and episode reset.
+    with pytest.raises(ValueError, match="sequence of camera names"):
+        InMemoryObservationStore(cameras="wrist")
+    with pytest.raises(TypeError, match="callable"):
+        store.record_step(capture="not_callable")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unknown camera"):
+        store.get_observation(camera="side", step=0)
+    with pytest.raises(ValueError, match="unknown camera"):
+        store.register_mask(step=0, camera="side", mask=mask)
+    with pytest.raises(ValueError, match="step"):
+        store.get_observation(camera="agentview", step=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="mask"):
+        store.register_mask(
+            step=0, camera="agentview", mask=np.ones((2, 2), dtype=bool)
+        )
+    with pytest.raises(ValueError, match="observation mismatch"):
+        store.record_step(
+            {
+                "agentview": _pinhole_observation(
+                    camera="agentview", step=0, shape=(5, 7)
+                )
+            }
+        )
+
+    # Reset drops steps and masks; stale primary from prior episode yields nothing.
+    store.reset()
+    assert store.step_count == 0
+    assert store.get_mask(mask_id) is None
+    store.record_step(
+        {
+            "agentview": _pinhole_observation(
+                camera="agentview", step=0, shape=(5, 7), world_frame_id="new_episode"
+            ),
+            "wrist": _pinhole_observation(
+                camera="wrist", step=0, shape=(5, 7), world_frame_id="new_episode"
+            ),
+        }
+    )
+    assert list(store.additional_observations(obs0)) == []
+
+
+def test_in_memory_store_concurrency_compaction_modes_and_atomicity():
+    # Concurrent lazy capture: single-flight per camera and parallel across distinct cameras.
+    store = InMemoryObservationStore(
+        cameras=("agentview", "wrist"), keep_rgb_steps=None
+    )
+    entered_both = threading.Barrier(2, timeout=5.0)
+    counts = {"agentview": 0, "wrist": 0}
+    count_lock = threading.Lock()
+
+    def parallel_capture(camera: str, step: int) -> GeometryObservation:
+        with count_lock:
+            counts[camera] += 1
+        # Both cameras must enter capture concurrently, proving the store lock is not held.
+        entered_both.wait()
+        return _pinhole_observation(camera=camera, step=step, shape=(4, 4))
+
+    store.record_step(capture=parallel_capture)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [
+            pool.submit(store.get_observation, camera="agentview", step=0),
+            pool.submit(store.get_observation, camera="agentview", step=0),
+            pool.submit(store.get_observation, camera="wrist", step=0),
+            pool.submit(store.get_observation, camera="wrist", step=0),
+        ]
+        results = [f.result() for f in futs]
+    assert counts == {"agentview": 1, "wrist": 1}
+    assert results[0] is results[1]
+    assert results[2] is results[3]
+
+    # keep_png=False releases RGB+PNG on aged steps while preserving depth back-projection.
+    drop_store = InMemoryObservationStore(
+        cameras=None, keep_rgb_steps=1, keep_png=False
+    )
+    drop_store.record_step(
+        {
+            "cam0": _pinhole_observation(camera="cam0", step=0, shape=(4, 4)),
+            "cam1": _pinhole_observation(camera="cam1", step=0, shape=(4, 4)),
+        }
+    )
+    drop_store.record_step(
+        {"cam0": _pinhole_observation(camera="cam0", step=1, shape=(4, 4))}
+    )
+    aged = drop_store.get_observation(camera="cam0", step=0)
+    with pytest.raises(RuntimeError, match="released"):
+        aged.png_bytes()
+    assert len(aged.sample_box(0, 0, 4, 4)) == 16
+    assert [o.camera for o in drop_store.additional_observations(aged)] == ["cam1"]
+
+    # Atomicity: if compacting step 0 fails, step 1 is not committed and step 0 stays intact.
+    atomic_store = InMemoryObservationStore(keep_rgb_steps=1, keep_png=True)
+    released_obs = _pinhole_observation(
+        camera="cam0", step=0, shape=(4, 4)
+    ).compact_rgb(keep_png=False)
+    atomic_store.record_step(
+        {"cam0": released_obs},
+        capture=lambda cam, step: _pinhole_observation(
+            camera=cam, step=step, shape=(4, 4)
+        ),
+    )
+    with pytest.raises(RuntimeError, match="already released"):
+        atomic_store.record_step(
+            {"cam0": _pinhole_observation(camera="cam0", step=1, shape=(4, 4))}
+        )
+    assert atomic_store.step_count == 1
+    # Step 0's lazy capture callback was preserved despite the failed record_step.
+    assert atomic_store.get_observation(camera="cam1", step=0).camera == "cam1"
+
+
+def test_in_memory_store_wakes_waiters_when_post_capture_compaction_fails():
+    store = InMemoryObservationStore(
+        cameras=("agentview",), keep_rgb_steps=1, keep_png=True
+    )
+    entered = threading.Event()
+    proceed = threading.Event()
+
+    def failing_compact_capture(camera: str, step: int) -> GeometryObservation:
+        entered.set()
+        assert proceed.wait(timeout=5.0)
+        return _pinhole_observation(camera=camera, step=step, shape=(4, 4)).compact_rgb(
+            keep_png=False
+        )
+
+    store.record_step(capture=failing_compact_capture)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(store.get_observation, camera="agentview", step=0)
+        assert entered.wait(timeout=5.0)
+        second = pool.submit(store.get_observation, camera="agentview", step=0)
+        # Age step 0 out of keep_rgb_steps=1 while capture is in flight.
+        store.record_step(
+            {
+                "agentview": _pinhole_observation(
+                    camera="agentview", step=1, shape=(4, 4)
+                )
+            }
+        )
+        proceed.set()
+        with pytest.raises(RuntimeError, match="already released"):
+            first.result(timeout=5.0)
+        # Waiter must wake up cleanly rather than deadlocking forever.
+        with pytest.raises(LookupError, match="not captured"):
+            second.result(timeout=5.0)
+
+
+def test_additional_observations_never_leaks_across_episode_reset():
+    store = InMemoryObservationStore(cameras=("agentview", "wrist", "side"))
+    ep1_primary = _pinhole_observation(
+        camera="agentview", step=0, shape=(4, 4), world_frame_id="ep1"
+    )
+    store.record_step(
+        {
+            "agentview": ep1_primary,
+            "wrist": _pinhole_observation(
+                camera="wrist", step=0, shape=(4, 4), world_frame_id="ep1"
+            ),
+            "side": _pinhole_observation(
+                camera="side", step=0, shape=(4, 4), world_frame_id="ep1"
+            ),
+        }
+    )
+
+    # Case 1: mid-iteration reset + new episode stops instead of yielding ep2 views.
+    it = store.additional_observations(ep1_primary)
+    first_other = next(it)
+    assert first_other.world_frame_id == "ep1"
+    store.reset()
+    ep2_captures: list[str] = []
+    store.record_step(
+        capture=lambda cam, step: (
+            ep2_captures.append(cam)
+            or _pinhole_observation(
+                camera=cam, step=step, shape=(4, 4), world_frame_id="ep2"
+            )
+        )
+    )
+    assert list(it) == []
+    assert ep2_captures == []
+
+    # Case 2: stale ep1 primary against a lazy new episode yields nothing and never captures.
+    assert list(store.additional_observations(ep1_primary)) == []
+    assert ep2_captures == []
+
+    # Case 3: stale ep1 primary when new episode omitted primary.camera yields nothing.
+    store.reset()
+    store.record_step(
+        {
+            "wrist": _pinhole_observation(
+                camera="wrist", step=0, shape=(4, 4), world_frame_id="ep3"
+            )
+        }
+    )
+    assert list(store.additional_observations(ep1_primary)) == []
+
+
+def test_batch_text_queries_overlapping_nested_scopes_and_non_runtime_bugs():
+    obs = _pinhole_observation(camera="overhead", step=0, shape=(6, 8))
+    provider = SimpleNamespace(get_observation=lambda **_: obs)
+    mask = np.zeros((6, 8), dtype=bool)
+    mask[1:5, 1:5] = True
+
+    class _CountingBatchSegmenter:
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+            self.batch_calls: list[list[str]] = []
+            self.single_calls: list[str | None] = []
+            self.raise_type_error = False
+
+        def segment(
+            self,
+            image: bytes,
+            *,
+            text_prompt: str | None = None,
+            point: list[int] | None = None,
+            min_score: float = 0.2,
+        ) -> Sam3Result:
+            with self._lock:
+                self.single_calls.append(text_prompt)
+            return Sam3Result(found=True, score=0.9, mask=mask)
+
+        def segment_texts(
+            self,
+            image: bytes,
+            prompts: list[str],
+            *,
+            min_score: float = 0.2,
+        ) -> list[Sam3Result]:
+            with self._lock:
+                self.batch_calls.append(list(prompts))
+            if self.raise_type_error:
+                raise TypeError("internal programming bug")
+            return [Sam3Result(found=True, score=0.9, mask=mask) for _ in prompts]
+
+    seg = _CountingBatchSegmenter()
+    tool = SegmentTool(
+        observations=provider, segmenter=seg, state=None, render_overlay=False
+    )
+
+    # Overlapping concurrent scopes exiting out of LIFO order must not clobber each other.
+    scope_a = [
+        ("segment", {"camera": "overhead", "prompt": "a1"}),
+        ("segment", {"camera": "overhead", "prompt": "a2"}),
+    ]
+    scope_b = [
+        ("segment", {"camera": "overhead", "prompt": "b1"}),
+        ("segment", {"camera": "overhead", "prompt": "b2"}),
+    ]
+    ctx_a = tool.batch_text_queries(scope_a)
+    ctx_b = tool.batch_text_queries(scope_b)
+    ctx_a.__enter__()
+    ctx_b.__enter__()
+    # Exit A before B (non-LIFO), while also testing an empty inner scope over B.
+    assert tool.segment(**scope_a[0][1]).data["found"] is True
+    ctx_a.__exit__(None, None, None)
+    with tool.batch_text_queries([("segment", {"camera": "overhead", "prompt": "x"})]):
+        assert tool.segment(**scope_b[0][1]).data["found"] is True
+        assert tool.segment(**scope_b[1][1]).data["found"] is True
+    ctx_b.__exit__(None, None, None)
+    assert seg.batch_calls == [["a1", "a2"], ["b1", "b2"]]
+    assert seg.single_calls == []
+
+    # Non-runtime programming bugs (TypeError) propagate directly instead of returning error payloads.
+    seg.batch_calls.clear()
+    seg.raise_type_error = True
+    with tool.batch_text_queries(scope_a):
+        with pytest.raises(TypeError, match="internal programming bug"):
+            tool.segment(**scope_a[0][1])
+        seg.raise_type_error = False
+        recovered = tool.segment(**scope_a[1][1])
+    assert recovered.data["found"] is True
+    assert seg.batch_calls == [["a1", "a2"], ["a1", "a2"]]

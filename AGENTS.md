@@ -36,10 +36,10 @@ pytest tests/unit_tests -v
 pytest tests/unit_tests/rpent/cli/test_main_contracts.py -k xxx -x
 ```
 
-Supported GPU end-to-end suites run through `tests/e2e_tests/run_gpu_suite.sh` on a host with a dedicated NVIDIA GPU, EGL, and the target's assets/checkpoints (see [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html)):
+Supported GPU end-to-end suites run through `tests/e2e_tests/run_gpu_suite.sh` on a host with dedicated NVIDIA GPU(s), EGL, and the target's assets/checkpoints (discover targets via `python3 tests/e2e_tests/suite.py list`, or preview CI selection and host resources with `python3 .agents/skills/robots/driver.py plan` / `check-resources`; see [Testing and CI](https://rpent.readthedocs.io/en/latest/rst_source/development/testing.html)):
 
 ```bash
-bash tests/e2e_tests/run_gpu_suite.sh <target> /path/to/new-output-dir /path/to/new-venv-root
+bash tests/e2e_tests/run_gpu_suite.sh <suite|all> /path/to/new-output-dir /path/to/new-venv-root
 ```
 
 Docs must build in both languages with no warnings. The docs check builds both trees the way Read the Docs does and checks the changed pages:
@@ -50,24 +50,24 @@ python3 .agents/skills/docs/check.py
 
 ## Repository map
 
-- `rpent/planner/`, `rpent/session/`, `rpent/prompt/` – planner adapters (`api`, `claude_code`, `codex`, `gemini_cli`, `opencode`, `flash`), execution sessions, observation/step capture, and shared prompt construction.
-- `rpent/tools/` and `rpent/memory/` – `Toolkit` container, scheduling/cancellation, common/HIL tools, and task memory sync and retrieval.
+- `rpent/planner/`, `rpent/session/`, `rpent/prompt/` – planner adapters (`rpent/planner/`, including `api`, `claude_code`, `codex`, `gemini_cli`, `opencode`, `flash`, plus `context/`, `stateless/`, `rollout/`), execution sessions, observation/step capture, and shared prompt construction.
+- `rpent/tools/`, `rpent/code_policy/`, `rpent/spatial/`, and `rpent/memory/` – stateless `ToolSpec` declarations (`rpent/tools/base.py`), `Toolkit` container and scheduling/cancellation, Code as Policy sandbox runtime (`pydantic-monty`), pure math/projection transforms (`rpent/spatial/`, stdlib + NumPy only), and task memory sync and retrieval.
 - `rpent/robots/` and `rpent/components/` – robot discovery (`base.py`), `RobotSpec`/`RunConfig`/`PromptBundle`, shared daemon lifecycle (`runtime.py`), and shared Env/VLA/perception contracts and facades (`rpent/components/env/`, `rpent/components/models/`).
-- `rpent/cli/`, `rpent/dashboard/`, `rpent/evaluation/`, `rpent/install/`, `rpent/utils/` – CLI entry points, interactive Dashboard, run finalization, component installer (`component.toml` manifests, resolution, fingerprints), and RPC/daemon/logging helpers.
-- `robots/<name>/` – concrete robot integrations (`libero`, `robocasa`, `robotwin`, `robodojo`, `robolab`, `efe`, `franka`, `dual_franka`, `yam`), each owning its `component.toml` and exposing `get_robot_spec` and `get_toolkit` (plus manifest-only dependency variants such as `robots/libero_plus/`).
-- `components/{sim,models,tools,infra}/<name>/` – installable simulator/model services (including manifest-only variants such as `components/sim/libero_plus/`), tools (e.g. `components/tools/flywheel`, RGB-D `components/tools/rgbd`), and manifest-only infrastructure environments (`infra-dev`, `infra-unit_cpu`).
-- `rpent-install.sh`, `tests/` (`unit_tests/`, `e2e_tests/`, `tooling/`), and `docs/` (`source-en/`, `source-zh/`, `STYLE_GUIDE.md`).
+- `rpent/cli/`, `rpent/dashboard/`, `rpent/evaluation/`, `rpent/install/`, `rpent/utils/` – CLI entry points, interactive Dashboard, run finalization, component installer (`component.toml` manifests, resolution, fingerprints), and 2-tier msgpack/JSON RPC, daemon, and logging helpers.
+- `robots/<name>/` – concrete robot integrations (discovered by `enumerate_robots()`), each owning its `component.toml` and exposing `get_robot_spec` and `get_toolkit` (plus manifest-only variants such as `robots/libero_plus/`).
+- `components/{sim,models,tools,infra}/<name>/` – installable simulator/model services (including manifest-only variants), tools (`flywheel`, RGB-D `rgbd`), and infrastructure environments (`rpent-install list` enumerates all components).
+- `rpent-install.sh`, `setup.py`, `MANIFEST.in`, `tests/` (`unit_tests/`, `e2e_tests/`, `tooling/`), and `docs/` (`source-en/`, `source-zh/`, `STYLE_GUIDE.md`).
 
-The dependency direction is `rpent` ← `components/sim` ← `components/models` ← `robots` (enforced by `tests/tooling/layout.py`): core `rpent/` discovers components dynamically and never imports concrete slices statically, tools depend only on `rpent/` and model clients, and sibling simulators/models/tools do not import each other.
+The dependency direction is `rpent` ← `components/sim` ← `components/models` ← `robots` (enforced by `tests/tooling/layout.py`): core `rpent/` discovers components dynamically and never imports concrete slices statically, `rpent/spatial/` imports only stdlib and NumPy, `rpent/tools/`, `components/sim/`, and `robots/` never import `pydantic_ai`, tools depend only on `rpent/` and model clients, and sibling simulators/models/tools do not import each other. New top-level packages under `rpent/` must be neutral capability layers registered in `CORE_TOP_LEVEL_PACKAGES` (`tests/tooling/layout.py`) and paired EN/ZH `architecture.rst`, never versioned project or model codenames (such as `foo_v1`).
 
 ## Rules CI and reviewers enforce
 
-- **Optional dependencies and lazy imports.** Simulators, VLA models, and hardware SDKs are not installed in every environment. Import them inside the function or branch that uses them so `import rpent`, `enumerate_robots()`, and `rpent --help` work in a core-only environment. Put component-only dependencies in `component.toml` manifests rather than `pyproject.toml`.
-- **Package layout and headers.** Every directory containing Python files under `rpent/`, `robots/`, and `components/` has an `__init__.py`, and every Python file starts with the Apache-2.0 header `# Copyright <year> The RPent Authors.` (Ruff `CPY001`).
-- **Ruff and style.** Pre-commit runs Ruff (`--preview`) and Ruff format. Public Python APIs need type hints and Google-style docstrings.
-- **Comments and docstrings.** Keep them short, direct, and written for someone reading the current code. State the contract, invariants, ownership, and non-obvious reasons; do not narrate the implementation, repeat the signature, hedge, or record review/fix history.
+- **Optional dependencies and lazy imports.** Simulators, VLA models, and hardware SDKs are not installed in every environment. Import them inside the function or branch that uses them so `import rpent`, `enumerate_robots()`, and `rpent --help` work in a core-only environment (`robots/<name>/__init__.py` exports via `__getattr__`). Put component-only dependencies in `component.toml` manifests rather than `pyproject.toml`.
+- **Package layout and headers.** Every directory containing Python files under `rpent/`, `robots/`, and `components/` has an `__init__.py`, and every Python file starts with the Apache-2.0 header `# Copyright <year> The RPent Authors.` (Ruff `CPY001`). Run `./tests/tooling/run.sh layout` and `./rpent-install.sh check --all` before opening a PR.
+- **Ruff, types, and style.** Pre-commit runs Ruff (`--preview`), Ruff format, and `tests/tooling/run.sh layout`. Public Python APIs need concrete type hints (prefer concrete types, `Literal`, `Protocol`, `TypedDict`, or `@overload` over `Any`; put heavy, optional, or cyclic types and lazy `__getattr__` mirrors under `if TYPE_CHECKING:`) and Google-style docstrings.
+- **Comments and docstrings.** Keep them short, direct, and written for someone reading the current code. State the contract, invariants, ownership, and non-obvious reasons; do not narrate the implementation, repeat the signature, hedge, or record review/fix history. On core hot paths and multi-stage routines (RPC codec/transport, `Toolkit._scheduler` cancellation, planner rollout/compaction loops, Code as Policy sandbox dispatch), add brief phase comments stating what each block does, routing conditions, and lifecycle or concurrency invariants.
 - **Logging and errors.** Use `rpent.utils.logging.get_logger()`, never `print`, in runtime code. Error and assertion messages say what was expected and what was found, preserving original exceptions (`raise ... from exc`).
-- **Runtime ownership and success semantics.** Use `try_spawn_server`, `try_wait_server`, and `stop_owned_daemons` in `rpent/robots/runtime.py`; tear down earlier owned daemons on startup failure and never stop borrowed external endpoints. Keep planner `finish` calls distinct from the environment's native success signal (`terminated`).
+- **Runtime ownership and success semantics.** Use `select_runtime_components`, `try_spawn_server`, `try_wait_server`, and `stop_owned_daemons` in `rpent/robots/runtime.py`; tear down earlier owned daemons on startup failure and never stop borrowed external endpoints. Keep planner `finish` calls distinct from the environment's native success signal (`terminated`).
 - **Prompts and tool descriptions.** Keep them focused on the model's task, keep large observations out of tool-result text, and verify tool exposure across supported planners.
 
 ## Extending RPent
@@ -76,10 +76,10 @@ Plug into an existing contract instead of adding robot- or planner-name branches
 
 | Component | Extension point | Guide |
 |---|---|---|
-| Robot / simulator | `robots/<robot>/` exposing `get_robot_spec()` (`RobotSpec`) and `get_toolkit()` (`Toolkit`) | `docs/source-en/rst_source/development/add_robot.rst` |
+| Robot / simulator | `robots/<robot>/` exposing `get_robot_spec()` (`RobotSpec`, `open_episode`, `supports_no_am`) and `get_toolkit()` (`Toolkit`) | `docs/source-en/rst_source/development/add_robot.rst` |
 | Planner | `rpent/planner/` subclassing `Planner` | `docs/source-en/rst_source/development/add_planner.rst` |
 | Action model (VLA/WAM) | `BaseVLAClient`/`BaseVLAFacade` in `rpent/components/models/` | `docs/source-en/rst_source/development/add_action_model.rst` |
-| Primitive / tool | `Toolkit.add_tool` in `rpent/tools/toolkit.py` | `docs/source-en/rst_source/development/add_primitive.rst` |
+| Primitive / tool | Stateless `ToolSpec` (`rpent/tools/base.py`) registered via `Toolkit.add_tool` (`rpent/tools/toolkit.py`) | `docs/source-en/rst_source/development/add_primitive.rst` |
 | RGB-D perception tool | `components/tools/rgbd/` adapters over robot observations | `docs/source-en/rst_source/toolkits/rgbd.rst` |
 
 ## Tests
@@ -92,9 +92,12 @@ Plug into an existing contract instead of adding robot- or planner-name branches
 ## Design and review principles
 
 - Preserve behavior before simplifying. Trace the full call path across planners, CLI, Dashboard, and robots; a difference is intentional only when named, documented, and tested.
-- Prefer small, explicit abstractions with one responsibility and one owner. Keep robot-specific policy inside `robots/<robot>/` and reuse RPent and RLinf components with thin adapters.
-- Validate external inputs once at the owning boundary (`RobotSpec.validate_args`, CLI parsing, RPC edges). Inside RPent, trust established contracts and keep control flow direct.
-- Review the whole contract, not only the newest diff: callers, subclasses, schemas, prompts, tests, and paired EN/ZH docs.
+- Fix root causes instead of stacking patches. When a module accumulates edge-case workarounds or defensive guards, step back and fix the owning abstraction, lifecycle, or boundary.
+- Prefer explicit structure over heuristics. Never rely on brittle string parsing, error-message substring matching, or ad-hoc prefixes where an explicit enum, dataclass, protocol field, or existing parser applies.
+- Keep public APIs small, explicit, and intuitive with one responsibility and one owner. Hide internal tuning knobs behind sensible defaults, keep robot-specific policy inside `robots/<robot>/`, and reuse RPent and RLinf components with thin adapters.
+- Keep core `rpent/` free of downstream `components/tools/*` argument vocabularies or single-model/trainer defaults. Before adding a new `server`, `client`, `transport`, or `cli` layer, verify it neither duplicates `rpent/utils/rpc/` nor belongs in an external training or orchestration framework.
+- Validate external inputs once at the owning boundary (`RobotSpec.validate_args`, CLI parsing, RPC edges). Inside RPent, trust established contracts and avoid defensive probing or bypass flags.
+- Review the whole contract, not only the newest diff: callers, subclasses, schemas, prompts, checkers, tests, and paired EN/ZH docs.
 
 ## Commits, PRs, and writing
 
@@ -108,9 +111,9 @@ Skills live in `.agents/skills/<name>/SKILL.md` ([.agents/skills/README.md](.age
 
 | Files | Skill |
 |---|---|
-| Code, tests, tools, and CI: `rpent/`, `robots/`, `components/`, `tests/`, `.github/`, `pyproject.toml`, `setup.py`, any `.py` file | `code` |
+| Code, tests, tools, and CI: `rpent/`, `robots/`, `components/`, `tests/`, `.github/`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `.pre-commit-config.yaml`, `rpent-install.sh`, any `.py` or `.sh` file | `code` |
 | Docs: `docs/`, `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `CONTRIBUTING_zh.md` | `docs` |
-| Robots, component manifests, and GPU e2e: `robots/`, `components/`, `rpent/robots/`, `rpent/components/`, `pyproject.toml`, `tests/e2e_tests/`, `tests/tooling/ci_targets.py`, `.github/workflows/embodied-gpu-e2e*.yml` | `robots` |
+| Robots, components, packaging, installer, layout, and GPU e2e: `robots/`, `components/`, `cli/`, `rpent/robots/`, `rpent/components/`, `rpent/install/`, `rpent/cli/{checkout,entry,install}.py`, `requirements/install.sh`, `rpent-install.sh`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `tests/e2e_tests/`, `tests/tooling/`, `.github/workflows/{embodied-gpu-e2e*,optin-gpu-e2e,package}.yml` | `robots` |
 
 | Task | Skill |
 |---|---|

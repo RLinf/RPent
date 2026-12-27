@@ -24,6 +24,7 @@ import numpy as np
 
 from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState
+from rpent.tools.observation import png_shape
 
 
 class LiberoGeometryObservations:
@@ -34,11 +35,33 @@ class LiberoGeometryObservations:
         self.world_frame = f"libero_world/{uuid4().hex}"
 
     def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
+        """Return the highest available calibrated resolution."""
+        return self.get_observation_at_shape(camera=camera, step=step, image_shape=None)
+
+    def get_observation_at_shape(
+        self,
+        *,
+        camera: str,
+        step: int,
+        image_shape: list[int] | None,
+    ) -> GeometryObservation:
+        """Prefer an exact recording over rescaling a different camera raster."""
         if camera not in {"agentview", "wrist"}:
             raise ValueError("LIBERO geometry cameras are agentview and wrist")
         record = self.state.get(step)
         nn = record.step_idx
-        for suffix in ("_high", ""):
+        suffixes = ("_high", "")
+        if image_shape is not None:
+            # A recorded RGB-only view cannot borrow another resolution's world map.
+            for suffix in suffixes:
+                name = f"{camera}{suffix}.png"
+                if name not in record.artifacts:
+                    continue
+                with self.state.artifact_path(name, step=nn).open("rb") as file:
+                    if png_shape(file.read(24)) == tuple(image_shape):
+                        suffixes = (suffix,)
+                        break
+        for suffix in suffixes:
             rgb_name = f"{camera}{suffix}.png"
             world_name = f"{camera}_world{suffix}.npz"
             meta_name = f"{camera}_metadata{suffix}.json"

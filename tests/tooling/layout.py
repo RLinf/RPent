@@ -18,11 +18,21 @@ Rules enforced against the current tree:
 
 - Every component directory under ``robots/`` and ``components/{sim,models,tools,infra}/``
   declares a valid ``component.toml``, and package groups carry ``__init__.py``.
+- Top-level packages under ``rpent/`` are restricted to ``CORE_TOP_LEVEL_PACKAGES``
+  so new core layers undergo capability-naming and ownership review before merging.
+- The spatial package imports only the standard library, NumPy and its own modules.
 - Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
   ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
   or tools (except ``rpent/cli/flywheel.py``). Tools depend only on ``rpent`` and
   model clients. Sibling imports across robots require an explicit ``imports``
   declaration in ``component.toml``; sibling model/sim/tool imports are forbidden.
+- ``rpent/tools/``, ``components/sim/``, and ``robots/`` must not import
+  ``pydantic_ai`` (or ``pydantic_ai_harness``) so tool definitions and
+  environment layers stay independent of optional planner SDKs.
+- ``components/sim/`` and robot server-side environment modules
+  (``robots/*/{env_server,rlinf_env,rpent_env}.py``) must not import
+  ``rpent.tools``, ``rpent.prompt``, or ``rpent.planner`` so environment
+  servers stay free of agent-side tool and prompt logic.
 - ``robots/<name>/__init__.py`` stays lazy so robot discovery works without
   optional robot dependencies; ``components/models/<name>/__init__.py`` avoids
   eager runtime imports.
@@ -49,7 +59,27 @@ GROUP_PACKAGES = (
     "components/tools",
 )
 COMPONENT_MODULE_KINDS = {"sim": "sim", "models": "model", "tools": "tool"}
+CORE_TOP_LEVEL_PACKAGES = frozenset(
+    {
+        "cli",
+        "code_policy",
+        "components",
+        "dashboard",
+        "evaluation",
+        "install",
+        "memory",
+        "planner",
+        "prompt",
+        "robots",
+        "session",
+        "spatial",
+        "tools",
+        "utils",
+    }
+)
 CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
+ENV_SERVER_FORBIDDEN_PACKAGES = ("rpent.tools", "rpent.prompt", "rpent.planner")
+ENV_SERVER_ROBOT_FILES = frozenset({"env_server.py", "rlinf_env.py", "rpent_env.py"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -250,6 +280,52 @@ def check_imports(root: Path) -> list[Finding]:
         relative = path.relative_to(root).as_posix()
         kind, name = owner
         for line, module in _imports(path, root):
+            if relative.startswith("rpent/spatial/"):
+                if relative == "rpent/spatial/__init__.py":
+                    findings.append(
+                        Finding(
+                            path, line, "rpent.spatial.__init__ must stay import-free"
+                        )
+                    )
+                elif (
+                    module.partition(".")[0] not in sys.stdlib_module_names
+                    and not _under(module, "numpy")
+                    and not _under(module, "rpent.spatial")
+                ):
+                    findings.append(
+                        Finding(path, line, f"rpent.spatial must not import {module}")
+                    )
+                continue
+            if _under(module, "pydantic_ai") or _under(module, "pydantic_ai_harness"):
+                if relative.startswith("rpent/tools/"):
+                    findings.append(
+                        Finding(path, line, "rpent/tools/ must not import pydantic_ai")
+                    )
+                elif kind in {"sim", "robot"}:
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            f"{kind} {name!r} must not import pydantic_ai",
+                        )
+                    )
+            if kind == "sim" or (
+                kind == "robot" and path.name in ENV_SERVER_ROBOT_FILES
+            ):
+                for forbidden in ENV_SERVER_FORBIDDEN_PACKAGES:
+                    if _under(module, forbidden):
+                        label = (
+                            f"sim {name!r}"
+                            if kind == "sim"
+                            else f"robot {name!r} {path.stem}"
+                        )
+                        findings.append(
+                            Finding(
+                                path,
+                                line,
+                                f"{label} must not import {forbidden}",
+                            )
+                        )
             target = _component_target(module)
             if kind == "core":
                 if _under(module, "components.models"):
@@ -434,6 +510,41 @@ def check_lazy_entries(root: Path) -> list[Finding]:
     return findings
 
 
+def check_core_top_level_packages(root: Path) -> list[Finding]:
+    """Reject unregistered top-level directories under ``rpent/``."""
+    findings: list[Finding] = []
+    rpent_dir = root / "rpent"
+    if not rpent_dir.is_dir():
+        return findings
+    for child in sorted(rpent_dir.iterdir()):
+        if not child.is_dir() or child.name.startswith((".", "_")):
+            continue
+        if not any(child.rglob("*.py")):
+            continue
+        if child.name not in CORE_TOP_LEVEL_PACKAGES:
+            findings.append(
+                Finding(
+                    child,
+                    0,
+                    f"unregistered core top-level package rpent/{child.name}/; "
+                    "use a neutral capability name (not a versioned project or model codename), "
+                    "confirm layer ownership (do not duplicate rpent/utils/rpc/ or an external framework), "
+                    "and register it in CORE_TOP_LEVEL_PACKAGES and EN/ZH architecture.rst",
+                )
+            )
+    return findings
+
+
+def check_layout(root: Path) -> list[Finding]:
+    """Run all repository layout and boundary checks under ``root``."""
+    return (
+        check_components(root)
+        + check_core_top_level_packages(root)
+        + check_imports(root)
+        + check_lazy_entries(root)
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run all layout checks under ``--root``."""
     parser = argparse.ArgumentParser(
@@ -443,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
     args = parser.parse_args(argv)
     root = args.root.resolve()
-    findings = check_components(root) + check_imports(root) + check_lazy_entries(root)
+    findings = check_layout(root)
     unique = list({(f.path, f.line, f.level, f.message): f for f in findings}.values())
     for finding in unique:
         location = (

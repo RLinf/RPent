@@ -1,6 +1,6 @@
 # Simulator and Real-World Robot Guides
 
-A simulator or real-world robot guide takes a reader from prerequisites to running a concrete task with RPent, inspecting result artifacts, and reproducing published results. Pages under `simulators/` and `real_world_robots/` follow this file and [base.md](base.md). Templates live in [../templates/simulator.rst](../templates/simulator.rst) and [../templates/simulator.zh.rst](../templates/simulator.zh.rst).
+A simulator or real-world robot guide takes a reader from prerequisites to running a concrete task with RPent, inspecting result artifacts, and reproducing published results. Pages under `simulators/` and `real_world_robots/` follow this file and [base.md](base.md). Templates live in [../templates/simulator.rst](../templates/simulator.rst), [../templates/simulator.zh.rst](../templates/simulator.zh.rst), [../templates/real_world_robot.rst](../templates/real_world_robot.rst), and [../templates/real_world_robot.zh.rst](../templates/real_world_robot.zh.rst).
 
 ## Simulator page anatomy
 

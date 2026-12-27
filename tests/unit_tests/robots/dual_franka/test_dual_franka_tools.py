@@ -374,6 +374,41 @@ def test_scene_reset_is_required_in_both_modes(
     assert accepted.data["operator_verdict"] == "success"
 
 
+@pytest.mark.parametrize("previous", ["success", "failure"])
+def test_evaluation_continue_clears_previous_verdict(
+    tmp_path: Path, dual_franka_robot_config: Path, previous: str
+) -> None:
+    """A revised verdict keeps the attempt open until the operator judges it again."""
+    set_robot_config_path(dual_franka_robot_config)
+    replies = iter(["done", previous, "continue check again", "success confirmed"])
+    toolkit = DualFrankaToolkit(
+        runtime_kwargs={"env": FakeEnv(), "model": None, "task_description": "test"},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path,
+        operator_input=lambda prompt, cancelled: next(replies),
+    )
+    try:
+        reset = toolkit.execute_tool("request_scene_reset", {"reason": "start"})
+        assert not reset.is_error
+        first = toolkit.execute_tool("request_operator_verdict", {})
+        assert first.data["status"] == previous
+
+        revised = toolkit.execute_tool("request_operator_verdict", {}).data
+        assert revised["status"] == "continue"
+        assert revised["operator_notes"] == "check again"
+        assert not toolkit.solved()
+        finish = {"status": "success", "summary": "done"}
+        assert toolkit.execute_tool("finish", finish).is_error
+
+        final = toolkit.execute_tool("request_operator_verdict", {})
+        assert final.data["status"] == "success"
+        assert toolkit.execute_tool("finish", finish).data["_finish"]
+        assert toolkit.solved()
+    finally:
+        toolkit.close()
+
+
 def test_scene_reset_waits_for_operator_then_resets_robot(
     tmp_path: Path, dual_franka_robot_config: Path
 ):
@@ -407,7 +442,7 @@ def test_scene_reset_waits_for_operator_then_resets_robot(
 
     assert env.resets == 1
     assert result["result"]["robot_reset"] == {"ok": True}
-    assert exploration._attempt == 1
+    assert exploration._attempt_budget.attempt == 1
     assert result["result"]["scene_reset_confirmed"] is True
     assert "robot posture reset" in result["result"]["notice"]
 
@@ -502,6 +537,48 @@ def test_view_env_state_emits_multimodal_image_blocks(tmp_path: Path):
     text_block = next(b for b in blocks if b.get("type") == "text")
     # Image bytes must be lifted out of the text block, not serialized into it.
     assert "_image_" not in text_block["text"]
+
+
+def test_nonpositive_and_nonfinite_depth_are_excluded_from_projection_and_mask(
+    tmp_path, dual_franka_robot_config
+):
+    set_robot_config_path(dual_franka_robot_config)
+    state = EnvState(tmp_path / "state")
+    depth = np.full((8, 8), 0.5, dtype=np.float32)
+    depth[3:6, 3:6] = [
+        [np.nan, np.inf, 0.0],
+        [-1.0, 0.75, 0.25],
+        [0.5, 0.625, 0.375],
+    ]
+    intrinsics = {"fx": 100, "fy": 100, "ppx": 4, "ppy": 4}
+    with state.record_step(state=FakeEnv().get_robot_state()) as step:
+        state.save("d455_depth.npy", depth, step=step)
+        state.save("d455.png", np.zeros((8, 8, 3), dtype=np.uint8), step=step)
+        state.save(
+            "camera_meta.json",
+            {"d455_rgb": {"color_intrinsics": intrinsics}},
+            step=step,
+        )
+
+    result = back_project(row=4, col=4, window_radius=1, state=state).data
+    assert result["depth_m"] == 0.5
+    assert result["valid_depth_pixels_in_window"] == 5
+    report = json.loads(Path(result["diagnostic_artifacts"]["report_json"]).read_text())
+    assert report["depth_patch"]["valid_pixels"] == 5
+    assert report["depth_patch"]["median_m"] == 0.5
+    with pytest.raises(perception.InvalidDepthError, match="no valid depth"):
+        back_project(row=3, col=3, window_radius=0, state=state)
+
+    mask = segment(
+        prompt="white cardboard box interior",
+        min_valid_depth_pixels=6,
+        state=state,
+        sam3_client=FakeSam3Client(),
+    ).data
+    assert mask["mask_pixels"] == 9
+    assert mask["valid_depth_pixels"] == 5
+    assert mask["world_error"] == "too few valid d455 depth pixels (5)"
+    assert mask["point_xyz"] is None
 
 
 @pytest.mark.parametrize("intrinsics_key", ["raw_color_intrinsics", "color_intrinsics"])

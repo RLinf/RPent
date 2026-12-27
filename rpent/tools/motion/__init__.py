@@ -12,13 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared algorithms for robot-owned move_to tools."""
+"""Shared controllers for robot-owned arm and gripper motion tools."""
 
-from rpent.tools.move_to.controller import (
+from rpent.tools.motion.gripper import GripperServoResult, servo_gripper
+from rpent.tools.motion.move_to import (
     ServoConvergence,
     ServoResult,
     planned_move_to,
+    positive_finite,
     servo_move_to,
 )
 
-__all__ = ["ServoConvergence", "ServoResult", "planned_move_to", "servo_move_to"]
+__all__ = [
+    "GripperServoResult",
+    "ServoConvergence",
+    "ServoResult",
+    "planned_move_to",
+    "positive_finite",
+    "servo_gripper",
+    "servo_move_to",
+]

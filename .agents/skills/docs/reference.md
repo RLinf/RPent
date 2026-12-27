@@ -2,13 +2,13 @@
 
 Background for the rules [check.py](check.py) applies and for the judgment items in [SKILL.md](SKILL.md#check). The writing rules live in [rules/](rules/).
 
-## Source of truth for robots, planners, and extras
+## Source of truth for robots, planners, and components
 
 Check the implementation rather than copying lists from another page:
 
 - **Robots**: subdirectories under `robots/` discovered by `enumerate_robots()` in `rpent/robots/base.py`.
-- **Planners**: modules under `rpent/planner/` (`api`, `claude_code`, `codex`, `gemini_cli`, `flash`).
-- **Install extras and pins**: `[project.optional-dependencies]` and `[tool.uv] conflicts` in `pyproject.toml`.
+- **Planners**: modules under `rpent/planner/` (`api`, `claude_code`, `codex`, `gemini_cli`, `opencode`, `flash`, plus `rollout`).
+- **Install components and pins**: `component.toml` (`schema = 2`) manifests under `robots/*/` and `components/{sim,models,tools,infra}/*/` (listed by `./rpent-install.sh list`); `pyproject.toml` carries only core runtime dependencies and the `planner` extra.
 - **CLI flags and defaults**: `rpent/cli/main.py` and each robot's `add_cli_args`.
 
 ## The build gate

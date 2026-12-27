@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "max_cases": 25,
+  "max_per_class": 4,
+  "cases": [
+    {
+      "id": "pr470-unknown-codex-feature-override",
+      "pr": 470,
+      "base_sha": "011c637cd4ce",
+      "buggy_sha": "53c9c08ca590",
+      "fix_sha": "29754b4075f7",
+      "failure_class": "untouched-consumer",
+      "severity": "major",
+      "expected_paths": [
+        "rpent/robots/components/grounding_agent.py"
+      ],
+      "expected_keywords": [
+        "view_image_tool",
+        "codex"
+      ],
+      "summary": "Grounding agent passed an unsupported features.view_image_tool Codex override (later moved to components/models/molmo/grounding_agent.py and removed in PR #470)."
+    },
+    {
+      "id": "pr408-gpu-ci-venv-cleanup-storage",
+      "pr": 408,
+      "base_sha": "6b7255bf86df",
+      "buggy_sha": "7c9e26f93e8f",
+      "fix_sha": "91291f92a614",
+      "failure_class": "workflow-boundary",
+      "severity": "major",
+      "expected_paths": [
+        ".github/workflows/embodied-gpu-e2e.yml",
+        "tests/tooling/ci_targets.py"
+      ],
+      "expected_keywords": [
+        "venv",
+        "cleanup"
+      ],
+      "summary": "Per-run GPU CI venvs filled container storage and needed /dev/shm placement with deterministic cleanup and stale-venv reaping."
+    },
+    {
+      "id": "pr298-codex-check-config-toml-providers",
+      "pr": 298,
+      "base_sha": "e924cb0fc88d",
+      "buggy_sha": "af522552f1a2",
+      "fix_sha": "a744bd5f128e",
+      "failure_class": "planner-parity",
+      "severity": "major",
+      "expected_paths": [
+        "rpent/planner/check.py"
+      ],
+      "expected_keywords": [
+        "config.toml",
+        "codex",
+        "provider"
+      ],
+      "summary": "Codex connectivity check only probed OpenAI login files and Keychain while ignoring custom config.toml providers that need no OpenAI login."
+    },
+    {
+      "id": "pr323-env-server-respect-mujoco-gl",
+      "pr": 323,
+      "base_sha": "39234e563605",
+      "buggy_sha": "4778b98c85db",
+      "fix_sha": "2206bec6c5c6",
+      "failure_class": "hostile-env",
+      "severity": "major",
+      "expected_paths": [
+        "robots/libero/spec.py",
+        "robots/robocasa/robot_spec.py"
+      ],
+      "expected_keywords": [
+        "MUJOCO_GL",
+        "env_server"
+      ],
+      "summary": "LIBERO and RoboCasa env server spawners overwrote caller-provided MUJOCO_GL instead of respecting the host rendering backend."
+    },
+    {
+      "id": "pr208-session-preserve-control-flow-exceptions",
+      "pr": 208,
+      "base_sha": "202a658fce98",
+      "buggy_sha": "f29a69c9ab42",
+      "fix_sha": "63c01fbf2ae9",
+      "failure_class": "error-handling",
+      "severity": "critical",
+      "expected_paths": [
+        "rpent/session/base.py"
+      ],
+      "expected_keywords": [
+        "exception",
+        "BaseException"
+      ],
+      "summary": "EnvState caught BaseException and wrapped non-Exception control-flow exceptions into RuntimeError instead of letting them propagate."
+    },
+    {
+      "id": "pr150-serialize-concurrent-mcp-tool-calls",
+      "pr": 150,
+      "base_sha": "ca1ae71af760",
+      "buggy_sha": "898504966551",
+      "fix_sha": "e2e13b76cb85",
+      "failure_class": "concurrency-rpc",
+      "severity": "critical",
+      "expected_paths": [
+        "rpent/cerebrum/utils/http_mcp_server.py"
+      ],
+      "expected_keywords": [
+        "mcp",
+        "concurrent",
+        "lock"
+      ],
+      "summary": "Concurrent MCP tool calls raced against shared robot environment state across planner backends instead of serializing."
+    },
+    {
+      "id": "pr144-rpc-bypass-localhost-proxies",
+      "pr": 144,
+      "base_sha": "40db078ba5cb",
+      "buggy_sha": "940f4a73a425",
+      "fix_sha": "4fff4571296b",
+      "failure_class": "hostile-env",
+      "severity": "major",
+      "expected_paths": [
+        "rpent/utils/http_rpc.py"
+      ],
+      "expected_keywords": [
+        "proxy",
+        "localhost"
+      ],
+      "summary": "Localhost HTTP RPC client routed loopback requests through shell HTTP_PROXY settings and failed on proxied hosts."
+    },
+    {
+      "id": "pr53-daemon-fail-fast-before-ready",
+      "pr": 53,
+      "base_sha": "40db078ba5cb",
+      "buggy_sha": "940f4a73a425",
+      "fix_sha": "c01b9cf67b93",
+      "failure_class": "daemon-lifecycle",
+      "severity": "critical",
+      "expected_paths": [
+        "rpent/utils/daemon.py",
+        "rpent/utils/rpc.py"
+      ],
+      "expected_keywords": [
+        "daemon",
+        "wait_for_ready",
+        "crash"
+      ],
+      "summary": "wait_for_ready kept polling until full timeout after a spawned server subprocess crashed during startup instead of failing fast."
+    }
+  ]
+}

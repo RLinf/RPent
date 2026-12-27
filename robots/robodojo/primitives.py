@@ -29,25 +29,13 @@ from components.sim.robodojo.access import public_episode_budget
 from components.sim.robodojo.tasks import validate_instruction
 from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from rpent.session.env_capture import CapturingEnvClient
+from rpent.spatial.orientation import quat_multiply_wxyz
 from rpent.tools import ToolResult, tool
-from rpent.tools.move_to import planned_move_to
+from rpent.tools.motion import planned_move_to
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.logging import get_logger
 
 logger = get_logger(__name__)
-
-
-def _qmult(left, right):
-    w1, x1, y1, z1 = left
-    w2, x2, y2, z2 = right
-    return np.array(
-        [
-            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
-            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
-            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
-        ]
-    )
 
 
 class RoboDojoPrimitives:
@@ -439,7 +427,7 @@ class RoboDojoPrimitives:
         self._check_cancelled()
         pose = self.env.get_motion_state()[f"{arm}_eef_pose"]
         half_yaw = np.deg2rad(delta_yaw_deg) / 2
-        quat = _qmult([np.cos(half_yaw), 0, 0, np.sin(half_yaw)], pose[3:])
+        quat = quat_multiply_wxyz([np.cos(half_yaw), 0, 0, np.sin(half_yaw)], pose[3:])
         result = self.move_to(
             arm=arm,
             xyz=pose[:3],

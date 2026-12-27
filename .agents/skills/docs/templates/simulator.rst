@@ -29,7 +29,7 @@ Check the supported models, planners, tasks, and hardware requirements before in
 
    .. grid-item-card:: Planners
 
-      ``api``, ``claude_code``, ``codex``, ``gemini_cli``
+      ``api``, ``claude_code``, ``codex``, ``gemini_cli``, ``opencode``
 
    .. grid-item-card:: Tasks
 

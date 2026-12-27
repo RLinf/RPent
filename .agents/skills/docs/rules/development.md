@@ -1,6 +1,6 @@
 # Concepts and Development Pages
 
-Pages under `development/` explain how RPent's layers cooperate (`architecture.rst`, `interfaces.rst`, `memory.rst`) or show contributors how to extend RPent (`add_robot.rst`, `add_planner.rst`, `add_primitive.rst`, `add_action_model.rst`).
+Pages under `development/` explain how RPent's layers cooperate (`architecture.rst`, `interfaces.rst`, `memory.rst`), document testing and CI workflows (`testing.rst`), or show contributors how to extend RPent (`add_robot.rst`, `add_planner.rst`, `add_primitive.rst`, `add_action_model.rst`). Templates live in [../templates/development.rst](../templates/development.rst) and [../templates/development.zh.rst](../templates/development.zh.rst).
 
 ## Concepts (`architecture.rst`, `interfaces.rst`, `memory.rst`)
 

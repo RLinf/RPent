@@ -67,6 +67,26 @@ def test_check_imports_ignores_venv_and_blocks_core_to_component(tmp_path):
     assert "core must not import components.models" in findings[0].message
 
 
+def test_spatial_imports_are_isolated_even_inside_functions(tmp_path):
+    init = _write(tmp_path, "rpent/spatial/__init__.py", "import numpy\n")
+    module = _write(
+        tmp_path,
+        "rpent/spatial/transforms.py",
+        "import math\n"
+        "from numpy.linalg import norm\n"
+        "from .orientation import to_wxyz\n"
+        "def convert():\n"
+        "    from scipy.spatial.transform import Rotation\n"
+        "    from ..tools import Tool\n",
+    )
+    findings = layout.check_imports(tmp_path)
+    assert {(finding.path, finding.line) for finding in findings} == {
+        (init, 1),
+        (module, 5),
+        (module, 6),
+    }
+
+
 def test_lazy_entries_reject_type_checking_else_and_dynamic_model_import(tmp_path):
     _write(
         tmp_path,
@@ -250,6 +270,38 @@ def test_lazy_entries_reject_model_self_import_and_allow_lazy_patterns(tmp_path)
     )
 
 
+def test_check_core_top_level_packages_allows_registered_and_rejects_unregistered(
+    tmp_path,
+):
+    _write(tmp_path, "rpent/cli/__init__.py", "")
+    _write(tmp_path, "rpent/code_policy/__init__.py", "")
+    _write(tmp_path, "rpent/spatial/__init__.py", "")
+    _write(tmp_path, "rpent/utils/__init__.py", "")
+    _write(tmp_path, "rpent/__pycache__/junk.pyc", "")
+    _write(tmp_path, "rpent/stateless/__pycache__/loop.cpython-311.pyc", "")
+    _write(tmp_path, "rpent/.hidden/skip.py", "")
+    _write(tmp_path, "rpent/__init__.py", "")
+
+    assert layout.check_core_top_level_packages(tmp_path) == []
+
+    _write(tmp_path, "rpent/proj_v1/__init__.py", "")
+    findings = layout.check_core_top_level_packages(tmp_path)
+    assert len(findings) == 1
+    assert findings[0].path == tmp_path / "rpent/proj_v1"
+    assert "unregistered core top-level package rpent/proj_v1/" in findings[0].message
+    assert "CORE_TOP_LEVEL_PACKAGES" in findings[0].message
+    assert "architecture.rst" in findings[0].message
+
+
+def test_layout_main_returns_nonzero_on_unregistered_core_package(tmp_path, capsys):
+    _write(tmp_path, "rpent/proj_v1/__init__.py", "")
+
+    assert layout.main(["--root", str(tmp_path)]) == 1
+    captured = capsys.readouterr()
+    assert "unregistered core top-level package rpent/proj_v1/" in captured.out
+    assert "1 layout violation(s)" in captured.err
+
+
 def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
     _write(tmp_path, "rpent/bad.py", "import robots.alpha\n")
 
@@ -257,3 +309,82 @@ def test_layout_main_returns_nonzero_on_violation(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "core must not import concrete robot 'alpha'" in captured.out
     assert "1 layout violation(s)" in captured.err
+
+
+def test_check_imports_forbids_pydantic_ai_in_tools_sim_and_robots(tmp_path):
+    _write(tmp_path, "rpent/tools/bad.py", "from pydantic_ai import Tool\n")
+    _write(
+        tmp_path,
+        "components/sim/alpha/env_server.py",
+        "import pydantic_ai_harness\n",
+    )
+    _write(
+        tmp_path,
+        "robots/alpha/toolkit.py",
+        "import pydantic_ai\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/planner/ok.py",
+        "from pydantic_ai import Agent\n",
+    )
+    _write(
+        tmp_path,
+        "rpent/session/planner_capture.py",
+        "from pydantic_ai import ModelRetry\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert messages == {
+        "rpent/tools/ must not import pydantic_ai",
+        "sim 'alpha' must not import pydantic_ai",
+        "robot 'alpha' must not import pydantic_ai",
+    }
+
+
+def test_check_imports_forbids_env_servers_from_importing_tools_prompts_or_planners(
+    tmp_path,
+):
+    _write(
+        tmp_path,
+        "components/sim/demo/env_server.py",
+        "from rpent.components.env.action_spec import box_action_spec\n"
+        "from rpent.tools import direct_action\n"
+        "import rpent.prompt.workflow\n"
+        "import rpent.planner.base\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/env_server.py",
+        "from rpent.components.env.action_spec import box_action_spec\n"
+        "from rpent.tools.base import tool\n"
+        "import rpent.prompt\n"
+        "from rpent.planner import api_loop\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/rlinf_env.py",
+        "from rpent.tools import direct_action\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/rpent_env.py",
+        "import rpent.prompt\n",
+    )
+    _write(
+        tmp_path,
+        "robots/demo/toolkit.py",
+        "from rpent.tools import Toolkit\nimport rpent.prompt\n",
+    )
+
+    messages = {f.message for f in layout.check_imports(tmp_path)}
+    assert messages == {
+        "sim 'demo' must not import rpent.tools",
+        "sim 'demo' must not import rpent.prompt",
+        "sim 'demo' must not import rpent.planner",
+        "robot 'demo' env_server must not import rpent.tools",
+        "robot 'demo' env_server must not import rpent.prompt",
+        "robot 'demo' env_server must not import rpent.planner",
+        "robot 'demo' rlinf_env must not import rpent.tools",
+        "robot 'demo' rpent_env must not import rpent.prompt",
+    }

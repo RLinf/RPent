@@ -390,3 +390,38 @@ def test_adapters_preserve_verbatim_tool_call_raw_arguments() -> None:
 
     codex_entries = _flatten_request_to_turn_input(req, no_images=True)
     assert f"[Tool Call: move_to (id=c1)]\n{raw}" in codex_entries[0]["text"]
+
+
+def test_openai_adapter_options_and_image_url_fn() -> None:
+    from rpent.planner.context import item_to_openai_messages
+
+    img = ImagePart(data=b"\x89PNG\r\n\x1a\nfake", media_type="image/png", label="top")
+    user_item = Item(role="user", parts=(TextPart("see"), img))
+    err_item = Item(
+        role="tool",
+        parts=(ToolResultPart("c1", "view_env", "bad args", is_error=True),),
+    )
+    req = Request(
+        system="sys",
+        items=(
+            user_item,
+            Item(role="assistant", parts=(ToolCallPart("c1", "view_env", {}),)),
+            err_item,
+        ),
+    )
+    first = request_to_openai_messages(
+        req,
+        include_tool_name=False,
+        prefix_tool_error=False,
+    )
+    assert "name" not in first[3] and first[3]["content"] == "bad args"
+
+    # image_url_fn preserves ImagePart.label caption consistency with base64 rendering.
+    placeholder = item_to_openai_messages(
+        user_item, image_url_fn=lambda part: f"placeholder://{part.label}"
+    )
+    assert placeholder[0]["content"] == [
+        {"type": "text", "text": "see"},
+        {"type": "text", "text": "[Image: top]"},
+        {"type": "image_url", "image_url": {"url": "placeholder://top"}},
+    ]

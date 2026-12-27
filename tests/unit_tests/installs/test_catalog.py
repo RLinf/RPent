@@ -139,3 +139,11 @@ def test_supported_pythons_mirrors_requires_python(catalog):
         spec = SpecifierSet(tomllib.load(file)["project"]["requires-python"])
     minors = {f"3.{m}" for m in range(8, 14) if spec.contains(f"3.{m}")}
     assert set(SUPPORTED_PYTHONS) == minors
+
+
+def test_empty_model_manifests_declare_external_runtime(catalog):
+    for component in catalog.components.values():
+        if component.kind == "model" and not component.dependencies:
+            assert component.external_runtime is True, (
+                f"{component.name} has empty dependencies without external_runtime = true"
+            )

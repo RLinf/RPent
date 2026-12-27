@@ -328,6 +328,7 @@ def component_cache_hash(component: str, root: Path = REPO_ROOT) -> str:
         "setup.py",
         "MANIFEST.in",
         "rpent-install.sh",
+        "rpent/cli/checkout.py",
         "rpent/cli/install.py",
         "tests/e2e_tests/run_gpu_suite.sh",
         ".github/workflows/embodied-gpu-e2e.yml",

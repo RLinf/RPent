@@ -27,32 +27,31 @@ OBSERVE = (
 RESULT = "Stop acting when terminated or truncated is true. Use state.success to judge the task, and report uncertainty without a terminal result."
 
 
+def _control(variables: Mapping[str, object] | None, prefix: str) -> str:
+    has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
+    if not has_policy:
+        return f"Use {prefix}execute_action for one native 8-value DROID joint-position action."
+    if prefix:
+        return "Use robo.pi05_act for short policy chunks or robo.execute_action for one native 8-value DROID joint-position action."
+    return "Use pi05_act for a short policy chunk, or execute_action for one native 8-value DROID joint-position action."
+
+
 def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the registered control and observation tools."""
-    has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
     return {
         "ROLE": ROLE,
         "OBSERVE": f"Start with view_env_state(step=0). {OBSERVE}",
-        "CONTROL": (
-            "Use pi05_act for a short policy chunk, or execute_action for one native 8-value DROID joint-position action."
-            if has_policy
-            else "Use execute_action for one native 8-value DROID joint-position action."
-        ),
+        "CONTROL": _control(variables, ""),
         "RESULT": RESULT,
     }
 
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Describe the observations and controls used in RoboLab Python cells."""
-    has_policy = (variables or {}).get("policy_backend", "pi05") == "pi05"
     return {
         "ROLE": ROLE,
         "OBSERVE": f"Start with robo.view_env_state(step=0) in its own cell. {OBSERVE} Yield after an action to inspect fresh images.",
-        "CONTROL": (
-            "Use robo.pi05_act for short policy chunks or robo.execute_action for one native 8-value DROID joint-position action."
-            if has_policy
-            else "Use robo.execute_action for one native 8-value DROID joint-position action."
-        ),
+        "CONTROL": _control(variables, "robo."),
         "RESULT": RESULT,
     }
 
@@ -62,5 +61,5 @@ def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     del variables
     return {
         "TASK": "RoboLab task: {{task}}; seed: {{seed}}.",
-        "BEGIN": "Call view_env_state(step=0), read the task language, then choose the first short action.",
+        "BEGIN": "Call {{tool_prefix}}view_env_state(step=0), read the task language, then choose the first short action.",
     }

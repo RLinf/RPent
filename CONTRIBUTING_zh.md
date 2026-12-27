@@ -133,7 +133,12 @@ test(cli): cover an offline planner run
 docs(robotwin): clarify runtime setup
 ```
 
-Pull Request 标题使用相同格式。scope 保持小写，description 应简短且具体。
+Pull Request 标题由 CI（`.github/workflows/pr-title.yml`）自动检查，须满足以下规则：
+
+- 使用 `<type>(<optional-scope>): <description>`，破坏性改动可在 `:` 前加 `!`；
+- scope 全部小写，涉及多个组件时用英文逗号分隔（如 `tools,utils`）；
+- `: ` 后的描述仅用纯 ASCII 字符，长度不超过 72 个字符；
+- 描述以小写字母（`a-z`）开头，使用祈使语气（如 `add`，不用 `added` 或 `adds`），末尾不加句号。
 
 将分支推送到自己的 fork，然后向 `RLinf/RPent:main` 创建 Pull Request。建议在
 Pull Request 描述中包含：

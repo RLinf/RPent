@@ -49,6 +49,7 @@ def test_load_valid_manifest_with_overrides_and_git_pins(write_toml, tmp_path):
     comp = load_component(path, "robot")
     assert comp.name == "robot-alpha"
     assert comp.planner is True
+    assert comp.external_runtime is False
     assert comp.manylinux == "2_35"
     assert len(comp.overrides) == 1
     assert len(comp.dependencies) == 9
@@ -124,6 +125,10 @@ def test_load_valid_manifest_with_overrides_and_git_pins(write_toml, tmp_path):
         (
             'schema = 2\nname = "robot-a"\nprobe = "robots.a"\nindex-strategy = "bad"',
             "index-strategy",
+        ),
+        (
+            'schema = 2\nname = "robot-a"\nprobe = "robots.a"\nexternal_runtime = "yes"',
+            "external_runtime",
         ),
     ],
 )

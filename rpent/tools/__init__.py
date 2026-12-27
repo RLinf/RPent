@@ -12,16 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Agent tool declarations, handlers, and result serialization."""
+"""Agent tool declarations, stateless specs, validation, and execution."""
 
-from rpent.tools.base import Tool, ToolResult, iter_tools, tool, tool_error
+from rpent.tools.base import (
+    Tool,
+    ToolResult,
+    ToolSpec,
+    ToolValidationError,
+    iter_tools,
+    tool,
+    tool_error,
+)
 from rpent.tools.toolkit import Toolkit
 
 __all__ = [
     "Tool",
-    "Toolkit",
     "ToolResult",
+    "ToolSpec",
+    "ToolValidationError",
+    "Toolkit",
+    "iter_tools",
     "tool",
     "tool_error",
-    "iter_tools",
 ]

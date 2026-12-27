@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from rpent.planner.context.strategy import Request
@@ -214,20 +214,20 @@ def _append_openai_content_part(
     part: TextPart | ImagePart,
     *,
     include_images: bool,
+    image_url_fn: Callable[[ImagePart], str] | None = None,
 ) -> None:
     if isinstance(part, TextPart):
         target.append({"type": "text", "text": part.text})
     elif include_images:
         if part.label:
             target.append({"type": "text", "text": f"[Image: {part.label}]"})
-        media_type = part.media_type or infer_image_media_type(part.data)
-        b64 = base64.b64encode(part.data).decode("ascii")
-        target.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": f"data:{media_type};base64,{b64}"},
-            }
-        )
+        if image_url_fn is not None:
+            url = image_url_fn(part)
+        else:
+            media_type = part.media_type or infer_image_media_type(part.data)
+            b64 = base64.b64encode(part.data).decode("ascii")
+            url = f"data:{media_type};base64,{b64}"
+        target.append({"type": "image_url", "image_url": {"url": url}})
 
 
 def _collapse_openai_content(
@@ -240,116 +240,141 @@ def _collapse_openai_content(
     return parts
 
 
-def _flush_openai_tool_items(
-    messages: list[dict[str, Any]],
-    tool_items: Sequence[Item],
+def item_to_openai_messages(
+    item: Item,
     *,
-    include_images: bool,
-) -> None:
-    extra_parts: list[dict[str, Any]] = []
-    for item in tool_items:
+    include_images: bool = True,
+    include_tool_name: bool = True,
+    prefix_tool_error: bool = True,
+    image_url_fn: Callable[[ImagePart], str] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Convert one neutral ``Item`` into OpenAI Chat Completions wire message dicts."""
+    if item.role == "user":
+        content_parts: list[dict[str, Any]] = []
+        for part in item.parts:
+            if isinstance(part, (TextPart, ImagePart)):
+                _append_openai_content_part(
+                    content_parts,
+                    part,
+                    include_images=include_images,
+                    image_url_fn=image_url_fn,
+                )
+            else:
+                raise TypeError(f"Unsupported part {type(part).__name__} in user item")
+        content = _collapse_openai_content(
+            content_parts,
+            fallback="[images omitted]" if item.parts else "",
+        )
+        return ({"role": "user", "content": content},)
+
+    if item.role == "assistant":
+        texts: list[str] = []
+        thinkings: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
+        for part in item.parts:
+            if isinstance(part, TextPart):
+                texts.append(part.text)
+            elif isinstance(part, ThinkingPart):
+                thinkings.append(part.text)
+            elif isinstance(part, ToolCallPart):
+                tool_calls.append(
+                    {
+                        "id": part.call_id,
+                        "type": "function",
+                        "function": {
+                            "name": part.name,
+                            "arguments": (
+                                part.raw_arguments
+                                if part.raw_arguments is not None
+                                else dump_json_strict(dict(part.arguments))
+                            ),
+                        },
+                    }
+                )
+            else:
+                raise TypeError(
+                    f"Unsupported part {type(part).__name__} in assistant item"
+                )
+        msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": "\n".join(texts) if texts else (None if tool_calls else ""),
+        }
+        if thinkings:
+            msg["reasoning_content"] = "\n".join(thinkings)
+        if tool_calls:
+            msg["tool_calls"] = tool_calls
+        return (msg,)
+
+    if item.role == "tool":
+        wire: list[dict[str, Any]] = []
+        extra_parts: list[dict[str, Any]] = []
         for part in item.parts:
             if isinstance(part, ToolResultPart):
                 body = format_tool_result_content(part.content)
-                if part.is_error:
+                if prefix_tool_error and part.is_error:
                     body = f"Error: {body}" if body else "Error"
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": part.call_id,
-                        "name": part.name,
-                        "content": body,
-                    }
-                )
+                tool_msg: dict[str, Any] = {
+                    "role": "tool",
+                    "tool_call_id": part.call_id,
+                    "content": body,
+                }
+                if include_tool_name:
+                    tool_msg["name"] = part.name
+                wire.append(tool_msg)
             elif isinstance(part, (TextPart, ImagePart)):
                 _append_openai_content_part(
-                    extra_parts, part, include_images=include_images
+                    extra_parts,
+                    part,
+                    include_images=include_images,
+                    image_url_fn=image_url_fn,
                 )
             else:
                 raise TypeError(f"Unsupported part {type(part).__name__} in tool item")
-    extra_content = _collapse_openai_content(extra_parts)
-    if extra_content is not None:
-        messages.append({"role": "user", "content": extra_content})
+        if extra_parts:
+            wire.append({"role": "user", "content": extra_parts})
+        return tuple(wire)
+
+    raise ValueError(f"Unsupported item role {item.role!r} in Request")
 
 
 def request_to_openai_messages(
     request: Request,
     *,
     include_images: bool = True,
+    include_tool_name: bool = True,
+    prefix_tool_error: bool = True,
+    image_url_fn: Callable[[ImagePart], str] | None = None,
 ) -> list[dict[str, Any]]:
     """Convert a neutral ``Request`` into OpenAI Chat Completions ``messages`` dicts."""
     messages: list[dict[str, Any]] = []
     if request.system:
         messages.append({"role": "system", "content": request.system})
 
-    pending_tools: list[Item] = []
+    deferred_user_parts: list[dict[str, Any]] = []
 
-    def _flush_tools() -> None:
-        if pending_tools:
-            _flush_openai_tool_items(
-                messages, pending_tools, include_images=include_images
-            )
-            pending_tools.clear()
+    def _flush_deferred() -> None:
+        content = _collapse_openai_content(list(deferred_user_parts))
+        if content is not None:
+            messages.append({"role": "user", "content": content})
+            deferred_user_parts.clear()
 
     for item in request.items:
+        if item.role != "tool":
+            _flush_deferred()
+        rendered = item_to_openai_messages(
+            item,
+            include_images=include_images,
+            include_tool_name=include_tool_name,
+            prefix_tool_error=prefix_tool_error,
+            image_url_fn=image_url_fn,
+        )
         if item.role == "tool":
-            pending_tools.append(item)
-            continue
-        _flush_tools()
-        if item.role == "user":
-            content_parts: list[dict[str, Any]] = []
-            for part in item.parts:
-                if isinstance(part, (TextPart, ImagePart)):
-                    _append_openai_content_part(
-                        content_parts, part, include_images=include_images
-                    )
+            for msg in rendered:
+                if msg["role"] == "user":
+                    deferred_user_parts.extend(msg["content"])
                 else:
-                    raise TypeError(
-                        f"Unsupported part {type(part).__name__} in user item"
-                    )
-            content = _collapse_openai_content(
-                content_parts,
-                fallback="[images omitted]" if item.parts else "",
-            )
-            messages.append({"role": "user", "content": content})
-        elif item.role == "assistant":
-            texts: list[str] = []
-            thinkings: list[str] = []
-            tool_calls: list[dict[str, Any]] = []
-            for part in item.parts:
-                if isinstance(part, TextPart):
-                    texts.append(part.text)
-                elif isinstance(part, ThinkingPart):
-                    thinkings.append(part.text)
-                elif isinstance(part, ToolCallPart):
-                    tool_calls.append(
-                        {
-                            "id": part.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": part.name,
-                                "arguments": (
-                                    part.raw_arguments
-                                    if part.raw_arguments is not None
-                                    else dump_json_strict(dict(part.arguments))
-                                ),
-                            },
-                        }
-                    )
-                else:
-                    raise TypeError(
-                        f"Unsupported part {type(part).__name__} in assistant item"
-                    )
-            msg: dict[str, Any] = {
-                "role": "assistant",
-                "content": "\n".join(texts) if texts else (None if tool_calls else ""),
-            }
-            if thinkings:
-                msg["reasoning_content"] = "\n".join(thinkings)
-            if tool_calls:
-                msg["tool_calls"] = tool_calls
-            messages.append(msg)
+                    messages.append(msg)
         else:
-            raise ValueError(f"Unsupported item role {item.role!r} in Request")
-    _flush_tools()
+            messages.extend(rendered)
+    _flush_deferred()
     return messages

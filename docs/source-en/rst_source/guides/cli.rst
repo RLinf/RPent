@@ -1,7 +1,10 @@
 Command-Line Reference
 ======================
 
-Run ``rpent --robot <name> --help`` for the full options of an environment. RPent supplies shared options; each environment adds task selection, resource paths, and service settings.
+``rpent`` is the unified command-line entry point for environment management,
+task execution, and maintenance utilities. Run ``rpent --help`` for top-level
+subcommands or ``rpent --robot <name> --help`` for an environment's full task
+options.
 
 .. code-block:: bash
 
@@ -9,6 +12,41 @@ Run ``rpent --robot <name> --help`` for the full options of an environment. RPen
    rpent --robot libero --help
    rpent --robot robocasa --help
    rpent --robot robotwin --help
+
+Subcommands
+-----------
+
+Pass ``--venv <dir>`` before ``run``, ``check-llm``, ``memory``, ``flywheel``,
+or ``--robot <name>`` to run inside a specific virtual environment without
+manual activation. Standalone aliases (``rpent-install``, ``rpent-check-llm``,
+``rpent-memory``, ``rpent-flywheel``) and direct ``rpent --robot <name> ...``
+calls remain supported.
+
+.. code-block:: bash
+
+   rpent --venv .venv-libero run --robot libero --suite libero_spatial --task 0 --seed 0
+   rpent --venv .venv-libero check-llm --planner api --model anthropic:claude-opus-4-8
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Command
+     - Purpose
+   * - ``rpent install``
+     - Install robot, simulator, model, tool, or infra components (see :doc:`../get_started/installation`).
+   * - ``rpent list`` / ``rpent check``
+     - List available components or validate manifests and dependency resolutions.
+   * - ``rpent doctor``
+     - Diagnose an installed virtual environment against its manifests.
+   * - ``rpent run``
+     - Run a robot task or Dashboard (equivalent to ``rpent --robot <name> ...``).
+   * - ``rpent check-llm``
+     - Verify planner LLM connectivity and credentials (see :doc:`configure_planner`).
+   * - ``rpent memory``
+     - Validate, merge, or reindex local task memory (see :doc:`memory`).
+   * - ``rpent flywheel``
+     - Export recorded trajectories for VLA or VLM training (see :doc:`flywheel`).
 
 Common Options
 --------------
@@ -252,7 +290,7 @@ Set the credentials and endpoint for your chosen planner in the launch shell.
      - ``CODEX_API_KEY``
      - ``CODEX_BASE_URL``
 
-See :doc:`configure_planner` for model selection, endpoint precedence, and local server examples. Use ``rpent-install`` (or ``./rpent-install.sh`` from a fresh checkout) to create and diagnose component environments (see :doc:`../get_started/installation`), ``rpent-check-llm`` for connectivity checks, and ``rpent-memory`` for the operations in :doc:`memory`.
+See :doc:`configure_planner` for model selection, endpoint precedence, and local server examples.
 
 Each environment reads its own resource variables, including LIBERO’s ``PI05_CHECKPOINT_PATH`` and ``SAM3_CHECKPOINT_PATH``, RoboCasa365’s ``ROBOCASA_ASSETS_PATH``, and RoboTwin’s ``ROBOTWIN_ASSETS_PATH`` and ``LINGBOT_MODEL_PATH``.
 

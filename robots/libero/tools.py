@@ -33,13 +33,16 @@ from components.models.sam3.client import Sam3Client
 from robots.libero.env_client import LiberoEnvClient
 from rpent.session import EnvState, StepRecord
 from rpent.session.env_capture import CapturingEnvClient
-from rpent.tools import Tool, ToolResult, tool
-from rpent.tools.move_to.controller import positive_finite, servo_move_to
-from rpent.tools.move_to.orientation import (
+from rpent.spatial.orientation import (
     to_wxyz,
     wrap_angle_rad,
     yaw_from_quat_wxyz,
 )
+from rpent.spatial.projection import world_from_depth
+from rpent.tools import Tool, ToolResult, tool
+from rpent.tools.motion import positive_finite, servo_move_to
+from rpent.tools.observation import recorded_image
+from rpent.tools.world_coordinates import validate_world_map
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -1322,18 +1325,13 @@ def _metric_depth(depth: Any, camera_meta: dict) -> np.ndarray:
 
 
 def _world_from_depth(depth_metric: np.ndarray, camera_meta: dict) -> np.ndarray:
-    k_matrix = np.array(camera_meta["intrinsic_K"], dtype=np.float64)
-    extrinsic = np.array(camera_meta["extrinsic_cam2world"], dtype=np.float64)
-    fx, fy = k_matrix[0, 0], k_matrix[1, 1]
-    cx, cy = k_matrix[0, 2], k_matrix[1, 2]
-    height, width = depth_metric.shape
-    rr, cc = np.mgrid[0:height, 0:width]
-    z = depth_metric.astype(np.float64)
-    camera_points = np.stack(
-        [(cc - cx) * z / fx, (rr - cy) * z / fy, z, np.ones_like(z)],
-        axis=-1,
+    return world_from_depth(
+        depth_metric,
+        camera_meta["intrinsic_K"],
+        camera_meta["extrinsic_cam2world"],
+        camera_axes="opencv",
+        mask_invalid=False,
     )
-    return (camera_points @ extrinsic.T)[..., :3]
 
 
 def dump_state(
@@ -1582,7 +1580,7 @@ def view_env_state(
     Args:
         step: Step number; 0 = initial, -1 = latest.
     """
-    images: list[bytes] = []
+    images = []
     try:
         record = state.get(step)
     except Exception as exc:
@@ -1605,18 +1603,29 @@ def view_env_state(
     }
     if not include_images:
         return ToolResult(data=out)
-    for names in (
-        ("agentview_policy.png",),
-        ("agentview_high.png", "agentview.png"),
-        ("wrist_high.png", "wrist.png"),
+    for camera, names in (
+        ("agentview", ("agentview_policy.png",)),
+        ("agentview", ("agentview_high.png", "agentview.png")),
+        ("wrist", ("wrist_high.png", "wrist.png")),
     ):
-        name = next((name for name in names if name in record.artifacts), None)
-        if name:
+        for name in names:
+            if name not in record.artifacts:
+                continue
             try:
-                images.append(state.load_bytes(name, step=nn))
+                raw = state.load_bytes(name, step=nn)
             except FileNotFoundError:
-                pass
-    return ToolResult(data=out, images=images)
+                continue
+            if name == "agentview_policy.png":
+                world, role = None, "policy"
+            else:
+                suffix = "_high" if name.endswith("_high.png") else ""
+                world = f"{camera}_world{suffix}.npz"
+                role = "calibration_frame" if world in record.artifacts else "rgb_only"
+            images.append(
+                recorded_image(raw, record, camera, name, world=world, role=role)
+            )
+            break
+    return ToolResult.from_images(out, images)
 
 
 def _select_segment_artifacts(
@@ -1817,7 +1826,11 @@ def back_project(
         )
 
     try:
-        world_map = state.load(str(source_artifact), step=nn)
+        world_map = state.load(source_artifact, step=nn)
+        image = f"{camera}_high.png" if resolution == "high" else f"{camera}.png"
+        validate_world_map(state, record, image, world_map)
+    except ValueError as exc:
+        return ToolResult(data={"error": str(exc)})
     except Exception as e:
         return ToolResult(
             data={

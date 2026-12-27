@@ -25,8 +25,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
 from rpent.code_policy.runtime import (
     TERMINATE_CELL,
     CellCallLimitError,
@@ -37,7 +35,19 @@ from rpent.code_policy.runtime import (
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture, current_tool_call
-from rpent.tools.base import Tool, ToolResult, finish_payload, tool
+from rpent.tools.base import (
+    Tool,
+    ToolResult,
+    ToolValidationError,
+    finish_payload,
+    tool,
+)
+from rpent.tools.observation import (
+    MAX_IMAGE_BYTES,
+    MAX_IMAGES,
+    CameraMetadata,
+    select_images,
+)
 from rpent.tools.toolkit import (
     ToolCancelled,
     Toolkit,
@@ -51,8 +61,6 @@ logger = get_logger("code_policy.toolkit")
 MEMORY_TOOLS = frozenset({"read_text_file", "write_text_file", "list_dir"})
 # Operator requests wait for a person, which can outlast a cell's time limit.
 OPERATOR_TOOLS = frozenset({"request_scene_reset", "request_operator_verdict"})
-MAX_IMAGES = 8
-MAX_IMAGE_BYTES = 16 * 1024 * 1024
 FINISHED_ERROR = "Task already finished; no further python cells allowed"
 _FINISHED_LOCK_CODE = "already_finished"
 
@@ -67,7 +75,7 @@ def _is_interrupted_result(result: ToolResult) -> bool:
 @dataclass
 class _CellRun:
     calls: list[dict[str, Any]] = field(default_factory=list)
-    images: list[bytes] = field(default_factory=list)
+    images: tuple[tuple[bytes, CameraMetadata], ...] = ()
     last_result: dict[str, Any] | None = None
     verdict: dict[str, Any] | None = None
 
@@ -128,20 +136,11 @@ class CodePolicyTools(Toolkit):
             state=toolkit.optional_state,
             memory=None,
         )
-        if python_tool_description is not None or python_tool_schema is not None:
+        if python_tool_schema is not None or python_tool_description is not None:
             self.add_tool(
-                replace(
-                    self.python,
-                    description=(
-                        python_tool_description
-                        if python_tool_description is not None
-                        else self.python.description
-                    ),
-                    _input_schema=(
-                        dict(python_tool_schema)
-                        if python_tool_schema is not None
-                        else self.python._input_schema
-                    ),
+                self.python.wrap(
+                    input_schema=python_tool_schema,
+                    description=python_tool_description,
                 ),
                 replace=True,
             )
@@ -156,7 +155,7 @@ class CodePolicyTools(Toolkit):
             return
         for declaration in self._declarations.values():
             if declaration.name in OPERATOR_TOOLS:
-                self.add_tool(replace(declaration, readonly=False))
+                self.add_tool(declaration.wrap(readonly=False))
 
     def robot_tools(self) -> tuple[Tool, ...]:
         """Return the original declarations available through the Python proxy."""
@@ -187,6 +186,11 @@ class CodePolicyTools(Toolkit):
             count_tool_call=False,
             mark_uncertain_on_exception=False,
         )
+
+    def _read_observation_tool(self) -> tuple[str, ToolResult] | None:
+        """Borrow the robot's reader outside the cell and its call budget."""
+        name = self._toolkit.observation_tool()
+        return (name, self.execute_host_tool(name, {})) if name else None
 
     @property
     def finish_result(self) -> dict[str, Any] | None:
@@ -273,7 +277,7 @@ class CodePolicyTools(Toolkit):
                 committed_memo = deepcopy(self._memo)
                 calls_snapshot = tuple(run.calls)
                 last_result = run.last_result
-                images = list(run.images)
+                images = run.images
 
             payload = cell_result.to_dict()
             payload.update(
@@ -293,8 +297,8 @@ class CodePolicyTools(Toolkit):
             if verdict is not None:
                 # Planners end on the finish payload; later cells are rejected.
                 self._scheduler.cancel(close=True)
-                return ToolResult(data=verdict, images=images)
-            return ToolResult(data=payload, images=images)
+                payload = verdict
+            return ToolResult.from_images(payload, images)
         except Exception as exc:
             calls_snapshot = tuple(run.calls)
             if self._runner.cell > cell_before or calls_snapshot:
@@ -309,8 +313,8 @@ class CodePolicyTools(Toolkit):
             python_tool = self._tools.get("python")
             if python_tool is not None:
                 try:
-                    python_tool.args_schema.model_validate(input_dict, strict=True)
-                except ValidationError:
+                    python_tool.validated_kwargs(input_dict)
+                except ToolValidationError:
                     return super().execute_tool(name, input_dict)
             with self._scheduler.condition:
                 if self._finish_result is not None:
@@ -358,7 +362,16 @@ class CodePolicyTools(Toolkit):
         if result.execution_uncertain:
             with self._scheduler.condition:
                 self._execution_uncertain = True
-        return result if self._include_images else replace(result, images=[])
+        return (
+            result
+            if self._include_images
+            else replace(
+                result,
+                images=[],
+                image_metadata=(),
+                _recorded_step=result.recorded_step,
+            )
+        )
 
     def _run_operator_tool(
         self,
@@ -369,8 +382,8 @@ class CodePolicyTools(Toolkit):
         valid_args = True
         if declaration is not None:
             try:
-                declaration.args_schema.model_validate(input_dict, strict=True)
-            except ValidationError:
+                declaration.validated_kwargs(input_dict)
+            except ToolValidationError:
                 valid_args = False
         return self._run_delegated_tool(
             name,
@@ -387,7 +400,7 @@ class CodePolicyTools(Toolkit):
         if len(run.calls) >= self._max_calls:
             raise CellCallLimitError("Primitive call budget exhausted for this cell")
         if not self._declarations[name].readonly:
-            run.images = []
+            run.images = ()
         call_index = len(run.calls) + 1
         started = time.perf_counter()
         entry: dict[str, Any] = {
@@ -402,14 +415,14 @@ class CodePolicyTools(Toolkit):
             entry["result"] = result_dict
             run.last_result = result_dict
             if self._include_images and result.images:
-                images: list[bytes] = []
-                size = 0
-                for image in result.images[:MAX_IMAGES]:
-                    if size + len(image) > MAX_IMAGE_BYTES:
-                        break
-                    images.append(image)
-                    size += len(image)
-                run.images = images
+                run.images = tuple(
+                    select_images(
+                        result.iter_images(),
+                        max_images=MAX_IMAGES,
+                        max_total_image_bytes=MAX_IMAGE_BYTES,
+                        prefix_only=True,
+                    )
+                )
             verdict = finish_payload(name, result.data, is_error=result.is_error)
             if verdict is not None:
                 run.verdict = verdict
@@ -434,13 +447,7 @@ class CodePolicyTools(Toolkit):
     def _execute_robot_call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         declaration = self._declarations.get(name) or self._toolkit.get_tool(name)
         uncertain_on_error = (
-            True
-            if declaration is None
-            else (
-                bool(declaration.uncertain_on_error)
-                if declaration.uncertain_on_error is not None
-                else not bool(declaration.readonly)
-            )
+            declaration is None or declaration.may_have_side_effects_on_error
         )
         try:
             result = self._run_captured_robot_call(name, arguments)

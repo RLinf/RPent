@@ -18,9 +18,11 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from rpent.utils.transforms import (
+from rpent.spatial.transforms import (
     compose_transforms,
     invert_transform,
+    pose_to_se3,
+    se3_to_pose,
     transform_points,
     transform_pose,
     transform_vectors,
@@ -69,11 +71,11 @@ def test_pose_roundtrip_xyzw_and_input_unchanged():
     matrix = example_transform()
     pose = np.r_[[0.5, 0.2, 0.1], Rotation.from_euler("xyz", [0.2, 0.3, 0.4]).as_quat()]
     original = pose.copy()
-    result = transform_pose(matrix, pose)
+    result = transform_pose(matrix, pose, quat_order="xyzw")
     np.testing.assert_allclose(result[:3], [0.8, 2.5, 3.1])
     expected = matrix[:3, :3] @ Rotation.from_quat(pose[3:]).as_matrix()
     np.testing.assert_allclose(Rotation.from_quat(result[3:]).as_matrix(), expected)
-    restored = transform_pose(invert_transform(matrix), result)
+    restored = transform_pose(invert_transform(matrix), result, quat_order="xyzw")
     np.testing.assert_allclose(restored[:3], pose[:3])
     assert (
         Rotation.from_quat(restored[3:]) * Rotation.from_quat(pose[3:]).inv()
@@ -92,4 +94,19 @@ def test_invalid_transform_rejected(bad):
 @pytest.mark.parametrize("pose", [[0] * 7, [0] * 6, [np.nan, 0, 0, 0, 0, 0, 1]])
 def test_invalid_pose_rejected(pose):
     with pytest.raises(ValueError):
-        transform_pose(np.eye(4), pose)
+        transform_pose(np.eye(4), pose, quat_order="xyzw")
+
+
+@pytest.mark.parametrize("order", ["wxyz", "xyzw"])
+def test_pose_conversion_and_composition_use_the_requested_order(order):
+    source = example_transform()
+    source[:3, :3] = Rotation.from_euler("x", 0.7).as_matrix()
+    pose = se3_to_pose(source, quat_order=order)
+    rotation = Rotation.from_matrix(source[:3, :3]).as_quat()
+    expected = np.roll(rotation, 1) if order == "wxyz" else rotation
+    np.testing.assert_allclose(pose[3:], expected, atol=1e-12)
+    pose[3:] *= -2
+    result = transform_pose(example_transform(), pose, quat_order=order)
+    np.testing.assert_allclose(
+        pose_to_se3(result, quat_order=order), example_transform() @ source, atol=1e-12
+    )

@@ -116,7 +116,6 @@ PLANNER_ONLY_PACKAGES = (
     "google",
     "huggingface_hub",
     "httpx",
-    "jsonschema",
     "mcp",
     "openai_codex",
     "prompt_toolkit",
@@ -1941,3 +1940,55 @@ def test_main_records_adapted_system_prompt_and_normalized_policy_in_task_snapsh
         == "reconstructed_history"
     )
     assert captured_task["config"]["arguments"]["codex_sandbox"] == "read-only"
+
+
+def test_negative_explore_attempts_per_session_rejected_outside_explore_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    from rpent.robots.prompt_bundle import PromptBundle
+    from rpent.robots.robot_spec import RobotSpec
+
+    cli = _cli_module()
+
+    def _add_cli_args(parser: Any, use_dashboard: bool) -> None:
+        del use_dashboard
+        parser.add_argument("--explore-attempts-per-session", type=int, default=2)
+
+    def _parse_config(args: Any) -> RunConfig:
+        return RunConfig(
+            recipe_tag="libero_s0",
+            output_dir=tmp_path / "run",
+            prompt_vars={},
+            task_desc={"robot": "libero"},
+        )
+
+    robot_spec = RobotSpec(
+        name="libero",
+        prompts=PromptBundle(system=lambda _: "sys", user=lambda _: "user"),
+        add_cli_args=_add_cli_args,
+        parse_config=_parse_config,
+        init_runtime=lambda *a, **kw: pytest.fail("init_runtime should not run"),
+        supports_exploration=True,
+    )
+    monkeypatch.setattr(cli, "get_robot_spec", lambda name: robot_spec)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "libero",
+            "--explore-attempts-per-session",
+            "-1",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 2
+    assert (
+        "--explore-attempts-per-session must be nonnegative" in capsys.readouterr().err
+    )

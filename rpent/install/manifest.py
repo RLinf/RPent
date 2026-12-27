@@ -62,6 +62,7 @@ FIELDS = frozenset(
         "index-url",
         "extra-index-urls",
         "index-strategy",
+        "external_runtime",
     }
 )
 _FULL_COMMIT = re.compile(r"^[0-9a-f]{40}$")
@@ -93,6 +94,7 @@ class Component:
     extra_index_urls: tuple[str, ...]
     index_strategy: str | None
     manifest_sha256: str
+    external_runtime: bool = False
 
     @property
     def manifest_path(self) -> Path:
@@ -250,6 +252,9 @@ def load_component(path: Path, kind: str) -> Component:
     planner = data.get("planner", False)
     if not isinstance(planner, bool):
         raise InstallConfigError(f"{path}: 'planner' must be true or false")
+    external_runtime = data.get("external_runtime", False)
+    if not isinstance(external_runtime, bool):
+        raise InstallConfigError(f"{path}: 'external_runtime' must be true or false")
 
     dependencies = _string_list(data, "dependencies", path)
     for requirement in dependencies:
@@ -273,6 +278,7 @@ def load_component(path: Path, kind: str) -> Component:
         extra_index_urls=_string_list(data, "extra-index-urls", path),
         index_strategy=index_strategy,
         manifest_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        external_runtime=external_runtime,
     )
 
 
