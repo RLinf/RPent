@@ -242,6 +242,20 @@ class _FakeBridge:
                 "state": self._state(),
                 "status": self._status(),
             }
+        if op == "move_trajectory":
+            self.step += 1
+            wps = kwargs.get("waypoints") or []
+            if wps:
+                self.arms_state["single"]["xyz"] = list(wps[-1]["xyz"])
+            return {
+                "ok": True,
+                "result": {
+                    "status": "completed",
+                    "remaining_actions_in_attempt": max(0, self.step_limit - self.step),
+                },
+                "state": self._state(),
+                "status": self._status(),
+            }
         if op == "set_gripper":
             self.step += 1
             arm = kwargs.get("arm") or ("right" if self.dual_arm else "single")
@@ -470,11 +484,42 @@ def test_robopaint_unity_data_read_and_gallery_artifacts(tmp_path: Path) -> None
         data_tool_prefix="data_",
     )
     try:
-        prompt = build_lento_system_prompt(tk, policy, max_act_calls=128)
+        prompt = build_lento_system_prompt(tk, policy, max_act_calls=32)
         assert (
             "row 0 (top) is X=0.637 m decreasing down to row H-1 at X=0.297 m" in prompt
         )
+        assert "x = 0.637 - (row / (H - 1)) * 0.340" in prompt
         assert "practice sheet" in prompt  # explicitly states "no practice sheet"
+        assert "world_from_camera" not in prompt
+        assert "failed grasp" not in prompt
+        assert "move_trajectory" in prompt
+        # Clean RoboPaint move_delta schema: no gripper/arm leakage
+        api_line = next(
+            line for line in prompt.splitlines() if line.startswith("API: ")
+        )
+        import json as _json
+
+        api_obj = _json.loads(api_line[len("API: ") :])
+        delta_props = api_obj["methods"]["move_delta"]["properties"]
+        assert "gripper" not in delta_props
+        assert "arm" not in delta_props
+        assert "move_trajectory" in api_obj["methods"]
+
+        # Native RoboPainter image order & 512x512 live camera sizing: live first, target last
+        metas, pngs = tk.snapshot_observation_images()
+        assert [m["camera"] for m in metas] == ["overhead", "side", "target"]
+        assert metas[0]["width"] == 512 and metas[0]["height"] == 512
+        assert metas[2]["width"] == 40 and metas[2]["height"] == 30
+        assert len(pngs) == 3
+
+        # Robot state has gripper_available=False (no fake gripper_opening_01)
+        rob_st = tk.data_state().data["robot"]
+        assert rob_st["gripper_available"] is False
+        assert "gripper_opening_01" not in rob_st
+
+        # Bad arguments on RoboPaint ACTs normalize into standard argument_error receipts
+        bad_mv = tk.execute_tool("move_pose", {"xyz": [0.4, 0.0, 0.1, 0.2]})
+        assert bad_mv.data["result"]["status"] == "argument_error"
 
         refs = tk.data_state().data["observation_refs"]
         tgt_oid = next(r["observation_id"] for r in refs if r["camera"] == "target")
@@ -495,8 +540,25 @@ def test_robopaint_unity_data_read_and_gallery_artifacts(tmp_path: Path) -> None
         with pytest.raises(ValueError, match="unknown or expired observation ref"):
             tk.data_read("robopaint:nonexistent")
 
-        mv = tk.execute_tool("move_pose", {"xyz": [0.467, -0.091, 0.080]})
+        mv = tk.execute_tool(
+            "move_pose",
+            {"xyz": [0.467, -0.091, 0.080], "explanation": "touch canvas"},
+        )
         assert mv.data["result"]["status"] == "completed"
+
+        traj = tk.execute_tool(
+            "move_trajectory",
+            {
+                "waypoints": [
+                    {"xyz": [0.355, 0.271, 0.160], "duration_s": 0.05},
+                    {"xyz": [0.355, 0.271, 0.088]},
+                ]
+            },
+        )
+        assert traj.data["result"]["status"] == "completed"
+        assert traj.data["result"]["waypoint_count"] == 2
+        traj_call = [kw for op, kw in bridge.calls if op == "move_trajectory"][-1]
+        assert traj_call["waypoints"][0]["duration_s"] == pytest.approx(0.15)
 
         fin = tk.execute_tool("finish", {"status": "success", "summary": "painted"})
         assert fin.data["_finish"] is True

@@ -519,12 +519,24 @@ class SimBridgeServer:
                     arm=ak,
                 )
             elif self.env_name == "robopaint":
+                dur = req.get("duration_s")
+                if dur is None:
+                    cur_xyz = self._normalize_state()["arms"][arm]["xyz"]
+                    dist = float(
+                        np.linalg.norm(
+                            np.asarray(xyz, dtype=float)
+                            - np.asarray(cur_xyz, dtype=float)
+                        )
+                    )
+                    dur = max(0.35, min(2.2, dist / 0.22))
+                else:
+                    dur = max(0.15, min(10.0, float(dur)))
                 wp = SimpleNamespace(
                     xyz=[float(v) for v in xyz],
                     orientation_rpy=(
                         [float(v) for v in rpy] if rpy is not None else None
                     ),
-                    duration_s=float(req.get("duration_s", 0.8)),
+                    duration_s=float(dur),
                 )
                 res = prim.execute_waypoints([wp])
             else:
@@ -538,6 +550,35 @@ class SimBridgeServer:
                 st_now = self._read_status()
                 if not st_now["ended"]:
                     res_data["gripper_result"] = self._exec_gripper(arm, float(grip))
+            return {
+                "ok": True,
+                "result": res_data,
+                "state": self._normalize_state(),
+                "status": self._read_status(),
+            }
+        if op == "move_trajectory":
+            if self.env_name != "robopaint":
+                raise ValueError("move_trajectory is only supported for robopaint")
+            prim = self.prim
+            raw_wps = req.get("waypoints") or []
+            wps = [
+                SimpleNamespace(
+                    xyz=[float(v) for v in wp["xyz"]],
+                    orientation_rpy=(
+                        [float(v) for v in wp["rpy"]]
+                        if wp.get("rpy") is not None
+                        else None
+                    ),
+                    duration_s=max(0.15, min(10.0, float(wp.get("duration_s", 0.5)))),
+                )
+                for wp in raw_wps
+            ]
+            res = prim.execute_waypoints(wps)
+            res_data = (
+                dict(res.data)
+                if hasattr(res, "data") and isinstance(res.data, dict)
+                else {"raw": str(res)}
+            )
             return {
                 "ok": True,
                 "result": res_data,
@@ -656,11 +697,11 @@ def main(argv: list[str] | None = None) -> None:
             except socket.timeout:
                 continue
             with conn:
-                conn.settimeout(1860.0)
+                conn.settimeout(None)
                 while not stop:
                     try:
                         req = _recv_msg(conn)
-                    except EOFError:
+                    except (EOFError, TimeoutError, ConnectionResetError):
                         break
                     try:
                         reply = srv.handle(req)

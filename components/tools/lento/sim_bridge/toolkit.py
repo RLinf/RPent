@@ -84,7 +84,8 @@ from rpent.utils.logging import init_output_dir
 
 from .client import SimBridgeClient
 
-ROBOPAINT_PER_CELL_MAX_CALLS = 128
+ROBOPAINT_PER_CELL_MAX_CALLS = 32
+ROBOPAINT_MODEL_IMAGE_SIZE = 512
 
 SEMANTIC_MAP_ENABLED_GUIDANCE = (
     "Semantic map enabled: coarse segmented regions, category guesses and surface "
@@ -217,19 +218,23 @@ Motion boundaries own observation and semantic-map refresh. There is no observe 
 ground uses the current cached RGB-D. Move the arm with move_pose/move_delta for a new view.
 Do not infer that servo motion is collision-checked. Use only the advertised API."""
 
-_ROBOPAINT_RUNTIME_RULES = """robo and data are pre-injected into every Python cell; use them directly without importing them.
-robo exposes ONLY the robot methods in the API reference (robo.move_pose, robo.move_delta, robo.finish);
+_ROBOPAINT_RUNTIME_RULES = """robo and data are injected into every Python cell; use them directly without importing them.
+robo exposes ONLY the robot methods in the API reference (robo.move_pose, robo.move_trajectory, robo.move_delta, robo.finish);
 read-only helpers live on data (call data.state() and data.read(ref), NEVER robo.state() or robo.read()).
-Call all robo methods with keyword arguments (e.g., robo.move_pose(xyz=[x, y, z]), robo.move_delta(dxyz=[dx, dy, dz])).
-Each robo action returns a dictionary r with r['result'] (ACT receipt with status='completed' or 'execution_failed'
-and r['result']['execution']['remaining_actions_in_attempt']) and r['state'] (updated state snapshot).
+Call all robo methods with keyword arguments. Each method returns a dictionary r with r['result']
+(ACT receipt with status='completed', 'execution_failed', or 'argument_error', plus
+r['result']['execution']['remaining_actions_in_attempt']) and r['state'] (updated state snapshot).
+Inspect actual status and measured flange pose before continuing. The namespace survives ordinary cell failures.
+stdout and stderr are local archives only; structured receipts and exceptions are the feedback.
 
 data.state() reads the current cached state dictionary (robot pose, episode_status, observation_refs) without
-stepping the simulator. data.read(ref) returns a NumPy RGB copy for any entry in state['observation_refs']—including
-the fixed target reference image (camera='target', observation_id='robopaint:target', kind='rgb') as well as the
-latest live 'overhead' and 'side' camera RGB arrays. Use finite loops within the per-cell call allowance
-(max_act_calls=128, covering the 96-action episode budget) and end the cell whenever you want to visually inspect
-fresh overhead/side canvas images before continuing."""
+stepping the simulator. data.read(ref) returns a native-resolution NumPy RGB copy for any entry in
+state['observation_refs']—including the fixed target reference image (camera='target',
+observation_id='robopaint:target', kind='rgb') and the latest live 'overhead' and 'side' camera arrays.
+Use short cells with finite loops and end the cell after a color or stroke group to visually inspect
+fresh overhead/side canvas images before continuing. Respect the 96-action episode budget, cell budget,
+and per-cell ACT/time limits. There is no live success signal; call robo.finish(status='success', summary='...')
+when the painting is ready to be graded. Completed actions are never replayed."""
 
 _CLEAN_ROTATION_GUIDANCE = """TCP orientation convention and 3D rotation rules:
 - Public quaternion_xyzw=[x,y,z,w] is an absolute WORLD-from-TCP unit quaternion. On gripper robots, TCP +Z points
@@ -267,20 +272,23 @@ means Molmo or depth lookup failed. Judge possession from images and finger gap 
 gripper alone does not prove holding. On live-verdict tasks, finish(status='success') returns status='task_not_complete'
 unless native task_success is true—continue recovering while task budget remains."""
 
-ROBOPAINT_UNITY_GUIDE = """Robot backend: Unity AgentArk RoboPaint (fixed Franka Panda + paintbrush, 2 live RGB cameras: overhead and side, plus fixed target reference image; no depth channel, no practice sheet).
+ROBOPAINT_UNITY_GUIDE = """Robot backend: Unity AgentArk RoboPaint (fixed Franka Panda + paintbrush, no gripper, no depth channel, no practice sheet).
 All marks go directly onto the scored main canvas paper; there is no separate practice sheet and no live success signal.
+- Live visual views: two live RGB cameras (overhead and side) are sent at 512x512, followed by target (the fixed reference image at original size). data.read(ref) provides original-resolution RGB arrays for target, overhead, and side.
 - Coordinate frame: arm base origin; +X forward across table, +Y to arm left, +Z up; xyz is absolute wrist flange position in metres (tool +Z runs along the brush toward its tip). Keep tip-down orientation by omitting quaternion_xyzw.
 - Canvas paper spans X in [0.297, 0.637] m (0.340 m deep; top of overhead/target image = X=0.637, bottom = X=0.297) and Y in [-0.331, 0.149] m (0.480 m wide; left of overhead/target image = Y=0.149, right = Y=-0.331). Center = (0.467, -0.091).
   For target/overhead RGB arrays of shape (H, W, 3): row 0 (top) is X=0.637 m decreasing down to row H-1 at X=0.297 m; col 0 (left) is Y=+0.149 m decreasing right to col W-1 at Y=-0.331 m.
+  Exact pixel-to-world mapping for pixel (row, col): x = 0.637 - (row / (H - 1)) * 0.340, y = 0.149 - (col / (W - 1)) * 0.480.
 - Quarter anchors: X = [0.637, 0.552, 0.467, 0.382, 0.297]; Y = [0.149, 0.029, -0.091, -0.211, -0.331].
 - Pigment bowls (travel at Z=0.160, dip to listed Z, lift back to Z=0.160):
   black: (0.405, 0.519, 0.088), purple: (0.469, 0.443, 0.078), red: (0.355, 0.432, 0.088),
   dark-grey: (0.511, 0.347, 0.078), white: (0.419, 0.347, 0.078), orange: (0.316, 0.360, 0.088),
   vermilion: (0.550, 0.250, 0.078), green: (0.466, 0.254, 0.078), blue: (0.355, 0.271, 0.088),
   light-blue: (0.278, 0.254, 0.078).
-- Painting heights: travel Z>=0.160; fine lines Z=0.084..0.090; medium lines Z=0.075..0.080; wide fills Z=0.064..0.070. Z<=0.060 triggers contact_protection.
-- Budget: 96 native actions total. Move the brush flange strictly via robo.move_pose(xyz=[x,y,z]) or robo.move_delta(dxyz=[dx,dy,dz]) (each call executes 1 native action). Read the target reference RGB array via data.read(ref) (camera='target' in data.state()['observation_refs']) if you want exact pixel colors/geometry in NumPy, chain strokes in finite loops, and end the cell when you want to inspect updated overhead/side canvas images.
-- ALWAYS call robo.finish(status="success", summary="...") before or once the painting is complete to submit and grade the canvas."""
+- Painting heights: travel Z>=0.160; fine lines Z=0.084..0.090; medium lines Z=0.075..0.080; wide fills Z=0.064..0.070. Z<=0.060 triggers contact_protection. If contact_protection stops a move, keep X and Y fixed and slowly lift the flange straight up by +0.020 m (duration_s=2.0) to Z>=0.160 before resuming.
+- Timing (duration_s): budget 1.0..2.0 s for long travel legs (e.g. bowl <-> canvas or across canvas) and 0.2..0.5 s for short strokes (keep total batch duration within 20 s). Omitting duration_s on single moves auto-scales by distance.
+- Budget & batching: 96 native actions total. Prefer robo.move_trajectory(waypoints=[{"xyz": [x,y,z], "duration_s": 0.4}, ...]) with up to 16 waypoints per call (costs only 1 native action per batch—e.g. travel to bowl, dip, lift, move to stroke start, draw multi-point stroke, lift to Z=0.160 in one call). Single-waypoint robo.move_pose(xyz=[x,y,z], duration_s=...) and robo.move_delta(dxyz=[dx,dy,dz], duration_s=...) are also available for fine adjustments.
+- End the cell after completing a stroke group to inspect the updated overhead/side canvas images before planning the next strokes, and call robo.finish(status="success", summary="...") when the painting is ready to be graded."""
 
 
 def _encode_png(rgb: np.ndarray) -> bytes:
@@ -488,7 +496,7 @@ class LentoBridgeToolkit(Toolkit):
     def _build_exposed_tools(self) -> list[Any]:
         tools = []
         for t in iter_tools(self):
-            if t.name == "move_pose":
+            if t.name in {"move_pose", "move_delta"}:
                 continue
             if t.name == "ground" and self._pointing_mode != "molmo":
                 continue
@@ -496,7 +504,13 @@ class LentoBridgeToolkit(Toolkit):
                 continue
             if t.name == "parallel" and not self._dual_arm:
                 continue
+            if t.name == "move_trajectory" and self._env_name != "robopaint":
+                continue
             tools.append(t)
+        if self._env_name == "robopaint":
+            tools.insert(0, self._move_delta_robopaint)
+        else:
+            tools.insert(0, self.move_delta)
         if self._pointing_mode == "molmo":
             tools.insert(0, self._move_pose_molmo)
         else:
@@ -504,7 +518,7 @@ class LentoBridgeToolkit(Toolkit):
         return tools
 
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
-        """Reject direct ``xyz`` in Molmo mode before delegating tool dispatch."""
+        """Reject direct ``xyz`` in Molmo mode and normalize RoboPaint arg errors."""
         if (
             name == "move_pose"
             and self._pointing_mode == "molmo"
@@ -520,7 +534,25 @@ class LentoBridgeToolkit(Toolkit):
                     "state": self._snapshot_state(),
                 }
             )
-        return super().execute_tool(name, input_dict)
+        res = super().execute_tool(name, input_dict)
+        if (
+            self._env_name == "robopaint"
+            and name in {"move_pose", "move_trajectory", "move_delta", "finish"}
+            and isinstance(res.data, dict)
+            and res.data.get("error") == f"bad arguments for {name}"
+            and "errors" in res.data
+        ):
+            return ToolResult(
+                data={
+                    "result": {
+                        "status": "argument_error",
+                        "error": f"bad arguments for {name}: {res.data['errors']}",
+                        "motion_attempted": False,
+                    },
+                    "state": self._snapshot_state(),
+                }
+            )
+        return res
 
     def _commit_observation(
         self,
@@ -637,6 +669,14 @@ class LentoBridgeToolkit(Toolkit):
         if not self._dual_arm:
             a = arms_raw["single"]
             q_lento, rpy_lento = self._format_single_arm_pose(a)
+            if not self._has_gripper:
+                return {
+                    "eef_position_world_m": [round(float(v), 4) for v in a["xyz"]],
+                    "eef_quaternion_xyzw": q_lento,
+                    "eef_rpy_rad": rpy_lento,
+                    "gripper_available": False,
+                    "control_steps": int(self._last_state["env_steps"]),
+                }
             return {
                 "eef_position_world_m": [round(float(v), 4) for v in a["xyz"]],
                 "eef_quaternion_xyzw": q_lento,
@@ -707,40 +747,83 @@ class LentoBridgeToolkit(Toolkit):
         }
 
     def snapshot_observation_images(self) -> tuple[list[dict[str, Any]], list[bytes]]:
-        """Encode the fixed target image (if any) and current live RGB camera frames."""
+        """Encode current live RGB camera frames and fixed target image (if any)."""
         with self._state_lock:
             if self._images_cache is None:
                 metas, pngs = [], []
-                if self._reference_png is not None:
-                    with Image.open(io.BytesIO(self._reference_png)) as im:
-                        rw, rh = im.size
-                    metas.append(
-                        {
-                            "camera": "target",
-                            "label": (
-                                "Target reference painting to reproduce "
-                                "(not a live camera)"
-                            ),
-                            "observation_id": "robopaint:target",
-                            "width": rw,
-                            "height": rh,
-                        }
-                    )
-                    pngs.append(self._reference_png)
-                for cam in self._cameras:
-                    rgb = self._last_obs["images"].get(cam)
-                    if rgb is None:
-                        continue
-                    metas.append(
-                        {
-                            "camera": cam,
-                            "label": f"Current camera: {cam}",
-                            "observation_id": self._obs_id,
-                            "width": int(rgb.shape[1]),
-                            "height": int(rgb.shape[0]),
-                        }
-                    )
-                    pngs.append(_encode_png(rgb))
+                if self._env_name == "robopaint":
+                    sz = (ROBOPAINT_MODEL_IMAGE_SIZE, ROBOPAINT_MODEL_IMAGE_SIZE)
+                    for cam in self._cameras:
+                        rgb = self._last_obs["images"].get(cam)
+                        if rgb is None:
+                            continue
+                        resized = np.asarray(
+                            Image.fromarray(rgb).resize(sz, Image.Resampling.LANCZOS),
+                            dtype=np.uint8,
+                        )
+                        metas.append(
+                            {
+                                "camera": cam,
+                                "label": (
+                                    "RoboPaint overhead camera; current top-down view of the canvas."
+                                    if cam == "overhead"
+                                    else f"Current camera: {cam}"
+                                ),
+                                "observation_id": self._obs_id,
+                                "width": ROBOPAINT_MODEL_IMAGE_SIZE,
+                                "height": ROBOPAINT_MODEL_IMAGE_SIZE,
+                                "native_width": int(rgb.shape[1]),
+                                "native_height": int(rgb.shape[0]),
+                            }
+                        )
+                        pngs.append(_encode_png(resized))
+                    if self._reference_png is not None:
+                        with Image.open(io.BytesIO(self._reference_png)) as im:
+                            rw, rh = im.size
+                        metas.append(
+                            {
+                                "camera": "target",
+                                "label": (
+                                    "RoboPaint target reference image; "
+                                    "not a current simulator camera."
+                                ),
+                                "observation_id": "robopaint:target",
+                                "width": rw,
+                                "height": rh,
+                            }
+                        )
+                        pngs.append(self._reference_png)
+                else:
+                    if self._reference_png is not None:
+                        with Image.open(io.BytesIO(self._reference_png)) as im:
+                            rw, rh = im.size
+                        metas.append(
+                            {
+                                "camera": "target",
+                                "label": (
+                                    "Target reference painting to reproduce "
+                                    "(not a live camera)"
+                                ),
+                                "observation_id": "robopaint:target",
+                                "width": rw,
+                                "height": rh,
+                            }
+                        )
+                        pngs.append(self._reference_png)
+                    for cam in self._cameras:
+                        rgb = self._last_obs["images"].get(cam)
+                        if rgb is None:
+                            continue
+                        metas.append(
+                            {
+                                "camera": cam,
+                                "label": f"Current camera: {cam}",
+                                "observation_id": self._obs_id,
+                                "width": int(rgb.shape[1]),
+                                "height": int(rgb.shape[0]),
+                            }
+                        )
+                        pngs.append(_encode_png(rgb))
                 self._images_cache = (metas, pngs)
             return deepcopy(self._images_cache)
 
@@ -934,9 +1017,11 @@ class LentoBridgeToolkit(Toolkit):
         self,
         xyz: Vec3 | None = None,
         quaternion_xyzw: Quat4 | None = None,
-        duration_s: float = 0.8,
+        duration_s: float | None = None,
+        explanation: sf.ExplanationText | None = None,
     ) -> ToolResult:
         """Move brush flange to an absolute calibrated world pose xyz=[x,y,z] (metres)."""
+        del explanation
         with self._state_lock:
             if self._finished or self._last_status["ended"]:
                 return ToolResult(
@@ -986,7 +1071,7 @@ class LentoBridgeToolkit(Toolkit):
                 arm=use_arm,
                 xyz=goal_xyz,
                 quat_xyzw=ours_quat,
-                duration_s=float(duration_s),
+                duration_s=float(duration_s) if duration_s is not None else None,
             )
             obs_r = self._bridge.call("observe")
             self._actions_executed += 1
@@ -1006,13 +1091,127 @@ class LentoBridgeToolkit(Toolkit):
             return ToolResult(data={"result": out, "state": self._snapshot_state()})
 
     @tool()
+    def move_trajectory(
+        self,
+        waypoints: list[dict[str, Any]],
+        explanation: sf.ExplanationText | None = None,
+    ) -> ToolResult:
+        """Execute up to 16 ordered brush flange waypoints [{'xyz': [x,y,z], 'duration_s': 0.4}, ...] in 1 native action."""
+        del explanation
+        with self._state_lock:
+            if self._finished or self._last_status["ended"]:
+                return ToolResult(
+                    data={
+                        "result": {
+                            "status": "interrupted",
+                            "stop_reason": "environment_terminal",
+                            "motion_attempted": False,
+                        },
+                        "state": self._snapshot_state(),
+                    }
+                )
+            if not isinstance(waypoints, list) or not (1 <= len(waypoints) <= 16):
+                return ToolResult(
+                    data={
+                        "result": {
+                            "status": "argument_error",
+                            "error": "waypoints must be a list of 1 to 16 waypoint dicts",
+                            "motion_attempted": False,
+                        },
+                        "state": self._snapshot_state(),
+                    }
+                )
+            prev_xyz = list(self._last_state["arms"]["single"]["xyz"])
+            normalized: list[dict[str, Any]] = []
+            for idx, wp in enumerate(waypoints):
+                if not isinstance(wp, dict) or "xyz" not in wp:
+                    return ToolResult(
+                        data={
+                            "result": {
+                                "status": "argument_error",
+                                "error": f"waypoint[{idx}] must be a dict with 'xyz'",
+                                "motion_attempted": False,
+                            },
+                            "state": self._snapshot_state(),
+                        }
+                    )
+                try:
+                    wxyz = [float(v) for v in wp["xyz"]]
+                except (TypeError, ValueError):
+                    wxyz = []
+                if len(wxyz) != 3 or not all(np.isfinite(wxyz)):
+                    return ToolResult(
+                        data={
+                            "result": {
+                                "status": "argument_error",
+                                "error": f"waypoint[{idx}]['xyz'] must be 3 finite floats",
+                                "motion_attempted": False,
+                            },
+                            "state": self._snapshot_state(),
+                        }
+                    )
+                dur = wp.get("duration_s")
+                if dur is None:
+                    dist = float(
+                        np.linalg.norm(
+                            np.asarray(wxyz, dtype=float)
+                            - np.asarray(prev_xyz, dtype=float)
+                        )
+                    )
+                    dur = max(0.25, min(2.0, dist / 0.22))
+                else:
+                    dur = max(0.15, min(10.0, float(dur)))
+                rpy = None
+                if wp.get("quaternion_xyzw") is not None:
+                    q_ours = _lento_quat_to_ours(wp["quaternion_xyzw"], False)
+                    rpy = Rotation.from_quat(q_ours).as_euler("xyz").tolist()
+                normalized.append({"xyz": wxyz, "rpy": rpy, "duration_s": float(dur)})
+                prev_xyz = wxyz
+            resp = self._bridge.call("move_trajectory", waypoints=normalized)
+            obs_r = self._bridge.call("observe")
+            self._actions_executed += 1
+            self._commit_observation(obs_r["state"], obs_r["status"], obs_r["obs"])
+            raw_act = resp["result"]
+            exec_info = _enrich_execution(raw_act)
+            ok = _is_motion_ok(raw_act)
+            out: dict[str, Any] = {
+                "status": "completed" if ok else "execution_failed",
+                "motion_attempted": True,
+                "execution": exec_info,
+                "action": exec_info,
+                "waypoint_count": len(normalized),
+                "commanded_xyz": [round(v, 4) for v in normalized[-1]["xyz"]],
+            }
+            if not ok and exec_info.get("stop_reason"):
+                out["stop_reason"] = exec_info["stop_reason"]
+            return ToolResult(data={"result": out, "state": self._snapshot_state()})
+
+    @tool(name="move_delta")
+    def _move_delta_robopaint(
+        self,
+        dxyz: Vec3 | None = None,
+        rotation_vector_world: Vec3 | None = None,
+        duration_s: float | None = None,
+        explanation: sf.ExplanationText | None = None,
+    ) -> ToolResult:
+        """Relative world-frame brush flange displacement dxyz (metres) and/or rotation_vector_world (rad)."""
+        del explanation
+        return self.move_delta(
+            dxyz=dxyz,
+            rotation_vector_world=rotation_vector_world,
+            gripper=0.0,
+            arm=None,
+            duration_s=duration_s,
+        )
+
+    @tool()
     def move_delta(
         self,
         dxyz: Vec3 | None = None,
         rotation_vector_world: Vec3 | None = None,
         gripper: float | str = 0.0,
         arm: str | None = None,
-        duration_s: float = 0.8,
+        duration_s: float | None = None,
     ) -> ToolResult:
         """Relative world translation dxyz (metres) and/or world-axis rotation_vector_world (rad)."""
         with self._state_lock:
@@ -1053,7 +1252,7 @@ class LentoBridgeToolkit(Toolkit):
                 xyz=goal_xyz,
                 quat_xyzw=goal_quat_ours,
                 gripper=opening,
-                duration_s=float(duration_s),
+                duration_s=(float(duration_s) if duration_s is not None else None),
             )
             obs_r = self._bridge.call("observe")
             self._actions_executed += 1
@@ -1529,28 +1728,47 @@ def build_lento_system_prompt(
             ),
         }
         returns.pop("ground", None)
+        rp_presentations = {
+            "move_pose": StatelessToolPresentation(
+                title="RoboPaintMove",
+                omit_description=True,
+                strip_def_descriptions=True,
+            ),
+            "move_trajectory": StatelessToolPresentation(
+                title="RoboPaintTrajectory",
+                omit_description=False,
+                strip_def_descriptions=True,
+            ),
+            "move_delta": StatelessToolPresentation(
+                title="RoboPaintDelta",
+                omit_description=True,
+                property_descriptions={"dxyz": None},
+            ),
+            "finish": StatelessToolPresentation(
+                title="Finish",
+                omit_description=True,
+                property_descriptions={"summary": None},
+            ),
+        }
         api_ref = stateless_code_json_api_reference(
             policy.robot_tools(),
             policy.data_tools(),
             data_prefix="data_",
             pointing_mode="astra",
             include_explanation=False,
+            tool_presentations=rp_presentations,
             return_contract=returns,
         )
         body = (
-            sf.move_delta_guidance("overhead", python=True)
+            ROBOPAINT_UNITY_GUIDE
             + "\n\n"
-            + ROBOPAINT_UNITY_GUIDE
+            + HISTORY_FIRST_INPUT_GUIDANCE
             + "\n\n"
             + STRUCTURED_SUBMISSION_PROTOCOL.replace(
                 "tools.mcp__rpent__python(code=...)", "python(code=...)"
             )
             + "\n\n"
             + _ROBOPAINT_RUNTIME_RULES
-            + "\n\n"
-            + STRUCTURED_PERSISTENCE_AND_BUDGET
-            + "\n\n"
-            + HISTORY_FIRST_INPUT_GUIDANCE
         )
         return (
             f"{body}\n\nTask: {toolkit._task_language}\n"
