@@ -64,6 +64,19 @@ if TYPE_CHECKING:
     from rpent.utils.mcp_servers import McpServerSpec
 
 
+def _run_cancel_callback(callback: Callable[[], None]) -> None:
+    try:
+        callback()
+    except Exception:
+        logger.warning("Tool cancellation callback failed", exc_info=True)
+
+
+@dataclass(frozen=True)
+class _CancelResult:
+    calls: list[_ToolOperation]
+    had_active: bool
+
+
 @dataclass(eq=False)
 class _ToolOperation:
     readonly: bool
@@ -79,7 +92,7 @@ class _ToolOperation:
             if not already_cancelled:
                 self._cancel_callbacks.append(callback)
         if already_cancelled:
-            callback()
+            _run_cancel_callback(callback)
             return lambda: None
 
         def unregister() -> None:
@@ -132,7 +145,7 @@ class _Scheduler:
             self.condition.notify_all()
             try:
                 while True:
-                    if call.cancel_event.is_set():
+                    if call.cancel_event.is_set() or self.closed or self.paused:
                         raise ToolCancelled("tool operation interrupted")
                     if (
                         count_tool_call
@@ -182,7 +195,7 @@ class _Scheduler:
             self.condition.notify_all()
             try:
                 while True:
-                    if call.cancel_event.is_set():
+                    if call.cancel_event.is_set() or self.closed or self.paused:
                         raise ToolCancelled("tool operation interrupted")
                     if self.limit is not None and self.calls >= self.limit:
                         self.pending.remove(call)
@@ -215,11 +228,20 @@ class _Scheduler:
             call.done = True
             self.condition.notify_all()
 
-    def cancel(self, *, close: bool = False) -> list[_ToolOperation]:
+    def cancel_guarded(
+        self,
+        *,
+        close: bool = False,
+        before_cancel_locked: Callable[[], bool] | None = None,
+    ) -> _CancelResult:
+        """Atomically guard, pause/close, signal cancellation, then invoke callbacks unlocked."""
         callbacks: list[Callable[[], None]] = []
         with self.condition:
+            if before_cancel_locked is not None and not before_cancel_locked():
+                return _CancelResult(calls=[], had_active=False)
             self.paused = True
             self.closed |= close
+            had_active = bool(self.active)
             calls = [*self.pending, *self.active]
             for call in calls:
                 call.cancel_event.set()
@@ -227,8 +249,11 @@ class _Scheduler:
                 call._cancel_callbacks.clear()
             self.condition.notify_all()
         for callback in callbacks:
-            callback()
-        return calls
+            _run_cancel_callback(callback)
+        return _CancelResult(calls=calls, had_active=had_active)
+
+    def cancel(self, *, close: bool = False) -> list[_ToolOperation]:
+        return self.cancel_guarded(close=close).calls
 
     def wait(self, calls: list[_ToolOperation]) -> None:
         with self.condition:
@@ -285,6 +310,8 @@ class Toolkit:
         self._scheduler = _Scheduler()
         if include_common_tools:
             self._register_common_tools()
+        elif self._memory is not None:
+            self._memory.check_layout()
 
     # ------------------------------------------------------------------
     # Registration

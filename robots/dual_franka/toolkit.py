@@ -108,9 +108,13 @@ class DualFrankaToolkit(FrankaToolkit):
         """Seal this attempt immediately; cancel in-flight work at its next boundary."""
         if verdict not in {"success", "failure", "abort"}:
             raise ValueError("verdict must be success, failure or abort")
-        with self._scheduler.condition:
+        accepted = False
+
+        def _seal_locked() -> bool:
+            nonlocal accepted
             if self._direct_verdict_event.is_set():
-                return self._direct_verdict == verdict
+                accepted = self._direct_verdict == verdict
+                return False
             if self._mode != "exploration" or (
                 verdict == "success"
                 and (not self._scene_ready or self._operator_aborted)
@@ -118,8 +122,11 @@ class DualFrankaToolkit(FrankaToolkit):
                 return False
             self._direct_verdict = verdict
             self._direct_verdict_event.set()
-            self._scheduler.cancel(close=True)
-        return True
+            accepted = True
+            return True
+
+        self._scheduler.cancel_guarded(close=True, before_cancel_locked=_seal_locked)
+        return accepted
 
     def raise_if_cancelled(self) -> None:
         if self._direct_verdict_event.is_set():

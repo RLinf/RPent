@@ -394,3 +394,66 @@ def test_recipe_keeps_issued_motion_unless_execution_was_refused(
     toolkit.execute_tool("render", {})
     text = Path(toolkit.write_recipe("solved")).read_text()
     assert ('"action": "move_to"' in text) == included
+
+
+def test_cancel_active_and_wait_runs_hooks_unlocked_and_skips_stop_when_idle(
+    toolkit_factory, ready_client, monkeypatch
+):
+    from rpent.tools.toolkit import current_tool_operation
+
+    toolkit = toolkit_factory()
+    entered = threading.Event()
+    release = threading.Event()
+    stops = []
+    callback_unlocked = []
+    stop_unlocked = []
+
+    def _probe_unlocked(target):
+        acquired = []
+
+        def probe():
+            if toolkit._scheduler.condition.acquire(timeout=1):
+                acquired.append(True)
+                toolkit._scheduler.condition.release()
+
+        worker = threading.Thread(target=probe)
+        worker.start()
+        worker.join(timeout=2)
+        target.append(bool(acquired))
+
+    def fake_stop():
+        stops.append(True)
+        _probe_unlocked(stop_unlocked)
+
+    @tool(readonly=True)
+    def blocking_read():
+        op = current_tool_operation()
+        assert op is not None
+        op.on_cancel(lambda: _probe_unlocked(callback_unlocked))
+        entered.set()
+        assert release.wait(5)
+        toolkit.raise_if_cancelled()
+
+    toolkit.add_tool(blocking_read)
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(ready_client, "request_stop", fake_stop)
+        toolkit.cancel_active_and_wait()
+        assert stops == []
+        toolkit.resume_calls()
+
+        active = pool.submit(toolkit.execute_tool, "blocking_read", {})
+        try:
+            assert entered.wait(5)
+            toolkit_cancel = pool.submit(toolkit.cancel_active_and_wait)
+            with toolkit._scheduler.condition:
+                assert toolkit._scheduler.condition.wait_for(
+                    lambda: toolkit._scheduler.paused, timeout=3
+                )
+            release.set()
+            toolkit_cancel.result(timeout=5)
+            assert active.result(timeout=5).data["interrupted"] is True
+        finally:
+            release.set()
+    assert callback_unlocked == [True]
+    assert stops == [True]
+    assert stop_unlocked == [True]

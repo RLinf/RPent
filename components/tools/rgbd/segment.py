@@ -16,11 +16,16 @@
 
 from __future__ import annotations
 
+import io
 import threading
-from typing import TYPE_CHECKING, Annotated, Protocol
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Annotated, Any, Protocol, runtime_checkable
 from uuid import uuid4
 
 import numpy as np
+from PIL import Image
 from pydantic import Field, ValidationError
 
 from components.tools.rgbd.observation import (
@@ -32,7 +37,7 @@ from components.tools.rgbd.observation import (
     recorded_observation,
 )
 from rpent.session import EnvState
-from rpent.tools import ToolResult, tool
+from rpent.tools import ToolResult, ToolValidationError, tool
 from rpent.tools.observation import CameraMetadata, png_shape
 
 if TYPE_CHECKING:
@@ -54,22 +59,205 @@ class Segmenter(Protocol):
         ...
 
 
+@runtime_checkable
+class BatchSegmenter(Segmenter, Protocol):
+    """Optional batch text segmentation interface implemented by ``Sam3Client``."""
+
+    def segment_texts(
+        self,
+        image: bytes,
+        prompts: list[str],
+        *,
+        min_score: float = 0.2,
+    ) -> list[Sam3Result]:
+        """Return one mask result per text prompt on a single frame."""
+        ...
+
+
+_BatchKey = tuple[str, int, float]
+_REPRODUCIBLE_ERROR_TYPES = (ValueError, LookupError, OSError, RuntimeError)
+
+
+@dataclass
+class _TextBatchBucket:
+    """Shared lazy execution state for coalesced text prompts on one view."""
+
+    prompts: tuple[str, ...]
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    image: bytes | None = None
+    results: dict[str, Sam3Result] | None = None
+    error_type: type[Exception] | None = None
+    error_message: str | None = None
+
+    def raise_cached_error(self) -> None:
+        if self.error_type is None:
+            return
+        message = self.error_message or ""
+        if self.error_type in _REPRODUCIBLE_ERROR_TYPES:
+            raise self.error_type(message)
+        raise RuntimeError(message)
+
+
+def _encode_overlay_png(overlay: np.ndarray) -> bytes:
+    buffer = io.BytesIO()
+    Image.fromarray(overlay).save(buffer, format="PNG", compress_level=1)
+    return buffer.getvalue()
+
+
 class SegmentTool:
-    """Segment pinned RGB-D snapshots using the caller's model, calibration and artifact store."""
+    """Segment pinned RGB-D snapshots using the caller's model, calibration, and optional artifact store."""
 
     def __init__(
         self,
         *,
         observations: ObservationProvider,
-        state: EnvState,
         segmenter: Segmenter | None,
+        state: EnvState | None = None,
+        render_overlay: bool = True,
     ) -> None:
         self._observations = observations
         self._state = state
         self._namespace = uuid4().hex[:12]
         self._segmenter = segmenter
+        self._render_overlay = render_overlay
         self._lock = threading.Lock()
         self._index = 0
+        self._batch_scopes: list[dict[_BatchKey, _TextBatchBucket]] = []
+
+    @contextmanager
+    def batch_text_queries(
+        self, calls: Sequence[tuple[str, Mapping[str, Any]]]
+    ) -> Iterator[None]:
+        """Coalesce valid text ``segment`` calls targeting the same view into one RPC.
+
+        Applies across threads executing concurrently inside the context (such as
+        a ``ThreadPoolExecutor``). Calls are grouped by exact ``(camera, step,
+        min_score)`` tuple; two or more distinct prompts use ``segment_texts``
+        when supported by the segmenter, and duplicate identical prompts share
+        one call. Calls with invalid arguments are excluded before batching.
+        """
+        if self._segmenter is None:
+            yield
+            return
+        can_batch = isinstance(self._segmenter, BatchSegmenter)
+        groups: dict[_BatchKey, list[str]] = {}
+        for name, args in calls:
+            if name != "segment" or not isinstance(args, Mapping):
+                continue
+            try:
+                validated = self.segment.validated_kwargs(args)
+            except ToolValidationError:
+                continue
+            prompt = str(validated.get("prompt", "")).strip()
+            if not prompt:
+                continue
+            point = validated.get("point")
+            if point is not None:
+                image_shape = validated.get("image_shape")
+                if image_shape is None:
+                    continue
+                try:
+                    ImageSelection(image_shape=image_shape, points_rc=[point])
+                except ValidationError:
+                    continue
+            camera = str(validated["camera"])
+            step = int(validated.get("step", -1))
+            min_score = float(validated.get("min_score", 0.2))
+            groups.setdefault((camera, step, min_score), []).append(prompt)
+
+        buckets: dict[_BatchKey, _TextBatchBucket] = {}
+        for key, prompts in groups.items():
+            if len(prompts) < 2:
+                continue
+            unique = tuple(dict.fromkeys(prompts))
+            if len(unique) == 1 or can_batch:
+                buckets[key] = _TextBatchBucket(prompts=unique)
+
+        if not buckets:
+            yield
+            return
+        with self._lock:
+            self._batch_scopes.append(buckets)
+        try:
+            yield
+        finally:
+            with self._lock:
+                for idx in range(len(self._batch_scopes) - 1, -1, -1):
+                    if self._batch_scopes[idx] is buckets:
+                        del self._batch_scopes[idx]
+                        break
+
+    def _lookup_bucket(
+        self, batch_key: _BatchKey, prompt: str
+    ) -> _TextBatchBucket | None:
+        with self._lock:
+            for scope in reversed(self._batch_scopes):
+                bucket = scope.get(batch_key)
+                if bucket is not None and prompt in bucket.prompts:
+                    return bucket
+            return None
+
+    def _run_segmenter(
+        self,
+        image: bytes,
+        *,
+        prompt: str | None,
+        point: list[int] | None,
+        min_score: float,
+        batch_key: _BatchKey | None,
+    ) -> Sam3Result:
+        assert self._segmenter is not None
+        if prompt is not None and batch_key is not None:
+            bucket = self._lookup_bucket(batch_key, prompt)
+            if bucket is not None:
+                with bucket.lock:
+                    if bucket.image is not None and bucket.image != image:
+                        # The provider returned a different frame for the same step key.
+                        bucket = None
+                    else:
+                        if bucket.results is None and bucket.error_type is None:
+                            bucket.image = image
+                            try:
+                                if len(bucket.prompts) == 1:
+                                    single = self._segmenter.segment(
+                                        image,
+                                        text_prompt=bucket.prompts[0],
+                                        point=None,
+                                        min_score=min_score,
+                                    )
+                                    bucket.results = {bucket.prompts[0]: single}
+                                else:
+                                    assert isinstance(self._segmenter, BatchSegmenter)
+                                    batch_results = self._segmenter.segment_texts(
+                                        image, list(bucket.prompts), min_score=min_score
+                                    )
+                                    if len(batch_results) != len(bucket.prompts):
+                                        raise RuntimeError(
+                                            "Segmenter returned the wrong number of masks: "
+                                            f"expected {len(bucket.prompts)}, got {len(batch_results)}"
+                                        )
+                                    bucket.results = dict(
+                                        zip(bucket.prompts, batch_results, strict=True)
+                                    )
+                            except _REPRODUCIBLE_ERROR_TYPES as exc:
+                                bucket.error_type = next(
+                                    base
+                                    for base in _REPRODUCIBLE_ERROR_TYPES
+                                    if isinstance(exc, base)
+                                )
+                                bucket.error_message = str(exc)
+                            except BaseException:
+                                bucket.image = None
+                                raise
+                        bucket.raise_cached_error()
+                        assert bucket.results is not None
+                        return bucket.results[prompt]
+        return self._segmenter.segment(
+            image,
+            text_prompt=prompt,
+            point=None if prompt else point,
+            min_score=min_score,
+        )
 
     @tool(readonly=True)
     def segment(
@@ -99,14 +287,16 @@ class SegmentTool:
                 raise ValueError(
                     "Give the image_shape of the image where the point was selected."
                 )
-            recorded_step = self._state.get(step).step_idx
+            resolved_step = (
+                self._state.get(step).step_idx if self._state is not None else step
+            )
             observation = recorded_observation(
                 self._observations,
                 camera=camera,
-                step=recorded_step,
+                step=resolved_step,
                 image_shape=image_shape,
             )
-            return self.segment_observation(
+            return self._segment_observation(
                 observation,
                 observation.png_bytes(),
                 tag=self._namespace,
@@ -116,6 +306,7 @@ class SegmentTool:
                 min_score=min_score,
                 summarize=True,
                 prefix="segment",
+                batch_key=(camera, int(step), float(min_score)),
             )
         except (ValueError, LookupError, OSError, RuntimeError) as exc:
             return ToolResult(
@@ -142,11 +333,38 @@ class SegmentTool:
         summarize: bool = False,
         prefix: str = "geometry_segment",
     ) -> ToolResult:
-        """Segment a pinned snapshot and save the mask with its source identity.
+        """Segment a pinned snapshot and optionally save the mask with its source identity.
 
         ``prefix`` names the saved record, mask and overlay, keeping the public
         tool's ``segment_*`` records separate from intermediate geometry masks.
         """
+        return self._segment_observation(
+            observation,
+            image,
+            tag=tag,
+            prompt=prompt,
+            point=point,
+            image_shape=image_shape,
+            min_score=min_score,
+            summarize=summarize,
+            prefix=prefix,
+            batch_key=None,
+        )
+
+    def _segment_observation(
+        self,
+        observation: GeometryObservation,
+        image: bytes,
+        *,
+        tag: str,
+        prompt: str | None = None,
+        point: list[int] | None = None,
+        image_shape: list[int] | None = None,
+        min_score: float = 0.2,
+        summarize: bool = False,
+        prefix: str = "geometry_segment",
+        batch_key: _BatchKey | None = None,
+    ) -> ToolResult:
         prompt = (prompt or "").strip() or None
         if prompt is None and point is None:
             raise ValueError(
@@ -156,7 +374,7 @@ class SegmentTool:
             raise ValueError("region geometry requires an injected segmenter")
         if point is not None:
             selection = ImageSelection(
-                image_shape=list(observation.rgb.shape[:2])
+                image_shape=list(observation.image_shape)
                 if image_shape is None
                 else image_shape,
                 points_rc=[point],
@@ -164,25 +382,28 @@ class SegmentTool:
             pixels, _ = selection.native(observation)
             point = list(pixels[0])
         check_text_mask = prompt is not None and point is not None
-        result = self._segmenter.segment(
+        result = self._run_segmenter(
             image,
-            text_prompt=prompt,
-            point=None if prompt else point,
+            prompt=prompt,
+            point=point,
             min_score=min_score,
+            batch_key=batch_key,
         )
         mask = np.asarray(result.mask) if result.found else None
         reason = None
         if mask is not None:
-            if mask.dtype != np.bool_ or mask.shape != observation.rgb.shape[:2]:
+            if mask.dtype != np.bool_ or mask.shape != observation.image_shape:
                 raise ValueError("segmentation mask must be boolean and match RGB")
             if check_text_mask and not mask[tuple(point)]:
                 mask = None
                 reason = "text_mask_misses_positive_point"
-        with self._lock:
-            index = self._index
-            self._index += 1
         step = observation.step
         state = self._state
+        index: int | None = None
+        if state is not None:
+            with self._lock:
+                index = self._index
+                self._index += 1
         data = {
             "found": mask is not None,
             "camera": observation.camera,
@@ -200,12 +421,12 @@ class SegmentTool:
         if summarize:
             data.update(
                 step=step,
-                image_shape=list(observation.rgb.shape[:2]),
+                image_shape=list(observation.image_shape),
                 evidence_status="identity_unchecked",
                 units="m",
                 world_xyz=None,
             )
-        images = []
+        images: list[tuple[bytes, CameraMetadata]] = []
         if mask is not None:
             if summarize:
                 if not mask.any():
@@ -214,51 +435,65 @@ class SegmentTool:
                     raise ValueError(
                         "Returned mask does not include the positive point."
                     )
-                valid = mask & observation.valid_mask
-                n_valid = int(valid.sum())
+                points = observation.sample_mask(mask)
+                n_valid = len(points)
                 data.update(
                     box=getattr(result, "box", None),
                     n_valid=n_valid,
                     definition="visible_mask_coordinate_median",
                 )
                 if n_valid >= 10:
-                    data["world_xyz"] = np.median(
-                        observation.world_xyz[valid], axis=0
-                    ).tolist()
+                    data["world_xyz"] = np.median(points, axis=0).tolist()
                 else:
                     data["world_error"] = "too few valid metric samples in mask"
-            mask_name = f"{prefix}_mask_{tag}_{index:03d}.npz"
-            data["mask_artifact"] = state.save(mask_name, mask, step=step)
-            if data["mask_artifact"] is None:
-                raise RuntimeError("failed to persist segmentation mask")
-            overlay = observation.rgb.copy()
-            red = np.zeros_like(overlay)
-            red[..., 0] = 255
-            overlay[mask] = (0.55 * overlay[mask] + 0.45 * red[mask]).astype(np.uint8)
-            overlay_name = f"{prefix}_overlay_{tag}_{index:03d}.png"
-            data["overlay_artifact"] = state.save(overlay_name, overlay, step=step)
-            if data["overlay_artifact"] is None:
-                raise RuntimeError("failed to persist segmentation overlay")
-            raw = state.load_bytes(overlay_name, step=step)
-            images.append(
-                (
-                    raw,
-                    CameraMetadata(
-                        camera=observation.camera,
-                        step=step,
-                        image_shape=png_shape(raw),
-                        media_type="image/png",
-                        artifact=overlay_name,
-                        role="segmentation_overlay",
-                    ),
+            if state is not None:
+                assert index is not None
+                mask_name = f"{prefix}_mask_{tag}_{index:03d}.npz"
+                data["mask_artifact"] = state.save(mask_name, mask, step=step)
+                if data["mask_artifact"] is None:
+                    raise RuntimeError("failed to persist segmentation mask")
+            if self._render_overlay:
+                overlay = observation.rgb.copy()
+                red = np.zeros_like(overlay)
+                red[..., 0] = 255
+                overlay[mask] = (0.55 * overlay[mask] + 0.45 * red[mask]).astype(
+                    np.uint8
                 )
-            )
+                overlay_name: str | None = None
+                if state is not None:
+                    assert index is not None
+                    overlay_name = f"{prefix}_overlay_{tag}_{index:03d}.png"
+                    data["overlay_artifact"] = state.save(
+                        overlay_name, overlay, step=step
+                    )
+                    if data["overlay_artifact"] is None:
+                        raise RuntimeError("failed to persist segmentation overlay")
+                    raw = state.load_bytes(overlay_name, step=step)
+                else:
+                    raw = _encode_overlay_png(overlay)
+                images.append(
+                    (
+                        raw,
+                        CameraMetadata(
+                            camera=observation.camera,
+                            step=step,
+                            image_shape=png_shape(raw),
+                            media_type="image/png",
+                            artifact=overlay_name,
+                            role="segmentation_overlay",
+                        ),
+                    )
+                )
         else:
             data["reason"] = reason or result.reason or "segmenter found no mask"
             if check_text_mask:
                 data["status"] = "need_observation"
-        name = f"{prefix}_{tag}_{index:03d}.json"
-        if state.save(name, data, step=step) is None:
-            raise RuntimeError("failed to persist segmentation evidence")
-        data["segment_artifact"] = name
+        if state is not None:
+            assert index is not None
+            name = f"{prefix}_{tag}_{index:03d}.json"
+            if state.save(name, data, step=step) is None:
+                raise RuntimeError("failed to persist segmentation evidence")
+            data["segment_artifact"] = name
+        else:
+            data["segment_artifact"] = None
         return ToolResult.from_images(data=data, images=images)

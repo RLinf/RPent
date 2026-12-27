@@ -445,3 +445,95 @@ def test_readonly_batch_writer_priority_cancellation_and_exception_cleanup(
         kit.write_release.set()
         call1_release.set()
         kit.close()
+
+
+def test_cancel_guarded_guard_false_is_noop_and_callbacks_run_unlocked(tmp_path):
+    kit = ScheduledToolkit(tmp_path)
+    kit.release_capture.set()
+    events = []
+    callback_saw_unlocked = []
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            active = pool.submit(kit.execute_tool, "write", {"label": "write1"})
+            assert kit.entered["write1"].wait(3)
+            with kit._scheduler.condition:
+                op = next(iter(kit._scheduler.active))
+
+            def failing_cb():
+                events.append("failing")
+                raise RuntimeError("boom")
+
+            def unlocked_cb():
+                events.append("unlocked")
+                probe = threading.Thread(
+                    target=lambda: (
+                        kit._scheduler.condition.acquire(timeout=1)
+                        and (
+                            callback_saw_unlocked.append(True),
+                            kit._scheduler.condition.release(),
+                        )
+                    )
+                )
+                probe.start()
+                probe.join(timeout=2)
+
+            op.on_cancel(failing_cb)
+            op.on_cancel(unlocked_cb)
+
+            guarded = kit._scheduler.cancel_guarded(
+                close=True, before_cancel_locked=lambda: False
+            )
+            assert guarded.calls == [] and not guarded.had_active
+            assert not kit._scheduler.paused and not kit._scheduler.closed
+            assert events == []
+
+            outcome = kit._scheduler.cancel_guarded(
+                close=True, before_cancel_locked=lambda: True
+            )
+            assert outcome.had_active is True
+            assert len(outcome.calls) == 1
+            assert events == ["failing", "unlocked"]
+            assert callback_saw_unlocked == [True]
+
+            # Already-cancelled on_cancel isolates callback exceptions too.
+            op.on_cancel(lambda: (_ for _ in ()).throw(ValueError("late boom")))
+
+            kit.release["write1"].set()
+            assert active.result(timeout=3).data["code"] == "tool_cancelled"
+    finally:
+        kit.release["write1"].set()
+
+
+def test_cancel_guarded_close_prevents_queued_acquire_from_admitting(tmp_path):
+    kit = ScheduledToolkit(tmp_path)
+    kit.release_capture.set()
+    kit.set_tool_budget(2)
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            active = pool.submit(kit.execute_tool, "write", {"label": "write1"})
+            assert kit.entered["write1"].wait(3)
+            queued = pool.submit(kit._scheduler.acquire, readonly=False)
+            wait_pending(kit, 1)
+
+            outcome = kit._scheduler.cancel_guarded(close=True)
+            assert outcome.had_active is True
+            assert len(outcome.calls) == 2
+
+            kit.release["write1"].set()
+            assert active.result(timeout=3).data["code"] == "tool_cancelled"
+            with pytest.raises(ToolCancelled):
+                queued.result(timeout=3)
+            assert kit.tool_calls_used == 1
+    finally:
+        kit.release["write1"].set()
+
+
+def test_toolkit_checks_memory_layout_without_common_tools():
+    called = []
+
+    class FakeMemory:
+        def check_layout(self):
+            called.append(True)
+
+    Toolkit(memory=FakeMemory(), include_common_tools=False)
+    assert called == [True]
