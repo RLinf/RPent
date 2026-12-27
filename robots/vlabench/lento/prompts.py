@@ -150,8 +150,9 @@ folding to avoid unnecessary wrist-stop collisions; keep yaw deltas concise
 while holding an asymmetric object disables symmetry folding so larger yaw
 turns may be needed. Pure rotation can omit dxyz.
 Legacy pitch/yaw fields are unavailable.
-Native Franka IK applies gravity-compensated joint position control with bounded
-substep/damped fallback near kinematic limits. It is not an obstacle-aware
+Franka IK applies gravity-compensated joint position control using realtime
+damped least-squares (DLS) IK with bounded substep and native-IK fallback near
+kinematic limits. It is not an obstacle-aware
 trajectory planner. Use visible clearance and intermediate waypoints. Inspect
 actual achieved pose, final_dist_m, orientation_error_rad and any execution
 diagnostics or arm_contacts. A bounded motion can partially execute without

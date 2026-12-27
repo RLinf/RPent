@@ -241,6 +241,8 @@ class VLABenchToolkit(Toolkit):
         self._map_err: str | None = None
         self._term: dict[str, Any] | None = None
         self._last_ts: dict[str, Any] | None = None
+        self._frame_pngs: list[bytes] | None = None
+        self._frame_metas: list[dict[str, Any]] = []
         sfe = runtime_kwargs.get("semantic_map_frontend")
         self._smap = SemanticMap(sfe) if sfe else None
         es = EnvState(Path(state_output_dir or get_output_dir()))
@@ -388,11 +390,17 @@ class VLABenchToolkit(Toolkit):
                 for c, img in self._frame_rgbs.items():
                     h, w = img.shape[:2]
                     tgt = self._planner_sizes.get(c)
-                    if tgt is not None and 0 < int(tgt) < min(h, w):
+                    if tgt is not None and 0 < int(tgt) < max(h, w):
                         sz = int(tgt)
+                        if h == w:
+                            new_w = new_h = sz
+                        elif w >= h:
+                            new_w, new_h = sz, max(1, round(h * sz / w))
+                        else:
+                            new_w, new_h = max(1, round(w * sz / h)), sz
                         out_img = np.ascontiguousarray(
                             Image.fromarray(img).resize(
-                                (sz, sz), Image.Resampling.LANCZOS
+                                (new_w, new_h), Image.Resampling.LANCZOS
                             )
                         )
                     else:
@@ -408,7 +416,7 @@ class VLABenchToolkit(Toolkit):
                         }
                     )
                 self._frame_pngs = pngs
-                self._frame_metas: list[dict[str, Any]] = metas
+                self._frame_metas = metas
             return deepcopy(self._frame_metas), list(self._frame_pngs)
 
     def _refresh_map(self, rec: StepRecord, res: dict[str, Any] | None = None) -> None:

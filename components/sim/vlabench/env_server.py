@@ -169,6 +169,7 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         model_ptr = getattr(m, "ptr", getattr(m, "_model", None))
         data_ptr = getattr(d, "ptr", getattr(d, "_data", None))
         mujoco_mod = None
+        mj_forward_ok = False
         if model_ptr is not None and data_ptr is not None:
             import mujoco as mujoco_mod
 
@@ -185,8 +186,9 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             ):
                 try:
                     mujoco_mod.mj_forward(model_ptr, data_ptr)
+                    mj_forward_ok = True
                 except Exception:
-                    pass
+                    mj_forward_ok = False
 
         namespace = self._episode_id
         has_weldid = hasattr(m, "body_weldid")
@@ -240,7 +242,7 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 continue
 
             # 1) Finger-pad and inner-fingertip force contacts (anonymized token).
-            if dist <= 0 and mujoco_mod is not None:
+            if dist <= 0 and mujoco_mod is not None and mj_forward_ok:
                 cpos = np.asarray(getattr(c, "pos", (0.0, 0.0, 0.0)), dtype=float)
                 for pad_geom, other_geom in ((g1, g2), (g2, g1)):
                     pad_name = m.id2name(pad_geom, "geom") or ""
@@ -277,7 +279,10 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                     if root == 0:
                         continue  # Fixed scenery is not a movable payload.
                     force = np.zeros(6, dtype=float)
-                    mujoco_mod.mj_contactForce(model_ptr, data_ptr, idx, force)
+                    try:
+                        mujoco_mod.mj_contactForce(model_ptr, data_ptr, idx, force)
+                    except Exception:
+                        continue
                     if not np.isfinite(force).all() or force[0] <= 0.02:
                         continue
                     token = hashlib.sha256(f"{namespace}:{root}".encode()).hexdigest()
@@ -816,7 +821,7 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                     c_xyz, c_rot, wx, wr, max_joint_step=max_joint_step
                 )
                 if dok:
-                    return True, dq, wx, wr, ("native" if sc == 1.0 else "dls_fallback")
+                    return True, dq, wx, wr, ("dls" if sc == 1.0 else "dls_substep")
 
         cur_q = (
             np.asarray(robot.get_qpos(phys), dtype=float) if has_mujoco_ptr else None
@@ -1227,7 +1232,7 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                     ik_failed = True
                     break
                 sub_n += how == "substep"
-                dls_n += how == "dls_fallback"
+                dls_n += how == "dls_substep"
             last_err, last_ori_err = wp_err, wp_ori_err
             action = np.r_[np.asarray(arm_q, float), f_tgt]
             if action.shape != (9,) or not np.isfinite(action).all():
