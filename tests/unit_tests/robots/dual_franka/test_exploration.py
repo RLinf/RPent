@@ -369,9 +369,11 @@ Observed success in session 2.
             "task_description": "test",
         }
 
+    from rpent.cli import runner as cli_runner
+
     spec = replace(robot_spec.get_robot_spec(), init_runtime=init_runtime)
     monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
-    monkeypatch.setattr(cli, "build_planner", Planner)
+    monkeypatch.setattr(cli_runner, "build_planner", Planner)
     monkeypatch.setattr("rpent.tools.human_in_the_loop.HumanInTheLoopInput", Operator)
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(
@@ -441,6 +443,7 @@ def test_invalid_operator_transport_rejected_before_runtime(
     from types import SimpleNamespace
 
     from rpent.cli import main as cli
+    from rpent.cli import runner as cli_runner
 
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: dashboard))
     argv = ["rpent", "--robot", "dual_franka", "--explore"]
@@ -448,7 +451,9 @@ def test_invalid_operator_transport_rejected_before_runtime(
         argv.extend(["--dashboard", "--interactive"])
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(
-        cli, "build_planner", lambda *a, **k: pytest.fail("planner should not start")
+        cli_runner,
+        "build_planner",
+        lambda *a, **k: pytest.fail("planner should not start"),
     )
     with pytest.raises(SystemExit) as exc:
         cli.main()
@@ -633,14 +638,16 @@ def test_cli_direct_verdict_finalizes_and_merges_only_without_errors(
             },
         ),
     )
+    from rpent.cli import runner as cli_runner
+
     monkeypatch.setattr(cli, "get_robot_spec", lambda name: spec)
-    original_toolkit_factory = cli.get_toolkit
+    original_toolkit_factory = cli_runner.get_toolkit
     monkeypatch.setattr(
-        cli,
+        cli_runner,
         "get_toolkit",
         lambda name, **kwargs: original_toolkit_factory("dual_franka", **kwargs),
     )
-    monkeypatch.setattr(cli, "build_planner", lambda *args, **kwargs: Planner())
+    monkeypatch.setattr(cli_runner, "build_planner", lambda *args, **kwargs: Planner())
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(
         sys,

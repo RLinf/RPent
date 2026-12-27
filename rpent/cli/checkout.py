@@ -108,6 +108,48 @@ def resolve_checkout(
     return None
 
 
+def extract_flag_value(
+    args: Sequence[str],
+    flag: str,
+    *,
+    value_label: str = "a directory argument",
+) -> tuple[str | None, list[str]]:
+    """Extract at most one ``--flag VALUE`` or ``--flag=VALUE`` before ``--``.
+
+    Tokens at and after ``--`` are preserved verbatim.
+    """
+    found: str | None = None
+    remaining: list[str] = []
+    prefix = f"{flag}="
+    idx = 0
+    items = list(args)
+    while idx < len(items):
+        token = items[idx]
+        if token == "--":
+            remaining.extend(items[idx:])
+            break
+        if token == flag:
+            if idx + 1 >= len(items) or not items[idx + 1] or items[idx + 1] == "--":
+                raise ValueError(f"{flag} requires {value_label}")
+            if found is not None:
+                raise ValueError(f"{flag} specified more than once")
+            found = items[idx + 1]
+            idx += 2
+            continue
+        if token.startswith(prefix):
+            value = token.split("=", 1)[1]
+            if not value:
+                raise ValueError(f"{flag} requires {value_label}")
+            if found is not None:
+                raise ValueError(f"{flag} specified more than once")
+            found = value
+            idx += 1
+            continue
+        remaining.append(token)
+        idx += 1
+    return found, remaining
+
+
 def exec_process(cmd: Sequence[str], *, env: dict[str, str] | None = None) -> int:
     """Replace the current process on POSIX, or wait for the child cleanly."""
     argv = list(cmd)

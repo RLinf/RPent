@@ -195,12 +195,13 @@ def test_local_version_conflict_fails_before_services(
 ):
     from rpent.cli import dashboard as dashboard_cli
     from rpent.cli import main as run_cli
+    from rpent.cli import runner as cli_runner
 
     def unexpected(*args, **kwargs):
         pytest.fail("Invalid memory options must not start services")
 
     monkeypatch.setattr(dashboard_cli, "run_dashboard_session", unexpected)
-    monkeypatch.setattr(run_cli, "build_planner", unexpected)
+    monkeypatch.setattr(cli_runner, "build_planner", unexpected)
     options = (
         ["--dashboard"] if dashboard else ["--suite", "libero_object", "--task", "0"]
     )
@@ -392,7 +393,9 @@ def test_cli_selects_root_before_planner_or_services(
         assert (root / "MEMORY.md").read_text() == ASTRA
         raise RuntimeError("selected corpus reached planner before services")
 
-    monkeypatch.setattr(run_cli, "build_planner", build_planner)
+    from rpent.cli import runner as cli_runner
+
+    monkeypatch.setattr(cli_runner, "build_planner", build_planner)
     with pytest.raises(RuntimeError, match="selected corpus reached planner"):
         run_cli.main()
     assert len(hub.calls) == 1

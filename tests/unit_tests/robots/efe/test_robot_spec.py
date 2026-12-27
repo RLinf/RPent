@@ -357,9 +357,11 @@ def test_generic_cli_renders_the_tools_the_session_registers(
     robot_spec = replace(
         get_robot_spec(), init_runtime=lambda *args: ([], {"client": client})
     )
+    from rpent.cli import runner as cli_runner
+
     monkeypatch.setattr(cli, "get_robot_spec", lambda name: robot_spec)
     monkeypatch.setattr(
-        cli, "build_planner", lambda *args, **kwargs: CapturingPlanner()
+        cli_runner, "build_planner", lambda *args, **kwargs: CapturingPlanner()
     )
     monkeypatch.setattr(
         sys,

@@ -173,9 +173,11 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
                 memory=None,
             )
 
-    monkeypatch.setattr(dashboard, "build_planner", _fake_build_planner)
+    from rpent.cli import runner as cli_runner
+
+    monkeypatch.setattr(cli_runner, "build_planner", _fake_build_planner)
     monkeypatch.setattr(
-        dashboard,
+        cli_runner,
         "get_toolkit",
         lambda *args, **kwargs: _StubToolkit(tmp_path / "env"),
     )
@@ -221,6 +223,7 @@ def test_dashboard_task_overrides_preserve_args_and_finalize_task_args(
         emit=lambda event: None,
         bind_toolkit=lambda tk: None,
         unbind_toolkit=lambda tk: None,
+        report_task_warning=lambda warning: None,
     )
 
     # 1) Native session with task overrides keeps base args and passes task_args to RunFinalizationContext.

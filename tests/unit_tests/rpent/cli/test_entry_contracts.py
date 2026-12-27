@@ -99,6 +99,20 @@ def test_entry_help_version_and_validation_errors(capsys) -> None:
     )
     assert "--venv specified more than once" in capsys.readouterr().err
 
+    assert (
+        entry.main(
+            ["--venv", "/tmp/a", "check-llm", "--venv", "/tmp/b", "--planner", "api"]
+        )
+        == 2
+    )
+    assert "--venv specified more than once" in capsys.readouterr().err
+
+    assert entry.main(["check-llm", "--root", "/tmp/repo", "--planner", "api"]) == 2
+    assert "--root applies only to install" in capsys.readouterr().err
+
+    assert entry.main(["run", "--robot", "libero", "--root", "/tmp/repo"]) == 2
+    assert "--root applies only to install" in capsys.readouterr().err
+
 
 def test_entry_dispatches_install_subcommands_in_process_and_via_script(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -331,6 +345,71 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
     assert calls[-1][0][:2] == [str(py.resolve()), "-c"]
     assert "sys.path[:1] == [''] and sys.path.pop(0)" in calls[-1][0][2]
     assert calls[-1][0][3:] == ["run", "--robot", "libero"]
+
+    # Trailing --venv works across every runtime subcommand, while flags after `--` pass through.
+    for cli_args, expected_forwarded in [
+        (
+            ["run", "--robot", "libero", "--venv", str(venv)],
+            ["run", "--robot", "libero"],
+        ),
+        (
+            ["check-llm", "--planner", "api", "--venv", str(venv)],
+            ["check-llm", "--planner", "api"],
+        ),
+        (
+            ["memory", "--venv", str(venv), "--memory-dir", "/tmp/m", "validate"],
+            ["memory", "--memory-dir", "/tmp/m", "validate"],
+        ),
+        (
+            ["flywheel", "--venv", str(venv), "--help"],
+            ["flywheel", "--help"],
+        ),
+        (
+            ["--robot", "libero", "--venv", str(venv)],
+            ["--robot", "libero"],
+        ),
+    ]:
+        with pytest.raises(_ExecCalled):
+            entry.main(cli_args)
+        assert calls[-1][0][3:] == expected_forwarded
+
+    # `--venv` after `--` is preserved verbatim rather than consumed by the dispatcher.
+    captured_args: list[list[str]] = []
+    fake_flywheel = types.ModuleType("rpent.cli.flywheel")
+    fake_flywheel.main = lambda: (captured_args.append(list(sys.argv)), 0)[1]  # type: ignore[attr-defined]
+    monkeypatch.setattr(entry, "_target_runtime_venv", lambda _v: None)
+    monkeypatch.setattr(
+        entry.importlib,
+        "import_module",
+        lambda name: fake_flywheel if name == "rpent.cli.flywheel" else None,
+    )
+    assert entry.main(["flywheel", "--", "--venv", "/literal"]) == 0
+    assert captured_args == [["rpent flywheel", "--", "--venv", "/literal"]]
+
+    # `--` immediately after a flag is a missing value, not a value that swallows `--`.
+    with pytest.raises(ValueError, match="--venv requires a directory argument"):
+        checkout.extract_flag_value(["--venv", "--", "--venv", "/literal"], "--venv")
+    assert entry.main(["run", "--venv", "--", "--venv", "/literal"]) == 2
+    assert "--venv requires a directory argument" in capsys.readouterr().err
+
+    # Runtime subcommands reject any `--root` before `--` with the scope error first.
+    for bad_root_argv in (
+        ["run", "--robot", "libero", "--root"],
+        ["run", "--root="],
+        ["run", "--root", "/a", "--root", "/b"],
+    ):
+        assert entry.main(bad_root_argv) == 2
+        assert "--root applies only to install" in capsys.readouterr().err
+
+    # Leading options reject empty values, `--` as value, and duplicate `--root`.
+    assert entry.main(["--venv", "", "run", "--robot", "libero"]) == 2
+    assert "--venv requires a directory argument" in capsys.readouterr().err
+    assert entry.main(["--venv", "--", "run", "--robot", "libero"]) == 2
+    assert "--venv requires a directory argument" in capsys.readouterr().err
+    assert entry.main(["--root", "", "list"]) == 2
+    assert "--root requires a directory argument" in capsys.readouterr().err
+    assert entry.main(["--root", "/a", "--root", "/b", "list"]) == 2
+    assert "--root specified more than once" in capsys.readouterr().err
 
     # Non-POSIX fallback waits through KeyboardInterrupt so child teardown completes.
     class _FakeProc:

@@ -239,6 +239,8 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
             assert record_trajectory
             return self.tools
 
+        direct_verdict_requested = False
+
         def cancel_active_and_wait(self) -> None:
             self.drained = True
 
@@ -323,6 +325,7 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
         prepare_memory=None,
         prepare_prompt_vars=None,
         supports_exploration=True,
+        supports_human_interactive_exploration=False,
         is_real_robot=False,
         parse_config=lambda args: run_config,
         init_runtime=lambda *args: ([], {}),
@@ -349,13 +352,14 @@ def test_dashboard_exploration_finalizes_memory_and_reports_merge_failures(
     )
     state = FakeState()
     from rpent.cli import main as main_cli
+    from rpent.cli import runner as cli_runner
 
     monkeypatch.setattr(main_cli, "get_robot_spec", lambda name: robot_spec)
     monkeypatch.setattr(
-        dashboard_cli, "get_toolkit", lambda *args, **kwargs: FakeToolkit()
+        cli_runner, "get_toolkit", lambda *args, **kwargs: FakeToolkit()
     )
     monkeypatch.setattr(
-        dashboard_cli, "build_planner", lambda *args, **kwargs: FakePlanner()
+        cli_runner, "build_planner", lambda *args, **kwargs: FakePlanner()
     )
 
     error = dashboard_cli._run_dashboard_task(
@@ -427,6 +431,7 @@ def test_dashboard_task_rejects_exploration_in_code_policy_mode(tmp_path: Path) 
     robot_spec = SimpleNamespace(
         name="custom_exploration_env",
         supports_exploration=True,
+        supports_human_interactive_exploration=False,
         is_real_robot=False,
         parse_config=parse_config,
     )
@@ -511,9 +516,11 @@ def test_dashboard_task_executes_python_and_records_finish(tmp_path, monkeypatch
         assert not finish.is_error
         return PlannerResult(finish_result=finish.data, messages=[], stats={})
 
-    monkeypatch.setattr(dashboard_cli, "get_toolkit", lambda *a, **kw: robot)
+    from rpent.cli import runner as cli_runner
+
+    monkeypatch.setattr(cli_runner, "get_toolkit", lambda *a, **kw: robot)
     monkeypatch.setattr(
-        dashboard_cli,
+        cli_runner,
         "build_planner",
         lambda *a, **kw: SimpleNamespace(
             solve=solve,
