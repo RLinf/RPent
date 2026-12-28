@@ -141,6 +141,7 @@ class LentoRoboCasaToolkit(Toolkit):
         self._task_feedback_obs_id: str | None = None
         self._task_feedback_value: dict[str, Any] | None = None
         self._task_feedback_previous: dict[str, Any] | None = None
+        self._task_feedback_failing = False
         frontend = runtime_kwargs.get("semantic_map_frontend")
         self._semantic_map = SemanticMap(frontend) if frontend is not None else None
         super().__init__(
@@ -247,16 +248,26 @@ class LentoRoboCasaToolkit(Toolkit):
         return out
 
     def _refresh_task_feedback(self) -> None:
+        """Read feedback for the current observation; a failure only omits it."""
         if not self._task_feedback_enabled:
             return
         state = self._record.state
         obs_id = state["observation_id"]
         if self._task_feedback_obs_id == obs_id:
             return
-        snapshot = self._env.get_task_feedback()
-        rendered = task_feedback.render_feedback(
-            snapshot, state["task_success"], self._task_feedback_previous
-        )
+        try:
+            rendered = task_feedback.render_feedback(
+                self._env.get_task_feedback(),
+                state["task_success"],
+                self._task_feedback_previous,
+            )
+        except Exception as exc:
+            # Log once until a read succeeds; every action triggers a read.
+            if not self._task_feedback_failing:
+                logger.warning("Task feedback omitted, read failed: %s", exc)
+            self._task_feedback_failing = True
+            return
+        self._task_feedback_failing = False
         self._task_feedback_value = rendered
         self._task_feedback_previous = rendered
         self._task_feedback_obs_id = obs_id

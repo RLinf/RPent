@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import hashlib
 import inspect
 import json
@@ -85,7 +86,9 @@ class _InstalledTask:
         return True
 
 
-@pytest.mark.parametrize("installed", ["reviewed", "changed", "unreadable"])
+@pytest.mark.parametrize(
+    "installed", ["reviewed", "changed", "no_file", "not_a_function"]
+)
 def test_only_the_reviewed_task_source_enables_feedback(
     tmp_path, monkeypatch, caplog, installed
 ) -> None:
@@ -95,7 +98,9 @@ def test_only_the_reviewed_task_source_enables_feedback(
     if installed == "reviewed":
         digest = hashlib.sha256(source.encode()).hexdigest()
         monkeypatch.setitem(registry()[task], "predicate_sha256", digest)
-    elif installed == "unreadable":
+    elif installed == "not_a_function":
+        env = type("Task", (), {"_check_success": functools.partial(bool, 1)})()
+    elif installed == "no_file":
         namespace: dict = {}
         exec("class Task:\n    def _check_success(self): return True", namespace)
         env = namespace["Task"]()

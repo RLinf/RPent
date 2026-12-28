@@ -17,7 +17,9 @@
 import argparse
 import hashlib
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 from threading import Event
 from types import SimpleNamespace
 
@@ -552,35 +554,74 @@ def test_cancel_after_motion_refreshes_task_feedback(tmp_path):
     assert state["task_progress"]["enough_distinct_contacts"] is True
 
 
-@pytest.mark.parametrize("trigger", ["act", "cancelled_act", "host_refresh"])
-def test_failed_feedback_refresh_withholds_stale_feedback(tmp_path, trigger):
-    toolkit, env = build(tmp_path, task_name="ScrubCuttingBoard")
-    assert "task_feedback" in toolkit.execute_tool("data_state", {}).data
-
-    def unavailable():
-        raise TimeoutError("task feedback timed out")
+@pytest.mark.parametrize("trigger", ["init", "act", "cancelled_act", "host_refresh"])
+@pytest.mark.parametrize("failure", ["read", "render"])
+def test_failed_feedback_read_only_omits_feedback(
+    tmp_path, monkeypatch, caplog, trigger, failure
+):
+    def unavailable(self):
+        if failure == "read":
+            raise TimeoutError("task feedback timed out")
+        return {"task": "missing from the registry"}
 
     def cancel():
         if env.control_steps:
             raise ToolCancelled("stop")
 
-    # The env server gives every capture its own observation ID.
-    env.sensor_snapshot = lambda: {**snapshot(env.control_steps), "observation_id": "s"}
-    env.get_task_feedback = unavailable
-    if trigger == "host_refresh":
-        with pytest.raises(RuntimeError, match="Failed to refresh"):
-            toolkit.refresh_observation()
-    else:
+    def states():
+        yield toolkit.execute_tool("data_state", {}).data
+        yield toolkit.execute_tool("observe", {}).data["state"]
+
+    with caplog.at_level(logging.WARNING, logger="rpent.robocasa_lento"):
+        if trigger == "init":
+            monkeypatch.setattr(Env, "get_task_feedback", unavailable)
+        toolkit, env = build(tmp_path, task_name="ScrubCuttingBoard")
+        monkeypatch.setattr(Env, "get_task_feedback", unavailable)
+        # The env server gives every capture its own observation ID.
+        ids = count()
+        env.sensor_snapshot = lambda: {
+            **snapshot(env.control_steps),
+            "observation_id": f"s{next(ids)}",
+        }
         if trigger == "cancelled_act":
             toolkit._motion.check = cancel
-        result = toolkit.execute_tool("set_gripper", {"gripper": 1, "steps": 1})
-        assert result.execution_uncertain
-    for state in (
-        toolkit.execute_tool("data_state", {}).data,
-        toolkit.execute_tool("observe", {}).data["state"],
-    ):
-        assert state["observation_id"] == "s"
+        for _ in range(2):
+            if trigger == "host_refresh":
+                assert not toolkit.refresh_observation().execution_uncertain
+            elif trigger != "init":
+                act = {"gripper": 1, "steps": 1}
+                result = toolkit.execute_tool("set_gripper", act)
+                assert not result.execution_uncertain
+    for state in states():
         assert "task_feedback" not in state and "task_progress" not in state
+    assert not toolkit.is_state_unknown
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    if trigger == "cancelled_act":
+        assert result.data["code"] == "tool_cancelled"
+        return
+    assert toolkit.solved() is False
+
+    monkeypatch.undo()
+    toolkit.refresh_observation()
+    for state in states():
+        assert "task_feedback" in state and "task_progress" in state
+
+
+@pytest.mark.parametrize("trigger", ["act", "host_refresh"])
+def test_failed_capture_still_makes_the_state_unknown(tmp_path, trigger):
+    toolkit, env = build(tmp_path, task_name="ScrubCuttingBoard")
+
+    def unavailable():
+        raise OSError("camera disconnected")
+
+    env.sensor_snapshot = unavailable
+    if trigger == "act":
+        act = {"gripper": 1, "steps": 1}
+        assert toolkit.execute_tool("set_gripper", act).execution_uncertain
+    else:
+        with pytest.raises(RuntimeError, match="Failed to refresh"):
+            toolkit.refresh_observation()
+    assert toolkit.is_state_unknown and toolkit.solved() is None
 
 
 def test_cancel_keeps_completed_part_and_rejects_replay(tmp_path):

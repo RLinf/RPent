@@ -69,7 +69,8 @@ def feedback_available(task: str, env: Any) -> bool:
     try:
         source = inspect.getsource(type(env)._check_success).rstrip("\n")
         found = hashlib.sha256(source.encode()).hexdigest()
-    except OSError as exc:
+    except (OSError, TypeError) as exc:
+        # The source file is missing, or the method is not a Python function.
         found = f"no readable source ({exc})"
     if found == spec["predicate_sha256"]:
         return True
