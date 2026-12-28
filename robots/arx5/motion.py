@@ -285,6 +285,7 @@ class Arx5Motion:
             "record_pose_only": False,
             "early_recheck": self._early_recheck,
             "per_command_recheck": True,
+            "close_target_rad": True,
             "partial_recheck": True,
             "hold_on_stall": True,
             "fingertip_path": True,
@@ -688,13 +689,17 @@ class Arx5Motion:
                 remaining_s=remaining,
             )
             expected = curve(_path_phase(elapsed, cruise_time, ramp) / speed_scale)
+            lag = monotonic() - started - elapsed
+            errors = np.abs(joints - expected)
             if (
-                monotonic() - started - elapsed > 2 * _PATH_COMMAND_INTERVAL_S
-                or np.max(np.abs(joints - expected)) > BASELINE.tracking_rad
+                lag > 2 * _PATH_COMMAND_INTERVAL_S
+                or errors.max() > BASELINE.tracking_rad
             ):
                 self._arm.command_joint_position(joints, _PATH_COMMAND_INTERVAL_S)
+                worst = errors.argmax()
                 raise RuntimeError(
-                    "ARX5 path timing or joint tracking exceeded its bound"
+                    "ARX5 path timing or joint tracking exceeded its bound: "
+                    f"lag_ms={lag * 1000:.2f}, J{worst + 1}_error_rad={errors[worst]:.6f}"
                 )
             # Stream a short look-ahead target before the preceding segment settles.
             horizon = min(_PATH_LOOKAHEAD_S, duration - elapsed)
@@ -704,11 +709,25 @@ class Arx5Motion:
 
     @validate_call(config=ConfigDict(strict=True))
     def set_gripper(
-        self, *, token: str, mode: Literal["open", "close"], early_recheck: bool = False
+        self,
+        *,
+        token: str,
+        mode: Literal["open", "close"],
+        early_recheck: bool = False,
+        close_target_rad: FiniteFloat | None = None,
     ) -> dict[str, Any]:
-        """Command one gripper endpoint while checking that the arm stays put."""
+        """Close to an optional motor position or use the usual endpoints."""
         before = self._before_command(token)
         target = self._arm.gripper_open if mode == "open" else self._arm.gripper_closed
+        if close_target_rad is not None:
+            if mode != "close" or not (
+                self._arm.gripper_closed < close_target_rad < self._arm.gripper_open
+                and close_target_rad <= before["gripper_position_rad"]
+            ):
+                raise ValueError(
+                    "Expected an interior gripper target in the closing direction"
+                )
+            target = close_target_rad
         xyz = np.asarray(before["tcp_xyz_m"])
         rotation = Rotation.from_quat(before["tcp_quaternion_xyzw"])
 
@@ -722,7 +741,7 @@ class Arx5Motion:
                 state["gripper_position_rad"],
                 before["gripper_position_rad"],
                 self._arm.gripper_open,
-                self._arm.gripper_closed,
+                target,
             ) and _pose_matches(state, xyz, rotation)
 
         return self._execute(

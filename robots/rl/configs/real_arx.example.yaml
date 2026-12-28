@@ -18,6 +18,11 @@ can_ports:
 # Verify the closing axis in the J6 frame before enabling motion.
 jaw_axis_j6: [0.0, 1.0, 0.0]
 parallel_jaw_symmetry: true  # Disable when the load must keep a specific orientation.
+# Optional motor targets in radians. Each arm falls back to the shared target,
+# then to its calibrated closed endpoint.
+close_target_rad: null
+left_close_rad: null
+right_close_rad: null
 
 # RealSense RGB-D cameras, indexed by station camera name
 # Each pair gives the inclusive depth range in metres. The upper limit is 5 m.
