@@ -1,0 +1,6 @@
+schema = 2
+name = "tool-rollout"
+probe = "components.tools.rollout"
+python = ">=3.10,<3.13"
+
+dependencies = ["pillow>=10"]
