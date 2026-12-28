@@ -22,7 +22,7 @@
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-也可以不手动激活环境，直接通过 ``--venv`` 运行任务：``rpent --venv .venv-libero --robot libero ...``。
+也可以不手动激活环境，直接通过 ``--venv`` 运行任务：``rpent run --venv .venv-libero --robot libero ...``。
 
 .. note::
 

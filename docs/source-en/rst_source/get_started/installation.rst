@@ -28,7 +28,7 @@ activate your robot environment:
    source .venv-libero/bin/activate
 
 To run tasks without activating the environment, pass ``--venv``:
-``rpent --venv .venv-libero --robot libero ...``.
+``rpent run --venv .venv-libero --robot libero ...``.
 
 .. note::
 

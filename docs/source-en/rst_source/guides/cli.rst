@@ -13,13 +13,13 @@ for an environment's full task options.
 Subcommands
 -----------
 
-Pass ``--venv <dir>`` before ``run``, ``check-llm``, ``memory``, ``flywheel``,
-or ``--robot <name>`` to run inside a specific virtual environment without
-manual activation.
+Pass ``--venv <dir>`` after ``rpent run`` — or before ``run``, ``check-llm``,
+``memory``, ``flywheel``, or ``--robot <name>`` — to run inside a specific
+virtual environment without manual activation.
 
 .. code-block:: bash
 
-   rpent --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
+   rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
    rpent --venv .venv-libero check-llm --planner api --model anthropic:claude-opus-4-8
 
 .. list-table::

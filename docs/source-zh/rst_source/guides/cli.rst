@@ -11,11 +11,11 @@
 子命令
 ------
 
-在 ``run``、``check-llm``、``memory``、``flywheel`` 或 ``--robot <名称>`` 前传入 ``--venv <目录>``，即可无需手动激活，直接在目标虚拟环境中运行。
+在 ``rpent run`` 之后，或在 ``run``、``check-llm``、``memory``、``flywheel``、``--robot <名称>`` 之前传入 ``--venv <目录>``，即可无需手动激活，直接在目标虚拟环境中运行。
 
 .. code-block:: bash
 
-   rpent --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
+   rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
    rpent --venv .venv-libero check-llm --planner api --model anthropic:claude-opus-4-8
 
 .. list-table::
