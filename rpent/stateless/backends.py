@@ -1904,6 +1904,8 @@ class ApiStatelessBackend:
             if not math.isfinite(raw_timeout) or raw_timeout <= 0.0:
                 return None, "timeout"
             effective_timeout_s = min(60.0, float(self.timeout_s), raw_timeout)
+        if self.no_images or not after_png_bytes:
+            return None, "no_images"
         with self._run_lock:
             if self._cancel_event.is_set() or self._closed:
                 return None, "cancelled"

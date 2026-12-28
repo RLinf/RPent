@@ -233,6 +233,8 @@ def _is_open_cmd(gcmd: Any) -> bool:
 def _extract_arm_snapshots(
     rob: Mapping[str, Any], act: Mapping[str, Any]
 ) -> list[tuple[str, Any, bool, int, int, bool, Any]]:
+    if not rob:
+        return []
     arms = rob.get("arms")
     if isinstance(arms, Mapping) and arms:
         out = []
@@ -438,19 +440,22 @@ def summarize_epoch_facts(
                 parts.append(f"g={gcmd}")
             if stop:
                 parts.append(f"->{stop}")
-            primary_snap = (
-                next((s for s in arm_snaps if s[0] == str(act_arm)), arm_snaps[0])
-                if act_arm
-                else arm_snaps[0]
-            )
-            if isinstance(primary_snap[1], list) and len(primary_snap[1]) == 3:
-                e = primary_snap[1]
-                parts.append(f"eef=[{e[0]:.2f},{e[1]:.2f},{e[2]:.2f}]")
-            if primary_snap[5]:
-                parts.append(f"pad=({primary_snap[3]},{primary_snap[4]})")
-            elif isinstance(primary_snap[6], list) and primary_snap[6]:
-                mq = sum(abs(float(x)) for x in primary_snap[6]) / len(primary_snap[6])
-                parts.append(f"q={mq:.3f}")
+            if arm_snaps:
+                primary_snap = (
+                    next((s for s in arm_snaps if s[0] == str(act_arm)), arm_snaps[0])
+                    if act_arm
+                    else arm_snaps[0]
+                )
+                if isinstance(primary_snap[1], list) and len(primary_snap[1]) == 3:
+                    e = primary_snap[1]
+                    parts.append(f"eef=[{e[0]:.2f},{e[1]:.2f},{e[2]:.2f}]")
+                if primary_snap[5]:
+                    parts.append(f"pad=({primary_snap[3]},{primary_snap[4]})")
+                elif isinstance(primary_snap[6], list) and primary_snap[6]:
+                    mq = sum(abs(float(x)) for x in primary_snap[6]) / len(
+                        primary_snap[6]
+                    )
+                    parts.append(f"q={mq:.3f}")
             lines.append(" ".join(parts))
 
     if len(lines) > max_lines:
@@ -874,7 +879,9 @@ class WorkingMemoryManager:
         visual_error = None
         if self.mode == "hybrid":
             img_cam = after_cam or self._epoch_start_cam or "overview"
-            if timeout_s is not None and float(timeout_s) <= 0.0:
+            if after_png is None:
+                visual_summary, visual_error = None, "no_images"
+            elif timeout_s is not None and float(timeout_s) <= 0.0:
                 visual_summary, visual_error = None, "wall_budget_exhausted"
             elif callable(summarizer):
                 sys_prompt, user_text = build_visual_diff_prompt(

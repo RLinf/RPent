@@ -997,9 +997,10 @@ class StatelessCodeLoop(Planner):
                             timeout_s=wm_timeout_s,
                             stop_event=stop_event,
                         )
-                        if stop_event is not None and stop_event.is_set():
+                        if stop_event.is_set():
                             stop_reason = "cancelled"
                             stop_detail = "cancelled during working-memory compaction"
+                            abort_episode_early = True
                             break
 
                     def _assemble_user_text() -> tuple[str, int]:

@@ -545,3 +545,207 @@ def test_precedence_cli_env_validation_and_history_compaction_range(
     # Actual omitted count used for monotonic compaction_start_idx exceeds anchor.
     total_omitted = len(records) - len(ctx.get("session_history") or ())
     assert total_omitted > 2
+
+
+def test_single_arm_telemetry_less_call_preserves_hold_and_no_images_skips_summarizer(
+    tmp_path: Path,
+) -> None:
+    # 1) Single-arm grasp -> lift -> telemetry-less call -> release must preserve hold state.
+    bilateral_robot = {
+        "eef_position_world_m": [0.1, 0.2, 0.10],
+        "contact": {
+            "available": True,
+            "contacts": {
+                "left": [{"token": "obj_tok"}],
+                "right": [{"token": "obj_tok"}],
+            },
+        },
+    }
+    lifted_robot = {
+        **bilateral_robot,
+        "eef_position_world_m": [0.1, 0.2, 0.25],
+    }
+    released_robot = {
+        "eef_position_world_m": [0.1, 0.2, 0.25],
+        "contact": {"available": True, "contacts": {"left": [], "right": []}},
+    }
+    records = [
+        _cell(
+            1,
+            [
+                {
+                    "act": {"primitive": "set_gripper", "gripper": 1.0},
+                    "result": {"result": {"robot": bilateral_robot, "status": "ok"}},
+                },
+                {
+                    "act": {"primitive": "move_delta", "dxyz": [0.0, 0.0, 0.15]},
+                    "result": {"result": {"robot": lifted_robot, "status": "ok"}},
+                },
+                # Receipt omitting robot telemetry (e.g., error or ground() call).
+                {
+                    "act": {"primitive": "ground", "query": "cup"},
+                    "result": {"status": "localization_failed"},
+                },
+                {
+                    "act": {"primitive": "set_gripper", "gripper": -1.0},
+                    "result": {"result": {"robot": released_robot, "status": "ok"}},
+                },
+            ],
+        )
+    ]
+    summary, stats, _digest = summarize_epoch_facts(
+        records, epoch_index=1, start_cell=0, end_cell=1
+    )
+    assert stats["successful_transports"] == 1
+    assert stats["moved_and_released"] == 1
+    assert summary["outcome"] == "moved_and_released_without_completion"
+
+    # 2) Hybrid compaction with no turn_images skips summarizer with visual_error="no_images".
+    wm = WorkingMemoryManager(
+        mode="hybrid",
+        task="test no images",
+        soft_cells=1,
+        hard_cells=1,
+        output_dir=tmp_path,
+    )
+    summarizer_calls = {"n": 0}
+
+    def _forbid_summarizer(**_kw: Any) -> tuple[str | None, str | None]:
+        summarizer_calls["n"] += 1
+        return "BEFORE_VS_AFTER: hallucinated.", None
+
+    compacted = wm.maybe_compact(
+        cell_records=[_cell(1, [])],
+        obs_state={"robot": {"contact": {"available": False}}},
+        turn_images=[],
+        summarizer=_forbid_summarizer,
+    )
+    assert compacted is True
+    assert summarizer_calls["n"] == 0
+    assert wm.visual_diff_summary is None
+    audit = json.loads((tmp_path / "compactions" / "epoch_01.json").read_text())
+    assert audit["visual_error"] == "no_images"
+
+    # 3) ApiStatelessBackend.summarize_visual_diff returns no_images early when after_png_bytes is None or no_images=True.
+    model_calls = {"n": 0}
+
+    class _CountingModel:
+        model_name = "openai-chat:gpt-5-mini"
+
+        async def request(self, messages, model_settings, request_params):
+            model_calls["n"] += 1
+            return ModelResponse(parts=[TextPart(content="BEFORE_VS_AFTER: nope.")])
+
+    backend_img = ApiStatelessBackend(model=_CountingModel(), timeout_s=20.0)
+    backend_no_img = ApiStatelessBackend(
+        model=_CountingModel(), timeout_s=20.0, no_images=True
+    )
+    try:
+        assert backend_img.summarize_visual_diff(
+            system_prompt="sys", user_text="usr", after_png_bytes=None, timeout_s=10.0
+        ) == (None, "no_images")
+        assert backend_no_img.summarize_visual_diff(
+            system_prompt="sys",
+            user_text="usr",
+            after_png_bytes=_png_bytes((1, 2, 3)),
+            timeout_s=10.0,
+        ) == (None, "no_images")
+        assert model_calls["n"] == 0
+    finally:
+        backend_img.close()
+        backend_no_img.close()
+
+
+def test_cancel_during_working_memory_compaction_sets_cancelled_stop_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.code_policy.toolkit import CodePolicyTools
+    from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.session import EnvState
+    from rpent.tools import Toolkit, ToolResult, tool
+    from rpent.utils import logging as logging_module
+
+    logging_module.init_output_dir(tmp_path / "run_out")
+
+    class _MinToolkit(Toolkit):
+        def __init__(self, root: Path) -> None:
+            super().__init__(
+                dashboard_events=NullDashboardEventSink(),
+                state=EnvState(root),
+                memory=None,
+            )
+            self.add_tools((self.observe, self.data_state))
+
+        @tool(readonly=True)
+        def observe(self) -> ToolResult:
+            return ToolResult(
+                data={
+                    "state": {
+                        "robot": {"contact": {"available": False}},
+                        "observation_id": "obs_1",
+                    },
+                    "images": [
+                        {
+                            "camera": "agentview",
+                            "observation_id": "obs_1",
+                            "width": 64,
+                            "height": 64,
+                        }
+                    ],
+                },
+                images=[_png_bytes((10, 20, 30))],
+            )
+
+        @tool(readonly=True)
+        def data_state(self) -> ToolResult:
+            return ToolResult(
+                data={
+                    "robot": {"contact": {"available": False}},
+                    "observation_id": "obs_1",
+                }
+            )
+
+    class _NoSubmitBackend:
+        transport_name = "api"
+        model_name = "fake-model"
+
+        def summarize_visual_diff(self, **_kw: Any) -> tuple[str | None, str | None]:
+            return None, "cancelled"
+
+        def submit_turn(self, **_kw: Any) -> Any:
+            raise AssertionError("submit_turn must not run after compaction cancel")
+
+        def cancel(self) -> None:
+            return None
+
+    def _cancel_on_compact(self: Any, **kw: Any) -> bool:
+        ev = kw.get("stop_event")
+        assert ev is not None
+        ev.set()
+        return False
+
+    monkeypatch.setattr(WorkingMemoryManager, "maybe_compact", _cancel_on_compact)
+
+    out_dir = tmp_path / "loop_cancel"
+    loop = StatelessCodeLoop(
+        backend=_NoSubmitBackend(),
+        output_dir=out_dir,
+        max_cells=5,
+        working_memory_mode="hybrid",
+        working_memory_soft_cells=1,
+        working_memory_hard_cells=1,
+    )
+    tk = _MinToolkit(tmp_path / "state")
+    code_tk = CodePolicyTools(tk, output_dir=tmp_path / "code_state")
+    try:
+        res = loop.solve(
+            system_prompt="sys",
+            user_message="task",
+            toolkit=code_tk,
+            max_turns=5,
+        )
+    finally:
+        code_tk.close()
+    assert res.stats["stop_reason"] == "cancelled"
+    assert res.stats["turns_used"] == 0
+    assert not (out_dir / "turn_0001.json").exists()
