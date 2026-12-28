@@ -26,7 +26,8 @@ LIBERO Environment Service
 
 One environment service is pinned to a suite, task, seed, and max episode
 steps; those values must match the RPent client exactly. On the env host,
-install ``sim-libero`` in its own environment and start the service:
+install the LIBERO simulator with ``--sim libero`` in its own environment and
+start the service:
 
 .. code-block:: bash
 
@@ -111,8 +112,8 @@ requires APXInf-compatible weights and does not convert raw RLinf
 SAM3 Service
 ------------
 
-On the SAM3 host, install ``model-sam3`` in its own environment, set the local
-checkpoint path, and start the HTTP service:
+On the SAM3 host, install SAM3 with ``--model sam3`` in its own environment,
+set the local checkpoint path, and start the HTTP service:
 
 .. code-block:: bash
 

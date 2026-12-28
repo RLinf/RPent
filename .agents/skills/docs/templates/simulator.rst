@@ -76,7 +76,7 @@ The table distinguishes planner tools, action-model inputs, and the environment'
 Installation and Resources
 --------------------------
 
-Install the ``rpent`` launcher once with ``uv tool install ./cli`` if needed (see :doc:`../get_started/installation`), then install the ``<name>`` environment into an isolated virtual environment:
+Install the ``rpent`` launcher once with ``uv tool install ./cli`` if needed (see :doc:`../get_started/installation`), then install an isolated virtual environment with ``--robot <name>``:
 
 .. code-block:: bash
 

@@ -17,7 +17,7 @@ The offline suite (including Code as Policy tests, which use the built-in
 runs on Linux without extra setup. You can also run single-robot offline subsets
 (such as ``tests/unit_tests/robots/<name>``) standalone.
 
-Install ``infra-unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
+Install the unit-test environment with ``--infra unit_cpu`` (which includes CPU PyTorch required by model-server unit tests) and run pytest:
 
 .. code-block:: bash
 

@@ -43,7 +43,7 @@ Overview
 Installation
 ------------
 
-Install the ``rpent`` launcher once with ``uv tool install ./cli`` if needed (see :doc:`../get_started/installation`), then install the ``<name>`` robot environment:
+Install the ``rpent`` launcher once with ``uv tool install ./cli`` if needed (see :doc:`../get_started/installation`), then install the robot environment with ``--robot <name>``:
 
 .. code-block:: bash
 

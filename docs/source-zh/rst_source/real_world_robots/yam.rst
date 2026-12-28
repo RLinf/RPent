@@ -33,7 +33,7 @@ RPent 通过 RLinf 的机器人接口控制 YAM 双臂系统。任务视频见 :
 
 **控制机安装**
 
-在控制机先用 ``robot-yam`` 组件创建 ``.venv-yam-real``，再补充 RLinf、i2rt SDK 和对应的构建依赖：
+在控制机先用 ``--robot yam`` 创建 ``.venv-yam-real``，再补充 RLinf、i2rt SDK 和对应的构建依赖：
 
 .. code-block:: bash
 

@@ -98,8 +98,8 @@ Installation and Resources
 
 For a first LIBERO-PRO run, complete the installation, asset downloads, and model setup in :doc:`../get_started/quickstart`. Continue here to select tasks and reproduce experiments.
 
-``robot-libero`` installs the standard LIBERO and LIBERO-PRO packages together.
-For LIBERO-plus (which requires ``robosuite<1.5``), install ``robot-libero_plus``
+``--robot libero`` installs the standard LIBERO and LIBERO-PRO packages together.
+For LIBERO-plus (which requires ``robosuite<1.5``), install ``--robot libero_plus``
 in its own virtual environment. Choose the variant at runtime with
 ``--libero-type`` and download the matching assets:
 
@@ -211,7 +211,7 @@ and SAM3 setup above. Pi0.5 weights are not needed for WAM. With Cosmos on port 
      --planner api --model <planner-model>
 
 Fast-WAM uses ``--am-backend fast-wam`` and its worker endpoint. For LIBERO-Pro,
-select a Pro suite and ``--libero-type pro`` in the ``robot-libero`` environment. WAM excludes
+select a Pro suite and ``--libero-type pro`` in the ``--robot libero`` environment. WAM excludes
 LIBERO-Plus, Flash and exploration. WAM uses a required local memory manager
 and file tools, with a backend-specific directory that may be empty.
 Use ``--memory-dir`` to select a compatible local corpus; HF memory is unsupported.

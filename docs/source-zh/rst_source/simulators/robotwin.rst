@@ -78,7 +78,7 @@ C2R 使用干净场景中的成功轨迹作为经验，在随机场景中评测�
 安装
 ----
 
-RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVCC、编译工具链以及 SAPIEN 依赖的系统级 GL/EGL/Vulkan 库。安装 ``robot-robotwin`` 即可，无需运行 RLinf 安装器，也无需单独克隆 RoboTwin：
+RoboTwin 要求 Python 3.11。宿主机需预先具备兼容的 CUDA toolkit/NVCC、编译工具链以及 SAPIEN 依赖的系统级 GL/EGL/Vulkan 库。用 ``--robot robotwin`` 安装即可，无需运行 RLinf 安装器，也无需单独克隆 RoboTwin：
 
 .. code-block:: bash
 

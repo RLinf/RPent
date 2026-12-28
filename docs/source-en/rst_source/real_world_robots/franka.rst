@@ -16,7 +16,7 @@ worker.
 Install
 -------
 
-Install ``robot-franka`` into its own environment from the RPent repository root:
+Install the Franka environment with ``--robot franka`` from the RPent repository root:
 
 .. code-block:: bash
 

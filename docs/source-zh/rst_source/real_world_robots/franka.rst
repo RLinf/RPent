@@ -15,7 +15,7 @@ RPent 可以通过 RLinf 的 ``RealWorldEnv`` worker 控制单台 Franka 机械�
 安装
 ----
 
-在 RPent 仓库根目录把 ``robot-franka`` 安装到独立环境：
+在 RPent 仓库根目录用 ``--robot franka`` 安装独立环境：
 
 .. code-block:: bash
 

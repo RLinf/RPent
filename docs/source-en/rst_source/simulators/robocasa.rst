@@ -618,8 +618,8 @@ Startup and Inference
 - **Missing navigation camera:** if the error names ``mobilebase0_navview``,
   rebuild with ``rpent install --robot robocasa --venv .venv-robocasa --force``
   to update Robosuite rather than patching XML.
-- **Directory permission errors:** use the source dependencies installed by
-  ``robot-robocasa``; XML conversion should write temporary files. Set
+- **Directory permission errors:** use the source dependencies installed with
+  ``--robot robocasa``; XML conversion should write temporary files. Set
   ``NUMBA_CACHE_DIR`` to a writable directory without changing package permissions.
 - **CUDA/EGL unavailable:** select Torch/torchvision for your machine, then run
   the :ref:`environment checks <environment-smoke-tests>` to verify GPU operations

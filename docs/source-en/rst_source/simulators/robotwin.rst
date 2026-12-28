@@ -80,8 +80,8 @@ Installation
 
 RoboTwin requires Python 3.11. The host must already provide a compatible
 CUDA toolkit/NVCC, a compiler toolchain, and the system GL/EGL/Vulkan
-libraries that SAPIEN depends on. Install ``robot-robotwin``; you do not need
-to run the RLinf installer or clone RoboTwin separately:
+libraries that SAPIEN depends on. Install with ``--robot robotwin``; you do not
+need to run the RLinf installer or clone RoboTwin separately:
 
 .. code-block:: bash
 

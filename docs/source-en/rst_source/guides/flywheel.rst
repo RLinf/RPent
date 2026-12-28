@@ -38,18 +38,18 @@ Installation
 Environment requirements by export mode:
 
 - ``--vla``: Requires LeRobot and an environment that includes
-  ``tool-flywheel`` (such as ``robot-libero`` or the standalone environment
+  ``--tool flywheel`` (such as ``--robot libero`` or the standalone environment
   below).
 - ``--vlm``: Uses only core RPent dependencies and runs directly in any
   RPent environment installed from source.
 
 The walkthrough below uses LIBERO-PRO for recording and export. Installing
-``robot-libero`` from :doc:`../get_started/installation` covers recording and
-both export modes; follow :doc:`../get_started/quickstart` for simulator assets
-and :doc:`configure_planner` for planner installation and authentication.
+with ``--robot libero`` from :doc:`../get_started/installation` covers recording
+and both export modes; follow :doc:`../get_started/quickstart` for simulator
+assets and :doc:`configure_planner` for planner installation and authentication.
 
 To export existing trajectories without installing a simulator, create a
-standalone ``tool-flywheel`` environment:
+standalone ``--tool flywheel`` environment:
 
 .. code-block:: bash
 

@@ -75,7 +75,7 @@
 安装与资源准备
 --------------
 
-先执行 ``uv tool install ./cli`` 安装 ``rpent`` 启动器（如已安装可跳过，详见 :doc:`../get_started/installation`），再为 ``<name>`` 安装独立虚拟环境：
+先执行 ``uv tool install ./cli`` 安装 ``rpent`` 启动器（如已安装可跳过，详见 :doc:`../get_started/installation`），再用 ``--robot <name>`` 安装独立虚拟环境：
 
 .. code-block:: bash
 

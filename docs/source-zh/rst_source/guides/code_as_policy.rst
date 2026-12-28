@@ -170,7 +170,7 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
      - **任务 0**：\ :doc:`单臂 Franka <../real_world_robots/franka>`\ 、:doc:`双臂 Franka <../real_world_robots/dual_franka>` 和 :doc:`YAM <../real_world_robots/yam>` 均可用任务 0 验证直接控制。
      - **任务 1–2**：单臂 Franka 和双臂 Franka 的任务 1 在启动时会拦截 ``--no-am``\ ；双臂 Franka 任务 2 允许直接控制，可不加载动作模型；YAM 任务 1–2 在 ``--no-am`` 下启动不报错，但实际完成任务仍需依赖动作模型。
 
-下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文为 LIBERO-PRO 安装了 ``robot-libero``\ ，直接沿用该环境即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步安装 ``robot-libero``\ ，再完成 :ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
+下面以标准 LIBERO 为例演示无动作模型运行。如果已按上文用 ``--robot libero`` 为 LIBERO-PRO 安装了环境，直接沿用即可；如果尚未配置环境，先按 :doc:`../get_started/quickstart` 第一步用 ``--robot libero`` 安装环境，再完成 :ref:`SAM3 <libero-sam3>` 和 :ref:`Codex <planner-codex>` 配置。
 
 下载标准 LIBERO 仿真资源后，运行 Object 套件的任务 0（seed 0）：
 

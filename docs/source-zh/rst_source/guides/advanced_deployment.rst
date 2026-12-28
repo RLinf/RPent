@@ -14,7 +14,7 @@ Dashboard Session 不支持 ``--env-endpoint``，因为每个 TaskRun 都需要�
 LIBERO 环境服务
 ---------------
 
-一个环境服务固定对应一组 suite、task、seed 和最大 episode 步数，这些参数必须与 RPent 客户端完全一致。在环境主机上安装 ``sim-libero`` 并启动服务：
+一个环境服务固定对应一组 suite、task、seed 和最大 episode 步数，这些参数必须与 RPent 客户端完全一致。在环境主机上用 ``--sim libero`` 安装仿真环境并启动服务：
 
 .. code-block:: bash
 
@@ -81,7 +81,7 @@ APXInf-robo 原生的 OpenPI WebSocket 服务不是 RPent RPC endpoint，请使�
 SAM3 服务
 ---------
 
-在 SAM3 主机上安装 ``model-sam3``，设置本地 checkpoint 路径并启动 HTTP 服务：
+在 SAM3 主机上用 ``--model sam3`` 安装模型环境，设置本地 checkpoint 路径并启动 HTTP 服务：
 
 .. code-block:: bash
 

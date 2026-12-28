@@ -92,8 +92,8 @@ Installation
 
 Install the ``rpent`` launcher once with ``uv tool install ./cli`` if you have
 not already (see :doc:`../get_started/installation`), then install the
-MetaWorld environment into its own virtualenv. MetaWorld ships its task assets
-in the package, so nothing else needs to be downloaded:
+MetaWorld environment with ``--robot metaworld``. MetaWorld ships its task
+assets in the package, so nothing else needs to be downloaded:
 
 .. code-block:: bash
 

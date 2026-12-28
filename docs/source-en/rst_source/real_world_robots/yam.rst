@@ -38,7 +38,7 @@ first, then install the YAM environment on each machine as described below:
 
 **Control machine installation**
 
-Create ``.venv-yam-real`` with the ``robot-yam`` component, then add RLinf, the
+Create ``.venv-yam-real`` with ``--robot yam``, then add RLinf, the
 i2rt SDK and the required build dependencies:
 
 .. code-block:: bash
