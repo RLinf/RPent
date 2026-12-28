@@ -2015,7 +2015,7 @@ class ApiStatelessBackend:
         if (
             self._session_id
             and self._inference_context is not None
-            and getattr(self._inference_context, "supports_session_control", False)
+            and self._inference_context.supports_session_control
         ):
             existing_headers = dict(model_settings.get("extra_headers") or {})
             existing_headers.setdefault("X-RUAInfer-Session-Id", self._session_id)
@@ -2052,7 +2052,7 @@ class ApiStatelessBackend:
 
         texts = [
             part.content
-            for part in getattr(response, "parts", ())
+            for part in response.parts
             if isinstance(part, TextPart) and isinstance(part.content, str)
         ]
         if not texts:

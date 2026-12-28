@@ -57,6 +57,7 @@ from rpent.stateless.contracts import (
     StatelessBackend,
     StatelessLimits,
     TurnImage,
+    VisualDiffSummarizerBackend,
     check_input_budget,
     is_transient_turn_error,
 )
@@ -471,8 +472,8 @@ class StatelessCodeLoop(Planner):
             explicit_mode=working_memory_mode,
             default_mode="off",
         )
-        if self.working_memory_mode == "hybrid" and not callable(
-            getattr(self.backend, "summarize_visual_diff", None)
+        if self.working_memory_mode == "hybrid" and not isinstance(
+            self.backend, VisualDiffSummarizerBackend
         ):
             raise ValueError(
                 "working_memory_mode='hybrid' requires a stateless backend that "
@@ -987,13 +988,16 @@ class StatelessCodeLoop(Planner):
                                 wm_timeout_s = 0.0
                             else:
                                 wm_timeout_s = min(60.0, float(fresh_remaining))
+                        summarizer = (
+                            self.backend.summarize_visual_diff
+                            if isinstance(self.backend, VisualDiffSummarizerBackend)
+                            else None
+                        )
                         working_memory.maybe_compact(
                             cell_records=cell_records,
                             obs_state=obs_state,
                             turn_images=turn_images,
-                            summarizer=getattr(
-                                self.backend, "summarize_visual_diff", None
-                            ),
+                            summarizer=summarizer,
                             timeout_s=wm_timeout_s,
                             stop_event=stop_event,
                         )

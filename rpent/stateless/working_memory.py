@@ -40,6 +40,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from rpent.stateless.contracts import TurnImage
 from rpent.stateless.history import project_step_feedback
 from rpent.stateless.observer_prompts import _select_primary_image
 from rpent.utils.logging import get_logger
@@ -564,7 +565,9 @@ def _resize_png_for_summary(
         return png_bytes
 
 
-def select_overview_png(turn_images: Sequence[Any]) -> tuple[bytes | None, str | None]:
+def select_overview_png(
+    turn_images: Sequence[TurnImage],
+) -> tuple[bytes | None, str | None]:
     """Select the primary overview camera PNG using the shared observer image selector."""
     if not turn_images:
         return None, None
@@ -572,16 +575,12 @@ def select_overview_png(turn_images: Sequence[Any]) -> tuple[bytes | None, str |
         img
         for img in turn_images
         if "target"
-        not in str(
-            (getattr(img, "meta", None) or {}).get("camera")
-            or getattr(img, "label", "")
-            or ""
-        ).lower()
+        not in str((img.meta or {}).get("camera") or img.label or "").lower()
     ]
     candidates = non_target or list(turn_images)
     chosen = _select_primary_image(candidates) or candidates[0]
-    meta = getattr(chosen, "meta", None) or {}
-    return getattr(chosen, "png_bytes", None), str(meta.get("camera") or "overview")
+    meta = chosen.meta or {}
+    return chosen.png_bytes, str(meta.get("camera") or "overview")
 
 
 def build_visual_diff_prompt(
