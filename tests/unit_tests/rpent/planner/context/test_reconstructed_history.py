@@ -70,7 +70,9 @@ def _make_ctx(
 
 
 def test_adapt_system_prompt_inserts_before_protected_section_idempotently() -> None:
-    strategy = ReconstructedHistoryStrategy()
+    from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
+
+    strategy = ReconstructedHistoryStrategy(protected_section_re=PROTECTED_SECTION_RE)
     raw = "Header rules.\n\nRobot operating knowledge:\nKeep below.\n"
     adapted = strategy.adapt_system_prompt(raw)
     assert adapted.index(RECONSTRUCTED_HISTORY_FORMAT_PROMPT) < adapted.index(
@@ -78,6 +80,16 @@ def test_adapt_system_prompt_inserts_before_protected_section_idempotently() -> 
     )
     assert strategy.adapt_system_prompt(adapted) == adapted
     assert strategy.adapt_system_prompt("   ") == "   "
+
+
+def test_adapt_system_prompt_without_protected_section_re_appends() -> None:
+    strategy = ReconstructedHistoryStrategy(protected_section_re=None)
+    raw = "Header rules.\n\nRobot operating knowledge:\nKeep below.\n"
+    adapted = strategy.adapt_system_prompt(raw)
+    assert adapted.index("Robot operating knowledge:") < adapted.index(
+        RECONSTRUCTED_HISTORY_FORMAT_PROMPT
+    )
+    assert strategy.adapt_system_prompt(adapted) == adapted
 
 
 def test_project_call_result_strips_bulky_fields_and_merges_errors() -> None:

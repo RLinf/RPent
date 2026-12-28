@@ -213,3 +213,138 @@ def test_planner_context_stays_pure_stdlib_without_tools_or_jsonschema() -> None
         [sys.executable, "-c", code], check=True, capture_output=True, text=True
     )
     assert json.loads(proc.stdout) == []
+
+
+def test_force_compaction_limit_none_relaxes_images_past_tiny_thinking() -> None:
+    img0 = _fake_png(128, 128, b"0")
+    img1 = _fake_png(128, 128, b"1")
+    img2 = _fake_png(128, 128, b"2")
+    img3 = _fake_png(128, 128, b"3")
+    req = Request(
+        system="Sys.",
+        items=(
+            Item(
+                role="user",
+                parts=(
+                    TextPart("Start."),
+                    ImagePart(data=img0, media_type="image/png"),
+                ),
+            ),
+            Item(
+                role="assistant",
+                parts=(
+                    ThinkingPart("ok"),
+                    ToolCallPart(call_id="c1", name="ping", arguments={"x": 1}),
+                ),
+            ),
+            Item(
+                role="tool",
+                parts=(
+                    ToolResultPart(call_id="c1", name="ping", content="r1"),
+                    ImagePart(data=img1, media_type="image/png"),
+                ),
+            ),
+            Item(
+                role="assistant",
+                parts=(ToolCallPart(call_id="c2", name="ping", arguments={"x": 2}),),
+            ),
+            Item(
+                role="tool",
+                parts=(
+                    ToolResultPart(call_id="c2", name="ping", content="r2"),
+                    ImagePart(data=img2, media_type="image/png"),
+                ),
+            ),
+            Item(
+                role="assistant",
+                parts=(ToolCallPart(call_id="c3", name="ping", arguments={"x": 3}),),
+            ),
+            Item(
+                role="tool",
+                parts=(
+                    ToolResultPart(call_id="c3", name="ping", content="r3"),
+                    ImagePart(data=img3, media_type="image/png"),
+                ),
+            ),
+        ),
+    )
+    cfg = PrefixCompactionConfig(
+        max_messages=None,
+        keep_messages=2,
+        context_window=None,
+        max_fraction=None,
+        max_tokens=None,
+        keep_recent_images=3,
+        keep_recent_thinking=0,
+        preserve_opening_images=True,
+    )
+    compacted = PrefixCompactionStrategy(cfg, tools=_SIMPLE_TOOLS).compact_request(
+        req, force=True
+    )
+    assert compacted is not None
+    kept_imgs = [img for item in compacted.items for img in item_images(item)]
+    # Relaxed keep_recent_images from 3 -> 2 drops img1 instead of returning after tiny ThinkingPart.
+    assert kept_imgs == [img0, img2, img3]
+
+
+def test_force_compaction_with_underestimated_tokens_slides_when_prune_insufficient() -> (
+    None
+):
+    img0 = _fake_png(64, 64, b"0")
+    img1 = _fake_png(64, 64, b"1")
+    img2 = _fake_png(64, 64, b"2")
+    req = Request(
+        system="Sys.",
+        items=(
+            Item(
+                role="user",
+                parts=(
+                    TextPart("Start."),
+                    ImagePart(data=img0, media_type="image/png"),
+                ),
+            ),
+            Item(
+                role="assistant",
+                parts=(
+                    ThinkingPart("tiny"),
+                    ToolCallPart(call_id="c1", name="ping", arguments={"x": 1}),
+                ),
+            ),
+            Item(
+                role="tool",
+                parts=(
+                    ToolResultPart(call_id="c1", name="ping", content="x" * 200),
+                    ImagePart(data=img1, media_type="image/png"),
+                ),
+            ),
+            Item(
+                role="assistant",
+                parts=(ToolCallPart(call_id="c2", name="ping", arguments={"x": 2}),),
+            ),
+            Item(
+                role="tool",
+                parts=(
+                    ToolResultPart(call_id="c2", name="ping", content="y" * 200),
+                    ImagePart(data=img2, media_type="image/png"),
+                ),
+            ),
+        ),
+    )
+    cfg = PrefixCompactionConfig(
+        max_messages=None,
+        keep_messages=2,
+        context_window=None,
+        max_fraction=None,
+        max_tokens=100,
+        keep_recent_images=2,
+        keep_recent_thinking=0,
+        preserve_opening_images=True,
+    )
+    # current_tokens far exceeds limit so pruning images alone cannot satisfy current_tokens - saved <= limit.
+    compacted = PrefixCompactionStrategy(cfg, tools=_SIMPLE_TOOLS).compact_request(
+        req, current_tokens=50_000, force=True
+    )
+    assert compacted is not None
+    assert len(compacted.items) < len(req.items)
+    assert compacted.items[0].role == "user"
+    assert compacted.items[-1].role == "tool"

@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import math
 import threading
 import time
@@ -33,18 +32,15 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool
 
 from rpent.planner.api_loop import build_model_settings
-from rpent.planner.base import REASONING_EFFORTS, _wait_for_cleanup
+from rpent.planner.base import REASONING_EFFORTS
+from rpent.planner.cancel import InternalCancelError, PlannerCancelController
 from rpent.planner.context.adapters import request_to_pydantic_ai
 from rpent.planner.context.strategy import Request
 from rpent.planner.context.types import (
     PYTHON_TOOL_NAME,
     ToolCallPart,
 )
-from rpent.planner.stateless._types import (
-    BackendTurnResult,
-    external_cancel_requested,
-    uncancel_current_task,
-)
+from rpent.planner.stateless._types import BackendTurnResult
 from rpent.planner.stateless.gate import (
     DEFAULT_MAX_SUBMISSION_RETRIES,
     PYTHON_TOOL_DESCRIPTION,
@@ -244,10 +240,8 @@ class ApiBackend:
         self.no_images = no_images
         self.timeout_s = float(timeout_s)
         self._capture: Any = None
-        self._cancel_event = threading.Event()
+        self._cancel_controller = PlannerCancelController()
         self._active_lock = threading.Lock()
-        self._active_loop: asyncio.AbstractEventLoop | None = None
-        self._active_task: asyncio.Task[Any] | None = None
         self._closed = False
 
     def extra_stats(self) -> Mapping[str, Any]:
@@ -265,19 +259,7 @@ class ApiBackend:
 
     def cancel(self) -> None:
         """Cancel any active turn and mark the backend cancelled."""
-        with self._active_lock:
-            already_cancelled = self._cancel_event.is_set()
-            self._cancel_event.set()
-            loop = self._active_loop
-            task = self._active_task
-        if (
-            not already_cancelled
-            and loop is not None
-            and task is not None
-            and not loop.is_closed()
-        ):
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(task.cancel)
+        self._cancel_controller.cancel_internal("cancelled")
 
     async def aclose(self) -> None:
         """Close the backend and cancel any active turn."""
@@ -329,36 +311,26 @@ class ApiBackend:
         effective_timeout_s = self.timeout_s if timeout_s is None else float(timeout_s)
         if not math.isfinite(effective_timeout_s) or effective_timeout_s <= 0:
             raise ValueError("timeout_s must be finite and positive")
-        loop = asyncio.get_running_loop()
         usage = _TurnUsage()
         with self._active_lock:
-            if self._cancel_event.is_set() or self._closed:
+            if self._closed or self._cancel_controller.is_internally_cancelled:
                 return BackendTurnResult(
                     code=None, status="cancelled", error="cancelled", elapsed_s=0.0
                 )
-            inner_task = asyncio.create_task(
-                self._submit_turn_inner(request=request, tools=tools, usage=usage)
-            )
-            self._active_loop = loop
-            self._active_task = inner_task
 
         result: BackendTurnResult | None = None
         try:
-            result = await asyncio.wait_for(inner_task, timeout=effective_timeout_s)
-            return result
-        except asyncio.CancelledError:
-            if not inner_task.done():
-                inner_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await _wait_for_cleanup(inner_task)
-            if not external_cancel_requested(
-                cancel_requested=self._cancel_event.is_set()
-            ):
-                uncancel_current_task()
-                return self._make_result(
-                    code=None, usage=usage, status="cancelled", error="cancelled"
+            result = await self._cancel_controller.run(
+                asyncio.wait_for(
+                    self._submit_turn_inner(request=request, tools=tools, usage=usage),
+                    timeout=effective_timeout_s,
                 )
-            raise
+            )
+            return result
+        except InternalCancelError:
+            return self._make_result(
+                code=None, usage=usage, status="cancelled", error="cancelled"
+            )
         except (asyncio.TimeoutError, TimeoutError):
             return self._make_result(
                 code=None,
@@ -375,9 +347,6 @@ class ApiBackend:
             ):
                 tools.abort_accepted_capture()
             tools.close()
-            with self._active_lock:
-                self._active_loop = None
-                self._active_task = None
 
     async def _submit_turn_inner(
         self,

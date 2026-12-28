@@ -284,11 +284,7 @@ def test_api_backend_validation_capture_and_finish_reason_errors(
 def test_external_cancel_propagates_on_python_310(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from rpent.planner.stateless._types import external_cancel_requested
-
-    monkeypatch.setattr("rpent.planner.stateless._types.sys.version_info", (3, 10, 12))
-    assert external_cancel_requested(cancel_requested=False) is True
-    assert external_cancel_requested(cancel_requested=True) is False
+    monkeypatch.setattr("sys.version_info", (3, 10, 12))
 
     entered = asyncio.Event()
 
@@ -313,6 +309,32 @@ def test_external_cancel_propagates_on_python_310(
                 await task
 
         asyncio.run(_run())
+
+        entered_internal = asyncio.Event()
+
+        async def _slow_internal(messages: Any, info: Any) -> ModelResponse:
+            entered_internal.set()
+            await asyncio.sleep(10.0)
+            return ModelResponse(parts=[TextPart(content="late")])
+
+        internal_backend = ApiBackend(
+            model=FunctionModel(_slow_internal), reasoning_effort="none"
+        )
+        internal_gate = _ToolGate(tools)
+        internal_gate.begin_turn(turn=2, next_cell_index=1)
+
+        async def _run_internal() -> Any:
+            task = asyncio.create_task(
+                internal_backend.submit_turn(
+                    request=_simple_request(), tools=internal_gate
+                )
+            )
+            await entered_internal.wait()
+            internal_backend.cancel()
+            return await task
+
+        internal_result = asyncio.run(_run_internal())
+        assert internal_result.status == "cancelled"
 
         # Exhausting _MAX_REPAIR_ATTEMPTS returns status='invalid_submission'.
         always_bad = ApiBackend(

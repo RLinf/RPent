@@ -42,6 +42,7 @@ from rpent.planner.base import (
     cancel_and_wait,
     run_planner_loop,
 )
+from rpent.planner.cancel import InternalCancelError, PlannerCancelController
 from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
 from rpent.planner.context.strategy import (
     BaseContextStrategy,
@@ -68,7 +69,6 @@ from rpent.planner.stateless._types import (
     _effective_code,
     _no_code_retry_instruction,
     _SolveState,
-    uncancel_current_task,
 )
 from rpent.planner.stateless._watchers import (
     _start_dashboard_interaction_watcher,
@@ -140,9 +140,14 @@ class StatelessPlanner(Planner):
         ):
             raise ValueError("turn_timeout_s must be finite and positive")
         self.backend = backend
-        self.strategy = (
-            strategy if strategy is not None else ReconstructedHistoryStrategy()
-        )
+        if strategy is None:
+            from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
+
+            self.strategy = ReconstructedHistoryStrategy(
+                protected_section_re=PROTECTED_SECTION_RE
+            )
+        else:
+            self.strategy = strategy
         self.context_window = (
             DEFAULT_MAX_INPUT_TOKENS if context_window is None else int(context_window)
         )
@@ -175,6 +180,7 @@ class StatelessPlanner(Planner):
                 f"got {type(toolkit).__name__}"
             )
         eff_cancel = cancellation if cancellation is not None else PlannerCancellation()
+        cancel_controller = PlannerCancelController()
         return run_planner_loop(
             self._solve(
                 prompt=user_message,
@@ -184,8 +190,10 @@ class StatelessPlanner(Planner):
                 input_queue=input_queue,
                 dashboard_interaction=dashboard_interaction,
                 cancellation=eff_cancel,
+                cancel_controller=cancel_controller,
             ),
             cancellation=eff_cancel,
+            cancel_controller=cancel_controller,
         )
 
     @staticmethod
@@ -296,8 +304,6 @@ class StatelessPlanner(Planner):
             except asyncio.CancelledError:
                 drain_cancelled = True
                 state.cleanup_complete = False
-                if state.stop_event.is_set():
-                    uncancel_current_task()
             except Exception as exc:
                 logger.warning("Observation timeout drain failed: %s", exc)
                 state.cleanup_complete = False
@@ -306,14 +312,14 @@ class StatelessPlanner(Planner):
                     await _wait_for_cleanup(worker)
                 except asyncio.CancelledError:
                     drain_cancelled = True
-                    if state.stop_event.is_set():
-                        uncancel_current_task()
                 except Exception:
                     pass
             if drain_cancelled:
-                if not state.stop_event.is_set():
-                    raise asyncio.CancelledError
-                self._halt(state, "cancelled", detail="cancelled during observation")
+                if state.stop_event.is_set():
+                    self._halt(
+                        state, "cancelled", detail="cancelled during observation"
+                    )
+                raise asyncio.CancelledError
             else:
                 self._halt(
                     state,
@@ -426,11 +432,7 @@ class StatelessPlanner(Planner):
                 has_executed_cells=state.history.cell_count > 0,
             )
         except asyncio.CancelledError:
-            if not state.stop_event.is_set():
-                raise
-            uncancel_current_task()
-            self._halt(state, "cancelled", detail="cancelled")
-            return None
+            raise
         except Exception as exc:
             self._halt(state, "planner_error", detail=f"{type(exc).__name__}: {exc}")
             return None
@@ -550,11 +552,12 @@ class StatelessPlanner(Planner):
             halt_reason = "wall_budget_exhausted"
             halt_detail = "wall timeout exhausted during cell execution"
         except asyncio.CancelledError:
-            if not state.stop_event.is_set():
-                raise
-            uncancel_current_task()
-            halt_reason = "cancelled"
-            halt_detail = "cancelled during cell execution"
+            self._record_cell_if_new(
+                state, policy_tools, assistant_text=turn_result.assistant_text
+            )
+            if state.stop_event.is_set():
+                self._halt(state, "cancelled", detail="cancelled during cell execution")
+            raise
         except Exception as exc:
             logger.warning("Python cell execution raised: %s", exc)
             cell_error = f"{type(exc).__name__}: {exc}"
@@ -750,10 +753,7 @@ class StatelessPlanner(Planner):
         except asyncio.CancelledError:
             state.cleanup_complete = False
             cleanup_error = "policy tools drain cancelled"
-            if state.stop_event.is_set():
-                uncancel_current_task()
-            else:
-                cleanup_external_cancel = True
+            cleanup_external_cancel = True
         except Exception as exc:
             logger.warning("Stateless policy tools drain failed: %s", exc)
             state.cleanup_complete = False
@@ -781,10 +781,7 @@ class StatelessPlanner(Planner):
         try:
             await _wait_for_cleanup(close_task)
         except asyncio.CancelledError:
-            if state.stop_event.is_set():
-                uncancel_current_task()
-            else:
-                cleanup_external_cancel = True
+            cleanup_external_cancel = True
         except Exception as exc:
             logger.warning("Stateless backend aclose() failed: %s", exc)
             state.cleanup_complete = False
@@ -818,18 +815,78 @@ class StatelessPlanner(Planner):
         input_queue: queue.Queue[str | None] | None,
         dashboard_interaction: DashboardInteractionPort | None,
         cancellation: PlannerCancellation,
+        cancel_controller: PlannerCancelController | None = None,
     ) -> PlannerResult:
         state = self._prepare_solve(
             policy_tools=policy_tools, system_prompt=system_prompt
+        )
+        controller = (
+            cancel_controller
+            if cancel_controller is not None
+            else PlannerCancelController()
         )
 
         def _trigger_cancel() -> None:
             state.stop_event.set()
             self.backend.cancel()
+            controller.cancel_internal("cancelled")
 
         def _trigger_cancel_all() -> None:
             state.stop_event.set()
             cancellation.cancel()
+            controller.cancel_internal("cancelled")
+
+        async def _run_body() -> None:
+            while not state.done:
+                if state.stop_event.is_set() or cancellation.requested:
+                    self._halt(state, "cancelled", detail="cancelled")
+                    break
+                if state.history.cell_count >= max_turns:
+                    self._halt(
+                        state,
+                        "tool_limit",
+                        detail=f"reached max_turns={max_turns} Python cells",
+                    )
+                    break
+                max_total_turns = max(max_turns * 4, max_turns + 20)
+                if state.turn >= max_total_turns:
+                    self._halt(
+                        state,
+                        "tool_limit",
+                        detail=f"reached max total planner turns ({max_total_turns})",
+                    )
+                    break
+
+                state.turn += 1
+                _, wall_detail = state.budget.compute_attempt_timeout_s(
+                    turn=state.turn, attempt_index=1
+                )
+                if wall_detail is not None:
+                    self._halt(state, "wall_budget_exhausted", detail=wall_detail)
+                    break
+
+                if policy_tools.execution_uncertain:
+                    self._halt(
+                        state,
+                        "execution_state_unknown",
+                        detail="robot execution state became uncertain",
+                    )
+                    break
+                if state.stop_event.is_set() or cancellation.requested:
+                    self._halt(state, "cancelled", detail="cancelled")
+                    break
+
+                snapshot = await self._collect_observation(state, policy_tools)
+                if snapshot is None:
+                    break
+                turn_result = await self._run_submission_turn(
+                    state, policy_tools, prompt, snapshot, max_turns
+                )
+                if turn_result is None:
+                    if state.done:
+                        break
+                    continue
+                await self._execute_accepted_cell(state, policy_tools, turn_result)
 
         external_cancel = False
         q_stop = q_thread = d_stop = d_thread = None
@@ -856,61 +913,12 @@ class StatelessPlanner(Planner):
                 )
             with cancellation.bind(_trigger_cancel):
                 policy_tools.set_tool_budget(max_turns)
-                while not state.done:
-                    if state.stop_event.is_set() or cancellation.requested:
-                        self._halt(state, "cancelled", detail="cancelled")
-                        break
-                    if state.history.cell_count >= max_turns:
-                        self._halt(
-                            state,
-                            "tool_limit",
-                            detail=f"reached max_turns={max_turns} Python cells",
-                        )
-                        break
-                    max_total_turns = max(max_turns * 4, max_turns + 20)
-                    if state.turn >= max_total_turns:
-                        self._halt(
-                            state,
-                            "tool_limit",
-                            detail=f"reached max total planner turns ({max_total_turns})",
-                        )
-                        break
-
-                    state.turn += 1
-                    _, wall_detail = state.budget.compute_attempt_timeout_s(
-                        turn=state.turn, attempt_index=1
-                    )
-                    if wall_detail is not None:
-                        self._halt(state, "wall_budget_exhausted", detail=wall_detail)
-                        break
-
-                    if policy_tools.execution_uncertain:
-                        self._halt(
-                            state,
-                            "execution_state_unknown",
-                            detail="robot execution state became uncertain",
-                        )
-                        break
-                    if state.stop_event.is_set() or cancellation.requested:
-                        self._halt(state, "cancelled", detail="cancelled")
-                        break
-
-                    snapshot = await self._collect_observation(state, policy_tools)
-                    if snapshot is None:
-                        break
-                    turn_result = await self._run_submission_turn(
-                        state, policy_tools, prompt, snapshot, max_turns
-                    )
-                    if turn_result is None:
-                        if state.done:
-                            break
-                        continue
-                    await self._execute_accepted_cell(state, policy_tools, turn_result)
+                await controller.run(_run_body())
+        except InternalCancelError:
+            if not state.done:
+                self._halt(state, "cancelled", detail="cancelled")
         except asyncio.CancelledError:
-            if not state.stop_event.is_set():
-                external_cancel = True
-            else:
-                uncancel_current_task()
+            external_cancel = True
             if not state.done:
                 self._halt(state, "cancelled", detail="cancelled")
         finally:

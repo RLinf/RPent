@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -36,7 +37,6 @@ from rpent.planner.context.types import (
     dump_json_strict,
     sanitize_json_value,
 )
-from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
 
 FULL_FEEDBACK_LAYOUT = "full_feedback.reconstructed_history.v1"
 FEEDBACK_POLICY = "structured_no_process_logs.v1"
@@ -145,6 +145,12 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
         codex_sandbox="read-only",
     )
 
+    def __init__(
+        self,
+        protected_section_re: re.Pattern[str] | None = None,
+    ) -> None:
+        self._protected_section_re = protected_section_re
+
     def adapt_system_prompt(self, system_prompt: str) -> str:
         """Inject the reconstructed-history wire-format prompt idempotently."""
         if (
@@ -152,7 +158,11 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
             or RECONSTRUCTED_HISTORY_FORMAT_PROMPT in system_prompt
         ):
             return system_prompt
-        match = PROTECTED_SECTION_RE.search(system_prompt)
+        match = (
+            self._protected_section_re.search(system_prompt)
+            if self._protected_section_re is not None
+            else None
+        )
         if match is not None:
             head = system_prompt[: match.start()].rstrip()
             tail = system_prompt[match.start() :]

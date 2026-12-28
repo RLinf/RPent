@@ -25,7 +25,6 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any
 
-from rpent.cli.tui import next_user_line
 from rpent.dashboard.events import DashboardEventSink, TranscriptEvent
 from rpent.dashboard.interaction import DashboardInteractionPort, DashboardMessage
 from rpent.dashboard.planner_control import PlannerInteractionControl
@@ -36,6 +35,7 @@ from rpent.tools import ToolResult
 from rpent.tools.base import finish_payload
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
+from rpent.utils.terminal_input import next_user_line
 
 logger = get_logger("agent_session")
 

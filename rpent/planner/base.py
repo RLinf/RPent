@@ -307,11 +307,19 @@ class PlannerCancellation:
                         del self._callbacks[idx]
                         break
 
-    async def _run(self, solve: Coroutine[Any, Any, PlannerResult]) -> PlannerResult:
+    async def _run(
+        self,
+        solve: Coroutine[Any, Any, PlannerResult],
+        *,
+        cancel_controller: Any | None = None,
+    ) -> PlannerResult:
         loop, task = asyncio.get_running_loop(), asyncio.current_task()
         assert task is not None
 
         def _cancel_task() -> None:
+            if cancel_controller is not None:
+                cancel_controller.cancel_internal("cancelled")
+                return
             if not loop.is_closed():
                 try:
                     loop.call_soon_threadsafe(task.cancel)
@@ -320,7 +328,10 @@ class PlannerCancellation:
 
         with self._lock:
             if self._requested:
-                raise asyncio.CancelledError
+                if cancel_controller is not None:
+                    cancel_controller.cancel_internal("cancelled")
+                else:
+                    raise asyncio.CancelledError
             self._task_cancellers.append(_cancel_task)
         try:
             return await solve
@@ -333,13 +344,18 @@ class PlannerCancellation:
 
 
 def run_planner_loop(
-    solve: Coroutine[Any, Any, PlannerResult], cancellation: PlannerCancellation | None
+    solve: Coroutine[Any, Any, PlannerResult],
+    cancellation: PlannerCancellation | None,
+    *,
+    cancel_controller: Any | None = None,
 ) -> PlannerResult:
     """Run a planner loop with optional cancellation from another thread."""
     if cancellation is None:
         return asyncio.run(solve)
     with closing(solve):
-        return asyncio.run(cancellation._run(solve))
+        return asyncio.run(
+            cancellation._run(solve, cancel_controller=cancel_controller)
+        )
 
 
 class Planner(ABC):
@@ -534,6 +550,7 @@ def build_context_planner(
     from rpent.planner.context.strategy import load_strategy
     from rpent.planner.context.types import DEFAULT_MAX_INPUT_TOKENS
     from rpent.planner.stateless.planner import StatelessPlanner
+    from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
 
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
     validated_max_tokens = _validate_max_tokens(max_tokens)
@@ -549,6 +566,11 @@ def build_context_planner(
                 "build_context_planner requires a stateless context_strategy "
                 "(not 'default')"
             )
+        if (
+            hasattr(strategy, "_protected_section_re")
+            and getattr(strategy, "_protected_section_re", None) is None
+        ):
+            strategy._protected_section_re = PROTECTED_SECTION_RE
     elif context_strategy is not None and context_strategy.strip() == "default":
         raise ValueError(
             "build_context_planner requires a stateless context_strategy "
