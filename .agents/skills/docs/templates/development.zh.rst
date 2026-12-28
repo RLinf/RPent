@@ -9,7 +9,7 @@
 前置条件
 --------
 
-- 已安装开发环境（``rpent install --infra dev --venv .venv-dev``）。
+- 已安装开发与测试环境（``rpent install --infra dev --venv .venv-dev`` 会安装 ``dev`` 基础设施组件，包含核心 RPent、规划器层以及 pytest/docutils 等开发测试工具）。
 - <所需的上游依赖、权重或仿真/硬件条件。>
 
 扩展点与改动文件
