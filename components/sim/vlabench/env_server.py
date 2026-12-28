@@ -150,78 +150,42 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             st["physics_error"] = self._physics_error
         return st
 
-    def _robot_contacts(self) -> dict[str, Any] | None:
+    def _robot_contacts(self) -> dict[str, Any]:
         """Read anonymized finger-pad force contacts and arm obstacle contacts.
 
         Never exposes MuJoCo object, body, or geom names for scene entities.
         """
-        phys = self._env.physics
-        d, m = getattr(phys, "data", None), getattr(phys, "model", None)
-        if not (
-            d is not None
-            and m is not None
-            and hasattr(d, "ncon")
-            and hasattr(d, "contact")
-            and hasattr(m, "id2name")
-            and hasattr(m, "geom_bodyid")
-        ):
-            return None
-        model_ptr = getattr(m, "ptr", getattr(m, "_model", None))
-        data_ptr = getattr(d, "ptr", getattr(d, "_data", None))
-        mujoco_mod = None
-        mj_forward_ok = False
-        if model_ptr is not None and data_ptr is not None:
-            import mujoco as mujoco_mod
+        import mujoco
 
-            # Refresh derived forward dynamics (contact list + efc_force) at the
-            # current (qpos, qvel, ctrl) without advancing simulation time. After
-            # mj_step integration or DLS IK mj_kinematics, mj_contactForce can
-            # otherwise return zeros for actively held objects.
-            if (
-                hasattr(mujoco_mod, "mj_forward")
-                and hasattr(d, "qpos")
-                and hasattr(d, "qvel")
-                and np.isfinite(d.qpos).all()
-                and np.isfinite(d.qvel).all()
-            ):
-                try:
-                    mujoco_mod.mj_forward(model_ptr, data_ptr)
-                    mj_forward_ok = True
-                except Exception:
-                    mj_forward_ok = False
+        phys = self._env.physics
+        m, d = phys.model, phys.data
+        mj_forward_ok = False
+        # Refresh derived forward dynamics (contact list + efc_force) at the
+        # current (qpos, qvel, ctrl) without advancing simulation time. After
+        # mj_step integration or DLS IK mj_kinematics, mj_contactForce can
+        # otherwise return zeros for actively held objects.
+        if np.isfinite(d.qpos).all() and np.isfinite(d.qvel).all():
+            try:
+                mujoco.mj_forward(m.ptr, d.ptr)
+                mj_forward_ok = True
+            except Exception:
+                mj_forward_ok = False
 
         namespace = self._episode_id
-        has_weldid = hasattr(m, "body_weldid")
-        # Locate left/right finger body centers for inner-fingertip contact gating.
+        # Finger body centers gate contacts to the inner fingertips.
         finger_mid = finger_axis = None
         finger_half_span = 0.0
-        xpos = getattr(d, "xpos", None)
-        if xpos is not None and hasattr(m, "name2id"):
-            lf_id = rf_id = -1
-            for cand in ("franka/left_finger", "left_finger"):
-                try:
-                    lf_id = int(m.name2id(cand, "body"))
-                except Exception:
-                    continue
-                if lf_id >= 0:
-                    break
-            for cand in ("franka/right_finger", "right_finger"):
-                try:
-                    rf_id = int(m.name2id(cand, "body"))
-                except Exception:
-                    continue
-                if rf_id >= 0:
-                    break
-            if lf_id >= 0 and rf_id >= 0:
-                p1 = np.asarray(xpos[lf_id], dtype=float)
-                p2 = np.asarray(xpos[rf_id], dtype=float)
-                if np.isfinite(p1).all() and np.isfinite(p2).all():
-                    diff = p1 - p2
-                    span = float(np.linalg.norm(diff))
-                    if span >= 1e-4:
-                        finger_mid = 0.5 * (p1 + p2)
-                        finger_axis = diff / span
-                        finger_half_span = 0.5 * span
+        p1, p2 = (
+            np.asarray(d.xpos[int(m.name2id(f"franka/{side}_finger", "body"))], float)
+            for side in ("left", "right")
+        )
+        if np.isfinite(p1).all() and np.isfinite(p2).all():
+            diff = p1 - p2
+            span = float(np.linalg.norm(diff))
+            if span >= 1e-4:
+                finger_mid = 0.5 * (p1 + p2)
+                finger_axis = diff / span
+                finger_half_span = 0.5 * span
 
         pad_contact_map: dict[str, dict[str, dict[str, Any]]] = {
             "left": {},
@@ -242,8 +206,8 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 continue
 
             # 1) Finger-pad and inner-fingertip force contacts (anonymized token).
-            if dist <= 0 and mujoco_mod is not None and mj_forward_ok:
-                cpos = np.asarray(getattr(c, "pos", (0.0, 0.0, 0.0)), dtype=float)
+            if dist <= 0 and mj_forward_ok:
+                cpos = np.asarray(c.pos, dtype=float)
                 for pad_geom, other_geom in ((g1, g2), (g2, g1)):
                     pad_name = m.id2name(pad_geom, "geom") or ""
                     is_tip_mesh = False
@@ -271,16 +235,12 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                     other_body_name = m.id2name(other_body_id, "body") or ""
                     if "franka" in other_body_name.lower():
                         continue
-                    root = (
-                        int(m.body_weldid[other_body_id])
-                        if has_weldid
-                        else other_body_id
-                    )
+                    root = int(m.body_weldid[other_body_id])
                     if root == 0:
                         continue  # Fixed scenery is not a movable payload.
                     force = np.zeros(6, dtype=float)
                     try:
-                        mujoco_mod.mj_contactForce(model_ptr, data_ptr, idx, force)
+                        mujoco.mj_contactForce(m.ptr, d.ptr, idx, force)
                     except Exception:
                         continue
                     if not np.isfinite(force).all() or force[0] <= 0.02:
@@ -302,9 +262,7 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             robot_body, other_body_id = (b1, b2_id) if r1 else (b2, b1_id)
             if "finger" in robot_body.lower():
                 continue
-            other_root = (
-                int(m.body_weldid[other_body_id]) if has_weldid else other_body_id
-            )
+            other_root = int(m.body_weldid[other_body_id])
             token_src = (
                 f"{namespace}:{other_root}"
                 if other_root != 0
@@ -344,30 +302,11 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
 
     def _step(self, action: np.ndarray, *, allow_physics_recovery: bool = False) -> Any:
         self._require_active()
-        phys = getattr(self._env, "physics", None)
-        d = getattr(phys, "data", None)
+        phys = self._env.physics
+        d = phys.data
         snapshot = None
-        if (
-            allow_physics_recovery
-            and self._physics_recoveries < 20
-            and d is not None
-            and hasattr(d, "qpos")
-            and hasattr(d, "qvel")
-            and hasattr(d, "qacc")
-            and callable(getattr(phys, "forward", None))
-        ):
-            act_arr = getattr(d, "act", None)
-            ctrl_arr = getattr(d, "ctrl", None)
-            snapshot = (
-                np.asarray(d.qpos, dtype=float).copy(),
-                np.asarray(act_arr, dtype=float).copy()
-                if act_arr is not None and len(act_arr)
-                else None,
-                np.asarray(ctrl_arr, dtype=float).copy()
-                if ctrl_arr is not None and len(ctrl_arr)
-                else None,
-                float(getattr(d, "time", 0.0)),
-            )
+        if allow_physics_recovery and self._physics_recoveries < 20:
+            snapshot = (d.qpos.copy(), d.act.copy(), d.ctrl.copy(), float(d.time))
         saved_grav = dict(self._gravity_stats)
         try:
             ts = self._env.step(action)
@@ -379,13 +318,9 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                         d.qpos[:] = saved_qpos
                         d.qvel[:] = 0.0
                         d.qacc[:] = 0.0
-                        warmstart = getattr(d, "qacc_warmstart", None)
-                        if warmstart is not None and len(warmstart):
-                            warmstart[:] = 0.0
-                        if saved_act is not None and len(saved_act):
-                            d.act[:] = saved_act
-                        if saved_ctrl is not None and len(saved_ctrl):
-                            d.ctrl[:] = saved_ctrl
+                        d.qacc_warmstart[:] = 0.0
+                        d.act[:] = saved_act
+                        d.ctrl[:] = saved_ctrl
                         d.time = saved_time
                         # dm_control raises only when a warning counter rises, and
                         # MuJoCo restarts the counters at 1 on its automatic reset,
@@ -493,8 +428,7 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         }
         if self._finger_target_cmd is not None:
             st["gripper_target"] = self._finger_target_cmd.copy()
-        if (contacts := self._robot_contacts()) is not None:
-            st["contacts"] = contacts
+        st["contacts"] = self._robot_contacts()
         return st
 
     def sensor_snapshot(
@@ -509,17 +443,13 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         if not cameras or len(set(cameras)) != len(cameras):
             raise ValueError("request nonempty unique VLABench cameras")
         phys, frames = self._env.physics, []
-        vis_global = getattr(
-            getattr(getattr(phys, "model", None), "vis", None), "global_", None
-        )
-        if vis_global is not None and (
-            int(vis_global.offwidth) < width or int(vis_global.offheight) < height
-        ):
+        vis_global = phys.model.vis.global_
+        if int(vis_global.offwidth) < width or int(vis_global.offheight) < height:
             vis_global.offwidth = max(int(vis_global.offwidth), width)
             vis_global.offheight = max(int(vis_global.offheight), height)
-            free_ctx = getattr(phys, "_free_rendering_contexts", None)
-            if getattr(phys, "_contexts", None) is not None and callable(free_ctx):
-                free_ctx()
+            # The contexts are None until the first render.
+            if phys._contexts is not None:
+                phys._free_rendering_contexts()
         for alias in cameras:
             cid = self._camera_id(alias)
             rgb = np.asarray(
@@ -671,16 +601,12 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         max_joint_step: float = 0.16,
     ) -> tuple[bool, np.ndarray | None]:
         """Franka hardware-limited 6-DoF nullspace DLS IK step."""
+        import mujoco
         from scipy.spatial.transform import Rotation
 
         phys, robot = self._env.physics, self._env.robot
-        site = getattr(robot, "end_effector_site", None)
-        m, d = getattr(phys, "model", None), getattr(phys, "data", None)
-        if not (site and m and d and hasattr(m, "ptr") and hasattr(d, "ptr")):
-            return False, None
-        import mujoco
-
-        sid = int(m.name2id(site.full_identifier, "site"))
+        m, d = phys.model, phys.data
+        sid = int(m.name2id(robot.end_effector_site.full_identifier, "site"))
         if sid < 0:
             return False, None
         dofs = self._gravity_layout_for_arm()["dof_addresses"]
@@ -797,7 +723,8 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         rot_cap: float = 0.15,
         max_joint_step: float = 0.16,
         xy_scale: float = 1.0,
-    ) -> tuple[bool, np.ndarray | None, np.ndarray, Any, str]:
+    ) -> tuple[bool, np.ndarray | None, str]:
+        """Return (ok, arm joint target, IK label) for one clipped servo step."""
         from scipy.spatial.transform import Rotation
 
         robot, phys = self._env.robot, self._env.physics
@@ -809,28 +736,18 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         if (norm := float(np.linalg.norm(rv))) > rot_cap:
             rv = rv * (rot_cap / norm)
 
-        m = getattr(phys, "model", None)
-        d = getattr(phys, "data", None)
-        has_mujoco_ptr = (
-            getattr(robot, "end_effector_site", None) is not None
-            and m is not None
-            and d is not None
-            and hasattr(m, "ptr")
-            and hasattr(d, "ptr")
-        )
-        if has_mujoco_ptr:
-            for sc in (1.0, 0.5):
-                wx = c_xyz + s_xyz * sc
-                wr = Rotation.from_rotvec(rv * sc) * c_rot
-                dok, dq = self._solve_dls_step(
-                    c_xyz, c_rot, wx, wr, max_joint_step=max_joint_step
-                )
-                if dok:
-                    return True, dq, wx, wr, ("dls" if sc == 1.0 else "dls_substep")
+        for sc in (1.0, 0.5):
+            wx = c_xyz + s_xyz * sc
+            wr = Rotation.from_rotvec(rv * sc) * c_rot
+            dok, dq = self._solve_dls_step(
+                c_xyz, c_rot, wx, wr, max_joint_step=max_joint_step
+            )
+            if dok:
+                return True, dq, ("dls" if sc == 1.0 else "dls_substep")
 
-        cur_q = (
-            np.asarray(robot.get_qpos(phys), dtype=float) if has_mujoco_ptr else None
-        )
+        cur_q = np.asarray(robot.get_qpos(phys), dtype=float)
+        eff_lo = np.minimum(FRANKA_JOINT_LOWER, cur_q) - 0.05
+        eff_hi = np.maximum(FRANKA_JOINT_UPPER, cur_q) + 0.05
         for sc in (1.0, 0.5, 0.25):
             wx, wr = c_xyz + s_xyz * sc, Rotation.from_rotvec(rv * sc) * c_rot
             q = wr.as_quat()[[3, 0, 1, 2]]
@@ -838,20 +755,13 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 physics=phys, pos=wx, quat=q, inplace=False, joint_names=jnames
             )
             if ok:
-                if has_mujoco_ptr and len(aq) == len(FRANKA_JOINT_LOWER):
-                    q_arr = np.asarray(aq, dtype=float)
-                    eff_lo = np.minimum(FRANKA_JOINT_LOWER, cur_q) - 0.05
-                    eff_hi = np.maximum(FRANKA_JOINT_UPPER, cur_q) + 0.05
-                    if np.any(q_arr < eff_lo) or np.any(q_arr > eff_hi):
-                        continue
-                    if (
-                        cur_q is not None
-                        and float(np.max(np.abs(q_arr - cur_q))) > max_joint_step
-                    ):
-                        continue
-                return True, aq, wx, wr, ("native" if sc == 1.0 else "substep")
-        fx, fr = c_xyz + s_xyz, Rotation.from_rotvec(rv) * c_rot
-        return False, None, fx, fr, "ik_failed"
+                q_arr = np.asarray(aq, dtype=float)
+                if np.any(q_arr < eff_lo) or np.any(q_arr > eff_hi):
+                    continue
+                if float(np.max(np.abs(q_arr - cur_q))) > max_joint_step:
+                    continue
+                return True, aq, ("native" if sc == 1.0 else "substep")
+        return False, None, "ik_failed"
 
     @staticmethod
     def _stop_reason(st: dict[str, Any], completed: str) -> str:
@@ -1023,8 +933,7 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             }
             if phys_rec:
                 diag["physics_instability_recovered"] = True
-            if "contacts" in fst:
-                diag["arm_contacts"] = fst["contacts"]["arm_contacts"]
+            diag["arm_contacts"] = fst["contacts"]["arm_contacts"]
             rec["diagnostics"] = diag
         return rec
 
@@ -1054,18 +963,10 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         initial = self.robot_model_state()
         init_g = np.asarray(initial["gripper_qpos"], float)
         f_tgt, explicit = self._finger_target(gripper, init_g)
-        init_contacts = (initial.get("contacts") or {}).get("contacts") or {}
-        left_toks = {
-            c.get("token")
-            for c in (init_contacts.get("left") or ())
-            if isinstance(c, dict) and c.get("token")
-        }
-        right_toks = {
-            c.get("token")
-            for c in (init_contacts.get("right") or ())
-            if isinstance(c, dict) and c.get("token")
-        }
-        has_bilateral = bool(left_toks & right_toks)
+        pads = initial["contacts"]["contacts"]
+        has_bilateral = bool(
+            {c["token"] for c in pads["left"]} & {c["token"] for c in pads["right"]}
+        )
         init_mean_g = float(np.mean(init_g))
         prev_closed = (
             self._finger_target_cmd is not None
@@ -1078,23 +979,13 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         tried_ik_flip = (not allow_ik_symmetry_flip) or is_holding
         changed = explicit and np.max(np.abs(f_tgt - init_g)) > 1e-6
         close_n = min(max_steps, 15) if changed else 0
-        used = sub_n = dls_n = stalled = 0
+        used = sub_n = dls_n = 0
         ik_failed = intr = phys_stalled = phys_rec = False
-        wp_xyz = wp_rot = arm_q = last_err = last_ori_err = prev_xyz = None
+        prev_xyz = None
         stall_det = PoseStallDetector(
             window=14, min_steps=20, pos_tol_m=0.002, rot_tol_rad=0.02
         )
-        wp_tol, wp_ori = max(0.004, min(0.010, step_clip * 0.35)), min(ori_tol, 0.03)
         jnames = [j.full_identifier for j in robot.joints[: robot.n_dof]]
-        m = getattr(phys, "model", None)
-        d = getattr(phys, "data", None)
-        has_realtime_dls = (
-            getattr(robot, "end_effector_site", None) is not None
-            and m is not None
-            and d is not None
-            and hasattr(m, "ptr")
-            and hasattr(d, "ptr")
-        )
         is_wide_hold = bool(is_holding and init_mean_g >= 0.025)
         i_err = np.zeros(3, dtype=float)
 
@@ -1144,108 +1035,75 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
             eff_max_q = 0.16
             eff_xy_scale = 1.0
             eff_d_xyz = d_xyz.copy()
-            if has_realtime_dls:
-                if is_holding:
-                    if is_wide_hold:
-                        if used < 3:
-                            eff_clip = min(step_clip, 0.007)
-                            eff_rot_cap = 0.05
-                        elif used < 7:
-                            eff_clip = min(step_clip, 0.014)
-                            eff_rot_cap = 0.08
-                        else:
-                            eff_clip = min(step_clip, 0.022)
-                            eff_rot_cap = 0.12
-                        eff_max_q = 0.12
+            if is_holding:
+                if is_wide_hold:
+                    if used < 3:
+                        eff_clip = min(step_clip, 0.007)
+                        eff_rot_cap = 0.05
+                    elif used < 7:
+                        eff_clip = min(step_clip, 0.014)
+                        eff_rot_cap = 0.08
                     else:
-                        if used < 4:
-                            eff_clip = min(step_clip, 0.005)
-                            eff_rot_cap = 0.04
-                        elif used < 10:
-                            eff_clip = min(step_clip, 0.009)
-                            eff_rot_cap = 0.06
-                        else:
-                            eff_clip = min(step_clip, 0.013)
-                            eff_rot_cap = 0.08
-                        eff_max_q = 0.08
-                    d_xy = float(np.hypot(d_xyz[0], d_xyz[1]))
-                    if d_xyz[2] > 0.02 and d_xy > 0.05 and used < 8:
-                        eff_xy_scale = 0.25
-                if dist_now < 0.025 and pos_moved is not None:
-                    if pos_moved < 0.004:
-                        i_err = np.clip(i_err + 0.35 * d_xyz, -0.015, 0.015)
-                    elif float(np.dot(i_err, d_xyz)) < 0.0:
-                        i_err = np.clip(i_err + 0.50 * d_xyz, -0.015, 0.015)
-                    eff_d_xyz = eff_d_xyz + i_err
-                elif dist_now >= 0.030:
-                    i_err = np.zeros(3, dtype=float)
+                        eff_clip = min(step_clip, 0.022)
+                        eff_rot_cap = 0.12
+                    eff_max_q = 0.12
+                else:
+                    if used < 4:
+                        eff_clip = min(step_clip, 0.005)
+                        eff_rot_cap = 0.04
+                    elif used < 10:
+                        eff_clip = min(step_clip, 0.009)
+                        eff_rot_cap = 0.06
+                    else:
+                        eff_clip = min(step_clip, 0.013)
+                        eff_rot_cap = 0.08
+                    eff_max_q = 0.08
+                d_xy = float(np.hypot(d_xyz[0], d_xyz[1]))
+                if d_xyz[2] > 0.02 and d_xy > 0.05 and used < 8:
+                    eff_xy_scale = 0.25
+            if dist_now < 0.025 and pos_moved is not None:
+                if pos_moved < 0.004:
+                    i_err = np.clip(i_err + 0.35 * d_xyz, -0.015, 0.015)
+                elif float(np.dot(i_err, d_xyz)) < 0.0:
+                    i_err = np.clip(i_err + 0.50 * d_xyz, -0.015, 0.015)
+                eff_d_xyz = eff_d_xyz + i_err
+            elif dist_now >= 0.030:
+                i_err = np.zeros(3, dtype=float)
 
-            wp_err = (
-                float(np.linalg.norm(wp_xyz - c_xyz)) if wp_xyz is not None else None
+            ok, arm_q, how = self._solve_ik_waypoint(
+                c_xyz,
+                c_rot,
+                eff_d_xyz,
+                d_rot,
+                eff_clip,
+                jnames,
+                rot_cap=eff_rot_cap,
+                max_joint_step=eff_max_q,
+                xy_scale=eff_xy_scale,
             )
-            wp_ori_err = (
-                float((wp_rot * c_rot.inv()).magnitude())
-                if wp_rot is not None
-                else None
-            )
-            at_wp = has_realtime_dls or (
-                wp_err is not None
-                and wp_err <= wp_tol
-                and wp_ori_err is not None
-                and wp_ori_err <= wp_ori
-            )
-            if (
-                not has_realtime_dls
-                and wp_err is not None
-                and last_err is not None
-                and wp_ori_err is not None
-                and last_ori_err is not None
-            ):
-                pos_prog = last_err - wp_err
-                ori_prog = last_ori_err - wp_ori_err
-                stalled = stalled + 1 if pos_prog < 0.0002 and ori_prog < 0.002 else 0
-            else:
-                stalled = 0
-            if not has_realtime_dls and wp_err is not None and stalled >= 2:
-                at_wp = True
-            if wp_xyz is None or at_wp:
-                last_err = last_ori_err = None
-                stalled = 0
-                ok, arm_q, wp_xyz, wp_rot, how = self._solve_ik_waypoint(
+            if not ok and not tried_ik_flip:
+                tried_ik_flip = True
+                alt_rot = flip_goal_local_z_pi(t_rot)
+                alt_d_rot = alt_rot * c_rot.inv()
+                ok, arm_q, how = self._solve_ik_waypoint(
                     c_xyz,
                     c_rot,
                     eff_d_xyz,
-                    d_rot,
+                    alt_d_rot,
                     eff_clip,
                     jnames,
                     rot_cap=eff_rot_cap,
                     max_joint_step=eff_max_q,
                     xy_scale=eff_xy_scale,
                 )
-                if not ok and not tried_ik_flip:
-                    tried_ik_flip = True
-                    alt_rot = flip_goal_local_z_pi(t_rot)
-                    alt_d_rot = alt_rot * c_rot.inv()
-                    ok, arm_q, wp_xyz, wp_rot, how = self._solve_ik_waypoint(
-                        c_xyz,
-                        c_rot,
-                        eff_d_xyz,
-                        alt_d_rot,
-                        eff_clip,
-                        jnames,
-                        rot_cap=eff_rot_cap,
-                        max_joint_step=eff_max_q,
-                        xy_scale=eff_xy_scale,
-                    )
-                    if ok:
-                        t_rot = alt_rot
-                        sym_flipped = True
-                if not ok:
-                    ik_failed = True
-                    break
-                sub_n += how == "substep"
-                dls_n += how == "dls_substep"
-            last_err, last_ori_err = wp_err, wp_ori_err
+                if ok:
+                    t_rot = alt_rot
+                    sym_flipped = True
+            if not ok:
+                ik_failed = True
+                break
+            sub_n += how == "substep"
+            dls_n += how == "dls_substep"
             action = np.r_[np.asarray(arm_q, float), f_tgt]
             if action.shape != (9,) or not np.isfinite(action).all():
                 raise RuntimeError("VLABench Franka IK returned an invalid target")
