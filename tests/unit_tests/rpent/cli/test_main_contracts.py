@@ -265,7 +265,7 @@ def test_a_planner_install_without_a_checkout_reports_the_missing_robots(
     assert "found no robot components" in message
     # The remedy is the installer that builds a robot environment, not an
     # editable install of the core package.
-    assert "rpent-install.sh" in message
+    assert "rpent install --robot <name> --venv <venv>" in message
     assert "RPENT_REPO_ROOT" in message
     assert "invalid choice" not in message
 
@@ -291,7 +291,7 @@ def test_robot_help_without_a_checkout_reports_missing_robots_instead_of_invalid
 
     message = capsys.readouterr().err
     assert "found no robot components" in message
-    assert "rpent-install.sh" in message
+    assert "rpent install --robot <name> --venv <venv>" in message
     assert "invalid choice" not in message
 
 

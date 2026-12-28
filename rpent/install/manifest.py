@@ -120,6 +120,38 @@ def prefix(kind: str) -> str:
     return f"{kind}-"
 
 
+def format_install_command(
+    targets: Iterable[str],
+    *,
+    venv: Path | str | None = None,
+    force: bool = False,
+) -> str:
+    """Format canonical component targets as a unified ``rpent install`` command.
+
+    Args:
+        targets: Canonical component names (e.g. ``robot-libero``, ``infra-dev``).
+        venv: Optional target virtual environment path to append via ``--venv``.
+        force: Whether to append ``--force`` to recreate an existing environment.
+
+    Returns:
+        A copy-pasteable ``rpent install ...`` shell command string.
+    """
+    parts = ["rpent", "install"]
+    for target in targets:
+        for kind in KINDS:
+            kind_prefix = prefix(kind)
+            if target.startswith(kind_prefix) and len(target) > len(kind_prefix):
+                parts.extend((f"--{kind}", target[len(kind_prefix) :]))
+                break
+        else:
+            parts.append(target)
+    if venv is not None:
+        parts.extend(("--venv", str(venv)))
+    if force:
+        parts.append("--force")
+    return " ".join(parts)
+
+
 def _read_toml(path: Path) -> dict[str, Any]:
     try:
         with path.open("rb") as file:

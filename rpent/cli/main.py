@@ -150,7 +150,7 @@ def _build_argparser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="RPent: Agentic Infrastructure for the Physical World",
         epilog="To verify the LLM backend before starting a run, use "
-        "rpent-check-llm (e.g. rpent-check-llm --planner api "
+        "rpent check-llm (e.g. rpent check-llm --planner api "
         "--model anthropic:claude-opus-4-8).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         add_help=False,
@@ -512,7 +512,7 @@ def main() -> int:
             "the rpent CLI needs the planner layer, which this environment does "
             f"not provide (missing {missing_planner!r}); install it with "
             '`pip install "rpent[planner]"`, or run inside the environment '
-            "rpent-install created for the robot",
+            "created by `rpent install --robot <name>`",
             file=sys.stderr,
         )
         return 1
@@ -525,9 +525,9 @@ def main() -> int:
             "the rpent CLI found no robot components: robot packages live only "
             "in a source checkout, which an installed wheel does not carry. "
             "From a checkout, build the robot's environment with "
-            "`./rpent-install.sh install robot-<name> --venv <venv>` and run "
+            "`rpent install --robot <name> --venv <venv>` and run "
             "the CLI inside it; RPENT_REPO_ROOT only adds a manual-run path "
-            "that no fingerprint or `doctor` check covers",
+            "that no fingerprint or `rpent doctor` check covers",
             file=sys.stderr,
         )
         return 1

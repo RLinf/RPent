@@ -540,3 +540,24 @@ def test_rpent_cli_launcher_checkout_discovery_and_zero_deps(
         check=False,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_subcommand_help_uses_unified_rpent_prog_names(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from rpent.cli import check_llm, memory
+    from rpent.cli import main as main_cli
+
+    with pytest.raises(SystemExit) as check_exit:
+        check_llm._parser().parse_args(["--help"])
+    assert check_exit.value.code == 0
+    assert "usage: rpent check-llm" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as mem_exit:
+        memory._parser().parse_args(["--help"])
+    assert mem_exit.value.code == 0
+    assert "usage: rpent memory" in capsys.readouterr().out
+
+    epilog = main_cli._build_argparser().epilog or ""
+    assert "rpent check-llm" in epilog
+    assert "rpent-check-llm" not in epilog
