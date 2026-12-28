@@ -1,30 +1,25 @@
 Command-Line Reference
 ======================
 
-``rpent`` is the unified command-line entry point for environment management,
-task execution, and maintenance utilities. Run ``rpent --help`` for top-level
-subcommands or ``rpent --robot <name> --help`` for an environment's full task
-options.
+Use ``rpent`` to manage environments, run tasks, and maintain local data. Run
+``rpent --help`` for top-level subcommands or ``rpent --robot <name> --help``
+for an environment's full task options.
 
 .. code-block:: bash
 
    rpent --help
    rpent --robot libero --help
-   rpent --robot robocasa --help
-   rpent --robot robotwin --help
 
 Subcommands
 -----------
 
-Pass ``--venv <dir>`` before ``run``, ``check-llm``, ``memory``, ``flywheel``,
-or ``--robot <name>`` to run inside a specific virtual environment without
-manual activation. Standalone aliases (``rpent-install``, ``rpent-check-llm``,
-``rpent-memory``, ``rpent-flywheel``) and direct ``rpent --robot <name> ...``
-calls remain supported.
+To run without activating a virtual environment, pass ``--venv <dir>``
+immediately after ``rpent run`` (before ``--robot``), or before ``check-llm``,
+``memory``, or ``flywheel``:
 
 .. code-block:: bash
 
-   rpent --venv .venv-libero run --robot libero --suite libero_spatial --task 0 --seed 0
+   rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
    rpent --venv .venv-libero check-llm --planner api --model anthropic:claude-opus-4-8
 
 .. list-table::
@@ -38,7 +33,7 @@ calls remain supported.
    * - ``rpent list`` / ``rpent check``
      - List available components or validate manifests and dependency resolutions.
    * - ``rpent doctor``
-     - Diagnose an installed virtual environment against its manifests.
+     - Check an installed virtual environment against its manifests.
    * - ``rpent run``
      - Run a robot task or Dashboard (equivalent to ``rpent --robot <name> ...``).
    * - ``rpent check-llm``

@@ -7,16 +7,18 @@
 
 Dashboard Session 不支持 ``--env-endpoint``，因为每个 TaskRun 都需要使用新的环境服务；Dashboard 模式仍可使用 ``--am-endpoint`` 和 ``--sam3-endpoint``。
 
+在每台新部署的服务主机上，先在 RPent 仓库根目录执行一次 ``uv tool install ./cli`` 安装 ``rpent`` 启动器（前置要求与 ``bash requirements/install.sh`` 备用方式见 :doc:`../get_started/installation`）。
+
 .. _remote-libero-environment:
 
 LIBERO 环境服务
 ---------------
 
-一个环境服务固定对应一组 suite、task、seed 和最大 episode 步数，这些参数必须与 RPent 客户端完全一致。在环境主机上安装 ``sim-libero`` 并启动服务：
+一个环境服务固定对应一组 suite、task、seed 和最大 episode 步数，这些参数必须与 RPent 客户端完全一致。在环境主机上用 ``--sim libero`` 安装仿真环境并启动服务：
 
 .. code-block:: bash
 
-   ./rpent-install.sh install sim-libero --venv .venv-sim-libero
+   rpent install --sim libero --venv .venv-sim-libero
    source .venv-sim-libero/bin/activate
    export LIBERO_TYPE=pro
    python -m components.sim.libero.env_server \
@@ -34,7 +36,7 @@ Pi0.5 VLA 服务
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-openpi infra-rlinf --venv .venv-openpi
+   rpent install --model openpi --infra rlinf --venv .venv-openpi
    source .venv-openpi/bin/activate
    export PI05_CHECKPOINT_PATH=/path/to/rlinf-pi05-libero-130-fullshot-sft
    python -m components.models.openpi.server \
@@ -79,11 +81,11 @@ APXInf-robo 原生的 OpenPI WebSocket 服务不是 RPent RPC endpoint，请使�
 SAM3 服务
 ---------
 
-在 SAM3 主机上安装 ``model-sam3``，设置本地 checkpoint 路径并启动 HTTP 服务：
+在 SAM3 主机上用 ``--model sam3`` 安装模型环境，设置本地 checkpoint 路径并启动 HTTP 服务：
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-sam3 --venv .venv-sam3
+   rpent install --model sam3 --venv .venv-sam3
    source .venv-sam3/bin/activate
    export SAM3_CHECKPOINT_PATH=/path/to/sam3/sam3.pt
    python -m components.models.sam3.server \

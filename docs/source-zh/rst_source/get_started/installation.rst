@@ -1,39 +1,43 @@
 安装
 ====
 
-在 RPent 源码目录中为机器人、仿真环境或独立模型服务安装隔离的虚拟环境，并检查依赖是否可用。若需包含资产下载与模型权重的首次 LIBERO-PRO 运行流程，请先阅读 :doc:`quickstart`。
+在 RPent 源码目录中为机器人、仿真环境或独立模型服务安装隔离的虚拟环境，并检查依赖是否可用。若需包含资源下载与模型权重的首次 LIBERO-PRO 运行流程，见 :doc:`quickstart`。
 
 环境要求
 --------
 
 - Linux ``x86_64`` 与 `uv <https://docs.astral.sh/uv/getting-started/installation/>`_。
-- Python 3.10–3.12。``rpent install`` 会自动选择所选组件共同支持的最新 Python 版本，并由 ``uv`` 准备对应解释器。
-- 与所选组件 PyTorch 构建兼容的 NVIDIA GPU 与驱动。
+- Python 3.10–3.12。``rpent install`` 会选择目标组件共同支持的最新小版本，并由 ``uv`` 自动安装。
+- NVIDIA GPU 及驱动，需兼容所选组件的 PyTorch 构建。
 
 安装环境
 --------
 
-克隆仓库后，先在机器人虚拟环境外部安装零依赖的 ``rpent-cli`` 启动器（只需装一次，即可在任意 ``.venv-*`` 创建前直接使用 ``rpent`` 命令）：
+克隆仓库后，先全局安装一次 ``rpent`` 启动器（使 ``rpent`` 在创建任意 ``.venv-*`` 之前即可使用），再创建并激活机器人环境：
 
 .. code-block:: bash
 
    git clone https://github.com/RLinf/RPent rpent && cd rpent
-   uv tool install ./cli      # 或：pip install ./cli
+   uv tool install ./cli
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-``--env`` 与 ``--robot`` 等价（与 RLinf 习惯一致）。无需手动激活环境，也可以直接运行 ``rpent --venv .venv-libero --robot libero ...``。未安装 ``rpent-cli`` 时，所有 ``install`` / ``list`` / ``check`` / ``doctor`` 命令均可通过 ``bash requirements/install.sh`` 或 ``./rpent-install.sh`` 运行，两者参数完全一致，均支持分类参数（如 ``--robot libero``）与带前缀组件名（如 ``robot-libero``）。
+也可以不手动激活环境，直接通过 ``--venv`` 运行任务：``rpent run --venv .venv-libero --robot libero ...``。
+
+.. note::
+
+   未安装 ``rpent`` 启动器时，可用 ``bash requirements/install.sh`` 执行相同的 ``install``、``list``、``check`` 和 ``doctor`` 命令（例如 ``bash requirements/install.sh install --robot libero --venv .venv-libero``）。
 
 常用安装选项：
 
-- **组合安装**：可重复传入分类参数（``--robot``/``--env``、``--sim``、``--model``、``--tool``、``--infra``）或带前缀组件名（如 ``robot-libero``），将多个组件装入同一环境（例如 ``--model openpi --infra rlinf`` 用于独立 Pi0.5 VLA 主机，``--robot libero --infra dev`` 用于开发测试）。
-- **指定 Python 版本**：传入 ``--python <版本>``\ （如 ``3.11``）选择目标组件支持的 Python 版本。
+- **组合安装**：可重复传入组件参数（``--robot``、``--sim``、``--model``、``--tool``、``--infra``），把多个组件装进同一环境（例如 ``--model openpi --infra rlinf`` 用于独立 Pi0.5 VLA 主机，``--robot libero --infra dev`` 用于开发测试）。
+- **指定 Python 版本**：传入 ``--python <版本>``\ （如 ``3.11``）指定目标组件支持的 Python 版本。
 - **预览依赖**：加上 ``--dry-run`` 只输出解析后的依赖清单，不执行安装。
 
 镜像与 CUDA PyTorch 后端
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-加上 ``--use-mirror`` 可自动将 PyPI、Python 解释器下载与 GitHub 克隆切换至国内镜像，且不修改 ``~/.gitconfig``\ （可设置 ``GITHUB_PREFIX`` 替换默认的 ``https://gh-proxy.com/`` 代理）。传入 ``--torch-backend`` 可选择 PyTorch 构建后端（``auto``、``cpu``、``cu124``、``cu126``、``cu128``）：
+加上 ``--use-mirror`` 可自动将 PyPI、Python 解释器下载与 GitHub 克隆切到国内镜像，且不修改 ``~/.gitconfig``。传入 ``--torch-backend`` 可选择 PyTorch 构建后端（``auto``、``cpu``、``cu124``、``cu126``、``cu128``）：
 
 .. code-block:: bash
 
@@ -45,7 +49,7 @@
 常用环境
 --------
 
-安装 ``robot-*`` 组件时，会自动将规划器依赖、工具、仿真环境和所需模型服务装入同一个虚拟环境。各平台的系统前置依赖和资源下载见对应指南。
+用 ``--robot`` 安装机器人环境时，会自动把规划器依赖、工具、仿真环境和所需模型服务装进同一个虚拟环境。各平台的系统前置依赖和资源下载见对应指南。
 
 .. list-table::
    :header-rows: 1
@@ -111,14 +115,14 @@
         - 3.12 · Lint 与测试工具
       * - 完整单元测试套件
         - ``rpent install --infra unit_cpu --venv .venv-unit-cpu``
-        - 3.12 · 额外包含 CPU Torch
+        - 3.12 · 额外包含用于 CI 测试的 CPU Torch
 
    在 ``rpent list`` 中标注 ``[external runtime]`` 的模型组件只安装 RPent RPC 适配层，模型服务和权重需部署在独立环境中。
 
 环境检查
 --------
 
-运行 ``doctor`` 检查已安装的虚拟环境是否与清单一致、依赖是否完整以及各组件能否正常导入：
+运行 ``rpent doctor`` 检查已安装的虚拟环境是否与清单一致、依赖是否完整，以及各组件能否正常导入：
 
 .. code-block:: bash
 
@@ -132,7 +136,7 @@
 
       rpent doctor --venv .venv-libero --fingerprint
 
-   健康环境会在目标组件、清单配置、已安装包集合、``uv pip check`` 与各组件导入检查上均输出 ``ok``：
+   环境正常时，目标组件、清单配置、已安装包集合、``uv pip check`` 与各组件导入检查均输出 ``ok``：
 
    .. code-block:: text
 
@@ -145,9 +149,9 @@
       ok   uv pip check
       ok   probe robot-libero: import robots.libero
 
-   如果在环境中额外安装了其他包（例如 ``modelscope`` 或自定义 CUDA 版本的 PyTorch），只要 ``uv pip check`` 与全部组件导入检查均通过，``doctor`` 只输出 ``warn`` 提示，不会判定失败。
+   如果在环境中额外安装了其他包（例如 ``modelscope`` 或自定义 CUDA 版本的 PyTorch），只要 ``uv pip check`` 与全部组件导入检查均通过，``rpent doctor`` 只输出 ``warn`` 提示，不会判定失败。
 
-   如果 CI 或脚本在 ``install`` 后直接运行 ``rpent doctor``，可在 ``install`` 时加上 ``--no-probe`` 跳过末尾的组件导入检查，避免重复检查。
+   如果 CI 或脚本在 ``rpent install`` 后直接运行 ``rpent doctor``，可在 ``rpent install`` 时加上 ``--no-probe`` 跳过安装后的组件导入检查，避免重复。
 
 .. dropdown:: 从旧版 ``pyproject.toml`` Extras 迁移
 
@@ -158,7 +162,7 @@
       :widths: 36 64
 
       * - 旧 extra
-        - 当前命令
+        - 安装命令
       * - ``.[libero]``、``.[libero-pro]``
         - ``rpent install --robot libero --venv .venv-libero``
       * - ``.[libero-plus]``
@@ -191,11 +195,11 @@
 .. dropdown:: 环境复用、额外安装包与 Wheel 范围
 
    - **默认路径**：省略 ``--venv`` 时，环境创建在源码目录的 ``.rpent/venvs/<组件名以 + 连接>`` 下。
-   - **复用与额外安装包**：对相同组件集合重复执行 ``install`` 会在原环境中原地更新依赖，并保留用户额外安装的包（如 ``modelscope``、``pre-commit`` 或可编辑安装的 RLinf）。需要彻底重建时传入 ``--force``；若重建失败，原有环境会被恢复。
-   - **外部管理的虚拟环境**：``rpent install`` 不会覆盖非空普通目录；对非本工具创建的已有虚拟环境，未传 ``--force`` 时也会拒绝写入。若环境由外部工具维护，只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）请执行 ``uv pip install -e .``；还需运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）请执行 ``uv pip install -e ".[planner]"``。
-   - **PyPI wheel 与源码目录**：``pip install rpent`` 只包含核心运行时（``rpent[planner]`` 额外包含规划器适配器与 Dashboard），不含机器人集成与仿真/模型组件。运行机器人请在源码目录中通过 ``rpent install``\ （或 ``bash requirements/install.sh``）创建环境。
+   - **复用与额外安装包**：对相同组件集合重复执行 ``rpent install`` 会在原环境中原地更新依赖，并保留用户额外安装的包（如 ``modelscope``、``pre-commit`` 或可编辑安装的 RLinf）。需要彻底重建时传入 ``--force``；若重建失败，安装器会自动恢复原有环境。
+   - **外部管理的虚拟环境**：``rpent install`` 不会覆盖非空普通目录；对其他工具创建的已有虚拟环境，未传 ``--force`` 时也会拒绝写入。若环境由外部工具维护，只运行服务的主机（如 :doc:`../real_world_robots/yam` 中的推理机）请执行 ``uv pip install -e .``；还需运行 ``rpent`` CLI 的环境（如 :doc:`../simulators/efe` 中的 Harbor）请执行 ``uv pip install -e ".[planner]"``。
+   - **PyPI wheel 与源码目录**：``pip install rpent`` 只包含核心运行时（``rpent[planner]`` 额外包含规划器适配器与 Dashboard），不含机器人集成、仿真环境与模型组件。运行机器人请在源码目录中用 ``rpent install`` 创建环境。
 
-开发者用于校验组件清单的命令（``list``、``check --all``、``--resolve``）见 :doc:`../development/testing`。
+开发者用于校验组件清单的命令（``rpent list``、``rpent check --all``、``--resolve``）见 :doc:`../development/testing`。
 
 常见问题（FAQ）
 ---------------
@@ -203,12 +207,12 @@
 装完后 CUDA 不可用或服务直接退出
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``model-sam3``、``model-rldx``、``robot-robocasa`` 等组件未锁定 PyTorch 的 CUDA 版本。省略 ``--torch-backend`` 时，可能默认拉取 CUDA 13.x 构建，在旧驱动（如 NVIDIA 550）上无法启用 GPU。先运行 ``nvidia-smi`` 查看驱动支持的 CUDA 版本，再显式指定对应后端（如 ``--torch-backend cu126`` 或 ``UV_TORCH_BACKEND=cu126``）。
+``model-sam3``、``model-rldx``、``robot-robocasa`` 等组件未锁定 PyTorch 的 CUDA 版本。省略 ``--torch-backend`` 时，``uv`` 可能默认拉取 CUDA 13.x 构建，在旧驱动（如 NVIDIA 550）上无法启用 GPU。先运行 ``nvidia-smi`` 查看驱动支持的 CUDA 版本，再显式指定对应后端（如 ``--torch-backend cu126`` 或 ``UV_TORCH_BACKEND=cu126``）。
 
 配置路径后 LIBERO / LIBERO-PRO 仍报找不到资源
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-开启 ``UV_LINK_MODE=symlink`` 时，环境里的 ``rpent-liberopro`` 和 ``rpent-libero`` 只是指向只读 ``uv`` 缓存的软链接，运行时按相对路径找资源会落进缓存目录导致报错。可改用复制模式重建环境，或从 ``uv pip freeze`` 取出对应包的依赖行并单独以复制模式重装：
+开启 ``UV_LINK_MODE=symlink`` 时，环境里的 ``rpent-liberopro`` 和 ``rpent-libero`` 只是指向只读 ``uv`` 缓存的软链接，运行时按相对路径找资源会解析到缓存目录而报错。可改用 ``copy`` 模式重建环境，或从 ``uv pip freeze`` 取出对应包的依赖行并单独以 ``copy`` 模式重装：
 
 .. code-block:: bash
 
@@ -218,12 +222,12 @@
    # 方式二：仅将对应包以 copy 模式写入虚拟环境
    uv pip install --link-mode copy --reinstall-package <包名> --no-deps "<依赖行>"
 
-安装很慢、拉取 GitHub 卡住或并发锁超时
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+安装缓慢、GitHub 克隆卡住或缓存锁超时
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-- **共用缓存变慢**：多人或多任务共享同一个 ``uv`` 缓存目录时，请保持使用同一个 PyPI 镜像源；随意切换镜像源会错失缓存，重新下载大体积依赖包。
+- **共用缓存变慢**：多人或多任务共享同一个 ``uv`` 缓存目录时，请保持使用同一个 PyPI 镜像源；随意切换镜像源会导致缓存未命中，重新下载大型依赖包。
 - **并发安装超时**：同一个 Python 版本的多个安装任务同时写入共享缓存容易抢锁超时，建议顺序安装，并适当调大 ``UV_LOCK_TIMEOUT``\ （如 ``UV_LOCK_TIMEOUT=1200``）。
-- **拉取 GitHub 很慢**：加上 ``--use-mirror`` 可通过 ``https://gh-proxy.com/`` 加速克隆；如需替换为自定义代理，设置 ``GITHUB_PREFIX``：
+- **GitHub 克隆缓慢**：加上 ``--use-mirror`` 可通过 ``https://gh-proxy.com/`` 加速克隆；如需替换为自定义代理，设置 ``GITHUB_PREFIX``：
 
   .. code-block:: bash
 

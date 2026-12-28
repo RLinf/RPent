@@ -82,11 +82,11 @@ For tool coordinates, grasp poses and motion constraints, see the `robot operati
 Installation and Resources
 --------------------------
 
-RoboDojo requires Python 3.11, an NVIDIA driver compatible with `Isaac Sim 5.1 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_, the CUDA toolkit (including NVCC), and a compiler for cuRobo. Install the simulator and model workers:
+RoboDojo requires Python 3.11, an NVIDIA driver compatible with `Isaac Sim 5.1 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_, the CUDA toolkit (including NVCC), and a compiler for cuRobo. Make sure the ``rpent`` launcher is installed (``uv tool install ./cli``; see :doc:`../get_started/installation`), then install the simulator and model workers:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robodojo --venv .venv-robodojo
+   rpent install --robot robodojo --venv .venv-robodojo
    source .venv-robodojo/bin/activate
 
 .. dropdown:: Blackwell GPU installation
@@ -247,7 +247,7 @@ Set up VPP2 and SAM3 and configure Codex with :doc:`../guides/configure_planner`
 
 .. code-block:: bash
 
-   rpent-check-llm --planner codex --model gpt-6.2-astra
+   rpent check-llm --planner codex --model gpt-6.2-astra
    export ROBODOJO_PLACEMENT_SETTLE_STEPS=1000  # Recommended: let objects settle; the default is 20 steps
    export OMNI_KIT_ACCEPT_EULA=YES  # Recommended for the first non-interactive start; omit if the Kit license is already accepted
    rpent --robot robodojo --am-backend vpp2 \
@@ -339,7 +339,7 @@ Single-Episode Verification
    `Installation and Resources`_ to activate the ``.venv-robodojo`` environment.
    Make sure ``ffmpeg`` is on ``PATH`` for recording. Follow
    :doc:`../guides/configure_planner` to set up Codex, then run
-   ``rpent-check-llm --planner codex --model gpt-6.2-astra``. Before the first
+   ``rpent check-llm --planner codex --model gpt-6.2-astra``. Before the first
    unattended Isaac Sim launch, run ``export OMNI_KIT_ACCEPT_EULA=YES``.
 2. **Prepare the simulator assets and evaluation client.** Follow
    `Download Simulator Resources`_ to download the assets and set ``ROBODOJO_ASSETS_ROOT``. Complete

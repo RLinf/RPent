@@ -69,11 +69,12 @@ Use two Python 3.11 environments on Linux. RPent and Pi0.5 run in the policy env
 Install RPent and the policy
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-From the RPent repository root, run:
+From the RPent repository root (after installing the ``rpent`` launcher once
+with ``uv tool install ./cli``; see :doc:`../get_started/installation`), run:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robolab --venv .venv-robolab-policy
+   rpent install --robot robolab --venv .venv-robolab-policy
    source .venv-robolab-policy/bin/activate
 
 Reuse an existing simulator
@@ -138,7 +139,7 @@ method does not require an API key. From the RPent root, run the following in th
 .. code-block:: bash
 
    source .venv-robolab-policy/bin/activate
-   rpent-check-llm --planner codex
+   rpent check-llm --planner codex
    rpent --robot robolab --task BananaInBowlTask --seed 0 \
      --sim-python "$SIM_PYTHON" \
      --cuda-device 0 --planner codex \

@@ -13,24 +13,16 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
 安装
 ----
 
-在两台 Linux 控制节点分别安装 RPent，保持代码、Python、Ray 和 RLinf 版本一致。本地运行 VLA 或 SAM3 的节点需要 NVIDIA GPU。把 ``robot-dual_franka`` 安装到 ``.venv-dual-franka-real``，其中包含双臂 Franka 和本地 SAM3：
+在两台 Linux 控制节点分别安装 RPent，保持代码、Python、Ray 和 RLinf 版本一致。本地运行 VLA 或 SAM3 的节点需要 NVIDIA GPU。用 ``--robot dual_franka`` 创建 ``.venv-dual-franka-real`` 环境，其中包含双臂 Franka 和本地 SAM3：
 
 .. code-block:: bash
 
-   git clone https://github.com/RLinf/RPent.git
-   cd RPent
-   ./rpent-install.sh install robot-dual_franka \
-     --venv .venv-dual-franka-real
+   git clone https://github.com/RLinf/RPent rpent && cd rpent
+   uv tool install ./cli
+   rpent install --robot dual_franka --venv .venv-dual-franka-real
    source .venv-dual-franka-real/bin/activate
 
-
-下载 Python 依赖较慢时，可在执行该安装命令前设置 `清华 PyPI 镜像 <https://mirrors.tuna.tsinghua.edu.cn/help/pypi/>`_\ （其他镜像与 CUDA 后端选项见 :doc:`../get_started/installation`）：
-
-.. code-block:: bash
-
-   export UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-
-镜像只替换 Python 包索引，不代理 Git 仓库、直接下载链接或模型权重。
+国内网络可在 ``rpent install`` 后加 ``--use-mirror``\ （更多镜像与 CUDA 后端选项见 :doc:`../get_started/installation`）。注意 ``--use-mirror`` 仅加速 PyPI、Python 下载和 GitHub 克隆，不会改写 ``franky-control`` 等直链 GitHub Release wheel URL，下载该 wheel 时仍可能需要代理访问。
 
 连接机械臂前，请核对 libfranka 与机器人固件的兼容性。标定状态读取程序还需要 libfranka 开发库，见下文的标定步骤。
 
