@@ -90,7 +90,7 @@ MetaWorld
 安装
 ----
 
-在独立环境中安装 ``robot-metaworld`` 组件。MetaWorld 的任务资产随软件包安装，无需另外下载：
+先在仓库根目录执行 ``uv tool install ./cli`` 安装 ``rpent`` 启动器（如已安装可跳过，详见 :doc:`../get_started/installation`），然后在独立环境中安装 ``robot-metaworld`` 组件。MetaWorld 的任务资产随软件包安装，无需另外下载：
 
 .. code-block:: bash
 

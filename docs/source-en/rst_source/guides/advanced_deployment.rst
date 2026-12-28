@@ -15,6 +15,10 @@ Dashboard Sessions do not support ``--env-endpoint`` because every TaskRun
 uses a fresh environment service. ``--am-endpoint`` and ``--sam3-endpoint``
 remain available in Dashboard mode.
 
+On each fresh service host, install the ``rpent`` launcher once from the RPent
+checkout with ``uv tool install ./cli`` (see :doc:`../get_started/installation`
+for prerequisites and the ``bash requirements/install.sh`` fallback).
+
 .. _remote-libero-environment:
 
 LIBERO Environment Service

@@ -69,7 +69,8 @@ Use two Python 3.11 environments on Linux. RPent and Pi0.5 run in the policy env
 Install RPent and the policy
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-From the RPent repository root, run:
+From the RPent repository root (after installing the ``rpent`` launcher once
+with ``uv tool install ./cli``; see :doc:`../get_started/installation`), run:
 
 .. code-block:: bash
 

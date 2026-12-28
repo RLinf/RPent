@@ -65,7 +65,7 @@ RoboLab
 安装 RPent 和策略
 ~~~~~~~~~~~~~~~~~~~~~~
 
-从 RPent 仓库根目录执行：
+先在 RPent 仓库根目录执行 ``uv tool install ./cli`` 安装 ``rpent`` 启动器（详见 :doc:`../get_started/installation`），然后执行：
 
 .. code-block:: bash
 

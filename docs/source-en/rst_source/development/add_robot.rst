@@ -101,7 +101,7 @@ field. The supported manifest fields are listed below:
      - Must be ``robot-<dir>`` so the prefix identifies the component kind and
        its directory location.
    * - ``probe``
-     - Importable package checked by ``rpent install`` and ``doctor``
+     - Importable package checked by ``rpent install`` and ``rpent doctor``
        along with ``robot_spec`` and ``env_client`` to verify that runtime
        dependencies are present.
    * - ``planner``
@@ -127,7 +127,7 @@ field. The supported manifest fields are listed below:
      - Set ``external_runtime = true`` on ``model-*`` components that install
        only the RPent RPC adapter with empty ``dependencies`` and expect the
        model server to run in a separate environment. ``rpent list``
-       (or ``rpent list``) tags these components with ``[external runtime]``.
+       tags these components with ``[external runtime]``.
 
 ``__init__.py`` is the package entry point and must stay lazy. Importing
 ``robots.<name>`` during CLI argument parsing (``rpent --robot <name> --help``),

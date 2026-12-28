@@ -81,7 +81,7 @@ RoboDojo
 安装与资源准备
 --------------
 
-RoboDojo 要求 Python 3.11。宿主机需安装兼容 `Isaac Sim 5.1 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_ 的 NVIDIA 驱动，以及编译 cuRobo 所需的 CUDA Toolkit（含 NVCC）和编译工具链。安装仿真环境和模型服务：
+RoboDojo 要求 Python 3.11。宿主机需安装兼容 `Isaac Sim 5.1 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_ 的 NVIDIA 驱动，以及编译 cuRobo 所需的 CUDA Toolkit（含 NVCC）和编译工具链。先在仓库根目录执行 ``uv tool install ./cli`` 安装 ``rpent`` 启动器（如已安装可跳过，详见 :doc:`../get_started/installation`），然后安装仿真环境和模型服务：
 
 .. code-block:: bash
 

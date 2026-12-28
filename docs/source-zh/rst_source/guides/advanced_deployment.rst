@@ -7,6 +7,8 @@
 
 Dashboard Session 不支持 ``--env-endpoint``，因为每个 TaskRun 都需要使用新的环境服务；Dashboard 模式仍可使用 ``--am-endpoint`` 和 ``--sam3-endpoint``。
 
+在每台新部署的服务主机上，先在 RPent 仓库根目录执行一次 ``uv tool install ./cli`` 安装 ``rpent`` 启动器（前置要求与 ``bash requirements/install.sh`` 备用方式见 :doc:`../get_started/installation`）。
+
 .. _remote-libero-environment:
 
 LIBERO 环境服务

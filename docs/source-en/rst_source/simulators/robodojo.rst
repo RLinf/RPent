@@ -82,7 +82,7 @@ For tool coordinates, grasp poses and motion constraints, see the `robot operati
 Installation and Resources
 --------------------------
 
-RoboDojo requires Python 3.11, an NVIDIA driver compatible with `Isaac Sim 5.1 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_, the CUDA toolkit (including NVCC), and a compiler for cuRobo. Install the simulator and model workers:
+RoboDojo requires Python 3.11, an NVIDIA driver compatible with `Isaac Sim 5.1 <https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html>`_, the CUDA toolkit (including NVCC), and a compiler for cuRobo. Make sure the ``rpent`` launcher is installed (``uv tool install ./cli``; see :doc:`../get_started/installation`), then install the simulator and model workers:
 
 .. code-block:: bash
 
