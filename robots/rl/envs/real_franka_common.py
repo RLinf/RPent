@@ -215,6 +215,13 @@ class SafetyConfig:
     opening_tolerance: float = 0.08
     confirm_before_move: bool = False
 
+    def pose_reached(self, position_error_m: float, rotation_error_rad: float) -> bool:
+        """Apply the episode's TCP tolerances to either controller's measured errors."""
+        return bool(
+            position_error_m <= self.position_tolerance_m
+            and rotation_error_rad <= self.rotation_tolerance_rad
+        )
+
     def clip_tcp_general(self, xyz_general: np.ndarray) -> tuple[np.ndarray, bool]:
         lo = np.asarray(self.workspace_min_m, dtype=np.float64)
         hi = np.asarray(self.workspace_max_m, dtype=np.float64)

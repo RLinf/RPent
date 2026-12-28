@@ -363,6 +363,7 @@ def run_real_episode(
             max_turns_override=max_turns_override,
             output_dir=output_dir,
             api_key=api_key,
+            stop_on_infrastructure_error=True,
             rollout_metadata={"controller": toolkit._primitives.controller},
         )
         endpoint = cfg.get("hardware", {}).get("env_endpoint")

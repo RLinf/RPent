@@ -49,13 +49,6 @@ def native_session(
     arm = NoRecoveryArm(
         owner._robot_ip,
         execution_bounds=joint_bounds({"robot_urdf": StringIO(robot.model_urdf)}),
-        # Explicitly raise libfranka's hardware collision-reflex thresholds
-        # for this waypoint path.  These are hardware-side thresholds:
-        # seven joint torques (Nm) and six Cartesian wrench components (N/Nm).
-        collision_settings={
-            "default_torque_threshold": 100.0,
-            "default_force_threshold": 100.0,
-        },
         motion_log=None,
     )
     arm._robot, arm._franky = robot, _WaypointSDK(owner._franky)

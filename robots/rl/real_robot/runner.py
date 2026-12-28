@@ -49,7 +49,6 @@ if TYPE_CHECKING:
 
 logger = get_logger("real_robot_runner")
 
-_VLM_RETRY_DELAYS_S = (0.5, 1.0)
 _TOOL_CALL_RE = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
 _FUNCTION_RE = re.compile(r"\s*<function=([^<>\s]+)>(.*?)</function>\s*", re.DOTALL)
 _PARAM_RE = re.compile(r"\s*<parameter=([^<>\s]+)>(.*?)</parameter>", re.DOTALL)
@@ -256,28 +255,11 @@ def _call_vlm(
             "enable_thinking": bool(thinking),
             "preserve_thinking": True,
         }
-    # Only the model request can be replayed. Tool dispatch stays outside this loop.
-    for attempt in range(len(_VLM_RETRY_DELAYS_S) + 1):
-        try:
-            resp = client.post(
-                f"{model_url.rstrip('/')}/chat/completions",
-                headers=headers,
-                json=payload,
-            )
-            break
-        except (httpx.RemoteProtocolError, httpx.NetworkError) as exc:
-            if attempt == len(_VLM_RETRY_DELAYS_S):
-                raise
-            delay = _VLM_RETRY_DELAYS_S[attempt]
-            logger.warning(
-                "VLM request failed (%s: %s). Retrying inference only in %.1fs (%d/%d)",
-                type(exc).__name__,
-                exc,
-                delay,
-                attempt + 1,
-                len(_VLM_RETRY_DELAYS_S),
-            )
-            time.sleep(delay)
+    resp = client.post(
+        f"{model_url.rstrip('/')}/chat/completions",
+        headers=headers,
+        json=payload,
+    )
     if resp.status_code == 400:
         ctx_err = _parse_context_length_error(resp.text)
         if ctx_err is not None:
@@ -297,10 +279,10 @@ def run_toolkit_episode(
     api_key: str | None = None,
     close_env: bool = True,
     rollout_metadata: dict[str, Any] | None = None,
+    stop_on_infrastructure_error: bool = False,
 ) -> dict[str, Any]:
     """Run one episode and close the toolkit. Set close_env=False for a caller-owned backend."""
     hw_env = toolkit._primitives.env
-    vlm_error: httpx.HTTPError | None = None
     monitor = None
     loop_ready = False
     try:
@@ -410,12 +392,7 @@ def run_toolkit_episode(
             return None
 
         loop_ready = True
-        # Physical action batches can outlast the inference server's idle timeout.
-        with httpx.Client(
-            timeout=600.0,
-            trust_env=False,
-            limits=httpx.Limits(max_keepalive_connections=0),
-        ) as client:
+        with httpx.Client(timeout=600.0, trust_env=False) as client:
             for turn_idx in range(max_turns):
                 ev = monitor.poll()
                 if ev is not None:
@@ -492,15 +469,6 @@ def run_toolkit_episode(
                             continue
                         stop_reason = "context_length_exceeded"
                         resp = None
-                        break
-                    except httpx.HTTPError as exc:
-                        vlm_error = exc
-                        stop_reason = "vlm_error"
-                        logger.exception(
-                            "Inference failed on turn %d after %d environment steps",
-                            turn_idx + 1,
-                            toolkit._primitives.env_steps,
-                        )
                         break
 
                 if resp is None:
@@ -717,17 +685,22 @@ def run_toolkit_episode(
                         text=tool_res.to_text(),
                         images=list(tool_res.images),
                     )
-                if toolkit.infrastructure_error is not None:
+                    if toolkit._primitives.ended:
+                        stop_reason = (
+                            "operator_complete" if toolkit.solved() else "truncated"
+                        )
+                        break
+
+                if (
+                    stop_on_infrastructure_error
+                    and toolkit.infrastructure_error is not None
+                ):
                     stop_reason = "infrastructure_error"
-                    logger.error("Stopping episode: %s", toolkit.infrastructure_error)
                     break
-                if toolkit._primitives.ended:
-                    stop_reason = (
-                        "operator_complete" if toolkit.solved() else "truncated"
-                    )
-                    break
-                if stop_reason.startswith("operator_") or stop_reason.startswith(
-                    "observe_only"
+                if (
+                    toolkit._primitives.ended
+                    or stop_reason.startswith("operator_")
+                    or stop_reason.startswith("observe_only")
                 ):
                     break
                 if confirm_active and sys.stdin.isatty():
@@ -756,7 +729,7 @@ def run_toolkit_episode(
         if monitor is not None:
             monitor.stop()
         # An artifact write failure must not mask the episode error or skip hardware cleanup.
-        failed = vlm_error is not None or sys.exc_info()[0] is not None
+        failed = sys.exc_info()[0] is not None
         try:
             toolkit.close()
         except Exception:
@@ -811,12 +784,6 @@ def run_toolkit_episode(
         "rollout_config": rollout_config,
         "elapsed_s": round(time.perf_counter() - started, 2),
     }
-    if vlm_error is not None:
-        outcome["vlm_error"] = {
-            "turn": turns_run + 1,
-            "type": type(vlm_error).__name__,
-            "message": str(vlm_error),
-        }
     if output_dir is not None:
         (output_dir / "outcome.json").write_text(
             json.dumps(outcome, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -830,6 +797,4 @@ def run_toolkit_episode(
             encoding="utf-8",
         )
     logger.info(f"[{env_name}] Finished: {json.dumps(outcome)}")
-    if vlm_error is not None:
-        raise vlm_error
     return outcome

@@ -35,8 +35,6 @@ from __future__ import annotations
 
 import copy
 import os
-import socket
-import subprocess
 import sys
 import time
 from collections.abc import Mapping
@@ -58,18 +56,18 @@ from robots.rl.envs.real_franka_common import (
     pose_xyzw_to_matrix,
     validate_controller,
 )
+from rpent.dashboard.events import NullDashboardEventSink
+from rpent.robots.runtime import stop_owned_daemons, try_spawn_server, try_wait_server
+from rpent.utils.daemon import ProcessDaemon, pick_free_port
 from rpent.utils.logging import get_logger
-from rpent.utils.rpc import make_rpc_client
+from rpent.utils.rpc import RpcClient, make_rpc_client
 
 logger = get_logger("real_franka_rpc")
 
 ArmSide = Literal["left", "right"]
 
 
-def _allocate_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+_EVENTS = NullDashboardEventSink()
 
 
 def is_native_rig_config(raw: Mapping[str, Any]) -> bool:
@@ -434,26 +432,14 @@ def resolve_rl_franka_config(
     return cfg
 
 
-def _stop_owned_server(proc: subprocess.Popen[bytes] | None) -> None:
-    if proc is None or proc.poll() is not None:
-        return
-    proc.terminate()
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
-
-
 def _spawn_env_server_subprocess(
     *,
     server_kind: Literal["franka", "dual_franka"],
     robot_config: str,
     task: str,
-    startup_timeout_s: float = 180.0,
-) -> tuple[str, subprocess.Popen[bytes]]:
-    """Spawn ``robots.{franka|dual_franka}.env_server`` on a local port and wait until ready."""
-    port = _allocate_free_port()
+) -> tuple[ProcessDaemon, RpcClient]:
+    """Spawn ``robots.{franka|dual_franka}.env_server`` on a local port."""
+    port = pick_free_port()
     endpoint = f"http://127.0.0.1:{port}"
     module = (
         "robots.dual_franka.env_server"
@@ -474,38 +460,19 @@ def _spawn_env_server_subprocess(
         "127.0.0.1",
         "--port",
         str(port),
+        "--parent-watch",
     ]
     logger.info("Spawning %s on %s using %s", module, endpoint, robot_config)
-    env = os.environ.copy()
+    env = {}
     sdk = Path(__file__).resolve().parents[3] / "build" / "waypoint-sdk"
     if sdk.is_dir():
         env["PYTHONPATH"] = os.pathsep.join(
-            filter(None, [str(sdk), env.get("PYTHONPATH")])
+            filter(None, [str(sdk), os.environ.get("PYTHONPATH")])
         )
-    proc = subprocess.Popen(cmd, env=env)
-    try:
-        deadline = time.monotonic() + startup_timeout_s
-        rpc = make_rpc_client(endpoint)
-        last_err: Exception | None = None
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                raise RuntimeError(
-                    f"{module} exited prematurely with code {proc.returncode}"
-                )
-            try:
-                meta = rpc.call("env.get_env_meta", timeout_s=3.0)
-                if isinstance(meta, Mapping) and meta.get("ok"):
-                    return endpoint, proc
-            except Exception as exc:
-                last_err = exc
-            time.sleep(0.5)
-    except BaseException:
-        _stop_owned_server(proc)
-        raise
-    _stop_owned_server(proc)
-    raise TimeoutError(
-        f"Timed out after {startup_timeout_s}s waiting for {module} at {endpoint}: {last_err}"
-    )
+    rpc = make_rpc_client(endpoint)
+    daemon = ProcessDaemon(module, cmd, env_overrides=env, prepend_rlinf=False)
+    daemon.start()
+    return daemon, rpc
 
 
 def _depth_valid_ratio(depths: Mapping[str, Any]) -> float:
@@ -539,7 +506,7 @@ class RPCRealDualFrankaBackend:
         *,
         task: str = "",
         max_jaw_m: float = 0.085,
-        owned_process: subprocess.Popen[bytes] | None = None,
+        owned_daemons: dict[str, ProcessDaemon] | None = None,
         settle_s: float = 0.0,
         warmup_frames: int = 4,
     ) -> None:
@@ -547,7 +514,7 @@ class RPCRealDualFrankaBackend:
         self.rpc_smooth_chunks = True
         self._task = task
         self._max_jaw_m = float(max_jaw_m)
-        self._proc = owned_process
+        self._daemons = owned_daemons or {}
         self.last_info: dict[str, Any] = {"init_state_id": 0}
         self._supports_move_pose = bool(client.meta.get("supports_move_pose", False))
         self._supports_gripper_width = bool(
@@ -765,8 +732,8 @@ class RPCRealDualFrankaBackend:
         self.set_arm_gripper(arm, open=(op >= 0.5))
 
     def close(self) -> None:
-        _stop_owned_server(self._proc)
-        self._proc = None
+        stop_owned_daemons(self._daemons, _EVENTS)
+        self._daemons.clear()
 
 
 class RPCRealSingleArmOnDualBackend:
@@ -894,7 +861,7 @@ class RPCRealSingleFrankaBackend:
         *,
         task: str = "",
         max_jaw_m: float = 0.080,
-        owned_process: subprocess.Popen[bytes] | None = None,
+        owned_daemons: dict[str, ProcessDaemon] | None = None,
         settle_s: float = 0.0,
         warmup_frames: int = 4,
     ) -> None:
@@ -902,7 +869,7 @@ class RPCRealSingleFrankaBackend:
         self.rpc_smooth_chunks = True
         self._task = task
         self._max_jaw_m = float(max_jaw_m)
-        self._proc = owned_process
+        self._daemons = owned_daemons or {}
         self.last_info: dict[str, Any] = {"init_state_id": 0}
         self._supports_move_pose = bool(client.meta.get("supports_move_pose", False))
         self._supports_gripper_width = bool(
@@ -1089,8 +1056,8 @@ class RPCRealSingleFrankaBackend:
         return self._cached_meta or {}
 
     def close(self) -> None:
-        _stop_owned_server(self._proc)
-        self._proc = None
+        stop_owned_daemons(self._daemons, _EVENTS)
+        self._daemons.clear()
 
 
 def build_rpc_franka_backend(
@@ -1125,25 +1092,38 @@ def build_rpc_franka_backend(
         else:
             server_kind = "franka"
 
-    owned_proc: subprocess.Popen[bytes] | None = None
-    if not endpoint:
+    daemons: dict[str, ProcessDaemon] = {}
+    if endpoint:
+        rpc_client = make_rpc_client(str(endpoint))
+    else:
         if not robot_config:
             raise ValueError(
                 "Real Franka hardware block requires either 'hardware.env_endpoint' "
                 "(e.g. 'http://127.0.0.1:18081') or 'hardware.robot_config' "
                 "(path to robots/{franka,dual_franka}/config/*.yaml)."
             )
-        endpoint, owned_proc = _spawn_env_server_subprocess(
-            server_kind=server_kind,  # type: ignore[arg-type]
-            robot_config=str(robot_config),
-            task=task,
-            startup_timeout_s=float(hw.get("startup_timeout_s", 180.0)),
+        timeout_s = float(hw.get("startup_timeout_s", 180.0))
+        daemon, rpc_client = try_spawn_server(
+            daemons,
+            _EVENTS,
+            "env",
+            lambda: _spawn_env_server_subprocess(
+                server_kind=server_kind,
+                robot_config=str(robot_config),
+                task=task,
+            ),
         )
+        try:
+            try_wait_server(daemons, _EVENTS, "env", rpc_client, daemon, timeout_s)
+        except (KeyboardInterrupt, SystemExit):
+            # try_wait_server already rolls back ordinary startup exceptions.
+            stop_owned_daemons(daemons, _EVENTS)
+            raise
 
     try:
-        rpc_client = make_rpc_client(str(endpoint))
-        # Auto-detect whether the remote RPC server is dual-arm or single-arm from get_env_meta
         meta = rpc_client.call("env.get_env_meta", timeout_s=10.0)
+        if daemons and not (isinstance(meta, Mapping) and meta.get("ok")):
+            raise RuntimeError(f"Expected ready Franka hardware, got {meta!r}")
         is_dual_server = (
             meta.get("arms") == ["left", "right"]
             if "arms" in meta
@@ -1165,7 +1145,7 @@ def build_rpc_franka_backend(
                 dual_client,
                 task=task,
                 max_jaw_m=max_jaw_m,
-                owned_process=owned_proc,
+                owned_daemons=daemons,
                 settle_s=settle_s,
                 warmup_frames=warmup_frames,
             )
@@ -1195,10 +1175,10 @@ def build_rpc_franka_backend(
             single_client,
             task=task,
             max_jaw_m=max_jaw_m,
-            owned_process=owned_proc,
+            owned_daemons=daemons,
             settle_s=settle_s,
             warmup_frames=warmup_frames,
         )
     except BaseException:
-        _stop_owned_server(owned_proc)
+        stop_owned_daemons(daemons, _EVENTS)
         raise

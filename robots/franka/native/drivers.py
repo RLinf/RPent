@@ -34,36 +34,14 @@ class NoRecoveryArm(FrankyArm):
         robot_ip: str,
         *,
         execution_bounds: np.ndarray,
-        collision_settings: dict[str, float],
         motion_log: Path | None,
     ) -> None:
         super().__init__(robot_ip, realtime_config="enforce")
         self.execution_bounds = execution_bounds
-        self.collision_settings = collision_settings
         self.motion_log = motion_log
 
     def _open(self):
-        import franky
-
-        self._claim.acquire()
-        self._franky = franky
-        try:
-            self._robot = franky.Robot(
-                self._robot_ip,
-                **self.collision_settings,
-                realtime_config=getattr(
-                    franky.RealtimeConfig, self.REALTIME_CONFIGS[self._realtime_config]
-                ),
-            )
-            # The prior control-session error must not block a new connection.
-            # check_errors still checks the live controller's fault flags.
-            self._tracking_error = None
-            self.check_errors()
-            return self._robot
-        except BaseException:
-            self._robot = None
-            self._claim.release()
-            raise
+        raise RuntimeError("Waypoint motion requires the owner's open Franky session")
 
     def check_errors(self) -> None:
         """Raise when the controller reports an active fault."""

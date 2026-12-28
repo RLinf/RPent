@@ -84,12 +84,6 @@ class RPentRealSenseCamera(RealSenseCamera):
 class RPentFrankyArm(WaypointFrankyArm):
     """Keep SDK state and model queries on the worker owning the FCI session."""
 
-    # Hardware-side libfranka collision-reflex thresholds for this rig:
-    # J1-J7 torque thresholds in Nm, followed by Cartesian force/torque
-    # thresholds in N/Nm.  Keep all axes at the requested 100 threshold.
-    TORQUE_THRESHOLD = [100.0] * 7
-    FORCE_THRESHOLD = [100.0] * 6
-
     _controller_fault: str | None = None
 
     def _check_tracking_motion(self) -> None:

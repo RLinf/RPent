@@ -392,7 +392,7 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
             else:
                 pos_err = result["final_error_m"]
                 rot_err = result["final_error_rad"]
-                if not result["target_reached"]:
+                if not self.safety.pose_reached(pos_err, rot_err):
                     reason = "tracking_error"
         elif use_rpc_chunks:
             self._check_cancelled()
@@ -406,10 +406,7 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
                 rot_err = float(
                     Rotation.from_matrix(target_world_tool @ cur_tool.T).magnitude()
                 )
-                if (
-                    pos_err > self.safety.position_tolerance_m
-                    or rot_err > self.safety.rotation_tolerance_rad
-                ):
+                if not self.safety.pose_reached(pos_err, rot_err):
                     cmd_o_t_ee = tcp_to_o_t_ee_pose(
                         target_world_xyz, target_world_tool, opening, self.robotiq
                     )
@@ -428,10 +425,7 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
                     force, torque = self._read_wrench(arm)
                     if wrench_exceeds_limit(force, torque, self.safety):
                         reason = "blocked"
-                    elif (
-                        pos_err > self.safety.position_tolerance_m
-                        or rot_err > self.safety.rotation_tolerance_rad
-                    ):
+                    elif not self.safety.pose_reached(pos_err, rot_err):
                         reason = "max_steps"
         else:
             step_cap_m = self.safety.max_step_m
@@ -451,10 +445,7 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
                 ).as_rotvec()
                 pos_err = float(np.linalg.norm(dp))
                 rot_err = float(np.linalg.norm(rotvec))
-                if (
-                    pos_err <= self.safety.position_tolerance_m
-                    and rot_err <= self.safety.rotation_tolerance_rad
-                ):
+                if self.safety.pose_reached(pos_err, rot_err):
                     break
                 force, torque = self._read_wrench(arm)
                 if step_i > 0 and wrench_exceeds_limit(force, torque, self.safety):
@@ -477,10 +468,7 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
                 rot_err = float(
                     Rotation.from_matrix(target_world_tool @ cur_tool.T).magnitude()
                 )
-                if (
-                    pos_err > self.safety.position_tolerance_m
-                    or rot_err > self.safety.rotation_tolerance_rad
-                ):
+                if not self.safety.pose_reached(pos_err, rot_err):
                     reason = "max_steps"
 
         if reason is None and was_clipped:
