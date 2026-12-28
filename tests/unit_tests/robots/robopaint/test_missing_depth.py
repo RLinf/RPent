@@ -19,11 +19,12 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from robots.robopaint.lento.observation import ROBOPAINT_CAMERAS, prepare_step_capture
 
 
-def test_robopaint_omits_missing_depth_when_validation_disabled() -> None:
+def _make_missing_depth_env() -> SimpleNamespace:
     rgb = np.zeros((16, 16, 3), dtype=np.uint8)
     cam_spec = {
         "intrinsic_cv": np.eye(3, dtype=float).tolist(),
@@ -39,7 +40,7 @@ def test_robopaint_omits_missing_depth_when_validation_disabled() -> None:
             "cameras": {},
         },
     )
-    env = SimpleNamespace(
+    return SimpleNamespace(
         spec=lambda: {
             "proprio_groups": {"tcp_pose": [0, 7], "joint_pos": [7, 7]},
             "cameras": dict.fromkeys(ROBOPAINT_CAMERAS, cam_spec),
@@ -47,7 +48,19 @@ def test_robopaint_omits_missing_depth_when_validation_disabled() -> None:
         },
         get_obs=lambda **_kw: obs,
     )
-    cap = prepare_step_capture(env, task_id="t1", validate_depth=False)
+
+
+def test_robopaint_omits_missing_depth_when_validation_disabled() -> None:
+    cap = prepare_step_capture(
+        _make_missing_depth_env(), task_id="t1", validate_depth=False
+    )
     for cam in ROBOPAINT_CAMERAS:
         assert cam in cap["arrays"]
         assert "depth" not in cap["arrays"][cam]
+
+
+def test_robopaint_rejects_missing_depth_when_validation_enabled() -> None:
+    with pytest.raises(ValueError, match="missing metric depth"):
+        prepare_step_capture(
+            _make_missing_depth_env(), task_id="t1", validate_depth=True
+        )

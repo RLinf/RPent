@@ -776,18 +776,20 @@ def test_robocoliseum_state_task_success_non_leakage_and_parallel_budget_sanitiz
             par.get("execution", {}).get("episode_status") or {}
         )
 
-        # Early native_success mid-parallel marks both group and children completed.
-        orig_apply = rpc.facade.apply_joint_target
+        # Early native_success mid-parallel marks both group and children completed,
+        # even when a pose-target child has not yet reached its goal.
+        orig_step = rpc.raw_env.step
         step_counter = {"n": 0}
 
-        def _win_on_step_1(*a, **kw):
+        def _win_after_step_1(*a: Any, **kw: Any) -> Any:
+            out = orig_step(*a, **kw)
             step_counter["n"] += 1
             if step_counter["n"] == 1:
                 rpc.facade.evaluation.result["scores"]["E2E"] = 1
-            return orig_apply(*a, **kw)
+            return out
 
-        rpc.facade.apply_joint_target = _win_on_step_1
-        par_win = tk.execute_tool(
+        rpc.raw_env.step = _win_after_step_1
+        par_win_data = tk.execute_tool(
             "parallel",
             {
                 "actions": [
@@ -798,17 +800,27 @@ def test_robocoliseum_state_task_success_non_leakage_and_parallel_budget_sanitiz
                         "steps": 5,
                     },
                     {
-                        "primitive": "set_gripper",
+                        "primitive": "move_delta",
                         "arm": "right",
-                        "gripper": 1.0,
-                        "steps": 5,
+                        "dxyz": [0.05, 0.0, 0.0],
+                        "step_clip": 0.01,
+                        "max_steps": 5,
                     },
                 ]
             },
-        ).data["result"]
+        ).data
+        par_win = par_win_data["result"]
         assert par_win["status"] == "completed"
         assert par_win["stop_reason"] == "native_success"
-        assert all(c["status"] == "completed" for c in par_win["children"])
+        assert par_win["executed_steps"] == 1
+        assert par_win_data["state"]["task_success"] is True
+        assert par_win_data["state"]["environment_terminal"] is True
+        assert all(
+            c["status"] == "completed" and c["executed_steps"] == 1
+            for c in par_win["children"]
+        )
+        move_child = next(c for c in par_win["children"] if c["act"]["arm"] == "right")
+        assert move_child["reached"] is False
 
         # RoboColiseumPrimitives.completion() must gate native_success on terminated & not truncated.
         from robots.robocoliseum.primitives import RoboColiseumPrimitives
@@ -837,5 +849,38 @@ def test_robocoliseum_state_task_success_non_leakage_and_parallel_budget_sanitiz
             status={"task_success": True, "terminated": True, "truncated": False},
         )
         assert terminal_win["stop_reason"] == "native_success"
+    finally:
+        tk.close()
+
+
+def test_robocoliseum_single_arm_mid_action_native_success(tmp_path: Path) -> None:
+    tk, _env, rpc = _make_toolkit(tmp_path / "single_win")
+    try:
+        orig_step = rpc.raw_env.step
+        step_counter = {"n": 0}
+
+        def _win_after_step_1(*a: Any, **kw: Any) -> Any:
+            out = orig_step(*a, **kw)
+            step_counter["n"] += 1
+            if step_counter["n"] == 1:
+                rpc.facade.evaluation.result["scores"]["E2E"] = 1
+            return out
+
+        rpc.raw_env.step = _win_after_step_1
+        res = tk.execute_tool(
+            "move_delta",
+            {
+                "arm": "right",
+                "dxyz": [0.05, 0.0, 0.0],
+                "step_clip": 0.01,
+                "max_steps": 5,
+            },
+        ).data
+        assert res["result"]["status"] == "completed"
+        assert res["result"]["execution"]["stop_reason"] == "native_success"
+        assert res["result"]["execution"]["executed_steps"] == 1
+        assert res["result"]["execution"]["reached"] is False
+        assert res["state"]["task_success"] is True
+        assert res["state"]["environment_terminal"] is True
     finally:
         tk.close()
