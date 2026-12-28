@@ -33,7 +33,7 @@ from components.tools.lento.semantic_map import SemanticMap, format_semantic_map
 from robots.robocoliseum import contracts as _c
 from robots.robocoliseum.lento import observation as obs_mod
 from robots.robocoliseum.lento.prompts import LENTO_PRIMITIVE_NAMES
-from robots.robocoliseum.primitives import RoboColiseumPrimitives
+from robots.robocoliseum.primitives import RoboColiseumPrimitives, is_native_success
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState, StepRecord
 from rpent.tools import Toolkit, ToolResult, iter_tools, tool
@@ -360,7 +360,7 @@ class LentoRoboColiseumToolkit(Toolkit):
         src = ts if ts is not None else self._last_task_status
         if src is not None:
             return (
-                src.get("task_success") is True,
+                is_native_success(src),
                 bool(src.get("terminated")),
                 bool(src.get("truncated")),
             )
@@ -405,7 +405,7 @@ class LentoRoboColiseumToolkit(Toolkit):
                 ),
                 "measurements": deepcopy(self._measurements),
                 "actions_executed": self._actions_executed,
-                "task_success": bool(term and not trunc and native_ok),
+                "task_success": native_ok,
                 "observation_refs": refs,
                 "environment_terminal": bool(term or trunc),
             }
@@ -1382,7 +1382,7 @@ class LentoRoboColiseumToolkit(Toolkit):
                     close=status == "stuck", reason=f"finish_{status}"
                 )
             )
-            native_ok = ts.get("task_success") is True
+            native_ok = is_native_success(ts)
             accepted = status != "success" or native_ok
             with self._state_lock:
                 self._actions_executed += 1
