@@ -162,11 +162,9 @@ def _extract_camera_calibration(
         raw_pose = camera_meta.get("extrinsic_matrix")
     camera_axes = camera_meta.get("camera_axes", "opengl")
     if raw_k is None:
-        raise ValueError(
-            "camera intrinsic matrix must be finite (3,3) with positive focal lengths"
-        )
+        raise ValueError("camera metadata missing 'intrinsic_K' or 'intrinsic_matrix'")
     if raw_pose is None:
-        raise ValueError("camera extrinsic matrix must be finite (4,4)")
+        raise ValueError("camera metadata missing 'cam2world_gl' or 'extrinsic_matrix'")
     if not isinstance(camera_axes, str):
         raise ValueError(
             f"camera_axes must be 'opencv' or 'opengl', got {camera_axes!r}"

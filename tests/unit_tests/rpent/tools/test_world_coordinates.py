@@ -84,3 +84,23 @@ def test_extract_camera_calibration_avoids_double_flip_for_opengl() -> None:
 def test_extract_camera_calibration_rejects_invalid_inputs(meta: dict) -> None:
     with pytest.raises(ValueError):
         _extract_camera_calibration(meta, (6, 5))
+
+
+@pytest.mark.parametrize(
+    "meta,expected",
+    [
+        (
+            {"cam2world_gl": np.eye(4).tolist()},
+            "missing 'intrinsic_K' or 'intrinsic_matrix'",
+        ),
+        (
+            {"intrinsic_K": np.eye(3).tolist()},
+            "missing 'cam2world_gl' or 'extrinsic_matrix'",
+        ),
+    ],
+)
+def test_extract_camera_calibration_reports_missing_keys(
+    meta: dict, expected: str
+) -> None:
+    with pytest.raises(ValueError, match=expected):
+        _extract_camera_calibration(meta, (6, 5))

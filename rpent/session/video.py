@@ -77,11 +77,10 @@ class ActionClipHandle:
 
 
 def _frames_nbytes(frames: Sequence[Any]) -> int:
+    """Total buffer size of ``frames``; frames are NumPy arrays by contract."""
     total = 0
     for frame in frames:
-        nbytes = getattr(frame, "nbytes", None)
-        if type(nbytes) is int and nbytes >= 0:
-            total += nbytes
+        total += frame.nbytes
     return total
 
 

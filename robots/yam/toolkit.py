@@ -305,6 +305,8 @@ class YamToolkit(Toolkit):
             }
             return ToolResult(data=payload)
         self._save_episode_video()
+        # Sync-fallback encodes finish inline and are registered here; async
+        # encodes register at the next get_env_state flush.
         self._video.flush_completed()
         result = self._primitives.reset()
         # The initial ready/reset opens attempt 1 rather than bumping attempt.
