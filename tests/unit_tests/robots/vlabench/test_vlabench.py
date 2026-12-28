@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import ModuleType
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -34,6 +36,7 @@ from components.sim.vlabench.contracts import (
     env_identity,
 )
 from components.sim.vlabench.env_server import (
+    FRANKA_JOINT_NOMINAL,
     VLABenchEnvFacade,
     _vlabench_commit,
     make_env,
@@ -64,55 +67,103 @@ class PhysicsError(RuntimeError):
     """Fake MuJoCo PhysicsError matching class-name fail-closed check."""
 
 
+_BODIES = ("world", "franka/link5", "franka/left_finger", "franka/right_finger", "mug")
+_GEOMS = ("table", "link5", "finger1_pad_collision", "finger2_pad_collision", "mug")
+_HOME = np.array([0.1, 0.0, 0.4])
+_IDENTITY = [0.0, 0.0, 0.0, 1.0]
+
+
 class _RawEnv:
+    """Fake env: joints 1-3 move the end effector along x, y, z at a fixed orientation."""
+
     def __init__(self) -> None:
-        self.ee, self.q, self.f = np.array([0.1, 0, 0.4]), np.zeros(7), np.full(2, 0.04)
         self.acts: list[np.ndarray] = []
         self.ok = self.boom = self.fail_render = False
-        self.ik_mode, self.drift = "ok", 0.0
-        cids = {n: i for i, n in enumerate(VLABENCH_NATIVE_CAMERAS.values())}
-        jids = {f"franka/j{i}": i for i in range(7)}
+        self.sag = np.zeros(7)  # Joint error that the position servo never removes.
+        self.native_ik_reach = 0.011
+        self.native_ik_calls = 0
+        ids = {
+            "camera": list(VLABENCH_NATIVE_CAMERAS.values()),
+            "joint": [f"franka/j{i}" for i in range(7)],
+            "site": ["franka/end_effector"],
+            "body": _BODIES,
+            "geom": _GEOMS,
+        }
         self.robot = NS(
             n_dof=7,
             joints=[NS(full_identifier=f"franka/j{i}") for i in range(7)],
+            end_effector_site=NS(full_identifier="franka/end_effector"),
             mjcf_model=NS(find=lambda _k, n: n),
-            get_end_effector_pos=lambda _p: self.ee.copy(),
+            get_end_effector_pos=lambda _p: self.ee,
             get_end_effector_quat=lambda _p: np.array([1.0, 0, 0, 0]),
             get_qpos=lambda _p: self.q.copy(),
             get_qpos_from_ee_pos=self._ik,
         )
         m = NS(
-            name2id=lambda n, k: cids.get(n, -1) if k == "camera" else jids.get(n, -1),
-            id2name=lambda i, k: (
-                ("franka/finger_l" if i == 0 else "obj") if k == "body" else f"g{i}"
-            ),
-            geom_bodyid=np.array([0, 1]),
+            lever=1.0,  # Metres per radian of joints 1-3.
+            singular=False,
+            nv=9,
+            name2id=lambda n, k: ids[k].index(n),
+            id2name=lambda i, k: ids[k][i],
+            geom_bodyid=np.arange(5),
+            body_weldid=np.arange(5),
             actuator_trnid=np.c_[np.arange(7), np.zeros(7, int)],
             actuator_gainprm=np.full((7, 1), 10.0),
             actuator_biasprm=np.c_[np.zeros(7), np.full(7, -10.0), np.zeros(7)],
             actuator_gear=np.ones((7, 1)),
             actuator_forcelimited=np.ones(7, bool),
             actuator_forcerange=np.tile([-5.0, 5.0], (7, 1)),
-            jnt_dofadr=np.arange(7),
+            jnt_dofadr=np.arange(9),
+            jnt_qposadr=np.arange(9),
+            jnt_limited=np.zeros(9, bool),
+            jnt_range=np.zeros((9, 2)),
+            vis=NS(global_=NS(offwidth=640, offheight=480)),
         )
         d = NS(
-            ncon=1,
-            contact=[NS(geom=(0, 1), dist=-0.001)],
-            qfrc_bias=np.array([0, 2.0, 0, 0, 0, 0, 0]),
+            time=0.0,
+            qpos=np.r_[FRANKA_JOINT_NOMINAL, 0.04, 0.04],
+            qvel=np.zeros(9),
+            qacc=np.zeros(9),
+            qacc_warmstart=np.zeros(9),
+            act=np.zeros(0),
+            ctrl=np.zeros(9),
+            xpos=np.array([[0, 0, 0], [0, 0, 1], [0, 0.04, 0], [0, -0.04, 0], [0] * 3]),
+            site_xpos=np.zeros((1, 3)),
+            site_xmat=np.eye(3).reshape(1, 9),
+            ncon=0,
+            contact=[],
+            qfrc_bias=np.array([0, 2.0, 0, 0, 0, 0, 0, 0, 0]),
             cam_xmat=np.tile(np.eye(3).reshape(1, 9), (4, 1)),
             cam_xpos=np.tile([0.1, 0, 1.1], (4, 1)),
             warning=NS(number=np.zeros(8, int)),
         )
+        m.ptr, d.ptr = m, d
+        self.q, self.f = d.qpos[:7], d.qpos[7:]
         self.physics = NS(
             model=m,
             data=d,
+            forward=lambda: None,
             bind=lambda n: NS(qpos=np.array([self.f[0 if n.endswith("1") else 1]])),
             render=self._render,
+            _contexts=None,
         )
         self.task = NS(
             get_instruction=lambda: "Select the painting.",
             should_terminate_episode=lambda _p: self.ok,
         )
+
+    @property
+    def ee(self) -> np.ndarray:
+        return _fk(self.physics.model, self.physics.data)
+
+    def touch(self, *pairs: tuple[str, str]) -> None:
+        """Put the named geom pairs in contact."""
+        d = self.physics.data
+        d.contact = [
+            NS(geom=tuple(map(_GEOMS.index, pair)), dist=-0.001, pos=np.zeros(3))
+            for pair in pairs
+        ]
+        d.ncon = len(pairs)
 
     def _render(self, height: int, width: int, camera_id: int, depth: bool = False):
         del camera_id
@@ -122,11 +173,12 @@ class _RawEnv:
         return np.full(shape, 0.7 if depth else 120, np.float32 if depth else np.uint8)
 
     def _ik(self, **kw: Any):
-        pos = kw["pos"]
-        if self.ik_mode == "substep" and np.linalg.norm(pos - self.ee) > 0.01:
+        self.native_ik_calls += 1
+        if np.linalg.norm(kw["pos"] - self.ee) > self.native_ik_reach:
             return False, None
-        self.next_ee = pos.copy()
-        return True, self.q + 0.01
+        q = self.q.copy()
+        q[:3] += (kw["pos"] - self.ee) / self.physics.model.lever
+        return True, q
 
     def get_camera_matrix(self, _c: int, w: int, h: int):
         return np.array([[50.0, 0, w / 2], [0, 50.0, h / 2], [0, 0, 1.0]]), np.eye(4)
@@ -139,13 +191,41 @@ class _RawEnv:
         if self.boom:
             raise PhysicsError("NaN acceleration")
         self.acts.append(action.copy())
-        self.q, self.f = action[:7].copy(), action[7:9].copy()
-        if hasattr(self, "next_ee"):
-            self.ee = self.next_ee.copy() + np.array([self.drift, 0, 0])
+        self.q[:] = action[:7] - self.physics.data.qfrc_bias[:7] / 10.0 - self.sag
+        self.f[:] = action[7:9]
         return NS(last=lambda: False)
 
     def close(self) -> None:
         return
+
+
+def _fk(m: Any, d: Any) -> np.ndarray:
+    return _HOME + m.lever * (d.qpos[:3] - FRANKA_JOINT_NOMINAL[:3])
+
+
+@pytest.fixture(autouse=True)
+def fake_mujoco(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """MuJoCo functions for _RawEnv; the CPU unit environment has no mujoco."""
+    mod: Any = ModuleType("mujoco")
+    mod.calls = []
+
+    def kinematics(m: Any, d: Any) -> None:
+        mod.calls.append("kinematics")
+        d.site_xpos[0] = _fk(m, d)
+
+    def jac_site(m: Any, _d: Any, jp: np.ndarray, jr: np.ndarray, _sid: int) -> None:
+        mod.calls.append("jacSite")
+        jp[:], jr[:] = 0.0, 0.0
+        jp[:, :3] = 0.0 if m.singular else m.lever * np.eye(3)
+
+    def contact_force(_m: Any, _d: Any, _i: int, out: np.ndarray) -> None:
+        out[0] = 1.0
+
+    mod.mj_kinematics, mod.mj_jacSite = kinematics, jac_site
+    mod.mj_comPos = lambda _m, _d: mod.calls.append("comPos")
+    mod.mj_forward, mod.mj_contactForce = lambda _m, _d: None, contact_force
+    monkeypatch.setitem(sys.modules, "mujoco", mod)
+    return mod
 
 
 class _LocalFacade(VLABenchEnvFacade):
@@ -214,14 +294,15 @@ def _args(**ov: Any) -> argparse.Namespace:
 
 def test_env_server_contacts_budget_and_physics_error() -> None:
     fac, raw = _fac(10)
+    raw.touch(("finger1_pad_collision", "mug"), ("link5", "mug"))
     snap = fac.sensor_snapshot(cameras=VLABENCH_CAMERA_NAMES, height=32, width=32)
     assert len(snap["cameras"]) == 4
     contacts = snap["robot"]["model"]["contacts"]
     assert contacts["schema_version"] == "rpent.pad_contacts.v1"
-    assert set(contacts["contacts"]) == {"left", "right"}
+    assert [len(contacts["contacts"][side]) for side in ("left", "right")] == [1, 0]
+    assert len(contacts["arm_contacts"]) == 1
     assert contacts["includes_object_pose_ground_truth"] is False
-    assert "other_body" not in str(contacts)
-    assert "other_geom" not in str(contacts)
+    assert "mug" not in str(contacts)
     raw.ok = True
     ts = fac.task_status()
     assert ts["task_success"] and ts["terminated"] and not ts["episode_terminated"]
@@ -235,17 +316,18 @@ def test_env_server_gravity_comp_and_gripper_hold_preload() -> None:
     fac, raw = _fac()
     r1 = fac.execute_gripper(gripper=1.0, steps=2)
     assert r1["ok"] and r1["gravity_compensation"]["steps"] == 2
-    assert pytest.approx(raw.acts[0][1], abs=1e-6) == 0.2
+    assert pytest.approx(raw.acts[0][1], abs=1e-6) == FRANKA_JOINT_NOMINAL[1] + 0.2
     raw.f[:] = 0.02
-    r2 = fac.execute_pose(xyz=[0.11, 0, 0.4], quaternion_xyzw=[0, 0, 0, 1], max_steps=4)
-    assert r2["ok"] and np.allclose(raw.acts[-1][7:9], [0.0, 0.0])
+    r2 = fac.execute_pose(xyz=[0.12, 0, 0.4], quaternion_xyzw=_IDENTITY, max_steps=4)
+    assert r2["ok"] and r2["steps_used"] and np.allclose(raw.acts[-1][7:9], [0.0, 0.0])
 
 
 def test_env_server_ik_substep_and_cancel_tokens() -> None:
     fac, raw = _fac()
-    raw.ik_mode = "substep"
-    r = fac.execute_pose(xyz=[0.12, 0, 0.4], quaternion_xyzw=[0, 0, 0, 1], max_steps=10)
-    assert r["diagnostics"]["ik_substep_recoveries"] >= 1
+    # With no DLS progress, the native IK solves the half step it can reach.
+    raw.physics.model.singular = True
+    r = fac.execute_pose(xyz=[0.12, 0, 0.4], quaternion_xyzw=_IDENTITY, max_steps=10)
+    assert r["ok"] and r["diagnostics"]["ik_substep_recoveries"] >= 1
     mid = fac.begin_motion()
     assert fac.cancel_motion(motion_id=mid)["cancel_requested"] is True
     rc = fac.execute_gripper(gripper=-1.0, steps=3, motion_id=mid)
@@ -558,7 +640,6 @@ def test_toolkit_semantic_map_refresh_and_degradation(tmp_path: Path) -> None:
 
 def test_toolkit_pose_tol_finish_and_astra_finding1(tmp_path: Path) -> None:
     tk, _, raw = _tk(tmp_path, "none")
-    raw.drift = 0.05
     render = raw.physics.render
 
     def render_rotated(**kw: Any):
@@ -661,12 +742,6 @@ def test_vlabench_closing_ramp_and_physics_recovery() -> None:
     assert raw.acts[7][7] == pytest.approx(0.0, abs=1e-6)
 
     # PhysicsError with MuJoCo-like rollback state recovers cleanly into stop_reason="stalled".
-    raw.physics.data.qpos = np.zeros(9, dtype=float)
-    raw.physics.data.qvel = np.zeros(9, dtype=float)
-    raw.physics.data.qacc = np.zeros(9, dtype=float)
-    raw.physics.data.time = 0.0
-    raw.physics.forward = lambda: None
-
     calls = {"n": 0}
     orig_step = raw.step
 
@@ -734,7 +809,7 @@ def test_vlabench_symmetry_hd_planner_sizes_and_prompt(tmp_path: Path) -> None:
         tk.close()
 
     # A partly closed grip on a wide object keeps the exact goal while holding.
-    tk_wide, fac_wide, raw_wide = _tk(tmp_path / "wide", mode="none")
+    tk_wide, _, raw_wide = _tk(tmp_path / "wide", mode="none")
     try:
         tk_wide.execute_tool("set_gripper", {"gripper": 0.2, "steps": 8})
         raw_wide.f[:] = 0.035
@@ -752,8 +827,7 @@ def test_vlabench_symmetry_hd_planner_sizes_and_prompt(tmp_path: Path) -> None:
 
         # An object at one pad also keeps the exact goal, even after an opening.
         tk_wide.execute_tool("set_gripper", {"gripper": -1.0, "steps": 1})
-        pads = {"left": [{"token": "t"}], "right": []}
-        fac_wide._robot_contacts = lambda: {"contacts": pads, "arm_contacts": []}
+        raw_wide.touch(("finger1_pad_collision", "mug"))
         raw_wide.q[6] = 2.6
         res_pad = tk_wide.execute_tool(
             "move_pose",
@@ -809,125 +883,83 @@ def test_vlabench_symmetry_hd_planner_sizes_and_prompt(tmp_path: Path) -> None:
     assert "0.22-0.28" not in text
 
 
-def test_vlabench_ik_com_pos_joint_cap_and_post_clip_xy_scale(monkeypatch) -> None:
-    import sys
-    import types
+def _path(raw: _RawEnv) -> np.ndarray:
+    """Commanded joint 1-3 increments per step, without gravity compensation."""
+    q = np.array([act[:3] for act in raw.acts]) - [0.0, 0.2, 0.0]
+    return np.diff(np.vstack([FRANKA_JOINT_NOMINAL[:3], q]), axis=0)
 
-    from scipy.spatial.transform import Rotation
 
-    fac, _ = _fac(10)
+@pytest.mark.parametrize(
+    ("width", "caps"),
+    [
+        (None, [0.025] * 12),
+        (0.03, [0.007] * 3 + [0.014] * 4 + [0.022] * 5),
+        (0.02, [0.005] * 4 + [0.009] * 6 + [0.013] * 2),
+    ],
+)
+def test_vlabench_servo_caps_held_speed_and_lifts_first(
+    width: float | None, caps: list[float]
+) -> None:
+    fac, raw = _fac()
+    lateral = np.array(caps)
+    if width is not None:
+        raw.f[:] = width
+        fac._finger_target_cmd = np.zeros(2)
+        lateral[:8] *= 0.25
+    fac.execute_pose(xyz=[0.6, 0.0, 0.8], quaternion_xyzw=_IDENTITY, max_steps=12)
+    assert np.allclose(_path(raw)[:, 2], caps, atol=5e-4)
+    assert np.allclose(_path(raw)[:, 0], lateral, atol=5e-4)
 
-    # 1) Verify _solve_ik_waypoint applies xy_scale AFTER per-axis clipping.
-    captured_targets: list[np.ndarray] = []
 
-    def _fake_get_qpos(*, physics, pos, quat, inplace=False, joint_names=None):
-        captured_targets.append(np.asarray(pos, dtype=float).copy())
-        return True, np.zeros(7, dtype=float)
+@pytest.mark.parametrize(("width", "cap"), [(None, 0.16), (0.03, 0.12), (0.02, 0.08)])
+def test_vlabench_servo_caps_joint_step(
+    fake_mujoco: Any, width: float | None, cap: float
+) -> None:
+    fac, raw = _fac()
+    raw.physics.model.lever = 0.03  # The Cartesian caps alone ask for more.
+    if width is not None:
+        raw.f[:] = width
+        fac._finger_target_cmd = np.zeros(2)
+    fac.execute_pose(xyz=[0.4, 0.0, 0.4], quaternion_xyzw=_IDENTITY, max_steps=6)
+    assert np.abs(_path(raw)).max() == pytest.approx(cap)
+    # mj_jacSite needs mj_comPos, and the solver leaves both refreshed.
+    calls = fake_mujoco.calls
+    for i in (i for i, name in enumerate(calls) if name == "jacSite"):
+        assert calls[i - 2 : i] == ["kinematics", "comPos"]
+    assert calls[-2:] == ["kinematics", "comPos"]
 
-    fac._env.robot.get_qpos_from_ee_pos = _fake_get_qpos
-    c_xyz = np.array([0.0, 0.0, 0.4], dtype=float)
-    c_rot = Rotation.identity()
-    ok, _, wp_xyz, _, _ = fac._solve_ik_waypoint(
-        c_xyz,
-        c_rot,
-        np.array([0.20, -0.20, 0.10], dtype=float),
-        Rotation.identity(),
-        clip=0.005,
-        jnames=[f"j{i}" for i in range(7)],
-        xy_scale=0.25,
-    )
-    assert ok is True
-    assert captured_targets
-    delta_cmd = wp_xyz - c_xyz
-    assert np.allclose(delta_cmd, [0.00125, -0.00125, 0.005], atol=1e-9)
 
-    # 2) Verify _solve_dls_step calls mj_comPos before mj_jacSite (and on restore)
-    # and respects max_joint_step=0.08 per iteration rather than hardcoded 0.16.
-    call_order: list[str] = []
-    q_state = np.zeros(7, dtype=float)
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_vlabench_servo_integral_is_bounded_and_stall_ends_motion(sign: float) -> None:
+    for sag, stop, dist in ((0.012, "reached", 0.0), (0.021, "stalled", 0.006)):
+        fac, raw = _fac(100)
+        raw.sag[0] = sign * sag
+        goal = _HOME + [sign * 0.05, 0.0, 0.0]
+        rec = fac.execute_pose(
+            xyz=goal.tolist(), quaternion_xyzw=_IDENTITY, tol=0.002, max_steps=60
+        )
+        assert rec["stop_reason"] == stop and rec["steps_used"] < 40
+        # The integral removes up to 15 mm of steady-state error.
+        assert rec["final_dist_m"] == pytest.approx(dist, abs=0.002)
 
-    class _FakeModel:
-        nv = 7
-        ptr = object()
-        jnt_qposadr = np.arange(7, dtype=int)
-        jnt_dofadr = np.arange(7, dtype=int)
-        jnt_limited = np.zeros(7, dtype=int)
-        jnt_range = np.zeros((7, 2), dtype=float)
 
-        @staticmethod
-        def name2id(name: str, kind: str) -> int:
-            if kind == "site":
-                return 0
-            return int(name[1:])
+def test_vlabench_servo_counts_dls_half_steps() -> None:
+    for reach, recovered in ((1.0, False), (0.006, True)):
+        fac, _ = _fac()
+        solve = fac._solve_dls_step
 
-    class _FakeData:
-        ptr = object()
+        def _limited(c_xyz, c_rot, wp_xyz, wp_rot, _reach=reach, _solve=solve, **kw):
+            if np.linalg.norm(wp_xyz - c_xyz) > _reach:
+                return False, None
+            return _solve(c_xyz, c_rot, wp_xyz, wp_rot, **kw)
 
-        def __init__(self) -> None:
-            self.qpos = q_state.copy()
-            self.site_xpos = np.zeros((1, 3), dtype=float)
-            self.site_xmat = np.eye(3, dtype=float).reshape(1, 9)
-
-    fake_m = _FakeModel()
-    fake_d = _FakeData()
-    fac._env.physics.model = fake_m
-    fac._env.physics.data = fake_d
-    fac._env.robot.end_effector_site = types.SimpleNamespace(full_identifier="ee")
-    fac._env.robot.joints = [
-        types.SimpleNamespace(full_identifier=f"j{i}") for i in range(7)
-    ]
-    fac._env.robot.n_dof = 7
-    fac._env.robot.position_limits = (
-        np.full(7, -2.5, dtype=float),
-        np.full(7, 2.5, dtype=float),
-    )
-    fac._env.robot.get_qpos = lambda _phys: q_state.copy()
-    fac._gravity_layout_for_arm = lambda: {"dof_addresses": np.arange(7, dtype=int)}
-
-    fake_mujoco = types.ModuleType("mujoco")
-    seen_trial_deltas: list[float] = []
-
-    def _mj_kinematics(_m, _d):
-        call_order.append("kinematics")
-        seen_trial_deltas.append(float(np.max(np.abs(fake_d.qpos - q_state))))
-        # Linear FK along XYZ from q[:3]
-        fake_d.site_xpos[0] = fake_d.qpos[:3]
-
-    def _mj_com_pos(_m, _d):
-        call_order.append("comPos")
-
-    def _mj_jac_site(_m, _d, jp, jr, _sid):
-        call_order.append("jacSite")
-        jp[:, :] = 0.0
-        jr[:, :] = 0.0
-        jp[0, 0] = 1.0
-        jp[1, 1] = 1.0
-        jp[2, 2] = 1.0
-
-    fake_mujoco.mj_kinematics = _mj_kinematics
-    fake_mujoco.mj_comPos = _mj_com_pos
-    fake_mujoco.mj_jacSite = _mj_jac_site
-    monkeypatch.setitem(sys.modules, "mujoco", fake_mujoco)
-
-    dok, best_q = fac._solve_dls_step(
-        np.zeros(3, dtype=float),
-        Rotation.identity(),
-        np.array([0.5, 0.0, 0.0], dtype=float),
-        Rotation.identity(),
-        max_joint_step=0.08,
-        max_iters=2,
-    )
-    assert dok is True
-    assert best_q is not None
-    assert float(np.max(np.abs(best_q - q_state))) <= 0.08 + 1e-9
-    assert max(seen_trial_deltas) <= 0.08 + 1e-9
-    # Every jacSite must be immediately preceded by comPos (after kinematics),
-    # and finally block must restore kinematics + comPos.
-    jac_indices = [i for i, op in enumerate(call_order) if op == "jacSite"]
-    assert jac_indices
-    for jac_idx in jac_indices:
-        assert call_order[jac_idx - 2 : jac_idx] == ["kinematics", "comPos"]
-    assert call_order[-2:] == ["kinematics", "comPos"]
+        fac._solve_dls_step = _limited
+        rec = fac.execute_pose(
+            xyz=[0.15, 0.0, 0.4], quaternion_xyzw=_IDENTITY, step_clip=0.01
+        )
+        assert rec["ok"]
+        diag = rec.get("diagnostics", {"ik_dls_recoveries": 0})
+        assert (diag["ik_dls_recoveries"] > 0) is recovered
 
 
 def test_vlabench_held_ik_fallback_never_flips_and_physics_recovery_receipt() -> None:
@@ -938,21 +970,16 @@ def test_vlabench_held_ik_fallback_never_flips_and_physics_recovery_receipt() ->
     fac, raw = _fac(20)
     raw.f[:] = [0.02, 0.02]
     fac._finger_target_cmd = np.array([0.0, 0.0], dtype=float)
-    ik_calls = {"n": 0}
-
-    def _always_fail_ik(*_a, **_kw):
-        ik_calls["n"] += 1
-        return False, None, np.zeros(3), None, "failed"
-
-    fac._solve_ik_waypoint = _always_fail_ik
+    raw.physics.model.singular, raw.native_ik_reach = True, 0.0
     r_hold = fac.execute_pose(
         xyz=[0.25, 0.0, 0.4],
         quaternion_xyzw=[0.0, 0.0, 0.0, 1.0],
         gripper="hold",
         max_steps=5,
+        allow_ik_symmetry_flip=True,
     )
     assert r_hold["ik_failed"] is True
-    assert ik_calls["n"] == 1  # No flipped retry while holding!
+    assert raw.native_ik_calls == 3  # Three step sizes and no flipped retry.
     assert r_hold.get("orientation_symmetry_flip_z_pi") is None
 
     # Physics recovery inside at-pose gripper loop reports stop_reason="stalled" (not "reached"),
@@ -1020,16 +1047,10 @@ def test_vlabench_no_double_flip_and_physics_rollback_restores_ctrl_and_gravity(
 ) -> None:
     # 1) Surface flips near wrist limit once, sets allow_ik_symmetry_flip=False so server
     # never flips back to the wrist-breaching target on IK failure.
-    tk, fac, raw = _tk(tmp_path / "no_dbl", mode="none")
+    tk, _, raw = _tk(tmp_path / "no_dbl", mode="none")
     try:
         raw.q[6] = 2.6
-        ik_attempts = {"n": 0}
-
-        def _fail_ik(*_a, **_kw):
-            ik_attempts["n"] += 1
-            return False, None, np.zeros(3), None, "failed"
-
-        fac._solve_ik_waypoint = _fail_ik
+        raw.physics.model.singular, raw.native_ik_reach = True, 0.0
         res = tk.execute_tool(
             "move_pose",
             {
@@ -1041,7 +1062,7 @@ def test_vlabench_no_double_flip_and_physics_rollback_restores_ctrl_and_gravity(
         ).data["result"]
         assert res["native_arguments"].get("orientation_symmetry_flip_z_pi") is True
         assert res["native_arguments"].get("allow_ik_symmetry_flip") is False
-        assert ik_attempts["n"] == 1
+        assert raw.native_ik_calls == 3
     finally:
         tk.close()
 
@@ -1049,14 +1070,7 @@ def test_vlabench_no_double_flip_and_physics_rollback_restores_ctrl_and_gravity(
     # keeps gravity_compensation["steps"] aligned with steps_used.
     fac_rec, raw_rec = _fac(20)
     d = raw_rec.physics.data
-    d.qpos = np.ones(9, dtype=float)
-    d.qvel = np.zeros(9, dtype=float)
-    d.qacc = np.zeros(9, dtype=float)
-    d.act = np.array([0.25], dtype=float)
-    d.ctrl = np.array([0.5] * 9, dtype=float)
-    d.qacc_warmstart = np.zeros(9, dtype=float)
-    d.time = 1.25
-    raw_rec.physics.forward = lambda: None
+    d.act, d.ctrl[:], d.time = np.array([0.25]), 0.5, 1.25
     orig_step = raw_rec.step
     calls = {"n": 0}
 
@@ -1064,7 +1078,7 @@ def test_vlabench_no_double_flip_and_physics_rollback_restores_ctrl_and_gravity(
         calls["n"] += 1
         if calls["n"] == 1:
             d.qpos[:] = np.nan
-            d.ctrl[:] = 999.0
+            d.ctrl[:] = d.act[:] = 999.0
             d.qacc_warmstart[:] = np.nan
             raise PhysicsError("simulated divergence")
         return orig_step(action)
@@ -1076,158 +1090,21 @@ def test_vlabench_no_double_flip_and_physics_rollback_restores_ctrl_and_gravity(
     assert r["gravity_compensation"]["steps"] == 1
     assert np.all(np.isfinite(d.qpos))
     assert np.all(np.isfinite(d.qacc_warmstart))
-    assert np.allclose(d.ctrl, 0.5)
+    assert np.allclose(d.ctrl, 0.5) and np.allclose(d.act, 0.25)
 
 
-def test_vlabench_mj_forward_failure_skips_stale_contact_force_and_dls_execute_pose(
-    monkeypatch,
+def test_vlabench_mj_forward_failure_skips_stale_contact_force(
+    fake_mujoco: Any,
 ) -> None:
-    import sys
-    import types
+    fac, raw = _fac()
+    raw.touch(("finger1_pad_collision", "mug"))
+    assert fac._robot_contacts()["contacts"]["left"]
 
-    from scipy.spatial.transform import Rotation
-
-    # 1) When mj_forward raises, _robot_contacts must skip mj_contactForce so
-    # stale efc_force values are never reported as pad contacts.
-    fac_c, _raw_c = _fac(20)
-    contact_force_called = {"n": 0}
-
-    class _Contact:
-        geom = (0, 1)
-        dist = -0.001
-        pos = np.array([0.1, 0.0, 0.2], dtype=float)
-
-    class _FakeContactModel:
-        ptr = object()
-        geom_bodyid = [1, 2]
-        body_weldid = [0, 1, 2]
-
-        @staticmethod
-        def id2name(idx: int, kind: str) -> str:
-            if kind == "body":
-                return {1: "franka/left_finger", 2: "mug"}[idx]
-            return {0: "franka/finger1_pad_collision", 1: "mug_geom"}[idx]
-
-    class _FakeContactData:
-        ptr = object()
-        qpos = np.zeros(9, dtype=float)
-        qvel = np.zeros(9, dtype=float)
-        ncon = 1
-        contact = [_Contact()]
-
-    fac_c._env.physics.model = _FakeContactModel()
-    fac_c._env.physics.data = _FakeContactData()
-
-    fake_mj_fail = types.ModuleType("mujoco")
-
-    def _fail_forward(_m, _d):
+    def _fail(_m: Any, _d: Any) -> None:
         raise RuntimeError("mj_forward failed")
 
-    def _forbid_contact_force(_m, _d, _idx, _out):
-        contact_force_called["n"] += 1
-
-    fake_mj_fail.mj_forward = _fail_forward
-    fake_mj_fail.mj_contactForce = _forbid_contact_force
-    monkeypatch.setitem(sys.modules, "mujoco", fake_mj_fail)
-
-    contacts = fac_c._robot_contacts()
-    assert contact_force_called["n"] == 0
-    assert contacts["contacts"] == {"left": [], "right": []}
-
-    # 2) Verify realtime DLS IK labels ("dls" / "dls_substep") and execute_pose
-    # holding speed-cap + integral clamp path when has_realtime_dls=True.
-    fac_d, raw_d = _fac(30)
-    raw_d.f[:] = [0.02, 0.02]
-    fac_d._finger_target_cmd = np.array([0.0, 0.0], dtype=float)
-
-    fac_d._env.physics.model.ptr = object()
-    fac_d._env.physics.data.ptr = object()
-    fac_d._env.robot.end_effector_site = types.SimpleNamespace(full_identifier="ee")
-    fac_d._robot_contacts = lambda: {
-        "contacts": {"left": [], "right": []},
-        "arm_contacts": [],
-    }
-    fac_d._gravity_compensated_action = lambda action: action
-
-    # Check _solve_ik_waypoint returns "dls" (sc=1.0) and "dls_substep" (sc=0.5).
-    dls_calls = {"n": 0}
-
-    def _dls_first_ok(_cx, _cr, _wx, _wr, **_kw):
-        dls_calls["n"] += 1
-        return True, np.zeros(7, dtype=float)
-
-    fac_d._solve_dls_step = _dls_first_ok
-    ok1, _q1, _wx1, _wr1, how1 = fac_d._solve_ik_waypoint(
-        np.zeros(3),
-        Rotation.identity(),
-        np.array([0.01, 0.0, 0.0]),
-        Rotation.identity(),
-        0.025,
-        [],
-    )
-    assert ok1 is True and how1 == "dls"
-
-    def _dls_half_ok(_cx, _cr, _wx, _wr, **_kw):
-        dls_calls["n"] += 1
-        return (dls_calls["n"] % 2 == 1), (
-            np.zeros(7, dtype=float) if dls_calls["n"] % 2 == 1 else None
-        )
-
-    dls_calls["n"] = 0
-    fac_d._solve_dls_step = lambda _cx, _cr, wx, _wr, **_kw: (
-        (True, np.zeros(7, dtype=float))
-        if abs(float(wx[0])) <= 0.006
-        else (False, None)
-    )
-    ok2, _q2, _wx2, _wr2, how2 = fac_d._solve_ik_waypoint(
-        np.zeros(3),
-        Rotation.identity(),
-        np.array([0.01, 0.0, 0.0]),
-        Rotation.identity(),
-        0.025,
-        [],
-    )
-    assert ok2 is True and how2 == "dls_substep"
-
-    # Now exercise execute_pose with has_realtime_dls=True while holding:
-    # verify holding speed-cap (eff_clip<=0.005, eff_max_q=0.08) and i_err clamping.
-    seen_solve_kwargs: list[dict[str, float]] = []
-    seen_d_xyz: list[np.ndarray] = []
-
-    def _spy_solve_ik(c_xyz, c_rot, d_xyz, d_rot, clip, jnames, **kw):
-        seen_solve_kwargs.append(
-            {"clip": float(clip), "max_joint_step": float(kw["max_joint_step"])}
-        )
-        seen_d_xyz.append(d_xyz.copy())
-        return True, np.zeros(7, dtype=float), c_xyz, c_rot, "dls"
-
-    fac_d._solve_ik_waypoint = _spy_solve_ik
-    # Keep robot slightly below target (<0.025m) and barely moving (<0.004m) to build & clamp i_err.
-    orig_step = raw_d.step
-
-    def _tiny_move_step(action):
-        out = orig_step(action)
-        raw_d.ee[:] = [0.20, 0.0, 0.40]
-        return out
-
-    raw_d.ee[:] = [0.20, 0.0, 0.40]
-    raw_d.step = _tiny_move_step
-    res = fac_d.execute_pose(
-        xyz=[0.22, 0.0, 0.40],
-        quaternion_xyzw=[0.0, 0.0, 0.0, 1.0],
-        gripper="hold",
-        max_steps=8,
-        tol=0.002,
-    )
-    assert seen_solve_kwargs
-    # First step while narrow-holding must clamp clip<=0.005 and max_joint_step=0.08.
-    assert seen_solve_kwargs[0]["clip"] <= 0.005 + 1e-12
-    assert seen_solve_kwargs[0]["max_joint_step"] == 0.08
-    # Integral error grows over stalled steps and is clamped to +0.015 (so eff_d_xyz[0] <= 0.02 + 0.015 = 0.035).
-    assert seen_d_xyz[-1][0] > seen_d_xyz[0][0] + 0.005
-    assert seen_d_xyz[-1][0] <= 0.035 + 1e-9
-    # Pure "dls" steps must NOT increment ik_dls_recoveries.
-    assert (res.get("diagnostics") or {}).get("ik_dls_recoveries", 0) == 0
+    fake_mujoco.mj_forward = _fail
+    assert fac._robot_contacts()["contacts"] == {"left": [], "right": []}
 
 
 def test_vlabench_repeated_close_keeps_grip_on_held_object() -> None:
@@ -1245,9 +1122,6 @@ def test_vlabench_repeated_instability_keeps_grip_and_stays_detected() -> None:
     fac.execute_gripper(gripper=1.0, steps=8)
     raw.f[:] = 0.019
     d = raw.physics.data
-    d.qpos, d.qvel, d.qacc = np.ones(9), np.zeros(9), np.zeros(9)
-    d.time = 1.0
-    raw.physics.forward = lambda: None
     orig_step, unstable = raw.step, {"next": True}
 
     def _step(action: np.ndarray):
@@ -1273,5 +1147,5 @@ def test_vlabench_repeated_instability_keeps_grip_and_stays_detected() -> None:
         )
         assert rec["stop_reason"] == "stalled"
         assert rec["diagnostics"]["physics_instability_recovered"] is True
-        assert np.allclose(d.qpos, 1.0)
+        assert np.allclose(raw.q, FRANKA_JOINT_NOMINAL)
         assert np.allclose(raw.acts[-1][7:9], 0.0)
