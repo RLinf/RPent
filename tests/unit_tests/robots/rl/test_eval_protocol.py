@@ -71,7 +71,8 @@ def test_live_summary_uses_the_paper_episode_ids(tmp_path):
     assert overall["sr_pct"] == 99.6
     assert overall["paper_sr_pct"] == 100.0
     assert report["four_benchmark_mean_pct"] == 50.0
-    assert "Four-benchmark mean | 50.0%" in (tmp_path / "report.md").read_text()
+    report_md = (tmp_path / "report.md").read_text()
+    assert "Quick Start | Four-benchmark mean | 50.0%" in report_md
 
     # More files than expected cannot make a duplicate valid ID count twice.
     duplicate = robotwin / "episodes/duplicate"

@@ -4,13 +4,15 @@
 
 # RUA-R1: Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [项目主页](https://rua-r1.github.io) · [权重与结果](#论文结果) · [引用论文](https://rua-r1.github.io/#citation)
+[English](README.md) · [简体中文](README.zh-CN.md) · [项目主页](https://rua-r1.github.io) · [快速开始](#快速开始) · [权重与结果](#论文结果) · [引用论文](https://rua-r1.github.io/#citation)
 
 RUA-R1 通过 RPent 提供的 **RUA-Harness** 观察场景、确定物体的三维位置并控制机器人。这套工具贯穿 7 个仿真器上的训练、九项仿真评测和真机部署。
 
+![RUA-R1 架构与实验结果。训练先后使用 5 个和 7 个仿真器，模型可直接迁移到真机。](https://raw.githubusercontent.com/rua-r1/rua-r1.github.io/f437f2a2ac365651d8cad020795cb50f28f67d84/assets/figures/overview.png)
+
 ## 快速开始
 
-**[训练至第 65 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md)** · [部署 5 个仿真器](robots/rl/README.md) · [四项评测（8 张 H100）](robots/rl/eval/README.md#quick-start)
+**[四项评测（8 张 H100）](robots/rl/eval/README.md#quick-start)** · [部署 5 个仿真器](robots/rl/README.md) · [训练至第 65 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md)
 
 | 仓库与论文分支 | 分工 |
 | --- | --- |
@@ -19,35 +21,36 @@ RUA-R1 通过 RPent 提供的 **RUA-Harness** 观察场景、确定物体的三�
 
 ## 论文结果
 
-论文表 2 的[四项平均成功率](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/README.zh-CN.md#论文结果)中，LIBERO（ID）、LIBERO-PRO（OOD）、RoboLab-120 和 RoboTwin 2.0 各占 25%。Stage 2 从另一轮 Stage 1 训练的第 65 步续训。
+[论文表 2](https://rua-r1.github.io/#results) 的九项平均分由八项任务成功率（%）和 ArkPaint 图像相似度（0–100 分）等权计算。快速开始只统计 LIBERO、LIBERO-PRO、RoboLab-120 和 RoboTwin 2.0 的平均成功率。
 
-| BF16 权重 | 训练阶段 | 仿真器数量 | 四项平均 |
-| --- | --- | ---: | ---: |
-| [RUA-R1-Stage1](https://huggingface.co/RLinf/RUA-R1-Stage1) | [Stage 1 · 第 65 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md) | 5 | 70.8% |
-| [RUA-R1](https://huggingface.co/RLinf/RUA-R1) | [Stage 2 · 第 200 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2) | 7 | **80.0%** |
+| 模型权重 | 训练步数 | 仿真器数量 | 九项平均分 |
+| --- | ---: | ---: | ---: |
+| [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) + RUA-Harness | 0 | 0 | 19.7 |
+| [RUA-R1-Stage1](https://huggingface.co/RLinf/RUA-R1-Stage1) | [65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md) | 5 | 52.2 |
+| [RUA-R1](https://huggingface.co/RLinf/RUA-R1) | [200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2) | 7 | **57.3** |
+
+论文中，Stage 2 的起点是另一次 5-Sim 训练在第 65 步保存的 checkpoint。
 
 <details>
 <summary>查看九项仿真评测结果</summary>
 
 | 评测基准 | Qwen3.8-27B + RUA-Harness | Stage 1 | Stage 2 |
 | --- | ---: | ---: | ---: |
-| LIBERO (ID) | 13.0% | 82.5% | **89.0%** |
-| LIBERO-PRO (OOD) | 15.0% | 78.5% | **88.3%** |
-| RoboLab-120 | 25.4% | **67.9%** | 66.7% |
-| RoboTwin 2.0 | 26.1% | 54.2% | **75.9%** |
+| LIBERO (ID) | 13.0% | 78.5% | **89.0%** |
+| RoboTwin 2.0 | 26.1% | 47.0% | **60.2%** |
 | RoboDojo | 3.0% | 12.2% | **13.7%** |
-| Meta-World | 18.2% | 73.0% | **76.4%** |
-| ManiSkill 3 | 40.0% | 65.0% | **66.8%** |
-| RoboPaint OOD（图像相似度，满分 100） | 25.7 | 37.9 | **42.0** |
-| RoboUniverse | 10.5% | 23.0% | **34.0%** |
-
-RoboPaint 评测中，Stage 1 每次调用最多提交 16 个路径点，基座模型和 Stage 2 最多提交 4 个。
+| RoboLab-120 | 25.4% | 65.0% | **66.7%** |
+| Meta-World | 18.2% | 68.2% | **69.6%** |
+| ManiSkill 3 | 40.0% | 63.6% | **64.5%** |
+| ArkPaint (OOD) | 25.7 | 37.9 | **42.0** |
+| LIBERO-PRO (OOD) | 15.0% | 73.2% | **83.8%** |
+| RoboUniverse (OOD) | 10.5% | 24.0% | **26.5%** |
 
 </details>
 
 ### 真机零样本迁移
 
-前两项列出 10 次测试中的成功次数。最后一项三个模型均完成了全部 3 次测试，表中比较平均用时（论文图 11）。
+论文图 9 给出前两项任务各 10 次测试中的成功次数。最后一项任务中，三个模型均完成了全部 3 次测试，图 10 比较了平均用时。
 
 | 任务 | Qwen3.8-27B | GPT-6 Astra | RUA-R1 |
 | --- | ---: | ---: | ---: |

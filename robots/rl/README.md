@@ -91,7 +91,7 @@ The last command downloads the full ManiSkill asset collection. For a smaller in
 <details>
 <summary>Stage 1 · RoboPaint worker and scoring service</summary>
 
-Install the [Linux player](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/envs/1.0.5/linux) and [task 107](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/tasks/0100-0199/0107-RobotPainting/task-v1/env-1.0.5/linux) together. The player and mod supply the simulator. Generate the training references in the next step.
+The paper calls RoboPaint **ArkPaint**. Install the [Linux player](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/envs/1.0.5/linux) and [task 107](https://huggingface.co/datasets/P90-RushB/AgentArk/tree/main/artifacts/tasks/0100-0199/0107-RobotPainting/task-v1/env-1.0.5/linux) together. The player and mod supply the simulator. Generate the training references in the next step.
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -233,7 +233,7 @@ Return to [RLinf to launch training](https://github.com/RLinf/RLinf/blob/reprodu
 
 ### RoboTwin
 
-Install [RoboTwin](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html) for the four Table 2 benchmarks or for Stage 2 training. Keep the asset directory writable during the first launch so cuRobo can resolve absolute paths.
+Install [RoboTwin](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html) for the [four-benchmark evaluation](eval/README.md#quick-start) or Stage 2 training. Keep the asset directory writable during the first launch so cuRobo can resolve absolute paths.
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"

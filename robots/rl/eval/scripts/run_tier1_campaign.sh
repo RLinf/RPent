@@ -7,7 +7,7 @@
 # Required env vars:
 #   BASE_MODEL=/path/to/Qwen3.8-27B
 #   RL_MODEL=/path/to/checkpoint/actor/hf_checkpoint   (alias: STAGE1_MODEL)
-# For the Table 2 Stage 1 checkpoint, pass --robopaint-max-actions-per-call 16.
+# For the Stage 1 example, pass --robopaint-max-actions-per-call 16.
 # Optional env vars:
 #   RL_MODEL_TAG           (default: stage2_step200)
 #   RPENT_EVAL_WORKTREE    (default: repo root containing this script)

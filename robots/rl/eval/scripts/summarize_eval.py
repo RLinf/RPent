@@ -969,7 +969,7 @@ def render_markdown(
 
     if any("four_benchmark_mean_pct" in rep for rep in models_report.values()):
         add_row(
-            "Table 2",
+            "Quick Start",
             "Four-benchmark mean",
             lambda r: r.get("four_benchmark_mean_pct"),
             digits=1,

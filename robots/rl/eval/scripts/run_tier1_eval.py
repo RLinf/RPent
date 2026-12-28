@@ -25,10 +25,10 @@ Default GPU layout on an 8-GPU node:
   * Non-Isaac headless EGL/Vulkan environments (libero, liberopro, metaworld, maniskill, robotwin)
     use all 4 sim_gpus[0..3].
 - Adjacent environments sharing a `pool_group` (libero -> liberopro) reuse the same warm SimPool.
-- Drives `robots.rl.eval.rollout` with exact RUA-R1 unified 128K TTS evaluation defaults:
+- Drives `robots.rl.eval.rollout` with these evaluation defaults:
   T=0.6, top_p=0.90, top_k=20, context_window=131072, compaction_max_tokens=115000, keep=10/4/4,
   max_turns=100, max_episode_steps=25000, max_parallel_read_calls=1, max_output_retries=1,
-  `--save-trajectory`, `--resume`, and automatic infra-retry sweeps until completion.
+  `--save-trajectory`, `--resume`, and up to four sweeps for missing episodes.
 """
 
 from __future__ import annotations
@@ -950,8 +950,8 @@ def main() -> None:
         choices=(4, 16),
         default=4,
         help=(
-            "RoboPaint waypoints per call in Table 2 (16 for Stage 1, "
-            "4 for the base model and Stage 2). Other benchmarks use 4."
+            "ArkPaint (RoboPaint) waypoints per call (default: 4, Table 10: 16). "
+            "Other benchmarks use 4."
         ),
     )
     parser.add_argument(

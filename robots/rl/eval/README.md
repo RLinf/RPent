@@ -2,7 +2,7 @@
 
 ## Quick Start
 
-Reproduce the four-benchmark mean in Table 2 on LIBERO (ID), LIBERO-PRO (OOD), RoboLab-120 and RoboTwin 2.0. The [evaluation protocol](#evaluation-protocol) includes fixed task lists and sampling settings. [Five more benchmarks](#benchmark-coverage) are optional.
+Evaluate LIBERO (ID), LIBERO-PRO (OOD), RoboLab-120 and RoboTwin 2.0 with [fixed tasks and sampling settings](#evaluation-protocol). The Quick Start reports the mean success rate on these four benchmarks. [Table 2](../../../README.md#paper-results) averages all [nine benchmarks](#benchmark-coverage).
 
 > Use a **dedicated 8 × 80 GB H100 node**. The [runner](scripts/run_tier1_eval.py) serves the model on GPUs 4–7 and cycles through simulators on GPUs 0–3. It stops matching simulator, SGLang and CUDA MPS processes by name and clears Isaac Sim shared memory.
 
@@ -64,7 +64,7 @@ PY
 </details>
 
 <details>
-<summary>Run all nine benchmarks including RoboPaint</summary>
+<summary>Run all nine benchmarks including ArkPaint (RoboPaint)</summary>
 
 Complete the eight-benchmark setup above. Add the [RoboPaint worker, player and scoring service](../README.md#prepare-the-simulator-nodes). This brings the expected count to 2,464 valid episodes out of 2,465.
 
@@ -89,7 +89,9 @@ bash robots/rl/deploy/start_headless_xorg.sh start "3" 100
 
 ### 2. Evaluate a checkpoint
 
-Choose one model below. Use a new `tag` when you change weights or settings. The runner reuses completed episodes under the same tag. `paint_k` only affects the optional RoboPaint benchmark.
+Choose one model. Use a fresh `tag` for each independent run. The paper reports single-pass results (Pass@1). The runner reuses completed episodes under the same tag and can retry missing episodes after infrastructure errors.
+
+`paint_k` only affects ArkPaint (`robopaint`). The examples use 4 waypoints per call for Qwen3.8-27B and Stage 2, and 16 for Stage 1. To use the limit in Table 10, set `paint_k=16` for every checkpoint.
 
 **Hugging Face weights** · To download [Stage 1](https://huggingface.co/RLinf/RUA-R1-Stage1), replace the first line of the [Stage 2](https://huggingface.co/RLinf/RUA-R1) example with `repo=RUA-R1-Stage1 paint_k=16`.
 
@@ -124,14 +126,6 @@ RPENT_ROOT="$PWD" "$RPENT_SGLANG_PYTHON" robots/rl/eval/scripts/run_tier1_eval.p
 Open `$RPENT_EVAL_OUTPUT_ROOT/$tag/tier1_summary.md`. The **Four-benchmark mean** row gives equal weight to the four unrounded success rates. Read the unrounded mean from `tier1_summary.json` under `$tag` → `four_benchmark_mean_pct`.
 
 The mean requires one result for each of **1,469 valid episode IDs**. The paper split excludes `robotwin-place_a2b_right-s100005`. If your simulator completes this case, it still counts toward the raw RoboTwin results. The summary omits the mean for partial runs or duplicate valid IDs.
-
-Stage 2 resumed from step 65 of a separate [five-simulator run](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2).
-
-| Paper checkpoint | LIBERO (ID) | LIBERO-PRO (OOD) | RoboLab-120 | RoboTwin 2.0 | Mean |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Qwen3.8-27B | 13.0% | 15.0% | 25.4% | 26.1% | **19.9%** |
-| Stage 1 · Step 65 | 82.5% | 78.5% | 67.9% | 54.2% | **70.8%** |
-| Stage 2 · Step 200 | 89.0% | 88.3% | 66.7% | 75.9% | **80.0%** |
 
 If a run ends with missing or duplicate IDs, the launcher exits with a nonzero status and saves the partial summary. Check `missing_query_ids` and `duplicate_query_ids` under each benchmark’s `overall` in the JSON report. Inspect `rollout.log` and `infra_errors.jsonl` in the affected benchmark directory. Fix the error and rerun with the same tag and model to resume. The runner restarts SGLang when the model tag changes.
 
@@ -171,22 +165,13 @@ Each [JSONL file](benchmarks/tier1/) fixes the episode IDs, instructions and sim
 
 ### Sampling and action limits
 
-| Setting | Table 2 evaluation |
+| Setting | Quick Start |
 | --- | --- |
 | Temperature / top-p / top-k | `0.6` / `0.90` / `20` |
 | Model sampling seed | Unset. The optional `--seed` sets the model seed and leaves the environment inputs unchanged. |
 | Generation and context | Up to 8,192 tokens per reply and 131,072 tokens of context |
 | Episode limits | 100 model turns and up to 25,000 simulator steps, subject to each simulator's own limit |
-| Actions per call (`K_max`) | 4 on all four core benchmarks |
-
-For RoboPaint, set `--robopaint-max-actions-per-call` to the limit recorded in each Table 2 run. All other benchmarks use 4.
-
-| RoboPaint | Qwen3.8-27B | Stage 1 · Step 65 | Stage 2 · Step 200 |
-| --- | ---: | ---: | ---: |
-| Waypoints per call | 4 | 16 | 4 |
-| Visual similarity (0–100) | 25.7 | 37.9 | 42.0 |
-
-The three RoboPaint runs used the same 30 reference images with different waypoint limits. These scores are separate from the four-benchmark mean.
+| Actions per call (`K_max`) | 4 on all benchmarks except ArkPaint, which uses `--robopaint-max-actions-per-call` |
 
 ## Benchmark Coverage
 

@@ -4,13 +4,15 @@
 
 # RUA-R1: Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Project](https://rua-r1.github.io) · [Checkpoints and results](#paper-results) · [Cite RUA-R1](https://rua-r1.github.io/#citation)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Project](https://rua-r1.github.io) · [Quick Start](#quick-start) · [Checkpoints and results](#paper-results) · [Cite RUA-R1](https://rua-r1.github.io/#citation)
 
 RPent provides **RUA-Harness**, the tools RUA-R1 uses to inspect scenes, locate objects in 3D and control robots. We use the same tools across seven training simulators, nine simulation benchmarks and physical robots.
 
+![RUA-R1 architecture and results. Training expands from five to seven simulators before zero-shot transfer to physical robots.](https://raw.githubusercontent.com/rua-r1/rua-r1.github.io/f437f2a2ac365651d8cad020795cb50f28f67d84/assets/figures/overview.png)
+
 ## Quick Start
 
-**[Train to step 65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md)** · [Deploy five simulators](robots/rl/README.md) · [Evaluate on four benchmarks (8 H100s)](robots/rl/eval/README.md#quick-start)
+**[Evaluate on four benchmarks (8 H100s)](robots/rl/eval/README.md#quick-start)** · [Deploy five simulators](robots/rl/README.md) · [Train to step 65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md)
 
 | Repository and branch | Role |
 | --- | --- |
@@ -19,35 +21,36 @@ RPent provides **RUA-Harness**, the tools RUA-R1 uses to inspect scenes, locate 
 
 ## Paper Results
 
-The [four-benchmark mean](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/README.md#paper-results) in Table 2 gives equal weight to LIBERO (ID), LIBERO-PRO (OOD), RoboLab-120 and RoboTwin 2.0. Stage 2 started from step 65 of a separate five-simulator run.
+[Table 2](https://rua-r1.github.io/#results) averages eight success rates (%) and the ArkPaint visual similarity score (0–100) with equal weight. The evaluation Quick Start reports the mean success rate on LIBERO, LIBERO-PRO, RoboLab-120 and RoboTwin 2.0.
 
-| BF16 weights | Training | Simulators | Mean |
-| --- | --- | ---: | ---: |
-| [RUA-R1-Stage1](https://huggingface.co/RLinf/RUA-R1-Stage1) | [Stage 1 · Step 65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) | 5 | 70.8% |
-| [RUA-R1](https://huggingface.co/RLinf/RUA-R1) | [Stage 2 · Step 200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) | 7 | **80.0%** |
+| Weights | Training step | Simulators | Nine-benchmark average |
+| --- | ---: | ---: | ---: |
+| [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) + RUA-Harness | 0 | 0 | 19.7 |
+| [RUA-R1-Stage1](https://huggingface.co/RLinf/RUA-R1-Stage1) | [65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) | 5 | 52.2 |
+| [RUA-R1](https://huggingface.co/RLinf/RUA-R1) | [200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) | 7 | **57.3** |
+
+For Stage 2, we resumed training from the step 65 checkpoint of a separate five-simulator run.
 
 <details>
 <summary>Compare all nine simulation benchmarks</summary>
 
 | Benchmark | Qwen3.8-27B + RUA-Harness | Stage 1 | Stage 2 |
 | --- | ---: | ---: | ---: |
-| LIBERO (ID) | 13.0% | 82.5% | **89.0%** |
-| LIBERO-PRO (OOD) | 15.0% | 78.5% | **88.3%** |
-| RoboLab-120 | 25.4% | **67.9%** | 66.7% |
-| RoboTwin 2.0 | 26.1% | 54.2% | **75.9%** |
+| LIBERO (ID) | 13.0% | 78.5% | **89.0%** |
+| RoboTwin 2.0 | 26.1% | 47.0% | **60.2%** |
 | RoboDojo | 3.0% | 12.2% | **13.7%** |
-| Meta-World | 18.2% | 73.0% | **76.4%** |
-| ManiSkill 3 | 40.0% | 65.0% | **66.8%** |
-| RoboPaint OOD (visual similarity, 0–100) | 25.7 | 37.9 | **42.0** |
-| RoboUniverse | 10.5% | 23.0% | **34.0%** |
-
-RoboPaint allowed 16 waypoints per call for Stage 1 and 4 for the base model and Stage 2.
+| RoboLab-120 | 25.4% | 65.0% | **66.7%** |
+| Meta-World | 18.2% | 68.2% | **69.6%** |
+| ManiSkill 3 | 40.0% | 63.6% | **64.5%** |
+| ArkPaint (OOD) | 25.7 | 37.9 | **42.0** |
+| LIBERO-PRO (OOD) | 15.0% | 73.2% | **83.8%** |
+| RoboUniverse (OOD) | 10.5% | 24.0% | **26.5%** |
 
 </details>
 
 ### Zero-Shot Transfer to Physical Robots
 
-Figure 11 reports successes in 10 trials for the first two tasks. All three models succeeded in all three trials on the last task, so we report mean completion time.
+Figure 9 reports successes in 10 trials for each of the first two tasks. All three models completed all three trials of the last task, so Figure 10 compares mean completion times.
 
 | Task | Qwen3.8-27B | GPT-6 Astra | RUA-R1 |
 | --- | ---: | ---: | ---: |
