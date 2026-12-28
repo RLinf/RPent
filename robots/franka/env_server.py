@@ -23,6 +23,10 @@ from typing import Any
 
 import numpy as np
 
+from robots.franka.native.waypoint_protocol import (
+    WAYPOINT_PROTOCOL,
+    waypoint_protocol_error,
+)
 from robots.franka.runtime_config import load_runtime_config
 from rpent.components.env.facade import BaseEnvFacade
 from rpent.utils.logging import get_logger
@@ -48,6 +52,7 @@ class FrankaEnvFacade(BaseEnvFacade):
     _OPTIONAL_METHODS = (
         "set_gripper_width",
         "move_pose",
+        "move_native_pose",
     )
 
     def __init__(self, backend: Any) -> None:
@@ -116,6 +121,8 @@ def _create_worker_class():
             self.action_scale = np.asarray(env_config.action_scale, dtype=np.float32)
             self.use_relative_frame = bool(cfg.env.eval.get("use_relative_frame", True))
 
+            self._supports_waypoint = self._raw_rlinf_env().supports_waypoints()
+
         def get_env_meta(self) -> dict[str, Any]:
             return {
                 "ok": True,
@@ -124,6 +131,9 @@ def _create_worker_class():
                 "use_relative_frame": self.use_relative_frame,
                 "supports_set_gripper_width": True,
                 "supports_move_pose": True,
+                "arms": ["single"],
+                "waypoint_protocol": WAYPOINT_PROTOCOL,
+                "supports_waypoint": self._supports_waypoint,
             }
 
         def close_env(self) -> None:
@@ -447,6 +457,14 @@ def _create_worker_class():
                 "steps_used": 1,
                 "robot_state": self.get_robot_state(),
             }
+
+        def move_native_pose(self, *, request: dict[str, Any]) -> dict[str, Any]:
+            """Dispatch an absolute waypoint without replaying it on failure."""
+            if error := waypoint_protocol_error(request):
+                return {"ok": False, "error": error}
+            if not self._supports_waypoint:
+                return {"ok": False, "error": "Waypoint controller unavailable"}
+            return self._raw_rlinf_env().move_native_pose(request)
 
         def move_pose(
             self,

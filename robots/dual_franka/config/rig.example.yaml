@@ -1,0 +1,135 @@
+# Example two-arm FR3 rig. Supply local addresses, serials, calibration and reset poses.
+robot:
+  realtime_config: enforce   # this PC runs a PREEMPT_RT kernel
+  single_node: true
+  compliance:
+    translational_stiffness: 1000
+    rotational_stiffness: 40
+    translational_clip: 0.02
+    rotational_clip: 0.10
+    max_step: 0.02
+    max_step_rad: 0.15
+    max_delta_tau: 0.2
+  # rpent_robotiq_2f85 attaches without motion and reuses each USB adapter's
+  # saved stroke.
+  arms:
+    left:
+      ip: "192.0.2.2"
+      gripper:
+        type: rpent_robotiq_2f85
+        connection: "/dev/serial/by-id/LEFT_ADAPTER"
+    right:
+      ip: "192.0.2.3"
+      gripper:
+        type: rpent_robotiq_2f85
+        connection: "/dev/serial/by-id/RIGHT_ADAPTER"
+
+cameras:
+  main: left_wrist_0_rgb
+  # The top D435I is the base camera; aligned depth on the observation cameras
+  # makes it usable for projection without a separate perception camera.
+  observation_depth: true
+  agent_observation:
+    inline_cameras: [base]
+    auxiliary_cameras: [left_wrist, right_wrist]
+  observation:
+    base:
+      - serial: "OVERVIEW_SERIAL"
+        type: realsense
+    left_wrist:
+      - serial: "LEFT_WRIST_SERIAL"
+        type: realsense
+    right_wrist:
+      - serial: "RIGHT_WRIST_SERIAL"
+        type: realsense
+  perception: {}
+
+workspace:
+  # Replace these example postures with values verified on the target rig.
+  joint_reset_qpos:
+    - [0.0681, 0.1548, -0.0377, -2.1714, -0.0263, 2.3060, -1.4592]
+    - [-0.0973, 0.1881, 0.0126, -2.1071, 0.0018, 2.3003, 1.5573]
+  target_ee_pose:
+    - [0.858665, 0.06832568, 0.08039099, 3.12546587, 0.00481487, -0.0216962]
+    - [0.858665, 0.06832568, 0.08039099, 3.12546587, 0.00481487, -0.0216962]
+  ee_pose_limit_min:
+    - [0.3, -0.8, 0.0, -3.1416, -3.1416, -3.1416]
+    - [0.3, -0.8, 0.0, -3.1416, -3.1416, -3.1416]
+  ee_pose_limit_max:
+    - [0.8, 0.8, 0.7, 3.1416, 3.1416, 3.1416]
+    - [0.8, 0.8, 0.7, 3.1416, 3.1416, 3.1416]
+
+rotation_hold:
+  # Abort through the RPC error path if TCP drift from its start exceeds this limit.
+  max_drift_m: 0.10
+
+joint_health:
+  position_limits: fr3_5_9  # FR3 system 5.9 and later.
+  # Tune these guard rails for the mounting, reset posture, tool, and task.
+  thresholds:
+    left:
+      warning_drift_l2: 2.4
+      critical_drift_l2: 3.1
+      warning_q1: 1.7
+      critical_q1: 2.1
+      warning_q3: -1.6
+      critical_q3: -2.1
+      warning_condition_number: 75.0
+      critical_condition_number: 100.0
+      warning_sigma_min: 0.03
+      critical_sigma_min: 0.02
+      warning_min_joint_margin: 0.45
+      critical_min_joint_margin: 0.25
+    right:
+      warning_drift_l2: 2.4
+      critical_drift_l2: 3.1
+      warning_q1: 1.7
+      critical_q1: 2.1
+      warning_q3: -1.6
+      critical_q3: -2.1
+      warning_condition_number: 75.0
+      critical_condition_number: 100.0
+      warning_sigma_min: 0.03
+      critical_sigma_min: 0.02
+      warning_min_joint_margin: 0.45
+      critical_min_joint_margin: 0.25
+
+perception:
+  calibration:
+    base_camera: /path/to/top435_to_right.yaml
+    left_wrist_camera: /path/to/left_wrist_eye_on_hand.yaml
+    right_wrist_camera: /path/to/right_wrist_eye_on_hand.yaml
+  projection_views:
+    base:
+      raw_key: base_0_rgb
+      calibration_key: base_camera
+      display_name: base top D435I
+    left_wrist:
+      raw_key: left_wrist_0_rgb
+      calibration_key: left_wrist_camera
+      display_name: left wrist D435I (eye-in-hand)
+    right_wrist:
+      raw_key: right_wrist_0_rgb
+      calibration_key: right_wrist_camera
+      display_name: right wrist D435I (eye-in-hand)
+  localization_validity:
+    base_camera:
+      depth_m: [0.15, 1.25]
+      right_base_xyz_min: [0.1, -0.85, -0.06]
+      right_base_xyz_max: [1.15, 1.25, 0.85]
+    left_wrist_camera:
+      depth_m: [0.15, 1.0]
+      right_base_xyz_min: [0.1, -0.85, -0.06]
+      right_base_xyz_max: [1.15, 1.25, 0.85]
+    right_wrist_camera:
+      depth_m: [0.15, 1.0]
+      right_base_xyz_min: [0.1, -0.85, -0.06]
+      right_base_xyz_max: [1.15, 1.25, 0.85]
+  base_frames:
+    # Example parallel mounts, left base 575 mm along +Y from the right base.
+    T_right_base_left_base:
+      matrix:
+        - [1.0, 0.0, 0.0, 0.0]
+        - [0.0, 1.0, 0.0, 0.575]
+        - [0.0, 0.0, 1.0, 0.0]
+        - [0.0, 0.0, 0.0, 1.0]

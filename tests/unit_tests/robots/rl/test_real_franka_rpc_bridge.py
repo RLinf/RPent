@@ -28,6 +28,7 @@ import yaml
 from scipy.spatial.transform import Rotation
 
 from robots.dual_franka.env_server import DualFrankaEnvFacade
+from robots.rl.envs import real_franka_rpc
 from robots.rl.envs.real_franka_common import (
     RobotiqGeometryConfig,
     infer_handeye_effector_frame,
@@ -812,3 +813,96 @@ def test_resolve_parallel_jaw_orientation_avoids_fr3_q7_hard_stop() -> None:
     delta_rv = Rotation.from_matrix(cur_neg.T @ resolved_neg).as_rotvec()
     pred_q7 = -2.4 + float(delta_rv[2])
     assert abs(pred_q7) < 2.75
+
+
+@pytest.mark.parametrize("mode", ["single", "dual"])
+@pytest.mark.parametrize(
+    ("position", "rotation", "reached"),
+    [(0.007, 0.08, True), (0.008, 0.08, False), (0.007, 0.09, False)],
+)
+def test_waypoint_uses_episode_tolerances(
+    mode, position, rotation, reached, monkeypatch
+):
+    cfg = {
+        "mode": mode,
+        "hardware": {"controller": "waypoint"},
+        "safety": {"position_tolerance_m": 0.007, "rotation_tolerance_rad": 0.08},
+        "t_right_from_left": {"xyz": [0, 0.575, 0], "quat_xyzw": [0, 0, 0, 1]},
+    }
+    toolkit = build_toolkit_from_config(cfg, task="move", dry_run=True)
+    primitives = toolkit._primitives
+
+    def move(request, *, arm=None):
+        return {
+            "ok": True,
+            "target_reached": not reached,
+            "final_error_m": position,
+            "final_error_rad": rotation,
+        }
+
+    monkeypatch.setattr(primitives.env, "move_native_pose", move)
+    try:
+        kwargs = {"arm": "left"} if mode == "dual" else {}
+        result = primitives.move_to(xyz=[0.4, 0.1, 0.2], **kwargs)
+        assert result.data["status"] == ("reached" if reached else "partial")
+        if not reached:
+            assert result.data["reason"] == "tracking_error"
+    finally:
+        toolkit.close()
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_local_franka_daemon_lifecycle(monkeypatch, tmp_path, ready):
+    backend = _FakeDualFrankaRpcServerBackend()
+    if not ready:
+        monkeypatch.setattr(backend, "get_env_meta", lambda: {"ok": False})
+    facade = DualFrankaEnvFacade(backend)
+    server = HttpRpcServer(("127.0.0.1", 0), facade._dispatch)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    started, stopped = [], []
+    monkeypatch.setattr(
+        real_franka_rpc, "pick_free_port", lambda: server.server_address[1]
+    )
+    monkeypatch.setattr(
+        real_franka_rpc.ProcessDaemon, "start", lambda self: started.append(self)
+    )
+    monkeypatch.setattr(
+        real_franka_rpc.ProcessDaemon, "stop", lambda self: stopped.append(self)
+    )
+    cfg = {
+        "mode": "dual",
+        "hardware": {
+            "robot_config": str(tmp_path / "rig.yaml"),
+            "startup_timeout_s": 2,
+        },
+    }
+    try:
+        if ready:
+            env = real_franka_rpc.build_rpc_franka_backend(cfg, task="move")
+            assert not stopped
+            env.close()
+            env.close()
+        else:
+            with pytest.raises(RuntimeError, match="Expected ready Franka hardware"):
+                real_franka_rpc.build_rpc_franka_backend(cfg, task="move")
+        assert len(started) == 1
+        assert "--parent-watch" in started[0].cmd
+        assert stopped == started
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_local_franka_exited_before_ready(monkeypatch, tmp_path):
+    stopped = []
+    monkeypatch.setattr(real_franka_rpc.ProcessDaemon, "start", lambda self: None)
+    monkeypatch.setattr(real_franka_rpc.ProcessDaemon, "poll", lambda self: 17)
+    monkeypatch.setattr(
+        real_franka_rpc.ProcessDaemon, "stop", lambda self: stopped.append(self.name)
+    )
+    cfg = {"hardware": {"robot_config": str(tmp_path / "rig.yaml")}}
+    with pytest.raises(RuntimeError, match="exited with code 17"):
+        real_franka_rpc.build_rpc_franka_backend(cfg, task="move")
+    assert stopped == ["robots.franka.env_server"]

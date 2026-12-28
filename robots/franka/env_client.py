@@ -118,6 +118,26 @@ class FrankaEnvClient(BaseEnvClient):
         self._remember_states(result.get("states"))
         return result
 
+    def move_native_pose(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send an absolute pad-centre pose to the standalone arm."""
+        from robots.franka.native.waypoint_protocol import (
+            WAYPOINT_PROTOCOL,
+            waypoint_protocol_error,
+        )
+
+        if error := waypoint_protocol_error(self.meta):
+            raise RuntimeError(error)
+        result = self._client.call(
+            "env.move_native_pose",
+            kwargs={"request": {**request, "waypoint_protocol": WAYPOINT_PROTOCOL}},
+            timeout_s=self._TIMEOUT_S["env.move_pose"],
+        )
+        if result.get("controller_fault"):
+            raise RuntimeError(result["controller_fault"])
+        if not result["ok"] and not result.get("aborted"):
+            raise RuntimeError(result["error"])
+        return result
+
     def move_pose(
         self,
         target_pose_xyzw: np.ndarray | list[float],

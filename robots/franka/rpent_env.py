@@ -57,6 +57,28 @@ def realsense_color_intrinsics(camera: RealSenseCamera) -> dict[str, Any]:
 class RPentFrankaEnv(FrankaEnv):
     """FrankaEnv variant used as the RPent real-robot contract."""
 
+    def _setup_hardware(self) -> None:
+        """Register the optional Franky and Robotiq pair on the RLinf worker."""
+        if self.hardware.backend == "rpent_franky":
+            from robots.franka.native import drivers, waypoint_arm  # noqa: F401
+        super()._setup_hardware()
+
+    def supports_waypoints(self) -> bool:
+        """Check the configured drivers and their loaded SDK."""
+        return (
+            not self.config.is_dummy
+            and self.hardware.backend == "rpent_franky"
+            and self.hardware.gripper_type == "rpent_robotiq"
+            and self._arm.supports_waypoints()
+        )
+
+    def move_native_pose(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Route the pad target to the existing Franky connection."""
+        feedback = self._end_effector.read_feedback()
+        if not feedback["ok"]:
+            return feedback
+        return self._arm.move_native_pose(request, feedback)
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._rpent_camera_snapshot: dict[str, dict[str, np.ndarray]] | None = None
         super().__init__(*args, **kwargs)

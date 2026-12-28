@@ -278,6 +278,8 @@ def run_toolkit_episode(
     output_dir: Path | None = None,
     api_key: str | None = None,
     close_env: bool = True,
+    rollout_metadata: dict[str, Any] | None = None,
+    stop_on_infrastructure_error: bool = False,
 ) -> dict[str, Any]:
     """Run one episode and close the toolkit. Set close_env=False for a caller-owned backend."""
     hw_env = toolkit._primitives.env
@@ -690,6 +692,12 @@ def run_toolkit_episode(
                         break
 
                 if (
+                    stop_on_infrastructure_error
+                    and toolkit.infrastructure_error is not None
+                ):
+                    stop_reason = "infrastructure_error"
+                    break
+                if (
                     toolkit._primitives.ended
                     or stop_reason.startswith("operator_")
                     or stop_reason.startswith("observe_only")
@@ -737,6 +745,7 @@ def run_toolkit_episode(
                     logger.exception("Failed to close hardware backend")
 
     rollout_config = {
+        **(rollout_metadata or {}),
         "max_turns": max_turns,
         "max_tokens": max_response_tokens,
         "context_window": context_window,

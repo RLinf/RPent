@@ -4,14 +4,14 @@
 # so FlashInfer JIT compilation succeeds cleanly on both A100 (SM80) and H100 (SM90) hosts.
 #
 # Examples:
-#   # 1) Serve Qwen3.8-27B-V2-Stage1-Step80 on GPUs 4-7 (port 30122)
+#   # 1) Serve Qwen3.8-27B-Stage2-Step200 on GPUs 4-7 (port 30122)
 #   ./launch_sglang_tp4.sh \
 #     --python /opt/venv/reason/bin/python \
-#     --model-path /path/to/Qwen3.8-27B-V2-Stage1-Step80 \
-#     --model-name Qwen3.8-27B-V2-Stage1-Step80 \
+#     --model-path /path/to/Qwen3.8-27B-Stage2-Step200 \
+#     --model-name Qwen3.8-27B-Stage2-Step200 \
 #     --gpus 4,5,6,7 --port 30122 --dist-port 31122
 #
-#   # 2) Serve Qwen3.8-27B-Base on GPUs 0-3 (port 30100, 96k context)
+#   # 2) Serve Qwen3.8-27B-Base on GPUs 0-3 (port 30100, 128K context)
 #   ./launch_sglang_tp4.sh \
 #     --python /opt/venv/reason/bin/python \
 #     --model-path /path/to/Qwen3.8-27B \
@@ -21,7 +21,7 @@ set -euo pipefail
 
 PYTHON_BIN="${SGLANG_PYTHON_BIN:-python3}"
 MODEL_PATH=""
-MODEL_NAME="Qwen3.8-27B-V2-Stage1-Step80"
+MODEL_NAME="Qwen3.8-27B-Stage2-Step200"
 GPUS="4,5,6,7"
 TP_SIZE=""
 HOST="127.0.0.1"
@@ -44,7 +44,7 @@ Usage: launch_sglang_tp4.sh --model-path <DIR> [options]
 
 Options:
   --model-path <DIR>             Path to HF model/checkpoint directory (required)
-  --model-name <NAME>            Served model name (default: Qwen3.8-27B-V2-Stage1-Step80)
+  --model-name <NAME>            Served model name (default: Qwen3.8-27B-Stage2-Step200)
   --gpus <LIST>                  CUDA_VISIBLE_DEVICES list (default: 4,5,6,7)
   --tp-size <N>                  Tensor parallel size (default: auto-count from --gpus)
   --host <ADDR>                  Bind host (default: 127.0.0.1; use SSH -L tunnel from robot PC)
