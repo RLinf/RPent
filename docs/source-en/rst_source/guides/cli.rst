@@ -13,10 +13,9 @@ for an environment's full task options.
 Subcommands
 -----------
 
-Pass ``--venv <dir>`` immediately after ``rpent run`` (before ``--robot``) —
-or before ``run``, ``check-llm``, ``memory``, ``flywheel``, or
-``--robot <name>`` — to run inside a specific virtual environment without
-manual activation.
+To run without activating a virtual environment, pass ``--venv <dir>``
+immediately after ``rpent run`` (before ``--robot``), or before ``check-llm``,
+``memory``, or ``flywheel``:
 
 .. code-block:: bash
 
