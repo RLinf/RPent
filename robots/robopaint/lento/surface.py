@@ -84,7 +84,7 @@ def _data_state_description(has_grounding: bool) -> str:
         "semantic_map: Always null.\n"
         f"measurements: {meas}\n"
         "observation_refs: list[dict]: ref str, episode_id/observation_id/camera/kind str, shape list[int], dtype str, units str or None. "
-        "kind is rgb/depth/intrinsics/world_from_camera (depth is omitted when unavailable with validate_depth=False). Depth is meters; intrinsics use pixels; world_from_camera maps camera to world with dimensionless rotation and translation in meters. "
+        "kind is rgb/depth/intrinsics/world_from_camera (depth is omitted when unavailable). Depth is meters; intrinsics use pixels; world_from_camera maps camera to world with dimensionless rotation and translation in meters. "
         "The target reference has original RGB only; its observation ID is fixed.\n"
         "progress_fields: Online task_success is unavailable. Inspect environment_terminal and control_steps."
     )
