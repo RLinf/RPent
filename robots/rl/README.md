@@ -2,6 +2,8 @@
 
 [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) runs the robot tools and simulator workers. [RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) sends tasks to those workers and trains the model. [Set up the shared workspace](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) first. Mount `RPENT_ROOT` at the same absolute path on all nodes.
 
+To try the released model, [run two LIBERO episodes](eval/README.md#quick-start) on one dedicated node. The evaluation runner starts its own simulators.
+
 ## Multi-Node Training
 
 The 27B deployment templates use 16 training nodes and eight simulator nodes, each with eight H100 GPUs. Run the pools on the simulator nodes and one router per environment on the training head. Keep the services on a private network.
@@ -19,7 +21,7 @@ Use `$RPENT_ROOT/assets/` for the resources below. For the step 65 checkpoint, c
 | --- | --- |
 | 1 | Request access to [SAM 3](https://huggingface.co/facebook/sam3) and download the Isaac Sim 5.0 asset pack below (about 150 GB plus space for extraction). |
 | 1 | Install the AgentArk player and mod, then [generate the RoboPaint training set](#robopaint-training-images). Stage 1 reads 400 references. Stage 2 adds 500 references with masks. |
-| 2 | Install [RoboTwin](#robotwin) and [RoboDojo](#stage-2). Supply `robotwin/train_seeds.json` separately. The [evaluation guide](eval/README.md#quick-start) uses the bundled test splits. |
+| 2 | Install [RoboTwin](#robotwin) and [RoboDojo](#stage-2). Supply `robotwin/train_seeds.json` separately. The [evaluation guide](eval/README.md#four-benchmark-evaluation) uses the bundled test splits. |
 
 <details>
 <summary>Download the three Isaac Sim 5.0 archives once on shared storage</summary>
@@ -211,7 +213,7 @@ PY
 "$py" -m robots.rl.deploy.serve --config "$RPENT_ROOT/routers.yaml"
 ```
 
-In a second shell on the training head, check that each router sees eight backends and all configured workers.
+Run the check below in a second shell on the training head. Expect one line per environment (five in Stage 1, seven in Stage 2). Each router must see eight backends and all configured workers.
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -233,7 +235,7 @@ Return to [RLinf to launch training](https://github.com/RLinf/RLinf/blob/reprodu
 
 ### RoboTwin
 
-Install [RoboTwin](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html) for the [four-benchmark evaluation](eval/README.md#quick-start) or Stage 2 training. Keep the asset directory writable during the first launch so cuRobo can resolve absolute paths.
+Install [RoboTwin](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robotwin.html) for the [four-benchmark evaluation](eval/README.md#four-benchmark-evaluation) or Stage 2 training. Keep the asset directory writable during the first launch so cuRobo can resolve absolute paths.
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -259,7 +261,7 @@ hf download RoboDojo-Benchmark/RoboDojo --repo-type dataset \
 
 ## Evaluation and Hardware
 
-- [Evaluate a model](eval/README.md) on nine benchmarks, including LIBERO-PRO and RoboUniverse.
+- [Run four benchmarks](eval/README.md#four-benchmark-evaluation) or [compare all nine benchmarks](eval/README.md#benchmark-coverage).
 - [Franka FR3 / Panda](real_robot/real_franka/README.md) · [Calibration and troubleshooting](REAL_FRANKA_GUIDE.md)
 - [ARX X5](real_robot/real_arx/README.md) · [中文指南](real_robot/real_arx/README.zh-CN.md) · [Calibration and recovery](REAL_ARX_GUIDE.md)
 

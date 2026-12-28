@@ -12,16 +12,18 @@ RUA-R1 通过 RPent 提供的 **RUA-Harness** 观察场景、确定物体的三�
 
 ## 快速开始
 
-**[四项评测（8 张 H100）](robots/rl/eval/README.md#quick-start)** · [部署 5 个仿真器](robots/rl/README.md) · [训练至第 65 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md)
+| 目标 | H100 卡数 | 操作指南 |
+| --- | ---: | --- |
+| 试用 RUA-R1 | 8 | [在 LIBERO 上试跑 2 个回合](robots/rl/eval/README.md#quick-start) |
+| 评测模型 | 8 | [4 项基准 · 1,469 个有效回合](robots/rl/eval/README.md#four-benchmark-evaluation) |
+| 训练 Stage 1 | 128 + 64 | [5 个仿真器 · 第 1–65 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md) |
+| 续训 Stage 2 | 128 + 64 | [7 个仿真器 · 第 66–200 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2) |
 
-| 仓库与论文分支 | 分工 |
-| --- | --- |
-| [RPent](https://github.com/RLinf/RPent) · [`reproduce/rua-r1`](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) | RUA-Harness、SAM 3、仿真环境池、评测和真机部署 |
-| [RLinf](https://github.com/RLinf/RLinf) · [`reproduce/rua-r1`](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) | 准备训练数据、异步采样、policy 更新和 checkpoint 恢复 |
+两个仓库均使用 `reproduce/rua-r1` 分支。[RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) 用 128 张卡训练和采样，[RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) 另用 64 张卡[运行仿真器](robots/rl/README.md)。试跑和正式评测可共用一台配备 8 张 H100（80 GB）的专用节点。
 
 ## 论文结果
 
-[论文表 2](https://rua-r1.github.io/#results) 的九项平均分由八项任务成功率（%）和 ArkPaint 图像相似度（0–100 分）等权计算。快速开始只统计 LIBERO、LIBERO-PRO、RoboLab-120 和 RoboTwin 2.0 的平均成功率。
+[论文表 2](https://rua-r1.github.io/#results) 的九项平均分由八项任务成功率（%）和 ArkPaint 图像相似度（0–100 分）等权计算。四项评测单独统计 LIBERO、LIBERO-PRO、RoboLab-120 和 RoboTwin 2.0 的平均成功率。
 
 | 模型权重 | 训练步数 | 仿真器数量 | 九项平均分 |
 | --- | ---: | ---: | ---: |

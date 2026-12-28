@@ -2,18 +2,53 @@
 
 ## Quick Start
 
-Evaluate LIBERO (ID), LIBERO-PRO (OOD), RoboLab-120 and RoboTwin 2.0 with [fixed tasks and sampling settings](#evaluation-protocol). The Quick Start reports the mean success rate on these four benchmarks. [Table 2](../../../README.md#paper-results) averages all [nine benchmarks](#benchmark-coverage).
+Try [RUA-R1 (27B)](https://huggingface.co/RLinf/RUA-R1) on two LIBERO episodes. This checks model serving, the simulator and trajectory output without downloading Isaac Sim or training data. For a score, run the [four-benchmark evaluation](#four-benchmark-evaluation).
 
-> Use a **dedicated 8 × 80 GB H100 node**. The [runner](scripts/run_tier1_eval.py) serves the model on GPUs 4–7 and cycles through simulators on GPUs 0–3. It stops matching simulator, SGLang and CUDA MPS processes by name and clears Isaac Sim shared memory.
+> Use a **dedicated node with eight 80 GB H100s** for either run. The [runner](scripts/run_tier1_eval.py) uses GPUs 4–7 for SGLang and 0–3 for simulation. It stops matching simulator, SGLang and CUDA MPS processes by name and clears Isaac Sim shared memory.
 
-### 1. Select the benchmarks
+### Set up the node
 
-[Set up the RLinf environment](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#1-set-up-training), including the Qwen3.8-27B download. Both RUA-R1 checkpoints use the base tokenizer, and the launcher can use the base model for speculative decoding.
+Use Linux with Bash, Git LFS, [uv](https://docs.astral.sh/uv/getting-started/installation/), CUDA 13 with NVCC and NVIDIA EGL. Request [SAM 3 access](https://huggingface.co/facebook/sam3). If you already have the RUA-R1 training workspace with SGLang, SAM 3 and LIBERO, skip the installation.
 
-Request [SAM 3 access and download the Isaac Sim assets](../README.md#required-assets). Install the [RPent runtimes](../README.md#prepare-the-simulator-nodes) for SAM 3, LIBERO and RoboLab, plus [RoboTwin](../README.md#robotwin) even for Stage 1. The runner starts local pools with the [bundled evaluation splits](benchmarks/tier1/). You can skip the RoboTwin training split and all RoboPaint assets.
+<details>
+<summary>Install from an empty directory</summary>
+
+Clone both paper branches. Use the [RLinf installer for SGLang 0.5.22](https://github.com/RLinf/RLinf/tree/db099b08b85ae928f0be6f2a811c2feed03f4888/requirements) in a separate directory. The installer needs root or passwordless sudo. Add `--no-root` if the [system packages](https://rlinf.readthedocs.io/en/latest/rst_source/start/installation.html) are already installed.
 
 ```bash
-envs=(libero liberopro robotwin robolab)
+export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
+mkdir -p "$RPENT_ROOT"/{repos,envs,models,assets/libero-config,runs,installer}
+git clone -b reproduce/rua-r1 https://github.com/RLinf/RLinf.git "$RPENT_ROOT/repos/RLinf"
+git clone -b reproduce/rua-r1 https://github.com/RLinf/RPent.git "$RPENT_ROOT/repos/RPent"
+cd "$RPENT_ROOT/repos/RLinf"
+git archive db099b08b85ae928f0be6f2a811c2feed03f4888 requirements pyproject.toml \
+  | tar -x -C "$RPENT_ROOT/installer"
+cd "$RPENT_ROOT/installer"
+unset MEGATRON_PATH
+UV_TORCH_BACKEND=cu130 bash requirements/install.sh agentic \
+  --engine sglang --sglang 0.5.22 --python 3.12 --no-install-rlinf \
+  --venv "$RPENT_ROOT/envs/rl27"
+```
+
+Install SAM 3 and LIBERO. Both RUA-R1 checkpoints use the Qwen3.8-27B tokenizer and can use the base model for speculative decoding.
+
+```bash
+cd "$RPENT_ROOT/repos/RPent"
+export LIBERO_CONFIG_PATH="$RPENT_ROOT/assets/libero-config"
+hf="$RPENT_ROOT/envs/rl27/bin/hf"
+"$hf" auth login
+"$hf" download facebook/sam3 sam3.pt --local-dir "$RPENT_ROOT/assets"
+"$hf" download Qwen/Qwen3.8-27B --local-dir "$RPENT_ROOT/models/Qwen3.8-27B"
+./rpent-install.sh install model-sam3 --venv "$RPENT_ROOT/envs/sam3"
+./rpent-install.sh install robot-libero --venv "$RPENT_ROOT/envs/libero"
+"$RPENT_ROOT/envs/libero/bin/liberopro-download-assets" --skip-existing
+```
+
+</details>
+
+Run the remaining commands in the same Bash shell. The runner starts the simulator pools locally.
+
+```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
 cd "$RPENT_ROOT/repos/RPent"
 export RPENT_EVAL_STAGE="$RPENT_ROOT"
@@ -21,6 +56,53 @@ export RPENT_SERVE_PYTHON="$RPENT_ROOT/envs/libero/bin/python"
 export RPENT_SGLANG_PYTHON="$RPENT_ROOT/envs/rl27/bin/python"
 export RPENT_EVAL_TOKENIZER="$RPENT_ROOT/models/Qwen3.8-27B"
 export RPENT_EVAL_OUTPUT_ROOT="$RPENT_ROOT/runs/eval"
+```
+
+### Choose a checkpoint
+
+Download [Stage 2](https://huggingface.co/RLinf/RUA-R1) below. For [Stage 1](https://huggingface.co/RLinf/RUA-R1-Stage1), change the first line to `repo=RUA-R1-Stage1 paint_k=16`. For local weights, skip the download and use the alternative below. Only the optional ArkPaint benchmark uses `paint_k`.
+
+```bash
+repo=RUA-R1 paint_k=4
+tag="$repo"
+model="$RPENT_ROOT/models/$repo"
+"$RPENT_ROOT/envs/rl27/bin/hf" download "RLinf/$repo" --local-dir "$model"
+```
+
+<details>
+<summary>Use a local training checkpoint or the base model</summary>
+
+Select one line. The first uses the [step 65 checkpoint](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#4-train-and-evaluate).
+
+```bash
+tag=stage1_step65 paint_k=16 model="$RPENT_ROOT/runs/rua-stage1/checkpoints/global_step_65/actor/hf_checkpoint"
+# tag=stage2_step200 paint_k=4 model="$RPENT_ROOT/runs/rua-stage2/checkpoints/global_step_200/actor/hf_checkpoint"
+# tag=qwen3.8_27b_base paint_k=4 model="$RPENT_EVAL_TOKENIZER"
+```
+
+</details>
+
+Use a fresh `tag` for each independent run. Reusing a tag resumes that run and skips completed episodes.
+
+### Run two LIBERO episodes
+
+```bash
+RPENT_ROOT="$PWD" "$RPENT_SGLANG_PYTHON" robots/rl/eval/scripts/run_tier1_eval.py \
+  --model-tag "${tag}-libero-check" --model-path "$model" \
+  --envs libero --limit 2
+```
+
+Look for `Sim Eval Complete` and two `episodes/*/trajectory.json` files under `$RPENT_EVAL_OUTPUT_ROOT/${tag}-libero-check/libero/`. The check passes even if the robot fails both tasks. `tier1_summary.json` lists the remaining 198 LIBERO IDs as missing and omits the four-benchmark mean.
+
+## Four-benchmark evaluation
+
+On a **dedicated node with eight 80 GB H100s**, [set up the node](#set-up-the-node) and [choose a checkpoint](#choose-a-checkpoint) if you have not already done so. The `-libero-check` suffix keeps trial trajectories separate from the full run.
+
+1. For RoboLab-120, download the [Isaac Sim assets](../README.md#required-assets) and install just RoboLab from the [Stage 1 instructions](../README.md#prepare-the-simulator-nodes).
+2. Install [RoboTwin 2.0](../README.md#robotwin) for either checkpoint. The [evaluation splits](benchmarks/tier1/) include the test seeds. You can skip the RoboTwin training seed list and ArkPaint assets.
+
+```bash
+envs=(libero liberopro robotwin robolab)
 ```
 
 <details>
@@ -78,6 +160,8 @@ ln -s "$models/siglip-so400m-patch14-384" \
   "$models/google/siglip-so400m-patch14-384/9fdffc58afc957d1a03a25b10dba0329ab15c2a3"
 ```
 
+For ArkPaint, the examples use 4 waypoints per call for the base model and Stage 2, and 16 for Stage 1. To apply the Table 10 limit to any checkpoint, set `paint_k=16`.
+
 Check that display `:103` is free. Start Xorg for this run and release it afterwards with `bash robots/rl/deploy/start_headless_xorg.sh stop "3" 100`.
 
 ```bash
@@ -87,47 +171,23 @@ bash robots/rl/deploy/start_headless_xorg.sh start "3" 100
 
 </details>
 
-### 2. Evaluate a checkpoint
+### Run the evaluation
 
-Choose one model. Use a fresh `tag` for each independent run. The paper reports single-pass results (Pass@1). The runner reuses completed episodes under the same tag and can retry missing episodes after infrastructure errors.
-
-`paint_k` only affects ArkPaint (`robopaint`). The examples use 4 waypoints per call for Qwen3.8-27B and Stage 2, and 16 for Stage 1. To use the limit in Table 10, set `paint_k=16` for every checkpoint.
-
-**Hugging Face weights** · To download [Stage 1](https://huggingface.co/RLinf/RUA-R1-Stage1), replace the first line of the [Stage 2](https://huggingface.co/RLinf/RUA-R1) example with `repo=RUA-R1-Stage1 paint_k=16`.
-
-```bash
-repo=RUA-R1 paint_k=4
-tag="$repo"
-model="$RPENT_ROOT/models/$repo"
-"$RPENT_ROOT/envs/rl27/bin/hf" download "RLinf/$repo" --local-dir "$model"
-```
-
-**Local weights** · Use the [Stage 1](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#4-train-and-evaluate) example or select one of the other two lines.
-
-```bash
-tag=stage1_step65 paint_k=16 model="$RPENT_ROOT/runs/rua-stage1/checkpoints/global_step_65/actor/hf_checkpoint"
-# tag=stage2_step200 paint_k=4 model="$RPENT_ROOT/runs/rua-stage2/checkpoints/global_step_200/actor/hf_checkpoint"
-# tag=qwen3.8_27b_base paint_k=4 model="$RPENT_EVAL_TOKENIZER"
-```
-
-**Run the evaluation** in the same shell.
+The paper reports single-pass results (Pass@1). The runner can retry missing episodes after infrastructure errors. See the [evaluation protocol](#evaluation-protocol) for tasks, seeds and sampling settings.
 
 ```bash
 RPENT_ROOT="$PWD" "$RPENT_SGLANG_PYTHON" robots/rl/eval/scripts/run_tier1_eval.py \
   --model-tag "$tag" --model-path "$model" \
-  --tokenizer "$RPENT_EVAL_TOKENIZER" --draft-model-path "$RPENT_EVAL_TOKENIZER" \
-  --sglang-gpus 4,5,6,7 --sim-gpus 0,1,2,3 \
-  --envs "${envs[@]}" --robopaint-max-actions-per-call "$paint_k" \
-  --output-root "$RPENT_EVAL_OUTPUT_ROOT"
+  --envs "${envs[@]}" --robopaint-max-actions-per-call "$paint_k"
 ```
 
-### 3. Check the results
+### Check the results
 
-Open `$RPENT_EVAL_OUTPUT_ROOT/$tag/tier1_summary.md`. The **Four-benchmark mean** row gives equal weight to the four unrounded success rates. Read the unrounded mean from `tier1_summary.json` under `$tag` → `four_benchmark_mean_pct`.
+Open `$RPENT_EVAL_OUTPUT_ROOT/$tag/tier1_summary.md`. The **Four-benchmark mean** row appears once all **1,469 valid episodes** have exactly one result. It averages the unrounded success rates on LIBERO (ID), LIBERO-PRO (OOD), RoboLab-120 and RoboTwin 2.0. [Table 2](../../../README.md#paper-results) averages [all nine benchmarks](#benchmark-coverage).
 
-The mean requires one result for each of **1,469 valid episode IDs**. The paper split excludes `robotwin-place_a2b_right-s100005`. If your simulator completes this case, it still counts toward the raw RoboTwin results. The summary omits the mean for partial runs or duplicate valid IDs.
+In `tier1_summary.json`, read `$tag` → `four_benchmark_mean_pct`. The mean excludes `robotwin-place_a2b_right-s100005`. If the simulator completes this case, it still counts toward the raw RoboTwin results.
 
-If a run ends with missing or duplicate IDs, the launcher exits with a nonzero status and saves the partial summary. Check `missing_query_ids` and `duplicate_query_ids` under each benchmark’s `overall` in the JSON report. Inspect `rollout.log` and `infra_errors.jsonl` in the affected benchmark directory. Fix the error and rerun with the same tag and model to resume. The runner restarts SGLang when the model tag changes.
+If the full run exits with missing or duplicate IDs, check `missing_query_ids` and `duplicate_query_ids` under each benchmark’s `overall`. Inspect `rollout.log` and `infra_errors.jsonl` in that benchmark’s directory. Fix the error and rerun with the same tag and model to resume.
 
 <details>
 <summary>Recompute the metrics from saved trajectories</summary>

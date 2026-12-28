@@ -12,16 +12,18 @@ RPent provides **RUA-Harness**, the tools RUA-R1 uses to inspect scenes, locate 
 
 ## Quick Start
 
-**[Evaluate on four benchmarks (8 H100s)](robots/rl/eval/README.md#quick-start)** · [Deploy five simulators](robots/rl/README.md) · [Train to step 65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md)
+| Goal | H100s | Guide |
+| --- | ---: | --- |
+| Try RUA-R1 | 8 | [Run 2 LIBERO episodes](robots/rl/eval/README.md#quick-start) |
+| Evaluate a checkpoint | 8 | [4 benchmarks · 1,469 valid episodes](robots/rl/eval/README.md#four-benchmark-evaluation) |
+| Train Stage 1 | 128 + 64 | [5 simulators · steps 1–65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) |
+| Continue to Stage 2 | 128 + 64 | [7 simulators · steps 66–200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) |
 
-| Repository and branch | Role |
-| --- | --- |
-| [RPent](https://github.com/RLinf/RPent) · [`reproduce/rua-r1`](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) | RUA-Harness, SAM 3, simulator pools, evaluation and robot deployment |
-| [RLinf](https://github.com/RLinf/RLinf) · [`reproduce/rua-r1`](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) | Training data, asynchronous rollouts, policy updates and checkpoint recovery |
+Use the `reproduce/rua-r1` branch of both repositories. [RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) uses 128 GPUs for training and rollout. [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) uses 64 more to [run the simulators](robots/rl/README.md). For either evaluation, use one dedicated node with eight 80 GB H100s.
 
 ## Paper Results
 
-[Table 2](https://rua-r1.github.io/#results) averages eight success rates (%) and the ArkPaint visual similarity score (0–100) with equal weight. The evaluation Quick Start reports the mean success rate on LIBERO, LIBERO-PRO, RoboLab-120 and RoboTwin 2.0.
+[Table 2](https://rua-r1.github.io/#results) averages eight success rates (%) and the ArkPaint visual similarity score (0–100) with equal weight. The four-benchmark report averages success rates on LIBERO, LIBERO-PRO, RoboLab-120 and RoboTwin 2.0.
 
 | Weights | Training step | Simulators | Nine-benchmark average |
 | --- | ---: | ---: | ---: |
