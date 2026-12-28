@@ -12,10 +12,11 @@ Code as Policy 模式
 
 - ``--context-strategy default``\ （默认）：规划器自管理对话循环，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api``\ 、``claude_code``\ 、``codex``\ 、``gemini_cli`` 和 ``opencode``\ 。
 - ``--context-strategy reconstructed_history``\ ：每轮执行一个 Python 代码单元，并按结构化执行历史重建提示词，命令行、``--tui`` 和 :doc:`Dashboard <dashboard>` 均支持，适配 ``api`` 和 ``codex``\ （详见 :ref:`code-as-policy-stateless`\ ）。
+- ``--context-strategy adaptive_history``\ ：执行方式和默认参数与 ``reconstructed_history`` 相同，适合工具反复返回相似状态的任务，详见 :ref:`adaptive-history`\ 。
 
 ``--policy-mode code``\ （无论搭配哪种 ``--context-strategy``\ ）均不支持任务记忆、动作序列导出、``--explore`` 和 ``--planner flash``\ ，这些场景请使用默认的 ``tools`` 模式。
 
-``--context-strategy default`` 下工具返回的图像会随代码执行结果一并返回；``reconstructed_history`` 下仅附带最新观测图像。两种策略均可传入 ``--no-images`` 关闭图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
+``--context-strategy default`` 下工具返回的图像会随代码执行结果一并返回；两种无状态策略只附带最新观测图像。所有策略均可传入 ``--no-images`` 关闭图像。完整参数见 :doc:`命令行参考 <cli>`\ 。
 
 运行任务（以 LIBERO-PRO 为例）
 ------------------------------
@@ -79,8 +80,8 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
      - 单单元累计 ``sleep``：最多 ``10 s``\ （若 ``--code-timeout-s`` 更短，则以其为上限）
      - 输出截断上限：``stdout`` 与 ``stderr`` 各 ``24 KiB``\ （超出部分标记为 ``\n[output truncated]``\ ）
      - ``memo`` 大小：``64 KiB``\ （键为字符串、值为标准 JSON 值的字典，不含 ``NaN``/``Inf``）
-     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，``reconstructed_history`` 下 ``600 s``\ ）。RPent 按墙钟时间限制每个单元的总耗时，并计入机器人工具调用耗时。纯 Python 代码到达上限时立即停止；已开始的机器人工具调用会正常完成（或由自身超时、外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
-     - 机器人调用次数上限：``--code-max-calls``\ （``default`` 策略下 ``100`` 次，``reconstructed_history`` 下 ``32`` 次）
+     - 单元超时：``--code-timeout-s``\ （``default`` 策略下 ``120 s``\ ，无状态策略下 ``600 s``\ ）。RPent 按墙钟时间限制每个单元的总耗时，并计入机器人工具调用耗时。纯 Python 代码到达上限时立即停止；已开始的机器人工具调用会正常完成（或由自身超时、外部取消终止），随后单元以 ``outcome: "timed_out"`` 结束。
+     - 机器人调用次数上限：``--code-max-calls``\ （``default`` 策略下 ``100`` 次，无状态策略下 ``32`` 次）
 
    - **外部中断**：在 :doc:`Dashboard <dashboard>` 中按 ``Esc`` 或在 ``--tui`` 中运行 ``/interrupt`` 会立即取消纯 Python 执行，并中断正在执行的机器人工具调用。
    - **状态回滚**：``memo`` 仅在单元正常结束时保存。若发生未捕获异常、``memo`` 值非法或超限、触发 ``--code-max-calls`` 上限（记录为 ``outcome: "call_limit"``\ ）、超时、取消或调用 ``robo.finish(...)``\ ，均保留上一份已保存的 ``memo``\ ；已执行的机器人动作不会回滚。
@@ -107,17 +108,17 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
      --planner codex --policy-mode code --context-strategy reconstructed_history \
      --output-dir ./runs/reconstructed-history
 
-.. dropdown:: ``reconstructed_history`` 默认参数覆盖
+.. dropdown:: 无状态策略的默认参数
 
-   ``--context-strategy reconstructed_history`` 会调整以下默认参数（用户显式传入的 CLI 参数始终优先）：
+   两种无状态策略都会调整以下默认参数（用户显式传入的 CLI 参数始终优先）：
 
-   .. list-table:: ``reconstructed_history`` 默认参数覆盖
+   .. list-table:: 无状态策略的默认参数
       :header-rows: 1
       :widths: 30 25 45
 
       * - 参数
         - ``default``
-        - ``reconstructed_history``
+        - ``reconstructed_history`` 和 ``adaptive_history``
       * - ``--max-turns``
         - ``100``
         - ``120``
@@ -152,13 +153,41 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
 
 如需开发自定义上下文或压缩策略，见 :ref:`planner-context`\ 。
 
+.. _adaptive-history:
+
+自适应历史压缩
+--------------
+
+如果多次操作返回的状态相似，可在 ``api`` 或 ``codex`` 下使用 ``--policy-mode code --context-strategy adaptive_history``\ 。任务说明和较早的关键事件组成可缓存的提示词前缀，随后是最近三个代码单元、最新观测和图像以及剩余额度。压缩在本地完成，不改变 ``memo``\ ，也不改写已记录的代码和工具调用。
+
+对于更早的代码单元，RPent 会略去重复的调用结果，列出有变化的字段及其新值。失败、超时、抓取或接触状态变化等事件会优先保留。受 ``--context-window`` 限制时，普通事件按从新到旧的顺序选取。如果必须保留的内容已超出预算，规划器会以 ``token_window_exceeded`` 停止。若任务需要查阅全部历史代码或每次测量值，请使用 ``reconstructed_history``\ 。
+
+.. dropdown:: 比较历史策略
+
+   要比较两种策略和只保留最近 12 个代码单元的滑动窗口，可在 CPU 测试环境中先缓存分词器，再离线回放合成任务：
+
+   .. code-block:: bash
+
+      python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")'
+      python -m tests.tooling.benchmark_history
+
+   回放会统计累计输入文本 token 数、构建提示词的耗时中位数、相邻两轮提示词的公共前缀占输入 token 的比例，以及历史受阻事件和抓取状态变化的保留率。共享前缀比例不代表服务端缓存命中率。
+
+   要比较两种策略在 MetaWorld 中的任务成功率，请在 ``robot-metaworld`` 环境中运行以下命令，输出目录需为新目录：
+
+   .. code-block:: bash
+
+      python -m tests.tooling.benchmark_history_metaworld runs/history-ab
+
+   脚本从首帧图像中定位红色标记，每次移动前都从提示词中读取最初测得的三维坐标。两种策略都在 ``reach-v3`` 上用种子 0 到 9 各跑一次。以 ``reconstructed_history`` 为基线。若基线全部失败，或 ``adaptive_history`` 在任一基线成功的种子上失败，检查就会报错。脚本只验证压缩后能否读回初始坐标，模型表现需另行评测。
+
 .. _pyrua-no-am:
 .. _code-as-policy-no-am:
 
 不使用动作模型运行任务
 ----------------------
 
-加上 ``--policy-mode code --no-am``\ （也可搭配 ``--context-strategy reconstructed_history``）后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
+加上 ``--policy-mode code --no-am``\ （也可搭配任一无状态策略）后，RPent 不会启动动作模型服务，也会自动隐藏依赖动作模型的工具（例如 LIBERO 中的 ``pi0_pick`` 和 ``pi0_doubled``），只保留感知和原生控制工具。
 
 ``--no-am`` 适用于 RPent 支持的多个仿真环境和真实机器人（各后端的环境、感知、操作员与安全说明请见对应指南）。
 
@@ -195,9 +224,9 @@ Code as Policy 模式下，每个代码单元都在内置的 `pydantic-monty <ht
 
 - **代码因沙箱或资源限制被拦截或失败。** 可查看 ``code_policy/cell_*.json`` 获取具体报错信息；允许导入的模块、``memo`` 规则与资源上限见 :ref:`code-as-policy-sandbox`\ 。
 - **代码执行超时或调用次数超限。** 查看对应的 ``code_policy/cell_*.json`` 与 ``code_policy/calls.jsonl``\ 。可通过 ``--code-timeout-s`` 和 ``--code-max-calls`` 调整上限；默认值与超时规则见 :ref:`code-as-policy-sandbox`\ 。
-- **Codex 因宿主机 MCP 配置拒绝启动**\ （``reconstructed_history``）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
-- **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
-- **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。``reconstructed_history`` 策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
+- **Codex 因宿主机 MCP 配置拒绝启动**\ （无状态策略）。删除 Codex 配置中的 ``[mcp_servers.rpent]`` 以及未关闭的额外 ``mcp_servers``\ ，或使用独立的 ``CODEX_HOME`` 隔离用户配置。完整扫描路径与排查步骤见 :ref:`planner-codex-isolation`\ 。
+- **运行触及上下文窗口预算**\ （``token_window_exceeded``）。预算校验规则见 :ref:`code-as-policy-stateless` 中的“提示词结构与上下文预算”和 :ref:`adaptive-history`\ 。若模型支持更大上下文，可调高 ``--context-window``\ ，或传入 ``--no-images`` 减少每轮图像 token 占用。
+- **运行未返回代码或多余工具调用被拒**\ （``no_code_budget`` / ``model_returned_without_code``）。两种无状态策略每轮最多接受一次 ``python(code=...)`` 调用，同轮多余调用会被拒绝。查看 ``transcript_*.json`` 可定位原因：非法工具提交重试耗尽会以 ``model_returned_without_code`` 终止，连续纯文本回复未调用工具则会以 ``no_code_budget`` 终止。
 
 失败或中断时仅回滚该单元对 ``memo`` 的修改；已执行的机器人动作永不回滚，继续前请先检查机器人当前状态。
 

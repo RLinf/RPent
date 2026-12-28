@@ -99,7 +99,7 @@ both the check and task commands. If both are set, ``--base-url`` takes preceden
 For long conversations, the ``api`` planner (Pydantic AI) automatically compacts
 context once usage reaches 80% of the context window (detecting the model's
 context length, or falling back to 200K tokens when unavailable). When paired
-with ``--policy-mode code --context-strategy reconstructed_history``, the context window
+with either stateless strategy (``reconstructed_history`` or ``adaptive_history``), the context window
 acts as a hard per-turn input budget instead (falling back to 300K tokens when
 unavailable). In either mode, pass ``--context-window`` with an integer token
 count if your endpoint has a different limit.
@@ -246,9 +246,9 @@ A separate configuration directory does not isolate the workspace or migrate old
 sessions; task memory is still selected with ``--memory-dir``. Also keep credentials
 and this directory out of version control.
 
-.. dropdown:: Codex ``reconstructed_history`` Isolation and Host MCP Checks
+.. dropdown:: Stateless Codex Isolation and Host MCP Checks
 
-   When running ``--planner codex`` with ``--context-strategy reconstructed_history``,
+   When running ``--planner codex`` with a stateless strategy,
    RPent runs each turn on an ephemeral Codex thread with client-side Codex
    features (shell, exec, browser, plugins, memories, web search, and host
    skills) disabled so only RPent's single-cell ``python`` MCP submission
@@ -397,8 +397,8 @@ the instructions and tools loaded automatically in planner sessions:
      - Does not load user or project Claude Code configuration.
      - RPent tools plus Bash, Read, Write, Glob, and Grep by default.
    * - Codex
-     - Does not load project development instructions; disables skills in the RPent repository. With ``--context-strategy reconstructed_history``, also disables host skills and Codex memories.
-     - RPent tools and native Codex tools; native tool permissions depend on ``--codex-sandbox``. With ``--context-strategy reconstructed_history``, disables client-side Codex features, exposes only RPent's ``python`` MCP tool, and rejects conflicting host ``mcp_servers`` (see :ref:`planner-codex-isolation`).
+     - Does not load project development instructions; disables skills in the RPent repository. With a stateless strategy, also disables host skills and Codex memories.
+     - RPent tools and native Codex tools; native tool permissions depend on ``--codex-sandbox``. With a stateless strategy, disables client-side Codex features, exposes only RPent's ``python`` MCP tool, and rejects conflicting host ``mcp_servers`` (see :ref:`planner-codex-isolation`).
    * - Gemini CLI
      - Does not load project development instructions; disables skills.
      - RPent tools only; extensions are disabled.
@@ -425,15 +425,15 @@ Common settings are listed below; see :doc:`cli` for all options:
    * - Option
      - Purpose
    * - ``--max-turns``
-     - RPent tool-call budget for the whole task, default ``100`` (``120`` with ``--context-strategy reconstructed_history``). In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it.
+     - RPent tool-call budget for the whole task, default ``100`` (``120`` with a stateless strategy). In ``code`` mode, each Python cell counts as one call (robot tool calls inside a cell are separately capped by ``--code-max-calls``). Follow-up messages and interrupts do not reset it.
    * - ``--planner-timeout-s``
-     - Wall-clock episode timeout in seconds for online planner runs (default terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With ``--context-strategy reconstructed_history``, per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex``, overridable via ``RPENT_TURN_TIMEOUT_S`` (see :ref:`code-as-policy-stateless`).
+     - Wall-clock episode timeout in seconds for online planner runs (default terminal interactive API/Claude sessions are exempt). Defaults by precedence to ``CODEX_TIMEOUT_S`` (``codex`` only), ``GEMINI_CLI_TIMEOUT_S`` (``gemini_cli`` only), ``CELL_TIMEOUT_S``, or ``1200``. With a stateless strategy, per-turn timeouts default to ``180`` s for ``api`` and ``300`` s for ``codex``, overridable via ``RPENT_TURN_TIMEOUT_S`` (see :ref:`code-as-policy-stateless`).
    * - ``--max-tokens``
      - ``api`` only: token limit per response, default ``8192``.
    * - ``--context-window``
-     - Context window limit in tokens for ``api``, or for ``codex`` with ``--context-strategy reconstructed_history`` (other planners reject this flag). Default ``api`` triggers compaction at 80% and detects the model's context length before falling back to 200K. Under ``reconstructed_history``, ``api`` detects the model's context length before falling back to ``300000``, and ``codex`` defaults to ``300000`` (see :ref:`code-as-policy-stateless`).
+     - Context window limit in tokens for ``api``, or for ``codex`` with a stateless strategy (other planners reject this flag). Default ``api`` triggers compaction at 80% and detects the model's context length before falling back to 200K. With a stateless strategy, ``api`` detects the model's context length before falling back to ``300000``, and ``codex`` defaults to ``300000`` (see :ref:`code-as-policy-stateless`).
    * - ``--reasoning-effort``
-     - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. Defaults to ``high`` for ``api``, ``high`` for ``--context-strategy reconstructed_history`` (``api`` and ``codex``), and ``none`` for other CLI/SDK planners.
+     - ``none``, ``low``, ``medium``, ``high``, or ``xhigh``, subject to backend and model support. Defaults to ``high`` for ``api`` and stateless ``codex``, and ``none`` otherwise.
 
 Gemini CLI supports reasoning levels up to ``high``; OpenCode uses the selected
 model's advertised levels. For these two backends, ``none`` keeps the CLI configuration.

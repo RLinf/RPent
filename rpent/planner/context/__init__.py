@@ -64,6 +64,7 @@ from rpent.planner.context.types import (
 )
 
 if TYPE_CHECKING:
+    from rpent.planner.context.adaptive_history import AdaptiveHistoryStrategy
     from rpent.planner.context.prefix_compaction import (
         DEFAULT_PREFIX_COMPACTION,
         DEFAULT_VISION_TOKENS,
@@ -86,6 +87,7 @@ __all__ = [
     "DEFAULT_VISION_TOKENS",
     "IMAGE_TOKEN_ESTIMATE",
     "PYTHON_TOOL_NAME",
+    "AdaptiveHistoryStrategy",
     "BaseCompactionStrategy",
     "BaseContextStrategy",
     "CellRecord",
@@ -126,6 +128,7 @@ __all__ = [
 
 
 _LAZY_EXPORTS: dict[str, str] = {
+    "AdaptiveHistoryStrategy": "rpent.planner.context.adaptive_history",
     "BUDGET_SCOPE_NOTE": "rpent.planner.context.reconstructed_history",
     "ReconstructedHistoryStrategy": "rpent.planner.context.reconstructed_history",
     "DEFAULT_PREFIX_COMPACTION": "rpent.planner.context.prefix_compaction",
