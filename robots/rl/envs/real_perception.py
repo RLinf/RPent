@@ -91,7 +91,7 @@ class TabletopPerception(RecordedPerception):
 
     center_min_height_m = 0.020
     mask_erode_px = 1
-    mad_sigma = 3.5
+    mad_sigma: float | None = 3.5
 
     def _mask_for_back_project(
         self, mask: np.ndarray, z_range_m: list[float] | None
@@ -116,7 +116,7 @@ class TabletopPerception(RecordedPerception):
         # A densely sampled front wall can cause the per-axis MAD filter to
         # remove most of the top face. Preserve the pre-MAD extent for XY.
         unfiltered = points
-        if len(points) >= MIN_REGION_POINTS:
+        if self.mad_sigma is not None and len(points) >= MIN_REGION_POINTS:
             points = filter_robust_points(
                 points, mad_sigma=self.mad_sigma, min_keep=MIN_REGION_POINTS
             )
