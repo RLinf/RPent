@@ -128,7 +128,7 @@ Linux 宿主机前置要求：
       test -f "$EFE_TASK/task.toml"
 
    - ``MODEL_HOST``：传给 ``--allow-agent-host`` 的模型 API 纯主机名（不带 ``https://`` 或路径），用于放行容器网络访问。使用自定义端点时需同步修改 ``OPENAI_BASE_URL`` 与 ``MODEL_HOST``。
-   - 可选连通性自检：在宿主机执行 ``uv run --project "$EFE_ROOT" rpent check-llm --planner codex --model <模型> --json``\ （宿主机需设置 ``CODEX_API_KEY``；容器内若未设置 ``CODEX_*``，适配器会自动从 ``OPENAI_*`` 映射）。
+   - 可选连通性自检：在宿主机执行 ``"$EFE_ROOT/.venv/bin/rpent" check-llm --planner codex --model <模型> --json``\ （宿主机需设置 ``CODEX_API_KEY``；容器内若未设置 ``CODEX_*``，适配器会自动从 ``OPENAI_*`` 映射）。
 
 运行一个任务
 ------------
