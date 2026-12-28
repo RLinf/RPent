@@ -264,9 +264,9 @@ backend's guide for environment, perception, operator, and safety setup.
        an action model to complete in practice.
 
 The walkthrough below uses standard LIBERO as an example. If you already
-installed ``--robot libero`` for LIBERO-PRO above, reuse that environment. For a
-fresh setup, install with ``--robot libero`` in step 1 of
-:doc:`../get_started/quickstart` and configure
+installed an environment with ``--robot libero`` for LIBERO-PRO above, reuse
+that environment. For a fresh setup, install with ``--robot libero`` in step 1
+of :doc:`../get_started/quickstart` and configure
 :ref:`SAM3 <libero-sam3>` and :ref:`Codex <planner-codex>`.
 
 Download the standard LIBERO assets, then run Object task 0 with seed 0:

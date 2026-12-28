@@ -13,7 +13,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
 安装
 ----
 
-在两台 Linux 控制节点分别安装 RPent，保持代码、Python、Ray 和 RLinf 版本一致。本地运行 VLA 或 SAM3 的节点需要 NVIDIA GPU。用 ``--robot dual_franka`` 安装 ``.venv-dual-franka-real``，其中包含双臂 Franka 和本地 SAM3：
+在两台 Linux 控制节点分别安装 RPent，保持代码、Python、Ray 和 RLinf 版本一致。本地运行 VLA 或 SAM3 的节点需要 NVIDIA GPU。用 ``--robot dual_franka`` 创建 ``.venv-dual-franka-real`` 环境，其中包含双臂 Franka 和本地 SAM3：
 
 .. code-block:: bash
 
@@ -22,7 +22,7 @@ RPent 通过 RLinf ``RealWorldEnv`` worker 控制双节点双臂 Franka 系统�
    rpent install --robot dual_franka --venv .venv-dual-franka-real
    source .venv-dual-franka-real/bin/activate
 
-国内网络可在 ``rpent install`` 后加 ``--use-mirror``\ （更多镜像与 CUDA 后端选项见 :doc:`../get_started/installation`）。
+国内网络可在 ``rpent install`` 后加 ``--use-mirror``\ （更多镜像与 CUDA 后端选项见 :doc:`../get_started/installation`）。注意 ``--use-mirror`` 仅加速 PyPI、Python 下载和 GitHub 克隆，不会改写 ``franky-control`` 等直链 GitHub Release wheel URL，下载该 wheel 时仍可能需要代理访问。
 
 连接机械臂前，请核对 libfranka 与机器人固件的兼容性。标定状态读取程序还需要 libfranka 开发库，见下文的标定步骤。
 

@@ -14,6 +14,6 @@ Then run RPent commands inside a checkout (or with `RPENT_REPO_ROOT` set):
 ```bash
 rpent install --robot libero --venv .venv-libero
 rpent doctor --venv .venv-libero
-rpent --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
+rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
 rpent --venv .venv-libero check-llm --planner api --model anthropic:claude-opus-4-8
 ```

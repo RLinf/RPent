@@ -11,7 +11,7 @@
 子命令
 ------
 
-在 ``rpent run`` 之后，或在 ``run``、``check-llm``、``memory``、``flywheel``、``--robot <名称>`` 之前传入 ``--venv <目录>``，即可无需手动激活，直接在目标虚拟环境中运行。
+紧跟在 ``rpent run`` 之后（且在 ``--robot`` 之前），或在 ``run``、``check-llm``、``memory``、``flywheel``、``--robot <名称>`` 之前传入 ``--venv <目录>``，即可无需手动激活，直接在目标虚拟环境中运行。
 
 .. code-block:: bash
 

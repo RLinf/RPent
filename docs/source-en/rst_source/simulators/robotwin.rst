@@ -147,8 +147,8 @@ In a separate Python 3.11 model environment, install the policy dependencies
 following the official
 `UniWAM RoboTwin deployment guide <https://github.com/UniWAM/UniWAM/tree/8dcd3401bccda8c002fc558e356b975b1789eecd/inference/robotwin/uniwam>`_,
 then install RPent with ``pip install -e /path/to/RPent``. That environment
-belongs to the UniWAM deployment rather than to an ``rpent install`` component,
-so ``rpent doctor`` does not cover it.
+belongs to the UniWAM deployment rather than being managed by
+``rpent install``, so ``rpent doctor`` does not cover it.
 A verified dependency combination is Torch 2.6.0+cu124, torchvision 0.21.0+cu124,
 FlashAttention 2.7.4.post1, Transformers 4.57.3, Diffusers 0.35.1,
 DeepSpeed 0.16.9 and NumPy 1.26.4.
@@ -222,7 +222,9 @@ task success. The LingBot and HF memory workflows below apply to the VLA path.
 Run a Task
 ----------
 
-Run one episode from the activated environment:
+Configure your planner in :doc:`../guides/configure_planner` and verify
+connectivity with ``rpent check-llm``, then run one episode from the activated
+environment:
 
 .. code-block:: bash
 

@@ -27,7 +27,10 @@ both Franka arms, local SAM3, and their dependencies:
    source .venv-dual-franka-real/bin/activate
 
 For China mirrors, add ``--use-mirror`` to ``rpent install`` (see
-:doc:`../get_started/installation` for mirror and CUDA backend options).
+:doc:`../get_started/installation` for mirror and CUDA backend options). Note
+that ``--use-mirror`` accelerates PyPI, Python downloads, and GitHub clones,
+but does not rewrite direct GitHub release wheel URLs such as
+``franky-control``; you may still need proxy access for that wheel.
 
 Check libfranka compatibility with the robot firmware before connecting.
 The calibration state reader also needs libfranka development files; see the

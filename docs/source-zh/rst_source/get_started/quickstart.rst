@@ -16,7 +16,7 @@
 1. 安装 RPent
 ---------------
 
-克隆仓库并全局安装一次 ``rpent-cli`` 启动器，再创建并激活 LIBERO-PRO 环境：
+克隆仓库并全局安装一次 ``rpent`` 启动器，再创建并激活 LIBERO-PRO 环境：
 
 .. code-block:: bash
 

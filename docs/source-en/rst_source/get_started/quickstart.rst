@@ -16,7 +16,7 @@ Requirements
 1. Install RPent
 ----------------
 
-Clone the repository, install the ``rpent-cli`` launcher once, then create and activate the LIBERO-PRO environment:
+Clone the repository, install the ``rpent`` launcher once, then create and activate the LIBERO-PRO environment:
 
 .. code-block:: bash
 

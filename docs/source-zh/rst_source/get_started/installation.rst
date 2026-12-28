@@ -13,7 +13,7 @@
 安装环境
 --------
 
-克隆仓库后，先全局安装一次 ``rpent-cli`` 启动器，再创建并激活机器人环境：
+克隆仓库后，先全局安装一次 ``rpent`` 启动器（使 ``rpent`` 在创建任意 ``.venv-*`` 之前即可使用），再创建并激活机器人环境：
 
 .. code-block:: bash
 
@@ -26,7 +26,7 @@
 
 .. note::
 
-   未安装 ``rpent-cli`` 时，可用 ``bash requirements/install.sh`` 执行相同的 ``install``、``list``、``check`` 和 ``doctor`` 命令（例如 ``bash requirements/install.sh install --robot libero --venv .venv-libero``）。
+   未安装 ``rpent`` 启动器时，可用 ``bash requirements/install.sh`` 执行相同的 ``install``、``list``、``check`` 和 ``doctor`` 命令（例如 ``bash requirements/install.sh install --robot libero --venv .venv-libero``）。
 
 常用安装选项：
 
@@ -49,7 +49,7 @@
 常用环境
 --------
 
-安装 ``--robot`` 目标时，会自动把规划器依赖、工具、仿真环境和所需模型服务装进同一个虚拟环境。各平台的系统前置依赖和资源下载见对应指南。
+用 ``--robot`` 安装机器人环境时，会自动把规划器依赖、工具、仿真环境和所需模型服务装进同一个虚拟环境。各平台的系统前置依赖和资源下载见对应指南。
 
 .. list-table::
    :header-rows: 1

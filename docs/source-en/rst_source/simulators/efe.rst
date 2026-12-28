@@ -132,7 +132,7 @@ Prerequisites on the Linux host:
       test -f "$EFE_TASK/task.toml"
 
    - ``MODEL_HOST``: bare hostname (no ``https://`` or path) passed to ``--allow-agent-host`` so the container can reach your model endpoint. Update both ``OPENAI_BASE_URL`` and ``MODEL_HOST`` when using a custom endpoint.
-   - Optional pre-check: run ``rpent check-llm --planner codex --model <model> --json`` on the host (requires ``CODEX_API_KEY`` on the host; inside the container, the adapter maps ``OPENAI_*`` to ``CODEX_*`` automatically unless ``CODEX_*`` is already set).
+   - Optional pre-check: run ``uv run --project "$EFE_ROOT" rpent check-llm --planner codex --model <model> --json`` on the host (requires ``CODEX_API_KEY`` on the host; inside the container, the adapter maps ``OPENAI_*`` to ``CODEX_*`` automatically unless ``CODEX_*`` is already set).
 
 Run a Task
 ----------
@@ -318,9 +318,11 @@ Manual Run (Debugging)
 
 Connect ``rpent`` directly to an already-running EFE task service to debug
 prompts or tool calls outside Harbor (this does not start a simulator or run
-the verifier). For standalone host debugging outside ``$EFE_ROOT/.venv``, you
-can create a dedicated environment with
-``rpent install --robot efe --venv .venv-efe``:
+the verifier). For standalone host debugging outside ``$EFE_ROOT/.venv``,
+install the ``rpent`` launcher once with ``uv tool install ./cli`` (see
+:doc:`../get_started/installation`), create a dedicated environment with
+``rpent install --robot efe --venv .venv-efe``, activate it
+(``source .venv-efe/bin/activate``), and run:
 
 .. code-block:: bash
 

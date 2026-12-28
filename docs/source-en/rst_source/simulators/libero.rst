@@ -99,8 +99,8 @@ Installation and Resources
 For a first LIBERO-PRO run, complete the installation, asset downloads, and model setup in :doc:`../get_started/quickstart`. Continue here to select tasks and reproduce experiments.
 
 ``--robot libero`` installs the standard LIBERO and LIBERO-PRO packages together.
-For LIBERO-plus (which requires ``robosuite<1.5``), install ``--robot libero_plus``
-in its own virtual environment. Choose the variant at runtime with
+For LIBERO-plus (which requires ``robosuite<1.5``), install a separate virtual
+environment with ``--robot libero_plus``. Choose the variant at runtime with
 ``--libero-type`` and download the matching assets:
 
 .. list-table::

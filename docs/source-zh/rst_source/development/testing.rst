@@ -11,7 +11,7 @@ RPent 的测试体系分为离线 CPU 单元测试、仓库布局检查和声明
 
 离线测试均在 Linux 上直接运行，无需额外配置（Code as Policy 单元测试使用内置的 :ref:`pydantic-monty 沙箱 <code-as-policy-sandbox>`\ ，覆盖 Python 3.10–3.12）。若只需验证单个机器人，也可单独运行对应子集（如 ``tests/unit_tests/robots/<name>``\ ）。
 
-用 ``--infra unit_cpu`` 安装单元测试环境（包含模型服务单元测试所需的 CPU 版 PyTorch），再运行 pytest：
+如尚未安装 ``rpent`` 启动器，先执行 ``uv tool install ./cli`` 安装启动器（详见 :doc:`../get_started/installation`），再用 ``--infra unit_cpu`` 安装单元测试环境（包含模型服务单元测试所需的 CPU 版 PyTorch）并运行 pytest：
 
 .. code-block:: bash
 

@@ -17,8 +17,9 @@ Requirements
 Install an Environment
 ----------------------
 
-Clone the repository, install the ``rpent-cli`` launcher once, then create and
-activate your robot environment:
+Clone the repository, install the ``rpent`` launcher once (so ``rpent`` is
+available before any ``.venv-*`` exists), then create and activate your robot
+environment:
 
 .. code-block:: bash
 
@@ -32,7 +33,7 @@ To run tasks without activating the environment, pass ``--venv``:
 
 .. note::
 
-   Without ``rpent-cli``, run the same ``install``, ``list``, ``check``, and
+   Without the ``rpent`` launcher, run the same ``install``, ``list``, ``check``, and
    ``doctor`` commands through ``bash requirements/install.sh`` (for example,
    ``bash requirements/install.sh install --robot libero --venv .venv-libero``).
 
