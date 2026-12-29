@@ -43,9 +43,11 @@
 安装
 ----
 
+先执行 ``uv tool install ./cli`` 安装 ``rpent`` 启动器（如已安装可跳过，详见 :doc:`../get_started/installation`），再用 ``--robot <name>`` 安装机器人环境：
+
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-<name> --venv .venv-<name>
+   rpent install --robot <name> --venv .venv-<name>
    source .venv-<name>/bin/activate
 
 标定与配置

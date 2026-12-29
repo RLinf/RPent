@@ -61,7 +61,7 @@ driver needs a specific PyTorch CUDA build; see
 
 .. code-block:: bash
 
-   ./rpent-install.sh install model-molmo --venv .venv-molmo
+   rpent install --model molmo --venv .venv-molmo
 
 Download ``allenai/Molmo2-8B`` from `Hugging Face
 <https://huggingface.co/allenai/Molmo2-8B>`_ or `ModelScope

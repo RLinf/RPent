@@ -16,28 +16,21 @@ Install
 
 Install RPent on both Linux control nodes with matching code, Python, Ray and
 RLinf versions. Nodes running VLA or SAM3 locally need an NVIDIA GPU.
-Install ``robot-dual_franka`` into its own environment; it includes both Franka
-arms, local SAM3, and their dependencies:
+Install the Dual Franka environment with ``--robot dual_franka``; it includes
+both Franka arms, local SAM3, and their dependencies:
 
 .. code-block:: bash
 
-   git clone https://github.com/RLinf/RPent.git
-   cd RPent
-   ./rpent-install.sh install robot-dual_franka \
-     --venv .venv-dual-franka-real
+   git clone https://github.com/RLinf/RPent rpent && cd rpent
+   uv tool install ./cli
+   rpent install --robot dual_franka --venv .venv-dual-franka-real
    source .venv-dual-franka-real/bin/activate
 
-If Python package downloads are slow, set the
-`Tsinghua PyPI mirror <https://mirrors.tuna.tsinghua.edu.cn/help/pypi/>`_
-before running that install command (see :doc:`../get_started/installation` for
-other mirror and CUDA backend options):
-
-.. code-block:: bash
-
-   export UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-
-The mirror changes only the Python package index; it does not proxy Git
-repositories, direct download URLs or model weights.
+For China mirrors, add ``--use-mirror`` to ``rpent install`` (see
+:doc:`../get_started/installation` for mirror and CUDA backend options). Note
+that ``--use-mirror`` accelerates PyPI, Python downloads, and GitHub clones,
+but does not rewrite direct GitHub release wheel URLs such as
+``franky-control``; you may still need proxy access for that wheel.
 
 Check libfranka compatibility with the robot firmware before connecting.
 The calibration state reader also needs libfranka development files; see the

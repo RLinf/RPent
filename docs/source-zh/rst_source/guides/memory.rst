@@ -95,7 +95,7 @@ Dashboard 后续任务也使用这些参数。``main`` 等分支可能在任务�
 本地评测和探索模式均不能显式指定远程 ``--memory-version``。\
 每次独立探索应使用单独的空目录。
 
-分版本下载使用 LIBERO 专用命令；共享的 ``rpent-memory`` 继续提供 ``merge``、 ``validate`` 和 ``build-index`` 三个命令。
+分版本下载使用 LIBERO 专用命令；共享的 ``rpent memory`` 继续提供 ``merge``、 ``validate`` 和 ``build-index`` 三个命令。
 
 发布来源与兼容性
 ~~~~~~~~~~~~~~~~
@@ -157,14 +157,14 @@ Astra 发布版合并了 Long 与 Spatial/Object/Goal 两批探索 memory；三�
 
 .. code-block:: bash
 
-   rpent-memory --memory-dir ./memory/libero-local validate
-   rpent-memory --memory-dir ./memory/libero-local build-index
+   rpent memory --memory-dir ./memory/libero-local validate
+   rpent memory --memory-dir ./memory/libero-local build-index
 
 如需先审核草稿，在探索命令中加入 ``--no-auto-merge-memory``。审核完成并核实 LIBERO 的成功结果后，可用以下命令合并对应任务；``--solved`` 是人工提供的成功标记，不能仅凭规划器的总结设置：
 
 .. code-block:: bash
 
-   rpent-memory --memory-dir ./memory/libero-local merge \
+   rpent memory --memory-dir ./memory/libero-local merge \
      --cell 10_task_t0_s0 --output-dir logs/explore_10_task_t0_s0 --solved
 
 格式校验不证明任务真实成功。目录、权限和发布规则见 :doc:`../development/memory`。

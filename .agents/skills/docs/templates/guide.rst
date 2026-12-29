@@ -9,7 +9,7 @@
 Prerequisites
 -------------
 
-- Working RPent environment installed via :doc:`../get_started/installation` (for example ``./rpent-install.sh install robot-libero --venv .venv-libero``).
+- Working RPent environment installed via :doc:`../get_started/installation` (for example ``rpent install --robot libero --venv .venv-libero``).
 - Configured planner credentials (see :doc:`configure_planner`).
 - <Any extra checkpoint, endpoint, or hardware prerequisite.>
 

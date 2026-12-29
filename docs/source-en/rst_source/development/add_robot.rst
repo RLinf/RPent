@@ -49,7 +49,7 @@ Entry Point and Component Manifest
 ----------------------------------
 
 A robot is a component: a directory under ``robots/`` plus a ``component.toml``
-that tells ``rpent-install`` how to install it. For a new robot named
+that tells ``rpent install`` how to install it. For a new robot named
 ``myrobot``, use this directory layout:
 
 .. code-block:: text
@@ -67,7 +67,7 @@ that tells ``rpent-install`` how to install it. For a new robot named
        component.toml          # name = "sim-mysim", simulator dependencies
        env_server.py           # server-side facade + RPC server (§1)
 
-``robots/myrobot/component.toml`` declares what ``rpent-install`` reads:
+``robots/myrobot/component.toml`` declares what ``rpent install`` reads:
 
 .. code-block:: toml
 
@@ -101,7 +101,7 @@ field. The supported manifest fields are listed below:
      - Must be ``robot-<dir>`` so the prefix identifies the component kind and
        its directory location.
    * - ``probe``
-     - Importable package checked by ``rpent-install install`` and ``doctor``
+     - Importable package checked by ``rpent install`` and ``rpent doctor``
        along with ``robot_spec`` and ``env_client`` to verify that runtime
        dependencies are present.
    * - ``planner``
@@ -110,7 +110,7 @@ field. The supported manifest fields are listed below:
        simulator or model services that run without the planner stack.
    * - ``python``
      - Supported Python version range (for example ``">=3.10,<3.13"``);
-       ``rpent-install`` selects the newest minor accepted by all components in
+       ``rpent install`` selects the newest minor accepted by all components in
        the environment.
    * - ``requires``
      - Other components installed into the same environment (typically the
@@ -126,12 +126,12 @@ field. The supported manifest fields are listed below:
    * - ``external_runtime``
      - Set ``external_runtime = true`` on ``model-*`` components that install
        only the RPent RPC adapter with empty ``dependencies`` and expect the
-       model server to run in a separate environment. ``rpent-install list``
-       (or ``rpent list``) tags these components with ``[external runtime]``.
+       model server to run in a separate environment. ``rpent list``
+       tags these components with ``[external runtime]``.
 
 ``__init__.py`` is the package entry point and must stay lazy. Importing
 ``robots.<name>`` during CLI argument parsing (``rpent --robot <name> --help``),
-component probing (``rpent-install doctor``), or layout checks must not eagerly
+component probing (``rpent doctor``), or layout checks must not eagerly
 pull in optional simulator or model packages. Export the factories through
 ``__getattr__``:
 

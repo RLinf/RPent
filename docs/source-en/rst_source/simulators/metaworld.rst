@@ -90,11 +90,14 @@ The table separates what the planner sees, which tools step the simulator, and h
 Installation
 ------------
 
-Install the ``robot-metaworld`` component into its own environment. MetaWorld ships its task assets in the package, so nothing else needs to be downloaded:
+Install the ``rpent`` launcher once with ``uv tool install ./cli`` if you have
+not already (see :doc:`../get_started/installation`), then install the
+MetaWorld environment with ``--robot metaworld``. MetaWorld ships its task
+assets in the package, so nothing else needs to be downloaded:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-metaworld --venv .venv-metaworld
+   rpent install --robot metaworld --venv .venv-metaworld
    source .venv-metaworld/bin/activate
 
 .. note::

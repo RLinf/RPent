@@ -1,23 +1,21 @@
 命令行参考
 ==========
 
-``rpent`` 统一提供环境管理、任务运行与配套工具子命令。运行 ``rpent --help`` 查看全部子命令，运行 ``rpent --robot <name> --help`` 查看所选环境的完整任务参数。
+用 ``rpent`` 管理环境、运行任务与维护本地数据。运行 ``rpent --help`` 查看全部子命令，运行 ``rpent --robot <名称> --help`` 查看所选环境的完整任务参数。
 
 .. code-block:: bash
 
    rpent --help
    rpent --robot libero --help
-   rpent --robot robocasa --help
-   rpent --robot robotwin --help
 
 子命令
 ------
 
-在 ``run``、``check-llm``、``memory``、``flywheel`` 或 ``--robot <name>`` 前传入 ``--venv <目录>``，即可免手动激活，直接在目标虚拟环境中执行。原有的 ``rpent --robot <name> ...`` 直接调用以及 ``rpent-install``、``rpent-check-llm``、``rpent-memory``、``rpent-flywheel`` 独立命令均继续兼容。
+无需手动激活虚拟环境即可在目标环境中运行：将 ``--venv <目录>`` 紧跟在 ``rpent run`` 之后（且在 ``--robot`` 之前），或放在 ``check-llm``、``memory``、``flywheel`` 之前：
 
 .. code-block:: bash
 
-   rpent --venv .venv-libero run --robot libero --suite libero_spatial --task 0 --seed 0
+   rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
    rpent --venv .venv-libero check-llm --planner api --model anthropic:claude-opus-4-8
 
 .. list-table::
@@ -33,7 +31,7 @@
    * - ``rpent doctor``
      - 检查已安装虚拟环境的依赖与清单一致性。
    * - ``rpent run``
-     - 运行机器人任务或 Dashboard（与 ``rpent --robot <name> ...`` 等价）。
+     - 运行机器人任务或 Dashboard（与 ``rpent --robot <名称> ...`` 等价）。
    * - ``rpent check-llm``
      - 检查规划器 LLM 连通性与凭据（见 :doc:`configure_planner`）。
    * - ``rpent memory``
@@ -55,7 +53,7 @@
      - 说明
    * - ``--robot``
      - ``—``
-     - 选择已发现的机器人或仿真环境。
+     - 指定要运行的机器人或仿真环境。
    * - ``--planner``
      - ``api``
      - 可选 ``api``、``claude_code``、``codex``、``gemini_cli``、``opencode`` 或 ``flash``。见 :doc:`configure_planner`。

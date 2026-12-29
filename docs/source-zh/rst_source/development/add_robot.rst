@@ -47,7 +47,7 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
        component.toml          # name = "sim-mysim" 及仿真器依赖
        env_server.py           # 服务端 facade 与 RPC 服务（第 1 节）
 
-``robots/myrobot/component.toml`` 声明 ``rpent-install`` 读取的清单字段：
+``robots/myrobot/component.toml`` 声明 ``rpent install`` 读取的清单字段：
 
 .. code-block:: toml
 
@@ -75,11 +75,11 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
    * - ``name``
      - 必须为 ``robot-<目录名>``，前缀决定组件类型与代码位置。
    * - ``probe``
-     - 可导入的包路径。``rpent-install install`` 与 ``doctor`` 会导入该包及其包含的入口模块（``robot_spec``、``env_client``），确认真实依赖已就绪。
+     - 可导入的包路径。``rpent install`` 与 ``rpent doctor`` 会导入该包及其包含的入口模块（``robot_spec``、``env_client``），确认真实依赖已就绪。
    * - ``planner``
      - 设为 ``true`` 时，在运行时层 ``rpent`` 之上额外安装 ``rpent[planner]``；仅提供模型服务或仿真器的组件可省略此字段。
    * - ``python``
-     - 支持的 Python 版本范围（例如 ``">=3.10,<3.13"``）；``rpent-install`` 会选择环境内所有组件共同支持的最新版本。
+     - 支持的 Python 版本范围（例如 ``">=3.10,<3.13"``）；``rpent install`` 会选择环境内所有组件共同支持的最新版本。
    * - ``requires``
      - 需安装到同一环境中的其他组件（通常是对应的仿真器、模型服务和工具）。
    * - ``dependencies``
@@ -87,9 +87,9 @@ RPent 的整体进程划分、服务职责和通信方式见 :doc:`系统说明 
    * - ``imports``
      - 只有本机器人直接复用另一个机器人的代码时填写对方名称，且两者之一须在 ``requires`` 中声明对方以确保一同安装。工具包与模型服务通过契约解耦，不互相 import。
    * - ``external_runtime``
-     - 若 ``model-*`` 组件的 ``dependencies`` 为空、只安装 RPent RPC 适配层且模型服务端运行在独立环境中，须设为 ``true``；``rpent-install list``\ （或 ``rpent list``）会将其标注为 ``[external runtime]``。
+     - 若 ``model-*`` 组件的 ``dependencies`` 为空、只安装 RPent RPC 适配层且模型服务端运行在独立环境中，须设为 ``true``；``rpent list`` 会将其标注为 ``[external runtime]``。
 
-``__init__.py`` 是包入口，不能在导入时加载重依赖。CLI 参数解析（``rpent --robot <name> --help``）、组件导入检查（``rpent-install doctor``）和布局检查导入 ``robots.<name>`` 时，不得提前拉起可选的仿真环境或模型依赖。通过 ``__getattr__`` 暴露工厂：
+``__init__.py`` 是包入口，不能在导入时加载重依赖。CLI 参数解析（``rpent --robot <name> --help``）、组件导入检查（``rpent doctor``）和布局检查导入 ``robots.<name>`` 时，不得提前拉起可选的仿真环境或模型依赖。通过 ``__getattr__`` 暴露工厂：
 
 .. code-block:: python
 

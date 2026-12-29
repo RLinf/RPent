@@ -468,7 +468,7 @@ def check_page(
                 number,
                 "docs/legacy-install",
                 f"legacy pyproject extra install '.[{extra_val}]'; use "
-                "'./rpent-install.sh install <component>' instead",
+                "'rpent install --robot <name>' (or --sim/--model/--tool/--infra) instead",
             )
 
     if root is not None and (root / "rpent").is_dir():

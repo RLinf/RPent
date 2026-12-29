@@ -1,4 +1,3 @@
-.. _pyrua-mode:
 .. _code-as-policy-mode:
 
 Code as Policy
@@ -15,8 +14,6 @@ values to ``memo``, which saves when a cell finishes cleanly and rolls back on
 failure (details in :ref:`code-as-policy-sandbox`). In contrast, the default ``tools`` mode can
 issue multiple calls in one turn, but does not
 provide ``memo`` and cannot branch on one call's result before issuing the next.
-For a related code-as-policy approach, see the
-`PyRUA-Lean paper <https://arxiv.org/abs/2610.01939>`_.
 
 You can pair ``--policy-mode code`` with ``--context-strategy``:
 
@@ -46,7 +43,7 @@ its usual command. The walkthrough below uses LIBERO-PRO as an example.
 Check the GPU requirements in :doc:`../get_started/quickstart` and follow
 steps 1 and 2 to install LIBERO-PRO and download assets and checkpoints.
 In the same environment, configure :ref:`Codex <planner-codex>` and run
-``rpent-check-llm --planner codex``.
+``rpent check-llm --planner codex``.
 
 The command below runs Object Swap task 2 with seed 0. RPent starts the
 LIBERO-PRO, Pi0.5, and SAM3 services automatically and writes submitted
@@ -60,7 +57,6 @@ new ``--output-dir`` for each run.
      --planner codex --reasoning-effort low \
      --policy-mode code --output-dir ./runs/code-as-policy
 
-.. _pyrua-run-records:
 .. _code-as-policy-run-records:
 
 Inspect a Run
@@ -88,7 +84,6 @@ The ``code_policy/`` directory contains the Python execution records.
 Use ``--record-trajectory`` to record model requests, replies, and tool calls
 (see :doc:`flywheel`).
 
-.. _pyrua-sandbox:
 .. _code-as-policy-sandbox:
 
 Execution Limits and Sandbox Rules
@@ -227,7 +222,6 @@ Example command on LIBERO-PRO with Codex:
 
 To implement a custom context or compaction strategy, see :ref:`planner-context`.
 
-.. _pyrua-no-am:
 .. _code-as-policy-no-am:
 
 Run Without an Action Model
@@ -264,9 +258,9 @@ backend's guide for environment, perception, operator, and safety setup.
        an action model to complete in practice.
 
 The walkthrough below uses standard LIBERO as an example. If you already
-installed ``robot-libero`` for LIBERO-PRO above, reuse that environment. For a
-fresh setup, install ``robot-libero`` in step 1 of
-:doc:`../get_started/quickstart` and configure
+installed an environment with ``--robot libero`` for LIBERO-PRO above, reuse
+that environment. For a fresh setup, install with ``--robot libero`` in step 1
+of :doc:`../get_started/quickstart` and configure
 :ref:`SAM3 <libero-sam3>` and :ref:`Codex <planner-codex>`.
 
 Download the standard LIBERO assets, then run Object task 0 with seed 0:
@@ -283,7 +277,6 @@ Download the standard LIBERO assets, then run Object task 0 with seed 0:
 With ``--no-am``, standard LIBERO actions return state without images.
 The planner calls ``view_env_state`` when it needs an image after a move.
 
-.. _pyrua-troubleshooting:
 .. _code-as-policy-troubleshooting:
 
 Troubleshoot a Run

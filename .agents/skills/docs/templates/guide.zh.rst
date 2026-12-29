@@ -9,7 +9,7 @@
 前置条件
 --------
 
-- 已按 :doc:`../get_started/installation` 安装对应组件环境（例如 ``./rpent-install.sh install robot-libero --venv .venv-libero``）。
+- 已按 :doc:`../get_started/installation` 安装对应组件环境（例如 ``rpent install --robot libero --venv .venv-libero``）。
 - 已按 :doc:`configure_planner` 配置规划器凭证。
 - <其他所需的权重、服务地址或硬件条件。>
 
