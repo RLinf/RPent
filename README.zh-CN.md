@@ -160,58 +160,20 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 ## 快速开始
 
-从 **MetaWorld** 开始体验：无需下载仿真资产或 VLA 模型权重，只需准备 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和一个 LLM API Key（Linux 环境；支持 EGL 的 GPU，或设 `MUJOCO_GL=osmesa` 走 CPU 渲染）。
-
-**1. 克隆仓库并安装 `metaworld` 环境。**
+从 **MetaWorld** 开始体验（无需下载仿真资产或 VLA 模型权重，Linux 环境下只需 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和一个 LLM API Key）：
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
 uv tool install ./cli
 rpent install --robot metaworld
-```
 
-**2. 配置 API Key 并运行任务。**
-
-```bash
 export OPENAI_API_KEY=sk-xxx
 rpent run --robot metaworld --task reach-v3 --planner api --model openai:gpt-5.5
 ```
 
-`rpent run` 会自动使用默认的 `robot-metaworld` 虚拟环境（也可用 `rpent doctor --robot metaworld` 检查环境状态）。
+追加 `--tui` 进入终端交互，追加 `--dashboard` 启动 Web 面板，国内网络在 `rpent install` 后加 `--use-mirror`。
 
-- **终端交互：** 在命令末尾追加 `--tui`（`-t`）。
-- **实时 Web Dashboard：** 将 `--task reach-v3` 替换为 `--dashboard`（加 `--dashboard-language zh-cn` 切换中文界面），就绪后输入 `/rpent-task reach-v3 0` 启动任务。
-- **其他规划器与国内镜像：** 国内网络可在 `rpent install` 后加 `--use-mirror`；Anthropic、Gemini、`claude_code`、`codex`、`gemini_cli`、`opencode` 的配置见[规划器配置](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html)。
-
-<details>
-<summary><b>运行 VLA 基准任务（LIBERO-PRO + π₀.₅ + SAM 3.0）</b></summary>
-
-需要 Linux 与 NVIDIA GPU。环境要求、Hugging Face 镜像加速和常见问题见[完整快速开始](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/quickstart.html)。
-
-```bash
-# 1. 安装并激活 LIBERO 环境
-rpent install --robot libero --venv .venv-libero
-source .venv-libero/bin/activate
-
-# 2. 下载 LIBERO-PRO 仿真资产、π₀.₅ VLA 与 SAM 3.0 模型权重
-liberopro-download-assets --skip-existing
-uv pip install "huggingface_hub>=0.34,<1.0" modelscope
-hf download RLinf/RLinf-Pi05-LIBERO-130-fullshot-SFT \
-  --exclude optimizer.pt \
-  --local-dir ./checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
-modelscope download --model facebook/sam3 sam3.pt --local_dir ./checkpoints/sam3
-export PI05_CHECKPOINT_PATH=$PWD/checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
-export SAM3_CHECKPOINT_PATH=$PWD/checkpoints/sam3/sam3.pt
-
-# 3. 配置密钥并运行 libero_object_swap（task 2，seed 0）
-export ANTHROPIC_API_KEY=sk-xxx
-rpent run --robot libero --suite libero_object_swap --task 2 \
-  --planner claude_code --model claude-opus-4-8
-```
-
-</details>
-
-**更多文档：** [安装指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html) · [命令行参考](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/cli.html) · [仿真环境](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/index.html) · [真实机器人](https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/index.html) · [中文文档主页](https://rpent.readthedocs.io/zh-cn/latest/)
+完整的 VLA 环境配置（LIBERO-PRO + π₀.₅ + SAM 3.0）、其他规划器及全部组件见[快速开始](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/quickstart.html)与[安装指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 
 ## 社区采用
 

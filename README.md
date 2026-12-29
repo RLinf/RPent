@@ -160,58 +160,20 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 
 ## Quick Start
 
-Start with **MetaWorld**—no simulator assets or VLA checkpoints to download, only [uv](https://docs.astral.sh/uv/getting-started/installation/) and an LLM API key (Linux; GPU with EGL, or CPU with `MUJOCO_GL=osmesa`).
-
-**1. Clone RPent and install the `metaworld` environment.**
+Start with **MetaWorld** (no simulator assets or VLA checkpoints required; needs [uv](https://docs.astral.sh/uv/getting-started/installation/) and an LLM API key on Linux):
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
 uv tool install ./cli
 rpent install --robot metaworld
-```
 
-**2. Set your API key and run a task.**
-
-```bash
 export OPENAI_API_KEY=sk-xxx
 rpent run --robot metaworld --task reach-v3 --planner api --model openai:gpt-5.5
 ```
 
-`rpent run` automatically uses the default `robot-metaworld` environment (run `rpent doctor --robot metaworld` to verify it).
+Add `--tui` for terminal interaction, `--dashboard` for the web UI, or `--use-mirror` on `rpent install` for China mirrors.
 
-- **Interactive terminal:** append `--tui` (`-t`).
-- **Live web Dashboard:** replace `--task reach-v3` with `--dashboard` (add `--dashboard-language zh-cn` for Chinese UI), then start a task with `/rpent-task reach-v3 0`.
-- **Other planners and mirrors:** add `--use-mirror` to `rpent install` for China mirrors; see [Planner Configuration](https://rpent.readthedocs.io/en/latest/rst_source/guides/configure_planner.html) for Anthropic, Gemini, `claude_code`, `codex`, `gemini_cli`, and `opencode`.
-
-<details>
-<summary><b>Run a VLA benchmark (LIBERO-PRO with π₀.₅ + SAM 3.0)</b></summary>
-
-Requires Linux and an NVIDIA GPU. See the [Full Quick Start](https://rpent.readthedocs.io/en/latest/rst_source/get_started/quickstart.html) for prerequisites, Hugging Face mirror options, and troubleshooting.
-
-```bash
-# 1. Install and activate the LIBERO environment
-rpent install --robot libero --venv .venv-libero
-source .venv-libero/bin/activate
-
-# 2. Download LIBERO-PRO assets, π₀.₅ VLA, and SAM 3.0 weights
-liberopro-download-assets --skip-existing
-uv pip install "huggingface_hub>=0.34,<1.0" modelscope
-hf download RLinf/RLinf-Pi05-LIBERO-130-fullshot-SFT \
-  --exclude optimizer.pt \
-  --local-dir ./checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
-modelscope download --model facebook/sam3 sam3.pt --local_dir ./checkpoints/sam3
-export PI05_CHECKPOINT_PATH=$PWD/checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
-export SAM3_CHECKPOINT_PATH=$PWD/checkpoints/sam3/sam3.pt
-
-# 3. Configure your key and run libero_object_swap (task 2, seed 0)
-export ANTHROPIC_API_KEY=sk-xxx
-rpent run --robot libero --suite libero_object_swap --task 2 \
-  --planner claude_code --model claude-opus-4-8
-```
-
-</details>
-
-**Next steps:** [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html) · [Command-Line Reference](https://rpent.readthedocs.io/en/latest/rst_source/guides/cli.html) · [Simulators](https://rpent.readthedocs.io/en/latest/rst_source/simulators/index.html) · [Real-World Robots](https://rpent.readthedocs.io/en/latest/rst_source/real_world_robots/index.html) · [Full Documentation](https://rpent.readthedocs.io/en/latest/)
+For full VLA setup (LIBERO-PRO with π₀.₅ and SAM 3.0), other planners, and all components, see the [Quick Start](https://rpent.readthedocs.io/en/latest/rst_source/get_started/quickstart.html) and [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html).
 
 ## Adoption
 

@@ -73,7 +73,7 @@ Run task ``2`` in ``libero_object_swap`` with scene seed ``0``:
 
 .. code-block:: bash
 
-   rpent --robot libero --libero-type pro \
+   rpent run --robot libero \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner claude_code --model claude-opus-4-8 \
      --output-dir ./logs/first-libero-pro
