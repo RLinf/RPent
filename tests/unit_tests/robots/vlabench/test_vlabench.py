@@ -36,6 +36,7 @@ from components.sim.vlabench.contracts import (
     env_identity,
 )
 from components.sim.vlabench.env_server import (
+    FRANKA_JOINT_LOWER,
     FRANKA_JOINT_NOMINAL,
     VLABenchEnvFacade,
     _vlabench_commit,
@@ -1149,3 +1150,93 @@ def test_vlabench_repeated_instability_keeps_grip_and_stays_detected() -> None:
         assert rec["diagnostics"]["physics_instability_recovered"] is True
         assert np.allclose(raw.q, FRANKA_JOINT_NOMINAL)
         assert np.allclose(raw.acts[-1][7:9], 0.0)
+
+
+def test_vlabench_native_ik_fallback_enforces_joint_limits() -> None:
+    from scipy.spatial.transform import Rotation
+
+    # 1) Consecutive native IK fallback steps from a normal reset cannot push
+    # any joint past the shared DLS effective bounds.
+    fac, raw = _fac(40)
+    raw.physics.model.singular = True
+    raw.native_ik_reach = 1.0
+    j4_limit = float(FRANKA_JOINT_LOWER[3])
+    j4_inner = j4_limit + 0.04
+    raw.q[3] = j4_inner + 0.06  # In-range posture near lower stop.
+
+    def _ik_drifting_j4(**kw: Any):
+        raw.native_ik_calls += 1
+        q = raw.q.copy()
+        q[:3] += (kw["pos"] - raw.ee) / raw.physics.model.lever
+        # Each fallback call tries to push joint 4 another 0.04 rad downward.
+        q[3] -= 0.04
+        return True, q
+
+    raw.robot.get_qpos_from_ee_pos = _ik_drifting_j4
+    rec = fac.execute_pose(
+        xyz=(_HOME + [0.0, 0.0, -0.25]).tolist(),
+        quaternion_xyzw=_IDENTITY,
+        step_clip=0.025,
+        max_steps=10,
+    )
+    assert rec["ok"] is False
+    assert rec["stop_reason"] == "ik_failed"
+    assert rec["steps_used"] == 1
+    assert raw.q[3] >= j4_inner - 1e-9
+    assert raw.q[3] > j4_limit
+
+    # 2) A joint already outside its hardware range may only hold or move inward.
+    fac2, raw2 = _fac(20)
+    raw2.physics.model.singular = True
+    raw2.native_ik_reach = 1.0
+    out_q = j4_limit - 0.08
+    raw2.q[3] = out_q
+    c_rot = Rotation.identity()
+    jnames = [j.full_identifier for j in raw2.robot.joints[: raw2.robot.n_dof]]
+
+    def _ik_with_j4_delta(delta: float):
+        def _fn(**kw: Any):
+            q = raw2.q.copy()
+            q[:3] += (kw["pos"] - raw2.ee) / raw2.physics.model.lever
+            q[3] = out_q + delta
+            return True, q
+
+        return _fn
+
+    raw2.robot.get_qpos_from_ee_pos = _ik_with_j4_delta(-0.01)
+    ok_out, _, how_out = fac2._solve_ik_waypoint(
+        raw2.ee, c_rot, np.array([0.01, 0.0, 0.0]), c_rot, 0.01, jnames
+    )
+    assert ok_out is False and how_out == "ik_failed"
+
+    for delta in (0.0, 0.03):
+        raw2.robot.get_qpos_from_ee_pos = _ik_with_j4_delta(delta)
+        ok_in, aq_in, how_in = fac2._solve_ik_waypoint(
+            raw2.ee, c_rot, np.array([0.01, 0.0, 0.0]), c_rot, 0.01, jnames
+        )
+        assert ok_in is True and how_in == "native"
+        assert aq_in is not None and aq_in[3] == pytest.approx(out_q + delta)
+
+
+def test_vlabench_dls_small_step_clip_makes_progress() -> None:
+    from scipy.spatial.transform import Rotation
+
+    fac, raw = _fac(40)
+    rec = fac.execute_pose(
+        xyz=(_HOME + [0.01, 0.0, 0.0]).tolist(),
+        quaternion_xyzw=_IDENTITY,
+        tol=0.008,
+        step_clip=0.0004,
+        max_steps=20,
+    )
+    assert rec["ok"] is True
+    assert rec["stop_reason"] == "reached"
+    assert rec["final_dist_m"] <= 0.008
+    assert rec["steps_used"] <= 10
+
+    # A genuinely coincident waypoint still returns the current joints early.
+    ok_zero, dq_zero = fac._solve_dls_step(
+        raw.ee, Rotation.identity(), raw.ee, Rotation.identity()
+    )
+    assert ok_zero is True and dq_zero is not None
+    assert np.allclose(dq_zero, raw.q)

@@ -590,6 +590,30 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                     hi[idx] = min(hi[idx], jhi)
         return lo, hi
 
+    def _arm_joint_ids(self) -> list[int]:
+        m, robot = self._env.physics.model, self._env.robot
+        return [
+            int(m.name2id(j.full_identifier, "joint"))
+            for j in robot.joints[: robot.n_dof]
+        ]
+
+    def _effective_joint_bounds(
+        self, cur_q: np.ndarray, jids: list[int] | None = None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Return (lo, hi, inner_lo, inner_hi, eff_lo, eff_hi) for ``cur_q``.
+
+        Joints inside the inner envelope stay within it; any joint already outside
+        may only hold its measured angle or move inward.
+        """
+        m = self._env.physics.model
+        if jids is None:
+            jids = self._arm_joint_ids()
+        lo, hi = self._franka_joint_limits(m, jids)
+        inner_lo, inner_hi = lo + 0.04, hi - 0.04
+        eff_lo = np.minimum(inner_lo, cur_q)
+        eff_hi = np.maximum(inner_hi, cur_q)
+        return lo, hi, inner_lo, inner_hi, eff_lo, eff_hi
+
     def _solve_dls_step(
         self,
         c_xyz: np.ndarray,
@@ -610,27 +634,23 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         if sid < 0:
             return False, None
         dofs = self._gravity_layout_for_arm()["dof_addresses"]
-        jids = [
-            int(m.name2id(j.full_identifier, "joint"))
-            for j in robot.joints[: robot.n_dof]
-        ]
+        jids = self._arm_joint_ids()
         qadr = np.asarray([int(m.jnt_qposadr[j]) for j in jids], int)
-        lo, hi = self._franka_joint_limits(m, jids)
-        inner_lo, inner_hi = lo + 0.04, hi - 0.04
+        cur_q = np.asarray(robot.get_qpos(phys), float)
+        lo, hi, inner_lo, inner_hi, eff_lo, eff_hi = self._effective_joint_bounds(
+            cur_q, jids
+        )
         q_nominal = (
             FRANKA_JOINT_NOMINAL
             if len(jids) == len(FRANKA_JOINT_NOMINAL)
             else 0.5 * (lo + hi)
         )
-        cur_q = np.asarray(robot.get_qpos(phys), float)
-        eff_lo = np.minimum(inner_lo, cur_q)
-        eff_hi = np.maximum(inner_hi, cur_q)
         ori_weight = 0.25
         pe0 = wp_xyz - c_xyz
         re0 = (wp_rot * c_rot.inv()).as_rotvec()
         before_c = float(pe0 @ pe0 + (ori_weight**2) * (re0 @ re0))
         saved = d.qpos.copy()
-        best_q, best_c = None, before_c - 1e-8
+        best_q, best_c = None, before_c - min(1e-8, 0.01 * before_c)
         q_work = cur_q.copy()
         max_total = float(max_joint_step)
         damping = 0.05
@@ -649,9 +669,13 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 )
                 pe = wp_xyz - cand_xyz
                 re = (wp_rot * cand_rot.inv()).as_rotvec()
-                if np.linalg.norm(pe) < 5e-4 and np.linalg.norm(re) < 2e-3:
+                pos_err = float(np.linalg.norm(pe))
+                rot_err = float(np.linalg.norm(re))
+                if pos_err < 1e-6 and rot_err < 1e-5:
                     if best_q is None:
                         best_q = q_work.copy()
+                    break
+                if best_q is not None and pos_err < 5e-4 and rot_err < 2e-3:
                     break
                 err = np.r_[pe, re]
                 mujoco.mj_jacSite(m.ptr, d.ptr, jp, jr, sid)
@@ -746,8 +770,7 @@ class VLABenchEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 return True, dq, ("dls" if sc == 1.0 else "dls_substep")
 
         cur_q = np.asarray(robot.get_qpos(phys), dtype=float)
-        eff_lo = np.minimum(FRANKA_JOINT_LOWER, cur_q) - 0.05
-        eff_hi = np.maximum(FRANKA_JOINT_UPPER, cur_q) + 0.05
+        _, _, _, _, eff_lo, eff_hi = self._effective_joint_bounds(cur_q)
         for sc in (1.0, 0.5, 0.25):
             wx, wr = c_xyz + s_xyz * sc, Rotation.from_rotvec(rv * sc) * c_rot
             q = wr.as_quat()[[3, 0, 1, 2]]
