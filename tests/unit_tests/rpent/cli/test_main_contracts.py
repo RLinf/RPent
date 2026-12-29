@@ -333,7 +333,6 @@ def test_public_cli_help_runs_from_source_checkout_without_a_robot_runtime() -> 
     assert "with api, claude_code, or codex" in " ".join(result.stdout.split())
     for option in (
         "--robot",
-        "--env",
         "--planner",
         "--output-dir",
         "--record-trajectory",
@@ -341,6 +340,7 @@ def test_public_cli_help_runs_from_source_checkout_without_a_robot_runtime() -> 
         "--tui",
     ):
         assert option in result.stdout
+    assert "--env" not in result.stdout
 
 
 @pytest.mark.parametrize(

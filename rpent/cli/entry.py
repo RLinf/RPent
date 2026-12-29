@@ -54,9 +54,7 @@ def _package_version() -> str:
 
 def _print_help() -> None:
     sys.stdout.write(
-        "usage: rpent <command> [options]\n"
-        "       rpent run [--venv DIR] --robot <name> [options]\n"
-        "       rpent [--venv DIR] {check-llm,memory,flywheel} [options]\n"
+        "usage: rpent <command> [--venv DIR] [options]\n"
         "       rpent --robot <name> [options]  (deprecated; use `rpent run --robot ...`)\n"
         "\n"
         "Unified CLI for RPent environment management, task execution, and tools.\n"
@@ -281,15 +279,15 @@ def _dispatch_runtime(
     explicit_venv: Path | None,
     repo_root: Path | None,
 ) -> int:
-    if command == "run":
-        run_root, run_venv, run_rest = _peel_leading_options(rest)
-        if run_root:
+    if command in RUNTIME_SUBCOMMANDS:
+        sub_root, sub_venv, sub_rest = _peel_leading_options(rest)
+        if sub_root:
             raise ValueError("--root applies only to install, list, check, and doctor")
-        if run_venv is not None:
+        if sub_venv is not None:
             if explicit_venv is not None:
                 raise ValueError("--venv specified more than once")
-            explicit_venv = run_venv
-            rest = run_rest
+            explicit_venv = sub_venv
+            rest = sub_rest
 
     # Only the global launcher passes repo_root; a venv's own `rpent` stays put.
     target_venv = (

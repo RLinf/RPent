@@ -168,7 +168,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         dest="env_name",
         required=False,
         choices=known_robots,
-        help="Deprecated alias for --robot; use --robot instead.",
+        help=argparse.SUPPRESS,
     )
 
     # models
