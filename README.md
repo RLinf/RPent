@@ -1,38 +1,41 @@
+<h1 align="center">
+  <a href="https://rua-r1.github.io/" title="RUA-R1 project page"><img src="https://raw.githubusercontent.com/rua-r1/rua-r1.github.io/4f469670bfe6e1296e230c7e83bcd7399eca8e83/assets/rua-r1.png" alt="RUA-R1" width="260"></a>
+</h1>
+
 <div align="center">
-  <img src="https://raw.githubusercontent.com/RLinf/misc/main/pic/rpent_logo.png" alt="RPent" width="250"/>
+
+**Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents**
+
+RPent’s **RUA-Harness** gives RUA-R1 the same 3D perception and control tools in simulation and on physical robots.
+
+[Quick Start](#quick-start) &emsp; [Paper](https://arxiv.org/abs/2612.41437) &emsp; [RLinf](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/README.md) &emsp; [简体中文](README.zh-CN.md)
+
 </div>
-
-# RUA-R1: Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents
-
-[English](README.md) · [简体中文](README.zh-CN.md) · [Project](https://rua-r1.github.io) · [arXiv](https://arxiv.org/abs/2612.41437) · [Hugging Face](https://huggingface.co/collections/RLinf/rua-r1-6b2cfa2f56c128bcc099da37) · [Quick Start](#quick-start) · [Results](#paper-results)
-
-RPent provides **RUA-Harness**, the tools RUA-R1 uses to inspect scenes, locate objects in 3D and control robots. The same interface supports training in seven simulators, evaluation on nine benchmarks and zero-shot transfer to four physical robot platforms.
 
 ![RUA-R1 architecture and results. Training expands from five to seven simulators before zero-shot transfer to physical robots.](https://raw.githubusercontent.com/rua-r1/rua-r1.github.io/4f469670bfe6e1296e230c7e83bcd7399eca8e83/assets/figures/overview.png)
 
-## Quick Start
-
-| Goal | H100s | Guide |
-| --- | ---: | --- |
-| Try RUA-R1 | 8 | [Run 2 LIBERO episodes](robots/rl/eval/README.md#quick-start) |
-| Evaluate a checkpoint | 8 | [4 benchmarks · 1,469 valid episodes](robots/rl/eval/README.md#four-benchmark-evaluation) |
-| Train Stage 1 | 128 + 64 | [5 simulators · steps 1–65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) |
-| Continue to Stage 2 | 128 + 64 | [7 simulators · steps 66–200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) |
-
-Use the `reproduce/rua-r1` branch of both repositories. [RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) uses 128 GPUs for training and rollout. [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) uses 64 more to [run the simulators](robots/rl/README.md). For either evaluation, use one dedicated node with eight 80 GB H100s.
-
 ## Paper Results
 
-[Table 2](https://rua-r1.github.io/#results) gives equal weight to eight success rates (%) and the ArkPaint visual similarity score (0–100). The four-benchmark evaluation reports the mean success rate across LIBERO, LIBERO-PRO, RoboLab-120 and RoboTwin 2.0.
+We trained RUA-R1 from Qwen3.8-27B using online RL across 13,890 scenarios in seven simulators, without robot demonstrations or supervised fine-tuning.
 
-| Weights | Step | Simulators | LIBERO (ID) | LIBERO-PRO (OOD) | 9-benchmark avg. |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) + RUA-Harness | 0 | 0 | 13.0% | 15.0% | 19.7 |
-| [RUA-R1-Stage1](https://huggingface.co/RLinf/RUA-R1-Stage1) | [65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) | 5 | 78.5% | 73.2% | 52.2 |
-| [RUA-R1](https://huggingface.co/RLinf/RUA-R1) | [200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) | 7 | **89.0%** | **83.8%** | **57.3** |
+With the same RUA-Harness, the average score across nine simulation benchmarks rose from 19.7 to **57.3**, a gain of **37.6 points**.
+
+- **Real robots** · RUA-R1 achieved **82%** zero-shot success (41/50) across four platforms. On three separate tasks, its end-to-end speedup over cloud-hosted GPT-6 Astra ranged from **3.0× to 5.6×**.
+- **Generalization** · On three matched suites, the success rate gap between LIBERO and LIBERO-PRO narrowed by about **68%**, from 8.2 percentage points with 1-Sim to 2.7 in Stage 2.
+- **Sample efficiency** · 5-Sim achieved **2.3×** the LIBERO sample efficiency of 1-Sim. Reaching 85% online success took 24.7k LIBERO episodes after filtering, down from 57.3k.
+
+### Model Checkpoints
+
+| [Model](https://huggingface.co/collections/RLinf/rua-r1-6b2cfa2f56c128bcc099da37) | Training | 9-benchmark avg. | LIBERO-PRO | RoboUniverse |
+| --- | --- | ---: | ---: | ---: |
+| [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) | Base | 19.7 | 15.0% | 10.5% |
+| [RUA-R1-Stage1](https://huggingface.co/RLinf/RUA-R1-Stage1) | [5-Sim · step&nbsp;65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) | 52.2 | 73.2% | 24.0% |
+| [**RUA-R1**](https://huggingface.co/RLinf/RUA-R1) | [7-Sim · step&nbsp;200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) | **57.3** | **83.8%** | **26.5%** |
+
+[Table 2](https://rua-r1.github.io/#results) averages eight success rates (%) and ArkPaint image similarity (0–100). LIBERO-PRO tests unseen perturbations. RoboUniverse tests transfer to an unseen simulator.
 
 <details>
-<summary>Compare all nine simulation benchmarks</summary>
+<summary>Simulation results across nine benchmarks (Table 2)</summary>
 
 | Benchmark | Qwen3.8-27B + RUA-Harness | Stage 1 | Stage 2 |
 | --- | ---: | ---: | ---: |
@@ -48,9 +51,10 @@ Use the `reproduce/rua-r1` branch of both repositories. [RLinf](https://github.c
 
 </details>
 
-### Zero-Shot Transfer to Physical Robots
+<details>
+<summary><a name="zero-shot-transfer-to-physical-robots"></a>Physical robot success rates and completion times (Figures 9 and 10)</summary>
 
-Figure 9 measures success on five tasks across single-arm and dual-arm Franka FR3, bimanual ARX X5 and single-arm YAM. Each model had 10 trials per task. Figure 10 times three other tasks. All models completed all three trials per task.
+Figure 9 measures success on five tasks across single-arm and dual-arm Franka FR3, bimanual ARX X5 and single-arm YAM. Each model had 10 trials per task. Figure 10 reports completion times for three other tasks on three platforms. Each model completed all three trials per task.
 
 | Model | Success (Fig. 9) | Mean time (Fig. 10) |
 | --- | ---: | ---: |
@@ -58,7 +62,20 @@ Figure 9 measures success on five tasks across single-arm and dual-arm Franka FR
 | GPT-6 Astra | 80.0% (40/50) | 232.0 s |
 | RUA-R1 (Stage 2) | **82.0% (41/50)** | **64.9 s** |
 
-For physical robots, see [Franka FR3](robots/rl/real_robot/real_franka/README.md) and [ARX X5](robots/rl/real_robot/real_arx/README.md).
+</details>
+
+## Quick Start
+
+| Goal | Guide |
+| --- | --- |
+| Try RUA-R1 | [Run 2 LIBERO episodes](robots/rl/eval/README.md#quick-start) |
+| Evaluate in simulation | [4 benchmarks · 1,469 valid episodes](robots/rl/eval/README.md#four-benchmark-evaluation) |
+| Reproduce training | [RLinf Training Quick Start](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) · [Continue from step 65 to step 200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) |
+| Deploy on a robot | [Franka FR3](robots/rl/real_robot/real_franka/README.md) · [ARX X5](robots/rl/real_robot/real_arx/README.md) |
+
+Use one dedicated node with eight 80 GB H100s for the LIBERO trial or the four-benchmark evaluation.
+
+For training, use the `reproduce/rua-r1` branch of both [RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) and [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1). RLinf uses 128 H100s for training and rollout. RPent uses 64 more to [run the simulators](robots/rl/README.md).
 
 [RPent docs](https://rpent.readthedocs.io/en/latest/) · [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html) · [RLinf docs](https://rlinf.readthedocs.io/en/latest/) · [WeChat](https://github.com/RLinf/misc/blob/main/pic/wechat.jpg?raw=true) · [Slack](https://github.com/RLinf/misc/blob/main/pic/slack.jpg?raw=true) · [Discord](https://github.com/RLinf/misc/blob/main/pic/discord.jpg?raw=true)
 

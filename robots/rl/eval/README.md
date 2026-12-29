@@ -8,7 +8,7 @@ Try [RUA-R1 (Stage 2)](https://huggingface.co/RLinf/RUA-R1) on **two LIBERO epis
 
 ### Set up the node
 
-Use Linux with Bash, Git LFS, [uv](https://docs.astral.sh/uv/getting-started/installation/), CUDA 13 with NVCC and NVIDIA EGL. Request [SAM 3 access](https://huggingface.co/facebook/sam3). If you already have the RUA-R1 training workspace with SGLang, SAM 3 and LIBERO, skip the installation.
+Use Linux with Bash, Git LFS, [uv](https://docs.astral.sh/uv/getting-started/installation/), CUDA 13 with NVCC and NVIDIA EGL. Request [SAM 3 access](https://huggingface.co/facebook/sam3). If you have a workspace from the [RLinf Training Quick Start](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) with SGLang, SAM 3, LIBERO and the local Qwen3.8-27B model and tokenizer, skip the installation.
 
 <details>
 <summary>Install from an empty directory</summary>
@@ -103,7 +103,9 @@ Look for `Sim Eval Complete` and two `episodes/*/trajectory.json` files under `$
 
 ## Four-benchmark evaluation
 
-On a **dedicated node with eight 80 GB H100s**, [set up the node](#set-up-the-node) and [choose a checkpoint](#choose-a-checkpoint) if you have not already done so. The `-libero-check` suffix keeps trial trajectories separate from the full run.
+Use a **dedicated node with eight 80 GB H100s**. The [runner](scripts/run_tier1_eval.py) stops matching simulator, SGLang and CUDA MPS processes and clears Isaac Sim shared memory.
+
+[Set up the node](#set-up-the-node) and [choose a checkpoint](#choose-a-checkpoint) if you have not already done so. The `-libero-check` suffix keeps trial trajectories separate from the full run.
 
 1. For RoboLab-120, download the [Isaac Sim assets](../README.md#required-assets) and install just RoboLab from the [Stage 1 instructions](../README.md#prepare-the-simulator-nodes).
 2. Install [RoboTwin 2.0](../README.md#robotwin) for either checkpoint. The [evaluation splits](benchmarks/tier1/) include the test seeds. You can skip the RoboTwin training seed list and ArkPaint assets.
@@ -190,7 +192,7 @@ RPENT_ROOT="$PWD" "$RPENT_SGLANG_PYTHON" robots/rl/eval/scripts/run_tier1_eval.p
 
 ### Check the results
 
-Open `$RPENT_EVAL_OUTPUT_ROOT/$tag/tier1_summary.md`. The **Four-benchmark mean** appears when all **1,469 valid episodes** have exactly one result. It averages the four unrounded success rates with equal weight.
+Open `$RPENT_EVAL_OUTPUT_ROOT/$tag/tier1_summary.md`. The **Four-benchmark mean** appears when all **1,469 valid episodes** have exactly one result. It averages the unrounded success rates for LIBERO, LIBERO-PRO, RoboLab-120 and RoboTwin 2.0 with equal weight.
 
 Compare each benchmark with the corresponding [Table 2 result](../../../README.md#paper-results). The Stage 2 score of **57.3** averages [all nine benchmarks](#benchmark-coverage). Running all nine leaves the scope of the four-benchmark mean unchanged.
 

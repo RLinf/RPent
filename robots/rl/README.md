@@ -1,8 +1,8 @@
 # RUA-R1 Simulator Setup
 
-[RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) runs the robot tools and simulator workers. [RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) sends tasks to those workers and trains the model. [Set up the shared workspace](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) first. Mount `RPENT_ROOT` at the same absolute path on all nodes.
+For training, complete step 1 of the [RLinf Training Quick Start](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) to set up the shared workspace. Mount `RPENT_ROOT` at the same absolute path on all nodes.
 
-To try [Stage 1](https://huggingface.co/RLinf/RUA-R1-Stage1) or [Stage 2](https://huggingface.co/RLinf/RUA-R1), [run two LIBERO episodes](eval/README.md#quick-start) on one dedicated eight-GPU node. The evaluation runner starts its own simulators.
+To try the released weights, [run two LIBERO episodes](eval/README.md#quick-start) on a dedicated node with eight 80 GB H100s. The evaluation runner starts its own simulators.
 
 ## Multi-Node Training
 
