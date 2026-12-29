@@ -463,6 +463,15 @@ def test_doctor_reports_missing_and_empty_fingerprints(tmp_path):
     assert f"rpent install --robot <name> --venv {venv.resolve()}" in checks[0].message
     assert installer.inspect_installation(venv) is None
 
+    spaced_venv = _fake_venv(tmp_path / "my venv")
+    spaced_checks = installer.check_installation(spaced_venv, root=repo)
+    assert len(spaced_checks) == 1
+    assert spaced_checks[0].status == installer.FAIL
+    assert (
+        f"rpent install --robot <name> --venv '{spaced_venv.resolve()}'"
+        in spaced_checks[0].message
+    )
+
     installer.write_fingerprint(venv, {"targets": []})
     checks = installer.check_installation(venv, root=repo)
     assert len(checks) == 1

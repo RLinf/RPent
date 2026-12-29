@@ -68,7 +68,7 @@ def _print_help() -> None:
         "  doctor      Diagnose an installed virtual environment\n"
         "\n"
         "Task & tool commands:\n"
-        "  run         Run an RPent robot task or Dashboard (alias for `rpent --robot ...`)\n"
+        "  run         Run an RPent robot task or Dashboard\n"
         "  check-llm   Verify planner LLM connectivity and credentials\n"
         "  memory      Validate, merge, or reindex local task memory\n"
         "  flywheel    Export recorded trajectories for VLA or VLM training\n"
@@ -302,7 +302,7 @@ def _dispatch_runtime(
         return _reexec_in_venv(target_venv, reexec_args, repo_root=repo_root)
 
     module_map = {
-        "run": ("rpent.cli.main", "rpent"),
+        "run": ("rpent.cli.main", "rpent run"),
         "direct": ("rpent.cli.main", "rpent"),
         "check-llm": ("rpent.cli.check_llm", "rpent check-llm"),
         "memory": ("rpent.cli.memory", "rpent memory"),

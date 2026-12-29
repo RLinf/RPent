@@ -173,7 +173,7 @@ def test_entry_dispatches_install_subcommands_in_process_and_via_script(
         (
             ["run", "--robot", "libero"],
             "rpent.cli.main",
-            ["rpent", "--robot", "libero"],
+            ["rpent run", "--robot", "libero"],
         ),
         (["--robot", "libero"], "rpent.cli.main", ["rpent", "--robot", "libero"]),
         (

@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -645,7 +646,7 @@ def check_installation(venv: Path, *, root: Path | None = None) -> list[Check]:
             Check(
                 FAIL,
                 f"{venv} has no {FINGERPRINT_NAME}; install it with "
-                f"`rpent install --robot <name> --venv {venv}`",
+                f"`rpent install --robot <name> --venv {shlex.quote(str(venv))}`",
             )
         ]
     targets = fingerprint.get("targets")
