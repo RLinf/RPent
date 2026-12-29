@@ -175,15 +175,19 @@ def _extract_camera_calibration(
         camera_axes,  # type: ignore[arg-type]
     )
     height, width = shape
-    if (
-        "height" in camera_meta
-        and "width" in camera_meta
-        and (camera_meta.get("height") != height or camera_meta.get("width") != width)
-    ):
-        raise ValueError(
-            "depth shape does not match camera metadata: "
-            f"depth={shape}, metadata=({camera_meta.get('height')}, {camera_meta.get('width')})"
-        )
+    if "height" in camera_meta or "width" in camera_meta:
+        meta_height = camera_meta.get("height")
+        meta_width = camera_meta.get("width")
+        if (
+            isinstance(meta_height, bool)
+            or isinstance(meta_width, bool)
+            or meta_height != height
+            or meta_width != width
+        ):
+            raise ValueError(
+                "depth shape does not match camera metadata: "
+                f"depth={shape}, metadata=({meta_height}, {meta_width})"
+            )
     return intrinsic, cam2world_cv, "opencv"
 
 

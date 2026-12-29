@@ -1033,6 +1033,33 @@ class EnvState:
             finally:
                 temporary.unlink(missing_ok=True)
 
+    def _adopt_file(self, name: str, source: Path, *, step: int | None = -1) -> str:
+        """Move a same-filesystem file into place as an artifact.
+
+        Internal helper for producers that already wrote a temporary file next
+        to the run directory; unlike :meth:`save`, this consumes ``source``.
+        """
+        with self._artifact_lock:
+            step = self._resolve_read_step(step)
+            destination = self._artifact_file(name, step)
+            source = Path(source)
+            if not source.is_file():
+                raise FileNotFoundError(
+                    f"artifact source file does not exist: {source}"
+                )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            record: StepRecord | None = (
+                self._record_for(step) if step is not None else None
+            )
+            os.replace(source, destination)
+            if record is not None:
+                record.artifacts.add(name)
+            else:
+                self._run_artifacts.add(name)
+            if not self._step_open:
+                self._write_manifest()
+            return name
+
     def load(self, name: str, *, step: int | None = -1) -> Any:
         """Load an artifact; ``step=-1`` selects the latest recorded step."""
         resolved_step = self._resolve_read_step(step)

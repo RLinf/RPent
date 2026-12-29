@@ -714,6 +714,12 @@ def main() -> int:
         args.shared_mcp_servers = load_mcp_config(args.mcp_config)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
+    # Reject an explicit output dir before parse_config() can touch it (for
+    # example EFE creates codex-home inside output_dir during parsing).
+    if getattr(args, "output_dir", None) is not None and check_output_dir_clean(
+        args.output_dir
+    ):
+        return 1
     if args.dashboard:
         from rpent.cli.dashboard import run_dashboard_session
 

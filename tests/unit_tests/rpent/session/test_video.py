@@ -243,6 +243,101 @@ def test_video_recorder_sets_env_on_caller_thread_and_supports_reenqueue_and_flu
     recorder.close()
 
 
+def test_video_drain_waits_for_sync_fallback_without_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+
+    sync_started = threading.Event()
+    release_sync = threading.Event()
+
+    def fake_mimwrite(dest: Path, frames: list[np.ndarray], *, fps: int, codec: str):
+        del fps, codec
+        if len(frames) == 2:
+            sync_started.set()
+            assert release_sync.wait(5.0)
+        Path(dest).write_bytes(f"ep:{len(frames)}".encode())
+
+    monkeypatch.setattr("rpent.session.video.imageio.mimwrite", fake_mimwrite)
+    state = EnvState(tmp_path)
+    frame = np.zeros((2, 2, 3), dtype=np.uint8)  # 12 bytes
+    recorder = EpisodeVideoRecorder(None, state, fps=10, max_bytes=frame.nbytes)
+
+    submitter = threading.Thread(
+        target=recorder.submit_episode_video,
+        args=([frame, frame],),
+        kwargs={"name": "sync.mp4"},
+    )
+    submitter.start()
+    assert sync_started.wait(5.0)
+    assert recorder._worker is None
+
+    drainer = threading.Thread(target=recorder.drain)
+    drainer.start()
+    deadline = time.monotonic() + 5.0
+    while recorder._draining == 0 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert recorder._draining > 0
+
+    enqueuer = threading.Thread(
+        target=recorder.submit_episode_video,
+        args=([frame],),
+        kwargs={"name": "async.mp4"},
+    )
+    enqueuer.start()
+    time.sleep(0.03)
+    assert enqueuer.is_alive()
+    release_sync.set()
+
+    submitter.join(timeout=5.0)
+    drainer.join(timeout=5.0)
+    enqueuer.join(timeout=5.0)
+    assert not submitter.is_alive()
+    assert not drainer.is_alive()
+    assert not enqueuer.is_alive()
+    recorder.drain()
+    recorder.close()
+    assert state.load_bytes("sync.mp4", step=None) == b"ep:2"
+    assert state.load_bytes("async.mp4", step=None) == b"ep:1"
+
+
+def test_video_recorder_isolates_invalid_frames_and_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.session import video as video_mod
+
+    logger = Mock()
+    monkeypatch.setattr(video_mod, "logger", logger)
+    primitives = Mock(
+        recorded_frame_count=Mock(return_value=1),
+        frame_slice=Mock(return_value=[object()]),
+        stop_recording=Mock(return_value=[object()]),
+    )
+    state = EnvState(tmp_path)
+    recorder = EpisodeVideoRecorder(primitives, state)
+
+    assert (
+        recorder.save_action_clip(
+            frame_start=0, action="move_to", step_idx=3, enabled=True
+        )
+        is None
+    )
+    recorder.save_episode_video()
+    assert logger.warning.call_count == 2
+    assert not list(tmp_path.rglob(".*.tmp*"))
+
+    valid_primitives = _FakeRecordingPrimitives()
+    valid_primitives.append_frame(1)
+    valid_recorder = EpisodeVideoRecorder(valid_primitives, state)
+    with pytest.raises(ValueError, match="base filename"):
+        valid_recorder.submit_episode_video(
+            [np.zeros((2, 2, 3), dtype=np.uint8)], name="../escape.mp4"
+        )
+    assert not list(tmp_path.rglob(".*.tmp*"))
+    valid_recorder.close()
+
+
 def test_video_drain_and_concurrent_enqueue_do_not_deadlock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -270,9 +365,9 @@ def test_video_drain_and_concurrent_enqueue_do_not_deadlock(
     drainer = threading.Thread(target=recorder.drain)
     drainer.start()
     deadline = time.monotonic() + 5.0
-    while not recorder._closing and time.monotonic() < deadline:
+    while recorder._draining == 0 and time.monotonic() < deadline:
         time.sleep(0.005)
-    assert recorder._closing
+    assert recorder._draining > 0
 
     enqueuer = threading.Thread(
         target=recorder.submit_episode_video,

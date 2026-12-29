@@ -129,7 +129,7 @@ class EpisodeVideoRecorder:
         self._queue: deque[tuple[Callable[[], None], int, str | None]] = deque()
         self._completed_episodes: list[tuple[str, Path]] = []
         self._worker: threading.Thread | None = None
-        self._closing = False
+        self._draining = 0
 
     def _enqueue(
         self,
@@ -141,7 +141,7 @@ class EpisodeVideoRecorder:
         os.environ.setdefault("IMAGEIO_FFMPEG_NO_PREVENT_SIGINT", "1")
         with self._cond:
             while (key is not None and key in self._pending_keys) or (
-                self._closing and self._worker is not None
+                self._draining > 0 and not self._closed
             ):
                 self._cond.wait()
             if (
@@ -158,7 +158,6 @@ class EpisodeVideoRecorder:
                     self._pending_keys.add(key)
                 self._queued_bytes += size_bytes
                 self._queue.append((job, size_bytes, key))
-                self._closing = False
                 if self._worker is None:
                     self._worker = threading.Thread(
                         target=self._run,
@@ -185,9 +184,9 @@ class EpisodeVideoRecorder:
     def _run(self) -> None:
         while True:
             with self._cond:
-                while not self._queue and not self._closing:
+                while not self._queue and not (self._closed or self._draining > 0):
                     self._cond.wait()
-                if not self._queue and self._closing:
+                if not self._queue and (self._closed or self._draining > 0):
                     self._worker = None
                     self._cond.notify_all()
                     return
@@ -234,11 +233,10 @@ class EpisodeVideoRecorder:
             if not frames:
                 return None
             frame_snapshot = list(frames)
-            dest = (
-                Path(self._state.output_dir)
-                / "_dashboard_clips"
-                / f"step_{step_idx:02d}_{action}.mp4"
-            )
+            clip_name = f"step_{step_idx:02d}_{action}.mp4"
+            self._state._validate_name(clip_name)
+            dest = Path(self._state.output_dir) / "_dashboard_clips" / clip_name
+            size_bytes = _frames_nbytes(frame_snapshot)
             ready = threading.Event()
         except Exception as exc:
             logger.warning(
@@ -262,7 +260,7 @@ class EpisodeVideoRecorder:
 
         self._enqueue(
             _encode_clip,
-            size_bytes=_frames_nbytes(frame_snapshot),
+            size_bytes=size_bytes,
             key=str(dest.resolve()),
         )
         return ActionClipHandle(path=dest, ready=ready)
@@ -277,6 +275,7 @@ class EpisodeVideoRecorder:
         frame_snapshot = list(frames)
         if not frame_snapshot:
             return
+        self._state._validate_name(name)
         episode_path = Path(name)
         temp_dest = (
             Path(self._state.output_dir)
@@ -310,7 +309,10 @@ class EpisodeVideoRecorder:
                 logger.warning("failed to save episode video: %s", exc)
             else:
                 if frames:
-                    self.submit_episode_video(frames, name=name)
+                    try:
+                        self.submit_episode_video(frames, name=name)
+                    except Exception as exc:
+                        logger.warning("failed to save episode video: %s", exc)
         self.drain()
 
     def flush_completed(self) -> None:
@@ -321,8 +323,7 @@ class EpisodeVideoRecorder:
                 self._completed_episodes = []
             for name, temp_dest in completed:
                 try:
-                    mp4_bytes = temp_dest.read_bytes()
-                    self._state.save(name, mp4_bytes, step=None)
+                    self._state._adopt_file(name, temp_dest, step=None)
                 except Exception as exc:
                     logger.warning("failed to save episode video: %s", exc)
                 finally:
@@ -331,17 +332,20 @@ class EpisodeVideoRecorder:
     def drain(self) -> None:
         """Wait for queued encodings, join the worker, and register episode videos."""
         with self._cond:
-            self._closing = True
+            self._draining += 1
             worker = self._worker
             self._cond.notify_all()
-        if worker is not None and worker is not threading.current_thread():
-            worker.join()
-        with self._cond:
-            if self._worker is worker:
-                self._worker = None
-            self._cond.wait_for(lambda: self._sync_in_flight == 0)
-            if self._worker is None and not self._closed:
-                self._closing = False
+        try:
+            if worker is not None and worker is not threading.current_thread():
+                worker.join()
+            with self._cond:
+                if self._worker is worker:
+                    self._worker = None
+                self._cond.wait_for(lambda: self._sync_in_flight == 0)
+        finally:
+            with self._cond:
+                self._draining -= 1
+                self._cond.notify_all()
         self.flush_completed()
 
     def close(self) -> None:

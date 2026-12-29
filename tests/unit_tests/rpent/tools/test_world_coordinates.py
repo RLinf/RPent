@@ -79,6 +79,23 @@ def test_extract_camera_calibration_avoids_double_flip_for_opengl() -> None:
             "height": 99,
             "width": 5,
         },
+        {
+            "intrinsic_K": np.eye(3).tolist(),
+            "cam2world_gl": np.eye(4).tolist(),
+            "height": 6,
+        },
+        {
+            "intrinsic_K": np.eye(3).tolist(),
+            "cam2world_gl": np.eye(4).tolist(),
+            "height": None,
+            "width": None,
+        },
+        {
+            "intrinsic_K": np.eye(3).tolist(),
+            "cam2world_gl": np.eye(4).tolist(),
+            "height": True,
+            "width": 5,
+        },
     ],
 )
 def test_extract_camera_calibration_rejects_invalid_inputs(meta: dict) -> None:

@@ -72,12 +72,11 @@ class TrajectorySink:
         self._pending_paths: set[Path] = set()
         self._queued_bytes = 0
         self._failures: dict[Path, str] = {}
-        self._closing = False
+        self._draining = 0
         self._closed = False
         self._worker: threading.Thread | None = None
 
     def _ensure_worker_locked(self) -> None:
-        self._closing = False
         if self._worker is None:
             self._worker = threading.Thread(
                 target=self._run,
@@ -89,9 +88,9 @@ class TrajectorySink:
     def _run(self) -> None:
         while True:
             with self._cond:
-                while not self._queue and not self._closing:
+                while not self._queue and not (self._closed or self._draining > 0):
                     self._cond.wait()
-                if not self._queue and self._closing:
+                if not self._queue and (self._closed or self._draining > 0):
                     self._worker = None
                     self._cond.notify_all()
                     return
@@ -140,12 +139,14 @@ class TrajectorySink:
         """Queue an isolated snapshot for atomic write, falling back to sync on pressure."""
         if not isinstance(value, (np.ndarray, bytes)):
             raise TypeError("trajectory artifacts must be numpy arrays or bytes")
+        if isinstance(value, np.ndarray) and value.dtype.hasobject:
+            raise ValueError("trajectory artifacts must not contain object arrays")
         dest = Path(destination)
         key = dest.resolve()
         size = _entry_bytes(value)
         with self._cond:
             while key in self._pending_paths or (
-                self._closing and self._worker is not None
+                self._draining > 0 and not self._closed
             ):
                 self._cond.wait()
             if (
@@ -181,26 +182,23 @@ class TrajectorySink:
     def flush(self) -> None:
         """Drain pending writes and join the worker without closing the sink."""
         with self._cond:
-            self._closing = True
+            self._draining += 1
             worker = self._worker
             self._cond.notify_all()
-        if worker is not None and worker is not threading.current_thread():
-            worker.join()
-        with self._cond:
-            if self._worker is worker:
-                self._worker = None
-            self._cond.wait_for(lambda: not self._pending_paths)
+        try:
+            if worker is not None and worker is not threading.current_thread():
+                worker.join()
+            with self._cond:
+                if self._worker is worker:
+                    self._worker = None
+                self._cond.wait_for(lambda: not self._pending_paths)
+        finally:
+            with self._cond:
+                self._draining -= 1
+                self._cond.notify_all()
 
     def close(self) -> None:
         """Drain pending writes and join the worker thread (idempotent)."""
         with self._cond:
             self._closed = True
-            self._closing = True
-            worker = self._worker
-            self._cond.notify_all()
-        if worker is not None and worker is not threading.current_thread():
-            worker.join()
-        with self._cond:
-            if self._worker is worker:
-                self._worker = None
-            self._cond.wait_for(lambda: not self._pending_paths)
+        self.flush()

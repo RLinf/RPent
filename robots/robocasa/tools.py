@@ -233,6 +233,20 @@ def _load_depth_and_calibration(
     meta = state.load(meta_name, step=nn)
     if not isinstance(meta, dict):
         raise ValueError(f"{meta_name} must be a JSON object")
+    if "height" in meta or "width" in meta:
+        meta_height = meta.get("height")
+        meta_width = meta.get("width")
+        if not (meta_height is None and meta_width is None):
+            if (
+                isinstance(meta_height, bool)
+                or isinstance(meta_width, bool)
+                or meta_height != depth.shape[0]
+                or meta_width != depth.shape[1]
+            ):
+                raise ValueError(
+                    f"{meta_name} dimensions ({meta_height}, {meta_width}) do not "
+                    f"match depth map {depth.shape}"
+                )
     intrinsic, cam2world = _extract_calibration(meta)
     return depth, intrinsic, cam2world
 

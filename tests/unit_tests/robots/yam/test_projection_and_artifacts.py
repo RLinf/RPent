@@ -244,3 +244,18 @@ def test_yam_depth_world_source_project_pixels_validation():
         source.project_pixels([-1], [0])
     with pytest.raises(IndexError, match="within \\[0, 4\\) x \\[0, 5\\)"):
         source.project_pixels([0], [5])
+
+
+def test_yam_depth_world_source_project_pixels_matches_region():
+    depth = np.arange(1, 21, dtype=np.float32).reshape(4, 5)
+    source = tools._YamDepthWorldSource(depth=depth, camera_meta=_distorted_meta(4, 5))
+    rows = [0, 3, 1]
+    cols = [0, 4, 2]
+    projected = source.project_pixels(rows, cols)
+    expected = np.stack(
+        [
+            source.project_region(row, col, row + 1, col + 1)[0, 0]
+            for row, col in zip(rows, cols)
+        ]
+    )
+    np.testing.assert_allclose(projected, expected)

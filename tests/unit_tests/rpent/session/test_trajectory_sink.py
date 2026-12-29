@@ -99,6 +99,12 @@ def test_sink_rejects_invalid_max_bytes_and_payload_type(tmp_path: Path) -> None
     sink = TrajectorySink()
     with pytest.raises(TypeError, match="numpy arrays or bytes"):
         sink.enqueue(tmp_path / "x.bin", "not-bytes")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="object arrays"):
+        sink.enqueue(
+            tmp_path / "x.npy",
+            np.array([object()], dtype=object),
+        )
+    assert not (tmp_path / "x.npy").exists()
     sink.close()
 
 
@@ -366,11 +372,11 @@ def test_sink_flush_and_concurrent_enqueue_do_not_deadlock(
 
     flusher = threading.Thread(target=sink.flush)
     flusher.start()
-    # Wait until flush() has flipped _closing while worker is still busy.
+    # Wait until flush() has entered draining while worker is still busy.
     deadline = time.monotonic() + 5.0
-    while not sink._closing and time.monotonic() < deadline:
+    while sink._draining == 0 and time.monotonic() < deadline:
         time.sleep(0.005)
-    assert sink._closing
+    assert sink._draining > 0
 
     enqueuer = threading.Thread(target=sink.enqueue, args=(second, b"2"))
     enqueuer.start()

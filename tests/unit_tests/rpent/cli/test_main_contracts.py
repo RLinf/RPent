@@ -2123,12 +2123,7 @@ def test_main_refuses_non_empty_output_dir_with_existing_artifacts(
 
     def _parse_config(args: Any) -> RunConfig:
         del args
-        return RunConfig(
-            recipe_tag="demo",
-            output_dir=output_dir,
-            prompt_vars={},
-            task_desc={"robot": "libero"},
-        )
+        pytest.fail("parse_config should not run for an existing run directory")
 
     robot_spec = RobotSpec(
         name="libero",

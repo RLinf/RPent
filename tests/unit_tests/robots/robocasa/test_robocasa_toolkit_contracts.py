@@ -351,6 +351,27 @@ def test_back_projection_rejects_transposed_camera_map(tmp_path):
     assert result.is_error and "shape" in result.data["error"]
 
 
+def test_back_projection_rejects_camera_meta_dimension_mismatch(tmp_path):
+    from robots.robocasa.tools import back_project_batch
+    from rpent.session import EnvState
+
+    state = EnvState(tmp_path)
+    with state.record_step(state={}):
+        state.save("navview.png", np.zeros((3, 5, 3), np.uint8))
+        state.save("navview_depth.npy", np.ones((3, 5), np.float32))
+        state.save(
+            "navview_metadata.json",
+            {
+                "intrinsic": np.eye(3).tolist(),
+                "extrinsic_cam2world": np.eye(4).tolist(),
+                "height": 4,
+                "width": 5,
+            },
+        )
+    result = back_project_batch([[1, 2]], camera="navview", state=state)
+    assert result.is_error and "dimensions" in result.data["error"]
+
+
 def test_save_observation_artifacts_depth_npy_live_meta_and_floor(tmp_path):
     from robots.robocasa import tools
     from rpent.session import EnvState

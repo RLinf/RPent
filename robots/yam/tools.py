@@ -17,7 +17,7 @@ import numpy as np
 from pydantic import Field
 
 from robots.yam.contracts import YAM_CAMERA_NAMES
-from robots.yam.projection import world_from_depth_region
+from robots.yam.projection import _validate_camera_meta, world_from_depth_region
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.world_coordinates import (
@@ -91,10 +91,13 @@ class _YamDepthWorldSource:
             raise IndexError(
                 f"pixel indices must be within [0, {height}) x [0, {width})"
             )
-        r0, r1 = int(row_arr.min()), int(row_arr.max()) + 1
-        c0, c1 = int(col_arr.min()), int(col_arr.max()) + 1
-        patch = self.project_region(r0, c0, r1, c1)
-        return patch[row_arr - r0, col_arr - c0]
+        transform, rays = _validate_camera_meta(self.depth.shape, self.camera_meta)
+        depth_values = np.asarray(self.depth[row_arr, col_arr], dtype=np.float32)
+        world = (rays[row_arr, col_arr] * depth_values[:, None]) @ transform[
+            :3, :3
+        ].T + transform[:3, 3]
+        world[~np.isfinite(depth_values) | (depth_values <= 0)] = np.nan
+        return world.astype(np.float32)
 
     def project_region(
         self, row_start: int, col_start: int, row_end: int, col_end: int

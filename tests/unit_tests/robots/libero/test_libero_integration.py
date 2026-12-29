@@ -502,7 +502,10 @@ def test_spawned_env_server_keeps_caller_mujoco_gl(
 @pytest.mark.parametrize("failure", [None, "stop", "save"])
 def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failure):
     toolkit = libero_toolkit.LiberoToolkit.__new__(libero_toolkit.LiberoToolkit)
+    from pathlib import Path
+
     from rpent.memory import MemoryManager
+    from rpent.session import EnvState
     from rpent.session import video as video_mod
     from rpent.session.video import EpisodeVideoRecorder
     from rpent.tools import Toolkit
@@ -512,14 +515,27 @@ def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failu
     )
     frames = [_obs(0)["main_images"]]
     stop = Mock(return_value=frames)
-    save = Mock()
+    adopted = {}
+
+    def adopt(name, source, *, step=-1):
+        adopted["name"] = name
+        adopted["bytes"] = Path(source).read_bytes()
+        adopted["step"] = step
+        return name
+
+    save = Mock(side_effect=adopt)
     if failure is not None:
         {"stop": stop, "save": save}[failure].side_effect = RuntimeError(failure)
     logger = Mock()
     monkeypatch.setattr(video_mod, "logger", logger)
     toolkit._video = EpisodeVideoRecorder(
         SimpleNamespace(stop_recording=stop),
-        SimpleNamespace(save=save, output_dir=tmp_path),
+        SimpleNamespace(
+            save=save,
+            output_dir=tmp_path,
+            _validate_name=EnvState._validate_name,
+            _adopt_file=save,
+        ),
     )
 
     toolkit.close()
@@ -531,8 +547,12 @@ def test_close_saves_video_and_handles_video_errors(tmp_path, monkeypatch, failu
         assert save.call_count == 1
         args, kwargs = save.call_args
         assert args[0] == "episode.mp4"
-        assert isinstance(args[1], (bytes, bytearray)) and len(args[1]) > 0
+        assert isinstance(args[1], Path)
         assert kwargs == {"step": None}
+        if failure is None:
+            assert adopted["name"] == "episode.mp4"
+            assert len(adopted["bytes"]) > 0
+            assert adopted["step"] is None
     assert logger.warning.call_count == (failure is not None)
 
 
