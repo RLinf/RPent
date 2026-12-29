@@ -22,7 +22,7 @@
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-也可以不手动激活环境，直接通过 ``--venv`` 运行任务：``rpent run --venv .venv-libero --robot libero ...``。
+省略 ``--venv`` 时，环境会安装到仓库内的 ``.rpent/venvs/robot-<名称>``，未激活其他虚拟环境时 ``rpent run --robot <名称>`` 与 ``rpent doctor --robot <名称>`` 会自动使用该环境。若要不激活直接指定自定义目录，可传入 ``--venv``：``rpent run --venv .venv-libero --robot libero ...``。
 
 .. note::
 
@@ -122,11 +122,12 @@
 环境检查
 --------
 
-运行 ``rpent doctor`` 检查已安装的虚拟环境是否与清单一致、依赖是否完整，以及各组件能否正常导入：
+运行 ``rpent doctor`` 检查已安装的虚拟环境是否与清单一致、依赖是否完整，以及各组件能否正常导入（默认环境传入 ``--robot <名称>``，自定义路径传入 ``--venv <目录>``）：
 
 .. code-block:: bash
 
    rpent doctor --venv .venv-libero
+   rpent doctor --robot metaworld
 
 .. dropdown:: 诊断输出说明与 ``--fingerprint``
 

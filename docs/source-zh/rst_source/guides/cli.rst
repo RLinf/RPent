@@ -11,10 +11,11 @@
 子命令
 ------
 
-无需手动激活虚拟环境即可在目标环境中运行：将 ``--venv <目录>`` 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后：
+通过 ``rpent install --robot <名称>`` 安装到默认路径后，未激活其他虚拟环境时 ``rpent run --robot <名称>`` 与 ``rpent doctor --robot <名称>`` 会自动选中对应环境（如当前激活了无关的 ``VIRTUAL_ENV``，请先 ``deactivate`` 或显式传入 ``--venv``）。若需指向自定义目录且不手动激活，将 ``--venv <目录>`` 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后：
 
 .. code-block:: bash
 
+   rpent run --robot metaworld --task reach-v3 --planner api --model openai:gpt-5.5
    rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
    rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
 

@@ -28,7 +28,10 @@ environment:
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-To run tasks without activating the environment, pass ``--venv``:
+Omitting ``--venv`` installs into ``.rpent/venvs/robot-<name>`` inside the
+checkout, which ``rpent run --robot <name>`` and ``rpent doctor --robot <name>``
+pick up automatically when no virtualenv is active. To target a custom
+directory without activating it, pass ``--venv``:
 ``rpent run --venv .venv-libero --robot libero ...``.
 
 .. note::
@@ -147,11 +150,14 @@ Verify an Environment
 ---------------------
 
 Run ``rpent doctor`` to verify that the installed environment matches its
-manifests, passes dependency checks, and imports every installed component:
+manifests, passes dependency checks, and imports every installed component (pass
+``--robot <name>`` for a default checkout environment, or ``--venv <dir>`` for a
+custom path):
 
 .. code-block:: bash
 
    rpent doctor --venv .venv-libero
+   rpent doctor --robot metaworld
 
 .. dropdown:: Diagnostic Details and ``--fingerprint``
 

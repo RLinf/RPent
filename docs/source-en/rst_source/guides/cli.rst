@@ -13,12 +13,17 @@ for an environment's full task options.
 Subcommands
 -----------
 
-To run without activating a virtual environment, pass ``--venv <dir>``
-immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, or
-``rpent flywheel``:
+If you installed a robot into its default checkout environment
+(``rpent install --robot <name>``), ``rpent run --robot <name>`` and
+``rpent doctor --robot <name>`` select it automatically when no virtual
+environment is active (deactivate any unrelated ``VIRTUAL_ENV`` or pass
+``--venv`` to override). To target a custom path without activating it, pass
+``--venv <dir>`` immediately after ``rpent run``, ``rpent check-llm``,
+``rpent memory``, or ``rpent flywheel``:
 
 .. code-block:: bash
 
+   rpent run --robot metaworld --task reach-v3 --planner api --model openai:gpt-5.5
    rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
    rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
 

@@ -160,70 +160,58 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 ## 快速开始
 
-**1. 安装组件隔离的 RPent 环境（以 LIBERO-PRO 为例）。**
+从 **MetaWorld** 开始体验：无需下载仿真资产或 VLA 模型权重，只需准备 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和一个 LLM API Key（Linux 环境；支持 EGL 的 GPU，或设 `MUJOCO_GL=osmesa` 走 CPU 渲染）。
+
+**1. 克隆仓库并安装 `metaworld` 环境。**
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
-uv tool install ./cli      # 安装零依赖的 rpent-cli 启动器（或：pip install ./cli）
+uv tool install ./cli
+rpent install --robot metaworld
+```
+
+**2. 配置 API Key 并运行任务。**
+
+```bash
+export OPENAI_API_KEY=sk-xxx
+rpent run --robot metaworld --task reach-v3 --planner api --model openai:gpt-5.5
+```
+
+`rpent run` 会自动使用默认的 `robot-metaworld` 虚拟环境（也可用 `rpent doctor --robot metaworld` 检查环境状态）。
+
+- **终端交互：** 在命令末尾追加 `--tui`（`-t`）。
+- **实时 Web Dashboard：** 将 `--task reach-v3` 替换为 `--dashboard`（加 `--dashboard-language zh-cn` 切换中文界面），就绪后输入 `/rpent-task reach-v3 0` 启动任务。
+- **其他规划器与国内镜像：** 国内网络可在 `rpent install` 后加 `--use-mirror`；Anthropic、Gemini、`claude_code`、`codex`、`gemini_cli`、`opencode` 的配置见[规划器配置](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html)。
+
+<details>
+<summary><b>运行 VLA 基准任务（LIBERO-PRO + π₀.₅ + SAM 3.0）</b></summary>
+
+需要 Linux 与 NVIDIA GPU。环境要求、Hugging Face 镜像加速和常见问题见[完整快速开始](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/quickstart.html)。
+
+```bash
+# 1. 安装并激活 LIBERO 环境
 rpent install --robot libero --venv .venv-libero
 source .venv-libero/bin/activate
-```
 
-> 💡 国内网络可在 `rpent install` 后加 `--use-mirror`；未安装 `rpent-cli` 时可直接运行 `bash requirements/install.sh --robot libero --venv .venv-libero`。
-
-其他仿真与真机环境同样按独立虚拟环境安装，全部组件列表与环境诊断见[安装指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
-
-**2. 下载 LIBERO-PRO 仿真资产。**
-
-```bash
+# 2. 下载 LIBERO-PRO 仿真资产、π₀.₅ VLA 与 SAM 3.0 模型权重
 liberopro-download-assets --skip-existing
-```
-
-> 💡 访问 Hugging Face 较慢时，可走镜像加速：`HF_ENDPOINT=https://hf-mirror.com liberopro-download-assets --skip-existing`。
-
-**3. 配置密钥与模型权重，运行单任务。**
-
-```bash
-export ANTHROPIC_API_KEY=sk-xxx
-
-# VLA 权重：https://huggingface.co/RLinf/RLinf-Pi05-LIBERO-130-fullshot-SFT
+uv pip install "huggingface_hub>=0.34,<1.0" modelscope
 hf download RLinf/RLinf-Pi05-LIBERO-130-fullshot-SFT \
   --exclude optimizer.pt \
   --local-dir ./checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
-export PI05_CHECKPOINT_PATH=$PWD/checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
-
-# SAM 3.0 权重：https://modelscope.cn/models/facebook/sam3
-uv pip install -U modelscope
 modelscope download --model facebook/sam3 sam3.pt --local_dir ./checkpoints/sam3
+export PI05_CHECKPOINT_PATH=$PWD/checkpoints/RLinf-Pi05-LIBERO-130-fullshot-SFT
 export SAM3_CHECKPOINT_PATH=$PWD/checkpoints/sam3/sam3.pt
 
-# 使用 Claude Code 运行 libero_object_swap（task 2，seed 0）：
-rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
-  --env-cuda-device 0 --am-cuda-device 0 --sam3-cuda-device 0 \
+# 3. 配置密钥并运行 libero_object_swap（task 2，seed 0）
+export ANTHROPIC_API_KEY=sk-xxx
+rpent run --robot libero --suite libero_object_swap --task 2 \
   --planner claude_code --model claude-opus-4-8
 ```
 
-`api`、`codex`、`gemini_cli`、`opencode` 的接入见[规划器配置](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/configure_planner.html)，探索与记忆评测见 [LIBERO 探索模式](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/libero.html#libero-exploration)。
+</details>
 
-### 终端交互模式
-
-使用 `claude_code`、`codex`、`gemini_cli` 或 `opencode` 时，追加 `--tui`（`-t`）进入终端交互（可在 `you>` 提示符处编辑或提交预设任务、排队追加指令，或用 `/interrupt [消息]` 实时打断重规划，需要真实终端 TTY；`api` 规划器提供原生命令行交互）：
-
-```bash
-rpent --robot libero --libero-type pro --suite libero_object_swap --task 2 --seed 0 \
-  --planner claude_code --model claude-opus-4-8 --tui
-```
-
-### 实时 Dashboard
-
-追加 `--dashboard` 启动本地 Web 监控面板，实时查看智能体推理轨迹、相机画面与动作时间线（服务就绪后用 `/rpent-task <suite> <task> <seed>` 启动任务，`--dashboard-language zh-cn` 切换中文界面）：
-
-```bash
-rpent --robot libero --dashboard --dashboard-language zh-cn \
-  --planner claude_code --model claude-opus-4-8
-```
-
-完整命令行参数见[命令行参考](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/cli.html)，更多教程请查阅 [RPent 中文文档](https://rpent.readthedocs.io/zh-cn/latest/)。
+**更多文档：** [安装指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html) · [命令行参考](https://rpent.readthedocs.io/zh-cn/latest/rst_source/guides/cli.html) · [仿真环境](https://rpent.readthedocs.io/zh-cn/latest/rst_source/simulators/index.html) · [真实机器人](https://rpent.readthedocs.io/zh-cn/latest/rst_source/real_world_robots/index.html) · [中文文档主页](https://rpent.readthedocs.io/zh-cn/latest/)
 
 ## 社区采用
 

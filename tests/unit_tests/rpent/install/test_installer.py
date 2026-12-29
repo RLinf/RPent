@@ -1235,6 +1235,66 @@ def test_install_cli_help_uses_unified_prog_and_hides_env_alias(capsys) -> None:
     assert "--robot NAME" in out
     assert "--env" not in out
 
+    with pytest.raises(SystemExit) as doctor_exit:
+        install_cli.build_parser().parse_args(["doctor", "--help"])
+    assert doctor_exit.value.code == 0
+    doctor_out = capsys.readouterr().out
+    assert "usage: rpent doctor" in doctor_out
+    assert "--robot NAME" in doctor_out
+    assert "--env" not in doctor_out
+
     # Backward-compatible --env alias still parses into args.robots.
     parsed = install_cli.build_parser().parse_args(["install", "--env", "libero"])
     assert parsed.robots == ["libero"]
+
+
+def test_cli_doctor_supports_default_robot_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from rpent.cli import install as install_cli
+
+    repo = _write_repo(tmp_path / "repo")
+    robot_venv = installer.default_venv(repo, ["robot-demo"])
+    _fake_venv(robot_venv)
+    installer.write_fingerprint(
+        robot_venv,
+        {"targets": ["robot-demo"], "python": "3.12.0"},
+    )
+
+    seen_venvs: list[Path] = []
+    monkeypatch.setattr(
+        install_cli,
+        "check_installation",
+        lambda venv, *, root=None: (
+            seen_venvs.append(Path(venv)),
+            [installer.Check("ok", "targets: robot-demo")],
+        )[1],
+    )
+
+    assert install_cli.main(["--root", str(repo), "doctor", "--robot", "demo"]) == 0
+    assert seen_venvs == [robot_venv]
+    assert "ok   targets: robot-demo" in capsys.readouterr().out
+
+    assert (
+        install_cli.main(
+            ["--root", str(repo), "doctor", "--robot", "demo", "--fingerprint"]
+        )
+        == 0
+    )
+    assert f"venv: {robot_venv.resolve()}" in capsys.readouterr().out
+
+    assert (
+        install_cli.main(
+            [
+                "--root",
+                str(repo),
+                "doctor",
+                "--venv",
+                str(robot_venv),
+                "--robot",
+                "demo",
+            ]
+        )
+        == 2
+    )
+    assert "--venv and --robot cannot be combined" in capsys.readouterr().err

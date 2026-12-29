@@ -12,6 +12,14 @@ uv tool install ./cli      # or: pip install ./cli
 Then run RPent commands inside a checkout (or with `RPENT_REPO_ROOT` set):
 
 ```bash
+rpent install --robot metaworld
+rpent doctor --robot metaworld
+rpent run --robot metaworld --task reach-v3 --planner api --model openai:gpt-5.5
+```
+
+Or target an explicit virtualenv with `--venv`:
+
+```bash
 rpent install --robot libero --venv .venv-libero
 rpent doctor --venv .venv-libero
 rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0

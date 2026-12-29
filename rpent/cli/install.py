@@ -27,6 +27,7 @@ from rpent.install.installer import (
     FAIL,
     check_installation,
     current_venv,
+    default_venv,
     find_uv,
     inspect_installation,
     install,
@@ -314,9 +315,18 @@ def command_install(args: argparse.Namespace) -> int:
 
 def command_doctor(args: argparse.Namespace) -> int:
     """Diagnose the active or selected virtualenv."""
-    venv = args.venv or current_venv()
+    if args.venv is not None and args.robot is not None:
+        print("--venv and --robot cannot be combined", file=sys.stderr)
+        return 2
+    if args.robot is not None:
+        venv = default_venv(args.root, [_normalize_target("robot", args.robot)])
+    else:
+        venv = args.venv or current_venv()
     if venv is None:
-        print("no active virtualenv; activate one or pass --venv", file=sys.stderr)
+        print(
+            "no active virtualenv; activate one, pass --venv, or pass --robot",
+            file=sys.stderr,
+        )
         return 2
     if args.fingerprint:
         report = inspect_installation(venv)
@@ -409,6 +419,13 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = subcommands.add_parser("doctor", help="diagnose an installed virtualenv")
     doctor.add_argument("--venv", type=Path)
     doctor.add_argument(
+        "--robot",
+        dest="robot",
+        default=None,
+        metavar="NAME",
+        help="diagnose the default virtualenv for a robot component (e.g. libero)",
+    )
+    doctor.add_argument(
         "--fingerprint",
         action="store_true",
         help="print the stored installation fingerprint",
@@ -421,7 +438,9 @@ def main(argv: list[str] | None = None) -> int:
     """Run ``rpent`` environment commands and return a process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    needs_checkout = not (args.command == "doctor" and args.fingerprint)
+    needs_checkout = not (
+        args.command == "doctor" and args.fingerprint and args.robot is None
+    )
     if needs_checkout:
         try:
             resolved = resolve_checkout(args.root, package_file=Path(__file__))

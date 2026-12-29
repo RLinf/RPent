@@ -589,3 +589,95 @@ def test_subcommand_help_uses_unified_rpent_prog_names(
     assert "usage: rpent <command> [--venv DIR] [options]" in help_out
     assert "rpent --robot <name> [options]  (deprecated;" in help_out
     assert "rpent [--venv DIR] --robot" not in help_out
+
+
+def test_entry_auto_discovers_default_robot_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from rpent.install import installer
+
+    default_venv = installer.default_venv(tmp_path, ["robot-metaworld"])
+    (default_venv / "bin").mkdir(parents=True)
+    (default_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert entry._default_robot_venv("metaworld", tmp_path) == default_venv
+
+    reexecs: list[tuple[Path, list[str]]] = []
+
+    def fake_reexec(venv: Path, args, *, repo_root=None) -> int:
+        reexecs.append((venv, list(args)))
+        return 0
+
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
+    monkeypatch.setattr(entry, "_reexec_in_venv", fake_reexec)
+
+    # Global launcher auto-discovers `.rpent/venvs/robot-<name>` for `run` and direct flags.
+    assert (
+        entry.main(
+            ["run", "--robot", "metaworld", "--task", "reach-v3"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert reexecs[-1] == (
+        default_venv.resolve(),
+        ["run", "--robot", "metaworld", "--task", "reach-v3"],
+    )
+
+    assert (
+        entry.main(["--robot=metaworld", "--task", "reach-v3"], repo_root=tmp_path) == 0
+    )
+    assert reexecs[-1] == (
+        default_venv.resolve(),
+        ["--robot=metaworld", "--task", "reach-v3"],
+    )
+
+    assert entry.main(["run", "--env", "metaworld"], repo_root=tmp_path) == 0
+    assert reexecs[-1] == (default_venv.resolve(), ["run", "--env", "metaworld"])
+
+    # Active VIRTUAL_ENV takes precedence over the default robot venv.
+    active_venv = tmp_path / ".venv-active"
+    (active_venv / "bin").mkdir(parents=True)
+    (active_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("VIRTUAL_ENV", str(active_venv))
+    assert entry.main(["run", "--robot", "metaworld"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == active_venv.resolve()
+
+    # Explicit --venv beats both VIRTUAL_ENV and the default robot venv.
+    explicit_venv = tmp_path / ".venv-explicit"
+    (explicit_venv / "bin").mkdir(parents=True)
+    (explicit_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert (
+        entry.main(
+            ["run", "--venv", str(explicit_venv), "--robot", "metaworld"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert reexecs[-1][0] == explicit_venv.resolve()
+
+    # Without repo_root (invoked via a venv's own `rpent`), default venv auto-discovery does not switch venvs.
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    captured: list[list[str]] = []
+    fake_mod = types.ModuleType("rpent.cli.main")
+    fake_mod.main = lambda: (captured.append(list(sys.argv)), 0)[1]  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        entry.importlib,
+        "import_module",
+        lambda name: fake_mod if name == "rpent.cli.main" else None,
+    )
+    before = len(reexecs)
+    assert entry.main(["run", "--robot", "metaworld"]) == 0
+    assert len(reexecs) == before
+    assert captured == [["rpent run", "--robot", "metaworld"]]
+
+    # Path traversal names and args after `--` are ignored; missing default env gives robot-specific hint.
+    assert entry._extract_robot_name(["--robot", "../escape"]) is None
+    assert entry._extract_robot_name(["--", "--robot", "metaworld"]) is None
+
+    def missing_main(_name: str):
+        raise ModuleNotFoundError("No module named 'pydantic_ai'", name="pydantic_ai")
+
+    monkeypatch.setattr(entry.importlib, "import_module", missing_main)
+    assert entry.main(["run", "--robot", "uninstalled"], repo_root=tmp_path) == 1
+    assert "rpent install --robot uninstalled" in capsys.readouterr().err

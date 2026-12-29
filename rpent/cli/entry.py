@@ -41,6 +41,7 @@ RUNTIME_SUBCOMMANDS = frozenset({"run", "check-llm", "memory", "flywheel"})
 ALL_SUBCOMMANDS = INSTALL_SUBCOMMANDS | RUNTIME_SUBCOMMANDS
 
 _REEXEC_ENV = "RPENT_CLI_REEXEC"
+_DEFAULT_VENV_DIR = Path(".rpent") / "venvs"
 
 
 def _package_version() -> str:
@@ -72,7 +73,8 @@ def _print_help() -> None:
         "  flywheel    Export recorded trajectories for VLA or VLM training\n"
         "\n"
         "Options:\n"
-        "  --venv DIR     Target virtual environment (re-execs runtime commands in DIR)\n"
+        "  --venv DIR     Target virtual environment (re-execs runtime commands in DIR;\n"
+        "                 `rpent run --robot <name>` auto-detects its default env)\n"
         "  -V, --version  Show RPent version and exit\n"
         "  -h, --help     Show this help message and exit\n"
         "\n"
@@ -86,6 +88,42 @@ def _venv_python(venv: Path) -> Path:
     if unix.exists():
         return unix
     return venv / "Scripts" / "python.exe"
+
+
+def _extract_robot_name(args: Sequence[str]) -> str | None:
+    """Return the robot name passed via ``--robot`` or ``--env`` before ``--``."""
+    robot: str | None = None
+    idx = 0
+    items = list(args)
+    while idx < len(items):
+        token = items[idx]
+        if token == "--":
+            break
+        if token in ("--robot", "--env"):
+            if idx + 1 < len(items):
+                robot = items[idx + 1]
+                idx += 2
+                continue
+            break
+        if token.startswith("--robot="):
+            robot = token.split("=", 1)[1]
+        elif token.startswith("--env="):
+            robot = token.split("=", 1)[1]
+        idx += 1
+    if not robot or robot.startswith("-"):
+        return None
+    if robot in {".", ".."} or "/" in robot or "\\" in robot:
+        return None
+    return robot
+
+
+def _default_robot_venv(robot_name: str | None, repo_root: Path | None) -> Path | None:
+    """Return the checkout's default ``robot-<name>`` virtualenv if installed."""
+    if robot_name is None or repo_root is None:
+        return None
+    target = robot_name if robot_name.startswith("robot-") else f"robot-{robot_name}"
+    candidate = repo_root / _DEFAULT_VENV_DIR / target
+    return candidate if _venv_python(candidate).exists() else None
 
 
 def _has_option(args: Sequence[str], flag: str) -> bool:
@@ -289,12 +327,24 @@ def _dispatch_runtime(
             explicit_venv = sub_venv
             rest = sub_rest
 
+    robot_name = _extract_robot_name(rest) if command in {"run", "direct"} else None
+
     # Only the global launcher passes repo_root; a venv's own `rpent` stays put.
     target_venv = (
         _target_runtime_venv(explicit_venv)
         if explicit_venv is not None or repo_root is not None
         else None
     )
+    if (
+        target_venv is None
+        and explicit_venv is None
+        and repo_root is not None
+        and not os.environ.get("VIRTUAL_ENV")
+        and not os.environ.get(_REEXEC_ENV)
+    ):
+        auto_venv = _default_robot_venv(robot_name, repo_root)
+        if auto_venv is not None:
+            target_venv = _target_runtime_venv(auto_venv)
     if target_venv is not None:
         reexec_args = [command, *rest] if command in RUNTIME_SUBCOMMANDS else list(rest)
         return _reexec_in_venv(target_venv, reexec_args, repo_root=repo_root)
@@ -310,10 +360,15 @@ def _dispatch_runtime(
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
+        install_hint = (
+            f"rpent install --robot {robot_name}"
+            if robot_name
+            else "rpent install --robot <name>"
+        )
         sys.stderr.write(
             f"cannot run `rpent {command if command != 'direct' else 'run'}` in this "
-            f"Python environment (missing {exc.name!r}); activate an RPent virtualenv "
-            "or pass `--venv <dir>` (install one with `rpent install --robot <name>`).\n"
+            f"Python environment (missing {exc.name!r}); install it with "
+            f"`{install_hint}`, activate a virtualenv, or pass `--venv <dir>`.\n"
         )
         return 1
     os.environ.pop(_REEXEC_ENV, None)
