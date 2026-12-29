@@ -108,20 +108,26 @@ RPent 提供了一个使用 VLA 抓取物品的演示。任务 ``1`` 提供 ``vl
 
 Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``view_perception_setup``、``back_project``、``back_project_correspondence``、``move_delta``、``rotate_delta``、``set_gripper`` 和 ``vla_grasp``。所有会改变环境状态的工具都会把机器人状态、腕部与外部 RGB 图像、可选的对齐深度数组和相机元数据保存到 ``states.json`` 及每步的图像和深度文件中。
 
+单臂用 ``set_gripper`` 控制夹爪。传入 ``open=True`` 或 ``mode="open"`` 打开夹爪，传入 ``open=False`` 或 ``mode="close"`` 闭合夹爪。同时填写两个参数时，开合方向必须一致。双臂用 ``open_gripper`` 和 ``close_gripper``，并指定左臂或右臂。
+
+在物体边缘选点时，``back_project`` 可能会取较近的前景深度。可对比实际采用的 ``depth_m`` 和中心像素的原始深度 ``raw_depth_at_pixel_m``。中心深度无效时，后者为 ``null``。如果 ``foreground_replaced`` 为真，请先确认目标确实在前景上，再使用返回的坐标。
+
+如果 RealSense 录制数据的畸变模型为 ``brown_conrady`` 或 ``inverse_brown_conrady``，且五个畸变系数均为零，反投影时无需安装 ``pyrealsense2``。
+
 .. _franka-flash:
 
 Franka Flash 任务卡
 ------------------------
 
-单臂和双臂 Franka 可通过 ``--planner flash`` 回放经过人工审阅的 JSON 任务卡。单臂 Franka 生成 v2 任务卡，双臂 Franka 仍使用 v1 任务卡。任务卡固定动作顺序和运动意图。每次平移前，Molmo 在最新相机图像中选点，再通过已有的深度反投影和标定转换为机器人坐标。回放不调用规划模型。
+用 ``--planner flash`` 回放经过人工审阅的 JSON 任务卡。单臂 Franka 生成 v2 任务卡，双臂使用 v1。任务卡记录动作顺序和运动意图。每次平移前，Molmo 在最新图像中选点，Flash 结合深度和标定信息将选点转换为机器人坐标。回放不调用规划模型。
 
 .. warning::
 
    如果单臂 v1 任务卡包含 ``move_delta``，Flash 会在连接硬件前拒绝回放。请根据原始记录和标注重新生成 v2 任务卡，并复核偏移量。其余单臂 v1 任务卡仍可回放。
 
-平移偏移取自示范中 **实际到达的 TCP 终点** 与示范锚点位置之差。回放时，
-用当前定位的锚点加上该偏移得到新目标，再减去当前 TCP 位置得到移动量。
-动作顺序保持不变，连续运动的插值仍由现有控制器负责。
+平移偏移量等于示范中 **实际到达的 TCP 终点** 减去示范锚点的位置。回放时，Flash 将当前锚点的位置加上偏移量得到新目标，再减去当前 TCP 位置得到移动量。控制器按录制顺序对各段运动做插值。
+
+单臂任务卡会记录锚点深度，以及是否用前景深度替换了中心像素的深度。回放时，如果替换标记与示范不同，且深度相差超过 4 cm，Flash 会在移动前停止回放。若已启用 :ref:`辅助选点 <optional-agent-grounding-fallback>`，Flash 会先让 Agent 重选一次，仍未通过检查才会停止。旧版 v2 任务卡如果缺少这两个字段，需要重新生成才能启用这项检查。
 
 先按本页配置机器人及 ``perception.calibration``，启动 Molmo 服务，并记录一次
 成功操作。检查 ``states.json``，按原始步骤编号填写 ``annotations.json``::
@@ -152,7 +158,7 @@ Franka Flash 任务卡
 避免拼接不同尝试。
 双臂改用 ``--robot dual_franka --task dual_franka_t0``。
 
-在独立操作员终端中回放::
+请在操作员值守下，使用独立终端在目标机器人上回放并验证任务卡::
 
    rpent --robot franka --planner flash --task-id 0 \
      --robot-config /path/to/robot.yaml --flash-plan plan.json \
@@ -166,8 +172,6 @@ Franka Flash 任务卡
 像素或深度无效、目标超出工作空间、运动过大、原语执行失败都会停止回放。
 左臂工作空间检查使用左臂基座坐标系。RPC 成功不代表任务成功，最终结果由操作员
 确认。``flash_outcome.json`` 和 ``flash_recipe.jsonl`` 保存结果和已下发动作。
-
-Flash 不支持实验性的分阶段监督回放、阶段拼接、参考图选点或复用历史选点。请在操作员值守下用目标机器人验证任务卡。
 
 .. _agent:
 .. _optional-agent-grounding-fallback:

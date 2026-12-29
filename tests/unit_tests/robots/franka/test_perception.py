@@ -48,6 +48,8 @@ def test_depth_holes_expand_to_measured_surface(
     assert result.data["debug"]["valid_depth_pixels"] == 1
     assert result.data["point_base"] == pytest.approx([0, 0, 0.6])
     assert result.data["depth_source"] == source
+    assert result.data["raw_depth_at_pixel_m"] is None
+    assert result.data["foreground_replaced"] is False
 
 
 def test_foreground_depth_replaces_valid_background_center(
@@ -59,8 +61,29 @@ def test_foreground_depth_replaces_valid_background_center(
     depth[4, 4] = 0.15
     record_franka_rgbd(depth)
     result = back_project(row=6, col=6, camera="third_person", state=franka_recording)
+    assert result.data["raw_depth_at_pixel_m"] == 0.85
+    assert result.data["foreground_replaced"] is True
     assert result.data["depth_m"] == 0.55
     assert result.data["point_base"] == pytest.approx([0.0055, 0.0055, 0.55])
+
+    match = back_project_correspondence(
+        wrist_row=6, wrist_col=6, state=franka_recording, debug=True
+    )
+    assert match.data["diagnostics"]["wrist"]["foreground_replaced"] is True
+    assert "foreground" in match.data["warnings"][0]
+
+
+def test_denoising_within_foreground_keeps_the_selected_surface(
+    franka_recording, record_franka_rgbd
+):
+    depth = np.full((10, 10), 0.85)
+    depth[:, :5] = 0.55
+    depth[5, 4] = 0.56
+    record_franka_rgbd(depth)
+    result = back_project(row=5, col=4, state=franka_recording)
+    assert result.data["raw_depth_at_pixel_m"] == 0.56
+    assert result.data["depth_m"] == 0.55
+    assert result.data["foreground_replaced"] is False
 
 
 def test_missing_depth_never_returns_a_target(franka_recording, record_franka_rgbd):
@@ -165,6 +188,43 @@ def _native_camera(model):
     if model != "opencv":
         camera["rs_distortion_model"] = f"distortion.{model}"
     return camera
+
+
+@pytest.mark.parametrize("model", ["brown_conrady", "inverse_brown_conrady"])
+@pytest.mark.parametrize("native", [False, True], ids=["rlinf", "lento"])
+def test_zero_brown_coefficients_use_pinhole_without_sdk(
+    franka_recording, record_franka_rgbd, monkeypatch, model, native
+):
+    monkeypatch.setitem(sys.modules, "pyrealsense2", None)
+    if native:
+        camera = {**_native_camera(model), "distortion": [0.0] * 5}
+        expected = [0.228, -0.13333, 0.6]
+    else:
+        camera = {
+            "intrinsic_K": _K,
+            "raw_color_intrinsics": {
+                "distortion_model": f"distortion.{model}",
+                "coeffs": [0.0] * 5,
+            },
+        }
+        expected = [-0.234, -0.20667, 0.6]
+    record_franka_rgbd(np.full((72, 128), 0.6), metadata=camera)
+    result = back_project(
+        row=5, col=25, camera="third_person", state=franka_recording, debug=True
+    )
+    assert result.data["point_base"] == pytest.approx(expected)
+    assert result.data["debug"]["distortion_model"] == model
+
+
+@pytest.mark.parametrize("model", ["ftheta", "kannala_brandt4"])
+def test_zero_fisheye_coefficients_still_require_sdk(
+    franka_recording, record_franka_rgbd, monkeypatch, model
+):
+    monkeypatch.setitem(sys.modules, "pyrealsense2", None)
+    camera = {**_native_camera(model), "distortion": [0.0] * 5}
+    record_franka_rgbd(np.ones((24, 32)), metadata=camera)
+    result = back_project(row=5, col=25, state=franka_recording)
+    assert result.is_error and "pyrealsense2" in result.data["error"]
 
 
 @pytest.mark.parametrize(

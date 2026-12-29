@@ -143,7 +143,35 @@ def localize(
     step: int = -1,
     arm: str | None = None,
 ) -> np.ndarray:
-    """Return a grounded point in the current robot's motion frame."""
+    """Localize a replay anchor and reject a change across a depth edge."""
+    point, projection = project_anchor(state, robot, anchor, molmo, step=step, arm=arm)
+    if robot == "franka" and "foreground_replaced" in anchor:
+        from robots.franka.perception import DEPTH_BIMODAL_JUMP_M
+
+        # Compare at the projection's five-decimal precision, including the 4 cm boundary.
+        depth_delta = round(abs(projection["depth_m"] - anchor["depth_m"]), 5)
+        # A direct hit on the same foreground surface can change the flag alone.
+        if (
+            projection["foreground_replaced"] != anchor["foreground_replaced"]
+            and depth_delta > DEPTH_BIMODAL_JUMP_M
+        ):
+            raise GroundingError(
+                f"foreground selection changed across a depth edge "
+                f"(recorded {anchor['depth_m']} m, observed {projection['depth_m']} m)"
+            )
+    return point
+
+
+def project_anchor(
+    state: Any,
+    robot: str,
+    anchor: dict,
+    molmo: Any,
+    *,
+    step: int = -1,
+    arm: str | None = None,
+) -> tuple[np.ndarray, dict]:
+    """Return a point in the robot's motion frame and its projection details."""
     camera = anchor["camera"]
     cameras = (
         {"wrist": "wrist", "third_person": "camera"}
@@ -189,7 +217,7 @@ def localize(
         result = back_project(camera=camera, **kwargs).to_dict()
         if result.get("error"):
             raise GroundingError(result["error"])
-        return _grounded_vector(result.get("point_base"))
+        return _grounded_vector(result.get("point_base")), result
     from robots.dual_franka.perception import InvalidDepthError, back_project
 
     try:
@@ -201,7 +229,7 @@ def localize(
     if result.get("error") or result.get("selection_valid") is not True:
         raise GroundingError(f"invalid projection: {result}")
     point = _grounded_vector(result.get("point_xyz"))
-    return vector(point)
+    return vector(point), result
 
 
 def checked_result(result: Any) -> None:
@@ -310,6 +338,19 @@ def validate_card(card: dict) -> dict:
                 raise ValueError(
                     "every move requires a semantic anchor and projection camera"
                 )
+            if robot == "franka" and (
+                "depth_m" in anchor or "foreground_replaced" in anchor
+            ):
+                depth = anchor.get("depth_m")
+                if (
+                    type(depth) not in (int, float)
+                    or not 0 < depth < np.inf
+                    or not isinstance(anchor.get("foreground_replaced"), bool)
+                ):
+                    raise ValueError(
+                        "single-Franka anchor requires a positive finite depth_m "
+                        "and a boolean foreground_replaced"
+                    )
         if action == "rotate_delta":
             vector(args["delta_rpy"])
             if (

@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 
 from components.models.molmo.client import MolmoResult
-from robots.franka.flash.common import fingerprint
+from robots.franka.flash.common import GroundingError, fingerprint, validate_card
 from robots.franka.flash.generate import generate
 from robots.franka.flash.replay import replay
 from robots.franka.runtime_config import get_robot_config_path
@@ -99,6 +99,24 @@ def test_legacy_movement_is_rejected_before_runtime_or_first_action(
         replay(toolkit, card, None, {}, human=unexpected)
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"foreground_replaced": False},
+        {"depth_m": 0.6},
+        {"depth_m": float("nan"), "foreground_replaced": True},
+        {"depth_m": 0.6, "foreground_replaced": "false"},
+    ],
+)
+def test_incomplete_depth_reference_is_rejected_before_replay(franka_recording, fields):
+    card = _legacy_movement_card(2)
+    move = card["plan"][1]
+    move["projection"] = "foreground_rgbd"
+    move["anchor"].update(fields)
+    with pytest.raises(ValueError, match="depth_m.*foreground_replaced"):
+        validate_card(card)
+
+
 class ReplayEnv:
     def __init__(self, depth, meta):
         self.depth, self.meta = depth, meta
@@ -170,6 +188,8 @@ def test_regeneration_recomputes_offset_and_replay_reaches_recorded_target(
     )
     assert card["version"] == 2
     assert card["plan"][0]["projection"] == "foreground_rgbd"
+    assert card["plan"][0]["anchor"]["foreground_replaced"] is True
+    assert card["plan"][0]["anchor"]["depth_m"] == 0.55
     assert card["plan"][0]["reference_xyz"] == pytest.approx([0, 0, 0.55])
     assert card["plan"][0]["offset_xyz"] == pytest.approx([0, 0, 0.10])
     assert {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()} == original
@@ -189,6 +209,52 @@ def test_regeneration_recomputes_offset_and_replay_reaches_recorded_target(
         assert env.moves[0] == pytest.approx([0, 0, 0.05])
         assert env.pose[:3] == pytest.approx([0, 0, 0.65])
         assert toolkit.state.latest_record().command["action"] == "move_delta"
+
+
+@pytest.mark.parametrize("source_col,live_col", [(7, 6), (6, 7)])
+def test_flash_depth_edge_switch_requires_reselection(
+    franka_recording, record_franka_rgbd, tmp_path, source_col, live_col
+):
+    # Both center pixels are 1 m away. Only column 6 sees the rim in its window.
+    depth = np.ones((12, 12))
+    depth[:, :5] = 0.94
+    record_franka_rgbd(depth, pose=[0, 0, 0.60, 0, 0, 0, 1])
+    record_franka_rgbd(
+        depth,
+        pose=[0, 0, 0.59, 0, 0, 0, 1],
+        command={"action": "move_delta", "delta_xyz": [0, 0, -0.01]},
+    )
+
+    def selector(col):
+        return SimpleNamespace(ground=lambda *a: MolmoResult(True, (col, 6)))
+
+    card = _generate(
+        tmp_path,
+        {"1": {"camera": "third_person", "phrase": "cup rim", "intent": "approach"}},
+        selector(source_col),
+    )
+    workspace = {"ee_pose_limit_min": [-1, -1, 0], "ee_pose_limit_max": [1, 1, 1]}
+    env = ReplayEnv(depth, franka_recording.load("camera_meta.json"))
+    with closing(_toolkit(env, tmp_path)) as toolkit:
+        with pytest.raises(GroundingError, match="foreground"):
+            replay(
+                toolkit, card, selector(live_col), workspace, human=lambda *a: "start"
+            )
+        assert not env.moves
+
+        # A point directly on the rim can match a foreground estimate at its edge.
+        retry_col = 4 if source_col == 6 else source_col
+        answers = iter(["start", "success"])
+        replay(
+            toolkit,
+            card,
+            selector(live_col),
+            workspace,
+            grounding_agent=selector(retry_col),
+            human=lambda *a: next(answers),
+        )
+        assert len(env.moves) == 1
+        assert env.moves[0][2] == pytest.approx(-0.01)
 
 
 @pytest.mark.parametrize("flag", ["aborted", "interrupted"])
@@ -217,7 +283,11 @@ def test_gripper_interruption_stops_flash_before_next_command(
         with pytest.raises(RuntimeError, match=flag):
             replay(toolkit, card, None, {}, human=lambda *a: "start")
         assert commands == [True]
-        assert toolkit.state.latest_record().result == {flag: True, "status": flag}
+        assert toolkit.state.latest_record().result == {
+            flag: True,
+            "status": flag,
+            "error": f"Franka gripper command was {flag}",
+        }
         assert not toolkit.solved()
 
 

@@ -106,6 +106,8 @@ def scene(request, tmp_path):
 
 def projection(monkeypatch, scene, point=None, error=None):
     result = {"point_base": point, "point_xyz": point, "selection_valid": True}
+    if scene.robot == "franka":
+        result.update(depth_m=0.5, foreground_replaced=False)
     if error:
         result["error"] = error
     module = importlib.import_module(f"robots.{scene.robot}.perception")
@@ -125,6 +127,15 @@ def test_live_point_changes_motion_and_operator_confirms_success(scene, monkeypa
     assert outcome["done"] and scene.toolkit._flash_solved
     np.testing.assert_allclose(scene.actions[0][1]["delta_xyz"], [0.05, 0, 0])
     assert scene.saved["flash_outcome.json"]["human_verdict"] == "success"
+
+
+@pytest.mark.parametrize("scene", ["franka"], indirect=True)
+def test_foreground_change_at_four_centimeters_is_within_tolerance(scene, monkeypatch):
+    projection(monkeypatch, scene, [0.45, 0, 0.3])
+    anchor = scene.card["plan"][0]["anchor"]
+    anchor.update(depth_m=0.54, foreground_replaced=True)
+    point = common.localize(scene.state, scene.robot, anchor, scene.grounder)
+    np.testing.assert_allclose(point, [0.45, 0, 0.3])
 
 
 @pytest.mark.parametrize(
@@ -255,7 +266,11 @@ def test_generate_from_reviewed_recording(scene, tmp_path, monkeypatch):
 
     module = importlib.import_module("robots.franka.flash.generate")
     monkeypatch.setattr(module, "fingerprint", lambda: {})
-    monkeypatch.setattr(module, "localize", lambda *a, **kw: np.array([0.4, 0, 0.3]))
+    projection(monkeypatch, scene, [0.4, 0, 0.3])
+    camera = "camera" if scene.robot == "franka" else "base"
+    frames = tmp_path / f"{camera}.png"
+    frames.mkdir()
+    (frames / "00.png").write_bytes(scene.state.artifact_path().read_bytes())
     state = scene.state.get().state
     steps = [
         {"step_idx": 0, "state": state},
@@ -277,6 +292,12 @@ def test_generate_from_reviewed_recording(scene, tmp_path, monkeypatch):
         human_verdict="success",
     )
     assert card["version"] == (2 if scene.robot == "franka" else 1)
+    anchor = card["plan"][0]["anchor"]
+    if scene.robot == "franka":
+        assert anchor["foreground_replaced"] is False
+        assert anchor["depth_m"] == 0.5
+    else:
+        assert anchor == scene.card["plan"][0]["anchor"]
     np.testing.assert_allclose(card["plan"][0]["offset_xyz"], [0, 0, 0])
     with pytest.raises(ValueError, match="human-confirmed"):
         generate(

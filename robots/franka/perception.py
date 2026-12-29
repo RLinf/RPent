@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -204,6 +204,8 @@ def back_project(
         "coordinate_frame": "franka_base",
         "depth_m": projection.get("depth_m"),
         "depth_source": projection["depth_source"],
+        "raw_depth_at_pixel_m": projection["raw_depth_at_pixel_m"],
+        "foreground_replaced": projection["foreground_replaced"],
         "step": step_idx,
         "source": "single_view_rgbd",
         "source_artifact": projection.get("depth_path"),
@@ -516,15 +518,23 @@ def _pixel_correspondence(
 
 
 _DEPTH_WINDOW_RADII = (2, 5, 10)
-_DEPTH_BIMODAL_JUMP_M = 0.04
+DEPTH_BIMODAL_JUMP_M = 0.04
 _DEPTH_FOREGROUND_BAND_M = 0.03
+
+
+class _DepthSample(NamedTuple):
+    depth_m: float
+    valid_pixels: int
+    source: str
+    raw_depth_at_pixel_m: float | None
+    foreground_replaced: bool
 
 
 def _robust_window_depth(
     depth: np.ndarray,
     row: int,
     col: int,
-) -> tuple[float | None, int, str]:
+) -> _DepthSample | None:
     """Estimate foreground depth from the first nonempty 5/11/21-pixel window."""
     h, w = depth.shape
     for idx, radius in enumerate(_DEPTH_WINDOW_RADII):
@@ -533,22 +543,30 @@ def _robust_window_depth(
         c0 = max(0, col - radius)
         c1 = min(w, col + radius + 1)
         patch = np.asarray(depth[r0:r1, c0:c1], dtype=np.float64)
-        valid = patch[valid_depth(patch) & (patch <= 10.0)]
+        mask = valid_depth(patch) & (patch <= 10.0)
+        valid = patch[mask]
         if valid.size == 0:
             continue
+        center = float(depth[row, col]) if mask[row - r0, col - c0] else None
         source = (
             "window_5x5"
             if idx == 0
             else f"expanded_window_{2 * radius + 1}x{2 * radius + 1}"
         )
+        samples = valid
+        replaced = False
         if valid.size >= 4:
             p15, p85 = np.percentile(valid, [15, 85])
-            if p85 - p15 > _DEPTH_BIMODAL_JUMP_M:
-                foreground = valid[valid <= p15 + _DEPTH_FOREGROUND_BAND_M]
+            if p85 - p15 > DEPTH_BIMODAL_JUMP_M:
+                limit = float(p15) + _DEPTH_FOREGROUND_BAND_M
+                foreground = valid[valid <= limit]
                 if foreground.size >= 2:
-                    return float(np.median(foreground)), int(valid.size), source
-        return float(np.median(valid)), int(valid.size), source
-    return None, 0, "missing"
+                    samples = foreground
+                    replaced = center is not None and center > limit
+        return _DepthSample(
+            float(np.median(samples)), int(valid.size), source, center, replaced
+        )
+    return None
 
 
 def _camera_ray_unit_z(
@@ -582,7 +600,10 @@ def _camera_ray_unit_z(
         coeffs = raw.get("coeffs") if raw else None
 
     model = model.split(".")[-1]
-    if model == "none":
+    if model == "none" or (
+        model in {"brown_conrady", "inverse_brown_conrady"}
+        and np.array_equal(coeffs, np.zeros(5))
+    ):
         return k_inv @ np.array([float(col), float(row), 1.0]), model
     if model not in {
         "brown_conrady",
@@ -656,8 +677,8 @@ def _project_view_to_base(
         # Native recordings can retain full-resolution depth or sample it with RGB.
         rgb_shape = (rgb_h, rgb_w)
         d_row, d_col = map_pixel((row, col), rgb_shape, depth.shape)
-        z, valid_depth_pixels, depth_source = _robust_window_depth(depth, d_row, d_col)
-        if z is None:
+        sample = _robust_window_depth(depth, d_row, d_col)
+        if sample is None:
             raise ValueError(
                 f"no valid depth near {camera_key} RGB pixel ({row},{col}) "
                 f"at depth pixel ({d_row},{d_col}) after neighborhood search"
@@ -670,7 +691,7 @@ def _project_view_to_base(
             k_inv=k_inv,
             camera_meta=camera_meta,
         )
-        point_camera = ray * z
+        point_camera = ray * sample.depth_m
         point_target = t_camera_target @ np.array([*point_camera, 1.0])
         if target_frame == "base":
             point_base_h = point_target.copy()
@@ -687,10 +708,16 @@ def _project_view_to_base(
             "camera_key": camera_key,
             "camera_name": camera_name,
             "pixel": [int(row), int(col)],
-            "depth_m": round(z, 5),
-            "depth_source": depth_source,
+            "depth_m": round(sample.depth_m, 5),
+            "depth_source": sample.source,
+            "raw_depth_at_pixel_m": (
+                round(sample.raw_depth_at_pixel_m, 5)
+                if sample.raw_depth_at_pixel_m is not None
+                else None
+            ),
+            "foreground_replaced": sample.foreground_replaced,
             "depth_pixel": [d_row, d_col],
-            "valid_depth_pixels": valid_depth_pixels,
+            "valid_depth_pixels": sample.valid_pixels,
             "distortion_model": distortion_model,
             "depth_path": str(depth_path),
             "point_camera": _round_vec(point_camera),
@@ -949,6 +976,8 @@ def _compact_projection(result: dict[str, Any] | None) -> dict[str, Any] | None:
         "camera_name",
         "pixel",
         "depth_m",
+        "raw_depth_at_pixel_m",
+        "foreground_replaced",
         "point_base",
         "target_frame",
         "error",
@@ -1022,6 +1051,12 @@ def _projection_warnings(
         warnings.append(f"third_person back-projection failed: {third['error']}")
     if "error" in wrist:
         warnings.append(f"wrist back-projection failed: {wrist['error']}")
+    for view in (wrist, third):
+        if view and view.get("foreground_replaced"):
+            warnings.append(
+                f"{view['camera_alias']} replaced center depth "
+                f"{view['raw_depth_at_pixel_m']} m with foreground depth {view['depth_m']} m"
+            )
     if third and "point_base" in third and "point_base" in wrist:
         delta = float(
             np.linalg.norm(

@@ -123,16 +123,18 @@ def test_vec3_validation_and_motion_forwarding():
         coerce_vec3([1.0, 2.0], name="delta")
 
 
-def test_gripper_error_preserves_environment_payload(monkeypatch):
+@pytest.mark.parametrize("flags", [{}, {"aborted": True}, {"interrupted": True}])
+def test_gripper_error_preserves_environment_payload(monkeypatch, flags):
     env = FakeEnv()
-    payload = {"ok": False, "error": "gripper blocked"}
+    expected = {"ok": False, "error": "gripper blocked", **flags}
+    payload = expected.copy()
     monkeypatch.setattr(env, "set_gripper", lambda **kwargs: payload)
 
     result = _primitives(env).close_gripper()
 
     assert result.is_error
-    assert result.to_dict() == {"ok": False, "error": "gripper blocked"}
-    assert payload == {"ok": False, "error": "gripper blocked"}
+    assert result.to_dict() == expected
+    assert payload == expected
 
 
 def test_dump_state_saves_canonical_rgbd_artifacts(tmp_path: Path):
@@ -326,9 +328,8 @@ def test_gripper_timeout_is_error_without_mutating_payload(monkeypatch):
     assert "error" not in payload
 
 
-def test_gripper_tool_registration_and_state_capture(
-    franka_recording, tmp_path, monkeypatch
-):
+@pytest.fixture
+def gripper_toolkit(franka_recording, tmp_path, monkeypatch):
     monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
     env = FakeEnv()
     toolkit = FrankaToolkit(
@@ -337,10 +338,51 @@ def test_gripper_tool_registration_and_state_capture(
         memory=None,
         state_output_dir=tmp_path / "toolkit",
     )
-    with (
-        closing(toolkit),
-        closing(CodePolicyTools(toolkit, output_dir=tmp_path)) as provider,
-    ):
+    with closing(toolkit):
+        yield toolkit, env
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"open": None, "mode": None},
+        {"open": False, "mode": "open"},
+        {"mode": "grasp"},
+    ],
+)
+def test_bad_gripper_arguments_do_not_start_a_step(gripper_toolkit, arguments):
+    toolkit, env = gripper_toolkit
+    initial = toolkit.state.latest_step
+    observations = env.observation_calls
+    result = toolkit.execute_tool("set_gripper", arguments)
+
+    assert result.is_error and not result.execution_uncertain
+    assert toolkit.tool_calls_used == 0
+    assert toolkit.state.latest_step == initial
+    assert env.observation_calls == observations
+    assert not env.grippers
+
+
+@pytest.mark.parametrize("flag", ["aborted", "interrupted"])
+def test_gripper_stop_is_reported_to_planner(gripper_toolkit, monkeypatch, flag):
+    toolkit, env = gripper_toolkit
+    payload = {"ok": False, flag: True}
+    monkeypatch.setattr(env, "set_gripper", lambda **_: payload)
+
+    result = toolkit.execute_tool("set_gripper", {"open": True})
+
+    assert result.is_error and flag in result.data["error"]
+    assert toolkit.state.latest_record().result == {
+        **payload,
+        "error": result.data["error"],
+    }
+    assert "error" not in payload
+
+
+def test_gripper_tool_registration_and_state_capture(gripper_toolkit, tmp_path):
+    toolkit, env = gripper_toolkit
+    with closing(CodePolicyTools(toolkit, output_dir=tmp_path)) as provider:
         dashboard = get_robot_spec().resolve_dashboard(argparse.Namespace())
         for names in (
             {t.name for t in toolkit.list_tools()},
@@ -359,6 +401,8 @@ def test_gripper_tool_registration_and_state_capture(
         assert record.command["action"] == "set_gripper"
         assert record.result == {"ok": True, "open": False}
         assert "wrist.png" in record.artifacts
-        assert toolkit.execute_tool("set_gripper", {"mode": "grasp"}).is_error
         assert not toolkit.execute_tool("set_gripper", {"mode": "open"}).is_error
-        assert env.grippers == [False, True]
+        assert not toolkit.execute_tool(
+            "set_gripper", {"open": False, "mode": "close"}
+        ).is_error
+        assert env.grippers == [False, True, False]

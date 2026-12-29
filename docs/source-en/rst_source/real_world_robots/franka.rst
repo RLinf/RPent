@@ -151,16 +151,30 @@ Mutating tools capture robot state, wrist and external RGB images, optional
 aligned depth arrays, and camera metadata in ``states.json`` and the per-step
 image and depth files.
 
+On a single arm, call ``set_gripper`` with ``open=True`` or ``mode="open"``
+to open the gripper. Use ``open=False`` or ``mode="close"`` to close it.
+If you supply both arguments, they must agree. On dual Franka, specify the
+arm when you call ``open_gripper`` or ``close_gripper``.
+
+Near an edge, ``back_project`` can select a closer surface. Compare
+``depth_m`` with ``raw_depth_at_pixel_m`` (``null`` for an invalid center
+pixel). If ``foreground_replaced`` is true, check that you meant to select
+the foreground before using the coordinates.
+
+For RealSense recordings with ``brown_conrady`` or ``inverse_brown_conrady``
+distortion, you can run back-projection without ``pyrealsense2`` when all
+five distortion coefficients are zero.
+
 .. _franka-flash:
 
 Franka Flash plans (task cards)
 --------------------------------
 
-Single and dual Franka support ``--planner flash`` using a reviewed JSON
-plan. Single-arm Franka generates v2 plans. Dual Franka still uses v1.
-A plan records primitive order and motion intent. Molmo selects a
-pixel in a fresh camera image for each translation. Existing calibrated depth
-projection converts it into robot coordinates. No planning model is called.
+Use ``--planner flash`` to replay a reviewed JSON plan. Single-arm Franka
+generates v2 plans, while dual Franka uses v1. Each plan records the action
+order and motion intent. Before each translation, Molmo selects a pixel in
+a fresh image. Flash uses depth and camera calibration to convert that pixel
+to robot coordinates. Replay does not call a planning model.
 
 .. warning::
 
@@ -172,7 +186,14 @@ projection converts it into robot coordinates. No planning model is called.
 The stored translation offset is the demonstrated **actual TCP endpoint**
 minus the demonstrated anchor position. Replay adds this offset to the newly
 localized anchor and subtracts the current TCP position to obtain the move.
-Action order is fixed; interpolation remains the existing controller's responsibility.
+The controller interpolates the motions in the recorded order.
+
+Single-arm plans record the anchor depth and whether foreground depth
+replaced the center reading. If the replacement flag changes and the depth
+differs by more than 4 cm, Flash stops before moving. If you enable the
+:ref:`grounding agent <optional-agent-grounding-fallback>`, Flash lets it
+select another pixel once before stopping. Regenerate older v2 plans that
+lack these fields to enable this check.
 
 First configure the robot and ``perception.calibration`` using the setup above,
 start a Molmo service, and record a successful run. Review ``states.json`` and
@@ -207,7 +228,8 @@ Replay also checks the plan against the current files. Known observation/verdict
 records and an initial confirmed scene reset are excluded from the plan; resets
 after task actions are rejected to prevent combining attempts. Dual Franka uses ``--robot dual_franka --task dual_franka_t0``.
 
-Replay from a dedicated operator terminal::
+With an operator present, replay and verify the plan on the intended robot
+from a dedicated terminal::
 
    rpent --robot franka --planner flash --task-id 0 \
      --robot-config /path/to/robot.yaml --flash-plan plan.json \
@@ -224,10 +246,6 @@ errors stop replay. Left-arm workspace bounds are checked in the left-base
 frame. A successful RPC does not certify task success: the final operator
 verdict determines the result. ``flash_outcome.json`` and
 ``flash_recipe.jsonl`` record the outcome and issued actions.
-
-Flash does not support experimental supervised plans, stage splicing,
-reference-image selection or historical-point reuse. Verify the plan on
-the intended robot with an operator present.
 
 .. _optional-agent-grounding-fallback:
 

@@ -20,7 +20,7 @@ from collections.abc import Callable, Sequence
 from typing import Annotated, Any, Literal
 
 import numpy as np
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
@@ -49,6 +49,19 @@ def resolve_gripper_open(
     if open is not None and mode is not None and open != (mode == "open"):
         raise ValueError("open and mode disagree")
     return open if open is not None else mode == "open"
+
+
+class _GripperArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    open: bool | None = None
+    mode: Literal["open", "close"] | None = None
+
+    @model_validator(mode="after")
+    def validate_target(self) -> _GripperArgs:
+        """Reject ambiguous targets before the toolkit schedules an action."""
+        resolve_gripper_open(open=self.open, mode=self.mode)
+        return self
 
 
 class FrankaPrimitives:
@@ -103,9 +116,14 @@ class FrankaPrimitives:
         data = self.env.set_gripper(open=target_open)
         if data.get("aborted") or data.get("interrupted"):
             self._check_cancelled()
+            if data.get("error") is None:
+                reason = "aborted" if data.get("aborted") else "interrupted"
+                data = {**data, "error": f"Franka gripper command was {reason}"}
         elif data.get("ok") is not True and data.get("error") is None:
             data = {**data, "error": "Franka did not confirm gripper arrival"}
         return ToolResult(data=data)
+
+    set_gripper = set_gripper.wrap(args_schema=_GripperArgs)
 
     def open_gripper(self) -> ToolResult:
         """Open the gripper and wait for feedback."""

@@ -34,7 +34,7 @@ from robots.franka.flash.common import (
     RecordedState,
     checked_result,
     fingerprint,
-    localize,
+    project_anchor,
     tcp_pose,
     validate_card,
 )
@@ -120,16 +120,18 @@ def generate(
                     "phrase": annotation["phrase"],
                     "camera": annotation["camera"],
                 }
-                point = localize(
+                point, projection = project_anchor(
                     state, robot, anchor, molmo, step=step - 1, arm=args.get("arm")
                 )
+                if robot == "franka":
+                    entry["projection"] = FRANKA_PROJECTION
+                    anchor["depth_m"] = projection["depth_m"]
+                    anchor["foreground_replaced"] = projection["foreground_replaced"]
                 entry.update(
                     anchor=anchor,
                     offset_xyz=(after[:3] - point).tolist(),
                     reference_xyz=point.tolist(),
                 )
-                if robot == "franka":
-                    entry["projection"] = FRANKA_PROJECTION
             else:
                 entry.update(
                     rotation_mode=annotation["rotation_mode"],
