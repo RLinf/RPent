@@ -184,3 +184,58 @@ def rotmat_to_rotvec(matrix: Sequence[Sequence[float]] | np.ndarray) -> np.ndarr
         return 2.0 * vec
     angle = 2.0 * float(np.arctan2(norm, q[0]))
     return vec * (angle / norm)
+
+
+def rpy_to_rotmat(rpy: Sequence[float] | np.ndarray) -> np.ndarray:
+    """Build a 3x3 rotation matrix from fixed-axis (extrinsic) ``[roll, pitch, yaw]`` radians.
+
+    Matches ``scipy.spatial.transform.Rotation.from_euler("xyz", rpy).as_matrix()``,
+    i.e. ``R = Rz(yaw) @ Ry(pitch) @ Rx(roll)``.
+    """
+    arr = np.asarray(rpy, dtype=np.float64)
+    if arr.shape != (3,) or not np.isfinite(arr).all():
+        raise ValueError(
+            f"rpy must be 3 finite angles in radians, got {arr.tolist()!r}"
+        )
+    roll, pitch, yaw = float(arr[0]), float(arr[1]), float(arr[2])
+    cr, sr = np.cos(roll), np.sin(roll)
+    cp, sp = np.cos(pitch), np.sin(pitch)
+    cy, sy = np.cos(yaw), np.sin(yaw)
+    return np.array(
+        [
+            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+            [-sp, cp * sr, cp * cr],
+        ],
+        dtype=np.float64,
+    )
+
+
+def rotmat_to_rpy(
+    matrix: Sequence[Sequence[float]] | np.ndarray, *, orthogonalize: bool = True
+) -> np.ndarray:
+    """Extract fixed-axis (extrinsic) ``[roll, pitch, yaw]`` radians from a 3x3 rotation matrix.
+
+    Matches ``scipy.spatial.transform.Rotation.from_matrix(matrix).as_euler("xyz")``,
+    setting yaw to ``0.0`` at gimbal lock (``|pitch| == pi / 2``).
+    """
+    if orthogonalize:
+        r = normalize_rotmat(matrix)
+    else:
+        r = np.asarray(matrix, dtype=np.float64)
+        if r.shape != (3, 3) or not np.isfinite(r).all():
+            raise ValueError(
+                f"rotation matrix must be a finite 3x3 array, got shape {r.shape}"
+            )
+    cos_pitch = float(np.hypot(r[0, 0], r[1, 0]))
+    pitch = float(np.arctan2(-r[2, 0], cos_pitch))
+    if cos_pitch >= 1e-7:
+        roll = float(np.arctan2(r[2, 1], r[2, 2]))
+        yaw = float(np.arctan2(r[1, 0], r[0, 0]))
+    elif pitch > 0.0:
+        roll = float(np.arctan2(r[0, 1], r[1, 1]))
+        yaw = 0.0
+    else:
+        roll = float(np.arctan2(-r[0, 1], r[1, 1]))
+        yaw = 0.0
+    return np.array([roll, pitch, yaw], dtype=np.float64)

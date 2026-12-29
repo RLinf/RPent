@@ -16,14 +16,13 @@
 from __future__ import annotations
 
 import base64
-import io
 import math
 from dataclasses import dataclass
 from typing import Any, Literal
 
-import imageio.v2 as imageio
 import numpy as np
 
+from rpent.utils.image import encode_image_bytes
 from rpent.utils.rpc import RpcClient
 
 
@@ -67,12 +66,7 @@ class MolmoClient:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("ground requires a non-empty query")
 
-        if isinstance(image, np.ndarray):
-            buffer = io.BytesIO()
-            imageio.imwrite(buffer, image, format="png")
-            image_bytes = buffer.getvalue()
-        else:
-            image_bytes = bytes(image)
+        image_bytes = encode_image_bytes(image)
 
         kwargs = {
             "image_base64": base64.b64encode(image_bytes).decode("ascii"),

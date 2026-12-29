@@ -28,9 +28,15 @@ from robots.robotwin.primitives import RoboTwinPrimitives
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
+from rpent.session.video import EpisodeVideoRecorder
 from rpent.spatial.projection import world_from_depth
 from rpent.tools import ToolResult, iter_tools, tool
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.exploration import (
+    AttemptBudget,
+    exploration_finish_refusal,
+    exploration_reset_refusal,
+)
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
 
@@ -110,8 +116,7 @@ class RoboTwinToolkit(Toolkit):
         )
         self._mode = mode
         self._policy_kind = runtime_kwargs.get("policy_kind", "vla")
-        self._attempt = 1
-        self._attempts_per_session = max(0, int(attempts_per_session))
+        self._attempt_budget = AttemptBudget(attempts_per_session)
         self._latest_status: dict[str, Any] = {}
         if self._mode == "evaluation":
             env = runtime_kwargs["env"]
@@ -137,8 +142,8 @@ class RoboTwinToolkit(Toolkit):
                 **self._primitives.env.last_reset_info,
                 "success": True,
             }
-        self._primitives.start_recording()
-        self._action_frame_cursor = self._primitives.recorded_frame_count()
+        self._video = EpisodeVideoRecorder(self._primitives, self._state)
+        self._video.start()
         self._register_robotwin_tools()
         if enable_direct_action:
             self.add_tool(
@@ -194,48 +199,28 @@ class RoboTwinToolkit(Toolkit):
         return ToolResult(data={"success": True})
 
     def _guarded_finish(self, *, status: str, summary: str) -> ToolResult:
-        budget = self._attempts_per_session
-        if budget and not self.solved() and self._attempt < budget:
-            payload = {
-                "error": "finish refused",
-                "reason": (
-                    f"This session has {budget - self._attempt} of its {budget} "
-                    "attempts left. Archive the attempt, reset, and change the plan."
-                ),
-            }
-            return ToolResult(data=payload)
+        refusal = exploration_finish_refusal(self._attempt_budget, solved=self.solved)
+        if refusal is not None:
+            return refusal
         return self._primitives.finish(status=status, summary=summary)
 
     @tool(name="reset")
     def _reset_episode(self) -> ToolResult:
         """Restart the episode for a fresh exploration attempt. Available only in explore mode. Re-run perception after every reset."""
-        if self.solved():
-            payload = {
-                "error": "reset refused",
-                "reason": "The task is already solved; save artifacts and finish.",
-            }
-            return ToolResult(data=payload)
-        budget = self._attempts_per_session
-        if budget and self._attempt >= budget:
-            payload = {
-                "error": "reset refused",
-                "reason": (
-                    f"This session's attempt budget is spent ({budget} attempts). "
-                    "Update the handoff notes and finish this session."
-                ),
-            }
-            return ToolResult(data=payload)
+        refusal = exploration_reset_refusal(self._attempt_budget, solved=self.solved)
+        if refusal is not None:
+            return refusal
         result = self._primitives.reset()
         if result.get("error") or result.get("success") is False:
-            payload = result
-            return ToolResult(data=payload)
-        self._attempt += 1
-        payload = {
-            **result,
-            "attempt": self._attempt,
-            "notice": "Fresh episode started. Re-run perception before acting.",
-        }
-        return ToolResult(data=payload)
+            return ToolResult(data=result)
+        attempt = self._attempt_budget.advance()
+        return ToolResult(
+            data={
+                **result,
+                "attempt": attempt,
+                "notice": "Fresh episode started. Re-run perception before acting.",
+            }
+        )
 
     def _capture_full_observation(self) -> dict[str, Any]:
         """Assemble the full observation (rgb + depth + camera_meta + world_xyz).
@@ -278,8 +263,7 @@ class RoboTwinToolkit(Toolkit):
         result: dict[str, Any],
         elapsed_s: float,
     ) -> ToolResult:
-        frame_start = self._action_frame_cursor
-        self._action_frame_cursor = self._primitives.recorded_frame_count()
+        frame_start = self._video.take_clip_start()
         status = self._primitives.status()
         self._latest_status = status
         observation = self._capture_full_observation()
@@ -293,23 +277,18 @@ class RoboTwinToolkit(Toolkit):
                 "elapsed_s": elapsed_s,
             },
         )
-        if self._dashboard_events.enabled:
-            frames = self._primitives.frame_slice(frame_start)
-            if frames:
-                self._state.save(
-                    f"action_{command['action']}.mp4",
-                    frames,
-                    step=record.step_idx,
-                    fps=20,
-                )
+        self._video.save_action_clip(
+            frame_start=frame_start,
+            action=command["action"],
+            step_idx=record.step_idx,
+            enabled=self._dashboard_events.enabled,
+        )
         return tools.view_env_state(record.step_idx, state=self._state)
 
     def close(self) -> None:
         """Flush the per-step frame buffer into ``episode.mp4`` (LIBERO parity)."""
         super().close()
-        frames = self._primitives.stop_recording()
-        if frames:
-            self._state.save("episode.mp4", frames, step=None, fps=20)
+        self._video.save_episode_video()
 
     def solved(self) -> bool:
         """Return the native RoboTwin task success flag."""

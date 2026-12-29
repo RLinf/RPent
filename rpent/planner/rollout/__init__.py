@@ -19,7 +19,6 @@ from rpent.planner.rollout.planner import (
     TAGGED_TOOL_IMAGE_ENVELOPE,
     RolloutModelError,
     RolloutPlanner,
-    RolloutToolkitHooks,
 )
 from rpent.planner.rollout.validation import (
     DEFAULT_MAX_PARALLEL_READ_CALLS,
@@ -33,7 +32,6 @@ __all__ = [
     "DEFAULT_TOOL_IMAGE_ENVELOPE",
     "RolloutModelError",
     "RolloutPlanner",
-    "RolloutToolkitHooks",
     "TAGGED_TOOL_IMAGE_ENVELOPE",
     "ToolGuard",
     "validate_schema",

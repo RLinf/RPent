@@ -82,11 +82,30 @@ class RoboLabEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         return dict(self.meta)
 
     def get_action_spec(self) -> dict[str, dict[str, Any]]:
+        low = self.env.action_bounds["low"]
+        high = self.env.action_bounds["high"]
+        dim = len(low)
         return {
             "default": box_action_spec(
-                self.env.action_bounds["low"],
-                self.env.action_bounds["high"],
-                "DROID joint positions: seven arm joints followed by the gripper command.",
+                low,
+                high,
+                controller="joint_position",
+                segments=[
+                    {
+                        "name": "arm",
+                        "kind": "joints",
+                        "start": 0,
+                        "end": dim - 1,
+                        "control_mode": "position",
+                        "units": "rad",
+                    },
+                    {
+                        "name": "gripper",
+                        "kind": "gripper",
+                        "start": dim - 1,
+                        "end": dim,
+                    },
+                ],
             )
         }
 

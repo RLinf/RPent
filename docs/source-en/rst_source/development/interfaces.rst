@@ -195,6 +195,13 @@ when ``state`` is set. A readonly handler that updates shared caches must
 synchronize those updates itself. ``EnvState.save`` writes artifacts one at a
 time. See :doc:`add_primitive` for examples and ``refresh_observation()``.
 
+Mark pure read-only tools with ``parallel_batchable=True`` to include them in
+``Toolkit.parallel_readonly_tools``. ``execute_readonly_batch()`` runs batched
+calls atomically under one shared lease, and subclasses that override it can
+acquire that lease with ``readonly_batch_operation()``. Programmatic rollout
+toolkits can also override ``initial_observation()``, ``episode_status()``,
+and ``argument_hints``.
+
 ``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
 and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``
 at safe boundaries. After the planner drains its old requests,
@@ -228,6 +235,12 @@ Environment and VLA clients should normally subclass ``BaseEnvClient`` and
 bases provide common routing and locking on top of ``RpcFacade``. Subclass
 ``RpcFacade`` directly only for a service type without a specialized base. Do
 not implement ``healthz`` or ``shutdown`` in application subclasses.
+
+Environments that expose native actions return a structured JSON spec
+(bounds, controller name, and coordinate segments) from ``get_action_spec``
+using ``box_action_spec``. Client-side toolkits render the ``execute_action``
+description with ``direct_action_tool`` and optional ``segment_notes``, so
+updating it does not require modifying or restarting the environment server.
 
 Details are in the env_server / vla_server sections of :doc:`add_robot`.
 

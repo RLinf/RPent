@@ -51,6 +51,88 @@ def valid_depth(depth: np.ndarray) -> np.ndarray:
     return np.isfinite(depth) & (depth > 0)
 
 
+def _validate_calibration(
+    intrinsic: np.ndarray,
+    cam2world: np.ndarray,
+    camera_axes: CameraAxes,
+) -> tuple[np.ndarray, np.ndarray]:
+    k = np.asarray(intrinsic, dtype=np.float64)
+    if k.shape != (3, 3) or not np.isfinite(k).all() or k[0, 0] <= 0 or k[1, 1] <= 0:
+        raise ValueError(
+            "intrinsic must be a finite 3x3 matrix with positive focal lengths"
+        )
+    pose = np.asarray(cam2world, dtype=np.float64)
+    if pose.shape != (4, 4) or not np.isfinite(pose).all():
+        raise ValueError("cam2world must be a finite 4x4 matrix")
+    if camera_axes == "opengl":
+        pose = pose @ np.diag([1.0, -1.0, -1.0, 1.0])
+    elif camera_axes != "opencv":
+        raise ValueError(
+            f"camera_axes must be 'opencv' or 'opengl', got {camera_axes!r}"
+        )
+    return k, pose
+
+
+def back_project_pixels(
+    depth_m: np.ndarray,
+    rows: Sequence[int] | np.ndarray,
+    cols: Sequence[int] | np.ndarray,
+    intrinsic: np.ndarray,
+    cam2world: np.ndarray,
+    *,
+    camera_axes: CameraAxes,
+    mask_invalid: bool = True,
+) -> np.ndarray:
+    """Project selected ``(rows, cols)`` pixels from metric depth to float64 [N, 3] world xyz.
+
+    Args:
+        depth_m: Optical depth in metres with shape [H, W].
+        rows: 1-D integer row pixel indices into ``depth_m``.
+        cols: 1-D integer column pixel indices into ``depth_m`` (same length as ``rows``).
+        intrinsic: Zero-skew 3x3 pinhole intrinsics in pixels.
+        cam2world: 4x4 pose mapping camera coordinates into the world.
+        camera_axes: Axes of the input pose (``"opencv"`` or ``"opengl"``).
+        mask_invalid: Replace nonpositive and nonfinite depths with NaN.
+    """
+    depth = np.asarray(depth_m)
+    if depth.ndim != 2:
+        raise ValueError(f"depth_m must have shape [H, W], got {depth.shape}")
+    k, pose = _validate_calibration(intrinsic, cam2world, camera_axes)
+
+    rows_raw = np.asarray(rows)
+    cols_raw = np.asarray(cols)
+    if rows_raw.ndim != 1 or cols_raw.ndim != 1 or rows_raw.shape != cols_raw.shape:
+        raise ValueError(
+            "rows and cols must be 1D sequences of the same length, got shapes "
+            f"{rows_raw.shape} and {cols_raw.shape}"
+        )
+    if rows_raw.size == 0:
+        return np.empty((0, 3), dtype=np.float64)
+    if not np.issubdtype(rows_raw.dtype, np.integer) or not np.issubdtype(
+        cols_raw.dtype, np.integer
+    ):
+        raise ValueError("rows and cols must contain integer pixel indices")
+    rows_i = rows_raw.astype(np.intp, copy=False)
+    cols_i = cols_raw.astype(np.intp, copy=False)
+
+    height, width = depth.shape
+    if (
+        (rows_i < 0).any()
+        or (rows_i >= height).any()
+        or (cols_i < 0).any()
+        or (cols_i >= width).any()
+    ):
+        raise IndexError(f"pixel indices must be within [0, {height}) x [0, {width})")
+
+    z = np.asarray(depth[rows_i, cols_i], dtype=np.float64)
+    if mask_invalid:
+        z = np.where(valid_depth(z), z, np.nan)
+    x = z * ((cols_i - k[0, 2]) / k[0, 0])
+    y = z * ((rows_i - k[1, 2]) / k[1, 1])
+    cam = np.column_stack((x, y, z))
+    return cam @ pose[:3, :3].T + pose[:3, 3]
+
+
 def world_from_depth(
     depth_m: np.ndarray,
     intrinsic: np.ndarray,
@@ -72,20 +154,7 @@ def world_from_depth(
     depth = np.asarray(depth_m)
     if depth.ndim != 2:
         raise ValueError(f"depth_m must have shape [H, W], got {depth.shape}")
-    k = np.asarray(intrinsic, dtype=np.float64)
-    if k.shape != (3, 3) or not np.isfinite(k).all() or k[0, 0] <= 0 or k[1, 1] <= 0:
-        raise ValueError(
-            "intrinsic must be a finite 3x3 matrix with positive focal lengths"
-        )
-    pose = np.asarray(cam2world, dtype=np.float64)
-    if pose.shape != (4, 4) or not np.isfinite(pose).all():
-        raise ValueError("cam2world must be a finite 4x4 matrix")
-    if camera_axes == "opengl":
-        pose = pose @ np.diag([1.0, -1.0, -1.0, 1.0])
-    elif camera_axes != "opencv":
-        raise ValueError(
-            f"camera_axes must be 'opencv' or 'opengl', got {camera_axes!r}"
-        )
+    k, pose = _validate_calibration(intrinsic, cam2world, camera_axes)
 
     z = np.asarray(depth, dtype=np.float64)
     if mask_invalid:

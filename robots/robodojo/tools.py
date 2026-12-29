@@ -28,6 +28,7 @@ from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.spatial.projection import world_from_depth
 from rpent.tools import ToolResult, tool
+from rpent.tools.observation import recorded_image
 from rpent.tools.world_coordinates import artifact_name, load_world_xyz
 from rpent.tools.world_coordinates import query_world_map as query_world_map
 from rpent.tools.world_coordinates import sample_world_xyz as sample_world_xyz
@@ -64,9 +65,18 @@ def view_env_state(step: int = -1, *, state: Any) -> ToolResult:
         "elapsed_s": record.elapsed_s,
     }
     images = [
-        image for _, _, image in state.iter_recorded_images(record, CAMERA_ARTIFACTS)
+        recorded_image(
+            raw,
+            record,
+            camera,
+            artifact,
+            world=artifact_name(camera.removeprefix("cam_"), "world_xyz"),
+        )
+        for camera, artifact, raw in state.iter_recorded_images(
+            record, CAMERA_ARTIFACTS
+        )
     ]
-    return ToolResult(data=result, images=images)
+    return ToolResult.from_images(result, images)
 
 
 def _summarize_obs(obs: dict) -> dict:

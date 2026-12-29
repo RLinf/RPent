@@ -24,22 +24,31 @@ import pytest
 
 from robots.dual_franka import get_robot_spec
 from robots.dual_franka.runtime_config import load_runtime_config
+from rpent.cli.policy import configure_policy
 from rpent.robots.base import enumerate_robots
 from rpent.robots.base import get_robot_spec as resolve_robot_spec
 
 
-@pytest.mark.parametrize("task_id", [0, 1, 2])
-def test_named_task_memory_preserves_flash_task_id(
-    monkeypatch, dual_franka_robot_config, task_id
-):
+@pytest.fixture(params=[0, 1, 2])
+def task_args(
+    request: pytest.FixtureRequest, dual_franka_robot_config: Path
+) -> argparse.Namespace:
+    """Parse each registered task with the offline calibration files."""
     from rpent.cli.main import _build_argparser
 
-    spec = get_robot_spec()
     parser = _build_argparser()
-    spec.add_cli_args(parser, use_dashboard=False)
-    args = parser.parse_args(["--robot", "dual_franka", "--task-id", str(task_id)])
+    get_robot_spec().add_cli_args(parser, use_dashboard=False)
+    args = parser.parse_args(
+        ["--robot", "dual_franka", "--task-id", str(request.param)]
+    )
     args.robot_config = str(dual_franka_robot_config)
-    config = spec.parse_config(args)
+    return args
+
+
+def test_named_task_memory_preserves_flash_task_id(monkeypatch, task_args):
+    spec = get_robot_spec()
+    task_id = task_args.task_id
+    config = spec.parse_config(task_args)
     assert (config.recipe_tag == f"dual_franka_t{task_id}") is (task_id == 0)
     assert config.prompt_vars["recipe_tag"] == config.recipe_tag
     assert Path(config.prompt_vars["memory_inbox"]).name == config.recipe_tag
@@ -54,6 +63,55 @@ def test_named_task_memory_preserves_flash_task_id(
     assert calls == [card_tag]
     with pytest.raises(ValueError, match="does not match"):
         spec.run_flash(toolkit, "different_task", lambda text: None)
+
+
+@pytest.mark.parametrize("explore", [False, True])
+def test_vla_motion_rules_follow_task_constraints(
+    task_args: argparse.Namespace, explore: bool
+) -> None:
+    """Only the sorting task that requires a model mandates VLA motion."""
+    spec = get_robot_spec()
+    task_args.explore = explore
+    config = spec.parse_config(task_args)
+    variables = {**config.prompt_vars, "output_dir": config.output_dir}
+    system = spec.prompts.render("system", variables=variables)
+    user = spec.prompts.render("user", variables=variables)
+
+    required = task_args.task_id == 1
+    assert ("VLA segment tools for contact-rich motion" in system) == required
+    assert ("vla_handoff" in system) == (task_args.task_id in (1, 2))
+    if not explore:
+        assert "only motion primitives allowed by the task" in system
+    if task_args.task_id == 0:
+        assert "Do not call a VLA skill" in user
+    elif task_args.task_id == 2:
+        assert "direct control, or a combination" in user
+        assert "If using vla_handoff" in system
+        assert "proceed to vla_handoff" not in system
+
+
+@pytest.mark.parametrize(
+    ("task_args", "no_am", "enabled"),
+    [(0, False, False), (1, False, True), (2, False, True), (2, True, False)],
+    indirect=["task_args"],
+)
+def test_dual_franka_code_policy_respects_tool_availability(
+    task_args: argparse.Namespace, no_am: bool, enabled: bool
+) -> None:
+    """Describe VLA calls only for tasks and runs that allow them."""
+    spec = get_robot_spec()
+    task_args.policy_mode = "code"
+    task_args.no_am = no_am
+    config = configure_policy(spec.parse_config(task_args), task_args)
+    rules = spec.prompts.render(
+        "system", variables={**config.prompt_vars, "code_policy_api": ""}
+    )
+    if enabled:
+        assert "only if the task permits it" in rules
+        assert "robo.vla_handoff" in rules
+    else:
+        assert "Use direct control" in rules
+        assert "vla_handoff" not in rules
 
 
 def test_dual_franka_extension_is_discoverable():

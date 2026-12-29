@@ -21,7 +21,7 @@ import time
 import numpy as np
 from scipy.spatial import cKDTree
 
-from components.tools.rgbd.observation import GeometryObservation
+from components.tools.rgbd.observation import GeometryObservation, recorded_observation
 from rpent.tools import ToolResult
 
 
@@ -146,13 +146,7 @@ def observe_with_alternatives(
     start = time.perf_counter()
     cancel()
     try:
-        primary = provider.get_observation(camera=camera, step=step)
-        if (
-            not isinstance(primary, GeometryObservation)
-            or primary.camera != camera
-            or (step >= 0 and primary.step != step)
-        ):
-            raise ValueError("Provider returned a different camera or step.")
+        primary = recorded_observation(provider, camera=camera, step=step)
     except (ValueError, LookupError, OSError, RuntimeError) as exc:
         return ToolResult(
             data={

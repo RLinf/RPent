@@ -37,9 +37,11 @@ from rpent.tools import ToolResult
 
 def positive_finite(value: float, name: str) -> float:
     """Validate that a numeric tolerance or threshold is finite and positive."""
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
     number = float(value)
     if not np.isfinite(number) or number <= 0.0:
-        raise ValueError(f"{name} must be finite and greater than zero")
+        raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
     return number
 
 

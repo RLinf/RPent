@@ -16,13 +16,13 @@ worker.
 Install
 -------
 
-Install ``robot-franka`` into its own environment from the RPent repository root:
+Install the Franka environment with ``--robot franka`` from the RPent repository root:
 
 .. code-block:: bash
 
-   git clone https://github.com/RLinf/RPent.git
-   cd RPent
-   ./rpent-install.sh install robot-franka --venv .venv-franka-real
+   git clone https://github.com/RLinf/RPent rpent && cd rpent
+   uv tool install ./cli
+   rpent install --robot franka --venv .venv-franka-real
    source .venv-franka-real/bin/activate
 
 It includes RLinf, ``rpent-openpi``, and the Franka camera, gripper, and

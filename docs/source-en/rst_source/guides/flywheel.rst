@@ -12,7 +12,7 @@ and their results. Environments that support action recording also capture the
 subtask instructions given to the vision-language-action (VLA) model, the actions
 the robot executes, and the corresponding observations.
 
-``rpent-flywheel`` exports VLA or VLM training data:
+``rpent flywheel`` exports VLA or VLM training data:
 
 - ``--vla`` (default): Exports executed VLA action segments from confirmed
   successful trajectories to a LeRobot dataset for supervised fine-tuning (SFT)
@@ -37,23 +37,25 @@ Installation
 
 Environment requirements by export mode:
 
-- ``--vla``: Requires LeRobot and an environment that includes
-  ``tool-flywheel`` (such as ``robot-libero`` or the standalone environment
-  below).
+- ``--vla``: Requires LeRobot and an environment with the flywheel tool
+  installed (such as one created with ``--robot libero`` or with
+  ``--tool flywheel`` below).
 - ``--vlm``: Uses only core RPent dependencies and runs directly in any
   RPent environment installed from source.
 
 The walkthrough below uses LIBERO-PRO for recording and export. Installing
-``robot-libero`` from :doc:`../get_started/installation` covers recording and
-both export modes; follow :doc:`../get_started/quickstart` for simulator assets
-and :doc:`configure_planner` for planner installation and authentication.
+with ``--robot libero`` from :doc:`../get_started/installation` covers recording
+and both export modes; follow :doc:`../get_started/quickstart` for simulator
+assets and :doc:`configure_planner` for planner installation and authentication.
 
-To export existing trajectories without installing a simulator, create a
-standalone ``tool-flywheel`` environment:
+To export existing trajectories without installing a simulator, make sure the
+``rpent`` launcher is installed (``uv tool install ./cli``; see
+:doc:`../get_started/installation`), then create a standalone export
+environment with ``--tool flywheel``:
 
 .. code-block:: bash
 
-   ./rpent-install.sh install tool-flywheel --venv .venv-flywheel
+   rpent install --tool flywheel --venv .venv-flywheel
    source .venv-flywheel/bin/activate
 
 Record a Trajectory
@@ -106,7 +108,7 @@ subdirectory. See :ref:`trajectory-data-format` for the file layout and fields.
 Export Training Data
 --------------------
 
-``rpent-flywheel`` runs in either ``--vla`` or ``--vlm`` mode. Both modes share
+``rpent flywheel`` runs in either ``--vla`` or ``--vlm`` mode. Both modes share
 these input and output rules:
 
 - ``--input-root`` accepts a single trajectory directory containing
@@ -132,7 +134,7 @@ Export recorded trajectories from one robot:
 
 .. code-block:: bash
 
-   rpent-flywheel \
+   rpent flywheel \
      --vla \
      --input-root /path/to/run \
      --output-dir /path/to/lerobot/goal-task-00
@@ -145,7 +147,7 @@ To aggregate run directories whose names start with ``run_``:
 
 .. code-block:: bash
 
-   rpent-flywheel \
+   rpent flywheel \
      --vla \
      --input-root /path/to \
      --pattern 'run_*' \
@@ -177,7 +179,7 @@ Export recorded trajectories to ``samples.jsonl`` and deduplicated images:
 
 .. code-block:: bash
 
-   rpent-flywheel \
+   rpent flywheel \
      --vlm \
      --input-root /path/to/run \
      --output-dir /path/to/vlm/goal-task-00
@@ -236,7 +238,7 @@ Use ``samples.jsonl`` and ``images/`` directly with RLinf's VLM SFT pipeline.
 
    .. code-block:: bash
 
-      rpent-flywheel \
+      rpent flywheel \
         --vlm \
         --context-window 65536 \
         --input-root /path/to/run-codex \
@@ -528,7 +530,7 @@ RoboTwin VLM Fine-Tuning Results
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Successful trajectories collected with RPent and exported with
-``rpent-flywheel --vlm`` were used to fine-tune ``Qwen3.8-27B``. The resulting
+``rpent flywheel --vlm`` were used to fine-tune ``Qwen3.8-27B``. The resulting
 VLM planner was evaluated against the original model within RPent.
 
 Evaluation covered the same 10 tasks used for training in RoboTwin's

@@ -161,7 +161,7 @@ def test_resolve_resolution_invokes_uv_pip_compile_and_propagates_errors(
     assert cmd[cmd.index("--python-version") + 1] == "3.11"
     assert cmd[cmd.index("--python-platform") + 1] == "x86_64-manylinux_2_35"
     assert "--no-header" in cmd and "--no-annotate" in cmd
-    assert cmd[cmd.index("--index-url") + 1] == "https://idx.example/simple"
+    assert cmd[cmd.index("--default-index") + 1] == "https://idx.example/simple"
     assert cmd[cmd.index("--extra-index-url") + 1] == "https://extra.example/simple"
     assert cmd[cmd.index("--index-strategy") + 1] == "unsafe-best-match"
     assert cmd[cmd.index("--override") + 1] == str(override)
@@ -245,7 +245,7 @@ def test_resolve_detects_index_strategy_conflicts_and_builds_index_options(
     assert res_ok.ok
     assert res_ok.index_strategy == "unsafe-first-match"
     assert index_options(res_ok) == [
-        "--index-url",
+        "--default-index",
         "https://idx.example/simple",
         "--extra-index-url",
         "https://extra.example/simple",
@@ -255,7 +255,7 @@ def test_resolve_detects_index_strategy_conflicts_and_builds_index_options(
     assert index_options(
         res_ok, index_url_override="https://mirror.example/simple"
     ) == [
-        "--index-url",
+        "--default-index",
         "https://mirror.example/simple",
         "--extra-index-url",
         "https://extra.example/simple",

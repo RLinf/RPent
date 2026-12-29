@@ -33,6 +33,8 @@ from robots.robocasa.primitives import RoboCasaPrimitives
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult
 from rpent.tools.base import tool
+from rpent.tools.observation import recorded_image
+from rpent.tools.world_coordinates import validate_world_map
 
 # ---- state persistence (dump_state writes through the run's EnvState) ----
 
@@ -163,7 +165,7 @@ def view_env_state(step: int | None = None, *, state: EnvState) -> ToolResult:
     Args:
         step: Step number; 0 = initial. Null = latest.
     """
-    images: list[bytes] = []
+    images = []
     try:
         record = state.get(step if step is not None else -1)
     except Exception as exc:
@@ -187,33 +189,24 @@ def view_env_state(step: int | None = None, *, state: EnvState) -> ToolResult:
         "images": [],
     }
 
-    for kind, candidates in (
-        ("camera", _CAMERA_IMAGE_ARTIFACTS["agentview"]),
-        ("navigation", _CAMERA_IMAGE_ARTIFACTS["navview"]),
-        ("wrist", _CAMERA_IMAGE_ARTIFACTS["wrist"]),
-    ):
+    for camera, candidates in _CAMERA_IMAGE_ARTIFACTS.items():
         for name in candidates:
             if name not in record.artifacts:
                 continue
             try:
-                images.append(state.load_bytes(name, step=nn))
+                raw = state.load_bytes(name, step=nn)
             except FileNotFoundError:
                 continue
-            label = {
-                "camera": ("calibration_frame", "agentview"),
-                "navigation": ("nav_view", "navview"),
-                "wrist": ("calibration_frame", "wrist"),
-            }[kind]
-            out["images"].append(
-                {
-                    "role": label[0],
-                    "camera": label[1],
-                    "artifact": name,
-                }
+            role = "nav_view" if camera == "navview" else "calibration_frame"
+            low, high = _CAMERA_WORLD_ARTIFACTS[camera]
+            world = high if name.endswith("_high.png") else low
+            images.append(
+                recorded_image(raw, record, camera, name, world=world, role=role)
             )
+            out["images"].append({"role": role, "camera": camera, "artifact": name})
             break
 
-    return ToolResult(data=out, images=images)
+    return ToolResult.from_images(out, images)
 
 
 @tool(readonly=True, exclude=("state",))
@@ -267,6 +260,10 @@ def back_project_batch(
 
     try:
         world_map = state.load(source_artifact, step=nn)
+        image = f"{camera}_high.png" if resolution == "high" else f"{camera}.png"
+        validate_world_map(state, record, image, world_map)
+    except ValueError as exc:
+        return ToolResult(data={"error": str(exc)})
     except Exception as exc:
         return ToolResult(
             data={"error": f"{source_artifact} not found for step {nn}: {exc}"}
@@ -399,6 +396,10 @@ def query_world_map(
         )
     try:
         world_map = state.load(source_artifact, step=nn)
+        image = f"{camera}_high.png" if resolution == "high" else f"{camera}.png"
+        validate_world_map(state, record, image, world_map)
+    except ValueError as exc:
+        return ToolResult(data={"error": str(exc)})
     except Exception:
         return ToolResult(
             data={

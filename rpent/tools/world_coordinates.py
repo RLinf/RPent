@@ -16,14 +16,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Annotated, Any
 
 import numpy as np
 from pydantic import Field
 
-from rpent.session import EnvState
+from rpent.session import EnvState, StepRecord
 from rpent.tools.base import ToolResult, tool, tool_error
+from rpent.tools.observation import CameraMetadata, png_shape, recorded_image
 
 _ARTIFACT_SUFFIXES = {
     "rgb": ".png",
@@ -151,6 +153,37 @@ sample_world_xyz = _default_queries.sample_world_xyz
 query_world_map = _default_queries.query_world_map
 
 
+def view_images(
+    state: EnvState, record: StepRecord, views: tuple[str, ...]
+) -> Iterator[tuple[bytes, CameraMetadata]]:
+    """Load the available RGB images in the robot's display order."""
+    for view in views:
+        name = artifact_name(view, "rgb")
+        if name in record.artifacts:
+            try:
+                raw = state.load_bytes(name, step=record.step_idx)
+            except FileNotFoundError:
+                continue
+            yield recorded_image(
+                raw, record, view, name, world=artifact_name(view, "world_xyz")
+            )
+
+
+def validate_world_map(
+    state: EnvState, record: StepRecord, image: str, world: np.ndarray
+) -> None:
+    """Check a native world map against the recorded RGB header when available."""
+    if world.ndim != 3 or world.shape[2] != 3:
+        raise ValueError(f"Expected world map shape [H,W,3], got {world.shape}")
+    if image in record.artifacts:
+        with state.artifact_path(image, step=record.step_idx).open("rb") as file:
+            shape = png_shape(file.read(24))
+        if shape != world.shape[:2]:
+            raise ValueError(
+                f"{image} shape {shape} does not match world map {world.shape[:2]}"
+            )
+
+
 def load_world_xyz(
     env_state: EnvState,
     *,
@@ -169,7 +202,13 @@ def load_world_xyz(
     Returns:
         State and world map on success, or a structured tool error.
     """
-    requested_step = -1 if step is None else int(step)
+    requested_step = -1 if step is None else step
+    if type(requested_step) is not int:
+        return (
+            None,
+            None,
+            tool_error("state_not_found", "Expected an integer step.", step=step),
+        )
     try:
         record = env_state.get(requested_step)
     except Exception:
@@ -228,6 +267,30 @@ def load_world_xyz(
                 "world_xyz_shape",
                 queries.invalid_shape_message,
                 actual_shape=list(world.shape),
+            ),
+        )
+    specs = state.get("view_specs", {})
+    spec = specs.get(view, {}) if isinstance(specs, dict) else None
+    expected = {
+        "coordinate_space": view,
+        "image_shape": list(world.shape[:2]),
+        "pixel_order": "row_col",
+    }
+    if (
+        not isinstance(spec, dict)
+        or type(state.get("step_idx")) is not int
+        or state["step_idx"] != actual_step
+        or any(key in spec and spec[key] != value for key, value in expected.items())
+    ):
+        return (
+            None,
+            None,
+            tool_error(
+                "world_xyz_mismatch",
+                "Recorded view metadata does not match the world map.",
+                step_idx=actual_step,
+                expected=expected,
+                actual=spec,
             ),
         )
     return state, np.asarray(world), None

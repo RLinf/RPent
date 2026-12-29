@@ -31,8 +31,14 @@ from robots.robocasa import tools as robocasa_tools
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
+from rpent.session.video import EpisodeVideoRecorder
 from rpent.tools import ToolResult, iter_tools
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.exploration import (
+    AttemptBudget,
+    exploration_finish_refusal,
+    exploration_reset_refusal,
+)
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger, get_output_dir
 
@@ -41,6 +47,15 @@ if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
 
 logger = get_logger("robocasa_toolkit")
+
+
+ROBOCASA_ACTION_SEGMENT_NOTES: dict[str, str] = {
+    "base_mode": (
+        ">0 updates arm deltas from the previous desired pose (track the moving "
+        "base), <=0 from the current achieved pose. This selects the arm goal "
+        "update rule, not whether base velocity commands execute."
+    ),
+}
 
 
 class RoboCasaToolkit(Toolkit):
@@ -68,8 +83,7 @@ class RoboCasaToolkit(Toolkit):
             action_model_available=runtime_kwargs.get("vla_client") is not None,
         )
         self._mode = mode
-        self._attempt = 1
-        self._attempts_per_session = max(0, int(attempts_per_session))
+        self._attempt_budget = AttemptBudget(attempts_per_session)
         self.init_primitives(
             runtime_kwargs={
                 **runtime_kwargs,
@@ -80,7 +94,9 @@ class RoboCasaToolkit(Toolkit):
         if enable_direct_action:
             self.add_tool(
                 direct_action_tool(
-                    self._primitives.env.action_specs, self._primitives.execute_action
+                    self._primitives.env.action_specs,
+                    self._primitives.execute_action,
+                    segment_notes=ROBOCASA_ACTION_SEGMENT_NOTES,
                 )
             )
 
@@ -108,46 +124,26 @@ class RoboCasaToolkit(Toolkit):
             )
 
     def _guarded_finish(self, inner: Any, **kwargs: Any) -> ToolResult:
-        budget = self._attempts_per_session
-        if budget and not self.solved() and self._attempt < budget:
-            payload = {
-                "error": "finish refused",
-                "reason": (
-                    f"This session has {budget - self._attempt} of its {budget} "
-                    "attempts left. Archive the attempt, reset, and change the plan."
-                ),
-            }
-            return ToolResult(data=payload)
+        refusal = exploration_finish_refusal(self._attempt_budget, solved=self.solved)
+        if refusal is not None:
+            return refusal
         return inner(**kwargs)
 
     def _reset_episode(self) -> ToolResult:
-        if self.solved():
-            payload = {
-                "error": "reset refused",
-                "reason": "The task is already solved; save artifacts and finish.",
-            }
-            return ToolResult(data=payload)
-        budget = self._attempts_per_session
-        if budget and self._attempt >= budget:
-            payload = {
-                "error": "reset refused",
-                "reason": (
-                    f"This session's attempt budget is spent ({budget} attempts). "
-                    "Update the handoff notes and finish this session."
-                ),
-            }
-            return ToolResult(data=payload)
+        refusal = exploration_reset_refusal(self._attempt_budget, solved=self.solved)
+        if refusal is not None:
+            return refusal
         result = self._primitives.reset().to_dict()
         if result.get("error"):
-            payload = result
-            return ToolResult(data=payload)
-        self._attempt += 1
-        payload = {
-            **result,
-            "attempt": self._attempt,
-            "notice": "Fresh episode started. Re-run perception before acting.",
-        }
-        return ToolResult(data=payload)
+            return ToolResult(data=result)
+        attempt = self._attempt_budget.advance()
+        return ToolResult(
+            data={
+                **result,
+                "attempt": attempt,
+                "notice": "Fresh episode started. Re-run perception before acting.",
+            }
+        )
 
     def get_env_state(
         self,
@@ -156,30 +152,18 @@ class RoboCasaToolkit(Toolkit):
         result: dict[str, Any],
         elapsed_s: float,
     ) -> ToolResult:
-        frame_start = self._action_frame_cursor
-        self._action_frame_cursor = self._primitives.recorded_frame_count()
+        frame_start = self._video.take_clip_start()
         record = robocasa_tools.dump_state(
             self._primitives,
             self._state,
             log={"command": command, "result": result, "elapsed_s": elapsed_s},
         )
-        if self._dashboard_events.enabled:
-            try:
-                frames = self._primitives.frame_slice(frame_start)
-                if frames:
-                    candidate = f"action_{command['action']}.mp4"
-                    self._state.save(
-                        candidate,
-                        frames,
-                        step=record.step_idx,
-                        fps=20,
-                    )
-            except Exception as e:
-                logger.warning(
-                    "failed to save action clip for step %s: %s",
-                    record.step_idx,
-                    e,
-                )
+        self._video.save_action_clip(
+            frame_start=frame_start,
+            action=command["action"],
+            step_idx=record.step_idx,
+            enabled=self._dashboard_events.enabled,
+        )
         out = robocasa_tools.view_env_state(record.step_idx, state=self._state)
         out.data["agent_elapsed_s"] = elapsed_s
         if result.get("interrupted"):
@@ -213,8 +197,8 @@ class RoboCasaToolkit(Toolkit):
         # sampling and immediately discarding a second episode in exploration.
         if self._mode == "evaluation":
             primitives.reset()
-        primitives.start_recording()
-        self._action_frame_cursor = primitives.recorded_frame_count()
+        self._video = EpisodeVideoRecorder(primitives, self._state)
+        self._video.start()
         record = robocasa_tools.dump_state(primitives, self._state, log=None)
         try:
             self._state.save(
@@ -230,12 +214,7 @@ class RoboCasaToolkit(Toolkit):
     def close(self) -> None:
         """Flush the agent-side video buffer through ``EnvState``."""
         super().close()
-        try:
-            frames = self._primitives.stop_recording()
-            if frames:
-                self._state.save("episode.mp4", frames, step=None, fps=20)
-        except Exception as e:
-            logger.warning("failed to save episode video: %s", e)
+        self._video.save_episode_video()
 
     def solved(self) -> bool:
         """Return the success value from the final recorded environment state."""

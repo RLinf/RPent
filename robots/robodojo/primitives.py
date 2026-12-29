@@ -31,7 +31,7 @@ from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.spatial.orientation import quat_multiply_wxyz
 from rpent.tools import ToolResult, tool
-from rpent.tools.move_to import planned_move_to
+from rpent.tools.motion import planned_move_to
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.logging import get_logger
 

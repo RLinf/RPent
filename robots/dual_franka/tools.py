@@ -26,6 +26,7 @@ from pydantic import BeforeValidator, Field
 from robots.franka.tools import FrankaPrimitives, coerce_vec3
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
+from rpent.tools.observation import recorded_image
 
 
 def coerce_arm(value: Any) -> str:
@@ -585,7 +586,7 @@ def view_env_state(
     state: EnvState,
 ) -> ToolResult:
     """Read a dual-Franka state snapshot. Configured inline camera views are returned directly; other available views are returned as artifact paths; use read_image to inspect these artifacts."""
-    images: list[bytes] = []
+    images = []
     record = state.get(step)
     output = record.to_blob()
     output["images"] = []
@@ -615,7 +616,11 @@ def view_env_state(
         artifact = f"{view}.png"
         if index >= 4 or not state.exists(artifact, step=record.step_idx):
             continue
-        images.append(state.load_bytes(artifact, step=record.step_idx))
+        images.append(
+            recorded_image(
+                state.load_bytes(artifact, step=record.step_idx), record, view, artifact
+            )
+        )
         output["images"].append(view)
     output["image_block_order"] = list(output["images"])
-    return ToolResult(data=output, images=images)
+    return ToolResult.from_images(output, images)

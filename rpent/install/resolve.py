@@ -506,7 +506,7 @@ def index_options(
     options: list[str] = []
     index_url = index_url_override or resolution.index_url
     if index_url:
-        options.extend(["--index-url", index_url])
+        options.extend(["--default-index", index_url])
     for url in resolution.extra_index_urls:
         options.extend(["--extra-index-url", url])
     if resolution.index_strategy:
@@ -530,6 +530,7 @@ def resolve_resolution(
     python: str,
     core_dependencies: tuple[str, ...] = (),
     planner_dependencies: tuple[str, ...] = (),
+    env: dict[str, str] | None = None,
 ) -> str:
     """Verify that ``resolution`` compiles with ``uv pip compile``."""
     from rpent.install.installer import run_command
@@ -564,5 +565,5 @@ def resolve_resolution(
         for component in resolution.components.values():
             for override in component.overrides:
                 command.extend(["--override", str(override)])
-        run_command(command, capture=True, cwd=root)
+        run_command(command, env=env, capture=True, cwd=root)
         return output.read_text(encoding="utf-8")
