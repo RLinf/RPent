@@ -324,9 +324,7 @@ class CodexTextBackend:
     async def aclose(self) -> None:
         with self._turn_lock:
             self._closed = True
-        with self._cancel_controller._lock:
-            active_loop = self._cancel_controller._loop
-            active_task = self._cancel_controller._child
+        active_loop, active_task = self._cancel_controller.active_child_task()
         self.cancel()
         if (
             active_task is not None

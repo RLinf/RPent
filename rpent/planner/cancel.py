@@ -56,6 +56,13 @@ class PlannerCancelController:
         with self._lock:
             return self._reason
 
+    def active_child_task(
+        self,
+    ) -> tuple[asyncio.AbstractEventLoop | None, asyncio.Task[object] | None]:
+        """Return a snapshot of the active ``(loop, child_task)``, if any."""
+        with self._lock:
+            return self._loop, self._child
+
     def cancel_internal(self, reason: str = "cancelled") -> None:
         """Cancel only the child planner task from any thread or coroutine."""
         with self._lock:
@@ -108,7 +115,15 @@ class PlannerCancelController:
         try:
             return await asyncio.shield(child)
         except asyncio.CancelledError:
-            if self.is_internally_cancelled:
+            caller = asyncio.current_task()
+            cancelling = getattr(caller, "cancelling", None)
+            caller_externally_cancelled = callable(cancelling) and cancelling() > 0
+            if (
+                self.is_internally_cancelled
+                and child.done()
+                and child.cancelled()
+                and not caller_externally_cancelled
+            ):
                 # Internal cancellation targeted only the child task.
                 raise InternalCancelError(self._reason or "cancelled") from None
             # External cancellation hit the caller task: stop child and await cleanup.

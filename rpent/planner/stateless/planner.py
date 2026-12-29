@@ -141,11 +141,7 @@ class StatelessPlanner(Planner):
             raise ValueError("turn_timeout_s must be finite and positive")
         self.backend = backend
         if strategy is None:
-            from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
-
-            self.strategy = ReconstructedHistoryStrategy(
-                protected_section_re=PROTECTED_SECTION_RE
-            )
+            self.strategy = ReconstructedHistoryStrategy()
         else:
             self.strategy = strategy
         self.context_window = (

@@ -160,3 +160,72 @@ def test_cancel_controller_does_not_rely_on_task_uncancel() -> None:
         if isinstance(node, ast.Attribute) and node.attr == "uncancel"
     ]
     assert uncancel_attrs == []
+
+
+def test_cancel_controller_active_child_task_snapshot() -> None:
+    controller = PlannerCancelController()
+    assert controller.active_child_task() == (None, None)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _child() -> None:
+        started.set()
+        await release.wait()
+
+    async def _outer() -> None:
+        task = asyncio.create_task(controller.run(_child()))
+        await started.wait()
+        loop, active_child = controller.active_child_task()
+        assert loop is asyncio.get_running_loop()
+        assert active_child is not None and not active_child.done()
+        release.set()
+        await task
+        assert controller.active_child_task() == (None, None)
+
+    asyncio.run(_outer())
+
+
+def test_cancel_controller_external_cancel_not_swallowed_when_internal_flag_set() -> (
+    None
+):
+    controller = PlannerCancelController()
+    started = asyncio.Event()
+
+    async def _child() -> None:
+        started.set()
+        await asyncio.sleep(10)
+
+    async def _outer() -> None:
+        task = asyncio.create_task(controller.run(_child()))
+        await started.wait()
+        # Simulate race: internal flag already flipped before child task itself is cancelled.
+        with controller._lock:
+            controller._internal_requested = True
+            controller._reason = "race_internal"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as exc_info:
+            await task
+        assert not isinstance(exc_info.value, InternalCancelError)
+
+    asyncio.run(_outer())
+
+
+def test_planner_cancellation_pre_cancelled_short_circuits_with_controller() -> None:
+    from rpent.planner.base import PlannerCancellation, run_planner_loop
+
+    cancellation = PlannerCancellation()
+    cancellation.cancel()
+    controller = PlannerCancelController()
+    entered = False
+
+    async def _solve():  # type: ignore[no-untyped-def]
+        nonlocal entered
+        entered = True
+        raise AssertionError("pre-cancelled solve must not be entered")
+
+    coro = _solve()
+    with pytest.raises(InternalCancelError):
+        run_planner_loop(coro, cancellation, cancel_controller=controller)
+    assert entered is False
+    assert controller.is_internally_cancelled is True
+    assert inspect.getcoroutinestate(coro) == inspect.CORO_CLOSED

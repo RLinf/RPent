@@ -44,6 +44,7 @@ logger = get_logger("planner")
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
+    from rpent.planner.cancel import PlannerCancelController
     from rpent.planner.context.strategy import BaseContextStrategy
 
     # These are contracts for the planner's own interfaces, not imports it
@@ -311,7 +312,7 @@ class PlannerCancellation:
         self,
         solve: Coroutine[Any, Any, PlannerResult],
         *,
-        cancel_controller: Any | None = None,
+        cancel_controller: PlannerCancelController | None = None,
     ) -> PlannerResult:
         loop, task = asyncio.get_running_loop(), asyncio.current_task()
         assert task is not None
@@ -329,9 +330,12 @@ class PlannerCancellation:
         with self._lock:
             if self._requested:
                 if cancel_controller is not None:
+                    from rpent.planner.cancel import InternalCancelError
+
                     cancel_controller.cancel_internal("cancelled")
-                else:
-                    raise asyncio.CancelledError
+                    solve.close()
+                    raise InternalCancelError("cancelled")
+                raise asyncio.CancelledError
             self._task_cancellers.append(_cancel_task)
         try:
             return await solve
@@ -347,7 +351,7 @@ def run_planner_loop(
     solve: Coroutine[Any, Any, PlannerResult],
     cancellation: PlannerCancellation | None,
     *,
-    cancel_controller: Any | None = None,
+    cancel_controller: PlannerCancelController | None = None,
 ) -> PlannerResult:
     """Run a planner loop with optional cancellation from another thread."""
     if cancellation is None:
@@ -550,7 +554,6 @@ def build_context_planner(
     from rpent.planner.context.strategy import load_strategy
     from rpent.planner.context.types import DEFAULT_MAX_INPUT_TOKENS
     from rpent.planner.stateless.planner import StatelessPlanner
-    from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
 
     validated_timeout_s = _validate_planner_timeout(planner_timeout_s)
     validated_max_tokens = _validate_max_tokens(max_tokens)
@@ -566,11 +569,6 @@ def build_context_planner(
                 "build_context_planner requires a stateless context_strategy "
                 "(not 'default')"
             )
-        if (
-            hasattr(strategy, "_protected_section_re")
-            and getattr(strategy, "_protected_section_re", None) is None
-        ):
-            strategy._protected_section_re = PROTECTED_SECTION_RE
     elif context_strategy is not None and context_strategy.strip() == "default":
         raise ValueError(
             "build_context_planner requires a stateless context_strategy "

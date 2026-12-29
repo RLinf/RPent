@@ -40,6 +40,9 @@ from rpent.planner.context.types import (
 
 FULL_FEEDBACK_LAYOUT = "full_feedback.reconstructed_history.v1"
 FEEDBACK_POLICY = "structured_no_process_logs.v1"
+DEFAULT_PROTECTED_SECTION_RE = re.compile(
+    r"(?im)^(?:═+\s*\n\s*)?(?:Robot operating knowledge|API reference|(?:API REFERENCE|TASK)\s*:)"
+)
 
 RECONSTRUCTED_HISTORY_FORMAT_PROMPT = f"""
 Input format (`{FULL_FEEDBACK_LAYOUT}`) and feedback policy (`{FEEDBACK_POLICY}`):
@@ -147,7 +150,7 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
 
     def __init__(
         self,
-        protected_section_re: re.Pattern[str] | None = None,
+        protected_section_re: re.Pattern[str] | None = DEFAULT_PROTECTED_SECTION_RE,
     ) -> None:
         self._protected_section_re = protected_section_re
 

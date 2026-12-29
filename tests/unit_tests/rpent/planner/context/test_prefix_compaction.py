@@ -348,3 +348,52 @@ def test_force_compaction_with_underestimated_tokens_slides_when_prune_insuffici
     assert len(compacted.items) < len(req.items)
     assert compacted.items[0].role == "user"
     assert compacted.items[-1].role == "tool"
+
+
+@pytest.mark.parametrize("with_single_non_opening_image", [False, True])
+def test_force_compaction_limit_none_returns_thinking_prune_when_images_cannot_relax(
+    with_single_non_opening_image: bool,
+) -> None:
+    tool_parts: tuple[ToolResultPart | ImagePart, ...] = (
+        (
+            ToolResultPart(call_id="c1", name="ping", content="r1"),
+            ImagePart(data=_fake_png(64, 64, b"1"), media_type="image/png"),
+        )
+        if with_single_non_opening_image
+        else (ToolResultPart(call_id="c1", name="ping", content="r1"),)
+    )
+    req = Request(
+        system="Sys.",
+        items=(
+            Item(role="user", parts=(TextPart("Start."),)),
+            Item(
+                role="assistant",
+                parts=(
+                    ThinkingPart("verbose reasoning " * 100),
+                    ToolCallPart(call_id="c1", name="ping", arguments={"x": 1}),
+                ),
+            ),
+            Item(role="tool", parts=tool_parts),
+        ),
+    )
+    cfg = PrefixCompactionConfig(
+        max_messages=None,
+        keep_messages=1,
+        context_window=None,
+        max_fraction=None,
+        max_tokens=None,
+        keep_recent_images=1,
+        keep_recent_thinking=0,
+        preserve_opening_images=True,
+    )
+    compacted = PrefixCompactionStrategy(cfg, tools=_SIMPLE_TOOLS).compact_request(
+        req, force=True
+    )
+    assert compacted is not None
+    # ThinkingPart pruned; must NOT fall through to sliding-window message deletion.
+    assert len(compacted.items) == len(req.items)
+    assert not any(
+        isinstance(part, ThinkingPart)
+        for item in compacted.items
+        for part in item.parts
+    )

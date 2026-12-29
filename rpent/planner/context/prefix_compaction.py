@@ -461,7 +461,7 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
                 request.items, cfg.preserve_opening_images
             )
 
-            def _prune_outcome() -> tuple[Request, int, bool]:
+            def _prune_outcome() -> tuple[Request, int, bool, int]:
                 cand = Request(system=request.system, items=tuple(kept))
                 delta = max(
                     0,
@@ -470,13 +470,13 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
                         cand, tools, text_counter, image_counter
                     ),
                 )
-                dropped_image = (
-                    _non_opening_image_count(kept, cfg.preserve_opening_images)
-                    < images_before
+                images_after = _non_opening_image_count(
+                    kept, cfg.preserve_opening_images
                 )
-                return cand, delta, dropped_image
+                dropped_image = images_after < images_before
+                return cand, delta, dropped_image, images_after
 
-            def _can_return(saved: int, dropped_image: bool) -> bool:
+            def _can_return(saved: int, dropped_image: bool, images_after: int) -> bool:
                 if not force:
                     return (
                         limit is None
@@ -488,12 +488,13 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
                 if limit is not None and current_tokens is not None:
                     return current_tokens - saved <= limit
                 if limit is None:
-                    return dropped_image
+                    can_relax_images = cfg.keep_recent_images > 1 and images_after > 1
+                    return dropped_image or not can_relax_images
                 return True
 
             if changed:
-                candidate, saved, dropped_image = _prune_outcome()
-                if _can_return(saved, dropped_image):
+                candidate, saved, dropped_image, images_after = _prune_outcome()
+                if _can_return(saved, dropped_image, images_after):
                     return candidate
 
             if force and cfg.keep_recent_images > 1:
@@ -501,8 +502,8 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
                     relaxed_cfg = replace(cfg, keep_recent_images=relaxed_keep)
                     if _prune_request_items(kept, relaxed_cfg):
                         changed = True
-                        candidate, saved, dropped_image = _prune_outcome()
-                        if _can_return(saved, dropped_image):
+                        candidate, saved, dropped_image, images_after = _prune_outcome()
+                        if _can_return(saved, dropped_image, images_after):
                             return candidate
 
         cutoff = find_safe_cutoff(kept, cfg.keep_messages)
