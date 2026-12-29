@@ -2,7 +2,7 @@
 
 ## Quick Start
 
-Try [RUA-R1 (27B)](https://huggingface.co/RLinf/RUA-R1) on two LIBERO episodes. This checks model serving, the simulator and trajectory output without downloading Isaac Sim or training data. For a score, run the [four-benchmark evaluation](#four-benchmark-evaluation).
+Try [RUA-R1 (Stage 2)](https://huggingface.co/RLinf/RUA-R1) on **two LIBERO episodes** to check model serving, simulation and trajectory output. This run needs no Isaac Sim assets or training data. To measure success rates, run the [four-benchmark evaluation](#four-benchmark-evaluation).
 
 > Use a **dedicated node with eight 80 GB H100s** for either run. The [runner](scripts/run_tier1_eval.py) uses GPUs 4–7 for SGLang and 0–3 for simulation. It stops matching simulator, SGLang and CUDA MPS processes by name and clears Isaac Sim shared memory.
 
@@ -60,7 +60,14 @@ export RPENT_EVAL_OUTPUT_ROOT="$RPENT_ROOT/runs/eval"
 
 ### Choose a checkpoint
 
-Download [Stage 2](https://huggingface.co/RLinf/RUA-R1) below. For [Stage 1](https://huggingface.co/RLinf/RUA-R1-Stage1), change the first line to `repo=RUA-R1-Stage1 paint_k=16`. For local weights, skip the download and use the alternative below. Only the optional ArkPaint benchmark uses `paint_k`.
+Choose one BF16 checkpoint. The download command defaults to Stage 2.
+
+| Model | Training | First line of the download command |
+| --- | --- | --- |
+| [RUA-R1](https://huggingface.co/RLinf/RUA-R1) | 7 simulators, step 200 | `repo=RUA-R1 paint_k=4` |
+| [RUA-R1-Stage1](https://huggingface.co/RLinf/RUA-R1-Stage1) | 5 simulators, step 65 | `repo=RUA-R1-Stage1 paint_k=16` |
+
+Only the optional [ArkPaint evaluation](#benchmark-coverage) uses `paint_k`.
 
 ```bash
 repo=RUA-R1 paint_k=4
@@ -160,7 +167,7 @@ ln -s "$models/siglip-so400m-patch14-384" \
   "$models/google/siglip-so400m-patch14-384/9fdffc58afc957d1a03a25b10dba0329ab15c2a3"
 ```
 
-For ArkPaint, the examples use 4 waypoints per call for the base model and Stage 2, and 16 for Stage 1. To apply the Table 10 limit to any checkpoint, set `paint_k=16`.
+**ArkPaint limits.** The [30 tasks](benchmarks/tier1/robopaint_30.jsonl) each set `max_steps_per_attempt=32`. Appendix C describes a 96-step cap. The examples allow 4 waypoints per call for Base and Stage 2, and 16 for Stage 1. Setting `paint_k=16` matches the per-call limit in Table 10 and leaves the 32-step task limit unchanged.
 
 Check that display `:103` is free. Start Xorg for this run and release it afterwards with `bash robots/rl/deploy/start_headless_xorg.sh stop "3" 100`.
 
@@ -183,7 +190,9 @@ RPENT_ROOT="$PWD" "$RPENT_SGLANG_PYTHON" robots/rl/eval/scripts/run_tier1_eval.p
 
 ### Check the results
 
-Open `$RPENT_EVAL_OUTPUT_ROOT/$tag/tier1_summary.md`. The **Four-benchmark mean** row appears once all **1,469 valid episodes** have exactly one result. It averages the unrounded success rates on LIBERO (ID), LIBERO-PRO (OOD), RoboLab-120 and RoboTwin 2.0. [Table 2](../../../README.md#paper-results) averages [all nine benchmarks](#benchmark-coverage).
+Open `$RPENT_EVAL_OUTPUT_ROOT/$tag/tier1_summary.md`. The **Four-benchmark mean** appears when all **1,469 valid episodes** have exactly one result. It averages the four unrounded success rates with equal weight.
+
+Compare each benchmark with the corresponding [Table 2 result](../../../README.md#paper-results). The Stage 2 score of **57.3** averages [all nine benchmarks](#benchmark-coverage). Running all nine leaves the scope of the four-benchmark mean unchanged.
 
 In `tier1_summary.json`, read `$tag` → `four_benchmark_mean_pct`. The mean excludes `robotwin-place_a2b_right-s100005`. If the simulator completes this case, it still counts toward the raw RoboTwin results.
 
@@ -230,10 +239,15 @@ Each [JSONL file](benchmarks/tier1/) fixes the episode IDs, instructions and sim
 | Temperature / top-p / top-k | `0.6` / `0.90` / `20` |
 | Model sampling seed | Unset. The optional `--seed` sets the model seed and leaves the environment inputs unchanged. |
 | Generation and context | Up to 8,192 tokens per reply and 131,072 tokens of context |
-| Episode limits | 100 model turns and up to 25,000 simulator steps, subject to each simulator's own limit |
+| Model turns | Up to 100 replies per episode |
+| Simulator steps | The runner passes `--max-episode-steps 25000`. Individual simulators can stop earlier. |
 | Actions per call (`K_max`) | 4 on all benchmarks except ArkPaint, which uses `--robopaint-max-actions-per-call` |
 
+**LIBERO and LIBERO-PRO** use the same budget. A single model reply can trigger several actions, each requiring multiple simulator steps. The Cartesian controller limits each step to 0.03 m of translation and 0.12 rad of rotation. For a like-for-like comparison, match the controller, turn limit and simulator step limit (Appendix G.1).
+
 ## Benchmark Coverage
+
+Table 2 averages eight success rates and the ArkPaint similarity score (0–100). Use the five-dimension macro average for RoboDojo, the MT50 task average for Meta-World and the 249 valid episodes for RoboTwin. The nine manifests contain 2,464 valid episodes. ArkPaint requires a separate image bundle.
 
 | Benchmark | Robot / Simulator | Manifest (`benchmarks/tier1/`) | Episodes | Primary Metrics |
 | :--- | :--- | :--- | :---: | :--- |
@@ -243,9 +257,9 @@ Each [JSONL file](benchmarks/tier1/) fixes the episode IDs, instructions and sim
 | **RoboDojo** | ARX-X5 dual-arm (Isaac Sim 5.1) | `robodojo_270.jsonl` | 270 | Micro SR (54 settings), 5-dimension Macro SR & score (0–100) |
 | **RoboUniverse** *(OOD)* | Franka + AgileX (Isaac Sim 5.0) | `robouniverse_200.jsonl` | 200 | Overall SR, Franka single-arm (100), AgileX dual-arm (100) |
 | **RoboTwin 2.0** | Aloha-AgileX dual-arm (SAPIEN + CuRobo) | `robotwin_250.jsonl` | 250 *(249 valid)* | Overall SR (`249` valid), tasks with >= 1 success (`N/50`) |
-| **MetaWorld MT50** | Sawyer single-arm (MuJoCo EGL) | `metaworld_275.jsonl` | 275 | MT50 Macro SR (50 tasks), ML45-ID unseen-seed SR (225), ML45-OOD SR (50) |
-| **ManiSkill** | Panda / SO-100 / WidowX / Dual-Panda (SAPIEN) | `maniskill_220.jsonl` | 220 | Overall SR (22 tasks), Single-Arm (200), Dual-Arm (20) |
-| **RoboPaint** *(OOD)* | Brush arm (Unity AgentArk + DINOv2/SigLIP) | `robopaint_30.jsonl` | 30 | Mean visual score (0–100), pass rate (`>= 0.5`), Stage 1 / 2 / 3 breakdown |
+| **Meta-World MT50** | Sawyer single-arm (MuJoCo EGL) | `metaworld_275.jsonl` | 275 | MT50 Macro SR (50 tasks), ML45-ID unseen-seed SR (225), ML45-OOD SR (50) |
+| **ManiSkill 3** | Panda / SO-100 / WidowX / Dual-Panda (SAPIEN) | `maniskill_220.jsonl` | 220 | Overall SR (22 tasks), Single-Arm (200), Dual-Arm (20) |
+| **ArkPaint** (`robopaint`) *(OOD)* | Brush arm (Unity AgentArk + DINOv2/SigLIP) | `robopaint_30.jsonl` | 30 | Mean visual score (0–100), pass rate (`>= 0.5`), Stage 1 / 2 / 3 breakdown |
 
 ## Evaluation files
 

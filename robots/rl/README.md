@@ -2,11 +2,11 @@
 
 [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) runs the robot tools and simulator workers. [RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) sends tasks to those workers and trains the model. [Set up the shared workspace](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) first. Mount `RPENT_ROOT` at the same absolute path on all nodes.
 
-To try the released model, [run two LIBERO episodes](eval/README.md#quick-start) on one dedicated node. The evaluation runner starts its own simulators.
+To try [Stage 1](https://huggingface.co/RLinf/RUA-R1-Stage1) or [Stage 2](https://huggingface.co/RLinf/RUA-R1), [run two LIBERO episodes](eval/README.md#quick-start) on one dedicated eight-GPU node. The evaluation runner starts its own simulators.
 
 ## Multi-Node Training
 
-The 27B deployment templates use 16 training nodes and eight simulator nodes, each with eight H100 GPUs. Run the pools on the simulator nodes and one router per environment on the training head. Keep the services on a private network.
+Both 27B configurations use 128 H100s on 16 training nodes and 64 H100s on eight simulator nodes. Run the pools on the simulator nodes and one router per environment on the training head. Keep the services on a private network.
 
 | Training stage | Simulator template | Environment ports | RoboPaint Xorg GPUs |
 | --- | --- | --- | --- |
@@ -15,7 +15,7 @@ The 27B deployment templates use 16 training nodes and eight simulator nodes, ea
 
 ### Required Assets
 
-Use `$RPENT_ROOT/assets/` for the resources below. For the step 65 checkpoint, complete the common installation, both Stage 1 sections and image generation. You can prepare Stage 2 later.
+Store assets in `$RPENT_ROOT/assets/`. For Stage 1 (218 tasks, 7,650 scenarios), complete the common installation, both Stage 1 sections and image generation. Stage 2 expands the training set to 332 tasks and 13,890 scenarios.
 
 | Stage | What to prepare |
 | --- | --- |
@@ -246,7 +246,7 @@ cd "$RPENT_ROOT/repos/RPent"
 
 ### Stage 2
 
-Install [RoboTwin](#robotwin) first. The repository does not include the RoboTwin training seed list. Supply the 2,000 selected cases from seeds 0–1133 in `$RPENT_ROOT/assets/robotwin/train_seeds.json`. The file contains `task_config` and a `tasks` map from each task name to records with `seed` and `task_language`. Preserve any `fallback_seeds`. Use the bundled [test seeds](../../components/sim/robotwin/eval/demo_randomized.json) only for evaluation.
+Install [RoboTwin](#robotwin) first. Supply the separate RoboTwin training split from Table 8 (40 collision-checked seeds per task across 50 tasks, 2,000 cases from seeds 0–1133) in `$RPENT_ROOT/assets/robotwin/train_seeds.json`. The file contains `task_config` and a `tasks` map from each task name to records with `seed` and `task_language`. Preserve any `fallback_seeds`. Use the bundled [test seeds](../../components/sim/robotwin/eval/demo_randomized.json) only for evaluation.
 
 Install [RoboDojo](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robodojo.html) alongside RoboTwin. RLinf reads the 54 task definitions from `task/RoboDojo/config/`.
 
@@ -261,7 +261,7 @@ hf download RoboDojo-Benchmark/RoboDojo --repo-type dataset \
 
 ## Evaluation and Hardware
 
-- [Run four benchmarks](eval/README.md#four-benchmark-evaluation) or [compare all nine benchmarks](eval/README.md#benchmark-coverage).
+- [Run four benchmarks](eval/README.md#four-benchmark-evaluation) or [check the requirements for all nine](eval/README.md#benchmark-coverage).
 - [Franka FR3 / Panda](real_robot/real_franka/README.md) · [Calibration and troubleshooting](REAL_FRANKA_GUIDE.md)
 - [ARX X5](real_robot/real_arx/README.md) · [中文指南](real_robot/real_arx/README.zh-CN.md) · [Calibration and recovery](REAL_ARX_GUIDE.md)
 

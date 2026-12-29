@@ -4,11 +4,11 @@
 
 # RUA-R1: Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Project](https://rua-r1.github.io) · [Quick Start](#quick-start) · [Checkpoints and results](#paper-results) · [Cite RUA-R1](https://rua-r1.github.io/#citation)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Project](https://rua-r1.github.io) · [arXiv](https://arxiv.org/abs/2612.41437) · [Hugging Face](https://huggingface.co/collections/RLinf/rua-r1-6b2cfa2f56c128bcc099da37) · [Quick Start](#quick-start) · [Results](#paper-results)
 
-RPent provides **RUA-Harness**, the tools RUA-R1 uses to inspect scenes, locate objects in 3D and control robots. We use the same tools across seven training simulators, nine simulation benchmarks and physical robots.
+RPent provides **RUA-Harness**, the tools RUA-R1 uses to inspect scenes, locate objects in 3D and control robots. The same interface supports training in seven simulators, evaluation on nine benchmarks and zero-shot transfer to four physical robot platforms.
 
-![RUA-R1 architecture and results. Training expands from five to seven simulators before zero-shot transfer to physical robots.](https://raw.githubusercontent.com/rua-r1/rua-r1.github.io/f437f2a2ac365651d8cad020795cb50f28f67d84/assets/figures/overview.png)
+![RUA-R1 architecture and results. Training expands from five to seven simulators before zero-shot transfer to physical robots.](https://raw.githubusercontent.com/rua-r1/rua-r1.github.io/4f469670bfe6e1296e230c7e83bcd7399eca8e83/assets/figures/overview.png)
 
 ## Quick Start
 
@@ -23,15 +23,13 @@ Use the `reproduce/rua-r1` branch of both repositories. [RLinf](https://github.c
 
 ## Paper Results
 
-[Table 2](https://rua-r1.github.io/#results) averages eight success rates (%) and the ArkPaint visual similarity score (0–100) with equal weight. The four-benchmark report averages success rates on LIBERO, LIBERO-PRO, RoboLab-120 and RoboTwin 2.0.
+[Table 2](https://rua-r1.github.io/#results) gives equal weight to eight success rates (%) and the ArkPaint visual similarity score (0–100). The four-benchmark evaluation reports the mean success rate across LIBERO, LIBERO-PRO, RoboLab-120 and RoboTwin 2.0.
 
-| Weights | Training step | Simulators | Nine-benchmark average |
-| --- | ---: | ---: | ---: |
-| [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) + RUA-Harness | 0 | 0 | 19.7 |
-| [RUA-R1-Stage1](https://huggingface.co/RLinf/RUA-R1-Stage1) | [65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) | 5 | 52.2 |
-| [RUA-R1](https://huggingface.co/RLinf/RUA-R1) | [200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) | 7 | **57.3** |
-
-For Stage 2, we resumed training from the step 65 checkpoint of a separate five-simulator run.
+| Weights | Step | Simulators | LIBERO (ID) | LIBERO-PRO (OOD) | 9-benchmark avg. |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) + RUA-Harness | 0 | 0 | 13.0% | 15.0% | 19.7 |
+| [RUA-R1-Stage1](https://huggingface.co/RLinf/RUA-R1-Stage1) | [65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) | 5 | 78.5% | 73.2% | 52.2 |
+| [RUA-R1](https://huggingface.co/RLinf/RUA-R1) | [200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) | 7 | **89.0%** | **83.8%** | **57.3** |
 
 <details>
 <summary>Compare all nine simulation benchmarks</summary>
@@ -52,24 +50,29 @@ For Stage 2, we resumed training from the step 65 checkpoint of a separate five-
 
 ### Zero-Shot Transfer to Physical Robots
 
-Figure 9 reports successes in 10 trials for each of the first two tasks. All three models completed all three trials of the last task, so Figure 10 compares mean completion times.
+Figure 9 measures success on five tasks across single-arm and dual-arm Franka FR3, bimanual ARX X5 and single-arm YAM. Each model had 10 trials per task. Figure 10 times three other tasks. All models completed all three trials per task.
 
-| Task | Qwen3.8-27B | GPT-6 Astra | RUA-R1 |
-| --- | ---: | ---: | ---: |
-| Open the top drawer | 3/10 | **9/10** | 8/10 |
-| Nest one cup inside another | 2/10 | **10/10** | **10/10** |
-| Place all yellow objects on the green plate | 96.0 s | 207.3 s | **67.5 s** |
+| Model | Success (Fig. 9) | Mean time (Fig. 10) |
+| --- | ---: | ---: |
+| Qwen3.8-27B | 14.0% (7/50) | 91.1 s |
+| GPT-6 Astra | 80.0% (40/50) | 232.0 s |
+| RUA-R1 (Stage 2) | **82.0% (41/50)** | **64.9 s** |
 
 For physical robots, see [Franka FR3](robots/rl/real_robot/real_franka/README.md) and [ARX X5](robots/rl/real_robot/real_arx/README.md).
 
 [RPent docs](https://rpent.readthedocs.io/en/latest/) · [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html) · [RLinf docs](https://rlinf.readthedocs.io/en/latest/) · [WeChat](https://github.com/RLinf/misc/blob/main/pic/wechat.jpg?raw=true) · [Slack](https://github.com/RLinf/misc/blob/main/pic/slack.jpg?raw=true) · [Discord](https://github.com/RLinf/misc/blob/main/pic/discord.jpg?raw=true)
 
 <details>
-<summary>Related work and citations</summary>
-
-[Harness VLA](https://arxiv.org/abs/2607.08448) · [Lento 1.0](https://arxiv.org/abs/2612.18627) · [RLinf](https://arxiv.org/abs/2509.15965) · [RLinf website](https://rlinf.org/) · [Models](https://huggingface.co/RLinf)
+<summary>Cite RUA-R1 and the underlying frameworks</summary>
 
 ```bibtex
+@article{xu2026ruar1,
+  title={RUA-R1: Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents},
+  author={Xu, Zhexuan and Yan, Yuchen and Li, Zuojun and Cheng, Ke and Peng, Changwei and Lin, Hao and Zhu, Chunyang and Guo, Zhen and Huang, Zhanpeng and Jia, Ranwen and Shen, Caizimu and Zhang, Jialin and Fu, Xu and Ke, Lei and Chen, Zhijun and Li, Yanghao and Tang, Wenhao and Li, Wenbo and Chen, Yinuo and Yao, Qi and Yang, Ke and Wang, Weiyang and Liu, Shengbang and Chen, Yufan and Yu, Haoyang and Li, Tianlin and Zhang, Quanlu and Li, Boxun and Gao, Feng and Yu, Chao and Wang, Yu},
+  journal={arXiv preprint arXiv:2612.41437},
+  year={2026}
+}
+
 @article{zhang2026harnessvla,
   title={Harness VLA: Steering Frozen VLAs into Reliable Manipulation Primitives via Memory-Guided Agents},
   author={Zhang, Yixian and Zhang, Huanming and Gao, Feng and Li, Xiao and Liu, Zhihao and Nie, Yi and others},
