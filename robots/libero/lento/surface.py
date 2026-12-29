@@ -64,6 +64,7 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import ToolResult, tool
+from rpent.tools.move_to.gripper_symmetry import min_parallel_jaw_orientation_error_rad
 from rpent.tools.toolkit import ToolCancelled, Toolkit
 from rpent.utils.logging import get_logger, get_output_dir
 
@@ -773,11 +774,14 @@ class LentoLiberoToolkit(Toolkit):
                 f"invalid post-motion eef_quaternion_xyzw: {actual_quat!r}"
             )
         if quaternion_xyzw is not None:
-            geodesic = float(
-                (
-                    Rotation.from_quat(quaternion_xyzw)
-                    * Rotation.from_quat(actual_quat).inv()
-                ).magnitude()
+            sym_flipped = bool(
+                (result.get("execution") or {}).get("orientation_symmetry_flip_z_pi")
+            )
+            geodesic = min_parallel_jaw_orientation_error_rad(
+                Rotation.from_quat(actual_quat),
+                Rotation.from_quat(quaternion_xyzw),
+                symmetry_flipped=sym_flipped,
+                approach_axis=(0.0, 0.0, 1.0),
             )
             if not math.isfinite(geodesic):
                 raise ValueError(f"non-finite geodesic orientation error: {geodesic!r}")

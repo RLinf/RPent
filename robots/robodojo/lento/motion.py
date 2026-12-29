@@ -28,6 +28,10 @@ from scipy.spatial.transform import Rotation
 from components.sim.robodojo.lento.sensors import ARMS, LAYOUT
 from components.tools.lento.parallel import PreparedMotion
 from robots.robodojo.env_client import RoboDojoEnvClient
+from rpent.tools.move_to.gripper_symmetry import (
+    min_parallel_jaw_orientation_error_rad,
+    resolve_parallel_jaw_goal,
+)
 
 from .contracts import DojoDelta, DojoGripper, DojoMove, StrictGripCommand
 from .tcp_calibration import (
@@ -130,29 +134,35 @@ def _grip(command: StrictGripCommand, previous: float) -> float:
 
 
 def _goal(
-    act: DojoMove | DojoDelta, xyz: np.ndarray | None, pose: list[float]
-) -> np.ndarray:
-    goal = tcp_from_native(pose)
-    if isinstance(act, DojoDelta):
-        goal[:3, 3] += act.dxyz
-        if act.rotation_vector_world is not None:
-            goal[:3, :3] = (
-                Rotation.from_rotvec(act.rotation_vector_world).as_matrix()
-                @ goal[:3, :3]
-            )
-    else:
-        if xyz is not None:
-            goal[:3, 3] = xyz
-        if act.quaternion_xyzw is not None:
-            goal[:3, :3] = Rotation.from_quat(act.quaternion_xyzw).as_matrix()
-    return goal
+    act: DojoMove | DojoDelta,
+    xyz: np.ndarray | None,
+    pose: list[float],
+    *,
+    wrist_joint_rad: float | None = None,
+    wrist_limits_rad: tuple[float, float] | None = None,
+    gripper_open: bool = False,
+) -> tuple[np.ndarray, bool]:
+    return resolve_parallel_jaw_goal(
+        act,
+        xyz,
+        tcp_from_native(pose),
+        hold_allows_flip=gripper_open,
+        approach_axis=(0.0, 0.0, 1.0),
+        wrist_joint_rad=wrist_joint_rad,
+        wrist_limits_rad=wrist_limits_rad,
+    )
 
 
 def pose_feedback(goal: np.ndarray, args: dict, arm: dict) -> dict:
     """Measure reachability at the nominal TCP, including orientation error."""
     distance = float(np.linalg.norm(goal[:3, 3] - arm["eef_position_world_m"]))
     measured = Rotation.from_quat(arm["eef_quaternion_xyzw"])
-    angle = float((Rotation.from_matrix(goal[:3, :3]) * measured.inv()).magnitude())
+    angle = min_parallel_jaw_orientation_error_rad(
+        measured,
+        Rotation.from_matrix(goal[:3, :3]),
+        symmetry_flipped=bool(args.get("orientation_symmetry_flip_z_pi")),
+        approach_axis=(0.0, 0.0, 1.0),
+    )
     return {
         "final_dist_m": distance,
         "orientation_error_rad": angle,
@@ -188,8 +198,23 @@ class X5Motion:
         self, act: DojoMove | DojoDelta, xyz: np.ndarray | None, model: dict, arm: str
     ) -> PreparedMotion:
         """Validate the full native path before subsampling it for control."""
-        goal = _goal(act, xyz, model[arm + "_eef_pose"])
-        args = {
+        joints, index = _INDICES[arm]
+        start = model["arm_qpos_real12"][joints]
+        limits = self.limits[joints]
+        wrist_q = float(start[-1]) if len(start) > 0 else None
+        wrist_lim = (
+            (float(limits[-1, 0]), float(limits[-1, 1])) if len(limits) > 0 else None
+        )
+        resolved_grip = _grip(act.gripper, model["qpos_target14"][index])
+        goal, sym_flipped = _goal(
+            act,
+            xyz,
+            model[arm + "_eef_pose"],
+            wrist_joint_rad=wrist_q,
+            wrist_limits_rad=wrist_lim,
+            gripper_open=(resolved_grip > 0.5),
+        )
+        args: dict[str, Any] = {
             "arm": arm,
             "xyz": goal[:3, 3].tolist(),
             "quaternion_xyzw": Rotation.from_matrix(goal[:3, :3]).as_quat().tolist(),
@@ -199,8 +224,8 @@ class X5Motion:
             "ori_tol": act.ori_tol,
             "pose_reference": POSE_REFERENCE,
         }
-        joints, index = _INDICES[arm]
-        start = model["arm_qpos_real12"][joints]
+        if sym_flipped:
+            args["orientation_symmetry_flip_z_pi"] = True
         self.check_cancelled()
         plan = self.env.plan_arm_path(
             arm,
@@ -220,7 +245,6 @@ class X5Motion:
             result["stop_reason"] = "planning_failed"
         else:
             path = np.asarray(plan["position"], dtype=float)
-            limits = self.limits[joints]
             if not np.allclose(path[0], start, atol=1e-3, rtol=0):
                 result["stop_reason"] = "trajectory_start_mismatch"
             elif np.any(path < limits[:, 0]) or np.any(path > limits[:, 1]):

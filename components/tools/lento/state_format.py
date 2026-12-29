@@ -36,6 +36,7 @@ STATE_SCHEMA = "rpent.lento.current_state.v1"
 MOLMO_DIRECT_XYZ_ERROR = (
     "Molmo mode requires target.query plus optional offset_xyz; direct xyz is disabled"
 )
+SNAP_RADIUS_PX = 3
 FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 ExplanationText = Annotated[str, Field(min_length=1, max_length=800)]
 
@@ -102,6 +103,29 @@ def move_delta_guidance(
             "plane and normalize before scaling to the desired distance."
         )
     return guidance
+
+
+def snap_to_nearest_valid_depth(
+    depth_meters: np.ndarray, col: int, row: int
+) -> tuple[int, int]:
+    """Return the closest pixel with valid depth within ``±SNAP_RADIUS_PX``.
+
+    Valid means finite and positive, so a pixel that already has valid depth is
+    returned unchanged. Among equally close pixels the smaller depth wins. The
+    input pixel is also returned when it is outside the image or no pixel in the
+    window is valid.
+    """
+    h, w = depth_meters.shape[:2]
+    if not (0 <= col < w and 0 <= row < h):
+        return col, row
+    r0, c0 = max(0, row - SNAP_RADIUS_PX), max(0, col - SNAP_RADIUS_PX)
+    patch = depth_meters[r0 : row + SNAP_RADIUS_PX + 1, c0 : col + SNAP_RADIUS_PX + 1]
+    rows, cols = np.nonzero(np.isfinite(patch) & (patch > 0.0))
+    if rows.size == 0:
+        return col, row
+    dist_sq = (rows + r0 - row) ** 2 + (cols + c0 - col) ** 2
+    best = np.lexsort((patch[rows, cols], dist_sq))[0]
+    return int(cols[best]) + c0, int(rows[best]) + r0
 
 
 def backproject_pixel_to_world(
@@ -266,9 +290,11 @@ def ground_on_step(
             "found": False,
             "error": "invalid Molmo pixel or image dimensions",
         }
-    col, row = (int(v) for v in np.rint(pt).astype(int))
+    orig_col, orig_row = (int(v) for v in np.rint(pt).astype(int))
+    depth = refs.get_array(step, camera, "depth")
+    col, row = snap_to_nearest_valid_depth(depth, orig_col, orig_row)
     xyz, err = backproject_pixel_to_world(
-        refs.get_array(step, camera, "depth"),
+        depth,
         refs.get_array(step, camera, "intrinsics"),
         refs.get_array(step, camera, "world_from_camera"),
         col,
@@ -277,7 +303,11 @@ def ground_on_step(
     )
     if err is not None:
         return {**res, "found": False, "error": err}
-    return {**res, "found": True, "pixel_xy": [col, row], "world_xyz": xyz}
+    out = {**res, "found": True, "pixel_xy": [col, row], "world_xyz": xyz}
+    if (col, row) != (orig_col, orig_row):
+        out["depth_snapped"] = True
+        out["original_pixel_xy"] = [orig_col, orig_row]
+    return out
 
 
 def format_terminal_record(

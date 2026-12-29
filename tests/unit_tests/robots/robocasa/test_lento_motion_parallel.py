@@ -250,3 +250,217 @@ def test_osc_scaling_and_orientation_clip():
     model["native_composite"]["action_dim"] = 11
     with pytest.raises(ValueError, match="layout"):
         arm_command(np.eye(4), goal, model)
+
+
+def test_wrist_limit_only_symmetry_and_stall_diagnostics():
+    from robots.robocasa.lento.motion import _goal
+
+    pose = np.eye(4)
+    # 135 deg rotation with wrist at 0.0 rad -> NO flip even when open!
+    act_open = SimpleNamespace(
+        primitive="move_delta",
+        dxyz=[0.0, 0.0, 0.0],
+        rotation_vector_world=[0.0, 0.0, 2.35],
+        gripper=-1.0,
+    )
+    _, flipped = _goal(act_open, None, pose, {"q": [0.0] * 7})
+    assert not flipped
+
+    # Same rotation near positive wrist limit (2.6 rad) while open -> flips to save wrist
+    _, flipped_near_lim = _goal(act_open, None, pose, {"q": [0.0] * 6 + [2.6]})
+    assert flipped_near_lim
+
+    # NumPy array q must not raise ambiguous truth-value errors
+    _, flipped_np = _goal(
+        act_open,
+        None,
+        pose,
+        {"q": np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.6], dtype=float)},
+    )
+    assert flipped_np
+
+    # Open-hand default hold also flips near wrist limit when gripper_open=True
+    act_open_hold = SimpleNamespace(
+        primitive="move_delta",
+        dxyz=[0.0, 0.0, 0.0],
+        rotation_vector_world=[0.0, 0.0, 2.35],
+        gripper="hold",
+    )
+    _, flipped_open_hold = _goal(
+        act_open_hold, None, pose, {"q": [0.0] * 6 + [2.6]}, gripper_open=True
+    )
+    assert flipped_open_hold
+
+    # Near limit while holding (gripper=1.0) -> NEVER flips held object
+    act_hold = SimpleNamespace(
+        primitive="move_delta",
+        dxyz=[0.0, 0.0, 0.0],
+        rotation_vector_world=[0.0, 0.0, 2.35],
+        gripper=1.0,
+    )
+    _, flipped_hold = _goal(act_hold, None, pose, {"q": [0.0] * 6 + [2.6]})
+    assert not flipped_hold
+
+    # Commanded gripper state + pad_contact gate Motion.arm() even on wide held objects
+    # (e.g., 0.0376 m bread where finger width alone would falsely look open).
+    class WideGraspEnv(FakeEnv):
+        def __init__(self) -> None:
+            super().__init__()
+            self.gripper_qpos = np.array([0.0376, -0.0376])
+            self.pad_contact = False
+
+        def robot_model_state(self):
+            state = super().robot_model_state()
+            state["q"] = [0.0] * 6 + [2.6]
+            state["pad_contact"] = self.pad_contact
+            return state
+
+        def step_lento(self, action):
+            self.actions.append(action.copy())
+            self.control_steps += 1
+
+    wenv = WideGraspEnv()
+    wmotion = Motion(wenv, lambda: None)
+    hold_rot_act = SimpleNamespace(
+        primitive="move_delta",
+        dxyz=[0.0, 0.0, 0.0],
+        rotation_vector_world=[0.0, 0.0, 2.35],
+        gripper="hold",
+        max_steps=2,
+        tol=0.01,
+        ori_tol=0.05,
+        step_clip=0.02,
+    )
+    # Close on wide object -> subsequent hold MUST NOT flip even with pad_contact=False.
+    wmotion.arm(
+        SimpleNamespace(primitive="set_gripper", gripper=1.0, steps=1),
+        None,
+        {"executed_actions": 0},
+    )
+    res_wide_held = wmotion.arm(hold_rot_act, None, {"executed_actions": 0})
+    assert not res_wide_held.get("orientation_symmetry_flip_z_pi")
+
+    # An open command that executes no step (already at the target) leaves the
+    # gripper closed, so the next hold still must not flip.
+    noop_open_act = SimpleNamespace(
+        primitive="move_pose",
+        quaternion_xyzw=None,
+        gripper=-1.0,
+        max_steps=2,
+        tol=0.01,
+        ori_tol=0.05,
+        step_clip=0.02,
+    )
+    res_noop_open = wmotion.arm(
+        noop_open_act, np.array([0.0, 0.0, 0.1]), {"executed_actions": 0}
+    )
+    assert res_noop_open["control_steps"] == 0
+    res_still_held = wmotion.arm(hold_rot_act, None, {"executed_actions": 0})
+    assert not res_still_held.get("orientation_symmetry_flip_z_pi")
+
+    # Open explicitly -> hold flips when pad_contact=False, vetoed when pad_contact=True.
+    wmotion.arm(
+        SimpleNamespace(primitive="set_gripper", gripper=-1.0, steps=1),
+        None,
+        {"executed_actions": 0},
+    )
+    res_wide_open = wmotion.arm(hold_rot_act, None, {"executed_actions": 0})
+    assert res_wide_open.get("orientation_symmetry_flip_z_pi") is True
+
+    wenv.pad_contact = True
+    res_pad_veto = wmotion.arm(hold_rot_act, None, {"executed_actions": 0})
+    assert not res_pad_veto.get("orientation_symmetry_flip_z_pi")
+
+    # Base early stall detection on blocked move_base
+    class BlockedEnv(FakeEnv):
+        def step_lento(self, action):
+            self.actions.append(action.copy())
+            self.control_steps += 1
+
+    benv = BlockedEnv()
+    bact = SimpleNamespace(
+        primitive="move_base", relative_delta=(0.5, 0.0, 0.0), steps=150, gripper="hold"
+    )
+    bm = MobileArmControl(Motion(benv, lambda: None), {"base": bact}, {}).run(
+        {"executed_actions": 0}
+    )["base"]
+    assert not bm["ok"] and bm["stalled"] is True
+    assert bm["stop_reason"] == "base_blocked_or_stalled"
+    assert bm["steps"] < 40
+    assert bm["actual_delta_in_start_frame"] == [0.0, 0.0, 0.0]
+
+    # Arm early stall detection + kinematic reach diagnostics
+    aenv = BlockedEnv()
+    aact = SimpleNamespace(
+        primitive="move_pose",
+        quaternion_xyzw=None,
+        gripper=-1.0,
+        max_steps=150,
+        tol=0.01,
+        ori_tol=0.05,
+        step_clip=0.02,
+    )
+    am = Motion(aenv, lambda: None).arm(
+        aact, np.array([1.0, -0.2, 0.5]), {"executed_actions": 0}
+    )
+    assert not am["ok"] and am["stalled"] is True
+    assert am["stop_reason"] == "arm_stalled_or_unreachable"
+    assert am["control_steps"] < 40
+    assert am["target_dist_from_arm_mount_m"] > 0.9
+    assert am["target_in_base_frame_xyz"][0] == pytest.approx(1.0, abs=1e-3)
+
+    # Parallel set_gripper(steps=50) + blocked move_base must finish timed grip without early stall break
+    blocked_par = BlockedEnv()
+    par_prog = {
+        "executed_actions": 0,
+        "requested_actions": 0,
+        "episode_terminal": False,
+    }
+    ctrl_grip = MobileArmControl(
+        Motion(blocked_par, lambda: None),
+        {
+            "arm": SimpleNamespace(primitive="set_gripper", gripper=1.0, steps=50),
+            "base": SimpleNamespace(
+                primitive="move_base",
+                relative_delta=(1.0, 0.0, 0.0),
+                gripper="hold",
+                steps=100,
+            ),
+        },
+        {},
+    )
+    ctrl_grip.run(par_prog)
+    assert par_prog["executed_actions"] == 50
+
+    # Parallel move_pose + blocked move_base exits early when both stall
+    blocked_par2 = BlockedEnv()
+    par_prog2 = {
+        "executed_actions": 0,
+        "requested_actions": 0,
+        "episode_terminal": False,
+    }
+    ctrl_both = MobileArmControl(
+        Motion(blocked_par2, lambda: None),
+        {
+            "arm": SimpleNamespace(
+                primitive="move_pose",
+                quaternion_xyzw=None,
+                gripper="hold",
+                max_steps=120,
+                tol=0.01,
+                ori_tol=0.05,
+                step_clip=0.02,
+            ),
+            "base": SimpleNamespace(
+                primitive="move_base",
+                relative_delta=(1.0, 0.0, 0.0),
+                gripper="hold",
+                steps=120,
+            ),
+        },
+        {"arm": np.array([1.0, 0.0, 0.9])},
+    )
+    measured_both = ctrl_both.run(par_prog2)
+    assert par_prog2["executed_actions"] < 50
+    assert measured_both["arm"].get("stalled") is True
+    assert measured_both["base"].get("stalled") is True
