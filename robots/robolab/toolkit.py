@@ -27,6 +27,7 @@ from rpent.memory import MemoryManager
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.observation import recorded_image
 from rpent.tools.toolkit import Toolkit
 
 
@@ -128,13 +129,18 @@ class RoboLabToolkit(Toolkit):
             record = self.state.get(step)
         except (KeyError, LookupError, ValueError) as exc:
             return ToolResult(data={"error": str(exc)})
-        return ToolResult(
+        return ToolResult.from_images(
             data={**_state_fields(record), "artifacts": sorted(record.artifacts)},
-            images=[
-                self.state.load_bytes(name, step=record.step_idx)
-                for name in ("main.png", "wrist.png")
+            images=(
+                recorded_image(
+                    self.state.load_bytes(name, step=record.step_idx),
+                    record,
+                    camera,
+                    name,
+                )
+                for camera, name in (("main", "main.png"), ("wrist", "wrist.png"))
                 if name in record.artifacts
-            ],
+            ),
         )
 
     def _execute_action(self, values: list[float]) -> ToolResult:

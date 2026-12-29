@@ -33,7 +33,7 @@ from rpent.session.env_capture import CapturingEnvClient
 from rpent.spatial.orientation import quat_multiply_wxyz
 from rpent.tools import ToolResult, tool
 from rpent.tools.dual_arm_qpos import apply_qpos_update, normalize_qpos_updates
-from rpent.tools.move_to import planned_move_to
+from rpent.tools.motion import planned_move_to
 
 
 def _validate_qpos_gripper(value: float) -> None:

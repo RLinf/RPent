@@ -21,7 +21,7 @@ filtering, and capture path.
 
 By default (``sync_with_robot=False``), remote tools register with
 ``readonly=True``: they run without locking out other read-only tools and return
-their remote text, structured data, and PNG images directly to the model.
+their remote text, structured data, and supported images directly to the model.
 Setting ``sync_with_robot=True`` registers them with ``readonly=False`` and
 ``preserve_result=True`` so they serialize against robot actions, trigger
 ``get_env_state`` observation capture, and keep their remote payload under
@@ -40,19 +40,24 @@ import os
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import timedelta
-from typing import Any, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, create_model, model_validator
 
 from rpent.tools.base import MAX_TOOL_TEXT_BYTES, Tool, ToolResult, ToolSpec
+from rpent.tools.observation import CameraMetadata
 from rpent.tools.toolkit import (
     ToolCancelled,
     Toolkit,
     _ToolOperation,
     current_tool_operation,
 )
+from rpent.utils.image import infer_image_media_type, png_shape, read_image_shape
 from rpent.utils.logging import get_logger
 from rpent.utils.mcp_servers import ALL_TOOLS, McpServerSpec
+
+if TYPE_CHECKING:
+    from mcp.types import CallToolResult, ImageContent
 
 logger = get_logger("mcp_tools")
 
@@ -337,7 +342,7 @@ def _make_handler(spec: McpServerSpec, name: str) -> Callable[..., ToolResult]:
     def handler(**arguments: Any) -> ToolResult:
         sent = {key: value for key, value in arguments.items() if value is not _OMITTED}
         result = _call_remote_tool(spec, name, sent)
-        return ToolResult(data=result_payload(result), images=result_images(result))
+        return _tool_result(result)
 
     return handler
 
@@ -530,21 +535,28 @@ def _run_remote(spec: McpServerSpec, action: Callable[[Any], Awaitable[Any]]) ->
     return outcome["value"]
 
 
-def result_images(result: Any) -> list[bytes]:
-    """Decode ``image/png`` blocks into RPent's image payload."""
-    images: list[bytes] = []
-    for block in result.content or []:
-        if (
-            getattr(block, "type", None) != "image"
-            or getattr(block, "mimeType", None) != "image/png"
-        ):
-            continue
-        try:
-            encoded = "".join(block.data.split())
-            images.append(base64.b64decode(encoded, validate=True))
-        except ValueError as exc:
-            logger.warning("MCP tool returned image/png with invalid base64: %s", exc)
-    return images
+def _decode_image(block: ImageContent) -> tuple[bytes, CameraMetadata] | None:
+    """Only forward images whose encoded header matches the declared media type."""
+    if block.mimeType not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+        return None
+    try:
+        raw = base64.b64decode("".join(block.data.split()), validate=True)
+    except ValueError as exc:
+        logger.warning(
+            "MCP tool returned %s with invalid base64: %s", block.mimeType, exc
+        )
+        return None
+    if block.mimeType == "image/png":
+        shape = png_shape(raw)
+    elif infer_image_media_type(raw) == block.mimeType:
+        shape = read_image_shape(raw)
+    else:
+        return None
+    if shape is None:
+        return None
+    return raw, CameraMetadata(
+        camera=None, step=None, image_shape=shape, media_type=block.mimeType
+    )
 
 
 def cap_result_text(text: str, limit: int = MAX_TOOL_TEXT_BYTES) -> str:
@@ -574,20 +586,21 @@ def _block_metadata(block: Any) -> dict[str, Any]:
         if isinstance(mapping, dict):
             for key in ("data", "blob", "text"):
                 mapping.pop(key, None)
-    metadata["notice"] = "only text and image/png content is forwarded to the model"
+    metadata["notice"] = "unsupported or invalid content omitted"
     return metadata
 
 
-def result_payload(result: Any) -> dict[str, Any]:
-    """Render an MCP tool result as RPent's bounded, serializable result dict."""
+def _tool_result(result: CallToolResult) -> ToolResult:
+    """Separate images from bounded text and metadata in one pass."""
     texts: list[str] = []
     blocks: list[dict[str, Any]] = []
-    for block in result.content or []:
-        kind = getattr(block, "type", None)
-        if kind == "text":
+    images: list[tuple[bytes, CameraMetadata]] = []
+    for block in result.content:
+        if block.type == "text":
             texts.append(block.text)
             continue
-        if kind == "image" and getattr(block, "mimeType", None) == "image/png":
+        if block.type == "image" and (image := _decode_image(block)) is not None:
+            images.append(image)
             continue
         blocks.append(_block_metadata(block))
 
@@ -602,4 +615,4 @@ def result_payload(result: Any) -> dict[str, Any]:
         payload["error"] = cap_result_text(
             payload.get("text") or "MCP tool reported an error"
         )
-    return payload
+    return ToolResult.from_images(payload, images)

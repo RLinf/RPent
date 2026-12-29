@@ -30,7 +30,7 @@ import numbers
 import queue
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any
 
 from jsonschema import Draft202012Validator
 
@@ -38,9 +38,8 @@ from rpent.planner.base import (
     Planner,
     PlannerCancellation,
     PlannerResult,
-    _wait_for_cleanup,
-    cancel_and_wait,
     execute_tool,
+    run_blocking_with_cancel,
     run_planner_loop,
 )
 from rpent.planner.context.adapters import request_to_openai_messages
@@ -76,6 +75,7 @@ if TYPE_CHECKING:
     from rpent.components.env.scene import SceneCache
     from rpent.dashboard.interaction import DashboardInteractionPort
     from rpent.tools.base import Tool, ToolResult
+    from rpent.tools.observation import CameraMetadata
     from rpent.tools.toolkit import Toolkit
 
 # Optional framing envelope for image-bearing tool results (empty by default;
@@ -86,32 +86,6 @@ TAGGED_TOOL_IMAGE_ENVELOPE: tuple[str, str] = (
     "<tool_response>\n",
     "\n</tool_response>",
 )
-
-
-@runtime_checkable
-class RolloutToolkitHooks(Protocol):
-    """Optional rollout-specific hooks a ``Toolkit`` subclass may implement.
-
-    Standard ``Toolkit`` instances work out of the box without implementing
-    these hooks; rollout-oriented toolkits (such as ``RolloutToolkit``) can
-    implement them to supply step-0 observations, batched read-only execution,
-    per-tool retry hints, and structured native episode status without
-    extending ``rpent.tools.toolkit.Toolkit``.
-    """
-
-    @property
-    def readonly_tools(self) -> Sequence[str]: ...
-
-    @property
-    def argument_hints(self) -> Mapping[str, str]: ...
-
-    def initial_observation(self) -> ToolResult | None: ...
-
-    def execute_readonly_batch(
-        self, calls: Sequence[tuple[str, dict[str, Any]]]
-    ) -> list[ToolResult]: ...
-
-    def episode_status(self) -> Mapping[str, Any] | None: ...
 
 
 class RolloutModelError(RuntimeError):
@@ -194,11 +168,13 @@ def _parse_tool_arguments(raw: Any) -> dict[str, Any]:
     return {} if raw is None else {"_raw": raw}
 
 
-def _frame_parts(tag: str, attributes: str, image: bytes) -> list[Part]:
+def _frame_parts(
+    tag: str, attributes: str, image: bytes, *, media_type: str | None = None
+) -> list[Part]:
     fid = file_id_for(image)
     return [
         TextPart(f'<{tag} {attributes} file_id="{fid}">'),
-        ImagePart(data=image, media_type=infer_image_media_type(image)),
+        ImagePart(data=image, media_type=media_type or infer_image_media_type(image)),
         TextPart(f"</{tag}>"),
     ]
 
@@ -270,6 +246,7 @@ def _tool_return_item(
     text: str,
     images: Sequence[bytes],
     image_envelope: tuple[str, str],
+    image_metadata: Sequence[CameraMetadata] = (),
 ) -> Item:
     frames = tuple(map(bytes, images))
     ids = [file_id_for(image) for image in frames]
@@ -288,8 +265,15 @@ def _tool_return_item(
         if open_tag:
             parts.append(TextPart(open_tag))
         attrs = f'tool_name="{tool_name}" tool_call_id="{tool_call_id}"'
-        for image in frames:
-            parts.extend(_frame_parts("tool_result", attrs, image))
+        for index, image in enumerate(frames):
+            media_type = (
+                image_metadata[index].media_type
+                if index < len(image_metadata)
+                else None
+            )
+            parts.extend(
+                _frame_parts("tool_result", attrs, image, media_type=media_type)
+            )
         if close_tag:
             parts.append(TextPart(close_tag))
     return Item(role="tool", parts=tuple(parts))
@@ -482,6 +466,7 @@ class _RolloutHistory:
         tool_call_id: str,
         text: str,
         images: Sequence[bytes] = (),
+        image_metadata: Sequence[CameraMetadata] = (),
     ) -> None:
         self.items.append(
             _tool_return_item(
@@ -490,6 +475,7 @@ class _RolloutHistory:
                 text=text,
                 images=images,
                 image_envelope=self.tool_image_envelope,
+                image_metadata=image_metadata,
             )
         )
 
@@ -510,13 +496,6 @@ def _tool_schemas(declarations: Sequence[Tool]) -> list[dict[str, Any]]:
         }
         for declaration in declarations
     ]
-
-
-def _readonly_tools(toolkit: Toolkit) -> tuple[str, ...]:
-    """Return tool names explicitly opted in for parallel read-only batching."""
-    if isinstance(toolkit, RolloutToolkitHooks):
-        return tuple(toolkit.readonly_tools)
-    return ()
 
 
 def _transport_error_types() -> tuple[
@@ -652,20 +631,7 @@ def _normalize_tool_calls(raw: Sequence[Any], turn: int) -> list[dict[str, Any]]
 
 async def _run_blocking(toolkit: Toolkit, fn: Callable[[], Any]) -> Any:
     """Run a blocking toolkit call off the event loop and drain on cancellation."""
-    worker = asyncio.create_task(asyncio.to_thread(fn))
-    try:
-        return await asyncio.shield(worker)
-    except asyncio.CancelledError:
-        try:
-            await cancel_and_wait(toolkit.cancel_active_and_wait)
-        finally:
-            from rpent.tools.toolkit import ToolCancelled
-
-            try:
-                await _wait_for_cleanup(worker)
-            except ToolCancelled:
-                pass
-        raise
+    return await run_blocking_with_cancel(fn, cancel=toolkit.cancel_active_and_wait)
 
 
 async def _run_toolkit_calls(
@@ -674,12 +640,8 @@ async def _run_toolkit_calls(
     if len(calls) == 1:
         name, arguments = calls[0]
         return [await execute_tool(toolkit, name, arguments)]
-    if isinstance(toolkit, RolloutToolkitHooks):
-        return await _run_blocking(
-            toolkit, lambda: toolkit.execute_readonly_batch(list(calls))
-        )
     return await _run_blocking(
-        toolkit, lambda: [toolkit.execute_tool(name, args) for name, args in calls]
+        toolkit, lambda: toolkit.execute_readonly_batch(list(calls))
     )
 
 
@@ -978,14 +940,9 @@ class RolloutPlanner(Planner):
         from rpent.tools.base import finish_payload
 
         try:
-            hooks = toolkit if isinstance(toolkit, RolloutToolkitHooks) else None
-            initial = (
-                await _run_blocking(toolkit, hooks.initial_observation)
-                if hooks is not None
-                else None
-            )
+            initial = await _run_blocking(toolkit, toolkit.initial_observation)
             init_reason, init_verdict, init_fault = _inspect_status(
-                hooks.episode_status() if hooks is not None else None,
+                toolkit.episode_status(),
                 () if initial is None else (initial,),
                 init=True,
             )
@@ -998,17 +955,18 @@ class RolloutPlanner(Planner):
             if initial is not None:
                 initial.data.pop("traceback", None)
                 initial_text = initial.to_text()
-                initial_images = list(initial.images)
-                initial_cameras = [
-                    str(entry["camera"])
-                    for entry in initial.data.get("images", [])
-                    if isinstance(entry, Mapping) and "camera" in entry
-                ]
+                initial_pairs = list(initial.iter_images())
+                initial_images = [raw for raw, _ in initial_pairs]
+                if initial_pairs and any(meta.camera for _, meta in initial_pairs):
+                    initial_cameras = [
+                        meta.camera or f"cam_{index}"
+                        for index, (_, meta) in enumerate(initial_pairs)
+                    ]
 
             declarations = toolkit.list_tools()
             tools = _tool_schemas(declarations)
-            readonly_tools = _readonly_tools(toolkit)
-            argument_hints = hooks.argument_hints if hooks is not None else {}
+            readonly_tools = tuple(toolkit.parallel_readonly_tools)
+            argument_hints = toolkit.argument_hints
             validators = {
                 t["function"]["name"]: Draft202012Validator(t["function"]["parameters"])
                 for t in tools
@@ -1183,7 +1141,7 @@ class RolloutPlanner(Planner):
                     )
 
                     native_reason, native_verdict, fault = _inspect_status(
-                        hooks.episode_status() if hooks is not None else None,
+                        toolkit.episode_status(),
                         results,
                         init=False,
                     )
@@ -1200,11 +1158,13 @@ class RolloutPlanner(Planner):
                             active_guard.on_tool_result(
                                 name, text, is_readonly=name in readonly_tools
                             )
+                        result_pairs = list(result.iter_images())
                         history.append_tool_result(
                             tool_name=name,
                             tool_call_id=cid,
                             text=text,
-                            images=result.images,
+                            images=[raw for raw, _ in result_pairs],
+                            image_metadata=[meta for _, meta in result_pairs],
                         )
                         code = result.data.get("code")
                         if code == "tool_limit":

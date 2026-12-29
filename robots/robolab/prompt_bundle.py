@@ -61,5 +61,5 @@ def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     del variables
     return {
         "TASK": "RoboLab task: {{task}}; seed: {{seed}}.",
-        "BEGIN": "Call view_env_state(step=0), read the task language, then choose the first short action.",
+        "BEGIN": "Call {{tool_prefix}}view_env_state(step=0), read the task language, then choose the first short action.",
     }

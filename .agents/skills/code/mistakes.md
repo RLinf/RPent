@@ -6,13 +6,15 @@ Coding agents repeat a small set of mistakes in RPent, and reviewers send them b
 
 | Mistake | Fix | Rule |
 |---|---|---|
-| A branch in `rpent/cli/`, `rpent/dashboard/`, `rpent/session/`, or `rpent/tools/` that checks `robot == "..."` or `planner == "..."` | Put the behavior behind a `RobotSpec` hook/flag, `Toolkit` method, or `Planner` method | patterns.md § Generalize; don't special-case |
+| A branch in `rpent/cli/`, `rpent/dashboard/`, `rpent/session/`, `rpent/tools/`, or `rpent/code_policy/` that checks `robot == "..."` or `planner == "..."` | Put the behavior behind a `RobotSpec` hook/flag, `Toolkit` method, or `Planner` method | patterns.md § Generalize; don't special-case |
 | Copying an existing Env/VLA client, server, or toolkit with minor edits for a new robot | Reuse or parameterize `BaseEnvClient`/`BaseEnvFacade`/`BaseVLAClient`/`BaseVLAFacade` or `Toolkit` | § Generalize; don't special-case |
-| Spawning a daemon before registering it in `daemons`, or tearing down an externally provided endpoint | Register owned daemons via `try_spawn_server`/`try_wait_server` (`rpent/robots/runtime.py`) and stop only owned daemons | § Small abstractions with one owner |
+| Spawning a daemon before registering it in `daemons`, or tearing down an externally provided endpoint | Select with `select_runtime_components`, register via `try_spawn_server`/`try_wait_server` (`rpent/robots/runtime.py`), and stop only owned daemons | § Small abstractions with one owner |
 | Treating planner `finish` or a clean CLI exit as benchmark task success | Report native environment `terminated`/verifier outcome separately from bounded `finish` completion | AGENTS.md § Runtime ownership and success semantics |
-| Putting robot-specific prompts, coordinate transforms, or simulator quirks in shared `rpent/` modules | Keep robot policy in `robots/<robot>/` and expose a clean contract | § Contain component code |
-| Fixing a shared RPC, session, or toolkit bug only in one robot adapter | Fix the owning layer in `rpent/` so all robots and planners benefit | § Fix at the owning layer |
-| A refactor that changes behavior on an untouched planner (`api`, `codex`, `claude_code`, `gemini_cli`, `flash`) or Dashboard path | Trace every entry point and planner against `main`; name, document, and test intended differences | § Preserve behavior |
+| Putting robot-specific prompts, coordinate transforms, or simulator quirks in shared `rpent/` modules, or importing `pydantic_ai` in `rpent/tools/` / `robots/` / `components/sim/` | Keep robot policy in `robots/<robot>/`, pure geometry in `rpent/spatial/` (stdlib + NumPy only), and verify with `tests/tooling/layout.py` | § Contain component code |
+| Fixing a shared RPC, session, or toolkit bug only in one robot adapter, or stacking repeated edge-case patches over a flawed boundary | Fix the owning layer or underlying abstraction in `rpent/` so all robots and planners benefit | § Fix at the owning layer |
+| Brittle string parsing, error-message substring matching, or magic-prefix heuristics | Use an explicit enum, dataclass, protocol field, or existing authoritative parser | § Fix at the owning layer |
+| Public constructors cluttered with internal buffer sizes or tuning knobs (`*_bytes`, `*_threshold*`) | Keep internal constants private with sensible defaults; expose only caller-facing choices | § Small abstractions with one owner |
+| A refactor that changes behavior on an untouched planner (`rpent/planner/`: `api`, `codex`, `claude_code`, `gemini_cli`, `opencode`, `flash`), Code as Policy, or Dashboard path | Trace every entry point and planner against `main`; name, document, and test intended differences | § Preserve behavior |
 
 ## Defensive and dead code
 
@@ -21,7 +23,7 @@ Coding agents repeat a small set of mistakes in RPent, and reviewers send them b
 | `hasattr`, `getattr(x, "y", None)`, `isinstance` ladders, or `None` checks for guaranteed internal contracts | Trust internal contracts; validate external inputs once at the owning boundary | § No unnecessary protection code |
 | Replacing `obj.attr` with `getattr`/`hasattr` or adding fallback guards in product code so incomplete test mocks pass | Keep direct member access; construct the real object or satisfy its contract in the test | § No unnecessary protection code |
 | `try: ... except Exception:` that logs and continues in a broken state, or bare `except: pass` | Let the error surface, or raise a contextual error with `raise ... from exc` | § No unnecessary protection code |
-| Retries, `time.sleep` waits, or compatibility shims for unproven failures | Remove them, or add a test demonstrating the failure | § No unnecessary protection code |
+| Retries, `time.sleep` waits, background sweep threads, cascading bypass kwargs (`ignore_*`/`skip_*`/`allow_*`), or compatibility shims for unproven failures | Enforce ownership at the boundary and fail fast, or add a test demonstrating the failure | § No unnecessary protection code |
 | Unused helpers, CLI flags, prompt variables, or commented-out code | Delete them | patterns.md § Code |
 | Returning base64 images or huge arrays in tool-result text | Save artifacts to disk and return concise paths/metadata | § Prompts and tool contracts |
 
@@ -32,8 +34,8 @@ Coding agents repeat a small set of mistakes in RPent, and reviewers send them b
 | Top-level import of `torch`, `mujoco`, `robosuite`, `libero`, `openpi`, `rlinf`, `sam3`, `isaacsim`, or hardware SDKs | Import optional dependencies inside the function or branch that uses them | AGENTS.md § Optional dependencies and lazy imports |
 | `print(...)` in runtime code | Use `rpent.utils.logging.get_logger(...)` | AGENTS.md § Logging and errors |
 | Hardcoded machine paths, GPU indices, ports, or API keys | Read from CLI args, config, or environment variables | patterns.md § Code |
-| Comments that narrate code, record PR review IDs (`F1`, `F2`), or tell fix history | State the contract, invariant, or non-obvious reason in one sentence | AGENTS.md § Comments and docstrings |
-| Public functions or classes without type hints or Google-style docstrings | Add them | AGENTS.md § Ruff and style |
+| Comments that narrate code, record PR review IDs (`F1`, `F2`), or tell fix history; or complex RPC/scheduler/planner hot paths with no phase comments | State contracts/invariants concisely, and add brief phase comments on core hot paths | AGENTS.md § Comments and docstrings |
+| Public functions or classes without concrete type hints or Google-style docstrings, or overuse of `Any` | Add concrete types (`Literal`, `Protocol`, `TypedDict`, `@overload`, `if TYPE_CHECKING:`) and Google-style docstrings | AGENTS.md § Ruff, types, and style |
 | New Python file without `# Copyright <year> The RPent Authors.`, or Python directory without `__init__.py` | Add them; `code/check.py` reports both | AGENTS.md § Package layout and headers |
 
 ## Accuracy

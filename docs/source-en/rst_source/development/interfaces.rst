@@ -195,6 +195,13 @@ when ``state`` is set. A readonly handler that updates shared caches must
 synchronize those updates itself. ``EnvState.save`` writes artifacts one at a
 time. See :doc:`add_primitive` for examples and ``refresh_observation()``.
 
+Mark pure read-only tools with ``parallel_batchable=True`` to include them in
+``Toolkit.parallel_readonly_tools``. ``execute_readonly_batch()`` runs batched
+calls atomically under one shared lease, and subclasses that override it can
+acquire that lease with ``readonly_batch_operation()``. Programmatic rollout
+toolkits can also override ``initial_observation()``, ``episode_status()``,
+and ``argument_hints``.
+
 ``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
 and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``
 at safe boundaries. After the planner drains its old requests,

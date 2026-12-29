@@ -28,6 +28,7 @@ from robots.metaworld.geometry import MetaWorldGeometryObservations
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, iter_tools, tool
+from rpent.tools.observation import recorded_image
 
 if TYPE_CHECKING:
     from rpent.memory import MemoryManager
@@ -81,7 +82,7 @@ class MetaWorldToolkit(Toolkit):
         record = self._state.latest_record()
         # Camera calibration stays in the step record for back_project.
         state = {k: v for k, v in record.state.items() if k != "camera"}
-        return ToolResult(
+        return ToolResult.from_images(
             data={
                 **state,
                 "step": record.step_idx,
@@ -89,7 +90,14 @@ class MetaWorldToolkit(Toolkit):
                 "terminated": record.terminated,
                 "truncated": record.truncated,
             },
-            images=[self._state.load_bytes("camera.png", step=record.step_idx)],
+            images=(
+                recorded_image(
+                    self._state.load_bytes("camera.png", step=record.step_idx),
+                    record,
+                    "primary",
+                    "camera.png",
+                ),
+            ),
         )
 
     @staticmethod

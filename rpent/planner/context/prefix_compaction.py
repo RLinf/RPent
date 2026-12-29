@@ -17,10 +17,8 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import math
-import struct
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -38,6 +36,7 @@ from rpent.planner.context.types import (
     ThinkingPart,
     ToolResultPart,
 )
+from rpent.utils.image import read_image_shape
 
 IMAGE_OMITTED = "[image omitted]"
 IMAGE_PLACEHOLDER_PREFIX = "rpent-image://"
@@ -133,20 +132,10 @@ def count_image_tokens(
     config: VisionTokenConfig = DEFAULT_VISION_TOKENS,
 ) -> int:
     """Return estimated merged-patch visual tokens for encoded image bytes."""
-    if (
-        len(png_bytes) >= 24
-        and png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
-        and png_bytes[12:16] == b"IHDR"
-    ):
-        width, height = struct.unpack_from(">II", png_bytes, 16)
-        return count_image_tokens_from_size(width, height, config=config)
-    try:
-        from PIL import Image
-
-        with Image.open(io.BytesIO(png_bytes)) as img:
-            width, height = img.size
-    except (ImportError, ValueError, OSError):
+    shape = read_image_shape(png_bytes)
+    if shape is None:
         return config.fallback_tokens
+    height, width = shape
     return count_image_tokens_from_size(width, height, config=config)
 
 

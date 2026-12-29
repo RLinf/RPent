@@ -229,14 +229,17 @@ The following illustrative sketch wraps ``asolve`` inside a coroutine (use
   the simulator. Unlike CLI planners where ``max_turns`` counts individual tool
   calls, ``RolloutPlanner`` counts model responses (and still honors
   ``Toolkit.set_tool_budget()`` when set).
-- **Failure boundaries and optional hooks**: Standard ``Toolkit`` subclasses
-  work directly; rollout toolkits may also implement ``RolloutToolkitHooks``
-  (``initial_observation``, ``execute_readonly_batch``, ``episode_status``,
-  ``readonly_tools``, and ``argument_hints``). Simulator or uncertain execution
-  failures set ``result.stop_info["discard_scene"] = True`` and discard
-  ``scene_cache``; external ``service_errors`` from ``episode_status()`` and
-  transport ``RolloutModelError`` exceptions set ``discard_scene = False`` so
-  healthy cached scenes stay reusable.
+- **Failure boundaries and Toolkit hooks**: Standard ``Toolkit`` subclasses
+  work directly. Mark pure read-only tools with
+  ``@tool(readonly=True, parallel_batchable=True)`` to expose them in
+  ``Toolkit.parallel_readonly_tools`` for atomic batching. Subclasses can also
+  override ``initial_observation()``, ``execute_readonly_batch()`` (using
+  ``readonly_batch_operation()``), ``episode_status()``, and
+  ``argument_hints``. Simulator or uncertain execution failures set
+  ``result.stop_info["discard_scene"] = True`` and discard ``scene_cache``;
+  external ``service_errors`` from ``episode_status()`` and transport
+  ``RolloutModelError`` exceptions set ``discard_scene = False`` so healthy
+  cached scenes stay reusable.
 - **Optional checkpoint framing**: Standard endpoints work with defaults
   (``preserve_finish_reason=False``, empty ``tool_image_envelope``). Pass
   ``preserve_finish_reason=True`` for SGLang-style servers or

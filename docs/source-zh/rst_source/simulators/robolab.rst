@@ -65,11 +65,11 @@ RoboLab
 安装 RPent 和策略
 ~~~~~~~~~~~~~~~~~~~~~~
 
-从 RPent 仓库根目录执行：
+先在 RPent 仓库根目录执行 ``uv tool install ./cli`` 安装 ``rpent`` 启动器（详见 :doc:`../get_started/installation`），然后执行：
 
 .. code-block:: bash
 
-   ./rpent-install.sh install robot-robolab --venv .venv-robolab-policy
+   rpent install --robot robolab --venv .venv-robolab-policy
    source .venv-robolab-policy/bin/activate
 
 复用已有仿真环境
@@ -123,7 +123,7 @@ RoboLab
 .. code-block:: bash
 
    source .venv-robolab-policy/bin/activate
-   rpent-check-llm --planner codex
+   rpent check-llm --planner codex
    rpent --robot robolab --task BananaInBowlTask --seed 0 \
      --sim-python "$SIM_PYTHON" \
      --cuda-device 0 --planner codex \

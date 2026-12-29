@@ -116,6 +116,7 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 - **工具名称应描述意图，而非底层动作序列。** 例如使用 ``pi0_pick``，而不是 ``execute_action_chunk_of_length_20``。
 - **改变状态的工具在返回前采集状态。** 改变状态的工具会在返回前通过 ``get_env_state`` 采集状态；纯读取工具标记为 ``readonly=True``。
 - **保持结果数据简短。** 返回值会以文本形式提供给 LLM；图像、深度数据和其他大型观测应通过 ``EnvState.save`` 保存；``EnvState`` 会自动将每个逻辑基础文件名记入 ``StepRecord.artifacts``。图像通过 ``view_env_state`` 提供，几何数据通过环境工具访问，不返回原始路径。
+- **让图像和相机信息一一对应。** 每读到一张图像，就把图像字节、步骤记录、相机名和 ``StepRecord.artifacts`` 中的名称传给 ``rpent.tools.observation.recorded_image``。如果世界坐标图与图像来自同一相机、同一观测步，且分辨率相同，可用 ``world`` 指定该坐标图。将返回的图像字节与相机元数据配对，按显示顺序传给 ``ToolResult.from_images``。图像尺寸先写高度，再写宽度。查询世界坐标图时，先传行号，再传列号。
 - **在服务端强制执行安全限制。** LLM 可能传入任意参数，工作空间边界和安全限制必须放在 ``env_server``，不能只依赖 ``Toolkit``。
 
 .. _reuse-shared-primitives:
@@ -125,17 +126,17 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 
 RPent 提供可复用的运动控制器与感知工具，各平台可直接接入到自己的 ``Toolkit`` 中。
 
-共享 ``move_to`` 控制器
-~~~~~~~~~~~~~~~~~~~~~~~
+共享运动控制器
+~~~~~~~~~~~~~~
 
-如果 ``move_to`` 原语采用闭环笛卡尔伺服或关节空间运动规划，可以直接复用 ``rpent/tools/move_to/`` 中的控制器，避免重复实现目标校验和到位判断。回调接口与接入示例见 :ref:`add-robot-move-to`。
+如果 ``move_to`` 原语采用闭环笛卡尔伺服或关节空间运动规划，或夹爪工具采用闭环开度控制，可以直接复用 ``rpent/tools/motion/`` 中的控制器，避免重复实现目标校验和到位判断。回调接口与接入示例见 :ref:`add-robot-move-to`。
 
 .. _rgbd-robot-integration:
 
 接入通用 RGB-D 感知工具
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-要在仿真环境或真实机器人上接入通用 RGB-D 感知工具（见 :doc:`../toolkits/rgbd`），先在机器人的 ``component.toml`` 的 ``requires`` 中声明 ``tool-rgbd``。随后在观测适配器中实现 ``get_observation(camera=..., step=...)``，返回 ``components.tools.rgbd.observation.GeometryObservation`` 对象，提供该相机在该步的 RGB 图像与三维数据。适配器可直接提供与图像对齐的世界坐标图（单位为米），也可提供与图像对齐的光轴深度图（单位为米）、相机内参和相机到世界坐标系的变换（若相机随机械臂移动，使用采集时刻的相机位姿）。完整实现可参考 ``robots/libero/observations.py`` 和 ``robots/libero/toolkit.py``。
+要在仿真环境或真实机器人上接入通用 RGB-D 感知工具（见 :doc:`../toolkits/rgbd`），先在机器人的 ``component.toml`` 的 ``requires`` 中声明 ``tool-rgbd``。随后在观测适配器中实现 ``get_observation(camera=..., step=...)``，返回 ``components.tools.rgbd.observation.GeometryObservation`` 对象，提供该相机在该步的 RGB 图像与三维数据。适配器可直接提供与图像对齐的世界坐标图（单位为米），也可提供与图像对齐的光轴深度图（单位为米）、相机内参和相机到世界坐标系的变换（若相机随机械臂移动，使用采集时刻的相机位姿）。使用 OpenGL 或 MuJoCo 相机位姿（+Y 向上、-Z 向前）时，传入 ``camera_axes="opengl"``。提供深度图时，``back_project`` 和 ``segment`` 只反投影查询到的像素，访问 ``world_xyz`` 时才计算整帧坐标图。参考实现见 ``robots/libero/observations.py``、``robots/metaworld/geometry.py`` 和 ``robots/libero/toolkit.py``。
 
 使用 ``back_project`` 按高度筛选采样点时，适配器需提供世界坐标系的向上方向 ``up_direction``；使用 ``geometry`` 测量 ``query`` 描述的物体时，需同时提供 ``up_direction`` 和相机位姿 ``camera_to_world``。多相机平台可实现 ``additional_observations(primary)``，返回同一步、同一世界坐标系下的其他视角。
 
@@ -161,5 +162,7 @@ RPent 提供可复用的运动控制器与感知工具，各平台可直接接�
            grounder=grounder, check_cancelled=self.raise_if_cancelled,
        )
        self.add_tool(geometry.geometry)
+
+不落盘运行 ``back_project`` 和 ``segment`` 时，将 ``components.tools.rgbd.store.InMemoryObservationStore`` 作为 ``observations``\ （同时提供 ``register_mask`` 与 ``get_mask`` 压缩存储掩膜），并向 ``SegmentTool`` 传入 ``state=None``\ （设置 ``render_overlay=False`` 可跳过叠加图 PNG 编码）。同一只读轮次包含多次 ``segment`` 文本调用时，用 ``SegmentTool.batch_text_queries(calls)`` 包裹这批调用，可将同一相机视角的文本查询合并为一次 ``segment_texts`` RPC。
 
 ``geometry`` 会缓存当前观测步的测量结果。如果新 episode 从相同步号重新计数且沿用同一个几何工具实例，请在新 episode 开始时调用 ``geometry.reset_cache()`` 清除旧缓存。

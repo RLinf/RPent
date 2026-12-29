@@ -21,8 +21,6 @@ from contextlib import contextmanager
 import pytest
 
 from rpent.utils import logging as run_logging
-from rpent.utils.rpc.http_rpc import HttpRpcClient, HttpRpcServer
-from rpent.utils.rpc.socket_rpc import SocketRpcClient, SocketRpcServer
 
 TRANSPORTS = ["socket", "http"]
 
@@ -108,6 +106,8 @@ def transport(request):
 @pytest.fixture
 def make_server_and_client():
     """Serve a facade on a loopback transport and yield its client."""
+    from rpent.utils.rpc.http_rpc import HttpRpcClient, HttpRpcServer
+    from rpent.utils.rpc.socket_rpc import SocketRpcClient, SocketRpcServer
 
     @contextmanager
     def _ctx(facade, transport, *, enable_sessions=False):

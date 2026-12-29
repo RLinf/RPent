@@ -32,6 +32,7 @@ from typing import Any
 
 from rpent.install.errors import InstallError
 from rpent.install.manifest import Catalog, Component, discover
+from rpent.install.mirrors import apply_mirror_env
 from rpent.install.resolve import (
     Resolution,
     choose_python,
@@ -399,6 +400,7 @@ def install(
     force: bool = False,
     index_url: str | None = None,
     torch_backend: str | None = None,
+    use_mirror: bool = False,
     probe: bool = True,
     verbose: bool = True,
 ) -> dict[str, Any]:
@@ -433,10 +435,14 @@ def install(
         planner_dependencies=planner,
     )
     uv = find_uv()
-    replaced = _prepare_destination(destination, resolution, force=force)
-    cmd_env = dict(os.environ)
+    cmd_env = apply_mirror_env(
+        os.environ,
+        use_mirror=use_mirror,
+        index_url=index_url or resolution.index_url,
+    )
     if torch_backend:
         cmd_env["UV_TORCH_BACKEND"] = torch_backend
+    replaced = _prepare_destination(destination, resolution, force=force)
 
     created = False
     try:
@@ -589,6 +595,17 @@ def install(
     if replaced is not None:
         shutil.rmtree(replaced, ignore_errors=True)
     if verbose:
+        external = sorted(
+            name
+            for name, comp in resolution.components.items()
+            if comp.external_runtime
+        )
+        if external:
+            joined = ", ".join(external)
+            print(
+                f"note: {joined} install(s) the RPent RPC adapter only; "
+                "run the model runtime/server in its own environment"
+            )
         print(f"installation fingerprint: {written}")
     return fingerprint
 

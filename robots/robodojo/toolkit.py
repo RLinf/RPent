@@ -26,6 +26,11 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.tools import Toolkit, ToolResult, iter_tools, tool
+from rpent.tools.exploration import (
+    AttemptBudget,
+    exploration_finish_refusal,
+    exploration_reset_refusal,
+)
 from rpent.utils.logging import get_logger, get_output_dir
 
 logger = get_logger(__name__)
@@ -75,13 +80,10 @@ class RoboDojoToolkit(Toolkit):
 
         if mode not in {"evaluation", "exploration"}:
             raise ValueError(f"unsupported mode: {mode}")
-        if attempts_per_session < 0:
-            raise ValueError("attempts_per_session must be nonnegative")
+        self._attempt_budget = AttemptBudget(attempts_per_session)
         if eval_fair and mode == "exploration":
             raise ValueError("eval-fair cannot enable exploration")
         self._mode = mode
-        self._attempt = 1
-        self._attempts_per_session = attempts_per_session
         if eval_fair and not getattr(primitives_kwargs.get("env"), "eval_fair", False):
             raise ValueError("eval-fair requires a mode-validated environment client")
         state = EnvState(Path(state_output_dir or get_output_dir()))
@@ -208,34 +210,24 @@ class RoboDojoToolkit(Toolkit):
     @tool(name="reset")
     def _reset_episode(self) -> ToolResult:
         """Retry the same task/seed/layout in exploration. Re-perceive after reset."""
-        if self.solved():
-            return ToolResult(data={"error": "reset refused: task already solved"})
-        budget = self._attempts_per_session
-        if budget and self._attempt >= budget:
-            return ToolResult(data={"error": "reset refused: attempt budget exhausted"})
+        refusal = exploration_reset_refusal(self._attempt_budget, solved=self.solved)
+        if refusal is not None:
+            return refusal
         result = self._primitives.reset()
         self._pending_perception = []
-        self._attempt += 1
+        attempt = self._attempt_budget.advance()
         return ToolResult(
             data={
                 **result,
-                "attempt": self._attempt,
+                "attempt": attempt,
                 "notice": "Re-run perception before acting.",
             }
         )
 
     def _guarded_finish(self, *, status: str, summary: str) -> ToolResult:
-        if (
-            self._attempts_per_session
-            and self._attempt < self._attempts_per_session
-            and not self.solved()
-        ):
-            return ToolResult(
-                data={
-                    "error": "finish refused",
-                    "reason": "Attempts remain: archive this attempt, reset and change the plan.",
-                }
-            )
+        refusal = exploration_finish_refusal(self._attempt_budget, solved=self.solved)
+        if refusal is not None:
+            return refusal
         return self._call_robodojo_tool(
             self._primitives.finish, status=status, summary=summary
         )

@@ -6,9 +6,10 @@ RPent's documentation rules live in [`.agents/skills/docs/rules/`](../.agents/sk
 
 - **Every page**: [base.md](../.agents/skills/docs/rules/base.md) — reader-first framing, simplicity over verbosity, accuracy, formatting, preservation during restructuring, media/dark-mode checks, and bilingual parity.
 - **By page type**:
-  - Simulator and real-world robot guides (`simulators/`, `real_world_robots/`): [simulator.md](../.agents/skills/docs/rules/simulator.md) (templates: [simulator.rst](../.agents/skills/docs/templates/simulator.rst), [simulator.zh.rst](../.agents/skills/docs/templates/simulator.zh.rst))
-  - Quick Start, user guides, toolkits, and demos (`get_started/`, `guides/`, `toolkits/`, `real_world_demos/`): [guide.md](../.agents/skills/docs/rules/guide.md)
-  - Concepts and development (`development/`): [development.md](../.agents/skills/docs/rules/development.md)
+  - Simulator guides (`simulators/`): [simulator.md](../.agents/skills/docs/rules/simulator.md) (templates: [simulator.rst](../.agents/skills/docs/templates/simulator.rst), [simulator.zh.rst](../.agents/skills/docs/templates/simulator.zh.rst))
+  - Real-world robot guides (`real_world_robots/`): [simulator.md](../.agents/skills/docs/rules/simulator.md) (templates: [real_world_robot.rst](../.agents/skills/docs/templates/real_world_robot.rst), [real_world_robot.zh.rst](../.agents/skills/docs/templates/real_world_robot.zh.rst))
+  - Quick Start, user guides, toolkits, and demos (`get_started/`, `guides/`, `toolkits/`, `real_world_demos/`): [guide.md](../.agents/skills/docs/rules/guide.md) (templates: [guide.rst](../.agents/skills/docs/templates/guide.rst), [guide.zh.rst](../.agents/skills/docs/templates/guide.zh.rst))
+  - Concepts and development (`development/`): [development.md](../.agents/skills/docs/rules/development.md) (templates: [development.rst](../.agents/skills/docs/templates/development.rst), [development.zh.rst](../.agents/skills/docs/templates/development.zh.rst))
   - Navigation, sidebar groups, index pages, and redirects (`index.rst`, `conf.py`): [index.md](../.agents/skills/docs/rules/index.md)
   - README highlights (`README.md`, `README.zh-CN.md`): [readme.md](../.agents/skills/docs/rules/readme.md)
 - **By language**: [english.md](../.agents/skills/docs/rules/english.md), [chinese.md](../.agents/skills/docs/rules/chinese.md), and [glossary.md](../.agents/skills/docs/rules/glossary.md).
