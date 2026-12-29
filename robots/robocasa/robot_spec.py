@@ -316,6 +316,13 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
+        "--max-episode-steps",
+        type=int,
+        default=None,
+        help="Episode limit in control steps (>= 1) for --code-api lento. "
+        "Defaults to the RoboCasa horizon.",
+    )
+    parser.add_argument(
         "--auto-merge-memory",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -380,14 +387,25 @@ def _prepare_prompt_vars(
 ) -> dict:
     if not _lento(args):
         return {}
-    text = runtime_kwargs["env_client"].get_task_language() or args.task_name
+    env_client = runtime_kwargs["env_client"]
+    text = env_client.get_task_language() or args.task_name
     config.task_desc["instruction"] = text
-    return {"task_language": text}
+    out: dict[str, Any] = {"task_language": text}
+    if env_client.task_feedback_available:
+        from components.sim.robocasa.task_feedback import render_rules
+
+        out["success_criteria"] = render_rules(args.task_name)
+    return out
 
 
 def _validate_args(args: argparse.Namespace) -> None:
     validate_options(args)
+    max_steps = getattr(args, "max_episode_steps", None)
+    if max_steps is not None and (isinstance(max_steps, bool) or max_steps < 1):
+        raise ValueError(f"--max-episode-steps must be >= 1, got {max_steps!r}")
     if not _lento(args):
+        if max_steps is not None:
+            raise ValueError("--max-episode-steps requires --code-api lento")
         return
     from components.tools.lento.runtime import inference_config_from_args
 
@@ -487,6 +505,7 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
             code_api="lento", pointing_mode="molmo", semantic_map_enabled=args.map
         )
         task_desc["code_api"] = "lento"
+        task_desc["max_episode_steps"] = getattr(args, "max_episode_steps", None)
     return RunConfig(
         use_memory=not _lento(args),
         enable_direct_action=getattr(args, "enable_direct_action", False),
@@ -536,6 +555,11 @@ def _spawn_env_server(
                 *(
                     ["--deterministic-reset"]
                     if getattr(args, "deterministic_reset", False)
+                    else []
+                ),
+                *(
+                    ["--max-episode-steps", str(args.max_episode_steps)]
+                    if getattr(args, "max_episode_steps", None) is not None
                     else []
                 ),
                 *(["--cuda-device", str(device)] if device is not None else []),
@@ -620,6 +644,11 @@ def _init_runtime(
                     "seed": args.seed,
                     "camera_h": 256,
                     "camera_w": 256,
+                    **(
+                        {"max_episode_steps": args.max_episode_steps}
+                        if getattr(args, "max_episode_steps", None) is not None
+                        else {}
+                    ),
                 },
             ),
             "workdir": str(output_dir),
