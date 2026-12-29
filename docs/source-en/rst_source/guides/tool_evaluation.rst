@@ -56,10 +56,15 @@ Set up the simulator and assets as described in the
 
    rpent-tool-eval move_to --cases cases.json --output report.json
 
-For each case, RPent resets the environment and replays the recorded actions
-to restore the state just before the original call. Replay starts after the
-last completed reset. If there was none, it starts at the beginning of the
-trajectory. RPent then runs the current tool with the recorded arguments.
+For each case, RPent resets the environment and replays actions in execution
+order to restore the state just before the original call. It then runs the
+current tool with the recorded arguments.
+
+Replay starts after the last completed reset or at the beginning of the
+trajectory. It stops just before the original call's first action. If the
+call produced no actions, RPent uses tool call timestamps to determine
+where to stop. The exporter skips the case if it cannot determine which
+actions to replay.
 
 Read the Report
 ---------------
@@ -97,6 +102,9 @@ determines overall task success separately.
    * - ``cases[].metrics``
      - Tool-specific measurements for the case.
 
+For ``exception:ToolValidationError``, check ``cases[].details.errors``
+for each invalid argument's path (``loc``) and error message (``msg``).
+
 If a failed ``move_to`` case includes position data, check
 ``replay_before_error_m`` in ``cases[].metrics`` first. It measures how far
 the end effector was from its recorded position just before the call.
@@ -118,7 +126,8 @@ Case Selection
 
 Each file contains cases for one robot. If the input directory contains
 recordings from several robots, use ``--robot`` to export each separately.
-The exporter skips RoboDojo runs recorded with ``--random``.
+The exporter skips trajectories recorded with ``--explore`` on any robot
+or with ``--random`` on RoboDojo.
 
 - By default, the ``move_to`` exporter keeps only failures classified as
   ``not_reached``, ``plan_failed``, ``degenerate_orientation``, or ``call_failed``.
@@ -127,6 +136,11 @@ The exporter skips RoboDojo runs recorded with ``--random``.
   to reproduce the sample.
 - The exporter skips cancelled, unexecuted, and unfinished calls, as well as
   calls that returned ``move_status="episode_ended"``.
+- If RPent cannot confirm whether the environment executed an action,
+  the exporter skips subsequent calls until the next reset completes.
+  The call that issued the action remains eligible if RPent can restore
+  its starting state. In ``cases.json``,
+  ``summary.ignored_breakdown.unconfirmed_execution`` counts the skipped calls.
 - In LIBERO, RoboTwin, and RoboDojo, replay stops when an action ends the
   episode. The exporter skips subsequent calls until the next completed
   reset. RoboCasa365 allows actions after task success, so subsequent calls

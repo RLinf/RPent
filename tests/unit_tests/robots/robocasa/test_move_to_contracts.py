@@ -103,8 +103,12 @@ def test_runner_restores_each_robocasa_prefix_with_one_reset(tmp_path):
     )
 
     assert [env.resets for env in envs] == [1, 1, 1]
-    assert report.failure_breakdown == {"exception:ValidationError": 1}
-    assert "max_steps" in report.cases[0].details["error"] and not envs[0].actions
+    assert report.failure_breakdown == {"exception:ToolValidationError": 1}
+    assert report.cases[0].details["error"] == "bad arguments for move_to"
+    assert any(
+        error["loc"] == ["max_steps"] for error in report.cases[0].details["errors"]
+    )
+    assert not envs[0].actions
     assert report.succeeded == 2
     for env, case in zip(envs[1:], report.cases[1:], strict=True):
         assert case.metrics["replay_before_error_m"] == pytest.approx(0)

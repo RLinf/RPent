@@ -104,6 +104,22 @@ def _stop_daemons(daemons: list[Any]) -> None:
             logger.warning("Failed to stop owned daemon", exc_info=True)
 
 
+def _tool_validation_errors(exc: BaseException) -> list[dict[str, Any]] | None:
+    """Return structured tool-argument errors normalized for JSON reports."""
+    from rpent.tools.base import ToolValidationError
+
+    if not isinstance(exc, ToolValidationError):
+        return None
+    errors: list[dict[str, Any]] = []
+    for error in exc.errors:
+        normalized = dict(error)
+        loc = normalized.get("loc")
+        if isinstance(loc, tuple):
+            normalized["loc"] = list(loc)
+        errors.append(normalized)
+    return errors
+
+
 def _save_partial_report(
     output_path: Path | str,
     evaluator: ToolEvaluator,
@@ -186,6 +202,9 @@ def run_cases(
             raise
         except Exception as exc:
             details = {"error": str(exc)}
+            validation_errors = _tool_validation_errors(exc)
+            if validation_errors is not None:
+                details["errors"] = validation_errors
             if case.source:
                 details["source"] = dict(case.source)
             result = CaseResult(

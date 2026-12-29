@@ -107,7 +107,8 @@ def _recorded_xyz(
         ),
         None,
     )
-    observations = [before]
+    missing = ctx.call.get("missing", {}).get("before_observation_id", {})
+    observations = [] if missing.get("reason") == "capture_failed" else [before]
     if ctx.prefix_len:
         last = ctx.prefix_start + ctx.prefix_len - 1
         observations.append(ctx.actions[last].get("after_observation"))
@@ -153,7 +154,7 @@ class _MoveToEvaluator:
         from rpent.evaluation import CaseResult
 
         tool = self.binding.bind(runtime)
-        args = tool.args_schema.model_validate(case.tool_args, strict=True).model_dump()
+        args = tool.validated_kwargs(case.tool_args)
         metrics: dict[str, float | int | bool | None] = {}
         if "before_xyz" in case.expected:
             actual = self.binding.read_xyz(runtime.env, args.get("arm"))

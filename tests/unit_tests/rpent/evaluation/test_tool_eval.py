@@ -38,6 +38,7 @@ from rpent.evaluation import (
 )
 from rpent.robots import ReplaySpec, get_robot_spec
 from rpent.session import EnvState, Payload
+from rpent.tools import ToolValidationError
 
 
 @pytest.mark.parametrize(
@@ -155,6 +156,21 @@ def test_partial_report_keeps_completed_cases_and_previous_output(tmp_path, capl
     assert report["by_tag"]["bucket"]["good"]["success_rate"] == 0.5
     assert [case["case_id"] for case in report["cases"]] == ["ok", "bad"]
     assert report["cases"][1]["details"]["source"] == {"call": 2}
+
+
+def test_run_cases_keeps_structured_tool_validation_errors():
+    def evaluate(_case, _runtime):
+        raise ToolValidationError(
+            "demo", [{"type": "int_type", "loc": ("max_steps",), "msg": "bad"}]
+        )
+
+    report = run_cases(_evaluator(evaluate), [EvalCase("bad", {})])
+    (case,) = report.cases
+    assert case.failure_reason == "exception:ToolValidationError"
+    assert case.details["error"] == "bad arguments for demo"
+    assert case.details["errors"] == [
+        {"type": "int_type", "loc": ["max_steps"], "msg": "bad"}
+    ]
 
 
 def test_partial_report_write_failure_preserves_infrastructure_error(tmp_path, caplog):

@@ -22,6 +22,7 @@ import random
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -150,37 +151,152 @@ def _extract_env_config(
     return env_config, task_desc
 
 
-def _slice_prefix_actions(
-    ordered_calls: Sequence[dict[str, Any]],
-    call_order: dict[str, int],
-    actions: Sequence[dict[str, Any]],
-    target_call_id: str,
-    is_terminal_action: Callable[[dict[str, Any]], bool] | None,
-) -> tuple[int, int] | None:
-    """Return the prefix since the last completed reset, or None if it ended the episode."""
-    if not actions:
-        return 0, 0
+def _call_time(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
-    target_pos = call_order[target_call_id]
-    last_reset_pos = -1
-    for idx in range(target_pos):
-        prev = ordered_calls[idx]
-        if prev.get("name") in _RESET_TOOL_NAMES and prev.get("status") == "completed":
-            last_reset_pos = idx
 
-    prefix_start: int | None = None
-    prefix_len = 0
-    for action_index, action in enumerate(actions):
-        pos = call_order.get(action.get("tool_call_id", ""), -1)
-        if last_reset_pos < pos < target_pos:
-            if is_terminal_action is not None and is_terminal_action(action):
-                return None
-            if prefix_start is None:
-                prefix_start = action_index
-            prefix_len += 1
-        elif pos >= target_pos:
-            break
-    return (0 if prefix_start is None else prefix_start), prefix_len
+def _precedes(left: dict[str, Any], right: dict[str, Any]) -> bool | str:
+    """Compare exclusive calls, or return why their order is indeterminate."""
+    left_start = _call_time(left.get("started_at"))
+    left_end = _call_time(left.get("ended_at"))
+    right_start = _call_time(right.get("started_at"))
+    right_end = _call_time(right.get("ended_at"))
+    if right_start and right_end and right_start > right_end:
+        return "unknown_target_boundary"
+    if left_start and left_end and left_start > left_end:
+        return "unknown_action_boundary"
+    if left_end and right_start and left_end <= right_start:
+        return True
+    if right_end and left_start and right_end <= left_start:
+        return False
+    if not right_start or not right_end:
+        return "unknown_target_boundary"
+    if not left_start or not left_end:
+        return "unknown_action_boundary"
+    return "ambiguous_prefix_order"
+
+
+class _ActionLog:
+    """Index confirmed actions in execution order, independently of call registration."""
+
+    def __init__(
+        self,
+        calls: Sequence[dict[str, Any]],
+        call_order: dict[str, int],
+        actions: list[dict[str, Any]],
+    ) -> None:
+        self.calls = calls
+        self.actions = actions
+        self.first: dict[int, int] = {}
+        self.markers: list[tuple[int | None, int]] = []
+        self.resets: list[int] = []
+        self.unconfirmed: set[int] = set()
+        for pos, call in enumerate(calls):
+            if (
+                call.get("name") in _RESET_TOOL_NAMES
+                and call.get("status") == "completed"
+            ):
+                self.resets.append(pos)
+            missing = call.get("missing", {})
+            if any(
+                missing.get(key, {}).get("reason") == "capture_failed"
+                for key in ("before_observation_id", "after_observation_id")
+            ):
+                self.unconfirmed.add(pos)
+
+        for index, action in enumerate(actions):
+            owner = call_order.get(action.get("tool_call_id", ""))
+            if owner is None or owner not in self.first:
+                # Unlinked actions can fall on opposite sides of a reset.
+                self.markers.append((owner, index))
+                if owner is not None:
+                    self.first[owner] = index
+                continue
+            # A successful retry can restore the final observation but leave a gap.
+            previous = actions[index - 1].get("after_observation_id")
+            before = action.get("before_observation_id")
+            if previous and before and previous != before:
+                self.unconfirmed.add(owner)
+
+    def _boundary(self, pos: int) -> int | str:
+        """Locate a markerless call between the last earlier and first later actions."""
+        unknown = None
+        for owner, index in self.markers:
+            if owner is None:
+                unknown = "unknown_prefix_action"
+                continue
+            if owner == pos:
+                continue
+            before = _precedes(self.calls[owner], self.calls[pos])
+            if before is False:
+                return unknown or index
+            # A confirmed earlier action also places every action preceding it.
+            unknown = None if before is True else before
+        return unknown or len(self.actions)
+
+    def prefix(
+        self,
+        target: int,
+        is_terminal_action: Callable[[dict[str, Any]], bool] | None,
+    ) -> tuple[int, int] | str:
+        """Return a replayable slice or the reason this case must be skipped."""
+        if not self.actions and not self.unconfirmed:
+            return 0, 0
+
+        end = self.first.get(target)
+        if end is None:
+            end = self._boundary(target)
+            if isinstance(end, str):
+                return end
+
+        start = 0
+        last_reset = None
+        for reset in self.resets:
+            if _precedes(self.calls[reset], self.calls[target]) is not True:
+                continue
+            if (
+                last_reset is None
+                or _precedes(self.calls[last_reset], self.calls[reset]) is True
+            ):
+                last_reset = reset
+        if last_reset is not None:
+            start = self._boundary(last_reset)
+            if isinstance(start, str):
+                return start
+
+        for pos in self.unconfirmed:
+            if pos == target:
+                continue
+            if pos in self.first:
+                affected = start <= self.first[pos] < end
+            else:
+                # An unconfirmed execution can leave no action in the log at all.
+                if (
+                    last_reset is not None
+                    and _precedes(self.calls[pos], self.calls[last_reset]) is True
+                ):
+                    continue
+                affected = _precedes(self.calls[pos], self.calls[target]) is not False
+            if affected:
+                return "unconfirmed_execution"
+
+        if any(owner is None and start <= i < end for owner, i in self.markers):
+            return "unknown_prefix_action"
+        if start > end:
+            return "ambiguous_prefix_order"
+        if start == end:
+            return 0, 0
+        if is_terminal_action is not None and any(
+            is_terminal_action(self.actions[i]) for i in range(start, end)
+        ):
+            return "episode_ended"
+        return start, end - start
 
 
 def _parse_tool_args(call: dict[str, Any]) -> dict[str, Any]:
@@ -355,9 +471,8 @@ def export_replay_cases(
             for idx, call in enumerate(ordered_calls)
             if call.get("tool_call_id") is not None
         }
-        actions: list[dict[str, Any]] | None = (
-            None if spec.include_action_prefix else []
-        )
+        history: _ActionLog | None = None
+        actions: list[dict[str, Any]] = []
         for call in ordered_calls:
             if call.get("name") != spec.tool_name:
                 continue
@@ -373,19 +488,19 @@ def export_replay_cases(
                 continue
             tool_call_id = str(raw_call_id)
             tool_args = _parse_tool_args(call)
-            if actions is None:
-                actions = list(iter_jsonl(traj_root / "actions.jsonl"))
-            prefix = _slice_prefix_actions(
-                ordered_calls,
-                call_order,
-                actions,
-                tool_call_id,
-                replay.is_terminal_action if replay else None,
-            )
-            if prefix is None:
-                ignored_breakdown["episode_ended"] += 1
-                continue
-            prefix_start, prefix_len = prefix
+            prefix_start = prefix_len = 0
+            if spec.include_action_prefix:
+                if history is None:
+                    actions = list(iter_jsonl(traj_root / "actions.jsonl"))
+                    history = _ActionLog(ordered_calls, call_order, actions)
+                prefix = history.prefix(
+                    call_order[tool_call_id],
+                    replay.is_terminal_action if replay else None,
+                )
+                if isinstance(prefix, str):
+                    ignored_breakdown[prefix] += 1
+                    continue
+                prefix_start, prefix_len = prefix
 
             case_id = f"{recipe_tag}__{tool_call_id}"
             if case_id in case_call_order:

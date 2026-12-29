@@ -20,7 +20,9 @@ import sys
 import tracemalloc
 from argparse import Namespace
 from dataclasses import replace
+from datetime import datetime, timezone
 from textwrap import dedent
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -33,7 +35,8 @@ from rpent.evaluation import (
     run_tool_eval,
 )
 from rpent.robots import get_robot_spec
-from rpent.session import EnvState, Payload
+from rpent.session import EnvState, MissingInfo, Payload
+from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.tools.move_to.eval_spec import get_eval_spec
 
 
@@ -59,6 +62,16 @@ class _Trajectory:
             if receipt is not None
             else None,
         )
+
+    def set_execution_order(self, *calls):
+        if not calls:
+            calls = [call.tool_call_id for call in self.state.tool_call_records()]
+        for index, call in enumerate(calls):
+            self.state.update_tool_call(
+                call,
+                started_at=datetime.fromtimestamp(2 * index, timezone.utc),
+                ended_at=datetime.fromtimestamp(2 * index + 1, timezone.utc),
+            )
 
     def action(self, call, action, *, before=None, after=None, result=None):
         self.state.register_action(
@@ -174,6 +187,214 @@ def test_sampling_preserves_recording_order_for_calls_with_the_same_prefix(tmp_p
     assert [case.source["tool_call_id"] for case in cases] == ids
 
 
+def test_export_follows_action_order_when_calls_execute_in_reverse(tmp_path):
+    run = _Trajectory(tmp_path)
+    first = run.call(receipt={"move_status": "not_reached"})
+    second = run.call(receipt={"move_status": "not_reached"})
+    run.action(second, Payload("libero.action", [1] * 7))
+    run.action(second, Payload("libero.action", [2] * 7))
+    run.action(first, Payload("libero.action", [3] * 7))
+    run.save()
+
+    cases = load_replay_bundle(_export(tmp_path)).cases
+    prefixes = {
+        case.source["tool_call_id"]: [a["data"] for a in case.prefix_actions]
+        for case in cases
+    }
+    assert prefixes == {second: [], first: [[1] * 7, [2] * 7]}
+
+
+def test_export_locates_call_without_actions_by_execution_time(tmp_path):
+    run = _Trajectory(tmp_path)
+    later = run.call("execute_action")
+    target = run.call(receipt={"move_status": "plan_failed"})
+    earlier = run.call("execute_action")
+    run.set_execution_order(earlier, target, later)
+    run.action(
+        earlier,
+        Payload("libero.action", [1] * 7),
+        after=Payload("libero.observation", {"states": [0.05, 0, 0.2]}),
+    )
+    run.action(later, Payload("libero.action", [2] * 7))
+    run.save()
+
+    (case,) = load_replay_bundle(_export(tmp_path)).cases
+    assert [a["data"] for a in case.prefix_actions] == [[1] * 7]
+    assert case.expected["before_xyz"] == [0.05, 0, 0.2]
+
+
+@pytest.mark.parametrize(
+    "record,change,reason",
+    [
+        (0, {"started_at": None}, "unknown_target_boundary"),
+        (0, {"started_at": "bad time"}, "unknown_target_boundary"),
+        (0, {"started_at": "1970-01-01T00:00:00.500Z"}, "ambiguous_prefix_order"),
+        (0, {"started_at": "1970-01-01T00:00:02", "ended_at": None}, None),
+        (1, {"ended_at": None}, "unknown_action_boundary"),
+        (1, {"started_at": "1970-01-01T00:00:05Z"}, "unknown_action_boundary"),
+    ],
+)
+def test_export_needs_only_times_that_locate_a_no_action_call(
+    tmp_path, record, change, reason
+):
+    run = _Trajectory(tmp_path)
+    target = run.call(receipt={"move_status": "plan_failed"})
+    earlier = run.call(receipt={"move_status": "not_reached"})
+    run.set_execution_order(earlier, target)
+    run.action(earlier, Payload("libero.action", [1] * 7))
+    root = run.save()
+    path = root / "planners.jsonl"
+    planner = json.loads(path.read_text())
+    planner["tool_calls"][record].update(change)
+    path.write_text(json.dumps(planner) + "\n")
+
+    data = json.loads(_export(tmp_path).read_text())
+    assert data["summary"]["ignored_breakdown"] == ({reason: 1} if reason else {})
+    assert [c["prefix_len"] for c in data["cases"]] == ([0] if reason else [0, 1])
+
+
+def test_export_rejects_only_prefixes_that_include_an_unlinked_action(tmp_path):
+    run = _Trajectory(tmp_path)
+    first = run.call(receipt={"move_status": "not_reached"})
+    action = Payload("libero.action", [1] * 7)
+    run.action(first, action)
+    run.action(run.call("step"), action)
+    run.action(run.call("step"), action)
+    run.call("reset")
+    next_episode = run.call(receipt={"move_status": "not_reached"})
+    run.action(next_episode, action)
+    run.action(run.call("step"), action)
+    run.action(run.call(receipt={"move_status": "not_reached"}), action)
+    run.set_execution_order()
+    path = run.save() / "actions.jsonl"
+    lines = path.read_text().splitlines()
+    for index in (1, 4):
+        lines[index] = json.dumps({**json.loads(lines[index]), "tool_call_id": "T999"})
+    path.write_text("\n".join(lines) + "\n")
+
+    data = json.loads(_export(tmp_path).read_text())
+    assert [c["source"]["tool_call_id"] for c in data["cases"]] == [first, next_episode]
+    assert data["summary"]["ignored_breakdown"] == {"unknown_prefix_action": 1}
+
+
+def test_unconfirmed_execution_invalidates_later_calls_until_reset(tmp_path):
+    run = _Trajectory(tmp_path)
+    lost = run.call(status="failed")
+    before = run.call(receipt={"move_status": "not_reached"})
+    after = run.call(receipt={"move_status": "not_reached"})
+    reset = run.call("reset")
+    retry = run.call(receipt={"move_status": "plan_failed"})
+    run.set_execution_order(before, lost, after, reset, retry)
+    run.state.update_tool_call(
+        lost, missing={"after_observation_id": MissingInfo("capture_failed", "timeout")}
+    )
+    for call in (before, after):
+        run.action(call, Payload("libero.action", [1] * 7))
+    run.save()
+
+    data = json.loads(_export(tmp_path).read_text())
+    assert data["summary"]["ignored_breakdown"] == {"unconfirmed_execution": 1}
+    assert {c["source"]["tool_call_id"]: c["prefix_len"] for c in data["cases"]} == {
+        before: 0,
+        lost: 1,
+        retry: 0,
+    }
+
+
+def test_unconfirmed_execution_with_no_actions_only_blocks_prefix_replay(tmp_path):
+    run = _Trajectory(tmp_path)
+    lost = run.call("step", status="failed")
+    run.state.update_tool_call(
+        lost, missing={"after_observation_id": MissingInfo("capture_failed", "timeout")}
+    )
+    run.call(receipt={"move_status": "plan_failed"})
+    run.set_execution_order()
+    root = run.save()
+
+    summary = json.loads(_export(tmp_path).read_text())["summary"]
+    assert summary["ignored_breakdown"] == {"unconfirmed_execution": 1}
+    (root / "actions.jsonl").unlink()
+    summary = export_replay_cases(
+        root,
+        tmp_path / "offline.json",
+        spec=replace(get_eval_spec(), include_action_prefix=False),
+    )
+    assert summary["exported_cases"] == 1
+
+
+@pytest.mark.parametrize("confirmed_first", [False, True])
+def test_export_detects_a_lost_step_even_if_the_same_tool_recovers(
+    tmp_path, confirmed_first
+):
+    run = _Trajectory(tmp_path)
+    moving = run.call(receipt={"move_status": "not_reached"})
+    retry = run.call(receipt={"move_status": "not_reached"})
+    run.set_execution_order(moving, retry)
+
+    def step(x):
+        return {
+            "result": x,
+            "before_observation": {
+                "format": "libero.observation",
+                "data": {"states": [x, 0, 0]},
+            },
+            "steps": [
+                {
+                    "action": {"format": "libero.action", "data": [1] * 7},
+                    "after_observation": {
+                        "format": "libero.observation",
+                        "data": {"states": [x + 1, 0, 0]},
+                    },
+                    "result": {"format": "libero.step_result", "data": {}},
+                }
+            ],
+        }
+
+    client = Mock()
+    client.step.side_effect = [
+        *([step(0)] if confirmed_first else []),
+        TimeoutError(),
+        step(2),
+        step(3),
+    ]
+    env = CapturingEnvClient(client, run.state)
+    with ToolCallCapture(run.state, moving).bind():
+        if confirmed_first:
+            env.step([1])
+        with pytest.raises(TimeoutError):
+            env.step([1])
+        env.step([1])
+        env.step([1])
+    run.action(retry, Payload("libero.action", [1] * 7))
+    run.save()
+
+    data = json.loads(_export(tmp_path).read_text())
+    assert data["summary"]["ignored_breakdown"] == {"unconfirmed_execution": 1}
+    (case,) = data["cases"]
+    assert case["source"]["tool_call_id"] == moving
+    assert case["expected"] == ({"before_xyz": [0, 0, 0]} if confirmed_first else {})
+
+
+def test_export_uses_completed_reset_in_execution_order(tmp_path):
+    run = _Trajectory(tmp_path)
+    last = run.call("execute_action")
+    target = run.call(receipt={"move_status": "not_reached"})
+    reset = run.call("reset_episode")
+    step = run.call("execute_action")
+    run.set_execution_order(last, reset, step, target)
+    run.action(
+        last,
+        Payload("libero.action", [1] * 7),
+        result=Payload("libero.step_result", {"terminated": True}),
+    )
+    run.action(step, Payload("libero.action", [2] * 7))
+    run.action(target, Payload("libero.action", [3] * 7))
+    run.save()
+
+    (case,) = load_replay_bundle(_export(tmp_path)).cases
+    assert [a["data"] for a in case.prefix_actions] == [[2] * 7]
+
+
 def test_export_filters_before_reading_actions_and_honors_last_reset(tmp_path, capsys):
     run = _Trajectory(
         tmp_path / "a", seed=7, memory_profile="local", env_endpoint="external"
@@ -184,6 +405,7 @@ def test_export_filters_before_reading_actions_and_honors_last_reset(tmp_path, c
         action = Payload("libero.action", np.full(7, value), inline_array_paths=("",))
         run.action(run.call("execute_action"), action)
     run.call(xyz=[0, 0, 0], receipt={"move_status": "not_reached"})
+    run.set_execution_order()
     selected = run.save()
     other = _Trajectory(tmp_path / "b", "robocasa")
     other.call(receipt={"move_status": "plan_failed"})
@@ -213,6 +435,7 @@ def test_export_releases_large_observations_between_trajectories(tmp_path):
         obs = Payload("libero.observation", {"image": "x" * 128_000})
         run.action(run.call("step"), Payload("libero.action", [0] * 7), after=obs)
         run.call(receipt={"move_status": "not_reached"})
+        run.set_execution_order()
         roots.append(run.save())
 
     def peak(inputs):
@@ -280,6 +503,7 @@ def test_export_skips_calls_after_episode_end_until_reset(tmp_path, robot, step_
     run.call(receipt={"move_status": "plan_failed"})
     run.call("reset_episode" if robot == "libero" else "reset")
     after = run.call(status="failed", receipt={"error": "Controller failed"})
+    run.set_execution_order()
     run.save()
 
     bundle = json.loads(_export(tmp_path, "--good-sample", "1").read_text())
@@ -325,6 +549,7 @@ def test_cli_exports_and_replays_libero_case(tmp_path, monkeypatch, capsys):
     run.call(
         xyz=[0.105, 0, 0.2], receipt={"move_status": "not_reached", "reached": False}
     )
+    run.set_execution_order()
     run.save()
     cases = _export(tmp_path)
     assert json.loads(capsys.readouterr().out)["bad_breakdown"] == {"not_reached": 1}
