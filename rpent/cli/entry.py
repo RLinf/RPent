@@ -54,9 +54,10 @@ def _package_version() -> str:
 
 def _print_help() -> None:
     sys.stdout.write(
-        "usage: rpent [--venv DIR] <command> [options]\n"
+        "usage: rpent <command> [options]\n"
         "       rpent run [--venv DIR] --robot <name> [options]\n"
-        "       rpent --robot <name> [options]\n"
+        "       rpent [--venv DIR] {check-llm,memory,flywheel} [options]\n"
+        "       rpent --robot <name> [options]  (deprecated; use `rpent run --robot ...`)\n"
         "\n"
         "Unified CLI for RPent environment management, task execution, and tools.\n"
         "\n"

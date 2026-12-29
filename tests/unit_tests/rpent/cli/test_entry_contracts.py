@@ -568,4 +568,6 @@ def test_subcommand_help_uses_unified_rpent_prog_names(
     assert entry.main(["--help"]) == 0
     help_out = capsys.readouterr().out
     assert "rpent run [--venv DIR] --robot <name>" in help_out
+    assert "rpent [--venv DIR] {check-llm,memory,flywheel}" in help_out
+    assert "rpent --robot <name> [options]  (deprecated;" in help_out
     assert "rpent [--venv DIR] --robot" not in help_out
