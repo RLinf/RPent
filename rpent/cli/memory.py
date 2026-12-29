@@ -24,7 +24,7 @@ from rpent.memory import MemoryManager
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="rpent-memory")
+    parser = argparse.ArgumentParser(prog="rpent memory")
     parser.add_argument(
         "--memory-dir",
         type=Path,

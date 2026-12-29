@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""``rpent-install``: list, check, install, and diagnose component environments."""
+"""``rpent`` environment commands: list, check, install, and doctor."""
 
 from __future__ import annotations
 
@@ -120,12 +120,19 @@ def _add_target_flags(subparser: argparse.ArgumentParser) -> None:
     """Attach RLinf-style orthogonal component selectors to a subparser."""
     subparser.add_argument(
         "--robot",
-        "--env",
         dest="robots",
         action="append",
         default=[],
         metavar="NAME",
         help="select a robot component (e.g. libero -> robot-libero); repeatable",
+    )
+    subparser.add_argument(
+        "--env",
+        dest="robots",
+        action="append",
+        default=argparse.SUPPRESS,
+        metavar="NAME",
+        help=argparse.SUPPRESS,
     )
     subparser.add_argument(
         "--sim",
@@ -334,9 +341,9 @@ def command_doctor(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Return the argument parser for ``rpent-install``."""
+    """Return the argument parser for ``rpent`` environment commands."""
     parser = argparse.ArgumentParser(
-        prog="rpent-install",
+        prog="rpent",
         description="Install and diagnose RPent component environments.",
     )
     parser.add_argument(
@@ -411,7 +418,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run ``rpent-install`` and return a process exit code."""
+    """Run ``rpent`` environment commands and return a process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
     needs_checkout = not (args.command == "doctor" and args.fingerprint)
