@@ -78,6 +78,7 @@ CORE_TOP_LEVEL_PACKAGES = frozenset(
         "utils",
     }
 )
+CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
 ENV_SERVER_FORBIDDEN_PACKAGES = ("rpent.tools", "rpent.prompt", "rpent.planner")
 ENV_SERVER_ROBOT_FILES = frozenset({"env_server.py", "rlinf_env.py", "rpent_env.py"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
@@ -337,13 +338,12 @@ def check_imports(root: Path) -> list[Finding]:
                         Finding(path, line, "core must not import components.sim")
                     )
                 elif _under(module, "components.tools"):
-                    if relative == "rpent/cli/flywheel.py" and _under(
+                    if relative not in CORE_TOOL_ENTRY_POINTS or not _under(
                         module, "components.tools.flywheel"
                     ):
-                        continue
-                    findings.append(
-                        Finding(path, line, "core must not import components.tools")
-                    )
+                        findings.append(
+                            Finding(path, line, "core must not import components.tools")
+                        )
                 elif target is not None:
                     findings.append(
                         Finding(

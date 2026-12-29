@@ -38,6 +38,7 @@ from robots.robotwin.robot_spec import env_runtime_contract, replay_robotwin_act
 from robots.robotwin.toolkit import _capture_robotwin_call
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.evaluation import EvalCase, EvalRuntime
+from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.memory import MemoryManager
 from rpent.robots import get_robot_spec
 from rpent.session import EnvState, Payload
@@ -45,7 +46,6 @@ from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.session.trajectory_reader import iter_trajectories, read_array
 from rpent.tools import Tool, Toolkit, ToolResult
 from rpent.tools.direct_action import direct_action_tool
-from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils import templates
 from rpent.utils.rpc import RpcError
@@ -827,7 +827,7 @@ def test_prefix_replay_batches_consecutive_actions_of_the_same_format():
 
 def test_replay_move_to_preserves_the_idle_arm_and_partial_receipt():
     primitive, actions = _move_to_robot(terminate_after=2)
-    evaluator = get_eval_spec().create_evaluator(
+    evaluator = get_move_to_eval_spec().create_evaluator(
         get_robot_spec("robotwin"), Namespace()
     )
     case = EvalCase(

@@ -183,7 +183,7 @@ class _MoveToEvaluator:
         )
 
 
-def get_eval_spec() -> ToolEvalSpec:
+def get_move_to_eval_spec() -> ToolEvalSpec:
     """Return the CLI entry point for exporting and evaluating move_to cases."""
     from rpent.evaluation import ToolEvalSpec
 

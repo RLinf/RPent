@@ -114,7 +114,7 @@ class ToolEvaluator(Protocol):
 
 @dataclass(frozen=True)
 class ToolEvalSpec:
-    """Evaluation hooks provided by ``rpent/tools/<tool>/eval_spec.py``."""
+    """Describe how to export, replay, and grade a tool call."""
 
     tool_name: str
     description: str

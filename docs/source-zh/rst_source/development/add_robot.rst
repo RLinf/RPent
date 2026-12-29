@@ -591,7 +591,7 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 .. code-block:: python
 
    from rpent.robots import ReplaySpec
-   from rpent.tools.move_to.eval_spec import MoveToReplay
+   from rpent.evaluation.motion import MoveToReplay
 
    replay = ReplaySpec(
        replay_actions=replay_libero_actions,

@@ -22,8 +22,8 @@ from scipy.spatial.transform import Rotation
 
 from robots.libero.tools import LiberoPrimitives
 from rpent.evaluation import EvalCase, EvalRuntime
+from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.robots import get_robot_spec
-from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -63,7 +63,9 @@ def primitives(env, check_cancelled=lambda: None):
 
 
 def test_replay_evaluator_reports_absolute_yaw_error_only_for_yaw_targets():
-    evaluator = get_eval_spec().create_evaluator(get_robot_spec("libero"), Namespace())
+    evaluator = get_move_to_eval_spec().create_evaluator(
+        get_robot_spec("libero"), Namespace()
+    )
     env = MotionEnv()
     env.step(np.array([1, 0, 0, 0, 0, 0, -1]))
     args = {"xyz": [0.05, 0, 0], "target_yaw": -0.8, "max_steps": 1}

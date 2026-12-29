@@ -63,8 +63,8 @@ infrastructure manifests live under ``components/``: each component is a
 self-contained directory with a ``component.toml`` manifest, and components
 under ``components/infra/`` provide only that manifest without source code.
 
-The tool evaluation commands look for ``eval_spec.py`` in each package under
-``rpent/tools/`` and load only the selected tool's spec.
+Both tool evaluation commands use the same list of registered tools.
+Each robot supplies its own replay bindings for the selected tool.
 
 Import boundaries are enforced by ``tests/tooling/layout.py`` along the layer
 order ``robots/`` → ``components/tools/`` → ``components/models/`` → ``components/sim/`` → ``rpent/``:

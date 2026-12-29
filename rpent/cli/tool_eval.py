@@ -17,39 +17,31 @@
 from __future__ import annotations
 
 import argparse
-import importlib
-import importlib.util
 import json
-import pkgutil
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from rpent import tools
 from rpent.evaluation import (
     EvalInfrastructureError,
     ToolEvalSpec,
     load_replay_bundle,
     run_tool_eval,
 )
+from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.robots import get_robot_spec
+
+_EVAL_FACTORIES = {"move_to": get_move_to_eval_spec}
 
 
 def available_eval_tools() -> tuple[str, ...]:
-    """List core tools that provide an evaluation spec."""
-    found: list[str] = []
-    for info in pkgutil.iter_modules(tools.__path__):
-        if not info.ispkg or info.name.startswith("_"):
-            continue
-        if importlib.util.find_spec(f"rpent.tools.{info.name}.eval_spec") is not None:
-            found.append(info.name)
-    return tuple(sorted(found))
+    """List the tools with registered evaluation specs."""
+    return tuple(sorted(_EVAL_FACTORIES))
 
 
 def load_eval_spec(tool: str) -> ToolEvalSpec:
-    """Load the evaluation spec for a discovered tool."""
-    module = importlib.import_module(f"rpent.tools.{tool}.eval_spec")
-    return module.get_eval_spec()
+    """Build the evaluation spec for the selected tool."""
+    return _EVAL_FACTORIES[tool]()
 
 
 def _print_help(available: tuple[str, ...]) -> None:

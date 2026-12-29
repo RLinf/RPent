@@ -26,8 +26,8 @@ from scipy.spatial.transform import Rotation
 
 from robots.robocasa.primitives import RoboCasaPrimitives
 from rpent.evaluation import EvalCase, ReplayBundle, run_tool_eval
+from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.robots import get_robot_spec
-from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -90,7 +90,7 @@ def test_runner_restores_each_robocasa_prefix_with_one_reset(tmp_path):
     )
     invalid = EvalCase("invalid", {"xyz": [0, 0, 0.8], "max_steps": True}, "kitchen")
     report = run_tool_eval(
-        get_eval_spec(),
+        get_move_to_eval_spec(),
         ReplayBundle(
             "move_to",
             "robocasa",

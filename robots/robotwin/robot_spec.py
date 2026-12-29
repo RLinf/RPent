@@ -42,6 +42,7 @@ from rpent.components.models.backends import (
 )
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import DashboardSpec
+from rpent.evaluation.motion import MoveToReplay
 from rpent.memory import MemoryManager
 from rpent.robots.prompt_bundle import PromptBundle
 from rpent.robots.robot_spec import ReplaySpec, RobotSpec, RunConfig
@@ -51,7 +52,6 @@ from rpent.robots.runtime import (
     try_spawn_server,
     try_wait_server,
 )
-from rpent.tools.move_to.eval_spec import MoveToReplay
 from rpent.utils.config import (
     add_cuda_device_arg,
     get_memory_dir,

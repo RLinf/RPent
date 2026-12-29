@@ -866,7 +866,7 @@ to your robot's action and observation formats.
 .. code-block:: python
 
    from rpent.robots import ReplaySpec
-   from rpent.tools.move_to.eval_spec import MoveToReplay
+   from rpent.evaluation.motion import MoveToReplay
 
    replay = ReplaySpec(
        replay_actions=replay_libero_actions,

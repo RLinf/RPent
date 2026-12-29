@@ -23,8 +23,8 @@ from dataclasses import replace
 import pytest
 
 from rpent.cli import tool_cases, tool_eval
+from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.robots import get_robot_spec
-from rpent.tools.move_to.eval_spec import get_eval_spec
 
 
 @pytest.fixture
@@ -170,7 +170,7 @@ def test_missing_robot_dependency_keeps_its_name(monkeypatch):
 
 
 def test_non_exportable_tool(monkeypatch, capsys):
-    spec = replace(get_eval_spec(), classify_call=None)
+    spec = replace(get_move_to_eval_spec(), classify_call=None)
     monkeypatch.setattr(tool_eval, "load_eval_spec", lambda _: spec)
     assert tool_cases.main(["move_to"]) == 2
     assert "does not define a case exporter" in capsys.readouterr().err
@@ -185,7 +185,9 @@ def test_runtime_receives_robot_and_tool_options(bundle, monkeypatch, capsys):
         raise ConnectionError("sim died")
 
     robot = replace(get_robot_spec("libero"), init_runtime=start)
-    spec = replace(get_eval_spec(), add_run_args=lambda p: p.add_argument("--custom"))
+    spec = replace(
+        get_move_to_eval_spec(), add_run_args=lambda p: p.add_argument("--custom")
+    )
     monkeypatch.setattr(tool_eval, "get_robot_spec", lambda _: robot)
     monkeypatch.setattr(tool_eval, "load_eval_spec", lambda _: spec)
     data = json.loads(bundle.read_text())

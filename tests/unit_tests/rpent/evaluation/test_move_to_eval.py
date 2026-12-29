@@ -34,10 +34,10 @@ from rpent.evaluation import (
     load_replay_bundle,
     run_tool_eval,
 )
+from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.robots import get_robot_spec
 from rpent.session import EnvState, MissingInfo, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
-from rpent.tools.move_to.eval_spec import get_eval_spec
 
 
 class _Trajectory:
@@ -126,6 +126,8 @@ def test_discovery_defers_controllers_and_replay_until_needed(pytestconfig):
         for robot in robots:
             assert spec.create_evaluator(robot, Namespace()).metadata()["robot"] == robot.name
         assert "rpent.tools.move_to.controller" not in sys.modules
+        assert "rpent.tools.motion.move_to" not in sys.modules
+        assert "rpent.tools.motion.gripper" not in sys.modules
         assert "robots.libero.tools" not in sys.modules
         assert all(f"robots.{name}.primitives" not in sys.modules for name in names[1:])
     """)
@@ -138,7 +140,7 @@ def test_unsupported_robot_is_rejected_before_runtime_setup(tmp_path):
     logs = tmp_path / "logs"
     with pytest.raises(ValueError, match="yam.*does not support move_to replay"):
         run_tool_eval(
-            get_eval_spec(),
+            get_move_to_eval_spec(),
             ReplayBundle("move_to", "yam", {}, ()),
             robot_spec=get_robot_spec("yam"),
             args=Namespace(),
@@ -317,7 +319,7 @@ def test_unconfirmed_execution_with_no_actions_only_blocks_prefix_replay(tmp_pat
     summary = export_replay_cases(
         root,
         tmp_path / "offline.json",
-        spec=replace(get_eval_spec(), include_action_prefix=False),
+        spec=replace(get_move_to_eval_spec(), include_action_prefix=False),
     )
     assert summary["exported_cases"] == 1
 
@@ -441,7 +443,9 @@ def test_export_releases_large_observations_between_trajectories(tmp_path):
     def peak(inputs):
         tracemalloc.start()
         try:
-            export_replay_cases(inputs, tmp_path / "cases.json", spec=get_eval_spec())
+            export_replay_cases(
+                inputs, tmp_path / "cases.json", spec=get_move_to_eval_spec()
+            )
             return tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()

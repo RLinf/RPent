@@ -17,9 +17,9 @@ from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.evaluation import EvalCase, EvalRuntime, run_cases
+from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.memory import MemoryManager
 from rpent.robots import get_robot_spec
-from rpent.tools.move_to.eval_spec import get_eval_spec
 from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 
@@ -352,7 +352,7 @@ def test_replay_report_keeps_partial_execution_when_final_pose_is_lost(motion):
         )
 
     env.step_joint_update = lose_sync
-    evaluator = get_eval_spec().create_evaluator(
+    evaluator = get_move_to_eval_spec().create_evaluator(
         get_robot_spec("robodojo"), Namespace()
     )
     case = EvalCase(
