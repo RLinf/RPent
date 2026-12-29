@@ -460,6 +460,7 @@ def test_doctor_reports_missing_and_empty_fingerprints(tmp_path):
     assert len(checks) == 1
     assert checks[0].status == installer.FAIL
     assert installer.FINGERPRINT_NAME in checks[0].message
+    assert f"rpent install --robot <name> --venv {venv.resolve()}" in checks[0].message
     assert installer.inspect_installation(venv) is None
 
     installer.write_fingerprint(venv, {"targets": []})
@@ -491,7 +492,13 @@ def test_doctor_detects_stale_manifests_and_closure_drift(tmp_path, monkeypatch)
         encoding="utf-8",
     )
     stale = installer.check_installation(venv, root=repo)
-    assert any(c.status == installer.FAIL and "out of date" in c.message for c in stale)
+    assert any(
+        c.status == installer.FAIL
+        and "out of date" in c.message
+        and f"rpent install --infra a --venv {venv.resolve()}" in c.message
+        and "--force" not in c.message
+        for c in stale
+    )
 
     # Closure change triggers component-set drift with --force repair hint.
     manifest.write_text(
@@ -503,7 +510,7 @@ def test_doctor_detects_stale_manifests_and_closure_drift(tmp_path, monkeypatch)
     assert any(
         c.status == installer.FAIL
         and "different component set" in c.message
-        and "--force" in c.message
+        and f"rpent install --infra a --venv {venv.resolve()} --force" in c.message
         for c in drift
     )
 

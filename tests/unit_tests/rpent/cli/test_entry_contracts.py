@@ -261,6 +261,9 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
 ) -> None:
     missing = tmp_path / "no-such-venv"
     assert entry.main(["--venv", str(missing), "--robot", "libero"]) == 2
+    assert "rpent run --venv <dir> --robot <name>" in capsys.readouterr().err
+
+    assert entry.main(["run", "--venv", str(missing), "--robot", "libero"]) == 2
     assert "virtualenv not found" in capsys.readouterr().err
 
     venv = tmp_path / ".venv-libero"
@@ -561,3 +564,8 @@ def test_subcommand_help_uses_unified_rpent_prog_names(
     epilog = main_cli._build_argparser().epilog or ""
     assert "rpent check-llm" in epilog
     assert "rpent-check-llm" not in epilog
+
+    assert entry.main(["--help"]) == 0
+    help_out = capsys.readouterr().out
+    assert "rpent run [--venv DIR] --robot <name>" in help_out
+    assert "rpent [--venv DIR] --robot" not in help_out

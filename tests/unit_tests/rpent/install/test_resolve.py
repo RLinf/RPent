@@ -347,3 +347,7 @@ def test_format_install_command_maps_component_prefixes_and_flags() -> None:
         "--venv /tmp/.venv-rc --force"
     )
     assert format_install_command(["unknown-target"]) == "rpent install unknown-target"
+    assert (
+        format_install_command(["robot-libero"], venv=Path("/tmp/my venv"))
+        == "rpent install --robot libero --venv '/tmp/my venv'"
+    )

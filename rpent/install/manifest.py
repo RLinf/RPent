@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -149,7 +150,7 @@ def format_install_command(
         parts.extend(("--venv", str(venv)))
     if force:
         parts.append("--force")
-    return " ".join(parts)
+    return shlex.join(parts)
 
 
 def _read_toml(path: Path) -> dict[str, Any]:

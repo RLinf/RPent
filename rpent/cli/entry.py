@@ -55,7 +55,8 @@ def _package_version() -> str:
 def _print_help() -> None:
     sys.stdout.write(
         "usage: rpent [--venv DIR] <command> [options]\n"
-        "       rpent [--venv DIR] --robot <name> [options]\n"
+        "       rpent run [--venv DIR] --robot <name> [options]\n"
+        "       rpent --robot <name> [options]\n"
         "\n"
         "Unified CLI for RPent environment management, task execution, and tools.\n"
         "\n"
@@ -387,10 +388,16 @@ def main(
             sys.stderr.write(f"rpent: {exc}\n")
             return 2
     if first.startswith("-"):
+        if venv_path is not None:
+            sys.stderr.write(
+                "rpent: --venv cannot precede --robot; "
+                "use `rpent run --venv <dir> --robot <name> ...`\n"
+            )
+            return 2
         return _dispatch_runtime(
             "direct",
             remaining,
-            explicit_venv=venv_path,
+            explicit_venv=None,
             repo_root=repo_root,
         )
 
