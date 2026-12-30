@@ -102,7 +102,7 @@ class RoboDojoToolkit(Toolkit):
             self._publish_step(
                 robodojo_tools.dump_state(self._primitives, self._state, log=None)
             )
-        except Exception:
+        except BaseException:
             try:
                 self._primitives.close()
             except Exception:

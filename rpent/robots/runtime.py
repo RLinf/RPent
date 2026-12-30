@@ -31,6 +31,7 @@ from rpent.components.env.client import BaseEnvClient
 from rpent.dashboard.events import DashboardEventSink, RuntimeStatusEvent
 from rpent.dashboard.spec import RuntimeComponentSpec
 from rpent.utils.daemon import ProcessDaemon
+from rpent.utils.lifecycle import LifecycleScope
 from rpent.utils.rpc import wait_for_ready
 
 if TYPE_CHECKING:
@@ -43,16 +44,24 @@ class _ClosableClient(Protocol):
 
 
 def close_runtime_clients(runtime_kwargs: Mapping[str, Any]) -> list[str]:
-    """Close closable non-env client sessions produced by ``init_runtime`` in reverse order.
+    """Close closable client sessions produced by ``init_runtime`` in reverse order.
 
-    Skips :class:`~rpent.components.env.client.BaseEnvClient` instances because
-    environment server shutdown is owned by ``ProcessDaemon.stop()``, never by
-    client teardown on a potentially borrowed ``--env-endpoint`` (e.g. RoboDojo).
+    For :class:`~rpent.components.env.client.BaseEnvClient` instances, closes
+    only the local RPC/HTTP transport via :meth:`BaseEnvClient.close_transport`
+    and never invokes ``close()`` (so borrowed ``--env-endpoint`` servers stay
+    alive while local connection pools are released).
     """
     errors: list[str] = []
     seen_ids: set[int] = set()
     for name, value in reversed(list(runtime_kwargs.items())):
-        if value is None or id(value) in seen_ids or isinstance(value, BaseEnvClient):
+        if value is None or id(value) in seen_ids:
+            continue
+        if isinstance(value, BaseEnvClient):
+            seen_ids.add(id(value))
+            try:
+                value.close_transport()
+            except Exception as exc:
+                errors.append(f"{name}: {type(exc).__name__}: {exc}")
             continue
         if isinstance(value, _ClosableClient):
             seen_ids.add(id(value))
@@ -61,6 +70,45 @@ def close_runtime_clients(runtime_kwargs: Mapping[str, Any]) -> list[str]:
             except Exception as exc:
                 errors.append(f"{name}: {type(exc).__name__}: {exc}")
     return errors
+
+
+def register_runtime_teardown(
+    scope: LifecycleScope,
+    daemons: Sequence[ProcessDaemon],
+    runtime_kwargs: Mapping[str, Any],
+) -> None:
+    """Register owned daemons and runtime clients on ``scope`` for LIFO teardown.
+
+    Daemons are registered before clients so that LIFO teardown closes client
+    transports/sessions while subprocess servers are still alive, then stops
+    owned daemons in reverse spawn order.
+    """
+    for idx, daemon in enumerate(daemons):
+        label = getattr(daemon, "name", None) or f"daemon[{idx}]"
+        scope.register(
+            label,
+            daemon.stop,
+            critical=True,
+            dedupe_key=(id(daemon), "stop"),
+        )
+    for name, value in runtime_kwargs.items():
+        if value is None:
+            continue
+        if isinstance(value, BaseEnvClient):
+            scope.register(
+                f"{name}.close_transport",
+                value.close_transport,
+                critical=True,
+                dedupe_key=(id(value), "close_transport"),
+            )
+            continue
+        if isinstance(value, _ClosableClient):
+            scope.register(
+                name,
+                value.close,
+                critical=True,
+                dedupe_key=(id(value), "close"),
+            )
 
 
 def select_runtime_components(
@@ -94,13 +142,26 @@ def stop_owned_daemons(
     """Stop owned daemons in reverse insertion order, marking each killed
     component ``pending`` on the dashboard so the UI doesn't keep showing
     ``ready``/``starting`` for processes that no longer exist.
+
+    Removes each stopped entry from ``daemons`` so repeated calls are
+    idempotent and never double-stop a daemon.
     """
-    for component, daemon in reversed(list(daemons.items())):
+    while daemons:
+        component, daemon = daemons.popitem()
         try:
             daemon.stop()
         except Exception:
             pass
         dashboard_events.emit(RuntimeStatusEvent(component, "pending"))
+
+
+def _close_rpc_quietly(rpc: Any) -> None:
+    close_fn = getattr(rpc, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:
+            pass
 
 
 def try_spawn_server(
@@ -110,15 +171,22 @@ def try_spawn_server(
     spawn_fn: Callable[[], tuple[ProcessDaemon | None, RpcClient]],
 ) -> tuple[ProcessDaemon | None, RpcClient]:
     dashboard_events.emit(RuntimeStatusEvent(component, "starting"))
+    rpc: RpcClient | None = None
     try:
         daemon, rpc = spawn_fn()
         if daemon is not None:
             daemons[component] = daemon
         return daemon, rpc
     except Exception as exc:
+        _close_rpc_quietly(rpc)
         stop_owned_daemons(daemons, dashboard_events)
         dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
         raise RuntimeError(f"[{component}] spawn failed: {exc}") from exc
+    except BaseException as exc:
+        _close_rpc_quietly(rpc)
+        stop_owned_daemons(daemons, dashboard_events)
+        dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
+        raise
 
 
 def try_wait_server(
@@ -142,5 +210,9 @@ def try_wait_server(
         raise RuntimeError(
             f"[{component}] wait / client connect failed: {exc}"
         ) from exc
+    except BaseException as exc:
+        stop_owned_daemons(daemons, dashboard_events)
+        dashboard_events.emit(RuntimeStatusEvent(component, "failed", error=exc))
+        raise
     dashboard_events.emit(RuntimeStatusEvent(component, "ready"))
     return result

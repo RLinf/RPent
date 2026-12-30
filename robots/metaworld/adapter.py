@@ -45,6 +45,7 @@ from rpent.tools.robot import (
     RobotSnapshot,
     SnapshotStore,
 )
+from rpent.utils.lifecycle import LifecycleScope
 
 if TYPE_CHECKING:
     from rpent.memory import MemoryManager
@@ -240,6 +241,18 @@ class MetaWorldWamProvider(BaseToolProvider):
         return ToolResult(data={"steps": steps})
 
 
+def _mount_owned(toolkit: Toolkit, provider: BaseToolProvider) -> None:
+    """Mount a newly constructed provider, closing it if ``mount()`` fails."""
+    try:
+        toolkit.mount(provider)
+    except BaseException:
+        try:
+            provider.close()
+        except Exception:
+            pass
+        raise
+
+
 def build_metaworld_toolkit(
     *,
     runtime_kwargs: dict[str, Any],
@@ -267,34 +280,45 @@ def build_metaworld_toolkit(
         store, source=adapter, solved_fn=adapter.solved
     )
 
-    toolkit = Toolkit(
-        dashboard_events=dashboard_events,
-        state=env_state,
-        memory=memory,
-        image_delivery=image_delivery,
-        hooks=observation,
-    )
     try:
+        toolkit = Toolkit(
+            dashboard_events=dashboard_events,
+            state=env_state,
+            memory=memory,
+            image_delivery=image_delivery,
+            hooks=observation,
+        )
+    except BaseException:
+        try:
+            observation.close()
+        except Exception:
+            pass
+        raise
+
+    with LifecycleScope("metaworld.build_toolkit") as rollback:
+        rollback.defer(toolkit, name="toolkit.close", critical=True)
+        _mount_owned(toolkit, observation)
         adapter.bind_cancel(toolkit.raise_if_cancelled)
-        toolkit.mount(observation)
-        toolkit.mount(
+        _mount_owned(
+            toolkit,
             MotionToolProvider(
                 arm=adapter,
                 gripper=adapter,
                 check_cancelled=toolkit.raise_if_cancelled,
-            )
+            ),
         )
-        toolkit.mount(PerceptionToolProvider(store, segmenter=sam3, state=env_state))
+        _mount_owned(
+            toolkit, PerceptionToolProvider(store, segmenter=sam3, state=env_state)
+        )
         if wam_client is not None:
-            toolkit.mount(
+            _mount_owned(
+                toolkit,
                 MetaWorldWamProvider(
                     adapter,
                     wam_client,
                     check_cancelled=toolkit.raise_if_cancelled,
-                )
+                ),
             )
         toolkit.capture_initial_state()
+        rollback.transfer_to(LifecycleScope("metaworld.build_toolkit.handed_off"))
         return toolkit
-    except BaseException:
-        toolkit.close()
-        raise

@@ -26,10 +26,12 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.exploration import AttemptBudget, exploration_reset_refusal
-from rpent.utils.logging import get_output_dir
+from rpent.utils.logging import get_logger, get_output_dir
 
 if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
+
+logger = get_logger("yam_toolkit")
 
 
 _RECIPE_ACTIONS = {
@@ -502,20 +504,38 @@ class YamToolkit(Toolkit):
         return ToolResult(data=payload)
 
     def close(self) -> None:
-        super().close()
+        drained = False
         stop_error = None
         try:
-            self._primitives.env.request_stop()
-        except Exception as error:
-            stop_error = error
-        self._save_episode_video()
-        if stop_error:
+            super().close()
+            drained = True
+        finally:
+            primitives = getattr(self, "_primitives", None)
+            if primitives is not None:
+                try:
+                    primitives.env.request_stop()
+                except Exception as error:
+                    stop_error = error
+                if drained and stop_error is None:
+                    self._save_episode_video()
+                else:
+                    try:
+                        self._save_episode_video()
+                    except Exception:
+                        logger.warning(
+                            "failed to save episode video during failed close",
+                            exc_info=True,
+                        )
+        if drained and stop_error:
             raise RuntimeError(
                 "Could not deliver YAM stop request during toolkit close"
             ) from stop_error
 
     def _save_episode_video(self) -> None:
-        frames = self._primitives.stop_recording()
+        primitives = getattr(self, "_primitives", None)
+        if primitives is None:
+            return
+        frames = primitives.stop_recording()
         if frames:
             self._state.save(
                 f"episode_{self._attempt_budget.attempt:03d}.mp4",

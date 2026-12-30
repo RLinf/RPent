@@ -41,12 +41,14 @@ from rpent.tools.exploration import (
     exploration_reset_refusal,
 )
 from rpent.tools.toolkit import Toolkit
-from rpent.utils.logging import get_output_dir
+from rpent.utils.logging import get_logger, get_output_dir
 
 if TYPE_CHECKING:
     from components.tools.geometry.local_point_agent import VisualGrounder
     from robots.libero.env_client import LiberoEnvClient
     from rpent.memory.manager import MemoryManager
+
+logger = get_logger("libero_toolkit")
 
 
 class LiberoToolkit(Toolkit):
@@ -86,6 +88,7 @@ class LiberoToolkit(Toolkit):
         self._solved: bool = False
         # Bound the resettable attempts owned by this planner session.
         self._attempt_budget = AttemptBudget(attempts_per_session)
+        self._video: EpisodeVideoRecorder | None = None
         self.init_primitives(runtime_kwargs=runtime_kwargs)
         self._register_libero_tools(generic_tools=generic_tools)
         self._geometry = None
@@ -292,8 +295,23 @@ class LiberoToolkit(Toolkit):
 
     def close(self) -> None:
         """Save the episode video on close."""
-        super().close()
-        self._video.save_episode_video()
+        drained = False
+        try:
+            super().close()
+            drained = True
+        finally:
+            video = getattr(self, "_video", None)
+            if video is not None:
+                if drained:
+                    video.save_episode_video()
+                else:
+                    try:
+                        video.save_episode_video()
+                    except Exception:
+                        logger.warning(
+                            "failed to save episode video during failed close",
+                            exc_info=True,
+                        )
 
     def solved(self) -> bool:
         """Return whether this run has completed the task."""

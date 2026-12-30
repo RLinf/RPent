@@ -1521,3 +1521,141 @@ def test_tool_refused_skips_state_capture_and_non_finite_checks_nested_models() 
         assert exc_info.value.errors[0]["loc"] == ("m", "x")
     validated = schema_only.validate({"m": _NestedFloat(x=1.5)})
     assert isinstance(validated["m"], _NestedFloat) and validated["m"].x == 1.5
+
+
+def test_close_providers_handles_single_and_double_keyboard_interrupt() -> None:
+    """Single KeyboardInterrupt still closes remaining providers; second aborts immediately."""
+    closed: list[str] = []
+
+    class _InterruptProvider(BaseToolProvider):
+        def __init__(self, name: str, *, exc: BaseException | None = None) -> None:
+            super().__init__(name)
+            self._exc = exc
+
+        def tools(self):
+            return ()
+
+        def close(self) -> None:
+            closed.append(self.name)
+            if self._exc is not None:
+                raise self._exc
+
+    tk1 = Toolkit(memory=None, include_common_tools=False)
+    ki1 = KeyboardInterrupt("first")
+    tk1.mount(_InterruptProvider("p1"))
+    tk1.mount(_InterruptProvider("p2", exc=ki1))
+    tk1.mount(_InterruptProvider("p3"))
+
+    with pytest.raises(KeyboardInterrupt) as exc_info:
+        tk1.close()
+    assert exc_info.value is ki1
+    assert closed == ["p3", "p2", "p1"]
+    assert tk1._providers_closed is True
+
+    closed.clear()
+    tk2 = Toolkit(memory=None, include_common_tools=False)
+    ki_a = KeyboardInterrupt("a")
+    ki_b = KeyboardInterrupt("b")
+    tk2.mount(_InterruptProvider("p1"))
+    tk2.mount(_InterruptProvider("p2", exc=ki_b))
+    tk2.mount(_InterruptProvider("p3", exc=ki_a))
+
+    with pytest.raises(KeyboardInterrupt) as exc_info2:
+        tk2.close()
+    assert exc_info2.value is ki_a
+    # p3 and p2 both interrupted -> break before closing p1.
+    assert closed == ["p3", "p2"]
+    assert tk2._providers_closed is False
+    assert [p.name for p in tk2._providers] == ["p1"]
+    # Subsequent close finishes draining p1.
+    tk2.close()
+    assert closed == ["p3", "p2", "p1"]
+    assert tk2._providers_closed is True
+
+
+def test_register_mcp_closes_internal_provider_when_mount_raises(monkeypatch) -> None:
+    """register_mcp_servers and register_mcp_tools close the fresh provider if mount() fails."""
+    from rpent.tools import mcp_tools
+    from rpent.tools.mcp_tools import register_mcp_servers, register_mcp_tools
+
+    closed_count = 0
+    orig_close = McpToolProvider.close
+
+    def _tracking_close(self: McpToolProvider) -> None:
+        nonlocal closed_count
+        closed_count += 1
+        orig_close(self)
+
+    monkeypatch.setattr(McpToolProvider, "close", _tracking_close)
+    spec = McpServerSpec(name="srv", url="http://127.0.0.1:9999/mcp")
+
+    frozen_tk = Toolkit(memory=None, include_common_tools=False)
+    frozen_tk.freeze()
+    try:
+        with pytest.raises(RuntimeError, match="frozen"):
+            register_mcp_servers(frozen_tk, [spec])
+        assert closed_count == 1
+
+        with pytest.raises(RuntimeError, match="frozen"):
+            register_mcp_tools(frozen_tk, [spec], tools={"srv": ["tool_a"]})
+        assert closed_count == 2
+    finally:
+        frozen_tk.close()
+
+    # Even if provider.close() raises, the primary mount exception is preserved.
+    def _failing_close(self: McpToolProvider) -> None:
+        nonlocal closed_count
+        closed_count += 1
+        raise RuntimeError("close failure")
+
+    monkeypatch.setattr(mcp_tools.McpToolProvider, "close", _failing_close)
+    frozen_tk2 = Toolkit(memory=None, include_common_tools=False)
+    frozen_tk2.freeze()
+    try:
+        with pytest.raises(RuntimeError, match="frozen"):
+            register_mcp_servers(frozen_tk2, [spec])
+        assert closed_count == 3
+    finally:
+        frozen_tk2.close()
+
+
+def test_close_providers_same_thread_reentrant_close_no_deadlock() -> None:
+    """A provider whose close() re-entrantly calls tk.close() completes without deadlocking."""
+    closed: list[str] = []
+
+    class _SimpleProvider(BaseToolProvider):
+        def tools(self):
+            return ()
+
+        def close(self) -> None:
+            closed.append(self.name)
+
+    tk = Toolkit(memory=None, include_common_tools=False)
+
+    class _ReentrantProvider(BaseToolProvider):
+        def tools(self):
+            return ()
+
+        def close(self) -> None:
+            closed.append(self.name)
+            tk.close()
+
+    tk.mount(_SimpleProvider("p1"))
+    tk.mount(_ReentrantProvider("p2"))
+    tk.mount(_SimpleProvider("p3"))
+
+    errors: list[BaseException] = []
+
+    def _run_close() -> None:
+        try:
+            tk.close()
+        except BaseException as exc:  # pragma: no cover - surfaced by assert below
+            errors.append(exc)
+
+    thread = threading.Thread(target=_run_close, daemon=True)
+    thread.start()
+    thread.join(timeout=5.0)
+    assert not thread.is_alive(), "re-entrant tk.close() deadlocked"
+    assert errors == []
+    assert closed == ["p3", "p2", "p1"]
+    assert tk._providers_closed is True

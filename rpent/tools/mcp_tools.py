@@ -268,7 +268,13 @@ def register_mcp_servers(
     pending = [spec for spec in servers if spec.name not in attached]
     if not pending:
         return ()
-    return toolkit.mount(McpToolProvider(pending))
+    provider = McpToolProvider(pending)
+    try:
+        return toolkit.mount(provider)
+    except BaseException:
+        with contextlib.suppress(Exception):
+            provider.close()
+        raise
 
 
 def register_mcp_tools(
@@ -298,13 +304,17 @@ def register_mcp_tools(
     Returns:
         The registered ``<server>__<tool>`` tool names, in the order given.
     """
-    return toolkit.mount(
-        McpToolProvider(
-            servers,
-            selected_tools=tools,
-            sync_with_robot=sync_with_robot,
-        )
+    provider = McpToolProvider(
+        servers,
+        selected_tools=tools,
+        sync_with_robot=sync_with_robot,
     )
+    try:
+        return toolkit.mount(provider)
+    except BaseException:
+        with contextlib.suppress(Exception):
+            provider.close()
+        raise
 
 
 def _extract_mcp_annotations(tool: Any) -> dict[str, bool | None]:

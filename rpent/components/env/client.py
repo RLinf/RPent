@@ -17,15 +17,22 @@
 from __future__ import annotations
 
 from functools import cached_property
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
 from rpent.components.env.action_spec import validate_action
 
 
+@runtime_checkable
+class _ClosableTransport(Protocol):
+    def close(self) -> None: ...
+
+
 class BaseEnvClient:
     """Unified env client base class."""
+
+    _client: Any = None
 
     _TIMEOUT_S: dict[str, float] = {
         "default": 30.0,
@@ -139,3 +146,13 @@ class BaseEnvClient:
         return self._client.call(
             "env.get_task_language", timeout_s=self._TIMEOUT_S["default"]
         )
+
+    def close_transport(self) -> None:
+        """Close the local RPC/HTTP transport pool and session handle.
+
+        Never sends an ``env.close`` RPC, so calling this on a client attached
+        to a borrowed ``--env-endpoint`` server releases local resources
+        without tearing down the remote environment.
+        """
+        if isinstance(self._client, _ClosableTransport):
+            self._client.close()

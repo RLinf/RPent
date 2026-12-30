@@ -44,6 +44,7 @@ from rpent.utils.config import (
     resolve_cuda_device,
 )
 from rpent.utils.daemon import ProcessDaemon, pick_free_port
+from rpent.utils.lifecycle import LifecycleScope
 from rpent.utils.rpc import make_rpc_client
 
 
@@ -143,7 +144,15 @@ def _spawn(args, output_dir):
         log_path=str(output_dir / "env_server.log"),
     )
     daemon.start()
-    return daemon, make_rpc_client(f"http://{host}:{port}")
+    try:
+        rpc = make_rpc_client(f"http://{host}:{port}")
+    except BaseException:
+        try:
+            daemon.stop()
+        except Exception:
+            pass
+        raise
+    return daemon, rpc
 
 
 def _connect_wam(endpoint: str, dashboard_events) -> Any:
@@ -179,43 +188,56 @@ def _init_runtime(args, output_dir, dashboard_events, components=None):
             f"got {sorted(unknown)}"
         )
     runtime_kwargs: dict[str, Any] = {}
-    if "wam" in selected:
-        runtime_kwargs["wam_client"] = _connect_wam(args.am_endpoint, dashboard_events)
-    if "env" not in selected:
-        return [], runtime_kwargs
-    daemons = {}
-    expected = {
-        "task": args.task,
-        "seed": args.seed,
-        "max_episode_steps": args.max_episode_steps,
-        "camera": args.camera,
-    }
-    try:
-        daemon, rpc = try_spawn_server(
-            daemons, dashboard_events, "env", lambda: _spawn(args, output_dir)
-        )
-
-        def connect() -> MetaWorldEnvClient:
-            client = MetaWorldEnvClient(rpc, expected_meta=expected)
-            write_json_atomic(
-                output_dir / "environment.json", client.get_runtime_info()
+    daemons: dict[str, ProcessDaemon] = {}
+    with LifecycleScope("metaworld.init_runtime") as rollback:
+        if "wam" in selected:
+            wam_client = _connect_wam(args.am_endpoint, dashboard_events)
+            # Register event emission before close() so LIFO closes the client
+            # first and still emits "pending" even if close() fails.
+            rollback.register(
+                "wam.pending",
+                lambda: dashboard_events.emit(RuntimeStatusEvent("wam", "pending")),
             )
-            return client
+            rollback.defer(wam_client, name="wam_client", critical=True)
+            runtime_kwargs["wam_client"] = wam_client
+        if "env" in selected:
+            expected = {
+                "task": args.task,
+                "seed": args.seed,
+                "max_episode_steps": args.max_episode_steps,
+                "camera": args.camera,
+            }
+            daemon, rpc = try_spawn_server(
+                daemons, dashboard_events, "env", lambda: _spawn(args, output_dir)
+            )
+            if daemon is not None:
 
-        runtime_kwargs["env_client"] = try_wait_server(
-            daemons,
-            dashboard_events,
-            "env",
-            rpc,
-            daemon,
-            120,
-            post_fn=connect,
-        )
-    except BaseException:
-        if "wam_client" in runtime_kwargs:
-            runtime_kwargs["wam_client"].close()
-            dashboard_events.emit(RuntimeStatusEvent("wam", "pending"))
-        raise
+                def _stop_env_daemon() -> None:
+                    remaining = daemons.pop("env", None)
+                    if remaining is not None:
+                        remaining.stop()
+
+                rollback.register("env.daemon.stop", _stop_env_daemon, critical=True)
+            if callable(getattr(rpc, "close", None)):
+                rollback.defer(rpc, name="env.rpc.close", critical=True)
+
+            def connect() -> MetaWorldEnvClient:
+                client = MetaWorldEnvClient(rpc, expected_meta=expected)
+                write_json_atomic(
+                    output_dir / "environment.json", client.get_runtime_info()
+                )
+                return client
+
+            runtime_kwargs["env_client"] = try_wait_server(
+                daemons,
+                dashboard_events,
+                "env",
+                rpc,
+                daemon,
+                120,
+                post_fn=connect,
+            )
+        rollback.transfer_to(LifecycleScope("metaworld.init_runtime.handed_off"))
     return list(daemons.values()), runtime_kwargs
 
 

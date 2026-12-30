@@ -22,6 +22,7 @@ Server-side counterparts live in :mod:`rpent.utils.rpc.rpc_facade` (the
 from __future__ import annotations
 
 import atexit
+import threading
 import uuid
 from typing import Any
 
@@ -48,6 +49,9 @@ class RpcClient:
             f"rpc_{uuid.uuid4().hex}" if enable_sessions else None
         )
         self._closed = False
+        self._closing = False
+        self._closing_thread_id: int | None = None
+        self._close_cond = threading.Condition(threading.Lock())
         if self._session_id is not None:
             atexit.register(self.close)
 
@@ -56,23 +60,39 @@ class RpcClient:
 
         Called automatically at exit via atexit. Failures are swallowed
         (the process is exiting anyway; the server's sweep thread is the
-        fallback for crashed clients). Idempotent: a ``_closed`` flag guards
-        against double-close when atexit fires after a manual ``close()``.
+        fallback for crashed clients). Idempotent: ``_closed`` and ``_closing``
+        guarded by ``_close_cond`` prevent double-close when atexit fires after
+        a manual ``close()``, serialize concurrent callers until teardown
+        finishes, and return immediately on same-thread re-entry.
         """
-        if self._closed:
-            return
-        self._closed = True
-        if self._session_id is not None:
-            atexit.unregister(self.close)
-        if self._session_id is not None:
-            try:
-                self.call("healthz", timeout_s=0.5)
-            except Exception:
+        with self._close_cond:
+            if self._closed:
                 return
-            try:
-                self.call("session.close", timeout_s=1.0)
-            except Exception:
-                pass
+            if self._closing:
+                if self._closing_thread_id == threading.get_ident():
+                    return
+                while not self._closed:
+                    self._close_cond.wait()
+                return
+            self._closing = True
+            self._closing_thread_id = threading.get_ident()
+        try:
+            if self._session_id is not None:
+                atexit.unregister(self.close)
+                try:
+                    self.call("healthz", timeout_s=0.5)
+                except Exception:
+                    return
+                try:
+                    self.call("session.close", timeout_s=1.0)
+                except Exception:
+                    pass
+        finally:
+            with self._close_cond:
+                self._closing = False
+                self._closed = True
+                self._closing_thread_id = None
+                self._close_cond.notify_all()
 
     def __enter__(self) -> RpcClient:
         return self

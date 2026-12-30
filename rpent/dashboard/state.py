@@ -275,18 +275,29 @@ class DashboardState:
     def unbind_toolkit(self, toolkit: Toolkit) -> None:
         """Stop new calls, cancel the active operation, and drain this Toolkit."""
         toolkit_key = id(toolkit)
+        operator: HumanInTheLoopInput | None = None
+        operator_error: Exception | None = None
         with self._condition:
             if self._toolkit is toolkit:
                 self._toolkit = None
-                if self.operator is not None:
-                    self.operator.close()
-                    self.operator = None
+                self.operator_exploration = False
+                operator = self.operator
+                self.operator = None
                 self._projection_changed_locked()
-        toolkit.cancel_active_and_wait()
-        with self._condition:
-            self._condition.wait_for(
-                lambda: self._active_primitive_calls.get(toolkit_key, 0) == 0,
-            )
+        try:
+            if operator is not None:
+                try:
+                    operator.close()
+                except Exception as exc:
+                    operator_error = exc
+        finally:
+            toolkit.cancel_active_and_wait()
+            with self._condition:
+                self._condition.wait_for(
+                    lambda: self._active_primitive_calls.get(toolkit_key, 0) == 0,
+                )
+        if operator_error is not None:
+            raise operator_error
 
     def _primitives_available_locked(self) -> bool:
         """Return whether manual primitives are safe at this planner boundary."""

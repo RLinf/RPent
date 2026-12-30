@@ -77,7 +77,125 @@ def test_failed_spawn_closes_log(monkeypatch, tmp_path):
     with pytest.raises(OSError, match="cannot spawn"):
         daemon.start()
     assert logs[0].closed
+    assert daemon._log_f is None
     daemon.stop()
+
+
+def test_interrupted_spawn_closes_log(monkeypatch, tmp_path):
+    logs = []
+
+    def interrupt_spawn(*args, **kwargs):
+        logs.append(kwargs["stdout"])
+        raise KeyboardInterrupt("ctrl-c during spawn")
+
+    monkeypatch.setattr(subprocess, "Popen", interrupt_spawn)
+    daemon, _ = _python_daemon(tmp_path, "pass")
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c during spawn"):
+        daemon.start()
+    assert logs[0].closed
+    assert daemon._log_f is None
+    daemon.stop()
+
+
+def test_stop_tolerates_stdin_close_oserror_and_closes_log(tmp_path):
+    class _BrokenStdin:
+        def close(self) -> None:
+            raise OSError("broken pipe")
+
+    class _ExitedProc:
+        pid = 12345
+        stdin = _BrokenStdin()
+
+        def poll(self) -> int:
+            return 0
+
+    daemon, log_path = _python_daemon(tmp_path, "pass")
+    log_f = open(log_path, "a")
+    daemon._proc = _ExitedProc()  # type: ignore[assignment]
+    daemon._log_f = log_f
+
+    daemon.stop()
+
+    assert log_f.closed
+    assert daemon._log_f is None
+
+
+def test_stop_bounds_wait_after_sigkill_and_closes_log(tmp_path, caplog):
+    wait_calls: list[float | None] = []
+    killed = False
+
+    class _UnkillableProc:
+        pid = 54321
+        stdin = None
+
+        def poll(self) -> int | None:
+            return None
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            nonlocal killed
+            killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            wait_calls.append(timeout)
+            raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout or 0.0)
+
+    daemon, log_path = _python_daemon(tmp_path, "pass")
+    log_f = open(log_path, "a")
+    daemon._proc = _UnkillableProc()  # type: ignore[assignment]
+    daemon._log_f = log_f
+
+    daemon.stop(timeout=0.2)
+
+    assert killed is True
+    assert wait_calls == [0.2, 5.0]
+    assert log_f.closed
+    assert daemon._log_f is None
+
+
+def test_stop_keyboard_interrupt_in_wait_still_closes_stdin_and_log(
+    tmp_path: Path,
+) -> None:
+    class _TrackingStdin:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    ki = KeyboardInterrupt("ctrl-c during wait")
+
+    class _InterruptedProc:
+        pid = 24680
+
+        def __init__(self) -> None:
+            self.stdin = _TrackingStdin()
+
+        def poll(self) -> int | None:
+            return None
+
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            del timeout
+            raise ki
+
+    daemon, log_path = _python_daemon(tmp_path, "pass")
+    log_f = open(log_path, "a")
+    proc = _InterruptedProc()
+    daemon._proc = proc  # type: ignore[assignment]
+    daemon._log_f = log_f
+
+    with pytest.raises(KeyboardInterrupt) as exc_info:
+        daemon.stop(timeout=1.0)
+
+    assert exc_info.value is ki
+    assert proc.stdin.closed is True
+    assert log_f.closed is True
+    assert daemon._log_f is None
 
 
 def test_daemon_starts_logs_and_stops_idempotently(tmp_path: Path) -> None:

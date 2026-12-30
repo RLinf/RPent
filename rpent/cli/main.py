@@ -73,7 +73,8 @@ from rpent.planner.check import (
 from rpent.planner.context.strategy import BUILTIN_CONTEXT_STRATEGIES
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
-from rpent.robots.runtime import close_runtime_clients
+from rpent.robots.runtime import register_runtime_teardown
+from rpent.utils.lifecycle import CleanupError, LifecycleScope, sigterm_guard
 from rpent.utils.logging import get_logger, init_output_dir
 from rpent.utils.mcp_servers import (
     McpServerSpec,
@@ -84,6 +85,11 @@ from rpent.utils.mcp_servers import (
 # The ``rpent`` console script ships with the core wheel, but a run needs the
 # planner layer.
 _PLANNER_CORE_MODULE = "pydantic_ai"
+
+
+def _raise_sigterm(signum: int) -> None:
+    """Convert SIGTERM into SystemExit with the POSIX 128+signum exit code."""
+    raise SystemExit(128 + signum)
 
 
 def _missing_planner_module() -> str | None:
@@ -740,128 +746,10 @@ def main() -> int:
     prompt_bundle = robot_spec.prompts
     user_msg = prompt_bundle.render("user", variables=prompt_vars)
 
-    operator_input = None
-    if human_interactive_exploration:
-        from rpent.tools.human_in_the_loop import HumanInTheLoopInput
-
-        # The native CLI reads between runs, leaving the TTY available to tools.
-        operator_input = HumanInTheLoopInput(interactive=args.tui and not native_cli)
-    input_queue: "queue.Queue[str | None] | None" = None
-    await_first_prompt: "Callable[[], str | None] | None" = None
-    if args.tui and not native_cli:
-        from rpent.cli.tui import (
-            start_first_prompt_resolver,
-            start_interactive_reader,
-        )
-
-        input_queue = queue.Queue()
-        is_stateless = resolved_policy.uses_stateless_loop
-        queued_help = (
-            "Stateless mode accepts only the opening prompt (follow-up "
-            "messages are not supported).\n"
-            "/interrupt or /quit cancels the current run.\n"
-            if is_stateless
-            else (
-                "Messages queue until the current turn completes.\n"
-                "/interrupt [message] stops the current turn, then sends queued input "
-                "(or the supplied message first).\n"
-                if args.planner in EXTERNALLY_CONFIGURED_PLANNERS
-                else ""
-            )
-        )
-        # Pre-fill the first prompt with the rendered default task (editable
-        # preset);
-        start_interactive_reader(
-            input_queue,
-            first_prompt_default=user_msg,
-            extra_help=queued_help
-            + (operator_input.help_text if operator_input else ""),
-            **(
-                {
-                    "line_handler": operator_input.route_line,
-                    "on_close": operator_input.close,
-                }
-                if operator_input is not None
-                else {}
-            ),
-        )
-        if is_stateless:
-            logger.info(
-                "interactive mode on (%s, %s): the built-in task is "
-                "pre-filled — edit it and press Enter, submit it as-is, or clear "
-                "it to type your own. Follow-up messages are not supported; use "
-                "/interrupt or /quit to cancel. /help for commands.",
-                resolved_policy.context_strategy,
-                args.planner,
-            )
-        else:
-            logger.info(
-                "interactive mode on: the built-in task is pre-filled — "
-                "edit it and press Enter, submit it as-is, or clear it to "
-                "type your own. Follow-up messages queue until the turn completes; "
-                "use /interrupt [message] to interrupt and send ahead of the queue. "
-                "/help for commands."
-            )
-        # Resolve the opening prompt on a background thread so the user can type
-        # it while the (slow) env/VLA servers boot below.
-        await_first_prompt = start_first_prompt_resolver(input_queue)
-
-    # --- initialise robot runtime --------------------------------------------
-    daemons, runtime_kwargs = robot_spec.init_runtime(
-        args,
-        output_dir,
-        dashboard_events,
-        None,
-    )
-    try:
-        if robot_spec.prepare_prompt_vars is not None:
-            prompt_vars = {
-                **prompt_vars,
-                **robot_spec.prepare_prompt_vars(args, run_config, runtime_kwargs),
-            }
-            # ``prepare_prompt_vars`` may add variables the user prompt reads, so
-            # re-render it once the connected runtime has reported its capabilities.
-            # The interactive reader keeps the earlier render, which is only the
-            # editable default.
-            user_msg = prompt_bundle.render("user", variables=prompt_vars)
-        first_user_msg: str | None = user_msg
-        if await_first_prompt is not None:
-            # Block until the opening prompt typed during startup is ready.
-            first_user_msg = await_first_prompt()
-            if first_user_msg is None:
-                logger.info("no task entered; ending session before start.")
-    except BaseException:
-        # The agent-loop ``finally`` below tears down the runtime. A prompt,
-        # hook, or interactive startup interrupt happens before it and must not
-        # leak operator input, runtime clients, or spawned daemons.
-        if operator_input is not None:
-            try:
-                operator_input.close()
-            except Exception as exc:
-                logger.warning(
-                    "operator_input.close() failed during startup cleanup: %s", exc
-                )
-        for err in close_runtime_clients(runtime_kwargs):
-            logger.warning("runtime client cleanup failed during startup: %s", err)
-        for daemon in reversed(daemons):
-            try:
-                daemon.stop()
-            except Exception as exc:
-                logger.warning("daemon.stop() failed during startup cleanup: %s", exc)
-        raise
-
-    # --- agent loop --------------------------------------------------------
-    t0 = time.time()
     finish_result, messages, agent_error = None, [], None
     stop_info: dict | None = None
     stop_reason: str | None = None
     stats: dict = {}
-    if human_interactive_exploration:
-        prompt_vars = {**prompt_vars, "initial_user_message": first_user_msg}
-    # Exploration may hand off between independent planner contexts.
-    sessions = max(1, int(getattr(args, "explore_sessions", 1) or 1))
-    if not getattr(args, "explore", False):
-        sessions = 1
     recipe_path = ""
     solved = False
     environment_success: bool | None = None
@@ -870,6 +758,7 @@ def main() -> int:
     task_state, result = None, None
     task_exception: BaseException | None = None
     cancelled_reason: str | None = None
+    t0 = time.time()
 
     def record_failure(exc: Exception, *, cleanup: bool = False) -> None:
         nonlocal agent_error, stop_info, task_exception
@@ -887,229 +776,365 @@ def main() -> int:
         if cleanup:
             stop_info["cleanup_complete"] = False
 
-    try:
-        if first_user_msg is not None:
-            dashboard_events.emit(RunStartedEvent())
-        session_msg = first_user_msg
-        for session_number in range(1, sessions + 1):
-            if session_msg is None:
-                break
-            end_planner_task(
-                task_state,
-                result,
-                finish_result=finish_result,
-                environment_success=environment_success,
-                exception=None,
+    def record_cleanup_error(cleanup_err: CleanupError) -> None:
+        err = cleanup_err.error
+        if isinstance(err, Exception):
+            record_failure(err, cleanup=True)
+        else:
+            record_failure(RuntimeError(cleanup_err.format()), cleanup=True)
+
+    host_scope = LifecycleScope("main.host", logger=logger)
+    with sigterm_guard(_raise_sigterm), host_scope:
+        operator_input = None
+        if human_interactive_exploration:
+            from rpent.tools.human_in_the_loop import HumanInTheLoopInput
+
+            # The native CLI reads between runs, leaving the TTY available to tools.
+            operator_input = HumanInTheLoopInput(
+                interactive=args.tui and not native_cli
             )
-            task_state, result = None, None
-            agent_error = None
-            environment_success, environment_metrics = None, {}
-            stop_info, stop_reason = None, None
-            stats = {
-                key: value
-                for key, value in stats.items()
-                if key not in ("stop_info", "stop_reason")
-            }
-            if session_number > 1:
-                planner, session_msg = _start_continuation_session(
-                    args,
-                    output_dir=output_dir,
-                    recipe_tag=recipe_tag,
-                    dashboard_events=dashboard_events,
-                    prompt_vars=prompt_vars,
-                    session_number=session_number,
-                    session_max=sessions,
-                    context_strategy=resolved_policy.context_strategy,
-                    strategy=resolved_policy.strategy,
-                    codex_sandbox=resolved_policy.codex_sandbox,
-                    reasoning_effort=resolved_policy.reasoning_effort,
+            host_scope.defer(operator_input, name="operator_input.close", critical=True)
+        input_queue: "queue.Queue[str | None] | None" = None
+        await_first_prompt: "Callable[[], str | None] | None" = None
+        if args.tui and not native_cli:
+            from rpent.cli.tui import (
+                start_first_prompt_resolver,
+                start_interactive_reader,
+            )
+
+            input_queue = queue.Queue()
+            is_stateless = resolved_policy.uses_stateless_loop
+            queued_help = (
+                "Stateless mode accepts only the opening prompt (follow-up "
+                "messages are not supported).\n"
+                "/interrupt or /quit cancels the current run.\n"
+                if is_stateless
+                else (
+                    "Messages queue until the current turn completes.\n"
+                    "/interrupt [message] stops the current turn, then sends queued input "
+                    "(or the supplied message first).\n"
+                    if args.planner in EXTERNALLY_CONFIGURED_PLANNERS
+                    else ""
                 )
-            session_prompt_vars = prompt_vars
-            if session_number > 1:
-                session_prompt_vars = {
-                    **prompt_vars,
-                    "session_number": session_number,
-                    "session_max": sessions,
-                }
-            state_output_dir = output_dir
-            if getattr(args, "explore", False):
-                state_output_dir = (
-                    output_dir / "sessions" / f"session_{session_number:03d}"
-                )
-            if getattr(robot_spec, "supports_exploration", False):
-                toolkit = get_toolkit(
-                    robot_name,
-                    runtime_kwargs=runtime_kwargs,
-                    dashboard_events=dashboard_events,
-                    config=run_config,
-                    mode="exploration" if args.explore else "evaluation",
-                    attempts_per_session=getattr(
-                        args, "explore_attempts_per_session", 0
-                    ),
-                    state_output_dir=state_output_dir,
-                    **(
-                        {"operator_input": operator_input}
-                        if operator_input is not None
-                        else {}
-                    ),
+            )
+            # Pre-fill the first prompt with the rendered default task (editable
+            # preset);
+            start_interactive_reader(
+                input_queue,
+                first_prompt_default=user_msg,
+                extra_help=queued_help
+                + (operator_input.help_text if operator_input else ""),
+                **(
+                    {
+                        "line_handler": operator_input.route_line,
+                        "on_close": operator_input.close,
+                    }
+                    if operator_input is not None
+                    else {}
+                ),
+            )
+            if is_stateless:
+                logger.info(
+                    "interactive mode on (%s, %s): the built-in task is "
+                    "pre-filled — edit it and press Enter, submit it as-is, or clear "
+                    "it to type your own. Follow-up messages are not supported; use "
+                    "/interrupt or /quit to cancel. /help for commands.",
+                    resolved_policy.context_strategy,
+                    args.planner,
                 )
             else:
-                toolkit = get_toolkit(
-                    robot_name,
-                    runtime_kwargs=runtime_kwargs,
-                    dashboard_events=dashboard_events,
-                    config=run_config,
+                logger.info(
+                    "interactive mode on: the built-in task is pre-filled — "
+                    "edit it and press Enter, submit it as-is, or clear it to "
+                    "type your own. Follow-up messages queue until the turn completes; "
+                    "use /interrupt [message] to interrupt and send ahead of the queue. "
+                    "/help for commands."
                 )
-            memory_manager = toolkit.memory
-            if operator_input is not None and input_queue is not None:
+            # Resolve the opening prompt on a background thread so the user can type
+            # it while the (slow) env/VLA servers boot below.
+            await_first_prompt = start_first_prompt_resolver(input_queue)
 
-                def accept_verdict(verdict: str, active_toolkit=toolkit) -> bool:
-                    if not active_toolkit.request_direct_verdict(verdict):
-                        return False
-                    logger.info(
-                        "/%s accepted: stopping actions, then recording the result and exiting.",
-                        verdict,
-                    )
-                    # EOF is a planner control signal, never a model message.
-                    input_queue.put(None)
-                    return True
+        # --- initialise robot runtime ----------------------------------------
+        daemons, runtime_kwargs = robot_spec.init_runtime(
+            args,
+            output_dir,
+            dashboard_events,
+            None,
+        )
+        register_runtime_teardown(host_scope, daemons, runtime_kwargs)
+        if robot_spec.prepare_prompt_vars is not None:
+            prompt_vars = {
+                **prompt_vars,
+                **robot_spec.prepare_prompt_vars(args, run_config, runtime_kwargs),
+            }
+            # ``prepare_prompt_vars`` may add variables the user prompt reads, so
+            # re-render it once the connected runtime has reported its capabilities.
+            # The interactive reader keeps the earlier render, which is only the
+            # editable default.
+            user_msg = prompt_bundle.render("user", variables=prompt_vars)
+        first_user_msg: str | None = user_msg
+        if await_first_prompt is not None:
+            # Block until the opening prompt typed during startup is ready.
+            first_user_msg = await_first_prompt()
+            if first_user_msg is None:
+                logger.info("no task entered; ending session before start.")
 
-                operator_input.bind_verdict(accept_verdict)
-            task_state = None
-            result = None
-            finish_result = None
-            environment_success = None
-            try:
-                with planner_policy(
-                    toolkit,
-                    args,
-                    Path(state_output_dir),
-                    session_prompt_vars,
-                    policy=resolved_policy,
-                ) as (planner_tools, policy_prompt_vars):
-                    system_prompt = prompt_bundle.render(
-                        "system",
-                        variables=policy_prompt_vars,
-                    )
-                    if args.record_trajectory and args.planner != "flash":
-                        recorded_system_prompt = planner.effective_system_prompt(
-                            system_prompt
-                        )
-                        task_state = start_planner_task(
-                            toolkit.state,
-                            instruction=session_msg,
-                            system_prompt=recorded_system_prompt,
-                            config=task_config_snapshot(
-                                {
-                                    **vars(args),
-                                    **resolved_policy.snapshot_overrides(),
-                                },
-                                run_config,
-                            ),
-                            tools=planner_tools.list_tools(),
-                        )
+        # --- agent loop ------------------------------------------------------
+        t0 = time.time()
+        if human_interactive_exploration:
+            prompt_vars = {**prompt_vars, "initial_user_message": first_user_msg}
+        # Exploration may hand off between independent planner contexts.
+        sessions = max(1, int(getattr(args, "explore_sessions", 1) or 1))
+        if not getattr(args, "explore", False):
+            sessions = 1
 
-                    result = planner.solve(
-                        system_prompt=system_prompt,
-                        user_message=session_msg,
-                        toolkit=planner_tools,
-                        max_turns=resolved_policy.max_turns,
-                        input_queue=input_queue,
+        try:
+            if first_user_msg is not None:
+                dashboard_events.emit(RunStartedEvent())
+            session_msg = first_user_msg
+            for session_number in range(1, sessions + 1):
+                if session_msg is None:
+                    break
+                end_planner_task(
+                    task_state,
+                    result,
+                    finish_result=finish_result,
+                    environment_success=environment_success,
+                    exception=None,
+                )
+                task_state, result = None, None
+                agent_error = None
+                environment_success, environment_metrics = None, {}
+                stop_info, stop_reason = None, None
+                stats = {
+                    key: value
+                    for key, value in stats.items()
+                    if key not in ("stop_info", "stop_reason")
+                }
+                if session_number > 1:
+                    planner, session_msg = _start_continuation_session(
+                        args,
+                        output_dir=output_dir,
+                        recipe_tag=recipe_tag,
+                        dashboard_events=dashboard_events,
+                        prompt_vars=prompt_vars,
+                        session_number=session_number,
+                        session_max=sessions,
+                        context_strategy=resolved_policy.context_strategy,
+                        strategy=resolved_policy.strategy,
+                        codex_sandbox=resolved_policy.codex_sandbox,
+                        reasoning_effort=resolved_policy.reasoning_effort,
                     )
-                finish_result = result.finish_result
-                messages += result.messages
-                stats = result.stats
-                stop_info = result.stop_info
-                stop_reason = result.stop_reason
-                agent_error = result.error
-                if getattr(toolkit, "direct_verdict_requested", False):
-                    finish_result = toolkit.finalize_direct_verdict()
-                    if agent_error:
-                        logger.info(
-                            "Planner stopped after operator verdict: %s", agent_error
-                        )
-                        stats["planner_error_at_operator_verdict"] = agent_error
-                solved_fn = getattr(toolkit, "solved", None)
-                if getattr(robot_spec, "supports_exploration", False) and callable(
-                    solved_fn
-                ):
-                    solved = bool(solved_fn())
-                    environment_success = solved
-                    write_recipe = getattr(toolkit, "write_recipe", None)
-                    if (
-                        args.policy_mode == "tools"
-                        and solved
-                        and callable(write_recipe)
-                    ):
-                        recipe_path = write_recipe(recipe_tag) or recipe_path
-            finally:
-                active_exception = sys.exc_info()[1]
-                if isinstance(active_exception, Exception):
-                    record_failure(active_exception)
-                if operator_input is not None and input_queue is not None:
-                    operator_input.bind_verdict(None)
-                if robot_spec.finalize_run is not None:
-                    try:
-                        toolkit.cancel_active_and_wait()
-                    except Exception as exc:
-                        record_failure(exc, cleanup=True)
-                    else:
-                        try:
-                            solved_fn = getattr(toolkit, "solved", None)
-                            environment_success = (
-                                bool(solved_fn()) if callable(solved_fn) else None
-                            )
-                            solved = bool(environment_success)
-                            environment_metrics = toolkit.evaluation_metrics(
-                                success=environment_success
-                            )
-                        except Exception as exc:
-                            record_failure(exc)
+                session_prompt_vars = prompt_vars
+                if session_number > 1:
+                    session_prompt_vars = {
+                        **prompt_vars,
+                        "session_number": session_number,
+                        "session_max": sessions,
+                    }
+                state_output_dir = output_dir
+                if getattr(args, "explore", False):
+                    state_output_dir = (
+                        output_dir / "sessions" / f"session_{session_number:03d}"
+                    )
+                task_state = None
+                result = None
+                finish_result = None
+                environment_success = None
+                session_scope = LifecycleScope(
+                    f"main.session.{session_number}", logger=logger
+                )
                 try:
-                    toolkit.close()
-                except Exception as exc:
-                    record_failure(exc, cleanup=True)
-            if task_exception is not None:
-                break
-            if (
-                solved
-                or (finish_result or {}).get("operator_aborted")
-                or (finish_result or {}).get("operator_finished")
-            ):
-                break
-            handoff = exploration_handoff(result)
-            if handoff == "stop":
-                break
-            if handoff == "recover" and session_number < sessions:
-                logger.warning(
-                    "session %d/%d ended with %s; continuing with a fresh handoff",
-                    session_number,
-                    sessions,
-                    agent_error
-                    or (stop_info or {}).get("reason")
-                    or stop_reason
-                    or "unknown",
-                )
-    except KeyboardInterrupt:
-        cancelled_reason = "operator"
-        logger.info("Interrupted by operator.")
-    except Exception as exc:
-        record_failure(exc)
-        logger.error("EXCEPTION in agent loop: %s", agent_error)
-    finally:
-        if operator_input is not None:
-            operator_input.close()
-        if recipe_path:
-            logger.info("recipe: %s", recipe_path)
-        elif args.policy_mode == "tools":
-            logger.info("recipe: not written (cell unsolved)")
-        for err in close_runtime_clients(runtime_kwargs):
-            record_failure(RuntimeError(err), cleanup=True)
-        for d in reversed(daemons):
-            try:
-                d.stop()
-            except Exception as exc:
-                record_failure(exc, cleanup=True)
+                    with session_scope:
+                        if getattr(robot_spec, "supports_exploration", False):
+                            toolkit = get_toolkit(
+                                robot_name,
+                                runtime_kwargs=runtime_kwargs,
+                                dashboard_events=dashboard_events,
+                                config=run_config,
+                                mode="exploration" if args.explore else "evaluation",
+                                attempts_per_session=getattr(
+                                    args, "explore_attempts_per_session", 0
+                                ),
+                                state_output_dir=state_output_dir,
+                                **(
+                                    {"operator_input": operator_input}
+                                    if operator_input is not None
+                                    else {}
+                                ),
+                            )
+                        else:
+                            toolkit = get_toolkit(
+                                robot_name,
+                                runtime_kwargs=runtime_kwargs,
+                                dashboard_events=dashboard_events,
+                                config=run_config,
+                            )
+                        session_scope.defer(
+                            toolkit, name="toolkit.close", critical=True
+                        )
+                        policy_cleanup_errors: list[CleanupError] = []
+                        try:
+                            memory_manager = toolkit.memory
+                            if operator_input is not None and input_queue is not None:
+
+                                def accept_verdict(
+                                    verdict: str, active_toolkit=toolkit
+                                ) -> bool:
+                                    if not active_toolkit.request_direct_verdict(
+                                        verdict
+                                    ):
+                                        return False
+                                    logger.info(
+                                        "/%s accepted: stopping actions, then recording the result and exiting.",
+                                        verdict,
+                                    )
+                                    # EOF is a planner control signal, never a model message.
+                                    input_queue.put(None)
+                                    return True
+
+                                operator_input.bind_verdict(accept_verdict)
+                            with planner_policy(
+                                toolkit,
+                                args,
+                                Path(state_output_dir),
+                                session_prompt_vars,
+                                policy=resolved_policy,
+                                on_cleanup_error=policy_cleanup_errors.append,
+                            ) as (planner_tools, policy_prompt_vars):
+                                system_prompt = prompt_bundle.render(
+                                    "system",
+                                    variables=policy_prompt_vars,
+                                )
+                                if args.record_trajectory and args.planner != "flash":
+                                    recorded_system_prompt = (
+                                        planner.effective_system_prompt(system_prompt)
+                                    )
+                                    task_state = start_planner_task(
+                                        toolkit.state,
+                                        instruction=session_msg,
+                                        system_prompt=recorded_system_prompt,
+                                        config=task_config_snapshot(
+                                            {
+                                                **vars(args),
+                                                **resolved_policy.snapshot_overrides(),
+                                            },
+                                            run_config,
+                                        ),
+                                        tools=planner_tools.list_tools(),
+                                    )
+
+                                result = planner.solve(
+                                    system_prompt=system_prompt,
+                                    user_message=session_msg,
+                                    toolkit=planner_tools,
+                                    max_turns=resolved_policy.max_turns,
+                                    input_queue=input_queue,
+                                )
+                            finish_result = result.finish_result
+                            messages += result.messages
+                            stats = result.stats
+                            stop_info = result.stop_info
+                            stop_reason = result.stop_reason
+                            agent_error = result.error
+                            if getattr(toolkit, "direct_verdict_requested", False):
+                                finish_result = toolkit.finalize_direct_verdict()
+                                if agent_error:
+                                    logger.info(
+                                        "Planner stopped after operator verdict: %s",
+                                        agent_error,
+                                    )
+                                    stats["planner_error_at_operator_verdict"] = (
+                                        agent_error
+                                    )
+                            solved_fn = getattr(toolkit, "solved", None)
+                            if getattr(
+                                robot_spec, "supports_exploration", False
+                            ) and callable(solved_fn):
+                                solved = bool(solved_fn())
+                                environment_success = solved
+                                write_recipe = getattr(toolkit, "write_recipe", None)
+                                if (
+                                    args.policy_mode == "tools"
+                                    and solved
+                                    and callable(write_recipe)
+                                ):
+                                    recipe_path = (
+                                        write_recipe(recipe_tag) or recipe_path
+                                    )
+                        finally:
+                            active_exception = sys.exc_info()[1]
+                            if isinstance(active_exception, Exception):
+                                record_failure(active_exception)
+                            for cleanup_err in policy_cleanup_errors:
+                                record_cleanup_error(cleanup_err)
+                            if operator_input is not None and input_queue is not None:
+                                try:
+                                    operator_input.bind_verdict(None)
+                                except Exception as exc:
+                                    record_failure(exc, cleanup=True)
+                            if robot_spec.finalize_run is not None and not isinstance(
+                                active_exception, SystemExit
+                            ):
+                                try:
+                                    toolkit.cancel_active_and_wait()
+                                except Exception as exc:
+                                    record_failure(exc, cleanup=True)
+                                else:
+                                    try:
+                                        solved_fn = getattr(toolkit, "solved", None)
+                                        environment_success = (
+                                            bool(solved_fn())
+                                            if callable(solved_fn)
+                                            else None
+                                        )
+                                        solved = bool(environment_success)
+                                        environment_metrics = (
+                                            toolkit.evaluation_metrics(
+                                                success=environment_success
+                                            )
+                                        )
+                                    except Exception as exc:
+                                        record_failure(exc)
+                finally:
+                    for cleanup_err in session_scope.errors:
+                        record_cleanup_error(cleanup_err)
+                if task_exception is not None:
+                    break
+                if (
+                    solved
+                    or (finish_result or {}).get("operator_aborted")
+                    or (finish_result or {}).get("operator_finished")
+                ):
+                    break
+                handoff = exploration_handoff(result)
+                if handoff == "stop":
+                    break
+                if handoff == "recover" and session_number < sessions:
+                    logger.warning(
+                        "session %d/%d ended with %s; continuing with a fresh handoff",
+                        session_number,
+                        sessions,
+                        agent_error
+                        or (stop_info or {}).get("reason")
+                        or stop_reason
+                        or "unknown",
+                    )
+        except KeyboardInterrupt:
+            cancelled_reason = "operator"
+            logger.info("Interrupted by operator.")
+        except Exception as exc:
+            record_failure(exc)
+            logger.error("EXCEPTION in agent loop: %s", agent_error)
+        finally:
+            if recipe_path:
+                logger.info("recipe: %s", recipe_path)
+            elif args.policy_mode == "tools":
+                logger.info("recipe: not written (cell unsolved)")
+            if sys.exc_info()[1] is None:
+                host_scope.close()
+    for cleanup_err in host_scope.errors:
+        record_cleanup_error(cleanup_err)
 
     capture_result = (
         PlannerResult(
@@ -1142,8 +1167,11 @@ def main() -> int:
         "stats": stats,
         "messages": _serialize_messages(messages),
     }
-    with open(transcript_path, "a") as f:
-        json.dump(record, f, indent=2, default=str)
+    try:
+        with open(transcript_path, "a") as f:
+            json.dump(record, f, indent=2, default=str)
+    except Exception as exc:
+        logger.warning("Failed to write transcript %s: %s", transcript_path, exc)
 
     logger.info("elapsed: %.1fs", elapsed)
     logger.info(

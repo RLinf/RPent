@@ -49,21 +49,27 @@ from rpent.planner.base import (
 )
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import get_toolkit
-from rpent.robots.runtime import close_runtime_clients, select_runtime_components
+from rpent.robots.runtime import register_runtime_teardown, select_runtime_components
 from rpent.session.planner_capture import (
     end_planner_task,
     start_planner_task,
     task_config_snapshot,
 )
 from rpent.utils.config import get_memory_dir
+from rpent.utils.lifecycle import LifecycleScope, sigterm_guard
 from rpent.utils.logging import get_logger, init_output_dir
 
 if TYPE_CHECKING:
     from rpent.dashboard.state import ClaimedTask, DashboardState
     from rpent.robots.robot_spec import RobotSpec
     from rpent.utils.daemon import ProcessDaemon
+    from rpent.utils.lifecycle import CleanupError
 
 logger = get_logger("agent")
+
+
+def _raise_sigterm(signum: int) -> None:
+    raise KeyboardInterrupt(f"Received SIGTERM ({signum})")
 
 
 def run_dashboard_session(
@@ -147,58 +153,63 @@ def run_dashboard_session(
         model=args.model,
         base_url=args.base_url,
     )
-    dashboard_url = dashboard_server.start()
-    print(f"Dashboard: {dashboard_url}", flush=True)
-    logger.info("Dashboard: %s", dashboard_url)
-
-    # Shared robot services may validate memory before a task is claimed.
-    # Robots with a preparation hook select memory at each task boundary instead.
-    if (
-        args.policy_mode == "tools"
-        and robot_spec.prepare_memory is None
-        and not getattr(args, "explore", False)
-        and getattr(args, "memory_profile", "hf") == "hf"
+    with (
+        sigterm_guard(_raise_sigterm),
+        LifecycleScope("dashboard.server", logger=logger) as server_scope,
     ):
-        if args.memory_repo is not None:
-            from rpent.memory.source import prepare_explicit_source
+        dashboard_url = dashboard_server.start()
+        server_scope.register("dashboard_server.stop", dashboard_server.stop)
+        print(f"Dashboard: {dashboard_url}", flush=True)
+        logger.info("Dashboard: %s", dashboard_url)
 
-            args.memory_dir = str(
-                prepare_explicit_source(args.memory_repo, robot_spec.name)
-            )
-        else:
-            MemoryManager(get_memory_dir(robot_spec.name)).sync(
-                remote_repo=robot_spec.memory_repo_id,
-            )
+        # Shared robot services may validate memory before a task is claimed.
+        # Robots with a preparation hook select memory at each task boundary instead.
+        if (
+            args.policy_mode == "tools"
+            and robot_spec.prepare_memory is None
+            and not getattr(args, "explore", False)
+            and getattr(args, "memory_profile", "hf") == "hf"
+        ):
+            if args.memory_repo is not None:
+                from rpent.memory.source import prepare_explicit_source
 
-    controller = DashboardSessionController(
-        state=state,
-        start_shared=lambda: robot_spec.init_runtime(
-            args,
-            session_root,
-            state,
-            shared_components,
-        ),
-        run_task=lambda claimed, shared: _run_dashboard_task(
-            args=args,
-            robot_spec=robot_spec,
+                args.memory_dir = str(
+                    prepare_explicit_source(args.memory_repo, robot_spec.name)
+                )
+            else:
+                MemoryManager(get_memory_dir(robot_spec.name)).sync(
+                    remote_repo=robot_spec.memory_repo_id,
+                )
+
+        controller = DashboardSessionController(
             state=state,
-            claimed=claimed,
-            shared_runtime_kwargs=shared,
-            unique_components=unique_components,
-            session_root=session_root,
-        ),
-    )
-    try:
-        controller.run()
-        if state.session_state == "fatal":
-            logger.error(
-                "Dashboard Session is fatal. Still serving at %s; "
-                "press Ctrl+C to stop.",
-                dashboard_url,
-            )
-            threading.Event().wait()
-    except KeyboardInterrupt:
-        state.request_shutdown()
+            start_shared=lambda: robot_spec.init_runtime(
+                args,
+                session_root,
+                state,
+                shared_components,
+            ),
+            run_task=lambda claimed, shared: _run_dashboard_task(
+                args=args,
+                robot_spec=robot_spec,
+                state=state,
+                claimed=claimed,
+                shared_runtime_kwargs=shared,
+                unique_components=unique_components,
+                session_root=session_root,
+            ),
+        )
+        try:
+            controller.run()
+            if state.session_state == "fatal":
+                logger.error(
+                    "Dashboard Session is fatal. Still serving at %s; "
+                    "press Ctrl+C to stop.",
+                    dashboard_url,
+                )
+                threading.Event().wait()
+        except KeyboardInterrupt:
+            state.request_shutdown()
     return int(state.session_state == "fatal")
 
 
@@ -269,256 +280,335 @@ def _run_dashboard_task(
         if cleanup:
             stop_info["cleanup_complete"] = False
 
-    try:
-        task_daemons, task_runtime_kwargs = robot_spec.init_runtime(
-            task_args,
-            output_dir,
-            state,
-            unique_components,
-        )
-        if not state.task_replacement_requested:
-            runtime_kwargs = {
-                **task_runtime_kwargs,
-                **shared_runtime_kwargs,
-            }
-            prompt_vars = {**run_config.prompt_vars, "output_dir": output_dir}
-            # Refine the prompt with the connected task's own capabilities
-            # before any render, so prompt and toolkit describe one tool set.
-            if robot_spec.prepare_prompt_vars is not None:
-                prompt_vars = {
-                    **prompt_vars,
-                    **robot_spec.prepare_prompt_vars(
-                        task_args, run_config, runtime_kwargs
-                    ),
-                }
-            session_message = robot_spec.prompts.render("user", variables=prompt_vars)
-            sessions = max(
-                1,
-                int(getattr(task_args, "explore_sessions", 1) or 1),
-            )
-            if not getattr(task_args, "explore", False):
-                sessions = 1
-            if not state.task_replacement_requested:
-                state.emit(RunStartedEvent())
-            for session_number in range(1, sessions + 1):
-                if (
-                    state.task_replacement_requested
-                    or state.task_finalization_cancelled
-                ):
-                    break
-                end_planner_task(
-                    task_state,
-                    result,
-                    finish_result=finish_result,
-                    environment_success=environment_success,
-                    exception=None,
-                )
-                task_state, result = None, None
-                agent_error = None
-                environment_success, environment_metrics = None, {}
-                stop_info, stop_reason = None, None
-                stats = {
-                    key: value
-                    for key, value in stats.items()
-                    if key not in ("stop_info", "stop_reason")
-                }
-                if session_number > 1:
-                    logger.info(
-                        "=== handing off to agent %d/%d ===",
-                        session_number,
-                        sessions,
-                    )
-                    session_message = _handoff_message(
-                        output_dir,
-                        session_number,
-                        sessions,
-                        robot_name=args.robot_name,
-                    )
-                state_output_dir = output_dir
-                if getattr(task_args, "explore", False):
-                    state_output_dir = (
-                        output_dir / "sessions" / f"session_{session_number:03d}"
-                    )
-                    state.begin_planner_session(
-                        video_path=state_output_dir / "episode.mp4",
-                    )
-                if robot_spec.supports_exploration:
-                    operator_kwargs = {}
-                    if human_interactive_run:
-                        from rpent.tools.human_in_the_loop import HumanInTheLoopInput
+    def record_cleanup_error(cleanup_err: CleanupError) -> None:
+        err = cleanup_err.error
+        if isinstance(err, Exception):
+            record_failure(err, cleanup=True)
+        else:
+            record_failure(RuntimeError(cleanup_err.format()), cleanup=True)
 
-                        state.operator_exploration = bool(task_args.explore)
-                        state.operator = HumanInTheLoopInput(
-                            interactive=True, on_change=state.operator_changed
-                        )
-                        operator_kwargs["operator_input"] = state.operator
-                    toolkit = get_toolkit(
-                        args.robot_name,
-                        runtime_kwargs=runtime_kwargs,
-                        dashboard_events=state,
-                        config=run_config,
-                        mode="exploration" if task_args.explore else "evaluation",
-                        attempts_per_session=getattr(
-                            task_args, "explore_attempts_per_session", 0
-                        ),
-                        state_output_dir=state_output_dir,
-                        **operator_kwargs,
-                    )
-                else:
-                    toolkit = get_toolkit(
-                        args.robot_name,
-                        runtime_kwargs=runtime_kwargs,
-                        dashboard_events=state,
-                        config=run_config,
-                    )
-                solved = False
-                state.bind_toolkit(toolkit)
-                memory_manager = toolkit.memory
-                task_state = None
-                result = None
-                finish_result = None
-                environment_success = None
-                try:
-                    planner = build_planner(
-                        task_args.planner,
-                        output_dir=output_dir,
-                        recipe_tag=recipe_tag,
-                        robot_name=args.robot_name,
-                        base_url=task_args.base_url,
-                        model=task_args.model,
-                        memory_dir=run_config.prompt_vars.get("memory_dir"),
-                        use_memory=run_config.use_memory,
-                        max_tokens=task_args.max_tokens,
-                        context_window=task_args.context_window,
-                        planner_timeout_s=task_args.planner_timeout_s,
-                        reasoning_effort=resolved_policy.reasoning_effort,
-                        codex_sandbox=resolved_policy.codex_sandbox,
-                        claude_code_max_budget_usd=task_args.claude_code_max_budget_usd,
-                        dashboard_events=state,
-                        no_images=task_args.no_images,
-                        context_strategy=resolved_policy.context_strategy,
-                        strategy=resolved_policy.strategy,
-                    )
-                    session_prompt_vars = {
-                        **prompt_vars,
-                        "session_number": session_number,
-                        "session_max": sessions,
+    task_scope = LifecycleScope(f"dashboard.task.{claimed.number}", logger=logger)
+    try:
+        with task_scope:
+            try:
+                task_daemons, task_runtime_kwargs = robot_spec.init_runtime(
+                    task_args,
+                    output_dir,
+                    state,
+                    unique_components,
+                )
+                register_runtime_teardown(task_scope, task_daemons, task_runtime_kwargs)
+                if human_interactive_run:
+
+                    def _close_operator() -> None:
+                        op = state.operator
+                        if op is None:
+                            return
+                        try:
+                            op.close()
+                        finally:
+                            state.operator = None
+
+                    task_scope.register("operator.close", _close_operator)
+                if not state.task_replacement_requested:
+                    runtime_kwargs = {
+                        **task_runtime_kwargs,
+                        **shared_runtime_kwargs,
                     }
-                    with planner_policy(
-                        toolkit,
-                        task_args,
-                        Path(state_output_dir),
-                        session_prompt_vars,
-                        policy=resolved_policy,
-                    ) as (planner_tools, policy_prompt_vars):
-                        system_prompt = robot_spec.prompts.render(
-                            "system", variables=policy_prompt_vars
-                        )
-                        if task_args.record_trajectory and task_args.planner != "flash":
-                            recorded_system_prompt = planner.effective_system_prompt(
-                                system_prompt
-                            )
-                            task_state = start_planner_task(
-                                toolkit.state,
-                                instruction=session_message,
-                                system_prompt=recorded_system_prompt,
-                                config=task_config_snapshot(
-                                    {
-                                        **vars(task_args),
-                                        **resolved_policy.snapshot_overrides(),
-                                    },
-                                    run_config,
-                                ),
-                                tools=planner_tools.list_tools(),
-                            )
-                        result = planner.solve(
-                            system_prompt=system_prompt,
-                            user_message=session_message,
-                            toolkit=planner_tools,
-                            max_turns=resolved_policy.max_turns,
-                            dashboard_interaction=state,
-                        )
-                    finish_result = result.finish_result
-                    messages += result.messages
-                    stats = result.stats
-                    stop_info = result.stop_info
-                    stop_reason = result.stop_reason
-                    agent_error = result.error
-                    if human_interactive_run and toolkit.direct_verdict_requested:
-                        finish_result = toolkit.finalize_direct_verdict()
-                        if agent_error:
-                            stats["planner_error_at_operator_verdict"] = agent_error
-                    if robot_spec.supports_exploration:
-                        solved = bool(toolkit.solved())
-                        environment_success = solved
-                        if task_args.policy_mode == "tools" and solved:
-                            recipe_path = (
-                                toolkit.write_recipe(recipe_tag) or recipe_path
-                            )
-                finally:
-                    active_exception = sys.exc_info()[1]
-                    if isinstance(active_exception, Exception):
-                        record_failure(active_exception)
-                    try:
-                        state.unbind_toolkit(toolkit)
-                    except Exception as exc:
-                        record_failure(exc, cleanup=True)
-                    else:
-                        if robot_spec.finalize_run is not None:
-                            try:
-                                environment_success = bool(toolkit.solved())
-                                solved = environment_success
-                                environment_metrics = toolkit.evaluation_metrics(
-                                    success=environment_success
-                                )
-                            except Exception as exc:
-                                record_failure(exc)
-                    try:
-                        toolkit.close()
-                    except Exception as exc:
-                        record_failure(exc, cleanup=True)
-                if task_exception is not None:
-                    break
-                if (
-                    solved
-                    or state.task_replacement_requested
-                    or (finish_result or {}).get("operator_finished")
-                ):
-                    break
-                handoff = exploration_handoff(result)
-                if handoff == "stop":
-                    break
-                if handoff == "recover" and session_number < sessions:
-                    logger.warning(
-                        "session %d/%d ended with %s; continuing with a fresh handoff",
-                        session_number,
-                        sessions,
-                        agent_error
-                        or (stop_info or {}).get("reason")
-                        or stop_reason
-                        or "unknown",
+                    prompt_vars = {**run_config.prompt_vars, "output_dir": output_dir}
+                    # Refine the prompt with the connected task's own capabilities
+                    # before any render, so prompt and toolkit describe one tool set.
+                    if robot_spec.prepare_prompt_vars is not None:
+                        prompt_vars = {
+                            **prompt_vars,
+                            **robot_spec.prepare_prompt_vars(
+                                task_args, run_config, runtime_kwargs
+                            ),
+                        }
+                    session_message = robot_spec.prompts.render(
+                        "user", variables=prompt_vars
                     )
-    except KeyboardInterrupt:
-        state.request_shutdown()
-        logger.info("Dashboard interrupted by operator.")
-    except Exception as exc:
-        logger.error("EXCEPTION in Dashboard TaskRun %04d: %s", claimed.number, exc)
-        record_failure(exc)
+                    sessions = max(
+                        1,
+                        int(getattr(task_args, "explore_sessions", 1) or 1),
+                    )
+                    if not getattr(task_args, "explore", False):
+                        sessions = 1
+                    if not state.task_replacement_requested:
+                        state.emit(RunStartedEvent())
+                    for session_number in range(1, sessions + 1):
+                        if (
+                            state.task_replacement_requested
+                            or state.task_finalization_cancelled
+                        ):
+                            break
+                        end_planner_task(
+                            task_state,
+                            result,
+                            finish_result=finish_result,
+                            environment_success=environment_success,
+                            exception=None,
+                        )
+                        task_state, result = None, None
+                        agent_error = None
+                        environment_success, environment_metrics = None, {}
+                        stop_info, stop_reason = None, None
+                        stats = {
+                            key: value
+                            for key, value in stats.items()
+                            if key not in ("stop_info", "stop_reason")
+                        }
+                        if session_number > 1:
+                            logger.info(
+                                "=== handing off to agent %d/%d ===",
+                                session_number,
+                                sessions,
+                            )
+                            session_message = _handoff_message(
+                                output_dir,
+                                session_number,
+                                sessions,
+                                robot_name=args.robot_name,
+                            )
+                        state_output_dir = output_dir
+                        if getattr(task_args, "explore", False):
+                            state_output_dir = (
+                                output_dir
+                                / "sessions"
+                                / f"session_{session_number:03d}"
+                            )
+                            state.begin_planner_session(
+                                video_path=state_output_dir / "episode.mp4",
+                            )
+                        session_scope = LifecycleScope(
+                            f"dashboard.task.{claimed.number}.session.{session_number}",
+                            logger=logger,
+                        )
+                        try:
+                            with session_scope:
+                                if robot_spec.supports_exploration:
+                                    operator_kwargs = {}
+                                    if human_interactive_run:
+                                        from rpent.tools.human_in_the_loop import (
+                                            HumanInTheLoopInput,
+                                        )
+
+                                        if state.operator is not None:
+                                            try:
+                                                state.operator.close()
+                                            except Exception as exc:
+                                                record_failure(exc, cleanup=True)
+                                            finally:
+                                                state.operator = None
+                                        state.operator_exploration = bool(
+                                            task_args.explore
+                                        )
+                                        state.operator = HumanInTheLoopInput(
+                                            interactive=True,
+                                            on_change=state.operator_changed,
+                                        )
+                                        operator_kwargs["operator_input"] = (
+                                            state.operator
+                                        )
+                                    toolkit = get_toolkit(
+                                        args.robot_name,
+                                        runtime_kwargs=runtime_kwargs,
+                                        dashboard_events=state,
+                                        config=run_config,
+                                        mode="exploration"
+                                        if task_args.explore
+                                        else "evaluation",
+                                        attempts_per_session=getattr(
+                                            task_args,
+                                            "explore_attempts_per_session",
+                                            0,
+                                        ),
+                                        state_output_dir=state_output_dir,
+                                        **operator_kwargs,
+                                    )
+                                else:
+                                    toolkit = get_toolkit(
+                                        args.robot_name,
+                                        runtime_kwargs=runtime_kwargs,
+                                        dashboard_events=state,
+                                        config=run_config,
+                                    )
+                                session_scope.defer(
+                                    toolkit, name="toolkit.close", critical=True
+                                )
+                                solved = False
+                                task_state = None
+                                result = None
+                                finish_result = None
+                                environment_success = None
+                                policy_cleanup_errors: list[CleanupError] = []
+                                try:
+                                    state.bind_toolkit(toolkit)
+                                    memory_manager = toolkit.memory
+                                    planner = build_planner(
+                                        task_args.planner,
+                                        output_dir=output_dir,
+                                        recipe_tag=recipe_tag,
+                                        robot_name=args.robot_name,
+                                        base_url=task_args.base_url,
+                                        model=task_args.model,
+                                        memory_dir=run_config.prompt_vars.get(
+                                            "memory_dir"
+                                        ),
+                                        use_memory=run_config.use_memory,
+                                        max_tokens=task_args.max_tokens,
+                                        context_window=task_args.context_window,
+                                        planner_timeout_s=task_args.planner_timeout_s,
+                                        reasoning_effort=resolved_policy.reasoning_effort,
+                                        codex_sandbox=resolved_policy.codex_sandbox,
+                                        claude_code_max_budget_usd=task_args.claude_code_max_budget_usd,
+                                        dashboard_events=state,
+                                        no_images=task_args.no_images,
+                                        context_strategy=resolved_policy.context_strategy,
+                                        strategy=resolved_policy.strategy,
+                                    )
+                                    session_prompt_vars = {
+                                        **prompt_vars,
+                                        "session_number": session_number,
+                                        "session_max": sessions,
+                                    }
+                                    with planner_policy(
+                                        toolkit,
+                                        task_args,
+                                        Path(state_output_dir),
+                                        session_prompt_vars,
+                                        policy=resolved_policy,
+                                        on_cleanup_error=policy_cleanup_errors.append,
+                                    ) as (planner_tools, policy_prompt_vars):
+                                        system_prompt = robot_spec.prompts.render(
+                                            "system", variables=policy_prompt_vars
+                                        )
+                                        if (
+                                            task_args.record_trajectory
+                                            and task_args.planner != "flash"
+                                        ):
+                                            recorded_system_prompt = (
+                                                planner.effective_system_prompt(
+                                                    system_prompt
+                                                )
+                                            )
+                                            task_state = start_planner_task(
+                                                toolkit.state,
+                                                instruction=session_message,
+                                                system_prompt=recorded_system_prompt,
+                                                config=task_config_snapshot(
+                                                    {
+                                                        **vars(task_args),
+                                                        **resolved_policy.snapshot_overrides(),
+                                                    },
+                                                    run_config,
+                                                ),
+                                                tools=planner_tools.list_tools(),
+                                            )
+                                        result = planner.solve(
+                                            system_prompt=system_prompt,
+                                            user_message=session_message,
+                                            toolkit=planner_tools,
+                                            max_turns=resolved_policy.max_turns,
+                                            dashboard_interaction=state,
+                                        )
+                                        finish_result = result.finish_result
+                                        messages += result.messages
+                                        stats = result.stats
+                                        stop_info = result.stop_info
+                                        stop_reason = result.stop_reason
+                                        agent_error = result.error
+                                    if (
+                                        human_interactive_run
+                                        and toolkit.direct_verdict_requested
+                                    ):
+                                        finish_result = (
+                                            toolkit.finalize_direct_verdict()
+                                        )
+                                        if result.error:
+                                            stats[
+                                                "planner_error_at_operator_verdict"
+                                            ] = result.error
+                                    if robot_spec.supports_exploration:
+                                        solved = bool(toolkit.solved())
+                                        environment_success = solved
+                                        if task_args.policy_mode == "tools" and solved:
+                                            recipe_path = (
+                                                toolkit.write_recipe(recipe_tag)
+                                                or recipe_path
+                                            )
+                                finally:
+                                    active_exception = sys.exc_info()[1]
+                                    if isinstance(active_exception, Exception):
+                                        record_failure(active_exception)
+                                    for cleanup_err in policy_cleanup_errors:
+                                        record_cleanup_error(cleanup_err)
+                                    unbound = False
+                                    try:
+                                        state.unbind_toolkit(toolkit)
+                                        unbound = True
+                                    except Exception as exc:
+                                        record_failure(exc, cleanup=True)
+                                    if not unbound:
+                                        cancel_active = getattr(
+                                            toolkit, "cancel_active_and_wait", None
+                                        )
+                                        if callable(cancel_active):
+                                            try:
+                                                cancel_active()
+                                            except Exception as exc:
+                                                record_failure(exc, cleanup=True)
+                                    if robot_spec.finalize_run is not None:
+                                        try:
+                                            environment_success = bool(toolkit.solved())
+                                            solved = environment_success
+                                            environment_metrics = (
+                                                toolkit.evaluation_metrics(
+                                                    success=environment_success
+                                                )
+                                            )
+                                        except Exception as exc:
+                                            record_failure(exc)
+                        finally:
+                            for cleanup_err in session_scope.errors:
+                                record_cleanup_error(cleanup_err)
+                        if task_exception is not None:
+                            break
+                        if (
+                            solved
+                            or state.task_replacement_requested
+                            or (finish_result or {}).get("operator_finished")
+                        ):
+                            break
+                        handoff = exploration_handoff(result)
+                        if handoff == "stop":
+                            break
+                        if handoff == "recover" and session_number < sessions:
+                            logger.warning(
+                                "session %d/%d ended with %s; continuing with a fresh handoff",
+                                session_number,
+                                sessions,
+                                agent_error
+                                or (stop_info or {}).get("reason")
+                                or stop_reason
+                                or "unknown",
+                            )
+            except KeyboardInterrupt:
+                cancelled_reason = "operator"
+                state.request_shutdown()
+                logger.info("Dashboard interrupted by operator.")
+            except Exception as exc:
+                logger.error(
+                    "EXCEPTION in Dashboard TaskRun %04d: %s", claimed.number, exc
+                )
+                record_failure(exc)
     finally:
-        if human_interactive_run and state.operator is not None:
-            state.operator.close()
-            state.operator = None
         if recipe_path:
             logger.info("recipe: %s", recipe_path)
         elif task_args.policy_mode == "tools":
             logger.info("recipe: not written (cell unsolved)")
-        for err in close_runtime_clients(task_runtime_kwargs):
-            record_failure(RuntimeError(err), cleanup=True)
-        for daemon in reversed(task_daemons):
-            try:
-                daemon.stop()
-            except Exception as exc:
-                record_failure(exc, cleanup=True)
+        for cleanup_err in task_scope.errors:
+            record_cleanup_error(cleanup_err)
 
         transcript_path = output_dir / f"transcript_{run_config.recipe_tag}.json"
         record = {
@@ -548,7 +638,10 @@ def _run_dashboard_task(
         )
     elif state.operator_verdict == "abort":
         cancelled_reason = "operator"
-    elif state.operator_verdict not in ("success", "failure"):
+    elif cancelled_reason is None and state.operator_verdict not in (
+        "success",
+        "failure",
+    ):
         if state.task_replacement_requested:
             cancelled_reason = "task_replaced"
         elif state.task_finalization_cancelled:
@@ -643,6 +736,15 @@ def _run_dashboard_task(
                 if previous_error
                 else finalization_error
             )
-    if category == "cancelled" and not cancelled_reason and not task_error:
-        raise DashboardTaskCancelled(outcome["reason"])
+    if (
+        category == "cancelled"
+        and not task_error
+        and (
+            not cancelled_reason
+            or not (
+                state.task_finalization_cancelled or state.task_replacement_requested
+            )
+        )
+    ):
+        raise DashboardTaskCancelled(cancelled_reason or outcome["reason"])
     return task_error

@@ -84,6 +84,7 @@ class RoboCasaToolkit(Toolkit):
         )
         self._mode = mode
         self._attempt_budget = AttemptBudget(attempts_per_session)
+        self._video: EpisodeVideoRecorder | None = None
         self.init_primitives(
             runtime_kwargs={
                 **runtime_kwargs,
@@ -213,8 +214,23 @@ class RoboCasaToolkit(Toolkit):
 
     def close(self) -> None:
         """Flush the agent-side video buffer through ``EnvState``."""
-        super().close()
-        self._video.save_episode_video()
+        drained = False
+        try:
+            super().close()
+            drained = True
+        finally:
+            video = getattr(self, "_video", None)
+            if video is not None:
+                if drained:
+                    video.save_episode_video()
+                else:
+                    try:
+                        video.save_episode_video()
+                    except Exception:
+                        logger.warning(
+                            "failed to save episode video during failed close",
+                            exc_info=True,
+                        )
 
     def solved(self) -> bool:
         """Return the success value from the final recorded environment state."""

@@ -24,6 +24,7 @@ declarations through :meth:`Toolkit.list_tools` and dispatch through
 from __future__ import annotations
 
 import json
+import threading
 import time
 import traceback
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -132,6 +133,7 @@ class Toolkit:
         self._hooks = hooks
         self._frozen = False
         self._closing_providers = False
+        self._closing_providers_thread_id: int | None = None
         self._providers_closed = False
         self._dashboard_events: DashboardEventSink = (
             NullDashboardEventSink() if dashboard_events is None else dashboard_events
@@ -1310,12 +1312,20 @@ class Toolkit:
     def _close_providers(self) -> None:
         """Close all mounted providers in reverse order, safe against concurrency and BaseException."""
         with self._scheduler.condition:
+            if (
+                self._closing_providers
+                and self._closing_providers_thread_id == threading.get_ident()
+            ):
+                return
             while self._closing_providers:
                 self._scheduler.condition.wait()
             if self._providers_closed:
                 return
             self._closing_providers = True
+            self._closing_providers_thread_id = threading.get_ident()
 
+        first_base_exc: BaseException | None = None
+        interrupt_count = 0
         try:
             while True:
                 with self._scheduler.condition:
@@ -1333,10 +1343,26 @@ class Toolkit:
                     logger.warning(
                         "Provider %s close() failed", provider.name, exc_info=True
                     )
+                except BaseException as exc:
+                    logger.warning(
+                        "Provider %s close() interrupted by %s",
+                        provider.name,
+                        type(exc).__name__,
+                        exc_info=True,
+                    )
+                    if first_base_exc is None:
+                        first_base_exc = exc
+                    if isinstance(exc, KeyboardInterrupt):
+                        interrupt_count += 1
+                        if interrupt_count >= 2:
+                            break
         finally:
             with self._scheduler.condition:
                 self._closing_providers = False
+                self._closing_providers_thread_id = None
                 self._scheduler.condition.notify_all()
+        if first_base_exc is not None:
+            raise first_base_exc
 
     def close(self) -> None:
         """Idempotently drain active calls, honor subclass cancel hooks, and close providers."""
