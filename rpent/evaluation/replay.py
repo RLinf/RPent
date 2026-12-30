@@ -258,12 +258,18 @@ class _ActionLog:
         start = 0
         last_reset = None
         for reset in self.resets:
-            if _precedes(self.calls[reset], self.calls[target]) is not True:
+            before_target = _precedes(self.calls[reset], self.calls[target])
+            if isinstance(before_target, str):
+                return before_target
+            if not before_target:
                 continue
-            if (
-                last_reset is None
-                or _precedes(self.calls[last_reset], self.calls[reset]) is True
-            ):
+            if last_reset is None:
+                last_reset = reset
+                continue
+            after_last = _precedes(self.calls[last_reset], self.calls[reset])
+            if isinstance(after_last, str):
+                return after_last
+            if after_last:
                 last_reset = reset
         if last_reset is not None:
             start = self._boundary(last_reset)

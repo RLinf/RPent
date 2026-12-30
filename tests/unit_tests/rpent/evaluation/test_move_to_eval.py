@@ -615,6 +615,38 @@ def test_export_uses_completed_reset_in_execution_order(tmp_path):
     assert [a["data"] for a in case.prefix_actions] == [[2] * 7]
 
 
+def test_export_skips_move_when_reset_time_is_unknown(tmp_path):
+    run = _Trajectory(tmp_path)
+    step = run.call("execute_action")
+    run.call("reset")
+    target = run.call(receipt={"move_status": "not_reached"})
+    run.set_execution_order(step, target)
+    run.action(step, Payload("libero.action", [1] * 7))
+    run.action(target, Payload("libero.action", [2] * 7))
+    run.save()
+
+    data = json.loads(_export(tmp_path).read_text())
+    assert data["summary"]["ignored_breakdown"] == {"unknown_action_boundary": 1}
+    assert data["cases"] == []
+
+
+def test_export_skips_move_when_completed_resets_overlap(tmp_path):
+    run = _Trajectory(tmp_path)
+    first = run.call("reset")
+    second = run.call("reset_episode")
+    target = run.call(receipt={"move_status": "not_reached"})
+    run.set_execution_order(first, second, target)
+    run.state.update_tool_call(
+        second, started_at=datetime.fromtimestamp(0.5, timezone.utc)
+    )
+    run.action(target, Payload("libero.action", [1] * 7))
+    run.save()
+
+    data = json.loads(_export(tmp_path).read_text())
+    assert data["summary"]["ignored_breakdown"] == {"ambiguous_prefix_order": 1}
+    assert data["cases"] == []
+
+
 def test_export_filters_before_reading_actions_and_honors_last_reset(tmp_path, capsys):
     run = _Trajectory(
         tmp_path / "a", seed=7, memory_profile="local", env_endpoint="external"
