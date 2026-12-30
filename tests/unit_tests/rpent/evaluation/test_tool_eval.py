@@ -23,6 +23,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from rpent.components.env.client import BaseEnvClient
 from rpent.evaluation import (
     CaseResult,
     EvalCase,
@@ -227,6 +228,11 @@ def bundle():
     return ReplayBundle("demo", "libero", {"ep": {}}, (EvalCase("c1", {}, "ep"),))
 
 
+@pytest.fixture
+def env():
+    return Mock(spec=BaseEnvClient, close=Mock())
+
+
 @pytest.mark.parametrize(
     "components,expected_skips", [((), {}), (("env",), {"random": 1})]
 )
@@ -294,22 +300,21 @@ def test_shared_services_span_episodes_but_env_resets_before_each_case(
 ):
     events = []
     configs = []
+    shared = SimpleNamespace(close=lambda: events.append("close shared"))
 
     def start(args, _dir, _sink, components):
         assert args.no_am
         if components == {"sam3"}:
             events.append("start shared")
             daemon = SimpleNamespace(stop=lambda: events.append("stop shared"))
-            return [daemon], {"sam3_client": "shared"}
+            return [daemon], {"sam3_client": shared}
         assert components == {"env"}
         seed = args.seed
         events.append(f"start {seed}")
         daemon = SimpleNamespace(stop=lambda: events.append(f"stop {seed}"))
-        env = SimpleNamespace(
-            reset=lambda: events.append(f"reset {seed}"),
-            close=lambda: events.append(f"close {seed}"),
-        )
-        return [daemon], {"env": env}
+        env = SimpleNamespace(reset=lambda: events.append(f"reset {seed}"))
+        session = SimpleNamespace(close=lambda: events.append(f"close session {seed}"))
+        return [daemon], {"env": env, "session": session}
 
     class CaseToolkit(Toolkit):
         def __init__(
@@ -319,7 +324,7 @@ def test_shared_services_span_episodes_but_env_resets_before_each_case(
             self.env = runtime_kwargs["env"]
             self.output_dir = state_output_dir
             assert runtime_kwargs["reset_on_init"] is False
-            assert runtime_kwargs["sam3_client"] == "shared"
+            assert runtime_kwargs["sam3_client"] is shared
             assert mode == "evaluation" and not config.use_memory
             assert config.output_dir == state_output_dir == get_output_dir()
             assert state_output_dir.is_dir()
@@ -337,7 +342,7 @@ def test_shared_services_span_episodes_but_env_resets_before_each_case(
         assert runtime.toolkit.env is runtime.env
         assert get_output_dir() == runtime.toolkit.output_dir
         events.append(case.case_id)
-        return CaseResult(case.case_id, runtime.services["sam3_client"] == "shared")
+        return CaseResult(case.case_id, runtime.services["sam3_client"] is shared)
 
     replay = ReplaySpec(
         replay_actions=lambda env, actions: events.append(
@@ -389,15 +394,16 @@ def test_shared_services_span_episodes_but_env_resets_before_each_case(
         "build toolkit",
         "c2",
         "close toolkit",
-        "close 1",
+        "close session 1",
         "stop 1",
         "start 2",
         "reset 2",
         "build toolkit",
         "c3",
         "close toolkit",
-        "close 2",
+        "close session 2",
         "stop 2",
+        "close shared",
         "stop shared",
     ]
 
@@ -473,16 +479,18 @@ def test_reports_use_independent_temporary_workdirs(robot, bundle, tmp_path):
 @pytest.mark.parametrize("failure_at", ["sam3", "env"])
 @pytest.mark.parametrize("keep_logs", [False, True])
 def test_startup_failure_rolls_back_and_only_keeps_explicit_logs(
-    robot, bundle, tmp_path, failure_at, keep_logs
+    robot, bundle, tmp_path, failure_at, keep_logs, caplog
 ):
     error = ConnectionError("startup failed")
     shared = Mock()
+    client = Mock()
+    client.close.side_effect = OSError("session disconnected")
 
     def start(_args, workdir, _sink, components):
         if failure_at in components:
             (workdir / "server.log").write_text("failed")
             raise error
-        return [shared], {}
+        return [shared], {"sam3_client": client}
 
     robot.init_runtime.side_effect = start
     logs = tmp_path / "logs" if keep_logs else None
@@ -497,6 +505,9 @@ def test_startup_failure_rolls_back_and_only_keeps_explicit_logs(
         )
     assert exc.value.__cause__ is error
     assert shared.stop.call_count == (1 if failure_at == "env" else 0)
+    if failure_at == "env":
+        client.close.assert_called_once_with()
+        assert "sam3_client: OSError: session disconnected" in caplog.text
     failed_dir = robot.init_runtime.call_args.args[1]
     if keep_logs:
         assert failed_dir.is_relative_to(logs)
@@ -508,7 +519,7 @@ def test_startup_failure_rolls_back_and_only_keeps_explicit_logs(
 
 @pytest.mark.parametrize("failure_at", ["reset", "replay", "toolkit", "evaluate"])
 def test_aborted_run_preserves_progress_and_releases_services_in_reverse_order(
-    robot, bundle, tmp_path, failure_at, monkeypatch
+    robot, bundle, env, tmp_path, failure_at, monkeypatch
 ):
     error = ConnectionError("env disconnected")
     events = []
@@ -516,8 +527,8 @@ def test_aborted_run_preserves_progress_and_releases_services_in_reverse_order(
     def daemon(name):
         return SimpleNamespace(stop=lambda: events.append(name))
 
-    env = Mock()
-    env.close.side_effect = lambda: events.append("close")
+    session = SimpleNamespace(close=lambda: events.append("close session"))
+    shared = SimpleNamespace(close=lambda: events.append("close shared"))
     if failure_at == "reset":
         env.reset.side_effect = [None, error]
     replay = Mock(side_effect=error if failure_at == "replay" else None)
@@ -526,8 +537,8 @@ def test_aborted_run_preserves_progress_and_releases_services_in_reverse_order(
     build = Mock(side_effect=[first, error if failure_at == "toolkit" else second])
     monkeypatch.setattr("rpent.robots.get_toolkit", build)
     robot.init_runtime.side_effect = [
-        ([daemon("shared1"), daemon("shared2")], {}),
-        ([daemon("env1"), daemon("env2")], {"env": env}),
+        ([daemon("shared1"), daemon("shared2")], {"sam3_client": shared}),
+        ([daemon("env1"), daemon("env2")], {"env": env, "session": session}),
     ]
     evaluate = Mock(
         side_effect=[CaseResult("c1", True), EvalInfrastructureError("service lost")]
@@ -550,8 +561,17 @@ def test_aborted_run_preserves_progress_and_releases_services_in_reverse_order(
         assert "ep" in str(exc.value) and "c2" in str(exc.value)
     assert evaluate.call_count == (2 if failure_at == "evaluate" else 1)
     assert env.reset.call_count == 2
+    env.close.assert_not_called()
     closed = ["toolkit1", "toolkit2"] if failure_at == "evaluate" else ["toolkit1"]
-    assert events == [*closed, "close", "env2", "env1", "shared2", "shared1"]
+    assert events == [
+        *closed,
+        "close session",
+        "env2",
+        "env1",
+        "close shared",
+        "shared2",
+        "shared1",
+    ]
     assert not (tmp_path / "report.json").exists()
     partial = json.loads((tmp_path / "report.partial.json").read_text())
     assert partial["aborted_case_id"] == "c2"
@@ -559,8 +579,7 @@ def test_aborted_run_preserves_progress_and_releases_services_in_reverse_order(
     assert [c["case_id"] for c in partial["report"]["cases"]] == ["c1"]
 
 
-def test_case_error_closes_only_the_owned_toolkit(robot, bundle, monkeypatch):
-    env = Mock()
+def test_case_error_closes_only_the_owned_toolkit(robot, bundle, env, monkeypatch):
     robot.init_runtime.return_value = ([], {"env": env})
     toolkit = Mock(spec=Toolkit)
     monkeypatch.setattr("rpent.robots.get_toolkit", Mock(return_value=toolkit))
@@ -573,8 +592,7 @@ def test_case_error_closes_only_the_owned_toolkit(robot, bundle, monkeypatch):
     env.close.assert_not_called()
 
 
-def test_borrowed_env_is_reset_but_not_closed(robot, bundle):
-    env = Mock()
+def test_borrowed_env_is_reset_but_not_closed(robot, bundle, env):
     robot.init_runtime.return_value = ([], {"env": env})
     args = Namespace(env_endpoint="http://127.0.0.1:8000")
     report = run_tool_eval(_spec(), bundle, robot_spec=robot, args=args)

@@ -330,7 +330,8 @@ def test_dispatch_failure_overrides_arrival_but_keeps_motion_feedback(
 def test_replay_uses_the_wrapped_motion_provider_and_reports_capture_failures(
     monkeypatch,
 ):
-    motion = pytest.importorskip("rpent.tools.robot")
+    import rpent.tools.robot as motion
+
     driver = Mock(spec=motion.BoundedMotionDriver)
     driver.spec = motion.ArmSpec()
     driver.execute_move_to.return_value = {

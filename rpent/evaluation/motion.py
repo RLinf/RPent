@@ -227,7 +227,7 @@ class _MoveToEvaluator:
             )
 
         source_contract = case.source.get("action_contract")
-        target_contract = getattr(tool, "action_contract", None)
+        target_contract = tool.action_contract
         if source_contract is not None and source_contract != target_contract:
             return CaseResult(
                 case_id=case.case_id,

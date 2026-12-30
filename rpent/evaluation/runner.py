@@ -42,6 +42,7 @@ from rpent.utils.logging import get_logger, scoped_output_dir
 
 if TYPE_CHECKING:
     from rpent.robots.robot_spec import RobotSpec
+    from rpent.utils.daemon import ProcessDaemon
 
 logger = get_logger("tool_eval")
 
@@ -84,20 +85,13 @@ def _overlay_scene_args(
     return ep_args
 
 
-def _close_owned_env(env: Any) -> None:
-    """Close an owned environment client if it exposes a ``close`` hook."""
-    if env is None:
-        return
-    close_fn = getattr(env, "close", None)
-    if callable(close_fn):
-        try:
-            close_fn()
-        except Exception:
-            logger.warning("Failed to close owned env client", exc_info=True)
+def _close_runtime(services: dict[str, Any], daemons: list[ProcessDaemon]) -> None:
+    """Release client sessions before stopping the servers owned by this scope."""
+    from rpent.robots.runtime import close_runtime_clients
 
-
-def _stop_daemons(daemons: list[Any]) -> None:
-    """Stop owned daemons in reverse startup order."""
+    for error in close_runtime_clients(services):
+        logger.warning("Failed to close runtime client: %s", error)
+    services.clear()
     while daemons:
         daemon = daemons.pop()
         try:
@@ -325,23 +319,19 @@ def run_tool_eval(
         )
         resolved_log_dir = Path(temp_ctx.name)
 
-    shared_daemons: list[Any] = []
+    shared_daemons: list[ProcessDaemon] = []
     shared_services: dict[str, Any] = {}
-    unique_daemons: list[Any] = []
+    unique_daemons: list[ProcessDaemon] = []
     unique_services: dict[str, Any] = {}
     active_env: Any = None
-    active_owned_env: Any = None
     active_episode_id: str | None = None
     spawn_index = 0
 
     def _teardown_unique() -> None:
-        nonlocal active_env, active_owned_env, active_episode_id, unique_services
-        _close_owned_env(active_owned_env)
-        active_owned_env = None
+        nonlocal active_env, active_episode_id
+        _close_runtime(unique_services, unique_daemons)
         active_env = None
         active_episode_id = None
-        unique_services = {}
-        _stop_daemons(unique_daemons)
 
     try:
         if shared_components and bundle.cases:
@@ -363,8 +353,7 @@ def run_tool_eval(
             shared_services.update(started_kwargs)
 
         def _prepare_env(case: EvalCase) -> EvalRuntime:
-            nonlocal active_env, active_owned_env, active_episode_id
-            nonlocal unique_services, spawn_index
+            nonlocal active_env, active_episode_id, spawn_index
 
             if not unique_components:
                 return EvalRuntime(env=None, services=dict(shared_services))
@@ -406,15 +395,13 @@ def run_tool_eval(
                         f"failed to start {robot_spec.name} runtime ({ep_tag}): {exc}"
                     ) from exc
                 unique_daemons.extend(ep_daemons)
-                unique_services = dict(ep_kwargs)
+                unique_services.update(ep_kwargs)
                 if needs_env:
-                    env = ep_kwargs.get("env") or ep_kwargs.get("env_client")
-                    if env is None:
+                    active_env = ep_kwargs.get("env") or ep_kwargs.get("env_client")
+                    if active_env is None:
                         raise EvalInfrastructureError(
                             f"{robot_spec.name} init_runtime did not return an env client"
                         )
-                    active_env = env
-                    active_owned_env = env if ep_daemons else None
                 active_episode_id = case.episode_id
 
             if needs_env:
@@ -480,6 +467,6 @@ def run_tool_eval(
         )
     finally:
         _teardown_unique()
-        _stop_daemons(shared_daemons)
+        _close_runtime(shared_services, shared_daemons)
         if temp_ctx is not None:
             temp_ctx.cleanup()
