@@ -59,7 +59,8 @@ def test_require_formats_actionable_hint_when_module_is_missing(tmp_path, monkey
         require("model-molmo", "rpent_definitely_missing_pkg_xyz")
     msg = str(exc_info.value)
     assert "model-molmo" in msg
-    assert "rpent-install install model-molmo" in msg
+    assert "rpent install --model molmo" in msg
+    assert f"rpent install --robot libero --model molmo --venv {venv} --force" in msg
 
 
 def test_require_preserves_internal_missing_dependency_errors(tmp_path, monkeypatch):
@@ -94,5 +95,5 @@ def test_require_repairs_installed_component_in_fingerprinted_venv(
         require("infra-rlinf", "rpent_definitely_missing_pkg_xyz")
     msg = str(exc_info.value)
     assert "belongs to this environment" in msg
-    assert "rpent-install install robot-libero" in msg
+    assert f"rpent install --robot libero --venv {venv}" in msg
     assert "--force" not in msg

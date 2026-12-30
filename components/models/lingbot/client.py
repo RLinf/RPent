@@ -74,6 +74,21 @@ class LingBotWebSocketTransport:
     def get_server_metadata(self) -> dict[str, Any]:
         return self._get_policy().get_server_metadata()
 
+    def close(self) -> None:
+        """Close the cached LingBot websocket connection if opened."""
+        policy = self._policy
+        self._policy = None
+        if policy is None:
+            return
+        close_fn = getattr(policy, "close", None)
+        if callable(close_fn):
+            close_fn()
+            return
+        ws = getattr(policy, "_ws", None)
+        ws_close = getattr(ws, "close", None)
+        if callable(ws_close):
+            ws_close()
+
 
 class LingBotVLAClient(BaseVLAClient):
     """Wrap ``deploy.websocket_client_policy.WebsocketClientPolicy``."""

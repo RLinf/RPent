@@ -69,6 +69,33 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
                 Path(__file__).parent / "fixtures" / "robodojo_tool_schemas.json"
             ).read_text()
         )
+    if group == "franka":
+        # The single-arm tool now accepts either a boolean or a named action.
+        del expected["open_gripper"], expected["close_gripper"]
+        expected["set_gripper"] = {
+            "name": "set_gripper",
+            "description": (
+                "Open or close the gripper and wait for feedback.\n\n"
+                "Supply open=True/False or mode='open'/'close'. Both must agree if given."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "open": {"type": ["boolean", "null"]},
+                    "mode": {
+                        "anyOf": [
+                            {"type": "string", "enum": ["open", "close"]},
+                            {"type": "null"},
+                        ]
+                    },
+                },
+            },
+        }
+        expected["back_project"]["description"] = (
+            "Estimate a base-frame point near a recorded wrist or external RGB pixel.\n\n"
+            "Depth uses a local foreground median, including when the center is valid.\n"
+            "Check the selected surface in the image before using its coordinates."
+        )
     if group == "dual_franka":
         # Fresh observation is an additive tool; existing contracts stay fixed.
         expected["observe"] = {
@@ -149,3 +176,64 @@ def test_robotwin_perception_schemas_use_the_same_view_coordinate_space() -> Non
         schema = by_name[tool_name].input_schema
         assert schema["required"] == ["view", coordinate_name]
         assert schema["properties"]["view"]["type"] == "string"
+
+
+def test_assembled_metaworld_toolkit_matches_schema_snapshot(tmp_path: Path) -> None:
+    """Pin model-facing tool names, descriptions, and schemas for assembled MetaWorld."""
+    from unittest.mock import Mock
+
+    import numpy as np
+
+    from robots.metaworld.adapter import build_metaworld_toolkit
+    from rpent.dashboard.events import NullDashboardEventSink
+
+    obs = {
+        "rgb": np.zeros((4, 4, 3), np.uint8),
+        "depth": np.ones((4, 4), np.float32),
+        "eef_position": [0.0, 0.0, 0.1],
+        "gripper_opening": 1.0,
+        "instruction": "reach",
+        "steps": 0,
+        "terminated": False,
+        "truncated": False,
+        "camera": {
+            "name": "corner2",
+            "width": 4,
+            "height": 4,
+            "fovy": 45.0,
+            "intrinsics": np.eye(3).tolist(),
+            "position_world": [0.0, 0.0, 1.0],
+            "rotation_world_from_camera": np.eye(3).tolist(),
+            "clip_range": [0.05, 50.0],
+        },
+    }
+    env = Mock()
+    env.last_obs = obs
+    env.get_obs.return_value = obs
+    env.is_success.return_value = False
+
+    tk = build_metaworld_toolkit(
+        runtime_kwargs={"env_client": env},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path,
+        in_memory=True,
+    )
+    try:
+        actual = {
+            item.name: {
+                "name": item.name,
+                "description": item.description,
+                "input_schema": item.input_schema,
+            }
+            for item in tk.list_tools()
+        }
+    finally:
+        tk.close()
+
+    expected = json.loads(
+        (Path(__file__).parent / "fixtures" / "metaworld_tool_schemas.json").read_text()
+    )
+    assert actual.keys() == expected.keys()
+    for name in expected:
+        assert actual[name] == expected[name], f"metaworld/{name}"

@@ -39,6 +39,13 @@ _SHARED_ROBO_TOOLS = frozenset(
         "geometry",
         "sample_world_xyz",
         "query_world_map",
+        "view_env_state",
+        "observe",
+        "move_to",
+        "move_delta",
+        "set_gripper",
+        "wam_act",
+        "reset",
     }
 )
 

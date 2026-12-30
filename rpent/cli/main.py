@@ -73,6 +73,7 @@ from rpent.planner.check import (
 from rpent.planner.context.strategy import BUILTIN_CONTEXT_STRATEGIES
 from rpent.planner.stop import resolve_stop_info
 from rpent.robots import RunConfig, enumerate_robots, get_robot_spec, get_toolkit
+from rpent.robots.runtime import close_runtime_clients
 from rpent.utils.logging import get_logger, init_output_dir
 from rpent.utils.mcp_servers import (
     McpServerSpec,
@@ -150,7 +151,7 @@ def _build_argparser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="RPent: Agentic Infrastructure for the Physical World",
         epilog="To verify the LLM backend before starting a run, use "
-        "rpent-check-llm (e.g. rpent-check-llm --planner api "
+        "rpent check-llm (e.g. rpent check-llm --planner api "
         "--model anthropic:claude-opus-4-8).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         add_help=False,
@@ -168,7 +169,7 @@ def _build_argparser() -> argparse.ArgumentParser:
         dest="env_name",
         required=False,
         choices=known_robots,
-        help="Deprecated alias for --robot; use --robot instead.",
+        help=argparse.SUPPRESS,
     )
 
     # models
@@ -512,7 +513,7 @@ def main() -> int:
             "the rpent CLI needs the planner layer, which this environment does "
             f"not provide (missing {missing_planner!r}); install it with "
             '`pip install "rpent[planner]"`, or run inside the environment '
-            "rpent-install created for the robot",
+            "created by `rpent install --robot <name>`",
             file=sys.stderr,
         )
         return 1
@@ -525,9 +526,9 @@ def main() -> int:
             "the rpent CLI found no robot components: robot packages live only "
             "in a source checkout, which an installed wheel does not carry. "
             "From a checkout, build the robot's environment with "
-            "`./rpent-install.sh install robot-<name> --venv <venv>` and run "
+            "`rpent install --robot <name> --venv <venv>` and run "
             "the CLI inside it; RPENT_REPO_ROOT only adds a manual-run path "
-            "that no fingerprint or `doctor` check covers",
+            "that no fingerprint or `rpent doctor` check covers",
             file=sys.stderr,
         )
         return 1
@@ -823,11 +824,30 @@ def main() -> int:
             # The interactive reader keeps the earlier render, which is only the
             # editable default.
             user_msg = prompt_bundle.render("user", variables=prompt_vars)
+        first_user_msg: str | None = user_msg
+        if await_first_prompt is not None:
+            # Block until the opening prompt typed during startup is ready.
+            first_user_msg = await_first_prompt()
+            if first_user_msg is None:
+                logger.info("no task entered; ending session before start.")
     except BaseException:
-        # The agent-loop ``finally`` below stops the daemons. A prompt or hook
-        # failure happens before it and must not leak the runtime.
-        for daemon in daemons:
-            daemon.stop()
+        # The agent-loop ``finally`` below tears down the runtime. A prompt,
+        # hook, or interactive startup interrupt happens before it and must not
+        # leak operator input, runtime clients, or spawned daemons.
+        if operator_input is not None:
+            try:
+                operator_input.close()
+            except Exception as exc:
+                logger.warning(
+                    "operator_input.close() failed during startup cleanup: %s", exc
+                )
+        for err in close_runtime_clients(runtime_kwargs):
+            logger.warning("runtime client cleanup failed during startup: %s", err)
+        for daemon in reversed(daemons):
+            try:
+                daemon.stop()
+            except Exception as exc:
+                logger.warning("daemon.stop() failed during startup cleanup: %s", exc)
         raise
 
     # --- agent loop --------------------------------------------------------
@@ -836,12 +856,6 @@ def main() -> int:
     stop_info: dict | None = None
     stop_reason: str | None = None
     stats: dict = {}
-    first_user_msg: str | None = user_msg
-    if await_first_prompt is not None:
-        # Block until the opening prompt typed during startup is ready.
-        first_user_msg = await_first_prompt()
-        if first_user_msg is None:
-            logger.info("no task entered; ending session before start.")
     if human_interactive_exploration:
         prompt_vars = {**prompt_vars, "initial_user_message": first_user_msg}
     # Exploration may hand off between independent planner contexts.
@@ -1089,7 +1103,9 @@ def main() -> int:
             logger.info("recipe: %s", recipe_path)
         elif args.policy_mode == "tools":
             logger.info("recipe: not written (cell unsolved)")
-        for d in daemons:
+        for err in close_runtime_clients(runtime_kwargs):
+            record_failure(RuntimeError(err), cleanup=True)
+        for d in reversed(daemons):
             try:
                 d.stop()
             except Exception as exc:

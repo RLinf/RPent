@@ -48,6 +48,10 @@ class Sam3Client:
         self._timeout_s = timeout_s
         self._supports_segment_texts = True
 
+    def close(self) -> None:
+        """Release the underlying RPC transport."""
+        self._client.close()
+
     @staticmethod
     def _validate_prompts(prompts: list[str]) -> list[str]:
         if not isinstance(prompts, list) or not prompts:

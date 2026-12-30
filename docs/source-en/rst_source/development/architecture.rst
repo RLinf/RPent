@@ -112,7 +112,7 @@ a source checkout builds isolated environments for ``robots/`` and
      spatial/        # Pure geometry, orientation, and projection math (stdlib + NumPy only)
      dashboard/      # Web UI and event delivery
      robots/         # Discovery, descriptors, runtime components
-     tools/          # ToolSpec, Toolkit, validation, and shared tool behavior
+     tools/          # ToolSpec, Toolkit, MCP bridge, and standard robot/perception tools
      memory/         # Memory permissions, merge, and indexing
      evaluation/     # Run finalization, tool case export, replay, and reports
      utils/          # Logging, config, RPC transport, and shared helpers

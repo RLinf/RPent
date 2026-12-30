@@ -12,48 +12,41 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Adapt recorded MetaWorld camera calibration to the shared RGB-D tools."""
+"""Adapt MetaWorld camera calibration into a standard :class:`CalibratedFrame`."""
 
-from uuid import uuid4
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
 
-from components.tools.rgbd.observation import GeometryObservation
-from rpent.session import EnvState
+from rpent.tools.robot import CalibratedFrame
 
 
-def geometry_observation(rgb, depth, meta, step, frame) -> GeometryObservation:
-    pose = np.eye(4)
-    pose[:3, :3] = np.asarray(meta["rotation_world_from_camera"])
-    pose[:3, 3] = meta["position_world"]
-    return GeometryObservation(
+def geometry_observation(
+    rgb: np.ndarray,
+    depth: np.ndarray,
+    meta: Mapping[str, Any],
+    step: int,
+    frame: str,
+) -> CalibratedFrame:
+    """Build a calibrated OpenGL-axis ``CalibratedFrame`` from MetaWorld camera metadata."""
+    pose = np.eye(4, dtype=np.float64)
+    pose[:3, :3] = np.asarray(meta["rotation_world_from_camera"], dtype=np.float64)
+    pose[:3, 3] = np.asarray(meta["position_world"], dtype=np.float64)
+    depth_arr = np.asarray(depth, dtype=np.float32)
+    return CalibratedFrame(
         camera="primary",
         step=step,
         world_frame_id=frame,
-        rgb=rgb,
-        depth_m=depth,
-        intrinsics=meta["intrinsics"],
+        rgb=np.asarray(rgb, dtype=np.uint8),
+        depth_m=depth_arr,
+        intrinsics=np.asarray(meta["intrinsics"], dtype=np.float64),
         camera_to_world=pose,
-        valid_mask=depth < meta["clip_range"][1] * (1 - 1e-5),
-        up_direction=[0, 0, 1],
+        valid_mask=depth_arr < float(meta["clip_range"][1]) * (1.0 - 1e-5),
+        up_direction=np.array([0.0, 0.0, 1.0], dtype=np.float64),
         camera_axes="opengl",
+        role="primary",
+        is_primary=True,
     )
-
-
-class MetaWorldGeometryObservations:
-    def __init__(self, state: EnvState):
-        self.state = state
-        self.frame = f"metaworld_world/{uuid4().hex}"
-
-    def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
-        if camera != "primary":
-            raise ValueError("MetaWorld geometry camera is primary")
-        record = self.state.get(step)
-        index = record.step_idx
-        return geometry_observation(
-            self.state.load("camera.png", step=index),
-            self.state.load("depth.npy", step=index),
-            record.state["camera"],
-            index,
-            self.frame,
-        )

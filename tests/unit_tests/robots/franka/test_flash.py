@@ -66,8 +66,10 @@ def scene(request, tmp_path):
     }
     if robot == "dual_franka":
         entry["arguments"]["arm"] = "right"
+    else:
+        entry["projection"] = "foreground_rgbd"
     card = {
-        "version": 1,
+        "version": 2 if robot == "franka" else 1,
         "robot": robot,
         "task": f"{robot}_t0",
         "requirements": {},
@@ -104,6 +106,8 @@ def scene(request, tmp_path):
 
 def projection(monkeypatch, scene, point=None, error=None):
     result = {"point_base": point, "point_xyz": point, "selection_valid": True}
+    if scene.robot == "franka":
+        result.update(depth_m=0.5, foreground_replaced=False)
     if error:
         result["error"] = error
     module = importlib.import_module(f"robots.{scene.robot}.perception")
@@ -123,6 +127,15 @@ def test_live_point_changes_motion_and_operator_confirms_success(scene, monkeypa
     assert outcome["done"] and scene.toolkit._flash_solved
     np.testing.assert_allclose(scene.actions[0][1]["delta_xyz"], [0.05, 0, 0])
     assert scene.saved["flash_outcome.json"]["human_verdict"] == "success"
+
+
+@pytest.mark.parametrize("scene", ["franka"], indirect=True)
+def test_foreground_change_at_four_centimeters_is_within_tolerance(scene, monkeypatch):
+    projection(monkeypatch, scene, [0.45, 0, 0.3])
+    anchor = scene.card["plan"][0]["anchor"]
+    anchor.update(depth_m=0.54, foreground_replaced=True)
+    point = common.localize(scene.state, scene.robot, anchor, scene.grounder)
+    np.testing.assert_allclose(point, [0.45, 0, 0.3])
 
 
 @pytest.mark.parametrize(
@@ -253,7 +266,11 @@ def test_generate_from_reviewed_recording(scene, tmp_path, monkeypatch):
 
     module = importlib.import_module("robots.franka.flash.generate")
     monkeypatch.setattr(module, "fingerprint", lambda: {})
-    monkeypatch.setattr(module, "localize", lambda *a, **kw: np.array([0.4, 0, 0.3]))
+    projection(monkeypatch, scene, [0.4, 0, 0.3])
+    camera = "camera" if scene.robot == "franka" else "base"
+    frames = tmp_path / f"{camera}.png"
+    frames.mkdir()
+    (frames / "00.png").write_bytes(scene.state.artifact_path().read_bytes())
     state = scene.state.get().state
     steps = [
         {"step_idx": 0, "state": state},
@@ -274,6 +291,13 @@ def test_generate_from_reviewed_recording(scene, tmp_path, monkeypatch):
         molmo=scene.grounder,
         human_verdict="success",
     )
+    assert card["version"] == (2 if scene.robot == "franka" else 1)
+    anchor = card["plan"][0]["anchor"]
+    if scene.robot == "franka":
+        assert anchor["foreground_replaced"] is False
+        assert anchor["depth_m"] == 0.5
+    else:
+        assert anchor == scene.card["plan"][0]["anchor"]
     np.testing.assert_allclose(card["plan"][0]["offset_xyz"], [0, 0, 0])
     with pytest.raises(ValueError, match="human-confirmed"):
         generate(
@@ -511,5 +535,57 @@ def test_generation_filters_workflow_records_but_rejects_multiple_attempts(
             generate(tmp_path, {}, **kwargs)
     else:
         card = generate(tmp_path, {}, **kwargs)
-        assert [entry["action"] for entry in card["plan"]] == ["open_gripper"]
+        expected = "set_gripper" if scene.robot == "franka" else "open_gripper"
+        assert [entry["action"] for entry in card["plan"]] == [expected]
+        assert card["plan"][0]["arguments"] == (
+            {"open": True} if scene.robot == "franka" else {"arm": "right"}
+        )
         assert card["plan"][0]["source_step"] == 2
+
+
+@pytest.mark.parametrize(
+    "action,opened", [("open_gripper", True), ("close_gripper", False)]
+)
+def test_legacy_gripper_card_replays_without_rewriting_source(scene, action, opened):
+    from copy import deepcopy
+
+    scene.card["version"] = 1
+    arguments = {} if scene.robot == "franka" else {"arm": "right"}
+    scene.card["plan"] = [{"source_step": 1, "action": action, "arguments": arguments}]
+    original = deepcopy(scene.card)
+    answers = iter(["start", "success"])
+    result = replay(
+        scene.toolkit,
+        scene.card,
+        scene.grounder,
+        scene.workspace,
+        human=lambda *a: next(answers),
+    )
+    expected = (
+        ("set_gripper", {"open": opened})
+        if scene.robot == "franka"
+        else (action, arguments)
+    )
+    assert result["done"] and scene.actions == [expected]
+    assert scene.saved["flash_recipe.jsonl"] == [{"action": expected[0], **expected[1]}]
+    assert scene.card == original
+
+
+def test_invalid_gripper_card_is_rejected_before_execution(scene):
+    scene.card["plan"] = [
+        {
+            "source_step": 1,
+            "action": "set_gripper",
+            "arguments": {"open": False, "mode": "open"},
+        }
+    ]
+    reason = "disagree" if scene.robot == "franka" else "belongs to single Franka"
+    with pytest.raises(ValueError, match=reason):
+        replay(scene.toolkit, scene.card, scene.grounder, scene.workspace)
+    assert not scene.actions
+
+
+def test_unsupported_flash_version_is_rejected(scene):
+    scene.card["version"] = 3 if scene.robot == "franka" else 2
+    with pytest.raises(ValueError, match="unsupported"):
+        common.validate_card(scene.card)

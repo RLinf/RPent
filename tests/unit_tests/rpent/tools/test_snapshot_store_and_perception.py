@@ -23,13 +23,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import components.tools.rgbd.observation as observation_mod
+import rpent.tools.robot.frame as observation_mod
 from components.models.sam3.client import Sam3Result
-from components.tools.rgbd.back_project import back_project
-from components.tools.rgbd.observation import GeometryObservation
-from components.tools.rgbd.segment import SegmentTool
-from components.tools.rgbd.store import InMemoryObservationStore
 from rpent.session import EnvState
+from rpent.tools.perception import SegmentTool, back_project
+from rpent.tools.robot import CalibratedFrame as GeometryObservation
+from rpent.tools.robot import InMemoryObservationStore
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -883,3 +882,422 @@ def test_batch_text_queries_overlapping_nested_scopes_and_non_runtime_bugs():
         recovered = tool.segment(**scope_a[1][1])
     assert recovered.data["found"] is True
     assert seg.batch_calls == [["a1", "a2"], ["a1", "a2"]]
+
+
+def test_pr1b_import_purity_no_heavy_deps_in_core() -> None:
+    """Importing rpent.tools.perception and rpent.tools.robot must not pull scipy/pydantic_ai/torch."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "import rpent.tools.perception\n"
+        "import rpent.tools.robot\n"
+        "forbidden = {'scipy', 'pydantic_ai', 'torch', 'mujoco'}\n"
+        "loaded = sorted(m for m in forbidden if m in sys.modules)\n"
+        "assert not loaded, f'unexpected heavy imports: {loaded}'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_disk_snapshot_store_f9_rollback_eviction_world_xyz_and_reset(tmp_path) -> None:
+    """DiskSnapshotStore rolls back on save() returning None, restores evicted world_xyz/PNG, and resets."""
+    from rpent.tools.robot import (
+        CalibratedFrame,
+        DiskSnapshotStore,
+        RobotSnapshot,
+        SnapshotStore,
+    )
+
+    with pytest.raises(ValueError, match="valid non-empty PNG"):
+        CalibratedFrame.from_png(
+            camera="head",
+            step=0,
+            world_frame_id="world",
+            png_bytes=b"not-a-png",
+            require_3d=False,
+        )
+
+    # F9: failed required artifact save rolls back the step cleanly.
+    env_state_f9 = EnvState(tmp_path / "f9")
+    store_f9 = DiskSnapshotStore(env_state_f9, cameras=("head",))
+    assert isinstance(store_f9, SnapshotStore)
+    rgb = np.zeros((4, 4, 3), dtype=np.uint8)
+    world = np.ones((4, 4, 3), dtype=np.float64) * 0.5
+    valid_mask = np.ones((4, 4), dtype=bool)
+    valid_mask[0, 0] = False
+    frame_masked = CalibratedFrame(
+        camera="head",
+        step=0,
+        world_frame_id="world",
+        rgb=rgb,
+        world_xyz=world,
+        valid_mask=valid_mask,
+    )
+    real_save = env_state_f9.save
+
+    for failing_suffix in (".png", "_world_xyz.npy", "_valid_mask.npz"):
+
+        def _fail_save(
+            name: str,
+            data: object,
+            *,
+            step: int | None = None,
+            _suffix: str = failing_suffix,
+        ):
+            if name.endswith(_suffix):
+                return None
+            return real_save(name, data, step=step)
+
+        env_state_f9.save = _fail_save  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match=failing_suffix):
+            store_f9.record(
+                RobotSnapshot(step=0, proprio={}, frames={"head": frame_masked})
+            )
+        assert store_f9.latest_step_index() is None
+        assert env_state_f9.latest_record() is None
+
+    # Eviction + reload preserves world_xyz without intrinsics and keep_png=False.
+    env_state = EnvState(tmp_path / "evict")
+    store = DiskSnapshotStore(
+        env_state,
+        cameras=("head",),
+        keep_rgb_steps=1,
+        max_cached_steps=1,
+        keep_png=False,
+    )
+    depth = np.ones((4, 4), dtype=np.float32)
+    for step_i in range(3):
+        frame = CalibratedFrame(
+            camera="head",
+            step=step_i,
+            world_frame_id="world",
+            rgb=rgb,
+            world_xyz=world + step_i,
+            depth_m=depth,
+        )
+        store.record(
+            RobotSnapshot(step=0, proprio={"i": step_i}, frames={"head": frame})
+        )
+    snap0 = store.get_snapshot(0)
+    assert snap0.frames["head"].png_bytes().startswith(b"\x89PNG")
+    pts, valid = snap0.frames["head"].sample_pixels([1], [1])
+    assert bool(valid[0]) is True and np.allclose(pts[0], [0.5, 0.5, 0.5])
+
+    store.reset()
+    assert (
+        store.record(
+            RobotSnapshot(
+                step=0,
+                proprio={},
+                frames={
+                    "head": CalibratedFrame(
+                        camera="head",
+                        step=0,
+                        world_frame_id="world",
+                        rgb=rgb,
+                        world_xyz=world,
+                    )
+                },
+            )
+        )
+        == 0
+    )
+
+
+def test_snapshot_store_lazy_capture_observation_provider_and_rgb_only_segment(
+    tmp_path,
+) -> None:
+    """SnapshotStore lazy_capture, ObservationToolProvider, BatchScopeProvider SAM3 coalescing, and RGB-only segment."""
+    from rpent.tools import Toolkit
+    from rpent.tools.perception import PerceptionToolProvider
+    from rpent.tools.robot import (
+        CalibratedFrame,
+        DiskSnapshotStore,
+        ObservationToolProvider,
+        RobotSnapshot,
+        SnapshotStore,
+    )
+
+    rgb = np.zeros((8, 8, 3), dtype=np.uint8)
+    renders: list[tuple[str, int]] = []
+
+    def _lazy_render(camera: str, step: int) -> CalibratedFrame:
+        renders.append((camera, step))
+        return CalibratedFrame(
+            camera=camera,
+            step=step,
+            world_frame_id="world",
+            rgb=rgb,
+            require_3d=False,
+            is_primary=(camera == "head"),
+        )
+
+    mem_store = InMemoryObservationStore(cameras=("head", "wrist"))
+    assert isinstance(mem_store, SnapshotStore)
+    assert (
+        mem_store.record(
+            RobotSnapshot(
+                step=0, proprio={"q": 1}, frames={}, success=True, terminated=False
+            ),
+            lazy_capture=_lazy_render,
+        )
+        == 0
+    )
+    assert renders == []
+    head_obs = mem_store.get_observation(camera="head", step=-1)
+    assert head_obs.has_3d is False and renders == [("head", 0)]
+
+    mask = np.zeros((8, 8), dtype=bool)
+    mask[2:6, 2:6] = True
+    mid = mem_store.register_mask(step=0, camera="head", mask=mask)
+    stored = mem_store.get_mask(mid)
+    assert stored is not None and stored.camera == "head" and stored.step == 0
+
+    disk_store = DiskSnapshotStore(EnvState(tmp_path / "disk_lazy"), cameras=("head",))
+    with pytest.raises(NotImplementedError, match="lazy_capture"):
+        disk_store.record(
+            RobotSnapshot(step=0, proprio={}, frames={}), lazy_capture=_lazy_render
+        )
+
+    # ObservationToolProvider isolates oracle success from model-facing payloads.
+    obs_provider = ObservationToolProvider(mem_store)
+    init = obs_provider.initial_observation()
+    assert init is not None and "success" not in init.data
+    status = obs_provider.episode_status()
+    assert status is not None and status["success"] is True
+
+    # PerceptionToolProvider coalesces SAM3 batch queries via Toolkit.execute_readonly_batch()
+    # and handles RGB-only frames (has_3d=False) without raising ValueError.
+    class _BatchSam3:
+        def __init__(self) -> None:
+            self.batch_calls: list[list[str]] = []
+
+        def segment(self, image: bytes, *, text_prompt=None, point=None, min_score=0.2):
+            del image, text_prompt, point, min_score
+            return SimpleNamespace(
+                found=True, mask=mask, score=0.9, box=[2, 2, 6, 6], reason=None
+            )
+
+        def segment_texts(
+            self, image: bytes, text_prompts: list[str], *, min_score: float = 0.2
+        ):
+            del image, min_score
+            self.batch_calls.append(list(text_prompts))
+            return [
+                SimpleNamespace(
+                    found=True, mask=mask, score=0.9, box=[2, 2, 6, 6], reason=None
+                )
+                for _ in text_prompts
+            ]
+
+    sam3 = _BatchSam3()
+    tk = Toolkit(memory=None, include_common_tools=False)
+    tk.mount(obs_provider)
+    tk.mount(PerceptionToolProvider(mem_store, segmenter=sam3, state=None))
+    batched = tk.execute_readonly_batch(
+        [
+            ("segment", {"camera": "head", "prompt": "cup", "step": 0}),
+            ("segment", {"camera": "head", "prompt": "plate", "step": 0}),
+        ]
+    )
+    assert sam3.batch_calls == [["cup", "plate"]]
+    for res in batched:
+        assert not res.is_error
+        assert res.data["found"] is True
+        assert res.data["world_xyz"] is None
+        assert res.data["definition"] == "visible_mask_2d_only"
+    tk.close()
+
+    # A failing BatchScopeProvider returns structured ToolResult errors instead of crashing.
+    from contextlib import contextmanager
+
+    from rpent.tools import BaseToolProvider, ToolResult, tool
+
+    class _BrokenBatchProvider(BaseToolProvider):
+        def __init__(self) -> None:
+            super().__init__("broken_batch")
+            self.seen_args: list[dict[str, object]] = []
+
+        @contextmanager
+        def readonly_batch_scope(self, calls):
+            self.seen_args.extend(dict(args) for _, args in calls)
+            raise RuntimeError("scope init exploded")
+            yield  # pragma: no cover
+
+        @tool(
+            readonly=True,
+            lock_group="robot",
+            observation_mode="none",
+            parallel_batchable=True,
+        )
+        def probe(self, step: int = -1) -> ToolResult:
+            return ToolResult(data={"step": step})
+
+    broken = _BrokenBatchProvider()
+    tk_broken = Toolkit(memory=None, include_common_tools=False)
+    tk_broken.mount(broken)
+    out = tk_broken.execute_readonly_batch([("probe", {})])
+    assert broken.seen_args == [{"step": -1}]
+    assert out[0].is_error and "scope init exploded" in out[0].data["error"]
+    tk_broken.close()
+
+
+def test_disk_snapshot_store_additional_observations_reset_isolation_and_reserved_extras(
+    tmp_path,
+) -> None:
+    """F9 & F15: DiskSnapshotStore pins step metadata across reset() and protects reserved keys."""
+    from rpent.session import EnvState
+    from rpent.tools.robot import DiskSnapshotStore, RobotSnapshot
+
+    env_state = EnvState(tmp_path / "disk_reset")
+    store = DiskSnapshotStore(env_state, cameras=("cam0", "cam1"))
+    f0 = _pinhole_observation(camera="cam0", step=0, shape=(4, 4), world_frame_id="ep1")
+    f1 = _pinhole_observation(camera="cam1", step=0, shape=(4, 4), world_frame_id="ep1")
+    store.record(
+        RobotSnapshot(
+            step=0,
+            proprio={"q": 1.0, "success": True},
+            frames={"cam0": f0, "cam1": f1},
+            terminated=False,
+            truncated=False,
+            success=True,
+            extras={"terminated": True, "truncated": True, "note": "ok"},
+        )
+    )
+    # Reserved keys in extras must never overwrite snapshot.terminated/truncated in EnvState.
+    latest_blob = env_state.latest_record().to_blob()
+    assert latest_blob["terminated"] is False
+    assert latest_blob["truncated"] is False
+    assert latest_blob["state"]["terminated"] is False
+    assert latest_blob["state"]["truncated"] is False
+    assert "success" not in latest_blob["state"]
+    assert latest_blob["state"]["note"] == "ok"
+
+    primary_ep1 = store.get_observation(camera="cam0", step=0)
+    it = store.additional_observations(primary_ep1)
+    # Reset and record a new episode before advancing iterator: must yield nothing (no cross-episode leak).
+    store.reset()
+    f0_new = _pinhole_observation(
+        camera="cam0", step=0, shape=(4, 4), world_frame_id="ep2"
+    )
+    f1_new = _pinhole_observation(
+        camera="cam1", step=0, shape=(4, 4), world_frame_id="ep2"
+    )
+    store.record(
+        RobotSnapshot(step=0, proprio={}, frames={"cam0": f0_new, "cam1": f1_new})
+    )
+    assert list(it) == []
+
+
+def test_perception_missing_box_disk_store_depth_world_and_manifest_rollback(
+    tmp_path, monkeypatch
+) -> None:
+    """Segmenter omitting box, DiskSnapshotStore depth/custom-world reload, and manifest rollback."""
+    from rpent.session import EnvState
+    from rpent.tools.perception import PerceptionToolProvider
+    from rpent.tools.robot import CalibratedFrame, DiskSnapshotStore, RobotSnapshot
+
+    rgb = np.full((4, 4, 3), 80, dtype=np.uint8)
+    mask = np.ones((4, 4), dtype=bool)
+
+    class _NoBoxSegmenter:
+        def segment(self, image: bytes, *, text_prompt=None, point=None, min_score=0.2):
+            del image, text_prompt, point, min_score
+            return SimpleNamespace(found=True, mask=mask, score=0.85, reason=None)
+
+    # M4: Segmenter result without .box attribute must succeed on both 3D and 2D frames.
+    f3d = _pinhole_observation(camera="cam", step=0, shape=(4, 4))
+    f2d = CalibratedFrame(
+        camera="cam",
+        step=0,
+        world_frame_id="world",
+        rgb=rgb,
+        depth_m=np.full((4, 4), 1.25, dtype=np.float32),
+        require_3d=False,
+    )
+    for frame in (f3d, f2d):
+        obs_provider = SimpleNamespace(get_observation=lambda f=frame, **_: f)
+        pp = PerceptionToolProvider(
+            obs_provider, segmenter=_NoBoxSegmenter(), render_overlay=False
+        )
+        res = pp.segment(camera="cam", prompt="target")
+        assert not res.is_error
+        assert res.data["found"] is True
+        assert res.data["box"] is None
+
+    # m2: DiskSnapshotStore preserves depth_m (and optical_depth) on world_xyz-backed and 2D frames,
+    # and preserves explicit custom world_xyz alongside pinhole calibration across disk reload.
+    store = DiskSnapshotStore(
+        EnvState(tmp_path / "disk_roundtrip"),
+        cameras=("cam",),
+        keep_rgb_steps=1,
+        max_cached_steps=1,
+        keep_png=False,
+    )
+    depth = np.full((4, 4), 2.0, dtype=np.float32)
+    world_only = np.full((4, 4, 3), 0.75, dtype=np.float64)
+    f_world_depth = CalibratedFrame(
+        camera="cam",
+        step=0,
+        world_frame_id="w",
+        rgb=rgb,
+        world_xyz=world_only,
+        depth_m=depth,
+    )
+    custom_world = np.full((4, 4, 3), 42.0, dtype=np.float64)
+    f_custom = CalibratedFrame(
+        camera="cam",
+        step=0,
+        world_frame_id="w",
+        rgb=rgb,
+        world_xyz=custom_world,
+        depth_m=depth,
+        intrinsics=np.array([[10.0, 0.0, 2.0], [0.0, 10.0, 2.0], [0.0, 0.0, 1.0]]),
+        camera_to_world=np.eye(4),
+    )
+    s0 = store.record(RobotSnapshot(step=0, proprio={}, frames={"cam": f_world_depth}))
+    s1 = store.record(RobotSnapshot(step=1, proprio={}, frames={"cam": f2d}))
+    s2 = store.record(RobotSnapshot(step=2, proprio={}, frames={"cam": f_custom}))
+    # Evict s2 as well.
+    store.record(RobotSnapshot(step=3, proprio={}, frames={"cam": f3d}))
+
+    r0 = store.get_observation(camera="cam", step=s0)
+    assert r0.depth_m is not None and np.allclose(r0.depth_m, depth)
+    assert r0.optical_depth() is not None and np.allclose(r0.optical_depth(), depth)
+    assert np.allclose(r0.world_xyz, world_only)
+
+    r1 = store.get_observation(camera="cam", step=s1)
+    assert r1.has_3d is False
+    assert r1.depth_m is not None and np.allclose(r1.depth_m, f2d.depth_m)
+
+    r2 = store.get_observation(camera="cam", step=s2)
+    assert np.allclose(r2.world_xyz, custom_world)
+    assert r2.depth_m is not None and np.allclose(r2.depth_m, depth)
+
+    # m3: Manifest write failure rolls back EnvState so DiskSnapshotStore & segment(step=-1) stay in sync.
+    env_sync = EnvState(tmp_path / "disk_sync")
+    sync_store = DiskSnapshotStore(env_sync, cameras=("cam",))
+    sync_store.record(RobotSnapshot(step=0, proprio={}, frames={"cam": f3d}))
+
+    def _boom_manifest() -> None:
+        raise OSError("simulated ENOSPC")
+
+    monkeypatch.setattr(env_sync, "_write_manifest", _boom_manifest)
+    with pytest.raises(RuntimeError, match="simulated ENOSPC"):
+        sync_store.record(RobotSnapshot(step=1, proprio={}, frames={"cam": f3d}))
+
+    assert env_sync.latest_step == 0
+    assert sync_store.latest_step_index() == 0
+    monkeypatch.undo()
+    pp_sync = PerceptionToolProvider(
+        sync_store, segmenter=_NoBoxSegmenter(), state=env_sync, render_overlay=False
+    )
+    seg_res = pp_sync.segment(camera="cam", prompt="cup", step=-1)
+    assert not seg_res.is_error and seg_res.data["step"] == 0

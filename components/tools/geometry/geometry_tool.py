@@ -25,21 +25,23 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 import numpy as np
 from pydantic import Field
 
-from components.tools.rgbd.geometry import object_features
-from components.tools.rgbd.geometry.geometry import FitOptions
-from components.tools.rgbd.geometry.multiview import observe_with_alternatives
-from components.tools.rgbd.observation import (
-    GeometryObservation,
-    ObservationProvider,
-)
-from components.tools.rgbd.segment import Segmenter, SegmentTool
+from components.tools.geometry import object_features
+from components.tools.geometry.geometry import FitOptions
+from components.tools.geometry.multiview import observe_with_alternatives
 from rpent.session import EnvState
 from rpent.tools import ToolResult, tool
+from rpent.tools.perception import Segmenter, SegmentTool
+from rpent.tools.robot import (
+    CalibratedFrame as GeometryObservation,
+)
+from rpent.tools.robot import (
+    ObservationProvider,
+)
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from components.tools.rgbd.geometry.local_point_agent import VisualGrounder
+    from components.tools.geometry.local_point_agent import VisualGrounder
 
 logger = get_logger("geometry_tool")
 
@@ -490,7 +492,7 @@ class GeometryTool:
     ) -> None:
         from scipy.ndimage import binary_dilation
 
-        from components.tools.rgbd.geometry.geometry import (
+        from components.tools.geometry.geometry import (
             ShapeFit,
             clean_part_cloud,
             fit_part,

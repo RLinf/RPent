@@ -22,9 +22,9 @@ from uuid import uuid4
 
 import numpy as np
 
-from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState
-from rpent.tools.observation import png_shape
+from rpent.tools.media import png_shape
+from rpent.tools.robot import CalibratedFrame
 
 
 class LiberoGeometryObservations:
@@ -34,7 +34,7 @@ class LiberoGeometryObservations:
         self.state = state
         self.world_frame = f"libero_world/{uuid4().hex}"
 
-    def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
+    def get_observation(self, *, camera: str, step: int) -> CalibratedFrame:
         """Return the highest available calibrated resolution."""
         return self.get_observation_at_shape(camera=camera, step=step, image_shape=None)
 
@@ -44,7 +44,7 @@ class LiberoGeometryObservations:
         camera: str,
         step: int,
         image_shape: list[int] | None,
-    ) -> GeometryObservation:
+    ) -> CalibratedFrame:
         """Prefer an exact recording over rescaling a different camera raster."""
         if camera not in {"agentview", "wrist"}:
             raise ValueError("LIBERO geometry cameras are agentview and wrist")
@@ -76,7 +76,7 @@ class LiberoGeometryObservations:
             if w * meta["height"] != h * meta["width"]:
                 raise ValueError("recorded calibration and RGB aspect ratios differ")
             scale = np.diag([w / meta["width"], h / meta["height"], 1.0])
-            return GeometryObservation(
+            return CalibratedFrame(
                 camera=camera,
                 step=nn,
                 world_frame_id=self.world_frame,
@@ -92,8 +92,8 @@ class LiberoGeometryObservations:
         raise ValueError(f"no matching calibrated RGB-D pair for {camera} at step {nn}")
 
     def additional_observations(
-        self, primary: GeometryObservation
-    ) -> Iterable[GeometryObservation]:
+        self, primary: CalibratedFrame
+    ) -> Iterable[CalibratedFrame]:
         """Read the other calibrated camera from this exact state record."""
         other = "wrist" if primary.camera == "agentview" else "agentview"
         if not any(

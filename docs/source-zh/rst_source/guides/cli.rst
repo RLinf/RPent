@@ -1,22 +1,22 @@
 命令行参考
 ==========
 
-用 ``rpent`` 管理环境、运行任务与维护本地数据。运行 ``rpent --help`` 查看全部子命令，运行 ``rpent --robot <名称> --help`` 查看所选环境的完整任务参数。
+用 ``rpent`` 管理环境、运行任务与维护本地数据。运行 ``rpent --help`` 查看全部子命令，运行 ``rpent run --robot <名称> --help`` 查看所选环境的完整任务参数。
 
 .. code-block:: bash
 
    rpent --help
-   rpent --robot libero --help
+   rpent run --robot libero --help
 
 子命令
 ------
 
-无需手动激活虚拟环境即可在目标环境中运行：将 ``--venv <目录>`` 紧跟在 ``rpent run`` 之后（且在 ``--robot`` 之前），或放在 ``check-llm``、``memory``、``flywheel`` 之前：
+无需手动激活虚拟环境即可在目标环境中运行：将 ``--venv <目录>`` 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后：
 
 .. code-block:: bash
 
    rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
-   rpent --venv .venv-libero check-llm --planner api --model anthropic:claude-opus-4-8
+   rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
 
 .. list-table::
    :header-rows: 1
@@ -31,7 +31,7 @@
    * - ``rpent doctor``
      - 检查已安装虚拟环境的依赖与清单一致性。
    * - ``rpent run``
-     - 运行机器人任务或 Dashboard（与 ``rpent --robot <名称> ...`` 等价）。
+     - 运行机器人任务或 Dashboard（替代已弃用的 ``rpent --robot <名称> ...`` 简写）。
    * - ``rpent check-llm``
      - 检查规划器 LLM 连通性与凭据（见 :doc:`configure_planner`）。
    * - ``rpent memory``

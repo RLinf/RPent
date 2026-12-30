@@ -769,6 +769,8 @@ def _build_rpent_server(
     on_tool_result: Callable[[str, ToolResult], None] | None = None,
     run_id: str | None = None,
 ) -> Any:
+    from mcp.types import ToolAnnotations
+
     sdk_tools = []
     for declaration in toolkit.list_tools():
         name = declaration.name
@@ -800,7 +802,14 @@ def _build_rpent_server(
             )
 
         run_tool.__name__ = f"rpent_{name}"
-        sdk_tools.append(sdk.tool(name, description, input_schema)(run_tool))
+        sdk_tools.append(
+            sdk.tool(
+                name,
+                description,
+                input_schema,
+                annotations=ToolAnnotations(**declaration.mcp_annotations()),
+            )(run_tool)
+        )
 
     server = sdk.create_sdk_mcp_server(name="rpent", version="0.1.0", tools=sdk_tools)
     return server

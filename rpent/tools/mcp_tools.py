@@ -14,18 +14,19 @@
 
 """Bridge external streamable-HTTP MCP servers onto :class:`Toolkit`.
 
-Every external MCP tool is registered on the robot's :class:`Toolkit` under
-``<server>__<tool>``, so all online planners (``api``, ``claude_code``,
-``codex``, and ``gemini_cli``) share one transport, timeout, cancellation,
-filtering, and capture path.
+Every external MCP tool is registered under ``<server>__<tool>``, so all online
+planners (``api``, ``claude_code``, ``codex``, and ``gemini_cli``) share one
+transport, timeout, cancellation, filtering, and capture path.
 
 By default (``sync_with_robot=False``), remote tools register with
-``readonly=True``: they run without locking out other read-only tools and return
-their remote text, structured data, and supported images directly to the model.
-Setting ``sync_with_robot=True`` registers them with ``readonly=False`` and
-``preserve_result=True`` so they serialize against robot actions, trigger
-``get_env_state`` observation capture, and keep their remote payload under
-``tool_result``.
+``lock_group=None``, ``observation_mode="none"``, and
+``uncertain_on_error=False`` so they execute in parallel with robot actions
+without blocking the ``"robot"`` lock, triggering camera captures, or marking
+robot episode state uncertain on remote transport errors. Remote
+``ToolAnnotations`` are imported onto :class:`ToolSpec` cleanly. Setting
+``sync_with_robot=True`` registers them with ``readonly=False``,
+``exclusive=True``, ``lock_group="robot"``, ``observation_mode="auto"``,
+``preserve_result=True``, and ``uncertain_on_error=True``.
 """
 
 from __future__ import annotations
@@ -38,26 +39,24 @@ import json
 import math
 import os
 import threading
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, create_model, model_validator
 
 from rpent.tools.base import MAX_TOOL_TEXT_BYTES, Tool, ToolResult, ToolSpec
-from rpent.tools.observation import CameraMetadata
-from rpent.tools.toolkit import (
-    ToolCancelled,
-    Toolkit,
-    _ToolOperation,
-    current_tool_operation,
-)
+from rpent.tools.execution import ToolCancelled, _ToolOperation, current_tool_operation
+from rpent.tools.media import CameraMetadata
+from rpent.tools.protocol import BaseToolProvider
 from rpent.utils.image import infer_image_media_type, png_shape, read_image_shape
 from rpent.utils.logging import get_logger
 from rpent.utils.mcp_servers import ALL_TOOLS, McpServerSpec
 
 if TYPE_CHECKING:
     from mcp.types import CallToolResult, ImageContent
+
+    from rpent.tools.toolkit import Toolkit
 
 logger = get_logger("mcp_tools")
 
@@ -69,6 +68,8 @@ _OMITTED = object()
 #: ``MCP_CALL_TIMEOUT_S`` overrides it.
 DEFAULT_CALL_TIMEOUT_S = 60.0
 
+_BASE_MODEL_ATTRS = frozenset(dir(BaseModel))
+
 _JSON_TYPES: dict[str, Any] = {
     "string": str,
     "integer": int,
@@ -76,10 +77,174 @@ _JSON_TYPES: dict[str, Any] = {
     "boolean": bool,
 }
 
+__all__ = [
+    "DEFAULT_CALL_TIMEOUT_S",
+    "McpToolProvider",
+    "call_timeout_s",
+    "cap_result_text",
+    "list_remote_tools",
+    "mcp_tool_name",
+    "register_mcp_servers",
+    "register_mcp_tools",
+    "run_remote",
+]
+
 
 def mcp_tool_name(server_name: str, tool_name: str) -> str:
     """Build the injective ``<server>__<tool>`` Toolkit name for a remote tool."""
     return f"{server_name}__{tool_name}"
+
+
+class McpToolProvider(BaseToolProvider):
+    """Composable :class:`ToolProvider` mounting tools from external MCP servers."""
+
+    def __init__(
+        self,
+        servers: Sequence[McpServerSpec],
+        *,
+        selected_tools: Mapping[str, Sequence[str]] | None = None,
+        sync_with_robot: bool | None = None,
+        name: str = "mcp",
+    ) -> None:
+        super().__init__(name)
+        seen: set[str] = set()
+        for spec in servers:
+            if spec.name in seen:
+                raise ValueError(f"Duplicate MCP server name: {spec.name!r}")
+            seen.add(spec.name)
+        self._servers = tuple(servers)
+        self._selected_tools = (
+            {k: tuple(dict.fromkeys(v)) for k, v in selected_tools.items()}
+            if selected_tools is not None
+            else None
+        )
+        self._sync_override = sync_with_robot
+        self._discovery_lock = threading.Lock()
+        self._cached_tools: tuple[Tool, ...] | None = None
+        self._empty_servers: frozenset[str] = frozenset()
+
+    @property
+    def server_names(self) -> tuple[str, ...]:
+        """Return the server names managed by this provider."""
+        if self._selected_tools is not None:
+            return tuple(self._selected_tools)
+        return tuple(spec.name for spec in self._servers)
+
+    def attached_server_names(self, mounted_orig_names: Collection[str]) -> set[str]:
+        """Return server names whose tools were mounted (or explicitly empty)."""
+        attached: set[str] = set()
+        for server_name in self.server_names:
+            prefix = f"{server_name}__"
+            if any(name.startswith(prefix) for name in mounted_orig_names):
+                attached.add(server_name)
+            elif server_name in self._empty_servers:
+                attached.add(server_name)
+        return attached
+
+    def close(self) -> None:
+        """Clear cached tool declarations on teardown."""
+        with self._discovery_lock:
+            self._cached_tools = None
+            self._empty_servers = frozenset()
+
+    def tools(self) -> Sequence[Tool]:
+        """Discover (once) and return bound :class:`Tool` declarations for all servers."""
+        with self._discovery_lock:
+            if self._cached_tools is not None:
+                return self._cached_tools
+
+            if self._selected_tools is not None:
+                by_name = {server.name: server for server in self._servers}
+                unknown_servers = sorted(set(self._selected_tools) - set(by_name))
+                if unknown_servers:
+                    declared = sorted(by_name) or "none"
+                    raise ValueError(
+                        f"cannot register MCP tools from undeclared server(s) "
+                        f"{unknown_servers}; declared servers: {declared}"
+                    )
+                entries: list[tuple[McpServerSpec, Sequence[str] | None, bool]] = []
+                for server_name, names in self._selected_tools.items():
+                    spec = by_name[server_name]
+                    if spec.tools != ALL_TOOLS:
+                        allowed = set(spec.tools)
+                        disallowed = [item for item in names if item not in allowed]
+                        if disallowed:
+                            raise ValueError(
+                                f"cannot register MCP tool(s) {disallowed} from "
+                                f"{server_name!r}: not allowed by "
+                                f"mcp_servers.{server_name}.tools "
+                                f"(allowed: {list(spec.tools)})"
+                            )
+                    sync = (
+                        spec.sync_with_robot
+                        if self._sync_override is None
+                        else self._sync_override
+                    )
+                    entries.append((spec, names, sync))
+            else:
+                entries = [
+                    (
+                        spec,
+                        None if spec.tools == ALL_TOOLS else spec.tools,
+                        spec.sync_with_robot
+                        if self._sync_override is None
+                        else self._sync_override,
+                    )
+                    for spec in self._servers
+                ]
+
+            declarations: list[Tool] = []
+            seen_fold: set[str] = set()
+            empty_servers: set[str] = set()
+            for spec, selected, sync in entries:
+                if selected is not None and not selected:
+                    empty_servers.add(spec.name)
+                    continue
+                discovered = list_remote_tools(spec)
+                remote = {item.name: item for item in discovered}
+                if selected is None:
+                    names = [item.name for item in discovered]
+                else:
+                    missing = [item for item in selected if item not in remote]
+                    if missing:
+                        raise ValueError(
+                            f"mcp_servers.{spec.name} did not expose tool(s) {missing}; "
+                            f"available: {sorted(remote) or 'none'}"
+                        )
+                    names = list(selected)
+                if not names:
+                    empty_servers.add(spec.name)
+
+                for remote_name in names:
+                    published_name = mcp_tool_name(spec.name, remote_name)
+                    if published_name.casefold() in seen_fold:
+                        raise ValueError(
+                            f"cannot register MCP tool {published_name!r} from "
+                            f"{spec.name!r}: duplicate tool name"
+                        )
+                    seen_fold.add(published_name.casefold())
+                    declarations.append(
+                        _registered_tool(
+                            spec,
+                            remote[remote_name],
+                            published_name=published_name,
+                            sync_with_robot=sync,
+                        )
+                    )
+
+            self._empty_servers = frozenset(empty_servers)
+            self._cached_tools = tuple(declarations)
+            return self._cached_tools
+
+
+def _attached_mcp_servers(toolkit: Toolkit) -> set[str]:
+    attached: set[str] = set()
+    for provider in toolkit.providers:
+        if isinstance(provider, McpToolProvider):
+            attached.update(
+                provider.attached_server_names(toolkit.provider_mounted_names(provider))
+            )
+    return attached
 
 
 def register_mcp_servers(
@@ -88,9 +253,9 @@ def register_mcp_servers(
 ) -> tuple[str, ...]:
     """Register every unattached server in ``servers`` onto ``toolkit``.
 
-    Servers already registered via :func:`register_mcp_tools` are skipped so a
-    robot integration can customize one server while still accepting shared
-    servers from ``--mcp-config``.
+    Servers already registered via :func:`register_mcp_tools` or a mounted
+    :class:`McpToolProvider` are skipped so a robot integration can customize
+    one server while still accepting shared servers from ``--mcp-config``.
 
     Args:
         toolkit: The robot Toolkit receiving the tools.
@@ -99,21 +264,11 @@ def register_mcp_servers(
     Returns:
         The registered ``<server>__<tool>`` names, in declaration order.
     """
-    registered: list[str] = []
-    taken = {name.casefold() for name in toolkit._tools}
-    for spec in servers:
-        if spec.name in toolkit._registered_mcp_servers:
-            continue
-        registered.extend(
-            _register_server(
-                toolkit,
-                spec,
-                selected=None if spec.tools == ALL_TOOLS else spec.tools,
-                sync_with_robot=spec.sync_with_robot,
-                taken=taken,
-            )
-        )
-    return tuple(registered)
+    attached = _attached_mcp_servers(toolkit)
+    pending = [spec for spec in servers if spec.name not in attached]
+    if not pending:
+        return ()
+    return toolkit.mount(McpToolProvider(pending))
 
 
 def register_mcp_tools(
@@ -125,10 +280,12 @@ def register_mcp_tools(
 ) -> tuple[str, ...]:
     """Register selected remote tools from ``servers`` on ``toolkit``.
 
-    YAML ``spec.tools`` remains the upper-bound allowlist: requesting a tool
-    excluded by ``spec.tools`` raises ``ValueError``. Servers registered here
-    are skipped by :func:`register_mcp_servers` so robot code keeps control of
-    their tool subset and ``sync_with_robot`` setting.
+    YAML ``spec.tools`` remains the upper-bound allowlist: requesting an unknown
+    server, a tool excluded by ``spec.tools`` or missing on the remote server,
+    or a name that collides case-insensitively with an existing tool raises
+    ``ValueError``. Servers registered here are skipped by
+    :func:`register_mcp_servers` so robot code keeps control of their tool
+    subset and ``sync_with_robot`` setting.
 
     Args:
         toolkit: The robot Toolkit receiving the tools.
@@ -140,91 +297,47 @@ def register_mcp_tools(
 
     Returns:
         The registered ``<server>__<tool>`` tool names, in the order given.
-
-    Raises:
-        ValueError: On an unknown server, a tool excluded by ``spec.tools`` or
-            missing on the remote server, or a name that collides
-            case-insensitively with an existing tool.
     """
-    by_name = {server.name: server for server in servers}
-    unknown_servers = sorted(set(tools) - set(by_name))
-    if unknown_servers:
-        declared = sorted(by_name) or "none"
-        raise ValueError(
-            f"cannot register MCP tools from undeclared server(s) {unknown_servers}; "
-            f"declared servers: {declared}"
+    return toolkit.mount(
+        McpToolProvider(
+            servers,
+            selected_tools=tools,
+            sync_with_robot=sync_with_robot,
         )
-
-    registered: list[str] = []
-    taken = {name.casefold() for name in toolkit._tools}
-    for server_name, names in tools.items():
-        spec = by_name[server_name]
-        selected = tuple(dict.fromkeys(names))
-        if spec.tools != ALL_TOOLS:
-            allowed = set(spec.tools)
-            disallowed = [name for name in selected if name not in allowed]
-            if disallowed:
-                raise ValueError(
-                    f"cannot register MCP tool(s) {disallowed} from {server_name!r}: "
-                    f"not allowed by mcp_servers.{server_name}.tools "
-                    f"(allowed: {list(spec.tools)})"
-                )
-        sync = spec.sync_with_robot if sync_with_robot is None else sync_with_robot
-        registered.extend(
-            _register_server(
-                toolkit,
-                spec,
-                selected=selected,
-                sync_with_robot=sync,
-                taken=taken,
-            )
-        )
-    return tuple(registered)
+    )
 
 
-def _register_server(
-    toolkit: Toolkit,
-    spec: McpServerSpec,
-    *,
-    selected: Sequence[str] | None,
-    sync_with_robot: bool,
-    taken: set[str],
-) -> list[str]:
-    """Discover and register tools from one server onto ``toolkit``."""
-    discovered = list_remote_tools(spec)
-    remote = {tool.name: tool for tool in discovered}
-    if selected is None:
-        names = [tool.name for tool in discovered]
+def _extract_mcp_annotations(tool: Any) -> dict[str, bool | None]:
+    """Safely extract MCP ``ToolAnnotations`` booleans without crashing on slots."""
+    raw = getattr(tool, "annotations", None)
+    if raw is None:
+        return {
+            "readOnlyHint": None,
+            "destructiveHint": None,
+            "idempotentHint": None,
+            "openWorldHint": None,
+        }
+    if isinstance(raw, Mapping):
+        mapping: Mapping[str, Any] = raw
     else:
-        missing = [name for name in selected if name not in remote]
-        if missing:
-            raise ValueError(
-                f"mcp_servers.{spec.name} did not expose tool(s) {missing}; "
-                f"available: {sorted(remote) or 'none'}"
+        mapping = {
+            key: getattr(raw, key, None)
+            for key in (
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
             )
-        names = list(selected)
-
-    registered: list[str] = []
-    for remote_name in names:
-        published_name = mcp_tool_name(spec.name, remote_name)
-        if published_name.casefold() in taken:
-            raise ValueError(
-                f"cannot register MCP tool {published_name!r} from {spec.name!r}: "
-                "the tool name is already registered on this toolkit"
-            )
-        toolkit.add_tool(
-            _registered_tool(
-                spec,
-                remote[remote_name],
-                published_name=published_name,
-                sync_with_robot=sync_with_robot,
-            )
+        }
+    return {
+        key: mapping.get(key) if isinstance(mapping.get(key), bool) else None
+        for key in (
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
         )
-        taken.add(published_name.casefold())
-        registered.append(published_name)
-
-    toolkit._registered_mcp_servers.add(spec.name)
-    return registered
+    }
 
 
 def _registered_tool(
@@ -236,15 +349,49 @@ def _registered_tool(
 ) -> Tool:
     """Wrap one remote tool descriptor as a native Toolkit declaration."""
     schema = tool.inputSchema or {"type": "object", "properties": {}}
+    hints = _extract_mcp_annotations(tool)
+    remote_readonly = hints["readOnlyHint"]
+    if sync_with_robot:
+        readonly = False
+        exclusive: bool | None = True
+        lock_group: Literal["robot", "workspace"] | None = "robot"
+        observation_mode: Literal["none", "auto", "full"] = "auto"
+        uncertain_on_error: bool | None = True
+    else:
+        # Keep local scheduling unlocked and never mark robot state uncertain
+        # when an external non-synced MCP server fails, while honoring MCP
+        # ToolAnnotations defaults.
+        readonly = False if remote_readonly is None else remote_readonly
+        exclusive = False
+        lock_group = None
+        observation_mode = "none"
+        uncertain_on_error = False
+    destructive = (
+        False
+        if readonly
+        else (True if hints["destructiveHint"] is None else hints["destructiveHint"])
+    )
+    idempotent = (
+        (True if readonly else False)
+        if hints["idempotentHint"] is None
+        else hints["idempotentHint"]
+    )
+    open_world = True if hints["openWorldHint"] is None else hints["openWorldHint"]
+
     return ToolSpec(
         name=published_name,
         description=tool.description or "",
         args_schema=_args_model(published_name, schema),
         _input_schema=schema,
-        # The server's advisory readOnlyHint is ignored; callers control robot
-        # serialization explicitly through sync_with_robot.
-        readonly=not sync_with_robot,
+        readonly=readonly,
+        exclusive=exclusive,
+        lock_group=lock_group,
+        observation_mode=observation_mode,
         preserve_result=sync_with_robot,
+        uncertain_on_error=uncertain_on_error,
+        destructive=destructive,
+        idempotent=idempotent,
+        open_world=open_world,
         # Keep the remote server authoritative for exotic/non-2020-12 schemas.
         _validate_json_schema=False,
     ).bind(_make_handler(spec, tool.name))
@@ -302,7 +449,7 @@ def _can_be_a_field(name: str) -> bool:
     ``schema``, ``copy``) and leading underscores. Those arguments stay valid
     for the remote server and are forwarded as extras instead.
     """
-    return not name.startswith("_") and not hasattr(BaseModel, name)
+    return not name.startswith("_") and name not in _BASE_MODEL_ATTRS
 
 
 def _argument_annotation(schema: Any) -> Any:
@@ -431,10 +578,24 @@ _EXCEPTION_GROUP_TYPES = _exception_group_types()
 
 
 def _leaf_error(exc: BaseException) -> BaseException:
-    """Unwrap single-cause transport ``ExceptionGroup`` wrappers."""
-    while isinstance(exc, _EXCEPTION_GROUP_TYPES) and len(exc.exceptions) == 1:
-        exc = exc.exceptions[0]
-    return exc
+    """Unwrap nested transport ``ExceptionGroup`` wrappers without hiding fatal exits."""
+    if not isinstance(exc, _EXCEPTION_GROUP_TYPES):
+        return exc
+    leaves: list[BaseException] = []
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, _EXCEPTION_GROUP_TYPES):
+            stack.extend(reversed(current.exceptions))
+        else:
+            leaves.append(current)
+    for leaf in leaves:
+        if not isinstance(leaf, (Exception, asyncio.CancelledError)):
+            return leaf
+    for leaf in leaves:
+        if isinstance(leaf, Exception):
+            return leaf
+    return leaves[0] if leaves else RuntimeError(str(exc))
 
 
 async def run_remote(
@@ -447,11 +608,10 @@ async def run_remote(
 
     Each call opens its own session and bounds ``initialize``, ``tools/list``,
     and ``tools/call`` by ``spec.timeout_s`` if set, else ``MCP_CALL_TIMEOUT_S``
-    (60 seconds by default). The
-    session closes with ``terminate_on_close=False`` so timed-out or cancelled
-    calls return immediately instead of waiting on a remote ``DELETE``
-    handshake. When ``operation`` is provided, ``Toolkit.cancel_active_and_wait``
-    cancels the active asyncio task immediately.
+    (60 seconds by default). The session closes with ``terminate_on_close=False``
+    so timed-out or cancelled calls return immediately instead of waiting on a
+    remote ``DELETE`` handshake. When ``operation`` is provided,
+    ``Toolkit.cancel_active_and_wait`` cancels the active asyncio task immediately.
     """
     if operation is not None and operation.cancel_event.is_set():
         raise ToolCancelled("tool operation interrupted")
@@ -555,7 +715,11 @@ def _decode_image(block: ImageContent) -> tuple[bytes, CameraMetadata] | None:
     if shape is None:
         return None
     return raw, CameraMetadata(
-        camera=None, step=None, image_shape=shape, media_type=block.mimeType
+        camera=None,
+        step=None,
+        image_shape=shape,
+        media_type=block.mimeType,
+        kind="tool_image",
     )
 
 
@@ -605,14 +769,13 @@ def _tool_result(result: CallToolResult) -> ToolResult:
         blocks.append(_block_metadata(block))
 
     payload: dict[str, Any] = {}
-    if texts:
-        payload["text"] = cap_result_text("\n".join(texts))
+    joined_text = cap_result_text("\n".join(texts)) if texts else ""
     if blocks:
         payload["content"] = _bounded_json(blocks)
     if result.structuredContent is not None:
         payload["structured_content"] = _bounded_json(result.structuredContent)
     if result.isError:
-        payload["error"] = cap_result_text(
-            payload.get("text") or "MCP tool reported an error"
-        )
+        payload["error"] = joined_text or "MCP tool reported an error"
+    elif joined_text:
+        payload["text"] = joined_text
     return ToolResult.from_images(payload, images)

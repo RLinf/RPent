@@ -29,12 +29,11 @@ from rpent.install.require import MissingComponentError, require
 def _print_uninstalled_help() -> int:
     """Describe the exporter when its component is not installed."""
     print(
-        "usage: rpent-flywheel [-h] ...\n"
+        "usage: rpent flywheel [-h] ...\n"
         "\n"
         "Export a recorded flight as training data. The options come from the\n"
         "`tool-flywheel` component, which this environment does not install;\n"
-        "install it from an RPent checkout with\n"
-        "`./rpent-install.sh install tool-flywheel`."
+        "install it from an RPent checkout with `rpent install --tool flywheel`."
     )
     return 0
 

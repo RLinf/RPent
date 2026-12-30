@@ -25,7 +25,7 @@ logger = get_logger("flywheel")
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="rpent-flywheel",
+        prog="rpent flywheel",
         description="Export VLA training frames or supported planner turns for VLM training.",
     )
     mode = parser.add_mutually_exclusive_group()

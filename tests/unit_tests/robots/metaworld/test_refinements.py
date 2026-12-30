@@ -20,9 +20,9 @@ import numpy as np
 import pytest
 
 from components.sim.metaworld.env_server import MetaWorldEnvFacade
+from robots.metaworld.adapter import build_metaworld_toolkit
 from robots.metaworld.geometry import geometry_observation
 from robots.metaworld.robot_spec import get_robot_spec
-from robots.metaworld.toolkit import MetaWorldToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 
@@ -103,14 +103,14 @@ def test_projection_stays_bound_to_visible_snapshot_after_capture_failure(tmp_pa
         get_obs=Mock(side_effect=[obs, OSError("capture failed")]),
         step=Mock(return_value=(moved, 0.0, False, False, {})),
     )
-    toolkit = MetaWorldToolkit(
+    toolkit = build_metaworld_toolkit(
         runtime_kwargs={"env_client": client},
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(root=tmp_path / "memory"),
         state_output_dir=tmp_path / "output",
     )
     motion = toolkit.execute_tool(
-        "move_to", {"target_xyz": [0.01, 0, 0], "gripper": -1, "max_steps": 1}
+        "move_to", {"target_xyz": [0.01, 0, 0], "gripper": 1.0, "max_steps": 1}
     )
     assert "state_capture_error" in motion.data
     projection = toolkit.execute_tool(

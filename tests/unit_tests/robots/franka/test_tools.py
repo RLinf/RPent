@@ -16,16 +16,25 @@
 
 from __future__ import annotations
 
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from robots.franka.perception import back_project, load_calibration_bundle
+from robots.franka.robot_spec import get_robot_spec
 from robots.franka.runtime_config import (
     set_robot_config_path,
     validate_calibration_sources,
 )
+from robots.franka.toolkit import FrankaToolkit
 from robots.franka.tools import (
     FrankaPrimitives,
     coerce_vec3,
@@ -33,7 +42,12 @@ from robots.franka.tools import (
     view_camera_meta,
     view_env_state,
 )
+from rpent.code_policy.toolkit import CodePolicyTools
+from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
+from rpent.tools.toolkit import ToolCancelled
+from rpent.utils import logging as logging_module
+from rpent.utils.config import get_repo_root
 
 
 class FakeEnv:
@@ -41,6 +55,7 @@ class FakeEnv:
         self.moves: list[np.ndarray] = []
         self.rotations: list[np.ndarray] = []
         self.gripper_open = True
+        self.grippers: list[bool] = []
         self.chunks: list[np.ndarray] = []
         self.observation_calls = 0
 
@@ -56,6 +71,7 @@ class FakeEnv:
         return {"ok": True}
 
     def set_gripper(self, *, open: bool):
+        self.grippers.append(open)
         self.gripper_open = open
         return {"ok": True, "open": open}
 
@@ -112,16 +128,18 @@ def test_vec3_validation_and_motion_forwarding():
         coerce_vec3([1.0, 2.0], name="delta")
 
 
-def test_gripper_error_preserves_environment_payload(monkeypatch):
+@pytest.mark.parametrize("flags", [{}, {"aborted": True}, {"interrupted": True}])
+def test_gripper_error_preserves_environment_payload(monkeypatch, flags):
     env = FakeEnv()
-    payload = {"ok": False, "error": "gripper blocked"}
+    expected = {"ok": False, "error": "gripper blocked", **flags}
+    payload = expected.copy()
     monkeypatch.setattr(env, "set_gripper", lambda **kwargs: payload)
 
     result = _primitives(env).close_gripper()
 
     assert result.is_error
-    assert result.to_dict() == {"ok": False, "error": "gripper blocked"}
-    assert payload == {"ok": False, "error": "gripper blocked"}
+    assert result.to_dict() == expected
+    assert payload == expected
 
 
 def test_dump_state_saves_canonical_rgbd_artifacts(tmp_path: Path):
@@ -165,7 +183,8 @@ def test_vla_grasp_runs_bounded_chunks():
     assert env.observation_calls == 1
 
 
-def test_back_project_reads_rpent_state_artifacts(tmp_path: Path):
+def test_back_project_reads_rpent_state_artifacts(tmp_path: Path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "pyrealsense2", None)
     state = EnvState(tmp_path)
     with state.record_step(
         state={"raw_base_state": {"tcp_pose": [0, 0, 0, 0, 0, 0, 1]}}
@@ -256,3 +275,183 @@ def test_validate_calibration_sources_rejects_missing_yaml(tmp_path: Path):
             validate_calibration_sources()
     finally:
         set_robot_config_path(None)
+
+
+def test_gripper_wrappers_and_matching_arguments_dispatch_once():
+    env = FakeEnv()
+    primitives = _primitives(env)
+    assert not primitives.open_gripper().is_error
+    assert not primitives.close_gripper().is_error
+    assert not primitives.set_gripper(open=True, mode="open").is_error
+    assert not primitives.set_gripper(mode="close").is_error
+    assert env.grippers == [True, False, True, False]
+
+
+@pytest.mark.parametrize(
+    "arguments,message",
+    [
+        ({}, "requires either"),
+        ({"open": False, "mode": "open"}, "disagree"),
+        ({"mode": "grasp"}, "mode must"),
+        ({"open": "false"}, "boolean"),
+    ],
+)
+def test_invalid_gripper_command_never_reaches_environment(arguments, message):
+    env = FakeEnv()
+    with pytest.raises(ValueError, match=message):
+        _primitives(env).set_gripper(**arguments)
+    assert not env.grippers
+
+
+@pytest.mark.parametrize(
+    "expected_calls", [[], [True]], ids=["before-rpc", "during-rpc"]
+)
+def test_gripper_cancellation_propagates(monkeypatch, expected_calls):
+    env = FakeEnv()
+
+    def abort(*, open):
+        env.grippers.append(open)
+        return {"aborted": True}
+
+    def check_cancelled():
+        if env.grippers == expected_calls:
+            raise ToolCancelled("cancelled")
+
+    monkeypatch.setattr(env, "set_gripper", abort)
+    with pytest.raises(ToolCancelled):
+        _primitives(env, check_cancelled=check_cancelled).set_gripper(open=True)
+    assert env.grippers == expected_calls
+
+
+def test_gripper_timeout_is_error_without_mutating_payload(monkeypatch):
+    env = FakeEnv()
+    payload = {"ok": False, "steps_used": 4, "target_gripper_open": False}
+    monkeypatch.setattr(env, "set_gripper", lambda **_: payload)
+    result = _primitives(env).set_gripper(mode="close")
+    assert result.is_error
+    assert result.data == {**payload, "error": "Franka did not confirm gripper arrival"}
+    assert "error" not in payload
+
+
+@pytest.fixture
+def gripper_toolkit(franka_recording, tmp_path, monkeypatch):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    env = FakeEnv()
+    toolkit = FrankaToolkit(
+        runtime_kwargs={"env": env, "task_description": "grasp"},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path / "toolkit",
+    )
+    with closing(toolkit):
+        yield toolkit, env
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"open": None, "mode": None},
+        {"open": False, "mode": "open"},
+        {"mode": "grasp"},
+    ],
+)
+def test_bad_gripper_arguments_do_not_start_a_step(gripper_toolkit, arguments):
+    toolkit, env = gripper_toolkit
+    initial = toolkit.state.latest_step
+    observations = env.observation_calls
+    result = toolkit.execute_tool("set_gripper", arguments)
+
+    assert result.is_error and not result.execution_uncertain
+    assert toolkit.tool_calls_used == 0
+    assert toolkit.state.latest_step == initial
+    assert env.observation_calls == observations
+    assert not env.grippers
+
+
+@pytest.mark.parametrize("flag", ["aborted", "interrupted"])
+def test_gripper_stop_is_reported_to_planner(gripper_toolkit, monkeypatch, flag):
+    toolkit, env = gripper_toolkit
+    payload = {"ok": False, flag: True}
+    monkeypatch.setattr(env, "set_gripper", lambda **_: payload)
+
+    result = toolkit.execute_tool("set_gripper", {"open": True})
+
+    assert result.is_error and flag in result.data["error"]
+    assert toolkit.state.latest_record().result == {
+        **payload,
+        "error": result.data["error"],
+    }
+    assert "error" not in payload
+
+
+def test_dashboard_gripper_controls():
+    if not shutil.which("node") and not os.environ.get("CI"):
+        pytest.skip("Node.js not found on PATH")
+
+    controls = get_repo_root() / "rpent/dashboard/static/primitive_controls.js"
+    schemas = [
+        FrankaPrimitives.set_gripper.input_schema,
+        FrankaPrimitives.vla_grasp.input_schema,
+        {"type": "object", "properties": {}},
+    ]
+    subprocess.run(
+        ["node", "--input-type=module", "-", json.dumps(schemas)],
+        input=controls.read_text()
+        + """
+import assert from "node:assert/strict";
+
+const [gripper, grasp, empty] = JSON.parse(process.argv[2]).map(
+  input_schema => analyzePrimitiveSchema({input_schema})
+);
+assert.equal(gripper.expandAdvanced, true);
+assert.equal(grasp.expandAdvanced, false);
+assert.equal(empty.expandAdvanced, false);
+const mode = gripper.fields.find(field => field.name === "mode");
+assert.equal(mode.type, "string");
+assert.deepEqual(mode.schema.enum, ["open", "close"]);
+
+const values = {open: "false", mode: ""};
+const form = {
+  querySelectorAll: () => gripper.fields.map(({name}) => ({
+    dataset: {field: name},
+    classList: {remove() {}},
+    querySelectorAll: () => [{value: values[name]}],
+  })),
+};
+assert.deepEqual(readPrimitiveArguments(form, gripper.fields, {}), {open: false});
+values.open = "";
+values.mode = "close";
+assert.deepEqual(readPrimitiveArguments(form, gripper.fields, {}), {mode: "close"});
+""",
+        text=True,
+        check=True,
+    )
+
+
+def test_gripper_tool_registration_and_state_capture(gripper_toolkit, tmp_path):
+    toolkit, env = gripper_toolkit
+    with closing(CodePolicyTools(toolkit, output_dir=tmp_path)) as provider:
+        dashboard = get_robot_spec().resolve_dashboard(argparse.Namespace())
+        for names in (
+            {t.name for t in toolkit.list_tools()},
+            {t.name for t in provider.robot_tools()},
+            dashboard["primitives"],
+        ):
+            assert "set_gripper" in names
+            assert {"open_gripper", "close_gripper"}.isdisjoint(names)
+
+        initial = toolkit.state.latest_step
+        result = toolkit.execute_tool("set_gripper", {"open": False})
+        assert not result.is_error
+        assert env.grippers == [False]
+        assert toolkit.state.latest_step == initial + 1
+        record = toolkit.state.latest_record()
+        assert record.command["action"] == "set_gripper"
+        assert record.result == {"ok": True, "open": False}
+        assert "wrist.png" in record.artifacts
+        assert not toolkit.execute_tool("set_gripper", {"mode": "open"}).is_error
+        assert not toolkit.execute_tool(
+            "set_gripper", {"open": False, "mode": "close"}
+        ).is_error
+        assert env.grippers == [False, True, False]

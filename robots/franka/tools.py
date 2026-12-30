@@ -17,14 +17,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
-from rpent.tools.observation import recorded_image
+from rpent.tools.media import recorded_image
 
 
 def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:
@@ -35,6 +35,34 @@ def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:
     if not np.isfinite(array).all():
         raise ValueError(f"{name} must contain only finite values")
     return array
+
+
+def resolve_gripper_open(
+    *, open: bool | None = None, mode: Literal["open", "close"] | None = None
+) -> bool:
+    """Resolve the boolean and named forms of a gripper command."""
+    if open is not None and not isinstance(open, bool):
+        raise ValueError(f"open must be a boolean, got {open!r}")
+    if mode is not None and mode not in ("open", "close"):
+        raise ValueError(f"mode must be 'open' or 'close', got {mode!r}")
+    if open is None and mode is None:
+        raise ValueError("set_gripper requires either open or mode")
+    if open is not None and mode is not None and open != (mode == "open"):
+        raise ValueError("open and mode disagree")
+    return open if open is not None else mode == "open"
+
+
+class _GripperArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    open: bool | None = None
+    mode: Literal["open", "close"] | None = None
+
+    @model_validator(mode="after")
+    def validate_target(self) -> _GripperArgs:
+        """Reject ambiguous targets before the toolkit schedules an action."""
+        resolve_gripper_open(open=self.open, mode=self.mode)
+        return self
 
 
 class FrankaPrimitives:
@@ -75,18 +103,38 @@ class FrankaPrimitives:
         return ToolResult(data=data)
 
     @tool
-    def open_gripper(self) -> ToolResult:
-        """Open the Franka gripper and wait for the command to settle."""
+    def set_gripper(
+        self,
+        open: bool | None = None,
+        mode: Literal["open", "close"] | None = None,
+    ) -> ToolResult:
+        """Open or close the gripper and wait for feedback.
+
+        Supply open=True/False or mode='open'/'close'. Both must agree if given.
+        """
+        target_open = resolve_gripper_open(open=open, mode=mode)
         self._check_cancelled()
-        data = self.env.set_gripper(open=True)
+        data = self.env.set_gripper(open=target_open)
+        if data.get("aborted") or data.get("interrupted"):
+            self._check_cancelled()
+            if data.get("error") is None:
+                reason = "aborted" if data.get("aborted") else "interrupted"
+                data = {**data, "error": f"Franka gripper command was {reason}"}
+        elif data.get("ok") is not True and data.get("error") is None:
+            data = {**data, "error": "Franka did not confirm gripper arrival"}
         return ToolResult(data=data)
 
-    @tool
+    set_gripper = set_gripper.wrap(args_schema=_GripperArgs)
+
+    # These Python wrappers are deprecated in favor of set_gripper.
+    # Remove both once the next release passes the full test suite.
+    def open_gripper(self) -> ToolResult:
+        """Open the gripper and wait for feedback."""
+        return self.set_gripper(open=True)
+
     def close_gripper(self) -> ToolResult:
-        """Close the Franka gripper and wait for the command to settle."""
-        self._check_cancelled()
-        data = self.env.set_gripper(open=False)
-        return ToolResult(data=data)
+        """Close the gripper and wait for feedback."""
+        return self.set_gripper(open=False)
 
     @tool(requires_action_model=True)
     def vla_grasp(

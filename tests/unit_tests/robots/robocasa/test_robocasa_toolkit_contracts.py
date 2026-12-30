@@ -152,11 +152,16 @@ def test_toolkit_constructs_and_classifies_tools_with_a_fake(
     )
 
     assert _tool_names(robot_toolkit) == EXPECTED_TOOLS
-    assert _readonly_names(robot_toolkit) == COMMON_TOOLS | {
+    assert _readonly_names(robot_toolkit) == (COMMON_TOOLS - {"write_text_file"}) | {
         "view_env_state",
         "back_project_batch",
         "query_world_map",
     }
+    write_decl = robot_toolkit.get_tool("write_text_file")
+    assert write_decl is not None
+    assert write_decl.readonly is False
+    assert write_decl.lock_group == "workspace"
+    assert write_decl.observation_mode == "none"
     assert dumped == fake_single_arm_primitives.instances
     primitive = fake_single_arm_primitives.instances[0]
     assert primitive.reset_calls == expected_resets

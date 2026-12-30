@@ -81,7 +81,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
      spatial/        # 纯几何、姿态与投影数学（仅标准库与 NumPy）
      dashboard/      # Web UI 与事件投递
      robots/         # 发现、描述符、运行时组件
-     tools/          # ToolSpec、Toolkit、参数校验与共享工具行为
+     tools/          # ToolSpec、Toolkit、MCP 与标准机器人/感知工具
      memory/         # 记忆权限、合并与索引
      evaluation/     # 保存任务结果、导出工具评测用例、回放调用并生成报告
      utils/          # 日志、配置、RPC 传输与共享工具

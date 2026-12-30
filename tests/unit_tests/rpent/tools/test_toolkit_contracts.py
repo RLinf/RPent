@@ -51,6 +51,7 @@ class _ContractToolkit(Toolkit):
         output_dir: Path,
         *,
         memory: MemoryManager | None = None,
+        image_delivery: str = "all",
     ) -> None:
         self.events = _RecordingEventSink()
         self.capture_calls: list[dict[str, Any]] = []
@@ -59,6 +60,7 @@ class _ContractToolkit(Toolkit):
             dashboard_events=self.events,
             state=EnvState(output_dir),
             memory=memory or MemoryManager(output_dir / "memory"),
+            image_delivery=image_delivery,  # type: ignore[arg-type]
         )
 
     def get_env_state(
@@ -1003,7 +1005,7 @@ def test_refresh_failure_releases_scheduler_without_publishing_a_step(tmp_path):
 
 
 def test_read_observation_preserves_budget_recorded_step_and_image_flag(tmp_path):
-    from rpent.tools.observation import CameraMetadata
+    from rpent.tools.media import CameraMetadata
 
     toolkit = _ContractToolkit(tmp_path)
     with toolkit.state.record_step(state={"x": 0}):
@@ -1047,15 +1049,18 @@ def test_read_observation_preserves_budget_recorded_step_and_image_flag(tmp_path
     assert toolkit.tool_calls_used == 0
     assert toolkit.execute_tool("ping", {}).data == {"pong": True}
 
-    toolkit._include_images = False
-    suppressed = toolkit.read_observation()
+    toolkit_none = _ContractToolkit(tmp_path / "none", image_delivery="none")
+    with toolkit_none.state.record_step(state={"x": 0}):
+        pass
+    toolkit_none.add_tool(view_env_state)
+    suppressed = toolkit_none.read_observation()
     assert suppressed is not None
     assert suppressed[1].images == []
     assert suppressed[1].recorded_step == 0
 
 
 def test_validate_json_result_preserves_image_metadata_and_recorded_step(tmp_path):
-    from rpent.tools.observation import CameraMetadata
+    from rpent.tools.media import CameraMetadata
 
     toolkit = _ContractToolkit(tmp_path)
     meta = CameraMetadata(

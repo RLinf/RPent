@@ -20,6 +20,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from rpent.dashboard.state import ClaimedTask, DashboardState
+from rpent.robots.runtime import close_runtime_clients
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -55,6 +56,7 @@ class DashboardSessionController:
     def run(self) -> None:
         """Start shared services, then consume last-write-wins task commands."""
         shared_daemons: list[ProcessDaemon] = []
+        shared_runtime_kwargs: dict[str, Any] = {}
         try:
             try:
                 shared_daemons, shared_runtime_kwargs = self._start_shared()
@@ -89,7 +91,7 @@ class DashboardSessionController:
                     error=error,
                 )
         finally:
-            cleanup_errors: list[str] = []
+            cleanup_errors = close_runtime_clients(shared_runtime_kwargs)
             for daemon in reversed(shared_daemons):
                 try:
                     daemon.stop()

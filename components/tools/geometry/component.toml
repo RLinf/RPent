@@ -1,0 +1,8 @@
+schema = 2
+name = "tool-geometry"
+probe = "components.tools.geometry"
+python = ">=3.10,<3.13"
+# Uses the planner layer (pydantic_ai + scipy) for the local geometry agent and Pillow for image I/O.
+planner = true
+
+dependencies = ["pillow>=10"]
