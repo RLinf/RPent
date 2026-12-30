@@ -44,7 +44,7 @@ import traceback
 from typing import Any, Callable, Literal
 
 from rpent.utils.logging import get_logger
-from rpent.utils.rpc.rpc_client import RpcError
+from rpent.utils.rpc.rpc_client import RpcClient, RpcError, check_response
 from rpent.utils.rwlock import RWLock
 
 logger = get_logger("rpc_facade")
@@ -324,4 +324,27 @@ class RpcFacade:
             self.close()
 
 
-__all__ = ["RpcFacade", "make_error_response"]
+class LocalRpcClient(RpcClient):
+    """Call a sessionless facade on the caller's thread, without a transport."""
+
+    def __init__(self, facade: RpcFacade) -> None:
+        if facade._enable_sessions:
+            raise ValueError("LocalRpcClient requires a sessionless facade")
+        super().__init__()
+        self.facade = facade
+
+    def call(
+        self,
+        method: str,
+        args: tuple = (),
+        kwargs: dict | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> Any:
+        try:
+            return self.facade._dispatch(method, args, kwargs or {})
+        except Exception as exc:
+            return check_response(make_error_response(exc), method)
+
+
+__all__ = ["LocalRpcClient", "RpcFacade", "make_error_response"]

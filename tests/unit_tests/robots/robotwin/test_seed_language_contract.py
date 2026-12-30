@@ -69,6 +69,16 @@ def _agent_env(*, initial_env_seeds, num_envs=1):
     return env
 
 
+def test_r1_bookkeeping_stays_on_cpu_without_changing_the_default(monkeypatch):
+    env = _agent_env(initial_env_seeds=[7])
+    probe = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: probe.append(True) or True)
+    assert env.device == torch.device("cuda")
+    env.cfg["cpu_bookkeeping"] = True
+    assert env.device == torch.device("cpu")
+    assert len(probe) == 1
+
+
 def test_requested_seeds_initialize_vector_env_and_language_prewalk():
     env = _agent_env(initial_env_seeds=[100003, 100007], num_envs=2)
 
