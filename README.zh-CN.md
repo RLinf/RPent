@@ -168,10 +168,10 @@ uv tool install ./cli
 rpent install --robot metaworld
 
 export OPENAI_API_KEY=sk-xxx
-rpent run --robot metaworld --task reach-v3 --planner api --model openai:gpt-5.5
+rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
 ```
 
-追加 `--tui` 进入终端交互，追加 `--dashboard` 启动 Web 面板，国内网络在 `rpent install` 后加 `--use-mirror`。
+运行结果与回合录像保存在 `runs/metaworld-button-press-topdown-v3_s0-<时间戳>/` 下（`result.json` 与 `videos/episode_0001.mp4`）。追加 `--tui` 进入终端交互，追加 `--dashboard` 启动 Web 面板，国内网络在 `rpent install` 后加 `--use-mirror`。
 
 完整的 VLA 环境配置（LIBERO-PRO + π₀.₅ + SAM 3.0）、其他规划器及全部组件见[快速开始](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/quickstart.html)与[安装指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 
