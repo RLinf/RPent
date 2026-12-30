@@ -23,7 +23,9 @@ import os
 import signal
 import threading
 import time
-from collections.abc import Callable, Mapping
+import traceback
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
@@ -401,10 +403,12 @@ class CellRunner:
         has_cancel_hook: bool,
         stdout: _BoundedOutput,
         stderr: _BoundedOutput,
+        calls_counter: list[int] | None = None,
+        extract_memo: bool = True,
     ) -> _OutcomeState:
         import pydantic_monty as pm
 
-        calls = 0
+        counter = calls_counter if calls_counter is not None else [0]
         prog = session.feed_start(
             code,
             external_lookup={"__rpent_call": None},
@@ -487,7 +491,7 @@ class CellRunner:
             stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
             if stop is not None:
                 return stop
-            if calls >= max_calls:
+            if counter[0] >= max_calls:
                 return _OutcomeState(
                     outcome=CellOutcome.CALL_LIMIT,
                     exception=CellException(
@@ -500,7 +504,7 @@ class CellRunner:
             except (TypeError, ValueError, RecursionError) as exc:
                 prog = prog.resume({"exception": exc})
                 continue
-            calls += 1
+            counter[0] += 1
             try:
                 raw = dispatch(tool_name, wire_args)
             except CellCallLimitError as exc:
@@ -538,6 +542,8 @@ class CellRunner:
         stop = _check_stop(cancelled, deadline, timeout_s, deadline_exceeded)
         if stop is not None:
             return stop
+        if not extract_memo:
+            return _OutcomeState(outcome=CellOutcome.COMPLETED)
         validated_memo, memo_exc = _extract_memo(
             session,
             cancelled=cancelled,
@@ -568,38 +574,89 @@ class CellRunner:
             raise ValueError("max_calls must be a positive int")
 
         started = time.monotonic()
-        deadline = started + timeout_s
         cancelled = is_cancelled if is_cancelled is not None else (lambda: False)
         if cancelled():
             return _make_result(
-                cell_id=0,
-                filename="",
-                started=started,
-                state=_cancelled_state(),
+                cell_id=0, filename="", started=started, state=_cancelled_state()
             )
+        return self._run_session(
+            statements=(code,),
+            source_text=lambda: code,
+            write_source_before=True,
+            dispatch=dispatch,
+            memo=memo,
+            timeout_s=timeout_s,
+            max_calls=max_calls,
+            started=started,
+            deadline_exceeded=threading.Event(),
+            stop_event=threading.Event(),
+            cancel_requested=threading.Event(),
+            is_cancelled=cancelled,
+            register_cancel=register_cancel,
+        )
 
+    def start_stream(
+        self,
+        *,
+        dispatch: Callable[[str, dict[str, Any]], Any],
+        memo: Mapping[str, Any] | None = None,
+        timeout_s: float,
+        max_calls: int,
+    ) -> StreamingCell:
+        """Start a lazy streaming cell that shares one ``pydantic-monty`` session."""
+        if not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise ValueError("timeout_s must be positive and finite")
+        if type(max_calls) is not int or max_calls <= 0:
+            raise ValueError("max_calls must be a positive int")
+        return StreamingCell(
+            self,
+            dispatch=dispatch,
+            memo=memo,
+            timeout_s=timeout_s,
+            max_calls=max_calls,
+        )
+
+    def _run_session(
+        self,
+        *,
+        statements: Iterable[str],
+        source_text: Callable[[], str],
+        write_source_before: bool = False,
+        dispatch: Callable[[str, dict[str, Any]], Any],
+        memo: Mapping[str, Any] | None,
+        timeout_s: float,
+        max_calls: int,
+        started: float,
+        deadline_exceeded: threading.Event,
+        stop_event: threading.Event,
+        cancel_requested: threading.Event,
+        is_cancelled: Callable[[], bool],
+        register_cancel: Callable[[Callable[[], None]], Callable[[], None]]
+        | None = None,
+        on_guard: Callable[[_WorkerKillGuard | None], None] | None = None,
+        on_wake: Callable[[], None] | None = None,
+    ) -> CellResult:
         import pydantic_monty as pm
 
         with self._lock:
             self._cell += 1
             cell = self._cell
         filename = f"cell_{cell:06d}.py"
-        (self._workspace / filename).write_text(code, encoding="utf-8")
+        if write_source_before:
+            (self._workspace / filename).write_text(source_text(), encoding="utf-8")
 
+        deadline = started + timeout_s
         stdout_output = _BoundedOutput()
         stderr_output = _BoundedOutput()
         state = _OutcomeState(outcome=CellOutcome.COMPLETED)
-        deadline_exceeded = threading.Event()
-        stop_event = threading.Event()
-        cancel_requested = threading.Event()
+        calls_counter = [0]
 
-        def _is_cancelled() -> bool:
-            return cancelled() or cancel_requested.is_set()
+        def _cancelled() -> bool:
+            return is_cancelled() or cancel_requested.is_set()
 
         try:
-            # * 8 headroom covers NameLookupSnapshot and bounded sleep suspensions alongside
-            # max_calls so max_calls > 125 hits CALL_LIMIT before max_suspensions; pure
-            # high-frequency sleep loops remain bounded by max_suspensions snapshots.
+            # * 8 headroom covers NameLookupSnapshot and bounded sleep suspensions
+            # alongside max_calls so max_calls > 125 hits CALL_LIMIT first.
             limits = pm.ResourceLimits(
                 max_memory=MAX_MEMORY_BYTES,
                 max_feed_duration_secs=timeout_s,
@@ -612,16 +669,22 @@ class CellRunner:
                     script_name=filename, limits=limits, type_check=False
                 ) as session:
                     guard = _WorkerKillGuard(session.worker_pid)
+                    if on_guard is not None:
+                        on_guard(guard)
 
                     def _on_deadline() -> None:
                         deadline_exceeded.set()
                         stop_event.set()
                         guard.kill()
+                        if on_wake is not None:
+                            on_wake()
 
                     def _on_cancel() -> None:
                         cancel_requested.set()
                         stop_event.set()
                         guard.kill()
+                        if on_wake is not None:
+                            on_wake()
 
                     deadline_timer = threading.Timer(
                         max(0.0, deadline - time.monotonic()), _on_deadline
@@ -631,7 +694,7 @@ class CellRunner:
                     try:
                         if register_cancel is not None:
                             unregister = register_cancel(_on_cancel)
-                        if _is_cancelled():
+                        if _cancelled():
                             stop_event.set()
                             guard.kill()
                             state = _cancelled_state()
@@ -645,35 +708,75 @@ class CellRunner:
                                 },
                                 external_lookup={"__rpent_call": None},
                             )
-                            state = self._drive_session(
-                                session,
-                                code,
-                                dispatch=dispatch,
-                                deadline=deadline,
-                                deadline_exceeded=deadline_exceeded.is_set,
-                                max_calls=max_calls,
-                                timeout_s=timeout_s,
-                                cancelled=_is_cancelled,
-                                stop_event=stop_event,
-                                has_cancel_hook=register_cancel is not None,
-                                stdout=stdout_output,
-                                stderr=stderr_output,
-                            )
+                            for stmt in statements:
+                                state = self._drive_session(
+                                    session,
+                                    stmt,
+                                    dispatch=dispatch,
+                                    deadline=deadline,
+                                    deadline_exceeded=deadline_exceeded.is_set,
+                                    max_calls=max_calls,
+                                    timeout_s=timeout_s,
+                                    cancelled=_cancelled,
+                                    stop_event=stop_event,
+                                    has_cancel_hook=(
+                                        register_cancel is not None
+                                        or on_guard is not None
+                                    ),
+                                    stdout=stdout_output,
+                                    stderr=stderr_output,
+                                    calls_counter=calls_counter,
+                                    extract_memo=False,
+                                )
+                                if state.outcome is not CellOutcome.COMPLETED:
+                                    break
+                            if state.outcome is CellOutcome.COMPLETED:
+                                stop = _check_stop(
+                                    _cancelled,
+                                    deadline,
+                                    timeout_s,
+                                    deadline_exceeded.is_set,
+                                )
+                                if stop is not None:
+                                    state = stop
+                                else:
+                                    validated_memo, memo_exc = _extract_memo(
+                                        session,
+                                        cancelled=_cancelled,
+                                        deadline_exceeded=deadline_exceeded.is_set,
+                                    )
+                                    state = (
+                                        _OutcomeState(
+                                            outcome=CellOutcome.EXCEPTION,
+                                            exception=memo_exc,
+                                        )
+                                        if memo_exc is not None
+                                        else _OutcomeState(
+                                            outcome=CellOutcome.COMPLETED,
+                                            memo=validated_memo,
+                                        )
+                                    )
                     finally:
                         deadline_timer.cancel()
                         try:
                             if unregister is not None:
                                 unregister()
                         finally:
+                            if on_guard is not None:
+                                on_guard(None)
                             guard.detach()
         except Exception as exc:
             state = _classify_runtime_exception(
                 exc,
-                cancelled=_is_cancelled,
+                cancelled=_cancelled,
                 deadline_exceeded=deadline_exceeded.is_set,
                 timeout_s=timeout_s,
             )
 
+        if not write_source_before:
+            full_code = source_text()
+            if full_code:
+                (self._workspace / filename).write_text(full_code, encoding="utf-8")
         return _make_result(
             cell_id=cell,
             filename=filename,
@@ -682,3 +785,245 @@ class CellRunner:
             stdout=stdout_output.getvalue(),
             stderr=stderr_output.getvalue(),
         )
+
+
+class StreamingCell:
+    """Execute streamed statements sequentially inside one ``pydantic-monty`` session."""
+
+    def __init__(
+        self,
+        runner: CellRunner,
+        *,
+        dispatch: Callable[[str, dict[str, Any]], Any],
+        memo: Mapping[str, Any] | None,
+        timeout_s: float,
+        max_calls: int,
+    ) -> None:
+        self._runner = runner
+        self._dispatch = dispatch
+        self._memo_in = deepcopy(dict(memo or {}))
+        self._timeout_s = float(timeout_s)
+        self._max_calls = int(max_calls)
+        self._condition = threading.Condition()
+        self._queue: deque[str] = deque()
+        self._eof = False
+        self._aborted = False
+        self._full_code = ""
+        self._streamed_count = 0
+        self._result: CellResult | None = None
+        self._worker: threading.Thread | None = None
+        self._guard: _WorkerKillGuard | None = None
+        self._worker_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._cancel_requested = threading.Event()
+        self._deadline_exceeded = threading.Event()
+        self._external_cancelled: Callable[[], bool] = lambda: False
+
+    @property
+    def started(self) -> bool:
+        """Return whether at least one statement started execution."""
+        with self._condition:
+            return self._worker is not None
+
+    @property
+    def streamed_statements(self) -> int:
+        """Return the number of statement batches pushed before ``finish``."""
+        with self._condition:
+            return self._streamed_count
+
+    def push_statement(self, source: str) -> None:
+        """Enqueue a complete Python statement batch to execute immediately."""
+        if not source or not source.strip():
+            return
+        with self._condition:
+            if self._eof or self._aborted:
+                return
+            self._streamed_count += 1
+            self._queue.append(source)
+            self._ensure_worker()
+            self._condition.notify_all()
+
+    def attach_cancel_hook(
+        self,
+        register_cancel: Callable[[Callable[[], None]], Callable[[], None]] | None,
+        is_cancelled: Callable[[], bool] | None,
+    ) -> Callable[[], None]:
+        """Bind a tool-operation cancel callback while ``finish`` joins."""
+        unreg = (
+            register_cancel(self._kill_active) if register_cancel is not None else None
+        )
+        if is_cancelled is not None:
+            if is_cancelled():
+                self._kill_active()
+            prev = self._external_cancelled
+            self._external_cancelled = lambda: prev() or is_cancelled()
+        return lambda: unreg() if unreg is not None else None
+
+    def finish(
+        self,
+        full_code: str,
+        *,
+        trailing_statements: Sequence[str] = (),
+    ) -> CellResult:
+        """Flush trailing statements, join the worker, and return the cell result."""
+        if (
+            not isinstance(full_code, str)
+            or len(full_code.encode("utf-8")) > MAX_SOURCE_BYTES
+        ):
+            self.abort()
+            raise ValueError("Python source must be a string no larger than 64 KiB")
+        with self._condition:
+            for stmt in trailing_statements:
+                if stmt and stmt.strip():
+                    self._queue.append(stmt)
+            self._eof = True
+            self._full_code = full_code
+            self._ensure_worker()
+            worker = self._worker
+            self._condition.notify_all()
+        if worker is None:
+            raise RuntimeError("StreamingCell worker failed to start")
+        worker.join()
+        if self._result is None:
+            raise RuntimeError("StreamingCell exited without producing a result")
+        return self._result
+
+    def request_abort(self) -> None:
+        """Signal cancellation to any queued or active statement without joining."""
+        with self._condition:
+            self._aborted = True
+            self._eof = True
+            self._queue.clear()
+            self._condition.notify_all()
+        self._kill_active()
+
+    def join(self) -> None:
+        """Wait for the streaming worker thread to exit, if it was started."""
+        with self._condition:
+            worker = self._worker
+        if worker is not None:
+            worker.join()
+
+    def abort(self) -> None:
+        """Cancel any queued or active statement and join the worker thread."""
+        self.request_abort()
+        self.join()
+
+    # -- worker internals ---------------------------------------------------
+
+    def _ensure_worker(self) -> None:
+        if self._worker is None:
+            self._worker = threading.Thread(
+                target=self._run, name="monty-stream", daemon=True
+            )
+            self._worker.start()
+
+    def _run(self) -> None:
+        started = time.monotonic()
+        try:
+            self._run_inner(started)
+        except Exception as exc:
+            self._result = _make_result(
+                cell_id=0,
+                filename="",
+                started=started,
+                state=_OutcomeState(
+                    outcome=CellOutcome.EXCEPTION,
+                    exception=CellException(
+                        type=type(exc).__name__,
+                        message=str(exc),
+                        traceback=traceback.format_exc(),
+                    ),
+                    memo=self._memo_in,
+                ),
+            )
+
+    def _run_inner(self, started: float) -> None:
+        first = self._next_statement()
+        if first is None:
+            if self._aborted or self._is_cancelled():
+                self._result = _make_result(
+                    cell_id=0, filename="", started=started, state=_cancelled_state()
+                )
+                return
+            with self._runner._lock:
+                self._runner._cell += 1
+                cell = self._runner._cell
+            filename = f"cell_{cell:06d}.py"
+            (self._runner._workspace / filename).write_text(
+                self._full_code, encoding="utf-8"
+            )
+            self._result = _make_result(
+                cell_id=cell,
+                filename=filename,
+                started=started,
+                state=_OutcomeState(outcome=CellOutcome.COMPLETED, memo=self._memo_in),
+            )
+            return
+
+        if self._is_cancelled():
+            self._result = _make_result(
+                cell_id=0, filename="", started=started, state=_cancelled_state()
+            )
+            return
+
+        def _iter_statements() -> Iterable[str]:
+            current: str | None = first
+            while current is not None:
+                yield current
+                current = self._next_statement()
+
+        def _set_guard(guard: _WorkerKillGuard | None) -> None:
+            with self._worker_lock:
+                self._guard = guard
+
+        self._result = self._runner._run_session(
+            statements=_iter_statements(),
+            source_text=lambda: self._full_code,
+            dispatch=self._dispatch,
+            memo=self._memo_in,
+            timeout_s=self._timeout_s,
+            max_calls=self._max_calls,
+            started=started,
+            deadline_exceeded=self._deadline_exceeded,
+            stop_event=self._stop_event,
+            cancel_requested=self._cancel_requested,
+            is_cancelled=self._is_cancelled,
+            on_guard=_set_guard,
+            on_wake=self._notify_condition,
+        )
+
+    def _notify_condition(self) -> None:
+        with self._condition:
+            self._condition.notify_all()
+
+    def _next_statement(self) -> str | None:
+        with self._condition:
+            while (
+                not self._queue
+                and not self._eof
+                and not self._aborted
+                and not self._deadline_exceeded.is_set()
+                and not self._is_cancelled()
+            ):
+                self._condition.wait()
+            if (
+                self._aborted
+                or self._deadline_exceeded.is_set()
+                or self._is_cancelled()
+                or (not self._queue and self._eof)
+            ):
+                return None
+            return self._queue.popleft()
+
+    def _is_cancelled(self) -> bool:
+        return self._external_cancelled() or self._cancel_requested.is_set()
+
+    def _kill_active(self) -> None:
+        self._cancel_requested.set()
+        self._stop_event.set()
+        with self._worker_lock:
+            guard = self._guard
+        if guard is not None:
+            guard.kill()
+        self._notify_condition()

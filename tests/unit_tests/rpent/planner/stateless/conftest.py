@@ -175,6 +175,9 @@ class ScriptedBackend:
     def attach_capture(self, env_state: Any, conversation_id: str) -> None:
         return None
 
+    def attach_stream_toolkit(self, toolkit: Any | None) -> None:
+        return None
+
     async def submit_turn(
         self,
         *,

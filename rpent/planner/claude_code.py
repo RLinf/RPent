@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import (
     DashboardEventSink,
     TranscriptEvent,
@@ -314,7 +315,7 @@ class ClaudeCodePlanner(Planner):
             model=self._model,
             max_budget_usd=self._max_budget_usd,
             max_buffer_size=_MAX_STREAM_BUFFER_BYTES,
-            tools=builtins or None,
+            tools=builtins,
             allowed_tools=list(dict.fromkeys(allowed)),
             mcp_servers={
                 "rpent": _build_rpent_server(
@@ -325,8 +326,11 @@ class ClaudeCodePlanner(Planner):
                 ),
             },
             add_dirs=[self._output_dir, *self._extra_dirs],
+            include_partial_messages=isinstance(toolkit, CodePolicyTools),
             # Ignore user/project .claude configuration; RPent owns the loop.
             setting_sources=[],
+            # Expose MCP tools directly instead of deferring behind ToolSearch.
+            env={"ENABLE_TOOL_SEARCH": "false"},
             thinking=thinking,
             effort=effort,
             stderr=lambda line: logger.debug("[claude-sdk] %s", line.rstrip()),
@@ -468,14 +472,61 @@ class _ClaudeSessionDriver:
             self._recorder.interrupt_requested = False
         return 1
 
+    def _forward_stream_event(self, message: Any, turn_stream: dict[str, Any]) -> None:
+        if not isinstance(self._toolkit, CodePolicyTools):
+            return
+        event = get_field(message, "event", None)
+        if not isinstance(event, dict):
+            return
+        etype = event.get("type")
+        index = event.get("index")
+        if etype == "content_block_start" and isinstance(index, int):
+            block = event.get("content_block")
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                if not turn_stream["saw_tool_use"]:
+                    turn_stream["saw_tool_use"] = True
+                    name = strip_mcp_prefix(str(block.get("name", "")))
+                    if name == "python":
+                        call_id = str(block.get("id") or f"cc-{index}")
+                        turn_stream["index"] = index
+                        turn_stream["call_id"] = call_id
+                        self._toolkit.begin_code_stream(call_id)
+        elif etype == "content_block_delta" and isinstance(index, int):
+            if index != turn_stream["index"] or turn_stream["call_id"] is None:
+                return
+            delta = event.get("delta")
+            if isinstance(delta, dict) and delta.get("type") == "input_json_delta":
+                partial = delta.get("partial_json")
+                if isinstance(partial, str) and partial:
+                    self._toolkit.feed_code_json_delta(turn_stream["call_id"], partial)
+
     async def _consume(self) -> None:
+        turn_stream: dict[str, Any] = {
+            "saw_tool_use": False,
+            "index": None,
+            "call_id": None,
+        }
         async for message in self._client.receive_messages():
+            kind = _kind(message)
+            if kind == "StreamEvent":
+                self._forward_stream_event(message, turn_stream)
+                continue
             self._emit(message)
-            completed = _kind(message) == "ResultMessage"
+            if kind in ("AssistantMessage", "ResultMessage"):
+                turn_stream = {
+                    "saw_tool_use": False,
+                    "index": None,
+                    "call_id": None,
+                }
+            completed = kind == "ResultMessage"
             if completed and self._recorder.matches_query(message) is False:
                 if self._recorder.error:
+                    if isinstance(self._toolkit, CodePolicyTools):
+                        await cancel_and_wait(self._toolkit.abort_code_stream)
                     return
                 continue
+            if completed and isinstance(self._toolkit, CodePolicyTools):
+                await cancel_and_wait(self._toolkit.abort_code_stream)
             if completed:
                 self._turn_done.set()
             # A confirmed finish ends the task before queued input can flush.

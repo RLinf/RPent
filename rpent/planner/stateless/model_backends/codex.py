@@ -217,6 +217,10 @@ class CodexTextBackend:
             {"codex_trace": self._trace_stats} if self._trace_stats is not None else {}
         )
 
+    def attach_stream_toolkit(self, toolkit: Any | None) -> None:
+        """No-op: Codex does not stream partial tool-call arguments."""
+        del toolkit
+
     def attach_capture(self, state: Any | None, conversation_id: str = "") -> None:
         del conversation_id
         self._trace_stats = None
