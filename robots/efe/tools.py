@@ -32,7 +32,7 @@ from pydantic import Field
 from robots.efe.env_client import EfeEnvClient
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
-from rpent.tools.observation import recorded_image
+from rpent.tools.media import recorded_image
 
 # Downsampling factors for the tool's ``resolution`` argument. Camera
 # coordinates scale by the same integer, so a model that sees a frame at

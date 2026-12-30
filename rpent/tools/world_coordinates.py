@@ -25,7 +25,7 @@ from pydantic import Field
 
 from rpent.session import EnvState, StepRecord
 from rpent.tools.base import ToolResult, tool, tool_error
-from rpent.tools.observation import CameraMetadata, png_shape, recorded_image
+from rpent.tools.media import CameraMetadata, png_shape, recorded_image
 
 _ARTIFACT_SUFFIXES = {
     "rgb": ".png",

@@ -104,9 +104,11 @@ action handler raises or if ``get_env_state`` raises after the action.
 - If your backend returns without confirming whether an action ran, return
   ``ToolResult(data={"error": "No gripper acknowledgement"}, execution_uncertain=True)``.
   The caller can then check the gripper before retrying.
-- If a readonly tool writes to a file, a failed write can leave the file
-  partially updated. Use ``@tool(readonly=True, uncertain_on_error=True)``
-  for tools like ``write_text_file``.
+- If a tool writes to a file without moving the robot, a failed write can leave
+  the file partially updated. Use
+  ``@tool(readonly=False, lock_group="workspace", observation_mode="none")``
+  for tools like ``write_text_file`` so writes serialize on the workspace lock
+  without triggering robot observation capture.
 
 Observe the Environment Between Calls
 -------------------------------------
@@ -168,7 +170,7 @@ Design Principles for a New Primitive
   ``StepRecord.artifacts`` set. Expose images through ``view_env_state`` and
   geometry through environment tools rather than returning raw paths.
 - **Keep camera labels with their images.** After loading each image, call
-  ``rpent.tools.observation.recorded_image`` with the bytes, step record,
+  ``rpent.tools.media.recorded_image`` with the bytes, step record,
   camera name and artifact name. Supply ``world`` only for a map from the
   same camera, step and resolution. Pass the returned pairs of image bytes
   and camera metadata to ``ToolResult.from_images`` in display order.

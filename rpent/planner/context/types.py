@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal, Union
 from rpent.utils.image import infer_image_media_type as infer_image_media_type
 
 if TYPE_CHECKING:
-    from rpent.tools.observation import CameraMetadata
+    from rpent.tools.media import CameraMetadata
 
 PYTHON_TOOL_NAME = "python"
 DEFAULT_MAX_INPUT_TOKENS = 300_000

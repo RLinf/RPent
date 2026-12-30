@@ -527,12 +527,19 @@ def test_toolkit_modes_construct_with_fake_primitives(
 
     assert _tool_names(evaluation) == EVALUATION_TOOLS
     assert _tool_names(exploration) == EVALUATION_TOOLS | {"reset"}
-    assert _readonly_names(evaluation) == COMMON_TOOLS | {
+    assert _readonly_names(evaluation) == (
+        COMMON_TOOLS - {"write_text_file", "finish"}
+    ) | {
         "view_env_state",
         "view_camera_meta",
         "back_project",
         "segment",
     }
+    write_decl = evaluation.get_tool("write_text_file")
+    assert write_decl is not None
+    assert write_decl.readonly is False
+    assert write_decl.lock_group == "workspace"
+    assert write_decl.observation_mode == "none"
     assert _readonly_names(exploration) == _readonly_names(evaluation)
     assert len(dumped) == 2
     assert all(

@@ -176,38 +176,59 @@ mutating the original declaration. Handlers return
 (including ``error`` or ``_finish`` when needed) and ``images`` holds PNG
 bytes.
 
-Subclass ``Toolkit`` in ``robots/<robot>/toolkit.py`` and register tools with
-``add_tool`` or ``add_tools``:
+Compose toolkits with ``ToolProvider`` via ``Toolkit.mount()`` or subclass
+``Toolkit`` in ``robots/<robot>/toolkit.py`` and register tools with
+``add_tool``, ``add_tools``, ``replace_tool``, or ``remove_tool``. Top-level
+assembly entrypoints (such as ``rpent.robots.base.get_toolkit`` after attaching
+configured external MCP servers) call ``freeze()`` to lock the tool manifest
+before rendering prompts or wrapping in ``CodePolicyTools``; robot
+``get_toolkit()`` implementations should return an unfrozen toolkit so external
+MCP servers can still be mounted:
 
 .. code-block:: python
 
+   def mount(self, provider: ToolProvider, *, prefix: str | None = None, sep: str = "_", include=None, exclude=None, replace: bool = False) -> tuple[str, ...]: ...
    def add_tool(self, tool: Tool, *, replace: bool = False) -> None: ...
+   def replace_tool(self, old_name: str, new_tool: Tool) -> None: ...
+   def freeze(self) -> tuple[Tool, ...]: ...
 
 Pass ``memory`` explicitly to ``super().__init__()`` (a ``MemoryManager`` or
-``None``). ``dashboard_events`` and ``state`` are optional, and
-``include_common_tools=False`` skips registering ``finish`` and memory file
+``None``). ``dashboard_events``, ``state``, and ``image_delivery``
+(``"all"``, ``"primary_only"``, ``"tool_only"``, or ``"none"``) are optional,
+and ``include_common_tools=False`` skips registering ``finish`` and memory file
 tools.
 
-Tools without ``readonly=True`` run exclusively in admission order, and waiting
-exclusive calls take priority over new readonly calls. Exclusive execution
-covers post-action ``get_env_state`` capture and Dashboard event publishing
-when ``state`` is set. A readonly handler that updates shared caches must
-synchronize those updates itself. ``EnvState.save`` writes artifacts one at a
-time. See :doc:`add_primitive` for examples and ``refresh_observation()``.
+Scheduling and observation capture follow three orthogonal fields on
+``ToolSpec``: ``readonly`` (whether the tool leaves external state unchanged),
+``lock_group`` + ``exclusive`` (per-group lock domain such as ``"robot"``,
+``"workspace"``, or ``None`` for unlocked digital/MCP parallelism;
+``exclusive=True`` requires a non-``None`` ``lock_group``), and
+``observation_mode`` (``"none"``, ``"auto"``, or ``"full"``; modes other than
+``"none"`` require ``exclusive=True`` and ``lock_group="robot"``). Within a
+lock group, waiting exclusive calls take priority over new shared readers,
+covering post-action ``get_env_state`` capture and Dashboard event publishing
+when ``state`` is set. By default, failed non-readonly calls mark
+``execution_uncertain=True`` only in ``lock_group="robot"`` (workspace and
+unlocked digital/MCP errors do not invalidate robot episode state unless
+``uncertain_on_error=True``). A readonly handler that updates shared caches
+must synchronize those updates itself. ``EnvState.save`` writes artifacts one
+at a time. See :doc:`add_primitive` for examples and ``refresh_observation()``.
 
 Mark pure read-only tools with ``parallel_batchable=True`` to include them in
-``Toolkit.parallel_readonly_tools``. ``execute_readonly_batch()`` runs batched
-calls atomically under one shared lease, and subclasses that override it can
-acquire that lease with ``readonly_batch_operation()``. Programmatic rollout
-toolkits can also override ``initial_observation()``, ``episode_status()``,
-and ``argument_hints``.
+``Toolkit.parallel_readonly_tools``. ``execute_readonly_batch()`` preserves
+positional call order while batching adjacent calls that share a ``lock_group``
+under one shared lease, and subclasses that override it can acquire a group
+lease with ``readonly_batch_operation()``. Programmatic rollout toolkits can
+also override ``initial_observation()``, ``episode_status()``, and
+``argument_hints``.
 
 ``cancel_active_and_wait()`` pauses new calls, signals queued and active calls,
 and waits for their cleanup. Long-running handlers check ``raise_if_cancelled()``
 at safe boundaries. After the planner drains its old requests,
-``resume_calls()`` accepts new calls. ``close()`` permanently stops accepting
-calls; subclasses call ``super().close()`` before saving recordings or
-releasing resources.
+``resume_calls()`` accepts new calls. ``close()`` idempotently stops accepting calls, drains in-flight operations,
+and closes mounted providers in reverse mount order; subclasses call
+``super().close()`` before saving recordings or releasing subclass-owned
+resources.
 
 Inter-process Communication
 ---------------------------

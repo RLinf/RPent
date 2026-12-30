@@ -106,7 +106,7 @@ class CellResult:
     stdout: str
     stderr: str
     elapsed_s: float
-    source_file: str
+    source_file: str | None
     memo: dict[str, Any] | None = None
     exception: CellException | None = None
 
@@ -351,7 +351,7 @@ def _classify_runtime_exception(
 def _make_result(
     *,
     cell_id: int,
-    filename: str,
+    filename: str | None,
     started: float,
     state: _OutcomeState,
     stdout: str = "",
@@ -372,11 +372,14 @@ def _make_result(
 class CellRunner:
     """Run each Python cell in a fresh ``pydantic-monty`` sandboxed session."""
 
-    def __init__(self, *, tools: list[str], workspace: Path) -> None:
+    def __init__(self, *, tools: list[str], workspace: Path | None = None) -> None:
         self._tools = sorted(set(tools))
         self._tools_set = frozenset(self._tools)
-        self._workspace = Path(workspace).resolve()
-        self._workspace.mkdir(parents=True, exist_ok=True)
+        self._workspace: Path | None = (
+            Path(workspace).resolve() if workspace is not None else None
+        )
+        if self._workspace is not None:
+            self._workspace.mkdir(parents=True, exist_ok=True)
         self._cell = 0
         self._lock = threading.Lock()
 
@@ -573,7 +576,7 @@ class CellRunner:
         if cancelled():
             return _make_result(
                 cell_id=0,
-                filename="",
+                filename=None if self._workspace is None else "",
                 started=started,
                 state=_cancelled_state(),
             )
@@ -583,8 +586,11 @@ class CellRunner:
         with self._lock:
             self._cell += 1
             cell = self._cell
-        filename = f"cell_{cell:06d}.py"
-        (self._workspace / filename).write_text(code, encoding="utf-8")
+        filename: str | None = (
+            f"cell_{cell:06d}.py" if self._workspace is not None else None
+        )
+        if self._workspace is not None and filename is not None:
+            (self._workspace / filename).write_text(code, encoding="utf-8")
 
         stdout_output = _BoundedOutput()
         stderr_output = _BoundedOutput()
@@ -609,7 +615,9 @@ class CellRunner:
             )
             with pm.Monty(min_processes=1, max_processes=1) as pool:
                 with pool.checkout(
-                    script_name=filename, limits=limits, type_check=False
+                    script_name=filename or f"<cell_{cell:06d}>",
+                    limits=limits,
+                    type_check=False,
                 ) as session:
                     guard = _WorkerKillGuard(session.worker_pid)
 

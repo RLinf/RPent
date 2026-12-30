@@ -38,7 +38,7 @@ from components.tools.rgbd.observation import (
 )
 from rpent.session import EnvState
 from rpent.tools import ToolResult, ToolValidationError, tool
-from rpent.tools.observation import CameraMetadata, png_shape
+from rpent.tools.media import CameraMetadata, png_shape
 
 if TYPE_CHECKING:
     from components.models.sam3.client import Sam3Result

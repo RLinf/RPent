@@ -109,7 +109,7 @@ Export ``POWER_API_TOKEN`` before launching RPent. If the variable is unset, RPe
 Synchronizing with Robot Actions
 --------------------------------
 
-By default (``sync_with_robot: false``), external MCP tools run alongside other read-only tools and return text, structured data, and images directly to the planner. They skip robot state capture. Queued robot actions wait for these calls to finish.
+By default (``sync_with_robot: false``), external MCP tools run unlocked in parallel without blocking queued robot actions. They return text, structured data, and images directly to the planner and skip robot state capture.
 
 Set ``sync_with_robot: true`` when an external device interacts with the physical cell (such as a charging dock, safety interlock, or lighting controller):
 

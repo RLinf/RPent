@@ -19,9 +19,10 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -36,17 +37,22 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import Payload
 from rpent.session.env_capture import ToolCallCapture, current_tool_call
 from rpent.tools.base import (
+    FINISH_TOOLS,
     Tool,
     ToolResult,
     ToolValidationError,
     finish_payload,
     tool,
 )
-from rpent.tools.observation import (
+from rpent.tools.media import (
     MAX_IMAGE_BYTES,
     MAX_IMAGES,
     CameraMetadata,
-    select_images,
+    ImageDeliveryPolicy,
+    _delivered_indices,
+    _select_image_indices,
+    reconcile_selected_image_data,
+    validate_image_delivery,
 )
 from rpent.tools.toolkit import (
     ToolCancelled,
@@ -62,6 +68,7 @@ MEMORY_TOOLS = frozenset({"read_text_file", "write_text_file", "list_dir"})
 # Operator requests wait for a person, which can outlast a cell's time limit.
 OPERATOR_TOOLS = frozenset({"request_scene_reset", "request_operator_verdict"})
 FINISHED_ERROR = "Task already finished; no further python cells allowed"
+FINISHED_TOOL_ERROR = "Task already finished; no further tool calls allowed"
 _FINISHED_LOCK_CODE = "already_finished"
 
 
@@ -89,19 +96,18 @@ class CodePolicyTools(Toolkit):
     All mutable control-plane state is protected by ``self._scheduler.condition``.
     """
 
-    # The borrowed toolkit captures observations for each robot call.
-    _capture_observations = False
-
     def __init__(
         self,
         toolkit: Toolkit,
         *,
-        output_dir: Path,
+        output_dir: Path | None = None,
         timeout_s: float = 120.0,
         max_calls: int = 100,
         include_images: bool = True,
+        image_delivery: ImageDeliveryPolicy | None = None,
         exclude_tools: Collection[str] = (),
         include_operator_tools: bool = True,
+        passthrough_tools: Collection[str] = (),
         latch_finish: bool = False,
         python_tool_description: str | None = None,
         python_tool_schema: Mapping[str, Any] | None = None,
@@ -110,22 +116,58 @@ class CodePolicyTools(Toolkit):
             raise ValueError("code timeout must be finite and positive")
         if type(max_calls) is not int or max_calls <= 0:
             raise ValueError("code call budget must be a positive integer")
-        self._toolkit = toolkit
+        if image_delivery is not None:
+            resolved_delivery = validate_image_delivery(image_delivery)
+            if not include_images and resolved_delivery != "none":
+                raise ValueError(
+                    "Cannot combine include_images=False with "
+                    f"image_delivery={resolved_delivery!r}"
+                )
+        else:
+            resolved_delivery = toolkit.image_delivery if include_images else "none"
+
         excluded = MEMORY_TOOLS | frozenset(exclude_tools)
-        self._declarations = {
+        declarations = {
             item.name: item
             for item in toolkit.list_tools()
             if item.name not in excluded
         }
-        if "python" in self._declarations:
+        if "python" in declarations:
             raise ValueError("Robot tools conflict with the code-policy API")
-        self._include_images = include_images
+        requested_passthrough = tuple(dict.fromkeys(passthrough_tools))
+        unknown_passthrough = [
+            name for name in requested_passthrough if name not in declarations
+        ]
+        if unknown_passthrough:
+            raise ValueError(
+                f"Unknown passthrough tool(s): {unknown_passthrough}; "
+                f"available: {sorted(declarations)}"
+            )
+        forbidden_passthrough = [
+            name
+            for name in requested_passthrough
+            if name in FINISH_TOOLS or name in OPERATOR_TOOLS
+        ]
+        if forbidden_passthrough:
+            raise ValueError(
+                f"Cannot expose finish or operator tool(s) as passthrough: "
+                f"{forbidden_passthrough}"
+            )
+
+        # Freeze the underlying toolkit only after all arguments validate cleanly.
+        toolkit.freeze()
+        self._toolkit = toolkit
+        self._declarations = declarations
         self._include_operator_tools = bool(include_operator_tools)
+        self._passthrough_tool_names: frozenset[str] = frozenset(requested_passthrough)
         self._latch_finish = bool(latch_finish)
         self._timeout_s = timeout_s
         self._max_calls = max_calls
-        self._output_dir = Path(output_dir) / "code_policy"
-        self._output_dir.mkdir(parents=True, exist_ok=True)
+        self._output_dir: Path | None = (
+            Path(output_dir) / "code_policy" if output_dir is not None else None
+        )
+        if self._output_dir is not None:
+            self._output_dir.mkdir(parents=True, exist_ok=True)
         # Cross-cell mutable state (guarded by self._scheduler.condition).
         self._memo: dict[str, Any] = {}
         self._finish_result: dict[str, Any] | None = None
@@ -135,6 +177,7 @@ class CodePolicyTools(Toolkit):
             dashboard_events=NullDashboardEventSink(),
             state=toolkit.optional_state,
             memory=None,
+            image_delivery=resolved_delivery,
         )
         if python_tool_schema is not None or python_tool_description is not None:
             self.add_tool(
@@ -151,11 +194,18 @@ class CodePolicyTools(Toolkit):
 
     def _register_common_tools(self) -> None:
         self.add_tool(self.python)
-        if not self._include_operator_tools:
-            return
-        for declaration in self._declarations.values():
-            if declaration.name in OPERATOR_TOOLS:
-                self.add_tool(declaration.wrap(readonly=False))
+        if self._include_operator_tools:
+            for declaration in self._declarations.values():
+                if declaration.name in OPERATOR_TOOLS:
+                    self.add_tool(
+                        declaration.wrap(
+                            exclusive=True,
+                            lock_group="robot",
+                            observation_mode="none",
+                        )
+                    )
+        for name in self._passthrough_tool_names:
+            self.add_tool(self._declarations[name])
 
     def robot_tools(self) -> tuple[Tool, ...]:
         """Return the original declarations available through the Python proxy."""
@@ -185,12 +235,25 @@ class CodePolicyTools(Toolkit):
             readonly=True,
             count_tool_call=False,
             mark_uncertain_on_exception=False,
+            apply_image_delivery=True,
         )
 
     def _read_observation_tool(self) -> tuple[str, ToolResult] | None:
         """Borrow the robot's reader outside the cell and its call budget."""
         name = self._toolkit.observation_tool()
-        return (name, self.execute_host_tool(name, {})) if name else None
+        if not name:
+            return None
+        return (
+            name,
+            self._run_delegated_tool(
+                name,
+                {},
+                readonly=True,
+                count_tool_call=False,
+                mark_uncertain_on_exception=False,
+                apply_image_delivery=False,
+            ),
+        )
 
     @property
     def finish_result(self) -> dict[str, Any] | None:
@@ -241,7 +304,7 @@ class CodePolicyTools(Toolkit):
     ) -> None:
         """Hook invoked when executing a Python cell raises an unexpected exception."""
 
-    @tool(uncertain_on_error=False)
+    @tool(observation_mode="none", uncertain_on_error=False)
     def python(self, code: str) -> ToolResult:
         """Execute a one-shot Python cell with the robot API `robo` and transactional JSON `memo`.
 
@@ -286,7 +349,7 @@ class CodePolicyTools(Toolkit):
                 last_tool_result=last_result,
                 finished=verdict is not None,
             )
-            if cell_result.cell_id > 0:
+            if cell_result.cell_id > 0 and self._output_dir is not None:
                 result_path = self._output_dir / f"cell_{cell_result.cell_id:06d}.json"
                 result_path.write_text(
                     json.dumps(payload, indent=2, ensure_ascii=False, default=str)
@@ -307,10 +370,128 @@ class CodePolicyTools(Toolkit):
             self._on_cell_exception(code, cell_before, calls_snapshot, exc)
             raise
 
+    def execute_readonly_batch(
+        self, calls: Sequence[tuple[str, dict[str, Any]]]
+    ) -> list[ToolResult]:
+        """Execute batched readonly calls in positional order, delegating passthrough tools safely."""
+        if not calls:
+            return []
+        results: list[ToolResult | None] = [None] * len(calls)
+        valid_entries: list[
+            tuple[int, bool, Tool, str, dict[str, Any], dict[str, Any]]
+        ] = []
+        with self._scheduler.condition:
+            tools_snapshot = dict(self._tools)
+        for index, (name, input_dict) in enumerate(calls):
+            declaration = tools_snapshot.get(name)
+            if declaration is None:
+                results[index] = ToolResult(data={"error": f"unknown tool: {name}"})
+                continue
+            if not declaration.parallel_batchable:
+                results[index] = ToolResult(
+                    data={
+                        "error": (
+                            f"tool {name!r} is not marked parallel_batchable=True "
+                            "and cannot run in a readonly batch"
+                        )
+                    }
+                )
+                continue
+            try:
+                kwargs = declaration.validated_kwargs(input_dict)
+            except ToolValidationError as exc:
+                results[index] = exc.to_result()
+                continue
+            is_passthrough = name in self._passthrough_tool_names
+            valid_entries.append(
+                (index, is_passthrough, declaration, name, input_dict, kwargs)
+            )
+        if not valid_entries:
+            return [result for result in results if result is not None]
+
+        if self._latch_finish:
+            with self._scheduler.condition:
+                already_finished = self._finish_result is not None
+            if already_finished:
+                for index, *_ in valid_entries:
+                    results[index] = ToolResult(
+                        data={
+                            "error": FINISHED_TOOL_ERROR,
+                            "code": _FINISHED_LOCK_CODE,
+                        }
+                    )
+                return [result for result in results if result is not None]
+
+        try:
+            for (is_passthrough, lock_group), run_iter in groupby(
+                valid_entries, key=lambda item: (item[1], item[2].lock_group)
+            ):
+                group_entries = list(run_iter)
+                with self.readonly_batch_operation(
+                    len(group_entries), lock_group=lock_group
+                ) as admitted:
+                    if admitted > 0:
+                        admitted_entries = group_entries[:admitted]
+                        if is_passthrough:
+                            delegated = self._toolkit.execute_readonly_batch(
+                                [
+                                    (name, input_dict)
+                                    for _, _, _, name, input_dict, _ in admitted_entries
+                                ]
+                            )
+                            for (index, _, _, _, _, _), result in zip(
+                                admitted_entries, delegated, strict=True
+                            ):
+                                if result.execution_uncertain:
+                                    with self._scheduler.condition:
+                                        self._execution_uncertain = True
+                                results[index] = (
+                                    self._apply_image_delivery(
+                                        result, policy=self._image_delivery
+                                    )
+                                    if result.images
+                                    else result
+                                )
+                        else:
+                            for (
+                                index,
+                                _,
+                                declaration,
+                                name,
+                                input_dict,
+                                kwargs,
+                            ) in admitted_entries:
+                                native, _ = self._invoke_handler(
+                                    declaration, name, input_dict, kwargs
+                                )
+                                if native.images:
+                                    native = self._apply_image_delivery(
+                                        native, policy=self._image_delivery
+                                    )
+                                results[index] = self._validate_json_result(native)
+                    for index, *_ in group_entries[admitted:]:
+                        results[index] = ToolResult(
+                            data={
+                                "error": "RPent tool-call budget exhausted.",
+                                "code": "tool_limit",
+                            }
+                        )
+        except ToolCancelled as exc:
+            for index, *_ in valid_entries:
+                if results[index] is None:
+                    results[index] = ToolResult(
+                        data={
+                            "error": str(exc),
+                            "code": "tool_cancelled",
+                            "interrupted": True,
+                        }
+                    )
+        return [result for result in results if result is not None]
+
     def execute_tool(self, name: str, input_dict: dict[str, Any]) -> ToolResult:
         """Use Toolkit dispatch for python, finish latching, and operator tools."""
         if name == "python" and self._latch_finish:
-            python_tool = self._tools.get("python")
+            python_tool = self.get_tool("python")
             if python_tool is not None:
                 try:
                     python_tool.validated_kwargs(input_dict)
@@ -321,9 +502,17 @@ class CodePolicyTools(Toolkit):
                     return ToolResult(
                         data={"error": FINISHED_ERROR, "code": _FINISHED_LOCK_CODE}
                     )
-        if name in OPERATOR_TOOLS and name in self._tools:
+        if name in OPERATOR_TOOLS and self.get_tool(name) is not None:
             return self._run_operator_tool(name, input_dict)
-        result = super().execute_tool(name, input_dict)
+        if name in self._passthrough_tool_names and self.get_tool(name) is not None:
+            return self._run_passthrough_tool(name, input_dict)
+        # Python cells already filter images inside _dispatch() honoring observation_mode="full".
+        result = self._execute_tool(
+            name,
+            input_dict,
+            count_tool_call=True,
+            apply_image_delivery=(name != "python"),
+        )
         if name == "python" and result.execution_uncertain:
             with self._scheduler.condition:
                 self._execution_uncertain = True
@@ -337,13 +526,24 @@ class CodePolicyTools(Toolkit):
         readonly: bool,
         count_tool_call: bool,
         mark_uncertain_on_exception: bool,
+        exclusive: bool | None = None,
+        lock_group: str | None = "robot",
+        apply_image_delivery: bool = True,
     ) -> ToolResult:
         try:
             with self.tool_operation(
-                readonly=readonly, count_tool_call=count_tool_call
+                readonly=readonly,
+                exclusive=exclusive,
+                lock_group=lock_group,
+                count_tool_call=count_tool_call,
             ):
                 self.raise_if_cancelled()
-                result = self._toolkit.execute_tool(name, arguments)
+                result = self._toolkit._execute_tool(
+                    name,
+                    arguments,
+                    count_tool_call=True,
+                    apply_image_delivery=apply_image_delivery,
+                )
         except ToolLimitExceeded as exc:
             return ToolResult(data={"error": str(exc), "code": "tool_limit"})
         except ToolCancelled as exc:
@@ -362,15 +562,49 @@ class CodePolicyTools(Toolkit):
         if result.execution_uncertain:
             with self._scheduler.condition:
                 self._execution_uncertain = True
-        return (
-            result
-            if self._include_images
-            else replace(
-                result,
-                images=[],
-                image_metadata=(),
-                _recorded_step=result.recorded_step,
+        if not apply_image_delivery or not result.images:
+            return result
+        declaration = self._toolkit.get_tool(name)
+        delivery_policy: ImageDeliveryPolicy = (
+            "none"
+            if self._image_delivery == "none"
+            else (
+                "all"
+                if declaration is not None and declaration.observation_mode == "full"
+                else self._image_delivery
             )
+        )
+        return self._apply_image_delivery(result, policy=delivery_policy)
+
+    def _run_passthrough_tool(
+        self,
+        name: str,
+        input_dict: dict[str, Any],
+    ) -> ToolResult:
+        declaration = self.get_tool(name)
+        if declaration is None:
+            return ToolResult(data={"error": f"unknown tool: {name}"})
+        try:
+            declaration.validated_kwargs(input_dict)
+        except ToolValidationError as exc:
+            return exc.to_result()
+        if self._latch_finish:
+            with self._scheduler.condition:
+                if self._finish_result is not None:
+                    return ToolResult(
+                        data={
+                            "error": FINISHED_TOOL_ERROR,
+                            "code": _FINISHED_LOCK_CODE,
+                        }
+                    )
+        return self._run_delegated_tool(
+            name,
+            input_dict,
+            readonly=declaration.readonly,
+            exclusive=declaration.exclusive,
+            lock_group=declaration.lock_group,
+            count_tool_call=True,
+            mark_uncertain_on_exception=declaration.may_have_side_effects_on_error,
         )
 
     def _run_operator_tool(
@@ -378,7 +612,7 @@ class CodePolicyTools(Toolkit):
         name: str,
         input_dict: dict[str, Any],
     ) -> ToolResult:
-        declaration = self._tools.get(name)
+        declaration = self.get_tool(name)
         valid_args = True
         if declaration is not None:
             try:
@@ -389,8 +623,12 @@ class CodePolicyTools(Toolkit):
             name,
             input_dict,
             readonly=False,
+            exclusive=True,
+            lock_group="robot",
             count_tool_call=valid_args,
-            mark_uncertain_on_exception=True,
+            mark_uncertain_on_exception=(
+                declaration is None or declaration.may_have_side_effects_on_error
+            ),
         )
 
     def _dispatch(self, run: _CellRun, name: str, arguments: dict[str, Any]) -> Any:
@@ -399,7 +637,9 @@ class CodePolicyTools(Toolkit):
                 raise ToolCancelled("Code-policy execution was cancelled")
         if len(run.calls) >= self._max_calls:
             raise CellCallLimitError("Primitive call budget exhausted for this cell")
-        if not self._declarations[name].readonly:
+        declaration = self._declarations[name]
+        # Only an exclusive robot-domain action invalidates prior camera observations.
+        if declaration.lock_group == "robot" and declaration.exclusive:
             run.images = ()
         call_index = len(run.calls) + 1
         started = time.perf_counter()
@@ -412,17 +652,34 @@ class CodePolicyTools(Toolkit):
         try:
             result = self._execute_robot_call(name, arguments)
             result_dict = result.to_dict()
-            entry["result"] = result_dict
-            run.last_result = result_dict
-            if self._include_images and result.images:
-                run.images = tuple(
-                    select_images(
-                        result.iter_images(),
-                        max_images=MAX_IMAGES,
-                        max_total_image_bytes=MAX_IMAGE_BYTES,
-                        prefix_only=True,
+            if result.images:
+                pairs = list(result.iter_images())
+                metadata = [meta for _, meta in pairs]
+                policy: ImageDeliveryPolicy = (
+                    "none"
+                    if self._image_delivery == "none"
+                    else (
+                        "all"
+                        if declaration.observation_mode == "full"
+                        else self._image_delivery
                     )
                 )
+                policy_indices = _delivered_indices(metadata, policy)
+                policy_pairs = [pairs[idx] for idx in policy_indices]
+                selected_rel = _select_image_indices(
+                    policy_pairs,
+                    max_images=MAX_IMAGES,
+                    max_total_image_bytes=MAX_IMAGE_BYTES,
+                    prefix_only=True,
+                )
+                kept_indices = [policy_indices[rel] for rel in selected_rel]
+                result_dict = reconcile_selected_image_data(
+                    result_dict, metadata, kept_indices
+                )
+                if kept_indices:
+                    run.images = tuple(pairs[idx] for idx in kept_indices)
+            entry["result"] = result_dict
+            run.last_result = result_dict
             verdict = finish_payload(name, result.data, is_error=result.is_error)
             if verdict is not None:
                 run.verdict = verdict
@@ -441,8 +698,13 @@ class CodePolicyTools(Toolkit):
         finally:
             entry["elapsed_s"] = time.perf_counter() - started
             run.calls.append(entry)
-            with (self._output_dir / "calls.jsonl").open("a", encoding="utf-8") as file:
-                file.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+            if self._output_dir is not None:
+                with (self._output_dir / "calls.jsonl").open(
+                    "a", encoding="utf-8"
+                ) as file:
+                    file.write(
+                        json.dumps(entry, ensure_ascii=False, default=str) + "\n"
+                    )
 
     def _execute_robot_call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         declaration = self._declarations.get(name) or self._toolkit.get_tool(name)
@@ -536,7 +798,7 @@ class CodePolicyTools(Toolkit):
         super().resume_calls()
 
     def close(self) -> None:
-        """Close admission, drain active calls, and restore underlying if paused by us."""
+        """Close admission, drain active calls, close own providers, and restore underlying."""
         calls = self._scheduler.cancel(close=True)
         need_drain = bool(calls)
         with self._scheduler.condition:
@@ -554,19 +816,22 @@ class CodePolicyTools(Toolkit):
                 finally:
                     self._scheduler.wait(calls)
         finally:
-            for _ in range(2):
-                with self._scheduler.condition:
-                    if not (need_resume or self._paused_underlying):
-                        break
-                    need_resume = False
-                    self._paused_underlying = False
-                try:
-                    self._toolkit.resume_calls()
-                except Exception:
+            try:
+                self._close_providers()
+            finally:
+                for _ in range(2):
                     with self._scheduler.condition:
-                        self._paused_underlying = True
-                    logger.warning(
-                        "Underlying toolkit resume_calls() raised during CodePolicyTools.close()",
-                        exc_info=True,
-                    )
-                    break
+                        if not (need_resume or self._paused_underlying):
+                            break
+                        need_resume = False
+                        self._paused_underlying = False
+                    try:
+                        self._toolkit.resume_calls()
+                    except Exception:
+                        with self._scheduler.condition:
+                            self._paused_underlying = True
+                        logger.warning(
+                            "Underlying toolkit resume_calls() raised during CodePolicyTools.close()",
+                            exc_info=True,
+                        )
+                        break

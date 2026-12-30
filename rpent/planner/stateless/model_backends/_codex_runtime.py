@@ -243,7 +243,7 @@ class _BridgeToolkit(Toolkit):
     def list_tools(self) -> tuple[Any, ...]:
         return (self._tools[PYTHON_TOOL_NAME],)
 
-    @tool(readonly=True)
+    @tool(readonly=False, lock_group=None, observation_mode="none")
     def python(self, code: str) -> ToolResult:
         """Submit one Python cell for host validation and queued execution."""
         return self.execute_tool(PYTHON_TOOL_NAME, {"code": code})

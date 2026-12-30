@@ -12,11 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Camera identity and image selection shared by robot tools and planners."""
+"""Camera identity, image delivery policies, and image selection for tools."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -28,6 +28,39 @@ if TYPE_CHECKING:
 
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
+
+ImageDeliveryPolicy = Literal["all", "primary_only", "tool_only", "none"]
+ImageKind = Literal["observation_image", "tool_image"]
+VALID_IMAGE_DELIVERY_POLICIES: tuple[ImageDeliveryPolicy, ...] = (
+    "all",
+    "primary_only",
+    "tool_only",
+    "none",
+)
+
+__all__ = [
+    "MAX_IMAGES",
+    "MAX_IMAGE_BYTES",
+    "VALID_IMAGE_DELIVERY_POLICIES",
+    "CameraMetadata",
+    "ImageDeliveryPolicy",
+    "ImageKind",
+    "legacy_images",
+    "png_shape",
+    "reconcile_delivered_image_data",
+    "reconcile_selected_image_data",
+    "recorded_image",
+    "select_images",
+    "validate_image_delivery",
+]
+
+
+def validate_image_delivery(policy: str) -> ImageDeliveryPolicy:
+    """Validate and return an :data:`ImageDeliveryPolicy` literal."""
+    if not isinstance(policy, str) or policy not in VALID_IMAGE_DELIVERY_POLICIES:
+        allowed = ", ".join(VALID_IMAGE_DELIVERY_POLICIES)
+        raise ValueError(f"image_delivery must be one of ({allowed}), got {policy!r}")
+    return policy  # type: ignore[return-value]
 
 
 @dataclass(frozen=True)
@@ -43,6 +76,8 @@ class CameraMetadata:
     role: str | None = None
     pixel_order: Literal["row_col", "xy"] | None = None
     description: str = ""
+    kind: ImageKind = "observation_image"
+    is_primary: bool = False
 
     @property
     def has_label(self) -> bool:
@@ -82,6 +117,8 @@ def recorded_image(
     *,
     world: str | None = None,
     role: str | None = None,
+    kind: ImageKind = "observation_image",
+    is_primary: bool = False,
 ) -> tuple[bytes, CameraMetadata]:
     """Bind a loaded RGB image to its recorded step and optional aligned world map."""
     return data, CameraMetadata(
@@ -93,6 +130,8 @@ def recorded_image(
         world_artifact=world if world in record.artifacts else None,
         role=role,
         pixel_order="row_col" if world in record.artifacts else None,
+        kind=kind,
+        is_primary=is_primary or role == "primary",
     )
 
 
@@ -137,6 +176,13 @@ def legacy_images(
         pixel_order: Literal["row_col", "xy"] | None = (
             raw_order if raw_order in ("row_col", "xy") else None
         )
+        role = meta.get("role") if isinstance(meta.get("role"), str) else None
+        raw_kind = meta.get("kind")
+        kind: ImageKind = (
+            raw_kind
+            if raw_kind in ("observation_image", "tool_image")
+            else "observation_image"
+        )
         yield (
             raw,
             CameraMetadata(
@@ -147,11 +193,127 @@ def legacy_images(
                 artifact=meta.get("artifact")
                 if isinstance(meta.get("artifact"), str)
                 else None,
-                role=meta.get("role") if isinstance(meta.get("role"), str) else None,
+                role=role,
                 description=label,
                 pixel_order=pixel_order,
+                kind=kind,
+                is_primary=bool(meta.get("is_primary")) or role == "primary",
             ),
         )
+
+
+def _delivered_indices(
+    metadata: Sequence[CameraMetadata],
+    policy: ImageDeliveryPolicy,
+) -> list[int]:
+    """Return the indices of images retained under ``policy``.
+
+    - ``"all"``: keep all observation and tool images.
+    - ``"primary_only"``: keep primary observation image(s) (falling back to
+      the first observation image when none is marked primary) plus all tool images.
+    - ``"tool_only"``: drop observation images while keeping tool images.
+    - ``"none"``: drop all images (both observation and tool images).
+    """
+    if policy == "all":
+        return list(range(len(metadata)))
+    if policy == "none":
+        return []
+
+    obs_indices = [
+        idx for idx, meta in enumerate(metadata) if meta.kind == "observation_image"
+    ]
+    if policy == "tool_only":
+        kept_obs: set[int] = set()
+    else:
+        primary_obs = [
+            idx
+            for idx in obs_indices
+            if metadata[idx].is_primary or metadata[idx].role == "primary"
+        ]
+        if primary_obs:
+            kept_obs = set(primary_obs)
+        elif obs_indices:
+            kept_obs = {obs_indices[0]}
+        else:
+            kept_obs = set()
+
+    return [
+        idx
+        for idx, meta in enumerate(metadata)
+        if meta.kind == "tool_image" or idx in kept_obs
+    ]
+
+
+def reconcile_selected_image_data(
+    data: Mapping[str, Any],
+    metadata: Sequence[CameraMetadata],
+    kept_indices: Sequence[int],
+) -> dict[str, Any]:
+    """Update ``data`` so listed image/camera entries match ``kept_indices``."""
+    updated = dict(data)
+    if len(kept_indices) == len(metadata) and list(kept_indices) == list(
+        range(len(metadata))
+    ):
+        return updated
+    kept_obs_cameras = {
+        metadata[idx].camera
+        for idx in kept_indices
+        if metadata[idx].camera is not None
+        and metadata[idx].kind == "observation_image"
+    }
+    images_entry = updated.get("images")
+    if isinstance(images_entry, list) and len(images_entry) == len(metadata):
+        updated["images"] = [images_entry[idx] for idx in kept_indices]
+    camera_images = updated.get("camera_images")
+    if isinstance(camera_images, Mapping):
+        updated["camera_images"] = {
+            cam: val for cam, val in camera_images.items() if cam in kept_obs_cameras
+        }
+    block_order = updated.get("image_block_order")
+    if isinstance(block_order, list) and len(block_order) == len(metadata):
+        updated["image_block_order"] = [block_order[idx] for idx in kept_indices]
+    return updated
+
+
+def reconcile_delivered_image_data(
+    data: Mapping[str, Any],
+    metadata: Sequence[CameraMetadata],
+    policy: ImageDeliveryPolicy,
+) -> dict[str, Any]:
+    """Update ``data`` so listed image/camera entries match delivered images."""
+    if policy == "all":
+        return dict(data)
+    return reconcile_selected_image_data(
+        data, metadata, _delivered_indices(metadata, policy)
+    )
+
+
+def _select_image_indices(
+    images: Sequence[tuple[bytes, CameraMetadata]],
+    *,
+    max_images: int = MAX_IMAGES,
+    max_total_image_bytes: int = MAX_IMAGE_BYTES,
+    prefix_only: bool = False,
+) -> list[int]:
+    """Return indices of pairs kept under count and byte budgets."""
+    if max_images <= 0 or max_total_image_bytes <= 0:
+        return []
+    kept: list[int] = []
+    remaining_bytes = max_total_image_bytes
+    remaining_count = max_images
+    for idx, (data, _metadata) in enumerate(images):
+        if not data:
+            continue
+        if len(data) > remaining_bytes:
+            if prefix_only:
+                break
+            continue
+        kept.append(idx)
+        remaining_bytes -= len(data)
+        remaining_count -= 1
+        if not remaining_count or not remaining_bytes:
+            break
+    return kept
 
 
 def select_images(

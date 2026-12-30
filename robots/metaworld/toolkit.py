@@ -28,7 +28,7 @@ from robots.metaworld.geometry import MetaWorldGeometryObservations
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, iter_tools, tool
-from rpent.tools.observation import recorded_image
+from rpent.tools.media import recorded_image
 
 if TYPE_CHECKING:
     from rpent.memory import MemoryManager

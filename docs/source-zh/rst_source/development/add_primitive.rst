@@ -82,7 +82,7 @@ VLA/WAM 的服务、客户端、adapter 与会话生命周期见 :doc:`add_actio
 夹爪可能已经合上了，相机却没拍到动作后的画面。默认情况下，动作工具抛出异常，或动作结束后 ``get_env_state`` 采集观测时抛出异常，Toolkit 都会在返回的 ``ToolResult`` 上设置 ``execution_uncertain=True``。
 
 - 如果后端没有抛出异常，却也没能确认夹爪是否执行了指令，可以返回 ``ToolResult(data={"error": "No gripper acknowledgement"}, execution_uncertain=True)``。调用方可以先查看夹爪的位置，再决定是否重试。
-- 有些工具只写文件，不移动机器人。写入中途失败，文件可能已经改了一部分。这类工具可以参照 ``write_text_file``，用 ``@tool(readonly=True, uncertain_on_error=True)`` 声明。
+- 有些工具只写文件，不移动机器人。写入中途失败，文件可能已经改了一部分。这类工具应参照 ``write_text_file``，用 ``@tool(readonly=False, lock_group="workspace", observation_mode="none")`` 声明，在工作区锁内串行写入且不触发机器人观测采集。
 
 在两次调用之间查看环境
 ----------------------
@@ -116,7 +116,7 @@ mixin 覆盖的 ``serve`` 与 :class:`~rpent.utils.rpc.RpcFacade` 的 ``serve`` 
 - **工具名称应描述意图，而非底层动作序列。** 例如使用 ``pi0_pick``，而不是 ``execute_action_chunk_of_length_20``。
 - **改变状态的工具在返回前采集状态。** 改变状态的工具会在返回前通过 ``get_env_state`` 采集状态；纯读取工具标记为 ``readonly=True``。
 - **保持结果数据简短。** 返回值会以文本形式提供给 LLM；图像、深度数据和其他大型观测应通过 ``EnvState.save`` 保存；``EnvState`` 会自动将每个逻辑基础文件名记入 ``StepRecord.artifacts``。图像通过 ``view_env_state`` 提供，几何数据通过环境工具访问，不返回原始路径。
-- **让图像和相机信息一一对应。** 每读到一张图像，就把图像字节、步骤记录、相机名和 ``StepRecord.artifacts`` 中的名称传给 ``rpent.tools.observation.recorded_image``。如果世界坐标图与图像来自同一相机、同一观测步，且分辨率相同，可用 ``world`` 指定该坐标图。将返回的图像字节与相机元数据配对，按显示顺序传给 ``ToolResult.from_images``。图像尺寸先写高度，再写宽度。查询世界坐标图时，先传行号，再传列号。
+- **让图像和相机信息一一对应。** 每读到一张图像，就把图像字节、步骤记录、相机名和 ``StepRecord.artifacts`` 中的名称传给 ``rpent.tools.media.recorded_image``。如果世界坐标图与图像来自同一相机、同一观测步，且分辨率相同，可用 ``world`` 指定该坐标图。将返回的图像字节与相机元数据配对，按显示顺序传给 ``ToolResult.from_images``。图像尺寸先写高度，再写宽度。查询世界坐标图时，先传行号，再传列号。
 - **在服务端强制执行安全限制。** LLM 可能传入任意参数，工作空间边界和安全限制必须放在 ``env_server``，不能只依赖 ``Toolkit``。
 
 .. _reuse-shared-primitives:
