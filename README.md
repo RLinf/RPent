@@ -20,9 +20,9 @@ We trained RUA-R1 from Qwen3.8-27B using online RL across 13,890 scenarios in se
 
 With the same RUA-Harness, the average score across nine simulation benchmarks rose from 19.7 to **57.3**, a gain of **37.6 points**.
 
-- **Real robots** · RUA-R1 achieved **82%** zero-shot success (41/50) across four platforms. On three separate tasks, its end-to-end speedup over cloud-hosted GPT-6 Astra ranged from **3.0× to 5.6×**.
-- **Generalization** · On three matched suites, the success rate gap between LIBERO and LIBERO-PRO narrowed by about **68%**, from 8.2 percentage points with 1-Sim to 2.7 in Stage 2.
-- **Sample efficiency** · 5-Sim achieved **2.3×** the LIBERO sample efficiency of 1-Sim. Reaching 85% online success took 24.7k LIBERO episodes after filtering, down from 57.3k.
+- **Sample efficiency** · At 85% online success, 5-Sim achieved **2.3×** the LIBERO sample efficiency of 1-Sim.
+- **Generalization** · Across three shared suites, the success rate gap between LIBERO and LIBERO-PRO was about **68%** smaller for Stage 2 than for 1-Sim.
+- **Real robots** · RUA-R1 achieved **82%** zero-shot success across four platforms. On three other tasks, its end-to-end speed was **3.0–5.6×** that of cloud-hosted GPT-6 Astra.
 
 ### Model Checkpoints
 
@@ -66,16 +66,14 @@ Figure 9 measures success on five tasks across single-arm and dual-arm Franka FR
 
 ## Quick Start
 
+Use the `reproduce/rua-r1` branch of both [RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) and [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1).
+
 | Goal | Guide |
 | --- | --- |
 | Try RUA-R1 | [Run 2 LIBERO episodes](robots/rl/eval/README.md#quick-start) |
 | Evaluate in simulation | [4 benchmarks · 1,469 valid episodes](robots/rl/eval/README.md#four-benchmark-evaluation) |
 | Reproduce training | [RLinf Training Quick Start](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) · [Continue from step 65 to step 200](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#stage-2) |
 | Deploy on a robot | [Franka FR3](robots/rl/real_robot/real_franka/README.md) · [ARX X5](robots/rl/real_robot/real_arx/README.md) |
-
-Use one dedicated node with eight 80 GB H100s for the LIBERO trial or the four-benchmark evaluation.
-
-For training, use the `reproduce/rua-r1` branch of both [RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) and [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1). RLinf uses 128 H100s for training and rollout. RPent uses 64 more to [run the simulators](robots/rl/README.md).
 
 [RPent docs](https://rpent.readthedocs.io/en/latest/) · [Leaderboard](https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/index.html) · [RLinf docs](https://rlinf.readthedocs.io/en/latest/) · [WeChat](https://github.com/RLinf/misc/blob/main/pic/wechat.jpg?raw=true) · [Slack](https://github.com/RLinf/misc/blob/main/pic/slack.jpg?raw=true) · [Discord](https://github.com/RLinf/misc/blob/main/pic/discord.jpg?raw=true)
 

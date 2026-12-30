@@ -20,9 +20,9 @@ RPent 为 RUA-R1 提供一套通用于仿真和真机的三维感知与机械臂
 
 在相同的 RUA-Harness 下，九项仿真基准的平均分从 19.7 提升至 **57.3**，提高了 **37.6 分**。
 
-- **真机迁移**　4 个平台上的零样本成功率为 **82%**（41/50）。在另 3 项任务上，端到端速度是云端 GPT-6 Astra 的 **3.0–5.6 倍**。
-- **跨域泛化**　从 1-Sim 到 Stage 2，LIBERO 与 LIBERO-PRO 在三个共有套件上的成功率差距缩小约 **68%**（8.2 → 2.7 个百分点）。
-- **样本效率**　5-Sim 的 LIBERO 样本效率是 1-Sim 的 **2.3 倍**。达到 85% 在线成功率所需的有效 LIBERO 回合从 5.73 万降至 2.47 万。
+- **样本效率**　达到 85% 在线成功率时，5-Sim 的 LIBERO 样本效率是 1-Sim 的 **2.3 倍**。
+- **跨域泛化**　与 1-Sim 相比，Stage 2 在 LIBERO 和 LIBERO-PRO 三个共有套件上的成功率差距缩小约 **68%**。
+- **真机迁移**　RUA-R1 在 4 个真机平台上的零样本成功率为 **82%**。在另 3 项任务上，端到端执行速度是云端 GPT-6 Astra 的 **3.0–5.6 倍**。
 
 ### 模型权重
 
@@ -66,16 +66,14 @@ RPent 为 RUA-R1 提供一套通用于仿真和真机的三维感知与机械臂
 
 ## 快速开始
 
+[RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) 和 [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) 均使用 `reproduce/rua-r1` 分支。
+
 | 目标 | 操作指南 |
 | --- | --- |
-| 试用 RUA-R1 | [在 LIBERO 上试跑 2 个回合](robots/rl/eval/README.md#quick-start) |
+| 试用 RUA-R1 | [在 LIBERO 上运行 2 个回合](robots/rl/eval/README.md#quick-start) |
 | 仿真评测 | [4 项基准 · 1,469 个有效回合](robots/rl/eval/README.md#four-benchmark-evaluation) |
-| 复现训练 | [RLinf 训练 Quick Start](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md) · [从第 65 步续训到第 200 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2) |
+| 复现训练 | [RLinf 训练指南](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md) · [从第 65 步续训到第 200 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2) |
 | 真机部署 | [Franka FR3](robots/rl/real_robot/real_franka/README.md) · [ARX X5](robots/rl/real_robot/real_arx/README.zh-CN.md) |
-
-试跑和四项评测都需独占一台配备 8 张 H100（每张 80 GB）的节点。
-
-训练时，两个仓库均使用 `reproduce/rua-r1` 分支。[RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) 用 128 张 H100 训练和采样，[RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) 另用 64 张[运行仿真器](robots/rl/README.md)。
 
 [RPent 文档](https://rpent.readthedocs.io/zh-cn/latest/) · [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html) · [RLinf 文档](https://rlinf.readthedocs.io/zh-cn/latest/) · [微信交流群](https://github.com/RLinf/misc/blob/main/pic/wechat.jpg?raw=true) · [Slack](https://github.com/RLinf/misc/blob/main/pic/slack.jpg?raw=true) · [Discord](https://github.com/RLinf/misc/blob/main/pic/discord.jpg?raw=true)
 
