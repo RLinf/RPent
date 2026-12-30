@@ -684,7 +684,7 @@ def test_entry_auto_discovers_default_robot_venv(
 
 
 def test_entry_auto_discovers_default_venvs_for_utility_subcommands(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     import json
 
@@ -705,10 +705,6 @@ def test_entry_auto_discovers_default_venvs_for_utility_subcommands(
     (robot_venv / "rpent-install.json").write_text(
         json.dumps({"targets": ["robot-metaworld"]}), encoding="utf-8"
     )
-
-    flywheel_venv = installer.default_venv(tmp_path, ["tool-flywheel"])
-    (flywheel_venv / "bin").mkdir(parents=True)
-    (flywheel_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
 
     reexecs: list[tuple[Path, list[str]]] = []
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
@@ -742,5 +738,49 @@ def test_entry_auto_discovers_default_venvs_for_utility_subcommands(
     )
     assert reexecs[-1][0] == robot_venv.resolve()
 
+    # Without a tool-flywheel venv, `flywheel --vlm` and `flywheel --help` fall back
+    # to a core-installed default venv, while VLA mode reports `rpent install --tool flywheel`.
+    assert (
+        entry.main(
+            [
+                "flywheel",
+                "--vlm",
+                "--input-root",
+                str(tmp_path),
+                "--output-dir",
+                str(tmp_path / "out"),
+            ],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert reexecs[-1][0] == robot_venv.resolve()
+
+    assert entry.main(["flywheel", "--help"], repo_root=tmp_path) == 0
+    assert reexecs[-1] == (robot_venv.resolve(), ["flywheel", "--help"])
+
+    # `run --help` without `--robot` falls back to a core-installed default venv,
+    # whereas `-- -h` after the option terminator does not trigger help fallback.
+    assert entry.main(["run", "--help"], repo_root=tmp_path) == 0
+    assert reexecs[-1] == (robot_venv.resolve(), ["run", "--help"])
+
+    def missing_module(_name: str):
+        raise ModuleNotFoundError("No module named 'packaging'", name="packaging")
+
+    monkeypatch.setattr(entry.importlib, "import_module", missing_module)
+    assert entry.main(["flywheel", "--vla"], repo_root=tmp_path) == 1
+    assert "rpent install --tool flywheel" in capsys.readouterr().err
+
+    assert entry.main(["run", "--", "-h"], repo_root=tmp_path) == 1
+    assert "rpent install --robot <name>" in capsys.readouterr().err
+
+    # When `tool-flywheel` is installed, it takes precedence for `flywheel`.
+    flywheel_venv = installer.default_venv(tmp_path, ["tool-flywheel"])
+    (flywheel_venv / "bin").mkdir(parents=True)
+    (flywheel_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+
     assert entry.main(["flywheel", "--help"], repo_root=tmp_path) == 0
     assert reexecs[-1] == (flywheel_venv.resolve(), ["flywheel", "--help"])
+
+    assert entry.main(["flywheel", "--vlm"], repo_root=tmp_path) == 0
+    assert reexecs[-1] == (flywheel_venv.resolve(), ["flywheel", "--vlm"])

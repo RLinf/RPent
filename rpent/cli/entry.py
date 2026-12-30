@@ -182,16 +182,30 @@ def _installed_default_venvs(repo_root: Path) -> list[Path]:
     return candidates
 
 
+def _first_core_default_venv(repo_root: Path) -> Path | None:
+    """Return the first installed default checkout virtualenv with core deps."""
+    for candidate in _installed_default_venvs(repo_root):
+        if (candidate / "rpent-install.json").is_file() or _venv_has_package(
+            candidate, "yaml"
+        ):
+            return candidate
+    return None
+
+
 def _default_runtime_venv(
     command: str,
     robot_name: str | None,
     repo_root: Path | None,
+    rest: Sequence[str] = (),
 ) -> Path | None:
     """Return the checkout's default virtualenv for ``command`` if installed."""
     if repo_root is None:
         return None
+    is_help = _has_option(rest, "-h") or _has_option(rest, "--help")
     if command in {"run", "direct"}:
-        return _default_robot_venv(robot_name, repo_root)
+        if robot_name is not None:
+            return _default_robot_venv(robot_name, repo_root)
+        return _first_core_default_venv(repo_root) if is_help else None
     if command == "flywheel":
         direct = repo_root / _DEFAULT_VENV_DIR / "tool-flywheel"
         if _venv_python(direct).exists():
@@ -199,6 +213,8 @@ def _default_runtime_venv(
         for candidate in _installed_default_venvs(repo_root):
             if _venv_has_component(candidate, "tool-flywheel"):
                 return candidate
+        if _has_option(rest, "--vlm") or is_help:
+            return _first_core_default_venv(repo_root)
         return None
     if command == "check-llm":
         for candidate in _installed_default_venvs(repo_root):
@@ -206,12 +222,7 @@ def _default_runtime_venv(
                 return candidate
         return None
     if command == "memory":
-        for candidate in _installed_default_venvs(repo_root):
-            if (candidate / "rpent-install.json").is_file() or _venv_has_package(
-                candidate, "yaml"
-            ):
-                return candidate
-        return None
+        return _first_core_default_venv(repo_root)
     return None
 
 
@@ -431,7 +442,7 @@ def _dispatch_runtime(
         and not os.environ.get("VIRTUAL_ENV")
         and not os.environ.get(_REEXEC_ENV)
     ):
-        auto_venv = _default_runtime_venv(command, robot_name, repo_root)
+        auto_venv = _default_runtime_venv(command, robot_name, repo_root, rest)
         if auto_venv is not None:
             target_venv = _target_runtime_venv(auto_venv)
     if target_venv is not None:
@@ -449,11 +460,12 @@ def _dispatch_runtime(
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
-        install_hint = (
-            f"rpent install --robot {robot_name}"
-            if robot_name
-            else "rpent install --robot <name>"
-        )
+        if command == "flywheel":
+            install_hint = "rpent install --tool flywheel"
+        elif robot_name:
+            install_hint = f"rpent install --robot {robot_name}"
+        else:
+            install_hint = "rpent install --robot <name>"
         sys.stderr.write(
             f"cannot run `rpent {command if command != 'direct' else 'run'}` in this "
             f"Python environment (missing {exc.name!r}); install it with "

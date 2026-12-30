@@ -171,7 +171,7 @@ export OPENAI_API_KEY=sk-xxx
 rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
 ```
 
-Results and the episode video are saved under `runs/metaworld-button-press-topdown-v3_s0-<timestamp>/` (`result.json` and `videos/episode_0001.mp4`). Add `--tui` for terminal interaction, `--dashboard` for the web UI, or `--use-mirror` on `rpent install` for China mirrors.
+Results and the episode video are saved under `runs/metaworld-button-press-topdown-v3_s0-<timestamp>/` (`result.json` and `videos/episode_0000.mp4`). Add `--tui` for terminal interaction, `--dashboard` for the web UI, or `--use-mirror` on `rpent install` for China mirrors.
 
 For other simulators (such as LIBERO-PRO, RoboCasa365, and RoboTwin), planners, and component setups, see the [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html) and [Quick Start](https://rpent.readthedocs.io/en/latest/rst_source/get_started/quickstart.html).
 
