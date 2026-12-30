@@ -18,14 +18,18 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import Annotated, Any, Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field, create_model
 
-from rpent.tools.base import Tool, ToolResult, tool, tool_error
+from rpent.tools.base import (
+    Tool,
+    ToolPreExecutionError,
+    ToolRefusedError,
+    ToolResult,
+    ToolSpec,
+)
 from rpent.tools.execution import ToolCancelled
 from rpent.tools.protocol import BaseToolProvider
 
@@ -66,7 +70,11 @@ class ChunkOutcome:
     details: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if type(self.steps_executed) is not int or self.steps_executed < 0:
+        if (
+            not isinstance(self.steps_executed, int)
+            or isinstance(self.steps_executed, bool)
+            or self.steps_executed < 0
+        ):
             raise ValueError(
                 f"steps_executed must be a non-negative int, got {self.steps_executed!r}"
             )
@@ -84,7 +92,6 @@ class ChunkOutcome:
             raise ValueError(
                 f"details must be a mapping, got {type(self.details).__name__}"
             )
-        object.__setattr__(self, "details", MappingProxyType(dict(self.details)))
 
 
 @dataclass(frozen=True)
@@ -100,13 +107,9 @@ class ActionModelRunResult:
     steps_executed: int
     terminated: bool
     truncated: bool
-    stop_reason: Literal[
-        "completed", "episode_ended", "stopped", "empty_chunk", "error"
-    ]
+    stop_reason: Literal["max_chunks", "episode_ended", "empty_chunk", "stopped"]
     stop_detail: str | None = None
-    error: str | None = None
     chunk_details: tuple[Mapping[str, Any], ...] = ()
-    prompt_used: str | None = None
 
 
 def _default_format_result(result: ActionModelRunResult) -> dict[str, Any]:
@@ -120,27 +123,34 @@ def _default_format_result(result: ActionModelRunResult) -> dict[str, Any]:
     }
     if result.stop_detail is not None:
         data["stop_detail"] = result.stop_detail
-    if result.prompt_used is not None:
-        data["prompt_used"] = result.prompt_used
     return data
 
 
 def step_actions_with_cancel(
     actions: Iterable[Any],
-    *,
     step_action: Callable[[Any], Any],
-    check_cancelled: Callable[[], None] = _noop_cancel,
+    *,
+    check_cancelled: Callable[[], None] | None = None,
     is_terminated: Callable[[], bool] | None = None,
     is_truncated: Callable[[], bool] | None = None,
-    stop_when: Callable[[], bool | str | None] | None = None,
+    stop_when: Callable[[int, Any], bool | str | None] | None = None,
 ) -> ChunkOutcome:
     """Execute single-step actions sequentially, checking cancel and stop signals per step."""
+    cancel = check_cancelled if check_cancelled is not None else _noop_cancel
     steps = 0
-    terminated = False
-    truncated = False
+    terminated = _read_flag(is_terminated)
+    truncated = _read_flag(is_truncated)
+    if terminated or truncated:
+        return ChunkOutcome(
+            steps_executed=0,
+            terminated=terminated,
+            truncated=truncated,
+        )
 
-    def _check_stop() -> ChunkOutcome | None:
-        nonlocal terminated, truncated
+    for action in actions:
+        cancel()
+        step_result = step_action(action)
+        steps += 1
         terminated = _read_flag(is_terminated)
         truncated = _read_flag(is_truncated)
         if terminated or truncated:
@@ -150,7 +160,7 @@ def step_actions_with_cancel(
                 truncated=truncated,
             )
         if stop_when is not None:
-            should_stop, stop_detail = _normalize_stop(stop_when())
+            should_stop, stop_detail = _normalize_stop(stop_when(steps, step_result))
             if should_stop:
                 return ChunkOutcome(
                     steps_executed=steps,
@@ -159,22 +169,7 @@ def step_actions_with_cancel(
                     stopped=True,
                     stop_detail=stop_detail,
                 )
-        return None
 
-    for action in actions:
-        check_cancelled()
-        if steps == 0:
-            early = _check_stop()
-            if early is not None:
-                return early
-        step_action(action)
-        steps += 1
-        early = _check_stop()
-        if early is not None:
-            return early
-    if steps == 0:
-        terminated = _read_flag(is_terminated)
-        truncated = _read_flag(is_truncated)
     return ChunkOutcome(
         steps_executed=steps,
         terminated=terminated,
@@ -184,16 +179,14 @@ def step_actions_with_cancel(
 
 def run_action_model(
     *,
+    prepare_input: Callable[[], Any],
     predict: Callable[[Any], Any],
-    prepare_input: Callable[[str | None], Any],
-    execute_actions: Callable[[Sequence[Any], Callable[[], None]], ChunkOutcome],
+    execute_actions: Callable[[Any, Callable[[], None]], ChunkOutcome],
     max_chunks: int = 1,
-    prompt: str | None = None,
     decode_actions: Callable[[Any, Any], Sequence[Any]] | None = None,
     is_terminated: Callable[[], bool] | None = None,
     is_truncated: Callable[[], bool] | None = None,
-    check_cancelled: Callable[[], None] = _noop_cancel,
-    chunk_context: Callable[[str | None], AbstractContextManager[Any]] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
     should_stop: Callable[[ChunkOutcome], bool | str | None] | None = None,
     predict_is_stateless: bool = False,
 ) -> ActionModelRunResult:
@@ -201,43 +194,60 @@ def run_action_model(
 
     Per-chunk execution order is strictly:
     1. ``check_cancelled()``
-    2. Check ``is_terminated`` / ``is_truncated`` before ``prepare_input``
-    3. ``prepare_input(prompt)``
+    2. On chunk 0, check ``is_terminated`` / ``is_truncated`` before ``prepare_input``
+    3. ``prepare_input()``
     4. ``check_cancelled()``
-    5. Inside ``chunk_context(prompt)`` (if provided):
-       ``predict(model_input)``, optional ``decode_actions(prediction, model_input)``,
-       empty-chunk check, ``check_cancelled()``, ``execute_actions(actions, check_cancelled)``
-    6. Accumulate chunk/step counts and details
-    7. Episode-end check (``outcome`` flags or ``is_terminated`` / ``is_truncated``)
-    8. Custom early-stop check (``outcome.stopped`` or ``should_stop(outcome)``)
+    5. Re-check ``is_terminated`` / ``is_truncated`` before ``predict``
+    6. ``predict(model_input)``, optional ``decode_actions(prediction, model_input)``,
+       empty-chunk check, ``check_cancelled()``, ``execute_actions(actions, cancel)``
+    7. Accumulate step/chunk counts (``chunks_executed`` increments only when
+       ``outcome.steps_executed > 0``) and details
+    8. Check ``outcome.terminated`` / ``outcome.truncated``, ``outcome.stopped``,
+       ``should_stop(outcome)``, and (when ``outcome`` did not report episode end)
+       poll ``is_terminated`` / ``is_truncated`` once.
 
-    ``ToolCancelled`` always propagates. When ``predict_is_stateless=True`` and
-    ``predict(model_input)`` fails before any chunk or step has executed, the
-    error is logged and returned with ``stop_reason="error"`` so the caller can
-    surface ``execution_uncertain=False``. Errors from ``decode_actions``,
-    stateful models, or failures after any chunk executes always propagate.
+    ``ToolCancelled``, ``ToolRefusedError``, and ``ToolPreExecutionError`` always
+    propagate directly. When ``predict_is_stateless=True`` and ``predict(model_input)``
+    fails before any chunk or step has executed, the failure is logged and raised
+    as :class:`ToolPreExecutionError` with ``code="action_model_predict_failed"``.
     """
-    if type(max_chunks) is not int or max_chunks < 1:
+    if (
+        not isinstance(max_chunks, int)
+        or isinstance(max_chunks, bool)
+        or max_chunks < 1
+    ):
         raise ValueError(f"max_chunks must be a positive int, got {max_chunks!r}")
-    if prompt is not None and not isinstance(prompt, str):
-        raise ValueError(f"prompt must be a str or None, got {type(prompt).__name__}")
     if not isinstance(predict_is_stateless, bool):
         raise ValueError(
             f"predict_is_stateless must be a bool, got {predict_is_stateless!r}"
         )
 
+    cancel = check_cancelled if check_cancelled is not None else _noop_cancel
     chunks_executed = 0
     steps_executed = 0
     terminated = False
     truncated = False
-    stop_reason: Literal[
-        "completed", "episode_ended", "stopped", "empty_chunk", "error"
-    ] = "completed"
+    stop_reason: Literal["max_chunks", "episode_ended", "empty_chunk", "stopped"] = (
+        "max_chunks"
+    )
     stop_detail: str | None = None
     chunk_details: list[Mapping[str, Any]] = []
 
-    for _ in range(max_chunks):
-        check_cancelled()
+    for chunk_idx in range(max_chunks):
+        cancel()
+        if chunk_idx == 0:
+            term = _read_flag(is_terminated)
+            trunc = _read_flag(is_truncated)
+            if term or trunc:
+                terminated = term
+                truncated = trunc
+                stop_reason = "episode_ended"
+                break
+
+        model_input = prepare_input()
+        cancel()
+
+        # Re-check termination/truncation after prepare_input (e.g. obs refresh).
         term = _read_flag(is_terminated)
         trunc = _read_flag(is_truncated)
         if term or trunc:
@@ -246,62 +256,56 @@ def run_action_model(
             stop_reason = "episode_ended"
             break
 
-        model_input = prepare_input(prompt)
-        check_cancelled()
-
-        ctx = chunk_context(prompt) if chunk_context is not None else nullcontext()
-        with ctx:
-            try:
-                prediction = predict(model_input)
-            except ToolCancelled:
-                raise
-            except Exception as exc:
-                if (
-                    predict_is_stateless
-                    and chunks_executed == 0
-                    and steps_executed == 0
-                ):
-                    logger.exception(
-                        "Stateless action-model prediction failed before any step"
-                    )
-                    return ActionModelRunResult(
-                        chunks_executed=0,
-                        steps_executed=0,
-                        terminated=terminated,
-                        truncated=truncated,
-                        stop_reason="error",
-                        error=str(exc) or type(exc).__name__,
-                        prompt_used=prompt,
-                    )
-                raise
-
-            actions = (
-                decode_actions(prediction, model_input)
-                if decode_actions is not None
-                else prediction
-            )
-            if len(actions) == 0:
-                stop_reason = "empty_chunk"
-                break
-
-            check_cancelled()
-            outcome = execute_actions(actions, check_cancelled)
-            if not isinstance(outcome, ChunkOutcome):
-                raise TypeError(
-                    f"execute_actions must return ChunkOutcome, got {type(outcome).__name__}"
+        try:
+            prediction = predict(model_input)
+        except (ToolCancelled, ToolRefusedError, ToolPreExecutionError):
+            raise
+        except Exception as exc:
+            if predict_is_stateless and chunks_executed == 0 and steps_executed == 0:
+                logger.warning(
+                    "Stateless action-model prediction failed before any step: %s",
+                    exc,
                 )
+                raise ToolPreExecutionError(
+                    str(exc) or type(exc).__name__,
+                    code="action_model_predict_failed",
+                ) from exc
+            raise
 
-        chunks_executed += 1
+        if decode_actions is not None:
+            actions = decode_actions(prediction, model_input)
+        else:
+            if isinstance(
+                prediction, (Mapping, str, bytes, bytearray)
+            ) or not isinstance(prediction, Sequence):
+                raise TypeError(
+                    "predict must return a non-string Sequence when decode_actions "
+                    f"is None, got {type(prediction).__name__}"
+                )
+            actions = prediction
+
+        if len(actions) == 0:
+            stop_reason = "empty_chunk"
+            break
+
+        cancel()
+        outcome = execute_actions(actions, cancel)
+        if not isinstance(outcome, ChunkOutcome):
+            raise TypeError(
+                f"execute_actions must return ChunkOutcome, got {type(outcome).__name__}"
+            )
+
+        if outcome.steps_executed > 0:
+            chunks_executed += 1
         steps_executed += outcome.steps_executed
         if outcome.details:
             chunk_details.append(dict(outcome.details))
 
-        terminated = outcome.terminated or _read_flag(is_terminated)
-        truncated = outcome.truncated or _read_flag(is_truncated)
-        if terminated or truncated:
+        if outcome.terminated or outcome.truncated:
+            terminated = outcome.terminated
+            truncated = outcome.truncated
             stop_reason = "episode_ended"
             break
-
         if outcome.stopped:
             stop_reason = "stopped"
             stop_detail = outcome.stop_detail
@@ -312,6 +316,14 @@ def run_action_model(
                 stop_reason = "stopped"
                 stop_detail = detail
                 break
+        if is_terminated is not None or is_truncated is not None:
+            term = _read_flag(is_terminated)
+            trunc = _read_flag(is_truncated)
+            if term or trunc:
+                terminated = term
+                truncated = trunc
+                stop_reason = "episode_ended"
+                break
 
     return ActionModelRunResult(
         chunks_executed=chunks_executed,
@@ -320,9 +332,7 @@ def run_action_model(
         truncated=truncated,
         stop_reason=stop_reason,
         stop_detail=stop_detail,
-        error=None,
         chunk_details=tuple(chunk_details),
-        prompt_used=prompt,
     )
 
 
@@ -337,63 +347,52 @@ class ActionModelProvider(BaseToolProvider):
     def __init__(
         self,
         *,
+        tool_name: str,
+        description: str,
         predict: Callable[[Any], Any],
-        prepare_input: Callable[[str | None], Any],
-        execute_actions: Callable[[Sequence[Any], Callable[[], None]], ChunkOutcome],
+        build_input: Callable[[Mapping[str, Any]], Any],
+        execute_actions: Callable[[Any, Callable[[], None]], ChunkOutcome],
+        name: str | None = None,
+        max_chunks_default: int = 1,
+        max_chunks_cap: int = 20,
         decode_actions: Callable[[Any, Any], Sequence[Any]] | None = None,
         is_terminated: Callable[[], bool] | None = None,
         is_truncated: Callable[[], bool] | None = None,
-        check_cancelled: Callable[[], None] = _noop_cancel,
-        chunk_context: Callable[[str | None], AbstractContextManager[Any]]
-        | None = None,
+        check_cancelled: Callable[[], None] | None = None,
         should_stop: Callable[[ChunkOutcome], bool | str | None] | None = None,
-        namespace: str = "action_model",
-        tool_name: str = "act",
-        description: str | None = None,
-        max_chunks_default: int = 1,
-        max_chunks_cap: int = 20,
-        predict_is_stateless: bool = False,
-        tool_hook: Callable[[Tool], Tool] | None = None,
         format_result: Callable[[ActionModelRunResult], Mapping[str, Any]]
         | None = None,
+        wrap_tool: Callable[[Tool], Tool] | None = None,
+        predict_is_stateless: bool = False,
+        namespace: str | None = None,
     ) -> None:
-        super().__init__(namespace)
-        if not callable(predict):
-            raise TypeError("predict must be callable")
-        if not callable(prepare_input):
-            raise TypeError("prepare_input must be callable")
-        if not callable(execute_actions):
-            raise TypeError("execute_actions must be callable")
-        if decode_actions is not None and not callable(decode_actions):
-            raise TypeError("decode_actions must be callable or None")
-        if is_terminated is not None and not callable(is_terminated):
-            raise TypeError("is_terminated must be callable or None")
-        if is_truncated is not None and not callable(is_truncated):
-            raise TypeError("is_truncated must be callable or None")
-        if not callable(check_cancelled):
-            raise TypeError("check_cancelled must be callable")
-        if chunk_context is not None and not callable(chunk_context):
-            raise TypeError("chunk_context must be callable or None")
-        if should_stop is not None and not callable(should_stop):
-            raise TypeError("should_stop must be callable or None")
-        if tool_hook is not None and not callable(tool_hook):
-            raise TypeError("tool_hook must be callable or None")
-        if format_result is not None and not callable(format_result):
-            raise TypeError("format_result must be callable or None")
+        resolved_namespace = (
+            namespace
+            if namespace is not None
+            else (name if name is not None else "action_model")
+        )
+        if not isinstance(resolved_namespace, str) or not resolved_namespace.strip():
+            raise ValueError(
+                f"namespace must be a non-empty string, got {resolved_namespace!r}"
+            )
+        super().__init__(resolved_namespace.strip())
         if not isinstance(tool_name, str) or not tool_name.strip():
             raise ValueError(f"tool_name must be a non-empty string, got {tool_name!r}")
-        if description is not None and (
-            not isinstance(description, str) or not description.strip()
-        ):
+        if not isinstance(description, str) or not description.strip():
             raise ValueError(
-                f"description must be a non-empty string or None, got {description!r}"
+                f"description must be a non-empty string, got {description!r}"
             )
-        if type(max_chunks_cap) is not int or max_chunks_cap < 1:
+        if (
+            not isinstance(max_chunks_cap, int)
+            or isinstance(max_chunks_cap, bool)
+            or max_chunks_cap < 1
+        ):
             raise ValueError(
                 f"max_chunks_cap must be a positive int, got {max_chunks_cap!r}"
             )
         if (
-            type(max_chunks_default) is not int
+            not isinstance(max_chunks_default, int)
+            or isinstance(max_chunks_default, bool)
             or not 1 <= max_chunks_default <= max_chunks_cap
         ):
             raise ValueError(
@@ -405,82 +404,151 @@ class ActionModelProvider(BaseToolProvider):
                 f"predict_is_stateless must be a bool, got {predict_is_stateless!r}"
             )
 
+        self._tool_name = tool_name.strip()
+        self._description = description.strip()
         self._predict = predict
-        self._prepare_input = prepare_input
+        self._build_input = build_input
         self._execute_actions = execute_actions
+        self._max_chunks_default = max_chunks_default
+        self._max_chunks_cap = max_chunks_cap
         self._decode_actions = decode_actions
         self._is_terminated = is_terminated
         self._is_truncated = is_truncated
         self._check_cancelled = check_cancelled
-        self._chunk_context = chunk_context
         self._should_stop = should_stop
-        self._tool_name = tool_name.strip()
-        self._description = description.strip() if description is not None else None
-        self._max_chunks_default = max_chunks_default
-        self._max_chunks_cap = max_chunks_cap
-        self._predict_is_stateless = predict_is_stateless
-        self._tool_hook = tool_hook
         self._format_result = format_result
+        self._wrap_tool = wrap_tool
+        self._predict_is_stateless = predict_is_stateless
 
-    def _resolve_max_chunks(self, max_chunks: int | None) -> int:
-        if max_chunks is None:
-            return self._max_chunks_default
-        if type(max_chunks) is not int or not 1 <= max_chunks <= self._max_chunks_cap:
-            raise ValueError(
-                f"max_chunks must be an int in [1, {self._max_chunks_cap}], "
-                f"got {max_chunks!r}"
-            )
-        return max_chunks
-
-    def _with_chunk_bounds(self, decl: Tool) -> Tool:
-        """Tailor ``max_chunks`` default and upper bound to provider config."""
-        default_chunks = self._max_chunks_default
-        max_cap = self._max_chunks_cap
-        max_chunks_type = Annotated[
-            int,
-            Field(
-                ge=1,
-                le=max_cap,
-                description=(
-                    f"Maximum number of action-model chunks to predict and execute "
-                    f"(default {default_chunks}, max {max_cap})."
-                ),
-            ),
-        ]
-        return decl.with_field_overrides(
-            {"max_chunks": (max_chunks_type, default_chunks)},
-            model_name=f"{decl.name}BoundedParameters",
-        )
-
-    def tools(self) -> Sequence[Tool]:
+    def tools(self) -> tuple[Tool, ...]:
         """Return the configured action-model tool with bounds and optional hook applied."""
-        decl: Tool = self.act
-        decl = decl.wrap(name=self._tool_name, description=self._description)
-        decl = self._with_chunk_bounds(decl)
-        if self._tool_hook is None:
-            return (decl,)
-        hooked = self._tool_hook(decl)
+        args_model = create_model(
+            f"{self._tool_name}_args",
+            __config__=ConfigDict(extra="forbid", allow_inf_nan=False),
+            max_chunks=(
+                Annotated[
+                    int,
+                    Field(
+                        ge=1,
+                        le=self._max_chunks_cap,
+                        description=(
+                            f"Maximum number of action-model chunks to predict and execute "
+                            f"(default {self._max_chunks_default}, max {self._max_chunks_cap})."
+                        ),
+                        json_schema_extra={"default": self._max_chunks_default},
+                    ),
+                ],
+                self._max_chunks_default,
+            ),
+        )
+        require_max_chunks = False
+
+        def _entry(**kwargs: Any) -> ToolResult:
+            return self._dispatch(require_max_chunks, **kwargs)
+
+        base_tool = Tool(
+            spec=ToolSpec(
+                name=self._tool_name,
+                description=self._description,
+                _input_schema={"type": "object", "properties": {}},
+                preserve_result=True,
+                requires_action_model=True,
+            ),
+            handler=_entry,
+        ).wrap(args_schema=args_model)
+
+        if self._wrap_tool is None:
+            return (base_tool,)
+
+        hooked = self._wrap_tool(base_tool)
         if not isinstance(hooked, Tool):
             raise TypeError(
-                f"tool_hook must return a Tool, got {type(hooked).__name__}"
+                f"wrap_tool must return a Tool, got {type(hooked).__name__}"
             )
         if hooked.name != self._tool_name:
             raise ValueError(
-                f"tool_hook must preserve tool name {self._tool_name!r}, "
+                f"wrap_tool must preserve tool name {self._tool_name!r}, "
                 f"got {hooked.name!r}"
             )
         if not hooked.requires_action_model:
             raise ValueError(
-                f"tool_hook for {self._tool_name!r} must preserve requires_action_model=True"
+                f"wrap_tool for {self._tool_name!r} must preserve requires_action_model=True"
             )
+        if hooked.spec.readonly:
+            raise ValueError(
+                f"wrap_tool for {self._tool_name!r} must preserve readonly=False"
+            )
+        if hooked.spec.lock_group != "robot":
+            raise ValueError(
+                f"wrap_tool for {self._tool_name!r} must preserve lock_group='robot'"
+            )
+        if not hooked.spec.is_exclusive:
+            raise ValueError(
+                f"wrap_tool for {self._tool_name!r} must preserve exclusive=True"
+            )
+        if hooked.spec.resolved_observation_mode not in ("auto", "full"):
+            raise ValueError(
+                f"wrap_tool for {self._tool_name!r} must preserve observation_mode in ('auto', 'full')"
+            )
+        if not hooked.spec.preserve_result:
+            raise ValueError(
+                f"wrap_tool for {self._tool_name!r} must preserve preserve_result=True"
+            )
+        if not hooked.spec.may_have_side_effects_on_error:
+            raise ValueError(
+                f"wrap_tool for {self._tool_name!r} must preserve may_have_side_effects_on_error=True"
+            )
+        if hooked.args_schema is None:
+            raise ValueError(
+                f"wrap_tool for {self._tool_name!r} must preserve a Pydantic "
+                "args_schema with ConfigDict(extra='forbid')"
+            )
+        if hooked.args_schema.model_config.get("extra") != "forbid":
+            raise ValueError(
+                f"wrap_tool for {self._tool_name!r} must preserve extra='forbid' on args_schema"
+            )
+        if "max_chunks" not in hooked.args_schema.model_fields:
+            if hooked.handler is base_tool.handler:
+                raise ValueError(
+                    "wrap_tool removed 'max_chunks' from args_schema without wrapping "
+                    "handler via transform_args"
+                )
+            require_max_chunks = True
         return (hooked,)
 
-    def _format_run_result(self, result: ActionModelRunResult) -> ToolResult:
-        if result.stop_reason == "error":
-            return tool_error(
-                "action_model_predict_failed",
-                result.error or "action model predict failed",
+    def _dispatch(self, require_max_chunks: bool, /, **kwargs: Any) -> ToolResult:
+        if require_max_chunks and "max_chunks" not in kwargs:
+            raise ToolRefusedError(
+                "wrap_tool removed 'max_chunks' from args_schema without supplying "
+                "'max_chunks' via transform_args",
+                code="invalid_max_chunks",
             )
+        max_chunks = kwargs.pop("max_chunks", self._max_chunks_default)
+        if max_chunks is None:
+            max_chunks = self._max_chunks_default
+        if (
+            not isinstance(max_chunks, int)
+            or isinstance(max_chunks, bool)
+            or not 1 <= max_chunks <= self._max_chunks_cap
+        ):
+            raise ToolRefusedError(
+                f"max_chunks must be an integer in [1, {self._max_chunks_cap}], "
+                f"got {max_chunks!r}",
+                code="invalid_max_chunks",
+            )
+        params = dict(kwargs)
+        result = run_action_model(
+            prepare_input=lambda: self._build_input(dict(params)),
+            predict=self._predict,
+            execute_actions=self._execute_actions,
+            max_chunks=max_chunks,
+            decode_actions=self._decode_actions,
+            is_terminated=self._is_terminated,
+            is_truncated=self._is_truncated,
+            check_cancelled=self._check_cancelled,
+            should_stop=self._should_stop,
+            predict_is_stateless=self._predict_is_stateless,
+        )
         formatter = self._format_result or _default_format_result
         payload = formatter(result)
         if not isinstance(payload, Mapping):
@@ -488,48 +556,3 @@ class ActionModelProvider(BaseToolProvider):
                 f"format_result must return a mapping, got {type(payload).__name__}"
             )
         return ToolResult(data=dict(payload))
-
-    @tool(
-        readonly=False,
-        lock_group="robot",
-        observation_mode="auto",
-        preserve_result=True,
-        requires_action_model=True,
-        uncertain_on_error=True,
-        exclude=("prompt",),
-    )
-    def act(
-        self,
-        max_chunks: Annotated[int, Field(ge=1, le=20)] | None = None,
-        *,
-        prompt: str | None = None,
-    ) -> ToolResult:
-        """Execute bounded action-model chunks, then inspect the observed state.
-
-        Returns ``tool_result`` with ``chunks_executed``, ``steps_executed``,
-        ``terminated``, ``truncated``, and ``stop_reason``. ``prompt`` is
-        excluded from the default schema unless enabled via ``tool_hook``.
-
-        Args:
-            max_chunks: Maximum number of action-model chunks to predict and execute (default 1, max 20).
-        """
-        if self._tool_hook is None and prompt is not None:
-            raise ValueError(
-                "prompt is not enabled; configure tool_hook to accept prompt"
-            )
-        resolved_chunks = self._resolve_max_chunks(max_chunks)
-        result = run_action_model(
-            predict=self._predict,
-            prepare_input=self._prepare_input,
-            execute_actions=self._execute_actions,
-            max_chunks=resolved_chunks,
-            prompt=prompt,
-            decode_actions=self._decode_actions,
-            is_terminated=self._is_terminated,
-            is_truncated=self._is_truncated,
-            check_cancelled=self._check_cancelled,
-            chunk_context=self._chunk_context,
-            should_stop=self._should_stop,
-            predict_is_stateless=self._predict_is_stateless,
-        )
-        return self._format_run_result(result)

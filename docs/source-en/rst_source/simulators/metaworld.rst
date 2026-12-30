@@ -173,13 +173,13 @@ To let the planner call a running WAM worker that supports MetaWorld, add ``--am
      --am-endpoint http://HOST:PORT \
      --output-dir ./runs/metaworld-wam
 
-The planner gets ``wam_act(max_chunks=1)``, which executes up to ``max_chunks`` predicted action chunks (at most 20). Its ``tool_result`` reports ``chunks_executed``, ``steps_executed``, ``terminated``, ``truncated``, and ``stop_reason`` (unlike ``move_to``, which reports ``tool_result.steps``). ``move_to`` and ``set_gripper`` remain available. RPent checks the worker before it starts the environment, and a Dashboard session shows the worker's status as ``WAM`` next to ``ENV``.
+The planner gets ``wam_act(max_chunks=1)``, which executes up to ``max_chunks`` predicted action chunks (at most 20). Its ``tool_result`` reports ``chunks_executed``, ``steps_executed``, ``terminated``, ``truncated``, and ``stop_reason`` (``"max_chunks"``, ``"episode_ended"``, ``"empty_chunk"``, or ``"stopped"``, unlike ``move_to``, which reports ``tool_result.steps``), plus ``stop_detail`` when set. When a stateless worker (``uses_sessions=False``) fails during ``predict`` before any chunk or step executes, ``wam_act`` returns a tool error payload with an ``error`` string and ``code="action_model_predict_failed"`` (without a ``"success"`` key), with ``execution_uncertain=False`` and no post-action state capture; stateful (``uses_sessions=True``) or post-step failures propagate the underlying exception, which ``Toolkit`` surfaces as a tool error with ``execution_uncertain=True``. ``move_to`` and ``set_gripper`` remain available. RPent checks the worker before it starts the environment, and a Dashboard session shows the worker's status as ``WAM`` next to ``ENV``.
 
 Start and stop a MetaWorld-trained worker yourself; RPent ships none, and LIBERO or RoboTwin checkpoints do not fit this action space.
 
 .. dropdown:: WAM Worker Requirements
 
-   The worker implements the WAM interface described in :doc:`../development/add_action_model` and reports embodiment ``metaworld_sawyer_4d`` with action space ``metaworld.cartesian.delta.v1``. It may request only the ``primary`` camera, ``eef_position`` (3 values), and ``gripper_opening`` (1 value), and must not declare joint target history.
+   The worker implements the WAM interface described in :doc:`../development/add_action_model` and reports boolean ``uses_sessions``, embodiment ``metaworld_sawyer_4d``, and action space ``metaworld.cartesian.delta.v1``. It may request only the ``primary`` camera, ``eef_position`` (3 values), and ``gripper_opening`` (1 value), and must not declare joint target history.
 
    Each request carries the top-left-origin RGB image under ``images.primary``, the end-effector position in world metres under ``state.eef_position``, the normalized opening under ``state.gripper_opening`` (shape ``[1]``), and the task instruction. The worker returns finite ``[N, 4]`` actions in ``[-1, 1]``: XYZ world deltas scaled by 0.01 m, then the gripper (+1 closes, -1 opens), at 80 Hz with fixed wrist orientation.
 

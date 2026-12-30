@@ -16,9 +16,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import numpy as np
@@ -45,16 +45,8 @@ from rpent.tools.robot import (
 )
 
 if TYPE_CHECKING:
+    from rpent.components.models.client import BaseWAMClient
     from rpent.memory import MemoryManager
-
-
-class _WamClientLike(Protocol):
-    """Minimal structural contract required from a borrowed MetaWorld WAM client."""
-
-    @property
-    def model_meta(self) -> Mapping[str, Any]: ...
-
-    def predict(self, observation: Mapping[str, Any]) -> Mapping[str, Any]: ...
 
 
 def _normalized_to_metaworld_gripper(value: float) -> float:
@@ -193,19 +185,29 @@ class MetaWorldAdapter:
 
 def build_metaworld_wam_provider(
     adapter: MetaWorldAdapter,
-    wam_client: _WamClientLike | None,
+    wam_client: BaseWAMClient | None,
     *,
-    check_cancelled: Callable[[], None] = lambda: None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> ActionModelProvider:
     """Build MetaWorld's bounded ``wam_act`` provider over a borrowed WAM client."""
     if wam_client is None:
         raise ValueError("wam_act requires --am-endpoint")
+    if "uses_sessions" not in wam_client.model_meta:
+        raise ValueError("WAM model_meta is missing required boolean 'uses_sessions'")
     uses_sessions = wam_client.model_meta["uses_sessions"]
     if not isinstance(uses_sessions, bool):
         raise ValueError(
             f"WAM model_meta['uses_sessions'] must be a bool, got {uses_sessions!r}"
         )
     predict_is_stateless = not uses_sessions
+    use_adapter_cancel = (
+        check_cancelled is None or check_cancelled == adapter.check_cancelled
+    )
+
+    def _adapter_cancel() -> None:
+        adapter.check_cancelled()
+
+    resolved_cancel = _adapter_cancel if check_cancelled is None else check_cancelled
 
     def _is_terminated() -> bool:
         return bool(adapter.obs["terminated"])
@@ -215,20 +217,20 @@ def build_metaworld_wam_provider(
 
     return ActionModelProvider(
         predict=wam_client.predict,
-        prepare_input=lambda _prompt: adapter.get_policy_observation(),
+        build_input=lambda _params: adapter.get_policy_observation(),
         decode_actions=lambda prediction, _obs: [
             action.tolist() for action in prediction["actions"]
         ],
         execute_actions=lambda actions, cancel: step_actions_with_cancel(
             actions,
             step_action=adapter.step_action,
-            check_cancelled=cancel,
+            check_cancelled=None if use_adapter_cancel else cancel,
             is_terminated=_is_terminated,
             is_truncated=_is_truncated,
         ),
         is_terminated=_is_terminated,
         is_truncated=_is_truncated,
-        check_cancelled=check_cancelled,
+        check_cancelled=resolved_cancel,
         namespace="metaworld.wam",
         tool_name="wam_act",
         description=(
@@ -289,13 +291,7 @@ def build_metaworld_toolkit(
         )
         toolkit.mount(PerceptionToolProvider(store, segmenter=sam3, state=env_state))
         if wam_client is not None:
-            toolkit.mount(
-                build_metaworld_wam_provider(
-                    adapter,
-                    wam_client,
-                    check_cancelled=toolkit.raise_if_cancelled,
-                )
-            )
+            toolkit.mount(build_metaworld_wam_provider(adapter, wam_client))
         toolkit.capture_initial_state()
         return toolkit
     except BaseException:

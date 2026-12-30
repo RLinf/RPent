@@ -485,9 +485,11 @@ class MotionToolProvider(BaseToolProvider):
         spec = self._arm.spec
         default_steps = spec.resolved_default_max_steps
         max_cap = spec.max_steps_per_move
-        return decl.with_field_overrides(
-            {
-                "max_steps": (
+        assert decl.args_schema is not None
+        fields: dict[str, Any] = {}
+        for fname, finfo in decl.args_schema.model_fields.items():
+            if fname == "max_steps":
+                fields[fname] = (
                     Annotated[
                         int,
                         Field(
@@ -501,8 +503,27 @@ class MotionToolProvider(BaseToolProvider):
                     ],
                     default_steps,
                 )
-            },
-            model_name=f"{decl.name}BoundedParameters",
+            else:
+                ann = finfo.annotation
+                meta = list(finfo.metadata)
+                if finfo.description is not None:
+                    meta.append(Field(description=finfo.description))
+                if meta:
+                    ann = Annotated[(ann, *meta)]  # type: ignore[valid-type]
+                default_val = ... if finfo.is_required() else finfo.default
+                fields[fname] = (ann, default_val)
+        bounded_model = create_model(
+            f"{decl.name}BoundedParameters",
+            __module__=decl.args_schema.__module__,
+            __config__=ConfigDict(extra="forbid", allow_inf_nan=False),
+            **fields,
+        )
+        bounded_schema = bounded_model.model_json_schema(
+            schema_generator=_ToolJsonSchema
+        )
+        return decl.wrap(
+            input_schema=bounded_schema,
+            args_schema=bounded_model,
         )
 
     def _with_multi_arm_schema(self, decl: Tool) -> Tool:

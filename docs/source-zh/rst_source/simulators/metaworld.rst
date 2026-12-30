@@ -170,13 +170,13 @@ MetaWorld 只使用本地记忆，初始为空；用 ``--memory-dir`` 指定记�
      --am-endpoint http://HOST:PORT \
      --output-dir ./runs/metaworld-wam
 
-规划器可额外调用 ``wam_act(max_chunks=1)``，每次执行最多 ``max_chunks`` 个预测动作片段（上限 20）。其 ``tool_result`` 返回 ``chunks_executed``、``steps_executed``、``terminated``、``truncated`` 与 ``stop_reason``\ （不同于 ``move_to`` 的 ``tool_result.steps``）。``move_to`` 和 ``set_gripper`` 仍可使用。RPent 在启动环境服务前先检查 worker，Dashboard 在 ``ENV`` 旁边显示 worker 状态 ``WAM``。
+规划器可额外调用 ``wam_act(max_chunks=1)``，每次执行最多 ``max_chunks`` 个预测动作片段（上限 20）。其 ``tool_result`` 返回 ``chunks_executed``、``steps_executed``、``terminated``、``truncated`` 与 ``stop_reason``\ （取值为 ``"max_chunks"``、``"episode_ended"``、``"empty_chunk"`` 或 ``"stopped"``；不同于 ``move_to`` 的 ``tool_result.steps``），存在时还会包含 ``stop_detail``。无状态 worker\ （``uses_sessions=False``）在执行任何动作片段或仿真步之前于 ``predict`` 阶段失败时，``wam_act`` 返回包含 ``error`` 字符串与 ``code="action_model_predict_failed"`` 的错误载荷（不含 ``"success"`` 字段），并标记 ``execution_uncertain=False`` 且跳过动作后的状态采集；有状态 worker\ （``uses_sessions=True``）或已有仿真步执行后的失败会抛出原始异常，由 ``Toolkit`` 转为 ``execution_uncertain=True`` 的工具错误。``move_to`` 和 ``set_gripper`` 仍可使用。RPent 在启动环境服务前先检查 worker，Dashboard 在 ``ENV`` 旁边显示 worker 状态 ``WAM``。
 
 MetaWorld 训练的 worker 需要由你自行启动和关闭；RPent 不附带这类模型，LIBERO 或 RoboTwin 的模型权重与该动作空间不匹配，也不能直接接入。
 
 .. dropdown:: WAM worker 要求
 
-   worker 需要实现 :doc:`../development/add_action_model` 中的 WAM 接口，并报告 embodiment ``metaworld_sawyer_4d`` 和动作空间 ``metaworld.cartesian.delta.v1``。它只能请求 ``primary`` 相机、``eef_position``\ （3 个值）和 ``gripper_opening``\ （1 个值），不能声明关节目标历史。
+   worker 需要实现 :doc:`../development/add_action_model` 中的 WAM 接口，并报告布尔值 ``uses_sessions``、embodiment ``metaworld_sawyer_4d`` 和动作空间 ``metaworld.cartesian.delta.v1``。它只能请求 ``primary`` 相机、``eef_position``\ （3 个值）和 ``gripper_opening``\ （1 个值），不能声明关节目标历史。
 
    每个请求包含 ``images.primary`` 下以左上角为原点的 RGB 图像、``state.eef_position`` 下以米为单位的末端世界坐标、``state.gripper_opening`` 下形状为 ``[1]`` 的归一化夹爪开度，以及任务指令。worker 返回有限的 ``[N, 4]`` 动作，取值在 ``[-1, 1]`` 内。前三维是按 0.01 米缩放的世界坐标 XYZ 增量，第四维是夹爪命令（+1 闭合，-1 张开）。控制频率为 80 Hz，手腕朝向固定。
 

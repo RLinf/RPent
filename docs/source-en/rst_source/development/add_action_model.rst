@@ -25,20 +25,19 @@ The WAM execution path illustrates the platform/model boundary:
 
    CLI / Dashboard
      -> robots/<platform>/robot_spec.py: configuration and service startup
-     -> toolkit.py: register platform tools
+     -> toolkit.py / adapter.py: register platform tools or mount ActionModelProvider
      -> wam_act: observe, predict, execute, record
      -> observation.py + wam_client.py: physical observations and control identity
      -> BaseWAMClient -> existing HTTP/socket RPC -> BaseWAMFacade
      -> encode -> predict_native -> decode
-     -> action chunk -> platform env_client.chunk_step -> simulator
+     -> action chunk -> env_client.chunk_step / step_actions_with_cancel -> simulator
 
 ``wam_act`` is declared with ``@tool`` in LIBERO's ``tools.py`` and RoboTwin's
-``primitives.py``, returning ``ToolResult(data=...)``. MetaWorld instead wires
-it via ``build_metaworld_wam_provider`` in ``robots/metaworld/adapter.py``,
-reusing the shared helpers in ``rpent/tools/robot/action_model.py``
-(``run_action_model``, ``step_actions_with_cancel``, and
-``ActionModelProvider``). In both patterns, the platform toolkit owns
-registration, cancellation, state capture and recording.
+``primitives.py``, returning ``ToolResult(data=...)``. Composable toolkits
+such as MetaWorld instead mount an ``ActionModelProvider`` built in
+``robots/metaworld/adapter.py`` via ``build_metaworld_wam_provider``. In both
+patterns, the platform toolkit owns registration, cancellation, state capture
+and recording.
 
 .. list-table:: Ownership
    :header-rows: 1
@@ -60,7 +59,7 @@ registration, cancellation, state capture and recording.
    * - ``rpent/components/models/backends.py``
      - Register common deployment options, resolve VLA/WAM settings into ``AMConfig``, and start workers with their Python, working directory and GPU configuration.
    * - ``rpent/tools/robot/action_model.py``
-     - Provide shared action-model execution helpers (``run_action_model``, ``step_actions_with_cancel``, and ``ActionModelProvider``) reused by composable toolkits such as MetaWorld's ``build_metaworld_wam_provider`` in ``robots/metaworld/adapter.py``.
+     - Export ``ActionModelProvider``, ``ActionModelRunResult``, ``ChunkOutcome``, ``run_action_model``, and ``step_actions_with_cancel`` for bounded action-model rollouts, cancellation, and error mapping.
    * - ``components/models/openpi/client.py``
      - Adapt platform observations and model outputs for Pi0.5; other VLA integrations provide their own model clients.
    * - ``<model>/runtime_config.py``
@@ -69,6 +68,69 @@ registration, cancellation, state capture and recording.
      - Load a WAM model or connect its native service, and implement ``encode``, ``predict_native`` and ``decode``.
    * - ``<model>/adapter/__init__.py``
      - Declare the platforms the model serves and the contract each one reports.
+
+``rpent/tools/robot/action_model.py`` (re-exported from ``rpent.tools.robot``)
+uses pure hook callbacks with no built-in prompt field or context-manager hook:
+
+- ``step_actions_with_cancel(actions, step_action, ...)`` steps actions
+  sequentially with cancellation, termination/truncation, and optional
+  ``stop_when`` checks, returning a ``ChunkOutcome``.
+- ``run_action_model(prepare_input=..., predict=..., execute_actions=..., ...)``
+  runs up to ``max_chunks`` bounded iterations (supporting optional
+  ``decode_actions``, ``is_terminated``, ``is_truncated``, ``check_cancelled``,
+  ``should_stop``, and ``predict_is_stateless``). It re-checks
+  ``is_terminated`` / ``is_truncated`` after ``prepare_input()`` before
+  calling ``predict()``, accepts only a ``Sequence`` other than ``Mapping``,
+  ``str``, ``bytes``, or ``bytearray`` when ``decode_actions`` is ``None``, and
+  increments ``chunks_executed`` only when
+  ``outcome.steps_executed > 0``. It returns ``ActionModelRunResult`` with
+  ``chunks_executed``, ``steps_executed``, ``terminated``, ``truncated``,
+  ``stop_reason`` (``"max_chunks"``, ``"episode_ended"``, ``"empty_chunk"``, or
+  ``"stopped"``), ``stop_detail``, and ``chunk_details`` (intentionally omitting
+  ``success``).
+- ``ToolCancelled``, ``ToolRefusedError``, and ``ToolPreExecutionError`` always
+  re-raise directly. When ``predict_is_stateless=True`` and ``predict()`` fails
+  before any chunk or step has executed, ``run_action_model`` logs a warning
+  and raises ``ToolPreExecutionError(..., code="action_model_predict_failed")``.
+  ``Toolkit`` turns that into a flat payload
+  ``{"error": str(exc), "code": "action_model_predict_failed"}`` (without a
+  ``"success"`` key) with ``execution_uncertain=False`` and skips post-action
+  state capture. Stateful models and post-step failures propagate the raw
+  exception.
+- ``ActionModelProvider`` wraps ``run_action_model`` as a tool with
+  ``build_input(params)``, ``predict(model_input)``,
+  ``execute_actions(actions, cancel)``, optional ``format_result(result)``, and
+  optional ``wrap_tool(tool)``. By default its schema exposes ``max_chunks``
+  (default ``1``, cap ``20``) with ``extra="forbid"``. To add extra parameters
+  such as ``prompt``, subclass ``tool.args_schema`` inside ``wrap_tool`` and
+  return ``tool.wrap(args_schema=...)``; ``build_input(params)`` receives the
+  extra arguments:
+
+  .. code-block:: python
+
+     def add_prompt(tool: Tool) -> Tool:
+         class PromptArgs(tool.args_schema):
+             prompt: str | None = None
+
+         return tool.wrap(args_schema=PromptArgs)
+
+  ``wrap_tool`` must preserve ``tool.name``, ``requires_action_model=True``,
+  ``readonly=False``, ``lock_group="robot"``, ``exclusive=True``,
+  ``observation_mode`` in ``("auto", "full")``, ``preserve_result=True``,
+  ``may_have_side_effects_on_error=True``, and a Pydantic ``args_schema`` with
+  ``ConfigDict(extra="forbid")`` (clearing ``args_schema`` via
+  ``args_schema=None`` or ``input_schema=...`` is rejected). If it removes
+  ``max_chunks`` from ``args_schema``, it must also supply ``max_chunks`` via
+  ``transform_args``.
+
+.. note::
+
+   **MetaWorld migration:** MetaWorld's previous custom WAM provider class has
+   been replaced by ``build_metaworld_wam_provider`` in
+   ``robots/metaworld/adapter.py``, which returns a shared
+   ``ActionModelProvider`` directly. MetaWorld's ``wam_act``
+   ``tool_result`` now reports ``chunks_executed``, ``steps_executed``,
+   ``terminated``, ``truncated``, and ``stop_reason`` instead of ``steps``.
 
 Physical observations are reusable by VLA and WAM integrations. Model encoders
 remain distinct: Cosmos uses LIBERO's xyzw quaternion in a 9D state, whereas

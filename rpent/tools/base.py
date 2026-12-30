@@ -22,7 +22,7 @@ import math
 import re
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from copy import copy, deepcopy
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from types import SimpleNamespace
@@ -163,6 +163,18 @@ def tool_error(code: str, message: str, **details: Any) -> ToolResult:
 
 class ToolRefusedError(PermissionError):
     """Raised when a tool refuses execution before any side effects occur."""
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+class ToolPreExecutionError(RuntimeError):
+    """Raised when a tool fails before causing any environment side effects."""
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        self.code = code
+        super().__init__(message)
 
 
 class ToolValidationError(ValueError):
@@ -698,36 +710,6 @@ class Tool(Generic[ParamsT]):
     def with_handler(self, handler: Callable[..., ToolResult]) -> Tool:
         """Bind resources or an execution guard while retaining the declaration."""
         return replace(self, handler=handler, _unbound_method=False)
-
-    def with_field_overrides(
-        self,
-        field_overrides: Mapping[str, tuple[Any, Any]],
-        *,
-        model_name: str | None = None,
-    ) -> Tool:
-        """Return a copy with overridden or added Pydantic schema fields."""
-        if self.args_schema is None:
-            raise ValueError(
-                f"Tool {self.name!r} does not have a Pydantic args_schema to override"
-            )
-        fields: dict[str, Any] = {}
-        for fname, finfo in self.args_schema.model_fields.items():
-            finfo_copy = copy(finfo)
-            if isinstance(finfo_copy.json_schema_extra, dict):
-                finfo_copy.json_schema_extra = dict(finfo_copy.json_schema_extra)
-            fields[fname] = (finfo.annotation, finfo_copy)
-        for fname, field_spec in field_overrides.items():
-            fields[fname] = field_spec
-        resolved_model = create_model(
-            model_name or f"{self.args_schema.__name__}Override",
-            __module__=self.args_schema.__module__,
-            __config__=ConfigDict(**dict(self.args_schema.model_config)),
-            **fields,
-        )
-        resolved_schema = resolved_model.model_json_schema(
-            schema_generator=_ToolJsonSchema
-        )
-        return self.wrap(input_schema=resolved_schema, args_schema=resolved_model)
 
     def wrap(
         self,

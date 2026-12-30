@@ -18,14 +18,14 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
 
    CLI / Dashboard
      -> robots/<platform>/robot_spec.py: configuration and service startup
-     -> toolkit.py: register platform tools
+     -> toolkit.py / adapter.py: register platform tools or mount ActionModelProvider
      -> wam_act: observe, predict, execute, record
      -> observation.py + wam_client.py: physical observations and control identity
      -> BaseWAMClient -> existing HTTP/socket RPC -> BaseWAMFacade
      -> encode -> predict_native -> decode
-     -> action chunk -> platform env_client.chunk_step -> simulator
+     -> action chunk -> env_client.chunk_step / step_actions_with_cancel -> simulator
 
-``wam_act`` 在 LIBERO 的 ``tools.py`` 和 RoboTwin 的 ``primitives.py`` 中通过 ``@tool`` 声明，返回 ``ToolResult(data=...)``；MetaWorld 则通过 ``robots/metaworld/adapter.py`` 中的 ``build_metaworld_wam_provider`` 接入，复用 ``rpent/tools/robot/action_model.py`` 提供的 ``run_action_model``、``step_actions_with_cancel`` 与 ``ActionModelProvider``。两种方式都由平台 toolkit 负责工具注册、取消、状态采集和录制。
+``wam_act`` 在 LIBERO 的 ``tools.py`` 和 RoboTwin 的 ``primitives.py`` 中通过 ``@tool`` 声明，返回 ``ToolResult(data=...)``；MetaWorld 等组合式工具集则通过 ``robots/metaworld/adapter.py`` 中的 ``build_metaworld_wam_provider`` 构建并挂载 ``ActionModelProvider``。两种方式都由平台 toolkit 负责工具注册、取消、状态采集和录制。
 
 .. list-table:: 文件职责
    :header-rows: 1
@@ -47,7 +47,7 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
    * - ``rpent/components/models/backends.py``
      - 统一注册公共部署参数，将 VLA/WAM 配置解析为 ``AMConfig``，按指定 Python、工作目录和 GPU 启动 worker。
    * - ``rpent/tools/robot/action_model.py``
-     - 提供共享的动作模型执行工具（``run_action_model``、``step_actions_with_cancel`` 与 ``ActionModelProvider``），供 MetaWorld 的 ``robots/metaworld/adapter.py`` 中 ``build_metaworld_wam_provider`` 等组合式工具集复用。
+     - 导出 ``ActionModelProvider``、``ActionModelRunResult``、``ChunkOutcome``、``run_action_model`` 与 ``step_actions_with_cancel``，提供有界动作模型执行辅助函数、取消检查与错误映射。
    * - ``components/models/openpi/client.py``
      - 为 Pi0.5 适配平台观测和模型输出；其他 VLA 接入提供各自的模型客户端。
    * - ``<model>/runtime_config.py``
@@ -56,6 +56,27 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
      - 加载 WAM 模型或连接其原生服务，实现 ``encode``、``predict_native`` 和 ``decode``。
    * - ``<model>/adapter/__init__.py``
      - 声明该模型支持的平台，以及每个平台上报的契约。
+
+``rpent/tools/robot/action_model.py``\ （由 ``rpent.tools.robot`` 重新导出）采用纯回调钩子设计，不内置 prompt 字段或上下文管理器钩子：
+
+- ``step_actions_with_cancel(actions, step_action, ...)`` 逐个执行单步动作，并在每步检查取消、终止/截断与可选的 ``stop_when`` 条件，返回 ``ChunkOutcome``。
+- ``run_action_model(prepare_input=..., predict=..., execute_actions=..., ...)`` 执行最多 ``max_chunks`` 轮有界循环（可选 ``decode_actions``、``is_terminated``、``is_truncated``、``check_cancelled``、``should_stop`` 与 ``predict_is_stateless``）。它在 ``prepare_input()`` 之后、调用 ``predict()`` 之前会再次检查 ``is_terminated`` / ``is_truncated``；``decode_actions`` 为 ``None`` 时仅接受非 ``Mapping`` / ``str`` / ``bytes`` / ``bytearray`` 的 ``Sequence``；仅在 ``outcome.steps_executed > 0`` 时递增 ``chunks_executed``。返回的 ``ActionModelRunResult`` 包含 ``chunks_executed``、``steps_executed``、``terminated``、``truncated``、``stop_reason``\ （``"max_chunks"``、``"episode_ended"``、``"empty_chunk"`` 或 ``"stopped"``）、``stop_detail`` 与 ``chunk_details``\ （有意不包含 ``success``）。
+- ``ToolCancelled``、``ToolRefusedError`` 与 ``ToolPreExecutionError`` 始终原样向上抛出。``predict_is_stateless=True`` 且 ``predict()`` 在执行任何动作片段或仿真步之前失败时，``run_action_model`` 会记录告警并抛出 ``ToolPreExecutionError(..., code="action_model_predict_failed")``。``Toolkit`` 将其转换为扁平载荷 ``{"error": str(exc), "code": "action_model_predict_failed"}``\ （不含 ``"success"`` 字段），标记 ``execution_uncertain=False`` 并跳过动作后的状态采集。有状态模型或已有仿真步执行后的失败会直接抛出原始异常。
+- ``ActionModelProvider`` 通过 ``build_input(params)``、``predict(model_input)``、``execute_actions(actions, cancel)``、可选 ``format_result(result)`` 与可选 ``wrap_tool(tool)`` 将 ``run_action_model`` 封装为工具。默认 schema 仅暴露 ``max_chunks``\ （默认 ``1``，上限 ``20``）并设置 ``extra="forbid"``。如需添加 ``prompt`` 等额外参数，可在 ``wrap_tool`` 中继承 ``tool.args_schema`` 并返回 ``tool.wrap(args_schema=...)``，额外参数会传入 ``build_input(params)``：
+
+  .. code-block:: python
+
+     def add_prompt(tool: Tool) -> Tool:
+         class PromptArgs(tool.args_schema):
+             prompt: str | None = None
+
+         return tool.wrap(args_schema=PromptArgs)
+
+  ``wrap_tool`` 必须保留 ``tool.name``、``requires_action_model=True``、``readonly=False``、``lock_group="robot"``、``exclusive=True``、``observation_mode`` 为 ``("auto", "full")`` 之一、``preserve_result=True``、``may_have_side_effects_on_error=True`` 以及带 ``ConfigDict(extra="forbid")`` 的 Pydantic ``args_schema``\ （拒绝通过 ``args_schema=None`` 或 ``input_schema=...`` 清空 ``args_schema``）。若移除了 ``args_schema`` 中的 ``max_chunks``，还必须通过 ``transform_args`` 提供 ``max_chunks``。
+
+.. note::
+
+   **MetaWorld 迁移说明：** MetaWorld 原有的自定义 WAM provider 类已替换为 ``robots/metaworld/adapter.py`` 中的 ``build_metaworld_wam_provider``，直接返回共享的 ``ActionModelProvider``。MetaWorld 的 ``wam_act`` ``tool_result`` 字段已由 ``steps`` 改为 ``chunks_executed``、``steps_executed``、``terminated``、``truncated`` 与 ``stop_reason``。
 
 物理观测可由 VLA 和 WAM 复用，模型编码仍由各自的 WAM facade 实现。例如 Cosmos 将 LIBERO 的 xyzw 四元数拼入 9 维状态，Fast-WAM 则转换成轴角后组成 8 维状态。RoboTwin 分开提供控制器关节目标与实测关节位置；Fast-WAM 使用对应原生 ``joint_action.vector`` 的目标值。
 
