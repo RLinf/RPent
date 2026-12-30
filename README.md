@@ -6,9 +6,10 @@
 
 **Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents**
 
-Try RUA-R1 in simulation, evaluate a checkpoint or deploy it on a single- or dual-arm robot with RPent.
+RUA-R1 is a single policy trained across **heterogeneous simulators** with **pure online RL**.<br>
+We start from Qwen3.8-27B with no robot demonstrations or task-specific SFT.
 
-[Quick Start](#quick-start) &emsp; [Paper](https://arxiv.org/abs/2612.41437) &emsp; [RLinf](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/README.md) &emsp; [简体中文](README.zh-CN.md)
+[Evaluate with RPent](#quick-start) &emsp; [Paper](https://arxiv.org/abs/2612.41437) &emsp; [RLinf](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/README.md) &emsp; [简体中文](README.zh-CN.md)
 
 </div>
 
@@ -16,7 +17,7 @@ Try RUA-R1 in simulation, evaluate a checkpoint or deploy it on a single- or dua
 
 ## Paper Results
 
-RUA-R1 learned to manipulate objects through online RL across 13,890 scenarios in seven simulators, without robot demonstrations or supervised fine-tuning. Training across simulators improved sample efficiency and helped the policy transfer to new settings and robots.
+Training spans 13,890 scenarios across five simulators in Stage 1 and seven in Stage 2. The same policy transfers to single- and dual-arm robots without further training.
 
 - **Sample efficiency** · Training across five simulators cut the effective LIBERO episodes needed to reach 85% online success from 57.3k with LIBERO alone to 24.7k, a **2.3×** gain.
 - **Generalization** · Across three shared suites, the success rate gap between LIBERO and LIBERO-PRO fell from 8.2 percentage points with LIBERO alone to 2.7 in Stage 2, a reduction of about **68%**.
