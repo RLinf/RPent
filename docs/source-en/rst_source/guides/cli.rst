@@ -2,25 +2,25 @@ Command-Line Reference
 ======================
 
 Use ``rpent`` to manage environments, run tasks, and maintain local data. Run
-``rpent --help`` for top-level subcommands or ``rpent --robot <name> --help``
+``rpent --help`` for top-level subcommands or ``rpent run --robot <name> --help``
 for an environment's full task options.
 
 .. code-block:: bash
 
    rpent --help
-   rpent --robot libero --help
+   rpent run --robot libero --help
 
 Subcommands
 -----------
 
 To run without activating a virtual environment, pass ``--venv <dir>``
-immediately after ``rpent run`` (before ``--robot``), or before ``check-llm``,
-``memory``, or ``flywheel``:
+immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, or
+``rpent flywheel``:
 
 .. code-block:: bash
 
    rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
-   rpent --venv .venv-libero check-llm --planner api --model anthropic:claude-opus-4-8
+   rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
 
 .. list-table::
    :header-rows: 1
@@ -35,7 +35,7 @@ immediately after ``rpent run`` (before ``--robot``), or before ``check-llm``,
    * - ``rpent doctor``
      - Check an installed virtual environment against its manifests.
    * - ``rpent run``
-     - Run a robot task or Dashboard (equivalent to ``rpent --robot <name> ...``).
+     - Run a robot task or Dashboard (replaces the deprecated ``rpent --robot <name> ...`` shortcut).
    * - ``rpent check-llm``
      - Verify planner LLM connectivity and credentials (see :doc:`configure_planner`).
    * - ``rpent memory``

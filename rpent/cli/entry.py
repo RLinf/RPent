@@ -54,8 +54,8 @@ def _package_version() -> str:
 
 def _print_help() -> None:
     sys.stdout.write(
-        "usage: rpent [--venv DIR] <command> [options]\n"
-        "       rpent [--venv DIR] --robot <name> [options]\n"
+        "usage: rpent <command> [--venv DIR] [options]\n"
+        "       rpent --robot <name> [options]  (deprecated; use `rpent run --robot ...`)\n"
         "\n"
         "Unified CLI for RPent environment management, task execution, and tools.\n"
         "\n"
@@ -66,7 +66,7 @@ def _print_help() -> None:
         "  doctor      Diagnose an installed virtual environment\n"
         "\n"
         "Task & tool commands:\n"
-        "  run         Run an RPent robot task or Dashboard (alias for `rpent --robot ...`)\n"
+        "  run         Run an RPent robot task or Dashboard\n"
         "  check-llm   Verify planner LLM connectivity and credentials\n"
         "  memory      Validate, merge, or reindex local task memory\n"
         "  flywheel    Export recorded trajectories for VLA or VLM training\n"
@@ -279,15 +279,15 @@ def _dispatch_runtime(
     explicit_venv: Path | None,
     repo_root: Path | None,
 ) -> int:
-    if command == "run":
-        run_root, run_venv, run_rest = _peel_leading_options(rest)
-        if run_root:
+    if command in RUNTIME_SUBCOMMANDS:
+        sub_root, sub_venv, sub_rest = _peel_leading_options(rest)
+        if sub_root:
             raise ValueError("--root applies only to install, list, check, and doctor")
-        if run_venv is not None:
+        if sub_venv is not None:
             if explicit_venv is not None:
                 raise ValueError("--venv specified more than once")
-            explicit_venv = run_venv
-            rest = run_rest
+            explicit_venv = sub_venv
+            rest = sub_rest
 
     # Only the global launcher passes repo_root; a venv's own `rpent` stays put.
     target_venv = (
@@ -300,7 +300,7 @@ def _dispatch_runtime(
         return _reexec_in_venv(target_venv, reexec_args, repo_root=repo_root)
 
     module_map = {
-        "run": ("rpent.cli.main", "rpent"),
+        "run": ("rpent.cli.main", "rpent run"),
         "direct": ("rpent.cli.main", "rpent"),
         "check-llm": ("rpent.cli.check_llm", "rpent check-llm"),
         "memory": ("rpent.cli.memory", "rpent memory"),
@@ -387,10 +387,16 @@ def main(
             sys.stderr.write(f"rpent: {exc}\n")
             return 2
     if first.startswith("-"):
+        if venv_path is not None:
+            sys.stderr.write(
+                "rpent: --venv cannot precede --robot; "
+                "use `rpent run --venv <dir> --robot <name> ...`\n"
+            )
+            return 2
         return _dispatch_runtime(
             "direct",
             remaining,
-            explicit_venv=venv_path,
+            explicit_venv=None,
             repo_root=repo_root,
         )
 

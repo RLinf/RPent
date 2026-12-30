@@ -56,7 +56,9 @@ def test_entry_help_version_and_validation_errors(capsys) -> None:
         assert cmd in help_out
 
     assert entry.main(["--help"]) == 0
-    assert "usage: rpent" in capsys.readouterr().out
+    help_text = capsys.readouterr().out
+    assert "usage: rpent <command> [--venv DIR] [options]" in help_text
+    assert "alias for" not in help_text
 
     assert entry.main(["--version"]) == 0
     assert capsys.readouterr().out.startswith("rpent ")
@@ -173,7 +175,7 @@ def test_entry_dispatches_install_subcommands_in_process_and_via_script(
         (
             ["run", "--robot", "libero"],
             "rpent.cli.main",
-            ["rpent", "--robot", "libero"],
+            ["rpent run", "--robot", "libero"],
         ),
         (["--robot", "libero"], "rpent.cli.main", ["rpent", "--robot", "libero"]),
         (
@@ -261,6 +263,9 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
 ) -> None:
     missing = tmp_path / "no-such-venv"
     assert entry.main(["--venv", str(missing), "--robot", "libero"]) == 2
+    assert "rpent run --venv <dir> --robot <name>" in capsys.readouterr().err
+
+    assert entry.main(["run", "--venv", str(missing), "--robot", "libero"]) == 2
     assert "virtualenv not found" in capsys.readouterr().err
 
     venv = tmp_path / ".venv-libero"
@@ -301,6 +306,23 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
     assert calls[-1][1]["RPENT_REPO_ROOT"] == user_repo_root
     path_entries = calls[-1][1]["PATH"].split(os.pathsep)
     assert path_entries[0] == str(py.resolve().parent)
+
+    # All runtime subcommands accept `--venv` immediately after the subcommand.
+    for subcmd, extra in (
+        ("check-llm", ["--planner", "api"]),
+        ("memory", ["validate"]),
+        ("flywheel", ["--help"]),
+    ):
+        with pytest.raises(_ExecCalled):
+            entry.main([subcmd, "--venv", str(venv), *extra], repo_root=tmp_path)
+        assert calls[-1][0][3:] == [subcmd, *extra]
+        assert calls[-1][1]["VIRTUAL_ENV"] == str(venv.resolve())
+
+    # Duplicate `--venv` or `--root` after any runtime subcommand fails fast.
+    assert entry.main(["--venv", str(venv), "check-llm", "--venv", str(venv)]) == 2
+    assert "--venv specified more than once" in capsys.readouterr().err
+    assert entry.main(["check-llm", "--root", str(tmp_path)]) == 2
+    assert "--root applies only to install" in capsys.readouterr().err
 
     # Without a known checkout root, re-exec still strips CWD from sys.path.
     monkeypatch.setattr(entry, "resolve_checkout", lambda **_kw: None)
@@ -540,3 +562,30 @@ def test_rpent_cli_launcher_checkout_discovery_and_zero_deps(
         check=False,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_subcommand_help_uses_unified_rpent_prog_names(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from rpent.cli import check_llm, memory
+    from rpent.cli import main as main_cli
+
+    with pytest.raises(SystemExit) as check_exit:
+        check_llm._parser().parse_args(["--help"])
+    assert check_exit.value.code == 0
+    assert "usage: rpent check-llm" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as mem_exit:
+        memory._parser().parse_args(["--help"])
+    assert mem_exit.value.code == 0
+    assert "usage: rpent memory" in capsys.readouterr().out
+
+    epilog = main_cli._build_argparser().epilog or ""
+    assert "rpent check-llm" in epilog
+    assert "rpent-check-llm" not in epilog
+
+    assert entry.main(["--help"]) == 0
+    help_out = capsys.readouterr().out
+    assert "usage: rpent <command> [--venv DIR] [options]" in help_out
+    assert "rpent --robot <name> [options]  (deprecated;" in help_out
+    assert "rpent [--venv DIR] --robot" not in help_out
