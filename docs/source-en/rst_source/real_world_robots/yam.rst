@@ -394,8 +394,11 @@ another new directory. Check:
 * ``states.json`` and its referenced RGB, depth, camera metadata and state files:
   observations and actions for each step. 3D coordinates are projected on demand
   from depth and camera metadata via ``sample_world_xyz`` or ``query_world_map``.
-* ``episode_*.mp4``: episode videos written on episode reset or close. Per-session exploration states are under
-  ``sessions/session_<NNN>/``.
+* ``episode_*.mp4``: episode videos. Episode reset submits the previous episode
+  for background encoding (sync fallback registers immediately; async encoding
+  registers on a later state capture, next reset or close), and close submits
+  any remaining video and waits for encoding to finish. Per-session exploration
+  states are under ``sessions/session_<NNN>/``.
 
 After confirming task completion on site, use ``status`` to read the current
 ``episode_id``, replace ``CURRENT_ID`` below and submit the success result:

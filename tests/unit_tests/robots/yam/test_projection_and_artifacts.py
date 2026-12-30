@@ -65,11 +65,20 @@ def _distorted_meta(height=4, width=5):
     }
 
 
-def test_distorted_region_and_pixel_projection_match_full_frame(monkeypatch):
+@pytest.fixture
+def fake_realsense(monkeypatch):
     calls = []
     fake_rs = _make_fake_realsense(calls)
     projection._rays.cache_clear()
     monkeypatch.setattr(projection, "require", lambda group, pkg: fake_rs)
+    try:
+        yield calls
+    finally:
+        projection._rays.cache_clear()
+
+
+def test_distorted_region_and_pixel_projection_match_full_frame(fake_realsense):
+    calls = fake_realsense
 
     depth = np.linspace(0.5, 2.0, 20, dtype=np.float32).reshape(4, 5)
     depth[1, 2] = 0.0
@@ -246,7 +255,8 @@ def test_yam_depth_world_source_project_pixels_validation():
         source.project_pixels([0], [5])
 
 
-def test_yam_depth_world_source_project_pixels_matches_region():
+def test_yam_depth_world_source_project_pixels_matches_region(fake_realsense):
+    del fake_realsense
     depth = np.arange(1, 21, dtype=np.float32).reshape(4, 5)
     source = tools._YamDepthWorldSource(depth=depth, camera_meta=_distorted_meta(4, 5))
     rows = [0, 3, 1]

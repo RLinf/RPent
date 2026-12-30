@@ -20,6 +20,7 @@ import os
 import threading
 from collections import deque
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 
@@ -31,7 +32,7 @@ DEFAULT_MAX_BYTES = 128 * 1024 * 1024
 
 
 def _temporary_file(destination: Path) -> Path:
-    return destination.with_name(f".{destination.stem}.tmp{destination.suffix}")
+    return destination.with_name(f".{uuid4().hex}.tmp")
 
 
 def _write_atomic(destination: Path, value: np.ndarray | bytes) -> None:
@@ -76,42 +77,75 @@ class TrajectorySink:
         self._closed = False
         self._worker: threading.Thread | None = None
 
-    def _ensure_worker_locked(self) -> None:
-        if self._worker is None:
-            self._worker = threading.Thread(
-                target=self._run,
-                name="rpent-trajectory-sink",
-                daemon=True,
-            )
-            self._worker.start()
+    def _ensure_worker_locked(self) -> bool:
+        if self._worker is not None:
+            return True
+        worker = threading.Thread(
+            target=self._run,
+            name="rpent-trajectory-sink",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except RuntimeError as exc:
+            logger.warning("failed to start trajectory sink worker: %s", exc)
+            return False
+        self._worker = worker
+        return True
 
     def _run(self) -> None:
-        while True:
+        try:
+            while True:
+                with self._cond:
+                    while not self._queue and not (self._closed or self._draining > 0):
+                        self._cond.wait()
+                    if not self._queue and (self._closed or self._draining > 0):
+                        self._worker = None
+                        self._cond.notify_all()
+                        return
+                    key, destination, payload, size = self._queue.popleft()
+                error: str | None = None
+                fatal: BaseException | None = None
+                try:
+                    _write_atomic(destination, payload)
+                except BaseException as exc:
+                    error = f"{type(exc).__name__}: {exc}"
+                    if not isinstance(exc, Exception):
+                        fatal = exc
+                finally:
+                    payload = None
+                    with self._cond:
+                        if error is not None:
+                            self._failures[key] = error
+                        else:
+                            self._failures.pop(key, None)
+                        self._pending_paths.discard(key)
+                        self._queued_bytes = max(0, self._queued_bytes - size)
+                        self._cond.notify_all()
+                if error is not None and fatal is None:
+                    logger.warning(
+                        "failed to write trajectory artifact %s: %s",
+                        destination,
+                        error,
+                    )
+                if fatal is not None:
+                    raise fatal
+        except BaseException as exc:
+            error = f"{type(exc).__name__}: {exc}"
             with self._cond:
-                while not self._queue and not (self._closed or self._draining > 0):
-                    self._cond.wait()
-                if not self._queue and (self._closed or self._draining > 0):
-                    self._worker = None
-                    self._cond.notify_all()
-                    return
-                key, destination, payload, size = self._queue.popleft()
-            error: str | None = None
-            try:
-                _write_atomic(destination, payload)
-            except Exception as exc:
-                error = f"{type(exc).__name__}: {exc}"
-                logger.warning(
-                    "failed to write trajectory artifact %s: %s",
-                    destination,
-                    error,
-                )
-            with self._cond:
-                if error is not None:
+                for key, _destination, _payload, _size in self._queue:
                     self._failures[key] = error
-                else:
-                    self._failures.pop(key, None)
-                self._pending_paths.discard(key)
-                self._queued_bytes = max(0, self._queued_bytes - size)
+                    self._pending_paths.discard(key)
+                self._queue.clear()
+                self._queued_bytes = 0
+                if self._worker is threading.current_thread():
+                    self._worker = None
+                self._cond.notify_all()
+            logger.warning("trajectory sink worker aborted: %s", error)
+        finally:
+            with self._cond:
+                if self._worker is threading.current_thread():
+                    self._worker = None
                 self._cond.notify_all()
 
     def _write_sync(
@@ -120,20 +154,24 @@ class TrajectorySink:
         error: str | None = None
         try:
             _write_atomic(destination, value)
-        except Exception as exc:
+        except BaseException as exc:
             error = f"{type(exc).__name__}: {exc}"
+            if not isinstance(exc, Exception):
+                raise
+        finally:
+            with self._cond:
+                if error is not None:
+                    self._failures[key] = error
+                else:
+                    self._failures.pop(key, None)
+                self._pending_paths.discard(key)
+                self._cond.notify_all()
+        if error is not None:
             logger.warning(
                 "failed to write trajectory artifact %s: %s",
                 destination,
                 error,
             )
-        with self._cond:
-            if error is not None:
-                self._failures[key] = error
-            else:
-                self._failures.pop(key, None)
-            self._pending_paths.discard(key)
-            self._cond.notify_all()
 
     def enqueue(self, destination: Path, value: np.ndarray | bytes) -> None:
         """Queue an isolated snapshot for atomic write, falling back to sync on pressure."""
@@ -158,12 +196,15 @@ class TrajectorySink:
                 sync_fallback = True
             else:
                 payload = _snapshot(value)
-                self._pending_paths.add(key)
-                self._queued_bytes += size
-                self._queue.append((key, dest, payload, size))
-                self._ensure_worker_locked()
-                self._cond.notify_all()
-                sync_fallback = False
+                if self._ensure_worker_locked():
+                    self._pending_paths.add(key)
+                    self._queued_bytes += size
+                    self._queue.append((key, dest, payload, size))
+                    self._cond.notify_all()
+                    sync_fallback = False
+                else:
+                    self._pending_paths.add(key)
+                    sync_fallback = True
         if sync_fallback:
             self._write_sync(key, dest, value)
 

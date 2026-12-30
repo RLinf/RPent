@@ -993,6 +993,50 @@ def test_robotwin_lazy_world_queries_omit_world_xyz_and_match_eager(tmp_path):
     assert [p["pixel"] for p in box["points"]] == [[0, 1], [0, 2], [1, 1], [1, 2]]
 
 
+def test_robotwin_capture_requires_dimensioned_camera_meta_matching_depth():
+    def env_for(meta: object, depth_shape: tuple[int, ...] = (4, 5)):
+        return SimpleNamespace(
+            render_camera=lambda camera_name, depth=True: (
+                np.zeros((*depth_shape, 3), dtype=np.uint8),
+                np.zeros(depth_shape, dtype=np.float32),
+            ),
+            get_camera_meta=lambda camera_name: (
+                dict(meta) if isinstance(meta, dict) else meta
+            ),
+            last_info={"robot_state": {}},
+            server_meta={"task_name": "demo"},
+            get_task_language=lambda: "pick block",
+        )
+
+    valid_meta = {
+        "height": 4,
+        "width": 5,
+        "intrinsic_K": np.eye(3),
+        "cam2world_gl": np.eye(4),
+    }
+    robot = object.__new__(toolkit.RoboTwinToolkit)
+    robot._primitives = SimpleNamespace(env=env_for(valid_meta))
+    observation = robot._capture_full_observation()
+    assert observation["views"]["head"]["depth"].shape == (4, 5)
+
+    for bad_meta in (
+        {},
+        {"height": 4},
+        {"width": 5},
+        {"height": True, "width": 5},
+        {"height": 4.0, "width": 5},
+        {"height": 3, "width": 5},
+        None,
+    ):
+        robot._primitives = SimpleNamespace(env=env_for(bad_meta))
+        with pytest.raises(ValueError, match="camera metadata"):
+            robot._capture_full_observation()
+
+    robot._primitives = SimpleNamespace(env=env_for(valid_meta, depth_shape=(4, 5, 1)))
+    with pytest.raises(ValueError, match="must be 2D"):
+        robot._capture_full_observation()
+
+
 def test_robotwin_toolkit_attaches_action_clip_and_closes_video(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

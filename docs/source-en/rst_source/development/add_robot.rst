@@ -684,14 +684,16 @@ Use ``rpent.spatial.orientation`` for quaternions, rotation vectors and yaw.
 For pose conversions in ``rpent.spatial.transforms``, pass the robot's
 quaternion order as ``quat_order="wxyz"`` or ``quat_order="xyzw"``.
 
-For on-demand projection from stored depth and per-step ``camera_meta`` JSON
-calibration artifacts, prefer ``rpent.spatial.projection.back_project_pixels``
-and the lazy helpers (``DepthWorldSource`` and ``WorldMapQueries``) in
-``rpent.tools.world_coordinates`` instead of persisting per-pixel
-``world_xyz`` arrays. To compute world coordinates for a full frame, pass the
-depth map in meters, camera intrinsics and camera-to-world matrix to
-``rpent.spatial.projection.world_from_depth``. Set ``camera_axes`` to
-``"opencv"`` or ``"opengl"`` to match the camera axes used by the matrix.
+For querying world coordinates from saved observations, use
+``WorldMapQueries`` in ``rpent.tools.world_coordinates``; it reads stored depth
+and per-step ``camera_meta`` JSON calibration artifacts instead of persisting
+per-pixel ``world_xyz`` arrays. For on-demand back-projection from an existing
+depth map and calibration parameters, use ``DepthWorldSource`` or
+``rpent.spatial.projection.back_project_pixels``. To compute world coordinates
+for a full frame, pass the depth map in meters, camera intrinsics and
+camera-to-world matrix to ``rpent.spatial.projection.world_from_depth``. Set
+``camera_axes`` to ``"opencv"`` or ``"opengl"`` to match the camera axes used
+by the matrix.
 
 Shared Exploration Budget and Video Recording (Optional)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

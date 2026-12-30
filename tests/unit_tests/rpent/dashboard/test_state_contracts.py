@@ -415,12 +415,46 @@ def test_dashboard_step_event_supports_async_action_clip_handle(
     state.emit(StepRecordEvent(record, env_state, action_video=handle))
 
     detail = state.session_detail()
-    assert detail["timeline"][0]["has_action_video"] is True
+    assert detail["timeline"][0]["has_action_video"] is False
+    assert detail["action_video_revision"] == 0
 
     clip_path.parent.mkdir(parents=True, exist_ok=True)
     clip_path.write_bytes(b"mp4-bytes")
-    ready.set()
+    handle._finish(True)
+    detail = state.session_detail()
+    assert detail["timeline"][0]["has_action_video"] is True
+    assert detail["action_video_revision"] == 1
     assert state.action_video_path(0) == clip_path
+
+
+def test_dashboard_step_event_hides_failed_action_clip(tmp_path: Path) -> None:
+    import threading
+
+    from rpent.session.video import ActionClipHandle
+
+    state = _ready_state(tmp_path / "dashboard")
+    _claim_started_task(state)
+    env_state = EnvState(tmp_path / "env")
+    with env_state.record_step(
+        state={"phase": 1},
+        command={"action": "move_to"},
+        result={"ok": True},
+    ):
+        pass
+    record = env_state.latest_record()
+    assert record is not None
+
+    clip_path = tmp_path / "env" / "_dashboard_clips" / "step_00_move_to.mp4"
+    handle = ActionClipHandle(path=clip_path, ready=threading.Event())
+    state.emit(StepRecordEvent(record, env_state, action_video=handle))
+
+    detail = state.session_detail()
+    assert detail["timeline"][0]["has_action_video"] is False
+    handle._finish(False)
+    detail = state.session_detail()
+    assert detail["timeline"][0]["has_action_video"] is False
+    assert detail["action_video_revision"] == 0
+    assert state.action_video_path(0) is None
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

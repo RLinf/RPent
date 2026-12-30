@@ -20,7 +20,6 @@ import os
 import threading
 from collections import deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
@@ -60,20 +59,56 @@ class FrameRecordingPrimitives(Protocol):
         """Stop buffering and return all recorded frames."""
 
 
-@dataclass(frozen=True, slots=True)
 class ActionClipHandle:
-    """Handle for an action clip encoding asynchronously off the step path."""
+    """Handle for an action clip encoding asynchronously off the step path.
 
-    path: Path
-    ready: threading.Event
+    Completion must go through ``_finish`` (as ``save_action_clip`` does);
+    callers that only set ``ready`` directly retain ``wait()`` compatibility
+    but leave ``succeeded`` as ``None``.
+    """
+
+    def __init__(self, path: Path, ready: threading.Event) -> None:
+        self.path = path
+        self.ready = ready
+        self._lock = threading.Lock()
+        self._succeeded: bool | None = None
+        self._callbacks: list[Callable[[ActionClipHandle], None]] = []
+
+    @property
+    def succeeded(self) -> bool | None:
+        """Return ``True``/``False`` once finished, or ``None`` while pending."""
+        with self._lock:
+            return self._succeeded
+
+    def add_done_callback(self, callback: Callable[[ActionClipHandle], None]) -> None:
+        """Invoke ``callback`` once finished; immediate if already terminal."""
+        with self._lock:
+            if self._succeeded is None:
+                self._callbacks.append(callback)
+                return
+        callback(self)
+
+    def _finish(self, succeeded: bool) -> None:
+        with self._lock:
+            if self._succeeded is not None:
+                return
+            self._succeeded = succeeded
+            callbacks = self._callbacks
+            self._callbacks = []
+        self.ready.set()
+        for callback in callbacks:
+            try:
+                callback(self)
+            except Exception:
+                logger.exception("action clip completion callback failed")
 
     def wait(self, timeout: float = 15.0) -> Path | None:
         """Wait for encoding to finish and return ``path`` iff it exists as a file."""
-        return (
-            self.path
-            if (self.ready.wait(timeout=timeout) and self.path.is_file())
-            else None
-        )
+        if not self.ready.wait(timeout=timeout):
+            return None
+        if self.succeeded is False:
+            return None
+        return self.path if self.path.is_file() else None
 
 
 def _frames_nbytes(frames: Sequence[Any]) -> int:
@@ -126,7 +161,14 @@ class EpisodeVideoRecorder:
         self._flush_lock = threading.Lock()
         self._cursor = 0
         self._cond = threading.Condition()
-        self._queue: deque[tuple[Callable[[], None], int, str | None]] = deque()
+        self._queue: deque[
+            tuple[
+                Callable[[], None],
+                int,
+                str | None,
+                Callable[[], None] | None,
+            ]
+        ] = deque()
         self._completed_episodes: list[tuple[str, Path]] = []
         self._worker: threading.Thread | None = None
         self._draining = 0
@@ -137,6 +179,7 @@ class EpisodeVideoRecorder:
         *,
         size_bytes: int = 0,
         key: str | None = None,
+        on_abort: Callable[[], None] | None = None,
     ) -> bool:
         os.environ.setdefault("IMAGEIO_FFMPEG_NO_PREVENT_SIGINT", "1")
         with self._cond:
@@ -149,24 +192,33 @@ class EpisodeVideoRecorder:
                 or size_bytes > self._max_bytes
                 or self._queued_bytes + size_bytes > self._max_bytes
             ):
-                if key is not None:
-                    self._pending_keys.add(key)
-                self._sync_in_flight += 1
                 sync_fallback = True
             else:
-                if key is not None:
-                    self._pending_keys.add(key)
-                self._queued_bytes += size_bytes
-                self._queue.append((job, size_bytes, key))
                 if self._worker is None:
-                    self._worker = threading.Thread(
+                    candidate = threading.Thread(
                         target=self._run,
                         name="rpent-video-encoder",
                         daemon=True,
                     )
-                    self._worker.start()
-                self._cond.notify_all()
-                sync_fallback = False
+                    try:
+                        candidate.start()
+                    except RuntimeError as exc:
+                        logger.warning("failed to start video encoder worker: %s", exc)
+                    else:
+                        self._worker = candidate
+                if self._worker is None:
+                    sync_fallback = True
+                else:
+                    if key is not None:
+                        self._pending_keys.add(key)
+                    self._queued_bytes += size_bytes
+                    self._queue.append((job, size_bytes, key, on_abort))
+                    self._cond.notify_all()
+                    sync_fallback = False
+            if sync_fallback:
+                if key is not None:
+                    self._pending_keys.add(key)
+                self._sync_in_flight += 1
         if sync_fallback:
             try:
                 job()
@@ -182,25 +234,54 @@ class EpisodeVideoRecorder:
         return False
 
     def _run(self) -> None:
-        while True:
-            with self._cond:
-                while not self._queue and not (self._closed or self._draining > 0):
-                    self._cond.wait()
-                if not self._queue and (self._closed or self._draining > 0):
-                    self._worker = None
-                    self._cond.notify_all()
-                    return
-                job, size_bytes, key = self._queue.popleft()
-            try:
-                job()
-            except Exception:
-                logger.exception("video encoding job failed")
-            finally:
+        try:
+            while True:
                 with self._cond:
-                    self._queued_bytes = max(0, self._queued_bytes - size_bytes)
+                    while not self._queue and not (self._closed or self._draining > 0):
+                        self._cond.wait()
+                    if not self._queue and (self._closed or self._draining > 0):
+                        self._worker = None
+                        self._cond.notify_all()
+                        return
+                    job, size_bytes, key, _on_abort = self._queue.popleft()
+                try:
+                    job()
+                except Exception:
+                    logger.exception("video encoding job failed")
+                finally:
+                    job = None
+                    with self._cond:
+                        self._queued_bytes = max(0, self._queued_bytes - size_bytes)
+                        if key is not None:
+                            self._pending_keys.discard(key)
+                        self._cond.notify_all()
+        except BaseException as exc:
+            with self._cond:
+                aborted = list(self._queue)
+                for _job, _size_bytes, key, _on_abort in aborted:
                     if key is not None:
                         self._pending_keys.discard(key)
-                    self._cond.notify_all()
+                self._queue.clear()
+                self._queued_bytes = 0
+                if self._worker is threading.current_thread():
+                    self._worker = None
+                self._cond.notify_all()
+            for _job, _size_bytes, _key, on_abort in aborted:
+                if on_abort is not None:
+                    try:
+                        on_abort()
+                    except Exception:
+                        logger.exception("video encoding abort cleanup failed")
+            logger.warning(
+                "video encoder worker aborted: %s: %s",
+                type(exc).__name__,
+                exc,
+            )
+        finally:
+            with self._cond:
+                if self._worker is threading.current_thread():
+                    self._worker = None
+                self._cond.notify_all()
 
     def start(self) -> None:
         """Start buffering frames and reset the action-clip cursor."""
@@ -225,7 +306,13 @@ class EpisodeVideoRecorder:
         step_idx: int,
         enabled: bool,
     ) -> ActionClipHandle | None:
-        """Asynchronously encode frames since ``frame_start`` outside ``EnvState``."""
+        """Asynchronously encode frames since ``frame_start`` outside ``EnvState``.
+
+        Frames are copied when ``size_bytes <= max_bytes`` and the recorder is
+        open, including when queue backpressure or worker start failure later
+        forces a synchronous fallback; oversized or closed submissions encode
+        synchronously without the extra copy.
+        """
         if not enabled or self._primitives is None:
             return None
         try:
@@ -237,7 +324,9 @@ class EpisodeVideoRecorder:
             self._state._validate_name(clip_name)
             dest = Path(self._state.output_dir) / "_dashboard_clips" / clip_name
             size_bytes = _frames_nbytes(frame_snapshot)
-            ready = threading.Event()
+            if size_bytes <= self._max_bytes and not self._closed:
+                frame_snapshot = [frame.copy() for frame in frame_snapshot]
+            handle = ActionClipHandle(path=dest, ready=threading.Event())
         except Exception as exc:
             logger.warning(
                 "failed to save action clip for step %s: %s",
@@ -249,21 +338,25 @@ class EpisodeVideoRecorder:
         def _encode_clip() -> None:
             try:
                 _encode_mp4_atomic(dest, frame_snapshot, fps=self._fps)
-            except Exception as exc:
+            except BaseException as exc:
                 logger.warning(
                     "failed to save action clip for step %s: %s",
                     step_idx,
                     exc,
                 )
-            finally:
-                ready.set()
+                handle._finish(False)
+                if not isinstance(exc, Exception):
+                    raise
+            else:
+                handle._finish(True)
 
         self._enqueue(
             _encode_clip,
             size_bytes=size_bytes,
             key=str(dest.resolve()),
+            on_abort=lambda: handle._finish(False),
         )
-        return ActionClipHandle(path=dest, ready=ready)
+        return handle
 
     def submit_episode_video(
         self,
@@ -271,7 +364,13 @@ class EpisodeVideoRecorder:
         *,
         name: str = "episode.mp4",
     ) -> None:
-        """Asynchronously encode ``frames``; register in ``EnvState`` during ``drain()``."""
+        """Asynchronously encode ``frames``; register in ``EnvState`` during ``drain()``.
+
+        Frames are copied when ``size_bytes <= max_bytes`` and the recorder is
+        open, including when queue backpressure or worker start failure later
+        forces a synchronous fallback; oversized or closed submissions encode
+        synchronously without the extra copy.
+        """
         frame_snapshot = list(frames)
         if not frame_snapshot:
             return
@@ -281,21 +380,27 @@ class EpisodeVideoRecorder:
             Path(self._state.output_dir)
             / f".{episode_path.stem}.{uuid4().hex}.episode.tmp{episode_path.suffix}"
         )
+        size_bytes = _frames_nbytes(frame_snapshot)
+        if size_bytes <= self._max_bytes and not self._closed:
+            frame_snapshot = [frame.copy() for frame in frame_snapshot]
 
         def _encode_episode() -> None:
             try:
                 _encode_mp4_atomic(temp_dest, frame_snapshot, fps=self._fps)
-            except Exception as exc:
+            except BaseException as exc:
                 temp_dest.unlink(missing_ok=True)
                 logger.warning("failed to save episode video: %s", exc)
+                if not isinstance(exc, Exception):
+                    raise
                 return
             with self._cond:
                 self._completed_episodes.append((name, temp_dest))
 
         was_sync = self._enqueue(
             _encode_episode,
-            size_bytes=_frames_nbytes(frame_snapshot),
+            size_bytes=size_bytes,
             key=f"episode:{name}",
+            on_abort=lambda: temp_dest.unlink(missing_ok=True),
         )
         if was_sync and self._closed:
             self.flush_completed()

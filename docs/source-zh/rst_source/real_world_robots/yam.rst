@@ -321,7 +321,7 @@ Codex 配置
 * ``result.json``：环境成功判定、规划器结束请求和运行错误。
 * ``transcript_*.json``、``run.log``：消息、工具调用和运行日志。
 * ``states.json`` 及其引用的 RGB、深度、相机元数据和状态文件：每一步的观测和动作记录。三维坐标由 ``sample_world_xyz`` 或 ``query_world_map`` 根据深度与相机元数据按需反投影。
-* ``episode_*.mp4``：在回合重置或结束时保存的回合视频；探索时的逐会话状态位于 ``sessions/session_<NNN>/``。
+* ``episode_*.mp4``：回合视频。回合重置时提交上一回合视频的后台编码，同步回退会当场登记，异步编码在后续状态采集、下次重置或关闭时登记；关闭时提交剩余视频并等待编码完成。探索时的逐会话状态位于 ``sessions/session_<NNN>/``。
 
 现场确认任务完成后，先用 ``status`` 读取当前 ``episode_id``，替换下方的 ``CURRENT_ID``，再提交成功结果：
 

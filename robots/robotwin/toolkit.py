@@ -207,10 +207,35 @@ class RoboTwinToolkit(Toolkit):
                     "RoboTwin render_camera(depth=True) must return (rgb, depth)"
                 )
             rgb, depth = rendered
+            depth_array = np.asarray(depth, dtype=np.float32)
+            if depth_array.ndim != 2:
+                raise ValueError(
+                    f"RoboTwin depth for camera {camera_name!r} must be 2D, "
+                    f"got shape {depth_array.shape}"
+                )
             camera_meta = env.get_camera_meta(camera_name)
+            if not isinstance(camera_meta, dict):
+                raise ValueError(
+                    f"RoboTwin camera metadata for camera {camera_name!r} "
+                    "must be a dict"
+                )
+            meta_height = camera_meta.get("height")
+            meta_width = camera_meta.get("width")
+            if (
+                isinstance(meta_height, bool)
+                or isinstance(meta_width, bool)
+                or not isinstance(meta_height, (int, np.integer))
+                or not isinstance(meta_width, (int, np.integer))
+                or (int(meta_height), int(meta_width)) != depth_array.shape
+            ):
+                raise ValueError(
+                    f"RoboTwin camera metadata for camera {camera_name!r} "
+                    "must provide integer height/width matching depth shape "
+                    f"{depth_array.shape}, got ({meta_height!r}, {meta_width!r})"
+                )
             views[camera_name] = {
                 "rgb": np.asarray(rgb),
-                "depth": np.asarray(depth, dtype=np.float32),
+                "depth": depth_array,
                 "camera_meta": camera_meta,
             }
         return {

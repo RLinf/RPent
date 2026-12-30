@@ -16,9 +16,11 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -390,3 +392,161 @@ def test_sink_flush_and_concurrent_enqueue_do_not_deadlock(
     sink.close()
     assert first.read_bytes() == b"1"
     assert second.read_bytes() == b"2"
+
+
+def test_sink_temporary_file_name_cannot_be_attachment(tmp_path: Path) -> None:
+    dest = tmp_path / "artifacts" / "x.bin"
+    temporary = sink_mod._temporary_file(dest)
+    assert temporary.parent == dest.parent
+    assert temporary.suffix == ".tmp"
+    assert temporary.name != ".x.tmp.bin"
+    with pytest.raises(ValueError, match="unsupported artifact suffix"):
+        EnvState._validate_name(temporary.name)
+
+
+def test_sink_sync_fallback_cleans_pending_on_base_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupt(path: Path, value: np.ndarray | bytes) -> None:
+        del path, value
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sink_mod, "_write_atomic", interrupt)
+    sink = TrajectorySink(max_bytes=1)
+    dest = tmp_path / "artifacts" / "x.bin"
+    with pytest.raises(KeyboardInterrupt):
+        sink.enqueue(dest, b"1234")
+    error = sink.wait(dest)
+    assert error is not None
+    assert "KeyboardInterrupt" in error
+    assert not sink._pending_paths
+    sink.close()
+
+
+def test_sink_worker_base_exception_fails_remaining_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def interrupt_first(dest: Path, value: np.ndarray | bytes) -> None:
+        del value
+        if dest.name == "first.bin":
+            started.set()
+            assert release.wait(5.0)
+            raise KeyboardInterrupt
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"unexpected")
+
+    monkeypatch.setattr(sink_mod, "_write_atomic", interrupt_first)
+    sink = TrajectorySink()
+    first = tmp_path / "artifacts" / "first.bin"
+    second = tmp_path / "artifacts" / "second.bin"
+    sink.enqueue(first, b"1")
+    assert started.wait(5.0)
+    sink.enqueue(second, b"2")
+    release.set()
+    error_first = sink.wait(first)
+    error_second = sink.wait(second)
+    assert error_first is not None and "KeyboardInterrupt" in error_first
+    assert error_second is not None and "KeyboardInterrupt" in error_second
+    sink.wait_all()
+    sink.close()
+
+
+def test_sink_falls_back_to_sync_when_worker_thread_cannot_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FailThread:
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(sink_mod.threading, "Thread", _FailThread)
+    sink = TrajectorySink()
+    dest = tmp_path / "artifacts" / "fallback.bin"
+    sink.enqueue(dest, b"fallback")
+    assert dest.read_bytes() == b"fallback"
+    assert sink._worker is None
+    assert sink.wait(dest) is None
+    sink.close()
+
+
+def test_sink_abort_clears_worker_before_logging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    follow_done = threading.Event()
+    original_write = sink_mod._write_atomic
+
+    def interrupt_first(destination: Path, value: np.ndarray | bytes) -> None:
+        del destination, value
+        started.set()
+        assert release.wait(5.0)
+        raise KeyboardInterrupt("worker aborted")
+
+    def follow_write(destination: Path, value: np.ndarray | bytes) -> None:
+        original_write(destination, value)
+        follow_done.set()
+
+    monkeypatch.setattr(sink_mod, "_write_atomic", interrupt_first)
+    sink = TrajectorySink()
+    follow = tmp_path / "artifacts" / "follow.bin"
+
+    def warning(message: object, *args: object, **kwargs: object) -> None:
+        del args, kwargs
+        if "aborted" in str(message):
+            monkeypatch.setattr(sink_mod, "_write_atomic", follow_write)
+            sink.enqueue(follow, b"follow")
+
+    monkeypatch.setattr(sink_mod.logger, "warning", warning)
+    try:
+        first = tmp_path / "artifacts" / "first.bin"
+        sink.enqueue(first, b"1")
+        assert started.wait(5.0)
+        release.set()
+        assert follow_done.wait(5.0)
+        assert sink.wait(follow) is None
+        assert follow.read_bytes() == b"follow"
+        assert not sink._pending_paths
+    finally:
+        release.set()
+        sink.close()
+
+
+def test_sink_releases_payload_while_worker_idle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Marker:
+        pass
+
+    refs: list[weakref.ReferenceType[_Marker]] = []
+
+    def snapshot(value: np.ndarray | bytes) -> _Marker:
+        del value
+        marker = _Marker()
+        refs.append(weakref.ref(marker))
+        return marker
+
+    def write(dest: Path, value: object) -> None:
+        assert isinstance(value, _Marker)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"ok")
+
+    monkeypatch.setattr(sink_mod, "_snapshot", snapshot)
+    monkeypatch.setattr(sink_mod, "_write_atomic", write)
+    sink = TrajectorySink()
+    dest = tmp_path / "artifacts" / "released.bin"
+    sink.enqueue(dest, np.zeros(4, dtype=np.uint8))
+    assert len(refs) == 1
+    assert sink.wait(dest) is None
+    deadline = time.monotonic() + 5.0
+    while refs[0]() is not None and time.monotonic() < deadline:
+        gc.collect()
+        time.sleep(0.01)
+    assert refs[0]() is None
+    assert sink._worker is not None and sink._worker.is_alive()
+    sink.close()

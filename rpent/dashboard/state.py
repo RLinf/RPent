@@ -215,6 +215,7 @@ class DashboardState:
         self.env_state: EnvState | None = None
         self._state_step_offset = 0
         self._action_video_paths: dict[int, Path | ActionClipHandle] = {}
+        self._action_video_revision = 0
         self._accepting_input = False
         self._planner_activity: PlannerActivity = "starting"
         self._interrupt_requested = False
@@ -728,6 +729,7 @@ class DashboardState:
         self.env_state = None
         self._state_step_offset = 0
         self._action_video_paths = {}
+        self._action_video_revision = 0
         self._accepting_input = False
         self._planner_activity = "starting"
         self._interrupt_requested = False
@@ -1070,6 +1072,7 @@ class DashboardState:
                 if artifact_video is not None and self.env_state is not None
                 else None
             )
+        handle = video_entry if isinstance(video_entry, ActionClipHandle) else None
         item = {
             "step": display_step,
             "action": str(command.get("action")),
@@ -1078,15 +1081,56 @@ class DashboardState:
             "elapsed_s": record.elapsed_s,
             "terminated": record.terminated,
             "truncated": record.truncated,
-            "has_action_video": video_entry is not None,
+            "has_action_video": (
+                handle.succeeded is True
+                if handle is not None
+                else video_entry is not None
+            ),
         }
+        watched_handle: ActionClipHandle | None = None
         with self._condition:
+            timeline_index = len(self._timeline)
             self._timeline.append(item)
-            if video_entry is not None:
+            if handle is not None:
+                if handle.succeeded is not False:
+                    self._action_video_paths[display_step] = handle
+                    watched_handle = handle
+            elif video_entry is not None:
                 self._action_video_paths[display_step] = video_entry
             self._terminated = self._terminated or record.terminated
             self._truncated = self._truncated or record.truncated
             self._projection_changed_locked()
+        if watched_handle is not None:
+            self._watch_action_video(display_step, timeline_index, item, watched_handle)
+
+    def _watch_action_video(
+        self,
+        display_step: int,
+        timeline_index: int,
+        item: dict[str, Any],
+        handle: ActionClipHandle,
+    ) -> None:
+        def _on_done(done_handle: ActionClipHandle) -> None:
+            with self._condition:
+                if self._action_video_paths.get(display_step) is not done_handle:
+                    return
+                if done_handle.succeeded is not True:
+                    self._action_video_paths.pop(display_step, None)
+                    return
+                self._action_video_paths[display_step] = done_handle.path
+                if (
+                    timeline_index < len(self._timeline)
+                    and self._timeline[timeline_index] is item
+                    and not item.get("has_action_video")
+                ):
+                    self._timeline[timeline_index] = {
+                        **item,
+                        "has_action_video": True,
+                    }
+                    self._action_video_revision += 1
+                    self._projection_changed_locked()
+
+        handle.add_done_callback(_on_done)
 
     def _update_step_frames(self, record: StepRecord, *, display_step: int) -> None:
         """Load dashboard frame bytes from the step's canonical artifacts."""
@@ -1251,6 +1295,7 @@ class DashboardState:
             "frame_available": frame_available,
             "n_events": len(self._events),
             "n_steps": len(self._timeline),
+            "action_video_revision": self._action_video_revision,
             "primitives_available": self._primitives_available_locked(),
             "interaction": self._interaction_snapshot_locked(),
             **self._session_fields_locked(),

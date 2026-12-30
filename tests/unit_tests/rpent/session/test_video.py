@@ -102,6 +102,7 @@ def test_video_recorder_async_clips_and_episode_video(
     expected_clip = tmp_path / "_dashboard_clips" / "step_01_move_to.mp4"
     assert handle.path == expected_clip
     assert handle.wait(timeout=5.0) == expected_clip
+    assert handle.succeeded is True
     assert expected_clip.read_bytes() == b"mp4:2"
     # Action clips must NOT be registered in states.json.
     assert not (tmp_path / "states.json").exists()
@@ -195,6 +196,7 @@ def test_video_recorder_logs_warnings_without_aborting_on_errors(
             assert handle is not None
             assert handle.wait(timeout=5.0) is None
             assert handle.ready.is_set()
+            assert handle.succeeded is False
         recorder.close()
     else:
         recorder.save_episode_video()
@@ -506,3 +508,255 @@ def test_video_recorder_post_close_submit_is_sync_and_flushed(
     assert state.exists("late.mp4", step=None)
     assert state.load_bytes("late.mp4", step=None) == b"ep:2"
     assert not list(tmp_path.rglob("*.tmp*"))
+
+
+def test_video_recorder_copies_action_clip_frames_before_async_encode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+    seen: list[np.ndarray] = []
+
+    def fake_mimwrite(dest: Path, frames: list[np.ndarray], *, fps: int, codec: str):
+        del fps, codec
+        started.set()
+        assert release.wait(5.0)
+        seen.append(frames[0].copy())
+        Path(dest).write_bytes(b"mp4")
+
+    monkeypatch.setattr("rpent.session.video.imageio.mimwrite", fake_mimwrite)
+    primitives = _FakeRecordingPrimitives()
+    recorder = EpisodeVideoRecorder(primitives, EnvState(tmp_path))
+    try:
+        recorder.start()
+        primitives.append_frame(7)
+        frame_start = recorder.take_clip_start()
+        handle = recorder.save_action_clip(
+            frame_start=frame_start, action="move", step_idx=0, enabled=True
+        )
+        assert handle is not None
+        assert started.wait(5.0)
+        primitives.frames[0][:] = 99
+        release.set()
+        assert handle.wait(timeout=5.0) == handle.path
+    finally:
+        release.set()
+        recorder.close()
+    assert len(seen) == 1
+    np.testing.assert_array_equal(seen[0], np.full((4, 4, 3), 7, dtype=np.uint8))
+
+
+def test_video_recorder_copies_episode_frames_before_async_encode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+    seen: list[np.ndarray] = []
+
+    def fake_mimwrite(dest: Path, frames: list[np.ndarray], *, fps: int, codec: str):
+        del fps, codec
+        started.set()
+        assert release.wait(5.0)
+        seen.append(frames[0].copy())
+        Path(dest).write_bytes(b"ep")
+
+    monkeypatch.setattr("rpent.session.video.imageio.mimwrite", fake_mimwrite)
+    state = EnvState(tmp_path)
+    recorder = EpisodeVideoRecorder(None, state)
+    frame = np.zeros((2, 2, 3), dtype=np.uint8)
+    try:
+        recorder.submit_episode_video([frame], name="episode.mp4")
+        assert started.wait(5.0)
+        frame[:] = 5
+        release.set()
+        recorder.drain()
+    finally:
+        release.set()
+        recorder.close()
+    assert len(seen) == 1
+    np.testing.assert_array_equal(seen[0], np.zeros((2, 2, 3), dtype=np.uint8))
+    assert state.load_bytes("episode.mp4", step=None) == b"ep"
+
+
+def test_video_recorder_falls_back_to_sync_when_worker_thread_cannot_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rpent.session import video as video_mod
+
+    class _FailThread:
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(video_mod.threading, "Thread", _FailThread)
+
+    def fake_mimwrite(dest: Path, frames: list[np.ndarray], *, fps: int, codec: str):
+        del fps, codec
+        Path(dest).write_bytes(f"frames:{len(frames)}".encode())
+
+    monkeypatch.setattr(video_mod.imageio, "mimwrite", fake_mimwrite)
+    primitives = _FakeRecordingPrimitives()
+    recorder = EpisodeVideoRecorder(primitives, EnvState(tmp_path))
+    try:
+        recorder.start()
+        primitives.append_frame(3)
+        frame_start = recorder.take_clip_start()
+        handle = recorder.save_action_clip(
+            frame_start=frame_start, action="move", step_idx=0, enabled=True
+        )
+        assert handle is not None
+        assert handle.succeeded is True
+        assert recorder._worker is None
+        assert handle.wait(timeout=5.0) == handle.path
+    finally:
+        recorder.close()
+
+
+def test_video_worker_releases_job_while_idle(tmp_path: Path) -> None:
+    import gc
+    import threading
+    import time
+    import weakref
+
+    class _Marker:
+        pass
+
+    done = threading.Event()
+    refs: list[weakref.ReferenceType[_Marker]] = []
+
+    def make_job():
+        marker = _Marker()
+        refs.append(weakref.ref(marker))
+
+        def job(_marker=marker) -> None:
+            del _marker
+            done.set()
+
+        return job
+
+    recorder = EpisodeVideoRecorder(None, EnvState(tmp_path))
+    try:
+        assert recorder._enqueue(make_job(), size_bytes=0, key="marker") is False
+        assert done.wait(5.0)
+        deadline = time.monotonic() + 5.0
+        while refs[0]() is not None and time.monotonic() < deadline:
+            gc.collect()
+            time.sleep(0.01)
+        assert refs[0]() is None
+        assert recorder._worker is not None and recorder._worker.is_alive()
+    finally:
+        recorder.close()
+
+
+def test_video_recorder_skips_frame_copy_for_oversized_sync_encode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _TrackedFrame:
+        nbytes = 16
+
+        def __init__(self) -> None:
+            self.copies = 0
+
+        def copy(self) -> _TrackedFrame:
+            self.copies += 1
+            return self
+
+    def fake_mimwrite(dest: Path, frames: list[object], *, fps: int, codec: str):
+        del frames, fps, codec
+        Path(dest).write_bytes(b"ep")
+
+    monkeypatch.setattr("rpent.session.video.imageio.mimwrite", fake_mimwrite)
+    state = EnvState(tmp_path)
+    recorder = EpisodeVideoRecorder(None, state, max_bytes=8)
+    frame = _TrackedFrame()
+    recorder.submit_episode_video([frame], name="big.mp4")
+    assert frame.copies == 0
+    recorder.flush_completed()
+    assert state.load_bytes("big.mp4", step=None) == b"ep"
+    recorder.close()
+
+
+def test_video_worker_base_exception_aborts_queued_clip_handle(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def aborting_job() -> None:
+        started.set()
+        assert release.wait(5.0)
+        raise KeyboardInterrupt("worker aborted")
+
+    primitives = _FakeRecordingPrimitives()
+    recorder = EpisodeVideoRecorder(primitives, EnvState(tmp_path))
+    try:
+        recorder.start()
+        assert recorder._enqueue(aborting_job, size_bytes=0, key="first") is False
+        assert started.wait(5.0)
+        primitives.append_frame(3)
+        frame_start = recorder.take_clip_start()
+        handle = recorder.save_action_clip(
+            frame_start=frame_start, action="move", step_idx=0, enabled=True
+        )
+        assert handle is not None
+        assert handle.succeeded is None
+        worker = recorder._worker
+        release.set()
+        assert handle.wait(timeout=5.0) is None
+        assert handle.succeeded is False
+        assert not recorder._pending_keys
+        assert worker is not None
+        worker.join(timeout=5.0)
+        assert not worker.is_alive()
+    finally:
+        release.set()
+        recorder.close()
+
+
+def test_video_worker_abort_clears_worker_before_abort_callbacks(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+    follow_done = threading.Event()
+
+    def aborting_job() -> None:
+        started.set()
+        assert release.wait(5.0)
+        raise KeyboardInterrupt("worker aborted")
+
+    recorder = EpisodeVideoRecorder(None, EnvState(tmp_path))
+
+    def on_abort() -> None:
+        assert recorder._worker is None
+        assert recorder._enqueue(follow_done.set, size_bytes=0, key="follow") is False
+
+    try:
+        assert recorder._enqueue(aborting_job, size_bytes=0, key="first") is False
+        assert started.wait(5.0)
+        assert (
+            recorder._enqueue(
+                lambda: None,
+                size_bytes=0,
+                key="queued",
+                on_abort=on_abort,
+            )
+            is False
+        )
+        release.set()
+        assert follow_done.wait(5.0)
+        recorder.drain()
+        assert not recorder._pending_keys
+    finally:
+        release.set()
+        recorder.close()

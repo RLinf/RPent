@@ -481,7 +481,7 @@ toolkit 模块通常包含四部分：
 
 用 ``rpent.spatial.orientation`` 计算四元数、旋转向量和偏航角。用 ``rpent.spatial.transforms`` 转换位姿时，按机器人的四元数顺序指定 ``quat_order="wxyz"`` 或 ``quat_order="xyzw"``。
 
-若需按需反投影，优先使用 ``rpent.spatial.projection.back_project_pixels``，以及 ``rpent.tools.world_coordinates`` 中的 ``DepthWorldSource`` 与 ``WorldMapQueries``。它们直接读取已保存的深度图和每步 ``camera_meta`` JSON 标定文件，无需预先落盘逐像素 ``world_xyz`` 数组。若需计算整帧世界坐标，则调用 ``rpent.spatial.projection.world_from_depth``。调用时传入深度图（单位为米）、相机内参和相机到世界坐标系的变换矩阵，并将 ``camera_axes`` 设为 ``"opencv"`` 或 ``"opengl"``，以匹配矩阵采用的相机坐标轴约定。
+若需查询已保存观测的世界坐标，使用 ``rpent.tools.world_coordinates`` 中的 ``WorldMapQueries``；它读取已保存的深度图和每步 ``camera_meta`` JSON 标定文件，无需预先落盘逐像素 ``world_xyz`` 数组。若已有深度图和标定参数，可按需调用 ``DepthWorldSource`` 或 ``rpent.spatial.projection.back_project_pixels`` 反投影。若需计算整帧世界坐标，则调用 ``rpent.spatial.projection.world_from_depth``。调用时传入深度图（单位为米）、相机内参和相机到世界坐标系的变换矩阵，并将 ``camera_axes`` 设为 ``"opencv"`` 或 ``"opengl"``，以匹配矩阵采用的相机坐标轴约定。
 
 共享探索预算与视频录制（可选）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
