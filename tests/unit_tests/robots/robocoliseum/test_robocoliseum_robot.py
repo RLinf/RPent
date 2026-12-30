@@ -725,3 +725,162 @@ def test_spawn_env_server_command_and_env(
     assert d.subprocess_env["ROS_DISTRO"] == "jazzy"
     assert d.subprocess_env["LD_LIBRARY_PATH"] == f"{j / 'lib'}:/LD_LIBRARY_PATH"
     assert d.subprocess_env["PYTHONPATH"].endswith(f":{j / 'rclpy'}:/PYTHONPATH")
+
+
+def test_robocoliseum_state_task_success_non_leakage_and_parallel_budget_sanitization(
+    tmp_path: Path,
+) -> None:
+    tk, env, rpc = _make_toolkit(tmp_path / "non_leak")
+    try:
+        # Oracle task_success while episode is NOT terminated must not leak into state.
+        orig_task_status = env.task_status
+        env.task_status = lambda: {
+            **orig_task_status(),
+            "task_success": True,
+            "terminated": False,
+            "truncated": False,
+        }
+        ds = tk.execute_tool("data_state", {}).data
+        assert ds["task_success"] is False
+
+        # Real Genie Sim E2E=1 terminates the episode cleanly and surfaces task_success=True.
+        env.task_status = orig_task_status
+        rpc.facade.evaluation.result["scores"]["E2E"] = 1
+        rpc.facade.native_done = False
+        ds_done = tk.execute_tool("data_state", {}).data
+        assert ds_done["task_success"] is True
+        assert ds_done["environment_terminal"] is True
+
+        # Parallel execution must never leak task_success inside execution.episode_status.
+        rpc.facade.evaluation.result["scores"]["E2E"] = 0
+        par = tk.execute_tool(
+            "parallel",
+            {
+                "actions": [
+                    {
+                        "primitive": "set_gripper",
+                        "arm": "left",
+                        "gripper": 1.0,
+                        "steps": 2,
+                    },
+                    {
+                        "primitive": "set_gripper",
+                        "arm": "right",
+                        "gripper": 1.0,
+                        "steps": 2,
+                    },
+                ]
+            },
+        ).data["result"]
+        assert "task_success" not in (
+            par.get("execution", {}).get("episode_status") or {}
+        )
+
+        # Early native_success mid-parallel marks both group and children completed,
+        # even when a pose-target child has not yet reached its goal.
+        orig_step = rpc.raw_env.step
+        step_counter = {"n": 0}
+
+        def _win_after_step_1(*a: Any, **kw: Any) -> Any:
+            out = orig_step(*a, **kw)
+            step_counter["n"] += 1
+            if step_counter["n"] == 1:
+                rpc.facade.evaluation.result["scores"]["E2E"] = 1
+            return out
+
+        rpc.raw_env.step = _win_after_step_1
+        par_win_data = tk.execute_tool(
+            "parallel",
+            {
+                "actions": [
+                    {
+                        "primitive": "set_gripper",
+                        "arm": "left",
+                        "gripper": 1.0,
+                        "steps": 5,
+                    },
+                    {
+                        "primitive": "move_delta",
+                        "arm": "right",
+                        "dxyz": [0.05, 0.0, 0.0],
+                        "step_clip": 0.01,
+                        "max_steps": 5,
+                    },
+                ]
+            },
+        ).data
+        par_win = par_win_data["result"]
+        assert par_win["status"] == "completed"
+        assert par_win["stop_reason"] == "native_success"
+        assert par_win["executed_steps"] == 1
+        assert par_win_data["state"]["task_success"] is True
+        assert par_win_data["state"]["environment_terminal"] is True
+        assert all(
+            c["status"] == "completed" and c["executed_steps"] == 1
+            for c in par_win["children"]
+        )
+        move_child = next(c for c in par_win["children"] if c["act"]["arm"] == "right")
+        assert move_child["reached"] is False
+
+        # RoboColiseumPrimitives.completion() must gate native_success on terminated & not truncated.
+        from robots.robocoliseum.primitives import RoboColiseumPrimitives
+
+        non_terminal = RoboColiseumPrimitives.completion(
+            requested=5,
+            executed=5,
+            status={"task_success": True, "terminated": False, "truncated": False},
+        )
+        assert non_terminal["stop_reason"] == "completed"
+        non_terminal_short = RoboColiseumPrimitives.completion(
+            requested=5,
+            executed=2,
+            status={"task_success": True, "terminated": False, "truncated": False},
+        )
+        assert non_terminal_short["stop_reason"] == "execution_rejected"
+        truncated_win = RoboColiseumPrimitives.completion(
+            requested=5,
+            executed=5,
+            status={"task_success": True, "terminated": True, "truncated": True},
+        )
+        assert truncated_win["stop_reason"] == "budget_exhausted"
+        terminal_win = RoboColiseumPrimitives.completion(
+            requested=5,
+            executed=2,
+            status={"task_success": True, "terminated": True, "truncated": False},
+        )
+        assert terminal_win["stop_reason"] == "native_success"
+    finally:
+        tk.close()
+
+
+def test_robocoliseum_single_arm_mid_action_native_success(tmp_path: Path) -> None:
+    tk, _env, rpc = _make_toolkit(tmp_path / "single_win")
+    try:
+        orig_step = rpc.raw_env.step
+        step_counter = {"n": 0}
+
+        def _win_after_step_1(*a: Any, **kw: Any) -> Any:
+            out = orig_step(*a, **kw)
+            step_counter["n"] += 1
+            if step_counter["n"] == 1:
+                rpc.facade.evaluation.result["scores"]["E2E"] = 1
+            return out
+
+        rpc.raw_env.step = _win_after_step_1
+        res = tk.execute_tool(
+            "move_delta",
+            {
+                "arm": "right",
+                "dxyz": [0.05, 0.0, 0.0],
+                "step_clip": 0.01,
+                "max_steps": 5,
+            },
+        ).data
+        assert res["result"]["status"] == "completed"
+        assert res["result"]["execution"]["stop_reason"] == "native_success"
+        assert res["result"]["execution"]["executed_steps"] == 1
+        assert res["result"]["execution"]["reached"] is False
+        assert res["state"]["task_success"] is True
+        assert res["state"]["environment_terminal"] is True
+    finally:
+        tk.close()

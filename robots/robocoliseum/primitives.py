@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -57,8 +58,17 @@ _TOPDOWN_ARC_HORIZ_MIN_M = 0.08
 _TOPDOWN_ARC_CLEARANCE_M = 0.055
 
 
-def _status_done(st: dict[str, Any]) -> bool:
-    return bool(st["terminated"] or st["truncated"] or st["task_success"])
+def is_native_success(status: Mapping[str, Any]) -> bool:
+    """Return whether a native RoboColiseum task status represents terminal success."""
+    return (
+        status.get("task_success") is True
+        and bool(status.get("terminated"))
+        and not bool(status.get("truncated"))
+    )
+
+
+def _status_done(st: Mapping[str, Any]) -> bool:
+    return bool(st["terminated"] or st["truncated"] or is_native_success(st))
 
 
 def motion_goal(
@@ -462,7 +472,7 @@ class RoboColiseumPrimitives:
         *, requested: int, executed: int, status: dict[str, Any]
     ) -> dict[str, Any]:
         """Report confirmed steps and the native or execution stop reason."""
-        if status["task_success"]:
+        if is_native_success(status):
             reason = "native_success"
         elif status["truncated"]:
             reason = "budget_exhausted"

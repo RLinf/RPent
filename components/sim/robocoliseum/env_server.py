@@ -233,8 +233,13 @@ class RoboColiseumEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 G2_WAIST_YAW_JOINT in waist_joints
                 and getattr(env, "init_waist", None) is not None
             ):
-                self.waist_yaw_index = waist_joints.index(G2_WAIST_YAW_JOINT)
-                self.waist_targets = np.asarray(env.init_waist, float).copy()
+                yaw_idx = waist_joints.index(G2_WAIST_YAW_JOINT)
+                waist_arr = np.asarray(env.init_waist, float).copy()
+                if waist_arr.ndim == 1 and yaw_idx < len(waist_arr):
+                    self.waist_yaw_index = yaw_idx
+                    self.waist_targets = waist_arr
+                else:
+                    self.waist_targets = self.waist_yaw_index = None
             else:
                 self.waist_targets = self.waist_yaw_index = None
             self.native_done = self.horizon_reached = (
