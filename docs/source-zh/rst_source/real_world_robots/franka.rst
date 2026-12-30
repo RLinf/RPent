@@ -31,7 +31,9 @@ RPent 可以通过 RLinf 的 ``RealWorldEnv`` worker 控制单台 Franka 机械�
 标定（Calibration）
 ----------------------
 
-用 ROS 的 `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_ 标定外部相机（eye-on-base）。若还要用腕部相机定位，请同时标定腕部相机（eye-on-hand）。在机器人配置中填入标定文件路径，只用外部相机时可省略 ``wrist``。
+手眼标定使用 ROS 的 `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_ 完成。它为每台相机生成一个 YAML （外部相机为 eye-on-base，腕部相机为 eye-on-hand），默认保存在 ``~/.ros/easy_handeye/`` 下。
+
+RPent 会直接加载这些 YAML 文件：在机器人配置的 ``perception.calibration`` 下，将每台相机映射到对应的 easy_handeye YAML 即可（仓库中的 ``robots/franka/config/example.yaml`` 已经包含该映射）：
 
 .. code-block:: yaml
 
@@ -40,7 +42,7 @@ RPent 可以通过 RLinf 的 ``RealWorldEnv`` worker 控制单台 Franka 机械�
        external: ~/.ros/easy_handeye/fr3_external_apriltag_eye_on_base.yaml
        wrist: ~/.ros/easy_handeye/fr3_wrist_apriltag_ee_eye_on_hand.yaml
 
-easy_handeye 默认将标定文件保存在 ``~/.ros/easy_handeye/`` 下。相对路径以启动 RPent 时的工作目录为准。
+路径可以是绝对路径、以 ``~`` 开头的路径或相对路径；相对路径会相对启动 RPent 时的工作目录解析。
 
 开发配置
 --------
@@ -99,38 +101,38 @@ RPent 提供了一个使用 VLA 抓取物品的演示。任务 ``1`` 提供 ``vl
 
 目前 VLA 服务需要单独部署。若未设置 ``--am-endpoint``，解析式运动和夹爪工具仍然可用，但 ``vla_grasp`` 会抛出运行时错误。
 
-手动控制与运行记录
-------------------
+工具与状态产物
+--------------
 
-在 Dashboard 中，用 ``move_delta`` 平移末端，用 ``rotate_delta`` 旋转末端，用 ``set_gripper`` 开合夹爪。
-
-每次动作后，RPent 将机器人状态写入 ``states.json``，并按步骤保存腕部和外部相机的图像、相机参数及可用的对齐深度图。
+Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``set_gripper`` 和 ``vla_grasp``。所有会改变环境状态的工具都会把机器人状态、腕部与外部 RGB 图像、可选的对齐深度数组和相机元数据保存到 ``states.json`` 及每步的图像和深度文件中。
 
 .. _franka-flash:
 
 Franka Flash 任务卡
 ------------------------
 
-用 ``--planner flash`` 回放经过人工审阅的 JSON 任务卡。单臂 Franka 生成 v2 任务卡，双臂使用 v1。
+单臂和双臂 Franka 可通过 ``--planner flash`` 回放经过人工审阅的 JSON
+任务卡。任务卡固定动作顺序和运动意图；每次平移前，Molmo 在最新相机图像中
+选点，再通过已有的深度反投影和标定转换为机器人坐标。回放不调用规划模型。
 
-.. warning::
+平移偏移取自示范中 **实际到达的 TCP 终点** 与示范锚点位置之差。回放时，
+用当前定位的锚点加上该偏移得到新目标，再减去当前 TCP 位置得到移动量。
+动作顺序保持不变，连续运动的插值仍由现有控制器负责。
 
-   单臂 v1 任务卡若包含平移动作，须先用原始记录和标注重新生成 v2 任务卡，并核对偏移量。
-
-Flash 按示范顺序执行动作，不调用规划模型。每次平移前，Molmo 在新图像中定位锚点，Flash 根据示范中工具中心点（TCP）与锚点的最终相对位置确定目标。
-
-按上文配置机器人和相机，启动 Molmo，录制一次成功的操作。开始动作后不要重置场景。查看 ``states.json``，按录制时的步骤编号填写 ``annotations.json``::
+先按本页配置机器人及 ``perception.calibration``，启动 Molmo 服务，并记录一次
+成功操作。检查 ``states.json``，按原始步骤编号填写 ``annotations.json``::
 
    {
-     "1": {"intent": "approach the box", "phrase": "center of the box lid", "camera": "third_person"},
+     "1": {"intent": "approach the cup rim", "phrase": "visible cup rim", "camera": "third_person"},
      "2": {"intent": "align the gripper", "rotation_mode": "relative"}
    }
 
-平移时，尽量选取远离物体边缘的锚点，以免取到相邻表面的深度。相机须已标定并有深度数据。单臂可选 ``third_person`` 或 ``wrist``，双臂可选 ``base``、``d455``、``left_wrist`` 或 ``right_wrist``。旋转时，注明意图并选择 ``relative`` 或 ``fixed`` 模式。
+每次平移都需要语义锚点；每次旋转都需要意图及 ``relative`` 或 ``fixed`` 模式。
+单臂可使用 ``third_person``、``wrist``；双臂可使用 ``base``、``d455``、
+``left_wrist``、``right_wrist``。所选视角必须具有深度和有效标定。
+单步平移限制为 0.20 m，单步旋转限制为 0.35 rad。
 
-若缺少 ``recording_fingerprint.json``，或机器人配置、标定文件有变，请重新录制。回放前 Flash 会再次核对配置和标定。
-
-双臂请将机器人和任务参数换成 ``--robot dual_franka --task dual_franka_t0``。保持 Molmo 服务运行，离线生成任务卡::
+从审阅后的记录生成任务卡；此操作不连接机器人，但需要可访问的 Molmo 服务::
 
    python -m robots.franka.flash.generate \
      --robot franka --task franka_t0 \
@@ -138,21 +140,32 @@ Flash 按示范顺序执行动作，不调用规划模型。每次平移前，Mo
      --run-dir /path/to/successful-run --annotations annotations.json \
      --molmo-endpoint http://localhost:9000 --destination plan.json
 
-按提示确认示范成功。生成器不会覆盖已有文件。若收到前景深度警告，请检查该步执行前的图像，必要时调整锚点并重新生成任务卡。
+按提示确认原始操作成功。生成器拒绝不支持的命令，且不会覆盖已有目标文件。
+新记录保存 ``recording_fingerprint.json``，包含机器人配置及标定文件的哈希。
+生成器在定位锚点前拒绝缺少指纹或录制后配置、标定发生变化的记录；此时需重新录制，
+没有来源指纹的旧记录不能使用。回放仍检查任务卡与当前文件是否一致。
+已知观察、确认记录及初始确认的场景重置不进入任务卡；任务动作之后的重置会被拒绝，
+避免拼接不同尝试。
+双臂改用 ``--robot dual_franka --task dual_franka_t0``。
 
-请在操作员值守下，使用独立终端在目标机器人上回放并验证任务卡::
+在独立操作员终端中回放::
 
    rpent --robot franka --planner flash --task-id 0 \
      --robot-config /path/to/robot.yaml --flash-plan plan.json \
      --molmo-endpoint http://localhost:9000
 
-双臂使用 ``--robot dual_franka`` 及相应的任务卡和配置。按机器人部署文档配置 Env 和 VLA 端点。含 ``vla_grasp`` 的单臂任务卡需要 ``--am-endpoint``。Flash 不能与 ``--tui``、``--dashboard``、``--explore`` 同用。
+双臂使用 ``--robot dual_franka`` 及相应任务卡和配置。按机器人部署文档配置 Env/VLA
+端点；含 ``vla_grasp`` 的单臂任务卡需要 ``--am-endpoint``。回放在驱动初始化
+（可能复位机器人）前、执行前请求确认，结束后由操作员判定任务是否成功。
+本模式不能与 ``--tui``、``--dashboard``、``--explore`` 同用。
 
-驱动初始化前和执行动作前都需要确认。初始化可能会使机器人复位。TCP 单步平移上限为 0.20 m，单步旋转上限为 0.35 rad。像素或深度无效、目标超出工作空间、运动超限或原语执行失败时，Flash 会停止回放。左臂以自身的基座坐标系检查工作空间。
+像素或深度无效、目标超出工作空间、运动过大、原语执行失败都会停止回放。
+左臂工作空间检查使用左臂基座坐标系。RPC 成功不代表任务成功，最终结果由操作员
+确认。``flash_outcome.json`` 和 ``flash_recipe.jsonl`` 保存结果和已下发动作。
 
-单臂回放时，如果示范和回放中只有一次采用了邻近的前景深度，且锚点深度相差超过 4 cm，Flash 会在移动前停止。若启用 :ref:`辅助选点 <optional-agent-grounding-fallback>`，Flash 会先让 Agent 重选一次。未记录锚点深度的旧版 v2 任务卡需重新生成才能启用这项检查。
-
-操作员负责判定任务是否成功。Flash 将结果写入 ``flash_outcome.json``，将已下发的动作写入 ``flash_recipe.jsonl``。
+单臂生成 v2 任务卡，双臂生成 v1 任务卡。含平移动作的单臂 v1 任务卡需重新生成。实验性的分阶段监督回放、阶段拼接、参考图选点及\
+历史点复用不属于本接口。运行需要对应机器人环境及操作员验证；离线单测不能证明
+真机任务成功。
 
 .. _agent:
 .. _optional-agent-grounding-fallback:

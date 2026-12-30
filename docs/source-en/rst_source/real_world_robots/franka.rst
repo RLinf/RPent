@@ -36,10 +36,14 @@ environment; activating it and running ``rpent`` is equivalent.
 Calibration
 -----------
 
-Use ROS `easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_ to
-calibrate the external camera (eye-on-base). If you also use the wrist
-camera for positioning, calibrate it too (eye-on-hand). Add the YAML
-paths to the robot configuration. Omit ``wrist`` for external-only use.
+Hand-eye calibration is performed with ROS
+`easy_handeye <https://github.com/IFL-CAMP/easy_handeye>`_. It produces one YAML
+per camera (eye-on-base for the external camera, eye-on-hand for the wrist
+camera) and saves them under ``~/.ros/easy_handeye/`` by default.
+
+RPent loads those YAMLs directly: list them under ``perception.calibration`` in
+the robot config, mapping each camera to its easy_handeye YAML (the checked-in
+``robots/franka/config/example.yaml`` already does this):
 
 .. code-block:: yaml
 
@@ -48,8 +52,8 @@ paths to the robot configuration. Omit ``wrist`` for external-only use.
        external: ~/.ros/easy_handeye/fr3_external_apriltag_eye_on_base.yaml
        wrist: ~/.ros/easy_handeye/fr3_wrist_apriltag_ee_eye_on_hand.yaml
 
-By default, easy_handeye saves files in ``~/.ros/easy_handeye/``. RPent
-resolves relative paths from the directory where you start it.
+Paths may be absolute, ``~``-prefixed, or relative; relative paths resolve
+against the working directory RPent is launched from.
 
 Development Configuration
 -------------------------
@@ -132,58 +136,46 @@ The VLA server must be deployed separately for now. Without
 ``--am-endpoint``, analytic motion and gripper tools remain available, but
 ``vla_grasp`` raises a runtime error.
 
-Controls and recordings
------------------------
+Tools and Artifacts
+-------------------
 
-In the Dashboard, use ``move_delta`` to translate the end effector,
-``rotate_delta`` to rotate it, and ``set_gripper`` to open or close the
-gripper.
-
-After each action, RPent writes the robot state to ``states.json`` and
-saves images, camera metadata, and any available aligned depth maps from
-the wrist and external cameras.
+The extension exposes ``view_env_state``, ``view_camera_meta``, ``move_delta``,
+``rotate_delta``, ``set_gripper``, and ``vla_grasp``.
+Mutating tools capture robot state, wrist and external RGB images, optional
+aligned depth arrays, and camera metadata in ``states.json`` and the per-step
+image and depth files.
 
 .. _franka-flash:
 
 Franka Flash plans (task cards)
 --------------------------------
 
-Use ``--planner flash`` to replay a reviewed JSON plan. Single-arm Franka
-generates v2 plans and dual Franka uses v1.
+Single and dual Franka support ``--planner flash`` using a reviewed
+JSON plan. A plan records primitive order and motion intent; Molmo selects a
+pixel in a fresh camera image for each translation. Existing calibrated depth
+projection converts it into robot coordinates. No planning model is called.
 
-.. warning::
+The stored translation offset is the demonstrated **actual TCP endpoint**
+minus the demonstrated anchor position. Replay adds this offset to the newly
+localized anchor and subtracts the current TCP position to obtain the move.
+Action order is fixed; interpolation remains the existing controller's responsibility.
 
-   For single-arm v1 plans with translations, regenerate a v2 plan from
-   the original recording and annotations. Verify the offsets before replay.
-
-Flash follows the recorded action order without calling a planner. Before
-each translation, Molmo locates the anchor in a fresh image. Flash uses
-the demonstrated offset from the anchor to the final position of the
-tool center point (TCP).
-
-Configure the robot and cameras as described above, start Molmo, and
-record one successful run. Do not reset the scene after the first action.
-Review ``states.json`` and write ``annotations.json`` using the recorded
-step numbers::
+First configure the robot and ``perception.calibration`` using the setup above,
+start a Molmo service, and record a successful run. Review ``states.json`` and
+write ``annotations.json`` keyed by the source step number::
 
    {
-     "1": {"intent": "approach the box", "phrase": "center of the box lid", "camera": "third_person"},
+     "1": {"intent": "approach the cup rim", "phrase": "visible cup rim", "camera": "third_person"},
      "2": {"intent": "align the gripper", "rotation_mode": "relative"}
    }
 
-For each translation, choose an anchor away from object edges to avoid
-sampling depth from a neighboring surface. Use a calibrated camera with
-depth data. Choose ``third_person`` or ``wrist`` on single-arm Franka, or
-``base``, ``d455``, ``left_wrist``, or ``right_wrist`` on dual Franka.
-For each rotation, specify the intent and choose ``relative`` or ``fixed``.
+Every translation needs a semantic anchor; every rotation needs an intent and
+``relative`` or ``fixed`` rotation mode. Single Franka uses ``third_person`` or
+``wrist``; dual Franka uses ``base``, ``d455``, ``left_wrist`` or ``right_wrist``.
+The selected view must have depth and valid calibration. Keep each recorded
+translation within 0.20 m and each rotation within 0.35 rad.
 
-Record a new run if ``recording_fingerprint.json`` is missing or the robot
-configuration or calibration has changed. Flash checks the configuration
-and calibration again before replay.
-
-For dual Franka, replace the robot and task options with
-``--robot dual_franka --task dual_franka_t0``. With Molmo running,
-generate the plan without connecting to the robot::
+Generate a plan offline from the reviewed recording (Molmo must be reachable)::
 
    python -m robots.franka.flash.generate \
      --robot franka --task franka_t0 \
@@ -191,38 +183,39 @@ generate the plan without connecting to the robot::
      --run-dir /path/to/successful-run --annotations annotations.json \
      --molmo-endpoint http://localhost:9000 --destination plan.json
 
-Confirm that the demonstration succeeded when prompted. The generator
-does not overwrite existing files. If you see a foreground depth warning,
-check the image taken before that step. Adjust the anchor and regenerate
-the plan if needed.
+Confirm the source success when prompted. The generator rejects unsupported
+commands and does not overwrite an existing destination. It stores hashes of
+the robot configuration and calibration files. New recordings save
+``recording_fingerprint.json``; generation rejects missing fingerprints or
+configuration/calibration changes since recording before localizing anchors.
+Re-record after such changes; older recordings without provenance cannot be used.
+Replay also checks the plan against the current files. Known observation/verdict
+records and an initial confirmed scene reset are excluded from the plan; resets
+after task actions are rejected to prevent combining attempts. Dual Franka uses ``--robot dual_franka --task dual_franka_t0``.
 
-With an operator present, replay and verify the plan on the intended robot
-from a dedicated terminal::
+Replay from a dedicated operator terminal::
 
    rpent --robot franka --planner flash --task-id 0 \
      --robot-config /path/to/robot.yaml --flash-plan plan.json \
      --molmo-endpoint http://localhost:9000
 
-For dual Franka, use ``--robot dual_franka`` with the corresponding plan and
-configuration. Configure the Env and VLA endpoints as described in the
-robot setup guide. Single-arm plans with ``vla_grasp`` need ``--am-endpoint``.
-Flash cannot run with ``--tui``, ``--dashboard``, or ``--explore``.
+For dual Franka, use ``--robot dual_franka`` and the corresponding plan/config.
+Configure Env/VLA endpoints as in the robot setup guide; single-arm plans with
+``vla_grasp`` require ``--am-endpoint``. Replay asks before driver initialization
+(which may reset the robot), before execution, and for the final task verdict.
+Do not use ``--tui``, ``--dashboard`` or ``--explore`` with this mode.
 
-Confirm before driver initialization, which may reset the robot, and
-again before execution. Each step is limited to 0.20 m of TCP translation
-and 0.35 rad of rotation. Invalid pixels or depth, workspace violations,
-excessive motion, and primitive errors stop replay. The left arm uses
-its own base frame for workspace checks.
+Invalid pixels/depth, workspace violations, excessive motions, and primitive
+errors stop replay. Left-arm workspace bounds are checked in the left-base
+frame. A successful RPC does not certify task success: the final operator
+verdict determines the result. ``flash_outcome.json`` and
+``flash_recipe.jsonl`` record the outcome and issued actions.
 
-On single-arm Franka, Flash stops before moving if only one of the two
-anchor selections (demonstration or replay) used nearby foreground depth
-and the depths differ by more than 4 cm. The optional
-:ref:`grounding agent <optional-agent-grounding-fallback>` can retry once
-before Flash stops. Regenerate older v2 plans without anchor depths to
-enable this check.
-
-The operator decides whether the task succeeded. Flash saves the verdict
-in ``flash_outcome.json`` and the issued actions in ``flash_recipe.jsonl``.
+Single-arm Franka generates v2 plans and dual Franka generates v1 plans.
+Regenerate single-arm v1 plans with translations. Experimental supervised replay,
+stage splicing, reference-image selection and historical-point reuse are not
+part of this interface. These commands require robot-specific installation and
+operator validation; offline unit tests do not establish real-robot success.
 
 .. _optional-agent-grounding-fallback:
 
