@@ -17,11 +17,12 @@ from robots.robodojo.env_client import ActionRejected, ExecutionSyncError
 from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
-from rpent.evaluation import EvalCase, EvalRuntime, run_cases
+from rpent.evaluation import EvalCase, EvalInfrastructureError, EvalRuntime, run_cases
 from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.memory import MemoryManager
 from rpent.robots import get_robot_spec
 from rpent.tools.toolkit import ToolCancelled, current_tool_operation
+from rpent.utils.rpc import RpcError
 
 
 class MotionEnv:
@@ -336,6 +337,30 @@ def test_move_to_keeps_execution_receipt_when_final_pose_is_unavailable(motion):
     assert not result["reached"] and result["move_status"] == "not_reached"
     assert result["feedback_error"] == "pose unavailable"
     assert "final_eef_xyz" not in result and "final_dist_m" not in result
+
+
+def test_replay_aborts_when_starting_pose_rpc_fails(toolkit_factory):
+    env, toolkit = toolkit_factory()
+    error = RpcError("env.get_motion_state", "service unavailable")
+
+    def unavailable():
+        raise error
+
+    env.get_motion_state = unavailable
+    evaluator = get_move_to_eval_spec().create_evaluator(
+        get_robot_spec("robodojo"), Namespace()
+    )
+    case = EvalCase(
+        "lost-pose",
+        {"arm": "right", "xyz": env.pose[:3], "quat": env.pose[3:], "substeps": 1},
+        expected={"before_xyz": env.pose[:3]},
+    )
+    with closing(toolkit):
+        runtime = EvalRuntime(env=env, toolkit=toolkit)
+        with pytest.raises(EvalInfrastructureError, match="lost-pose") as exc:
+            run_cases(evaluator, [case], prepare_case=lambda _: runtime)
+        assert exc.value.__cause__ is error
+        assert toolkit.tool_calls_used == 0
 
 
 def test_replay_report_keeps_partial_execution_when_final_pose_is_lost(toolkit_factory):

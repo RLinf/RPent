@@ -215,6 +215,7 @@ class _MoveToEvaluator:
 
     def evaluate_case(self, case: EvalCase, runtime: EvalRuntime) -> CaseResult:
         from rpent.evaluation import CaseResult, EvalInfrastructureError
+        from rpent.utils.rpc import RpcError
 
         toolkit = runtime.toolkit
         if toolkit is None:
@@ -242,7 +243,13 @@ class _MoveToEvaluator:
 
         metrics: dict[str, float | int | bool | None] = {}
         if "before_xyz" in case.expected:
-            actual = self.replay.read_xyz(runtime.env, case.tool_args.get("arm"))
+            try:
+                actual = self.replay.read_xyz(runtime.env, case.tool_args.get("arm"))
+            except RpcError as exc:
+                raise EvalInfrastructureError(
+                    f"failed to read the starting pose for {self.robot} "
+                    f"case {case.case_id!r}: {exc}"
+                ) from exc
             if actual is not None:
                 metrics["replay_before_error_m"] = dist(
                     actual, case.expected["before_xyz"]
