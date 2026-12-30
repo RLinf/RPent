@@ -45,7 +45,7 @@ Observation and Action
    * - Item
      - Description
    * - Observation
-     - Four calibrated 512 × 512 RGB-D views (``agentview``, ``left``, ``right``, ``wrist``). Use ``data.state()`` for pose, joints, raw MuJoCo geometric contacts (not a finger-pad force sensor), step budget and the optional semantic map, and ``data.read(ref)`` for arrays.
+     - Four calibrated 960 × 960 RGB-D views by default (``agentview``, ``left``, ``right``, ``wrist``; planner images are selectively downsampled per camera). Use ``data.state()`` for pose, joints, anonymized finger-pad force contacts and non-finger arm obstacles, step budget and the optional semantic map, and ``data.read(ref)`` for arrays.
    * - Action
      - ``robo.move_pose``, ``robo.move_delta``, ``robo.set_gripper``, ``robo.ground`` (Molmo), and ``robo.finish``.
    * - Reward / success
