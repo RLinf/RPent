@@ -6,7 +6,7 @@
 
 **Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents**
 
-借助 RPent 的 **RUA-Harness**，RUA-R1 在仿真和真机上使用同一套三维感知和机械臂控制工具。
+RPent 为 RUA-R1 提供一套通用于仿真和真机的三维感知与机械臂控制接口。
 
 [快速开始](#快速开始) &emsp; [论文](https://arxiv.org/abs/2612.41437) &emsp; [RLinf](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/README.zh-CN.md) &emsp; [English](README.md)
 

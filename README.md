@@ -6,7 +6,7 @@
 
 **Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents**
 
-RPent’s **RUA-Harness** gives RUA-R1 the same 3D perception and control tools in simulation and on physical robots.
+RPent provides RUA-R1 with a unified interface for 3D perception and robot arm control across simulators and real robots.
 
 [Quick Start](#quick-start) &emsp; [Paper](https://arxiv.org/abs/2612.41437) &emsp; [RLinf](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/README.md) &emsp; [简体中文](README.zh-CN.md)
 
