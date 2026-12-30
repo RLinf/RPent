@@ -17,6 +17,10 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import shutil
+import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -43,6 +47,7 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils import logging as logging_module
+from rpent.utils.config import get_repo_root
 
 
 class FakeEnv:
@@ -378,6 +383,50 @@ def test_gripper_stop_is_reported_to_planner(gripper_toolkit, monkeypatch, flag)
         "error": result.data["error"],
     }
     assert "error" not in payload
+
+
+def test_dashboard_gripper_controls():
+    if not shutil.which("node") and not os.environ.get("CI"):
+        pytest.skip("Node.js not found on PATH")
+
+    controls = get_repo_root() / "rpent/dashboard/static/primitive_controls.js"
+    schemas = [
+        FrankaPrimitives.set_gripper.input_schema,
+        FrankaPrimitives.vla_grasp.input_schema,
+        {"type": "object", "properties": {}},
+    ]
+    subprocess.run(
+        ["node", "--input-type=module", "-", json.dumps(schemas)],
+        input=controls.read_text()
+        + """
+import assert from "node:assert/strict";
+
+const [gripper, grasp, empty] = JSON.parse(process.argv[2]).map(
+  input_schema => analyzePrimitiveSchema({input_schema})
+);
+assert.equal(gripper.expandAdvanced, true);
+assert.equal(grasp.expandAdvanced, false);
+assert.equal(empty.expandAdvanced, false);
+const mode = gripper.fields.find(field => field.name === "mode");
+assert.equal(mode.type, "string");
+assert.deepEqual(mode.schema.enum, ["open", "close"]);
+
+const values = {open: "false", mode: ""};
+const form = {
+  querySelectorAll: () => gripper.fields.map(({name}) => ({
+    dataset: {field: name},
+    classList: {remove() {}},
+    querySelectorAll: () => [{value: values[name]}],
+  })),
+};
+assert.deepEqual(readPrimitiveArguments(form, gripper.fields, {}), {open: false});
+values.open = "";
+values.mode = "close";
+assert.deepEqual(readPrimitiveArguments(form, gripper.fields, {}), {mode: "close"});
+""",
+        text=True,
+        check=True,
+    )
 
 
 def test_gripper_tool_registration_and_state_capture(gripper_toolkit, tmp_path):

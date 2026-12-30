@@ -156,6 +156,10 @@ to open the gripper. Use ``open=False`` or ``mode="close"`` to close it.
 If you supply both arguments, they must agree. On dual Franka, specify the
 arm when you call ``open_gripper`` or ``close_gripper``.
 
+In the Dashboard, select ``set_gripper`` under **Primitive controls**.
+Choose ``open`` or ``close`` from the ``mode`` menu, leave ``open`` unset,
+and click **Execute**.
+
 Near an edge, ``back_project`` can select a closer surface. Compare
 ``depth_m`` with ``raw_depth_at_pixel_m`` (``null`` for an invalid center
 pixel). If ``foreground_replaced`` is true, check that you meant to select
@@ -207,8 +211,8 @@ write ``annotations.json`` keyed by the source step number::
 Every translation needs a semantic anchor; every rotation needs an intent and
 ``relative`` or ``fixed`` rotation mode. Single Franka uses ``third_person`` or
 ``wrist``; dual Franka uses ``base``, ``d455``, ``left_wrist`` or ``right_wrist``.
-The selected view must have depth and valid calibration. Keep each recorded
-translation within 0.20 m and each rotation within 0.35 rad.
+The selected view must have depth and valid calibration. Replay limits each
+TCP translation to 0.20 m and each rotation to 0.35 rad.
 
 Generate a plan offline from the reviewed recording (Molmo must be reachable)::
 
@@ -227,6 +231,11 @@ Re-record after such changes; older recordings without provenance cannot be used
 Replay also checks the plan against the current files. Known observation/verdict
 records and an initial confirmed scene reset are excluded from the plan; resets
 after task actions are rejected to prevent combining attempts. Dual Franka uses ``--robot dual_franka --task dual_franka_t0``.
+
+If Flash warns that it used foreground depth, check the image from before
+the indicated step. Moving the object can trigger the 4 cm check even if
+replay selects the same surface. To pick a point away from the edge,
+refine ``phrase`` in ``annotations.json`` and regenerate the plan.
 
 With an operator present, replay and verify the plan on the intended robot
 from a dedicated terminal::

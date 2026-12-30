@@ -213,7 +213,7 @@ def test_regeneration_recomputes_offset_and_replay_reaches_recorded_target(
 
 @pytest.mark.parametrize("source_col,live_col", [(7, 6), (6, 7)])
 def test_flash_depth_edge_switch_requires_reselection(
-    franka_recording, record_franka_rgbd, tmp_path, source_col, live_col
+    franka_recording, record_franka_rgbd, tmp_path, source_col, live_col, caplog
 ):
     # Both center pixels are 1 m away. Only column 6 sees the rim in its window.
     depth = np.ones((12, 12))
@@ -233,6 +233,14 @@ def test_flash_depth_edge_switch_requires_reselection(
         {"1": {"camera": "third_person", "phrase": "cup rim", "intent": "approach"}},
         selector(source_col),
     )
+    if source_col == 6:
+        (warning,) = caplog.messages
+        assert "source step 1" in warning
+        assert "third_person" in warning and "cup rim" in warning
+        assert "1.0 m" in warning and "0.94 m" in warning
+    else:
+        assert not caplog.messages
+
     workspace = {"ee_pose_limit_min": [-1, -1, 0], "ee_pose_limit_max": [1, 1, 1]}
     env = ReplayEnv(depth, franka_recording.load("camera_meta.json"))
     with closing(_toolkit(env, tmp_path)) as toolkit:

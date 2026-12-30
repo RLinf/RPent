@@ -38,6 +38,9 @@ from robots.franka.flash.common import (
     tcp_pose,
     validate_card,
 )
+from rpent.utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 def generate(
@@ -127,6 +130,17 @@ def generate(
                     entry["projection"] = FRANKA_PROJECTION
                     anchor["depth_m"] = projection["depth_m"]
                     anchor["foreground_replaced"] = projection["foreground_replaced"]
+                    if anchor["foreground_replaced"]:
+                        logger.warning(
+                            "Flash source step %d (%s, %r) replaced the center depth "
+                            "of %s m with a foreground depth of %s m. Check the "
+                            "selected surface and prefer an anchor away from the edge.",
+                            step,
+                            anchor["camera"],
+                            anchor["phrase"],
+                            projection["raw_depth_at_pixel_m"],
+                            anchor["depth_m"],
+                        )
                 entry.update(
                     anchor=anchor,
                     offset_xyz=(after[:3] - point).tolist(),
@@ -196,9 +210,7 @@ def main() -> None:
     args.destination.parent.mkdir(parents=True, exist_ok=True)
     with args.destination.open("x") as file:
         json.dump(card, file, indent=2, allow_nan=False)
-    from rpent.utils.logging import get_logger
-
-    get_logger(__name__).info("Saved Flash plan to %s", args.destination)
+    logger.info("Saved Flash plan to %s", args.destination)
 
 
 if __name__ == "__main__":

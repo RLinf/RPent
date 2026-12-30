@@ -18,10 +18,14 @@ export function analyzePrimitiveSchema(primitive) {
   for (const [name, fieldSchema] of Object.entries(schema.properties)) {
     const types = normalizedTypes(fieldSchema);
     if (types.length === 1 && SCALAR_TYPES.has(types[0])) {
+      // Nullable enums keep their choices on the non-null branch.
+      const scalar = fieldSchema.type
+        ? fieldSchema
+        : fieldSchema.anyOf.find(choice => choice.type === types[0]);
       fields.push({
         name,
         type: types[0],
-        schema: fieldSchema,
+        schema: scalar,
         required: required.has(name),
       });
       continue;
@@ -55,7 +59,7 @@ export function analyzePrimitiveSchema(primitive) {
   if ([...required].some(name => !names.has(name))) {
     return { supported: false, reason: "required field is missing from properties" };
   }
-  return { supported: true, fields };
+  return { supported: true, fields, expandAdvanced: fields.length > 0 && required.size === 0 };
 }
 
 function makeInput(field, copy) {

@@ -110,6 +110,8 @@ Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``view_perceptio
 
 单臂用 ``set_gripper`` 控制夹爪。传入 ``open=True`` 或 ``mode="open"`` 打开夹爪，传入 ``open=False`` 或 ``mode="close"`` 闭合夹爪。同时填写两个参数时，开合方向必须一致。双臂用 ``open_gripper`` 和 ``close_gripper``，并指定左臂或右臂。
 
+在 Dashboard 的 **Primitive 控制** 面板中选择 ``set_gripper``。把 ``open`` 保持为“不设置”，在 ``mode`` 下拉框中选择 ``open`` 或 ``close``，然后点击“执行”。
+
 在物体边缘选点时，``back_project`` 可能会取较近的前景深度。可对比实际采用的 ``depth_m`` 和中心像素的原始深度 ``raw_depth_at_pixel_m``。中心深度无效时，后者为 ``null``。如果 ``foreground_replaced`` 为真，请先确认目标确实在前景上，再使用返回的坐标。
 
 如果 RealSense 录制数据的畸变模型为 ``brown_conrady`` 或 ``inverse_brown_conrady``，且五个畸变系数均为零，反投影时无需安装 ``pyrealsense2``。
@@ -140,7 +142,8 @@ Franka Flash 任务卡
 每次平移都需要语义锚点；每次旋转都需要意图及 ``relative`` 或 ``fixed`` 模式。
 单臂可使用 ``third_person``、``wrist``；双臂可使用 ``base``、``d455``、
 ``left_wrist``、``right_wrist``。所选视角必须具有深度和有效标定。
-单步平移限制为 0.20 m，单步旋转限制为 0.35 rad。
+
+回放时，TCP 单步平移上限为 0.20 m，单步旋转上限为 0.35 rad。
 
 从审阅后的记录生成任务卡；此操作不连接机器人，但需要可访问的 Molmo 服务::
 
@@ -157,6 +160,8 @@ Franka Flash 任务卡
 已知观察、确认记录及初始确认的场景重置不进入任务卡；任务动作之后的重置会被拒绝，
 避免拼接不同尝试。
 双臂改用 ``--robot dual_franka --task dual_franka_t0``。
+
+如果生成任务卡时提示采用了前景深度，请核对相应步骤执行前的图像。物体移动后，即使回放时选中了同一表面，也可能触发 4 cm 检查。可修改 ``annotations.json`` 中该步的 ``phrase``，把锚点选在远离边缘的位置，再重新生成任务卡。
 
 请在操作员值守下，使用独立终端在目标机器人上回放并验证任务卡::
 
