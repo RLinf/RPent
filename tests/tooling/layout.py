@@ -204,6 +204,18 @@ def _imports(path: Path, root: Path) -> list[tuple[int, str]]:
     return imports
 
 
+def _collect_call_imports(node: ast.AST | None) -> list[tuple[int, str]]:
+    if node is None:
+        return []
+    imports: list[tuple[int, str]] = []
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call):
+            target = _literal_import_target(child)
+            if target is not None:
+                imports.append((child.lineno, target))
+    return imports
+
+
 def _collect_imports_from_nodes(
     path: Path, root: Path, nodes: list[ast.stmt]
 ) -> list[tuple[int, str]]:
@@ -229,33 +241,48 @@ def _collect_imports_from_nodes(
             if _is_type_checking(node.test):
                 imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
             else:
+                imports.extend(_collect_call_imports(node.test))
                 imports.extend(_collect_imports_from_nodes(path, root, node.body))
                 imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
         elif isinstance(node, (ast.Try, getattr(ast, "TryStar", ()))):
             imports.extend(_collect_imports_from_nodes(path, root, node.body))
             for handler in node.handlers:
+                imports.extend(_collect_call_imports(handler.type))
                 imports.extend(_collect_imports_from_nodes(path, root, handler.body))
             imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
             imports.extend(_collect_imports_from_nodes(path, root, node.finalbody))
-        elif isinstance(
-            node, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
-        ):
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                imports.extend(_collect_call_imports(item.context_expr))
             imports.extend(_collect_imports_from_nodes(path, root, node.body))
-            if hasattr(node, "orelse"):
-                imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            imports.extend(_collect_call_imports(node.iter))
+            imports.extend(_collect_imports_from_nodes(path, root, node.body))
+            imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
+        elif isinstance(node, ast.While):
+            imports.extend(_collect_call_imports(node.test))
+            imports.extend(_collect_imports_from_nodes(path, root, node.body))
+            imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
         elif isinstance(node, getattr(ast, "Match", ())):
+            imports.extend(_collect_call_imports(node.subject))
             for case in node.cases:
+                imports.extend(_collect_call_imports(case.guard))
                 imports.extend(_collect_imports_from_nodes(path, root, case.body))
         elif isinstance(node, ast.ClassDef):
+            for expr in (*node.decorator_list, *node.bases):
+                imports.extend(_collect_call_imports(expr))
+            for kw in node.keywords:
+                imports.extend(_collect_call_imports(kw.value))
             imports.extend(_collect_imports_from_nodes(path, root, node.body))
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
+            for expr in (
+                *node.decorator_list,
+                *node.args.defaults,
+                *node.args.kw_defaults,
+            ):
+                imports.extend(_collect_call_imports(expr))
         else:
-            for child in ast.walk(node):
-                if isinstance(child, ast.Call):
-                    target = _literal_import_target(child)
-                    if target is not None:
-                        imports.append((child.lineno, target))
+            imports.extend(_collect_call_imports(node))
     return imports
 
 

@@ -20,7 +20,7 @@ import asyncio
 import contextlib
 import threading
 from collections.abc import Awaitable
-from typing import TypeVar
+from typing import Any, TypeVar
 
 T = TypeVar("T")
 
@@ -48,7 +48,7 @@ class PlannerCancelController:
         self._internal_requested = False
         self._reason: str | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._child: asyncio.Task[object] | None = None
+        self._child: asyncio.Task[Any] | None = None
         self._child_cancel_sent = False
 
     @property
@@ -59,12 +59,12 @@ class PlannerCancelController:
 
     def active_child_task(
         self,
-    ) -> tuple[asyncio.AbstractEventLoop | None, asyncio.Task[object] | None]:
+    ) -> tuple[asyncio.AbstractEventLoop | None, asyncio.Task[Any] | None]:
         """Return a snapshot of the active ``(loop, child_task)``, if any."""
         with self._lock:
             return self._loop, self._child
 
-    def _cancel_child_once(self, child: asyncio.Task[object]) -> None:
+    def _cancel_child_once(self, child: asyncio.Task[Any]) -> None:
         with self._lock:
             if self._child is not child or self._child_cancel_sent:
                 return
@@ -129,18 +129,18 @@ class PlannerCancelController:
 
         with self._lock:
             self._loop = loop
-            self._child = child  # type: ignore[assignment]
+            self._child = child
             self._child_cancel_sent = False
             cancel_now = self._internal_requested
         if cancel_now:
-            self._cancel_child_once(child)  # type: ignore[arg-type]
+            self._cancel_child_once(child)
 
         try:
             await asyncio.wait({child})
         except asyncio.CancelledError:
             # Caller was externally cancelled. Stop child once (if not already
             # stopping) and drain cleanup through any repeated cancellations.
-            self._cancel_child_once(child)  # type: ignore[arg-type]
+            self._cancel_child_once(child)
             while not child.done():
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await asyncio.shield(child)

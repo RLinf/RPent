@@ -115,10 +115,9 @@ def test_cancel_controller_pre_cancelled_closes_coroutine() -> None:
     controller = PlannerCancelController()
     controller.cancel_internal("early_stop")
     entered = False
-    closed = False
 
     async def _child() -> str:
-        nonlocal entered, closed
+        nonlocal entered
         entered = True
         return "never"
 
