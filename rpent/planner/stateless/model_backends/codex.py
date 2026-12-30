@@ -200,7 +200,6 @@ class CodexTextBackend:
         self._codex: Any = None
         self._codex_started = False
         self._needs_reset = False
-        self._cancelled = False
         self._closed = False
         self._cancel_controller = PlannerCancelController()
         self._capture_state: Any = None
@@ -234,8 +233,6 @@ class CodexTextBackend:
         return self._temp_dir.name
 
     def cancel(self) -> None:
-        with self._turn_lock:
-            self._cancelled = True
         self._cancel_controller.cancel_internal("cancelled")
 
     def adapt_system_prompt(self, raw_system_prompt: str) -> str:
@@ -482,11 +479,7 @@ class CodexTextBackend:
         state = _CodexTurnState()
 
         with self._turn_lock:
-            if (
-                self._closed
-                or self._cancelled
-                or self._cancel_controller.is_internally_cancelled
-            ):
+            if self._closed or self._cancel_controller.is_internally_cancelled:
                 return BackendTurnResult(
                     code=None, status="cancelled", error="cancelled", elapsed_s=0.0
                 )
@@ -545,7 +538,7 @@ class CodexTextBackend:
                     tools,
                     elapsed_s=round(time.monotonic() - started, 4),
                     timeout_s=eff_timeout,
-                    cancelled=self._cancelled,
+                    cancelled=self._cancel_controller.is_internally_cancelled,
                 )
         finally:
             if (

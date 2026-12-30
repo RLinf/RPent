@@ -85,7 +85,6 @@ PLANNER_CONTEXT_FORBIDDEN_PACKAGES = (
     "rpent.prompt",
     "rpent.session",
     "rpent.spatial",
-    "rpent.cli",
     "rpent.dashboard",
     "rpent.code_policy",
 )

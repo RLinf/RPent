@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Coroutine
 from typing import Any, TypeVar
 
 T = TypeVar("T")
@@ -113,9 +113,8 @@ class PlannerCancelController:
             already_cancelled = self._internal_requested
             reason = self._reason or "cancelled"
         if already_cancelled:
-            close = getattr(coro, "close", None)
-            if callable(close):
-                close()
+            if isinstance(coro, Coroutine):
+                coro.close()
             raise InternalCancelError(reason)
 
         if asyncio.iscoroutine(coro):

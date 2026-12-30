@@ -229,6 +229,20 @@ def test_planner_cancellation_pre_cancelled_short_circuits_with_controller() -> 
     assert inspect.getcoroutinestate(coro) == inspect.CORO_CLOSED
 
 
+def test_run_planner_loop_rejects_controller_without_cancellation() -> None:
+    from rpent.planner.base import run_planner_loop
+
+    controller = PlannerCancelController()
+
+    async def _solve():  # type: ignore[no-untyped-def]
+        raise AssertionError("solve must not be entered")
+
+    coro = _solve()
+    with pytest.raises(ValueError, match="cancel_controller requires cancellation"):
+        run_planner_loop(coro, None, cancel_controller=controller)
+    assert inspect.getcoroutinestate(coro) == inspect.CORO_CLOSED
+
+
 def test_internal_cancel_error_is_not_cancelled_error_subclass() -> None:
     assert not issubclass(InternalCancelError, asyncio.CancelledError)
     assert issubclass(InternalCancelError, Exception)

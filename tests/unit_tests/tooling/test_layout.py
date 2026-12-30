@@ -409,7 +409,6 @@ def test_check_imports_enforces_planner_context_boundaries(tmp_path):
         "rpent/planner/context/ must not import rpent.prompt",
         "rpent/planner/context/ must not import rpent.session",
         "rpent/planner/context/ must not import rpent.spatial",
-        "rpent/planner/context/ must not import rpent.cli",
         "rpent/planner/ must not import rpent.cli",
         "rpent/planner/context/ must not import rpent.dashboard",
         "rpent/planner/context/ must not import rpent.code_policy",

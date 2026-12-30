@@ -352,6 +352,9 @@ def run_planner_loop(
 ) -> PlannerResult:
     """Run a planner loop with optional cancellation from another thread."""
     if cancellation is None:
+        if cancel_controller is not None:
+            solve.close()
+            raise ValueError("cancel_controller requires cancellation to be provided")
         return asyncio.run(solve)
     with closing(solve):
         return asyncio.run(
