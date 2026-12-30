@@ -27,6 +27,7 @@ from rpent.evaluation import (
     CaseResult,
     EvalCase,
     EvalInfrastructureError,
+    EvalRuntime,
     ReplayBundle,
     ReplayCaseExtras,
     ToolEvalSpec,
@@ -38,7 +39,8 @@ from rpent.evaluation import (
 )
 from rpent.robots import ReplaySpec, get_robot_spec
 from rpent.session import EnvState, Payload
-from rpent.tools import ToolValidationError
+from rpent.tools import Toolkit, ToolValidationError
+from rpent.utils.logging import get_output_dir, scoped_output_dir
 
 
 @pytest.mark.parametrize(
@@ -158,6 +160,15 @@ def test_partial_report_keeps_completed_cases_and_previous_output(tmp_path, capl
     assert report["cases"][1]["details"]["source"] == {"call": 2}
 
 
+def test_run_cases_borrows_a_directly_supplied_runtime():
+    runtime = EvalRuntime(toolkit=Mock(spec=Toolkit))
+    case = EvalCase("c1", {})
+    evaluate = Mock(return_value=CaseResult("c1", True))
+    run_cases(_evaluator(evaluate), [case], prepare_case=lambda _: runtime)
+    evaluate.assert_called_once_with(case, runtime)
+    runtime.toolkit.close.assert_not_called()
+
+
 def test_run_cases_keeps_structured_tool_validation_errors():
     def evaluate(_case, _runtime):
         raise ToolValidationError(
@@ -191,9 +202,13 @@ def _pass(case, _runtime):
     return CaseResult(case.case_id, True)
 
 
-def _spec(components=("env",), evaluate=_pass):
+def _spec(components=("env",), evaluate=_pass, *, requires_toolkit=False):
     return ToolEvalSpec(
-        "demo", "Demo", lambda *_: _evaluator(evaluate), runtime_components=components
+        "demo",
+        "Demo",
+        lambda *_: _evaluator(evaluate),
+        runtime_components=components,
+        requires_toolkit=requires_toolkit,
     )
 
 
@@ -250,7 +265,9 @@ def test_export_random_scene_without_action_prefix(
     assert case.source["step"] == 3
 
 
-def test_offline_tool_needs_no_episode_or_runtime(robot, tmp_path):
+def test_offline_tool_needs_no_episode_or_runtime(robot, tmp_path, monkeypatch):
+    build = Mock()
+    monkeypatch.setattr("rpent.robots.get_toolkit", build)
     path = tmp_path / "offline.json"
     path.write_text(
         json.dumps(
@@ -268,10 +285,15 @@ def test_offline_tool_needs_no_episode_or_runtime(robot, tmp_path):
     report = run_tool_eval(_spec(()), bundle, robot_spec=robot, args=Namespace())
     assert report.succeeded == 1
     robot.init_runtime.assert_not_called()
+    build.assert_not_called()
 
 
-def test_shared_services_span_episodes_but_env_resets_before_each_case(robot):
+@pytest.mark.parametrize("keep_logs", [False, True])
+def test_shared_services_span_episodes_but_env_resets_before_each_case(
+    robot, tmp_path, monkeypatch, keep_logs
+):
     events = []
+    configs = []
 
     def start(args, _dir, _sink, components):
         assert args.no_am
@@ -289,7 +311,31 @@ def test_shared_services_span_episodes_but_env_resets_before_each_case(robot):
         )
         return [daemon], {"env": env}
 
+    class CaseToolkit(Toolkit):
+        def __init__(
+            self, *, runtime_kwargs, dashboard_events, config, mode, state_output_dir
+        ):
+            super().__init__(memory=None, dashboard_events=dashboard_events)
+            self.env = runtime_kwargs["env"]
+            self.output_dir = state_output_dir
+            assert runtime_kwargs["reset_on_init"] is False
+            assert runtime_kwargs["sam3_client"] == "shared"
+            assert mode == "evaluation" and not config.use_memory
+            assert config.output_dir == state_output_dir == get_output_dir()
+            assert state_output_dir.is_dir()
+            configs.append(config)
+            events.append("build toolkit")
+
+        def close(self):
+            assert get_output_dir() == self.output_dir
+            events.append("close toolkit")
+            super().close()
+
+    monkeypatch.setattr("robots.libero.get_toolkit", CaseToolkit)
+
     def evaluate(case, runtime):
+        assert runtime.toolkit.env is runtime.env
+        assert get_output_dir() == runtime.toolkit.output_dir
         events.append(case.case_id)
         return CaseResult(case.case_id, runtime.services["sam3_client"] == "shared")
 
@@ -298,33 +344,58 @@ def test_shared_services_span_episodes_but_env_resets_before_each_case(robot):
             f"replay {actions[0]['data']}"
         ),
         scene_arg_keys=("seed",),
+        toolkit_defaults={"reset_on_init": False, "sam3_client": None},
     )
-    episodes = {"a": {"env_config": {"seed": 1}}, "b": {"env_config": {"seed": 2}}}
+    episodes = {
+        "a": {
+            "env_config": {"seed": 1},
+            "recipe_tag": "pick",
+            "task_desc": {"task": 3},
+        },
+        "b": {"env_config": {"seed": 2}},
+    }
     cases = (
         EvalCase("c1", {}, "a", ({"format": "step", "data": [1]},)),
         EvalCase("c2", {}, "a"),
         EvalCase("c3", {}, "b"),
     )
-    report = run_tool_eval(
-        _spec(("sam3", "env"), evaluate),
-        ReplayBundle("demo", robot.name, episodes, cases),
-        robot_spec=replace(robot, init_runtime=start, replay=replay),
-        args=Namespace(seed=0),
-    )
+    logs = tmp_path / "logs" if keep_logs else None
+    with scoped_output_dir(tmp_path):
+        report = run_tool_eval(
+            _spec(("sam3", "env"), evaluate, requires_toolkit=True),
+            ReplayBundle("demo", robot.name, episodes, cases),
+            robot_spec=replace(robot, init_runtime=start, replay=replay),
+            args=Namespace(seed=0),
+            log_dir=logs,
+        )
+        assert get_output_dir() == tmp_path
     assert report.succeeded == 3
+    assert [config.recipe_tag for config in configs] == ["pick", "pick", "b"]
+    assert [config.task_desc for config in configs] == [{"task": 3}, {"task": 3}, {}]
+    dirs = {config.output_dir for config in configs}
+    assert len(dirs) == 3
+    assert all(path.exists() == keep_logs for path in dirs)
+    if keep_logs:
+        assert all(path.is_relative_to(logs) for path in dirs)
     assert events == [
         "start shared",
         "start 1",
         "reset 1",
         "replay [1]",
+        "build toolkit",
         "c1",
+        "close toolkit",
         "reset 1",
+        "build toolkit",
         "c2",
+        "close toolkit",
         "close 1",
         "stop 1",
         "start 2",
         "reset 2",
+        "build toolkit",
         "c3",
+        "close toolkit",
         "close 2",
         "stop 2",
         "stop shared",
@@ -435,9 +506,9 @@ def test_startup_failure_rolls_back_and_only_keeps_explicit_logs(
     assert not list(tmp_path.glob("*.json"))
 
 
-@pytest.mark.parametrize("failure_at", ["reset", "replay", "evaluate"])
+@pytest.mark.parametrize("failure_at", ["reset", "replay", "toolkit", "evaluate"])
 def test_aborted_run_preserves_progress_and_releases_services_in_reverse_order(
-    robot, bundle, tmp_path, failure_at
+    robot, bundle, tmp_path, failure_at, monkeypatch
 ):
     error = ConnectionError("env disconnected")
     events = []
@@ -450,6 +521,10 @@ def test_aborted_run_preserves_progress_and_releases_services_in_reverse_order(
     if failure_at == "reset":
         env.reset.side_effect = [None, error]
     replay = Mock(side_effect=error if failure_at == "replay" else None)
+    first = SimpleNamespace(close=lambda: events.append("toolkit1"))
+    second = SimpleNamespace(close=lambda: events.append("toolkit2"))
+    build = Mock(side_effect=[first, error if failure_at == "toolkit" else second])
+    monkeypatch.setattr("rpent.robots.get_toolkit", build)
     robot.init_runtime.side_effect = [
         ([daemon("shared1"), daemon("shared2")], {}),
         ([daemon("env1"), daemon("env2")], {"env": env}),
@@ -464,7 +539,7 @@ def test_aborted_run_preserves_progress_and_releases_services_in_reverse_order(
     )
     with pytest.raises(EvalInfrastructureError) as exc:
         run_tool_eval(
-            _spec(("env", "sam3"), evaluate),
+            _spec(("env", "sam3"), evaluate, requires_toolkit=True),
             replace(bundle, cases=cases),
             robot_spec=replace(robot, replay=ReplaySpec(replay)),
             args=Namespace(),
@@ -475,12 +550,27 @@ def test_aborted_run_preserves_progress_and_releases_services_in_reverse_order(
         assert "ep" in str(exc.value) and "c2" in str(exc.value)
     assert evaluate.call_count == (2 if failure_at == "evaluate" else 1)
     assert env.reset.call_count == 2
-    assert events == ["close", "env2", "env1", "shared2", "shared1"]
+    closed = ["toolkit1", "toolkit2"] if failure_at == "evaluate" else ["toolkit1"]
+    assert events == [*closed, "close", "env2", "env1", "shared2", "shared1"]
     assert not (tmp_path / "report.json").exists()
     partial = json.loads((tmp_path / "report.partial.json").read_text())
     assert partial["aborted_case_id"] == "c2"
     assert partial["error"] == str(exc.value)
     assert [c["case_id"] for c in partial["report"]["cases"]] == ["c1"]
+
+
+def test_case_error_closes_only_the_owned_toolkit(robot, bundle, monkeypatch):
+    env = Mock()
+    robot.init_runtime.return_value = ([], {"env": env})
+    toolkit = Mock(spec=Toolkit)
+    monkeypatch.setattr("rpent.robots.get_toolkit", Mock(return_value=toolkit))
+    spec = _spec(
+        evaluate=Mock(side_effect=ValueError("bad call")), requires_toolkit=True
+    )
+    report = run_tool_eval(spec, bundle, robot_spec=robot, args=Namespace())
+    assert report.failure_breakdown == {"exception:ValueError": 1}
+    toolkit.close.assert_called_once_with()
+    env.close.assert_not_called()
 
 
 def test_borrowed_env_is_reset_but_not_closed(robot, bundle):

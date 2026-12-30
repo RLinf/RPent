@@ -672,8 +672,12 @@ class _LiberoBackend:
         )
 
 
+@pytest.mark.parametrize(
+    "task_desc",
+    [{}, {"policy_kind": None}, {"policy_kind": "vla"}, {"policy_kind": "wam"}],
+)
 def test_replay_toolkit_starts_from_the_last_libero_observation(
-    make_server_and_client, tmp_path, monkeypatch
+    make_server_and_client, tmp_path, monkeypatch, task_desc
 ):
     from components.sim.libero.env_server import LiberoEnvFacade
     from robots.libero.env_client import LiberoEnvClient
@@ -695,13 +699,14 @@ def test_replay_toolkit_starts_from_the_last_libero_observation(
         toolkit = get_toolkit(
             "libero",
             runtime_kwargs={**replay.toolkit_defaults, "env": env},
-            config=RunConfig(
-                "replay", tmp_path, {}, {"policy_kind": None}, use_memory=False
-            ),
+            config=RunConfig("replay", tmp_path, {}, task_desc, use_memory=False),
             dashboard_events=NullDashboardEventSink(),
             state_output_dir=tmp_path,
         )
         with closing(toolkit):
+            assert toolkit.primitives.policy_kind == task_desc.get("policy_kind")
+            assert toolkit.get_tool("pi0_pick") is None
+            assert toolkit.get_tool("wam_act") is None
             assert toolkit.state.get(0).state["robot0_eef_pos"] == [1.0] * 3
             result = toolkit.get_tool("move_to")(xyz=[1.0] * 3, max_steps=0)
             assert result.data["reached"]

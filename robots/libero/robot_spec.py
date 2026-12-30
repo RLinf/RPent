@@ -223,7 +223,11 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         replay=ReplaySpec(
             replay_actions=replay_libero_actions,
-            toolkit_defaults={"reset_on_init": False, "sam3_client": None},
+            toolkit_defaults={
+                "reset_on_init": False,
+                "model": None,
+                "sam3_client": None,
+            },
             is_terminal_action=_is_terminal_action,
             tools={
                 "move_to": MoveToReplay(
@@ -273,6 +277,7 @@ def get_toolkit(
 
     primitive_kwargs = dict(runtime_kwargs)
     geometry_grounder = primitive_kwargs.pop("geometry_grounder", None)
+    default_policy_kind = "vla" if primitive_kwargs.get("reset_on_init", True) else None
 
     return LiberoToolkit(
         runtime_kwargs=primitive_kwargs,
@@ -284,7 +289,7 @@ def get_toolkit(
         mode=mode,
         attempts_per_session=attempts_per_session,
         state_output_dir=state_output_dir,
-        policy_kind=config.task_desc.get("policy_kind", "vla"),
+        policy_kind=config.task_desc.get("policy_kind", default_policy_kind),
     )
 
 

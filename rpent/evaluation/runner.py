@@ -19,8 +19,10 @@ from __future__ import annotations
 import argparse
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from dataclasses import replace
+from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,7 +38,7 @@ from rpent.evaluation.tool import (
     ToolEvaluator,
     summarize_report,
 )
-from rpent.utils.logging import get_logger
+from rpent.utils.logging import get_logger, scoped_output_dir
 
 if TYPE_CHECKING:
     from rpent.robots.robot_spec import RobotSpec
@@ -165,11 +167,16 @@ def run_cases(
     evaluator: ToolEvaluator,
     cases: Sequence[EvalCase],
     *,
-    prepare_case: Callable[[EvalCase], EvalRuntime] | None = None,
+    prepare_case: Callable[
+        [EvalCase], EvalRuntime | AbstractContextManager[EvalRuntime]
+    ]
+    | None = None,
     output_path: Path | str | None = None,
 ) -> EvalReport:
     """Evaluate cases and optionally save a JSON report.
 
+    ``prepare_case`` may return a borrowed runtime or a context manager that
+    owns the case's resources for the duration of ``evaluate_case``.
     On infrastructure failure, save any completed cases to a separate
     ``.partial.json`` file when an output path was supplied, then re-raise.
     """
@@ -178,8 +185,12 @@ def run_cases(
     for index, case in enumerate(cases, start=1):
         started = time.perf_counter()
         try:
-            runtime = prepare_case(case) if prepare_case is not None else EvalRuntime()
-            result = evaluator.evaluate_case(case, runtime)
+            prepared = prepare_case(case) if prepare_case is not None else EvalRuntime()
+            scope = (
+                nullcontext(prepared) if isinstance(prepared, EvalRuntime) else prepared
+            )
+            with scope as runtime:
+                result = evaluator.evaluate_case(case, runtime)
             details = dict(result.details)
             if case.source:
                 details.setdefault("source", dict(case.source))
@@ -250,6 +261,7 @@ def run_tool_eval(
 ) -> EvalReport:
     """Manage robot services and prefix replay while evaluating ``bundle`` with ``spec``."""
     from rpent.dashboard.events import NullDashboardEventSink
+    from rpent.robots import RunConfig, get_toolkit
 
     base_args = argparse.Namespace(**vars(args))
     if not any(comp in spec.runtime_components for comp in ("vla", "wam")):
@@ -350,7 +362,7 @@ def run_tool_eval(
             shared_daemons.extend(started_daemons)
             shared_services.update(started_kwargs)
 
-        def _prepare_case(case: EvalCase) -> EvalRuntime:
+        def _prepare_env(case: EvalCase) -> EvalRuntime:
             nonlocal active_env, active_owned_env, active_episode_id
             nonlocal unique_services, spawn_index
 
@@ -422,10 +434,48 @@ def run_tool_eval(
                 services={**shared_services, **unique_services},
             )
 
+        case_numbers = count(1)
+
+        @contextmanager
+        def _prepare_case(case: EvalCase) -> Iterator[EvalRuntime]:
+            runtime = _prepare_env(case)
+            case_dir = resolved_log_dir / "cases" / f"{next(case_numbers):06d}"
+            with scoped_output_dir(case_dir):
+                try:
+                    case_dir.mkdir(parents=True, exist_ok=True)
+                    episode = (
+                        bundle.episodes[case.episode_id] if case.episode_id else {}
+                    )
+                    config = RunConfig(
+                        recipe_tag=episode.get("recipe_tag")
+                        or case.episode_id
+                        or case.case_id,
+                        output_dir=case_dir,
+                        prompt_vars={},
+                        task_desc=dict(episode.get("task_desc") or {}),
+                        use_memory=False,
+                    )
+                    defaults = replay_spec.toolkit_defaults if replay_spec else {}
+                    toolkit = get_toolkit(
+                        robot_spec.name,
+                        runtime_kwargs={**defaults, **runtime.services},
+                        dashboard_events=NullDashboardEventSink(),
+                        config=config,
+                        mode="evaluation",
+                        state_output_dir=case_dir,
+                    )
+                except Exception as exc:
+                    raise EvalInfrastructureError(
+                        f"failed to build {robot_spec.name} toolkit for case "
+                        f"{case.case_id!r} in episode {case.episode_id!r}: {exc}"
+                    ) from exc
+                with closing(toolkit):
+                    yield replace(runtime, toolkit=toolkit)
+
         return run_cases(
             evaluator,
             bundle.cases,
-            prepare_case=_prepare_case,
+            prepare_case=_prepare_case if spec.requires_toolkit else _prepare_env,
             output_path=output_path,
         )
     finally:

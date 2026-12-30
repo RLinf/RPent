@@ -78,7 +78,8 @@ class LiberoToolkit(Toolkit):
             dashboard_events=dashboard_events,
             state=state,
             memory=memory,
-            action_model_available=policy_kind is not None,
+            action_model_available=policy_kind is not None
+            and runtime_kwargs.get("model") is not None,
         )
         self._mode = mode
         self._policy_kind = policy_kind

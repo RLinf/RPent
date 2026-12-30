@@ -262,7 +262,7 @@ def test_generic_localization_is_registered_with_libero_observations(
         segment=lambda *a, **kw: Sam3Result(found=True, mask=mask, score=0.9)
     )
     tk = toolkit.LiberoToolkit(
-        runtime_kwargs={"env": object(), "sam3_client": sam},
+        runtime_kwargs={"env": object(), "model": object(), "sam3_client": sam},
         generic_tools=True,
         geometry_grounder=object() if enabled else None,
         dashboard_events=NullDashboardEventSink(),
@@ -506,14 +506,14 @@ def test_toolkit_modes_construct_with_fake_primitives(
     )
 
     evaluation = toolkit.LiberoToolkit(
-        runtime_kwargs={"env": object()},
+        runtime_kwargs={"env": object(), "model": object(), "sam3_client": None},
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(tmp_path / "evaluation-memory"),
         mode="evaluation",
         state_output_dir=tmp_path / "evaluation",
     )
     exploration = toolkit.LiberoToolkit(
-        runtime_kwargs={"env": object()},
+        runtime_kwargs={"env": object(), "model": object(), "sam3_client": None},
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(
             tmp_path / "exploration-memory",

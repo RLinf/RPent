@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
     from rpent.evaluation.replay import CallClassifier, ReplayExtrasExtractor
     from rpent.robots.robot_spec import RobotSpec
+    from rpent.tools import Toolkit
 
 
 class EvalInfrastructureError(RuntimeError):
@@ -53,10 +54,11 @@ class EvalCase:
 
 @dataclass(frozen=True)
 class EvalRuntime:
-    """Live environment and service handles prepared by the runner for one case."""
+    """Environment, services, and optional toolkit borrowed by one evaluation case."""
 
     env: Any = None
     services: Mapping[str, Any] = field(default_factory=dict)
+    toolkit: Toolkit | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,8 @@ class ToolEvalSpec:
     #: Export the actions needed to restore the environment before each call.
     include_action_prefix: bool = False
     add_run_args: Callable[[argparse.ArgumentParser], None] | None = None
+    #: Build a fresh robot toolkit after replay and close it after each case.
+    requires_toolkit: bool = False
 
 
 def _summarize_metrics(results: Sequence[CaseResult]) -> dict[str, dict[str, float]]:
