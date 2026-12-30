@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -28,6 +29,7 @@ from rpent.robots.runtime import close_runtime_clients
 from rpent.session import EnvState
 from rpent.tools import EpisodeHooks, Toolkit, ToolResult, tool
 from rpent.tools.execution import ToolCancelled
+from rpent.tools.motion import servo_move_to
 from rpent.tools.robot import (
     MOTION_ACTION_CONTRACT,
     ArmSpec,
@@ -37,7 +39,6 @@ from rpent.tools.robot import (
     MotionToolProvider,
     ObservationToolProvider,
     RobotSnapshot,
-    servo_move_to,
 )
 
 
@@ -378,8 +379,17 @@ def test_motion_zero_step_gripper_6dof_bimanual_bounded_intent_and_dedup() -> No
             max_steps: int = 100,
             position_tol_m: float = 0.005,
             rotation_tol_rad: float = 0.02,
+            convergence: Any = None,
         ) -> dict[str, Any]:
-            del arm, target_rotmat, gripper, max_steps, position_tol_m, rotation_tol_rad
+            del (
+                arm,
+                target_rotmat,
+                gripper,
+                max_steps,
+                position_tol_m,
+                rotation_tol_rad,
+                convergence,
+            )
             self.intent_calls += 1
             return {
                 "status": "reached",
@@ -1191,3 +1201,429 @@ def test_coordinated_multi_arm_drift_recovery_and_edge_invariants() -> None:
         with pytest.raises(ValueError, match="target_yaw"):
             mp_yaw.move_to_yaw([0.0, 0.0, 0.0], target_yaw=bad_yaw, max_steps=5)
     assert yaw_arm.steps == 0
+
+
+def _step_rotmat(
+    rot: np.ndarray, rotvec: np.ndarray, max_ang: float = 0.3
+) -> np.ndarray:
+    angle = float(np.linalg.norm(rotvec))
+    if angle <= 1e-9:
+        return rot
+    step_ang = min(angle, max_ang)
+    ax = rotvec / angle
+    k = np.array([[0.0, -ax[2], ax[1]], [ax[2], 0.0, -ax[0]], [-ax[1], ax[0], 0.0]])
+    return (np.eye(3) + np.sin(step_ang) * k + (1.0 - np.cos(step_ang)) * (k @ k)) @ rot
+
+
+class _FakePoseArm:
+    """Configurable single-arm driver covering 3dof, yaw_only, and 6dof servo tests."""
+
+    def __init__(
+        self,
+        spec: ArmSpec,
+        *,
+        pos: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        step_pos: float = 0.05,
+        step_ang: float = 0.3,
+        drift_on_zero_step: bool = False,
+        done: bool = False,
+    ) -> None:
+        self.spec = spec
+        self.pos = np.array(pos, dtype=np.float64)
+        self.rot = np.eye(3, dtype=np.float64)
+        self.grip = 1.0
+        self.step_pos = step_pos
+        self.step_ang = step_ang
+        self.drift_on_zero_step = drift_on_zero_step
+        self.done = done
+
+    def get_eef_pose(self, arm: str = "default"):
+        del arm
+        return self.pos.copy(), (
+            None if self.spec.dof_mode == "3dof" else self.rot.copy()
+        )
+
+    def step_cartesian(self, delta_xyz, *, arm="default", gripper=None) -> None:
+        del arm
+        if self.step_pos > 0:
+            self.pos = self.pos + np.clip(delta_xyz, -self.step_pos, self.step_pos)
+        if gripper is not None:
+            self.grip = float(gripper)
+
+    def step_pose(
+        self, delta_xyz, delta_rotvec, *, arm="default", gripper=None
+    ) -> None:
+        del arm
+        if self.drift_on_zero_step and np.linalg.norm(delta_xyz) == 0.0:
+            self.pos = self.pos + np.array([0.05, 0.0, 0.0])
+        elif self.step_pos > 0:
+            self.pos = self.pos + np.clip(delta_xyz, -self.step_pos, self.step_pos)
+        if self.step_ang > 0:
+            self.rot = _step_rotmat(self.rot, delta_rotvec, self.step_ang)
+        if gripper is not None:
+            self.grip = float(gripper)
+
+    def is_done(self) -> bool:
+        return self.done
+
+
+class _FakeDualArm:
+    """Configurable coordinated dual-arm driver for 3dof/6dof convergence tests."""
+
+    def __init__(
+        self,
+        spec: ArmSpec,
+        *,
+        init_pos: float = 0.0,
+        step_fn: Callable[[_FakeDualArm, Any], None] | None = None,
+        done: bool = False,
+    ) -> None:
+        self.spec = spec
+        self.pos = {
+            a: np.array([init_pos, 0.0, 0.0], dtype=np.float64) for a in spec.arms
+        }
+        self.rot = {a: np.eye(3, dtype=np.float64) for a in spec.arms}
+        self.step_count = 0
+        self._step_fn = step_fn
+        self.done = done
+
+    def get_eef_pose(self, arm: str = "left"):
+        return self.pos[arm].copy(), (
+            None if self.spec.dof_mode == "3dof" else self.rot[arm].copy()
+        )
+
+    def step_cartesian(self, delta_xyz, *, arm="left", gripper=None) -> None:
+        raise AssertionError("CoordinatedArmDriver must use step_arms")
+
+    def step_arms(self, commands: Any) -> None:
+        self.step_count += 1
+        if self._step_fn is not None:
+            self._step_fn(self, commands)
+            return
+        for arm_name, (delta_xyz, delta_rotvec, _grip) in commands.items():
+            self.pos[arm_name] = self.pos[arm_name] + np.clip(delta_xyz, -0.05, 0.05)
+            if delta_rotvec is not None:
+                self.rot[arm_name] = _step_rotmat(self.rot[arm_name], delta_rotvec, 0.3)
+
+    def is_done(self) -> bool:
+        return self.done
+
+
+def test_motion_layering_and_arm_spec_validation() -> None:
+    """Motion servo primitives live solely in rpent.tools.motion.move_to with strict DAG and input validation."""
+    import subprocess
+    import sys
+
+    import rpent.tools.motion.move_to as move_to_mod
+    import rpent.tools.robot as robot_pkg
+    import rpent.tools.robot.motion as robot_motion_mod
+    from rpent.tools.motion.move_to import ServoConvergence
+
+    for sym_name in (
+        "ServoConvergence",
+        "ServoResult",
+        "positive_finite",
+        "servo_move_to",
+    ):
+        assert getattr(move_to_mod, sym_name).__module__ == "rpent.tools.motion.move_to"
+        assert not hasattr(robot_pkg, sym_name)
+    assert robot_motion_mod.MotionToolProvider is MotionToolProvider
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, rpent.tools.motion.move_to; assert 'rpent.tools.robot' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    with pytest.raises(TypeError, match="ServoConvergence"):
+        ArmSpec(convergence="invalid")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="settle_rot_speed"):
+        ArmSpec(dof_mode="3dof", convergence=ServoConvergence(settle_rot_speed=0.05))
+    for bad in (True, False):
+        with pytest.raises(ValueError, match="position_tol_m"):
+            ArmSpec(position_tol_m=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="rotation_tol_rad"):
+            ArmSpec(rotation_tol_rad=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="stall_pos_progress"):
+            ServoConvergence(stall_pos_progress=bad)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="stall_rot_progress"):
+            ServoConvergence(stall_rot_progress=bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="stall_pos_progress"):
+        ServoConvergence(stall_pos_progress="bad")  # type: ignore[arg-type]
+
+
+def test_arm_spec_convergence_across_single_bounded_and_multi_arm() -> None:
+    """ArmSpec.convergence applies across 3dof, yaw_only, BoundedMotionDriver, and coordinated multi-arm moves."""
+    from rpent.spatial.orientation import rpy_to_rotmat
+    from rpent.tools.motion.move_to import ServoConvergence
+
+    # 3-DoF custom stall_steps=2 stops after 2 ticks instead of default 8.
+    stuck = _FakePoseArm(
+        ArmSpec(
+            dof_mode="3dof",
+            max_steps_per_move=20,
+            position_tol_m=0.01,
+            convergence=ServoConvergence(stall_steps=2, stall_pos_progress=0.005),
+        ),
+        step_pos=0.0,
+    )
+    stuck_res = (
+        MotionToolProvider(arm=stuck).move_to([0.5, 0.0, 0.0], max_steps=20).data
+    )
+    assert (
+        stuck_res["reached"] is False
+        and stuck_res["stop_reason"] == "stalled"
+        and stuck_res["steps"] == 2
+    )
+
+    # yaw_only with settle_rot_speed honors convergence on yaw moves and strips it on position-only/delta.
+    yaw_mp = MotionToolProvider(
+        arm=_FakePoseArm(
+            ArmSpec(
+                dof_mode="yaw_only",
+                max_steps_per_move=10,
+                position_tol_m=0.01,
+                rotation_tol_rad=0.05,
+                convergence=ServoConvergence(settle_rot_speed=0.05, stall_steps=3),
+            ),
+            step_ang=0.4,
+        ),
+        include_move_delta=True,
+    )
+    yaw_rot = yaw_mp.move_to_yaw([0.0, 0.0, 0.0], target_yaw=0.3, max_steps=10).data
+    assert yaw_rot["reached"] is True and yaw_rot["steps"] >= 2
+    assert (
+        yaw_mp.move_to_yaw([0.03, 0.0, 0.0], target_yaw=None, max_steps=10).data[
+            "reached"
+        ]
+        is True
+    )
+    assert yaw_mp.move_delta([0.02, 0.0, 0.0], max_steps=10).data["reached"] is True
+
+    # BoundedMotionDriver resolves current xyz on target_xyz=None and receives convergence.
+    b6_conv = ServoConvergence(
+        settle_pos_speed=0.002, settle_rot_speed=0.03, stall_steps=5
+    )
+    seen: dict[str, Any] = {}
+
+    class _Bounded6Dof(_FakePoseArm):
+        def execute_move_to(
+            self,
+            target_xyz,
+            *,
+            arm="default",
+            target_rotmat=None,
+            gripper=None,
+            max_steps=100,
+            position_tol_m=0.005,
+            rotation_tol_rad=0.02,
+            convergence=None,
+        ) -> dict[str, Any]:
+            del arm, gripper, max_steps, position_tol_m, rotation_tol_rad
+            seen.update(xyz=target_xyz.copy(), rot=target_rotmat, conv=convergence)
+            return {
+                "status": "reached",
+                "reached": True,
+                "final_xyz": target_xyz.tolist(),
+                "distance_m": 0.0,
+                "steps": 2,
+                "stop_reason": None,
+            }
+
+    b6_mp = MotionToolProvider(
+        arm=_Bounded6Dof(
+            ArmSpec(dof_mode="6dof", max_steps_per_move=20, convergence=b6_conv),
+            pos=(0.3, 0.4, 0.5),
+        )
+    )
+    assert b6_mp.move_to_6dof(target_rpy=[0.0, 0.0, 0.6]).data["reached"] is True
+    np.testing.assert_allclose(seen["xyz"], [0.3, 0.4, 0.5])
+    np.testing.assert_allclose(seen["rot"], rpy_to_rotmat([0.0, 0.0, 0.6]))
+    assert seen["conv"] == b6_conv
+    b6_mp.move_to_6dof(target_xyz=[0.3, 0.4, 0.5])
+    assert seen["conv"].settle_rot_speed is None
+
+    # Multi-arm 3-DoF: stall_steps=None disables stall and settle_pos_speed requires settling tick.
+    def _delayed_jump(arm: _FakeDualArm, commands: Any) -> None:
+        del commands
+        if arm.step_count == 11:
+            for a in arm.pos:
+                arm.pos[a] = np.zeros(3, dtype=np.float64)
+
+    slow_dual = _FakeDualArm(
+        ArmSpec(
+            arms=("left", "right"),
+            dof_mode="3dof",
+            max_steps_per_move=20,
+            position_tol_m=0.005,
+            convergence=ServoConvergence(settle_pos_speed=0.002, stall_steps=None),
+        ),
+        init_pos=0.02,
+        step_fn=_delayed_jump,
+    )
+    slow_res = (
+        MotionToolProvider(arm=slow_dual)
+        .move_to_multi(
+            [
+                {"arm": "left", "target_xyz": [0.0, 0.0, 0.0]},
+                {"arm": "right", "target_xyz": [0.0, 0.0, 0.0]},
+            ],
+            max_steps=20,
+        )
+        .data
+    )
+    assert slow_res["reached"] is True and slow_res["steps"] == 12
+
+    # Multi-arm 6-DoF: settle_rot_speed works on mixed (rotating + position-only) and all position-only moves.
+    dual6_mp = MotionToolProvider(
+        arm=_FakeDualArm(
+            ArmSpec(
+                arms=("left", "right"),
+                dof_mode="6dof",
+                max_steps_per_move=15,
+                position_tol_m=0.01,
+                rotation_tol_rad=0.05,
+                convergence=ServoConvergence(settle_rot_speed=0.05, stall_steps=4),
+            )
+        )
+    )
+    mixed = dual6_mp.move_to_multi(
+        [
+            {
+                "arm": "left",
+                "target_xyz": [0.0, 0.0, 0.0],
+                "target_rpy": [0.0, 0.0, 0.25],
+            },
+            {"arm": "right", "target_xyz": [0.03, 0.0, 0.0]},
+        ],
+        max_steps=15,
+    ).data
+    assert mixed["reached"] is True and mixed["steps"] >= 2
+    assert (
+        dual6_mp.move_to_multi(
+            [
+                {"arm": "left", "target_xyz": [0.02, 0.0, 0.0]},
+                {"arm": "right", "target_xyz": [0.05, 0.0, 0.0]},
+            ],
+            max_steps=15,
+        ).data["reached"]
+        is True
+    )
+
+
+def test_6dof_orientation_only_and_zero_step_gripper_when_done() -> None:
+    """Orientation-only 6-DoF holds xyz, validates pre-handler, and zero-step gripper honors is_done()."""
+    from rpent.spatial.orientation import rotmat_to_rotvec, rpy_to_rotmat
+    from rpent.tools.base import ToolRefusedError
+    from rpent.tools.motion.move_to import ServoConvergence
+
+    arm6 = _FakePoseArm(
+        ArmSpec(
+            control_frame="panda_ee",
+            dof_mode="6dof",
+            max_steps_per_move=20,
+            position_tol_m=0.005,
+            rotation_tol_rad=0.02,
+            convergence=ServoConvergence(
+                settle_pos_speed=0.01, settle_rot_speed=0.05, stall_steps=4
+            ),
+        ),
+        pos=(0.15, -0.25, 0.40),
+    )
+    mp6 = MotionToolProvider(arm=arm6)
+    captures: list[int] = []
+    hooks = SimpleNamespace(
+        capture=lambda **_: (
+            captures.append(1) or ToolResult(data={"obs": len(captures)})
+        ),
+        initial_observation=lambda: None,
+        episode_status=lambda: None,
+        solved=lambda: False,
+    )
+    tk6 = Toolkit(memory=None, include_common_tools=False, hooks=hooks)
+    tk6.mount(mp6)
+    try:
+        for bad_payload in (
+            {},
+            {"target_xyz": None, "target_rpy": None},
+            {"target_rpy": [0.0, 0.0, 0.4], "extra": 1},
+        ):
+            err = tk6.execute_tool("move_to", bad_payload)
+            assert err.is_error and err.execution_uncertain is False
+            assert err.data["action_contract"] == MOTION_ACTION_CONTRACT
+        assert tk6.tool_calls_used == 0 and captures == []
+
+        with pytest.raises(ToolRefusedError, match="target_xyz"):
+            mp6.move_to_6dof()
+
+        rot_only = tk6.execute_tool(
+            "move_to", {"target_rpy": [0.0, 0.0, 0.4], "gripper": 0.3}
+        )
+        tr = rot_only.data["tool_result"]
+        assert not rot_only.is_error and tr["reached"] is True and tr["steps"] >= 3
+        np.testing.assert_allclose(tr["final_xyz"], [0.15, -0.25, 0.40], atol=1e-5)
+        assert tr["rotation_error_rad"] < 0.02 and arm6.grip == 0.3
+        assert (
+            np.linalg.norm(
+                rotmat_to_rotvec(rpy_to_rotmat([0.0, 0.0, 0.4]) @ arm6.rot.T)
+            )
+            < 0.02
+        )
+
+        # Position-only 6-DoF strips settle_rot_speed and still honors settle_pos_speed.
+        pos_only = tk6.execute_tool("move_to", {"target_xyz": [0.20, -0.25, 0.40]})
+        assert not pos_only.is_error and pos_only.data["tool_result"]["reached"] is True
+        assert pos_only.data["tool_result"]["steps"] >= 2
+
+        # Zero-step orientation-only gripper actuation detects position drift from held xyz.
+        arm6.drift_on_zero_step = True
+        drift = mp6.move_to_6dof(
+            target_xyz=None, target_rpy=[0.0, 0.0, 0.4], gripper=0.0, max_steps=10
+        ).data
+        assert (
+            drift["reached"] is False
+            and drift["stop_reason"] == "gripper_drift"
+            and drift["distance_m"] > 0.04
+        )
+    finally:
+        tk6.close()
+
+    # Zero-step gripper request when is_done() is already True reports episode_ended (single & multi-arm).
+    done_single = _SyntheticRobot()
+    done_single._done = True
+    single_out = (
+        MotionToolProvider(arm=done_single, gripper=done_single)
+        .move_to([0.0, 0.0, 0.2], gripper=0.0, max_steps=5)
+        .data
+    )
+    assert (
+        single_out["reached"] is False
+        and single_out["status"] == single_out["stop_reason"] == "episode_ended"
+    )
+    assert done_single._grip == 1.0
+
+    done_dual = _FakeDualArm(
+        ArmSpec(arms=("left", "right"), dof_mode="3dof", max_steps_per_move=10),
+        step_fn=lambda *_: (_ for _ in ()).throw(
+            AssertionError("step_arms must not run")
+        ),
+        done=True,
+    )
+    dual_out = (
+        MotionToolProvider(arm=done_dual)
+        .move_to_multi(
+            [{"arm": "left", "target_xyz": [0.0, 0.0, 0.0], "gripper": 0.0}],
+            max_steps=5,
+        )
+        .data
+    )
+    assert (
+        dual_out["reached"] is False
+        and dual_out["status"] == dual_out["stop_reason"] == "episode_ended"
+    )

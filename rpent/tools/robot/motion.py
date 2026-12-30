@@ -12,14 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Closed-loop arm servo controller, 6-DoF/bimanual motion, and ``MotionToolProvider``."""
+"""Standard 3-DoF/6-DoF/bimanual motion tools via ``MotionToolProvider``."""
 
 from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from typing import Annotated, Any, Literal, overload
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from pydantic import (
@@ -41,6 +40,7 @@ from rpent.spatial.orientation import (
 )
 from rpent.spatial.transforms import validate_xyz
 from rpent.tools.base import Tool, ToolRefusedError, ToolResult, _ToolJsonSchema, tool
+from rpent.tools.motion.move_to import ServoConvergence, servo_move_to
 from rpent.tools.protocol import BaseToolProvider
 from rpent.tools.robot.capabilities import (
     ArmDriver,
@@ -54,23 +54,19 @@ __all__ = [
     "MOTION_ACTION_CONTRACT",
     "ArmTarget",
     "MotionToolProvider",
-    "ServoConvergence",
-    "ServoResult",
-    "positive_finite",
-    "servo_move_to",
 ]
 
 MOTION_ACTION_CONTRACT = "rpent.motion.v2"
 
 
-def positive_finite(value: float, name: str) -> float:
-    """Validate that a numeric tolerance or threshold is finite and positive."""
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
-    number = float(value)
-    if not np.isfinite(number) or number <= 0.0:
-        raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
-    return number
+class _SixDofMoveBase(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _check_target_present(self) -> Any:
+        if self.target_xyz is None and self.target_rpy is None:  # type: ignore[attr-defined]
+            raise ValueError("Supply target_xyz, target_rpy, or both for 6-DoF move_to")
+        return self
 
 
 class ArmTarget(BaseModel):
@@ -83,261 +79,13 @@ class ArmTarget(BaseModel):
     gripper: Annotated[float, Field(ge=0.0, le=1.0)] | None = None
 
 
-@dataclass(frozen=True, kw_only=True)
-class ServoConvergence:
-    """Optional settling and stall checks for closed-loop motion.
-
-    After the initial observation, motion must stay below each enabled speed
-    limit to count as settled. A stall requires both error reductions to be at
-    or below their thresholds over the same window.
-
-    Attributes:
-        settle_pos_speed: Linear speed limit in metres per step.
-        settle_rot_speed: Angular speed limit in radians per step.
-        stall_steps: Window length in steps. None disables stall detection.
-        stall_pos_progress: Position error reduction threshold in metres.
-        stall_rot_progress: Angular error reduction threshold in radians.
-    """
-
-    settle_pos_speed: float | None = None
-    settle_rot_speed: float | None = None
-    stall_steps: int | None = None
-    stall_pos_progress: float = 0.002
-    stall_rot_progress: float = 0.01
-
-    def __post_init__(self) -> None:
-        if self.settle_pos_speed is not None:
-            positive_finite(self.settle_pos_speed, "settle_pos_speed")
-        if self.settle_rot_speed is not None:
-            positive_finite(self.settle_rot_speed, "settle_rot_speed")
-        if self.stall_steps is not None and (
-            type(self.stall_steps) is not int or self.stall_steps < 1
-        ):
-            raise ValueError(
-                f"stall_steps must be a positive integer, got {self.stall_steps!r}"
-            )
-        for name, value in (
-            ("stall_pos_progress", self.stall_pos_progress),
-            ("stall_rot_progress", self.stall_rot_progress),
-        ):
-            if not np.isfinite(value) or value < 0:
-                raise ValueError(
-                    f"{name} must be finite and non-negative, got {value!r}"
-                )
-
-
-@dataclass(frozen=True)
-class ServoResult:
-    """State measured at the last check, including the check after the final action.
-
-    ``servo_move_to`` leaves ``stop_reason`` unset only when the target is reached.
-    """
-
-    status: Literal["reached", "not_reached", "episode_ended", "degenerate_orientation"]
-    final_xyz: list[float]
-    position_error_m: float
-    steps_used: int
-    yaw_error_rad: float | None
-    rotation_error_rad: float | None = None
-    final_quat_wxyz: list[float] | None = None
-    stop_reason: (
-        Literal["max_steps", "stalled", "episode_ended", "degenerate_orientation"]
-        | None
-    ) = None
-
-    @property
-    def reached(self) -> bool:
-        """Whether all requested tolerances and settle checks passed."""
-        return self.status == "reached"
-
-
-@overload
-def servo_move_to(
-    xyz: Sequence[float] | np.ndarray,
-    *,
-    read_position: Callable[[], np.ndarray],
-    step_towards: Callable[[np.ndarray, float | None], None],
-    max_steps: int,
-    pos_tol: float,
-    is_done: Callable[[], bool] | None = ...,
-    read_yaw_error: Callable[[], float | None] | None = ...,
-    yaw_tol: float = ...,
-    convergence: ServoConvergence = ...,
-) -> ServoResult: ...
-
-
-@overload
-def servo_move_to(
-    xyz: Sequence[float] | np.ndarray | None,
-    *,
-    read_pose: Callable[[], tuple[np.ndarray, np.ndarray]],
-    step_towards: Callable[[np.ndarray, np.ndarray], None],
-    rotation: np.ndarray | None = ...,
-    max_steps: int,
-    pos_tol: float,
-    rot_tol: float = ...,
-    is_done: Callable[[], bool] | None = ...,
-    convergence: ServoConvergence = ...,
-) -> ServoResult: ...
-
-
-def servo_move_to(
-    xyz: Sequence[float] | np.ndarray | None,
-    *,
-    step_towards: Callable[[np.ndarray, Any], None],
-    max_steps: int,
-    pos_tol: float,
-    is_done: Callable[[], bool] | None = None,
-    read_position: Callable[[], np.ndarray] | None = None,
-    read_yaw_error: Callable[[], float | None] | None = None,
-    yaw_tol: float = 0.02,
-    read_pose: Callable[[], tuple[np.ndarray, np.ndarray]] | None = None,
-    rotation: np.ndarray | None = None,
-    rot_tol: float = 0.02,
-    convergence: ServoConvergence = ServoConvergence(),
-) -> ServoResult:
-    """Drive an end effector using one observation and at most one action per iteration.
-
-    With read_position, step_towards receives a position error in metres and
-    either a signed yaw error in radians or None. An undefined requested yaw
-    ends the move. Position-only moves never read orientation.
-
-    With read_pose, read (xyz, rotation matrix) together. Set one target to
-    None to hold its initial value. step_towards receives the position error
-    and the shortest rotation vector in radians, both in the target frame.
-    The adapter clips the action and checks cancellation.
-
-    Pass convergence to require settling or stop when progress stalls.
-    Arrival takes priority if the episode ends on the same step.
-    """
-    if (read_position is None) == (read_pose is None):
-        raise ValueError("Supply exactly one of read_position and read_pose")
-    if read_pose is not None:
-        if read_yaw_error is not None:
-            raise ValueError("read_yaw_error requires read_position")
-        if xyz is None and rotation is None:
-            raise ValueError("Supply xyz, rotation, or both")
-        angle_tol = positive_finite(rot_tol, "rot_tol")
-    else:
-        if xyz is None or rotation is not None:
-            raise ValueError(
-                "read_position requires xyz only, use read_pose for rotation"
-            )
-        if read_yaw_error is None and convergence.settle_rot_speed is not None:
-            raise ValueError("settle_rot_speed requires read_pose or read_yaw_error")
-        angle_tol = positive_finite(yaw_tol, "yaw_tol")
-
-    if type(max_steps) is not int or max_steps < 0:
-        raise ValueError(f"max_steps must be a non-negative integer, got {max_steps!r}")
-    pos_tol = positive_finite(pos_tol, "pos_tol")
-
-    goal_xyz = None if xyz is None else validate_xyz(xyz).copy()
-    goal_rot = None if rotation is None else normalize_rotmat(rotation)
-
-    history = deque(maxlen=convergence.stall_steps) if convergence.stall_steps else None
-    previous_xyz = previous_rot = current_rot = None
-    previous_yaw = yaw_error = None
-    correction: np.ndarray | float | None
-    stop_reason = None
-    steps_used = 0
-
-    while True:
-        angular_step = 0.0
-        if read_pose is not None:
-            raw_xyz, raw_rot = read_pose()
-            position = validate_xyz(raw_xyz)
-            current_rot = normalize_rotmat(raw_rot)
-            if goal_rot is None:
-                goal_rot = current_rot
-            correction = rotmat_to_rotvec(goal_rot @ current_rot.T)
-            angle = float(np.linalg.norm(correction))
-            if previous_rot is not None:
-                angular_step = float(
-                    np.linalg.norm(rotmat_to_rotvec(current_rot @ previous_rot.T))
-                )
-        else:
-            assert read_position is not None
-            position = np.asarray(read_position(), dtype=np.float64)
-            yaw_error = read_yaw_error() if read_yaw_error is not None else None
-            correction = yaw_error
-            angle = 0.0 if yaw_error is None else abs(yaw_error)
-            if previous_yaw is not None and yaw_error is not None:
-                angular_step = abs(wrap_angle_rad(yaw_error - previous_yaw))
-
-        if goal_xyz is None:
-            goal_xyz = position.copy()
-        error = goal_xyz - position
-        distance = float(np.linalg.norm(error))
-        if read_yaw_error is not None and yaw_error is None:
-            status = stop_reason = "degenerate_orientation"
-            break
-
-        position_settled = (
-            convergence.settle_pos_speed is None
-            or previous_xyz is None
-            or np.linalg.norm(position - previous_xyz) < convergence.settle_pos_speed
-        )
-        rotation_settled = (
-            convergence.settle_rot_speed is None
-            or angular_step < convergence.settle_rot_speed
-        )
-        reached = (
-            distance < pos_tol
-            and angle < angle_tol
-            and position_settled
-            and rotation_settled
-        )
-
-        if reached:
-            status = "reached"
-            break
-        if is_done is not None and is_done():
-            status = stop_reason = "episode_ended"
-            break
-        if steps_used >= max_steps:
-            status, stop_reason = "not_reached", "max_steps"
-            break
-
-        if history is not None:
-            if len(history) == history.maxlen:
-                old_distance, old_angle = history[0]
-                if (
-                    old_distance - distance <= convergence.stall_pos_progress
-                    and old_angle - angle <= convergence.stall_rot_progress
-                ):
-                    status, stop_reason = "not_reached", "stalled"
-                    break
-            history.append((distance, angle))
-
-        # Some simulators mutate the observation buffer in place during a step.
-        if convergence.settle_pos_speed is not None:
-            previous_xyz = position.copy()
-        if convergence.settle_rot_speed is not None:
-            previous_rot, previous_yaw = current_rot, yaw_error
-        step_towards(error, correction)
-        steps_used += 1
-
-    return ServoResult(
-        status=status,
-        final_xyz=position.tolist(),
-        position_error_m=distance,
-        steps_used=steps_used,
-        yaw_error_rad=yaw_error,
-        rotation_error_rad=angle if current_rot is not None else None,
-        final_quat_wxyz=rotmat_to_wxyz(current_rot).tolist()
-        if current_rot is not None
-        else None,
-        stop_reason=stop_reason,
-    )
-
-
 class MotionToolProvider(BaseToolProvider):
     """Build canonical SI-metre ``move_to``, ``move_delta``, and ``set_gripper`` tools.
 
     Adapts its published schema to ``arm.spec``:
     - Single-arm ``3dof``: ``move_to(target_xyz, gripper?, max_steps)``.
     - Single-arm ``yaw_only``: ``move_to(target_xyz, target_yaw?, gripper?, max_steps)``.
-    - Single-arm ``6dof``: ``move_to(target_xyz, target_rpy?, gripper?, max_steps)``.
+    - Single-arm ``6dof``: ``move_to(target_xyz?, target_rpy?, gripper?, max_steps)``.
     - Multi-arm (``len(spec.arms) > 1`` and ``arm_name is None``): coordinated
       ``move_to(targets=[{arm, target_xyz, target_rpy?, gripper?}], max_steps)``
       and ``set_gripper(gripper, arm, steps)`` under the single ``"robot"`` lock.
@@ -479,7 +227,9 @@ class MotionToolProvider(BaseToolProvider):
             )
         return max_steps
 
-    def _with_step_bounds(self, decl: Tool) -> Tool:
+    def _with_step_bounds(
+        self, decl: Tool, *, base_model: type[BaseModel] | None = None
+    ) -> Tool:
         """Tailor ``max_steps`` default and upper bound to ``ArmSpec``."""
         assert self._arm is not None
         spec = self._arm.spec
@@ -512,12 +262,20 @@ class MotionToolProvider(BaseToolProvider):
                     ann = Annotated[(ann, *meta)]  # type: ignore[valid-type]
                 default_val = ... if finfo.is_required() else finfo.default
                 fields[fname] = (ann, default_val)
-        bounded_model = create_model(
-            f"{decl.name}BoundedParameters",
-            __module__=decl.args_schema.__module__,
-            __config__=ConfigDict(extra="forbid", allow_inf_nan=False),
-            **fields,
-        )
+        if base_model is not None:
+            bounded_model = create_model(
+                f"{decl.name}BoundedParameters",
+                __base__=base_model,
+                __module__=decl.args_schema.__module__,
+                **fields,
+            )
+        else:
+            bounded_model = create_model(
+                f"{decl.name}BoundedParameters",
+                __module__=decl.args_schema.__module__,
+                __config__=ConfigDict(extra="forbid", allow_inf_nan=False),
+                **fields,
+            )
         bounded_schema = bounded_model.model_json_schema(
             schema_generator=_ToolJsonSchema
         )
@@ -691,9 +449,29 @@ class MotionToolProvider(BaseToolProvider):
             )
         return 1
 
+    def _resolved_convergence(self, *, use_rotation: bool) -> ServoConvergence:
+        """Return the active ``ServoConvergence`` from ``ArmSpec`` or safe defaults."""
+        assert self._arm is not None
+        configured = self._arm.spec.convergence
+        if configured is not None:
+            if not use_rotation and configured.settle_rot_speed is not None:
+                return ServoConvergence(
+                    settle_pos_speed=configured.settle_pos_speed,
+                    settle_rot_speed=None,
+                    stall_steps=configured.stall_steps,
+                    stall_pos_progress=configured.stall_pos_progress,
+                    stall_rot_progress=configured.stall_rot_progress,
+                )
+            return configured
+        if use_rotation:
+            return ServoConvergence(
+                stall_steps=8, stall_pos_progress=1e-4, stall_rot_progress=1e-3
+            )
+        return ServoConvergence(stall_steps=8, stall_pos_progress=1e-4)
+
     def _run_arm_move(
         self,
-        target_xyz: np.ndarray,
+        target_xyz: np.ndarray | None,
         *,
         arm_name: str,
         target_rotmat: np.ndarray | None = None,
@@ -702,21 +480,33 @@ class MotionToolProvider(BaseToolProvider):
         max_steps: int | None = None,
     ) -> dict[str, Any]:
         assert self._arm is not None
+        if target_xyz is None and target_rotmat is None:
+            raise ToolRefusedError(
+                "Supply target_xyz, target_rpy, or both for 6-DoF move_to"
+            )
         spec = self._arm.spec
         bounded_steps = self._resolve_max_steps(max_steps)
 
         # Prefer a single bounded server-side motion intent when the driver supports it.
         if isinstance(self._arm, BoundedMotionDriver) and target_yaw is None:
             self._check_cancelled()
+            if target_xyz is None:
+                cur_pos, _ = self._arm.get_eef_pose(arm_name)
+                resolved_xyz = validate_xyz(cur_pos)
+            else:
+                resolved_xyz = target_xyz
             raw = dict(
                 self._arm.execute_move_to(
-                    target_xyz,
+                    resolved_xyz,
                     arm=arm_name,
                     target_rotmat=target_rotmat,
                     gripper=gripper,
                     max_steps=bounded_steps,
                     position_tol_m=spec.position_tol_m,
                     rotation_tol_rad=spec.rotation_tol_rad,
+                    convergence=self._resolved_convergence(
+                        use_rotation=target_rotmat is not None
+                    ),
                 )
             )
             raw.setdefault("action_contract", MOTION_ACTION_CONTRACT)
@@ -753,11 +543,10 @@ class MotionToolProvider(BaseToolProvider):
                 pos_tol=spec.position_tol_m,
                 rot_tol=spec.rotation_tol_rad,
                 is_done=pose_driver.is_done,
-                convergence=ServoConvergence(
-                    stall_steps=8, stall_pos_progress=1e-4, stall_rot_progress=1e-3
-                ),
+                convergence=self._resolved_convergence(use_rotation=True),
             )
         elif target_yaw is not None:
+            assert target_xyz is not None
             if not isinstance(self._arm, PoseArmDriver):
                 raise TypeError(
                     f"Arm driver {type(self._arm).__name__} declares yaw control "
@@ -807,11 +596,10 @@ class MotionToolProvider(BaseToolProvider):
                 pos_tol=spec.position_tol_m,
                 yaw_tol=spec.rotation_tol_rad,
                 is_done=pose_driver.is_done,
-                convergence=ServoConvergence(
-                    stall_steps=8, stall_pos_progress=1e-4, stall_rot_progress=1e-3
-                ),
+                convergence=self._resolved_convergence(use_rotation=True),
             )
         else:
+            assert target_xyz is not None
 
             def _read_position() -> np.ndarray:
                 pos, _ = self._arm.get_eef_pose(arm_name)
@@ -828,7 +616,7 @@ class MotionToolProvider(BaseToolProvider):
                 max_steps=bounded_steps,
                 pos_tol=spec.position_tol_m,
                 is_done=self._arm.is_done,
-                convergence=ServoConvergence(stall_steps=8, stall_pos_progress=1e-4),
+                convergence=self._resolved_convergence(use_rotation=False),
             )
 
         steps_used = servo.steps_used
@@ -842,52 +630,63 @@ class MotionToolProvider(BaseToolProvider):
         yaw_error_rad = servo.yaw_error_rad
         # Apply explicit gripper actuation even when already within tolerance at step 0.
         if reached and steps_used == 0 and gripper is not None:
-            extra_steps = self._actuate_gripper_at_rest(
-                arm_name=arm_name, gripper=gripper, max_steps=bounded_steps
-            )
-            if extra_steps > 0:
-                steps_used += extra_steps
-                pos, raw_rot = self._arm.get_eef_pose(arm_name)
-                pos_arr = validate_xyz(pos)
-                final_xyz = pos_arr.tolist()
-                distance_m = float(np.linalg.norm(target_xyz - pos_arr))
-                orient_ok = True
-                if target_rotmat is not None:
-                    if raw_rot is None:
-                        raise RuntimeError(
-                            f"6-DoF arm {arm_name!r} returned rotation=None from get_eef_pose()"
+            if self._arm.is_done():
+                status = stop_reason = "episode_ended"
+                reached = False
+            else:
+                effective_target_xyz = (
+                    np.asarray(final_xyz, dtype=np.float64)
+                    if target_xyz is None
+                    else target_xyz
+                )
+                extra_steps = self._actuate_gripper_at_rest(
+                    arm_name=arm_name, gripper=gripper, max_steps=bounded_steps
+                )
+                if extra_steps > 0:
+                    steps_used += extra_steps
+                    pos, raw_rot = self._arm.get_eef_pose(arm_name)
+                    pos_arr = validate_xyz(pos)
+                    final_xyz = pos_arr.tolist()
+                    distance_m = float(np.linalg.norm(effective_target_xyz - pos_arr))
+                    orient_ok = True
+                    if target_rotmat is not None:
+                        if raw_rot is None:
+                            raise RuntimeError(
+                                f"6-DoF arm {arm_name!r} returned rotation=None from get_eef_pose()"
+                            )
+                        cur_rot = normalize_rotmat(raw_rot)
+                        rotation_error_rad = float(
+                            np.linalg.norm(rotmat_to_rotvec(target_rotmat @ cur_rot.T))
                         )
-                    cur_rot = normalize_rotmat(raw_rot)
-                    rotation_error_rad = float(
-                        np.linalg.norm(rotmat_to_rotvec(target_rotmat @ cur_rot.T))
-                    )
-                    final_quat_wxyz = rotmat_to_wxyz(cur_rot).tolist()
-                    orient_ok = rotation_error_rad < spec.rotation_tol_rad
-                elif target_yaw is not None:
-                    if raw_rot is None:
-                        yaw_error_rad = None
-                        orient_ok = False
-                    else:
-                        cur_yaw = yaw_from_quat_wxyz(rotmat_to_wxyz(raw_rot))
-                        if cur_yaw is None:
+                        final_quat_wxyz = rotmat_to_wxyz(cur_rot).tolist()
+                        orient_ok = rotation_error_rad < spec.rotation_tol_rad
+                    elif target_yaw is not None:
+                        if raw_rot is None:
                             yaw_error_rad = None
                             orient_ok = False
                         else:
-                            yaw_error_rad = wrap_angle_rad(float(target_yaw) - cur_yaw)
-                            orient_ok = abs(yaw_error_rad) < spec.rotation_tol_rad
-                reached = distance_m < spec.position_tol_m and orient_ok
-                if not reached:
-                    if target_yaw is not None and yaw_error_rad is None:
-                        status = stop_reason = "degenerate_orientation"
-                    elif self._arm.is_done():
-                        status = stop_reason = "episode_ended"
-                    else:
-                        status = "not_reached"
-                        stop_reason = (
-                            "max_steps"
-                            if steps_used >= bounded_steps
-                            else "gripper_drift"
-                        )
+                            cur_yaw = yaw_from_quat_wxyz(rotmat_to_wxyz(raw_rot))
+                            if cur_yaw is None:
+                                yaw_error_rad = None
+                                orient_ok = False
+                            else:
+                                yaw_error_rad = wrap_angle_rad(
+                                    float(target_yaw) - cur_yaw
+                                )
+                                orient_ok = abs(yaw_error_rad) < spec.rotation_tol_rad
+                    reached = distance_m < spec.position_tol_m and orient_ok
+                    if not reached:
+                        if target_yaw is not None and yaw_error_rad is None:
+                            status = stop_reason = "degenerate_orientation"
+                        elif self._arm.is_done():
+                            status = stop_reason = "episode_ended"
+                        else:
+                            status = "not_reached"
+                            stop_reason = (
+                                "max_steps"
+                                if steps_used >= bounded_steps
+                                else "gripper_drift"
+                            )
 
         payload: dict[str, Any] = {
             "status": status,
@@ -939,10 +738,15 @@ class MotionToolProvider(BaseToolProvider):
 
         coordinated: CoordinatedArmDriver = self._arm
 
-        stall_window = 8
-        arm_history: dict[str, deque[tuple[float, float]]] = {
-            arm_name: deque(maxlen=stall_window) for arm_name in parsed
-        }
+        has_rotation = any(goal_rot is not None for _, goal_rot, _ in parsed.values())
+        convergence = self._resolved_convergence(use_rotation=has_rotation)
+        stall_window = convergence.stall_steps
+        arm_history: dict[str, deque[tuple[float, float]]] | None = (
+            {arm_name: deque(maxlen=stall_window) for arm_name in parsed}
+            if stall_window is not None
+            else None
+        )
+        prev_poses: dict[str, tuple[np.ndarray, np.ndarray | None]] = {}
         steps_used = 0
         stop_reason: str | None = None
         status = "reached"
@@ -950,6 +754,7 @@ class MotionToolProvider(BaseToolProvider):
 
         while True:
             all_reached = True
+            arm_reached: dict[str, bool] = {}
             step_cmds: dict[
                 str, tuple[np.ndarray, np.ndarray | None, float | None]
             ] = {}
@@ -970,9 +775,29 @@ class MotionToolProvider(BaseToolProvider):
                     rotvec = rotmat_to_rotvec(goal_rot @ cur_rot.T)
                     rot_err = float(np.linalg.norm(rotvec))
                 arm_errors[arm_name] = (pos, dist, rot_err, cur_rot)
-                if dist >= spec.position_tol_m or (
-                    goal_rot is not None and rot_err >= spec.rotation_tol_rad
-                ):
+                prev_pos, prev_rot = prev_poses.get(arm_name, (None, None))
+                pos_settled = (
+                    convergence.settle_pos_speed is None
+                    or prev_pos is None
+                    or float(np.linalg.norm(pos - prev_pos))
+                    < convergence.settle_pos_speed
+                )
+                rot_settled = (
+                    convergence.settle_rot_speed is None
+                    or goal_rot is None
+                    or prev_rot is None
+                    or cur_rot is None
+                    or float(np.linalg.norm(rotmat_to_rotvec(cur_rot @ prev_rot.T)))
+                    < convergence.settle_rot_speed
+                )
+                reached_this = (
+                    dist < spec.position_tol_m
+                    and (goal_rot is None or rot_err < spec.rotation_tol_rad)
+                    and pos_settled
+                    and rot_settled
+                )
+                arm_reached[arm_name] = reached_this
+                if not reached_this:
                     all_reached = False
                 step_cmds[arm_name] = (pos_err, rotvec, grip)
 
@@ -988,30 +813,39 @@ class MotionToolProvider(BaseToolProvider):
             # Track per-arm stall windows independently and clear whenever an arm
             # is within tolerance so an already-reached arm that drifts later gets
             # a full recovery window instead of comparing against an old 0.0 error.
-            unreached_arms: list[tuple[str, float, float]] = []
-            for arm_name, (_, dist, rot_err, _) in arm_errors.items():
-                goal_rot = parsed[arm_name][1]
-                if dist < spec.position_tol_m and (
-                    goal_rot is None or rot_err < spec.rotation_tol_rad
-                ):
-                    arm_history[arm_name].clear()
-                else:
-                    unreached_arms.append((arm_name, dist, rot_err))
-            all_unreached_stalled = bool(unreached_arms)
-            for arm_name, dist, rot_err in unreached_arms:
-                hist = arm_history[arm_name]
-                if len(hist) < stall_window:
-                    all_unreached_stalled = False
+            if arm_history is not None:
+                assert stall_window is not None
+                unreached_arms: list[tuple[str, float, float]] = []
+                for arm_name, (_, dist, rot_err, _) in arm_errors.items():
+                    if arm_reached[arm_name]:
+                        arm_history[arm_name].clear()
+                    else:
+                        unreached_arms.append((arm_name, dist, rot_err))
+                all_unreached_stalled = bool(unreached_arms)
+                for arm_name, dist, rot_err in unreached_arms:
+                    hist = arm_history[arm_name]
+                    if len(hist) < stall_window:
+                        all_unreached_stalled = False
+                        break
+                    old_dist, old_rot = hist[0]
+                    if (
+                        old_dist - dist > convergence.stall_pos_progress
+                        or old_rot - rot_err > convergence.stall_rot_progress
+                    ):
+                        all_unreached_stalled = False
+                        break
+                if all_unreached_stalled:
+                    status, stop_reason = "not_reached", "stalled"
                     break
-                old_dist, old_rot = hist[0]
-                if old_dist - dist > 1e-4 or old_rot - rot_err > 1e-3:
-                    all_unreached_stalled = False
-                    break
-            if all_unreached_stalled:
-                status, stop_reason = "not_reached", "stalled"
-                break
-            for arm_name, dist, rot_err in unreached_arms:
-                arm_history[arm_name].append((dist, rot_err))
+                for arm_name, dist, rot_err in unreached_arms:
+                    arm_history[arm_name].append((dist, rot_err))
+
+            if (
+                convergence.settle_pos_speed is not None
+                or convergence.settle_rot_speed is not None
+            ):
+                for arm_name, (pos, _, _, cur_rot) in arm_errors.items():
+                    prev_poses[arm_name] = (pos.copy(), cur_rot)
 
             self._check_cancelled()
             coordinated.step_arms(step_cmds)
@@ -1023,7 +857,9 @@ class MotionToolProvider(BaseToolProvider):
             and steps_used == 0
             and any(g is not None for _, _, g in parsed.values())
         ):
-            if not self._arm.is_done() and bounded_steps > 0:
+            if self._arm.is_done():
+                status = stop_reason = "episode_ended"
+            elif bounded_steps > 0:
                 self._check_cancelled()
                 coordinated.step_arms(
                     {
@@ -1113,7 +949,8 @@ class MotionToolProvider(BaseToolProvider):
                             description=self._move_to_description(
                                 self.move_to_6dof.description
                             ),
-                        )
+                        ),
+                        base_model=_SixDofMoveBase,
                     )
                 )
                 if self._include_move_delta:
@@ -1215,7 +1052,8 @@ class MotionToolProvider(BaseToolProvider):
     )
     def move_to_6dof(
         self,
-        target_xyz: Annotated[list[float], Field(min_length=3, max_length=3)],
+        target_xyz: Annotated[list[float], Field(min_length=3, max_length=3)]
+        | None = None,
         target_rpy: Annotated[list[float], Field(min_length=3, max_length=3)]
         | None = None,
         gripper: Annotated[float, Field(ge=0.0, le=1.0)] | None = None,
@@ -1223,15 +1061,22 @@ class MotionToolProvider(BaseToolProvider):
     ) -> ToolResult:
         """Move the end effector to world pose ``(target_xyz, target_rpy)`` in SI metres and radians.
 
+        Supply ``target_xyz``, ``target_rpy``, or both; omitting ``target_xyz``
+        holds the current world position while rotating to ``target_rpy``.
+
         Args:
-            target_xyz: Target world ``[x, y, z]`` coordinates in SI metres.
+            target_xyz: Optional target world ``[x, y, z]`` coordinates in SI metres; omit to hold current position.
             target_rpy: Optional fixed-axis ``[roll, pitch, yaw]`` orientation in radians; omit for position-only move.
             gripper: Optional normalized gripper target in ``[0.0, 1.0]`` (0.0 closed, 1.0 open); omit to hold current grip.
             max_steps: Maximum servo steps (default 100).
         """
         assert self._arm is not None
+        if target_xyz is None and target_rpy is None:
+            raise ToolRefusedError(
+                "Supply target_xyz, target_rpy, or both for 6-DoF move_to"
+            )
         arm_name = self._resolved_arm_name()
-        target = validate_xyz(target_xyz)
+        target = None if target_xyz is None else validate_xyz(target_xyz)
         goal_rot = None if target_rpy is None else rpy_to_rotmat(target_rpy)
         return ToolResult(
             data=self._run_arm_move(

@@ -22,6 +22,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 
+from rpent.tools.motion.move_to import ServoConvergence, positive_finite
 from rpent.tools.robot.frame import CalibratedFrame
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "CalibratedFrame",
     "CoordinatedArmDriver",
     "GripperDriver",
+    "MaskStore",
     "ObservationProvider",
     "ObservationSource",
     "PoseArmDriver",
@@ -80,7 +82,20 @@ class StoredMask:
 
 
 @runtime_checkable
-class SnapshotStore(ObservationProvider, Protocol):
+class MaskStore(Protocol):
+    """Store and retrieve bit-packed segmentation masks bound to their source view."""
+
+    def register_mask(self, *, step: int, camera: str, mask: np.ndarray) -> str:
+        """Register a boolean segmentation mask for ``(step, camera)`` and return its ID."""
+        ...
+
+    def get_mask(self, mask_id: str) -> StoredMask | None:
+        """Look up a previously registered segmentation mask by ID."""
+        ...
+
+
+@runtime_checkable
+class SnapshotStore(ObservationProvider, MaskStore, Protocol):
     """Persist and query :class:`RobotSnapshot` steps (disk or in-memory)."""
 
     def record(
@@ -103,14 +118,6 @@ class SnapshotStore(ObservationProvider, Protocol):
         """Return the recorded :class:`RobotSnapshot` at ``step`` (``-1`` = latest)."""
         ...
 
-    def register_mask(self, *, step: int, camera: str, mask: np.ndarray) -> str:
-        """Register a boolean segmentation mask for ``(step, camera)`` and return its ID."""
-        ...
-
-    def get_mask(self, mask_id: str) -> StoredMask | None:
-        """Look up a previously registered segmentation mask by ID."""
-        ...
-
     def reset(self) -> None:
         """Clear stored snapshots and cached observations."""
         ...
@@ -128,6 +135,7 @@ class ArmSpec:
     default_max_steps: int | None = None
     position_tol_m: float = 0.005
     rotation_tol_rad: float = 0.02
+    convergence: ServoConvergence | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -154,14 +162,21 @@ class ArmSpec:
                 "ArmSpec.default_max_steps must be None or an int in "
                 f"[1, {self.max_steps_per_move}], got {self.default_max_steps!r}"
             )
-        if not np.isfinite(self.position_tol_m) or self.position_tol_m <= 0:
-            raise ValueError(
-                f"ArmSpec.position_tol_m must be finite and positive, got {self.position_tol_m!r}"
-            )
-        if not np.isfinite(self.rotation_tol_rad) or self.rotation_tol_rad <= 0:
-            raise ValueError(
-                f"ArmSpec.rotation_tol_rad must be finite and positive, got {self.rotation_tol_rad!r}"
-            )
+        positive_finite(self.position_tol_m, "ArmSpec.position_tol_m")
+        positive_finite(self.rotation_tol_rad, "ArmSpec.rotation_tol_rad")
+        if self.convergence is not None:
+            if not isinstance(self.convergence, ServoConvergence):
+                raise TypeError(
+                    "ArmSpec.convergence must be a ServoConvergence instance or None, "
+                    f"got {type(self.convergence).__name__}"
+                )
+            if (
+                self.dof_mode == "3dof"
+                and self.convergence.settle_rot_speed is not None
+            ):
+                raise ValueError(
+                    "ArmSpec.convergence.settle_rot_speed requires dof_mode='yaw_only' or '6dof'"
+                )
 
     @property
     def resolved_default_max_steps(self) -> int:
@@ -245,6 +260,7 @@ class BoundedMotionDriver(Protocol):
         max_steps: int = 100,
         position_tol_m: float = 0.005,
         rotation_tol_rad: float = 0.02,
+        convergence: ServoConvergence | None = None,
     ) -> Mapping[str, Any]:
         """Execute a bounded motion intent near the simulator/hardware controller."""
         ...
