@@ -42,7 +42,7 @@ RPent 可以从轨迹中导出工具调用作为评测用例。修改工具后�
 
    rpent-tool-eval move_to --cases cases.json --output report.json
 
-评测每条用例时，RPent 先重置环境，按实际执行顺序回放动作，恢复到原调用前的状态，再用原参数执行当前版本的工具。
+评测每条用例时，RPent 先重置环境，按实际执行顺序回放动作，恢复到原调用前的状态。随后，RPent 构造机器人的工具包，用原参数调用其中注册的 ``move_to``。
 
 回放从最近一次已完成的环境重置之后开始。若此前没有重置，就从轨迹开头开始。回放在原调用的第一个动作前停止。若原调用没有产生动作，RPent 根据工具调用的时间戳确定回放终点。无法确定应回放哪些动作时，导出器会跳过该用例。
 
@@ -76,7 +76,7 @@ RPent 可以从轨迹中导出工具调用作为评测用例。修改工具后�
    * - ``cases[].metrics``
      - 单条用例的指标，具体字段取决于工具。
 
-若用例报错 ``exception:ToolValidationError``，可在 ``cases[].details.errors`` 中查看出错参数的路径（``loc``）和错误信息（``msg``）。
+若用例记录的 ``action_contract`` 与当前工具声明的动作契约不一致，RPent 会跳过本次 ``move_to`` 调用，并将失败原因记为 ``action_contract_mismatch``。若用例报错 ``exception:ToolValidationError``，可在 ``cases[].details.errors`` 中查看出错参数的路径（``loc``）和错误信息（``msg``）。
 
 排查 ``move_to`` 失败用例时，若有位置数据，先看 ``cases[].metrics`` 中的 ``replay_before_error_m``，检查调用前的末端位置与原记录相差多少米。再看 ``position_error_m``，了解调用结束后末端距目标还有多少米。
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import importlib
 import sys
 from argparse import Namespace
+from contextlib import closing
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
@@ -44,7 +45,7 @@ from rpent.robots import get_robot_spec
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.session.trajectory_reader import iter_trajectories, read_array
-from rpent.tools import Tool, Toolkit, ToolResult
+from rpent.tools import Tool, Toolkit, ToolResult, ToolValidationError
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils import templates
@@ -825,8 +826,19 @@ def test_prefix_replay_batches_consecutive_actions_of_the_same_format():
     assert replayed == [action["data"] for action in actions]
 
 
-def test_replay_move_to_preserves_the_idle_arm_and_partial_receipt():
+def test_replay_move_to_preserves_the_idle_arm_and_partial_receipt(tmp_path):
     primitive, actions = _move_to_robot(terminate_after=2)
+    env = primitive.env
+    env.last_reset_info = {"actual_seed": 0}
+    env.server_meta = {"task_name": "move"}
+    env.get_task_language.return_value = "Move the right arm."
+    env.render_camera.return_value = (np.zeros((2, 2, 3), np.uint8), np.ones((2, 2)))
+    env.get_camera_meta.return_value = {
+        "height": 2,
+        "width": 2,
+        "intrinsic_K": np.eye(3).tolist(),
+        "cam2world_gl": np.eye(4).tolist(),
+    }
     evaluator = get_move_to_eval_spec().create_evaluator(
         get_robot_spec("robotwin"), Namespace()
     )
@@ -835,9 +847,22 @@ def test_replay_move_to_preserves_the_idle_arm_and_partial_receipt():
         {"arm": "right", "xyz": [0.2, 0, 0.6], "substeps": 4},
         expected={"before_xyz": [0, 0, 0.5]},
     )
-    result = evaluator.evaluate_case(
-        case, EvalRuntime(env=primitive.env, services={"seed": 0})
+    robot_toolkit = toolkit.RoboTwinToolkit(
+        runtime_kwargs={"env": env, "seed": 0},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        state_output_dir=tmp_path,
     )
+    with closing(robot_toolkit):
+        runtime = EvalRuntime(env=env, toolkit=robot_toolkit)
+        invalid = EvalCase(
+            "invalid", {**case.tool_args, "arm": "middle"}, expected=case.expected
+        )
+        with pytest.raises(ToolValidationError) as error:
+            evaluator.evaluate_case(invalid, runtime)
+        assert error.value.errors[0]["loc"] == ("arm",)
+        assert not actions
+        result = evaluator.evaluate_case(case, runtime)
     assert not result.success and result.failure_reason == "episode_ended"
     assert result.metrics["replay_before_error_m"] == pytest.approx(0.1)
     assert result.details["success"] and not result.details["reached"]

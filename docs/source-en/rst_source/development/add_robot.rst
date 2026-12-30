@@ -870,10 +870,10 @@ to your robot's action and observation formats.
 
    replay = ReplaySpec(
        replay_actions=replay_libero_actions,
+       toolkit_defaults={"reset_on_init": False, "model": None, "sam3_client": None},
        is_terminal_action=_is_terminal_action,
        tools={
            "move_to": MoveToReplay(
-               bind=_bind_move_to,
                read_xyz=lambda env, _arm: env.last_obs["states"][:3],
                observation_xyz_path=("states",),
            ),
@@ -896,10 +896,13 @@ to your robot's action and observation formats.
      - In ``replay_actions(env, actions)``, use each action's ``format`` and
        ``data`` to replay the sequence in order. Raise an exception if
        you cannot replay the full sequence.
+   * - ``toolkit_defaults``
+     - Supply defaults for building the toolkit on the restored environment.
+       The toolkit must preserve that state. Values from ``init_runtime``
+       take precedence.
    * - ``tools``
-     - Map each tool name to its replay binding. For ``move_to``,
-       ``bind(runtime)`` must return the robot's tool bound to
-       ``runtime.env`` without resetting it.
+     - Map each tool name to its replay configuration. For ``move_to``,
+       specify how to read the end-effector position.
    * - ``is_terminal_action``
      - Identify actions that end the episode. LIBERO checks ``terminated``
        and ``truncated``. Once the episode ends, the exporter skips
@@ -916,7 +919,8 @@ In ``MoveToReplay``, set ``observation_xyz_path`` relative to the recorded
 observation's ``payload.data``. The exporter reads the first three values
 at that path as the end-effector position in world coordinates (meters).
 Return the live position in the same frame and units from ``read_xyz(env, arm)``.
-For dual-arm robots, use ``{arm}`` in the path to select the requested arm.
+For dual-arm robots, use ``{arm}`` in the path and return ``None`` from
+``read_xyz`` if the arguments do not identify a single arm.
 
 To check the integration, :doc:`export cases and run the evaluation
 <../guides/tool_evaluation>`.

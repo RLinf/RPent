@@ -57,8 +57,6 @@ from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 if TYPE_CHECKING:
-    from rpent.evaluation import EvalRuntime
-    from rpent.tools import Tool
     from rpent.utils.rpc import RpcClient
 
 
@@ -154,20 +152,6 @@ def _run_flash(toolkit, cell_tag: str, note) -> dict:
     return run_flash(toolkit, cell_tag, note)
 
 
-def _bind_move_to(runtime: EvalRuntime) -> Tool:
-    from robots.libero.tools import LiberoPrimitives
-
-    primitive = LiberoPrimitives(
-        env=runtime.env,
-        model=None,
-        sam3_client=None,
-        check_cancelled=lambda: None,
-        policy_kind=None,
-    )
-    primitive.set_obs(runtime.env.last_obs)
-    return primitive.move_to
-
-
 def _is_terminal_action(action: dict[str, Any]) -> bool:
     result = action.get("result") or {}
     if result.get("format") != "libero.step_result":
@@ -231,7 +215,6 @@ def get_robot_spec() -> RobotSpec:
             is_terminal_action=_is_terminal_action,
             tools={
                 "move_to": MoveToReplay(
-                    bind=_bind_move_to,
                     read_xyz=lambda env, _arm: env.last_obs["states"][:3],
                     observation_xyz_path=("states",),
                 ),

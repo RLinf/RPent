@@ -57,8 +57,6 @@ from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 if TYPE_CHECKING:
-    from rpent.evaluation import EvalRuntime
-    from rpent.tools import Tool
     from rpent.utils.rpc import RpcClient
 
 
@@ -197,10 +195,10 @@ FLYWHEEL_CONFIG = {
 }
 
 
-def _bind_move_to(runtime: EvalRuntime) -> Tool:
-    from robots.robodojo.primitives import RoboDojoPrimitives
-
-    return RoboDojoPrimitives(env=runtime.env, check_cancelled=lambda: None).move_to
+def _read_xyz(env: Any, arm: str | None) -> Sequence[float] | None:
+    if arm not in ("left", "right"):
+        return None
+    return env.get_motion_state()[f"{arm}_eef_pose"][:3]
 
 
 def _is_terminal_action(action: dict[str, Any]) -> bool:
@@ -254,10 +252,7 @@ def get_robot_spec() -> RobotSpec:
             is_terminal_action=_is_terminal_action,
             tools={
                 "move_to": MoveToReplay(
-                    bind=_bind_move_to,
-                    read_xyz=lambda env, arm: env.get_motion_state()[f"{arm}_eef_pose"][
-                        :3
-                    ],
+                    read_xyz=_read_xyz,
                     observation_xyz_path=("state", "{arm}_ee_pose"),
                 ),
             },

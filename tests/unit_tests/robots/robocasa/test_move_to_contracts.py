@@ -34,6 +34,8 @@ from rpent.tools.toolkit import ToolCancelled
 class _FakeRoboCasaEnv:
     """Minimal PandaOmron env with base-frame OSC_POSE position control."""
 
+    terminated = False
+
     def __init__(
         self, *, base_yaw: float = np.pi / 2, step0_rebound: np.ndarray | None = None
     ) -> None:
@@ -47,10 +49,36 @@ class _FakeRoboCasaEnv:
 
     def set_base_yaw(self, yaw: float) -> None:
         self.base_quat = Rotation.from_euler("z", yaw).as_quat()
+        self.current_raw_obs = {
+            "robot0_base_pos": np.zeros(3),
+            "robot0_base_quat": self.base_quat,
+        }
 
     def reset(self):
         self.resets += 1
         return {}
+
+    def get_task_language(self):
+        return "Move the gripper."
+
+    def check_success(self):
+        return False
+
+    def get_task_progress(self):
+        return {}
+
+    def get_success_criteria_text(self):
+        return "Move the gripper to the target."
+
+    def render_camera(self, camera_name, height=16, width=16, *, depth):
+        rgb = np.zeros((height, width, 3), dtype=np.uint8)
+        return (rgb, np.ones((height, width))) if depth else rgb
+
+    def world_map(self, camera_name):
+        return np.zeros((16, 16, 3))
+
+    def get_camera_meta(self, camera_name):
+        return {"camera": camera_name}
 
     def step(self, action: np.ndarray):
         arr = np.asarray(action, dtype=np.float64).copy()
@@ -111,6 +139,7 @@ def test_runner_restores_each_robocasa_prefix_with_one_reset(tmp_path):
     assert not envs[0].actions
     assert report.succeeded == 2
     for env, case in zip(envs[1:], report.cases[1:], strict=True):
+        assert not {"state", "images", "log"}.intersection(case.details)
         assert case.metrics["replay_before_error_m"] == pytest.approx(0)
         assert case.metrics["position_error_m"] == pytest.approx(0)
         assert case.metrics["steps_used"] == 1

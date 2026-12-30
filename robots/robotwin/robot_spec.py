@@ -60,8 +60,6 @@ from rpent.utils.config import (
 )
 
 if TYPE_CHECKING:
-    from rpent.evaluation import EvalRuntime
-    from rpent.tools import Tool
     from rpent.utils.daemon import ProcessDaemon
 
 #: Episode-status keys the RoboTwin env client requires in every status mapping.
@@ -167,12 +165,10 @@ def _resolve_dashboard(args: argparse.Namespace) -> DashboardSpec:
     }
 
 
-def _bind_move_to(runtime: EvalRuntime) -> Tool:
-    from robots.robotwin.primitives import RoboTwinPrimitives
-
-    return RoboTwinPrimitives(
-        env=runtime.env, seed=runtime.services["seed"], check_cancelled=lambda: None
-    ).move_to
+def _read_xyz(env: Any, arm: str | None) -> Sequence[float] | None:
+    if arm not in ("left", "right"):
+        return None
+    return env.last_info["robot_state"][f"{arm}_eef_pose"][:3]
 
 
 def _is_terminal_action(action: dict[str, Any]) -> bool:
@@ -239,10 +235,7 @@ def get_robot_spec() -> RobotSpec:
             is_terminal_action=_is_terminal_action,
             tools={
                 "move_to": MoveToReplay(
-                    bind=_bind_move_to,
-                    read_xyz=lambda env, arm: env.last_info["robot_state"][
-                        f"{arm}_eef_pose"
-                    ][:3],
+                    read_xyz=_read_xyz,
                     observation_xyz_path=("robot_state", "{arm}_eef_pose"),
                 ),
             },

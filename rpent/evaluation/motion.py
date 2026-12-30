@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Export recorded move_to cases and grade each robot's native tool on replay."""
+"""Export recorded move_to cases and grade the robot's registered tool on replay."""
 
 from __future__ import annotations
 
@@ -34,25 +34,25 @@ if TYPE_CHECKING:
         ToolEvalSpec,
     )
     from rpent.robots import RobotSpec
-    from rpent.tools import Tool
+    from rpent.tools import ToolResult
 
 
 @dataclass(frozen=True)
 class MoveToReplay:
-    """Bind the native tool after prefix replay and locate its EEF in world metres."""
+    """Locate the recorded and live end effector in world coordinates (metres)."""
 
-    bind: Callable[[EvalRuntime], Tool]
-    read_xyz: Callable[[Any, str | None], Iterable[float]]
+    #: Return None when the arguments do not identify a single arm.
+    read_xyz: Callable[[Any, str | None], Iterable[float] | None]
     #: Path in recorded observation data. The first three values are xyz.
     #: Dual-arm robots substitute the requested arm for ``{arm}``.
     observation_xyz_path: tuple[str, ...]
 
 
-def _binding_for(robot: RobotSpec) -> MoveToReplay:
-    binding = robot.replay.tools.get("move_to") if robot.replay else None
-    if not isinstance(binding, MoveToReplay):
+def _replay_for(robot: RobotSpec) -> MoveToReplay:
+    replay = robot.replay.tools.get("move_to") if robot.replay else None
+    if not isinstance(replay, MoveToReplay):
         raise ValueError(f"robot {robot.name!r} does not support move_to replay")
-    return binding
+    return replay
 
 
 def _normalize_receipt(data: dict[str, Any]) -> dict[str, Any]:
@@ -75,15 +75,61 @@ def _recorded_receipt(call: dict[str, Any]) -> dict[str, Any]:
     return _normalize_receipt(data) if isinstance(data, dict) else {}
 
 
+def _live_receipt(result: ToolResult) -> dict[str, Any]:
+    """Keep motion feedback and dispatch errors without copying the observation."""
+    from rpent.tools import ToolValidationError
+
+    data = result.data
+    receipt = data.get("tool_result")
+    if receipt is None:
+        receipt = (data.get("log") or {}).get("result")
+    if receipt is None:
+        # Toolkit returns validation failures before it schedules a call.
+        if isinstance(data.get("error"), str) and isinstance(data.get("errors"), list):
+            raise ToolValidationError("move_to", data["errors"], message=data["error"])
+        receipt = data
+
+    raw = {
+        key: value
+        for key, value in receipt.items()
+        if key not in ("images", "state", "artifacts", "log")
+    }
+    for key in (
+        "action_contract",
+        "code",
+        "error",
+        "state_capture_error",
+        "stop_reason",
+    ):
+        if data.get(key) is not None:
+            raw[key] = data[key]
+    for flag in ("interrupted", "timed_out", "execution_uncertain"):
+        if data.get(flag):
+            raw[flag] = True
+    if result.execution_uncertain:
+        raw["execution_uncertain"] = True
+    return raw
+
+
 def _classify_receipt(
     data: dict[str, Any], *, failed: bool = False
 ) -> tuple[CaseBucket, str]:
     status = data.get("status")
-    if data.get("interrupted") or data.get("stop_reason") == "cancelled":
+    if (
+        data.get("interrupted")
+        or data.get("code") == "tool_cancelled"
+        or data.get("stop_reason") == "cancelled"
+    ):
         return "ignored", "call_cancelled"
     if status in ("plan_failed", "degenerate_orientation"):
         return "bad_case", status
-    if failed or data.get("error") is not None:
+    if (
+        failed
+        or data.get("error") is not None
+        or data.get("timed_out")
+        or data.get("execution_uncertain")
+        or data.get("state_capture_error") is not None
+    ):
         return "bad_case", "call_failed"
     if status == "not_reached":
         return "bad_case", status
@@ -139,9 +185,9 @@ def _recorded_xyz(
 def _case_extras(ctx: ReplayCaseContext) -> ReplayCaseExtras:
     from rpent.evaluation import ReplayCaseExtras
 
-    binding = _binding_for(ctx.robot_spec)
+    replay = _replay_for(ctx.robot_spec)
     arm = ctx.tool_args.get("arm")
-    xyz = _recorded_xyz(ctx, binding.observation_xyz_path, arm)
+    xyz = _recorded_xyz(ctx, replay.observation_xyz_path, arm)
     data = _recorded_receipt(ctx.call)
     source = {
         "orig_reached": data.get("reached"),
@@ -162,22 +208,47 @@ class _MoveToEvaluator:
 
     def __init__(self, robot: RobotSpec, _args: argparse.Namespace) -> None:
         self.robot = robot.name
-        self.binding = _binding_for(robot)
+        self.replay = _replay_for(robot)
 
     def metadata(self) -> dict[str, Any]:
         return {"robot": self.robot}
 
     def evaluate_case(self, case: EvalCase, runtime: EvalRuntime) -> CaseResult:
-        from rpent.evaluation import CaseResult
+        from rpent.evaluation import CaseResult, EvalInfrastructureError
 
-        tool = self.binding.bind(runtime)
-        args = tool.validated_kwargs(case.tool_args)
+        toolkit = runtime.toolkit
+        if toolkit is None:
+            raise EvalInfrastructureError("move_to evaluation requires a toolkit")
+        tool = toolkit.get_tool(self.tool_name)
+        if tool is None:
+            raise EvalInfrastructureError(
+                f"{self.robot} did not register {self.tool_name}"
+            )
+
+        source_contract = case.source.get("action_contract")
+        target_contract = getattr(tool, "action_contract", None)
+        if source_contract is not None and source_contract != target_contract:
+            return CaseResult(
+                case_id=case.case_id,
+                success=False,
+                failure_reason="action_contract_mismatch",
+                tags=dict(case.tags),
+                details={
+                    "source_action_contract": source_contract,
+                    "target_action_contract": target_contract,
+                    "tool_args": case.tool_args,
+                },
+            )
+
         metrics: dict[str, float | int | bool | None] = {}
         if "before_xyz" in case.expected:
-            actual = self.binding.read_xyz(runtime.env, args.get("arm"))
-            metrics["replay_before_error_m"] = dist(actual, case.expected["before_xyz"])
+            actual = self.replay.read_xyz(runtime.env, case.tool_args.get("arm"))
+            if actual is not None:
+                metrics["replay_before_error_m"] = dist(
+                    actual, case.expected["before_xyz"]
+                )
 
-        raw = tool(**args).to_dict()
+        raw = _live_receipt(toolkit.execute_tool(self.tool_name, case.tool_args))
         data = _normalize_receipt(raw)
         bucket, reason = _classify_receipt(data)
         reached = bucket == "good_case"
@@ -211,4 +282,5 @@ def get_move_to_eval_spec() -> ToolEvalSpec:
         classify_call=_classify_call,
         extract_extras=_case_extras,
         include_action_prefix=True,
+        requires_toolkit=True,
     )

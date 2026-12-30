@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tracemalloc
 from argparse import Namespace
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
 from textwrap import dedent
@@ -30,6 +31,7 @@ import pytest
 from rpent.cli import tool_cases, tool_eval
 from rpent.evaluation import (
     EvalCase,
+    EvalInfrastructureError,
     EvalRuntime,
     ReplayBundle,
     export_replay_cases,
@@ -40,7 +42,7 @@ from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.robots import get_robot_spec
 from rpent.session import EnvState, MissingInfo, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
-from rpent.tools import ToolResult, tool
+from rpent.tools import Toolkit, ToolResult, tool
 
 
 class _Trajectory:
@@ -216,7 +218,25 @@ def test_export_distinguishes_motion_v2_from_unversioned_status(tmp_path):
     assert missed.tool_args == {"target_xyz": target}
 
 
-def test_replay_grades_motion_v2_and_preserves_the_raw_receipt():
+@pytest.fixture
+def evaluator():
+    return get_move_to_eval_spec().create_evaluator(
+        get_robot_spec("libero"), Namespace()
+    )
+
+
+def test_replay_requires_a_toolkit_with_move_to(evaluator):
+    case = EvalCase("missing", {})
+    with pytest.raises(EvalInfrastructureError, match="requires a toolkit"):
+        evaluator.evaluate_case(case, EvalRuntime())
+    with closing(Toolkit(memory=None)) as toolkit:
+        with pytest.raises(
+            EvalInfrastructureError, match="libero did not register move_to"
+        ):
+            evaluator.evaluate_case(case, EvalRuntime(toolkit=toolkit))
+
+
+def test_replay_grades_the_registered_replacement_and_keeps_its_raw_receipt(evaluator):
     receipt = {
         "action_contract": "rpent.motion.v2",
         "status": "reached",
@@ -227,16 +247,18 @@ def test_replay_grades_motion_v2_and_preserves_the_raw_receipt():
         "yaw_error_rad": -0.01,
     }
 
-    @tool
+    @tool(readonly=True)
     def move_to(target_xyz: list[float]) -> ToolResult:
-        return ToolResult(data=receipt)
+        pytest.fail("the original handler was replaced")
 
-    robot = get_robot_spec("libero")
-    binding = replace(robot.replay.tools["move_to"], bind=lambda _: move_to)
-    robot = replace(robot, replay=replace(robot.replay, tools={"move_to": binding}))
-    evaluator = get_move_to_eval_spec().create_evaluator(robot, Namespace())
     case = EvalCase("at_target", {"target_xyz": [0.1, 0.0, 0.2]})
-    result = evaluator.evaluate_case(case, EvalRuntime())
+    replacement = Mock(return_value=ToolResult(data=receipt))
+    with closing(Toolkit(memory=None)) as toolkit:
+        toolkit.add_tool(move_to)
+        toolkit.add_tool(move_to.with_handler(replacement), replace=True)
+        result = evaluator.evaluate_case(case, EvalRuntime(toolkit=toolkit))
+        replacement.assert_called_once_with(**case.tool_args)
+        assert toolkit.tool_calls_used == 1
 
     assert result.success
     assert result.metrics["position_error_m"] == 0.0
@@ -244,6 +266,129 @@ def test_replay_grades_motion_v2_and_preserves_the_raw_receipt():
     assert result.metrics["orientation_error_rad"] == 0.02
     assert result.metrics["yaw_error_rad"] == 0.01
     assert result.details == {**receipt, "tool_args": case.tool_args}
+
+
+def test_contract_mismatch_rejects_the_case_before_motion(evaluator):
+    @tool
+    def move_to(xyz: list[float]) -> ToolResult:
+        pytest.fail("incompatible motion must not run")
+
+    case = EvalCase(
+        "incompatible",
+        {"xyz": [0, 0, 0]},
+        source={"action_contract": "rpent.motion.v2"},
+    )
+    with closing(Toolkit(memory=None)) as toolkit:
+        toolkit.add_tool(move_to)
+        result = evaluator.evaluate_case(case, EvalRuntime(toolkit=toolkit))
+        assert toolkit.tool_calls_used == 0
+    assert not result.success and result.failure_reason == "action_contract_mismatch"
+    assert result.details == {
+        "source_action_contract": "rpent.motion.v2",
+        "target_action_contract": None,
+        "tool_args": case.tool_args,
+    }
+
+
+@pytest.mark.parametrize(
+    "outer,uncertain,reason",
+    [
+        ({"error": "capture failed"}, False, "call_failed"),
+        ({"stop_reason": "cancelled"}, False, "call_cancelled"),
+        ({"interrupted": True}, False, "call_cancelled"),
+        ({"timed_out": True}, False, "call_failed"),
+        ({}, True, "call_failed"),
+    ],
+)
+def test_dispatch_failure_overrides_arrival_but_keeps_motion_feedback(
+    evaluator, outer, uncertain, reason
+):
+    @tool
+    def move_to() -> ToolResult:
+        return ToolResult(
+            data={"move_status": "reached", "reached": True, "executed_steps": 2}
+        )
+
+    class ObservedToolkit(Toolkit):
+        def get_env_state(self, *, command, result, elapsed_s):
+            return ToolResult(
+                data={"log": {"result": result}, **outer}, execution_uncertain=uncertain
+            )
+
+    with closing(ObservedToolkit(memory=None)) as toolkit:
+        toolkit.add_tool(move_to)
+        result = evaluator.evaluate_case(
+            EvalCase("failed", {}), EvalRuntime(toolkit=toolkit)
+        )
+    assert not result.success and result.failure_reason == reason
+    assert result.details["reached"] and result.metrics["steps_used"] == 2
+    assert outer.items() <= result.details.items()
+    if uncertain:
+        assert result.details["execution_uncertain"]
+
+
+def test_replay_uses_the_wrapped_motion_provider_and_reports_capture_failures(
+    monkeypatch,
+):
+    motion = pytest.importorskip("rpent.tools.robot")
+    driver = Mock(spec=motion.BoundedMotionDriver)
+    driver.spec = motion.ArmSpec()
+    driver.execute_move_to.return_value = {
+        "status": "reached",
+        "reached": True,
+        "distance_m": 0.003,
+        "steps": 4,
+    }
+    hooks = Mock()
+    hooks.capture.side_effect = [
+        ToolResult(data={"state": {"scene": "camera"}, "log": {"result": {}}}),
+        OSError("camera offline"),
+    ]
+    toolkits = []
+
+    def build(**kwargs):
+        toolkit = Toolkit(memory=None, hooks=hooks)
+        toolkit.mount(motion.MotionToolProvider(arm=driver))
+        wrapped = toolkit.get_tool("move_to").wrap(
+            transform_result=lambda result: ToolResult(
+                data={**result.data, "waypoints": 5}
+            )
+        )
+        toolkit.replace_tool("move_to", wrapped)
+        toolkits.append(toolkit)
+        return toolkit
+
+    monkeypatch.setattr("robots.libero.get_toolkit", build)
+    robot = replace(
+        get_robot_spec("libero"), init_runtime=Mock(return_value=([], {"env": Mock()}))
+    )
+    case = EvalCase(
+        "provider",
+        {"target_xyz": [0.1, 0, 0.2]},
+        "episode",
+        source={"action_contract": motion.MOTION_ACTION_CONTRACT},
+    )
+    invalid = EvalCase("legacy", {"xyz": [0.1, 0, 0.2]}, "episode")
+    cases = (invalid, case, replace(case, case_id="capture"))
+    report = run_tool_eval(
+        get_move_to_eval_spec(),
+        ReplayBundle("move_to", "libero", {"episode": {}}, cases),
+        robot_spec=robot,
+        args=Namespace(),
+    )
+    assert all(toolkit.is_frozen for toolkit in toolkits)
+    assert [toolkit.tool_calls_used for toolkit in toolkits] == [0, 1, 1]
+    assert driver.execute_move_to.call_count == 2
+    rejected, passed, failed = report.cases
+    assert rejected.failure_reason == "exception:ToolValidationError"
+    assert ["target_xyz"] in [error["loc"] for error in rejected.details["errors"]]
+    assert passed.success and passed.metrics["position_error_m"] == 0.003
+    assert passed.metrics["waypoints"] == 5
+    assert not {"state", "log", "tool_result"}.intersection(passed.details)
+    assert not failed.success and failed.failure_reason == "call_failed"
+    assert failed.metrics["steps_used"] == 4
+    assert failed.details["state_capture_error"] == "camera offline"
+    assert failed.details["execution_uncertain"]
 
 
 def test_sampling_preserves_recording_order_for_calls_with_the_same_prefix(tmp_path):
@@ -608,6 +753,8 @@ def test_replay_ignores_unconfirmed_episode_end(robot, data, missing_path):
 
 
 def test_cli_exports_and_replays_libero_case(tmp_path, monkeypatch, capsys):
+    from tests.unit_tests.robots.libero.test_motion_contracts import ReplayEnv
+
     run = _Trajectory(
         tmp_path, suite="libero_object", task=1, seed=0, max_episode_steps=300
     )
@@ -631,17 +778,11 @@ def test_cli_exports_and_replays_libero_case(tmp_path, monkeypatch, capsys):
     cases = _export(tmp_path)
     assert json.loads(capsys.readouterr().out)["bad_breakdown"] == {"not_reached": 1}
 
-    class LiberoEnv:
-        terminated = truncated = False
-
+    class LiberoEnv(ReplayEnv):
         def reset(self):
-            self.last_obs = {
-                "states": np.array([0, 0, 0.2, 0, 0, 0, 0, 0], dtype=np.float32)
-            }
-
-        def step(self, action):
-            self.last_obs["states"][:3] += action[:3] * 0.05
-            return self.last_obs, 0.0, False, False, {}
+            self.xyz[:] = [0, 0, 0.2]
+            self.last_obs = self.observation()
+            return self.last_obs, {}
 
         def chunk_step(self, batch, *, return_all_frames):
             for action in batch:
@@ -660,6 +801,7 @@ def test_cli_exports_and_replays_libero_case(tmp_path, monkeypatch, capsys):
     summary = json.loads(capsys.readouterr().out)
     assert summary["succeeded"] == 1
     (case,) = json.loads(output.read_text())["cases"]
+    assert not {"state", "images", "log", "artifacts"}.intersection(case["details"])
     assert case["details"]["source"]["orig_reached"] is False
     assert case["details"]["reached"] is True
     assert case["details"]["final_eef_pos"] == pytest.approx([0.1, 0, 0.2])

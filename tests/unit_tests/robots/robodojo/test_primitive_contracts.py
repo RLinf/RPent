@@ -3,6 +3,7 @@
 
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from copy import deepcopy
 from threading import Event
 from types import SimpleNamespace
@@ -337,8 +338,8 @@ def test_move_to_keeps_execution_receipt_when_final_pose_is_unavailable(motion):
     assert "final_eef_xyz" not in result and "final_dist_m" not in result
 
 
-def test_replay_report_keeps_partial_execution_when_final_pose_is_lost(motion):
-    env, _ = motion
+def test_replay_report_keeps_partial_execution_when_final_pose_is_lost(toolkit_factory):
+    env, toolkit = toolkit_factory()
     step = env.step_joint_update
 
     def unavailable():
@@ -360,7 +361,9 @@ def test_replay_report_keeps_partial_execution_when_final_pose_is_lost(motion):
         {"arm": "right", "xyz": env.pose[:3], "quat": env.pose[3:], "substeps": 3},
         expected={"before_xyz": env.pose[:3]},
     )
-    report = run_cases(evaluator, [case], prepare_case=lambda _: EvalRuntime(env=env))
+    with closing(toolkit):
+        runtime = EvalRuntime(env=env, toolkit=toolkit)
+        report = run_cases(evaluator, [case], prepare_case=lambda _: runtime)
 
     (result,) = report.cases
     assert not result.success and result.details["reached"] is False

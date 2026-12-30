@@ -83,7 +83,7 @@ class ReplaySpec:
     #: When True, ``env.reset()`` advances scene RNG instead of restoring the
     #: initial seed, so replay evaluation respawns the env server per case.
     respawn_env_per_case: bool = False
-    #: Replay bindings keyed by tool name. Each tool component defines its contract.
+    #: Replay configuration keyed by tool name. Each tool defines its own contract.
     tools: Mapping[str, object] = field(default_factory=dict)
     #: Whether a recorded action ended the episode before the next tool call.
     is_terminal_action: Callable[[dict[str, Any]], bool] | None = None

@@ -15,15 +15,17 @@
 """Observable position/yaw control contracts without a simulator."""
 
 from argparse import Namespace
+from contextlib import closing
 
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
 from robots.libero.tools import LiberoPrimitives
+from rpent.dashboard.events import NullDashboardEventSink
 from rpent.evaluation import EvalCase, EvalRuntime
 from rpent.evaluation.motion import get_move_to_eval_spec
-from rpent.robots import get_robot_spec
+from rpent.robots import RunConfig, get_robot_spec, get_toolkit
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -62,23 +64,68 @@ def primitives(env, check_cancelled=lambda: None):
     return driver
 
 
-def test_replay_evaluator_reports_absolute_yaw_error_only_for_yaw_targets():
-    evaluator = get_move_to_eval_spec().create_evaluator(
-        get_robot_spec("libero"), Namespace()
-    )
-    env = MotionEnv()
+class ReplayEnv(MotionEnv):
+    """Supply the camera and robot observations captured by the LIBERO toolkit."""
+
+    rgb = np.zeros((16, 16, 3), dtype=np.uint8)
+    depth = np.ones((16, 16), dtype=np.float32)
+
+    def observation(self):
+        states = super().observation()["states"].astype(np.float32)
+        return {"states": states, "main_images": self.rgb}
+
+    def raw_obs(self):
+        return {
+            **super().raw_obs(),
+            "robot0_eef_pos": self.xyz,
+            "robot0_gripper_qpos": [0, 0],
+            "agentview_image": self.rgb,
+            "agentview_depth": self.depth,
+            "robot0_eye_in_hand_image": self.rgb,
+            "robot0_eye_in_hand_depth": self.depth,
+        }
+
+    def get_task_language(self):
+        return "Move the gripper."
+
+    def get_camera_meta(self, camera_name, height, width):
+        return {
+            "intrinsic_K": np.eye(3).tolist(),
+            "extrinsic_cam2world": np.eye(4).tolist(),
+        }
+
+    def render_camera(self, *, camera_name, height, width, depth):
+        return self.rgb, self.depth
+
+
+def test_replay_evaluator_reports_absolute_yaw_error_only_for_yaw_targets(tmp_path):
+    robot = get_robot_spec("libero")
+    evaluator = get_move_to_eval_spec().create_evaluator(robot, Namespace())
+
+    def evaluate(env, case):
+        output = tmp_path / case.case_id
+        toolkit = get_toolkit(
+            robot.name,
+            runtime_kwargs={**robot.replay.toolkit_defaults, "env": env},
+            config=RunConfig("replay", output, {}, {}, use_memory=False),
+            dashboard_events=NullDashboardEventSink(),
+            state_output_dir=output,
+        )
+        with closing(toolkit):
+            return evaluator.evaluate_case(case, EvalRuntime(env=env, toolkit=toolkit))
+
+    env = ReplayEnv()
     env.step(np.array([1, 0, 0, 0, 0, 0, -1]))
     args = {"xyz": [0.05, 0, 0], "target_yaw": -0.8, "max_steps": 1}
-    result = evaluator.evaluate_case(EvalCase("yaw", args), EvalRuntime(env=env))
+    result = evaluate(env, EvalCase("yaw", args))
     np.testing.assert_allclose(env.actions[-1][:3], 0, atol=1e-7)
     assert env.actions[-1][5] < 0
     signed_error = result.details["final_yaw_error_rad"]
     assert signed_error < 0
     assert result.metrics["yaw_error_rad"] == pytest.approx(-signed_error)
 
-    position_only = evaluator.evaluate_case(
-        EvalCase("position", {"xyz": [0, 0, 0]}), EvalRuntime(env=MotionEnv())
-    )
+    position_only = evaluate(ReplayEnv(), EvalCase("position", {"xyz": [0, 0, 0]}))
+    assert position_only.success
     assert "final_yaw_error_rad" not in position_only.details
     assert "yaw_error_rad" not in position_only.metrics
 

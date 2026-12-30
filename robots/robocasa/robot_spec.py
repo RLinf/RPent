@@ -66,8 +66,6 @@ from rpent.utils.rpc import make_rpc_client
 from rpent.utils.rpc.http_rpc import HttpRpcClient
 
 if TYPE_CHECKING:
-    from rpent.evaluation import EvalRuntime
-    from rpent.tools import Tool
     from rpent.utils.rpc import RpcClient
 
 
@@ -212,17 +210,6 @@ FLYWHEEL_CONFIG = {
 }
 
 
-def _bind_move_to(runtime: EvalRuntime) -> Tool:
-    from robots.robocasa.primitives import RoboCasaPrimitives
-
-    return RoboCasaPrimitives(
-        env_client=runtime.env,
-        workdir=runtime.services["workdir"],
-        hi_res=runtime.services["hi_res"],
-        reset_on_init=False,
-    ).move_to
-
-
 def replay_robocasa_actions(env: Any, actions: Sequence[dict[str, Any]]) -> None:
     """Replay recorded 12-D ``robocasa.action`` entries via ``env.step``."""
     if not actions:
@@ -259,7 +246,6 @@ def get_robot_spec() -> RobotSpec:
             toolkit_defaults={"reset_on_init": False},
             tools={
                 "move_to": MoveToReplay(
-                    bind=_bind_move_to,
                     read_xyz=lambda env, _arm: env.eef_pos,
                     observation_xyz_path=("robot0_eef_pos",),
                 ),

@@ -57,8 +57,9 @@ Set up the simulator and assets as described in the
    rpent-tool-eval move_to --cases cases.json --output report.json
 
 For each case, RPent resets the environment and replays actions in execution
-order to restore the state just before the original call. It then runs the
-current tool with the recorded arguments.
+order to restore the state just before the original call. It then builds
+the robot's toolkit and runs the registered ``move_to`` with the recorded
+arguments.
 
 Replay starts after the last completed reset or at the beginning of the
 trajectory. It stops just before the original call's first action. If the
@@ -102,6 +103,8 @@ success separately.
    * - ``cases[].metrics``
      - Tool-specific measurements for the case.
 
+If the recorded ``action_contract`` differs from the current tool's contract,
+RPent reports ``action_contract_mismatch`` and skips the target call.
 For ``exception:ToolValidationError``, check ``cases[].details.errors``
 for each invalid argument's path (``loc``) and error message (``msg``).
 

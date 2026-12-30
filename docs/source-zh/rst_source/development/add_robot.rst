@@ -595,10 +595,10 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
 
    replay = ReplaySpec(
        replay_actions=replay_libero_actions,
+       toolkit_defaults={"reset_on_init": False, "model": None, "sam3_client": None},
        is_terminal_action=_is_terminal_action,
        tools={
            "move_to": MoveToReplay(
-               bind=_bind_move_to,
                read_xyz=lambda env, _arm: env.last_obs["states"][:3],
                observation_xyz_path=("states",),
            ),
@@ -618,8 +618,10 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
      - 列出复现场景所需的参数名。回放时，轨迹中记录的值会覆盖同名命令行参数。
    * - ``replay_actions``
      - 在 ``replay_actions(env, actions)`` 中，按顺序读取每个动作的 ``format`` 和 ``data`` 并执行。若无法完整回放，抛出异常。
+   * - ``toolkit_defaults``
+     - 设置构造工具包时的默认参数，确保工具包初始化时保留已恢复的环境状态。若有同名参数，以 ``init_runtime`` 返回的值为准。
    * - ``tools``
-     - 按工具名注册回放配置。评测 ``move_to`` 时，``bind(runtime)`` 应返回绑定到 ``runtime.env`` 的 ``move_to`` 工具，绑定时不要重置环境。
+     - 按工具名注册回放配置。评测 ``move_to`` 时，指定如何读取末端位置。
    * - ``is_terminal_action``
      - 判断动作是否结束了回合。LIBERO 检查 ``terminated`` 和 ``truncated``。如果回合已结束，导出器会跳过后续调用，直到环境完成下一次重置。
    * - ``respawn_env_per_case``
@@ -627,7 +629,7 @@ endpoint（``--env-endpoint``、``--am-endpoint``，以及 LIBERO 的 ``--sam3-e
    * - ``unsupported_scene_flags``
      - 将导致场景无法复现的命令行选项名同时填入此字段和 ``scene_arg_keys``。RoboDojo 将此字段设为 ``("random",)``，导出时跳过启用 ``--random`` 的轨迹，回放时也会拒绝启用该选项的场景。
 
-在 ``MoveToReplay`` 中，以观测记录的 ``payload.data`` 为起点填写 ``observation_xyz_path``。导出时取该路径下数组的前三项，作为末端在世界坐标系中的位置，单位为米。回放时，``read_xyz(env, arm)`` 应按相同的坐标系和单位返回末端当前位置。双臂机器人可在路径中用 ``{arm}`` 指定本次调用的机械臂。
+在 ``MoveToReplay`` 中，以观测记录的 ``payload.data`` 为起点填写 ``observation_xyz_path``。导出时取该路径下数组的前三项，作为末端在世界坐标系中的位置，单位为米。回放时，``read_xyz(env, arm)`` 应按相同的坐标系和单位返回末端当前位置。双臂机器人可在路径中用 ``{arm}`` 指定机械臂。若参数无法确定唯一的机械臂，``read_xyz`` 应返回 ``None``。
 
 接入后，可以 :doc:`导出用例并运行评测 <../guides/tool_evaluation>` 来验证配置。
 
