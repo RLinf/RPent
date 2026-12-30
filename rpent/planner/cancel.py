@@ -173,7 +173,6 @@ class PlannerCancelController:
             self._loop = loop
             self._child = child
             self._child_cancel_sent = False
-            self._defer_depth = 0
             cancel_now = self._internal_requested and self._defer_depth == 0
         if cancel_now:
             self._cancel_child_once(child)
@@ -197,7 +196,6 @@ class PlannerCancelController:
                     self._child = None
                     self._loop = None
                     self._child_cancel_sent = False
-                    self._defer_depth = 0
 
         if child.cancelled():
             with self._lock:

@@ -718,7 +718,6 @@ def test_interrupted_cell_emits_single_tool_result_and_usage_event(
     def _cancel_when_entered() -> None:
         if robot.entered.wait(timeout=5.0):
             cancellation.cancel()
-            tools.cancel_active_and_wait()
 
     canceller = threading.Thread(target=_cancel_when_entered, daemon=True)
     try:
@@ -912,4 +911,60 @@ def test_internal_cancel_during_codex_turn_preserves_usage_and_cleanup(
     finally:
         canceller.join(timeout=2.0)
         asyncio.run(backend.aclose())
+        tools.close()
+
+
+def test_cell_cancelled_before_start_emits_tool_result_and_usage_event(
+    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling an accepted cell before a CellRecord exists still pairs tool_result."""
+    from types import SimpleNamespace
+
+    from rpent.planner.stateless import planner as planner_module
+    from rpent.planner.stateless.planner import TranscriptEvent, UsageEvent
+
+    emitted: list[Any] = []
+    recorder = SimpleNamespace(enabled=True, emit=emitted.append)
+    tools = make_policy_tools(unsandboxed_worker / "cell_cancel_before_start")
+    cancellation = PlannerCancellation()
+    planner = StatelessPlanner(ScriptedBackend([BackendTurnResult(code="x = 1")]))
+    planner.dashboard_events = recorder  # type: ignore[assignment]
+
+    async def _cancel_before_cell_starts(*args: Any, **kwargs: Any) -> Any:
+        cancellation.cancel()
+        await asyncio.sleep(0)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        planner_module, "_execute_python_cell_safely", _cancel_before_cell_starts
+    )
+    try:
+        res = planner.solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools,
+            max_turns=2,
+            cancellation=cancellation,
+        )
+        assert res.stop_reason == "cancelled"
+        assert res.stats["tool_calls"] == 0
+        tool_calls = [
+            ev
+            for ev in emitted
+            if isinstance(ev, TranscriptEvent)
+            and ev.payload.get("type") == "tool_call"
+        ]
+        tool_results = [
+            ev
+            for ev in emitted
+            if isinstance(ev, TranscriptEvent)
+            and ev.payload.get("type") == "tool_result"
+        ]
+        usage_events = [ev for ev in emitted if isinstance(ev, UsageEvent)]
+        assert len(tool_calls) == 1
+        assert len(tool_results) == 1
+        assert "cancelled during cell execution" in tool_results[0].payload["result"]
+        assert usage_events
+        assert usage_events[-1].tool_calls == 0
+    finally:
         tools.close()

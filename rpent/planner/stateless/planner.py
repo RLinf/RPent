@@ -558,7 +558,7 @@ class StatelessPlanner(Planner):
             record = self._record_cell_if_new(
                 state, policy_tools, assistant_text=turn_result.assistant_text
             )
-            if record is not None:
+            if record is not None or state.stop_event.is_set():
                 self._emit_transcript(
                     {
                         "type": "tool_result",

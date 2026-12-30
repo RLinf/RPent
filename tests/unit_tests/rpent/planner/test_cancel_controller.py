@@ -454,3 +454,29 @@ def test_cancel_controller_defer_does_not_block_external_cancel() -> None:
         assert cancelled_in_defer is True
 
     asyncio.run(_outer())
+
+
+def test_cancel_controller_defer_wrapping_run_preserves_depth() -> None:
+    controller = PlannerCancelController()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _child() -> str:
+        started.set()
+        await release.wait()
+        return "completed_while_deferred"
+
+    async def _outer() -> str:
+        with controller.defer_internal_cancel():
+            task = asyncio.create_task(controller.run(_child()))
+            await started.wait()
+            controller.cancel_internal("stop_while_outer_deferred")
+            await asyncio.sleep(0.01)
+            assert not task.done()
+            release.set()
+            result = await task
+        assert controller._defer_depth == 0
+        return result
+
+    assert asyncio.run(_outer()) == "completed_while_deferred"
+    assert controller.is_internally_cancelled is True
