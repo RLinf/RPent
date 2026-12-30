@@ -126,6 +126,8 @@ class FrankaPrimitives:
 
     set_gripper = set_gripper.wrap(args_schema=_GripperArgs)
 
+    # These Python wrappers are deprecated in favor of set_gripper.
+    # Remove both once the next release passes the full test suite.
     def open_gripper(self) -> ToolResult:
         """Open the gripper and wait for feedback."""
         return self.set_gripper(open=True)
