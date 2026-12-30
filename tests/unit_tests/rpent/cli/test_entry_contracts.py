@@ -681,3 +681,66 @@ def test_entry_auto_discovers_default_robot_venv(
     monkeypatch.setattr(entry.importlib, "import_module", missing_main)
     assert entry.main(["run", "--robot", "uninstalled"], repo_root=tmp_path) == 1
     assert "rpent install --robot uninstalled" in capsys.readouterr().err
+
+
+def test_entry_auto_discovers_default_venvs_for_utility_subcommands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from rpent.install import installer
+
+    # Model-only venv lacks pydantic_ai and must be skipped by `check-llm`.
+    model_venv = installer.default_venv(tmp_path, ["model-openpi"])
+    (model_venv / "bin").mkdir(parents=True)
+    (model_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    # Robot venv installs planner deps (`pydantic_ai`) and an install fingerprint.
+    robot_venv = installer.default_venv(tmp_path, ["robot-metaworld"])
+    (robot_venv / "bin").mkdir(parents=True)
+    (robot_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (robot_venv / "lib" / "python3.12" / "site-packages" / "pydantic_ai").mkdir(
+        parents=True
+    )
+    (robot_venv / "rpent-install.json").write_text(
+        json.dumps({"targets": ["robot-metaworld"]}), encoding="utf-8"
+    )
+
+    flywheel_venv = installer.default_venv(tmp_path, ["tool-flywheel"])
+    (flywheel_venv / "bin").mkdir(parents=True)
+    (flywheel_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    reexecs: list[tuple[Path, list[str]]] = []
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
+    monkeypatch.setattr(
+        entry,
+        "_reexec_in_venv",
+        lambda venv, args, *, repo_root=None: (reexecs.append((venv, list(args))), 0)[
+            1
+        ],
+    )
+
+    assert (
+        entry.main(
+            ["check-llm", "--planner", "api", "--model", "anthropic:claude-opus-4-8"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert reexecs[-1] == (
+        robot_venv.resolve(),
+        ["check-llm", "--planner", "api", "--model", "anthropic:claude-opus-4-8"],
+    )
+
+    assert (
+        entry.main(
+            ["memory", "--memory-dir", str(tmp_path), "validate"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert reexecs[-1][0] == robot_venv.resolve()
+
+    assert entry.main(["flywheel", "--help"], repo_root=tmp_path) == 0
+    assert reexecs[-1] == (flywheel_venv.resolve(), ["flywheel", "--help"])

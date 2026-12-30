@@ -11,7 +11,7 @@
 子命令
 ------
 
-通过 ``rpent install --robot <名称>`` 安装到默认路径后，未激活其他虚拟环境时，全局启动器运行 ``rpent run --robot <名称>`` 会自动选中该环境（如当前激活了无关的 ``VIRTUAL_ENV``，请先 ``deactivate`` 或显式传入 ``--venv``）；``rpent doctor --robot <名称>`` 则始终直接检查 ``.rpent/venvs/robot-<名称>``。若需指向自定义目录且不手动激活，将 ``--venv <目录>`` 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后：
+通过 ``rpent install --robot <名称>``\ （或 ``--tool flywheel``）安装到默认路径后，未激活其他虚拟环境时，全局启动器运行 ``rpent run``、``rpent check-llm``、``rpent memory`` 与 ``rpent flywheel`` 会自动选中对应的默认环境（如当前激活了无关的 ``VIRTUAL_ENV``，请先 ``deactivate`` 或显式传入 ``--venv``）；``rpent doctor --robot <名称>`` 则始终直接检查 ``.rpent/venvs/robot-<名称>``。若需指向自定义目录且不手动激活，将 ``--venv <目录>`` 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后：
 
 .. code-block:: bash
 

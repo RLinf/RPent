@@ -29,6 +29,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import importlib.util
+import json
 import os
 import sys
 from collections.abc import Callable, Sequence
@@ -125,6 +126,93 @@ def _default_robot_venv(robot_name: str | None, repo_root: Path | None) -> Path 
     target = robot_name if robot_name.startswith("robot-") else f"robot-{robot_name}"
     candidate = repo_root / _DEFAULT_VENV_DIR / target
     return candidate if _venv_python(candidate).exists() else None
+
+
+def _venv_site_packages(venv: Path) -> list[Path]:
+    """Return existing site-packages directories inside ``venv``."""
+    dirs: list[Path] = []
+    lib_dir = venv / "lib"
+    if lib_dir.is_dir():
+        dirs.extend(
+            p for p in sorted(lib_dir.glob("python*/site-packages")) if p.is_dir()
+        )
+    win_site = venv / "Lib" / "site-packages"
+    if win_site.is_dir():
+        dirs.append(win_site)
+    return dirs
+
+
+def _venv_has_package(venv: Path, package: str) -> bool:
+    """Return whether ``venv`` installs top-level module or package ``package``."""
+    for site in _venv_site_packages(venv):
+        if (site / package).is_dir() or (site / f"{package}.py").is_file():
+            return True
+    return False
+
+
+def _venv_has_component(venv: Path, component: str) -> bool:
+    """Return whether ``venv``'s installation fingerprint records ``component``."""
+    fingerprint = venv / "rpent-install.json"
+    if not fingerprint.is_file():
+        return False
+    try:
+        data = json.loads(fingerprint.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    targets = data.get("targets")
+    components = data.get("components")
+    return (isinstance(targets, list) and component in targets) or (
+        isinstance(components, dict) and component in components
+    )
+
+
+def _installed_default_venvs(repo_root: Path) -> list[Path]:
+    """Return installed default checkout virtualenvs, prioritizing ``robot-*``."""
+    venvs_root = repo_root / _DEFAULT_VENV_DIR
+    if not venvs_root.is_dir():
+        return []
+    candidates = [
+        entry
+        for entry in venvs_root.iterdir()
+        if entry.is_dir() and _venv_python(entry).exists()
+    ]
+    candidates.sort(key=lambda p: (0 if p.name.startswith("robot-") else 1, p.name))
+    return candidates
+
+
+def _default_runtime_venv(
+    command: str,
+    robot_name: str | None,
+    repo_root: Path | None,
+) -> Path | None:
+    """Return the checkout's default virtualenv for ``command`` if installed."""
+    if repo_root is None:
+        return None
+    if command in {"run", "direct"}:
+        return _default_robot_venv(robot_name, repo_root)
+    if command == "flywheel":
+        direct = repo_root / _DEFAULT_VENV_DIR / "tool-flywheel"
+        if _venv_python(direct).exists():
+            return direct
+        for candidate in _installed_default_venvs(repo_root):
+            if _venv_has_component(candidate, "tool-flywheel"):
+                return candidate
+        return None
+    if command == "check-llm":
+        for candidate in _installed_default_venvs(repo_root):
+            if _venv_has_package(candidate, "pydantic_ai"):
+                return candidate
+        return None
+    if command == "memory":
+        for candidate in _installed_default_venvs(repo_root):
+            if (candidate / "rpent-install.json").is_file() or _venv_has_package(
+                candidate, "yaml"
+            ):
+                return candidate
+        return None
+    return None
 
 
 def _has_option(args: Sequence[str], flag: str) -> bool:
@@ -343,7 +431,7 @@ def _dispatch_runtime(
         and not os.environ.get("VIRTUAL_ENV")
         and not os.environ.get(_REEXEC_ENV)
     ):
-        auto_venv = _default_robot_venv(robot_name, repo_root)
+        auto_venv = _default_runtime_venv(command, robot_name, repo_root)
         if auto_venv is not None:
             target_venv = _target_runtime_venv(auto_venv)
     if target_venv is not None:
