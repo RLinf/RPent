@@ -12,51 +12,61 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for ToolPreExecutionError, run_action_model, and ActionModelProvider."""
+"""Unit tests for client statelessness, capability protocols, and ActionModelProvider."""
 
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from typing import Any
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
-from pydantic import ConfigDict, Field, create_model
+from pydantic import (
+    AliasChoices,
+    AliasGenerator,
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
+from pydantic.alias_generators import to_camel
 
+from components.sim.libero.wam_client import LiberoWAMClient
+from components.sim.robotwin.wam_client import RoboTwinWAMClient
+from rpent.components.models.client import BaseWAMClient
 from rpent.tools import (
     BaseToolProvider,
-    Tool,
     ToolCancelled,
     Toolkit,
     ToolPreExecutionError,
     ToolRefusedError,
     ToolResult,
 )
-from rpent.tools.base import ToolSpec
 from rpent.tools.robot import (
+    ActionModelClient,
+    ActionModelDriver,
     ActionModelProvider,
     ActionModelRunResult,
     ChunkOutcome,
+    EpisodeState,
     action_model,
+    capabilities,
     run_action_model,
     step_actions_with_cancel,
 )
 
 
 class _StubHooks:
-    """Minimal EpisodeHooks stub that records captures without disk/camera deps."""
-
     def __init__(self) -> None:
         self._step = 0
         self.capture_calls = 0
 
     def capture(
-        self,
-        *,
-        command: dict[str, Any],
-        result: dict[str, Any],
-        elapsed_s: float,
+        self, *, command: dict[str, Any], result: dict[str, Any], elapsed_s: float
     ) -> ToolResult:
         del command, result, elapsed_s
         self.capture_calls += 1
@@ -80,11 +90,66 @@ class _StubHooks:
         return False
 
 
+class _FakeDriver:
+    def __init__(
+        self,
+        *,
+        execute_fn: Any = None,
+        state_fn: Any = None,
+        obs_fn: Any = None,
+    ) -> None:
+        self._execute_fn = execute_fn
+        self._state_fn = state_fn
+        self._obs_fn = obs_fn
+        self.closed = False
+
+    def get_policy_observation(self) -> Any:
+        return self._obs_fn() if self._obs_fn is not None else {"obs": 1}
+
+    def execute_action_chunk(self, actions: Any) -> ChunkOutcome:
+        if self._execute_fn is not None:
+            return self._execute_fn(actions)
+        return ChunkOutcome(steps_executed=len(actions))
+
+    def episode_state(self) -> EpisodeState:
+        return self._state_fn() if self._state_fn is not None else EpisodeState()
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeModel:
+    def __init__(self, predict_fn: Any = None) -> None:
+        self._predict_fn = predict_fn
+        self.closed = False
+
+    def predict(self, observation: Any) -> Any:
+        if self._predict_fn is not None:
+            return self._predict_fn(observation)
+        return [1]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _StatelessAwareModel(_FakeModel):
+    def __init__(self, *, is_stateless: bool, predict_fn: Any = None) -> None:
+        super().__init__(predict_fn)
+        self._is_stateless = is_stateless
+
+    @property
+    def is_stateless(self) -> bool:
+        return self._is_stateless
+
+
+def _rpc_with_meta(meta: dict[str, Any]) -> Any:
+    rpc = Mock()
+    rpc.call.return_value = meta
+    return rpc
+
+
 def _make_toolkit(
-    provider: ActionModelProvider,
-    *,
-    action_model_available: bool = True,
-    prefix: str | None = None,
+    provider: ActionModelProvider, *, action_model_available: bool = True
 ) -> tuple[Toolkit, _StubHooks]:
     hooks = _StubHooks()
     tk = Toolkit(
@@ -93,321 +158,266 @@ def _make_toolkit(
         include_common_tools=False,
         hooks=hooks,
     )
-    tk.mount(provider, prefix=prefix)
+    tk.mount(provider)
     return tk, hooks
 
 
-def _provider(**overrides: Any) -> ActionModelProvider:
-    kwargs: dict[str, Any] = {
-        "tool_name": "act",
-        "description": "Execute bounded action-model chunks.",
-        "predict": lambda _inp: [1],
-        "build_input": lambda _params: {},
-        "execute_actions": lambda acts, _c: ChunkOutcome(steps_executed=len(acts)),
-    }
-    kwargs.update(overrides)
-    return ActionModelProvider(**kwargs)
-
-
-def test_action_model_public_exports() -> None:
-    expected = {
+def test_public_exports_and_protocol_conformance() -> None:
+    assert set(action_model.__all__) == {
         "ActionModelProvider",
         "ActionModelRunResult",
         "ChunkOutcome",
         "run_action_model",
         "step_actions_with_cancel",
     }
-    assert set(action_model.__all__) == expected
-    assert len(action_model.__all__) == 5
-    assert not hasattr(ActionModelProvider, "act")
+    for name in (
+        "ActionModelClient",
+        "ActionModelDriver",
+        "ChunkOutcome",
+        "EpisodeState",
+    ):
+        assert name in capabilities.__all__
+    assert isinstance(_FakeDriver(), ActionModelDriver)
+    assert isinstance(_FakeModel(), ActionModelClient)
+    assert not isinstance(object(), ActionModelDriver)
+    assert not isinstance(object(), ActionModelClient)
 
 
-def test_pre_execution_and_refused_errors_through_toolkit() -> None:
-    hooks = _StubHooks()
-    tk = Toolkit(memory=None, include_common_tools=False, hooks=hooks)
-    tk.add_tool(
-        Tool(
-            spec=ToolSpec(
-                name="legacy_refuse",
-                description="legacy",
-                _input_schema={"type": "object", "properties": {}},
-            ),
-            handler=lambda: (_ for _ in ()).throw(ToolRefusedError("nope")),
-        )
+def test_wam_client_uses_sessions_and_is_stateless() -> None:
+    stateless = BaseWAMClient(_rpc_with_meta({"uses_sessions": False}))
+    assert stateless.uses_sessions is False
+    assert stateless.is_stateless is True
+
+    stateful = BaseWAMClient(_rpc_with_meta({"uses_sessions": True}))
+    assert stateful.uses_sessions is True
+    assert stateful.is_stateless is False
+
+    missing = BaseWAMClient(_rpc_with_meta({}))
+    with pytest.raises(ValueError, match="missing required boolean 'uses_sessions'"):
+        _ = missing.uses_sessions
+
+    non_bool = BaseWAMClient(_rpc_with_meta({"uses_sessions": 0}))
+    with pytest.raises(ValueError, match="must be a bool"):
+        _ = non_bool.is_stateless
+
+    assert (
+        LiberoWAMClient(_rpc_with_meta({"uses_sessions": False})).is_stateless is True
     )
-    tk.add_tool(
-        Tool(
-            spec=ToolSpec(
-                name="coded_refuse",
-                description="coded refuse",
-                _input_schema={"type": "object", "properties": {}},
-            ),
-            handler=lambda: (_ for _ in ()).throw(
-                ToolRefusedError("bad arg", code="invalid_arg")
-            ),
-        )
+    assert (
+        RoboTwinWAMClient(_rpc_with_meta({"uses_sessions": True})).is_stateless is False
     )
-    tk.add_tool(
-        Tool(
-            spec=ToolSpec(
-                name="pre_exec_fail",
-                description="pre exec",
-                _input_schema={"type": "object", "properties": {}},
-            ),
-            handler=lambda: (_ for _ in ()).throw(
-                ToolPreExecutionError("model down", code="predict_failed")
-            ),
-        )
+
+
+def test_episode_state_and_chunk_outcome_validation() -> None:
+    assert EpisodeState().done is False
+    assert EpisodeState(terminated=True).done is True
+    assert EpisodeState(truncated=True).done is True
+    for flag in ("terminated", "truncated"):
+        with pytest.raises(ValueError, match=flag):
+            EpisodeState(**{flag: 1})  # type: ignore[arg-type]
+
+    assert ChunkOutcome(steps_executed=0).done is False
+    assert ChunkOutcome(steps_executed=1, truncated=True).done is True
+    for bad_steps in (True, False, -1):
+        with pytest.raises(ValueError, match="steps_executed"):
+            ChunkOutcome(steps_executed=bad_steps)  # type: ignore[arg-type]
+    for flag in ("terminated", "truncated", "stopped"):
+        with pytest.raises(ValueError, match=flag):
+            ChunkOutcome(steps_executed=0, **{flag: 1})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="stop_detail"):
+        ChunkOutcome(steps_executed=0, stop_detail=123)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="details"):
+        ChunkOutcome(steps_executed=0, details=["bad"])  # type: ignore[arg-type]
+
+
+def test_step_actions_with_cancel_behaviors() -> None:
+    for bad in ({"a": 1}, "abc", b"abc", bytearray(b"abc"), np.array(1.0), 42):
+        with pytest.raises(TypeError):
+            step_actions_with_cancel(bad, step_action=Mock())  # type: ignore[arg-type]
+
+    # Empty sequence checks episode_state once without cancel/stop_when.
+    state_empty = Mock(return_value=EpisodeState(truncated=True))
+    cancel_empty = Mock()
+    stop_empty = Mock()
+    empty = step_actions_with_cancel(
+        [],
+        step_action=Mock(),
+        check_cancelled=cancel_empty,
+        episode_state=state_empty,
+        stop_when=stop_empty,
     )
-    try:
-        r_legacy = tk.execute_tool("legacy_refuse", {})
-        assert r_legacy.is_error
-        assert r_legacy.data == {"error": "nope"}
-        assert "code" not in r_legacy.data
-        assert "success" not in r_legacy.data
-        assert r_legacy.execution_uncertain is False
+    assert empty == ChunkOutcome(steps_executed=0, truncated=True)
+    state_empty.assert_called_once()
+    cancel_empty.assert_not_called()
+    stop_empty.assert_not_called()
 
-        r_refuse = tk.execute_tool("coded_refuse", {})
-        assert r_refuse.is_error
-        assert r_refuse.data == {"error": "bad arg", "code": "invalid_arg"}
-        assert "success" not in r_refuse.data
-        assert r_refuse.execution_uncertain is False
+    # Already done skips all steps.
+    step_mock = Mock()
+    already_done = step_actions_with_cancel(
+        [1, 2],
+        step_action=step_mock,
+        episode_state=lambda: EpisodeState(terminated=True),
+    )
+    assert already_done == ChunkOutcome(steps_executed=0, terminated=True)
+    step_mock.assert_not_called()
 
-        r_pre = tk.execute_tool("pre_exec_fail", {})
-        assert r_pre.is_error
-        assert r_pre.data == {"error": "model down", "code": "predict_failed"}
-        assert "success" not in r_pre.data
-        assert r_pre.execution_uncertain is False
+    # Invalid episode_state return type fails fast.
+    with pytest.raises(TypeError, match="EpisodeState"):
+        step_actions_with_cancel([1], step_action=Mock(), episode_state=lambda: False)  # type: ignore[return-value]
 
-        assert hooks.capture_calls == 0
-    finally:
-        tk.close()
+    # stop_when reads episode_state once after firing.
+    ran: list[np.ndarray] = []
+    arr = np.array([[1.0, 2.0], [3.0, 4.0]])
+    stopped = step_actions_with_cancel(
+        arr,
+        step_action=lambda a: ran.append(a),
+        episode_state=lambda: EpisodeState(terminated=len(ran) == 1),
+        stop_when=lambda steps, _out: "contact" if steps == 1 else False,
+    )
+    assert len(ran) == 1
+    assert stopped == ChunkOutcome(
+        steps_executed=1, terminated=True, stopped=True, stop_detail="contact"
+    )
+
+    # Mid-chunk cancellation raises ToolCancelled.
+    seen: list[int] = []
+
+    def cancel_on_second() -> None:
+        if len(seen) == 1:
+            raise ToolCancelled("mid-chunk")
+
+    with pytest.raises(ToolCancelled, match="mid-chunk"):
+        step_actions_with_cancel(
+            [10, 20], step_action=seen.append, check_cancelled=cancel_on_second
+        )
+    assert seen == [10]
 
 
-def test_run_action_model_order_and_result() -> None:
+def test_run_action_model_order_unpacking_and_stop_conditions() -> None:
     events: list[str] = []
 
     def check_cancelled() -> None:
         events.append("cancel")
 
-    def prepare_input() -> dict[str, Any]:
-        events.append("prepare")
-        return {"obs": len(events)}
-
-    def predict(model_input: dict[str, Any]) -> dict[str, Any]:
-        events.append(f"predict:{model_input['obs']}")
-        return {"raw": [1, 2]}
-
-    def decode_actions(pred: dict[str, Any], model_input: dict[str, Any]) -> list[int]:
-        events.append(f"decode:{model_input['obs']}")
-        return [x + 10 for x in pred["raw"]]
-
-    def execute_actions(actions: list[int], cancel_fn: Any) -> ChunkOutcome:
-        assert cancel_fn is check_cancelled
-        events.append(f"exec:{actions}")
-        return ChunkOutcome(steps_executed=len(actions), details={"first": actions[0]})
+    def execute_actions(actions: Any) -> ChunkOutcome:
+        events.append(f"exec:{list(actions)}")
+        return ChunkOutcome(steps_executed=len(actions), details={"n": len(actions)})
 
     result = run_action_model(
-        prepare_input=prepare_input,
-        predict=predict,
+        prepare_input=lambda: (events.append("prepare"), {"k": 1})[1],
+        predict=lambda inp: (events.append("predict"), {"actions": np.array([1, 2])})[
+            1
+        ],
         execute_actions=execute_actions,
-        decode_actions=decode_actions,
         check_cancelled=check_cancelled,
         max_chunks=2,
     )
-
     assert result == ActionModelRunResult(
         chunks_executed=2,
         steps_executed=4,
         terminated=False,
         truncated=False,
         stop_reason="max_chunks",
-        stop_detail=None,
-        chunk_details=({"first": 11}, {"first": 11}),
+        chunk_details=({"n": 2}, {"n": 2}),
     )
     assert events == [
         "cancel",
         "prepare",
         "cancel",
-        "predict:2",
-        "decode:2",
+        "predict",
         "cancel",
-        "exec:[11, 12]",
+        "exec:[np.int64(1), np.int64(2)]",
         "cancel",
         "prepare",
         "cancel",
-        "predict:9",
-        "decode:9",
+        "predict",
         "cancel",
-        "exec:[11, 12]",
+        "exec:[np.int64(1), np.int64(2)]",
     ]
 
+    # Native 2D numpy ndarray prediction without decoder works.
+    nd_res = run_action_model(
+        prepare_input=lambda: {},
+        predict=lambda _inp: np.zeros((3, 4)),
+        execute_actions=lambda acts: ChunkOutcome(steps_executed=len(acts)),
+    )
+    assert nd_res.chunks_executed == 1
+    assert nd_res.steps_executed == 3
 
-def test_run_action_model_termination_before_and_after_prepare_input() -> None:
-    prepare = Mock()
-    predict = Mock()
-    execute = Mock()
+    # Non-action mappings and invalid sequences rejected.
+    for bad in ({"obs": [1]}, "abc", b"abc", bytearray(b"abc"), np.array(1.0), 42):
+        with pytest.raises(TypeError):
+            run_action_model(
+                prepare_input=lambda: {},
+                predict=lambda _inp, p=bad: p,
+                execute_actions=Mock(),
+            )
 
-    res_before = run_action_model(
-        prepare_input=prepare,
-        predict=predict,
-        execute_actions=execute,
-        is_terminated=lambda: True,
-        is_truncated=lambda: False,
+    # Empty actions stop with empty_actions and 0 chunks_executed.
+    empty_exec = Mock()
+    empty_res = run_action_model(
+        prepare_input=lambda: {},
+        predict=lambda _inp: [],
+        execute_actions=empty_exec,
         max_chunks=3,
     )
-    assert res_before.chunks_executed == 0
-    assert res_before.steps_executed == 0
-    assert res_before.terminated is True
-    assert res_before.truncated is False
-    assert res_before.stop_reason == "episode_ended"
-    prepare.assert_not_called()
-    predict.assert_not_called()
-    execute.assert_not_called()
+    assert empty_res.chunks_executed == 0
+    assert empty_res.stop_reason == "empty_actions"
+    empty_exec.assert_not_called()
 
-    # Termination discovered during prepare_input prevents predict().
+    # Pre- and post-prepare_input termination prevent predict().
+    predict_skip = Mock()
+    pre_done = run_action_model(
+        prepare_input=Mock(),
+        predict=predict_skip,
+        execute_actions=Mock(),
+        episode_state=lambda: EpisodeState(terminated=True),
+    )
+    assert pre_done.stop_reason == "episode_ended"
+    assert pre_done.terminated is True
+    predict_skip.assert_not_called()
+
     ended = False
 
-    def refresh_and_end() -> dict[str, Any]:
+    def refresh_end() -> dict[str, Any]:
         nonlocal ended
         ended = True
         return {}
 
-    predict_after = Mock()
-    res_after = run_action_model(
-        prepare_input=refresh_and_end,
-        predict=predict_after,
-        execute_actions=execute,
-        is_terminated=lambda: ended,
-        is_truncated=lambda: False,
-        max_chunks=2,
+    post_done = run_action_model(
+        prepare_input=refresh_end,
+        predict=predict_skip,
+        execute_actions=Mock(),
+        episode_state=lambda: EpisodeState(truncated=ended),
     )
-    assert res_after.chunks_executed == 0
-    assert res_after.steps_executed == 0
-    assert res_after.terminated is True
-    assert res_after.stop_reason == "episode_ended"
-    predict_after.assert_not_called()
-    execute.assert_not_called()
+    assert post_done.stop_reason == "episode_ended"
+    assert post_done.truncated is True
+    predict_skip.assert_not_called()
 
+    # should_stop fires after chunk without re-polling episode_state.
+    state_calls = 0
 
-def test_run_action_model_zero_step_outcome_preserves_stateless_safety() -> None:
-    calls = 0
-
-    def predict(_inp: Any) -> list[int]:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise RuntimeError("chunk 2 predict down")
-        return [1]
-
-    with pytest.raises(ToolPreExecutionError, match="chunk 2 predict down") as exc_info:
-        run_action_model(
-            prepare_input=lambda: {},
-            predict=predict,
-            execute_actions=lambda _acts, _c: ChunkOutcome(steps_executed=0),
-            max_chunks=2,
-            predict_is_stateless=True,
-        )
-    assert exc_info.value.code == "action_model_predict_failed"
-
-    # Zero-step chunk does not increment chunks_executed.
-    zero = run_action_model(
-        prepare_input=lambda: {},
-        predict=lambda _inp: [1],
-        execute_actions=lambda _acts, _c: ChunkOutcome(steps_executed=0),
-        max_chunks=2,
-    )
-    assert zero.chunks_executed == 0
-    assert zero.steps_executed == 0
-    assert zero.stop_reason == "max_chunks"
-
-
-def test_run_action_model_rejects_non_action_sequences_without_decoder() -> None:
-    for bad_pred in ({"actions": [1]}, "abc", b"abc", bytearray(b"abc"), 42):
-        with pytest.raises(TypeError, match="Sequence"):
-            run_action_model(
-                prepare_input=lambda: {},
-                predict=lambda _inp, p=bad_pred: p,
-                execute_actions=Mock(),
-            )
-
-
-def test_run_action_model_empty_chunk_and_early_stop_hooks() -> None:
-    execute = Mock()
-    empty = run_action_model(
-        prepare_input=lambda: {},
-        predict=Mock(return_value=[]),
-        execute_actions=execute,
-        max_chunks=5,
-    )
-    assert empty.chunks_executed == 0
-    assert empty.steps_executed == 0
-    assert empty.stop_reason == "empty_chunk"
-    execute.assert_not_called()
+    def count_state() -> EpisodeState:
+        nonlocal state_calls
+        state_calls += 1
+        return EpisodeState()
 
     stopped = run_action_model(
         prepare_input=lambda: {},
-        predict=lambda _x: [1, 2],
-        execute_actions=lambda acts, _c: ChunkOutcome(steps_executed=len(acts)),
-        should_stop=lambda outcome: "plateau" if outcome.steps_executed == 2 else None,
-        max_chunks=4,
+        predict=lambda _inp: [1, 2],
+        execute_actions=lambda acts: ChunkOutcome(steps_executed=len(acts)),
+        episode_state=count_state,
+        should_stop=lambda o: "plateau" if o.steps_executed == 2 else None,
+        max_chunks=3,
     )
-    assert stopped.chunks_executed == 1
-    assert stopped.steps_executed == 2
     assert stopped.stop_reason == "stopped"
     assert stopped.stop_detail == "plateau"
-
-    ran: list[int] = []
-    outcome = step_actions_with_cancel(
-        [1, 2, 3],
-        step_action=lambda a: (ran.append(a), a * 10)[1],
-        stop_when=lambda steps, res: "contact" if steps == 1 and res == 10 else False,
-    )
-    assert ran == [1]
-    assert outcome == ChunkOutcome(
-        steps_executed=1,
-        terminated=False,
-        truncated=False,
-        stopped=True,
-        stop_detail="contact",
-    )
-
-    chunk_stopped = run_action_model(
-        prepare_input=lambda: {},
-        predict=lambda _x: [1, 2, 3],
-        execute_actions=lambda _acts, _c: outcome,
-        max_chunks=4,
-    )
-    assert chunk_stopped.chunks_executed == 1
-    assert chunk_stopped.steps_executed == 1
-    assert chunk_stopped.stop_reason == "stopped"
-    assert chunk_stopped.stop_detail == "contact"
-
-    end_ran: list[int] = []
-    end_outcome = step_actions_with_cancel(
-        [1, 2],
-        step_action=end_ran.append,
-        is_terminated=lambda: len(end_ran) == 1,
-        stop_when=lambda _steps, _res: "should_not_win",
-    )
-    assert end_outcome == ChunkOutcome(
-        steps_executed=1, terminated=True, truncated=False
-    )
+    assert state_calls == 2  # pre-prepare + post-prepare only, NO post-chunk re-poll
 
 
-def test_run_action_model_cancel_and_error_propagation() -> None:
-    prepare = Mock()
-    with pytest.raises(ToolCancelled):
-        run_action_model(
-            prepare_input=prepare,
-            predict=Mock(),
-            execute_actions=Mock(),
-            check_cancelled=Mock(side_effect=ToolCancelled("early")),
-        )
-    prepare.assert_not_called()
-
+def test_run_action_model_error_and_stateless_semantics() -> None:
     for exc in (
-        ToolCancelled("during predict"),
+        ToolCancelled("cancel"),
         ToolRefusedError("refused", code="r"),
         ToolPreExecutionError("pre", code="p"),
     ):
@@ -419,468 +429,362 @@ def test_run_action_model_cancel_and_error_propagation() -> None:
                 predict_is_stateless=True,
             )
 
-    with pytest.raises(ToolCancelled):
-        run_action_model(
-            prepare_input=lambda: {},
-            predict=lambda _x: [1],
-            decode_actions=Mock(side_effect=ToolCancelled("during decode")),
-            execute_actions=Mock(),
-            predict_is_stateless=True,
-        )
-
-    seen: list[str] = []
-    step_count = 0
-
-    def check_mid() -> None:
-        seen.append("cancel")
-        if step_count == 1:
-            raise ToolCancelled("mid-chunk")
-
-    def step_action(item: int) -> None:
-        nonlocal step_count
-        step_count += 1
-        seen.append(f"step:{item}")
-
-    with pytest.raises(ToolCancelled, match="mid-chunk"):
-        step_actions_with_cancel(
-            [10, 20], step_action=step_action, check_cancelled=check_mid
-        )
-    assert seen == ["cancel", "step:10", "cancel"]
-
-
-def test_stateless_vs_stateful_and_decode_error_handling(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    stateless = _provider(
-        predict=Mock(side_effect=ValueError("bad chunk")),
-        execute_actions=Mock(),
-        predict_is_stateless=True,
-    )
-    tk1, hooks1 = _make_toolkit(stateless)
-    try:
-        with caplog.at_level(logging.WARNING):
-            res1 = tk1.execute_tool("act", {})
-        assert res1.is_error
-        assert res1.data == {
-            "error": "bad chunk",
-            "code": "action_model_predict_failed",
-        }
-        assert "success" not in res1.data
-        assert res1.execution_uncertain is False
-        assert hooks1.capture_calls == 0
-        assert "Stateless action-model prediction failed" in caplog.text
-    finally:
-        tk1.close()
-
+    # 0-step chunk keeps stateless safety for chunk 2 predict failure.
     calls = 0
 
-    def fail_chunk_2(_inp: Any) -> list[int]:
+    def fail_second(_inp: Any) -> list[int]:
         nonlocal calls
         calls += 1
         if calls == 2:
-            raise RuntimeError("chunk 2 boom")
+            raise RuntimeError("down")
         return [1]
 
-    chunk2 = _provider(predict=fail_chunk_2, predict_is_stateless=True)
-    tk2, _ = _make_toolkit(chunk2)
-    try:
-        res2 = tk2.execute_tool("act", {"max_chunks": 2})
-        assert res2.is_error
-        assert res2.execution_uncertain is True
-    finally:
-        tk2.close()
-
-    stateful = _provider(
-        predict=Mock(side_effect=ValueError("session broke")),
-        execute_actions=Mock(),
-        predict_is_stateless=False,
-    )
-    tk3, _ = _make_toolkit(stateful)
-    try:
-        res3 = tk3.execute_tool("act", {})
-        assert res3.is_error
-        assert res3.execution_uncertain is True
-    finally:
-        tk3.close()
-
-    decode_err = _provider(
-        predict=lambda _inp: {"raw": [1]},
-        decode_actions=Mock(side_effect=ValueError("bad decode")),
-        execute_actions=Mock(),
-        predict_is_stateless=True,
-    )
-    tk4, _ = _make_toolkit(decode_err)
-    try:
-        res4 = tk4.execute_tool("act", {})
-        assert res4.is_error
-        assert res4.execution_uncertain is True
-        assert "bad decode" in str(res4.data["error"])
-        assert "action_model_predict_failed" not in str(res4.data)
-    finally:
-        tk4.close()
-
-
-def test_default_tool_schema_and_toolkit_execution() -> None:
-    calls = 0
-
-    def predict(_inp: Any) -> list[int]:
-        nonlocal calls
-        calls += 1
-        return [1]
-
-    provider = _provider(predict=predict, max_chunks_default=3, max_chunks_cap=5)
-    decl = provider.tools()[0]
-    assert decl.spec._validate_json_schema is False
-    assert decl.input_schema["properties"]["max_chunks"]["maximum"] == 5
-    assert decl.input_schema["properties"]["max_chunks"]["default"] == 3
-    assert "prompt" not in decl.input_schema["properties"]
-
-    direct = decl()
-    assert not direct.is_error
-    assert direct.data["chunks_executed"] == 3
-    assert direct.data["steps_executed"] == 3
-    assert direct.data["stop_reason"] == "max_chunks"
-    assert "success" not in direct.data
-
-    tk, _ = _make_toolkit(provider)
-    try:
-        via_tk = tk.execute_tool("act", {})
-        assert not via_tk.is_error
-        assert via_tk.data["tool_result"]["chunks_executed"] == 3
-        assert via_tk.data["tool_result"]["steps_executed"] == 3
-        assert calls == 6
-    finally:
-        tk.close()
-
-    for bad_chunks in (0, -1, 6, True, False):
-        with pytest.raises(ToolRefusedError, match="max_chunks") as exc_info:
-            decl(max_chunks=bad_chunks)
-        assert exc_info.value.code == "invalid_max_chunks"
-
-
-def test_wrap_tool_adds_prompt_subclass_and_renames_max_chunks() -> None:
-    seen_params: list[dict[str, Any]] = []
-
-    def add_prompt(decl: Tool) -> Tool:
-        assert decl.args_schema is not None
-
-        class PromptArgs(decl.args_schema):  # type: ignore[valid-type,misc]
-            prompt: str | None = None
-
-        return decl.wrap(args_schema=PromptArgs)
-
-    with_prompt = _provider(
-        tool_name="vla_act",
-        build_input=lambda params: (seen_params.append(dict(params)), {})[1],
-        wrap_tool=add_prompt,
-    )
-    tk, _ = _make_toolkit(with_prompt)
-    try:
-        ok = tk.execute_tool("vla_act", {"prompt": "grasp mug", "max_chunks": 2})
-        assert not ok.is_error
-        assert seen_params == [{"prompt": "grasp mug"}, {"prompt": "grasp mug"}]
-    finally:
-        tk.close()
-
-    def rename_chunks(decl: Tool) -> Tool:
-        chunks_model = create_model(
-            "RenamedChunksArgs",
-            __config__=ConfigDict(extra="forbid", allow_inf_nan=False),
-            chunks=(int, Field(default=1, ge=1, le=5)),
-        )
-        return decl.wrap(
-            args_schema=chunks_model,
-            transform_args=lambda kw: {"max_chunks": kw["chunks"]},
-        )
-
-    renamed = _provider(wrap_tool=rename_chunks)
-    tk2, _ = _make_toolkit(renamed)
-    try:
-        res = tk2.execute_tool("act", {"chunks": 3})
-        assert not res.is_error
-        assert res.data["tool_result"]["chunks_executed"] == 3
-    finally:
-        tk2.close()
-
-
-def test_wrap_tool_invariant_enforcement() -> None:
-    def _bad(wrap_fn: Any) -> None:
-        _provider(wrap_tool=wrap_fn).tools()
-
-    with pytest.raises(TypeError, match="must return a Tool"):
-        _bad(lambda _d: "nope")
-    with pytest.raises(ValueError, match="preserve tool name"):
-        _bad(lambda d: d.wrap(name="other"))
-    with pytest.raises(ValueError, match="requires_action_model=True"):
-        _bad(lambda d: replace(d, spec=replace(d.spec, requires_action_model=False)))
-    with pytest.raises(ValueError, match="readonly=False"):
-        _bad(lambda d: d.wrap(readonly=True))
-    with pytest.raises(ValueError, match="lock_group='robot'"):
-        _bad(lambda d: d.wrap(lock_group="workspace", observation_mode="none"))
-    with pytest.raises(ValueError, match="exclusive=True"):
-        _bad(lambda d: d.wrap(exclusive=False, observation_mode="none"))
-    with pytest.raises(ValueError, match="observation_mode"):
-        _bad(lambda d: d.wrap(observation_mode="none"))
-    with pytest.raises(ValueError, match="preserve_result=True"):
-        _bad(lambda d: d.wrap(preserve_result=False))
-    with pytest.raises(ValueError, match="may_have_side_effects_on_error=True"):
-        _bad(lambda d: d.wrap(uncertain_on_error=False))
-
-    def _allow_extra(decl: Tool) -> Tool:
-        assert decl.args_schema is not None
-
-        class ExtraArgs(decl.args_schema):  # type: ignore[valid-type,misc]
-            model_config = ConfigDict(extra="allow", allow_inf_nan=False)
-
-        return decl.wrap(args_schema=ExtraArgs)
-
-    with pytest.raises(ValueError, match="extra='forbid'"):
-        _bad(_allow_extra)
-
-    def _drop_max_chunks(decl: Tool) -> Tool:
-        no_chunks = create_model(
-            "NoChunksArgs",
-            __config__=ConfigDict(extra="forbid", allow_inf_nan=False),
-            note=(str | None, None),
-        )
-        return decl.wrap(args_schema=no_chunks)
-
-    with pytest.raises(ValueError, match="removed 'max_chunks'"):
-        _bad(_drop_max_chunks)
-
-    with pytest.raises(ValueError, match="args_schema"):
-        _bad(lambda d: d.wrap(args_schema=None))
-
-    with pytest.raises(ValueError, match="args_schema"):
-        _bad(
-            lambda d: d.wrap(
-                input_schema={"type": "object", "properties": {"x": {"type": "string"}}}
-            )
-        )
-
-    def _drop_max_chunks_with_result_wrap(decl: Tool) -> Tool:
-        no_chunks = create_model(
-            "NoChunksResultOnlyArgs",
-            __config__=ConfigDict(extra="forbid", allow_inf_nan=False),
-            note=(str | None, None),
-        )
-        return decl.wrap(args_schema=no_chunks, transform_result=lambda r: r)
-
-    execute = Mock(return_value=ChunkOutcome(steps_executed=1))
-    sneaky = _provider(
-        execute_actions=execute,
-        wrap_tool=_drop_max_chunks_with_result_wrap,
-    )
-    tk, hooks = _make_toolkit(sneaky)
-    try:
-        res = tk.execute_tool("act", {"note": "hi"})
-        assert res.is_error
-        assert res.data["code"] == "invalid_max_chunks"
-        assert isinstance(res.data["error"], str)
-        assert "success" not in res.data
-        assert res.execution_uncertain is False
-        assert hooks.capture_calls == 0
-        execute.assert_not_called()
-    finally:
-        tk.close()
-
-
-def test_build_input_params_isolated_across_chunks() -> None:
-    seen: list[dict[str, Any]] = []
-
-    def add_prompt(decl: Tool) -> Tool:
-        assert decl.args_schema is not None
-
-        class PromptArgs(decl.args_schema):  # type: ignore[valid-type,misc]
-            prompt: str | None = None
-
-        return decl.wrap(args_schema=PromptArgs)
-
-    def build_input(params: dict[str, Any]) -> dict[str, Any]:
-        seen.append(dict(params))
-        params["prompt"] = "mutated"
-        params["leaked"] = True
-        return {}
-
-    provider = _provider(build_input=build_input, wrap_tool=add_prompt)
-    tk, _ = _make_toolkit(provider)
-    try:
-        res = tk.execute_tool("act", {"prompt": "pick cup", "max_chunks": 2})
-        assert not res.is_error
-        assert seen == [{"prompt": "pick cup"}, {"prompt": "pick cup"}]
-    finally:
-        tk.close()
-
-
-def test_format_result_custom_and_errors() -> None:
-    custom = _provider(
-        format_result=lambda r: {"steps": r.steps_executed, "reason": r.stop_reason}
-    )
-    out = custom.tools()[0]()
-    assert out.data == {"steps": 1, "reason": "max_chunks"}
-
-    boom_provider = _provider(
-        format_result=Mock(side_effect=RuntimeError("formatter exploded"))
-    )
-    with pytest.raises(RuntimeError, match="formatter exploded"):
-        boom_provider.tools()[0]()
-
-    tk, _ = _make_toolkit(boom_provider)
-    try:
-        res = tk.execute_tool("act", {})
-        assert res.is_error
-        assert res.execution_uncertain is True
-        assert "formatter exploded" in str(res.data["error"])
-    finally:
-        tk.close()
-
-    non_mapping = _provider(format_result=lambda _r: ["not", "a", "mapping"])  # type: ignore[return-value]
-    with pytest.raises(TypeError, match="mapping"):
-        non_mapping.tools()[0]()
-
-
-def test_provider_validation_gating_and_borrowed_client_close() -> None:
-    client = Mock()
-    ok_kwargs: dict[str, Any] = {
-        "tool_name": "act",
-        "description": "Execute action model.",
-        "predict": client.predict,
-        "build_input": lambda p: p,
-        "execute_actions": lambda _a, _c: ChunkOutcome(steps_executed=1),
-    }
-
-    with pytest.raises(ValueError, match="predict_is_stateless"):
-        ActionModelProvider(**ok_kwargs, predict_is_stateless=1)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="predict_is_stateless"):
+    with pytest.raises(ToolPreExecutionError, match="down") as exc_info:
         run_action_model(
             prepare_input=lambda: {},
-            predict=client.predict,
-            execute_actions=lambda _a, _c: ChunkOutcome(steps_executed=1),
-            predict_is_stateless=0,  # type: ignore[arg-type]
+            predict=fail_second,
+            execute_actions=lambda _a: ChunkOutcome(steps_executed=0),
+            max_chunks=2,
+            predict_is_stateless=True,
         )
-    with pytest.raises(ValueError, match="max_chunks_cap"):
-        ActionModelProvider(**ok_kwargs, max_chunks_cap=0)
-    with pytest.raises(ValueError, match="max_chunks_default"):
-        ActionModelProvider(**ok_kwargs, max_chunks_default=5, max_chunks_cap=4)
-    with pytest.raises(ValueError, match="tool_name"):
-        ActionModelProvider(**{**ok_kwargs, "tool_name": "  "})
-    with pytest.raises(ValueError, match="description"):
-        ActionModelProvider(**{**ok_kwargs, "description": "  "})
-    with pytest.raises(ValueError, match="namespace"):
-        ActionModelProvider(**ok_kwargs, namespace="  ")
+    assert exc_info.value.code == "action_model_predict_failed"
 
-    provider = ActionModelProvider(**ok_kwargs)
+
+def test_provider_default_schema_stateless_detection_and_toolkit_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Default 1-field schema without prompt.
+    driver = _FakeDriver()
+    stateless_model = _StatelessAwareModel(
+        is_stateless=True, predict_fn=Mock(side_effect=ValueError("bad chunk"))
+    )
+    provider = ActionModelProvider(
+        driver=driver,
+        model=stateless_model,
+        max_chunks_default=2,
+        max_chunks_cap=25,
+    )
     assert isinstance(provider, BaseToolProvider)
-    tk_disabled, _ = _make_toolkit(provider, action_model_available=False)
+    tool = provider.tools()[0]
+    assert tool.spec._validate_json_schema is False
+    assert set(tool.input_schema["properties"]) == {"max_chunks"}
+    assert tool.input_schema["properties"]["max_chunks"]["default"] == 2
+    assert tool.input_schema["properties"]["max_chunks"]["maximum"] == 25
+
+    for bad_chunks in (0, -1, 26, True, False):
+        with pytest.raises(ToolRefusedError, match="max_chunks") as exc_info:
+            tool(max_chunks=bad_chunks)
+        assert exc_info.value.code == "invalid_max_chunks"
+
+    tk, hooks = _make_toolkit(provider)
     try:
-        assert tk_disabled.list_tools() == ()
-    finally:
-        tk_disabled.close()
-    client.close.assert_not_called()
+        with caplog.at_level(logging.WARNING):
+            res = tk.execute_tool("wam_act", {})
+        assert res.is_error
+        assert res.data == {
+            "error": "Action model prediction failed: bad chunk",
+            "code": "action_model_predict_failed",
+        }
+        assert res.execution_uncertain is False
+        assert hooks.capture_calls == 0
 
-
-def test_chunk_outcome_invalid_args() -> None:
-    for bad_steps in (True, False, -1):
-        with pytest.raises(ValueError, match="steps_executed"):
-            ChunkOutcome(steps_executed=bad_steps)  # type: ignore[arg-type]
-    for flag in ("terminated", "truncated", "stopped"):
-        with pytest.raises(ValueError, match=flag):
-            ChunkOutcome(steps_executed=0, **{flag: 1})  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="stop_detail"):
-        ChunkOutcome(steps_executed=0, stop_detail=123)  # type: ignore[arg-type]
-
-
-def test_step_actions_with_cancel_empty_and_no_double_poll() -> None:
-    term_empty = Mock(return_value=False)
-    trunc_empty = Mock(return_value=True)
-    cancel_empty = Mock()
-    stop_empty = Mock(return_value=False)
-    empty_outcome = step_actions_with_cancel(
-        [],
-        step_action=Mock(),
-        check_cancelled=cancel_empty,
-        is_terminated=term_empty,
-        is_truncated=trunc_empty,
-        stop_when=stop_empty,
-    )
-    assert empty_outcome == ChunkOutcome(
-        steps_executed=0, terminated=False, truncated=True
-    )
-    term_empty.assert_called_once()
-    trunc_empty.assert_called_once()
-    cancel_empty.assert_not_called()
-    stop_empty.assert_not_called()
-
-    events: list[str] = []
-    ran: list[int] = []
-    term_calls = 0
-    trunc_calls = 0
-    stop_calls = 0
-
-    def is_term() -> bool:
-        nonlocal term_calls
-        term_calls += 1
-        events.append("term")
-        return False
-
-    def is_trunc() -> bool:
-        nonlocal trunc_calls
-        trunc_calls += 1
-        events.append("trunc")
-        return False
-
-    def stop_when(steps: int, _res: Any) -> bool:
-        nonlocal stop_calls
-        stop_calls += 1
-        events.append(f"stop:{steps}")
-        return False
-
-    outcome = step_actions_with_cancel(
-        [1, 2, 3],
-        step_action=lambda a: (ran.append(a), events.append(f"step:{a}")),
-        check_cancelled=lambda: events.append("cancel"),
-        is_terminated=is_term,
-        is_truncated=is_trunc,
-        stop_when=stop_when,
-    )
-    assert ran == [1, 2, 3]
-    assert outcome == ChunkOutcome(steps_executed=3, terminated=False, truncated=False)
-    assert term_calls == 4
-    assert trunc_calls == 4
-    assert stop_calls == 3
-    assert events == [
-        "term",
-        "trunc",
-        "cancel",
-        "step:1",
-        "term",
-        "trunc",
-        "stop:1",
-        "cancel",
-        "step:2",
-        "term",
-        "trunc",
-        "stop:2",
-        "cancel",
-        "step:3",
-        "term",
-        "trunc",
-        "stop:3",
-    ]
-
-
-def test_max_chunks_cap_above_20_via_toolkit() -> None:
-    provider = _provider(max_chunks_cap=25)
-    tk, _ = _make_toolkit(provider)
-    try:
-        decl = tk.get_tool("act")
-        assert decl is not None
-        assert decl.input_schema["properties"]["max_chunks"]["maximum"] == 25
-        res = tk.execute_tool("act", {"max_chunks": 25})
-        assert not res.is_error
-        assert res.data["tool_result"]["chunks_executed"] == 25
-        assert res.data["tool_result"]["steps_executed"] == 25
-        over = tk.execute_tool("act", {"max_chunks": 26})
-        assert over.is_error
+        for bad_chunks in (True, False, 1.0, 0, -1, 26, None):
+            bad_res = tk.execute_tool("wam_act", {"max_chunks": bad_chunks})
+            assert bad_res.is_error
+            assert bad_res.execution_uncertain is False
+        assert hooks.capture_calls == 0
     finally:
         tk.close()
+    assert not driver.closed
+    assert not stateless_model.closed
+
+    # Stateless model failing on chunk 2 AFTER steps_executed > 0 is execution_uncertain=True.
+    chunk_calls = 0
+
+    def _fail_chunk_2(_obs: Any) -> list[int]:
+        nonlocal chunk_calls
+        chunk_calls += 1
+        if chunk_calls == 2:
+            raise RuntimeError("chunk 2 down")
+        return [1]
+
+    chunk2_provider = ActionModelProvider(
+        driver=driver,
+        model=_StatelessAwareModel(is_stateless=True, predict_fn=_fail_chunk_2),
+    )
+    tk_c2, _ = _make_toolkit(chunk2_provider)
+    try:
+        res_c2 = tk_c2.execute_tool("wam_act", {"max_chunks": 2})
+        assert res_c2.is_error
+        assert res_c2.execution_uncertain is True
+        assert "chunk 2 down" in str(res_c2.data["error"])
+    finally:
+        tk_c2.close()
+
+    # Unknown client defaults fail-closed to stateful (execution_uncertain=True).
+    unknown = _FakeModel(predict_fn=Mock(side_effect=RuntimeError("boom")))
+    tk_u, _ = _make_toolkit(ActionModelProvider(driver=driver, model=unknown))
+    try:
+        res_u = tk_u.execute_tool("wam_act", {})
+        assert res_u.is_error
+        assert res_u.execution_uncertain is True
+    finally:
+        tk_u.close()
+
+    # BaseWAMClient with missing uses_sessions fails at provider construction.
+    bad_wam = BaseWAMClient(_rpc_with_meta({}))
+    with pytest.raises(ValueError, match="uses_sessions"):
+        ActionModelProvider(driver=driver, model=bad_wam)
+
+    # action_model_available=False hides tool.
+    tk_off, _ = _make_toolkit(provider, action_model_available=False)
+    try:
+        assert tk_off.list_tools() == ()
+    finally:
+        tk_off.close()
+
+
+def test_provider_extra_args_validators_and_params_isolation() -> None:
+    class _PromptArgs(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        prompt: str
+
+        @field_validator("prompt")
+        @classmethod
+        def _non_empty(cls, v: str) -> str:
+            if not v.strip():
+                raise ValueError("prompt must not be blank")
+            return v.strip()
+
+        @model_validator(mode="after")
+        def _no_forbidden(self) -> _PromptArgs:
+            if "forbidden" in self.prompt:
+                raise ValueError("prompt contains forbidden word")
+            return self
+
+    seen: list[dict[str, Any]] = []
+
+    def prepare(drv: ActionModelDriver, params: Any) -> Any:
+        seen.append(dict(params))
+        params["prompt"] = "mutated"
+        return drv.get_policy_observation()
+
+    provider = ActionModelProvider(
+        driver=_FakeDriver(),
+        model=_FakeModel(),
+        extra_args=_PromptArgs,
+        prepare_input=prepare,
+    )
+    tool = provider.tools()[0]
+    assert tool.spec._validate_json_schema is False
+    assert set(tool.input_schema["properties"]) == {"prompt", "max_chunks"}
+
+    tk, _ = _make_toolkit(provider)
+    try:
+        ok = tk.execute_tool("wam_act", {"prompt": "  grasp mug  ", "max_chunks": 2})
+        assert not ok.is_error
+        assert seen == [{"prompt": "grasp mug"}, {"prompt": "grasp mug"}]
+        assert ok.data["tool_result"]["chunks_executed"] == 2
+
+        assert tk.execute_tool("wam_act", {"prompt": "   "}).is_error
+        assert tk.execute_tool("wam_act", {"prompt": "forbidden"}).is_error
+        assert tk.execute_tool("wam_act", {"prompt": "ok", "extra": 1}).is_error
+    finally:
+        tk.close()
+
+    # Invalid extra_args configurations fail fast.
+    class _Shadow(BaseModel):
+        max_chunks: int = 1
+
+    class _ShadowAlias(BaseModel):
+        chunks: int = Field(default=1, alias="max_chunks")
+
+    class _ShadowValAlias(BaseModel):
+        chunks: int = Field(default=1, validation_alias="max_chunks")
+
+    class _ShadowAliasChoices(BaseModel):
+        chunks: int = Field(default=1, validation_alias=AliasChoices("n", "max_chunks"))
+
+    class _ShadowAliasPath(BaseModel):
+        chunks: int = Field(default=1, validation_alias=AliasPath("max_chunks", 0))
+
+    class _AllowExtra(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        note: str = ""
+
+    class _CallableJse(BaseModel):
+        model_config = ConfigDict(json_schema_extra=lambda s: s.update({"x": 1}))
+        note: str = ""
+
+    class _OverrideAdditionalProps(BaseModel):
+        model_config = ConfigDict(json_schema_extra={"additionalProperties": True})
+        note: str = ""
+
+    class _OverrideProperties(BaseModel):
+        model_config = ConfigDict(json_schema_extra={"properties": {"x": {}}})
+        note: str = ""
+
+    class _ComputedMaxChunks(BaseModel):
+        note: str = ""
+
+        @computed_field
+        @property
+        def max_chunks(self) -> int:
+            return 1
+
+    driver = _FakeDriver()
+    model = _FakeModel()
+    with pytest.raises(TypeError, match="BaseModel"):
+        ActionModelProvider(
+            driver=driver,
+            model=model,
+            extra_args=dict,
+            prepare_input=prepare,  # type: ignore[arg-type]
+        )
+    for bad_cls in (
+        _Shadow,
+        _ShadowAlias,
+        _ShadowValAlias,
+        _ShadowAliasChoices,
+        _ShadowAliasPath,
+        _ComputedMaxChunks,
+    ):
+        with pytest.raises(ValueError, match="max_chunks"):
+            ActionModelProvider(
+                driver=driver, model=model, extra_args=bad_cls, prepare_input=prepare
+            )
+    with pytest.raises(ValueError, match="extra='allow'"):
+        ActionModelProvider(
+            driver=driver, model=model, extra_args=_AllowExtra, prepare_input=prepare
+        )
+    with pytest.raises(ValueError, match="callable json_schema_extra"):
+        ActionModelProvider(
+            driver=driver, model=model, extra_args=_CallableJse, prepare_input=prepare
+        )
+    with pytest.raises(ValueError, match="additionalProperties"):
+        ActionModelProvider(
+            driver=driver,
+            model=model,
+            extra_args=_OverrideAdditionalProps,
+            prepare_input=prepare,
+        )
+    with pytest.raises(ValueError, match="properties"):
+        ActionModelProvider(
+            driver=driver,
+            model=model,
+            extra_args=_OverrideProperties,
+            prepare_input=prepare,
+        )
+    with pytest.raises(ValueError, match="prepare_input"):
+        ActionModelProvider(driver=driver, model=model, extra_args=_PromptArgs)
+
+    # alias_generator / AliasGenerator must NOT rename max_chunks.
+    class _CamelArgs(BaseModel):
+        model_config = ConfigDict(alias_generator=to_camel)
+        target_name: str = "cup"
+
+    class _FullAliasGenArgs(BaseModel):
+        model_config = ConfigDict(
+            alias_generator=AliasGenerator(
+                alias=to_camel,
+                validation_alias=to_camel,
+                serialization_alias=to_camel,
+            )
+        )
+        target_name: str = "cup"
+
+    class _CollideAliasGenArgs(BaseModel):
+        model_config = ConfigDict(
+            alias_generator=lambda n: "prompt" if n == "max_chunks" else n
+        )
+        prompt: str = "hi"
+
+    for gen_cls, expected_key, payload_key in (
+        (_CamelArgs, "targetName", "targetName"),
+        (_FullAliasGenArgs, "targetName", "targetName"),
+        (_CollideAliasGenArgs, "prompt", "prompt"),
+    ):
+        gen_provider = ActionModelProvider(
+            driver=driver,
+            model=model,
+            extra_args=gen_cls,
+            prepare_input=prepare,
+        )
+        gen_tool = gen_provider.tools()[0]
+        assert set(gen_tool.input_schema["properties"]) == {expected_key, "max_chunks"}
+        tk_gen, _ = _make_toolkit(gen_provider)
+        try:
+            gen_ok = tk_gen.execute_tool(
+                "wam_act", {payload_key: "mug", "max_chunks": 2}
+            )
+            assert not gen_ok.is_error
+            assert gen_ok.data["tool_result"]["chunks_executed"] == 2
+        finally:
+            tk_gen.close()
+
+    # extra='ignore' and allow_inf_nan=True are overridden to strict defaults.
+    class _LooseArgs(BaseModel):
+        model_config = ConfigDict(extra="ignore", allow_inf_nan=True)
+        weight: float = 1.0
+        tags: list[str] = Field(default_factory=lambda: ["a"])
+
+    seen_tags: list[list[str]] = []
+
+    def _mutate_nested(drv: ActionModelDriver, params: Any) -> Any:
+        seen_tags.append(list(params["tags"]))
+        params["tags"].append("mutated")
+        return drv.get_policy_observation()
+
+    loose_provider = ActionModelProvider(
+        driver=driver,
+        model=model,
+        extra_args=_LooseArgs,
+        prepare_input=_mutate_nested,
+    )
+    tk_loose, _ = _make_toolkit(loose_provider)
+    try:
+        ok_nested = tk_loose.execute_tool("wam_act", {"max_chunks": 2})
+        assert not ok_nested.is_error
+        assert seen_tags == [["a"], ["a"]]
+        assert tk_loose.execute_tool("wam_act", {"unknown": 1}).is_error
+        assert tk_loose.execute_tool("wam_act", {"weight": float("nan")}).is_error
+        assert tk_loose.execute_tool("wam_act", {"weight": float("inf")}).is_error
+    finally:
+        tk_loose.close()
+    with pytest.raises(TypeError, match="ActionModelDriver"):
+        ActionModelProvider(driver=object(), model=model)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="ActionModelClient"):
+        ActionModelProvider(driver=driver, model=object())  # type: ignore[arg-type]
+
+    # decode_actions failure stays execution_uncertain=True even for stateless model.
+    decode_err = ActionModelProvider(
+        driver=driver,
+        model=_StatelessAwareModel(
+            is_stateless=True, predict_fn=lambda _i: {"raw": [1]}
+        ),
+        decode_actions=Mock(side_effect=ValueError("bad decode")),
+    )
+    tk_d, _ = _make_toolkit(decode_err)
+    try:
+        res_d = tk_d.execute_tool("wam_act", {})
+        assert res_d.is_error
+        assert res_d.execution_uncertain is True
+        assert "bad decode" in str(res_d.data["error"])
+        assert "action_model_predict_failed" not in str(res_d.data)
+    finally:
+        tk_d.close()
+
+    custom_fmt = ActionModelProvider(
+        driver=driver,
+        model=model,
+        format_result=lambda r: {"steps": r.steps_executed, "reason": r.stop_reason},
+    )
+    assert custom_fmt.tools()[0]().data == {"steps": 1, "reason": "max_chunks"}
+
+    bad_fmt = ActionModelProvider(
+        driver=driver,
+        model=model,
+        format_result=lambda _r: ["not_mapping"],  # type: ignore[return-value]
+    )
+    with pytest.raises(TypeError, match="mapping"):
+        bad_fmt.tools()[0]()

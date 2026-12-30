@@ -23,22 +23,25 @@ import pytest
 
 from components.sim.metaworld.control import METAWORLD_CONTROL
 from components.sim.metaworld.wam_client import MetaWorldWAMClient
-from robots.metaworld.adapter import (
-    build_metaworld_toolkit,
-    build_metaworld_wam_provider,
-)
+from robots.metaworld.adapter import build_metaworld_toolkit
 from rpent.dashboard.events import NullDashboardEventSink
+from rpent.tools.robot import (
+    ActionModelDriver,
+    ActionModelProvider,
+    ChunkOutcome,
+    EpisodeState,
+)
 from rpent.tools.toolkit import ToolCancelled
 from tests.unit_tests.robots.metaworld.test_contracts import adapter_harness
 
 
 class FakeWamClient:
-    """Minimal typed client stub implementing MetaWorld's WAM client protocol."""
+    """Minimal typed client stub implementing ``ActionModelClient`` and ``is_stateless``."""
 
     def __init__(
         self,
         *,
-        uses_sessions: Any = False,
+        uses_sessions: bool = False,
         actions: np.ndarray | None = None,
         error: Exception | None = None,
     ) -> None:
@@ -49,6 +52,10 @@ class FakeWamClient:
         self._error = error
         self.predict_calls: list[Mapping[str, Any]] = []
         self.closed = False
+
+    @property
+    def is_stateless(self) -> bool:
+        return not self.model_meta["uses_sessions"]
 
     def predict(self, observation: Mapping[str, Any]) -> Mapping[str, Any]:
         self.predict_calls.append(observation)
@@ -71,7 +78,7 @@ def _make_toolkit(env, *, wam_client: Any = None):
     )
 
 
-def metadata(*, uses_sessions: bool = False):
+def metadata(*, uses_sessions: bool = False) -> dict[str, Any]:
     return {
         "control": dict(METAWORLD_CONTROL),
         "camera_roles": ["primary"],
@@ -81,7 +88,7 @@ def metadata(*, uses_sessions: bool = False):
     }
 
 
-def observation():
+def observation() -> dict[str, Any]:
     return {
         "rgb": np.zeros((3, 4, 3), np.uint8),
         "depth": np.ones((3, 4), np.float32),
@@ -98,6 +105,124 @@ def observation():
             "rotation_world_from_camera": np.eye(3).tolist(),
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# MetaWorldAdapter ActionModelDriver contract
+# ---------------------------------------------------------------------------
+
+
+def test_adapter_conforms_to_action_model_driver_and_episode_state():
+    adapter, _, _, _ = adapter_harness()
+    assert isinstance(adapter, ActionModelDriver)
+    assert adapter.episode_state() == EpisodeState(terminated=False, truncated=False)
+    assert adapter.is_done() is False
+
+    adapter.obs["terminated"] = True
+    assert adapter.episode_state() == EpisodeState(terminated=True, truncated=False)
+    assert adapter.is_done() is True
+
+    adapter.obs["terminated"] = False
+    adapter.obs["truncated"] = True
+    assert adapter.episode_state() == EpisodeState(terminated=False, truncated=True)
+    assert adapter.is_done() is True
+
+
+@pytest.mark.parametrize(
+    ("chunk", "expected_grip"),
+    [
+        (np.array([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.1, 1.0]]), 1.0),
+        ([[0.0, 0.0, 0.0, -1.0], [0.0, 0.0, 0.1, -1.0]], -1.0),
+    ],
+)
+def test_execute_action_chunk_syncs_gripper_and_polls_cancel_once(chunk, expected_grip):
+    adapter, motion, env, check_cancelled = adapter_harness()
+    events: list[str] = []
+
+    def record_cancel() -> None:
+        events.append("cancel")
+
+    def record_step(action):
+        events.append("step")
+        return adapter.obs, 0.0, False, False, {}
+
+    check_cancelled.side_effect = record_cancel
+    env.step.side_effect = record_step
+
+    outcome = adapter.execute_action_chunk(chunk)
+    assert isinstance(outcome, ChunkOutcome)
+    assert outcome.steps_executed == 2
+    assert outcome.terminated is False
+    assert outcome.truncated is False
+    assert events == ["cancel", "step", "cancel", "step"]
+
+    env.step.reset_mock()
+    motion.move_to([0.2, 0.0, 0.0], gripper=None, max_steps=2)
+    assert env.step.call_count == 2
+    for call in env.step.call_args_list:
+        assert call.args[0][3] == expected_grip
+
+
+@pytest.mark.parametrize(
+    ("flag", "terminated", "truncated"),
+    [
+        ("terminated", True, False),
+        ("truncated", False, True),
+    ],
+)
+def test_execute_action_chunk_stops_on_episode_end(flag, terminated, truncated):
+    adapter, _, env, _ = adapter_harness()
+    obs = observation()
+    adapter.obs = obs
+    env.last_obs = obs
+
+    def step(action):
+        obs[flag] = True
+        return obs, 0.0, terminated, truncated, {}
+
+    env.step.side_effect = step
+    outcome = adapter.execute_action_chunk(np.zeros((3, 4), dtype=np.float32))
+    assert outcome.steps_executed == 1
+    assert outcome.terminated is terminated
+    assert outcome.truncated is truncated
+    assert env.step.call_count == 1
+
+
+def test_execute_action_chunk_already_done_returns_zero_steps():
+    adapter, _, env, _ = adapter_harness()
+    adapter.obs["terminated"] = True
+    outcome = adapter.execute_action_chunk(np.zeros((2, 4), dtype=np.float32))
+    assert outcome.steps_executed == 0
+    assert outcome.terminated is True
+    assert outcome.truncated is False
+    env.step.assert_not_called()
+
+
+def test_adapter_bind_cancel_cancels_mid_chunk():
+    adapter, _, env, old_cancel = adapter_harness()
+    steps = 0
+
+    def step(action):
+        nonlocal steps
+        steps += 1
+        return adapter.obs, 0.0, False, False, {}
+
+    def cancel_after_first() -> None:
+        if steps >= 1:
+            raise ToolCancelled("mid-chunk cancel")
+
+    env.step.side_effect = step
+    adapter.bind_cancel(Mock(side_effect=cancel_after_first))
+
+    with pytest.raises(ToolCancelled, match="mid-chunk cancel"):
+        adapter.execute_action_chunk(np.zeros((4, 4), dtype=np.float32))
+    assert old_cancel.call_count == 0
+    assert env.step.call_count == 1
+
+
+# ---------------------------------------------------------------------------
+# MetaWorldWAMClient compatibility & uses_sessions / is_stateless
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -117,10 +242,45 @@ def test_rejects_incompatible_worker_before_prediction(change):
     assert rpc.call.call_count == 1
 
 
-def test_build_metaworld_wam_provider_requires_client():
+@pytest.mark.parametrize(
+    ("uses_sessions", "expected_stateless"),
+    [(False, True), (True, False)],
+)
+def test_wam_client_uses_sessions_and_is_stateless(uses_sessions, expected_stateless):
+    rpc = Mock()
+    rpc.call.return_value = metadata(uses_sessions=uses_sessions)
+    model = MetaWorldWAMClient(rpc)
+    assert model.uses_sessions is uses_sessions
+    assert model.is_stateless is expected_stateless
+
+
+@pytest.mark.parametrize("bad_value", [None, "false", 0])
+def test_wam_client_non_bool_uses_sessions_rejected(bad_value):
+    rpc = Mock()
+    rpc.call.return_value = {**metadata(), "uses_sessions": bad_value}
+    model = MetaWorldWAMClient(rpc)
+    with pytest.raises(ValueError, match="uses_sessions"):
+        _ = model.uses_sessions
+    with pytest.raises(ValueError, match="uses_sessions"):
+        _ = model.is_stateless
     adapter, _, _, _ = adapter_harness()
-    with pytest.raises(ValueError, match="wam_act requires --am-endpoint"):
-        build_metaworld_wam_provider(adapter, None)
+    with pytest.raises(ValueError, match="uses_sessions"):
+        ActionModelProvider(driver=adapter, model=model)
+
+
+def test_wam_client_missing_uses_sessions_rejected():
+    meta = metadata()
+    del meta["uses_sessions"]
+    rpc = Mock()
+    rpc.call.return_value = meta
+    model = MetaWorldWAMClient(rpc)
+    with pytest.raises(ValueError, match="uses_sessions"):
+        _ = model.uses_sessions
+    with pytest.raises(ValueError, match="uses_sessions"):
+        _ = model.is_stateless
+    adapter, _, _, _ = adapter_harness()
+    with pytest.raises(ValueError, match="uses_sessions"):
+        ActionModelProvider(driver=adapter, model=model)
 
 
 @pytest.mark.parametrize(
@@ -162,258 +322,58 @@ def test_stateful_wam_predict_error_propagates_as_uncertain():
         {"actions": np.zeros((2, 7))},
     ]
     model = MetaWorldWAMClient(rpc)
-    adapter, _, env, _ = adapter_harness()
-    provider = build_metaworld_wam_provider(
-        adapter, model, check_cancelled=adapter.check_cancelled
-    )
-    env.get_obs = Mock(return_value=observation())
-    with pytest.raises(ValueError):
-        provider.tools()[0]()
-    env.step.assert_not_called()
-
-
-@pytest.mark.parametrize("uses_sessions", [None, "false", 0])
-def test_non_bool_uses_sessions_rejected(uses_sessions):
-    adapter, _, _, _ = adapter_harness()
-    wam = FakeWamClient(uses_sessions=uses_sessions)
-    with pytest.raises(ValueError, match="uses_sessions"):
-        build_metaworld_wam_provider(adapter, wam)
-
-
-def test_missing_uses_sessions_rejected():
-    adapter, _, _, _ = adapter_harness()
-    wam = FakeWamClient()
-    del wam.model_meta["uses_sessions"]
-    with pytest.raises(ValueError, match="uses_sessions"):
-        build_metaworld_wam_provider(adapter, wam)
-
-
-def test_already_terminated_episode_reports_terminated_without_predicting():
-    wam = FakeWamClient(uses_sessions=False)
-    adapter, _, env, _ = adapter_harness()
+    _, _, env, _ = adapter_harness()
     obs = observation()
-    obs["terminated"] = True
     env.last_obs = obs
-    env.get_obs = lambda: obs
-    adapter.obs = obs
-    provider = build_metaworld_wam_provider(
-        adapter, wam, check_cancelled=adapter.check_cancelled
-    )
-    res = provider.tools()[0](max_chunks=2)
-    assert res.data["chunks_executed"] == 0
-    assert res.data["steps_executed"] == 0
-    assert res.data["terminated"] is True
-    assert res.data["truncated"] is False
-    assert res.data["stop_reason"] == "episode_ended"
-    assert not wam.predict_calls
-    env.step.assert_not_called()
-
-
-def test_post_policy_observation_termination_skips_predict():
-    wam = FakeWamClient(uses_sessions=False)
-    adapter, _, env, _ = adapter_harness()
-    live_obs = observation()
-    ended_obs = observation()
-    ended_obs["terminated"] = True
-    adapter.obs = live_obs
-    env.last_obs = live_obs
-    env.get_obs = lambda: ended_obs
-    provider = build_metaworld_wam_provider(adapter, wam)
-    res = provider.tools()[0](max_chunks=2)
-    assert res.data["chunks_executed"] == 0
-    assert res.data["steps_executed"] == 0
-    assert res.data["terminated"] is True
-    assert res.data["truncated"] is False
-    assert res.data["stop_reason"] == "episode_ended"
-    assert not wam.predict_calls
-    env.step.assert_not_called()
+    env.get_obs = Mock(return_value=obs)
+    tk = _make_toolkit(env, wam_client=model)
+    try:
+        res = tk.execute_tool("wam_act", {})
+        assert res.is_error
+        assert res.execution_uncertain is True
+        env.step.assert_not_called()
+    finally:
+        tk.close()
 
 
 def test_chunks_refresh_observations_and_stop_at_terminal():
     rpc = Mock()
     rpc.call.side_effect = [metadata(), {"actions": np.zeros((3, 4))}]
-    adapter, _, env, _ = adapter_harness()
-    provider = build_metaworld_wam_provider(
-        adapter, MetaWorldWAMClient(rpc), check_cancelled=adapter.check_cancelled
-    )
+    _, _, env, _ = adapter_harness()
     obs = observation()
+    env.last_obs = obs
     env.get_obs = lambda: obs
 
     def step(action):
         obs["terminated"] = True
-        return obs, 0, True, False, {}
+        return obs, 0.0, True, False, {}
 
     env.step.side_effect = step
-    res = provider.tools()[0](max_chunks=3)
-    assert res.data["steps_executed"] == 1
-    assert res.data["chunks_executed"] == 1
-    assert res.data["terminated"] is True
-    assert res.data["truncated"] is False
-    assert res.data["stop_reason"] == "episode_ended"
-    assert "success" not in res.data
-    assert env.step.call_count == 1
-    request = rpc.call.call_args.kwargs["args"][0]
-    assert request["images"]["primary"].shape == (3, 4, 3)
-    assert request["state"]["gripper_opening"].shape == (1,)
-    assert set(request["state"]) == {"eef_position", "gripper_opening"}
-    assert request["instruction"] == "reach"
+    tk = _make_toolkit(env, wam_client=MetaWorldWAMClient(rpc))
+    try:
+        res = tk.execute_tool("wam_act", {"max_chunks": 3})
+        assert not res.is_error
+        tool_result = res.data["tool_result"]
+        assert tool_result["steps_executed"] == 1
+        assert tool_result["chunks_executed"] == 1
+        assert tool_result["terminated"] is True
+        assert tool_result["truncated"] is False
+        assert tool_result["stop_reason"] == "episode_ended"
+        assert "success" not in tool_result
+        assert env.step.call_count == 1
+        request = rpc.call.call_args.kwargs["args"][0]
+        assert request["images"]["primary"].shape == (3, 4, 3)
+        assert request["state"]["gripper_opening"].shape == (1,)
+        assert set(request["state"]) == {"eef_position", "gripper_opening"}
+        assert request["instruction"] == "reach"
+    finally:
+        tk.close()
+    rpc.close.assert_not_called()
 
 
-def test_chunks_stop_at_truncated():
-    wam = FakeWamClient(uses_sessions=False, actions=np.zeros((3, 4), dtype=np.float32))
-    adapter, _, env, _ = adapter_harness()
-    provider = build_metaworld_wam_provider(
-        adapter, wam, check_cancelled=adapter.check_cancelled
-    )
-    obs = observation()
-    env.get_obs = lambda: obs
-
-    def step(action):
-        obs["truncated"] = True
-        return obs, 0, False, True, {}
-
-    env.step.side_effect = step
-    res = provider.tools()[0](max_chunks=3)
-    assert res.data["steps_executed"] == 1
-    assert res.data["chunks_executed"] == 1
-    assert res.data["terminated"] is False
-    assert res.data["truncated"] is True
-    assert res.data["stop_reason"] == "episode_ended"
-    assert len(wam.predict_calls) == 1
-    assert env.step.call_count == 1
-
-
-def test_wam_checks_cancellation_before_predicting():
-    adapter, _, env, check_cancelled = adapter_harness()
-    wam = FakeWamClient(uses_sessions=False)
-    provider = build_metaworld_wam_provider(
-        adapter, wam, check_cancelled=adapter.check_cancelled
-    )
-    check_cancelled.side_effect = ToolCancelled("stop")
-    with pytest.raises(ToolCancelled):
-        provider.tools()[0]()
-    assert not wam.predict_calls
-    env.step.assert_not_called()
-
-
-def test_wam_checks_cancellation_between_steps_in_chunk():
-    rpc = Mock()
-    rpc.call.side_effect = [metadata(), {"actions": np.zeros((4, 4))}]
-    adapter, _, env, check_cancelled = adapter_harness()
-    obs = observation()
-    env.get_obs = lambda: obs
-
-    steps_taken = 0
-
-    def step(action):
-        nonlocal steps_taken
-        steps_taken += 1
-        return obs, 0, False, False, {}
-
-    def cancel_after_first_step():
-        if steps_taken >= 1:
-            raise ToolCancelled("mid-chunk cancel")
-
-    env.step.side_effect = step
-    check_cancelled.side_effect = cancel_after_first_step
-    provider = build_metaworld_wam_provider(
-        adapter, MetaWorldWAMClient(rpc), check_cancelled=check_cancelled
-    )
-    with pytest.raises(ToolCancelled, match="mid-chunk cancel"):
-        provider.tools()[0](max_chunks=1)
-    assert env.step.call_count == 1
-
-
-@pytest.mark.parametrize("pass_explicit", [False, True])
-def test_wam_single_check_cancelled_per_step_no_double_call(pass_explicit):
-    adapter, _, env, check_cancelled = adapter_harness()
-    obs = observation()
-    env.get_obs = lambda: obs
-    events: list[str] = []
-
-    def record_cancel() -> None:
-        events.append("cancel")
-
-    def record_step(action):
-        events.append("step")
-        return obs, 0, False, False, {}
-
-    check_cancelled.side_effect = record_cancel
-    env.step.side_effect = record_step
-    wam = FakeWamClient(uses_sessions=False, actions=np.zeros((3, 4), dtype=np.float32))
-    provider = build_metaworld_wam_provider(
-        adapter,
-        wam,
-        check_cancelled=adapter.check_cancelled if pass_explicit else None,
-    )
-    res = provider.tools()[0](max_chunks=1)
-    assert res.data["steps_executed"] == 3
-    assert res.data["chunks_executed"] == 1
-    assert res.data["stop_reason"] == "max_chunks"
-    step_indices = [idx for idx, ev in enumerate(events) if ev == "step"]
-    assert len(step_indices) == 3
-    # Between consecutive steps, check_cancelled runs exactly once (inside adapter._step).
-    for prev_idx, next_idx in zip(step_indices[:-1], step_indices[1:], strict=True):
-        assert events[prev_idx + 1 : next_idx] == ["cancel"]
-
-
-def test_wam_bind_cancel_after_provider_creation_uses_new_callback():
-    adapter, _, env, old_cancel = adapter_harness()
-    obs = observation()
-    env.get_obs = lambda: obs
-    events: list[str] = []
-
-    def record_step(action):
-        events.append("step")
-        return obs, 0, False, False, {}
-
-    env.step.side_effect = record_step
-    wam = FakeWamClient(uses_sessions=False, actions=np.zeros((3, 4), dtype=np.float32))
-    provider = build_metaworld_wam_provider(adapter, wam)
-
-    new_cancel = Mock(side_effect=lambda: events.append("new_cancel"))
-    adapter.bind_cancel(new_cancel)
-
-    res = provider.tools()[0](max_chunks=1)
-    assert res.data["steps_executed"] == 3
-    assert old_cancel.call_count == 0
-    step_indices = [idx for idx, ev in enumerate(events) if ev == "step"]
-    assert len(step_indices) == 3
-    for prev_idx, next_idx in zip(step_indices[:-1], step_indices[1:], strict=True):
-        assert events[prev_idx + 1 : next_idx] == ["new_cancel"]
-
-    # Abort raised by the newly bound callback propagates without stepping.
-    env.step.reset_mock()
-    new_cancel.side_effect = ToolCancelled("late bind cancel")
-    with pytest.raises(ToolCancelled, match="late bind cancel"):
-        provider.tools()[0](max_chunks=1)
-    assert old_cancel.call_count == 0
-    env.step.assert_not_called()
-
-
-def test_wam_act_syncs_gripper_hold_for_subsequent_move_to():
-    """Bug #1: closing gripper inside wam_act must be preserved by move_to(gripper=None)."""
-    rpc = Mock()
-    # MetaWorld action[3] = +1.0 closes the Sawyer gripper.
-    rpc.call.side_effect = [
-        metadata(),
-        {"actions": np.array([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.1, 1.0]])},
-    ]
-    adapter, motion, env, _ = adapter_harness()
-    obs = observation()
-    env.get_obs = lambda: obs
-    provider = build_metaworld_wam_provider(
-        adapter, MetaWorldWAMClient(rpc), check_cancelled=adapter.check_cancelled
-    )
-
-    res = provider.tools()[0](max_chunks=1)
-    assert res.data["steps_executed"] == 2
-    env.step.reset_mock()
-
-    motion.move_to([0.2, 0.0, 0.0], gripper=None, max_steps=2)
-    assert env.step.call_count == 2
-    for call in env.step.call_args_list:
-        assert call.args[0][3] == 1.0
+# ---------------------------------------------------------------------------
+# build_metaworld_toolkit end-to-end
+# ---------------------------------------------------------------------------
 
 
 def test_build_metaworld_toolkit_gates_action_model_and_enforces_no_prompt():
@@ -422,14 +382,12 @@ def test_build_metaworld_toolkit_gates_action_model_and_enforces_no_prompt():
     env.last_obs = obs
     env.get_obs = lambda: obs
 
-    # Without wam_client (--no-am): wam_act is absent
     tk_no_am = _make_toolkit(env)
     try:
         assert tk_no_am.get_tool("wam_act") is None
     finally:
         tk_no_am.close()
 
-    # With wam_client: wam_act mounted, no prompt param allowed, borrowed client not closed
     rpc = Mock()
     rpc.call.side_effect = [
         metadata(uses_sessions=False),
@@ -445,67 +403,32 @@ def test_build_metaworld_toolkit_gates_action_model_and_enforces_no_prompt():
         assert decl.input_schema["properties"]["max_chunks"]["minimum"] == 1
         assert decl.input_schema["properties"]["max_chunks"]["maximum"] == 20
 
-        # Extra prompt argument and out-of-bounds max_chunks rejected before stepping
         for bad_args in ({"prompt": "reach"}, {"max_chunks": 0}, {"max_chunks": 21}):
             rejected = tk_with_am.execute_tool("wam_act", bad_args)
             assert rejected.is_error
         env.step.assert_not_called()
 
-        # Valid call executes 2 steps and surfaces canonical tool_result fields
-        res = tk_with_am.execute_tool("wam_act", {"max_chunks": 1})
+        res = tk_with_am.execute_tool("wam_act", {})
         assert not res.is_error
-        assert res.data["tool_result"]["steps_executed"] == 2
-        assert res.data["tool_result"]["chunks_executed"] == 1
-        assert res.data["tool_result"]["terminated"] is False
-        assert res.data["tool_result"]["truncated"] is False
-        assert res.data["tool_result"]["stop_reason"] == "max_chunks"
-        assert "success" not in res.data["tool_result"]
+        tool_result = res.data["tool_result"]
+        assert tool_result["chunks_executed"] == 1
+        assert tool_result["steps_executed"] == 2
+        assert tool_result["terminated"] is False
+        assert tool_result["truncated"] is False
+        assert tool_result["stop_reason"] == "max_chunks"
+        assert "success" not in tool_result
     finally:
         tk_with_am.close()
     rpc.close.assert_not_called()
 
 
-def test_wam_act_omitting_max_chunks_defaults_to_single_chunk():
+def test_wam_act_stateless_and_stateful_predict_failures():
     _, _, env, _ = adapter_harness()
     obs = observation()
     env.last_obs = obs
     env.get_obs = lambda: obs
 
-    wam = FakeWamClient(uses_sessions=False, actions=np.zeros((2, 4), dtype=np.float32))
-    tk = _make_toolkit(env, wam_client=wam)
-    try:
-        res = tk.execute_tool("wam_act", {})
-        assert not res.is_error
-        assert res.data["tool_result"]["chunks_executed"] == 1
-        assert res.data["tool_result"]["steps_executed"] == 2
-        assert res.data["tool_result"]["terminated"] is False
-        assert res.data["tool_result"]["truncated"] is False
-        assert res.data["tool_result"]["stop_reason"] == "max_chunks"
-        assert len(wam.predict_calls) == 1
-        assert env.step.call_count == 2
-    finally:
-        tk.close()
-    assert wam.closed is False
-
-
-def test_provider_tools_schema_and_toolkit_stateless_stateful_failures():
-    adapter, _, env, _ = adapter_harness()
-    obs = observation()
-    env.last_obs = obs
-    env.get_obs = lambda: obs
-
-    # Inspect schema directly through provider.tools()
     stateless_fail = FakeWamClient(uses_sessions=False, error=RuntimeError("boom"))
-    provider = build_metaworld_wam_provider(adapter, stateless_fail)
-    assert not hasattr(provider, "act")
-    tools = provider.tools()
-    assert len(tools) == 1
-    assert tools[0].name == "wam_act"
-    assert "prompt" not in tools[0].input_schema["properties"]
-    assert tools[0].input_schema["properties"]["max_chunks"]["minimum"] == 1
-    assert tools[0].input_schema["properties"]["max_chunks"]["maximum"] == 20
-
-    # Stateless 0-step predict failure returns flat error with execution_uncertain=False
     tk_stateless = _make_toolkit(env, wam_client=stateless_fail)
     try:
         with patch.object(
@@ -524,7 +447,6 @@ def test_provider_tools_schema_and_toolkit_stateless_stateful_failures():
         tk_stateless.close()
     assert stateless_fail.closed is False
 
-    # Stateful (uses_sessions=True) predict failure surfaces execution_uncertain=True
     stateful_fail = FakeWamClient(uses_sessions=True, error=RuntimeError("stateful"))
     tk_stateful = _make_toolkit(env, wam_client=stateful_fail)
     try:
@@ -537,41 +459,80 @@ def test_provider_tools_schema_and_toolkit_stateless_stateful_failures():
     assert stateful_fail.closed is False
 
 
-def test_wam_act_via_toolkit_episode_end_and_cancel():
+@pytest.mark.parametrize("already_ended", [True, False])
+def test_wam_act_skips_predict_when_episode_already_or_newly_ended(already_ended):
     _, _, env, _ = adapter_harness()
-    obs = observation()
-    obs["terminated"] = True
-    env.last_obs = obs
-    env.get_obs = lambda: obs
+    live_obs = observation()
+    ended_obs = observation()
+    ended_obs["terminated"] = True
+    env.last_obs = ended_obs if already_ended else live_obs
+    env.get_obs = lambda: ended_obs if already_ended else live_obs
 
     wam = FakeWamClient(uses_sessions=False)
     tk = _make_toolkit(env, wam_client=wam)
     try:
+        if not already_ended:
+            # Initial capture saw live_obs; swap so get_policy_observation discovers termination.
+            env.get_obs = lambda: ended_obs
         res = tk.execute_tool("wam_act", {"max_chunks": 2})
         assert not res.is_error
-        assert res.data["tool_result"]["chunks_executed"] == 0
-        assert res.data["tool_result"]["steps_executed"] == 0
-        assert res.data["tool_result"]["terminated"] is True
-        assert res.data["tool_result"]["truncated"] is False
-        assert res.data["tool_result"]["stop_reason"] == "episode_ended"
+        tool_result = res.data["tool_result"]
+        assert tool_result["chunks_executed"] == 0
+        assert tool_result["steps_executed"] == 0
+        assert tool_result["terminated"] is True
+        assert tool_result["truncated"] is False
+        assert tool_result["stop_reason"] == "episode_ended"
         assert not wam.predict_calls
         env.step.assert_not_called()
     finally:
         tk.close()
     assert wam.closed is False
 
-    # Cancellation during execute_tool reports tool_cancelled without stepping
-    live_obs = observation()
-    env.last_obs = live_obs
-    env.get_obs = lambda: live_obs
-    cancel_wam = FakeWamClient(uses_sessions=False, error=ToolCancelled("stop now"))
-    tk_cancel = _make_toolkit(env, wam_client=cancel_wam)
+
+def test_wam_act_toolkit_cancel_before_predict_and_mid_chunk():
+    _, _, env, _ = adapter_harness()
+    obs = observation()
+    env.last_obs = obs
+    env.get_obs = lambda: obs
+
+    # Cancel before predict via toolkit scheduler
+    wam = FakeWamClient(uses_sessions=False, actions=np.zeros((4, 4), dtype=np.float32))
+    tk = _make_toolkit(env, wam_client=wam)
     try:
-        res = tk_cancel.execute_tool("wam_act", {"max_chunks": 1})
+
+        def cancel_during_obs():
+            tk._scheduler.cancel()
+            return obs
+
+        env.get_obs = cancel_during_obs
+        res = tk.execute_tool("wam_act", {"max_chunks": 1})
         assert res.is_error
         assert res.data["code"] == "tool_cancelled"
         assert res.data["interrupted"] is True
+        assert not wam.predict_calls
         env.step.assert_not_called()
     finally:
-        tk_cancel.close()
-    assert cancel_wam.closed is False
+        tk.close()
+    assert wam.closed is False
+
+    # Cancel mid-chunk via adapter.bind_cancel(toolkit.raise_if_cancelled)
+    env.get_obs = lambda: obs
+    wam_mid = FakeWamClient(
+        uses_sessions=False, actions=np.zeros((4, 4), dtype=np.float32)
+    )
+    tk_mid = _make_toolkit(env, wam_client=wam_mid)
+    try:
+
+        def cancel_on_first_step(action):
+            tk_mid._scheduler.cancel()
+            return obs, 0.0, False, False, {}
+
+        env.step.side_effect = cancel_on_first_step
+        res = tk_mid.execute_tool("wam_act", {"max_chunks": 1})
+        assert res.is_error
+        assert res.data["code"] == "tool_cancelled"
+        assert res.data["interrupted"] is True
+        assert env.step.call_count == 1
+    finally:
+        tk_mid.close()
+    assert wam_mid.closed is False

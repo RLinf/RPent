@@ -579,7 +579,8 @@ def test_close_runtime_clients_and_metaworld_borrows_clients(tmp_path) -> None:
     env.get_obs.return_value = obs_dict
     env.is_success.return_value = False
     wam = Mock()
-    wam.model_meta = {"uses_sessions": False}
+    wam.predict = Mock()
+    wam.is_stateless = True
 
     tk = build_metaworld_toolkit(
         runtime_kwargs={"env_client": env, "wam_client": wam},

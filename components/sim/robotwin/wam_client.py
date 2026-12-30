@@ -89,6 +89,11 @@ class RoboTwinWAMClient:
     def __init__(self, client: RpcClient) -> None:
         self.wam = BaseWAMClient(client)
 
+    @property
+    def is_stateless(self) -> bool:
+        """Return whether a 0-step predict() failure leaves worker state untouched."""
+        return self.wam.is_stateless
+
     def validate_robotwin(self) -> None:
         """Reject incompatible model controllers before executing actions."""
         self.controller

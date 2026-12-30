@@ -24,10 +24,13 @@ from rpent.tools.robot.action_model import (
     step_actions_with_cancel,
 )
 from rpent.tools.robot.capabilities import (
+    ActionModelClient,
+    ActionModelDriver,
     ArmDriver,
     ArmSpec,
     BoundedMotionDriver,
     CoordinatedArmDriver,
+    EpisodeState,
     GripperDriver,
     ObservationProvider,
     ObservationSource,
@@ -57,6 +60,8 @@ from rpent.tools.robot.store import (
 
 __all__ = [
     "MOTION_ACTION_CONTRACT",
+    "ActionModelClient",
+    "ActionModelDriver",
     "ActionModelProvider",
     "ActionModelRunResult",
     "ArmDriver",
@@ -67,6 +72,7 @@ __all__ = [
     "ChunkOutcome",
     "CoordinatedArmDriver",
     "DiskSnapshotStore",
+    "EpisodeState",
     "GripperDriver",
     "InMemoryObservationStore",
     "MotionToolProvider",

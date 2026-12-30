@@ -97,6 +97,25 @@ class BaseWAMClient(BaseAMClient):
                 self.model_meta.get("prediction_timeout_s", self.PREDICTION_TIMEOUT_S)
             )
 
+    @property
+    def uses_sessions(self) -> bool:
+        """Return whether this WAM worker keeps per-session state across calls."""
+        if "uses_sessions" not in self.model_meta:
+            raise ValueError(
+                "WAM model_meta is missing required boolean 'uses_sessions'"
+            )
+        raw = self.model_meta["uses_sessions"]
+        if not isinstance(raw, bool):
+            raise ValueError(
+                f"WAM model_meta['uses_sessions'] must be a bool, got {raw!r}"
+            )
+        return raw
+
+    @property
+    def is_stateless(self) -> bool:
+        """Return whether a 0-step predict() failure leaves worker state untouched."""
+        return not self.uses_sessions
+
     def validate_contract(self, expected: AMControlSpec) -> None:
         """Require the platform's native control contract in cached metadata."""
         actual = self.model_meta["control"]

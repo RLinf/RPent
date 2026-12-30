@@ -156,7 +156,7 @@ def test_runtime_owner_releases_worker_when_toolkit_construction_fails(tmp_path)
     env.last_obs = {**observation(), "steps": 0, "camera": {}}
     env.get_obs = Mock(side_effect=RuntimeError("state capture failed"))
     wam = Mock(spec=MetaWorldWAMClient)
-    wam.model_meta = {"uses_sessions": False}
+    wam.is_stateless = True
     runtime_kwargs = {"env_client": env, "wam_client": wam}
     with pytest.raises(RuntimeError, match="state capture failed"):
         build_metaworld_toolkit(
