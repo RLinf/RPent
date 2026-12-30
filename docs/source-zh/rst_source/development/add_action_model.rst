@@ -25,7 +25,7 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
      -> encode -> predict_native -> decode
      -> action chunk -> platform env_client.chunk_step -> simulator
 
-``wam_act`` 在 LIBERO 的 ``tools.py`` 和 RoboTwin 的 ``primitives.py`` 中通过 ``@tool`` 声明，返回 ``ToolResult(data=...)``。平台已有 toolkit 负责工具注册、取消、状态采集和录制。
+``wam_act`` 在 LIBERO 的 ``tools.py`` 和 RoboTwin 的 ``primitives.py`` 中通过 ``@tool`` 声明，返回 ``ToolResult(data=...)``；MetaWorld 则通过 ``robots/metaworld/adapter.py`` 中的 ``build_metaworld_wam_provider`` 接入，复用 ``rpent/tools/robot/action_model.py`` 提供的 ``run_action_model``、``step_actions_with_cancel`` 与 ``ActionModelProvider``。两种方式都由平台 toolkit 负责工具注册、取消、状态采集和录制。
 
 .. list-table:: 文件职责
    :header-rows: 1
@@ -46,6 +46,8 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
      - 通过 ``BaseAMFacade`` 共享推理路由、可选的模型元数据查询和 RPC 会话初始化；子类分别负责 VLA/WAM 行为。
    * - ``rpent/components/models/backends.py``
      - 统一注册公共部署参数，将 VLA/WAM 配置解析为 ``AMConfig``，按指定 Python、工作目录和 GPU 启动 worker。
+   * - ``rpent/tools/robot/action_model.py``
+     - 提供共享的动作模型执行工具（``run_action_model``、``step_actions_with_cancel`` 与 ``ActionModelProvider``），供 MetaWorld 的 ``robots/metaworld/adapter.py`` 中 ``build_metaworld_wam_provider`` 等组合式工具集复用。
    * - ``components/models/openpi/client.py``
      - 为 Pi0.5 适配平台观测和模型输出；其他 VLA 接入提供各自的模型客户端。
    * - ``<model>/runtime_config.py``

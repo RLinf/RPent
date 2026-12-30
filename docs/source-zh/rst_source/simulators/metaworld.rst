@@ -170,7 +170,7 @@ MetaWorld 只使用本地记忆，初始为空；用 ``--memory-dir`` 指定记�
      --am-endpoint http://HOST:PORT \
      --output-dir ./runs/metaworld-wam
 
-规划器可额外调用 ``wam_act(max_chunks=1)``，每次执行最多 ``max_chunks`` 个预测动作片段（上限 20）。``move_to`` 和 ``set_gripper`` 仍可使用。RPent 在启动环境服务前先检查 worker，Dashboard 在 ``ENV`` 旁边显示 worker 状态 ``WAM``。
+规划器可额外调用 ``wam_act(max_chunks=1)``，每次执行最多 ``max_chunks`` 个预测动作片段（上限 20）。其 ``tool_result`` 返回 ``chunks_executed``、``steps_executed``、``terminated``、``truncated`` 与 ``stop_reason``\ （不同于 ``move_to`` 的 ``tool_result.steps``）。``move_to`` 和 ``set_gripper`` 仍可使用。RPent 在启动环境服务前先检查 worker，Dashboard 在 ``ENV`` 旁边显示 worker 状态 ``WAM``。
 
 MetaWorld 训练的 worker 需要由你自行启动和关闭；RPent 不附带这类模型，LIBERO 或 RoboTwin 的模型权重与该动作空间不匹配，也不能直接接入。
 

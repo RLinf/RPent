@@ -14,6 +14,8 @@
 
 """Model contracts and bounded execution without simulator dependencies."""
 
+from collections.abc import Mapping
+from typing import Any
 from unittest.mock import Mock
 
 import numpy as np
@@ -28,6 +30,45 @@ from robots.metaworld.adapter import (
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.tools.toolkit import ToolCancelled
 from tests.unit_tests.robots.metaworld.test_contracts import adapter_harness
+
+
+class FakeWamClient:
+    """Minimal typed client stub implementing MetaWorld's WAM client protocol."""
+
+    def __init__(
+        self,
+        *,
+        uses_sessions: Any = False,
+        actions: np.ndarray | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.model_meta: dict[str, Any] = {"uses_sessions": uses_sessions}
+        self._actions = (
+            np.zeros((2, 4), dtype=np.float32) if actions is None else actions
+        )
+        self._error = error
+        self.predict_calls: list[Mapping[str, Any]] = []
+        self.closed = False
+
+    def predict(self, observation: Mapping[str, Any]) -> Mapping[str, Any]:
+        self.predict_calls.append(observation)
+        if self._error is not None:
+            raise self._error
+        return {"actions": self._actions}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _make_toolkit(env, *, wam_client: Any = None):
+    return build_metaworld_toolkit(
+        runtime_kwargs={"env_client": env, "wam_client": wam_client}
+        if wam_client is not None
+        else {"env_client": env},
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        in_memory=True,
+    )
 
 
 def metadata(*, uses_sessions: bool = False):
@@ -76,6 +117,12 @@ def test_rejects_incompatible_worker_before_prediction(change):
     assert rpc.call.call_count == 1
 
 
+def test_build_metaworld_wam_provider_requires_client():
+    adapter, _, _, _ = adapter_harness()
+    with pytest.raises(ValueError, match="wam_act requires --am-endpoint"):
+        build_metaworld_wam_provider(adapter, None)
+
+
 @pytest.mark.parametrize(
     "actions",
     [
@@ -96,17 +143,15 @@ def test_rejects_bad_chunk_before_any_step(actions):
     env.get_obs = Mock(return_value=observation())
     res = provider.act()
     assert res.is_error
-    assert res.data["code"] == "action_model_predict_failed"
-    assert res.data["steps_executed"] == 0
+    assert res.data["error"]["code"] == "action_model_predict_failed"
     assert res.execution_uncertain is False
     env.step.assert_not_called()
 
 
-@pytest.mark.parametrize("uses_sessions", [True, None])
-def test_stateful_or_unknown_wam_predict_error_propagates_as_uncertain(uses_sessions):
+def test_stateful_wam_predict_error_propagates_as_uncertain():
     rpc = Mock()
     rpc.call.side_effect = [
-        metadata(uses_sessions=uses_sessions),
+        metadata(uses_sessions=True),
         {"actions": np.zeros((2, 7))},
     ]
     model = MetaWorldWAMClient(rpc)
@@ -120,12 +165,30 @@ def test_stateful_or_unknown_wam_predict_error_propagates_as_uncertain(uses_sess
     env.step.assert_not_called()
 
 
+@pytest.mark.parametrize("uses_sessions", [None, "false", 0])
+def test_non_bool_uses_sessions_rejected(uses_sessions):
+    adapter, _, _, _ = adapter_harness()
+    wam = FakeWamClient(uses_sessions=uses_sessions)
+    with pytest.raises(ValueError, match="uses_sessions"):
+        build_metaworld_wam_provider(adapter, wam)
+
+
+def test_missing_uses_sessions_rejected():
+    adapter, _, _, _ = adapter_harness()
+    wam = FakeWamClient()
+    del wam.model_meta["uses_sessions"]
+    with pytest.raises(KeyError, match="uses_sessions"):
+        build_metaworld_wam_provider(adapter, wam)
+
+
 def test_already_terminated_episode_reports_terminated_without_predicting():
-    wam = Mock()
+    wam = FakeWamClient(uses_sessions=False)
     adapter, _, env, _ = adapter_harness()
     obs = observation()
     obs["terminated"] = True
+    env.last_obs = obs
     env.get_obs = lambda: obs
+    adapter.obs = obs
     provider = build_metaworld_wam_provider(
         adapter, wam, check_cancelled=adapter.check_cancelled
     )
@@ -135,7 +198,7 @@ def test_already_terminated_episode_reports_terminated_without_predicting():
     assert res.data["terminated"] is True
     assert res.data["truncated"] is False
     assert res.data["stop_reason"] == "episode_ended"
-    wam.predict.assert_not_called()
+    assert not wam.predict_calls
     env.step.assert_not_called()
 
 
@@ -169,16 +232,40 @@ def test_chunks_refresh_observations_and_stop_at_terminal():
     assert request["instruction"] == "reach"
 
 
+def test_chunks_stop_at_truncated():
+    wam = FakeWamClient(uses_sessions=False, actions=np.zeros((3, 4), dtype=np.float32))
+    adapter, _, env, _ = adapter_harness()
+    provider = build_metaworld_wam_provider(
+        adapter, wam, check_cancelled=adapter.check_cancelled
+    )
+    obs = observation()
+    env.get_obs = lambda: obs
+
+    def step(action):
+        obs["truncated"] = True
+        return obs, 0, False, True, {}
+
+    env.step.side_effect = step
+    res = provider.act(max_chunks=3)
+    assert res.data["steps_executed"] == 1
+    assert res.data["chunks_executed"] == 1
+    assert res.data["terminated"] is False
+    assert res.data["truncated"] is True
+    assert res.data["stop_reason"] == "episode_ended"
+    assert len(wam.predict_calls) == 1
+    assert env.step.call_count == 1
+
+
 def test_wam_checks_cancellation_before_predicting():
     adapter, _, env, check_cancelled = adapter_harness()
-    wam = Mock()
+    wam = FakeWamClient(uses_sessions=False)
     provider = build_metaworld_wam_provider(
         adapter, wam, check_cancelled=adapter.check_cancelled
     )
     check_cancelled.side_effect = ToolCancelled("stop")
     with pytest.raises(ToolCancelled):
         provider.act()
-    wam.predict.assert_not_called()
+    assert not wam.predict_calls
     env.step.assert_not_called()
 
 
@@ -241,16 +328,10 @@ def test_build_metaworld_toolkit_gates_action_model_and_enforces_no_prompt():
     env.last_obs = obs
     env.get_obs = lambda: obs
 
-    # Without wam_client (--no-am): wam_act absent and action_model_available=False
-    tk_no_am = build_metaworld_toolkit(
-        runtime_kwargs={"env_client": env},
-        dashboard_events=NullDashboardEventSink(),
-        memory=None,
-        in_memory=True,
-    )
+    # Without wam_client (--no-am): wam_act is absent
+    tk_no_am = _make_toolkit(env)
     try:
         assert tk_no_am.get_tool("wam_act") is None
-        assert tk_no_am._action_model_available is False
     finally:
         tk_no_am.close()
 
@@ -261,21 +342,19 @@ def test_build_metaworld_toolkit_gates_action_model_and_enforces_no_prompt():
         {"actions": np.zeros((2, 4))},
     ]
     wam = MetaWorldWAMClient(rpc)
-    tk_with_am = build_metaworld_toolkit(
-        runtime_kwargs={"env_client": env, "wam_client": wam},
-        dashboard_events=NullDashboardEventSink(),
-        memory=None,
-        in_memory=True,
-    )
+    tk_with_am = _make_toolkit(env, wam_client=wam)
     try:
         decl = tk_with_am.get_tool("wam_act")
         assert decl is not None
         assert decl.requires_action_model is True
         assert "prompt" not in decl.input_schema["properties"]
+        assert decl.input_schema["properties"]["max_chunks"]["minimum"] == 1
+        assert decl.input_schema["properties"]["max_chunks"]["maximum"] == 20
 
-        # Extra prompt argument rejected before executing any step
-        rejected = tk_with_am.execute_tool("wam_act", {"prompt": "reach"})
-        assert rejected.is_error
+        # Extra prompt argument and out-of-bounds max_chunks rejected before stepping
+        for bad_args in ({"prompt": "reach"}, {"max_chunks": 0}, {"max_chunks": 21}):
+            rejected = tk_with_am.execute_tool("wam_act", bad_args)
+            assert rejected.is_error
         env.step.assert_not_called()
 
         # Valid call executes 2 steps and surfaces canonical tool_result fields
@@ -283,7 +362,115 @@ def test_build_metaworld_toolkit_gates_action_model_and_enforces_no_prompt():
         assert not res.is_error
         assert res.data["tool_result"]["steps_executed"] == 2
         assert res.data["tool_result"]["chunks_executed"] == 1
+        assert res.data["tool_result"]["terminated"] is False
+        assert res.data["tool_result"]["truncated"] is False
+        assert res.data["tool_result"]["stop_reason"] == "completed"
         assert "success" not in res.data["tool_result"]
     finally:
         tk_with_am.close()
     rpc.close.assert_not_called()
+
+
+def test_wam_act_omitting_max_chunks_defaults_to_single_chunk():
+    _, _, env, _ = adapter_harness()
+    obs = observation()
+    env.last_obs = obs
+    env.get_obs = lambda: obs
+
+    wam = FakeWamClient(uses_sessions=False, actions=np.zeros((2, 4), dtype=np.float32))
+    tk = _make_toolkit(env, wam_client=wam)
+    try:
+        res = tk.execute_tool("wam_act", {})
+        assert not res.is_error
+        assert res.data["tool_result"]["chunks_executed"] == 1
+        assert res.data["tool_result"]["steps_executed"] == 2
+        assert res.data["tool_result"]["terminated"] is False
+        assert res.data["tool_result"]["truncated"] is False
+        assert res.data["tool_result"]["stop_reason"] == "completed"
+        assert len(wam.predict_calls) == 1
+        assert env.step.call_count == 2
+    finally:
+        tk.close()
+    assert wam.closed is False
+
+
+def test_provider_tools_schema_and_toolkit_stateless_stateful_failures():
+    adapter, _, env, _ = adapter_harness()
+    obs = observation()
+    env.last_obs = obs
+    env.get_obs = lambda: obs
+
+    # Inspect schema directly through provider.tools()
+    stateless_fail = FakeWamClient(uses_sessions=False, error=RuntimeError("boom"))
+    provider = build_metaworld_wam_provider(adapter, stateless_fail)
+    tools = provider.tools()
+    assert len(tools) == 1
+    assert tools[0].name == "wam_act"
+    assert "prompt" not in tools[0].input_schema["properties"]
+    assert tools[0].input_schema["properties"]["max_chunks"]["minimum"] == 1
+    assert tools[0].input_schema["properties"]["max_chunks"]["maximum"] == 20
+
+    # Stateless 0-step predict failure returns tool_error with execution_uncertain=False
+    tk_stateless = _make_toolkit(env, wam_client=stateless_fail)
+    try:
+        res = tk_stateless.execute_tool("wam_act", {})
+        assert res.is_error
+        assert res.execution_uncertain is False
+        assert res.data["error"]["code"] == "action_model_predict_failed"
+        assert "boom" in res.data["error"]["message"]
+        env.step.assert_not_called()
+    finally:
+        tk_stateless.close()
+    assert stateless_fail.closed is False
+
+    # Stateful (uses_sessions=True) predict failure surfaces execution_uncertain=True
+    stateful_fail = FakeWamClient(uses_sessions=True, error=RuntimeError("stateful"))
+    tk_stateful = _make_toolkit(env, wam_client=stateful_fail)
+    try:
+        res = tk_stateful.execute_tool("wam_act", {})
+        assert res.is_error
+        assert res.execution_uncertain is True
+        env.step.assert_not_called()
+    finally:
+        tk_stateful.close()
+    assert stateful_fail.closed is False
+
+
+def test_wam_act_via_toolkit_episode_end_and_cancel():
+    _, _, env, _ = adapter_harness()
+    obs = observation()
+    obs["terminated"] = True
+    env.last_obs = obs
+    env.get_obs = lambda: obs
+
+    wam = FakeWamClient(uses_sessions=False)
+    tk = _make_toolkit(env, wam_client=wam)
+    try:
+        res = tk.execute_tool("wam_act", {"max_chunks": 2})
+        assert not res.is_error
+        assert res.data["tool_result"]["chunks_executed"] == 0
+        assert res.data["tool_result"]["steps_executed"] == 0
+        assert res.data["tool_result"]["terminated"] is True
+        assert res.data["tool_result"]["truncated"] is False
+        assert res.data["tool_result"]["stop_reason"] == "episode_ended"
+        assert not wam.predict_calls
+        env.step.assert_not_called()
+    finally:
+        tk.close()
+    assert wam.closed is False
+
+    # Cancellation during execute_tool reports tool_cancelled without stepping
+    live_obs = observation()
+    env.last_obs = live_obs
+    env.get_obs = lambda: live_obs
+    cancel_wam = FakeWamClient(uses_sessions=False, error=ToolCancelled("stop now"))
+    tk_cancel = _make_toolkit(env, wam_client=cancel_wam)
+    try:
+        res = tk_cancel.execute_tool("wam_act", {"max_chunks": 1})
+        assert res.is_error
+        assert res.data["code"] == "tool_cancelled"
+        assert res.data["interrupted"] is True
+        env.step.assert_not_called()
+    finally:
+        tk_cancel.close()
+    assert cancel_wam.closed is False

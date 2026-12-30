@@ -173,7 +173,7 @@ To let the planner call a running WAM worker that supports MetaWorld, add ``--am
      --am-endpoint http://HOST:PORT \
      --output-dir ./runs/metaworld-wam
 
-The planner gets ``wam_act(max_chunks=1)``, which executes up to ``max_chunks`` predicted action chunks (at most 20). ``move_to`` and ``set_gripper`` remain available. RPent checks the worker before it starts the environment, and a Dashboard session shows the worker's status as ``WAM`` next to ``ENV``.
+The planner gets ``wam_act(max_chunks=1)``, which executes up to ``max_chunks`` predicted action chunks (at most 20). Its ``tool_result`` reports ``chunks_executed``, ``steps_executed``, ``terminated``, ``truncated``, and ``stop_reason`` (unlike ``move_to``, which reports ``tool_result.steps``). ``move_to`` and ``set_gripper`` remain available. RPent checks the worker before it starts the environment, and a Dashboard session shows the worker's status as ``WAM`` next to ``ENV``.
 
 Start and stop a MetaWorld-trained worker yourself; RPent ships none, and LIBERO or RoboTwin checkpoints do not fit this action space.
 

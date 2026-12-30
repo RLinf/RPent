@@ -16,15 +16,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
 import numpy as np
 
 from robots.metaworld.geometry import geometry_observation
-from rpent.components.models.client import BaseWAMClient
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import (
@@ -42,12 +41,20 @@ from rpent.tools.robot import (
     ObservationToolProvider,
     RobotSnapshot,
     SnapshotStore,
-    no_prompt,
     step_actions_with_cancel,
 )
 
 if TYPE_CHECKING:
     from rpent.memory import MemoryManager
+
+
+class _WamClientLike(Protocol):
+    """Minimal structural contract required from a borrowed MetaWorld WAM client."""
+
+    @property
+    def model_meta(self) -> Mapping[str, Any]: ...
+
+    def predict(self, observation: Mapping[str, Any]) -> Mapping[str, Any]: ...
 
 
 def _normalized_to_metaworld_gripper(value: float) -> float:
@@ -186,15 +193,19 @@ class MetaWorldAdapter:
 
 def build_metaworld_wam_provider(
     adapter: MetaWorldAdapter,
-    wam_client: Any,
+    wam_client: _WamClientLike | None,
     *,
     check_cancelled: Callable[[], None] = lambda: None,
 ) -> ActionModelProvider:
     """Build MetaWorld's bounded ``wam_act`` provider over a borrowed WAM client."""
-    predict_is_stateless = (
-        isinstance(wam_client, BaseWAMClient)
-        and wam_client.model_meta.get("uses_sessions") is False
-    )
+    if wam_client is None:
+        raise ValueError("wam_act requires --am-endpoint")
+    uses_sessions = wam_client.model_meta["uses_sessions"]
+    if not isinstance(uses_sessions, bool):
+        raise ValueError(
+            f"WAM model_meta['uses_sessions'] must be a bool, got {uses_sessions!r}"
+        )
+    predict_is_stateless = not uses_sessions
 
     def _is_terminated() -> bool:
         return bool(adapter.obs["terminated"])
@@ -228,7 +239,6 @@ def build_metaworld_wam_provider(
         max_chunks_default=1,
         max_chunks_cap=20,
         predict_is_stateless=predict_is_stateless,
-        prompt_tool_hook=no_prompt,
     )
 
 

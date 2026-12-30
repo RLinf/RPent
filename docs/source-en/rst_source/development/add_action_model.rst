@@ -32,9 +32,13 @@ The WAM execution path illustrates the platform/model boundary:
      -> encode -> predict_native -> decode
      -> action chunk -> platform env_client.chunk_step -> simulator
 
-``wam_act`` lives in LIBERO's ``tools.py`` and RoboTwin's ``primitives.py``.
-Both use ``@tool`` and return ``ToolResult(data=...)``. The existing platform
-toolkit owns registration, cancellation, state capture and recording.
+``wam_act`` is declared with ``@tool`` in LIBERO's ``tools.py`` and RoboTwin's
+``primitives.py``, returning ``ToolResult(data=...)``. MetaWorld instead wires
+it via ``build_metaworld_wam_provider`` in ``robots/metaworld/adapter.py``,
+reusing the shared helpers in ``rpent/tools/robot/action_model.py``
+(``run_action_model``, ``step_actions_with_cancel``, and
+``ActionModelProvider``). In both patterns, the platform toolkit owns
+registration, cancellation, state capture and recording.
 
 .. list-table:: Ownership
    :header-rows: 1
@@ -55,6 +59,8 @@ toolkit owns registration, cancellation, state capture and recording.
      - Share prediction routes, optional model metadata and RPC session setup through ``BaseAMFacade``; keep VLA and WAM behavior in subclasses.
    * - ``rpent/components/models/backends.py``
      - Register common deployment options, resolve VLA/WAM settings into ``AMConfig``, and start workers with their Python, working directory and GPU configuration.
+   * - ``rpent/tools/robot/action_model.py``
+     - Provide shared action-model execution helpers (``run_action_model``, ``step_actions_with_cancel``, and ``ActionModelProvider``) reused by composable toolkits such as MetaWorld's ``build_metaworld_wam_provider`` in ``robots/metaworld/adapter.py``.
    * - ``components/models/openpi/client.py``
      - Adapt platform observations and model outputs for Pi0.5; other VLA integrations provide their own model clients.
    * - ``<model>/runtime_config.py``
