@@ -16,6 +16,7 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +24,47 @@ from pathlib import Path
 import pytest
 
 from robots.rl.eval.scripts import run_tier1_eval
+
+
+def test_eval_launcher_uses_training_workspace_from_a_new_shell(tmp_path):
+    repo = tmp_path / "repos/RPent"
+    scripts = repo / "robots/rl/eval/scripts"
+    scripts.mkdir(parents=True)
+    python = tmp_path / "envs/rl27/bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+    (scripts / "run_tier1_eval.py").write_text(
+        "import json, os, sys\n"
+        "print(json.dumps([sys.argv[1:], os.environ['RPENT_ROOT'], "
+        "os.environ['RPENT_EVAL_STAGE'], os.environ['RPENT_EVAL_TOKENIZER'], "
+        "os.environ['RPENT_EVAL_OUTPUT_ROOT'], os.environ['RPENT_SERVE_PYTHON']]))"
+    )
+    args = [
+        "--model-tag",
+        "trial",
+        "--model-path",
+        "weights",
+        "--envs",
+        "libero",
+        "--limit",
+        "2",
+    ]
+    result = subprocess.run(
+        ["bash", str(run_tier1_eval.EVAL_ROOT / "run_eval.sh"), *args],
+        cwd=tmp_path,
+        env={"RPENT_ROOT": str(tmp_path), "PATH": os.environ["PATH"]},
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert json.loads(result.stdout) == [
+        args,
+        str(repo.resolve()),
+        str(tmp_path),
+        str(tmp_path / "models/Qwen3.8-27B"),
+        str(tmp_path / "runs/eval"),
+        str(tmp_path / "envs/libero/bin/python"),
+    ]
 
 
 def test_live_summary_uses_the_paper_episode_ids(tmp_path):
