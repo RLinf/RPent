@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 from collections.abc import Awaitable
 from typing import TypeVar
@@ -24,12 +25,17 @@ from typing import TypeVar
 T = TypeVar("T")
 
 
-class InternalCancelError(asyncio.CancelledError):
-    """Raised when an internal Dashboard/TUI/watcher cancel stops the child task."""
+class InternalCancelError(Exception):
+    """Raised when an internal Dashboard/TUI/watcher cancel stops the child task.
+
+    Intentionally does *not* inherit from :class:`asyncio.CancelledError` so
+    CPython 3.10 does not coerce it back into a plain ``CancelledError`` across
+    ``await task`` or ``asyncio.run()`` boundaries.
+    """
 
 
 class PlannerCancelController:
-    """Run a planner coroutine in a private child task awaited under ``asyncio.shield``.
+    """Run a planner coroutine in a private child task isolated from caller cancel.
 
     Unlike ``asyncio.current_task().uncancel()`` (absent on Python 3.10), this
     controller isolates internal cancellations (Dashboard stop, TUI ``/quit``,
@@ -43,6 +49,7 @@ class PlannerCancelController:
         self._reason: str | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._child: asyncio.Task[object] | None = None
+        self._child_cancel_sent = False
 
     @property
     def is_internally_cancelled(self) -> bool:
@@ -50,18 +57,20 @@ class PlannerCancelController:
         with self._lock:
             return self._internal_requested
 
-    @property
-    def cancel_reason(self) -> str | None:
-        """Reason recorded by the first internal cancellation request."""
-        with self._lock:
-            return self._reason
-
     def active_child_task(
         self,
     ) -> tuple[asyncio.AbstractEventLoop | None, asyncio.Task[object] | None]:
         """Return a snapshot of the active ``(loop, child_task)``, if any."""
         with self._lock:
             return self._loop, self._child
+
+    def _cancel_child_once(self, child: asyncio.Task[object]) -> None:
+        with self._lock:
+            if self._child is not child or self._child_cancel_sent:
+                return
+            self._child_cancel_sent = True
+        if not child.done():
+            child.cancel()
 
     def cancel_internal(self, reason: str = "cancelled") -> None:
         """Cancel only the child planner task from any thread or coroutine."""
@@ -71,17 +80,23 @@ class PlannerCancelController:
                 self._reason = reason
             loop = self._loop
             child = self._child
-        if loop is not None and child is not None and not child.done():
+            already_sent = self._child_cancel_sent
+        if (
+            loop is not None
+            and child is not None
+            and not already_sent
+            and not child.done()
+        ):
             if not loop.is_closed():
                 try:
                     current_loop = asyncio.get_running_loop()
                 except RuntimeError:
                     current_loop = None
                 if current_loop is loop:
-                    child.cancel()
+                    self._cancel_child_once(child)
                 else:
                     try:
-                        loop.call_soon_threadsafe(child.cancel)
+                        loop.call_soon_threadsafe(self._cancel_child_once, child)
                     except RuntimeError:
                         pass
 
@@ -96,48 +111,55 @@ class PlannerCancelController:
         loop = asyncio.get_running_loop()
         with self._lock:
             already_cancelled = self._internal_requested
+            reason = self._reason or "cancelled"
         if already_cancelled:
             close = getattr(coro, "close", None)
             if callable(close):
                 close()
-            raise InternalCancelError(self._reason or "cancelled")
+            raise InternalCancelError(reason)
 
-        async def _target() -> T:
-            return await coro
+        if asyncio.iscoroutine(coro):
+            child: asyncio.Task[T] = loop.create_task(coro)
+        else:
 
-        child: asyncio.Task[T] = loop.create_task(_target())
+            async def _target() -> T:
+                return await coro
+
+            child = loop.create_task(_target())
+
         with self._lock:
             self._loop = loop
             self._child = child  # type: ignore[assignment]
-            if self._internal_requested:
-                child.cancel()
+            self._child_cancel_sent = False
+            cancel_now = self._internal_requested
+        if cancel_now:
+            self._cancel_child_once(child)  # type: ignore[arg-type]
 
         try:
-            return await asyncio.shield(child)
+            await asyncio.wait({child})
         except asyncio.CancelledError:
-            caller = asyncio.current_task()
-            cancelling = getattr(caller, "cancelling", None)
-            caller_externally_cancelled = callable(cancelling) and cancelling() > 0
-            if (
-                self.is_internally_cancelled
-                and child.done()
-                and child.cancelled()
-                and not caller_externally_cancelled
-            ):
-                # Internal cancellation targeted only the child task.
-                raise InternalCancelError(self._reason or "cancelled") from None
-            # External cancellation hit the caller task: stop child and await cleanup.
-            if not child.done():
-                child.cancel()
-                try:
+            # Caller was externally cancelled. Stop child once (if not already
+            # stopping) and drain cleanup through any repeated cancellations.
+            self._cancel_child_once(child)  # type: ignore[arg-type]
+            while not child.done():
+                with contextlib.suppress(asyncio.CancelledError, Exception):
                     await asyncio.shield(child)
-                except asyncio.CancelledError:
-                    pass
-                except BaseException:
-                    pass
+            if not child.cancelled():
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    child.exception()
             raise
         finally:
             with self._lock:
                 if self._child is child:
                     self._child = None
                     self._loop = None
+                    self._child_cancel_sent = False
+
+        if child.cancelled():
+            with self._lock:
+                internal = self._internal_requested
+                reason = self._reason or "cancelled"
+            if internal:
+                raise InternalCancelError(reason)
+            raise asyncio.CancelledError
+        return child.result()

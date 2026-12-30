@@ -507,7 +507,9 @@ def build_exception_result(
     is_turn_timeout: bool = False,
 ) -> tuple[BackendTurnResult, bool]:
     """Build a classified error/cancelled ``BackendTurnResult`` and ``needs_reset``."""
-    if isinstance(exc, asyncio.CancelledError):
+    from rpent.planner.cancel import InternalCancelError
+
+    if isinstance(exc, (asyncio.CancelledError, InternalCancelError)):
         return (
             state.build_result(elapsed_s, status="cancelled", error="cancelled"),
             True,

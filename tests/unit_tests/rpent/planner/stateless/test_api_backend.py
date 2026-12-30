@@ -281,11 +281,7 @@ def test_api_backend_validation_capture_and_finish_reason_errors(
         tools.close()
 
 
-def test_external_cancel_propagates_on_python_310(
-    unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("sys.version_info", (3, 10, 12))
-
+def test_external_cancel_propagates_on_python_310(unsandboxed_worker: Path) -> None:
     entered = asyncio.Event()
 
     async def _slow_model(messages: Any, info: Any) -> ModelResponse:

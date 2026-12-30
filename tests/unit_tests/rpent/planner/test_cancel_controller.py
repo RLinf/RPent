@@ -44,11 +44,11 @@ def test_cancel_controller_internal_cancel_does_not_cancel_outer_task() -> None:
         task = asyncio.create_task(controller.run(_child()))
         await started.wait()
         controller.cancel_internal("user_quit")
-        with pytest.raises(InternalCancelError, match="user_quit"):
+        with pytest.raises(InternalCancelError, match="user_quit") as exc_info:
             await task
         # Outer task remains completely uncancelled and usable.
         await asyncio.sleep(0)
-        return controller.cancel_reason or "", controller.is_internally_cancelled
+        return str(exc_info.value), controller.is_internally_cancelled
 
     reason, flag = asyncio.run(_outer())
     assert reason == "user_quit"
@@ -80,7 +80,6 @@ def test_cancel_controller_internal_cancel_from_worker_thread() -> None:
 
     asyncio.run(_outer())
     assert controller.is_internally_cancelled is True
-    assert controller.cancel_reason == "dashboard_stop"
 
 
 def test_cancel_controller_external_cancel_awaits_child_cleanup_and_reraises() -> None:
@@ -145,7 +144,6 @@ def test_cancel_controller_normal_completion_returns_value() -> None:
 
     assert asyncio.run(controller.run(_work())) == 42
     assert controller.is_internally_cancelled is False
-    assert controller.cancel_reason is None
 
 
 def test_cancel_controller_does_not_rely_on_task_uncancel() -> None:
@@ -224,8 +222,134 @@ def test_planner_cancellation_pre_cancelled_short_circuits_with_controller() -> 
         raise AssertionError("pre-cancelled solve must not be entered")
 
     coro = _solve()
-    with pytest.raises(InternalCancelError):
+    with pytest.raises(asyncio.CancelledError) as exc_info:
         run_planner_loop(coro, cancellation, cancel_controller=controller)
+    assert not isinstance(exc_info.value, InternalCancelError)
     assert entered is False
     assert controller.is_internally_cancelled is True
     assert inspect.getcoroutinestate(coro) == inspect.CORO_CLOSED
+
+
+def test_internal_cancel_error_is_not_cancelled_error_subclass() -> None:
+    assert not issubclass(InternalCancelError, asyncio.CancelledError)
+    assert issubclass(InternalCancelError, Exception)
+
+
+def test_cancel_controller_cancels_child_task_at_most_once() -> None:
+    controller = PlannerCancelController()
+    started = asyncio.Event()
+    in_cleanup = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    cancel_count = 0
+
+    async def _child() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            in_cleanup.set()
+            await release_cleanup.wait()
+            raise
+
+    async def _outer() -> None:
+        nonlocal cancel_count
+        task = asyncio.create_task(controller.run(_child()))
+        await started.wait()
+        _loop, child = controller.active_child_task()
+        assert child is not None
+        orig_cancel = child.cancel
+
+        def _counting_cancel(msg: object = None) -> bool:
+            nonlocal cancel_count
+            cancel_count += 1
+            return orig_cancel(msg)
+
+        child.cancel = _counting_cancel  # type: ignore[method-assign]
+        controller.cancel_internal("first")
+        controller.cancel_internal("second")
+        await in_cleanup.wait()
+        # External cancel while child is already cleaning up must not cancel child again.
+        task.cancel()
+        await asyncio.sleep(0)
+        release_cleanup.set()
+        with pytest.raises(asyncio.CancelledError) as exc_info:
+            await task
+        assert not isinstance(exc_info.value, InternalCancelError)
+
+    asyncio.run(_outer())
+    assert cancel_count == 1
+
+
+def test_cancel_controller_same_tick_internal_and_external_cancel_propagates() -> None:
+    controller = PlannerCancelController()
+    started = asyncio.Event()
+
+    async def _child() -> None:
+        started.set()
+        await asyncio.sleep(10)
+
+    async def _outer() -> None:
+        task = asyncio.create_task(controller.run(_child()))
+        await started.wait()
+        # Trigger both cancellations back-to-back without yielding or touching privates.
+        controller.cancel_internal("internal_stop")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as exc_info:
+            await task
+        assert not isinstance(exc_info.value, InternalCancelError)
+
+    asyncio.run(_outer())
+
+
+def test_cancel_controller_repeated_external_cancel_waits_for_cleanup() -> None:
+    controller = PlannerCancelController()
+    started = asyncio.Event()
+    cleanup_entered = asyncio.Event()
+    cleanup_done = False
+
+    async def _child() -> None:
+        nonlocal cleanup_done
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        finally:
+            cleanup_entered.set()
+            await asyncio.sleep(0.03)
+            cleanup_done = True
+
+    async def _outer() -> None:
+        task = asyncio.create_task(controller.run(_child()))
+        await started.wait()
+        task.cancel()
+        await cleanup_entered.wait()
+        # Second external cancel while caller is waiting on cleanup must not abort drain.
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as exc_info:
+            await task
+        assert not isinstance(exc_info.value, InternalCancelError)
+        assert cleanup_done is True
+
+    asyncio.run(_outer())
+
+
+def test_cancel_controller_immediate_cancel_no_unawaited_warning() -> None:
+    import warnings
+
+    controller = PlannerCancelController()
+
+    async def _work() -> str:
+        await asyncio.sleep(10)
+        return "unreachable"
+
+    async def _outer() -> None:
+        loop = asyncio.get_running_loop()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", RuntimeWarning)
+            loop.call_soon(controller.cancel_internal, "immediate")
+            with pytest.raises(InternalCancelError, match="immediate"):
+                await controller.run(_work())
+            await asyncio.sleep(0)
+        unawaited = [w for w in caught if "was never awaited" in str(w.message)]
+        assert unawaited == []
+
+    asyncio.run(_outer())

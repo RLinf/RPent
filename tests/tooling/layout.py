@@ -231,17 +231,24 @@ def _collect_imports_from_nodes(
             else:
                 imports.extend(_collect_imports_from_nodes(path, root, node.body))
                 imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
-        elif isinstance(node, ast.Try):
+        elif isinstance(node, (ast.Try, getattr(ast, "TryStar", ()))):
             imports.extend(_collect_imports_from_nodes(path, root, node.body))
             for handler in node.handlers:
                 imports.extend(_collect_imports_from_nodes(path, root, handler.body))
             imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
             imports.extend(_collect_imports_from_nodes(path, root, node.finalbody))
-        elif isinstance(node, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor)):
+        elif isinstance(
+            node, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
+        ):
             imports.extend(_collect_imports_from_nodes(path, root, node.body))
             if hasattr(node, "orelse"):
                 imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        elif isinstance(node, getattr(ast, "Match", ())):
+            for case in node.cases:
+                imports.extend(_collect_imports_from_nodes(path, root, case.body))
+        elif isinstance(node, ast.ClassDef):
+            imports.extend(_collect_imports_from_nodes(path, root, node.body))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         else:
             for child in ast.walk(node):

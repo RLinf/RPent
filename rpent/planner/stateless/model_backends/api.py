@@ -318,14 +318,15 @@ class ApiBackend:
                     code=None, status="cancelled", error="cancelled", elapsed_s=0.0
                 )
 
+        async def _run_turn() -> BackendTurnResult:
+            return await asyncio.wait_for(
+                self._submit_turn_inner(request=request, tools=tools, usage=usage),
+                timeout=effective_timeout_s,
+            )
+
         result: BackendTurnResult | None = None
         try:
-            result = await self._cancel_controller.run(
-                asyncio.wait_for(
-                    self._submit_turn_inner(request=request, tools=tools, usage=usage),
-                    timeout=effective_timeout_s,
-                )
-            )
+            result = await self._cancel_controller.run(_run_turn())
             return result
         except InternalCancelError:
             return self._make_result(

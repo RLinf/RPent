@@ -397,3 +397,64 @@ def test_force_compaction_limit_none_returns_thinking_prune_when_images_cannot_r
         for item in compacted.items
         for part in item.parts
     )
+
+
+def test_force_compaction_overflow_with_current_tokens_none_relaxes_images() -> None:
+    img0 = _fake_png(64, 64, b"0")
+    img1 = _fake_png(64, 64, b"1")
+    img2 = _fake_png(64, 64, b"2")
+    req = Request(
+        system="Sys.",
+        items=(
+            Item(
+                role="user",
+                parts=(
+                    TextPart("Start."),
+                    ImagePart(data=img0, media_type="image/png"),
+                ),
+            ),
+            Item(
+                role="assistant",
+                parts=(
+                    ThinkingPart("short thought"),
+                    ToolCallPart(call_id="c1", name="ping", arguments={"x": 1}),
+                ),
+            ),
+            Item(
+                role="tool",
+                parts=(
+                    ToolResultPart(call_id="c1", name="ping", content="ok1"),
+                    ImagePart(data=img1, media_type="image/png"),
+                ),
+            ),
+            Item(
+                role="assistant",
+                parts=(ToolCallPart(call_id="c2", name="ping", arguments={"x": 2}),),
+            ),
+            Item(
+                role="tool",
+                parts=(
+                    ToolResultPart(call_id="c2", name="ping", content="ok2"),
+                    ImagePart(data=img2, media_type="image/png"),
+                ),
+            ),
+        ),
+    )
+    cfg = PrefixCompactionConfig(
+        max_messages=None,
+        keep_messages=2,
+        context_window=None,
+        max_fraction=None,
+        # Local estimate is well below limit, mimicking HTTP 400 server overflow.
+        max_tokens=100_000,
+        keep_recent_images=2,
+        keep_recent_thinking=0,
+        preserve_opening_images=True,
+    )
+    compacted = PrefixCompactionStrategy(cfg, tools=_SIMPLE_TOOLS).compact_request(
+        req, current_tokens=None, force=True
+    )
+    assert compacted is not None
+    kept_imgs = [img for item in compacted.items for img in item_images(item)]
+    # Must NOT return after only pruning ThinkingPart; must relax keep_recent_images -> 1.
+    assert kept_imgs == [img0, img2]

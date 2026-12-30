@@ -330,11 +330,8 @@ class PlannerCancellation:
         with self._lock:
             if self._requested:
                 if cancel_controller is not None:
-                    from rpent.planner.cancel import InternalCancelError
-
                     cancel_controller.cancel_internal("cancelled")
                     solve.close()
-                    raise InternalCancelError("cancelled")
                 raise asyncio.CancelledError
             self._task_cancellers.append(_cancel_task)
         try:

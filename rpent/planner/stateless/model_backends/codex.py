@@ -491,20 +491,21 @@ class CodexTextBackend:
                     code=None, status="cancelled", error="cancelled", elapsed_s=0.0
                 )
 
+        async def _run_turn() -> BaseException | None:
+            return await asyncio.wait_for(
+                self._run_turn_inner(
+                    base_instructions=request.system or None,
+                    turn_input=turn_input,
+                    tools=tools,
+                    state=state,
+                ),
+                timeout=eff_timeout,
+            )
+
         result: BackendTurnResult | None = None
         needs_reset = False
         try:
-            inner_exc = await self._cancel_controller.run(
-                asyncio.wait_for(
-                    self._run_turn_inner(
-                        base_instructions=request.system or None,
-                        turn_input=turn_input,
-                        tools=tools,
-                        state=state,
-                    ),
-                    timeout=eff_timeout,
-                )
-            )
+            inner_exc = await self._cancel_controller.run(_run_turn())
         except InternalCancelError as exc:
             result, needs_reset = build_exception_result(
                 state,

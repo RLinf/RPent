@@ -548,9 +548,25 @@ class StatelessPlanner(Planner):
             halt_reason = "wall_budget_exhausted"
             halt_detail = "wall timeout exhausted during cell execution"
         except asyncio.CancelledError:
-            self._record_cell_if_new(
+            record = self._record_cell_if_new(
                 state, policy_tools, assistant_text=turn_result.assistant_text
             )
+            if record is not None:
+                self._emit_transcript(
+                    {
+                        "type": "tool_result",
+                        "tool": PYTHON_TOOL_NAME,
+                        "result": summarize_cell_tool_result(
+                            record,
+                            fallback_error=(
+                                "cancelled during cell execution"
+                                if state.stop_event.is_set()
+                                else None
+                            ),
+                        ),
+                    }
+                )
+                self._emit_usage(state)
             if state.stop_event.is_set():
                 self._halt(state, "cancelled", detail="cancelled during cell execution")
             raise

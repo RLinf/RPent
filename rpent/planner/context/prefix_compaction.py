@@ -485,12 +485,14 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
                     )
                 if saved <= 0:
                     return False
-                if limit is not None and current_tokens is not None:
+                if (
+                    limit is not None
+                    and current_tokens is not None
+                    and current_tokens > limit
+                ):
                     return current_tokens - saved <= limit
-                if limit is None:
-                    can_relax_images = cfg.keep_recent_images > 1 and images_after > 1
-                    return dropped_image or not can_relax_images
-                return True
+                can_relax_images = cfg.keep_recent_images > 1 and images_after > 1
+                return dropped_image or not can_relax_images
 
             if changed:
                 candidate, saved, dropped_image, images_after = _prune_outcome()

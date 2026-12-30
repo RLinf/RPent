@@ -678,3 +678,70 @@ def test_readonly_interrupted_cell_halts_immediately_without_extra_turn(
         assert tools.finish_result is None
     finally:
         tools.close()
+
+
+def test_interrupted_cell_emits_single_tool_result_and_usage_event(
+    unsandboxed_worker: Path,
+) -> None:
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from rpent.planner.stateless.planner import TranscriptEvent, UsageEvent
+    from rpent.tools.base import tool
+
+    class _BlockingReadonlyRobot(DummyRobotToolkit):
+        def __init__(self) -> None:
+            self.entered = threading.Event()
+            super().__init__()
+            self.add_tool(self.wait_state)
+
+        @tool(readonly=True)
+        def wait_state(self) -> ToolResult:
+            self.entered.set()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                self.raise_if_cancelled()
+                time.sleep(0.01)
+            raise RuntimeError("wait_state was not cancelled")
+
+    emitted: list[Any] = []
+    recorder = SimpleNamespace(enabled=True, emit=emitted.append)
+    robot = _BlockingReadonlyRobot()
+    tools = make_policy_tools(unsandboxed_worker / "cell_cancel_emit", robot)
+    cancellation = PlannerCancellation()
+    planner = StatelessPlanner(
+        ScriptedBackend([BackendTurnResult(code="robo.wait_state()")])
+    )
+    planner.dashboard_events = recorder  # type: ignore[assignment]
+
+    def _cancel_when_entered() -> None:
+        if robot.entered.wait(timeout=5.0):
+            cancellation.cancel()
+            tools.cancel_active_and_wait()
+
+    canceller = threading.Thread(target=_cancel_when_entered, daemon=True)
+    try:
+        canceller.start()
+        res = planner.solve(
+            system_prompt="Rules.",
+            user_message="Go.",
+            toolkit=tools,
+            max_turns=2,
+            cancellation=cancellation,
+        )
+        assert res.stop_reason == "cancelled"
+        assert res.stats["tool_calls"] == 1
+        tool_results = [
+            ev
+            for ev in emitted
+            if isinstance(ev, TranscriptEvent)
+            and ev.payload.get("type") == "tool_result"
+        ]
+        usage_events = [ev for ev in emitted if isinstance(ev, UsageEvent)]
+        assert len(tool_results) == 1
+        assert usage_events
+        assert usage_events[-1].tool_calls == 1
+    finally:
+        canceller.join(timeout=2.0)
+        tools.close()
