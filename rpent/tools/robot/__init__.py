@@ -16,6 +16,22 @@
 
 from __future__ import annotations
 
+from rpent.tools.robot.action_model import (
+    TOOLKIT_RESERVED_KEYS,
+    ActionModelProvider,
+    ActionModelRunResult,
+    ActionModelStopReason,
+    CheckCancelled,
+    ChunkOutcome,
+    PromptToolHook,
+    ResultFormatter,
+    default_format_result,
+    no_prompt,
+    optional_prompt,
+    required_prompt,
+    run_action_model,
+    step_actions_with_cancel,
+)
 from rpent.tools.robot.capabilities import (
     ArmDriver,
     ArmSpec,
@@ -50,11 +66,17 @@ from rpent.tools.robot.store import (
 
 __all__ = [
     "MOTION_ACTION_CONTRACT",
+    "TOOLKIT_RESERVED_KEYS",
+    "ActionModelProvider",
+    "ActionModelRunResult",
+    "ActionModelStopReason",
     "ArmDriver",
     "ArmSpec",
     "ArmTarget",
     "BoundedMotionDriver",
     "CalibratedFrame",
+    "CheckCancelled",
+    "ChunkOutcome",
     "CoordinatedArmDriver",
     "DiskSnapshotStore",
     "GripperDriver",
@@ -64,12 +86,20 @@ __all__ = [
     "ObservationSource",
     "ObservationToolProvider",
     "PoseArmDriver",
+    "PromptToolHook",
+    "ResultFormatter",
     "RobotSnapshot",
     "ServoConvergence",
     "ServoResult",
     "SnapshotStore",
     "StoredMask",
+    "default_format_result",
+    "no_prompt",
+    "optional_prompt",
     "positive_finite",
+    "required_prompt",
+    "run_action_model",
     "servo_move_to",
     "snapshot_to_tool_result",
+    "step_actions_with_cancel",
 ]
