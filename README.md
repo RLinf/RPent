@@ -160,7 +160,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 
 ## Quick Start
 
-Start with **MetaWorld** (no simulator assets or VLA checkpoints required; needs [uv](https://docs.astral.sh/uv/getting-started/installation/), an EGL-capable GPU or `MUJOCO_GL=osmesa` on Linux, and an LLM API key):
+Start with **MetaWorld** (no simulator assets or VLA checkpoints required; needs [uv](https://docs.astral.sh/uv/getting-started/installation/), an LLM API key, and an EGL-capable GPU or `MUJOCO_GL=osmesa` on Linux, or `MUJOCO_GL=cgl` on macOS):
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
@@ -173,7 +173,7 @@ rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model
 
 Results and the episode video are saved under `runs/metaworld-button-press-topdown-v3_s0-<timestamp>/` (`result.json` and `videos/episode_0001.mp4`). Add `--tui` for terminal interaction, `--dashboard` for the web UI, or `--use-mirror` on `rpent install` for China mirrors.
 
-For full VLA setup (LIBERO-PRO with π₀.₅ and SAM 3.0), other planners, and all components, see the [Quick Start](https://rpent.readthedocs.io/en/latest/rst_source/get_started/quickstart.html) and [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html).
+For other simulators (such as LIBERO-PRO, RoboCasa365, and RoboTwin), planners, and component setups, see the [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html) and [Quick Start](https://rpent.readthedocs.io/en/latest/rst_source/get_started/quickstart.html).
 
 ## Adoption
 
