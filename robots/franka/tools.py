@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
-from rpent.tools.observation import recorded_image
+from rpent.tools.media import recorded_image
 
 
 def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:

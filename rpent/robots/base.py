@@ -96,16 +96,17 @@ def get_toolkit(name: str, **kwargs) -> Toolkit:
     """Build the robot toolkit and attach configured external MCP servers."""
     toolkit = _resolve_robot(name).get_toolkit(**kwargs)
     config = kwargs.get("config")
-    if config is not None and config.mcp_servers:
-        try:
+    try:
+        if config is not None and config.mcp_servers:
             toolkit.add_mcp_servers(config.mcp_servers)
-        except BaseException:
-            try:
-                toolkit.close()
-            except Exception:
-                logger.warning(
-                    "Failed to close toolkit after MCP registration error",
-                    exc_info=True,
-                )
-            raise
+        toolkit.freeze()
+    except BaseException:
+        try:
+            toolkit.close()
+        except Exception:
+            logger.warning(
+                "Failed to close toolkit after initialization error",
+                exc_info=True,
+            )
+        raise
     return toolkit

@@ -25,14 +25,14 @@ from scipy.ndimage import (
     map_coordinates,
 )
 
-from components.tools.rgbd.geometry.chromatic_region import HUES
-from components.tools.rgbd.geometry.depth_foreground import (
+from components.tools.geometry.chromatic_region import HUES
+from components.tools.geometry.depth_foreground import (
     foreground,
     local_depth_range,
 )
-from components.tools.rgbd.geometry.measured_rectangle import observed_face
-from components.tools.rgbd.geometry.rgbd_parts import object_points
-from components.tools.rgbd.geometry.target_identity import (
+from components.tools.geometry.measured_rectangle import observed_face
+from components.tools.geometry.rgbd_parts import object_points
+from components.tools.geometry.target_identity import (
     _isolated_view,
     _name_terms,
 )

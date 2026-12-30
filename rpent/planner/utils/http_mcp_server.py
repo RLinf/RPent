@@ -104,6 +104,7 @@ def build_mcp_server(
                     name=declaration.name,
                     description=str(declaration.description),
                     inputSchema=substitute(declaration.input_schema),
+                    annotations=types.ToolAnnotations(**declaration.mcp_annotations()),
                 )
             )
         return tools

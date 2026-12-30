@@ -44,7 +44,7 @@ from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
-    from components.tools.rgbd.geometry.local_point_agent import VisualGrounder
+    from components.tools.geometry.local_point_agent import VisualGrounder
     from robots.libero.env_client import LiberoEnvClient
     from rpent.memory.manager import MemoryManager
 
@@ -90,25 +90,19 @@ class LiberoToolkit(Toolkit):
         self._register_libero_tools(generic_tools=generic_tools)
         self._geometry = None
         if generic_tools:
-            from components.tools.rgbd.back_project import back_project
-            from components.tools.rgbd.segment import SegmentTool
             from robots.libero.observations import LiberoGeometryObservations
+            from rpent.tools.perception import PerceptionToolProvider
 
             observations = LiberoGeometryObservations(state)
-            self.add_tool(
-                back_project.with_handler(
-                    partial(back_project, observations=observations)
+            self.mount(
+                PerceptionToolProvider(
+                    observations,
+                    segmenter=sam3,
+                    state=state,
                 )
             )
-            self.add_tool(
-                SegmentTool(
-                    observations=observations,
-                    state=state,
-                    segmenter=sam3,
-                ).segment
-            )
             if geometry_grounder is not None:
-                from components.tools.rgbd.geometry.geometry_tool import GeometryTool
+                from components.tools.geometry.geometry_tool import GeometryTool
 
                 self._geometry = GeometryTool(
                     state=state,

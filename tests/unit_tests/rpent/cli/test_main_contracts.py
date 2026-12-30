@@ -1467,6 +1467,91 @@ def test_prompt_hook_failure_stops_the_started_runtime(
     assert daemon.stopped is True
 
 
+def test_main_cleans_up_daemons_clients_and_operator_on_await_first_prompt_interrupt(
+    tmp_path, monkeypatch
+):
+    """F6: Ctrl-C during await_first_prompt() must close runtime clients and stop daemons in reverse order."""
+    import argparse
+
+    import rpent.cli.main as cli
+    from rpent.robots.prompt_bundle import PromptBundle
+    from rpent.robots.robot_spec import RobotSpec
+
+    order: list[str] = []
+
+    class _OrderedDaemon:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def stop(self) -> None:
+            order.append(f"daemon:{self.name}")
+
+    class _ClosableRuntimeClient:
+        def close(self) -> None:
+            order.append("client:wam")
+
+    def add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool = False):
+        del use_dashboard
+        parser.add_argument("--task-name", required=True)
+
+    def parse_config(args: Any) -> RunConfig:
+        return RunConfig(
+            recipe_tag=args.task_name,
+            output_dir=Path(args.output_dir),
+            prompt_vars={"memory_dir": args.memory_dir},
+            task_desc={"task_name": args.task_name},
+        )
+
+    robot_spec = RobotSpec(
+        name="testrobot",
+        prompts=PromptBundle(
+            system=lambda variables: "system",
+            user=lambda variables: "task",
+        ),
+        add_cli_args=add_cli_args,
+        parse_config=parse_config,
+        init_runtime=lambda *args: (
+            [_OrderedDaemon("first"), _OrderedDaemon("second")],
+            {"wam_client": _ClosableRuntimeClient()},
+        ),
+    )
+
+    import rpent.cli.tui as tui
+
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("testrobot",))
+    monkeypatch.setattr(cli, "get_robot_spec", lambda name: robot_spec)
+    monkeypatch.setattr(cli, "build_planner", lambda *args, **kwargs: SimpleNamespace())
+    monkeypatch.setattr(tui, "start_interactive_reader", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        tui,
+        "start_first_prompt_resolver",
+        lambda *a, **kw: lambda: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rpent",
+            "--robot",
+            "testrobot",
+            "--task-name",
+            "OpenDrawer",
+            "--planner",
+            "claude_code",
+            "--memory-profile",
+            "local",
+            "--tui",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c"):
+        cli.main()
+
+    assert order == ["client:wam", "daemon:second", "daemon:first"]
+
+
 @pytest.mark.parametrize("dashboard", [False, True])
 @pytest.mark.parametrize(
     "options, message",

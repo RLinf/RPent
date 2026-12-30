@@ -55,7 +55,7 @@ python3 .agents/skills/docs/check.py
 - `rpent/robots/` and `rpent/components/` – robot discovery (`base.py`), `RobotSpec`/`RunConfig`/`PromptBundle`, shared daemon lifecycle (`runtime.py`), and shared Env/VLA/perception contracts and facades (`rpent/components/env/`, `rpent/components/models/`).
 - `rpent/cli/`, `rpent/dashboard/`, `rpent/evaluation/`, `rpent/install/`, `rpent/utils/` – CLI entry points, interactive Dashboard, run finalization, component installer (`component.toml` manifests, resolution, fingerprints), and 2-tier msgpack/JSON RPC, daemon, and logging helpers.
 - `robots/<name>/` – concrete robot integrations (discovered by `enumerate_robots()`), each owning its `component.toml` and exposing `get_robot_spec` and `get_toolkit` (plus manifest-only variants such as `robots/libero_plus/`).
-- `components/{sim,models,tools,infra}/<name>/` – installable simulator/model services (including manifest-only variants), tools (`flywheel`, RGB-D `rgbd`), and infrastructure environments (`rpent-install list` enumerates all components).
+- `components/{sim,models,tools,infra}/<name>/` – installable simulator/model services (including manifest-only variants), tools (`flywheel`, `geometry`), and infrastructure environments (`rpent-install list` enumerates all components).
 - `rpent-install.sh`, `setup.py`, `MANIFEST.in`, `tests/` (`unit_tests/`, `e2e_tests/`, `tooling/`), and `docs/` (`source-en/`, `source-zh/`, `STYLE_GUIDE.md`).
 
 The dependency direction is `rpent` ← `components/sim` ← `components/models` ← `robots` (enforced by `tests/tooling/layout.py`): core `rpent/` discovers components dynamically and never imports concrete slices statically, `rpent/spatial/` imports only stdlib and NumPy, `rpent/tools/`, `components/sim/`, and `robots/` never import `pydantic_ai`, tools depend only on `rpent/` and model clients, and sibling simulators/models/tools do not import each other. New top-level packages under `rpent/` must be neutral capability layers registered in `CORE_TOP_LEVEL_PACKAGES` (`tests/tooling/layout.py`) and paired EN/ZH `architecture.rst`, never versioned project or model codenames (such as `foo_v1`).
@@ -80,7 +80,7 @@ Plug into an existing contract instead of adding robot- or planner-name branches
 | Planner | `rpent/planner/` subclassing `Planner` | `docs/source-en/rst_source/development/add_planner.rst` |
 | Action model (VLA/WAM) | `BaseVLAClient`/`BaseVLAFacade` in `rpent/components/models/` | `docs/source-en/rst_source/development/add_action_model.rst` |
 | Primitive / tool | Stateless `ToolSpec` (`rpent/tools/base.py`) registered via `Toolkit.add_tool` (`rpent/tools/toolkit.py`) | `docs/source-en/rst_source/development/add_primitive.rst` |
-| RGB-D perception tool | `components/tools/rgbd/` adapters over robot observations | `docs/source-en/rst_source/toolkits/rgbd.rst` |
+| RGB-D perception & snapshot store | `rpent/tools/perception.py` & `rpent/tools/robot/` (`CalibratedFrame`, `SnapshotStore`, `ObservationToolProvider`); optional geometry sub-agent in `components/tools/geometry/` | `docs/source-en/rst_source/toolkits/rgbd.rst` |
 
 ## Tests
 

@@ -52,7 +52,7 @@ from rpent.tools.mcp_tools import (
     list_remote_tools,
     mcp_tool_name,
 )
-from rpent.tools.observation import recorded_image
+from rpent.tools.media import recorded_image
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import init_output_dir
 from rpent.utils.mcp_servers import McpServerSpec
@@ -578,14 +578,22 @@ def test_external_mcp_tools_work_across_all_online_planner_adapters(
 
         # 2. Claude Code SDK bridge exposes the prefixed tool on server "rpent".
         captured_sdk_tools: dict[str, Any] = {}
+        captured_sdk_annotations: dict[str, Any] = {}
 
         class _FakeSdk:
             @staticmethod
-            def tool(name: str, description: str, schema: dict[str, Any]):
+            def tool(
+                name: str,
+                description: str,
+                schema: dict[str, Any],
+                *,
+                annotations: Any = None,
+            ):
                 del description, schema
 
                 def decorate(fn):
                     captured_sdk_tools[name] = fn
+                    captured_sdk_annotations[name] = annotations
                     return fn
 
                 return decorate
@@ -596,8 +604,10 @@ def test_external_mcp_tools_work_across_all_online_planner_adapters(
 
         _build_rpent_server(_FakeSdk(), toolkit=toolkit)
         assert tool_name in captured_sdk_tools
+        assert captured_sdk_annotations[tool_name] is not None
+        assert captured_sdk_annotations[tool_name].openWorldHint is True
         claude_res = asyncio.run(captured_sdk_tools[tool_name]({}))
-        assert not claude_res.get("isError")
+        assert not claude_res.get("is_error")
         assert "remote:read_meter" in claude_res["content"][0]["text"]
 
         # 3. Codex & Gemini CLI share HttpMcpServer; Gemini settings allowlist it.

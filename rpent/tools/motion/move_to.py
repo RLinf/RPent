@@ -12,37 +12,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Closed-loop servo, waypoint planning, and arrival checks for ``move_to``."""
+"""Closed-loop servo re-exports, waypoint planning, and arrival checks for ``move_to``."""
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from typing import Any, Literal, overload
+from typing import Any
 
 import numpy as np
 
-from rpent.spatial.orientation import (
-    normalize_rotmat,
-    quat_angle_rad,
-    rotmat_to_rotvec,
-    rotmat_to_wxyz,
-    to_wxyz,
-    wrap_angle_rad,
-)
+from rpent.spatial.orientation import quat_angle_rad, to_wxyz
 from rpent.spatial.transforms import validate_xyz
 from rpent.tools import ToolResult
+from rpent.tools.robot.motion import (
+    ServoConvergence,
+    ServoResult,
+    positive_finite,
+    servo_move_to,
+)
 
-
-def positive_finite(value: float, name: str) -> float:
-    """Validate that a numeric tolerance or threshold is finite and positive."""
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
-    number = float(value)
-    if not np.isfinite(number) or number <= 0.0:
-        raise ValueError(f"{name} must be finite and greater than zero, got {value!r}")
-    return number
+__all__ = [
+    "ServoConvergence",
+    "ServoResult",
+    "_resample_path",
+    "planned_move_to",
+    "positive_finite",
+    "servo_move_to",
+]
 
 
 def _resample_path(path: np.ndarray, substeps: int) -> np.ndarray:
@@ -58,253 +54,6 @@ def _resample_path(path: np.ndarray, substeps: int) -> np.ndarray:
         indices = np.linspace(0, len(waypoints) - 1, substeps).astype(int)
         return waypoints[indices]
     return waypoints
-
-
-@dataclass(frozen=True, kw_only=True)
-class ServoConvergence:
-    """Optional settling and stall checks for closed-loop motion.
-
-    After the initial observation, motion must stay below each enabled speed
-    limit to count as settled. A stall requires both error reductions to be at
-    or below their thresholds over the same window.
-
-    Attributes:
-        settle_pos_speed: Linear speed limit in metres per step.
-        settle_rot_speed: Angular speed limit in radians per step.
-        stall_steps: Window length in steps. None disables stall detection.
-        stall_pos_progress: Position error reduction threshold in metres.
-        stall_rot_progress: Angular error reduction threshold in radians.
-    """
-
-    settle_pos_speed: float | None = None
-    settle_rot_speed: float | None = None
-    stall_steps: int | None = None
-    stall_pos_progress: float = 0.002
-    stall_rot_progress: float = 0.01
-
-    def __post_init__(self) -> None:
-        if self.settle_pos_speed is not None:
-            positive_finite(self.settle_pos_speed, "settle_pos_speed")
-        if self.settle_rot_speed is not None:
-            positive_finite(self.settle_rot_speed, "settle_rot_speed")
-        if self.stall_steps is not None and (
-            type(self.stall_steps) is not int or self.stall_steps < 1
-        ):
-            raise ValueError(
-                f"stall_steps must be a positive integer, got {self.stall_steps!r}"
-            )
-        for name, value in (
-            ("stall_pos_progress", self.stall_pos_progress),
-            ("stall_rot_progress", self.stall_rot_progress),
-        ):
-            if not np.isfinite(value) or value < 0:
-                raise ValueError(
-                    f"{name} must be finite and non-negative, got {value!r}"
-                )
-
-
-@dataclass(frozen=True)
-class ServoResult:
-    """State measured at the last check, including the check after the final action.
-
-    ``servo_move_to`` leaves ``stop_reason`` unset only when the target is reached.
-    """
-
-    status: Literal["reached", "not_reached", "episode_ended", "degenerate_orientation"]
-    final_xyz: list[float]
-    position_error_m: float
-    steps_used: int
-    yaw_error_rad: float | None
-    rotation_error_rad: float | None = None
-    final_quat_wxyz: list[float] | None = None
-    stop_reason: (
-        Literal["max_steps", "stalled", "episode_ended", "degenerate_orientation"]
-        | None
-    ) = None
-
-    @property
-    def reached(self) -> bool:
-        """Whether all requested tolerances and settle checks passed."""
-        return self.status == "reached"
-
-
-@overload
-def servo_move_to(
-    xyz: Sequence[float] | np.ndarray,
-    *,
-    read_position: Callable[[], np.ndarray],
-    step_towards: Callable[[np.ndarray, float | None], None],
-    max_steps: int,
-    pos_tol: float,
-    is_done: Callable[[], bool] | None = ...,
-    read_yaw_error: Callable[[], float | None] | None = ...,
-    yaw_tol: float = ...,
-    convergence: ServoConvergence = ...,
-) -> ServoResult: ...
-
-
-@overload
-def servo_move_to(
-    xyz: Sequence[float] | np.ndarray | None,
-    *,
-    read_pose: Callable[[], tuple[np.ndarray, np.ndarray]],
-    step_towards: Callable[[np.ndarray, np.ndarray], None],
-    rotation: np.ndarray | None = ...,
-    max_steps: int,
-    pos_tol: float,
-    rot_tol: float = ...,
-    is_done: Callable[[], bool] | None = ...,
-    convergence: ServoConvergence = ...,
-) -> ServoResult: ...
-
-
-def servo_move_to(
-    xyz: Sequence[float] | np.ndarray | None,
-    *,
-    step_towards: Callable[[np.ndarray, Any], None],
-    max_steps: int,
-    pos_tol: float,
-    is_done: Callable[[], bool] | None = None,
-    read_position: Callable[[], np.ndarray] | None = None,
-    read_yaw_error: Callable[[], float | None] | None = None,
-    yaw_tol: float = 0.02,
-    read_pose: Callable[[], tuple[np.ndarray, np.ndarray]] | None = None,
-    rotation: np.ndarray | None = None,
-    rot_tol: float = 0.02,
-    convergence: ServoConvergence = ServoConvergence(),
-) -> ServoResult:
-    """Drive an end effector using one observation and at most one action per iteration.
-
-    With read_position, step_towards receives a position error in metres and
-    either a signed yaw error in radians or None. An undefined requested yaw
-    ends the move. Position-only moves never read orientation.
-
-    With read_pose, read (xyz, rotation matrix) together. Set one target to
-    None to hold its initial value. step_towards receives the position error
-    and the shortest rotation vector in radians, both in the target frame.
-    The adapter clips the action and checks cancellation.
-
-    Pass convergence to require settling or stop when progress stalls.
-    Arrival takes priority if the episode ends on the same step.
-    """
-    if (read_position is None) == (read_pose is None):
-        raise ValueError("Supply exactly one of read_position and read_pose")
-    if read_pose is not None:
-        if read_yaw_error is not None:
-            raise ValueError("read_yaw_error requires read_position")
-        if xyz is None and rotation is None:
-            raise ValueError("Supply xyz, rotation, or both")
-        angle_tol = positive_finite(rot_tol, "rot_tol")
-    else:
-        if xyz is None or rotation is not None:
-            raise ValueError(
-                "read_position requires xyz only, use read_pose for rotation"
-            )
-        if read_yaw_error is None and convergence.settle_rot_speed is not None:
-            raise ValueError("settle_rot_speed requires read_pose or read_yaw_error")
-        angle_tol = positive_finite(yaw_tol, "yaw_tol")
-
-    if type(max_steps) is not int or max_steps < 0:
-        raise ValueError(f"max_steps must be a non-negative integer, got {max_steps!r}")
-    pos_tol = positive_finite(pos_tol, "pos_tol")
-
-    goal_xyz = None if xyz is None else validate_xyz(xyz).copy()
-    goal_rot = None if rotation is None else normalize_rotmat(rotation)
-
-    history = deque(maxlen=convergence.stall_steps) if convergence.stall_steps else None
-    previous_xyz = previous_rot = current_rot = None
-    previous_yaw = yaw_error = None
-    correction: np.ndarray | float | None
-    stop_reason = None
-    steps_used = 0
-
-    while True:
-        angular_step = 0.0
-        if read_pose is not None:
-            raw_xyz, raw_rot = read_pose()
-            position = validate_xyz(raw_xyz)
-            current_rot = normalize_rotmat(raw_rot)
-            if goal_rot is None:
-                goal_rot = current_rot
-            correction = rotmat_to_rotvec(goal_rot @ current_rot.T)
-            angle = float(np.linalg.norm(correction))
-            if previous_rot is not None:
-                angular_step = float(
-                    np.linalg.norm(rotmat_to_rotvec(current_rot @ previous_rot.T))
-                )
-        else:
-            position = np.asarray(read_position(), dtype=np.float64)
-            yaw_error = read_yaw_error() if read_yaw_error is not None else None
-            correction = yaw_error
-            angle = 0.0 if yaw_error is None else abs(yaw_error)
-            if previous_yaw is not None and yaw_error is not None:
-                angular_step = abs(wrap_angle_rad(yaw_error - previous_yaw))
-
-        if goal_xyz is None:
-            goal_xyz = position.copy()
-        error = goal_xyz - position
-        distance = float(np.linalg.norm(error))
-        if read_yaw_error is not None and yaw_error is None:
-            status = stop_reason = "degenerate_orientation"
-            break
-
-        position_settled = (
-            convergence.settle_pos_speed is None
-            or previous_xyz is None
-            or np.linalg.norm(position - previous_xyz) < convergence.settle_pos_speed
-        )
-        rotation_settled = (
-            convergence.settle_rot_speed is None
-            or angular_step < convergence.settle_rot_speed
-        )
-        reached = (
-            distance < pos_tol
-            and angle < angle_tol
-            and position_settled
-            and rotation_settled
-        )
-
-        if reached:
-            status = "reached"
-            break
-        if is_done is not None and is_done():
-            status = stop_reason = "episode_ended"
-            break
-        if steps_used >= max_steps:
-            status, stop_reason = "not_reached", "max_steps"
-            break
-
-        if history is not None:
-            if len(history) == history.maxlen:
-                old_distance, old_angle = history[0]
-                if (
-                    old_distance - distance <= convergence.stall_pos_progress
-                    and old_angle - angle <= convergence.stall_rot_progress
-                ):
-                    status, stop_reason = "not_reached", "stalled"
-                    break
-            history.append((distance, angle))
-
-        # Some simulators mutate the observation buffer in place during a step.
-        if convergence.settle_pos_speed is not None:
-            previous_xyz = position.copy()
-        if convergence.settle_rot_speed is not None:
-            previous_rot, previous_yaw = current_rot, yaw_error
-        step_towards(error, correction)
-        steps_used += 1
-
-    return ServoResult(
-        status=status,
-        final_xyz=position.tolist(),
-        position_error_m=distance,
-        steps_used=steps_used,
-        yaw_error_rad=yaw_error,
-        rotation_error_rad=angle if current_rot is not None else None,
-        final_quat_wxyz=rotmat_to_wxyz(current_rot).tolist()
-        if current_rot is not None
-        else None,
-        stop_reason=stop_reason,
-    )
 
 
 def planned_move_to(

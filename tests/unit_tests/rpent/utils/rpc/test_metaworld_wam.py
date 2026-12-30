@@ -22,9 +22,10 @@ import pytest
 
 from components.sim.metaworld.wam_client import MetaWorldWAMClient
 from robots.metaworld import robot_spec
-from robots.metaworld.toolkit import MetaWorldToolkit
+from robots.metaworld.adapter import build_metaworld_toolkit
 from rpent.components.models.contracts import WAMModelMeta
 from rpent.components.models.facade import BaseWAMFacade
+from rpent.robots.runtime import close_runtime_clients
 from tests.unit_tests.robots.metaworld.test_wam import metadata, observation
 
 
@@ -146,21 +147,25 @@ def test_dashboard_lists_wam_component_only_with_endpoint(endpoint, tmp_path):
             robot_spec._init_runtime(args, tmp_path, _Events(), {"wam"})
 
 
-def test_toolkit_releases_worker_when_construction_fails(tmp_path):
+def test_runtime_owner_releases_worker_when_toolkit_construction_fails(tmp_path):
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.memory import MemoryManager
-    from tests.unit_tests.robots.metaworld.test_contracts import toolkit
+    from tests.unit_tests.robots.metaworld.test_contracts import adapter_harness
 
-    env = toolkit().env
+    _, _, env, _ = adapter_harness()
     env.last_obs = {**observation(), "steps": 0, "camera": {}}
     env.get_obs = Mock(side_effect=RuntimeError("state capture failed"))
-    wam = Mock()
+    wam = Mock(spec=MetaWorldWAMClient)
+    runtime_kwargs = {"env_client": env, "wam_client": wam}
     with pytest.raises(RuntimeError, match="state capture failed"):
-        MetaWorldToolkit(
-            runtime_kwargs={"env_client": env, "wam_client": wam},
+        build_metaworld_toolkit(
+            runtime_kwargs=runtime_kwargs,
             dashboard_events=NullDashboardEventSink(),
             memory=MemoryManager(tmp_path / "memory"),
             state_output_dir=tmp_path / "run",
         )
-    wam.close.assert_called_once()
+    # Providers borrow injected clients; the runtime owner closes them in teardown.
+    wam.close.assert_not_called()
     env.step.assert_not_called()
+    assert close_runtime_clients(runtime_kwargs) == []
+    wam.close.assert_called_once()
