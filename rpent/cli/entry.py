@@ -41,6 +41,7 @@ RUNTIME_SUBCOMMANDS = frozenset({"run", "check-llm", "memory", "flywheel"})
 ALL_SUBCOMMANDS = INSTALL_SUBCOMMANDS | RUNTIME_SUBCOMMANDS
 
 _REEXEC_ENV = "RPENT_CLI_REEXEC"
+# Mirrors rpent.install.installer.default_venv without importing installer deps.
 _DEFAULT_VENV_DIR = Path(".rpent") / "venvs"
 
 

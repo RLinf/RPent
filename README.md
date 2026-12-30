@@ -171,7 +171,7 @@ export OPENAI_API_KEY=sk-xxx
 rpent run --robot metaworld --task reach-v3 --planner api --model openai:gpt-5.5
 ```
 
-Add `--tui` for terminal interaction, `--dashboard` for the web UI, or `--use-mirror` on `rpent install` for China mirrors.
+Add `--tui` for terminal interaction, `--dashboard` for the web UI, `MUJOCO_GL=osmesa` on CPU-only Linux hosts, or `--use-mirror` on `rpent install` for China mirrors.
 
 For full VLA setup (LIBERO-PRO with π₀.₅ and SAM 3.0), other planners, and all components, see the [Quick Start](https://rpent.readthedocs.io/en/latest/rst_source/get_started/quickstart.html) and [Installation Guide](https://rpent.readthedocs.io/en/latest/rst_source/get_started/installation.html).
 
