@@ -49,7 +49,7 @@ RPent 可以从轨迹中导出工具调用作为评测用例。修改工具后�
 解读报告
 --------
 
-``report.json`` 记录每条用例的评测结果。以 ``move_to`` 为例，工具须同时返回 ``move_status="reached"`` 和 ``reached=True``，用例才能通过。整项任务的成败由环境另行判定。
+``report.json`` 记录每条用例的评测结果。``move_to`` 调用正常完成、返回 ``reached=True`` 且运动状态为 ``reached``，用例才算通过。整项任务的成败由环境另行判定。
 
 .. list-table::
    :header-rows: 1
@@ -91,6 +91,6 @@ RPent 可以从轨迹中导出工具调用作为评测用例。修改工具后�
 
 - 评测 ``move_to`` 时，默认只导出归为 ``not_reached``、``plan_failed``、``degenerate_orientation`` 或 ``call_failed`` 的失败调用。
 - ``--good-sample`` 指定抽取多少条成功调用，默认为 ``0``。对同一批轨迹使用相同的 ``--seed`` 值（默认 ``0``）可以复现抽样结果。
-- 导出时会跳过已取消、未执行或未完成的调用，以及因回合结束而返回 ``move_status="episode_ended"`` 的调用。
+- 导出时会跳过已取消、未执行或未完成的调用，以及运动状态为 ``episode_ended`` 的调用。
 - 若无法确认环境是否执行了某个动作，导出器会跳过后续调用，直到环境完成下一次重置。只要能恢复到这次调用前的状态，该调用本身仍可导出。用例文件 ``cases.json`` 中的 ``summary.ignored_breakdown.unconfirmed_execution`` 记录因此跳过的调用数。
 - 在 LIBERO、RoboTwin 和 RoboDojo 中，如果某个动作结束了回合，回放就无法继续。导出时会跳过此后的调用，直到环境完成下一次重置。RoboCasa365 允许在任务成功后继续执行动作，因此后续调用仍可导出。

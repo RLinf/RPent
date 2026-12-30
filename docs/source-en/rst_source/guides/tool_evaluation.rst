@@ -69,10 +69,10 @@ actions to replay.
 Read the Report
 ---------------
 
-``report.json`` records the result of each case. For example, a
-``move_to`` case passes only if the tool returns both
-``move_status="reached"`` and ``reached=True``. The environment
-determines overall task success separately.
+``report.json`` records the result of each case. A ``move_to`` case passes
+only if the call completes without error and reports both ``reached=True``
+and a motion status of ``reached``. The environment determines overall task
+success separately.
 
 .. list-table::
    :header-rows: 1
@@ -135,7 +135,7 @@ or with ``--random`` on RoboDojo.
   to ``0``. Use the same ``--seed`` (default ``0``) with the same recordings
   to reproduce the sample.
 - The exporter skips cancelled, unexecuted, and unfinished calls, as well as
-  calls that returned ``move_status="episode_ended"``.
+  calls with the motion status ``episode_ended``.
 - If RPent cannot confirm whether the environment executed an action,
   the exporter skips subsequent calls until the next reset completes.
   The call that issued the action remains eligible if RPent can restore

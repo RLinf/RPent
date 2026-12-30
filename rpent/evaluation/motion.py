@@ -55,16 +55,30 @@ def _binding_for(robot: RobotSpec) -> MoveToReplay:
     return binding
 
 
+def _normalize_receipt(data: dict[str, Any]) -> dict[str, Any]:
+    """Use motion v2 field names for grading without changing the raw receipt."""
+    if not data or data.get("action_contract") == "rpent.motion.v2":
+        return data
+    return {
+        **data,
+        "status": data.get("move_status"),
+        "distance_m": data.get("final_dist_m", data.get("final_dist")),
+        "steps": data.get("executed_steps", data.get("steps_used", data.get("steps"))),
+        "rotation_error_rad": data.get("orientation_error_rad"),
+        "yaw_error_rad": data.get("final_yaw_error_rad"),
+    }
+
+
 def _recorded_receipt(call: dict[str, Any]) -> dict[str, Any]:
     payload = (call.get("raw_result") or {}).get("data")
     data = payload.get("data") if isinstance(payload, dict) else None
-    return data if isinstance(data, dict) else {}
+    return _normalize_receipt(data) if isinstance(data, dict) else {}
 
 
 def _classify_receipt(
     data: dict[str, Any], *, failed: bool = False
 ) -> tuple[CaseBucket, str]:
-    status = data.get("move_status")
+    status = data.get("status")
     if data.get("interrupted") or data.get("stop_reason") == "cancelled":
         return "ignored", "call_cancelled"
     if status in ("plan_failed", "degenerate_orientation"):
@@ -129,14 +143,17 @@ def _case_extras(ctx: ReplayCaseContext) -> ReplayCaseExtras:
     arm = ctx.tool_args.get("arm")
     xyz = _recorded_xyz(ctx, binding.observation_xyz_path, arm)
     data = _recorded_receipt(ctx.call)
+    source = {
+        "orig_reached": data.get("reached"),
+        "orig_final_dist_m": data.get("distance_m"),
+        "orig_error": data.get("error"),
+    }
+    if "action_contract" in data:
+        source["action_contract"] = data["action_contract"]
     return ReplayCaseExtras(
         expected={"before_xyz": xyz} if xyz is not None else {},
         tags={"arm": arm} if isinstance(arm, str) else {},
-        source={
-            "orig_reached": data.get("reached"),
-            "orig_final_dist_m": data.get("final_dist_m", data.get("final_dist")),
-            "orig_error": data.get("error"),
-        },
+        source=source,
     )
 
 
@@ -160,26 +177,25 @@ class _MoveToEvaluator:
             actual = self.binding.read_xyz(runtime.env, args.get("arm"))
             metrics["replay_before_error_m"] = dist(actual, case.expected["before_xyz"])
 
-        data = tool(**args).to_dict()
+        raw = tool(**args).to_dict()
+        data = _normalize_receipt(raw)
         bucket, reason = _classify_receipt(data)
         reached = bucket == "good_case"
         metrics.update(
-            position_error_m=data.get("final_dist_m", data.get("final_dist")),
-            orientation_error_rad=data.get("orientation_error_rad"),
-            steps_used=data.get(
-                "executed_steps", data.get("steps_used", data.get("steps"))
-            ),
+            position_error_m=data.get("distance_m"),
+            orientation_error_rad=data.get("rotation_error_rad"),
+            steps_used=data.get("steps"),
             waypoints=data.get("waypoints"),
         )
-        if "final_yaw_error_rad" in data:
-            metrics["yaw_error_rad"] = abs(data["final_yaw_error_rad"])
+        if data.get("yaw_error_rad") is not None:
+            metrics["yaw_error_rad"] = abs(data["yaw_error_rad"])
         return CaseResult(
             case_id=case.case_id,
             success=reached,
             failure_reason=None if reached else reason,
             metrics=metrics,
             tags=dict(case.tags),
-            details={**data, "tool_args": case.tool_args},
+            details={**raw, "tool_args": case.tool_args},
         )
 
 

@@ -29,6 +29,8 @@ import pytest
 
 from rpent.cli import tool_cases, tool_eval
 from rpent.evaluation import (
+    EvalCase,
+    EvalRuntime,
     ReplayBundle,
     export_replay_cases,
     load_replay_bundle,
@@ -38,6 +40,7 @@ from rpent.evaluation.motion import get_move_to_eval_spec
 from rpent.robots import get_robot_spec
 from rpent.session import EnvState, MissingInfo, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
+from rpent.tools import ToolResult, tool
 
 
 class _Trajectory:
@@ -171,6 +174,76 @@ def test_export_classifies_errors_and_skips_incomplete_calls(tmp_path):
         "episode_ended": 1,
         "missing_raw_result": 1,
     }
+
+
+def test_export_distinguishes_motion_v2_from_unversioned_status(tmp_path):
+    run = _Trajectory(tmp_path)
+    target = [0.1, 0.0, 0.2]
+    reached = {
+        "action_contract": "rpent.motion.v2",
+        "status": "reached",
+        "reached": True,
+        "distance_m": 0.0,
+    }
+    run.call(target_xyz=target, receipt=reached)
+    run.call(
+        target_xyz=target,
+        receipt={
+            **reached,
+            "status": "not_reached",
+            "reached": False,
+            "distance_m": 0.03,
+        },
+    )
+    run.call(receipt={**reached, "reached": False})
+    run.call(receipt={**reached, "status": "episode_ended", "reached": False})
+    run.call(receipt={"status": "reached", "reached": True})
+    run.save()
+
+    path = _export(tmp_path, "--good-sample", "1")
+    summary = json.loads(path.read_text())["summary"]
+    assert summary["bad_breakdown"] == {"not_reached": 1}
+    assert summary["ignored_breakdown"] == {
+        "episode_ended": 1,
+        "missing_move_status": 1,
+        "unexpected_move_status:reached": 1,
+    }
+    passed, missed = load_replay_bundle(path).cases
+    assert passed.tags["bucket"] == "regression_pass"
+    assert passed.source["orig_final_dist_m"] == 0.0
+    assert missed.source["action_contract"] == "rpent.motion.v2"
+    assert missed.source["orig_final_dist_m"] == 0.03
+    assert missed.tool_args == {"target_xyz": target}
+
+
+def test_replay_grades_motion_v2_and_preserves_the_raw_receipt():
+    receipt = {
+        "action_contract": "rpent.motion.v2",
+        "status": "reached",
+        "reached": True,
+        "distance_m": 0.0,
+        "steps": 0,
+        "rotation_error_rad": 0.02,
+        "yaw_error_rad": -0.01,
+    }
+
+    @tool
+    def move_to(target_xyz: list[float]) -> ToolResult:
+        return ToolResult(data=receipt)
+
+    robot = get_robot_spec("libero")
+    binding = replace(robot.replay.tools["move_to"], bind=lambda _: move_to)
+    robot = replace(robot, replay=replace(robot.replay, tools={"move_to": binding}))
+    evaluator = get_move_to_eval_spec().create_evaluator(robot, Namespace())
+    case = EvalCase("at_target", {"target_xyz": [0.1, 0.0, 0.2]})
+    result = evaluator.evaluate_case(case, EvalRuntime())
+
+    assert result.success
+    assert result.metrics["position_error_m"] == 0.0
+    assert result.metrics["steps_used"] == 0
+    assert result.metrics["orientation_error_rad"] == 0.02
+    assert result.metrics["yaw_error_rad"] == 0.01
+    assert result.details == {**receipt, "tool_args": case.tool_args}
 
 
 def test_sampling_preserves_recording_order_for_calls_with_the_same_prefix(tmp_path):
@@ -613,6 +686,7 @@ def test_robocasa_exports_start_and_final_distance(tmp_path):
     (case,) = load_replay_bundle(_export(tmp_path)).cases
     assert case.expected["before_xyz"] == pytest.approx(start)
     assert case.source["orig_final_dist_m"] == 0.035
+    assert "action_contract" not in case.source
 
 
 def test_robotwin_prefers_selected_arms_start_pose_to_last_prefix_pose(tmp_path):
