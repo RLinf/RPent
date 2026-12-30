@@ -366,3 +366,91 @@ def test_cancel_controller_immediate_cancel_no_unawaited_warning() -> None:
         assert unawaited == []
 
     asyncio.run(_outer())
+
+
+def test_cancel_controller_defer_internal_cancel_nested_and_flushes_on_exit() -> None:
+    controller = PlannerCancelController()
+    entered_defer = asyncio.Event()
+    release_defer = asyncio.Event()
+    after_defer = False
+
+    async def _child() -> str:
+        nonlocal after_defer
+        entered_defer.set()
+        with controller.defer_internal_cancel():
+            with controller.defer_internal_cancel():
+                await release_defer.wait()
+            # Still inside outermost defer scope: child must NOT be cancelled yet.
+            await asyncio.sleep(0)
+        # Exiting outermost scope flushes the deferred internal cancel.
+        await asyncio.sleep(0)
+        after_defer = True
+        return "unreachable"
+
+    async def _outer() -> None:
+        task = asyncio.create_task(controller.run(_child()))
+        await entered_defer.wait()
+        controller.cancel_internal("deferred_stop")
+        # Give the event loop a tick; child must stay alive while deferred.
+        await asyncio.sleep(0.01)
+        assert not task.done()
+        release_defer.set()
+        with pytest.raises(InternalCancelError, match="deferred_stop"):
+            await task
+        assert after_defer is False
+
+    asyncio.run(_outer())
+
+
+def test_cancel_controller_defer_blocks_prequeued_internal_callback() -> None:
+    controller = PlannerCancelController()
+    entered_defer = asyncio.Event()
+    release_defer = asyncio.Event()
+
+    async def _child() -> str:
+        with controller.defer_internal_cancel():
+            entered_defer.set()
+            await release_defer.wait()
+            return "kept_alive"
+
+    async def _outer() -> str:
+        task = asyncio.create_task(controller.run(_child()))
+        await entered_defer.wait()
+        _, child = controller.active_child_task()
+        assert child is not None
+        # Simulate a cross-thread callback queued before entering defer scope.
+        controller._cancel_child_once(child)
+        await asyncio.sleep(0.01)
+        assert not task.done()
+        release_defer.set()
+        return await task
+
+    assert asyncio.run(_outer()) == "kept_alive"
+
+
+def test_cancel_controller_defer_does_not_block_external_cancel() -> None:
+    controller = PlannerCancelController()
+    entered_defer = asyncio.Event()
+    cancelled_in_defer = False
+
+    async def _child() -> str:
+        nonlocal cancelled_in_defer
+        with controller.defer_internal_cancel():
+            entered_defer.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled_in_defer = True
+                raise
+        return "unreachable"
+
+    async def _outer() -> None:
+        task = asyncio.create_task(controller.run(_child()))
+        await entered_defer.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as exc_info:
+            await task
+        assert not isinstance(exc_info.value, InternalCancelError)
+        assert cancelled_in_defer is True
+
+    asyncio.run(_outer())

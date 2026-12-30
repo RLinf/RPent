@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
-from collections.abc import Awaitable, Coroutine
+from collections.abc import Awaitable, Coroutine, Iterator
 from typing import Any, TypeVar
 
 T = TypeVar("T")
@@ -50,6 +50,7 @@ class PlannerCancelController:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._child: asyncio.Task[Any] | None = None
         self._child_cancel_sent = False
+        self._defer_depth = 0
 
     @property
     def is_internally_cancelled(self) -> bool:
@@ -64,13 +65,70 @@ class PlannerCancelController:
         with self._lock:
             return self._loop, self._child
 
-    def _cancel_child_once(self, child: asyncio.Task[Any]) -> None:
+    def _cancel_child_once(
+        self, child: asyncio.Task[Any], *, force: bool = False
+    ) -> None:
         with self._lock:
             if self._child is not child or self._child_cancel_sent:
+                return
+            if not force and self._defer_depth > 0:
                 return
             self._child_cancel_sent = True
         if not child.done():
             child.cancel()
+
+    def _dispatch_cancel_child(
+        self,
+        loop: asyncio.AbstractEventLoop | None,
+        child: asyncio.Task[Any] | None,
+        already_sent: bool,
+    ) -> None:
+        if (
+            loop is None
+            or child is None
+            or already_sent
+            or child.done()
+            or loop.is_closed()
+        ):
+            return
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        if current_loop is loop:
+            self._cancel_child_once(child)
+        else:
+            try:
+                loop.call_soon_threadsafe(self._cancel_child_once, child)
+            except RuntimeError:
+                pass
+
+    @contextlib.contextmanager
+    def defer_internal_cancel(self) -> Iterator[None]:
+        """Defer cancelling the child task for internal requests within this scope.
+
+        External cancellations of the caller task still cancel the child
+        immediately. Nested calls are reference-counted; any internal cancel
+        requested while deferred is flushed when the outermost scope exits.
+        """
+        with self._lock:
+            self._defer_depth += 1
+        try:
+            yield
+        finally:
+            loop: asyncio.AbstractEventLoop | None = None
+            child: asyncio.Task[Any] | None = None
+            already_sent = True
+            should_flush = False
+            with self._lock:
+                self._defer_depth -= 1
+                if self._defer_depth == 0 and self._internal_requested:
+                    should_flush = True
+                    loop = self._loop
+                    child = self._child
+                    already_sent = self._child_cancel_sent
+            if should_flush:
+                self._dispatch_cancel_child(loop, child, already_sent)
 
     def cancel_internal(self, reason: str = "cancelled") -> None:
         """Cancel only the child planner task from any thread or coroutine."""
@@ -81,24 +139,9 @@ class PlannerCancelController:
             loop = self._loop
             child = self._child
             already_sent = self._child_cancel_sent
-        if (
-            loop is not None
-            and child is not None
-            and not already_sent
-            and not child.done()
-        ):
-            if not loop.is_closed():
-                try:
-                    current_loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    current_loop = None
-                if current_loop is loop:
-                    self._cancel_child_once(child)
-                else:
-                    try:
-                        loop.call_soon_threadsafe(self._cancel_child_once, child)
-                    except RuntimeError:
-                        pass
+            deferred = self._defer_depth > 0
+        if not deferred:
+            self._dispatch_cancel_child(loop, child, already_sent)
 
     async def run(self, coro: Awaitable[T]) -> T:
         """Execute ``coro`` inside a child task; distinguish internal vs external cancel.
@@ -130,7 +173,8 @@ class PlannerCancelController:
             self._loop = loop
             self._child = child
             self._child_cancel_sent = False
-            cancel_now = self._internal_requested
+            self._defer_depth = 0
+            cancel_now = self._internal_requested and self._defer_depth == 0
         if cancel_now:
             self._cancel_child_once(child)
 
@@ -139,7 +183,7 @@ class PlannerCancelController:
         except asyncio.CancelledError:
             # Caller was externally cancelled. Stop child once (if not already
             # stopping) and drain cleanup through any repeated cancellations.
-            self._cancel_child_once(child)
+            self._cancel_child_once(child, force=True)
             while not child.done():
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await asyncio.shield(child)
@@ -153,6 +197,7 @@ class PlannerCancelController:
                     self._child = None
                     self._loop = None
                     self._child_cancel_sent = False
+                    self._defer_depth = 0
 
         if child.cancelled():
             with self._lock:

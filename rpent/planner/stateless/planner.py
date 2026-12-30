@@ -369,6 +369,7 @@ class StatelessPlanner(Planner):
         prompt: str,
         snapshot: ObservationSnapshot,
         max_turns: int,
+        cancel_controller: PlannerCancelController | None = None,
     ) -> BackendTurnResult | None:
         if state.stop_event.is_set():
             self._halt(state, "cancelled", detail="cancelled")
@@ -406,14 +407,20 @@ class StatelessPlanner(Planner):
 
         async def _call_backend(attempt_timeout_s: float | None) -> BackendTurnResult:
             state.gate.begin_turn(turn=state.turn, next_cell_index=next_cell_index)
-            res = await self.backend.submit_turn(
-                request=request, tools=state.gate, timeout_s=attempt_timeout_s
+            defer_ctx = (
+                cancel_controller.defer_internal_cancel()
+                if cancel_controller is not None
+                else contextlib.nullcontext()
             )
-            if res.metadata.get("cleanup_incomplete"):
-                state.cleanup_complete = False
-            state.accumulate_usage(res)
-            self._emit_usage(state)
-            return res
+            with defer_ctx:
+                res = await self.backend.submit_turn(
+                    request=request, tools=state.gate, timeout_s=attempt_timeout_s
+                )
+                if res.metadata.get("cleanup_incomplete"):
+                    state.cleanup_complete = False
+                state.accumulate_usage(res)
+                self._emit_usage(state)
+                return res
 
         try:
             (
@@ -892,7 +899,12 @@ class StatelessPlanner(Planner):
                 if snapshot is None:
                     break
                 turn_result = await self._run_submission_turn(
-                    state, policy_tools, prompt, snapshot, max_turns
+                    state,
+                    policy_tools,
+                    prompt,
+                    snapshot,
+                    max_turns,
+                    cancel_controller=controller,
                 )
                 if turn_result is None:
                     if state.done:
