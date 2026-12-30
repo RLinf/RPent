@@ -223,6 +223,7 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         replay=ReplaySpec(
             replay_actions=replay_libero_actions,
+            toolkit_defaults={"reset_on_init": False, "sam3_client": None},
             is_terminal_action=_is_terminal_action,
             tools={
                 "move_to": MoveToReplay(

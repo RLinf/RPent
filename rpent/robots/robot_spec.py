@@ -89,6 +89,9 @@ class ReplaySpec:
     is_terminal_action: Callable[[dict[str, Any]], bool] | None = None
     #: Boolean scene arguments that prevent replay when enabled.
     unsupported_scene_flags: tuple[str, ...] = ()
+    #: Defaults for ``get_toolkit`` runtime kwargs after restoring the scene.
+    #: Connected services take precedence.
+    toolkit_defaults: Mapping[str, Any] = field(default_factory=dict)
 
     def unsupported_scene_flag(self, config: Mapping[str, Any]) -> str | None:
         """Return the first enabled flag that prevents replay of this scene."""

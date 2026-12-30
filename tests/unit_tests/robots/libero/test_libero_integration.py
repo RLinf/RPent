@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import json
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -30,6 +30,7 @@ from rpent.components.env.action_spec import validate_action
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.planner.api_loop import ApiAgentLoop
+from rpent.robots import RunConfig, get_toolkit
 from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.session.trajectory_reader import iter_trajectories
@@ -669,6 +670,43 @@ class _LiberoBackend:
             *(np.stack([step[index] for step in steps], axis=1) for index in (1, 2, 3)),
             [step[4] for step in steps],
         )
+
+
+def test_replay_toolkit_starts_from_the_last_libero_observation(
+    make_server_and_client, tmp_path, monkeypatch
+):
+    from components.sim.libero.env_server import LiberoEnvFacade
+    from robots.libero.env_client import LiberoEnvClient
+
+    monkeypatch.setattr(
+        "robots.libero.tools._save_observation_artifacts", lambda *_: None
+    )
+    backend = _LiberoBackend()
+    backend.task_descriptions = ["put the bowl on the plate"]
+    replay = robot_spec.get_robot_spec().replay
+    with make_server_and_client(LiberoEnvFacade(backend, meta={}), "socket") as rpc:
+        env = LiberoEnvClient(rpc, expected_meta={})
+        replay.replay_actions(env, [{"format": "libero.action", "data": [0.1] * 7}])
+        backend.current_raw_obs[0].update(
+            robot0_eef_pos=env.last_obs["states"][:3],
+            robot0_eef_quat=[0, 0, 0, 1],
+            robot0_gripper_qpos=[0, 0],
+        )
+        toolkit = get_toolkit(
+            "libero",
+            runtime_kwargs={**replay.toolkit_defaults, "env": env},
+            config=RunConfig(
+                "replay", tmp_path, {}, {"policy_kind": None}, use_memory=False
+            ),
+            dashboard_events=NullDashboardEventSink(),
+            state_output_dir=tmp_path,
+        )
+        with closing(toolkit):
+            assert toolkit.state.get(0).state["robot0_eef_pos"] == [1.0] * 3
+            result = toolkit.get_tool("move_to")(xyz=[1.0] * 3, max_steps=0)
+            assert result.data["reached"]
+        assert backend.reset_count == 1
+        assert len(backend.executed) == 1
 
 
 @pytest.mark.parametrize(

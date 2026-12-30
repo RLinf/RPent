@@ -256,6 +256,7 @@ def get_robot_spec() -> RobotSpec:
         flywheel=FLYWHEEL_CONFIG,
         replay=ReplaySpec(
             replay_actions=replay_robocasa_actions,
+            toolkit_defaults={"reset_on_init": False},
             tools={
                 "move_to": MoveToReplay(
                     bind=_bind_move_to,
