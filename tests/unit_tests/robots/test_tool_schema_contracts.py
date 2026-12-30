@@ -69,6 +69,33 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
                 Path(__file__).parent / "fixtures" / "robodojo_tool_schemas.json"
             ).read_text()
         )
+    if group == "franka":
+        # The single-arm tool now accepts either a boolean or a named action.
+        del expected["open_gripper"], expected["close_gripper"]
+        expected["set_gripper"] = {
+            "name": "set_gripper",
+            "description": (
+                "Open or close the gripper and wait for feedback.\n\n"
+                "Supply open=True/False or mode='open'/'close'. Both must agree if given."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "open": {"type": ["boolean", "null"]},
+                    "mode": {
+                        "anyOf": [
+                            {"type": "string", "enum": ["open", "close"]},
+                            {"type": "null"},
+                        ]
+                    },
+                },
+            },
+        }
+        expected["back_project"]["description"] = (
+            "Estimate a base-frame point near a recorded wrist or external RGB pixel.\n\n"
+            "Depth uses a local foreground median, including when the center is valid.\n"
+            "Check the selected surface in the image before using its coordinates."
+        )
     if group == "dual_franka":
         # Fresh observation is an additive tool; existing contracts stay fixed.
         expected["observe"] = {

@@ -104,14 +104,14 @@ RPent 提供了一个使用 VLA 抓取物品的演示。任务 ``1`` 提供 ``vl
 工具与状态产物
 --------------
 
-Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``open_gripper``、``close_gripper`` 和 ``vla_grasp``。所有会改变环境状态的工具都会把机器人状态、腕部与外部 RGB 图像、可选的对齐深度数组和相机元数据保存到 ``states.json`` 及每步的图像和深度文件中。
+Franka 扩展提供 ``view_env_state``、``view_camera_meta``、``move_delta``、``rotate_delta``、``set_gripper`` 和 ``vla_grasp``。所有会改变环境状态的工具都会把机器人状态、腕部与外部 RGB 图像、可选的对齐深度数组和相机元数据保存到 ``states.json`` 及每步的图像和深度文件中。
 
 .. _franka-flash:
 
 Franka Flash 任务卡
 ------------------------
 
-单臂和双臂 Franka 可通过 ``--planner flash`` 回放经过人工审阅的 v1 JSON
+单臂和双臂 Franka 可通过 ``--planner flash`` 回放经过人工审阅的 JSON
 任务卡。任务卡固定动作顺序和运动意图；每次平移前，Molmo 在最新相机图像中
 选点，再通过已有的深度反投影和标定转换为机器人坐标。回放不调用规划模型。
 
@@ -163,7 +163,7 @@ Franka Flash 任务卡
 左臂工作空间检查使用左臂基座坐标系。RPC 成功不代表任务成功，最终结果由操作员
 确认。``flash_outcome.json`` 和 ``flash_recipe.jsonl`` 保存结果和已下发动作。
 
-仅支持审阅后的 v1 任务卡；实验版 v2 的分阶段监督回放、阶段拼接、参考图选点及
+单臂生成 v2 任务卡，双臂生成 v1 任务卡。含平移动作的单臂 v1 任务卡需重新生成。实验性的分阶段监督回放、阶段拼接、参考图选点及\
 历史点复用不属于本接口。运行需要对应机器人环境及操作员验证；离线单测不能证明
 真机任务成功。
 

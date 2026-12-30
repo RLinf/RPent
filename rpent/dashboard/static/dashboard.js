@@ -428,7 +428,7 @@ function selectPrimitive(name) {
   renderPrimitiveFields($("#primitiveRequiredFields"), required, copy);
   renderPrimitiveFields($("#primitiveOptionalFields"), optional, copy);
   $("#primitiveAdvanced").hidden = optional.length === 0;
-  $("#primitiveAdvanced").open = false;
+  $("#primitiveAdvanced").open = primitive.analysis.expandAdvanced;
   $("#executePrimitive").disabled = false;
   setPrimitiveStatus();
 }
