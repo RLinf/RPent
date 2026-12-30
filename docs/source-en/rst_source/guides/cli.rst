@@ -14,12 +14,13 @@ Subcommands
 -----------
 
 If you installed a robot into its default checkout environment
-(``rpent install --robot <name>``), ``rpent run --robot <name>`` and
-``rpent doctor --robot <name>`` select it automatically when no virtual
-environment is active (deactivate any unrelated ``VIRTUAL_ENV`` or pass
-``--venv`` to override). To target a custom path without activating it, pass
-``--venv <dir>`` immediately after ``rpent run``, ``rpent check-llm``,
-``rpent memory``, or ``rpent flywheel``:
+(``rpent install --robot <name>``), ``rpent run --robot <name>`` picks it up
+automatically through the global launcher when no virtual environment is active
+(deactivate any unrelated ``VIRTUAL_ENV`` or pass ``--venv`` to override), and
+``rpent doctor --robot <name>`` always targets ``.rpent/venvs/robot-<name>``
+directly. To target a custom path without activating it, pass ``--venv <dir>``
+immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, or
+``rpent flywheel``:
 
 .. code-block:: bash
 

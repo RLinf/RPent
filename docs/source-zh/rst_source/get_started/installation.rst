@@ -22,7 +22,7 @@
    rpent install --robot libero --venv .venv-libero
    source .venv-libero/bin/activate
 
-省略 ``--venv`` 时，环境会安装到仓库内的 ``.rpent/venvs/robot-<名称>``，未激活其他虚拟环境时 ``rpent run --robot <名称>`` 与 ``rpent doctor --robot <名称>`` 会自动使用该环境。若要不激活直接指定自定义目录，可传入 ``--venv``：``rpent run --venv .venv-libero --robot libero ...``。
+省略 ``--venv`` 时，环境会安装到仓库内的 ``.rpent/venvs/robot-<名称>``。未激活其他虚拟环境时，全局启动器运行 ``rpent run --robot <名称>`` 会自动选用该默认环境；``rpent doctor --robot <名称>`` 则始终直接检查 ``.rpent/venvs/robot-<名称>``。若要不激活直接指定自定义目录，可传入 ``--venv``：``rpent run --venv .venv-libero --robot libero ...``。
 
 .. note::
 

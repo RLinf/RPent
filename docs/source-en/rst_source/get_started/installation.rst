@@ -29,9 +29,10 @@ environment:
    source .venv-libero/bin/activate
 
 Omitting ``--venv`` installs into ``.rpent/venvs/robot-<name>`` inside the
-checkout, which ``rpent run --robot <name>`` and ``rpent doctor --robot <name>``
-pick up automatically when no virtualenv is active. To target a custom
-directory without activating it, pass ``--venv``:
+checkout. When no virtualenv is active, ``rpent run --robot <name>`` picks up
+that default environment automatically through the global launcher;
+``rpent doctor --robot <name>`` always targets ``.rpent/venvs/robot-<name>``
+directly. To target a custom directory without activating it, pass ``--venv``:
 ``rpent run --venv .venv-libero --robot libero ...``.
 
 .. note::

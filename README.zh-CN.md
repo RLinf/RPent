@@ -160,7 +160,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 ## 快速开始
 
-从 **MetaWorld** 开始体验（无需下载仿真资产或 VLA 模型权重，Linux 环境下只需 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和一个 LLM API Key）：
+从 **MetaWorld** 开始体验（无需下载仿真资产或 VLA 模型权重，Linux 环境下只需 [uv](https://docs.astral.sh/uv/getting-started/installation/)、支持 EGL 的 GPU 或 `MUJOCO_GL=osmesa`，以及一个 LLM API Key）：
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
@@ -171,7 +171,7 @@ export OPENAI_API_KEY=sk-xxx
 rpent run --robot metaworld --task reach-v3 --planner api --model openai:gpt-5.5
 ```
 
-追加 `--tui` 进入终端交互，追加 `--dashboard` 启动 Web 面板，无 GPU 的 Linux 环境加 `MUJOCO_GL=osmesa`，国内网络在 `rpent install` 后加 `--use-mirror`。
+追加 `--tui` 进入终端交互，追加 `--dashboard` 启动 Web 面板，国内网络在 `rpent install` 后加 `--use-mirror`。
 
 完整的 VLA 环境配置（LIBERO-PRO + π₀.₅ + SAM 3.0）、其他规划器及全部组件见[快速开始](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/quickstart.html)与[安装指南](https://rpent.readthedocs.io/zh-cn/latest/rst_source/get_started/installation.html)。
 

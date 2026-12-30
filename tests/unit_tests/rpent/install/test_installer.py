@@ -1254,12 +1254,19 @@ def test_cli_doctor_supports_default_robot_venv(
     from rpent.cli import install as install_cli
 
     repo = _write_repo(tmp_path / "repo")
+    (repo / "robots/demo").mkdir(parents=True)
+    (repo / "robots/demo/component.toml").write_text(
+        'schema = 2\nname = "robot-demo"\nprobe = "json"\ndependencies = []\n',
+        encoding="utf-8",
+    )
     robot_venv = installer.default_venv(repo, ["robot-demo"])
     _fake_venv(robot_venv)
     installer.write_fingerprint(
         robot_venv,
         {"targets": ["robot-demo"], "python": "3.12.0"},
     )
+    other_venv = _fake_venv(tmp_path / ".venv-other")
+    monkeypatch.setenv("VIRTUAL_ENV", str(other_venv))
 
     seen_venvs: list[Path] = []
     monkeypatch.setattr(
@@ -1271,6 +1278,7 @@ def test_cli_doctor_supports_default_robot_venv(
         )[1],
     )
 
+    # `--robot` always targets the default robot venv even when VIRTUAL_ENV is active.
     assert install_cli.main(["--root", str(repo), "doctor", "--robot", "demo"]) == 0
     assert seen_venvs == [robot_venv]
     assert "ok   targets: robot-demo" in capsys.readouterr().out
@@ -1298,3 +1306,16 @@ def test_cli_doctor_supports_default_robot_venv(
         == 2
     )
     assert "--venv and --robot cannot be combined" in capsys.readouterr().err
+
+    # Non-robot prefixes advise `--venv <dir>` rather than nonexistent flags.
+    assert install_cli.main(["--root", str(repo), "doctor", "--robot", "sim-demo"]) == 1
+    sim_err = capsys.readouterr().err
+    assert "pass --venv <dir>" in sim_err
+    assert "--sim" not in sim_err
+
+    # Unknown names and path traversal fail fast with known robot components.
+    for bad in ("unknown", "../escape", "robot-/../../../tmp"):
+        assert install_cli.main(["--root", str(repo), "doctor", "--robot", bad]) == 1
+        err = capsys.readouterr().err
+        assert "unknown robot component" in err
+        assert "robot-demo" in err

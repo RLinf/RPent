@@ -319,7 +319,25 @@ def command_doctor(args: argparse.Namespace) -> int:
         print("--venv and --robot cannot be combined", file=sys.stderr)
         return 2
     if args.robot is not None:
-        venv = default_venv(args.root, [_normalize_target("robot", args.robot)])
+        raw_robot = args.robot.strip()
+        if not raw_robot:
+            raise InstallConfigError("--robot requires a component name")
+        for other_kind in _KINDS:
+            if other_kind != "robot" and raw_robot.startswith(prefix(other_kind)):
+                raise InstallConfigError(
+                    f"{raw_robot!r} is a {other_kind} component; "
+                    "pass --venv <dir> to diagnose non-robot environments"
+                )
+        target = _normalize_target("robot", raw_robot)
+        catalog = discover(args.root)
+        if target not in catalog.components:
+            known = ", ".join(
+                sorted(n for n, c in catalog.components.items() if c.kind == "robot")
+            )
+            raise InstallConfigError(
+                f"unknown robot component {target!r}; known robots: {known}"
+            )
+        venv = default_venv(args.root, [target])
     else:
         venv = args.venv or current_venv()
     if venv is None:
