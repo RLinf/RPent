@@ -42,12 +42,13 @@ from rpent.tools.media import (
     recorded_image,
     select_images,
 )
-from rpent.tools.protocol import BaseToolProvider, ToolProvider
+from rpent.tools.protocol import BaseToolProvider, BatchScopeProvider, ToolProvider
 from rpent.tools.toolkit import Toolkit
 
 __all__ = [
     "FINISH_TOOLS",
     "BaseToolProvider",
+    "BatchScopeProvider",
     "CameraMetadata",
     "ImageDeliveryPolicy",
     "ImageKind",

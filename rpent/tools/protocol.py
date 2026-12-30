@@ -16,15 +16,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Protocol, runtime_checkable
+from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
+from typing import Any, Protocol, runtime_checkable
 
 from rpent.tools.base import Tool, iter_tools
 
 __all__ = [
     "BaseToolProvider",
+    "BatchScopeProvider",
     "ToolProvider",
 ]
+
+
+@runtime_checkable
+class BatchScopeProvider(Protocol):
+    """Optional hook allowing a :class:`ToolProvider` to coalesce batched readonly calls."""
+
+    def readonly_batch_scope(
+        self, calls: Sequence[tuple[str, Mapping[str, Any]]]
+    ) -> AbstractContextManager[None]:
+        """Return a context manager active while ``Toolkit.execute_readonly_batch`` runs."""
+        ...
 
 
 @runtime_checkable

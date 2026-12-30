@@ -21,7 +21,7 @@ RPent coordinates heterogeneous planners, robot toolkits, RPC-backed services, C
 Expect a change to plug into RPent's existing extension points:
 
 - `RobotSpec` hooks and capability flags in `rpent/robots/robot_spec.py` (`add_cli_args`, `validate_args`, `parse_config`, `init_runtime`, `prepare_memory`, `prepare_prompt_vars`, `resolve_dashboard`, `finalize_run`, `run_flash`, `flywheel`, `open_episode`, `is_real_robot`, `supports_exploration`, `supports_human_interactive_exploration`, `supports_no_am`).
-- Stateless `ToolSpec` (`rpent/tools/base.py`), `Toolkit` (`rpent/tools/toolkit.py`), and shared RGB-D adapters (`components/tools/rgbd/`).
+- Stateless `ToolSpec` (`rpent/tools/base.py`), `Toolkit` (`rpent/tools/toolkit.py`), and shared RGB-D frame/store/perception tools (`rpent/tools/robot/`, `rpent/tools/perception.py`).
 - `Planner` (`rpent/planner/base.py`) and context/rollout modules (`rpent/planner/{context,stateless,rollout}/`).
 - Shared Env/VLA/SAM3 RPC bases in `rpent/components/` and lifecycle helpers in `rpent/robots/runtime.py` (`select_runtime_components`, `try_spawn_server`, `try_wait_server`, `stop_owned_daemons`).
 
@@ -49,7 +49,7 @@ Expect each component to live in its own module:
 | Tool specs, container, common/HIL/world-coordinate tools | `rpent/tools/` (no `pydantic_ai` imports) |
 | Code as Policy sandbox runtime (`pydantic-monty`) | `rpent/code_policy/` |
 | Pure geometry, orientation, and projection math | `rpent/spatial/` (stdlib + NumPy only; `__init__.py` import-free) |
-| Opt-in RGB-D perception and data flywheel tools | `components/tools/rgbd/`, `components/tools/flywheel/` |
+| Heavy opt-in perception sub-agents and data flywheel tools | `components/tools/geometry/`, `components/tools/flywheel/` |
 | Session, observation capture, prompt building, memory | `rpent/session/`, `rpent/prompt/`, `rpent/memory/` |
 | CLI, Dashboard, evaluation, installer, 2-tier RPC | `rpent/cli/`, `rpent/dashboard/`, `rpent/evaluation/`, `rpent/install/`, `rpent/utils/rpc/` |
 | Component dependencies, overrides, and conflict rules | `component.toml` manifests (`robots/`, `components/`) |

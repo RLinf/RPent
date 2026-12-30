@@ -20,7 +20,7 @@ import json
 import time
 import traceback
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from itertools import chain, groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -57,7 +57,7 @@ from rpent.tools.media import (
     recorded_image,
     validate_image_delivery,
 )
-from rpent.tools.protocol import ToolProvider
+from rpent.tools.protocol import BatchScopeProvider, ToolProvider
 from rpent.utils.logging import get_logger
 from rpent.utils.templates import substitute
 
@@ -603,6 +603,11 @@ class Toolkit:
         valid_calls: list[tuple[int, Tool, str, dict[str, Any], dict[str, Any]]] = []
         with self._scheduler.condition:
             tools_snapshot = dict(self._tools)
+            batch_providers = [
+                (provider, dict(self._provider_tool_names.get(id(provider), {})))
+                for provider in self._providers
+                if isinstance(provider, BatchScopeProvider)
+            ]
         for index, (name, input_dict) in enumerate(calls):
             tool = tools_snapshot.get(name)
             if tool is None:
@@ -636,13 +641,44 @@ class Toolkit:
                 with self.readonly_batch_operation(
                     len(group_calls), lock_group=lock_group
                 ) as admitted:
-                    for index, tool, name, input_dict, kwargs in group_calls[:admitted]:
-                        native, _ = self._invoke_handler(tool, name, input_dict, kwargs)
-                        if native.images:
-                            native = self._apply_image_delivery(
-                                native, policy=self._image_delivery
-                            )
-                        results[index] = self._validate_json_result(native)
+                    admitted_calls = group_calls[:admitted]
+                    try:
+                        with ExitStack() as stack:
+                            for provider, name_map in batch_providers:
+                                provider_calls = [
+                                    (name_map[name], kwargs)
+                                    for _, _, name, _, kwargs in admitted_calls
+                                    if name in name_map
+                                ]
+                                if provider_calls:
+                                    stack.enter_context(
+                                        provider.readonly_batch_scope(provider_calls)
+                                    )
+                            for (
+                                index,
+                                tool,
+                                name,
+                                input_dict,
+                                kwargs,
+                            ) in admitted_calls:
+                                native, _ = self._invoke_handler(
+                                    tool, name, input_dict, kwargs
+                                )
+                                if native.images:
+                                    native = self._apply_image_delivery(
+                                        native, policy=self._image_delivery
+                                    )
+                                results[index] = self._validate_json_result(native)
+                    except ToolCancelled:
+                        raise
+                    except Exception as exc:
+                        logger.exception("Batch scope provider failed")
+                        tb = traceback.format_exc()
+                        for index, *_ in admitted_calls:
+                            if results[index] is None:
+                                results[index] = ToolResult(
+                                    data={"error": str(exc), "traceback": tb}
+                                )
                     for index, *_ in group_calls[admitted:]:
                         results[index] = ToolResult(
                             data={

@@ -12,36 +12,299 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Segment a recorded camera view and retain its aligned evidence."""
+"""Zero-heavy-dependency RGB-D perception tools (``back_project`` and ``segment``)."""
 
 from __future__ import annotations
 
-import io
 import threading
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Annotated, Any, Protocol, runtime_checkable
 from uuid import uuid4
 
 import numpy as np
-from PIL import Image
-from pydantic import Field, ValidationError
-
-from components.tools.rgbd.observation import (
-    GeometryObservation,
-    ImageSelection,
-    Index,
-    ObservationProvider,
-    Size,
-    recorded_observation,
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    ValidationError,
+    model_validator,
 )
-from rpent.session import EnvState
-from rpent.tools import ToolResult, ToolValidationError, tool
+
+from rpent.spatial.projection import map_box, map_pixel
+from rpent.tools.base import Tool, ToolResult, ToolValidationError, tool
 from rpent.tools.media import CameraMetadata, png_shape
+from rpent.tools.protocol import BaseToolProvider
+from rpent.tools.robot.capabilities import ObservationProvider
+from rpent.tools.robot.frame import CalibratedFrame, _is_int
+from rpent.utils.image import encode_png_bytes
 
 if TYPE_CHECKING:
-    from components.models.sam3.client import Sam3Result
+    from rpent.session import EnvState
+
+__all__ = [
+    "BatchSegmenter",
+    "ImageSelection",
+    "Index",
+    "MultiViewObservationProvider",
+    "PerceptionToolProvider",
+    "SegmentResult",
+    "SegmentTool",
+    "Segmenter",
+    "Size",
+    "back_project",
+    "measure_selection",
+    "recorded_observation",
+]
+
+
+@runtime_checkable
+class _MultiResolutionProvider(ObservationProvider, Protocol):
+    def get_observation_at_shape(
+        self, *, camera: str, step: int, image_shape: list[int]
+    ) -> CalibratedFrame: ...
+
+
+def _check_raster(image_shape: list[int], obs: CalibratedFrame) -> None:
+    h, w = image_shape
+    nh, nw = obs.image_shape
+    if h * nw != w * nh:
+        raise ValueError(
+            "Selection must use the full calibrated image at its original aspect ratio."
+        )
+
+
+def recorded_observation(
+    provider: ObservationProvider,
+    *,
+    camera: str,
+    step: int,
+    image_shape: list[int] | None = None,
+) -> CalibratedFrame:
+    """Resolve one recorded view and check its identity before using any pixels."""
+    if not _is_int(step) or step < -1:
+        raise ValueError(f"Expected -1 or a recorded step, got {step!r}.")
+    step = int(step)
+    if image_shape is not None and isinstance(provider, _MultiResolutionProvider):
+        obs = provider.get_observation_at_shape(
+            camera=camera, step=step, image_shape=image_shape
+        )
+    else:
+        obs = provider.get_observation(camera=camera, step=step)
+    if (
+        not isinstance(obs, CalibratedFrame)
+        or obs.camera != camera
+        or (step >= 0 and obs.step != step)
+    ):
+        raise ValueError("Provider returned a different camera or step.")
+    if image_shape is not None:
+        _check_raster(image_shape, obs)
+    return obs
+
+
+class MultiViewObservationProvider(ObservationProvider, Protocol):
+    """Optionally enumerate additional calibrated snapshots; acquisition belongs to the caller."""
+
+    def additional_observations(
+        self, primary: CalibratedFrame
+    ) -> Iterable[CalibratedFrame]:
+        """Yield other actual cameras in the same metric frame and identify their recorded step."""
+        ...
+
+
+Index = Annotated[int, Field(strict=True, ge=0)]
+Size = Annotated[int, Field(strict=True, gt=0)]
+
+
+class ImageSelection(BaseModel):
+    """Native or resized full-frame pixels, with exclusive bottom/right box edges."""
+
+    model_config = ConfigDict(extra="forbid")
+    image_shape: Annotated[
+        list[Size],
+        Field(
+            min_length=2,
+            max_length=2,
+            description="Height and width of the image used to select these pixels.",
+        ),
+    ]
+    points_rc: (
+        Annotated[
+            list[Annotated[list[Index], Field(min_length=2, max_length=2)]],
+            Field(min_length=1, max_length=16),
+        ]
+        | None
+    ) = None
+    box_rc: Annotated[list[Index], Field(min_length=4, max_length=4)] | None = None
+    height_m: (
+        Annotated[list[FiniteFloat | None], Field(min_length=2, max_length=2)] | None
+    ) = None
+
+    @model_validator(mode="after")
+    def check_extent(self) -> ImageSelection:
+        if (self.points_rc is None) == (self.box_rc is None):
+            raise ValueError("Supply points_rc or box_rc.")
+        h, w = self.image_shape
+        for i, (r, c) in enumerate(self.points_rc or ()):
+            if r >= h or c >= w:
+                raise ValueError(
+                    f"Pixel [{r}, {c}] at index {i} exceeds image_shape [{h}, {w}]. "
+                    f"Choose rows 0..{h - 1} and columns 0..{w - 1} on the same "
+                    "image used to declare image_shape."
+                )
+        if self.box_rc:
+            r0, c0, r1, c1 = self.box_rc
+            if not (r0 < r1 <= h and c0 < c1 <= w):
+                raise ValueError(
+                    f"box_rc={self.box_rc} is invalid for image_shape [{h}, {w}]. "
+                    f"Use 0 <= top < bottom <= {h} and 0 <= left < right <= {w}. "
+                    "Select the visible box on the same image used to declare image_shape."
+                )
+        if self.height_m is not None:
+            low, high = self.height_m
+            if low is not None and high is not None and low > high:
+                raise ValueError(
+                    "height_m is [low, high] in metres and requires low <= high."
+                )
+        return self
+
+    def native(
+        self, obs: CalibratedFrame
+    ) -> tuple[list[tuple[int, int]], tuple[int, int, int, int] | None]:
+        """Map pixel centers and half-open boxes to the measured raster."""
+        nh, nw = obs.image_shape
+        _check_raster(self.image_shape, obs)
+        if self.points_rc is not None:
+            return [
+                map_pixel(point, self.image_shape, (nh, nw)) for point in self.points_rc
+            ], None
+        assert self.box_rc is not None
+        return [], map_box(self.box_rc, self.image_shape, (nh, nw))
+
+
+def _region_summary(points: np.ndarray) -> dict[str, Any]:
+    if len(points) < 8:
+        return {
+            "status": "need_observation",
+            "reason": "insufficient_valid_surface_samples",
+        }
+    # Report a real observed point. A midpoint can land inside an empty cavity.
+    center = np.median(points, axis=0)
+    surface = points[np.argmin(np.sum((points - center) ** 2, axis=1))]
+    return {
+        "status": "sampled",
+        "surface_xyz": surface.tolist(),
+        "visible_bounds_xyz": [
+            points.min(axis=0).tolist(),
+            points.max(axis=0).tolist(),
+        ],
+        "n_valid": len(points),
+    }
+
+
+def _filter_heights(
+    points: np.ndarray, obs: CalibratedFrame, height_m: list[float | None]
+) -> tuple[np.ndarray, int]:
+    if obs.up_direction is None:
+        raise ValueError("A height interval requires the provider's up direction.")
+    low, high = height_m
+    heights = points @ obs.up_direction
+    keep = (heights >= (-np.inf if low is None else low)) & (
+        heights <= (np.inf if high is None else high)
+    )
+    return keep, int((~keep).sum())
+
+
+def measure_selection(
+    obs: CalibratedFrame, selection: ImageSelection
+) -> dict[str, Any]:
+    """Read depth samples at the selected pixels of the pinned camera."""
+    points, box = selection.native(obs)
+    result: dict[str, Any] = {
+        "definition": "selected_surface_only",
+        "evidence_status": "identity_unchecked",
+        "image_shape": list(obs.image_shape),
+        "selection_image_shape": selection.image_shape,
+        "world_frame_id": obs.world_frame_id,
+        "step": obs.step,
+        "camera": obs.camera,
+        "units": "m",
+    }
+    if box is not None:
+        samples = obs.sample_box(*box)
+        if selection.height_m is not None:
+            keep, n_filtered = _filter_heights(samples, obs, selection.height_m)
+            result.update(height_m=selection.height_m, n_height_filtered=n_filtered)
+            samples = samples[keep]
+        result.update(_region_summary(samples), box_rc=list(box))
+        return result
+
+    rows, cols = np.asarray(points).T
+    samples, valid = obs.sample_pixels(rows, cols)
+    if selection.height_m is not None:
+        keep, n_filtered = _filter_heights(samples[valid], obs, selection.height_m)
+        result.update(height_m=selection.height_m, n_height_filtered=n_filtered)
+        # Preserve the positions of invalid and filtered pixels in point batches.
+        within_height = np.zeros_like(valid)
+        within_height[valid] = keep
+        valid = within_height
+    result["points_rc"] = [list(p) for p in points]
+    result["samples_xyz"] = [
+        sample.tolist() if ok else None for sample, ok in zip(samples, valid)
+    ]
+    if valid.any():
+        result["status"] = "sampled"
+    else:
+        result.update(
+            status="need_observation",
+            reason="no_selected_points_in_height_interval"
+            if result.get("n_height_filtered")
+            else "no_valid_3d_at_selected_pixels",
+        )
+    return result
+
+
+@tool(readonly=True, exclude=("observations",))
+def back_project(
+    camera: Annotated[str, Field(min_length=1, max_length=128)],
+    selection: ImageSelection,
+    step: Annotated[int, Field(ge=-1)] = -1,
+    *,
+    observations: ObservationProvider,
+) -> ToolResult:
+    """Read metric surface coordinates at known pixels without model inference.
+
+    Set image_shape to the full-frame image's [height,width]. Supply either points_rc
+    (up to 16 row,col pairs in order) or a half-open box_rc [top,left,bottom,right].
+    Coordinates lie inside the declared image. The exclusive bottom and right
+    may equal its height and width. For either selection, height_m [low,high]
+    filters the world coordinate along the unit up axis in metres from the
+    frame origin. A filtered or invalid point keeps its slot as null.
+    Returned pixel indices and image_shape refer to the native image.
+    The result describes sampled surfaces. Confirm the intended object in the
+    current images before using its coordinates.
+    """
+    try:
+        selection = ImageSelection.model_validate(selection)
+        observation = recorded_observation(
+            observations, camera=camera, step=step, image_shape=selection.image_shape
+        )
+        data = measure_selection(observation, selection)
+    except (ValueError, LookupError, OSError, RuntimeError) as exc:
+        return ToolResult(data={"status": "error", "error": str(exc)})
+    return ToolResult(data=data)
+
+
+class SegmentResult(Protocol):
+    """Typed mask result returned by :class:`Segmenter` and :class:`BatchSegmenter`."""
+
+    found: bool
+    mask: Any
+    score: float | None
+    reason: str | None
+    box: list[float] | None
 
 
 class Segmenter(Protocol):
@@ -54,7 +317,7 @@ class Segmenter(Protocol):
         text_prompt: str | None = None,
         point: list[int] | None = None,
         min_score: float = 0.2,
-    ) -> Sam3Result:
+    ) -> SegmentResult:
         """Return a mask at the supplied RGB resolution, or no candidate."""
         ...
 
@@ -69,7 +332,7 @@ class BatchSegmenter(Segmenter, Protocol):
         prompts: list[str],
         *,
         min_score: float = 0.2,
-    ) -> list[Sam3Result]:
+    ) -> list[SegmentResult]:
         """Return one mask result per text prompt on a single frame."""
         ...
 
@@ -85,7 +348,7 @@ class _TextBatchBucket:
     prompts: tuple[str, ...]
     lock: threading.Lock = field(default_factory=threading.Lock)
     image: bytes | None = None
-    results: dict[str, Sam3Result] | None = None
+    results: dict[str, Any] | None = None
     error_type: type[Exception] | None = None
     error_message: str | None = None
 
@@ -99,22 +362,25 @@ class _TextBatchBucket:
 
 
 def _encode_overlay_png(overlay: np.ndarray) -> bytes:
-    buffer = io.BytesIO()
-    Image.fromarray(overlay).save(buffer, format="PNG", compress_level=1)
-    return buffer.getvalue()
+    return encode_png_bytes(overlay, compress_level=1)
 
 
-class SegmentTool:
-    """Segment pinned RGB-D snapshots using the caller's model, calibration, and optional artifact store."""
+class PerceptionToolProvider(BaseToolProvider):
+    """Unified RGB-D perception provider exposing ``back_project`` and optional ``segment``.
+
+    Uses zero heavy imaging dependencies (pure NumPy + :mod:`rpent.utils.image`)
+    and supports batched text queries via :class:`BatchSegmenter`.
+    """
 
     def __init__(
         self,
-        *,
         observations: ObservationProvider,
-        segmenter: Segmenter | None,
+        *,
+        segmenter: Segmenter | None = None,
         state: EnvState | None = None,
         render_overlay: bool = True,
     ) -> None:
+        super().__init__("perception")
         self._observations = observations
         self._state = state
         self._namespace = uuid4().hex[:12]
@@ -124,25 +390,40 @@ class SegmentTool:
         self._index = 0
         self._batch_scopes: list[dict[_BatchKey, _TextBatchBucket]] = []
 
+    def tools(self) -> Sequence[Tool]:
+        """Return ``back_project``, plus ``segment`` when a segmenter is provided."""
+        from functools import partial
+
+        items: list[Tool] = [
+            back_project.with_handler(
+                partial(back_project, observations=self._observations)
+            )
+        ]
+        if self._segmenter is not None:
+            items.append(self.segment)
+        return tuple(items)
+
+    def readonly_batch_scope(
+        self, calls: Sequence[tuple[str, Mapping[str, Any]]]
+    ) -> AbstractContextManager[None]:
+        """Coalesce text ``segment`` calls when invoked inside ``Toolkit.execute_readonly_batch``."""
+        return self.batch_text_queries(calls)
+
     @contextmanager
     def batch_text_queries(
-        self, calls: Sequence[tuple[str, Mapping[str, Any]]]
+        self,
+        calls: Sequence[tuple[str, Mapping[str, Any]]],
+        *,
+        tool_name: str = "segment",
     ) -> Iterator[None]:
-        """Coalesce valid text ``segment`` calls targeting the same view into one RPC.
-
-        Applies across threads executing concurrently inside the context (such as
-        a ``ThreadPoolExecutor``). Calls are grouped by exact ``(camera, step,
-        min_score)`` tuple; two or more distinct prompts use ``segment_texts``
-        when supported by the segmenter, and duplicate identical prompts share
-        one call. Calls with invalid arguments are excluded before batching.
-        """
+        """Coalesce valid text ``segment`` calls targeting the same view into one RPC."""
         if self._segmenter is None:
             yield
             return
         can_batch = isinstance(self._segmenter, BatchSegmenter)
         groups: dict[_BatchKey, list[str]] = {}
         for name, args in calls:
-            if name != "segment" or not isinstance(args, Mapping):
+            if name != tool_name or not isinstance(args, Mapping):
                 continue
             try:
                 validated = self.segment.validated_kwargs(args)
@@ -205,14 +486,13 @@ class SegmentTool:
         point: list[int] | None,
         min_score: float,
         batch_key: _BatchKey | None,
-    ) -> Sam3Result:
+    ) -> Any:
         assert self._segmenter is not None
         if prompt is not None and batch_key is not None:
             bucket = self._lookup_bucket(batch_key, prompt)
             if bucket is not None:
                 with bucket.lock:
                     if bucket.image is not None and bucket.image != image:
-                        # The provider returned a different frame for the same step key.
                         bucket = None
                     else:
                         if bucket.results is None and bucket.error_type is None:
@@ -259,7 +539,7 @@ class SegmentTool:
             min_score=min_score,
         )
 
-    @tool(readonly=True)
+    @tool(readonly=True, parallel_batchable=True)
     def segment(
         self,
         camera: Annotated[str, Field(min_length=1, max_length=128)],
@@ -322,7 +602,7 @@ class SegmentTool:
 
     def segment_observation(
         self,
-        observation: GeometryObservation,
+        observation: CalibratedFrame,
         image: bytes,
         *,
         tag: str,
@@ -333,11 +613,7 @@ class SegmentTool:
         summarize: bool = False,
         prefix: str = "geometry_segment",
     ) -> ToolResult:
-        """Segment a pinned snapshot and optionally save the mask with its source identity.
-
-        ``prefix`` names the saved record, mask and overlay, keeping the public
-        tool's ``segment_*`` records separate from intermediate geometry masks.
-        """
+        """Segment a pinned snapshot and optionally save the mask with its source identity."""
         return self._segment_observation(
             observation,
             image,
@@ -353,7 +629,7 @@ class SegmentTool:
 
     def _segment_observation(
         self,
-        observation: GeometryObservation,
+        observation: CalibratedFrame,
         image: bytes,
         *,
         tag: str,
@@ -404,7 +680,7 @@ class SegmentTool:
             with self._lock:
                 index = self._index
                 self._index += 1
-        data = {
+        data: dict[str, Any] = {
             "found": mask is not None,
             "camera": observation.camera,
             "source_step": step,
@@ -435,17 +711,25 @@ class SegmentTool:
                     raise ValueError(
                         "Returned mask does not include the positive point."
                     )
-                points = observation.sample_mask(mask)
-                n_valid = len(points)
-                data.update(
-                    box=getattr(result, "box", None),
-                    n_valid=n_valid,
-                    definition="visible_mask_coordinate_median",
-                )
-                if n_valid >= 10:
-                    data["world_xyz"] = np.median(points, axis=0).tolist()
+                if observation.has_3d:
+                    points = observation.sample_mask(mask)
+                    n_valid = len(points)
+                    data.update(
+                        box=result.box,
+                        n_valid=n_valid,
+                        definition="visible_mask_coordinate_median",
+                    )
+                    if n_valid >= 10:
+                        data["world_xyz"] = np.median(points, axis=0).tolist()
+                    else:
+                        data["world_error"] = "too few valid metric samples in mask"
                 else:
-                    data["world_error"] = "too few valid metric samples in mask"
+                    data.update(
+                        box=result.box,
+                        n_valid=0,
+                        definition="visible_mask_2d_only",
+                        world_error="frame has no 3D depth or camera calibration",
+                    )
             if state is not None:
                 assert index is not None
                 mask_name = f"{prefix}_mask_{tag}_{index:03d}.npz"
@@ -481,6 +765,7 @@ class SegmentTool:
                             media_type="image/png",
                             artifact=overlay_name,
                             role="segmentation_overlay",
+                            kind="tool_image",
                         ),
                     )
                 )
@@ -497,3 +782,6 @@ class SegmentTool:
         else:
             data["segment_artifact"] = None
         return ToolResult.from_images(data=data, images=images)
+
+
+SegmentTool = PerceptionToolProvider

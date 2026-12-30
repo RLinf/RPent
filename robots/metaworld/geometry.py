@@ -18,15 +18,15 @@ from uuid import uuid4
 
 import numpy as np
 
-from components.tools.rgbd.observation import GeometryObservation
 from rpent.session import EnvState
+from rpent.tools.robot import CalibratedFrame
 
 
-def geometry_observation(rgb, depth, meta, step, frame) -> GeometryObservation:
+def geometry_observation(rgb, depth, meta, step, frame) -> CalibratedFrame:
     pose = np.eye(4)
     pose[:3, :3] = np.asarray(meta["rotation_world_from_camera"])
     pose[:3, 3] = meta["position_world"]
-    return GeometryObservation(
+    return CalibratedFrame(
         camera="primary",
         step=step,
         world_frame_id=frame,
@@ -45,7 +45,7 @@ class MetaWorldGeometryObservations:
         self.state = state
         self.frame = f"metaworld_world/{uuid4().hex}"
 
-    def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
+    def get_observation(self, *, camera: str, step: int) -> CalibratedFrame:
         if camera != "primary":
             raise ValueError("MetaWorld geometry camera is primary")
         record = self.state.get(step)

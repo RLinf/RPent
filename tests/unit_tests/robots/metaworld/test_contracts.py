@@ -86,7 +86,7 @@ def test_projection_honors_camera_axes_and_world_rotation():
     ],
 )
 def test_projection_rejects_invalid_pixels_and_depth(row, col, depth):
-    from components.tools.rgbd.observation import ImageSelection
+    from rpent.tools.perception import ImageSelection
 
     if (row, col) != (0, 0):
         with pytest.raises(ValueError):

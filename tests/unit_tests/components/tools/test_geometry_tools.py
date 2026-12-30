@@ -21,17 +21,17 @@ import pytest
 
 from components.models.molmo.client import MolmoResult
 from components.models.sam3.client import Sam3Result
-from components.tools.rgbd.geometry.geometry_tool import GeometryTool
-from components.tools.rgbd.geometry.local_point_agent import LocalPointAgent
-from components.tools.rgbd.geometry.multiview import observe_with_alternatives
-from components.tools.rgbd.observation import GeometryObservation
+from components.tools.geometry.geometry_tool import GeometryTool
+from components.tools.geometry.local_point_agent import LocalPointAgent
+from components.tools.geometry.multiview import observe_with_alternatives
 from rpent.session import EnvState
 from rpent.tools import ToolResult
+from rpent.tools.robot import CalibratedFrame as GeometryObservation
 
 
 def test_back_project_measures_declared_raster_without_claiming_identity():
-    from components.tools.rgbd.back_project import back_project
-    from components.tools.rgbd.observation import GeometryObservation
+    from rpent.tools.perception import back_project
+    from rpent.tools.robot import CalibratedFrame as GeometryObservation
 
     h, w = 24, 32
     rr, cc = np.indices((h, w))
@@ -85,7 +85,7 @@ def test_back_project_measures_declared_raster_without_claiming_identity():
 
 
 def test_text_segmentation_checks_the_positive_point_on_the_native_mask(tmp_path):
-    from components.tools.rgbd.segment import SegmentTool
+    from rpent.tools.perception import SegmentTool
 
     xyz = np.ones((6, 8, 3))
     state = EnvState(tmp_path)
@@ -169,7 +169,7 @@ def test_spatial_relation_checks_the_scene_and_the_isolated_target(
 
     from PIL import Image
 
-    from components.tools.rgbd.geometry import target_identity
+    from components.tools.geometry import target_identity
 
     if relation == "between":
         subject = "patterned black bowl"
@@ -477,7 +477,7 @@ def test_geometry_verifies_identity_and_reuses_evidence_only_within_a_step(tmp_p
 
 
 def test_back_project_uses_the_calibrated_frame_and_optical_depth():
-    from components.tools.rgbd.back_project import back_project
+    from rpent.tools.perception import back_project
 
     pose = np.eye(4)
     pose[:3, 3] = [4.0, 2.0, 1.0]
@@ -501,8 +501,8 @@ def test_back_project_uses_the_calibrated_frame_and_optical_depth():
 
 
 def test_depth_dropouts_do_not_supply_face_or_rim_boundaries():
-    from components.tools.rgbd.geometry.geometry import part_candidate_mask
-    from components.tools.rgbd.geometry.measured_rectangle import observed_face
+    from components.tools.geometry.geometry import part_candidate_mask
+    from components.tools.geometry.measured_rectangle import observed_face
 
     mask = np.zeros((72, 88), bool)
     mask[15:56, 20:68] = True
@@ -551,7 +551,7 @@ def test_depth_dropouts_do_not_supply_face_or_rim_boundaries():
 
 
 def test_rim_depth_edges_use_only_adjacent_pixels_in_the_frame():
-    from components.tools.rgbd.geometry.geometry import part_candidate_mask
+    from components.tools.geometry.geometry import part_candidate_mask
 
     mask = np.ones((12, 18), bool)
     world = np.ones((*mask.shape, 3))
@@ -620,7 +620,7 @@ def test_plate_clipped_by_two_edges_needs_a_second_view(tmp_path, with_wrist):
 
 
 def test_part_measurements_keep_independent_fits_and_reject_inconsistent_ends():
-    from components.tools.rgbd.geometry.geometry import ShapeFit, geometry_fields
+    from components.tools.geometry.geometry import ShapeFit, geometry_fields
 
     circle = {"normal": [0, 0, 1], "radius": 0.035}
     rim = ShapeFit("circle", True, {**circle, "center": [0, 0, 0.1]})
@@ -671,7 +671,7 @@ def test_geometry_requires_a_recorded_integer_step(step):
 
 
 def test_segment_rejects_stale_step_and_wrong_raster_before_inference(tmp_path):
-    from components.tools.rgbd.segment import SegmentTool
+    from rpent.tools.perception import SegmentTool
 
     state = EnvState(tmp_path)
     for _ in range(2):

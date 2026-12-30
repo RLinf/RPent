@@ -12,27 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Explicit camera observations for geometry, independent of sensor file layouts."""
+"""Calibrated immutable RGB-D camera frame with lazy sparse 3-D projection."""
 
 from __future__ import annotations
 
-import io
 import threading
-from collections.abc import Iterable, Mapping, Sequence
-from typing import Annotated, Any, Protocol, runtime_checkable
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
+from typing import Any
 
 import numpy as np
-from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 from rpent.spatial.projection import (
     CameraAxes,
     back_project_pixels,
-    map_box,
-    map_pixel,
     valid_depth,
     world_from_depth,
 )
+from rpent.tools.media import png_shape
+from rpent.utils.image import decode_rgb_png, encode_png_bytes
+
+__all__ = ["CalibratedFrame"]
 
 _OPENGL_TO_OPENCV = np.diag([1.0, -1.0, -1.0, 1.0])
 
@@ -90,14 +90,15 @@ def _validate_pixel_indices(
     return rows_i, cols_i
 
 
-class GeometryObservation:
-    """One aligned RGB/3-D observation in a caller-owned metric coordinate frame.
+class CalibratedFrame:
+    """One aligned RGB/3-D camera observation in a caller-owned metric frame.
 
     Supply either ``world_xyz`` or optical-axis ``depth_m`` with pinhole
-    ``intrinsics`` and ``camera_to_world``. By default ``camera_to_world`` uses
-    OpenCV camera axes (+Y down, +Z forward); pass ``camera_axes="opengl"`` for
-    OpenGL/USD/MuJoCo poses (+Y up, -Z forward), which are normalized to OpenCV
-    axes on construction.
+    ``intrinsics`` and ``camera_to_world`` (or set ``require_3d=False`` for
+    RGB-only cameras). By default ``camera_to_world`` uses OpenCV camera axes
+    (+Y down, +Z forward); pass ``camera_axes="opengl"`` for OpenGL/USD/MuJoCo
+    poses (+Y up, -Z forward), which are normalized to OpenCV axes on
+    construction.
 
     Depth-backed observations project lazily: sparse queries via
     :meth:`sample_pixels`, :meth:`sample_box`, and :meth:`sample_mask` only
@@ -115,6 +116,9 @@ class GeometryObservation:
     up_direction: np.ndarray | None
     valid_mask: np.ndarray
     source_refs: dict[str, str]
+    role: str | None
+    is_primary: bool
+    _has_3d: bool
     _rgb: np.ndarray | None
     _png_bytes: bytes | None
     _world_xyz: np.ndarray | None
@@ -135,6 +139,9 @@ class GeometryObservation:
         source_refs: Mapping[str, str] | None = None,
         *,
         camera_axes: CameraAxes = "opencv",
+        role: str | None = None,
+        is_primary: bool = False,
+        require_3d: bool = True,
     ) -> None:
         if (
             not camera.strip()
@@ -157,7 +164,11 @@ class GeometryObservation:
             raise ValueError("geometry images must have nonempty dimensions")
         shape = (int(rgb_snap.shape[0]), int(rgb_snap.shape[1]))
 
-        depth = None if depth_m is None else _snapshot(depth_m, float)
+        depth = None
+        if depth_m is not None:
+            depth_arr = np.asarray(depth_m)
+            depth_dtype: Any = np.float32 if depth_arr.dtype == np.float32 else float
+            depth = _snapshot(depth_arr, depth_dtype)
         if depth is not None and depth.shape != shape:
             raise ValueError("metric depth must match the RGB resolution")
 
@@ -167,12 +178,11 @@ class GeometryObservation:
             if (
                 transform.shape != (4, 4)
                 or not np.isfinite(transform).all()
-                or not np.allclose(transform[3], [0, 0, 0, 1])
-                # Native renderers may publish a rotation computed in float32.
+                or not np.allclose(transform[3], [0, 0, 0, 1], atol=1e-4)
                 or not np.allclose(
-                    transform[:3, :3].T @ transform[:3, :3], np.eye(3), atol=1e-6
+                    transform[:3, :3].T @ transform[:3, :3], np.eye(3), atol=1e-4
                 )
-                or not np.isclose(np.linalg.det(transform[:3, :3]), 1)
+                or not np.isclose(np.linalg.det(transform[:3, :3]), 1, atol=1e-4)
             ):
                 raise ValueError("camera_to_world must be a finite rigid 4x4 transform")
             if camera_axes == "opengl":
@@ -192,6 +202,7 @@ class GeometryObservation:
                 raise ValueError("intrinsics must be an invertible pinhole 3x3 matrix")
 
         world: np.ndarray | None = None
+        has_3d = True
         if world_xyz is not None:
             world = _snapshot(world_xyz, float)
             if world.shape != (*shape, 3):
@@ -202,10 +213,13 @@ class GeometryObservation:
             elif transform is not None:
                 optical_depth = (world - transform[:3, 3]) @ transform[:3, 2]
                 valid &= valid_depth(optical_depth)
-        else:
-            if depth is None or k is None or transform is None:
-                raise ValueError("supply world_xyz or depth_m with intrinsics and pose")
+        elif depth is not None and k is not None and transform is not None:
             valid = valid_depth(depth)
+        elif not require_3d:
+            has_3d = False
+            valid = np.zeros(shape, dtype=bool)
+        else:
+            raise ValueError("supply world_xyz or depth_m with intrinsics and pose")
 
         if valid_mask is not None:
             supplied = np.asarray(valid_mask)
@@ -220,22 +234,89 @@ class GeometryObservation:
                 raise ValueError("up_direction must be a finite nonzero 3-vector")
             up = _snapshot(up / np.linalg.norm(up))
 
-        object.__setattr__(self, "camera", camera)
-        object.__setattr__(self, "step", step)
-        object.__setattr__(self, "world_frame_id", world_frame_id)
-        object.__setattr__(self, "image_shape", shape)
-        object.__setattr__(self, "depth_m", depth)
-        object.__setattr__(self, "intrinsics", k)
-        object.__setattr__(self, "camera_to_world", transform)
-        object.__setattr__(self, "up_direction", up)
-        object.__setattr__(self, "valid_mask", _snapshot(valid))
-        object.__setattr__(
-            self, "source_refs", {} if source_refs is None else dict(source_refs)
+        self._init_fields(
+            camera=camera,
+            step=step,
+            world_frame_id=world_frame_id,
+            image_shape=shape,
+            depth_m=depth,
+            intrinsics=k,
+            camera_to_world=transform,
+            up_direction=up,
+            valid_mask=_snapshot(valid),
+            source_refs={} if source_refs is None else dict(source_refs),
+            role=role,
+            is_primary=bool(is_primary),
+            has_3d=has_3d,
+            rgb=rgb_snap,
+            png_bytes=None,
+            world_xyz=world,
         )
-        object.__setattr__(self, "_rgb", rgb_snap)
-        object.__setattr__(self, "_png_bytes", None)
-        object.__setattr__(self, "_world_xyz", world)
-        object.__setattr__(self, "_lock", threading.Lock())
+
+    def _init_fields(
+        self,
+        *,
+        camera: str,
+        step: int,
+        world_frame_id: str,
+        image_shape: tuple[int, int],
+        depth_m: np.ndarray | None,
+        intrinsics: np.ndarray | None,
+        camera_to_world: np.ndarray | None,
+        up_direction: np.ndarray | None,
+        valid_mask: np.ndarray,
+        source_refs: dict[str, str],
+        role: str | None,
+        is_primary: bool,
+        has_3d: bool,
+        rgb: np.ndarray | None,
+        png_bytes: bytes | None,
+        world_xyz: np.ndarray | None,
+    ) -> None:
+        for attr, val in (
+            ("camera", camera),
+            ("step", step),
+            ("world_frame_id", world_frame_id),
+            ("image_shape", image_shape),
+            ("depth_m", depth_m),
+            ("intrinsics", intrinsics),
+            ("camera_to_world", camera_to_world),
+            ("up_direction", up_direction),
+            ("valid_mask", valid_mask),
+            ("source_refs", MappingProxyType(dict(source_refs))),
+            ("role", role),
+            ("is_primary", is_primary),
+            ("_has_3d", has_3d),
+            ("_rgb", rgb),
+            ("_png_bytes", png_bytes),
+            ("_world_xyz", world_xyz),
+            ("_lock", threading.Lock()),
+        ):
+            object.__setattr__(self, attr, val)
+
+    def _clone(self, **overrides: Any) -> CalibratedFrame:
+        clone = object.__new__(CalibratedFrame)
+        fields = {
+            "camera": self.camera,
+            "step": self.step,
+            "world_frame_id": self.world_frame_id,
+            "image_shape": self.image_shape,
+            "depth_m": self.depth_m,
+            "intrinsics": self.intrinsics,
+            "camera_to_world": self.camera_to_world,
+            "up_direction": self.up_direction,
+            "valid_mask": self.valid_mask,
+            "source_refs": dict(self.source_refs),
+            "role": self.role,
+            "is_primary": self.is_primary,
+            "has_3d": self._has_3d,
+            "rgb": self._rgb,
+            "png_bytes": self._png_bytes,
+            "world_xyz": self._world_xyz,
+        }
+        fields.update(overrides)
+        clone._init_fields(**fields)
+        return clone
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(f"{type(self).__name__} is immutable")
@@ -251,18 +332,26 @@ class GeometryObservation:
         )
 
     @property
+    def has_3d(self) -> bool:
+        """Whether this frame carries metric 3-D world coordinates or calibrated depth."""
+        return self._has_3d
+
+    @property
     def rgb(self) -> np.ndarray:
         """Return the read-only RGB raster, decoding retained PNG bytes if compacted."""
         if self._rgb is not None:
             return self._rgb
         if self._png_bytes is not None:
-            with Image.open(io.BytesIO(self._png_bytes)) as img:
-                return _snapshot(np.asarray(img.convert("RGB"), dtype=np.uint8))
+            return _snapshot(decode_rgb_png(self._png_bytes))
         raise RuntimeError("RGB image was released for this observation")
 
     @property
     def world_xyz(self) -> np.ndarray:
         """Return the read-only ``[H, W, 3]`` world map, projecting lazily if needed."""
+        if not self._has_3d:
+            raise ValueError(
+                f"frame {self.camera!r} at step {self.step} has no 3-D geometry"
+            )
         world = self._world_xyz
         if world is not None:
             return world
@@ -274,6 +363,10 @@ class GeometryObservation:
             return self._world_xyz
 
     def _project_pixels(self, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+        if not self._has_3d:
+            raise ValueError(
+                f"frame {self.camera!r} at step {self.step} has no 3-D geometry"
+            )
         assert (
             self.depth_m is not None
             and self.intrinsics is not None
@@ -327,6 +420,10 @@ class GeometryObservation:
         cols: Sequence[int] | np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Sample ``(world_xyz [N, 3], valid [N])`` at native pixels without projecting the full frame."""
+        if not self._has_3d:
+            raise ValueError(
+                f"frame {self.camera!r} at step {self.step} has no 3-D geometry"
+            )
         rows_i, cols_i = _validate_pixel_indices(rows, cols, self.image_shape)
         if rows_i.size == 0:
             return np.empty((0, 3), dtype=np.float64), np.empty((0,), dtype=bool)
@@ -340,6 +437,10 @@ class GeometryObservation:
 
     def sample_box(self, r0: int, c0: int, r1: int, c1: int) -> np.ndarray:
         """Sample valid ``[K, 3]`` world points inside half-open native ``[r0:r1, c0:c1]``."""
+        if not self._has_3d:
+            raise ValueError(
+                f"frame {self.camera!r} at step {self.step} has no 3-D geometry"
+            )
         bounds = (r0, c0, r1, c1)
         height, width = self.image_shape
         if any(not _is_int(v) for v in bounds):
@@ -364,6 +465,10 @@ class GeometryObservation:
 
     def sample_mask(self, mask: np.ndarray) -> np.ndarray:
         """Sample valid ``[K, 3]`` world points inside a native boolean ``mask``."""
+        if not self._has_3d:
+            raise ValueError(
+                f"frame {self.camera!r} at step {self.step} has no 3-D geometry"
+            )
         arr = np.asarray(mask)
         if arr.dtype != np.bool_ or arr.shape != self.image_shape:
             raise ValueError(
@@ -384,13 +489,13 @@ class GeometryObservation:
         """Return optical-axis depths when supplied or derivable from the pose."""
         if self.depth_m is not None:
             return self.depth_m
-        if self.camera_to_world is not None:
+        if self._has_3d and self.camera_to_world is not None:
             transform = self.camera_to_world
             return (self.world_xyz - transform[:3, 3]) @ transform[:3, 2]
         return None
 
     def png_bytes(self) -> bytes:
-        """Encode and cache the RGB raster as PNG bytes for perception models."""
+        """Encode and cache the RGB raster as PNG bytes without Pillow."""
         cached = self._png_bytes
         if cached is not None:
             return cached
@@ -398,18 +503,27 @@ class GeometryObservation:
             if self._png_bytes is None:
                 if self._rgb is None:
                     raise RuntimeError("RGB image was released for this observation")
-                buffer = io.BytesIO()
-                Image.fromarray(self._rgb).save(buffer, format="PNG", compress_level=1)
-                object.__setattr__(self, "_png_bytes", buffer.getvalue())
+                object.__setattr__(
+                    self, "_png_bytes", encode_png_bytes(self._rgb, compress_level=1)
+                )
             return self._png_bytes
 
-    def compact_rgb(self, *, keep_png: bool = True) -> GeometryObservation:
-        """Return an immutable view with uncompressed RGB released to save memory.
+    def with_step(
+        self,
+        step: int,
+        *,
+        source_refs: Mapping[str, str] | None = None,
+    ) -> CalibratedFrame:
+        """Return an immutable copy bound to a recorded step index and optional refs."""
+        if not _is_int(step) or step < 0:
+            raise ValueError(f"step must be a nonnegative int, got {step!r}")
+        refs = dict(self.source_refs)
+        if source_refs:
+            refs.update(source_refs)
+        return self._clone(step=int(step), source_refs=refs)
 
-        Depth, calibration, and any already-materialized ``world_xyz`` remain
-        shared and read-only. When ``keep_png`` is ``True``, encoded PNG bytes
-        stay cached so :meth:`png_bytes` and :attr:`rgb` continue to work.
-        """
+    def compact_rgb(self, *, keep_png: bool = True) -> CalibratedFrame:
+        """Return an immutable view with uncompressed RGB released to save memory."""
         if self._rgb is None:
             if keep_png:
                 if self._png_bytes is None:
@@ -420,148 +534,135 @@ class GeometryObservation:
             if self._png_bytes is None:
                 return self
         retained_png = self.png_bytes() if keep_png else None
-        clone = object.__new__(GeometryObservation)
-        object.__setattr__(clone, "camera", self.camera)
-        object.__setattr__(clone, "step", self.step)
-        object.__setattr__(clone, "world_frame_id", self.world_frame_id)
-        object.__setattr__(clone, "image_shape", self.image_shape)
-        object.__setattr__(clone, "depth_m", self.depth_m)
-        object.__setattr__(clone, "intrinsics", self.intrinsics)
-        object.__setattr__(clone, "camera_to_world", self.camera_to_world)
-        object.__setattr__(clone, "up_direction", self.up_direction)
-        object.__setattr__(clone, "valid_mask", self.valid_mask)
-        object.__setattr__(clone, "source_refs", dict(self.source_refs))
-        object.__setattr__(clone, "_rgb", None)
-        object.__setattr__(clone, "_png_bytes", retained_png)
-        object.__setattr__(clone, "_world_xyz", self._world_xyz)
-        object.__setattr__(clone, "_lock", threading.Lock())
-        return clone
+        return self._clone(rgb=None, png_bytes=retained_png)
 
+    @classmethod
+    def from_png(
+        cls,
+        *,
+        camera: str,
+        step: int,
+        world_frame_id: str,
+        png_bytes: bytes,
+        world_xyz: np.ndarray | None = None,
+        depth_m: np.ndarray | None = None,
+        intrinsics: np.ndarray | None = None,
+        camera_to_world: np.ndarray | None = None,
+        up_direction: np.ndarray | None = None,
+        valid_mask: np.ndarray | None = None,
+        source_refs: Mapping[str, str] | None = None,
+        camera_axes: CameraAxes = "opencv",
+        role: str | None = None,
+        is_primary: bool = False,
+        require_3d: bool = True,
+    ) -> CalibratedFrame:
+        """Build an immutable frame directly from encoded PNG bytes without decoding RGB eagerly."""
+        if (
+            not camera.strip()
+            or not world_frame_id.strip()
+            or not _is_int(step)
+            or step < 0
+        ):
+            raise ValueError(
+                "observation requires a camera, frame ID and recorded step"
+            )
+        step = int(step)
+        if camera_axes not in ("opencv", "opengl"):
+            raise ValueError(
+                f"camera_axes must be 'opencv' or 'opengl', got {camera_axes!r}"
+            )
+        raw_png = bytes(png_bytes)
+        shape = png_shape(raw_png)
+        if shape is None or min(shape) < 1:
+            raise ValueError("png_bytes must be a valid non-empty PNG image")
 
-class ObservationProvider(Protocol):
-    """Resolve camera names and steps without exposing environment file conventions."""
+        depth = None
+        if depth_m is not None:
+            depth_arr = np.asarray(depth_m)
+            depth_dtype: Any = np.float32 if depth_arr.dtype == np.float32 else float
+            depth = _snapshot(depth_arr, depth_dtype)
+        if depth is not None and depth.shape != shape:
+            raise ValueError("metric depth must match the RGB resolution")
 
-    def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
-        """Return one aligned snapshot; resolve step=-1 to its recorded source step."""
-        ...
+        transform = camera_to_world
+        if transform is not None:
+            transform = _snapshot(transform, float)
+            if (
+                transform.shape != (4, 4)
+                or not np.isfinite(transform).all()
+                or not np.allclose(transform[3], [0, 0, 0, 1], atol=1e-4)
+                or not np.allclose(
+                    transform[:3, :3].T @ transform[:3, :3], np.eye(3), atol=1e-4
+                )
+                or not np.isclose(np.linalg.det(transform[:3, :3]), 1, atol=1e-4)
+            ):
+                raise ValueError("camera_to_world must be a finite rigid 4x4 transform")
+            if camera_axes == "opengl":
+                transform = _snapshot(transform @ _OPENGL_TO_OPENCV, float)
+        elif camera_axes == "opengl":
+            raise ValueError("camera_axes='opengl' requires camera_to_world")
 
+        k = intrinsics
+        if k is not None:
+            k = _snapshot(k, float)
+            if (
+                k.shape != (3, 3)
+                or not np.isfinite(k).all()
+                or abs(np.linalg.det(k)) < 1e-12
+                or not np.allclose(k[2], [0, 0, 1])
+            ):
+                raise ValueError("intrinsics must be an invertible pinhole 3x3 matrix")
 
-@runtime_checkable
-class _MultiResolutionProvider(ObservationProvider, Protocol):
-    def get_observation_at_shape(
-        self, *, camera: str, step: int, image_shape: list[int]
-    ) -> GeometryObservation: ...
+        world: np.ndarray | None = None
+        has_3d = True
+        if world_xyz is not None:
+            world = _snapshot(world_xyz, float)
+            if world.shape != (*shape, 3):
+                raise ValueError("world_xyz must match RGB with shape [H,W,3]")
+            valid = np.isfinite(world).all(axis=-1)
+            if depth is not None:
+                valid &= valid_depth(depth)
+            elif transform is not None:
+                optical_depth = (world - transform[:3, 3]) @ transform[:3, 2]
+                valid &= valid_depth(optical_depth)
+        elif depth is not None and k is not None and transform is not None:
+            valid = valid_depth(depth)
+        elif not require_3d:
+            has_3d = False
+            valid = np.zeros(shape, dtype=bool)
+        else:
+            raise ValueError("supply world_xyz or depth_m with intrinsics and pose")
 
+        if valid_mask is not None:
+            supplied = np.asarray(valid_mask)
+            if supplied.shape != shape or supplied.dtype != np.bool_:
+                raise ValueError("valid_mask must be a boolean array matching RGB")
+            valid &= supplied
 
-def recorded_observation(
-    provider: ObservationProvider,
-    *,
-    camera: str,
-    step: int,
-    image_shape: list[int] | None = None,
-) -> GeometryObservation:
-    """Resolve one recorded view and check its identity before using any pixels."""
-    if not _is_int(step) or step < -1:
-        raise ValueError(f"Expected -1 or a recorded step, got {step!r}.")
-    step = int(step)
-    if image_shape is not None and isinstance(provider, _MultiResolutionProvider):
-        obs = provider.get_observation_at_shape(
-            camera=camera, step=step, image_shape=image_shape
+        up = up_direction
+        if up is not None:
+            up = np.asarray(up, dtype=float)
+            if up.shape != (3,) or not np.isfinite(up).all() or np.linalg.norm(up) == 0:
+                raise ValueError("up_direction must be a finite nonzero 3-vector")
+            up = _snapshot(up / np.linalg.norm(up))
+
+        frame = object.__new__(cls)
+        frame._init_fields(
+            camera=camera,
+            step=step,
+            world_frame_id=world_frame_id,
+            image_shape=shape,
+            depth_m=depth,
+            intrinsics=k,
+            camera_to_world=transform,
+            up_direction=up,
+            valid_mask=_snapshot(valid),
+            source_refs={} if source_refs is None else dict(source_refs),
+            role=role,
+            is_primary=bool(is_primary),
+            has_3d=has_3d,
+            rgb=None,
+            png_bytes=raw_png,
+            world_xyz=world,
         )
-    else:
-        obs = provider.get_observation(camera=camera, step=step)
-    if (
-        not isinstance(obs, GeometryObservation)
-        or obs.camera != camera
-        or (step >= 0 and obs.step != step)
-    ):
-        raise ValueError("Provider returned a different camera or step.")
-    if image_shape is not None:
-        _check_raster(image_shape, obs)
-    return obs
-
-
-def _check_raster(image_shape: list[int], obs: GeometryObservation) -> None:
-    h, w = image_shape
-    nh, nw = obs.image_shape
-    if h * nw != w * nh:
-        raise ValueError(
-            "Selection must use the full calibrated image at its original aspect ratio."
-        )
-
-
-class MultiViewObservationProvider(ObservationProvider, Protocol):
-    """Optionally enumerate additional calibrated snapshots; acquisition belongs to the caller."""
-
-    def additional_observations(
-        self, primary: GeometryObservation
-    ) -> Iterable[GeometryObservation]:
-        """Yield other actual cameras in the same metric frame and identify their recorded step."""
-        ...
-
-
-Index = Annotated[int, Field(strict=True, ge=0)]
-Size = Annotated[int, Field(strict=True, gt=0)]
-
-
-class ImageSelection(BaseModel):
-    """Native or resized full-frame pixels, with exclusive bottom/right box edges."""
-
-    model_config = ConfigDict(extra="forbid")
-    image_shape: Annotated[
-        list[Size],
-        Field(
-            min_length=2,
-            max_length=2,
-            description="Height and width of the image used to select these pixels.",
-        ),
-    ]
-    points_rc: (
-        Annotated[
-            list[Annotated[list[Index], Field(min_length=2, max_length=2)]],
-            Field(min_length=1, max_length=16),
-        ]
-        | None
-    ) = None
-    box_rc: Annotated[list[Index], Field(min_length=4, max_length=4)] | None = None
-    height_m: (
-        Annotated[list[FiniteFloat | None], Field(min_length=2, max_length=2)] | None
-    ) = None
-
-    @model_validator(mode="after")
-    def check_extent(self):
-        if (self.points_rc is None) == (self.box_rc is None):
-            raise ValueError("Supply points_rc or box_rc.")
-        h, w = self.image_shape
-        for i, (r, c) in enumerate(self.points_rc or ()):
-            if r >= h or c >= w:
-                raise ValueError(
-                    f"Pixel [{r}, {c}] at index {i} exceeds image_shape [{h}, {w}]. "
-                    f"Choose rows 0..{h - 1} and columns 0..{w - 1} on the same "
-                    "image used to declare image_shape."
-                )
-        if self.box_rc:
-            r0, c0, r1, c1 = self.box_rc
-            if not (r0 < r1 <= h and c0 < c1 <= w):
-                raise ValueError(
-                    f"box_rc={self.box_rc} is invalid for image_shape [{h}, {w}]. "
-                    f"Use 0 <= top < bottom <= {h} and 0 <= left < right <= {w}. "
-                    "Select the visible box on the same image used to declare image_shape."
-                )
-        if self.height_m is not None:
-            low, high = self.height_m
-            if low is not None and high is not None and low > high:
-                raise ValueError(
-                    "height_m is [low, high] in metres and requires low <= high."
-                )
-        return self
-
-    def native(self, obs: GeometryObservation):
-        """Map pixel centers and half-open boxes to the measured raster."""
-        nh, nw = obs.image_shape
-        _check_raster(self.image_shape, obs)
-        if self.points_rc is not None:
-            return [
-                map_pixel(point, self.image_shape, (nh, nw)) for point in self.points_rc
-            ], None
-        return [], map_box(self.box_rc, self.image_shape, (nh, nw))
+        return frame

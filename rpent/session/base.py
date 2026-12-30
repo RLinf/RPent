@@ -126,6 +126,11 @@ class EnvState:
         self._id_counters = dict.fromkeys(("P", "T", "O", "A", "V"), 0)
         self.reset()
 
+    @property
+    def output_dir(self) -> Path:
+        """Return the root directory where this session writes state and artifacts."""
+        return self._output_dir
+
     # -- private file resolution -----------------------------------------
 
     @staticmethod
@@ -945,10 +950,13 @@ class EnvState:
             )
             try:
                 if suffix in _IMAGE_SUFFIXES:
-                    array = np.asarray(value)
-                    if array.dtype != np.uint8:
-                        array = array.astype(np.uint8)
-                    imageio.imwrite(temporary, array)
+                    if isinstance(value, (bytes, bytearray, memoryview)):
+                        temporary.write_bytes(bytes(value))
+                    else:
+                        array = np.asarray(value)
+                        if array.dtype != np.uint8:
+                            array = array.astype(np.uint8)
+                        imageio.imwrite(temporary, array)
                 elif suffix == ".npy":
                     np.save(temporary, np.asarray(value))
                 elif suffix == ".npz":
