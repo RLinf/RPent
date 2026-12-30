@@ -38,9 +38,12 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from rpent.tools.docstring import parse_google_docstring
-from rpent.tools.observation import CameraMetadata, legacy_images
+from rpent.tools.execution import VALID_LOCK_GROUPS, LockGroup
+from rpent.tools.media import CameraMetadata, legacy_images
 
 ParamsT = ParamSpec("ParamsT")
+ObservationMode = Literal["none", "auto", "full"]
+VALID_OBSERVATION_MODES: tuple[ObservationMode, ...] = ("none", "auto", "full")
 MAX_TOOL_TEXT_BYTES = 60000
 FINISH_TOOLS = frozenset({"finish", "python"})
 _KEEP = object()
@@ -158,6 +161,10 @@ def tool_error(code: str, message: str, **details: Any) -> ToolResult:
     )
 
 
+class ToolRefusedError(PermissionError):
+    """Raised when a tool refuses execution before any side effects occur."""
+
+
 class ToolValidationError(ValueError):
     """Structured argument validation failure raised by :class:`ToolSpec`."""
 
@@ -200,6 +207,8 @@ def _find_non_finite(value: Any, path: tuple[Any, ...] = ()) -> tuple[Any, ...] 
     """Return the first path holding a NaN/Inf float, or ``None`` if finite."""
     if isinstance(value, float):
         return None if math.isfinite(value) else path
+    if isinstance(value, BaseModel):
+        return _find_non_finite(value.model_dump(mode="python"), path)
     if isinstance(value, Mapping):
         for key, item in value.items():
             bad = _find_non_finite(item, (*path, key))
@@ -240,7 +249,7 @@ def _strip_descriptions(value: Any) -> Any:
 class _ToolJsonSchema(GenerateJsonSchema):
     """Publish tool schemas without Python metadata or implicit defaults.
 
-    Field(json_schema_extra={"default": ...}) explicitly advertises a default.
+    ``Field(json_schema_extra={"default": ...})`` explicitly advertises a default.
     Runtime argument validation remains independent of schema presentation.
     """
 
@@ -286,10 +295,17 @@ class _ToolJsonSchema(GenerateJsonSchema):
 class ToolSpec:
     """Stateless, serializable tool declaration and argument validator.
 
-    ``ToolSpec`` separates a tool's model-facing contract (name, description,
-    JSON Schema, validation, scheduling metadata) from its runtime handler so
-    planners, code-policy sandboxes, and remote agents can inspect, transform,
-    and validate calls without instantiating environment or robot resources.
+    Scheduling and observation behavior are governed by three orthogonal axes:
+    - ``readonly``: whether the tool leaves external/robot state unchanged.
+    - ``lock_group`` + ``exclusive``: resource lock domain (``"robot"``,
+      ``"workspace"``, or ``None`` for unlocked digital parallelism) and
+      whether the call requires exclusive ownership within that domain
+      (defaults to ``not readonly`` when ``lock_group is not None``, else
+      ``False``; explicit ``exclusive=True`` with ``lock_group=None`` is rejected).
+    - ``observation_mode``: whether ``Toolkit`` skips (``"none"``), filters
+      (``"auto"``), or returns all (``"full"``) post-call robot observations
+      (any mode other than ``"none"`` requires ``exclusive=True`` and
+      ``lock_group="robot"``).
     """
 
     name: str
@@ -297,23 +313,136 @@ class ToolSpec:
     _input_schema: dict[str, Any]
     args_schema: type[BaseModel] | None = None
     readonly: bool = False
+    exclusive: bool | None = None
+    lock_group: LockGroup | None = "robot"
+    observation_mode: ObservationMode | None = None
     parallel_batchable: bool = False
     preserve_result: bool = False
     action_source: Literal["tool_computed", "direct"] = "tool_computed"
+    action_contract: str | None = None
     requires_action_model: bool = False
     uncertain_on_error: bool | None = None
+    destructive: bool | None = None
+    idempotent: bool | None = None
+    open_world: bool | None = None
     _validate_json_schema: bool = field(default=True, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError(
+                f"ToolSpec name must be a non-empty string, got {self.name!r}"
+            )
+        if self.name != self.name.strip():
+            object.__setattr__(self, "name", self.name.strip())
+
+        if self.action_contract is not None:
+            if (
+                not isinstance(self.action_contract, str)
+                or not self.action_contract.strip()
+            ):
+                raise ValueError(
+                    f"Tool {self.name!r} action_contract must be None or a non-empty string, "
+                    f"got {self.action_contract!r}"
+                )
+            object.__setattr__(self, "action_contract", self.action_contract.strip())
+
+        if self.lock_group is not None:
+            if (
+                not isinstance(self.lock_group, str)
+                or self.lock_group not in VALID_LOCK_GROUPS
+            ):
+                raise ValueError(
+                    f"Tool {self.name!r} lock_group must be None or one of "
+                    f"{sorted(VALID_LOCK_GROUPS)}, got {self.lock_group!r}"
+                )
+
+        if self.observation_mode is not None and (
+            self.observation_mode not in VALID_OBSERVATION_MODES
+        ):
+            raise ValueError(
+                f"Tool {self.name!r} observation_mode must be one of "
+                f"{VALID_OBSERVATION_MODES}, got {self.observation_mode!r}"
+            )
+
+        for flag_name in (
+            "uncertain_on_error",
+            "destructive",
+            "idempotent",
+            "open_world",
+        ):
+            flag_value = getattr(self, flag_name)
+            if flag_value is not None and not isinstance(flag_value, bool):
+                raise ValueError(
+                    f"Tool {self.name!r} {flag_name} must be a bool or None, "
+                    f"got {flag_value!r}"
+                )
+
+        if self.readonly and self.destructive is True:
+            raise ValueError(
+                f"Tool {self.name!r} cannot combine readonly=True with destructive=True"
+            )
+
+        if self.is_exclusive and self.lock_group is None:
+            raise ValueError(
+                f"Tool {self.name!r} cannot combine exclusive=True with "
+                "lock_group=None; specify a lock_group (e.g. 'robot' or 'workspace')"
+            )
+
+        if self.resolved_observation_mode != "none" and (
+            not self.is_exclusive or self.lock_group != "robot"
+        ):
+            raise ValueError(
+                f"Tool {self.name!r} cannot set "
+                f"observation_mode={self.resolved_observation_mode!r} without "
+                "exclusive=True and lock_group='robot' "
+                f"(got exclusive={self.is_exclusive!r}, lock_group={self.lock_group!r})"
+            )
+
         if self.parallel_batchable and (
-            not self.readonly or self.may_have_side_effects_on_error
+            not self.readonly
+            or self.is_exclusive
+            or self.resolved_observation_mode != "none"
+            or self.may_have_side_effects_on_error
         ):
             raise ValueError(
                 f"Tool {self.name!r} cannot set parallel_batchable=True unless "
-                "readonly=True and uncertain_on_error is not True "
-                f"(got readonly={self.readonly!r}, "
+                "readonly=True, exclusive=False, observation_mode='none', and "
+                "uncertain_on_error is not True "
+                f"(got readonly={self.readonly!r}, exclusive={self.is_exclusive!r}, "
+                f"observation_mode={self.resolved_observation_mode!r}, "
                 f"uncertain_on_error={self.uncertain_on_error!r})"
             )
+
+    @property
+    def is_exclusive(self) -> bool:
+        """Whether this tool requires exclusive ownership within ``lock_group``."""
+        if self.exclusive is not None:
+            return self.exclusive
+        if self.lock_group is None:
+            return False
+        return not self.readonly
+
+    @property
+    def resolved_observation_mode(self) -> ObservationMode:
+        """Resolved post-call observation capture policy."""
+        if self.observation_mode is not None:
+            return self.observation_mode
+        if self.readonly:
+            return "none"
+        return "auto" if self.lock_group == "robot" else "none"
+
+    def mcp_annotations(self) -> dict[str, bool]:
+        """Return spec-compliant MCP ``ToolAnnotations`` derived from this spec."""
+        return {
+            "readOnlyHint": self.readonly,
+            "destructiveHint": (not self.readonly)
+            if self.destructive is None
+            else self.destructive,
+            "idempotentHint": self.readonly
+            if self.idempotent is None
+            else self.idempotent,
+            "openWorldHint": False if self.open_world is None else self.open_world,
+        }
 
     @property
     def input_schema(self) -> dict[str, Any]:
@@ -322,12 +451,10 @@ class ToolSpec:
 
     @property
     def may_have_side_effects_on_error(self) -> bool:
-        """Whether a failed execution may have mutated external state."""
-        return (
-            not self.readonly
-            if self.uncertain_on_error is None
-            else self.uncertain_on_error
-        )
+        """Whether a failed execution may have left robot/simulator state uncertain."""
+        if self.uncertain_on_error is not None:
+            return self.uncertain_on_error
+        return (not self.readonly) and (self.lock_group == "robot")
 
     def _with_schema(
         self,
@@ -376,9 +503,10 @@ class ToolSpec:
     def validate(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """Validate model-supplied arguments and return handler keyword arguments.
 
-        Validates strict Pydantic types when ``args_schema`` is attached,
-        enforces JSON Schema constraints via Draft 2020-12 when the schema
-        extends or replaces ``args_schema``, and rejects non-finite floats.
+        Rejects non-finite floats unconditionally (including inside nested
+        Pydantic models), validates strict Pydantic types when ``args_schema``
+        is attached, and enforces JSON Schema constraints via Draft 2020-12
+        when the schema extends or replaces ``args_schema``.
 
         Args:
             arguments: Raw JSON-compatible argument mapping from the model.
@@ -401,6 +529,18 @@ class ToolSpec:
                 ],
             )
         raw_args = dict(arguments)
+        bad_path = _find_non_finite(raw_args)
+        if bad_path is not None:
+            raise ToolValidationError(
+                self.name,
+                [
+                    {
+                        "type": "finite_number",
+                        "loc": bad_path,
+                        "msg": "Input should be a finite number",
+                    }
+                ],
+            )
         if self.args_schema is not None:
             try:
                 parameters = self.args_schema.model_validate(raw_args, strict=True)
@@ -419,18 +559,6 @@ class ToolSpec:
             }
             kwargs.update(parameters.model_extra or {})
         else:
-            bad_path = _find_non_finite(raw_args)
-            if bad_path is not None:
-                raise ToolValidationError(
-                    self.name,
-                    [
-                        {
-                            "type": "finite_number",
-                            "loc": bad_path,
-                            "msg": "Input should be a finite number",
-                        }
-                    ],
-                )
             kwargs = raw_args
 
         if self.args_schema is None or self._validate_json_schema:
@@ -476,8 +604,8 @@ class Tool(Generic[ParamsT]):
     """A callable tool pairing a :class:`ToolSpec` contract with a Python handler.
 
     Access through an instance binds the handler to that instance. Direct Python
-    calls keep the handler's usual semantics; Toolkit validates model input before
-    execution. Neither binding nor validation creates robot resources.
+    calls keep the handler's usual semantics; ``Toolkit`` validates model input
+    before execution. Neither binding nor validation creates robot resources.
     """
 
     spec: ToolSpec
@@ -506,8 +634,23 @@ class Tool(Generic[ParamsT]):
 
     @property
     def readonly(self) -> bool:
-        """Whether calls may execute concurrently with other readonly tools."""
+        """Whether calls leave external/robot state unchanged."""
         return self.spec.readonly
+
+    @property
+    def exclusive(self) -> bool:
+        """Whether calls require exclusive ownership within ``lock_group``."""
+        return self.spec.is_exclusive
+
+    @property
+    def lock_group(self) -> LockGroup | None:
+        """Return the scheduler resource lock domain, or ``None`` for unlocked calls."""
+        return self.spec.lock_group
+
+    @property
+    def observation_mode(self) -> ObservationMode:
+        """Return post-call observation capture policy (``none``, ``auto``, or ``full``)."""
+        return self.spec.resolved_observation_mode
 
     @property
     def parallel_batchable(self) -> bool:
@@ -525,6 +668,11 @@ class Tool(Generic[ParamsT]):
         return self.spec.action_source
 
     @property
+    def action_contract(self) -> str | None:
+        """Return the optional versioned action contract stamped at tool dispatch."""
+        return self.spec.action_contract
+
+    @property
     def requires_action_model(self) -> bool:
         """Whether registering this tool requires an active action model."""
         return self.spec.requires_action_model
@@ -536,8 +684,12 @@ class Tool(Generic[ParamsT]):
 
     @property
     def may_have_side_effects_on_error(self) -> bool:
-        """Whether a failed execution may have mutated external state."""
+        """Whether a failed execution may have left robot/simulator state uncertain."""
         return self.spec.may_have_side_effects_on_error
+
+    def mcp_annotations(self) -> dict[str, bool]:
+        """Return spec-compliant MCP ``ToolAnnotations`` derived from this tool."""
+        return self.spec.mcp_annotations()
 
     def validated_kwargs(self, raw: Mapping[str, Any]) -> dict[str, Any]:
         """Validate model-supplied arguments through :meth:`ToolSpec.validate`."""
@@ -550,17 +702,28 @@ class Tool(Generic[ParamsT]):
     def wrap(
         self,
         *,
+        name: str | None = None,
         description: str | None = None,
         input_schema: Mapping[str, Any] | None = None,
         args_schema: Any = _KEEP,
         transform_args: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         transform_result: Callable[[ToolResult], ToolResult] | None = None,
         readonly: bool | None = None,
+        exclusive: Any = _KEEP,
+        lock_group: Any = _KEEP,
+        observation_mode: Any = _KEEP,
         parallel_batchable: bool | None = None,
+        preserve_result: bool | None = None,
+        action_contract: Any = _KEEP,
+        uncertain_on_error: Any = _KEEP,
+        destructive: Any = _KEEP,
+        idempotent: Any = _KEEP,
+        open_world: Any = _KEEP,
     ) -> Tool:
-        """Customize a tool's description, schema, scheduling, or I/O codecs.
+        """Customize a tool's name, description, schema, scheduling, or I/O codecs.
 
         Args:
+            name: Optional replacement published tool name.
             description: Optional replacement model-facing description.
             input_schema: Optional replacement JSON Schema.
             args_schema: Optional replacement Pydantic model, ``None`` to rely
@@ -568,11 +731,23 @@ class Tool(Generic[ParamsT]):
             transform_args: Optional codec applied to validated kwargs before
                 calling the inner handler.
             transform_result: Optional codec applied to the inner ``ToolResult``.
-            readonly: Optional replacement readonly scheduling flag. Clearing
-                ``readonly`` also clears ``parallel_batchable`` unless
-                ``parallel_batchable`` is supplied explicitly.
+            readonly: Optional replacement readonly flag. Clearing ``readonly``
+                also clears ``parallel_batchable`` unless supplied explicitly.
+            exclusive: Optional replacement exclusivity flag within ``lock_group``.
+            lock_group: Optional replacement scheduler lock domain (``"robot"``,
+                ``"workspace"``, or ``None`` for unlocked calls).
+            observation_mode: Optional replacement post-call observation capture
+                policy (``"none"``, ``"auto"``, or ``"full"``).
             parallel_batchable: Optional replacement readonly-batching opt-in
-                flag. Requires ``readonly=True`` and ``uncertain_on_error is not True``.
+                flag. Requires ``readonly=True``, ``exclusive=False``,
+                ``observation_mode="none"``, and ``uncertain_on_error is not True``.
+            preserve_result: Optional replacement flag controlling whether
+                ``Toolkit`` preserves native payload under ``tool_result``.
+            action_contract: Optional replacement versioned contract identifier.
+            uncertain_on_error: Optional replacement side-effect-on-error override.
+            destructive: Optional MCP ``destructiveHint`` override.
+            idempotent: Optional MCP ``idempotentHint`` override.
+            open_world: Optional MCP ``openWorldHint`` override.
 
         Returns:
             A new :class:`Tool` reflecting the requested transformations.
@@ -582,6 +757,8 @@ class Tool(Generic[ParamsT]):
         ):
             raise TypeError("Bind an instance tool before wrapping its handler")
         spec = self.spec
+        if name is not None:
+            spec = replace(spec, name=name)
         if input_schema is not None:
             resolved_args_schema = (
                 None
@@ -591,23 +768,100 @@ class Tool(Generic[ParamsT]):
             spec = spec._with_schema(
                 input_schema, description=description, args_schema=resolved_args_schema
             )
-        elif description is not None:
-            spec = replace(spec, description=description)
-        elif args_schema is not _KEEP:
-            spec = replace(spec, args_schema=args_schema)
+        else:
+            if description is not None:
+                spec = replace(spec, description=description)
+            if args_schema is not _KEEP:
+                if args_schema is None:
+                    spec = replace(spec, args_schema=None, _validate_json_schema=True)
+                else:
+                    if not (
+                        isinstance(args_schema, type)
+                        and issubclass(args_schema, BaseModel)
+                    ):
+                        raise TypeError(
+                            "args_schema must be a Pydantic BaseModel subclass or None, "
+                            f"got {type(args_schema).__name__}"
+                        )
+                    spec = replace(
+                        spec,
+                        args_schema=args_schema,
+                        _input_schema=args_schema.model_json_schema(
+                            schema_generator=_ToolJsonSchema
+                        ),
+                        _validate_json_schema=bool(
+                            args_schema.model_config.get("json_schema_extra")
+                        ),
+                    )
 
-        if readonly is not None or parallel_batchable is not None:
-            resolved_readonly = spec.readonly if readonly is None else readonly
-            resolved_batchable = (
-                (False if resolved_readonly is False else spec.parallel_batchable)
-                if parallel_batchable is None
-                else parallel_batchable
-            )
-            spec = replace(
-                spec,
-                readonly=resolved_readonly,
-                parallel_batchable=resolved_batchable,
-            )
+        updates: dict[str, Any] = {}
+        if readonly is not None:
+            updates["readonly"] = readonly
+        if exclusive is not _KEEP:
+            updates["exclusive"] = exclusive
+        if lock_group is not _KEEP:
+            updates["lock_group"] = lock_group
+        if observation_mode is not _KEEP:
+            updates["observation_mode"] = observation_mode
+        if preserve_result is not None:
+            updates["preserve_result"] = preserve_result
+        if action_contract is not _KEEP:
+            updates["action_contract"] = action_contract
+        if uncertain_on_error is not _KEEP:
+            updates["uncertain_on_error"] = uncertain_on_error
+        if destructive is not _KEEP:
+            updates["destructive"] = destructive
+        if idempotent is not _KEEP:
+            updates["idempotent"] = idempotent
+        if open_world is not _KEEP:
+            updates["open_world"] = open_world
+        if parallel_batchable is not None:
+            updates["parallel_batchable"] = parallel_batchable
+
+        if updates:
+            resolved_readonly = updates.get("readonly", spec.readonly)
+            # Switching a tool to readonly without explicitly keeping destructive=True
+            # clears an inherited destructive=True override so MCP tools can be wrapped.
+            if (
+                resolved_readonly
+                and "destructive" not in updates
+                and spec.destructive is True
+            ):
+                updates["destructive"] = None
+            if "parallel_batchable" not in updates and spec.parallel_batchable:
+                next_lock_group = updates.get("lock_group", spec.lock_group)
+                next_exclusive_raw = updates.get("exclusive", spec.exclusive)
+                next_exclusive = (
+                    next_exclusive_raw
+                    if next_exclusive_raw is not None
+                    else (False if next_lock_group is None else not resolved_readonly)
+                )
+                next_obs_raw = updates.get("observation_mode", spec.observation_mode)
+                next_obs = (
+                    next_obs_raw
+                    if next_obs_raw is not None
+                    else (
+                        "none"
+                        if resolved_readonly
+                        else ("auto" if next_lock_group == "robot" else "none")
+                    )
+                )
+                next_uncertain_raw = updates.get(
+                    "uncertain_on_error", spec.uncertain_on_error
+                )
+                next_uncertain = (
+                    next_uncertain_raw
+                    if next_uncertain_raw is not None
+                    else ((not resolved_readonly) and (next_lock_group == "robot"))
+                )
+                if (
+                    not resolved_readonly
+                    or next_exclusive
+                    or next_obs != "none"
+                    or next_uncertain
+                ):
+                    updates["parallel_batchable"] = False
+            spec = replace(spec, **updates)
 
         handler: Callable[..., ToolResult] = self.handler
         unbound = self._unbound_method
@@ -646,31 +900,46 @@ def tool(
     *,
     name: str | None = None,
     readonly: bool = False,
+    exclusive: bool | None = None,
+    lock_group: LockGroup | None = "robot",
+    observation_mode: ObservationMode | None = None,
     parallel_batchable: bool = False,
+    preserve_result: bool = False,
+    action_contract: str | None = None,
     requires_action_model: bool = False,
     uncertain_on_error: bool | None = None,
+    destructive: bool | None = None,
+    idempotent: bool | None = None,
+    open_world: bool | None = None,
     exclude: tuple[str, ...] = (),
     json_schema_extra: dict[str, Any] | None = None,
 ) -> Any:
     """Declare a tool from a function or an instance method with typed parameters.
 
-    Google-style docstrings supply tool and parameter descriptions. Annotated Field
-    constraints become part of the generated schema; advertise defaults explicitly
-    with Field(json_schema_extra={"default": ...}). A leading
-    self is bound by Python and excluded from model inputs. Use
-    @tool(readonly=True) to allow concurrent readonly calls and skip Toolkit's
-    automatic observation capture. Set parallel_batchable=True alongside
-    readonly=True to opt a pure read-only tool into multi-call planner batches.
-    Other calls execute exclusively.
-    uncertain_on_error declares whether a failed handler may leave side effects;
-    None defaults to not readonly. Explicitly enable it for readonly tools that
-    write persistent resources. This metadata does not affect scheduling or the
-    model's argument schema.
+    Google-style docstrings supply tool and parameter descriptions. ``Annotated``
+    ``Field`` constraints become part of the generated schema; advertise defaults
+    explicitly with ``Field(json_schema_extra={"default": ...})``. A leading
+    ``self`` is bound by Python and excluded from model inputs.
 
-    name overrides the published tool name. exclude names internal resources
-    supplied by the caller. Parameters without defaults are required.
-    json_schema_extra supplies root-level schema metadata. requires_action_model
-    gates registration when the toolkit has no action model.
+    Scheduling and observation behavior follow three orthogonal axes:
+    - ``readonly=True`` allows concurrent shared calls within ``lock_group`` and
+      defaults ``observation_mode`` to ``"none"``; set ``parallel_batchable=True``
+      alongside ``readonly=True`` to opt pure read-only tools into planner batches.
+    - ``lock_group`` scopes serialization (``"robot"``, ``"workspace"``, or
+      ``None`` for unlocked digital/MCP calls); ``exclusive`` defaults to
+      ``not readonly`` when ``lock_group is not None`` and ``False`` otherwise.
+    - ``observation_mode`` selects post-call observation capture (``"none"``,
+      ``"auto"``, or ``"full"``; modes other than ``"none"`` require
+      ``exclusive=True`` and ``lock_group="robot"``).
+    - ``uncertain_on_error`` declares whether a failed handler may leave side
+      effects; ``None`` defaults to ``(not readonly) and (lock_group == "robot")``.
+      Explicitly enable it for workspace file-writing tools such as
+      ``write_text_file``.
+
+    ``name`` overrides the published tool name. ``exclude`` names internal
+    resources supplied by the caller. Parameters without defaults are required.
+    ``json_schema_extra`` supplies root-level schema metadata.
+    ``requires_action_model`` gates registration when no action model is active.
     """
     namespace = dict(sys._getframe(1).f_locals)
     if function is None:
@@ -680,9 +949,17 @@ def tool(
             namespace,
             tool_name=name,
             readonly=readonly,
+            exclusive=exclusive,
+            lock_group=lock_group,
+            observation_mode=observation_mode,
             parallel_batchable=parallel_batchable,
+            preserve_result=preserve_result,
+            action_contract=action_contract,
             requires_action_model=requires_action_model,
             uncertain_on_error=uncertain_on_error,
+            destructive=destructive,
+            idempotent=idempotent,
+            open_world=open_world,
             json_schema_extra=json_schema_extra,
         )
     return _declare_tool(
@@ -691,9 +968,17 @@ def tool(
         namespace,
         tool_name=name,
         readonly=readonly,
+        exclusive=exclusive,
+        lock_group=lock_group,
+        observation_mode=observation_mode,
         parallel_batchable=parallel_batchable,
+        preserve_result=preserve_result,
+        action_contract=action_contract,
         requires_action_model=requires_action_model,
         uncertain_on_error=uncertain_on_error,
+        destructive=destructive,
+        idempotent=idempotent,
+        open_world=open_world,
         json_schema_extra=json_schema_extra,
     )
 
@@ -705,9 +990,17 @@ def _declare_tool(
     *,
     tool_name: str | None,
     readonly: bool,
+    exclusive: bool | None,
+    lock_group: LockGroup | None,
+    observation_mode: ObservationMode | None,
     parallel_batchable: bool,
+    preserve_result: bool,
+    action_contract: str | None,
     requires_action_model: bool,
     uncertain_on_error: bool | None,
+    destructive: bool | None,
+    idempotent: bool | None,
+    open_world: bool | None,
     json_schema_extra: dict[str, Any] | None,
 ) -> Tool:
     parameters = dict(inspect.signature(function).parameters)
@@ -769,9 +1062,17 @@ def _declare_tool(
             _input_schema=input_schema,
             args_schema=args_schema,
             readonly=readonly,
+            exclusive=exclusive,
+            lock_group=lock_group,
+            observation_mode=observation_mode,
             parallel_batchable=parallel_batchable,
+            preserve_result=preserve_result,
+            action_contract=action_contract,
             requires_action_model=requires_action_model,
             uncertain_on_error=uncertain_on_error,
+            destructive=destructive,
+            idempotent=idempotent,
+            open_world=open_world,
             _validate_json_schema=bool(json_schema_extra),
         ),
         handler=function,
@@ -782,8 +1083,9 @@ def _declare_tool(
 def iter_tools(*owners: Any) -> Iterator[Tool]:
     """Collect decorated tools from modules, classes, or instances in definition order.
 
-    Instance tools are bound to their owner. Inherited methods are included unless
-    overridden; properties and other descriptors are not evaluated during discovery.
+    Instance tools are bound to their owner. Inherited methods are included
+    unless overridden; properties and other descriptors are not evaluated during
+    discovery.
     """
     for owner in owners:
         cls = owner if isinstance(owner, type) else type(owner)

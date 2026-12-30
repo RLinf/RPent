@@ -1305,7 +1305,7 @@ def test_rollout_planner_supports_schema_only_tool_spec() -> None:
 
 
 def test_rollout_planner_uses_tool_result_image_metadata_for_opening_cameras() -> None:
-    from rpent.tools.observation import CameraMetadata
+    from rpent.tools.media import CameraMetadata
 
     seen_cameras: list[list[str]] = []
 

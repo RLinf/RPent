@@ -40,8 +40,8 @@ from rpent.spatial.orientation import (
 )
 from rpent.spatial.projection import world_from_depth
 from rpent.tools import Tool, ToolResult, tool
+from rpent.tools.media import recorded_image
 from rpent.tools.motion import positive_finite, servo_move_to
-from rpent.tools.observation import recorded_image
 from rpent.tools.world_coordinates import validate_world_map
 from rpent.utils.logging import get_logger
 

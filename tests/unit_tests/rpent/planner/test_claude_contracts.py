@@ -134,11 +134,18 @@ class FakeSdkTools:
         return kwargs
 
     @staticmethod
-    def tool(name: str, description: str, schema: dict[str, Any]):
+    def tool(
+        name: str,
+        description: str,
+        schema: dict[str, Any],
+        *,
+        annotations: Any = None,
+    ):
         def decorate(function: Any) -> Any:
             function.sdk_name = name
             function.sdk_description = description
             function.sdk_schema = schema
+            function.sdk_annotations = annotations
             return function
 
         return decorate
@@ -236,6 +243,12 @@ def test_in_process_mcp_bridge_maps_schema_dispatch_and_errors() -> None:
     tools = {tool.sdk_name: tool for tool in server["tools"]}
     assert tools["inspect_scene"].sdk_description == "Inspect the current scene."
     assert tools["inspect_scene"].sdk_schema == toolkit.list_tools()[0].input_schema
+    assert tools["inspect_scene"].sdk_annotations is not None
+    assert tools["inspect_scene"].sdk_annotations.readOnlyHint is True
+    assert tools["inspect_scene"].sdk_annotations.destructiveHint is False
+    assert tools["finish"].sdk_annotations is not None
+    assert tools["finish"].sdk_annotations.readOnlyHint is False
+    assert tools["finish"].sdk_annotations.destructiveHint is False
 
     response = asyncio.run(tools["inspect_scene"]({"detail": "high"}))
 

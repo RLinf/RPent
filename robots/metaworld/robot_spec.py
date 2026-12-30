@@ -257,7 +257,7 @@ METAWORLD_DASHBOARD_SPEC: DashboardSpec = {
 def _resolve_dashboard(args) -> DashboardSpec:
     spec = dict(METAWORLD_DASHBOARD_SPEC)
     if args.am_endpoint:
-        # Each TaskRun binds its own worker session, released with its toolkit.
+        # Each TaskRun binds its own worker session, released with the TaskRun runtime.
         spec["runtime_components"] = (
             *spec["runtime_components"],
             {"name": "wam", "label": "WAM", "scope": "unique"},
@@ -295,12 +295,12 @@ def get_toolkit(
     state_output_dir: Path | str | None = None,
     **kwargs: Any,
 ) -> Toolkit:
-    """Build a visual toolkit for one fixed episode."""
-    from robots.metaworld.toolkit import MetaWorldToolkit
+    """Build a composed visual toolkit for one fixed episode."""
+    from robots.metaworld.adapter import build_metaworld_toolkit
 
     if mode != "evaluation":
         raise ValueError("MetaWorld currently supports fixed evaluation episodes only")
-    return MetaWorldToolkit(
+    return build_metaworld_toolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,
         memory=(
@@ -309,4 +309,6 @@ def get_toolkit(
             else None
         ),
         state_output_dir=state_output_dir or config.output_dir,
+        in_memory=bool(kwargs.get("in_memory", False)),
+        image_delivery=kwargs.get("image_delivery", "all"),
     )

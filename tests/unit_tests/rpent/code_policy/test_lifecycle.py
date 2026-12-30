@@ -484,7 +484,7 @@ def test_python_returns_finish_without_closing_borrowed_robot(
     policy, include_images, tmp_path
 ):
     provider, robot = policy
-    provider._include_images = include_images
+    provider._image_delivery = "all" if include_images else "none"
     assert _run(provider, "x = 1")["exception"] is None
     provider._timeout_s = 1
     code = (

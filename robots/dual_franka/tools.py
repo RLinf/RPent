@@ -26,7 +26,7 @@ from pydantic import BeforeValidator, Field
 from robots.franka.tools import FrankaPrimitives, coerce_vec3
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
-from rpent.tools.observation import recorded_image
+from rpent.tools.media import recorded_image
 
 
 def coerce_arm(value: Any) -> str:

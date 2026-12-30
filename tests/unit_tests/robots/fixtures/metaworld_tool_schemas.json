@@ -1,0 +1,186 @@
+{
+  "back_project": {
+    "description": "Read metric surface coordinates at known pixels without model inference.\n\nSet image_shape to the full-frame image's [height,width]. Supply either points_rc\n(up to 16 row,col pairs in order) or a half-open box_rc [top,left,bottom,right].\nCoordinates lie inside the declared image. The exclusive bottom and right\nmay equal its height and width. For either selection, height_m [low,high]\nfilters the world coordinate along the unit up axis in metres from the\nframe origin. A filtered or invalid point keeps its slot as null.\nReturned pixel indices and image_shape refer to the native image.\nThe result describes sampled surfaces. Confirm the intended object in the\ncurrent images before using its coordinates.",
+    "input_schema": {
+      "$defs": {
+        "ImageSelection": {
+          "description": "Native or resized full-frame pixels, with exclusive bottom/right box edges.",
+          "properties": {
+            "box_rc": {
+              "items": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "height_m": {
+              "items": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "image_shape": {
+              "description": "Height and width of the image used to select these pixels.",
+              "items": {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "points_rc": {
+              "items": {
+                "items": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "image_shape"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "camera": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "selection": {
+          "$ref": "#/$defs/ImageSelection"
+        },
+        "step": {
+          "minimum": -1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "camera",
+        "selection"
+      ],
+      "type": "object"
+    },
+    "name": "back_project"
+  },
+  "finish": {
+    "description": "Call when the task is complete or unrecoverable. Halts the agent loop. Save any artifacts (recipe, audit) BEFORE calling finish.",
+    "input_schema": {
+      "properties": {
+        "status": {
+          "description": "Outcome, e.g. 'success', 'failure', or 'stuck'.",
+          "type": "string"
+        },
+        "summary": {
+          "description": "Short natural-language summary of the run.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "name": "finish"
+  },
+  "move_to": {
+    "description": "Move the end effector to world position ``target_xyz`` in metres via closed-loop servo.\n\n3-DoF Cartesian position control in frame sawyer_ee. Arms: default. Gripper convention: 0.0=closed, 1.0=open (omit to hold). Returns tool_result with status ('reached' | 'not_reached' | 'episode_ended'), reached (bool), distance_m, steps, stop_reason, final_xyz, and action_contract. Sawyer parallel gripper midpoint in MetaWorld world frame (SI metres).",
+    "input_schema": {
+      "properties": {
+        "gripper": {
+          "description": "Optional normalized gripper target in ``[0.0, 1.0]`` (0.0 closed, 1.0 open); omit to hold current grip.",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "max_steps": {
+          "description": "Maximum control steps (default 50, max 100).",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "target_xyz": {
+          "description": "Target world ``[x, y, z]`` coordinates in SI metres.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "target_xyz"
+      ],
+      "type": "object"
+    },
+    "name": "move_to"
+  },
+  "set_gripper": {
+    "description": "Command the gripper opening and hold for ``steps`` control steps.\n\nReturns ``tool_result`` with ``steps``, ``gripper_opening``, and ``action_contract``.",
+    "input_schema": {
+      "properties": {
+        "gripper": {
+          "description": "Normalized gripper opening in ``[0.0, 1.0]`` (0.0 closed, 1.0 open).",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "steps": {
+          "description": "Control steps to apply the command (default 10).",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "gripper"
+      ],
+      "type": "object"
+    },
+    "name": "set_gripper"
+  },
+  "view_env_state": {
+    "description": "Inspect a recorded environment observation and its camera images without moving the robot.",
+    "input_schema": {
+      "properties": {
+        "step": {
+          "description": "Recorded step index, or -1 for the latest step.",
+          "minimum": -1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "view_env_state"
+  }
+}

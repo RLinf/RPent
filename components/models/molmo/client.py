@@ -52,6 +52,10 @@ class MolmoClient:
         self._timeout_s = timeout_s
         self._point_mode = point_mode
 
+    def close(self) -> None:
+        """Release the underlying RPC transport."""
+        self._client.close()
+
     def ground(
         self,
         image: bytes | bytearray | memoryview | np.ndarray,

@@ -75,7 +75,7 @@ if TYPE_CHECKING:
     from rpent.components.env.scene import SceneCache
     from rpent.dashboard.interaction import DashboardInteractionPort
     from rpent.tools.base import Tool, ToolResult
-    from rpent.tools.observation import CameraMetadata
+    from rpent.tools.media import CameraMetadata
     from rpent.tools.toolkit import Toolkit
 
 # Optional framing envelope for image-bearing tool results (empty by default;

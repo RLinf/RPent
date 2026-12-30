@@ -104,9 +104,11 @@ action handler raises or if ``get_env_state`` raises after the action.
 - If your backend returns without confirming whether an action ran, return
   ``ToolResult(data={"error": "No gripper acknowledgement"}, execution_uncertain=True)``.
   The caller can then check the gripper before retrying.
-- If a readonly tool writes to a file, a failed write can leave the file
-  partially updated. Use ``@tool(readonly=True, uncertain_on_error=True)``
-  for tools like ``write_text_file``.
+- If a tool writes to a file without moving the robot, a failed write can leave
+  the file partially updated. Use
+  ``@tool(readonly=False, lock_group="workspace", observation_mode="none", uncertain_on_error=True)``
+  for tools like ``write_text_file`` so writes serialize on the workspace lock,
+  skip robot observation capture, and still flag ``execution_uncertain=True`` on error.
 
 Observe the Environment Between Calls
 -------------------------------------
@@ -168,7 +170,7 @@ Design Principles for a New Primitive
   ``StepRecord.artifacts`` set. Expose images through ``view_env_state`` and
   geometry through environment tools rather than returning raw paths.
 - **Keep camera labels with their images.** After loading each image, call
-  ``rpent.tools.observation.recorded_image`` with the bytes, step record,
+  ``rpent.tools.media.recorded_image`` with the bytes, step record,
   camera name and artifact name. Supply ``world`` only for a map from the
   same camera, step and resolution. Pass the returned pairs of image bytes
   and camera metadata to ``ToolResult.from_images`` in display order.
@@ -201,18 +203,20 @@ Register the RGB-D Perception Toolkit
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 To expose the shared RGB-D tools (:doc:`../toolkits/rgbd`) on a simulator or
-real robot, first declare ``tool-rgbd`` under ``requires`` in your robot's
-``component.toml``. Next, implement ``get_observation(camera=..., step=...)`` on
-the platform's observation adapter to return a
-``components.tools.rgbd.observation.GeometryObservation`` with the RGB image and
-3D data for that camera and step. The adapter can supply an aligned world XYZ
-map in meters, or an aligned optical-axis depth map in meters together with the
-camera intrinsics and the camera-to-world transform (for wrist cameras, use the
-arm's capture-time pose). Pass ``camera_axes="opengl"`` for OpenGL/MuJoCo camera
+real robot, supply an ``ObservationProvider`` (using
+``rpent.tools.robot.DiskSnapshotStore`` / ``InMemoryObservationStore``, or a
+custom class implementing ``get_observation(camera=..., step=...)`` returning a
+``rpent.tools.robot.CalibratedFrame``) with the RGB image and 3D data for that
+camera and step. It can supply an aligned world XYZ map in meters, or an
+aligned optical-axis depth map in meters together with the camera intrinsics
+and the camera-to-world transform (for wrist cameras, use the arm's
+capture-time pose). Pass ``camera_axes="opengl"`` for OpenGL/MuJoCo camera
 poses (+Y up, -Z forward). Depth-backed observations project only queried pixels
 for ``back_project`` and ``segment`` and compute the full ``world_xyz`` map on
-demand. See ``robots/libero/observations.py``, ``robots/metaworld/geometry.py``,
-and ``robots/libero/toolkit.py`` for reference implementations.
+demand. If you also enable the optional ``geometry`` sub-agent, declare
+``tool-geometry`` under ``requires`` in your robot's ``component.toml``. See
+``robots/libero/observations.py``, ``robots/metaworld/geometry.py``, and
+``robots/libero/toolkit.py`` for reference implementations.
 
 To filter ``back_project`` samples by height, supply the world up direction
 (``up_direction``). When ``geometry`` measures the object described in ``query``,
@@ -220,26 +224,22 @@ supply both ``up_direction`` and ``camera_to_world``. For multi-camera setups,
 implement ``additional_observations(primary)`` to return other views from the
 same step in the same world frame.
 
-Register the tools in your ``Toolkit`` subclass's ``__init__``. Prepare the
-observation adapter ``observations``, the session's ``EnvState`` instance
+Mount ``PerceptionToolProvider`` on your ``Toolkit`` with the
+``ObservationProvider`` ``observations``, the session's ``EnvState`` instance
 ``state``, an initialized segmentation client ``segmenter``, and—when enabling
 ``geometry``—a grounding client ``grounder`` (set ``grounder`` to ``None`` if
 you only need ``back_project`` and ``segment``):
 
 .. code-block:: python
 
-   from functools import partial
+   from rpent.tools.perception import PerceptionToolProvider
 
-   from components.tools.rgbd.back_project import back_project
-   from components.tools.rgbd.segment import SegmentTool
-
-   sample = back_project.with_handler(partial(back_project, observations=observations))
-   self.add_tool(sample)
-   masks = SegmentTool(observations=observations, state=state, segmenter=segmenter)
-   self.add_tool(masks.segment)
+   self.mount(
+       PerceptionToolProvider(observations, segmenter=segmenter, state=state)
+   )
 
    if grounder is not None:
-       from components.tools.rgbd.geometry.geometry_tool import GeometryTool
+       from components.tools.geometry.geometry_tool import GeometryTool
 
        geometry = GeometryTool(
            observations=observations, state=state, segmenter=segmenter,
@@ -248,12 +248,14 @@ you only need ``back_project`` and ``segment``):
        self.add_tool(geometry.geometry)
 
 To run ``back_project`` and ``segment`` without writing step files to disk, use
-``components.tools.rgbd.store.InMemoryObservationStore`` as ``observations``
-(which also provides ``register_mask`` and ``get_mask`` for bit-packed masks)
-and pass ``state=None`` to ``SegmentTool`` (set ``render_overlay=False`` to skip
-encoding overlay PNGs). When running multiple text-prompt ``segment`` calls in
-one read-only turn, wrap them in ``SegmentTool.batch_text_queries(calls)`` to
-merge prompts for the same camera view into one ``segment_texts`` RPC.
+``rpent.tools.robot.InMemoryObservationStore`` as ``observations`` (which
+supports ``record(..., lazy_capture=...)`` plus ``register_mask`` and
+``get_mask`` for bit-packed masks) and pass ``state=None`` to
+``PerceptionToolProvider`` (set ``render_overlay=False`` to skip encoding
+overlay PNGs). When running multiple text-prompt ``segment`` calls in one
+read-only turn, ``Toolkit.execute_readonly_batch()`` automatically coalesces
+same-view prompts into one ``segment_texts`` RPC via ``BatchScopeProvider``
+(or wrap calls directly in ``PerceptionToolProvider.batch_text_queries(calls)``).
 
 ``geometry`` caches measurement results for the current observation step. If you
 reuse the same geometry tool instance across episodes and step numbers restart,

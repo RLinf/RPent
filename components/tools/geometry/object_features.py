@@ -16,17 +16,17 @@
 
 import numpy as np
 
-from components.tools.rgbd.geometry import target_identity
-from components.tools.rgbd.geometry.geometry import observed_silhouette
-from components.tools.rgbd.geometry.measured_rectangle import (
+from components.tools.geometry import target_identity
+from components.tools.geometry.geometry import observed_silhouette
+from components.tools.geometry.measured_rectangle import (
     observed_face,
     rectangle_value,
 )
-from components.tools.rgbd.geometry.package_identity import (
+from components.tools.geometry.package_identity import (
     package_description,
     select_package,
 )
-from components.tools.rgbd.geometry.rgbd_parts import (
+from components.tools.geometry.rgbd_parts import (
     cuboid_vertices,
     measure,
     object_points,
@@ -110,7 +110,7 @@ def run(
                 decisions["package"],
             ) = proposal
     elif box_search:
-        from components.tools.rgbd.geometry.chromatic_region import (
+        from components.tools.geometry.chromatic_region import (
             unique_colored_box,
         )
 
@@ -131,7 +131,7 @@ def run(
     elif native is not None:
         reason = "no_consistent_object_mask"
         camera = observation.camera_to_world
-        from components.tools.rgbd.geometry.depth_foreground import (
+        from components.tools.geometry.depth_foreground import (
             anchored_plane,
             described_lightness,
             foreground,
@@ -190,7 +190,7 @@ def run(
         and data.get("pixel_rc") is not None
         and any(k in ("rectangle_center", "top_corners", "top_size") for k in requested)
     ):
-        from components.tools.rgbd.geometry.chromatic_region import (
+        from components.tools.geometry.chromatic_region import (
             colored_region,
             described_hue,
         )
@@ -238,7 +238,7 @@ def run(
             cancel()
             matched = False
             if relational and evidence is not None and "source_points" in evidence:
-                from components.tools.rgbd.geometry.multiview import surfaces_overlap
+                from components.tools.geometry.multiview import surfaces_overlap
 
                 points = observation.world_xyz[regions[source] & observation.valid_mask]
                 matched = surfaces_overlap(
@@ -329,7 +329,7 @@ def run(
                     regions.pop(source)
                 if source in regions:
                     if data.get("depth_selection", {}).get("support_height_m") is None:
-                        from components.tools.rgbd.geometry.depth_foreground import (
+                        from components.tools.geometry.depth_foreground import (
                             foreground,
                         )
 
@@ -431,7 +431,7 @@ def run(
                     quality = {"reason": "full_face_limits_outside_view"}
                     continue
             if name in ("supported_height", "height_above_support"):
-                from components.tools.rgbd.geometry.depth_foreground import (
+                from components.tools.geometry.depth_foreground import (
                     nearby_support_height,
                 )
 

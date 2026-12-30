@@ -76,11 +76,13 @@ class McpServerSpec:
             records.
         tools: ``"*"`` (default) exposes every tool the server advertises; a
             tuple exposes only those named tools.
-        sync_with_robot: When ``False`` (default), tools run concurrently with
-            other read-only tools and return the remote payload directly without
-            triggering ``get_env_state``. When ``True``, tools run exclusively
-            alongside robot actions, trigger post-action observation capture,
-            and preserve their remote payload under ``tool_result``.
+        sync_with_robot: When ``False`` (default), tools run unlocked
+            (``lock_group=None``) in parallel with robot actions and return the
+            remote payload directly without triggering ``get_env_state`` or
+            marking robot state uncertain on errors. When ``True``, tools run
+            exclusively in ``lock_group="robot"``, trigger post-action
+            observation capture, and preserve their remote payload under
+            ``tool_result``.
         timeout_s: Optional per-request timeout in seconds for MCP discovery and
             tool calls. When ``None`` (default), RPent falls back to the
             ``MCP_CALL_TIMEOUT_S`` environment variable or 60 seconds.
