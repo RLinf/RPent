@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>CUA Panel · RPent</title>
+    <link rel="stylesheet" href="/static/cua.css" />
+  </head>
+  <body>
+    <header>
+      <strong id="badge">Franka · Native FR3</strong><span id="scene">Connecting</span>
+      <output id="selection"></output>
+      <button
+        id="effects"
+        aria-label="Color effects"
+        title="Toggle color effects"
+        aria-pressed="true"
+      >
+        <i></i>Effects</button
+      ><a id="backRP" href="/">Dashboard →</a>
+    </header>
+    <main>
+      <div id="views">
+        <section class="camera">
+          <div class="framewrap">
+            <img id="globalFeed" alt="Global camera" /><button
+              class="expand"
+              aria-label="Expand global camera"
+            >
+              Expand
+            </button>
+          </div>
+        </section>
+        <div class="gutter gutter-v" title="Resize cameras"></div>
+        <section class="camera">
+          <div class="framewrap">
+            <img id="wristFeed" alt="Wrist camera" /><button
+              class="expand"
+              aria-label="Expand wrist camera"
+            >
+              Expand
+            </button>
+          </div>
+        </section>
+      </div>
+      <div class="gutter gutter-h" title="Resize video area"></div>
+      <section id="jogArea" class="control">
+        <div id="gridJog">
+          <div class="motion" id="moveGrid">
+            <div class="line">
+              <h3>Move</h3>
+              <input
+                id="jogShort"
+                aria-label="Short move in mm"
+                type="number"
+                min="0"
+                step="any"
+                required
+                value="10"
+              />
+              <input
+                id="jogLong"
+                aria-label="Long move in mm"
+                type="number"
+                min="0"
+                step="any"
+                required
+                value="50"
+              /><small>mm</small>
+            </div>
+          </div>
+          <div class="motion" id="turnGrid">
+            <div class="line">
+              <h3>Rotate</h3>
+              <input
+                id="turnShort"
+                aria-label="Small rotation in degrees"
+                type="number"
+                min="0"
+                step="any"
+                required
+                value="45"
+              />
+              <input
+                id="turnLong"
+                aria-label="Large rotation in degrees"
+                type="number"
+                min="0"
+                step="any"
+                required
+                value="90"
+              /><small>deg</small>
+            </div>
+          </div>
+        </div>
+        <div id="poseBox">
+          <div class="line">
+            <h3>Target pose</h3>
+            <button id="fillTCP">Use current TCP</button>
+          </div>
+          <label id="poseLabel" for="poseInput">X Y Z (mm) · Optional Roll Pitch Yaw (°)</label>
+          <textarea
+            id="poseInput"
+            rows="2"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="3 or 6 values · Spaces or JSON"
+          ></textarea>
+          <div class="line">
+            <button id="usePoint" disabled>Use point</button
+            ><button id="goPose" disabled>Move to target</button>
+          </div>
+        </div>
+        <div id="jawBox">
+          <h3>Gripper <span id="jawValue">—</span></h3>
+          <div id="jawKeys">
+            <button data-full disabled id="open">Open</button
+            ><button data-full disabled id="close">Close</button>
+          </div>
+        </div>
+      </section>
+      <footer>
+        <div id="telemetry"><div id="xyz">Waiting for a task</div></div>
+        <div id="activity">
+          <span class="brand" title="Panel interactions from an agent or operator"
+            >CUA · Panel</span
+          >
+          <div id="history" aria-label="Recent panel actions" role="log"></div>
+          <div id="phase" role="status">Connecting</div>
+          <div id="nowAction" role="status">Connecting…</div>
+        </div>
+      </footer>
+    </main>
+    <div id="gestures" aria-hidden="true"><canvas id="trail"></canvas></div>
+    <script type="module" src="/static/cua.js"></script>
+  </body>
+</html>

@@ -242,3 +242,58 @@ def test_healthz_still_reports_transport_liveness_only(state: DashboardState) ->
 
     assert resp.status_code == 200
     assert resp.json() == {"ok": True}
+
+
+def test_cua_panel_shares_session_and_rejects_replaced_task(state):
+    from unittest.mock import MagicMock
+
+    from rpent.tools.toolkit import Toolkit
+
+    plain = _client(_server(state))
+    assert 'href="/cua"' not in plain.get("/").text
+    assert plain.get("/cua").status_code == 404
+    assert plain.get("/api/session/panel").status_code == 404
+    with pytest.raises(ValueError, match="loopback"):
+        _server(state, cua_panel=True, host="0.0.0.0")
+    client = _client(_server(state, cua_panel=True))
+    assert 'href="/cua"' in client.get("/").text
+    assert "/static/cua.js" in client.get("/cua").text
+    assert client.get("/static/cua.css").status_code == 200
+    path = "/api/session/panel"
+    assert client.get(path).status_code == 409
+    toolkit = MagicMock(spec=Toolkit)
+    toolkit.dashboard_observation.return_value = {
+        "id": "a",
+        "images": {"wrist": b"abc"},
+    }
+    state.bind_toolkit(toolkit)
+    state.set_planner_activity("idle", accepting_input=True)
+    response = client.get(path).json()
+    assert response["images"] == {"wrist": "YWJj"}
+    previous = {
+        "session": response["session"],
+        "previous": "a",
+        "camera": "wrist",
+        "x": 2,
+        "y": 1,
+    }
+    state.set_planner_activity("busy")
+    toolkit.capture_live_observation_images.return_value = (
+        [{"camera": "wrist"}],
+        [b"xyz"],
+    )
+    assert client.get(path).json()["images"] == {"wrist": "eHl6"}
+    assert client.get(path, params=previous).status_code == 409
+    state.set_planner_activity("idle", accepting_input=True)
+    assert client.get(path, params=previous).status_code == 200
+    toolkit.dashboard_observation.assert_called_with("a", ("wrist", 2, 1))
+    state.unbind_toolkit(toolkit)
+    state.bind_toolkit(toolkit)
+    assert client.get(path, params=previous).status_code == 409
+    action = {
+        "name": "move_delta",
+        "arguments": {},
+        "panel_session": response["session"],
+    }
+    assert client.post("/api/session/primitive", json=action).status_code == 409
+    toolkit.execute_tool.assert_not_called()

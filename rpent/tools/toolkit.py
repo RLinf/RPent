@@ -621,6 +621,16 @@ class Toolkit:
         """Capture and return the observation produced by a stateful tool."""
         raise NotImplementedError
 
+    def dashboard_observation(
+        self, previous: str, pixel: tuple[str, int, int] | None
+    ) -> dict[str, Any] | None:
+        """Return a calibrated snapshot, optional selected point and PNGs if changed.
+
+        A pixel is (camera, column, row) in the previous observation. Implementations
+        must reject expired selections. None indicates an unsupported toolkit.
+        """
+        return None
+
     def snapshot_observation_images(self) -> tuple[list[dict[str, Any]], list[bytes]]:
         """Return metadata and PNG bytes for the latest cached observation without mutating refs."""
         return [], []

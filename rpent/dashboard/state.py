@@ -231,6 +231,8 @@ class DashboardState:
         self._control_feedback: list[str] = []
         self._control_error: str | None = None
         self._shutdown_requested = False
+        self._panel_session = ""
+        self._panel_readers: dict[int, int] = {}
         self._toolkit: Toolkit | None = None
         self._active_primitive_calls: dict[int, int] = {}
         self._manual_results: list[str] = []
@@ -269,6 +271,7 @@ class DashboardState:
         with self._condition:
             if self._toolkit is not None and self._toolkit is not toolkit:
                 raise RuntimeError("a Dashboard Toolkit is already bound")
+            self._panel_session = uuid.uuid4().hex
             self._toolkit = toolkit
             self._projection_changed_locked()
 
@@ -285,7 +288,10 @@ class DashboardState:
         toolkit.cancel_active_and_wait()
         with self._condition:
             self._condition.wait_for(
-                lambda: self._active_primitive_calls.get(toolkit_key, 0) == 0,
+                lambda: (
+                    not self._active_primitive_calls.get(toolkit_key)
+                    and not self._panel_readers.get(toolkit_key)
+                ),
             )
 
     def _primitives_available_locked(self) -> bool:
@@ -297,6 +303,53 @@ class DashboardState:
             and not self._active_primitive_calls
             and not any(m.status == "sending" for m in self._messages)
         )
+
+    def panel_observation(
+        self, session: str, previous: str, pixel: tuple[str, int, int] | None
+    ) -> dict[str, Any]:
+        """Read outside the session lock and drain readers before releasing a Toolkit."""
+        with self._condition:
+            toolkit = self._toolkit
+            current = self._panel_session
+            idle = self._primitives_available_locked()
+            if toolkit is None or self._session_state == "switch_pending":
+                raise InteractionUnavailableError(
+                    "Waiting for operator confirmation in the terminal"
+                )
+            if session != current:
+                previous = ""
+            if pixel and (not idle or not previous):
+                raise InteractionUnavailableError("Select a stationary frame")
+            key = id(toolkit)
+            self._panel_readers[key] = self._panel_readers.get(key, 0) + 1
+        try:
+            if idle:
+                data = toolkit.dashboard_observation(previous, pixel)
+            else:
+                meta, images = toolkit.capture_live_observation_images()
+                data = {
+                    "images": {
+                        m["camera"]: im
+                        for m, im in zip(meta, images, strict=True)
+                        if "camera" in m
+                    }
+                }
+            with self._condition:
+                if (
+                    current != self._panel_session
+                    or toolkit is not self._toolkit
+                    or idle != self._primitives_available_locked()
+                ):
+                    raise InteractionUnavailableError("Session changed")
+                if data is None:
+                    raise InteractionUnavailableError("Panel observations unavailable")
+                return {**data, "session": current, "idle": idle}
+        finally:
+            with self._condition:
+                self._panel_readers[key] -= 1
+                if not self._panel_readers[key]:
+                    del self._panel_readers[key]
+                self._condition.notify_all()
 
     def primitive_specs(self) -> list[dict[str, Any]]:
         """Return Dashboard control schemas in robot allowlist order."""
@@ -336,6 +389,8 @@ class DashboardState:
         self,
         name: str,
         arguments: dict[str, Any],
+        *,
+        panel_session: str | None = None,
     ) -> ToolResult:
         """Execute one allowlisted primitive through the current Toolkit."""
         with self._condition:
@@ -345,6 +400,8 @@ class DashboardState:
                     "TaskRun primitives are not available"
                 )
             assert toolkit is not None
+            if panel_session is not None and panel_session != self._panel_session:
+                raise InteractionUnavailableError("Task changed")
             if name not in self._primitive_allowlist:
                 raise ValueError(f"primitive is not allowed: {name}")
             available = {

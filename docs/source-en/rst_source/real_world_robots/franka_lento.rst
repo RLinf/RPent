@@ -37,6 +37,21 @@ Check the cameras before starting the hardware service. The first check builds a
 
 The check opens only the cameras. Look for ``[OK]`` for both planner and observer, each with wrist and global images of shape ``(512, 512, 3)``. The planner check also requires valid global depth.
 
+Control the FR3 locally with CUA Panel
+------------------------------------------------
+
+For manual control, complete the :ref:`hardware safety checks <franka-hardware-safety>` and stop any other task using the arm. Run the following command in a terminal on the robot host. This mode uses the native controller and needs no GPU worker or inference service.
+
+.. code-block:: bash
+
+   python -m robots.franka.native.panel --robot-config ~/franka-native.yaml
+
+Open the printed URL on the same host. The panel starts disconnected. Once the workspace is clear, type ``FR3`` in the terminal and press Enter to enable control.
+
+Click a pixel with valid depth in a stationary view to read its base-frame coordinates. **Use point** copies XYZ into the target field. **Move to target** commands motion. Three values specify XYZ in millimeters and preserve orientation. Append roll, pitch and yaw in degrees to set an absolute orientation.
+
+Press Enter in the terminal to disconnect before starting another task.
+
 Prepare the GPU Worker
 ------------------------------------------------
 

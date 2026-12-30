@@ -132,6 +132,47 @@ class StatelessFrankaToolkit(FrankaToolkit):
         if self._selector is not None:
             self.add_tool(self.ground)
 
+    def dashboard_observation(
+        self, previous: str, pixel: tuple[str, int, int] | None
+    ) -> dict[str, Any]:
+        """Use the recorded step for both display and calibrated projection."""
+        if not self._native:
+            raise ValueError("The control panel requires the native FR3 backend")
+        record = self._state.get()
+        step = record.step_idx
+        key = str(step)
+        raw = record.state.get("raw_base_state", {})
+        result = {
+            "id": key,
+            "frame": "Base",
+            "pose": np.asarray(raw["tcp_pose"], dtype=float).tolist()
+            if raw.get("tcp_pose") is not None
+            else None,
+            "open": raw.get("gripper_open"),
+        }
+        cameras = {"agentview": "camera.png", "wrist": "wrist.png"}
+        if pixel is not None:
+            camera, x, y = pixel
+            if previous != key or camera not in cameras:
+                raise ValueError("Select a current camera frame")
+            point = franka_perception.back_project(
+                state=self._state,
+                step=step,
+                row=y,
+                col=x,
+                camera="wrist" if camera == "wrist" else "third_person",
+            ).data
+            if "world_xyz" not in point:
+                raise ValueError("No calibrated depth at this pixel")
+            result["xyz"] = point["world_xyz"]
+        elif previous != key:
+            result["images"] = {
+                name: self._state.load_bytes(path, step=step)
+                for name, path in cameras.items()
+                if self._state.exists(path, step=step)
+            }
+        return result
+
     def snapshot_observation_images(self) -> tuple[list[dict], list[bytes]]:
         """Return cached RGB views for asynchronous action monitoring."""
         snapshot = view_env_state(state=self.state)
