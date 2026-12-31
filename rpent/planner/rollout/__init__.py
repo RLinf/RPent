@@ -14,11 +14,20 @@
 
 """Programmatic and online RL rollout planner with batch tool validation."""
 
+from rpent.planner.rollout.guard import PerceptionToolGuard
 from rpent.planner.rollout.planner import (
     DEFAULT_TOOL_IMAGE_ENVELOPE,
     TAGGED_TOOL_IMAGE_ENVELOPE,
     RolloutModelError,
     RolloutPlanner,
+)
+from rpent.planner.rollout.units import (
+    CENTIMETERS,
+    Centimeters,
+    CentimetersToolkit,
+    coordinate_description,
+    publish_tool_schema,
+    validate_relations,
 )
 from rpent.planner.rollout.validation import (
     DEFAULT_MAX_PARALLEL_READ_CALLS,
@@ -26,14 +35,29 @@ from rpent.planner.rollout.validation import (
     validate_schema,
     validate_tool_calls_batch,
 )
+from rpent.prompt.rollout import (
+    USER_PROMPT,
+    reasoning_guidance,
+    system_prompt,
+)
 
 __all__ = [
+    "CENTIMETERS",
     "DEFAULT_MAX_PARALLEL_READ_CALLS",
     "DEFAULT_TOOL_IMAGE_ENVELOPE",
+    "TAGGED_TOOL_IMAGE_ENVELOPE",
+    "USER_PROMPT",
+    "Centimeters",
+    "CentimetersToolkit",
+    "PerceptionToolGuard",
     "RolloutModelError",
     "RolloutPlanner",
-    "TAGGED_TOOL_IMAGE_ENVELOPE",
     "ToolGuard",
+    "coordinate_description",
+    "publish_tool_schema",
+    "reasoning_guidance",
+    "system_prompt",
+    "validate_relations",
     "validate_schema",
     "validate_tool_calls_batch",
 ]

@@ -88,6 +88,51 @@ def encode_png_bytes(image: np.ndarray, *, compress_level: int = 1) -> bytes:
     return buffer.getvalue()
 
 
+def display_shape(
+    native_shape: tuple[int, int], max_size: int | None
+) -> tuple[int, int]:
+    """Return ``(height, width)`` after bounding the longest edge to ``max_size``."""
+    height, width = native_shape
+    if max_size is None or max(height, width) <= max_size:
+        return height, width
+    scale = max_size / max(height, width)
+    return max(1, round(height * scale)), max(1, round(width * scale))
+
+
+def encode_display_png(
+    image: np.ndarray,
+    *,
+    max_size: int | None = None,
+    compress_level: int = 1,
+) -> bytes:
+    """Encode an RGB array as PNG, optionally downscaling its long edge with Lanczos."""
+    import numpy as np
+
+    if not isinstance(image, np.ndarray):
+        raise TypeError(
+            f"Expected a NumPy array to encode as PNG, got {type(image).__name__}"
+        )
+    target_h, target_w = display_shape(
+        (int(image.shape[0]), int(image.shape[1])), max_size
+    )
+    needs_resize = (target_h, target_w) != (int(image.shape[0]), int(image.shape[1]))
+    try:
+        from PIL import Image
+    except ImportError:
+        if needs_resize:
+            raise ImportError(
+                "Resizing display PNGs requires Pillow; install pillow or pass display_size=None"
+            ) from None
+        return encode_png_bytes(image, compress_level=compress_level)
+
+    frame = Image.fromarray(image)
+    if needs_resize:
+        frame = frame.resize((target_w, target_h), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    frame.save(buffer, format="PNG", compress_level=compress_level)
+    return buffer.getvalue()
+
+
 def decode_rgb_png(data: bytes | bytearray | memoryview) -> np.ndarray:
     """Decode PNG bytes into a contiguous ``[H, W, 3]`` ``uint8`` RGB array.
 

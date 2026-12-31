@@ -31,7 +31,7 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from itertools import groupby
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from rpent.dashboard.events import (
     DashboardEventSink,
@@ -80,6 +80,12 @@ if TYPE_CHECKING:
     from rpent.session import EnvState, StepRecord
     from rpent.utils.mcp_servers import McpServerSpec
 
+
+@runtime_checkable
+class _BufferedServiceErrors(Protocol):
+    def buffered_service_errors(self) -> list[dict[str, Any]]: ...
+
+
 __all__ = [
     "ToolCancelled",
     "ToolLimitExceeded",
@@ -124,12 +130,15 @@ class Toolkit:
         include_common_tools: bool = True,
         image_delivery: ImageDeliveryPolicy = "all",
         hooks: EpisodeHooks | None = None,
+        latch_uncertain_failures: bool = False,
     ) -> None:
         self._tools: dict[str, Tool] = {}
         self._providers: list[ToolProvider] = []
         self._provider_tool_names: dict[int, dict[str, str]] = {}
         self._provider_mounted_orig_names: dict[int, set[str]] = {}
         self._hooks = hooks
+        self._latch_uncertain_failures = bool(latch_uncertain_failures)
+        self._infrastructure_error: dict[str, Any] | None = None
         self._frozen = False
         self._closing_providers = False
         self._providers_closed = False
@@ -533,8 +542,66 @@ class Toolkit:
             result = self._apply_image_delivery(result, policy=effective_policy)
         return self._validate_json_result(result)
 
+    @property
+    def infrastructure_error(self) -> dict[str, Any] | None:
+        """Latched episode-level infrastructure failure, if any."""
+        return self._infrastructure_error
+
+    def record_infrastructure_error(self, detail: Mapping[str, Any]) -> None:
+        """Latch an episode infrastructure failure and persist it when state is attached."""
+        latched = dict(detail)
+        self._infrastructure_error = latched
+        if self._state is not None:
+            self._state.save("infrastructure_error.json", latched, step=None)
+
+    def _unusable_episode_result(self) -> ToolResult:
+        assert self._infrastructure_error is not None
+        return ToolResult(
+            data={"error": "episode is no longer usable"},
+            execution_uncertain=bool(
+                self._infrastructure_error.get("execution_uncertain", True)
+            ),
+        )
+
+    def _latch_if_uncertain(self, tool_name: str, result: ToolResult) -> None:
+        if not self._latch_uncertain_failures or not result.execution_uncertain:
+            return
+        fault = self._infrastructure_error
+        if fault is not None and fault.get("execution_uncertain"):
+            return
+        detail = (
+            {**fault, "execution_uncertain": True}
+            if fault is not None
+            else {
+                "action": tool_name,
+                "message": str(
+                    result.data.get("error")
+                    or result.data.get("stop_reason")
+                    or "native outcome uncertain"
+                ),
+                "execution_uncertain": True,
+            }
+        )
+        self.record_infrastructure_error(detail)
+
     def episode_status(self) -> Mapping[str, Any] | None:
         """Return optional structured native episode status and fault metadata."""
+        fault = self._infrastructure_error
+        if fault is not None:
+            service_errors = (
+                self._hooks.buffered_service_errors()
+                if isinstance(self._hooks, _BufferedServiceErrors)
+                else []
+            )
+            return {
+                "done": True,
+                "success": False,
+                "truncated": False,
+                "progress": None,
+                "completion": {"status": "error", "reason": "infrastructure_error"},
+                "infrastructure_error": fault,
+                "service_errors": service_errors,
+            }
         if self._hooks is not None:
             return self._hooks.episode_status()
         return None
@@ -750,6 +817,10 @@ class Toolkit:
 
         if not valid_calls:
             return [result for result in results if result is not None]
+        if self._infrastructure_error is not None:
+            for index, *_ in valid_calls:
+                results[index] = self._unusable_episode_result()
+            return [result for result in results if result is not None]
 
         try:
             for lock_group, run_iter in groupby(
@@ -760,6 +831,10 @@ class Toolkit:
                     len(group_calls), lock_group=lock_group
                 ) as admitted:
                     admitted_calls = group_calls[:admitted]
+                    if self._infrastructure_error is not None:
+                        for index, *_ in group_calls:
+                            results[index] = self._unusable_episode_result()
+                        continue
                     try:
                         with ExitStack() as stack:
                             for provider, name_map in batch_providers:
@@ -793,6 +868,7 @@ class Toolkit:
                                 results[index] = self._validate_json_result(
                                     native, action_contract=tool.action_contract
                                 )
+                                self._latch_if_uncertain(name, results[index])
                     except ToolCancelled:
                         raise
                     except Exception as exc:
@@ -873,6 +949,8 @@ class Toolkit:
             if tool.action_contract is not None:
                 err_result.data.setdefault("action_contract", tool.action_contract)
             return err_result
+        if self._infrastructure_error is not None:
+            return self._unusable_episode_result()
 
         try:
             operation = self._scheduler.acquire(
@@ -898,7 +976,16 @@ class Toolkit:
 
         token = _current_operation.set(operation)
         try:
+            if self._infrastructure_error is not None:
+                return self._unusable_episode_result()
             started = time.perf_counter()
+            previous_step = (
+                self._state.latest_step
+                if self._state is not None
+                and tool.observation_mode == "none"
+                and not tool.readonly
+                else None
+            )
             capture = current_tool_call.get()
             native, handler_started = self._invoke_handler(
                 tool, name, input_dict, kwargs, capture=capture
@@ -1026,12 +1113,24 @@ class Toolkit:
                     native.data.setdefault("action_contract", tool.action_contract)
                 if apply_image_delivery and native.images:
                     native = self._apply_image_delivery(native, policy=effective_policy)
+                if (
+                    obs_mode == "none"
+                    and handler_started
+                    and not tool.readonly
+                    and self._state is not None
+                ):
+                    latest_step = self._state.latest_step
+                    if latest_step is not None:
+                        first_new = 0 if previous_step is None else previous_step + 1
+                        for step_idx in range(first_new, latest_step + 1):
+                            self._publish_step(self._state.get(step_idx))
             if tool.action_contract is not None:
                 native.data.setdefault("action_contract", tool.action_contract)
 
             native = self._validate_json_result(
                 native, action_contract=tool.action_contract
             )
+            self._latch_if_uncertain(name, native)
             if capture is not None:
                 interrupted = native.data.get("interrupted") is True
                 timed_out = native.data.get("timed_out") is True
@@ -1359,6 +1458,8 @@ class Toolkit:
         handoff decision reads the environment (or ``EpisodeHooks.solved()``),
         not the agent.
         """
+        if self._infrastructure_error is not None:
+            return False
         if self._hooks is not None:
             return bool(self._hooks.solved())
         raise NotImplementedError

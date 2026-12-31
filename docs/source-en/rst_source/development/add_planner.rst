@@ -224,11 +224,12 @@ The following illustrative sketch wraps ``asolve`` inside a coroutine (use
   compaction pass and retries without double-compacting.
 - **Validation and guards**: Every turn validates the entire tool-call batch
   through ``validate_tool_calls_batch`` (matching each tool's strict
-  ``args_schema`` contract and an optional ``ToolGuard`` via
-  ``tool_guard_factory`` from ``rpent.planner.rollout``) before any call reaches
-  the simulator. Unlike CLI planners where ``max_turns`` counts individual tool
-  calls, ``RolloutPlanner`` counts model responses (and still honors
-  ``Toolkit.set_tool_budget()`` when set).
+  ``args_schema`` contract and an optional ``ToolGuard`` such as
+  ``PerceptionToolGuard`` via ``tool_guard_factory`` from
+  ``rpent.planner.rollout``) before any call reaches the simulator. Unlike CLI
+  planners where ``max_turns`` counts individual tool calls, ``RolloutPlanner``
+  counts model responses (and still honors ``Toolkit.set_tool_budget()`` when
+  set).
 - **Failure boundaries and Toolkit hooks**: Standard ``Toolkit`` subclasses
   work directly. Mark pure read-only tools with
   ``@tool(readonly=True, parallel_batchable=True)`` to expose them in
@@ -246,3 +247,18 @@ The following illustrative sketch wraps ``asolve`` inside a coroutine (use
   ``tool_image_envelope=TAGGED_TOOL_IMAGE_ENVELOPE`` (imported from
   ``rpent.planner.rollout``) when matching checkpoints trained with
   ``<tool_response>`` tags around image replies.
+
+.. dropdown:: Optional perception guard, prompts, and centimetre scaling
+
+   - **Perception guard**: ``RolloutPlanner`` stays toolkit-agnostic by
+     default. Pass ``tool_guard_factory=PerceptionToolGuard`` (from
+     ``rpent.planner.rollout``) to ``RolloutPlanner(...)`` to block queries on
+     undisplayed views and guessed same-turn ``mask_id`` values before they
+     reach the simulator.
+   - **Rollout prompts and centimetre checkpoints**: ``rpent/tools/`` and
+     ``rpent.prompt.rollout.system_prompt`` (re-exported by
+     ``rpent.planner.rollout``) default to SI metres. When evaluating
+     centimetre-trained checkpoints against a ``preset="compact_batch"``
+     toolkit (see :ref:`add-robot-rollout`), wrap the toolkit in
+     ``CentimetersToolkit`` and render prompts with
+     ``system_prompt(..., units=CENTIMETERS)``.

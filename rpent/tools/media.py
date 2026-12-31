@@ -20,11 +20,18 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from rpent.utils.image import (
+    display_shape as display_shape,
+)
+from rpent.utils.image import (
+    encode_display_png as encode_display_png,
+)
 from rpent.utils.image import infer_image_media_type, read_image_shape
 from rpent.utils.image import png_shape as png_shape
 
 if TYPE_CHECKING:
     from rpent.session import StepRecord
+    from rpent.tools.robot.frame import CalibratedFrame
 
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
@@ -45,6 +52,9 @@ __all__ = [
     "CameraMetadata",
     "ImageDeliveryPolicy",
     "ImageKind",
+    "display_shape",
+    "encode_display_png",
+    "encode_frame_pair",
     "legacy_images",
     "png_shape",
     "reconcile_selected_image_data",
@@ -106,6 +116,35 @@ class CameraMetadata:
         elif self.pixel_order == "xy":
             fields.append("pixel_xy=[column,row]")
         return " ".join(fields)
+
+
+def encode_frame_pair(
+    camera_name: str,
+    frame: CalibratedFrame,
+    *,
+    step: int,
+    display_size: int | None = None,
+) -> tuple[bytes, CameraMetadata]:
+    """Encode one calibrated frame to PNG bytes paired with complete ``CameraMetadata``."""
+    if display_size is None:
+        raw = frame.png_bytes()
+        shape = frame.image_shape
+    else:
+        raw = encode_display_png(frame.rgb, max_size=display_size)
+        shape = display_shape(frame.image_shape, display_size)
+    meta = CameraMetadata(
+        camera=camera_name,
+        step=step,
+        image_shape=shape,
+        media_type="image/png",
+        artifact=frame.source_refs.get("rgb"),
+        world_artifact=frame.source_refs.get("world_xyz"),
+        role=frame.role,
+        pixel_order="row_col" if frame.has_3d else None,
+        is_primary=frame.is_primary,
+        kind="observation_image",
+    )
+    return raw, meta
 
 
 def recorded_image(
@@ -294,6 +333,11 @@ def reconcile_selected_image_data(
             updated["image_block_order"] = [
                 block_order[pos] for pos in kept_obs_positions
             ]
+    obs_entry = updated.get("observation")
+    if isinstance(obs_entry, Mapping):
+        updated["observation"] = reconcile_selected_image_data(
+            obs_entry, metadata, kept_indices
+        )
     return updated
 
 
