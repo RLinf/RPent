@@ -151,9 +151,41 @@ def test_global_install_change_runs_full_install_and_run_mode_evals() -> None:
         "robot-robotwin",
         "robot-franka",
         "infra-dev",
+        "tool-mapping",
+        "tool-mapping_lingbot",
     } <= install_comps
     assert plan["eval_jobs"]
     assert all(j["venv_mode"] == "run" for j in plan["eval_jobs"])
+
+
+def test_tool_variant_install_and_cache_follow_the_base_manifest(
+    tmp_path: Path,
+) -> None:
+    base = tmp_path / "components/tools/demo/component.toml"
+    variant = base.parent / "demo_gpu/component.toml"
+    variant.parent.mkdir(parents=True)
+    base.write_text('name = "tool-demo"\n', encoding="utf-8")
+    variant.write_text(
+        'name = "tool-demo_gpu"\nrequires = ["tool-demo"]\n', encoding="utf-8"
+    )
+
+    def installs(path: Path) -> set[str]:
+        plan = plan_ci([path.relative_to(tmp_path).as_posix()], tmp_path, environ={})
+        assert not plan["eval_jobs"]
+        return {job["component"] for job in plan["install_jobs"]}
+
+    assert installs(variant) == {"tool-demo_gpu"}
+    assert installs(base) == {"tool-demo", "tool-demo_gpu"}
+    base_hash = component_cache_hash("tool-demo", tmp_path)
+    full_hash = component_cache_hash("tool-demo_gpu", tmp_path)
+    variant.write_text(
+        variant.read_text() + 'dependencies = ["gpu"]\n', encoding="utf-8"
+    )
+    assert component_cache_hash("tool-demo", tmp_path) == base_hash
+    updated = component_cache_hash("tool-demo_gpu", tmp_path)
+    assert updated != full_hash
+    base.write_text(base.read_text() + 'dependencies = ["base"]\n', encoding="utf-8")
+    assert component_cache_hash("tool-demo_gpu", tmp_path) != updated
 
 
 def test_resolve_value_multi_gpu_placeholders_and_cache_hash() -> None:

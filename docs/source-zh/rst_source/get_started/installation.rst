@@ -92,7 +92,7 @@
      - ``rpent install --robot yam --venv .venv-yam-real``
      - 3.11 · :doc:`../real_world_robots/yam`
 
-.. dropdown:: 独立模型服务与开发环境
+.. dropdown:: 独立模型服务、工具与开发环境
 
    .. list-table::
       :header-rows: 1
@@ -107,6 +107,12 @@
       * - 独立 Molmo 服务
         - ``rpent install --model molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
+      * - 离线建图
+        - ``rpent install --tool mapping --venv .venv-mapping``
+        - 3.12 · :doc:`../guides/mapping`
+      * - 离线建图（含 LingBot-Depth）
+        - ``rpent install --tool mapping_lingbot --venv .venv-mapping``
+        - 3.12 · :ref:`优化深度图 <mapping-lingbot-depth>`
       * - 最小核心环境
         - ``rpent install --infra minimal --venv .venv-minimal``
         - 3.12 · CLI 与机器人发现检查

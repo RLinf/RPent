@@ -26,6 +26,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from tests.tooling.ci_paths import component_manifests
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tooling"))
+    from ci_paths import component_manifests
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:
@@ -316,10 +322,9 @@ def resolve_case(
 def component_cache_hash(component: str, root: Path = REPO_ROOT) -> str:
     """Compute a deterministic short hash for a component's install inputs."""
     manifests_by_name: dict[str, tuple[Path, dict[str, Any]]] = {}
-    for pattern in ("robots/*/component.toml", "components/*/*/component.toml"):
-        for path in sorted(root.glob(pattern)):
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
-            manifests_by_name[data["name"]] = (path, data)
+    for path in component_manifests(root):
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        manifests_by_name[data["name"]] = (path, data)
 
     visited: set[str] = set()
     files: list[Path] = []

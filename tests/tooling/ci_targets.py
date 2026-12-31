@@ -39,6 +39,7 @@ try:
     from tests.tooling.ci_paths import (
         RUNTIME_GLOBAL_FILES as _RUNTIME_GLOBAL_FILES,
     )
+    from tests.tooling.ci_paths import component_manifests
     from tests.tooling.ci_paths import (
         is_component_install_file as _is_component_install_file,
     )
@@ -55,6 +56,7 @@ except ModuleNotFoundError:
     from ci_paths import (
         RUNTIME_GLOBAL_FILES as _RUNTIME_GLOBAL_FILES,
     )
+    from ci_paths import component_manifests
     from ci_paths import (
         is_component_install_file as _is_component_install_file,
     )
@@ -82,14 +84,13 @@ def _load_manifests(
     owners: dict[str, str] = {}
     requires: dict[str, list[str]] = {}
     kinds: dict[str, str] = {}
-    for pattern in ("robots/*/component.toml", "components/*/*/component.toml"):
-        for path in sorted(root.glob(pattern)):
-            manifest = tomllib.loads(path.read_text(encoding="utf-8"))
-            rel_dir = path.parent.relative_to(root).as_posix()
-            name = manifest["name"]
-            owners[rel_dir] = name
-            requires[name] = [str(r) for r in (manifest.get("requires") or ())]
-            kinds[name] = "robot" if rel_dir.startswith("robots/") else "component"
+    for path in component_manifests(root):
+        manifest = tomllib.loads(path.read_text(encoding="utf-8"))
+        rel_dir = path.parent.relative_to(root).as_posix()
+        name = manifest["name"]
+        owners[rel_dir] = name
+        requires[name] = [str(r) for r in (manifest.get("requires") or ())]
+        kinds[name] = "robot" if rel_dir.startswith("robots/") else "component"
     return owners, requires, kinds
 
 
@@ -196,9 +197,11 @@ def plan_ci(
                     selected_evals.add((suite_stem, case["name"]))
                 continue
 
-        # 3. Component-owned file (robots/* or components/*/*).
-        owner_dir = next(
-            (owner for owner in owners if name.startswith(owner + "/")), None
+        # 3. The nearest manifest owns the file, including nested tool variants.
+        owner_dir = max(
+            (owner for owner in owners if name.startswith(owner + "/")),
+            key=len,
+            default=None,
         )
         if owner_dir is not None:
             comp_name = owners[owner_dir]
@@ -233,6 +236,13 @@ def plan_ci(
             # Only trigger install jobs when install metadata/deps changed.
             if is_install:
                 selected_installs.add(comp_name)
+                if owner_dir.startswith("components/tools/"):
+                    selected_installs.update(
+                        variant
+                        for directory, variant in owners.items()
+                        if directory.startswith(owner_dir + "/")
+                        and comp_name in requires[variant]
+                    )
                 for robot_comp in consumers_by_component.get(comp_name, ()):
                     selected_installs.add(robot_comp)
                 for s_name, _ in affected_evals:
