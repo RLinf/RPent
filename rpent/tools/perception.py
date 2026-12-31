@@ -37,7 +37,11 @@ from rpent.spatial.projection import map_box, map_pixel
 from rpent.tools.base import Tool, ToolResult, ToolValidationError, tool
 from rpent.tools.media import CameraMetadata, png_shape
 from rpent.tools.protocol import BaseToolProvider
-from rpent.tools.robot.capabilities import ObservationProvider
+from rpent.tools.robot.capabilities import (
+    MaskStore,
+    ObservationProvider,
+    SnapshotStore,
+)
 from rpent.tools.robot.frame import CalibratedFrame, _is_int
 from rpent.utils.image import encode_png_bytes
 
@@ -118,8 +122,43 @@ Index = Annotated[int, Field(strict=True, ge=0)]
 Size = Annotated[int, Field(strict=True, gt=0)]
 
 
-class ImageSelection(BaseModel):
-    """Native or resized full-frame pixels, with exclusive bottom/right box edges."""
+def _validate_pixel_box_and_height(
+    *,
+    image_shape: list[int] | None,
+    points_rc: list[list[int]] | None,
+    box_rc: list[int] | None,
+    height_m: list[float | None] | None,
+    require_image_shape: bool,
+) -> None:
+    if require_image_shape:
+        if image_shape is None:
+            raise ValueError("image_shape is required with points_rc or box_rc.")
+        h, w = image_shape
+        for i, (r, c) in enumerate(points_rc or ()):
+            if r >= h or c >= w:
+                raise ValueError(
+                    f"Pixel [{r}, {c}] at index {i} exceeds image_shape [{h}, {w}]. "
+                    f"Choose rows 0..{h - 1} and columns 0..{w - 1} on the same "
+                    "image used to declare image_shape."
+                )
+        if box_rc:
+            r0, c0, r1, c1 = box_rc
+            if not (r0 < r1 <= h and c0 < c1 <= w):
+                raise ValueError(
+                    f"box_rc={box_rc} is invalid for image_shape [{h}, {w}]. "
+                    f"Use 0 <= top < bottom <= {h} and 0 <= left < right <= {w}. "
+                    "Select the visible box on the same image used to declare image_shape."
+                )
+    if height_m is not None:
+        low, high = height_m
+        if low is not None and high is not None and low > high:
+            raise ValueError(
+                "height_m is [low, high] in metres and requires low <= high."
+            )
+
+
+class _PixelOrBoxSelection(BaseModel):
+    """Native or resized full-frame pixels or a half-open box."""
 
     model_config = ConfigDict(extra="forbid")
     image_shape: Annotated[
@@ -127,7 +166,7 @@ class ImageSelection(BaseModel):
         Field(
             min_length=2,
             max_length=2,
-            description="Height and width of the image used to select these pixels.",
+            description="Height and width of the image used to select points_rc or box_rc.",
         ),
     ]
     points_rc: (
@@ -143,37 +182,84 @@ class ImageSelection(BaseModel):
     ) = None
 
     @model_validator(mode="after")
-    def check_extent(self) -> ImageSelection:
+    def check_extent(self) -> _PixelOrBoxSelection:
         if (self.points_rc is None) == (self.box_rc is None):
-            raise ValueError("Supply points_rc or box_rc.")
-        h, w = self.image_shape
-        for i, (r, c) in enumerate(self.points_rc or ()):
-            if r >= h or c >= w:
-                raise ValueError(
-                    f"Pixel [{r}, {c}] at index {i} exceeds image_shape [{h}, {w}]. "
-                    f"Choose rows 0..{h - 1} and columns 0..{w - 1} on the same "
-                    "image used to declare image_shape."
-                )
-        if self.box_rc:
-            r0, c0, r1, c1 = self.box_rc
-            if not (r0 < r1 <= h and c0 < c1 <= w):
-                raise ValueError(
-                    f"box_rc={self.box_rc} is invalid for image_shape [{h}, {w}]. "
-                    f"Use 0 <= top < bottom <= {h} and 0 <= left < right <= {w}. "
-                    "Select the visible box on the same image used to declare image_shape."
-                )
-        if self.height_m is not None:
-            low, high = self.height_m
-            if low is not None and high is not None and low > high:
-                raise ValueError(
-                    "height_m is [low, high] in metres and requires low <= high."
-                )
+            raise ValueError("Supply either points_rc or box_rc, not both.")
+        _validate_pixel_box_and_height(
+            image_shape=self.image_shape,
+            points_rc=self.points_rc,
+            box_rc=self.box_rc,
+            height_m=self.height_m,
+            require_image_shape=True,
+        )
+        return self
+
+
+class ImageSelection(BaseModel):
+    """Native or resized full-frame pixels, a half-open box, or a stored ``mask_id``."""
+
+    model_config = ConfigDict(extra="forbid")
+    image_shape: (
+        Annotated[
+            list[Size],
+            Field(
+                min_length=2,
+                max_length=2,
+                description="Height and width of the image used to select points_rc or box_rc.",
+            ),
+        ]
+        | None
+    ) = None
+    points_rc: (
+        Annotated[
+            list[Annotated[list[Index], Field(min_length=2, max_length=2)]],
+            Field(min_length=1, max_length=16),
+        ]
+        | None
+    ) = None
+    box_rc: Annotated[list[Index], Field(min_length=4, max_length=4)] | None = None
+    mask_id: (
+        Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=256,
+                description="Mask ID returned by segment for the same camera and step.",
+            ),
+        ]
+        | None
+    ) = None
+    height_m: (
+        Annotated[list[FiniteFloat | None], Field(min_length=2, max_length=2)] | None
+    ) = None
+
+    @model_validator(mode="after")
+    def check_extent(self) -> ImageSelection:
+        if self.mask_id is not None and not self.mask_id.strip():
+            raise ValueError("mask_id must be a non-empty string.")
+        selected_kinds = sum(
+            item is not None for item in (self.points_rc, self.box_rc, self.mask_id)
+        )
+        if selected_kinds != 1:
+            raise ValueError("Supply exactly one of points_rc, box_rc, or mask_id.")
+        _validate_pixel_box_and_height(
+            image_shape=self.image_shape,
+            points_rc=self.points_rc,
+            box_rc=self.box_rc,
+            height_m=self.height_m,
+            require_image_shape=self.mask_id is None,
+        )
         return self
 
     def native(
         self, obs: CalibratedFrame
     ) -> tuple[list[tuple[int, int]], tuple[int, int, int, int] | None]:
         """Map pixel centers and half-open boxes to the measured raster."""
+        if self.mask_id is not None:
+            raise ValueError(
+                "native() applies to points_rc or box_rc selections, not mask_id."
+            )
+        assert self.image_shape is not None
         nh, nw = obs.image_shape
         _check_raster(self.image_shape, obs)
         if self.points_rc is not None:
@@ -217,12 +303,65 @@ def _filter_heights(
     return keep, int((~keep).sum())
 
 
+def _summarize_filtered_region(
+    samples: np.ndarray,
+    obs: CalibratedFrame,
+    height_m: list[float | None] | None,
+    result: dict[str, Any],
+) -> None:
+    """Apply optional ``height_m`` filtering and populate region summary fields."""
+    if height_m is not None:
+        keep, n_filtered = _filter_heights(samples, obs, height_m)
+        result.update(height_m=height_m, n_height_filtered=n_filtered)
+        samples = samples[keep]
+    summary = _region_summary(samples)
+    if (
+        summary["status"] == "need_observation"
+        and result.get("n_height_filtered")
+        and len(samples) == 0
+    ):
+        summary["reason"] = "no_selected_points_in_height_interval"
+    result.update(summary)
+
+
 def measure_selection(
-    obs: CalibratedFrame, selection: ImageSelection
+    obs: CalibratedFrame,
+    selection: ImageSelection,
+    *,
+    mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Read depth samples at the selected pixels of the pinned camera."""
+    """Read depth samples at selected pixels, a box, or a resolved ``mask_id``."""
+    if selection.mask_id is not None:
+        if mask is None:
+            raise ValueError(
+                "Measuring a mask_id selection requires the resolved boolean mask."
+            )
+        if selection.image_shape is not None:
+            _check_raster(selection.image_shape, obs)
+        samples = obs.sample_mask(mask)
+        result: dict[str, Any] = {
+            "definition": "selected_surface_only",
+            "evidence_status": "identity_unchecked",
+            "image_shape": list(obs.image_shape),
+            "selection_image_shape": (
+                list(obs.image_shape)
+                if selection.image_shape is None
+                else selection.image_shape
+            ),
+            "world_frame_id": obs.world_frame_id,
+            "step": obs.step,
+            "camera": obs.camera,
+            "units": "m",
+            "mask_id": selection.mask_id,
+            "n_mask_pixels": int(np.asarray(mask, dtype=bool).sum()),
+        }
+        _summarize_filtered_region(samples, obs, selection.height_m, result)
+        return result
+
+    if mask is not None:
+        raise ValueError("Pass mask only when selection.mask_id is set.")
     points, box = selection.native(obs)
-    result: dict[str, Any] = {
+    result = {
         "definition": "selected_surface_only",
         "evidence_status": "identity_unchecked",
         "image_shape": list(obs.image_shape),
@@ -234,11 +373,8 @@ def measure_selection(
     }
     if box is not None:
         samples = obs.sample_box(*box)
-        if selection.height_m is not None:
-            keep, n_filtered = _filter_heights(samples, obs, selection.height_m)
-            result.update(height_m=selection.height_m, n_height_filtered=n_filtered)
-            samples = samples[keep]
-        result.update(_region_summary(samples), box_rc=list(box))
+        _summarize_filtered_region(samples, obs, selection.height_m, result)
+        result["box_rc"] = list(box)
         return result
 
     rows, cols = np.asarray(points).T
@@ -274,12 +410,14 @@ def back_project(
     *,
     observations: ObservationProvider,
 ) -> ToolResult:
-    """Read metric surface coordinates at known pixels without model inference.
+    """Read metric surface coordinates at known pixels, a box, or a stored mask without model inference.
 
-    Set image_shape to the full-frame image's [height,width]. Supply either points_rc
-    (up to 16 row,col pairs in order) or a half-open box_rc [top,left,bottom,right].
+    Supply exactly one of points_rc (up to 16 row,col pairs in order), a
+    half-open box_rc [top,left,bottom,right], or mask_id (returned by segment).
+    Set image_shape to the full-frame image's [height,width] for points_rc or
+    box_rc; mask_id already uses native pixels and may omit image_shape.
     Coordinates lie inside the declared image. The exclusive bottom and right
-    may equal its height and width. For either selection, height_m [low,high]
+    may equal its height and width. For any selection, height_m [low,high]
     filters the world coordinate along the unit up axis in metres from the
     frame origin. A filtered or invalid point keeps its slot as null.
     Returned pixel indices and image_shape refer to the native image.
@@ -288,10 +426,63 @@ def back_project(
     """
     try:
         selection = ImageSelection.model_validate(selection)
-        observation = recorded_observation(
-            observations, camera=camera, step=step, image_shape=selection.image_shape
-        )
-        data = measure_selection(observation, selection)
+        resolved_mask: np.ndarray | None = None
+        if selection.mask_id is not None:
+            if not isinstance(observations, MaskStore):
+                raise ValueError(
+                    "mask_id selection is not supported by this observation provider."
+                )
+            if not _is_int(step) or step < -1:
+                raise ValueError(f"Expected -1 or a recorded step, got {step!r}.")
+            stored = observations.get_mask(selection.mask_id)
+            if stored is None:
+                raise LookupError(f"Unknown mask_id: {selection.mask_id!r}.")
+            if stored.camera != camera:
+                raise ValueError(
+                    f"mask_id {selection.mask_id!r} belongs to camera "
+                    f"{stored.camera!r}, not {camera!r}."
+                )
+            step_i = int(step)
+            target_step: int | None
+            if step_i >= 0:
+                target_step = step_i
+            elif isinstance(observations, SnapshotStore):
+                target_step = observations.latest_step_index()
+            else:
+                target_step = None
+            if target_step is not None and target_step != stored.step:
+                raise ValueError(
+                    f"mask_id {selection.mask_id!r} belongs to step {stored.step}, "
+                    f"not step {target_step}."
+                )
+            mask_arr = np.asarray(stored.mask)
+            fetch_shape = (
+                list(mask_arr.shape)
+                if isinstance(observations, _MultiResolutionProvider)
+                and mask_arr.ndim == 2
+                and min(mask_arr.shape) > 0
+                else None
+            )
+            observation = recorded_observation(
+                observations,
+                camera=camera,
+                step=stored.step if target_step == stored.step else step_i,
+                image_shape=fetch_shape,
+            )
+            if observation.step != stored.step:
+                raise ValueError(
+                    f"mask_id {selection.mask_id!r} belongs to step {stored.step}, "
+                    f"not step {observation.step}."
+                )
+            resolved_mask = stored.mask
+        else:
+            observation = recorded_observation(
+                observations,
+                camera=camera,
+                step=step,
+                image_shape=selection.image_shape,
+            )
+        data = measure_selection(observation, selection, mask=resolved_mask)
     except (ValueError, LookupError, OSError, RuntimeError) as exc:
         return ToolResult(data={"status": "error", "error": str(exc)})
     return ToolResult(data=data)
@@ -365,6 +556,54 @@ def _encode_overlay_png(overlay: np.ndarray) -> bytes:
     return encode_png_bytes(overlay, compress_level=1)
 
 
+def _render_mask_overlay(rgb: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Composite a translucent red mask highlight over ``rgb``."""
+    overlay = rgb.copy()
+    red = np.zeros_like(overlay)
+    red[..., 0] = 255
+    overlay[mask] = (0.55 * overlay[mask] + 0.45 * red[mask]).astype(np.uint8)
+    return overlay
+
+
+_SEGMENT_DESCRIPTION_WITHOUT_MASKS = (
+    "Get a candidate mask overlay, detection score and optional world median "
+    "from a recorded camera frame.\n\n"
+    "Supply text, one positive point [row,col], or both. With both, the top "
+    "text mask must cover the point. Give the shape of the image where the "
+    "point was selected. Text alone can omit image_shape. Confirm the intended "
+    "object before using a candidate's coordinates."
+)
+
+
+def _make_back_project_without_masks(observations: ObservationProvider) -> Tool:
+    @tool(name="back_project", readonly=True)
+    def _back_project(
+        camera: Annotated[str, Field(min_length=1, max_length=128)],
+        selection: _PixelOrBoxSelection,
+        step: Annotated[int, Field(ge=-1)] = -1,
+    ) -> ToolResult:
+        """Read metric surface coordinates at known pixels without model inference.
+
+        Set image_shape to the full-frame image's [height,width]. Supply either
+        points_rc (up to 16 row,col pairs in order) or a half-open box_rc
+        [top,left,bottom,right]. Coordinates lie inside the declared image. The
+        exclusive bottom and right may equal its height and width. For any
+        selection, height_m [low,high] filters the world coordinate along the
+        unit up axis in metres from the frame origin. A filtered or invalid point
+        keeps its slot as null. Returned pixel indices and image_shape refer to
+        the native image. The result describes sampled surfaces. Confirm the
+        intended object in the current images before using its coordinates.
+        """
+        return back_project(
+            camera=camera,
+            selection=selection.model_dump(exclude_none=True),
+            step=step,
+            observations=observations,
+        )
+
+    return _back_project
+
+
 class PerceptionToolProvider(BaseToolProvider):
     """Unified RGB-D perception provider exposing ``back_project`` and optional ``segment``.
 
@@ -394,13 +633,21 @@ class PerceptionToolProvider(BaseToolProvider):
         """Return ``back_project``, plus ``segment`` when a segmenter is provided."""
         from functools import partial
 
-        items: list[Tool] = [
+        supports_masks = isinstance(self._observations, MaskStore)
+        back_project_tool = (
             back_project.with_handler(
                 partial(back_project, observations=self._observations)
             )
-        ]
+            if supports_masks
+            else _make_back_project_without_masks(self._observations)
+        )
+        items: list[Tool] = [back_project_tool]
         if self._segmenter is not None:
-            items.append(self.segment)
+            items.append(
+                self.segment
+                if supports_masks
+                else self.segment.wrap(description=_SEGMENT_DESCRIPTION_WITHOUT_MASKS)
+            )
         return tuple(items)
 
     def readonly_batch_scope(
@@ -557,12 +804,14 @@ class PerceptionToolProvider(BaseToolProvider):
         | None = None,
         min_score: Annotated[float, Field(ge=0, le=1)] = 0.2,
     ) -> ToolResult:
-        """Get a candidate mask, overlay, detection score and optional world median from a recorded camera frame.
+        """Get a candidate mask, mask_id, overlay, detection score and optional world median from a recorded camera frame.
 
         Supply text, one positive point [row,col], or both. With both, the
         top text mask must cover the point. Give the shape of the image where
-        the point was selected. Text alone can omit image_shape. Confirm the
-        intended object before using a candidate's coordinates.
+        the point was selected. Text alone can omit image_shape. Pass the
+        returned mask_id to back_project to sample surfaces or filter by
+        height_m. Confirm the intended object before using a candidate's
+        coordinates.
         """
         try:
             prompt = prompt.strip()
@@ -594,6 +843,7 @@ class PerceptionToolProvider(BaseToolProvider):
                 summarize=True,
                 prefix="segment",
                 batch_key=(camera, int(step), float(min_score)),
+                register_in_store=True,
             )
         except (ValueError, LookupError, OSError, RuntimeError) as exc:
             return ToolResult(
@@ -651,6 +901,7 @@ class PerceptionToolProvider(BaseToolProvider):
         summarize: bool = False,
         prefix: str = "geometry_segment",
         batch_key: _BatchKey | None = None,
+        register_in_store: bool = False,
     ) -> ToolResult:
         prompt = (prompt or "").strip() or None
         if prompt is None and point is None:
@@ -701,6 +952,7 @@ class PerceptionToolProvider(BaseToolProvider):
             "point": point,
             "min_score": min_score,
             "score": None if result.score is None else float(result.score),
+            "mask_id": None,
             "mask_artifact": None,
         }
         if check_text_mask:
@@ -748,12 +1000,7 @@ class PerceptionToolProvider(BaseToolProvider):
                 if data["mask_artifact"] is None:
                     raise RuntimeError("failed to persist segmentation mask")
             if self._render_overlay:
-                overlay = observation.rgb.copy()
-                red = np.zeros_like(overlay)
-                red[..., 0] = 255
-                overlay[mask] = (0.55 * overlay[mask] + 0.45 * red[mask]).astype(
-                    np.uint8
-                )
+                overlay = _render_mask_overlay(observation.rgb, mask)
                 overlay_name: str | None = None
                 if state is not None:
                     assert index is not None
@@ -779,6 +1026,10 @@ class PerceptionToolProvider(BaseToolProvider):
                             kind="tool_image",
                         ),
                     )
+                )
+            if register_in_store and isinstance(self._observations, MaskStore):
+                data["mask_id"] = self._observations.register_mask(
+                    step=step, camera=observation.camera, mask=mask
                 )
         else:
             data["reason"] = reason or result.reason or "segmenter found no mask"

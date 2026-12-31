@@ -411,7 +411,6 @@ class InMemoryObservationStore:
         with self._lock:
             self._steps.clear()
             self._masks.clear()
-            self._mask_ids = itertools.count(1)
 
     def _validate_camera_name(self, camera: str) -> None:
         if not isinstance(camera, str) or not camera.strip():
@@ -869,4 +868,3 @@ class DiskSnapshotStore:
             self._frame_cache.clear()
             self._order.clear()
             self._masks.clear()
-            self._mask_ids = itertools.count(1)

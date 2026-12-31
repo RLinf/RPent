@@ -252,7 +252,10 @@ To run ``back_project`` and ``segment`` without writing step files to disk, use
 supports ``record(..., lazy_capture=...)`` plus ``register_mask`` and
 ``get_mask`` for bit-packed masks) and pass ``state=None`` to
 ``PerceptionToolProvider`` (set ``render_overlay=False`` to skip encoding
-overlay PNGs). When running multiple text-prompt ``segment`` calls in one
+overlay PNGs). When ``observations`` implements ``MaskStore`` (included in
+``SnapshotStore``), ``segment`` registers each found mask and returns its
+``mask_id`` so follow-up ``back_project`` calls can query the mask directly
+without re-running segmentation. When running multiple text-prompt ``segment`` calls in one
 read-only turn, ``Toolkit.execute_readonly_batch()`` automatically coalesces
 same-view prompts into one ``segment_texts`` RPC via ``BatchScopeProvider``
 (or wrap calls directly in ``PerceptionToolProvider.batch_text_queries(calls)``).

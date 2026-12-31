@@ -1301,3 +1301,439 @@ def test_perception_missing_box_disk_store_depth_world_and_manifest_rollback(
     )
     seg_res = pp_sync.segment(camera="cam", prompt="cup", step=-1)
     assert not seg_res.is_error and seg_res.data["step"] == 0
+
+
+def _ramp_world_frame(
+    camera: str, step: int, *, size: int = 8, x_offset: float = 0.0
+) -> GeometryObservation:
+    rows, cols = np.indices((size, size), dtype=np.float64)
+    world = np.stack([0.1 * cols + x_offset, 0.1 * rows, 0.05 * (rows + 1)], axis=-1)
+    return GeometryObservation(
+        camera=camera,
+        step=step,
+        world_frame_id="table_world",
+        rgb=np.full((size, size, 3), 120, dtype=np.uint8),
+        world_xyz=world,
+        up_direction=np.array([0.0, 0.0, 1.0]),
+    )
+
+
+def _fake_segmenter(
+    mask_a: np.ndarray, mask_b: np.ndarray | None = None
+) -> SimpleNamespace:
+    def _seg(image: bytes, *, text_prompt=None, point=None, min_score=0.2):
+        del image, point, min_score
+        if text_prompt == "missing":
+            return Sam3Result(found=False, score=0.0, mask=None, reason="not_found")
+        chosen = mask_b if (mask_b is not None and text_prompt == "plate") else mask_a
+        return Sam3Result(found=True, score=0.92, mask=chosen)
+
+    return SimpleNamespace(
+        segment=_seg,
+        segment_texts=lambda image, prompts, *, min_score=0.2: [
+            _seg(image, text_prompt=p, min_score=min_score) for p in prompts
+        ],
+    )
+
+
+def test_perception_mask_id_roundtrip_filtering_and_disk_eviction(tmp_path) -> None:
+    """segment registers mask_id on SnapshotStore; back_project resolves, filters, and survives disk eviction."""
+    from rpent.tools import Toolkit
+    from rpent.tools.perception import PerceptionToolProvider
+    from rpent.tools.robot import DiskSnapshotStore, RobotSnapshot
+
+    mask_a = np.zeros((8, 8), dtype=bool)
+    mask_a[2:6, 2:6] = True  # 16 pixels, Z in {0.15, 0.20, 0.25, 0.30}
+    mask_b = np.zeros((8, 8), dtype=bool)
+    mask_b[0:4, 0:4] = True
+    seg_client = _fake_segmenter(mask_a, mask_b)
+
+    mem_store = InMemoryObservationStore(cameras=("head", "wrist"))
+    mem_store.record(
+        RobotSnapshot(step=0, proprio={}, frames={}),
+        lazy_capture=lambda cam, step: _ramp_world_frame(cam, step),
+    )
+    provider = PerceptionToolProvider(
+        mem_store, segmenter=seg_client, state=None, render_overlay=False
+    )
+    tk = Toolkit(memory=None, include_common_tools=False)
+    tk.mount(provider)
+    try:
+        seg0 = tk.execute_tool(
+            "segment", {"camera": "head", "step": 0, "prompt": "cup"}
+        )
+        mid0 = seg0.data["mask_id"]
+        assert (
+            not seg0.is_error and isinstance(mid0, str) and mid0.startswith("m_0_head_")
+        )
+
+        batched = tk.execute_readonly_batch(
+            [
+                ("segment", {"camera": "head", "step": 0, "prompt": "cup"}),
+                ("segment", {"camera": "head", "step": 0, "prompt": "plate"}),
+            ]
+        )
+        assert (
+            batched[0].data["mask_id"]
+            and batched[0].data["mask_id"] != batched[1].data["mask_id"]
+        )
+
+        bp0 = tk.execute_tool(
+            "back_project",
+            {"camera": "head", "step": 0, "selection": {"mask_id": mid0}},
+        ).data
+        assert bp0["status"] == "sampled" and bp0["mask_id"] == mid0
+        assert bp0["n_mask_pixels"] == bp0["n_valid"] == 16
+        assert bp0["selection_image_shape"] == [8, 8]
+        np.testing.assert_allclose(
+            bp0["visible_bounds_xyz"], [[0.2, 0.2, 0.15], [0.5, 0.5, 0.30]]
+        )
+
+        bp_shape = tk.execute_tool(
+            "back_project",
+            {
+                "camera": "head",
+                "step": 0,
+                "selection": {"mask_id": mid0, "image_shape": [4, 4]},
+            },
+        ).data
+        assert bp_shape["status"] == "sampled" and bp_shape[
+            "selection_image_shape"
+        ] == [4, 4]
+
+        bp_partial = tk.execute_tool(
+            "back_project",
+            {
+                "camera": "head",
+                "step": 0,
+                "selection": {"mask_id": mid0, "height_m": [0.24, 0.31]},
+            },
+        ).data
+        assert (
+            bp_partial["status"] == "sampled"
+            and bp_partial["n_valid"] == bp_partial["n_height_filtered"] == 8
+        )
+
+        # Both mask_id and box_rc report the same empty-height reason.
+        for sel, expected_filtered in (
+            ({"mask_id": mid0, "height_m": [0.9, 1.0]}, 16),
+            (
+                {"image_shape": [8, 8], "box_rc": [2, 2, 6, 6], "height_m": [0.9, 1.0]},
+                16,
+            ),
+        ):
+            empty = tk.execute_tool(
+                "back_project", {"camera": "head", "step": 0, "selection": sel}
+            ).data
+            assert empty["status"] == "need_observation"
+            assert empty["reason"] == "no_selected_points_in_height_interval"
+            assert empty["n_height_filtered"] == expected_filtered
+
+        miss = tk.execute_tool(
+            "segment", {"camera": "head", "step": 0, "prompt": "missing"}
+        ).data
+        assert miss["found"] is False and miss["mask_id"] is None
+    finally:
+        tk.close()
+
+    # Internal segment_observation() defaults register_in_store=False.
+    obs0 = mem_store.get_observation(camera="head", step=0)
+    internal = provider.segment_observation(
+        obs0, obs0.png_bytes(), tag="geo", prompt="cup"
+    ).data
+    assert internal["found"] is True and internal["mask_id"] is None
+
+    # DiskSnapshotStore resolves mask_id even after LRU cache eviction to disk.
+    env_state = EnvState(tmp_path / "disk_masks")
+    disk_store = DiskSnapshotStore(
+        env_state,
+        cameras=("head",),
+        keep_rgb_steps=1,
+        max_cached_steps=1,
+        keep_png=False,
+    )
+    disk_store.record(
+        RobotSnapshot(step=0, proprio={}, frames={"head": _ramp_world_frame("head", 0)})
+    )
+    disk_mid = (
+        PerceptionToolProvider(
+            disk_store, segmenter=seg_client, state=env_state, render_overlay=False
+        )
+        .segment(camera="head", step=0, prompt="cup")
+        .data["mask_id"]
+    )
+    for step_i in (1, 2):
+        disk_store.record(
+            RobotSnapshot(
+                step=step_i,
+                proprio={},
+                frames={"head": _ramp_world_frame("head", step_i, x_offset=1.0)},
+            )
+        )
+    disk_bp = back_project(
+        camera="head", step=0, selection={"mask_id": disk_mid}, observations=disk_store
+    ).data
+    assert (
+        disk_bp["status"] == "sampled"
+        and disk_bp["mask_id"] == disk_mid
+        and disk_bp["n_valid"] == 16
+    )
+
+
+def test_perception_mask_id_guards_early_step_check_and_no_leak(tmp_path) -> None:
+    """Stale/mismatched mask_id fails fast without lazy capture, rejects bad selections, and never leaks masks."""
+    from rpent.tools import Toolkit
+    from rpent.tools.perception import (
+        ImageSelection,
+        PerceptionToolProvider,
+        measure_selection,
+    )
+    from rpent.tools.robot import DiskSnapshotStore, RobotSnapshot
+
+    mask = np.ones((8, 8), dtype=bool)
+    store = InMemoryObservationStore(cameras=("head", "wrist"))
+    store.record(
+        RobotSnapshot(step=0, proprio={}, frames={"head": _ramp_world_frame("head", 0)})
+    )
+    mid0 = store.register_mask(step=0, camera="head", mask=mask)
+
+    lazy_calls: list[tuple[str, int]] = []
+    store.record(
+        RobotSnapshot(step=1, proprio={}, frames={}),
+        lazy_capture=lambda cam, step: (
+            lazy_calls.append((cam, step)) or _ramp_world_frame(cam, step)
+        ),
+    )
+    stale1 = back_project(
+        camera="head", step=-1, selection={"mask_id": mid0}, observations=store
+    ).data
+    assert (
+        stale1["status"] == "error"
+        and "belongs to step 0, not step 1" in stale1["error"]
+    )
+    assert lazy_calls == []
+    assert (
+        back_project(
+            camera="head", step=0, selection={"mask_id": mid0}, observations=store
+        ).data["status"]
+        == "sampled"
+    )
+
+    # Newer step omitting "head" still reports step mismatch instead of missing camera.
+    store.record(
+        RobotSnapshot(
+            step=2, proprio={}, frames={"wrist": _ramp_world_frame("wrist", 2)}
+        )
+    )
+    stale2 = back_project(
+        camera="head", step=-1, selection={"mask_id": mid0}, observations=store
+    ).data
+    assert (
+        stale2["status"] == "error"
+        and "belongs to step 0, not step 2" in stale2["error"]
+    )
+
+    wrong_cam = back_project(
+        camera="wrist", step=0, selection={"mask_id": mid0}, observations=store
+    ).data
+    assert wrong_cam["status"] == "error" and "belongs to camera" in wrong_cam["error"]
+    unknown = back_project(
+        camera="head", step=0, selection={"mask_id": "m_999_head_1"}, observations=store
+    ).data
+    assert unknown["status"] == "error" and "Unknown mask_id" in unknown["error"]
+
+    # Non-MaskStore provider omits mask_id from tool schemas/docstrings, leaves mask_id=None, and errors on direct calls.
+    obs0 = store.get_observation(camera="head", step=0)
+    plain = SimpleNamespace(get_observation=lambda **_: obs0)
+    plain_provider = PerceptionToolProvider(
+        plain, segmenter=_fake_segmenter(mask), render_overlay=False
+    )
+    plain_tools = {t.name: t for t in plain_provider.tools()}
+    bp_schema = plain_tools["back_project"].spec.input_schema
+    sel_defs = bp_schema.get("$defs", {})
+    sel_schema = (
+        next(iter(sel_defs.values()))
+        if sel_defs
+        else bp_schema["properties"]["selection"]
+    )
+    assert "mask_id" not in sel_schema["properties"]
+    assert "image_shape" in sel_schema.get("required", ())
+    assert "mask_id" not in plain_tools["back_project"].spec.description
+    assert "mask_id" not in plain_tools["segment"].spec.description
+    plain_tk = Toolkit(memory=None, include_common_tools=False)
+    plain_tk.mount(plain_provider)
+    try:
+        assert plain_tk.execute_tool(
+            "back_project",
+            {"camera": "head", "step": 0, "selection": {"mask_id": mid0}},
+        ).is_error
+        ok_bp = plain_tk.execute_tool(
+            "back_project",
+            {
+                "camera": "head",
+                "step": 0,
+                "selection": {"image_shape": [8, 8], "points_rc": [[1, 1]]},
+            },
+        )
+        assert not ok_bp.is_error and ok_bp.data["status"] == "sampled"
+    finally:
+        plain_tk.close()
+    plain_seg = plain_provider.segment(camera="head", step=0, prompt="cup").data
+    assert plain_seg["found"] is True and plain_seg["mask_id"] is None
+    plain_bp = back_project(
+        camera="head", step=0, selection={"mask_id": mid0}, observations=plain
+    ).data
+    assert plain_bp["status"] == "error" and "not supported" in plain_bp["error"]
+
+    # Monotonic mask_ids across reset() prevent stale cross-episode collisions in both stores.
+    for store_obj in (
+        InMemoryObservationStore(cameras=("head",)),
+        DiskSnapshotStore(EnvState(tmp_path / "reset_mono"), cameras=("head",)),
+    ):
+        store_obj.record(RobotSnapshot(step=0, proprio={}, frames={"head": obs0}))
+        first_id = store_obj.register_mask(step=0, camera="head", mask=mask)
+        store_obj.reset()
+        store_obj.record(RobotSnapshot(step=0, proprio={}, frames={"head": obs0}))
+        second_id = store_obj.register_mask(step=0, camera="head", mask=mask)
+        assert second_id != first_id
+        assert store_obj.get_mask(first_id) is None
+        assert store_obj.get_mask(second_id) is not None
+
+    # Invalid ImageSelection combinations fail pre-handler; direct helper guards hold.
+    tk = Toolkit(memory=None, include_common_tools=False)
+    tk.mount(PerceptionToolProvider(store, render_overlay=False))
+    try:
+        for bad_sel in (
+            {"mask_id": mid0, "points_rc": [[1, 1]], "image_shape": [8, 8]},
+            {"mask_id": mid0, "box_rc": [0, 0, 4, 4], "image_shape": [8, 8]},
+            {"points_rc": [[1, 1]]},
+            {"box_rc": [0, 0, 4, 4]},
+            {"mask_id": "   "},
+        ):
+            assert tk.execute_tool(
+                "back_project", {"camera": "head", "step": 0, "selection": bad_sel}
+            ).is_error
+    finally:
+        tk.close()
+
+    sel_mask = ImageSelection(mask_id=mid0)
+    with pytest.raises(ValueError, match="native"):
+        sel_mask.native(obs0)
+    with pytest.raises(ValueError, match="resolved boolean mask"):
+        measure_selection(obs0, sel_mask)
+    with pytest.raises(ValueError, match="selection.mask_id"):
+        measure_selection(
+            obs0, ImageSelection(image_shape=[8, 8], points_rc=[[0, 0]]), mask=mask
+        )
+
+    # Failed artifact persistence does not leak an orphaned mask into the store.
+    env_fail = EnvState(tmp_path / "no_leak")
+    with env_fail.record_step(state={}):
+        pass
+    env_fail.save = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    leak_store = InMemoryObservationStore(cameras=("head",))
+    leak_store.record(RobotSnapshot(step=0, proprio={}, frames={"head": obs0}))
+    err = (
+        PerceptionToolProvider(
+            leak_store,
+            segmenter=_fake_segmenter(mask),
+            state=env_fail,
+            render_overlay=False,
+        )
+        .segment(camera="head", step=0, prompt="cup")
+        .data
+    )
+    assert err["status"] == "error" and leak_store.get_mask("m_0_head_1") is None
+
+
+def test_perception_standalone_mask_store_multires_and_long_camera() -> None:
+    """Standalone MaskStore + multi-resolution provider works both ways, and 128-char cameras pass."""
+    from rpent.tools.perception import PerceptionToolProvider
+    from rpent.tools.robot import MaskStore, RobotSnapshot, StoredMask
+
+    f_hi, f_lo = (
+        _ramp_world_frame("cam", 0, size=8),
+        _ramp_world_frame("cam", 0, size=4),
+    )
+
+    class _MultiResMaskStore:
+        def __init__(self) -> None:
+            self._masks: dict[str, StoredMask] = {}
+
+        def get_observation(self, *, camera: str, step: int) -> GeometryObservation:
+            del camera, step
+            return f_hi
+
+        def get_observation_at_shape(
+            self, *, camera: str, step: int, image_shape: list[int]
+        ) -> GeometryObservation:
+            del camera, step
+            return f_lo if tuple(image_shape) == (4, 4) else f_hi
+
+        def register_mask(self, *, step: int, camera: str, mask: np.ndarray) -> str:
+            mid = f"mr_{step}_{camera}_{len(self._masks) + 1}"
+            self._masks[mid] = StoredMask(step=step, camera=camera, mask=mask.copy())
+            return mid
+
+        def get_mask(self, mask_id: str) -> StoredMask | None:
+            return self._masks.get(mask_id)
+
+    mr = _MultiResMaskStore()
+    assert isinstance(mr, MaskStore)
+    mr_pp = PerceptionToolProvider(
+        mr,
+        segmenter=SimpleNamespace(
+            segment=lambda image, **_: Sam3Result(
+                found=True,
+                score=0.9,
+                mask=np.ones(
+                    (4, 4) if image == f_lo.png_bytes() else (8, 8), dtype=bool
+                ),
+            )
+        ),
+        render_overlay=False,
+    )
+    mid_hi = mr_pp.segment(camera="cam", step=0, prompt="cup").data["mask_id"]
+    bp_hi = back_project(
+        camera="cam",
+        step=0,
+        selection={"mask_id": mid_hi, "image_shape": [4, 4]},
+        observations=mr,
+    ).data
+    assert bp_hi["status"] == "sampled" and bp_hi["n_valid"] == 64
+
+    mid_lo = mr_pp.segment(camera="cam", step=0, point=[1, 1], image_shape=[4, 4]).data[
+        "mask_id"
+    ]
+    bp_lo = back_project(
+        camera="cam", step=0, selection={"mask_id": mid_lo}, observations=mr
+    ).data
+    assert bp_lo["status"] == "sampled" and bp_lo["n_valid"] == 16
+
+    # Valid 128-char camera name produces a >128-char mask_id accepted by back_project.
+    long_cam = "c" * 128
+    long_store = InMemoryObservationStore(cameras=(long_cam,))
+    long_store.record(
+        RobotSnapshot(
+            step=0, proprio={}, frames={long_cam: _ramp_world_frame(long_cam, 0)}
+        )
+    )
+    long_mid = (
+        PerceptionToolProvider(
+            long_store,
+            segmenter=_fake_segmenter(np.ones((8, 8), dtype=bool)),
+            render_overlay=False,
+        )
+        .segment(camera=long_cam, step=0, prompt="cup")
+        .data["mask_id"]
+    )
+    assert isinstance(long_mid, str) and len(long_mid) > 128
+    assert (
+        back_project(
+            camera=long_cam,
+            step=0,
+            selection={"mask_id": long_mid},
+            observations=long_store,
+        ).data["n_valid"]
+        == 64
+    )
