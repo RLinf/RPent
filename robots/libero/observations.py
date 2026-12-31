@@ -75,6 +75,11 @@ class LiberoGeometryObservations:
             depth = np.asarray(self.state.load(depth_name, step=nn))
             if depth.ndim == 3 and depth.shape[2] == 1:
                 depth = depth[..., 0]
+            if depth.shape != rgb.shape[:2]:
+                raise ValueError(
+                    f"{depth_name} shape {depth.shape} does not match "
+                    f"{rgb_name} shape {rgb.shape[:2]}"
+                )
             meta = self.state.load(meta_name, step=nn)
             h, w = rgb.shape[:2]
             intrinsics, camera_to_world = validate_libero_calibration(meta, h, w)

@@ -110,6 +110,14 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "input_schema": {"properties": {}, "type": "object"},
         }
     if group == "libero":
+        # Back-projection now reads the selected camera's depth map and
+        # calibration instead of a precomputed world map.
+        expected["back_project"]["description"] = expected["back_project"][
+            "description"
+        ].replace(
+            "using the selected camera's precomputed world map.",
+            "using the selected camera's recorded depth map and calibration.",
+        )
         # Motion tools have a separate fixed contract; other tools keep the
         # shared baseline.
         expected.update(

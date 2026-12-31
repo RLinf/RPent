@@ -960,3 +960,61 @@ def test_back_project_rejects_malformed_calibration(tmp_path, bad_meta):
     )
     assert "error" in result.data
     assert "artifact not found" not in result.data["error"]
+
+
+def test_mask_to_world_reports_invalid_calibration():
+    mask = np.zeros((4, 4), dtype=bool)
+    mask[1, 1] = True
+    depth = np.ones((4, 4), dtype=np.float32)
+    meta = {
+        "height": 4,
+        "width": 4,
+        "intrinsic_K": [[0.0, 0.0, 2.0], [0.0, 4.0, 2.0], [0.0, 0.0, 1.0]],
+        "extrinsic_cam2world": np.eye(4).tolist(),
+    }
+    result = tools._mask_to_world(mask, depth, meta)
+    assert result["world_xyz"] is None
+    assert result["world_error"].startswith("invalid camera calibration")
+
+
+def test_back_project_reports_missing_metadata_artifact(tmp_path):
+    state = EnvState(tmp_path)
+    with state.record_step(state={}) as step:
+        state.save("agentview_high.png", np.zeros((4, 4, 3), np.uint8), step=step)
+        state.save("agentview_depth_high.npy", np.ones((4, 4), np.float32), step=step)
+        state.save(
+            "agentview_metadata_high.json",
+            {
+                "height": 4,
+                "width": 4,
+                "intrinsic_K": np.eye(3).tolist(),
+                "extrinsic_cam2world": np.eye(4).tolist(),
+            },
+            step=step,
+        )
+        state.artifact_path("agentview_metadata_high.json", step=step).unlink()
+
+    result = tools.back_project(
+        row=1, col=1, step=step, camera="agentview", resolution="high", state=state
+    )
+    assert "camera metadata unavailable" in result.data["error"]
+
+
+def test_geometry_observation_rejects_depth_rgb_shape_mismatch(tmp_path):
+    state = EnvState(tmp_path)
+    with state.record_step(state={}) as step:
+        state.save("agentview.png", np.zeros((4, 4, 3), np.uint8), step=step)
+        state.save("agentview_depth.npy", np.ones((2, 2), np.float32), step=step)
+        state.save(
+            "agentview_metadata.json",
+            {
+                "height": 2,
+                "width": 2,
+                "intrinsic_K": np.eye(3).tolist(),
+                "extrinsic_cam2world": np.eye(4).tolist(),
+            },
+            step=step,
+        )
+
+    with pytest.raises(ValueError, match="does not match"):
+        LiberoGeometryObservations(state).get_observation(camera="agentview", step=0)

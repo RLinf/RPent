@@ -1745,13 +1745,15 @@ def _mask_to_world(
     valid_d = np.isfinite(z) & (z > 0) & (z <= 10)
     if valid_d.any():
         try:
-            intrinsics = _scaled_intrinsics(camera_meta, height, width)
+            intrinsics, cam2world = validate_libero_calibration(
+                camera_meta, height, width
+            )
             pts = back_project_pixels(
                 depth,
                 ys[valid_d],
                 xs[valid_d],
                 intrinsics,
-                camera_meta["extrinsic_cam2world"],
+                cam2world,
                 camera_axes="opencv",
                 mask_invalid=False,
             )
@@ -1853,7 +1855,7 @@ def back_project(
     *,
     state: EnvState,
 ) -> ToolResult:
-    """Back-project a pixel (row, col) to a world XYZ point using the selected camera's precomputed world map. Row 0 = top of image, col 0 = left. Returns world_xyz in meters.
+    """Back-project a pixel (row, col) to a world XYZ point using the selected camera's recorded depth map and calibration. Row 0 = top of image, col 0 = left. Returns world_xyz in meters.
 
     USE THIS to find where an object is in the world — look at the embedded high-resolution image returned by view_env_state to pick a pixel on the target object, then call back_project. The default resolution is high (1024x1024). Pass resolution='low' only for pixels from the embedded/standard 256 image. The pixel coordinates must come from the same camera and resolution requested here. Use camera='agentview' for global tabletop layout and object locations; use camera='wrist' for close-range details near the gripper, occlusions, and container/cabinet interiors. Sample several pixels on the object and median their xy for robustness.
 
@@ -1919,32 +1921,46 @@ def back_project(
 
     try:
         depth = np.asarray(state.load(source_artifact, step=nn))
+    except Exception as exc:
+        return ToolResult(
+            data={
+                "error": (
+                    f"{camera} {resolution}-resolution depth map unavailable "
+                    f"for step {nn}: {exc}"
+                )
+            }
+        )
+    try:
+        camera_meta = state.load(meta_name, step=nn)
+    except Exception as exc:
+        return ToolResult(
+            data={
+                "error": (
+                    f"{camera} {resolution}-resolution camera metadata unavailable "
+                    f"for step {nn}: {exc}"
+                )
+            }
+        )
+    try:
         if depth.ndim == 3 and depth.shape[2] == 1:
             depth = depth[..., 0]
         if depth.ndim != 2:
             raise ValueError(f"Expected depth shape [H,W], got {depth.shape}")
         image = f"{camera}{suffix}.png"
         if image in record.artifacts:
-            with state.artifact_path(image, step=nn).open("rb") as file:
-                shape = png_shape(file.read(24))
+            try:
+                with state.artifact_path(image, step=nn).open("rb") as file:
+                    shape = png_shape(file.read(24))
+            except Exception as exc:
+                raise ValueError(f"{image} unavailable for step {nn}: {exc}") from exc
             if shape != depth.shape:
                 raise ValueError(
                     f"{image} shape {shape} does not match depth map {depth.shape}"
                 )
-        camera_meta = state.load(meta_name, step=nn)
         height, width = depth.shape
         intrinsics, cam2world = validate_libero_calibration(camera_meta, height, width)
     except (ValueError, TypeError) as exc:
         return ToolResult(data={"error": str(exc)})
-    except Exception as e:
-        return ToolResult(
-            data={
-                "error": (
-                    f"{camera} {resolution}-resolution artifact not found "
-                    f"for step {nn}: {e}"
-                )
-            }
-        )
 
     if region_mode:
         if row_range is None or col_range is None:

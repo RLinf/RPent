@@ -146,7 +146,10 @@ def back_project(
         d = float(source.depth[row, col])
         if not np.isfinite(d) or d <= 0:
             return ToolResult(data={"error": f"invalid depth at pixel: {d}"})
-        point = source.project_pixels([row], [col])[0]
+        try:
+            point = source.project_pixels([row], [col])[0]
+        except (ValueError, RuntimeError) as exc:
+            return ToolResult(data={"error": f"invalid world projection: {exc}"})
     else:
         try:
             d = float(state.load(artifact_name(view, "depth"), step=step_idx)[row, col])

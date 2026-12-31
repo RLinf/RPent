@@ -277,8 +277,10 @@ class RoboTwinToolkit(Toolkit):
     def close(self) -> None:
         """Flush the per-step frame buffer into ``episode.mp4`` and drain encoder."""
         super().close()
-        self._video.save_episode_video()
-        self._video.close()
+        try:
+            self._video.save_episode_video()
+        finally:
+            self._video.close()
 
     def solved(self) -> bool:
         """Return the native RoboTwin task success flag."""

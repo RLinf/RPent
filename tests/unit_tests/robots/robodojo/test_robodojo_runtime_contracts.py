@@ -493,6 +493,25 @@ def test_back_project_rejects_invalid_depth(depth, saved_camera):
     assert "world_xyz" not in result
 
 
+def test_back_project_reports_projection_failure(saved_camera, monkeypatch):
+    from rpent.tools.world_coordinates import DepthWorldSource
+
+    camera = {
+        "depth": np.full((2, 2), 1.0),
+        "intrinsic_matrix": np.eye(3),
+        "extrinsic_matrix": np.eye(4),
+    }
+    state = saved_camera(camera)
+
+    def fail(self, rows, cols):
+        raise ValueError("bad calibration")
+
+    monkeypatch.setattr(DepthWorldSource, "project_pixels", fail)
+    result = tools.back_project(state, 0, 0).data
+    assert "invalid world projection" in result["error"]
+    assert "world_xyz" not in result
+
+
 @pytest.mark.parametrize("task", ["put_bottles_into_dustbin", "stack_bowls_random"])
 def test_toolkit_exposes_new_primitives_without_legacy_actions(
     monkeypatch, tmp_path, task, fake_env

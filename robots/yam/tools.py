@@ -17,7 +17,11 @@ import numpy as np
 from pydantic import Field
 
 from robots.yam.contracts import YAM_CAMERA_NAMES
-from robots.yam.projection import validate_camera_meta, world_from_depth_region
+from robots.yam.projection import (
+    validate_camera_meta,
+    validate_camera_meta_header,
+    world_from_depth_region,
+)
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.world_coordinates import (
@@ -115,7 +119,6 @@ def _build_yam_source(
     view: str,
     step_idx: int,
 ) -> tuple[WorldSource | None, ToolResult | None]:
-    del shape
     if not isinstance(camera_meta, dict):
         return (
             None,
@@ -136,6 +139,31 @@ def _build_yam_source(
                         "projection_limitation", "frame and FK are not aligned"
                     )
                 ),
+                view=view,
+                step_idx=step_idx,
+            ),
+        )
+    if tuple(depth.shape) != tuple(shape):
+        return (
+            None,
+            _tool_error(
+                "world_xyz_shape",
+                "A depth map must have shape [H,W].",
+                actual_shape=list(depth.shape),
+                expected_shape=list(shape),
+                view=view,
+                step_idx=step_idx,
+            ),
+        )
+    try:
+        validate_camera_meta_header(depth.shape, camera_meta)
+    except ValueError as exc:
+        return (
+            None,
+            _tool_error(
+                "world_xyz_invalid",
+                "The persisted camera calibration is invalid.",
+                detail=str(exc),
                 view=view,
                 step_idx=step_idx,
             ),

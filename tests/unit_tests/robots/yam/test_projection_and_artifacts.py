@@ -304,3 +304,64 @@ def test_yam_depth_world_source_project_pixels_matches_region(
         ]
     )
     np.testing.assert_allclose(projected, expected)
+
+
+def test_world_from_depth_accepts_array_like_and_validates_regions() -> None:
+    meta = {
+        **_distorted_meta(2, 3),
+        "distortion_model": "none",
+        "distortion_coeffs": [0.0] * 5,
+    }
+    depth_list = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    np.testing.assert_allclose(
+        projection.world_from_depth(depth_list, meta),
+        projection.world_from_depth(np.asarray(depth_list), meta),
+    )
+    with pytest.raises(ValueError, match="must have shape \\[H,W\\]"):
+        projection.world_from_depth([1.0, 2.0], meta)
+    with pytest.raises(ValueError, match="outside depth shape"):
+        projection.world_from_depth_region(np.asarray(depth_list), meta, 0, 0, 3, 3)
+    with pytest.raises(ValueError, match="outside depth shape"):
+        projection.world_from_depth_region(np.asarray(depth_list), meta, 1, 0, 0, 3)
+
+
+@pytest.mark.parametrize("bad", [4.0, True, 0, -1])
+def test_validate_camera_meta_header_requires_positive_integer_dimensions(bad) -> None:
+    meta = {
+        **_distorted_meta(4, 5),
+        "distortion_model": "none",
+        "distortion_coeffs": [0.0] * 5,
+        "height": bad,
+    }
+    with pytest.raises(ValueError, match="positive integers"):
+        projection.validate_camera_meta_header((4, 5), meta)
+
+
+def test_invalid_yam_calibration_fails_at_load_time(tmp_path: Path) -> None:
+    state = EnvState(tmp_path)
+    meta = {
+        **_distorted_meta(4, 5),
+        "distortion_model": "none",
+        "distortion_coeffs": [0.0] * 5,
+        "intrinsic_K": [[0.0, 0.0, 2.0], [0.0, 12.0, 1.5], [0.0, 0.0, 1.0]],
+    }
+    with state.record_step(
+        state={
+            "step_idx": 0,
+            "artifacts": {"top": {}},
+            "view_specs": {
+                "top": {
+                    "coordinate_space": "top",
+                    "image_shape": [4, 5],
+                    "pixel_order": "row_col",
+                }
+            },
+        }
+    ) as step:
+        state.save("top_depth.npy", np.ones((4, 5), dtype=np.float32), step=step)
+        state.save("top_camera_meta.json", meta, step=step)
+
+    sample = tools.sample_world_xyz(state, view="top", pixels=[[1, 1]], step=0).data
+    assert sample["success"] is False
+    assert sample["error"]["code"] == "world_xyz_invalid"
+    assert "intrinsic" in sample["error"]["detail"]

@@ -92,11 +92,22 @@ def validate_camera_meta_header(
 ) -> tuple[np.ndarray, np.ndarray, tuple[int, int], str, tuple[float, ...]]:
     """Validate camera calibration metadata without importing pyrealsense2 or building rays."""
     try:
-        height, width = int(camera_meta["height"]), int(camera_meta["width"])
+        raw_height = camera_meta["height"]
+        raw_width = camera_meta["width"]
         raw_transform = camera_meta["cam2world_cv"]
         raw_intrinsic = camera_meta["intrinsic_K"]
     except (KeyError, TypeError) as exc:
         raise ValueError(f"invalid camera metadata field: {exc}") from exc
+    if (
+        isinstance(raw_height, bool)
+        or isinstance(raw_width, bool)
+        or not isinstance(raw_height, (int, np.integer))
+        or not isinstance(raw_width, (int, np.integer))
+        or int(raw_height) <= 0
+        or int(raw_width) <= 0
+    ):
+        raise ValueError("camera metadata height and width must be positive integers")
+    height, width = int(raw_height), int(raw_width)
     if depth_shape != (height, width):
         raise ValueError(
             f"depth shape {depth_shape} differs from active profile {(height, width)}"
@@ -155,8 +166,12 @@ def validate_camera_meta(
 def world_from_depth(
     depth_metric: np.ndarray, camera_meta: dict[str, Any]
 ) -> np.ndarray:
-    shape = depth_metric.shape
-    return world_from_depth_region(depth_metric, camera_meta, 0, 0, shape[0], shape[1])
+    depth = np.asarray(depth_metric)
+    if depth.ndim != 2:
+        raise ValueError(f"depth_metric must have shape [H,W], got {depth.shape}")
+    return world_from_depth_region(
+        depth, camera_meta, 0, 0, depth.shape[0], depth.shape[1]
+    )
 
 
 def world_from_depth_region(
@@ -168,9 +183,18 @@ def world_from_depth_region(
     col_end: int,
 ) -> np.ndarray:
     """Project a half-open [row_start:row_end, col_start:col_end] region using cached RealSense rays."""
-    transform, rays = validate_camera_meta(depth_metric.shape, camera_meta)
+    depth = np.asarray(depth_metric)
+    if depth.ndim != 2:
+        raise ValueError(f"depth_metric must have shape [H,W], got {depth.shape}")
+    height, width = depth.shape
+    if not (0 <= row_start <= row_end <= height and 0 <= col_start <= col_end <= width):
+        raise ValueError(
+            f"region rows [{row_start}, {row_end}) / cols [{col_start}, {col_end}) "
+            f"is outside depth shape {(height, width)}"
+        )
+    transform, rays = validate_camera_meta(depth.shape, camera_meta)
     depth_patch = np.asarray(
-        depth_metric[row_start:row_end, col_start:col_end], dtype=np.float32
+        depth[row_start:row_end, col_start:col_end], dtype=np.float32
     )
     ray_patch = rays[row_start:row_end, col_start:col_end]
     world = (ray_patch * depth_patch[..., None]) @ transform[:3, :3].T + transform[

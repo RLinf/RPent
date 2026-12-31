@@ -559,6 +559,29 @@ def test_back_project_and_query_world_map_from_depth_and_intrinsic_k(tmp_path):
     cache.clear()
 
 
+def test_back_project_accepts_singleton_channel_depth(tmp_path):
+    from robots.robocasa import tools
+    from rpent.session import EnvState
+
+    state = EnvState(tmp_path)
+    intrinsic = [[2.0, 0.0, 1.0], [0.0, 2.0, 1.0], [0.0, 0.0, 1.0]]
+    with state.record_step(state={}):
+        state.save("agentview.png", np.zeros((4, 4, 3), dtype=np.uint8))
+        state.save("agentview_depth.npy", np.full((4, 4, 1), 0.9, dtype=np.float32))
+        state.save(
+            "agentview_metadata.json",
+            {
+                "intrinsic_K": intrinsic,
+                "extrinsic_cam2world": np.eye(4).tolist(),
+            },
+        )
+
+    bp = tools.back_project_batch([[1, 1]], state=state)
+    assert not bp.is_error
+    assert bp.data["results"][0]["valid"] is True
+    assert bp.data["results"][0]["world_xyz"] == [0.0, 0.0, 0.9]
+
+
 def test_toolkit_video_handle_and_close_hooks(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

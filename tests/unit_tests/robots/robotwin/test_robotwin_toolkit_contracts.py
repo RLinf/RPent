@@ -1128,3 +1128,63 @@ def test_robotwin_toolkit_attaches_action_clip_and_closes_video(
     robot_toolkit.close()
     assert ("save_episode_video", None) in events
     assert events[-1] == ("close", None)
+
+
+def test_robotwin_close_still_closes_video_when_save_raises(tmp_path, monkeypatch):
+    from robots.robotwin import toolkit
+
+    events: list[str] = []
+
+    class FailingVideo:
+        def __init__(self, primitives: Any, state: Any) -> None:
+            del primitives, state
+
+        def start(self) -> None:
+            pass
+
+        def take_clip_start(self) -> int:
+            return 0
+
+        def save_action_clip(self, **kwargs: Any) -> Any:
+            del kwargs
+            return None
+
+        def save_episode_video(self) -> None:
+            events.append("save")
+            raise RuntimeError("encode failed")
+
+        def close(self) -> None:
+            events.append("close")
+
+    monkeypatch.setattr(toolkit, "EpisodeVideoRecorder", FailingVideo)
+    monkeypatch.setattr(toolkit, "get_output_dir", lambda: tmp_path)
+    env = SimpleNamespace(
+        render_camera=lambda camera_name, depth=True: (
+            np.zeros((4, 4, 3), dtype=np.uint8),
+            np.zeros((4, 4), dtype=np.float32),
+        ),
+        get_camera_meta=lambda camera_name: {
+            "height": 4,
+            "width": 4,
+            "intrinsic_K": np.eye(3),
+            "cam2world_gl": np.eye(4),
+        },
+        last_reset_info={"actual_seed": 7},
+        last_info={"robot_state": {}, "episode_status": {}},
+        server_meta={"task_name": "demo"},
+        get_task_language=lambda: "offline",
+    )
+    robot_toolkit = toolkit.RoboTwinToolkit(
+        runtime_kwargs={
+            "env": env,
+            "model": Mock(),
+            "seed": 7,
+            "policy_kind": "vla",
+            "policy_backend": "lingbot",
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "memory"),
+    )
+    with pytest.raises(RuntimeError, match="encode failed"):
+        robot_toolkit.close()
+    assert events == ["save", "close"]

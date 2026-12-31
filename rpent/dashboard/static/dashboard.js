@@ -331,6 +331,7 @@ const runState = {
   lastEventCount: -1,
   lastActionVideoRevision: 0,
   taskGeneration: null,
+  metaRequestSeq: 0,
 };
 
 function selectFrameTab(kind = null) {
@@ -1207,11 +1208,13 @@ function applySessionSnapshot(snapshot) {
 
 async function refreshMeta({ fullTimeline = false } = {}) {
   const taskGeneration = runState.taskGeneration;
+  const metaSeq = ++runState.metaRequestSeq;
   const timelineSince = fullTimeline ? 0 : timelineState.loaded;
   const r = await requestJSON(
     `/api/session/state?timeline_since=${timelineSince}`,
   );
   if (taskGeneration !== runState.taskGeneration) return;
+  if (metaSeq !== runState.metaRequestSeq) return;
   if (
     fullTimeline
     && r.action_video_revision < runState.lastActionVideoRevision

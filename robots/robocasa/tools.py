@@ -229,6 +229,8 @@ def _load_depth_and_calibration(
             f"{camera} {resolution}-resolution camera metadata not recorded for step {nn}"
         )
     depth = np.asarray(state.load(depth_name, step=nn))
+    if depth.ndim == 3 and depth.shape[2] == 1:
+        depth = depth[..., 0]
     _validate_depth_map(state, record, image_name, depth)
     meta = state.load(meta_name, step=nn)
     if not isinstance(meta, dict):
