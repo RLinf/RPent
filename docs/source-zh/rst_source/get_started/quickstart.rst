@@ -73,7 +73,7 @@ SAM3 也可从 Hugging Face 下载，授权和替代下载方法见 :doc:`../sim
 
 .. code-block:: bash
 
-   rpent --robot libero --libero-type pro \
+   rpent run --robot libero \
      --suite libero_object_swap --task 2 --seed 0 \
      --planner claude_code --model claude-opus-4-8 \
      --output-dir ./logs/first-libero-pro

@@ -589,3 +589,316 @@ def test_subcommand_help_uses_unified_rpent_prog_names(
     assert "usage: rpent <command> [--venv DIR] [options]" in help_out
     assert "rpent --robot <name> [options]  (deprecated;" in help_out
     assert "rpent [--venv DIR] --robot" not in help_out
+
+
+def test_entry_auto_discovers_default_robot_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from rpent.install import installer
+
+    default_venv = installer.default_venv(tmp_path, ["robot-metaworld"])
+    (default_venv / "bin").mkdir(parents=True)
+    (default_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert entry._default_robot_venv("metaworld", tmp_path) == default_venv
+
+    reexecs: list[tuple[Path, list[str]]] = []
+
+    def fake_reexec(venv: Path, args, *, repo_root=None) -> int:
+        reexecs.append((venv, list(args)))
+        return 0
+
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
+    monkeypatch.setattr(entry, "_reexec_in_venv", fake_reexec)
+
+    # Global launcher auto-discovers `.rpent/venvs/robot-<name>` for `run` and direct flags.
+    assert (
+        entry.main(
+            ["run", "--robot", "metaworld", "--task", "reach-v3"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert reexecs[-1] == (
+        default_venv.resolve(),
+        ["run", "--robot", "metaworld", "--task", "reach-v3"],
+    )
+
+    assert (
+        entry.main(["--robot=metaworld", "--task", "reach-v3"], repo_root=tmp_path) == 0
+    )
+    assert reexecs[-1] == (
+        default_venv.resolve(),
+        ["--robot=metaworld", "--task", "reach-v3"],
+    )
+
+    assert entry.main(["run", "--env", "metaworld"], repo_root=tmp_path) == 0
+    assert reexecs[-1] == (default_venv.resolve(), ["run", "--env", "metaworld"])
+
+    # Active VIRTUAL_ENV takes precedence over the default robot venv.
+    active_venv = tmp_path / ".venv-active"
+    (active_venv / "bin").mkdir(parents=True)
+    (active_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("VIRTUAL_ENV", str(active_venv))
+    assert entry.main(["run", "--robot", "metaworld"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == active_venv.resolve()
+
+    # Explicit --venv beats both VIRTUAL_ENV and the default robot venv.
+    explicit_venv = tmp_path / ".venv-explicit"
+    (explicit_venv / "bin").mkdir(parents=True)
+    (explicit_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert (
+        entry.main(
+            ["run", "--venv", str(explicit_venv), "--robot", "metaworld"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert reexecs[-1][0] == explicit_venv.resolve()
+
+    # Without repo_root (invoked via a venv's own `rpent`), default venv auto-discovery does not switch venvs.
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    captured: list[list[str]] = []
+    fake_mod = types.ModuleType("rpent.cli.main")
+    fake_mod.main = lambda: (captured.append(list(sys.argv)), 0)[1]  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        entry.importlib,
+        "import_module",
+        lambda name: fake_mod if name == "rpent.cli.main" else None,
+    )
+    before = len(reexecs)
+    assert entry.main(["run", "--robot", "metaworld"]) == 0
+    assert len(reexecs) == before
+    assert captured == [["rpent run", "--robot", "metaworld"]]
+
+    # Path traversal names and args after `--` are ignored; missing default env gives robot-specific hint.
+    assert entry._extract_robot_name(["--robot", "../escape"]) is None
+    assert entry._extract_robot_name(["--", "--robot", "metaworld"]) is None
+
+    def missing_main(_name: str):
+        raise ModuleNotFoundError("No module named 'pydantic_ai'", name="pydantic_ai")
+
+    monkeypatch.setattr(entry.importlib, "import_module", missing_main)
+    assert entry.main(["run", "--robot", "uninstalled"], repo_root=tmp_path) == 1
+    assert "rpent install --robot uninstalled" in capsys.readouterr().err
+
+
+def test_entry_auto_discovers_default_venvs_for_utility_subcommands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    import json
+
+    from rpent.install import installer
+
+    # Model-only venv lacks pydantic_ai and must be skipped by `check-llm`.
+    model_venv = installer.default_venv(tmp_path, ["model-openpi"])
+    (model_venv / "bin").mkdir(parents=True)
+    (model_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    # Robot venv installs planner deps (`pydantic_ai`) and an install fingerprint.
+    robot_venv = installer.default_venv(tmp_path, ["robot-metaworld"])
+    (robot_venv / "bin").mkdir(parents=True)
+    (robot_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (robot_venv / "lib" / "python3.12" / "site-packages" / "pydantic_ai").mkdir(
+        parents=True
+    )
+    (robot_venv / "rpent-install.json").write_text(
+        json.dumps({"targets": ["robot-metaworld"]}), encoding="utf-8"
+    )
+
+    reexecs: list[tuple[Path, list[str]]] = []
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
+    monkeypatch.setattr(
+        entry,
+        "_reexec_in_venv",
+        lambda venv, args, *, repo_root=None: (reexecs.append((venv, list(args))), 0)[
+            1
+        ],
+    )
+
+    assert (
+        entry.main(
+            ["check-llm", "--planner", "api", "--model", "anthropic:claude-opus-4-8"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert reexecs[-1] == (
+        robot_venv.resolve(),
+        ["check-llm", "--planner", "api", "--model", "anthropic:claude-opus-4-8"],
+    )
+
+    assert (
+        entry.main(
+            ["memory", "--memory-dir", str(tmp_path), "validate"],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert reexecs[-1][0] == robot_venv.resolve()
+
+    # Without a tool-flywheel venv, `flywheel --vlm` and `flywheel --help` fall back
+    # to a core-installed default venv, while VLA mode reports `rpent install --tool flywheel`.
+    assert (
+        entry.main(
+            [
+                "flywheel",
+                "--vlm",
+                "--input-root",
+                str(tmp_path),
+                "--output-dir",
+                str(tmp_path / "out"),
+            ],
+            repo_root=tmp_path,
+        )
+        == 0
+    )
+    assert reexecs[-1][0] == robot_venv.resolve()
+
+    assert entry.main(["flywheel", "--help"], repo_root=tmp_path) == 0
+    assert reexecs[-1] == (robot_venv.resolve(), ["flywheel", "--help"])
+
+    # `run --help` without `--robot` falls back to a core-installed default venv,
+    # whereas `-- -h` after the option terminator does not trigger help fallback.
+    assert entry.main(["run", "--help"], repo_root=tmp_path) == 0
+    assert reexecs[-1] == (robot_venv.resolve(), ["run", "--help"])
+
+    def missing_module(_name: str):
+        raise ModuleNotFoundError("No module named 'packaging'", name="packaging")
+
+    monkeypatch.setattr(entry.importlib, "import_module", missing_module)
+    assert entry.main(["flywheel", "--vla"], repo_root=tmp_path) == 1
+    assert "rpent install --tool flywheel" in capsys.readouterr().err
+
+    assert entry.main(["run", "--", "-h"], repo_root=tmp_path) == 1
+    assert "rpent install --robot <name>" in capsys.readouterr().err
+
+    # When `tool-flywheel` is installed, it takes precedence for `flywheel`.
+    flywheel_venv = installer.default_venv(tmp_path, ["tool-flywheel"])
+    (flywheel_venv / "bin").mkdir(parents=True)
+    (flywheel_venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    assert entry.main(["flywheel", "--help"], repo_root=tmp_path) == 0
+    assert reexecs[-1] == (flywheel_venv.resolve(), ["flywheel", "--help"])
+
+    assert entry.main(["flywheel", "--vlm"], repo_root=tmp_path) == 0
+    assert reexecs[-1] == (flywheel_venv.resolve(), ["flywheel", "--vlm"])
+
+
+def test_entry_discovers_composed_default_venvs_and_uses_planner_fingerprint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    import json
+
+    from rpent.install import installer
+
+    reexecs: list[tuple[Path, list[str]]] = []
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
+    monkeypatch.setattr(
+        entry,
+        "_reexec_in_venv",
+        lambda venv, args, *, repo_root=None: (reexecs.append((venv, list(args))), 0)[
+            1
+        ],
+    )
+
+    # Model-only venv with explicit uses_planner=False is skipped by check-llm even if
+    # a stale pydantic_ai directory exists, whereas uses_planner=True is selected without
+    # sniffing site-packages.
+    non_planner = installer.default_venv(tmp_path, ["model-openpi"])
+    (non_planner / "bin").mkdir(parents=True)
+    (non_planner / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (non_planner / "lib" / "python3.12" / "site-packages" / "pydantic_ai").mkdir(
+        parents=True
+    )
+    (non_planner / "rpent-install.json").write_text(
+        json.dumps({"targets": ["model-openpi"], "uses_planner": False}),
+        encoding="utf-8",
+    )
+
+    composed = installer.default_venv(tmp_path, ["infra-dev", "robot-metaworld"])
+    (composed / "bin").mkdir(parents=True)
+    (composed / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (composed / "rpent-install.json").write_text(
+        json.dumps(
+            {
+                "targets": ["infra-dev", "robot-metaworld"],
+                "uses_planner": True,
+                "components": {"infra-dev": {}, "robot-metaworld": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert entry.main(["check-llm", "--planner", "api"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == composed.resolve()
+
+    # A unique composed default venv containing robot-metaworld is discovered by `run`
+    # and by legacy direct flags.
+    assert entry.main(["run", "--robot", "metaworld"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == composed.resolve()
+    assert entry.main(["--robot", "metaworld"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == composed.resolve()
+
+    # A second composed default venv containing robot-metaworld makes selection ambiguous.
+    composed_other = installer.default_venv(
+        tmp_path, ["robot-metaworld", "tool-flywheel"]
+    )
+    (composed_other / "bin").mkdir(parents=True)
+    (composed_other / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (composed_other / "rpent-install.json").write_text(
+        json.dumps(
+            {
+                "targets": ["robot-metaworld", "tool-flywheel"],
+                "uses_planner": True,
+                "components": {"robot-metaworld": {}, "tool-flywheel": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert entry.main(["run", "--robot", "metaworld"], repo_root=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert "multiple default environments contain 'robot-metaworld'" in err
+    assert "--venv <dir>" in err
+
+    assert entry.main(["--robot", "metaworld"], repo_root=tmp_path) == 2
+    assert (
+        "multiple default environments contain 'robot-metaworld'"
+        in capsys.readouterr().err
+    )
+
+    # Installing the exact `robot-metaworld` default venv breaks the tie in its favor.
+    exact = installer.default_venv(tmp_path, ["robot-metaworld"])
+    (exact / "bin").mkdir(parents=True)
+    (exact / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert entry.main(["run", "--robot", "metaworld"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == exact.resolve()
+
+    # When multiple default venvs transitively include `tool-flywheel` (without a
+    # standalone `.rpent/venvs/tool-flywheel`), `--vlm` and `--help` still resolve
+    # cleanly, while VLA export keeps reporting ambiguity.
+    libero_a = installer.default_venv(tmp_path, ["robot-libero"])
+    (libero_a / "bin").mkdir(parents=True)
+    (libero_a / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (libero_a / "rpent-install.json").write_text(
+        json.dumps(
+            {
+                "targets": ["robot-libero"],
+                "uses_planner": True,
+                "components": {"robot-libero": {}, "tool-flywheel": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert entry.main(["flywheel", "--vlm"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == libero_a.resolve()
+    assert entry.main(["flywheel", "--help"], repo_root=tmp_path) == 0
+    assert reexecs[-1][0] == libero_a.resolve()
+    assert entry.main(["flywheel", "--vla"], repo_root=tmp_path) == 2
+    assert (
+        "multiple default environments contain 'tool-flywheel'"
+        in capsys.readouterr().err
+    )
