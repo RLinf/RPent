@@ -140,10 +140,9 @@ class StatelessPlanner(Planner):
         ):
             raise ValueError("turn_timeout_s must be finite and positive")
         self.backend = backend
-        if strategy is None:
-            self.strategy = ReconstructedHistoryStrategy()
-        else:
-            self.strategy = strategy
+        self.strategy = (
+            strategy if strategy is not None else ReconstructedHistoryStrategy()
+        )
         self.context_window = (
             DEFAULT_MAX_INPUT_TOKENS if context_window is None else int(context_window)
         )
@@ -294,11 +293,11 @@ class StatelessPlanner(Planner):
                 else asyncio.shield(worker)
             )
         except (asyncio.TimeoutError, TimeoutError):
-            drain_cancelled = False
+            drain_cancelled: asyncio.CancelledError | None = None
             try:
                 await cancel_and_wait(policy_tools.cancel_active_and_wait)
-            except asyncio.CancelledError:
-                drain_cancelled = True
+            except asyncio.CancelledError as exc:
+                drain_cancelled = exc
                 state.cleanup_complete = False
             except Exception as exc:
                 logger.warning("Observation timeout drain failed: %s", exc)
@@ -306,16 +305,17 @@ class StatelessPlanner(Planner):
             finally:
                 try:
                     await _wait_for_cleanup(worker)
-                except asyncio.CancelledError:
-                    drain_cancelled = True
+                except asyncio.CancelledError as exc:
+                    if drain_cancelled is None:
+                        drain_cancelled = exc
                 except Exception:
                     pass
-            if drain_cancelled:
+            if drain_cancelled is not None:
                 if state.stop_event.is_set():
                     self._halt(
                         state, "cancelled", detail="cancelled during observation"
                     )
-                raise asyncio.CancelledError
+                raise drain_cancelled from None
             else:
                 self._halt(
                     state,
@@ -369,7 +369,7 @@ class StatelessPlanner(Planner):
         prompt: str,
         snapshot: ObservationSnapshot,
         max_turns: int,
-        cancel_controller: PlannerCancelController | None = None,
+        cancel_controller: PlannerCancelController,
     ) -> BackendTurnResult | None:
         if state.stop_event.is_set():
             self._halt(state, "cancelled", detail="cancelled")
@@ -407,12 +407,7 @@ class StatelessPlanner(Planner):
 
         async def _call_backend(attempt_timeout_s: float | None) -> BackendTurnResult:
             state.gate.begin_turn(turn=state.turn, next_cell_index=next_cell_index)
-            defer_ctx = (
-                cancel_controller.defer_internal_cancel()
-                if cancel_controller is not None
-                else contextlib.nullcontext()
-            )
-            with defer_ctx:
+            with cancel_controller.defer_internal_cancel():
                 res = await self.backend.submit_turn(
                     request=request, tools=state.gate, timeout_s=attempt_timeout_s
                 )
@@ -434,8 +429,6 @@ class StatelessPlanner(Planner):
                 turn=state.turn,
                 has_executed_cells=state.history.cell_count > 0,
             )
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             self._halt(state, "planner_error", detail=f"{type(exc).__name__}: {exc}")
             return None
@@ -555,6 +548,9 @@ class StatelessPlanner(Planner):
             halt_reason = "wall_budget_exhausted"
             halt_detail = "wall timeout exhausted during cell execution"
         except asyncio.CancelledError:
+            # Record any completed/partial cell before re-raising so history and
+            # transcript stay paired. Emit a synthetic tool_result even when no
+            # record exists yet if an internal stop cancelled the accepted cell.
             record = self._record_cell_if_new(
                 state, policy_tools, assistant_text=turn_result.assistant_text
             )
@@ -574,6 +570,8 @@ class StatelessPlanner(Planner):
                     }
                 )
                 self._emit_usage(state)
+            # Mark cancelled state for internal stops; always re-raise so the
+            # outer cancel controller distinguishes internal vs external cancel.
             if state.stop_event.is_set():
                 self._halt(state, "cancelled", detail="cancelled during cell execution")
             raise

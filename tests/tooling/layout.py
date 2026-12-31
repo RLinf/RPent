@@ -29,6 +29,11 @@ Rules enforced against the current tree:
 - ``rpent/tools/``, ``components/sim/``, and ``robots/`` must not import
   ``pydantic_ai`` (or ``pydantic_ai_harness``) so tool definitions and
   environment layers stay independent of optional planner SDKs.
+- ``rpent/planner/`` must not import ``rpent.cli``; ``rpent/planner/context/``
+  must not import ``rpent.tools``, ``rpent.prompt``, ``rpent.session``,
+  ``rpent.spatial``, ``rpent.dashboard``, or ``rpent.code_policy``; and
+  ``rpent/planner/{context,rollout}/`` must not import ``pydantic_ai`` (or
+  ``pydantic_ai_harness``) at module top level.
 - ``components/sim/`` and robot server-side environment modules
   (``robots/*/{env_server,rlinf_env,rpent_env}.py``) must not import
   ``rpent.tools``, ``rpent.prompt``, or ``rpent.planner`` so environment
@@ -243,6 +248,7 @@ def _collect_imports_from_nodes(
                 imports.extend(_collect_call_imports(node.test))
                 imports.extend(_collect_imports_from_nodes(path, root, node.body))
                 imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
+        # ast.TryStar was introduced in Python 3.11; runtime supports Python 3.10.
         elif isinstance(node, (ast.Try, getattr(ast, "TryStar", ()))):
             imports.extend(_collect_imports_from_nodes(path, root, node.body))
             for handler in node.handlers:
@@ -262,7 +268,7 @@ def _collect_imports_from_nodes(
             imports.extend(_collect_call_imports(node.test))
             imports.extend(_collect_imports_from_nodes(path, root, node.body))
             imports.extend(_collect_imports_from_nodes(path, root, node.orelse))
-        elif isinstance(node, getattr(ast, "Match", ())):
+        elif isinstance(node, ast.Match):
             imports.extend(_collect_call_imports(node.subject))
             for case in node.cases:
                 imports.extend(_collect_call_imports(case.guard))

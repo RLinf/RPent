@@ -449,19 +449,23 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
 
         kept = list(request.items)
         changed = _prune_request_items(kept, cfg)
-        if not over_items:
-            before = (
-                estimated
-                if estimated is not None
-                else estimate_openai_request_tokens(
-                    request, tools, text_counter, image_counter
-                )
-            )
-            images_before = _non_opening_image_count(
-                request.items, cfg.preserve_opening_images
-            )
+        # Tier-1 evaluation: accept in-place pruning before sliding messages if it
+        # satisfies the token budget (or drops an image under force mode).
+        if not over_items and (changed or (force and cfg.keep_recent_images > 1)):
+            before: int | None = estimated
+            images_before: int | None = None
 
             def _prune_outcome() -> tuple[Request, int, bool, int]:
+                # Measure token savings and whether any non-opening image was dropped.
+                nonlocal before, images_before
+                if before is None:
+                    before = estimate_openai_request_tokens(
+                        request, tools, text_counter, image_counter
+                    )
+                if images_before is None:
+                    images_before = _non_opening_image_count(
+                        request.items, cfg.preserve_opening_images
+                    )
                 cand = Request(system=request.system, items=tuple(kept))
                 delta = max(
                     0,
@@ -477,6 +481,9 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
                 return cand, delta, dropped_image, images_after
 
             def _can_return(saved: int, dropped_image: bool, images_after: int) -> bool:
+                # Normal mode only needs to fit the limit; force mode requires real
+                # savings and prefers dropping at least one image when relaxation is
+                # still possible (never below one retained non-opening image).
                 if not force:
                     return (
                         limit is None
@@ -499,6 +506,8 @@ class PrefixCompactionStrategy(BaseCompactionStrategy):
                 if _can_return(saved, dropped_image, images_after):
                     return candidate
 
+            # Force fallback: step down image retention (floor 1) against `kept`
+            # until the acceptance contract holds or no more images can be dropped.
             if force and cfg.keep_recent_images > 1:
                 for relaxed_keep in range(cfg.keep_recent_images - 1, 0, -1):
                     relaxed_cfg = replace(cfg, keep_recent_images=relaxed_keep)

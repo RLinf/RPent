@@ -22,6 +22,10 @@ import threading
 from collections.abc import Awaitable, Coroutine, Iterator
 from typing import Any, TypeVar
 
+from rpent.utils.logging import get_logger
+
+logger = get_logger("planner.cancel")
+
 T = TypeVar("T")
 
 
@@ -83,6 +87,7 @@ class PlannerCancelController:
         child: asyncio.Task[Any] | None,
         already_sent: bool,
     ) -> None:
+        """Cancel ``child`` on its owning loop (inline if current, else thread-safe)."""
         if (
             loop is None
             or child is None
@@ -101,6 +106,7 @@ class PlannerCancelController:
             try:
                 loop.call_soon_threadsafe(self._cancel_child_once, child)
             except RuntimeError:
+                # Loop closed concurrently between is_closed() check and dispatch.
                 pass
 
     @contextlib.contextmanager
@@ -144,7 +150,7 @@ class PlannerCancelController:
             self._dispatch_cancel_child(loop, child, already_sent)
 
     async def run(self, coro: Awaitable[T]) -> T:
-        """Execute ``coro`` inside a child task; distinguish internal vs external cancel.
+        """Run ``coro`` in a child task, separating internal vs external cancel.
 
         Returns the result of ``coro``. Raises :class:`InternalCancelError` when
         cancelled via :meth:`cancel_internal`, or re-raises
@@ -184,11 +190,28 @@ class PlannerCancelController:
             # stopping) and drain cleanup through any repeated cancellations.
             self._cancel_child_once(child, force=True)
             while not child.done():
-                with contextlib.suppress(asyncio.CancelledError, Exception):
+                try:
                     await asyncio.shield(child)
+                except asyncio.CancelledError:
+                    continue
+                except Exception as exc:
+                    if not child.done():
+                        logger.warning(
+                            "Child task cleanup failed during external cancel: %s",
+                            exc,
+                        )
+                    break
             if not child.cancelled():
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    child.exception()
+                child_exc: BaseException | None = None
+                with contextlib.suppress(
+                    asyncio.CancelledError, asyncio.InvalidStateError
+                ):
+                    child_exc = child.exception()
+                if child_exc is not None:
+                    logger.warning(
+                        "Child task cleanup failed during external cancel: %s",
+                        child_exc,
+                    )
             raise
         finally:
             with self._lock:

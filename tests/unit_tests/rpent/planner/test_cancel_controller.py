@@ -18,11 +18,16 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import threading
+from typing import TYPE_CHECKING
 
 import pytest
 
 from rpent.planner.cancel import InternalCancelError, PlannerCancelController
+
+if TYPE_CHECKING:
+    from rpent.planner.base import PlannerResult
 
 
 def test_cancel_controller_internal_cancel_does_not_cancel_outer_task() -> None:
@@ -77,6 +82,7 @@ def test_cancel_controller_internal_cancel_from_worker_thread() -> None:
                 await controller.run(_child())
         finally:
             thread.join(timeout=3.0)
+        assert not thread.is_alive(), "cancel trigger worker thread failed to finish"
 
     asyncio.run(_outer())
     assert controller.is_internally_cancelled is True
@@ -94,7 +100,7 @@ def test_cancel_controller_external_cancel_awaits_child_cleanup_and_reraises() -
             await asyncio.sleep(10)
             return "unreachable"
         except asyncio.CancelledError:
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0)
             cleanup_finished = True
             raise
 
@@ -156,7 +162,10 @@ def test_cancel_controller_does_not_rely_on_task_uncancel() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.Attribute) and node.attr == "uncancel"
     ]
-    assert uncancel_attrs == []
+    assert not uncancel_attrs, (
+        "expected no Task.uncancel attribute usage in rpent.planner.cancel, "
+        f"found {len(uncancel_attrs)} reference(s)"
+    )
 
 
 def test_cancel_controller_active_child_task_snapshot() -> None:
@@ -186,19 +195,20 @@ def test_cancel_controller_external_cancel_not_swallowed_when_internal_flag_set(
     None
 ):
     controller = PlannerCancelController()
-    started = asyncio.Event()
+    entered_defer = asyncio.Event()
 
     async def _child() -> None:
-        started.set()
-        await asyncio.sleep(10)
+        with controller.defer_internal_cancel():
+            entered_defer.set()
+            await asyncio.sleep(10)
 
     async def _outer() -> None:
         task = asyncio.create_task(controller.run(_child()))
-        await started.wait()
-        # Simulate race: internal flag already flipped before child task itself is cancelled.
-        with controller._lock:
-            controller._internal_requested = True
-            controller._reason = "race_internal"
+        await entered_defer.wait()
+        # Internal flag is set while deferred (child not yet cancelled), then an
+        # external cancel arrives; the external cancel must still propagate.
+        controller.cancel_internal("race_internal")
+        assert controller.is_internally_cancelled is True
         task.cancel()
         with pytest.raises(asyncio.CancelledError) as exc_info:
             await task
@@ -215,7 +225,7 @@ def test_planner_cancellation_pre_cancelled_short_circuits_with_controller() -> 
     controller = PlannerCancelController()
     entered = False
 
-    async def _solve():  # type: ignore[no-untyped-def]
+    async def _solve() -> PlannerResult:
         nonlocal entered
         entered = True
         raise AssertionError("pre-cancelled solve must not be entered")
@@ -234,7 +244,7 @@ def test_run_planner_loop_rejects_controller_without_cancellation() -> None:
 
     controller = PlannerCancelController()
 
-    async def _solve():  # type: ignore[no-untyped-def]
+    async def _solve() -> PlannerResult:
         raise AssertionError("solve must not be entered")
 
     coro = _solve()
@@ -281,7 +291,7 @@ def test_cancel_controller_cancels_child_task_at_most_once() -> None:
         controller.cancel_internal("first")
         controller.cancel_internal("second")
         await in_cleanup.wait()
-        # External cancel while child is already cleaning up must not cancel child again.
+        # External cancel while child is cleaning up must not cancel child again.
         task.cancel()
         await asyncio.sleep(0)
         release_cleanup.set()
@@ -318,6 +328,7 @@ def test_cancel_controller_repeated_external_cancel_waits_for_cleanup() -> None:
     controller = PlannerCancelController()
     started = asyncio.Event()
     cleanup_entered = asyncio.Event()
+    release_cleanup = asyncio.Event()
     cleanup_done = False
 
     async def _child() -> None:
@@ -327,7 +338,7 @@ def test_cancel_controller_repeated_external_cancel_waits_for_cleanup() -> None:
             await asyncio.sleep(10)
         finally:
             cleanup_entered.set()
-            await asyncio.sleep(0.03)
+            await release_cleanup.wait()
             cleanup_done = True
 
     async def _outer() -> None:
@@ -335,14 +346,45 @@ def test_cancel_controller_repeated_external_cancel_waits_for_cleanup() -> None:
         await started.wait()
         task.cancel()
         await cleanup_entered.wait()
-        # Second external cancel while caller is waiting on cleanup must not abort drain.
+        # Second external cancel during cleanup drain must not abort cleanup.
         task.cancel()
+        await asyncio.sleep(0)
+        release_cleanup.set()
         with pytest.raises(asyncio.CancelledError) as exc_info:
             await task
         assert not isinstance(exc_info.value, InternalCancelError)
         assert cleanup_done is True
 
     asyncio.run(_outer())
+
+
+def test_cancel_controller_external_cancel_logs_child_cleanup_exception(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    controller = PlannerCancelController()
+    started = asyncio.Event()
+
+    async def _child() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        finally:
+            raise RuntimeError("cleanup boom")
+
+    async def _outer() -> None:
+        task = asyncio.create_task(controller.run(_child()))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError) as exc_info:
+            await task
+        assert not isinstance(exc_info.value, InternalCancelError)
+
+    with caplog.at_level(logging.WARNING, logger="rpent.planner.cancel"):
+        asyncio.run(_outer())
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any("cleanup boom" in msg for msg in messages), (
+        f"expected warning containing 'cleanup boom', got {messages}"
+    )
 
 
 def test_cancel_controller_immediate_cancel_no_unawaited_warning() -> None:
@@ -392,7 +434,7 @@ def test_cancel_controller_defer_internal_cancel_nested_and_flushes_on_exit() ->
         await entered_defer.wait()
         controller.cancel_internal("deferred_stop")
         # Give the event loop a tick; child must stay alive while deferred.
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0)
         assert not task.done()
         release_defer.set()
         with pytest.raises(InternalCancelError, match="deferred_stop"):
@@ -404,28 +446,39 @@ def test_cancel_controller_defer_internal_cancel_nested_and_flushes_on_exit() ->
 
 def test_cancel_controller_defer_blocks_prequeued_internal_callback() -> None:
     controller = PlannerCancelController()
-    entered_defer = asyncio.Event()
-    release_defer = asyncio.Event()
+    queued = threading.Event()
+    survived_defer = False
+
+    def _queue_from_worker() -> None:
+        controller.cancel_internal("prequeued_stop")
+        queued.set()
 
     async def _child() -> str:
+        nonlocal survived_defer
+        # Enqueue a cross-thread cancel callback onto the loop before entering
+        # defer_internal_cancel(); holding the loop until queued guarantees the
+        # callback sits ready on the next tick while defer_internal_cancel() is
+        # active.
+        worker = threading.Thread(target=_queue_from_worker)
+        worker.start()
+        try:
+            assert queued.wait(timeout=3.0)
+        finally:
+            worker.join(timeout=3.0)
+        assert not worker.is_alive(), "cancel worker thread failed to finish"
         with controller.defer_internal_cancel():
-            entered_defer.set()
-            await release_defer.wait()
-            return "kept_alive"
+            await asyncio.sleep(0)
+            survived_defer = True
+        # Exiting defer flushes the suppressed internal cancel on the next tick.
+        await asyncio.sleep(0)
+        return "unreachable"
 
-    async def _outer() -> str:
-        task = asyncio.create_task(controller.run(_child()))
-        await entered_defer.wait()
-        _, child = controller.active_child_task()
-        assert child is not None
-        # Simulate a cross-thread callback queued before entering defer scope.
-        controller._cancel_child_once(child)
-        await asyncio.sleep(0.01)
-        assert not task.done()
-        release_defer.set()
-        return await task
+    async def _outer() -> None:
+        with pytest.raises(InternalCancelError, match="prequeued_stop"):
+            await controller.run(_child())
 
-    assert asyncio.run(_outer()) == "kept_alive"
+    asyncio.run(_outer())
+    assert survived_defer is True
 
 
 def test_cancel_controller_defer_does_not_block_external_cancel() -> None:
@@ -459,24 +512,29 @@ def test_cancel_controller_defer_does_not_block_external_cancel() -> None:
 def test_cancel_controller_defer_wrapping_run_preserves_depth() -> None:
     controller = PlannerCancelController()
     started = asyncio.Event()
-    release = asyncio.Event()
 
-    async def _child() -> str:
+    async def _first() -> str:
+        await asyncio.sleep(0)
+        return "first"
+
+    async def _second() -> str:
         started.set()
-        await release.wait()
-        return "completed_while_deferred"
+        await asyncio.sleep(10)
+        return "unreachable"
 
-    async def _outer() -> str:
+    async def _outer() -> None:
         with controller.defer_internal_cancel():
-            task = asyncio.create_task(controller.run(_child()))
+            # First run() finishing inside the outer defer must not reset depth.
+            assert await controller.run(_first()) == "first"
+            task = asyncio.create_task(controller.run(_second()))
             await started.wait()
             controller.cancel_internal("stop_while_outer_deferred")
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0)
             assert not task.done()
-            release.set()
-            result = await task
-        assert controller._defer_depth == 0
-        return result
+        # Exiting the outer defer must flush the deferred cancel (catches leaked
+        # defer depth that would leave task hanging).
+        with pytest.raises(InternalCancelError, match="stop_while_outer_deferred"):
+            await task
 
-    assert asyncio.run(_outer()) == "completed_while_deferred"
+    asyncio.run(_outer())
     assert controller.is_internally_cancelled is True

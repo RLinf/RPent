@@ -37,6 +37,7 @@ from rpent.planner._codex_shared import (
     build_codex_config,
 )
 from rpent.planner.base import strip_mcp_prefix
+from rpent.planner.cancel import InternalCancelError
 from rpent.planner.context.types import PYTHON_TOOL_NAME, ToolCallPart
 from rpent.planner.stateless._types import BackendTurnResult
 from rpent.planner.stateless.gate import PYTHON_TOOL_DESCRIPTION, PYTHON_TOOL_SCHEMA
@@ -507,8 +508,6 @@ def build_exception_result(
     is_turn_timeout: bool = False,
 ) -> tuple[BackendTurnResult, bool]:
     """Build a classified error/cancelled ``BackendTurnResult`` and ``needs_reset``."""
-    from rpent.planner.cancel import InternalCancelError
-
     if isinstance(exc, (asyncio.CancelledError, InternalCancelError)):
         return (
             state.build_result(elapsed_s, status="cancelled", error="cancelled"),

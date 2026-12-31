@@ -350,7 +350,22 @@ def run_planner_loop(
     *,
     cancel_controller: PlannerCancelController | None = None,
 ) -> PlannerResult:
-    """Run a planner loop with optional cancellation from another thread."""
+    """Run a planner loop with optional cancellation from another thread.
+
+    Args:
+        solve: Planner loop coroutine to run on a new event loop.
+        cancellation: Optional cross-thread cancellation coordinator.
+        cancel_controller: Optional child-task controller signalled by
+            ``cancellation`` instead of cancelling the outer task directly.
+            Requires ``cancellation`` to be provided.
+
+    Returns:
+        The ``PlannerResult`` returned by ``solve``.
+
+    Raises:
+        ValueError: If ``cancel_controller`` is provided without
+            ``cancellation``.
+    """
     if cancellation is None:
         if cancel_controller is not None:
             solve.close()

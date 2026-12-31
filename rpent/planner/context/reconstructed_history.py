@@ -40,8 +40,11 @@ from rpent.planner.context.types import (
 
 FULL_FEEDBACK_LAYOUT = "full_feedback.reconstructed_history.v1"
 FEEDBACK_POLICY = "structured_no_process_logs.v1"
+# Kept in sync with rpent.prompt.stateless_code.PROTECTED_SECTION_RE via unit
+# tests so rpent/planner/context/ avoids importing rpent.prompt.
 DEFAULT_PROTECTED_SECTION_RE = re.compile(
-    r"(?im)^(?:═+\s*\n\s*)?(?:Robot operating knowledge|API reference|(?:API REFERENCE|TASK)\s*:)"
+    r"(?im)^(?:═+\s*\n\s*)?"
+    r"(?:Robot operating knowledge|API reference|(?:API REFERENCE|TASK)\s*:)"
 )
 
 RECONSTRUCTED_HISTORY_FORMAT_PROMPT = f"""
@@ -152,6 +155,13 @@ class ReconstructedHistoryStrategy(BaseContextStrategy):
         self,
         protected_section_re: re.Pattern[str] | None = DEFAULT_PROTECTED_SECTION_RE,
     ) -> None:
+        """Initialize the strategy with an optional protected-section anchor pattern.
+
+        Args:
+            protected_section_re: Regex matching the start of protected prompt
+                sections before which the format instructions are injected, or
+                ``None`` to always append the format prompt at the end.
+        """
         self._protected_section_re = protected_section_re
 
     def adapt_system_prompt(self, system_prompt: str) -> str:

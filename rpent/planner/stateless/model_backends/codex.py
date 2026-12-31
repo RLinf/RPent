@@ -233,6 +233,7 @@ class CodexTextBackend:
         return self._temp_dir.name
 
     def cancel(self) -> None:
+        """Request cancellation of the active Codex turn from any thread."""
         self._cancel_controller.cancel_internal("cancelled")
 
     def adapt_system_prompt(self, raw_system_prompt: str) -> str:

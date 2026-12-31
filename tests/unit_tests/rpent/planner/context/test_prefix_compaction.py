@@ -283,7 +283,8 @@ def test_force_compaction_limit_none_relaxes_images_past_tiny_thinking() -> None
     )
     assert compacted is not None
     kept_imgs = [img for item in compacted.items for img in item_images(item)]
-    # Relaxed keep_recent_images from 3 -> 2 drops img1 instead of returning after tiny ThinkingPart.
+    # Relaxing keep_recent_images (3 -> 2) drops img1 rather than stopping after
+    # pruning only the tiny ThinkingPart.
     assert kept_imgs == [img0, img2, img3]
 
 
@@ -340,7 +341,8 @@ def test_force_compaction_with_underestimated_tokens_slides_when_prune_insuffici
         keep_recent_thinking=0,
         preserve_opening_images=True,
     )
-    # current_tokens far exceeds limit so pruning images alone cannot satisfy current_tokens - saved <= limit.
+    # current_tokens far exceeds limit so pruning images alone cannot satisfy
+    # current_tokens - saved <= limit.
     compacted = PrefixCompactionStrategy(cfg, tools=_SIMPLE_TOOLS).compact_request(
         req, current_tokens=50_000, force=True
     )
@@ -456,5 +458,6 @@ def test_force_compaction_overflow_with_current_tokens_none_relaxes_images() -> 
     )
     assert compacted is not None
     kept_imgs = [img for item in compacted.items for img in item_images(item)]
-    # Must NOT return after only pruning ThinkingPart; must relax keep_recent_images -> 1.
+    # Must NOT return after only pruning ThinkingPart; relax keep_recent_images
+    # to 1 instead.
     assert kept_imgs == [img0, img2]

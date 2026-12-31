@@ -27,7 +27,7 @@ from rpent.utils.image import infer_image_media_type as infer_image_media_type
 
 
 class CameraMetadataProtocol(Protocol):
-    """Minimal structural protocol declaring only the attributes consumed by ``ImagePart.__post_init__``."""
+    """Structural protocol for camera metadata used by ``ImagePart.__post_init__``."""
 
     @property
     def media_type(self) -> str: ...

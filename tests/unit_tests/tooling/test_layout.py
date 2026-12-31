@@ -452,6 +452,9 @@ def test_check_imports_bans_top_level_pydantic_ai_in_context_and_rollout(tmp_pat
 
     messages = {f.message for f in layout.check_imports(tmp_path)}
     assert messages == {
-        "rpent/planner/context/bad_top.py must not have top-level import of pydantic_ai",
+        (
+            "rpent/planner/context/bad_top.py must not have "
+            "top-level import of pydantic_ai"
+        ),
         "rpent/planner/rollout/bad.py must not have top-level import of pydantic_ai",
     }
