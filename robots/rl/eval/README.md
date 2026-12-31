@@ -4,9 +4,7 @@
 
 ## Quick Start
 
-Run **two LIBERO episodes** with [RUA-R1](https://huggingface.co/RLinf/RUA-R1) to check model serving, simulation and trajectory output. You can skip training, Isaac Sim and the multi-node simulator setup.
-
-> **Use a dedicated node with eight 80 GB H100s.** The [runner](scripts/run_tier1_eval.py) uses GPUs 4–7 for SGLang and 0–3 for simulation. It stops matching simulator, SGLang and CUDA MPS processes by name and clears Isaac Sim shared memory.
+Run **two LIBERO episodes** with [RUA-R1](https://huggingface.co/RLinf/RUA-R1) to check inference, simulation and trajectory output. You can skip training, Isaac Sim and the multi-node simulator setup.
 
 ### Evaluation budget
 
@@ -14,7 +12,11 @@ All four benchmarks allow up to **100 model turns** and **25,000 simulator steps
 
 ### Set up the node
 
-Use Linux, Bash, Git LFS, [uv](https://docs.astral.sh/uv/getting-started/installation/), CUDA 13 with NVCC and NVIDIA EGL. Request [SAM 3 access](https://huggingface.co/facebook/sam3). If your [training workspace](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) already has SGLang, Qwen3.8-27B, SAM 3 and LIBERO, skip the installation.
+**Hardware** · One node with eight 80 GB H100s. By default, GPUs 0–3 run the simulators and 4–7 run SGLang.
+
+> ⚠️ The [evaluation script](scripts/run_tier1_eval.py) can stop other services and clear shared memory. Run it on a node with no other jobs.
+
+Use Linux, Bash, Git LFS, [uv](https://docs.astral.sh/uv/getting-started/installation/), CUDA 13 with NVCC and NVIDIA EGL. Request [SAM 3 access](https://huggingface.co/facebook/sam3). Skip installation if your [training workspace](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) already has SGLang, Qwen3.8-27B, SAM 3 and LIBERO.
 
 <details>
 <summary>Install from an empty directory</summary>
@@ -33,7 +35,7 @@ bash "$RPENT_ROOT/repos/RPent/robots/rl/deploy/install_sim.sh" libero
 
 </details>
 
-In **every new shell**, set the workspace path and enter the RPent checkout. If you use a custom path, set `RPENT_ROOT` to that absolute path instead of the default `$HOME/rua-r1`. Stay in this shell.
+Run the remaining commands in one shell. If your workspace differs from `$HOME/rua-r1`, set `RPENT_ROOT` to its absolute path first.
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -42,7 +44,7 @@ cd "$RPENT_ROOT/repos/RPent"
 
 ### Choose a checkpoint
 
-Download [Stage 2 at step 200](https://huggingface.co/RLinf/RUA-R1) or change the first line to `repo=RUA-R1-Stage1` for [step 65](https://huggingface.co/RLinf/RUA-R1-Stage1). For a local checkpoint, skip this block and use the next one.
+Download [Stage 2 at step 200](https://huggingface.co/RLinf/RUA-R1) or set `repo=RUA-R1-Stage1` for [Stage 1 at step 65](https://huggingface.co/RLinf/RUA-R1-Stage1). For a local checkpoint, skip the download and expand the option below.
 
 ```bash
 repo=RUA-R1
@@ -54,7 +56,7 @@ model="$RPENT_ROOT/models/$repo"
 <details>
 <summary>Use a local training checkpoint or the base model</summary>
 
-Copy only the line for your model and remove any leading `#`. The first selects [Stage 1](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#4-train-and-evaluate).
+Run only the line for your model, removing any leading `#`. The first line uses [Stage 1](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#4-train-and-evaluate).
 
 ```bash
 tag=stage1_step65 model="$RPENT_ROOT/runs/rua-stage1/checkpoints/global_step_65/actor/hf_checkpoint"
@@ -71,21 +73,21 @@ bash robots/rl/eval/run_eval.sh --model-tag "${tag}-libero-check" \
   --model-path "$model" --envs libero --limit 2
 ```
 
-Look for `Sim Eval Complete` and two `episodes/*/trajectory.json` files under `$RPENT_ROOT/runs/eval/${tag}-libero-check/libero/`. Even two failed tasks can confirm that the pipeline works. The other 198 IDs are missing by design.
+Look for `Sim Eval Complete` and two `episodes/*/trajectory.json` files in `$RPENT_ROOT/runs/eval/${tag}-libero-check/libero/`. The trial checks the pipeline regardless of task success. The summary lists the other 198 episodes as missing.
 
 ## Four-benchmark evaluation
 
-Use the same **dedicated eight-H100 node**. The runner stops matching services and clears shared memory. Starting here? [Set up the node](#set-up-the-node) and [choose a checkpoint](#choose-a-checkpoint) first.
+If you skipped the LIBERO trial, [set up the node](#set-up-the-node) and [choose a checkpoint](#choose-a-checkpoint) first.
 
-1. [Download the Isaac Sim assets](../README.md#required-assets) and install the [RoboLab system dependencies](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robolab.html). RoboLab uses CUDA 12.8. Keep CUDA 13 for SGLang.
-2. Install the two extra simulators once. Skip this block if both are already installed. RPent includes the test seeds. You do not need the RoboTwin training split or ArkPaint assets.
+1. [Download the Isaac Sim assets](../README.md#required-assets) and install the [RoboLab system dependencies](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robolab.html). RoboLab uses CUDA 12.8 and SGLang uses CUDA 13.
+2. Install RoboLab and RoboTwin if needed. RPent includes the evaluation seeds. You can skip the RoboTwin training split and ArkPaint assets.
 
 ```bash
 cd "$RPENT_ROOT/repos/RPent"
 bash robots/rl/deploy/install_sim.sh robolab robotwin
 ```
 
-The trial and full run save results separately. Reuse the same `tag` to skip completed episodes. Use a new `tag` if you change the model or [evaluation budget](#evaluation-budget), or want to start over.
+The trial and full run save results separately. Reuse a `tag` to skip completed episodes. Use a new one if you change the model or [evaluation budget](#evaluation-budget), or want to start over.
 
 ```bash
 bash robots/rl/eval/run_eval.sh --model-tag "$tag" --model-path "$model" \

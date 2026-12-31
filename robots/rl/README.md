@@ -2,16 +2,14 @@
 
 [简体中文](README.zh-CN.md) · [Start the pools](#start-the-pools) · [Stage 2](#stage-2) · [Development](DEVELOPMENT.md)
 
-Use this guide to run the simulators for **multi-node training**. To try the model or evaluate a checkpoint, [start with two LIBERO episodes](eval/README.md#quick-start). Evaluation starts its own simulators on one node.
+Use this guide for **multi-node training**. For [single-node evaluation](eval/README.md#quick-start), the runner starts the simulators automatically.
 
 ## Required assets
 
-For training, complete [step 1 of the RLinf guide](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#1-set-up-training) first. Mount the workspace at the same absolute path on all 16 training nodes (128 H100s) and 8 simulator nodes (64 H100s). If you use a path other than `$HOME/rua-r1`, set `RPENT_ROOT` in every new shell.
-
 | Goal | What to prepare |
 | --- | --- |
-| Two LIBERO episodes | [SAM 3 access](https://huggingface.co/facebook/sam3) and the [evaluation setup](eval/README.md#quick-start) |
-| Four benchmarks | Add the Isaac Sim assets below, RoboLab and RoboTwin. [Return to evaluation](eval/README.md#four-benchmark-evaluation). |
+| [Two LIBERO episodes](eval/README.md#quick-start) | [SAM 3 access](https://huggingface.co/facebook/sam3) |
+| [Four benchmarks](eval/README.md#four-benchmark-evaluation) | Add the Isaac Sim assets below, RoboLab and RoboTwin. |
 | Stage 1 training | SAM 3, Isaac Sim assets, five simulators and [RoboPaint images](#robopaint-training-images) |
 | Stage 2 training | Keep Stage 1 and add [RoboTwin, RoboDojo and a separate training split](#stage-2). |
 
@@ -34,9 +32,11 @@ The final check verifies both `Isaac` and `NVIDIA` directories. Check the Isaac 
 
 ## Prepare the simulator nodes
 
+[Set up the RLinf training workspace](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#1-set-up-training) and mount it at the same absolute path on all training and simulator nodes. For paths other than `$HOME/rua-r1`, set `RPENT_ROOT` in each shell.
+
 On each simulator host, install the NVIDIA driver, EGL, Vulkan, Xorg, a C++ compiler and [RoboLab system packages](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robolab.html). Match NVCC to the PyTorch build (CUDA 12.8 for RoboLab, 13 for RLinf training). Check `/usr/local/cuda/lib64` and `/etc/vulkan/icd.d/nvidia_icd.json` on each host.
 
-Run the [installer](deploy/install_sim.sh) **once on shared storage** with Bash, Git LFS and [uv](https://docs.astral.sh/uv/getting-started/installation/). Omit simulators already installed. The `libero` option includes SAM 3 and LIBERO-PRO. ManiSkill downloads the full asset collection.
+Run the [installer](deploy/install_sim.sh) once on shared storage with Bash, Git LFS and [uv](https://docs.astral.sh/uv/getting-started/installation/). Omit simulators already installed. The `libero` option includes SAM 3 and LIBERO-PRO. ManiSkill downloads the full asset collection.
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -62,9 +62,9 @@ Look for **900 references and 500 masks** in `build-report.json`. The [generator
 
 ## Start the pools
 
-Keep the services on a private network. The following commands use the [Stage 1 template](deploy/sim_services_stage1_5env_h100.example.yaml). For [Stage 2](deploy/sim_services_stage2_7env_h100.example.yaml), first stop the Stage 1 services and release their displays. Set `stage=2` in **all three** blocks below.
+Run the pools and routers on a private network. Keep their shells open during training. The commands use [Stage 1](deploy/sim_services_stage1_5env_h100.example.yaml) by default. For [Stage 2](deploy/sim_services_stage2_7env_h100.example.yaml), stop the services and release the displays as described below, then change `stage=1` to `stage=2` in all three blocks.
 
-**On each simulator node**, check that displays `:106–107` (Stage 1) or `:105–107` (Stage 2) are free. Start the pools and leave this shell open.
+**On each simulator node**, check that displays `:106–107` (Stage 1) or `:105–107` (Stage 2) are free, then start the pools.
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -77,7 +77,7 @@ Wait for `Sam3Pool ready` and `ALL SERVICES READY` on all eight nodes. Check `$R
 
 ### Start the routers and check capacity
 
-**On training node 0**, save the eight simulator nodes’ private IP addresses in `$RPENT_ROOT/sim-nodes.txt`, one per line. Start the routers and leave this shell open.
+**On training node 0**, list the eight simulator nodes’ private IP addresses in `$RPENT_ROOT/sim-nodes.txt`, one per line, then start the routers.
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -86,7 +86,7 @@ stage=1
 bash robots/rl/deploy/run_services.sh routers "$stage"
 ```
 
-After `ALL SERVICES READY`, open a **second shell on node 0** and check that each router sees eight backends and all configured workers.
+After `ALL SERVICES READY`, open a second shell on node 0 to check that each router sees all eight simulator nodes and all workers are ready.
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -100,7 +100,12 @@ bash robots/rl/deploy/run_services.sh check "$stage"
 | Stage 1 · 5 lines, no errors | [Start Ray and train to step 65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#start-ray) |
 | Stage 2 · 7 lines, no errors | [Continue from step 65](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md#continue-from-step-65) with the existing Ray cluster |
 
-To stop the services, press `Ctrl+C` in the router and pool terminals. On each simulator node, release your displays with `bash robots/rl/deploy/start_headless_xorg.sh stop "6 7" 100` for Stage 1 or replace `"6 7"` with `"5 6 7"` for Stage 2.
+<details>
+<summary>Stop services after training or before switching stages</summary>
+
+Stop the routers and pools with `Ctrl+C` in their shells. On each simulator node, run `bash robots/rl/deploy/start_headless_xorg.sh stop "6 7" 100` to release the displays. For Stage 2, replace `"6 7"` with `"5 6 7"`.
+
+</details>
 
 ## Stage 2
 

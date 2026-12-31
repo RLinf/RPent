@@ -2,16 +2,14 @@
 
 [English](README.md) · [启动仿真服务](#启动仿真服务) · [Stage 2](#stage-2) · [开发文档](DEVELOPMENT.md)
 
-这份指南介绍如何为**多机训练**安装仿真器、启动服务并检查容量。只想试用或评测模型，请直接[在 LIBERO 上试跑两个回合](eval/README.zh-CN.md#快速开始)。评测程序会在单机上自行启动仿真器。
+本页介绍**多机训练**所需的仿真环境。只做评测时，按[单机评测指南](eval/README.zh-CN.md#快速开始)运行即可，评测脚本会自动启动仿真器。
 
 ## 准备资源
 
-训练前先完成 [RLinf 指南第 1 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#1-准备训练环境)。16 台训练机（128 张 H100）和 8 台仿真机（64 张 H100）的共享目录路径必须一致。默认使用 `$HOME/rua-r1`，自定义目录时请在每个新终端将 `RPENT_ROOT` 设为同一个绝对路径。
-
 | 目标 | 需要准备什么 |
 | --- | --- |
-| 试跑两个回合 | 申请 [SAM 3 权限](https://huggingface.co/facebook/sam3)，按[评测指南](eval/README.zh-CN.md#快速开始)安装 |
-| 四项评测 | 另需下方的 Isaac Sim 资源、RoboLab 和 RoboTwin。[返回评测指南](eval/README.zh-CN.md#四项仿真评测) |
+| [LIBERO 试跑](eval/README.zh-CN.md#快速开始) | 申请 [SAM 3 访问权限](https://huggingface.co/facebook/sam3) |
+| [四项评测](eval/README.zh-CN.md#四项仿真评测) | 另需下方的 Isaac Sim 资源、RoboLab 和 RoboTwin |
 | Stage 1 训练 | SAM 3、Isaac Sim 资源、5 个仿真器和 [RoboPaint 参考图](#生成-robopaint-参考图) |
 | Stage 2 训练 | 保留 Stage 1 环境，另备 [RoboTwin、RoboDojo 和训练种子表](#stage-2) |
 
@@ -34,9 +32,11 @@ test -d Assets/Isaac/5.0/Isaac && test -d Assets/Isaac/5.0/NVIDIA
 
 ## 安装仿真器
 
+按 [RLinf 指南第 1 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#1-准备训练环境) 准备共享目录。所有训练机和仿真机使用同一绝对路径，默认是 `$HOME/rua-r1`。自定义路径时，在每个终端设置 `RPENT_ROOT`。
+
 每台仿真机都需要 NVIDIA 驱动、EGL、Vulkan、Xorg、C++ 编译器和 [RoboLab 系统依赖](https://rpent.readthedocs.io/en/latest/rst_source/simulators/robolab.html)。NVCC 版本要与 PyTorch 匹配，RoboLab 使用 CUDA 12.8，RLinf 训练使用 CUDA 13。检查各节点的 `/usr/local/cuda/lib64` 和 `/etc/vulkan/icd.d/nvidia_icd.json`。
 
-准备好 Bash、Git LFS 和 [uv](https://docs.astral.sh/uv/getting-started/installation/) 后，在共享目录中[安装仿真器](deploy/install_sim.sh)，**只需执行一次**。已安装的仿真器可从命令中删去。`libero` 会一并安装 SAM 3 和 LIBERO-PRO，ManiSkill 会下载全部资源。
+准备好 Bash、Git LFS 和 [uv](https://docs.astral.sh/uv/getting-started/installation/) 后，在共享目录中[安装仿真器](deploy/install_sim.sh)，只需运行一次。可略去已安装的仿真器。`libero` 包含 SAM 3 和 LIBERO-PRO，ManiSkill 会下载全部资源。
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -62,9 +62,9 @@ bash robots/rl/deploy/prepare_robopaint.sh
 
 ## 启动仿真服务
 
-服务只在内网运行。以下命令默认使用 [Stage 1 配置](deploy/sim_services_stage1_5env_h100.example.yaml)。切换到 [Stage 2](deploy/sim_services_stage2_7env_h100.example.yaml) 前，先停止 Stage 1 服务并释放显示设备，再将下面**三处** `stage=1` 改为 `stage=2`。
+仿真服务和路由只在内网运行，训练时保持各自的终端开启。命令默认使用 [Stage 1 配置](deploy/sim_services_stage1_5env_h100.example.yaml)。切换到 [Stage 2](deploy/sim_services_stage2_7env_h100.example.yaml) 前，按本节末尾的说明停止原服务并释放显示设备，再将下方三处 `stage=1` 改为 `stage=2`。
 
-**在每台仿真机上**，确认显示编号 `:106–107`（Stage 1）或 `:105–107`（Stage 2）空闲。启动仿真服务后保持终端开启。
+**每台仿真机**　确认显示编号 `:106–107`（Stage 1）或 `:105–107`（Stage 2）空闲后，启动仿真服务。
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -77,7 +77,7 @@ bash robots/rl/deploy/run_services.sh pools "$stage"
 
 ### 启动路由并检查容量
 
-**在 0 号训练节点上**，将 8 台仿真机的内网 IP 写入 `$RPENT_ROOT/sim-nodes.txt`，每行一个。启动路由后保持终端开启。
+**0 号训练节点**　将 8 台仿真机的内网 IP 写入 `$RPENT_ROOT/sim-nodes.txt`，每行一个，然后启动路由。
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -86,7 +86,7 @@ stage=1
 bash robots/rl/deploy/run_services.sh routers "$stage"
 ```
 
-看到 `ALL SERVICES READY` 后，在 **0 号训练节点另开终端**，检查每个路由能否连接 8 台仿真机，以及全部 worker 是否就绪。
+看到 `ALL SERVICES READY` 后，在 0 号训练节点另开终端，检查各路由是否连通 8 台仿真机、所有 worker 是否就绪。
 
 ```bash
 export RPENT_ROOT="${RPENT_ROOT:-$HOME/rua-r1}"
@@ -100,7 +100,12 @@ bash robots/rl/deploy/run_services.sh check "$stage"
 | Stage 1 · 5 行，无报错 | [启动 Ray 并训练到第 65 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#启动-ray) |
 | Stage 2 · 7 行，无报错 | 保留原 Ray 集群，[从第 65 步续训](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#从第-65-步续训) |
 
-停止服务时，在路由和各仿真服务终端按 `Ctrl+C`。随后在每台仿真机上执行 `bash robots/rl/deploy/start_headless_xorg.sh stop "6 7" 100` 释放显示设备。Stage 2 请把 `"6 7"` 改为 `"5 6 7"`。
+<details>
+<summary>停止服务（训练结束或切换阶段时）</summary>
+
+在路由和仿真服务终端按 `Ctrl+C` 停止服务。随后在每台仿真机运行 `bash robots/rl/deploy/start_headless_xorg.sh stop "6 7" 100` 释放显示设备。Stage 2 将 `"6 7"` 换成 `"5 6 7"`。
+
+</details>
 
 ## Stage 2
 

@@ -1,6 +1,6 @@
 # Evaluate eight or nine benchmarks
 
-Start with the [four-benchmark setup](README.md#four-benchmark-evaluation) on a dedicated node with eight 80 GB H100s. Keep the same shell, `RPENT_ROOT`, `model` and `tag`. The runner stops matching services and clears Isaac Sim shared memory. It reuses finished episodes under the same tag. Run only the command for the suite you want.
+Use the [evaluation node setup](README.md#set-up-the-node) and [four-benchmark dependencies](README.md#four-benchmark-evaluation). Keep `RPENT_ROOT`, `model` and `tag` set in your shell. Reusing a tag skips completed episodes.
 
 ## Add RoboUniverse, Meta-World, ManiSkill and RoboDojo
 
@@ -15,7 +15,7 @@ bash robots/rl/eval/scripts/prepare_robouniverse.sh
 envs=(libero liberopro metaworld maniskill robotwin robolab robodojo robouniverse)
 ```
 
-To evaluate eight benchmarks, run the following command. For all nine, continue to the next section.
+Run the command below for eight benchmarks. For all nine, skip to [ArkPaint](#add-arkpaint-for-all-nine-benchmarks). It requires the separate `robopaint-test-ood-30-v1` image and mask bundle.
 
 ```bash
 bash robots/rl/eval/run_eval.sh --model-tag "$tag" --model-path "$model" --envs "${envs[@]}"
@@ -25,7 +25,7 @@ bash robots/rl/eval/run_eval.sh --model-tag "$tag" --model-path "$model" --envs 
 
 Complete the setup above, including the `envs` array. The nine benchmarks have 2,464 valid episodes out of 2,465. Install the player and scoring service with `bash robots/rl/deploy/install_sim.sh robopaint` if they are missing.
 
-**RoboPaint** requires the separate `robopaint-test-ood-30-v1` image bundle under `$RPENT_ROOT/assets/robopaint/`. The [30 evaluation prompts](benchmarks/tier1/robopaint_30.jsonl) are included. Supply the OOD images and masks separately. The training generator covers only the training split. The [scoring template](configs/simpool_robopaint.yaml) expects the same two model revisions as training, in revision-specific directories. Link the downloaded weights once.
+Place `robopaint-test-ood-30-v1` under `$RPENT_ROOT/assets/robopaint/`. RPent includes the [30 prompts](benchmarks/tier1/robopaint_30.jsonl). The training generator only produces training images. The [scoring template](configs/simpool_robopaint.yaml) uses the same two model revisions as training. Link the weights into the revision directories.
 
 ```bash
 models="$RPENT_ROOT/assets/robopaint/models"
