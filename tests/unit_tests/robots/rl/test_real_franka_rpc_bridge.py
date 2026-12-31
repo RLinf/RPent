@@ -39,13 +39,13 @@ from robots.rl.envs.real_franka_common import (
     tcp_to_o_t_ee_pose,
 )
 from robots.rl.envs.real_franka_rpc import resolve_rl_franka_config
+from robots.rl.envs.real_perception import filter_robust_points
 from robots.rl.perception import CameraCapture
 from robots.rl.real_robot.run_real_franka import (
     build_toolkit_from_config,
     parse_inline_tool_calls,
 )
 from robots.rl.real_robot.verify_real_franka_calib import verify_config
-from robots.rl.sim2real import filter_robust_points
 from rpent.utils.rpc.http_rpc import HttpRpcServer
 
 

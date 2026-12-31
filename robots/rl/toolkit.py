@@ -247,40 +247,12 @@ class ActionBatch:
             name = command.pop("action")
             begin = time.perf_counter()
             start_version = tk.frame_version()
-            action_seq = int(tk.workflow_stats.get("atomic_actions", 0))
-            perturber = getattr(tk._primitives, "_perturber", None)
-            exec_command = dict(command)
-            if (
-                perturber is not None
-                and perturber.config.enabled
-                and name == "move_to"
-                and exec_command.get("xyz") is not None
-            ):
-                residual = perturber.sample_tcp_residual(action_seq)
-                exec_command["xyz"] = [
-                    float(val) + float(delta)
-                    for val, delta in zip(exec_command["xyz"], residual, strict=True)
-                ]
             try:
                 start_version = tk.frame_version(refresh=True)
-                native = getattr(tk._primitives, name)(**exec_command)
-                native_dict = native.to_dict()
-                if (
-                    perturber is not None
-                    and perturber.config.enabled
-                    and name == "set_gripper"
-                    and native_dict.get("status") in {"ok", "reached"}
-                    and float(command.get("opening", 1.0)) < 0.5
-                    and perturber.should_inject_gripper_delay(action_seq)
-                ):
-                    native_dict = {
-                        **native_dict,
-                        "status": "partial",
-                        "reason": "opening_differs",
-                    }
+                native = getattr(tk._primitives, name)(**command)
                 result = tk.get_env_state(
                     command={"action": name, **command},
-                    result=native_dict,
+                    result=native.to_dict(),
                     elapsed_s=time.perf_counter() - begin,
                     start_frame_version=start_version,
                 )
@@ -703,8 +675,6 @@ class RLToolkit(Toolkit):
         native_image_size: bool = False,
         reasoning: bool = True,
         include_jaw_mm: bool = False,
-        sim2real: Any = None,
-        sim2real_seed: int | None = None,
     ) -> None:
         self.environment = environment
         self._env_spec = get_env_spec(environment)
@@ -740,8 +710,6 @@ class RLToolkit(Toolkit):
             record_artifacts=self.record_artifacts,
             **runtime_kwargs,
         )
-        if sim2real is not None or sim2real_seed is not None:
-            self._primitives.configure_sim2real(sim2real, episode_seed=sim2real_seed)
         if resolved_image_size is not None and (
             self._env_spec.resize_policy == "always"
             or (

@@ -48,7 +48,6 @@ from robots.rl.envs.real_franka_common import (
 from robots.rl.envs.real_perception import TabletopPerception
 from robots.rl.envs.servo import _clip_norm
 from robots.rl.geometry import rpy_of
-from robots.rl.sim2real import Sim2RealPerturbationConfig
 from rpent.tools import ToolResult
 
 ArmSide = Literal["left", "right"]
@@ -76,7 +75,6 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
         camera_raw_keys: Mapping[str, str] | None = None,
         camera_calibrations: Mapping[str, str | np.ndarray] | None = None,
         confirm_move_fn: ConfirmMoveFn | None = None,
-        sim2real: Sim2RealPerturbationConfig | Mapping[str, Any] | None = None,
     ) -> None:
         self.robotiq = (
             robotiq_cfg
@@ -88,11 +86,6 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
             if isinstance(safety_cfg, SafetyConfig)
             else SafetyConfig.from_mapping(safety_cfg)
         )
-        effective_s2r = (
-            sim2real
-            if sim2real is not None
-            else Sim2RealPerturbationConfig.real_robot_filter()
-        )
         self._init_perception(
             env=env,
             sam3_client=sam3_client,
@@ -100,7 +93,6 @@ class RealDualFrankaRLPrimitives(TabletopPerception):
             check_cancelled=check_cancelled,
             max_episode_steps=max_episode_steps,
             record_artifacts=record_artifacts,
-            sim2real=effective_s2r,
         )
         # Internal world frame inside this adapter is right_base; self.coordinates
         # shifts origin to the midpoint of left_base and right_base (+X forward,

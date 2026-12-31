@@ -85,6 +85,10 @@ def _motion_error(side: str, error: str, reason: str) -> ToolResult:
 class ArxPlanning(TabletopPerception):
     """Compute single- and dual-arm candidates from measured state and recorded views."""
 
+    # Rim fitting and hover clearance need the original mask and raised edge points.
+    mask_erode_px = 0
+    mad_sigma = None
+
     def _init_planning(self, env: ArxStation) -> None:
         self.cameras = tuple(env.views)
         self.coordinates = env.coordinates

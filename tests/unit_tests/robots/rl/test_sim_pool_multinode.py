@@ -18,10 +18,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
+import yaml
 from fastapi import FastAPI, HTTPException, Request, Response
 
 from components.models.sam3.pool import Sam3Pool
@@ -34,6 +39,46 @@ from robots.rl.pool.server import (
     unpack_execute_response,
 )
 from rpent.utils.rpc.http_rpc import HttpRpcServer
+
+
+@pytest.mark.parametrize(("stage", "count"), [("1", 5), ("2", 7)])
+def test_rua_services_route_only_the_active_pools(tmp_path, monkeypatch, stage, count):
+    monkeypatch.setenv("RPENT_ROOT", str(tmp_path))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("USER", "tester")
+    dest = tmp_path / "repos/RPent/robots/rl/deploy"
+    dest.mkdir(parents=True)
+    src = Path(__file__).resolve().parents[4] / "robots/rl/deploy"
+    for template in src.glob("*.example.yaml"):
+        shutil.copy(template, dest)
+    (dest / "start_headless_xorg.sh").write_text("exit 0\n")
+    for env in ("libero", "robopaint-reward"):
+        python = tmp_path / "envs" / env / "bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text(
+            "#!/bin/bash\n"
+            'if [[ $1 == -m ]]; then cat "$4"; exit; fi\n'
+            f'exec "{sys.executable}" "$@"\n'
+        )
+        python.chmod(0o755)
+    hosts = [f"192.0.2.{i}" for i in range(1, 9)]
+    (tmp_path / "sim-nodes.txt").write_text("\n".join(hosts))
+
+    def generate(role):
+        return yaml.safe_load(
+            subprocess.check_output(
+                ["bash", str(src / "run_services.sh"), role, stage], text=True
+            )
+        )
+
+    pools = generate("pools")["simulators"]
+    routers = generate("routers")["routers"]
+    assert len(routers) == count
+    assert routers.keys() == pools.keys()
+    for name, pool in pools.items():
+        assert routers[name]["backends"] == [
+            f"http://{host}:{pool['port']}" for host in hosts
+        ]
 
 
 def test_http_rpc_and_sam3_pool_support_2048_queue() -> None:

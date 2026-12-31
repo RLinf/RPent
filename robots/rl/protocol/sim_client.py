@@ -152,7 +152,6 @@ class SimPoolClient:
         max_infra_retries: int = 0,
         retry_base_s: float = 2.0,
         open_timeout_s: float | None = None,
-        sim2real_group_seed: int | str | None = None,
     ) -> tuple[dict[str, Any], list[bytes]]:
         """Open a simulator session with ``fallback_seeds`` and optional infra retries."""
         base_seed = task.get("seed", task.get("init_state_id"))
@@ -202,8 +201,6 @@ class SimPoolClient:
                     payload["max_parallel_read_calls"] = int(max_parallel_read_calls)
                 if native_image_size:
                     payload["native_image_size"] = True
-                if sim2real_group_seed is not None:
-                    payload["sim2real_group_seed"] = sim2real_group_seed
                 try:
                     resp = await self._client.post(
                         url,

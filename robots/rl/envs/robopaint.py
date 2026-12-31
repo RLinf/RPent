@@ -38,7 +38,6 @@ from scipy.spatial.transform import Rotation
 
 from robots.rl.geometry import Coordinates, display_shape, grasp_axes
 from robots.rl.perception import RecordedPerception
-from robots.rl.sim2real import Sim2RealPerturbationConfig
 from robots.rl.units import CENTIMETERS
 from rpent.tools import ToolResult
 
@@ -968,11 +967,7 @@ class RoboPaintRLPrimitives(RecordedPerception):
     defer_unrecorded_capture = True
 
     def __init__(self, **kwargs: Any):
-        kwargs.pop("sim2real", None)
-        self._init_perception(
-            sim2real=Sim2RealPerturbationConfig(enabled=False), **kwargs
-        )
-        self._perturber = None
+        self._init_perception(**kwargs)
         self.coordinates = brush_coordinates()
         self.contact_blocked = False
         self.stalled_retreat_count = 0
@@ -1008,23 +1003,6 @@ class RoboPaintRLPrimitives(RecordedPerception):
 
     def capture(self, camera: str) -> tuple[np.ndarray, None, dict[str, Any]]:
         return self.env.views[self.cameras.index(camera)], None, {}
-
-    def configure_sim2real(
-        self,
-        config: Any = None,
-        *,
-        episode_seed: Any = None,
-    ) -> None:
-        """Disable RGB-D/camera Sim2Real perturbations for RoboPaint.
-
-        RoboPaint is a 2D reference-reproduction task scored against exact
-        color/LAB pigment targets with no depth channel; applying camera color
-        jitter or depth perturbation would corrupt pigment perception.
-        """
-        del config, episode_seed
-        self.sim2real = None
-        self._sim2real_cfg = Sim2RealPerturbationConfig(enabled=False)
-        self._perturber = None
 
     def _display_shape(self, native_shape: tuple[int, int]) -> tuple[int, int]:
         return display_shape(native_shape, self.display_size)

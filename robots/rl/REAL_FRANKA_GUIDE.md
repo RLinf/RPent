@@ -13,7 +13,7 @@ Technical reference for deploying **RUA-R1** checkpoints onto physical single-ar
 | **`F_T_EE` & Pad TCP** | Unwraps Franka Desk `F_T_EE` (`[0, 0, 0.1034 m, Rz(-45°)]`) to `panda_link8`, then applies dynamic inner-pad midpoint (`0.145–0.165 m`) | Same per arm; wrist eye-on-hand YAMLs auto-bind to `O_T_EE` or `link8` | Matches RoboLab & ManiSkill TCP |
 | **Impedance & `q7` Folding** | Single-pass 6-DoF Slerp `move_pose` (`<= 1.5 cm / 0.055 rad` per step, `>= 80 ms` pacing), `rot_tol=0.15 rad`, commanded pitch-hold, and FR3 `q7` (`±2.8973 rad`) 180° parallel-jaw symmetry folding | Same per arm; idle arm untouched | Prevents soft-impedance stall & `joint_velocity_violation` |
 | **Cameras (RGB-D)** | `third_person` (eye-on-base) + `wrist` (eye-on-hand) | `overview` (eye-on-base) + `left_wrist` + `right_wrist` (eye-on-hand) | `640×480` → `512×384` display |
-| **Tools & Budgets** | `view_env`, `segment`, `back_project` (`real_robot_filter()` MAD `3.5σ` + 1 px erosion), `execute_actions` (`max_actions=4`, `max_parallel_read_calls=1`, `max_turns=100`, no `finish` tool) | Same with `arm: "left" \| "right"` | Same 4-tool RL schema & 128K evaluation protocol |
+| **Tools & Budgets** | `view_env`, `segment`, `back_project` (MAD `3.5σ` + 1 px erosion), `execute_actions` (`max_actions=4`, `max_parallel_read_calls=1`, `max_turns=100`, no `finish` tool) | Same with `arm: "left" \| "right"` | Same 4-tool RL schema & 128K evaluation protocol |
 
 ## Calibration Verification Checklist
 

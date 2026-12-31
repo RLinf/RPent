@@ -15,10 +15,10 @@
 
 """Build and verify the fixed 9-environment simulation evaluation suite (2,465 episodes).
 
-Generates nine deterministic, versioned, zero-leakage JSONL manifests under the output directory:
-1. libero_200.jsonl       — 200 eps: Standard 4 LIBERO suites (40 tasks) x seeds 40..44
+Generates nine deterministic JSONL manifests under the output directory:
+1. libero_200.jsonl       — 200 ID episodes: 4 standard LIBERO suites (40 tasks) x state IDs 40..44
 2. liberopro_780.jsonl    — 780 eps: 16 LIBERO-PRO perturbation suites (156 valid tasks) x seeds 40..44
-                            (100% OOD vs standard LIBERO training; 200 + 780 = 980 total LIBERO-PRO)
+                            (OOD perturbations of standard LIBERO)
 3. robolab_240.jsonl      — 240 eps: RoboLab-120 (64 simple / 39 moderate / 17 complex) x seeds 1000, 1001
 4. robodojo_270.jsonl     — 270 eps: All 54 arx_x5 task settings (42 official tasks across 5 capability
                             dimensions, incl. 12 paired *_random Generalization variants) x 5 held-out
@@ -26,7 +26,7 @@ Generates nine deterministic, versioned, zero-leakage JSONL manifests under the 
 5. robouniverse_200.jsonl — 200 eps: 100 Franka single-arm + 100 AgileX dual-arm stratified by
                             original_category_id from splits/heldout500.csv (Hamilton method, SEED=20261209)
 6. robotwin_250.jsonl     — 250 eps: 50 dual-arm tasks x 5 official 100000+ feasible seeds
-                            from robots/robotwin/eval/demo_randomized.json (249 valid)
+                            from components/sim/robotwin/eval/demo_randomized.json (249 valid)
 7. metaworld_275.jsonl    — 275 eps: Full MT50 zero-leakage suite: 45 ML45-train tasks x 5 unseen initial
                             states (mt1_seed=1000, idx 0..4 = 225) + 5 held-out ML45-OOD unseen tasks x
                             10 seeds (mt1_seed=0, idx 0..9 = 50)
@@ -35,8 +35,8 @@ Generates nine deterministic, versioned, zero-leakage JSONL manifests under the 
 9. robopaint_30.jsonl     —  30 eps: Audited OOD painting benchmark robopaint-test-ood-30-v1
                             (10 Stage 1 + 10 Stage 2 + 10 Stage 3, seed=2026)
 
-Also emits manifest.json with SHA-256 digests, task/seed breakdowns, and hard assertions verifying
-zero leakage against RL training splits.
+The manifest records SHA-256 digests, task and seed counts, and training-pool overlap.
+Standard LIBERO measures in-distribution performance. LIBERO-PRO uses held-out perturbations.
 """
 
 from __future__ import annotations
@@ -252,7 +252,8 @@ def _collect_libero_20suite_rows(
                     }
     except Exception:
         heldout_p = data_root / "libero" / "eval_heldout.jsonl"
-        assert heldout_p.is_file(), f"Missing {heldout_p} and liberopro not importable"
+        if not heldout_p.is_file():
+            raise
         source_used = "data/libero/eval_heldout.jsonl"
         for line in heldout_p.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -292,7 +293,7 @@ def _collect_libero_20suite_rows(
 def build_libero_and_liberopro(
     out_dir: Path, data_root: Path
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Split 980 LIBERO-PRO episodes into libero_200.jsonl (Std 4 suites) + liberopro_780.jsonl (16 Pro suites)."""
+    """Build the standard LIBERO (ID) and LIBERO-PRO (OOD) evaluation splits."""
     seeds = (40, 41, 42, 43, 44)
     rows_by_key, skipped_empty, source_used = _collect_libero_20suite_rows(data_root)
 
@@ -323,44 +324,22 @@ def build_libero_and_liberopro(
     assert len({r["query_id"] for r in base_rows}) == 200
     assert len({r["query_id"] for r in pro_rows}) == 780
 
-    base_keys = {
-        (a["suite"], int(a["task"]), int(a["seed"]))
-        for a in (json.loads(r["answer"]) for r in base_rows)
-    }
-    pro_keys = {
-        (a["suite"], int(a["task"]), int(a["seed"]))
-        for a in (json.loads(r["answer"]) for r in pro_rows)
-    }
+    def state_key(answer: dict[str, Any]) -> tuple[str, int, int]:
+        state = answer["init_state_id"] if "init_state_id" in answer else answer["seed"]
+        return str(answer["suite"]), int(answer["task"]), int(state)
+
+    base_keys = {state_key(json.loads(r["answer"])) for r in base_rows}
+    pro_keys = {state_key(json.loads(r["answer"])) for r in pro_rows}
     assert len(base_keys & pro_keys) == 0
 
-    # Hard 0-overlap checks
+    # Standard LIBERO reuses training-pool states. Only the perturbations must be disjoint.
     base_overlap_checks: dict[str, int] = {}
-    for split_name in ("stage1_train.jsonl", "stage23_train.jsonl"):
-        tr_path = data_root / "libero" / split_name
-        if tr_path.is_file():
-            tr_keys = {
-                (str(a["suite"]), int(a["task"]), int(a["seed"]))
-                for a in _load_jsonl_answers(tr_path)
-            }
-            ov = base_keys & tr_keys
-            assert len(ov) == 0, (
-                f"Standard LIBERO leaked {len(ov)} rows vs {split_name}"
-            )
-            base_overlap_checks[f"data/libero/{split_name}"] = 0
-
     pro_overlap_checks: dict[str, int] = {}
-    for split_name in (
-        "train.jsonl",
-        "libero_10.jsonl",
-        "stage1_train.jsonl",
-        "stage23_train.jsonl",
-    ):
+    for split_name in ("train.jsonl", "libero_10.jsonl"):
         tr_path = data_root / "libero" / split_name
         assert tr_path.is_file(), f"Missing training split for overlap check: {tr_path}"
-        tr_keys = {
-            (str(a["suite"]), int(a["task"]), int(a["seed"]))
-            for a in _load_jsonl_answers(tr_path)
-        }
+        tr_keys = {state_key(a) for a in _load_jsonl_answers(tr_path)}
+        base_overlap_checks[f"data/libero/{split_name}"] = len(base_keys & tr_keys)
         ov = pro_keys & tr_keys
         assert len(ov) == 0, f"LIBERO-PRO leaked {len(ov)} rows vs {split_name}"
         pro_overlap_checks[f"data/libero/{split_name}"] = 0
@@ -383,11 +362,11 @@ def build_libero_and_liberopro(
         "seeds": list(seeds),
         "unique_valid_tasks": len({(k[0], k[1]) for k in base_keys}),
         "by_suite": dict(sorted(base_by_suite.items())),
+        "distribution": "ID",
         "train_overlap_checks": base_overlap_checks,
         "official_init_states_note": (
-            "Standard LIBERO provides exactly 50 official .pruned_init states (0..49) per task. "
-            "Seeds 40..44 have 0 overlap with seeds 0..39 splits; for Stage 1 (step65) libero_10 "
-            "(50 eps) is 100% OOD while Stage 1/2 legacy training pools included states 0..49 on seen suites."
+            "State IDs 40..44 are in the training range 0..49. Stage 1 uses Spatial, Object "
+            "and Goal. Stage 2 adds LIBERO-10. Counts match suite, task and initial state ID."
         ),
     }
 
@@ -402,8 +381,9 @@ def build_libero_and_liberopro(
         "by_perturbation": dict(sorted(pro_by_pert.items())),
         "by_suite_family": dict(sorted(pro_by_fam.items())),
         "by_suite": dict(sorted(pro_by_suite.items())),
+        "distribution": "OOD",
         "train_overlap_checks": pro_overlap_checks,
-        "ood_note": "100% zero-shot OOD perturbations (task/swap/lan/object) with 0 overlap against all LIBERO training splits.",
+        "ood_note": "LIBERO-PRO evaluates task, spatial, language and object perturbations absent from training.",
     }
     return base_meta, pro_meta
 
@@ -412,7 +392,7 @@ def build_robotwin_250(
     out_dir: Path, rpent_root: Path, data_root: Path
 ) -> dict[str, Any]:
     """250 eps: 50 RoboTwin 2.0 tasks x all 5 official 100000+ feasible seeds."""
-    demo_rand = rpent_root / "robots" / "robotwin" / "eval" / "demo_randomized.json"
+    demo_rand = rpent_root / "components/sim/robotwin/eval/demo_randomized.json"
     assert demo_rand.is_file(), f"Missing {demo_rand}"
     spec = json.loads(demo_rand.read_text(encoding="utf-8"))
     tasks_map: dict[str, list[dict[str, Any]]] = spec["tasks"]
@@ -475,7 +455,7 @@ def build_robotwin_250(
         "valid_count": 249,
         "known_upstream_invalid": ["robotwin-place_a2b_right-s100005"],
         "sha256": digest,
-        "source": "robots/robotwin/eval/demo_randomized.json",
+        "source": demo_rand.relative_to(rpent_root).as_posix(),
         "num_tasks": len(sorted_tasks),
         "seeds_per_task": 5,
         "min_eval_seed": min(s for _, s in eval_keys),
@@ -1126,7 +1106,7 @@ def main() -> None:
         "--data-root",
         type=Path,
         default=Path(os.environ.get("RPENT_DATA_ROOT", "./data")),
-        help="Training data root used for hard 0-overlap verification",
+        help="Training data root used to measure ID overlap and check held-out splits",
     )
     parser.add_argument(
         "--robodojo-assets-root",
@@ -1188,7 +1168,11 @@ def main() -> None:
         "total_episodes": total,
         "valid_episodes": total
         - 1,  # robotwin-place_a2b_right-s100005 upstream exact-seed mismatch
-        "zero_train_overlap_verified": True,
+        "zero_train_overlap_verified": not any(
+            count
+            for benchmark in benchmarks.values()
+            for count in benchmark["train_overlap_checks"].values()
+        ),
         "benchmarks": benchmarks,
     }
     manifest_path = out_dir / "manifest.json"

@@ -119,7 +119,6 @@ class RealArxRLPrimitives(ArxPlanning):
             state=state,
             check_cancelled=check_cancelled,
             record_artifacts=record_artifacts,
-            sim2real={"enabled": False},
             segment_min_score=self.perception.segment_min_score,
         )
         self._save_artifact("coordinates.json", self.coordinates.metadata(), None)
