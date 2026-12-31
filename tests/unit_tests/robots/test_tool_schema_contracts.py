@@ -110,6 +110,14 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
             "input_schema": {"properties": {}, "type": "object"},
         }
     if group == "libero":
+        # Back-projection now reads the selected camera's depth map and
+        # calibration instead of a precomputed world map.
+        expected["back_project"]["description"] = expected["back_project"][
+            "description"
+        ].replace(
+            "using the selected camera's precomputed world map.",
+            "using the selected camera's recorded depth map and calibration.",
+        )
         # Motion tools have a separate fixed contract; other tools keep the
         # shared baseline.
         expected.update(
@@ -127,6 +135,26 @@ def test_tool_declarations_match_pre_refactor_contracts(group: str) -> None:
         expected["reset"]["description"] = expected["reset"]["description"].replace(
             "Arm and base calibration are invalidated on reset.",
             "Base calibration is invalidated on reset.",
+        )
+    if group == "yam":
+        expected["sample_world_xyz"]["description"] = (
+            "Project same-frame YAM world xyz around [row,col] pixels on demand."
+        )
+        expected["query_world_map"]["description"] = (
+            "Project deterministic world-xyz samples from a half-open bbox on demand."
+        )
+    if group == "robotwin":
+        expected["sample_world_xyz"]["description"] = expected["sample_world_xyz"][
+            "description"
+        ].replace(
+            "Read persisted same-frame world xyz around [row,col] pixels.",
+            "Project same-frame world xyz around [row,col] pixels on demand.",
+        )
+        expected["query_world_map"]["description"] = expected["query_world_map"][
+            "description"
+        ].replace(
+            "Read deterministic world-xyz samples from a half-open [row_start,col_start,row_end,col_end] region.",
+            "Project deterministic world-xyz samples from a half-open [row_start,col_start,row_end,col_end] region on demand.",
         )
     declarations = TOOL_DECLARATIONS[group]
     actual = {

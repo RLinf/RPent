@@ -86,6 +86,46 @@ from rpent.utils.mcp_servers import (
 _PLANNER_CORE_MODULE = "pydantic_ai"
 
 
+_EXISTING_RUN_ARTIFACTS = (
+    "states.json",
+    "result.json",
+    "efe-result.json",
+    "trajectories",
+    "sessions",
+    "attempts",
+    "tasks",
+    "code_policy",
+    "_dashboard_clips",
+    "episode.mp4",
+)
+
+
+def _find_existing_run_artifacts(output_dir: Path | str) -> list[str]:
+    """Return existing run-artifact names that would be overwritten."""
+    target = Path(output_dir)
+    if not target.is_dir():
+        return []
+    found = [name for name in _EXISTING_RUN_ARTIFACTS if (target / name).exists()]
+    found.extend(sorted(path.name for path in target.glob("transcript_*.json")))
+    found.extend(sorted(path.name for path in target.glob("episode_*.mp4")))
+    return found
+
+
+def check_output_dir_clean(output_dir: Path | str) -> int:
+    """Print an overwrite refusal and return 1 if ``output_dir`` has run artifacts."""
+    existing_artifacts = _find_existing_run_artifacts(output_dir)
+    if not existing_artifacts:
+        return 0
+    names = ", ".join(existing_artifacts)
+    print(
+        f"refusing to overwrite output directory {output_dir} with existing "
+        f"run artifact(s): {names}. "
+        "Pass a fresh --output-dir or remove the existing run directory.",
+        file=sys.stderr,
+    )
+    return 1
+
+
 def _missing_planner_module() -> str | None:
     """Return the planner-layer module this environment lacks, if any.
 
@@ -674,6 +714,10 @@ def main() -> int:
         args.shared_mcp_servers = load_mcp_config(args.mcp_config)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
+    # Reject an explicit output dir before parse_config() can touch it (for
+    # example EFE creates codex-home inside output_dir during parsing).
+    if args.output_dir is not None and check_output_dir_clean(args.output_dir):
+        return 1
     if args.dashboard:
         from rpent.cli.dashboard import run_dashboard_session
 
@@ -705,6 +749,10 @@ def main() -> int:
     task_desc = run_config.task_desc
 
     robot_name = args.robot_name
+
+    # Fail fast before creating logs or overwriting prior run artifacts.
+    if check_output_dir_clean(output_dir):
+        return 1
 
     # mkdir + logging wiring (robot-side already picked the path).
     output_dir = init_output_dir(output_dir, verbose=args.verbose)

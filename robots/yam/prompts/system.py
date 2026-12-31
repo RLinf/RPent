@@ -35,9 +35,10 @@ exploration recovery workflow; uncertainty alone is not an episode termination."
 
 PERCEPTION = """Use top for global identity, distractors, destination, and task
 progress. Use the same-side wrist view for grasp geometry and near-contact
-confirmation. Pair RGB, depth, and world_xyz from the same step and view.
-world_xyz is [row,col] -> [x,y,z] in metres in the YAM left-base frame; visible
-surface points are not automatically object centers."""
+confirmation. Pair RGB, depth, and camera_meta from the same step and view;
+{{tool_prefix}}sample_world_xyz and {{tool_prefix}}query_world_map compute [x,y,z] in metres in the YAM
+left-base frame on demand from depth and camera_meta (check world_xyz_limitation
+when present). Visible surface points are not automatically object centers."""
 
 CONTROL = """Use {{tool_prefix}}move_to, {{tool_prefix}}rotate_wrist,
 {{tool_prefix}}set_gripper, and {{tool_prefix}}release only after binding the

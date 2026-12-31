@@ -84,6 +84,7 @@ class RoboCasaToolkit(Toolkit):
         )
         self._mode = mode
         self._attempt_budget = AttemptBudget(attempts_per_session)
+        self._world_cache = robocasa_tools.FullWorldCache()
         self.init_primitives(
             runtime_kwargs={
                 **runtime_kwargs,
@@ -103,11 +104,14 @@ class RoboCasaToolkit(Toolkit):
     def _register_robocasa_tools(self) -> None:
         self.add_tools(iter_tools(self._primitives))
         for definition in iter_tools(robocasa_tools):
-            handler = (
-                definition
-                if definition.name == "finish"
-                else partial(definition, state=self._state)
-            )
+            if definition.name == "finish":
+                handler = definition
+            elif definition.name == "query_world_map":
+                handler = partial(
+                    definition, state=self._state, cache=self._world_cache
+                )
+            else:
+                handler = partial(definition, state=self._state)
             self.add_tool(
                 definition.with_handler(handler), replace=definition.name == "finish"
             )
@@ -136,6 +140,7 @@ class RoboCasaToolkit(Toolkit):
         result = self._primitives.reset().to_dict()
         if result.get("error"):
             return ToolResult(data=result)
+        self._world_cache.clear()
         attempt = self._attempt_budget.advance()
         return ToolResult(
             data={
@@ -158,12 +163,14 @@ class RoboCasaToolkit(Toolkit):
             self._state,
             log={"command": command, "result": result, "elapsed_s": elapsed_s},
         )
-        self._video.save_action_clip(
+        handle = self._video.save_action_clip(
             frame_start=frame_start,
             action=command["action"],
             step_idx=record.step_idx,
             enabled=self._dashboard_events.enabled,
         )
+        if handle is not None:
+            self.attach_action_video(handle)
         out = robocasa_tools.view_env_state(record.step_idx, state=self._state)
         out.data["agent_elapsed_s"] = elapsed_s
         if result.get("interrupted"):
@@ -214,7 +221,9 @@ class RoboCasaToolkit(Toolkit):
     def close(self) -> None:
         """Flush the agent-side video buffer through ``EnvState``."""
         super().close()
+        self._world_cache.clear()
         self._video.save_episode_video()
+        self._video.close()
 
     def solved(self) -> bool:
         """Return the success value from the final recorded environment state."""

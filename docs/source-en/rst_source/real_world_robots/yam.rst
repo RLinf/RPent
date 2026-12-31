@@ -391,9 +391,11 @@ another new directory. Check:
 
 * ``result.json``: environment success, planner finish requests and runtime errors.
 * ``transcript_*.json`` and ``run.log``: messages, tool calls and runtime logs.
-* ``states.json`` and its referenced RGB, depth, 3D coordinate and state files:
-  observations and actions for each step.
-* ``episode_*.mp4``: saved episode videos. Per-session exploration states are under
+* ``states.json`` and its referenced RGB, depth, camera metadata and state files:
+  observations and actions for each step. 3D coordinates are computed on demand
+  from depth and camera metadata by the world-coordinate tools.
+* ``episode_*.mp4``: episode videos, written when an episode ends and when the
+  run is closed. Per-session exploration states are under
   ``sessions/session_<NNN>/``.
 
 After confirming task completion on site, use ``status`` to read the current

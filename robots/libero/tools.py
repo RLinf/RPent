@@ -38,11 +38,10 @@ from rpent.spatial.orientation import (
     wrap_angle_rad,
     yaw_from_quat_wxyz,
 )
-from rpent.spatial.projection import world_from_depth
+from rpent.spatial.projection import back_project_pixels, validate_calibration
 from rpent.tools import Tool, ToolResult, tool
-from rpent.tools.media import recorded_image
+from rpent.tools.media import png_shape, recorded_image
 from rpent.tools.motion import positive_finite, servo_move_to
-from rpent.tools.world_coordinates import validate_world_map
 from rpent.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -1091,12 +1090,12 @@ class LiberoPrimitives:
                 data={"error": "segment needs exactly one of prompt or point"}
             )
         try:
-            image_name, world_name, artifact_pairs = _select_segment_artifacts(
-                state, record, camera
+            image_name, depth_name, meta_name, artifact_triples = (
+                _select_segment_artifacts(state, record, camera)
             )
         except ValueError as e:
             return ToolResult(data={"error": str(e)})
-        if image_name is None or world_name is None:
+        if image_name is None or depth_name is None or meta_name is None:
             return ToolResult(
                 data={
                     "error": "complete segment artifacts not found",
@@ -1104,8 +1103,8 @@ class LiberoPrimitives:
                     "camera": camera,
                     "checked_artifacts": [
                         name
-                        for (image, world) in artifact_pairs
-                        for name in (image, world)
+                        for (image, depth, meta) in artifact_triples
+                        for name in (image, depth, meta)
                         if name
                     ],
                 }
@@ -1148,16 +1147,19 @@ class LiberoPrimitives:
         mask = data.mask
         if data.found and isinstance(mask, np.ndarray):
             try:
-                world_map = state.load(world_name, step=nn)
+                depth_map = state.load(depth_name, step=nn)
+                camera_meta = state.load(meta_name, step=nn)
             except Exception as exc:
                 world_result = {
                     "world_xyz": None,
-                    "world_error": f"world map artifact not available: {exc}",
-                    "expected_world_artifact": world_name,
+                    "world_error": f"depth/metadata artifact not available: {exc}",
+                    "expected_depth_artifact": depth_name,
+                    "expected_metadata_artifact": meta_name,
                 }
             else:
-                world_result = _mask_to_world(mask, world_map)
-                world_result["world_artifact"] = world_name
+                world_result = _mask_to_world(mask, depth_map, camera_meta)
+                world_result["depth_artifact"] = depth_name
+                world_result["metadata_artifact"] = meta_name
             overlay = _make_segment_overlay(state.load(image_name, step=nn), mask)
             if overlay is not None and state.save(
                 overlay_name,
@@ -1324,16 +1326,6 @@ def _metric_depth(depth: Any, camera_meta: dict) -> np.ndarray:
     return d
 
 
-def _world_from_depth(depth_metric: np.ndarray, camera_meta: dict) -> np.ndarray:
-    return world_from_depth(
-        depth_metric,
-        camera_meta["intrinsic_K"],
-        camera_meta["extrinsic_cam2world"],
-        camera_axes="opencv",
-        mask_invalid=False,
-    )
-
-
 def dump_state(
     primitives: LiberoPrimitives,
     env_state: EnvState,
@@ -1395,7 +1387,7 @@ def _save_observation_artifacts(
             "for the same step and pixel grid to read their world coordinates."
         )
         cam_meta_out["note"] = (
-            "The agentview_depth.npz observation is aligned with agentview.png. "
+            "The agentview_depth.npy observation is aligned with agentview.png. "
             "agentview_policy.png uses the Pi0 orientation and must not supply "
             "pixels for back-projection."
         )
@@ -1431,18 +1423,12 @@ def _save_observation_artifacts(
             # depth map in this frame. VERIFIED 5/5: projecting each GT object
             # world pos via M lands on a pixel whose depth_flip[row,col] matches
             # the object's surface depth (plate Δ6mm, cookies Δ14mm). So
-            # Pixels in agentview.png align with agentview_depth.npz and the
+            # Pixels in agentview.png align with agentview_depth.npy and the
             # per-step agentview metadata saved with the record artifacts.
             d = _metric_depth(d, agentview_meta)[::-1]
             env_state.save(
-                "agentview_depth.npz",
-                d.astype(np.float32),
-                step=step_idx,
-            )
-            world = _world_from_depth(d, agentview_meta).astype(np.float32)
-            env_state.save(
-                "agentview_world.npz",
-                world,
+                "agentview_depth.npy",
+                np.ascontiguousarray(d, dtype=np.float32),
                 step=step_idx,
             )
     except Exception as e:
@@ -1482,23 +1468,16 @@ def _save_observation_artifacts(
             else:
                 wdpt_metric = _metric_depth(wdpt_arr, wmeta)[::-1]
                 env_state.save(
-                    "wrist_depth.npz",
-                    wdpt_metric.astype(np.float32),
-                    step=step_idx,
-                )
-                world_w = _world_from_depth(wdpt_metric, wmeta).astype(np.float32)
-                env_state.save(
-                    "wrist_world.npz",
-                    world_w,
+                    "wrist_depth.npy",
+                    np.ascontiguousarray(wdpt_metric, dtype=np.float32),
                     step=step_idx,
                 )
 
                 wmeta_out = dict(wmeta)
                 wmeta_out["note"] = (
                     "MOVING camera: extrinsic_cam2world is for THIS step "
-                    "only. The matching wrist world-map observation gives world "
-                    "(x,y,z) for that pixel in the same world frame as the "
-                    "agentview world-map artifact."
+                    "only. Combine wrist_depth.npy with wrist_metadata.json "
+                    "to project pixels into the same world frame as agentview."
                 )
                 env_state.save(
                     "wrist_metadata.json",
@@ -1523,13 +1502,15 @@ def _save_observation_artifacts(
             np.asarray(rgb_hi)[::-1],
             step=step_idx,
         )
-        world_hi = _world_from_depth(
-            _metric_depth(depth_hi, meta_hi)[::-1],
-            meta_hi,
-        ).astype(np.float16)
+        d_hi = _metric_depth(depth_hi, meta_hi)[::-1]
         env_state.save(
-            "agentview_world_high.npz",
-            world_hi,
+            "agentview_depth_high.npy",
+            np.ascontiguousarray(d_hi, dtype=np.float32),
+            step=step_idx,
+        )
+        env_state.save(
+            "agentview_metadata_high.json",
+            dict(meta_hi),
             step=step_idx,
         )
     except Exception as e:
@@ -1550,13 +1531,15 @@ def _save_observation_artifacts(
             np.asarray(rgb_wrist_hi)[::-1],
             step=step_idx,
         )
-        world_wrist_hi = _world_from_depth(
-            _metric_depth(depth_wrist_hi, meta_wrist_hi)[::-1],
-            meta_wrist_hi,
-        ).astype(np.float16)
+        d_wrist_hi = _metric_depth(depth_wrist_hi, meta_wrist_hi)[::-1]
         env_state.save(
-            "wrist_world_high.npz",
-            world_wrist_hi,
+            "wrist_depth_high.npy",
+            np.ascontiguousarray(d_wrist_hi, dtype=np.float32),
+            step=step_idx,
+        )
+        env_state.save(
+            "wrist_metadata_high.json",
+            dict(meta_wrist_hi),
             step=step_idx,
         )
     except Exception as e:
@@ -1616,58 +1599,137 @@ def view_env_state(
             except FileNotFoundError:
                 continue
             if name == "agentview_policy.png":
-                world, role = None, "policy"
+                depth, role = None, "policy"
             else:
                 suffix = "_high" if name.endswith("_high.png") else ""
-                world = f"{camera}_world{suffix}.npz"
-                role = "calibration_frame" if world in record.artifacts else "rgb_only"
+                depth = f"{camera}_depth{suffix}.npy"
+                meta_name = _camera_meta_name(record, camera, suffix)
+                role = (
+                    "calibration_frame"
+                    if depth in record.artifacts and meta_name is not None
+                    else "rgb_only"
+                )
             images.append(
-                recorded_image(raw, record, camera, name, world=world, role=role)
+                recorded_image(
+                    raw,
+                    record,
+                    camera,
+                    name,
+                    depth=depth if role == "calibration_frame" else None,
+                    role=role,
+                )
             )
             break
     return ToolResult.from_images(out, images)
+
+
+def _camera_meta_name(record: StepRecord, camera: str, suffix: str) -> str | None:
+    preferred = f"{camera}_metadata{suffix}.json"
+    if preferred in record.artifacts:
+        return preferred
+    fallback = f"{camera}_metadata.json"
+    if fallback in record.artifacts:
+        return fallback
+    return None
+
+
+def _scaled_intrinsics(
+    camera_meta: dict[str, Any], height: int, width: int
+) -> np.ndarray:
+    if not isinstance(camera_meta, dict) or "intrinsic_K" not in camera_meta:
+        raise ValueError("camera metadata must be a mapping containing 'intrinsic_K'")
+    k = np.asarray(camera_meta["intrinsic_K"], dtype=np.float64)
+    meta_h = camera_meta.get("height")
+    meta_w = camera_meta.get("width")
+    if meta_h is None or meta_w is None:
+        return k
+    if (
+        isinstance(meta_h, bool)
+        or isinstance(meta_w, bool)
+        or not isinstance(meta_h, (int, np.integer))
+        or not isinstance(meta_w, (int, np.integer))
+    ):
+        raise ValueError("camera metadata height and width must be positive integers")
+    meta_h_i, meta_w_i = int(meta_h), int(meta_w)
+    if meta_h_i <= 0 or meta_w_i <= 0:
+        raise ValueError("camera metadata height and width must be positive integers")
+    if width * meta_h_i != height * meta_w_i:
+        raise ValueError("recorded calibration and depth aspect ratios differ")
+    if height == meta_h_i and width == meta_w_i:
+        return k
+    scale = np.diag([width / meta_w_i, height / meta_h_i, 1.0])
+    return scale @ k
+
+
+def validate_libero_calibration(
+    camera_meta: dict[str, Any], height: int, width: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Scale and validate a LIBERO camera metadata mapping for OpenCV projection."""
+    if not isinstance(camera_meta, dict) or "extrinsic_cam2world" not in camera_meta:
+        raise ValueError(
+            "camera metadata must be a mapping containing 'extrinsic_cam2world'"
+        )
+    return validate_calibration(
+        _scaled_intrinsics(camera_meta, height, width),
+        camera_meta["extrinsic_cam2world"],
+        "opencv",
+    )
 
 
 def _select_segment_artifacts(
     state: EnvState,
     record: StepRecord,
     camera: str,
-) -> tuple[str | None, str | None, list[tuple[str | None, str | None]]]:
+) -> tuple[
+    str | None,
+    str | None,
+    str | None,
+    list[tuple[str, str, str | None]],
+]:
     if camera not in ("agentview", "wrist"):
         raise ValueError(f"unknown segment camera: {camera}")
-    pairs = [
-        (f"{camera}_high.png", f"{camera}_world_high.npz"),
-        (f"{camera}.png", f"{camera}_world.npz"),
-    ]
-    for image_name, world_name in pairs:
+    candidates: list[tuple[str, str, str | None]] = []
+    for suffix in ("_high", ""):
+        image_name = f"{camera}{suffix}.png"
+        depth_name = f"{camera}_depth{suffix}.npy"
+        meta_name = _camera_meta_name(record, camera, suffix)
+        candidates.append((image_name, depth_name, meta_name))
         if (
             image_name in record.artifacts
-            and world_name in record.artifacts
+            and depth_name in record.artifacts
+            and meta_name is not None
             and state.exists(image_name, step=record.step_idx)
-            and state.exists(world_name, step=record.step_idx)
+            and state.exists(depth_name, step=record.step_idx)
+            and state.exists(meta_name, step=record.step_idx)
         ):
-            return image_name, world_name, pairs
-    return None, None, pairs
+            return image_name, depth_name, meta_name, candidates
+    return None, None, None, candidates
 
 
 def _mask_to_world(
-    mask: np.ndarray, world_map: np.ndarray, min_valid: int = 10
+    mask: np.ndarray,
+    depth_map: np.ndarray,
+    camera_meta: dict[str, Any],
+    min_valid: int = 10,
 ) -> dict:
-    if world_map.ndim != 3 or world_map.shape[2] < 3:
+    depth = np.asarray(depth_map)
+    if depth.ndim == 3 and depth.shape[2] == 1:
+        depth = depth[..., 0]
+    if depth.ndim != 2:
         return {
             "world_xyz": None,
-            "world_error": f"invalid world map shape: {tuple(world_map.shape)}",
+            "world_error": f"invalid depth map shape: {tuple(depth.shape)}",
             "n_pixels": int(mask.sum()),
             "n_valid": 0,
             "mask_resized_to_world_shape": False,
         }
 
-    if mask.shape != world_map.shape[:2]:
+    if mask.shape != depth.shape:
         return {
             "world_xyz": None,
             "world_error": (
-                f"mask/world shape mismatch: mask={tuple(mask.shape)}, "
-                f"world={tuple(world_map.shape[:2])}"
+                f"mask/depth shape mismatch: mask={tuple(mask.shape)}, "
+                f"depth={tuple(depth.shape)}"
             ),
             "n_pixels": int(mask.sum()),
             "n_valid": 0,
@@ -1678,9 +1740,32 @@ def _mask_to_world(
     if ys.size == 0:
         return {"world_xyz": None, "world_error": "empty mask"}
 
-    pts = world_map[ys, xs].astype(np.float64)
-    valid = np.isfinite(pts).all(axis=1) & (np.abs(pts).sum(axis=1) > 1e-6)
-    pts = pts[valid]
+    height, width = depth.shape
+    z = depth[ys, xs].astype(np.float64)
+    valid_d = np.isfinite(z) & (z > 0) & (z <= 10)
+    if valid_d.any():
+        try:
+            intrinsics, cam2world = validate_libero_calibration(
+                camera_meta, height, width
+            )
+            pts = back_project_pixels(
+                depth,
+                ys[valid_d],
+                xs[valid_d],
+                intrinsics,
+                cam2world,
+                camera_axes="opencv",
+                mask_invalid=False,
+            )
+        except Exception as exc:
+            return {
+                "world_xyz": None,
+                "world_error": f"invalid camera calibration: {exc}",
+            }
+        valid = np.isfinite(pts).all(axis=1) & (np.abs(pts).sum(axis=1) > 1e-6)
+        pts = pts[valid]
+    else:
+        pts = np.empty((0, 3), dtype=np.float64)
     result = {
         "centroid_pixel": [
             int(round(float(np.median(xs)))),
@@ -1770,7 +1855,7 @@ def back_project(
     *,
     state: EnvState,
 ) -> ToolResult:
-    """Back-project a pixel (row, col) to a world XYZ point using the selected camera's precomputed world map. Row 0 = top of image, col 0 = left. Returns world_xyz in meters.
+    """Back-project a pixel (row, col) to a world XYZ point using the selected camera's recorded depth map and calibration. Row 0 = top of image, col 0 = left. Returns world_xyz in meters.
 
     USE THIS to find where an object is in the world — look at the embedded high-resolution image returned by view_env_state to pick a pixel on the target object, then call back_project. The default resolution is high (1024x1024). Pass resolution='low' only for pixels from the embedded/standard 256 image. The pixel coordinates must come from the same camera and resolution requested here. Use camera='agentview' for global tabletop layout and object locations; use camera='wrist' for close-range details near the gripper, occlusions, and container/cabinet interiors. Sample several pixels on the object and median their xy for robustness.
 
@@ -1813,35 +1898,69 @@ def back_project(
         return ToolResult(data={"error": f"state step not available: {e}"})
     nn = record.step_idx
 
-    hi_artifact = f"{camera}_world_high.npz"
-    low_artifact = f"{camera}_world.npz"
-    source_artifact = hi_artifact if resolution == "high" else low_artifact
+    suffix = "_high" if resolution == "high" else ""
+    source_artifact = f"{camera}_depth{suffix}.npy"
     if source_artifact not in record.artifacts:
         return ToolResult(
             data={
                 "error": (
-                    f"{camera} {resolution}-resolution world map not recorded for step {nn}"
+                    f"{camera} {resolution}-resolution depth map not recorded for step {nn}"
+                )
+            }
+        )
+    meta_name = _camera_meta_name(record, camera, suffix)
+    if meta_name is None:
+        return ToolResult(
+            data={
+                "error": (
+                    f"{camera} {resolution}-resolution camera metadata not recorded "
+                    f"for step {nn}"
                 )
             }
         )
 
     try:
-        world_map = state.load(source_artifact, step=nn)
-        image = f"{camera}_high.png" if resolution == "high" else f"{camera}.png"
-        validate_world_map(state, record, image, world_map)
-    except ValueError as exc:
-        return ToolResult(data={"error": str(exc)})
-    except Exception as e:
+        depth = np.asarray(state.load(source_artifact, step=nn))
+    except Exception as exc:
         return ToolResult(
             data={
                 "error": (
-                    f"{camera} {resolution}-resolution artifact not found "
-                    f"for step {nn}: {e}"
+                    f"{camera} {resolution}-resolution depth map unavailable "
+                    f"for step {nn}: {exc}"
                 )
             }
         )
-
-    height, width = world_map.shape[:2]
+    try:
+        camera_meta = state.load(meta_name, step=nn)
+    except Exception as exc:
+        return ToolResult(
+            data={
+                "error": (
+                    f"{camera} {resolution}-resolution camera metadata unavailable "
+                    f"for step {nn}: {exc}"
+                )
+            }
+        )
+    try:
+        if depth.ndim == 3 and depth.shape[2] == 1:
+            depth = depth[..., 0]
+        if depth.ndim != 2:
+            raise ValueError(f"Expected depth shape [H,W], got {depth.shape}")
+        image = f"{camera}{suffix}.png"
+        if image in record.artifacts:
+            try:
+                with state.artifact_path(image, step=nn).open("rb") as file:
+                    shape = png_shape(file.read(24))
+            except Exception as exc:
+                raise ValueError(f"{image} unavailable for step {nn}: {exc}") from exc
+            if shape != depth.shape:
+                raise ValueError(
+                    f"{image} shape {shape} does not match depth map {depth.shape}"
+                )
+        height, width = depth.shape
+        intrinsics, cam2world = validate_libero_calibration(camera_meta, height, width)
+    except (ValueError, TypeError) as exc:
+        return ToolResult(data={"error": str(exc)})
 
     if region_mode:
         if row_range is None or col_range is None:
@@ -1870,13 +1989,25 @@ def back_project(
                     )
                 }
             )
-        window = (
-            world_map[r0:r1, c0:c1].reshape(-1, world_map.shape[2]).astype(np.float64)
-        )
-        finite = np.isfinite(window).all(axis=1) & (
-            np.abs(window[:, :3]).sum(axis=1) > 1e-6
-        )
-        pts = window[finite]
+        depth_window = depth[r0:r1, c0:c1].astype(np.float64)
+        valid_d = np.isfinite(depth_window) & (depth_window > 0) & (depth_window <= 10)
+        rr, cc = np.nonzero(valid_d)
+        if rr.size > 0:
+            pts = back_project_pixels(
+                depth,
+                rr + r0,
+                cc + c0,
+                intrinsics,
+                cam2world,
+                camera_axes="opencv",
+                mask_invalid=False,
+            )
+            finite = np.isfinite(pts).all(axis=1) & (
+                np.abs(pts[:, :3]).sum(axis=1) > 1e-6
+            )
+            pts = pts[finite]
+        else:
+            pts = np.empty((0, 3), dtype=np.float64)
         n_total = int(pts.shape[0])
         if z_min is not None:
             pts = pts[pts[:, 2] >= float(z_min)]
@@ -1928,30 +2059,25 @@ def back_project(
             }
         )
 
-    depth_m = None
-    if source_artifact == low_artifact:
-        try:
-            depth_artifact = f"{camera}_depth.npz"
-            if depth_artifact not in record.artifacts:
-                raise FileNotFoundError(depth_artifact)
-            depth = state.load(depth_artifact, step=nn)
-            if depth.ndim == 3:
-                depth = depth[..., 0]
-        except Exception as e:
-            return ToolResult(
-                data={"error": f"{camera} depth not found for step {nn}: {e}"}
-            )
-        depth_m = float(depth[row, col])
-        if not np.isfinite(depth_m) or depth_m <= 0 or depth_m > 10:
-            return ToolResult(
-                data={
-                    "error": (
-                        f"invalid {camera} depth {depth_m:.3f}m at pixel "
-                        f"({row},{col}); pick a different pixel"
-                    )
-                }
-            )
-    world_xyz_raw = world_map[row, col]
+    depth_m = float(depth[row, col])
+    if not np.isfinite(depth_m) or depth_m <= 0 or depth_m > 10:
+        return ToolResult(
+            data={
+                "error": (
+                    f"invalid {camera} depth {depth_m:.3f}m at pixel "
+                    f"({row},{col}); pick a different pixel"
+                )
+            }
+        )
+    world_xyz_raw = back_project_pixels(
+        depth,
+        [row],
+        [col],
+        intrinsics,
+        cam2world,
+        camera_axes="opencv",
+        mask_invalid=False,
+    )[0]
     if (
         not np.isfinite(world_xyz_raw).all()
         or float(np.abs(world_xyz_raw[:3]).sum()) <= 1e-6
@@ -1966,10 +2092,9 @@ def back_project(
         "resolution": resolution,
         "pixel": [row, col],
         "world_xyz": world_xyz,
+        "depth_m": round(depth_m, 4),
         "step": nn,
         "image_size": [height, width],
         "source_artifact": source_artifact,
     }
-    if depth_m is not None:
-        out["depth_m"] = round(depth_m, 4)
     return ToolResult(data=out)

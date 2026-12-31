@@ -651,26 +651,34 @@ def test_segmentation_reports_artifact_write_failure(toolkit_factory, monkeypatc
 
 def test_invalid_depth_and_half_open_regions(toolkit_factory):
     env, toolkit = toolkit_factory()
-    record = toolkit._state.latest_record()
-    world = toolkit._state.load("head_world_xyz.npy", step=0)
-    world[0, 0] = np.inf
-    world[0, 1] = np.nan
-    toolkit._state.save("head_world_xyz.npy", world, step=0)
+    record = toolkit.state.latest_record()
+    assert "head_world_xyz.npy" not in record.artifacts
+    assert "world_xyz" not in record.state["artifacts"]["head"]
+    raw_depth = toolkit.state.load("head_depth.npy", step=0)
+    assert raw_depth.dtype == np.float32
+    depth = raw_depth.astype(np.float64)
+    depth[0, 0] = np.inf
+    depth[0, 1] = np.nan
+    toolkit.state.save("head_depth.npy", depth, step=0)
     for col in (0, 1):
         assert toolkit.execute_tool("back_project", {"row": 0, "col": col}).is_error
     assert toolkit.execute_tool("back_project", {"row": 3, "col": 0}).is_error
     result = tools.query_world_map(
-        toolkit._state, view="head", bbox=[0, 0, 2, 2], max_points=1
+        toolkit.state, view="head", bbox=[0, 0, 2, 2], max_points=1
     ).data
     assert result["valid_points"] == 2 and result["returned_points"] == 1
     assert all(0 <= coordinate < 2 for coordinate in result["points"][0]["pixel"])
-    result = tools.sample_world_xyz(toolkit._state, view="head", pixels=[[0, 0]]).data
+    result = tools.sample_world_xyz(toolkit.state, view="head", pixels=[[0, 0]]).data
     assert np.isfinite(result["samples"][0]["xyz"]).all()
     assert result["samples"][0]["valid_points"] == 2
-    assert tools.sample_world_xyz(toolkit._state, view="head", pixels=[[3, 0]]).is_error
+    assert tools.sample_world_xyz(toolkit.state, view="head", pixels=[[3, 0]]).is_error
     assert record.step_idx == 0
-    depth = np.array([[0, -1], [np.inf, np.nan]])
-    assert np.isnan(tools._world_from_depth(depth, np.eye(3), np.eye(4))).all()
+    from rpent.spatial.projection import world_from_depth
+
+    invalid = np.array([[0, -1], [np.inf, np.nan]])
+    assert np.isnan(
+        world_from_depth(invalid, np.eye(3), np.eye(4), camera_axes="opengl")
+    ).all()
 
 
 def test_reset_attempt_budget_and_history_are_runtime_enforced(toolkit_factory):

@@ -894,12 +894,297 @@ def test_robotwin_keeps_finite_gripper_values_outside_the_yam_range():
 
 
 def test_world_projection_preserves_unmasked_depth_and_gl_axes():
+    from rpent.spatial.projection import world_from_depth
+
     meta = {
         "height": 1,
         "width": 3,
         "intrinsic_K": np.eye(3),
         "cam2world_gl": np.eye(4),
     }
-    world = toolkit._world_from_depth(np.array([[0, -1, 2]]), meta)
+    world = world_from_depth(
+        np.array([[0, -1, 2]]),
+        meta["intrinsic_K"],
+        meta["cam2world_gl"],
+        camera_axes="opengl",
+        mask_invalid=False,
+    ).astype(np.float32)
     assert world.dtype == np.float32
     np.testing.assert_array_equal(world, [[[0, 0, 0], [-1, 0, 1], [4, 0, -2]]])
+
+
+def test_robotwin_lazy_world_queries_omit_world_xyz_and_match_eager(tmp_path):
+    from robots.robotwin import tools as robotwin_tools
+    from rpent.spatial.projection import world_from_depth
+
+    depth = np.array([[0.0, -1.0, 2.0], [1.5, 2.5, 3.0]], dtype=np.float32)
+    meta = {
+        "height": 2,
+        "width": 3,
+        "intrinsic_K": [[2.0, 0.0, 1.0], [0.0, 2.0, 0.5], [0.0, 0.0, 1.0]],
+        "cam2world_gl": [
+            [0.0, -1.0, 0.0, 0.3],
+            [1.0, 0.0, 0.0, -0.2],
+            [0.0, 0.0, 1.0, 0.8],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+    }
+    eager = world_from_depth(
+        depth,
+        meta["intrinsic_K"],
+        meta["cam2world_gl"],
+        camera_axes="opengl",
+        mask_invalid=False,
+    ).astype(np.float32)
+    env_state = EnvState(tmp_path)
+    record = robotwin_tools.dump_observation(
+        {
+            "task_name": "demo",
+            "task_language": "pick block",
+            "robot_state": {},
+            "views": {
+                "head": {
+                    "rgb": np.zeros((2, 3, 3), dtype=np.uint8),
+                    "depth": depth,
+                    "world_xyz": eager,
+                    "camera_meta": meta,
+                }
+            },
+        },
+        env_state=env_state,
+        status={"eval_success": False},
+        log=None,
+    )
+    assert "head_world_xyz.npy" not in record.artifacts
+    assert "world_xyz" not in record.state["artifacts"]["head"]
+    assert "depth" in record.state["artifacts"]["head"]
+    assert "camera_meta" in record.state["artifacts"]["head"]
+
+    sample = robotwin_tools.sample_world_xyz(
+        env_state, view="head", pixels=[[0, 1], [1, 2]], neighborhood=0
+    ).data
+    np.testing.assert_allclose(sample["samples"][0]["xyz"], eager[0, 1], atol=1e-5)
+    np.testing.assert_allclose(sample["samples"][1]["xyz"], eager[1, 2], atol=1e-5)
+
+    # Verify per_axis_median=True with neighborhood window
+    win = robotwin_tools.sample_world_xyz(
+        env_state, view="head", pixels=[[0, 1]], neighborhood=1
+    ).data
+    np.testing.assert_allclose(
+        win["samples"][0]["xyz"],
+        np.nanmedian(eager[:, :].reshape(-1, 3), axis=0),
+        atol=1e-5,
+    )
+
+    box = robotwin_tools.query_world_map(
+        env_state, view="head", bbox=[0, 1, 2, 3], max_points=4
+    ).data
+    expected_region = eager[0:2, 1:3].reshape(-1, 3)
+    assert box["valid_points"] == 4
+    np.testing.assert_allclose(
+        box["xyz_median"], np.median(expected_region, axis=0), atol=1e-5
+    )
+    np.testing.assert_allclose(
+        box["xyz_min"], np.min(expected_region, axis=0), atol=1e-5
+    )
+    np.testing.assert_allclose(
+        box["xyz_max"], np.max(expected_region, axis=0), atol=1e-5
+    )
+    assert [p["pixel"] for p in box["points"]] == [[0, 1], [0, 2], [1, 1], [1, 2]]
+
+
+def test_robotwin_capture_requires_dimensioned_camera_meta_matching_depth():
+    def env_for(meta: object, depth_shape: tuple[int, ...] = (4, 5)):
+        return SimpleNamespace(
+            render_camera=lambda camera_name, depth=True: (
+                np.zeros((*depth_shape, 3), dtype=np.uint8),
+                np.zeros(depth_shape, dtype=np.float32),
+            ),
+            get_camera_meta=lambda camera_name: (
+                dict(meta) if isinstance(meta, dict) else meta
+            ),
+            last_info={"robot_state": {}},
+            server_meta={"task_name": "demo"},
+            get_task_language=lambda: "pick block",
+        )
+
+    valid_meta = {
+        "height": 4,
+        "width": 5,
+        "intrinsic_K": np.eye(3),
+        "cam2world_gl": np.eye(4),
+    }
+    robot = object.__new__(toolkit.RoboTwinToolkit)
+    robot._primitives = SimpleNamespace(env=env_for(valid_meta))
+    observation = robot._capture_full_observation()
+    assert observation["views"]["head"]["depth"].shape == (4, 5)
+
+    for bad_meta in (
+        {},
+        {"height": 4},
+        {"width": 5},
+        {"height": True, "width": 5},
+        {"height": 4.0, "width": 5},
+        {"height": 3, "width": 5},
+        None,
+    ):
+        robot._primitives = SimpleNamespace(env=env_for(bad_meta))
+        with pytest.raises(ValueError, match="camera metadata"):
+            robot._capture_full_observation()
+
+    robot._primitives = SimpleNamespace(env=env_for(valid_meta, depth_shape=(4, 5, 1)))
+    with pytest.raises(ValueError, match="must be 2D"):
+        robot._capture_full_observation()
+
+
+def test_robotwin_toolkit_attaches_action_clip_and_closes_video(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    FakeRoboTwinPrimitives.instances.clear()
+    monkeypatch.setattr(
+        templates, "default_variables", lambda: {"output_dir": "/offline/output"}
+    )
+
+    def offline_env() -> SimpleNamespace:
+        meta = {
+            "height": 4,
+            "width": 4,
+            "intrinsic_K": np.eye(3),
+            "cam2world_gl": np.eye(4),
+        }
+        return SimpleNamespace(
+            render_camera=lambda camera_name, depth=True: (
+                np.zeros((4, 4, 3), dtype=np.uint8),
+                np.zeros((4, 4), dtype=np.float32),
+            ),
+            get_camera_meta=lambda camera_name: dict(meta),
+            last_reset_info={"actual_seed": 7},
+            last_info={"robot_state": {}},
+            server_meta={"task_name": "demo"},
+            get_task_language=lambda: "offline",
+        )
+
+    class OfflineRoboTwinPrimitives(FakeRoboTwinPrimitives):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.env = offline_env()
+
+    monkeypatch.setattr(toolkit, "RoboTwinPrimitives", OfflineRoboTwinPrimitives)
+    monkeypatch.setattr(toolkit, "get_output_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        toolkit.tools,
+        "dump_observation",
+        lambda observation, env_state, status, log: _record(),
+    )
+    monkeypatch.setattr(
+        toolkit.tools,
+        "view_env_state",
+        toolkit.tools.view_env_state.with_handler(
+            lambda step=-1, *, state: ToolResult(data={"step": step})
+        ),
+    )
+
+    handle = object()
+    events: list[tuple[str, Any]] = []
+
+    class FakeVideo:
+        def __init__(self, primitives: Any, state: Any) -> None:
+            del primitives, state
+
+        def start(self) -> None:
+            events.append(("start", None))
+
+        def take_clip_start(self) -> int:
+            return 0
+
+        def save_action_clip(self, **kwargs: Any) -> Any:
+            events.append(("save_action_clip", kwargs["action"]))
+            return handle
+
+        def save_episode_video(self) -> None:
+            events.append(("save_episode_video", None))
+
+        def close(self) -> None:
+            events.append(("close", None))
+
+    monkeypatch.setattr(toolkit, "EpisodeVideoRecorder", FakeVideo)
+    robot_toolkit = toolkit.RoboTwinToolkit(
+        runtime_kwargs={
+            "env": object(),
+            "model": Mock(),
+            "seed": 7,
+            "policy_kind": "vla",
+            "policy_backend": "lingbot",
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "memory"),
+    )
+    attached: list[Any] = []
+    monkeypatch.setattr(robot_toolkit, "attach_action_video", attached.append)
+    robot_toolkit.get_env_state(
+        command={"action": "move_to"}, result={"success": True}, elapsed_s=0.1
+    )
+    assert attached == [handle]
+    robot_toolkit.close()
+    assert ("save_episode_video", None) in events
+    assert events[-1] == ("close", None)
+
+
+def test_robotwin_close_still_closes_video_when_save_raises(tmp_path, monkeypatch):
+    from robots.robotwin import toolkit
+
+    events: list[str] = []
+
+    class FailingVideo:
+        def __init__(self, primitives: Any, state: Any) -> None:
+            del primitives, state
+
+        def start(self) -> None:
+            pass
+
+        def take_clip_start(self) -> int:
+            return 0
+
+        def save_action_clip(self, **kwargs: Any) -> Any:
+            del kwargs
+            return None
+
+        def save_episode_video(self) -> None:
+            events.append("save")
+            raise RuntimeError("encode failed")
+
+        def close(self) -> None:
+            events.append("close")
+
+    monkeypatch.setattr(toolkit, "EpisodeVideoRecorder", FailingVideo)
+    monkeypatch.setattr(toolkit, "get_output_dir", lambda: tmp_path)
+    env = SimpleNamespace(
+        render_camera=lambda camera_name, depth=True: (
+            np.zeros((4, 4, 3), dtype=np.uint8),
+            np.zeros((4, 4), dtype=np.float32),
+        ),
+        get_camera_meta=lambda camera_name: {
+            "height": 4,
+            "width": 4,
+            "intrinsic_K": np.eye(3),
+            "cam2world_gl": np.eye(4),
+        },
+        last_reset_info={"actual_seed": 7},
+        last_info={"robot_state": {}, "episode_status": {}},
+        server_meta={"task_name": "demo"},
+        get_task_language=lambda: "offline",
+    )
+    robot_toolkit = toolkit.RoboTwinToolkit(
+        runtime_kwargs={
+            "env": env,
+            "model": Mock(),
+            "seed": 7,
+            "policy_kind": "vla",
+            "policy_backend": "lingbot",
+        },
+        dashboard_events=NullDashboardEventSink(),
+        memory=MemoryManager(tmp_path / "memory"),
+    )
+    with pytest.raises(RuntimeError, match="encode failed"):
+        robot_toolkit.close()
+    assert events == ["save", "close"]

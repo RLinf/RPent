@@ -172,6 +172,8 @@ def end_planner_task(
         logger.exception("Failed to save planner trajectory")
     else:
         logger.info("Planner trajectory saved to %s", path)
+    finally:
+        state.close_trajectory_sink()
 
 
 def _sdk_data(value: Any) -> Any:

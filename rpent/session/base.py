@@ -46,6 +46,7 @@ from rpent.session.records import (
     TaskRecord,
     ToolCallRecord,
 )
+from rpent.session.trajectory_sink import TrajectorySink
 from rpent.utils.logging import get_logger
 
 logger = get_logger("env_state")
@@ -117,6 +118,7 @@ class EnvState:
         self._output_dir = Path(output_dir)
         self._artifact_lock = threading.Lock()
         self._records_lock = threading.Lock()
+        self._trajectory_sink = TrajectorySink()
         self._task: TaskRecord | None = None
         self._planners: dict[str, PlannerRecord] = {}
         self._tool_calls: dict[str, ToolCallRecord] = {}
@@ -134,7 +136,8 @@ class EnvState:
     # -- private file resolution -----------------------------------------
 
     @staticmethod
-    def _validate_name(name: str) -> str:
+    def validate_name(name: str) -> str:
+        """Return ``name`` if it is a safe base artifact filename, else raise ``ValueError``."""
         if not isinstance(name, str) or not name:
             raise ValueError("artifact name must be a non-empty string")
         path = Path(name)
@@ -147,7 +150,7 @@ class EnvState:
         return name
 
     def _artifact_file(self, name: str, step: int | None) -> Path:
-        name = self._validate_name(name)
+        name = self.validate_name(name)
         if step is None:
             return self._output_dir / name
         if step < 0:
@@ -616,6 +619,20 @@ class EnvState:
         with self._records_lock:
             return copy.deepcopy(list(self._predictions.values()))
 
+    @property
+    def has_active_task(self) -> bool:
+        """Return whether a task is currently running."""
+        with self._records_lock:
+            return self._task is not None and self._task.status == "running"
+
+    def flush_trajectory_sink(self) -> None:
+        """Drain pending background trajectory writes without closing the sink."""
+        self._trajectory_sink.flush()
+
+    def close_trajectory_sink(self) -> None:
+        """Drain and close the background trajectory artifact writer (idempotent)."""
+        self._trajectory_sink.close()
+
     # -- trajectory storage ---------------------------------------------
 
     @property
@@ -634,20 +651,14 @@ class EnvState:
             raise TypeError("trajectory artifacts must be numpy arrays or bytes")
         is_bytes = isinstance(value, bytes)
         suffix = ".bin" if is_bytes else ".npy"
-        name = self._validate_name(
+        name = self.validate_name(
             name if name is not None else f"capture-{uuid4().hex}{suffix}"
         )
         if Path(name).suffix != suffix:
             raise ValueError(f"trajectory artifact name must end with {suffix}")
         path = f"artifacts/{name}"
         destination = root / path
-        with self._artifact_lock:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            with self._write_trajectory_file(destination, binary=True) as file:
-                if is_bytes:
-                    file.write(value)
-                else:
-                    np.save(file, value, allow_pickle=False)
+        self._trajectory_sink.enqueue(destination, value)
         return ArtifactRef(
             path=path,
             kind="bytes" if is_bytes else "ndarray",
@@ -744,7 +755,11 @@ class EnvState:
                 is_bytes = isinstance(value, bytes)
                 digest = sha256(value).hexdigest() if is_bytes else None
                 if digest is not None and digest in byte_artifacts:
-                    return encode(byte_artifacts[digest])
+                    return encode(
+                        byte_artifacts[digest],
+                        missing=missing,
+                        pointer=pointer,
+                    )
                 suffix = ".bin" if is_bytes else ".npy"
                 while True:
                     attachment_count += 1
@@ -769,6 +784,13 @@ class EnvState:
                     return None
                 if digest is not None:
                     byte_artifacts[digest] = value
+            if isinstance(value, ArtifactRef):
+                err = self._trajectory_sink.wait(root / value.path)
+                if err is not None:
+                    if missing is None:
+                        raise OSError(err)
+                    missing[pointer] = MissingInfo("capture_failed", err)
+                    return None
             if is_dataclass(value):
                 is_payload = isinstance(value, Payload)
                 failures = {} if is_payload else None
@@ -871,6 +893,7 @@ class EnvState:
                 allow_nan=False,
                 indent=2,
             )
+        self._trajectory_sink.wait_all()
         return root
 
     @contextmanager
@@ -956,7 +979,10 @@ class EnvState:
                         array = np.asarray(value)
                         if array.dtype != np.uint8:
                             array = array.astype(np.uint8)
-                        imageio.imwrite(temporary, array)
+                        if suffix == ".png":
+                            imageio.imwrite(temporary, array, compress_level=1)
+                        else:
+                            imageio.imwrite(temporary, array)
                 elif suffix == ".npy":
                     np.save(temporary, np.asarray(value))
                 elif suffix == ".npz":
@@ -1002,6 +1028,33 @@ class EnvState:
                 return None
             finally:
                 temporary.unlink(missing_ok=True)
+
+    def adopt_file(self, name: str, source: Path, *, step: int | None = -1) -> str:
+        """Move a same-filesystem file into place as an artifact.
+
+        Unlike :meth:`save`, this consumes ``source``; producers write a
+        temporary file next to the run directory and hand it over here.
+        """
+        with self._artifact_lock:
+            step = self._resolve_read_step(step)
+            destination = self._artifact_file(name, step)
+            source = Path(source)
+            if not source.is_file():
+                raise FileNotFoundError(
+                    f"artifact source file does not exist: {source}"
+                )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            record: StepRecord | None = (
+                self._record_for(step) if step is not None else None
+            )
+            os.replace(source, destination)
+            if record is not None:
+                record.artifacts.add(name)
+            else:
+                self._run_artifacts.add(name)
+            if not self._step_open:
+                self._write_manifest()
+            return name
 
     def load(self, name: str, *, step: int | None = -1) -> Any:
         """Load an artifact; ``step=-1`` selects the latest recorded step."""

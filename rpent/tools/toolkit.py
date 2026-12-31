@@ -78,6 +78,7 @@ _image_delivery_override_var: ContextVar[ImageDeliveryPolicy | None] = ContextVa
 if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
     from rpent.session import EnvState, StepRecord
+    from rpent.session.video import ActionClipHandle
     from rpent.utils.mcp_servers import McpServerSpec
 
 __all__ = [
@@ -142,6 +143,7 @@ class Toolkit:
         self._image_delivery: ImageDeliveryPolicy = validate_image_delivery(
             image_delivery
         )
+        self._pending_action_video: ActionClipHandle | None = None
         self._scheduler = ToolScheduler()
         if include_common_tools:
             self._register_common_tools()
@@ -921,6 +923,7 @@ class Toolkit:
                 command = {"action": name, **input_dict}
                 record: StepRecord | None = None
                 try:
+                    self._pending_action_video = None
                     observed = self.get_env_state(
                         command=command,
                         result=result_dict,
@@ -939,6 +942,7 @@ class Toolkit:
                             native, policy=effective_policy
                         )
                 except Exception as exc:
+                    self._pending_action_video = None
                     logger.exception("State capture failed after %s", name)
                     native.data["state_capture_error"] = str(exc)
                     if not native.is_error:
@@ -1213,6 +1217,7 @@ class Toolkit:
         try:
             self.raise_if_cancelled()
             previous = self._state.latest_record() if self._state is not None else None
+            self._pending_action_video = None
             observed = self.get_env_state(
                 command={"action": "refresh_observation"},
                 result={},
@@ -1231,6 +1236,7 @@ class Toolkit:
             return self._validate_json_result(observed)
         finally:
             _current_operation.reset(token)
+            self._pending_action_video = None
             self._scheduler.release(operation)
 
     def capture_initial_state(self) -> ToolResult:
@@ -1260,11 +1266,19 @@ class Toolkit:
             _current_operation.reset(token)
             self._scheduler.release(operation)
 
+    def attach_action_video(self, handle: ActionClipHandle | None) -> None:
+        """Attach an async action-clip handle to the next published step event."""
+        self._pending_action_video = handle
+
     def _publish_step(self, record: StepRecord) -> None:
+        """Publish one recorded environment step to the dashboard sink."""
+        handle = self._pending_action_video
+        self._pending_action_video = None
         self._dashboard_events.emit(
             StepRecordEvent(
                 record=record,
                 env_state=self._state,
+                action_video=handle,
             )
         )
 
@@ -1346,6 +1360,11 @@ class Toolkit:
         finally:
             self._scheduler.wait(calls)
             self._close_providers()
+            if self._state is not None:
+                if self._state.has_active_task:
+                    self._state.flush_trajectory_sink()
+                else:
+                    self._state.close_trajectory_sink()
 
     def exploration_continuation(self, *, explicit: bool = False) -> str | None:
         """Return a rule-checked continuation at an idle planner boundary."""

@@ -2077,3 +2077,132 @@ def test_negative_explore_attempts_per_session_rejected_outside_explore_mode(
     assert (
         "--explore-attempts-per-session must be nonnegative" in capsys.readouterr().err
     )
+
+
+@pytest.mark.parametrize(
+    "artifact",
+    [
+        "states.json",
+        "result.json",
+        "efe-result.json",
+        "trajectories",
+        "sessions",
+        "attempts",
+        "tasks",
+        "code_policy",
+        "_dashboard_clips",
+        "episode.mp4",
+        "episode_001.mp4",
+        "transcript_api.json",
+    ],
+)
+def test_main_refuses_non_empty_output_dir_with_existing_artifacts(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    artifact: str,
+) -> None:
+    from rpent.robots.prompt_bundle import PromptBundle
+    from rpent.robots.robot_spec import RobotSpec
+
+    cli = _cli_module()
+    output_dir = tmp_path / "existing_run"
+    target = output_dir / artifact
+    if artifact in {
+        "trajectories",
+        "sessions",
+        "attempts",
+        "tasks",
+        "code_policy",
+        "_dashboard_clips",
+    }:
+        target.mkdir(parents=True, exist_ok=True)
+    else:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        target.write_text("{}")
+
+    def _parse_config(args: Any) -> RunConfig:
+        del args
+        pytest.fail("parse_config should not run for an existing run directory")
+
+    robot_spec = RobotSpec(
+        name="libero",
+        prompts=PromptBundle(system=lambda _: "sys", user=lambda _: "user"),
+        add_cli_args=lambda parser, use_dashboard: None,
+        parse_config=_parse_config,
+        init_runtime=lambda *a, **kw: pytest.fail("init_runtime should not run"),
+    )
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
+    monkeypatch.setattr(cli, "get_robot_spec", lambda name: robot_spec)
+    monkeypatch.setattr(
+        cli,
+        "init_output_dir",
+        lambda path, **kw: pytest.fail("init_output_dir should not run"),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["rpent", "--robot", "libero", "--output-dir", str(output_dir)],
+    )
+
+    assert cli.main() == 1
+    err = capsys.readouterr().err
+    assert (
+        f"refusing to overwrite output directory {output_dir} with existing run artifact(s):"
+        in err
+    )
+    assert artifact in err
+
+
+@pytest.mark.parametrize("prepopulate", [None, "tool-inventory.json"])
+def test_main_allows_fresh_or_unrelated_output_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    prepopulate: str | None,
+) -> None:
+    from rpent.robots.prompt_bundle import PromptBundle
+    from rpent.robots.robot_spec import RobotSpec
+
+    cli = _cli_module()
+    output_dir = tmp_path / "fresh_run"
+    if prepopulate is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / prepopulate).write_text("{}")
+
+    reached_init = False
+
+    def _parse_config(args: Any) -> RunConfig:
+        del args
+        return RunConfig(
+            recipe_tag="demo",
+            output_dir=output_dir,
+            prompt_vars={},
+            task_desc={"robot": "libero"},
+        )
+
+    def _init_output_dir(path: Path, **kw: Any) -> Path:
+        nonlocal reached_init
+        del kw
+        reached_init = True
+        assert path == output_dir
+        raise ConfigCaptured
+
+    robot_spec = RobotSpec(
+        name="libero",
+        prompts=PromptBundle(system=lambda _: "sys", user=lambda _: "user"),
+        add_cli_args=lambda parser, use_dashboard: None,
+        parse_config=_parse_config,
+        init_runtime=lambda *a, **kw: pytest.fail("init_runtime should not run"),
+    )
+    monkeypatch.setattr(cli, "enumerate_robots", lambda: ("libero",))
+    monkeypatch.setattr(cli, "get_robot_spec", lambda name: robot_spec)
+    monkeypatch.setattr(cli, "init_output_dir", _init_output_dir)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["rpent", "--robot", "libero", "--output-dir", str(output_dir)],
+    )
+
+    with pytest.raises(ConfigCaptured):
+        cli.main()
+    assert reached_init is True

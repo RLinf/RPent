@@ -329,7 +329,9 @@ const runState = {
   eventSource: null,
   lastStepCount: -1,
   lastEventCount: -1,
+  lastActionVideoRevision: 0,
   taskGeneration: null,
+  metaRequestSeq: 0,
 };
 
 function selectFrameTab(kind = null) {
@@ -789,6 +791,7 @@ function resetTimelineForRun() {
 function resetRenderedTaskProjection() {
   runState.lastStepCount = -1;
   runState.lastEventCount = -1;
+  runState.lastActionVideoRevision = 0;
   resetTranscriptForRun();
   resetTimelineForRun();
   resetMediaForRun();
@@ -1203,21 +1206,44 @@ function applySessionSnapshot(snapshot) {
   return generationState;
 }
 
-async function refreshMeta() {
-  const timelineSince = timelineState.loaded;
+async function refreshMeta({ fullTimeline = false } = {}) {
+  const taskGeneration = runState.taskGeneration;
+  const metaSeq = ++runState.metaRequestSeq;
+  const timelineSince = fullTimeline ? 0 : timelineState.loaded;
   const r = await requestJSON(
     `/api/session/state?timeline_since=${timelineSince}`,
   );
+  if (taskGeneration !== runState.taskGeneration) return;
+  if (metaSeq !== runState.metaRequestSeq) return;
+  if (
+    fullTimeline
+    && r.action_video_revision < runState.lastActionVideoRevision
+  ) return;
   const generationState = applySessionSnapshot(r);
   if (generationState == null) return;
   const currentTask = r.current_task;
   renderTaskMeta(currentTask);
-  const timelineCurrent = timelineSince === timelineState.loaded;
-  if (timelineCurrent) {
+  if (fullTimeline) {
+    timelineState.loaded = 0;
+    timelineState.episodeElement = null;
+    timelineState.initialized = false;
     renderTimeline(r.timeline || [], r.n_steps, r.has_video, {
-      animateNew: timelineState.initialized,
+      animateNew: false,
     });
     runState.lastStepCount = r.n_steps;
+    runState.lastActionVideoRevision = r.action_video_revision;
+  } else {
+    const timelineCurrent = timelineSince === timelineState.loaded;
+    if (timelineCurrent) {
+      renderTimeline(r.timeline || [], r.n_steps, r.has_video, {
+        animateNew: timelineState.initialized,
+      });
+      runState.lastStepCount = r.n_steps;
+      if (r.action_video_revision > runState.lastActionVideoRevision) {
+        await refreshMeta({ fullTimeline: true });
+        return;
+      }
+    }
   }
   if (!r.has_video && mediaState.kind === "video") setFrameKind(defaultFrameKind());
   if (
@@ -1248,6 +1274,10 @@ function connectSSE() {
     if (sig.n_steps !== runState.lastStepCount) {
       runState.lastStepCount = sig.n_steps;
       refreshMeta();
+      return;
+    }
+    if (sig.action_video_revision !== runState.lastActionVideoRevision) {
+      refreshMeta({ fullTimeline: true });
       return;
     }
     if (sig.has_video && !mediaState.episodeVideoAvailable) refreshMeta();

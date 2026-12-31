@@ -29,7 +29,6 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.session.video import EpisodeVideoRecorder
-from rpent.spatial.projection import world_from_depth
 from rpent.tools import ToolResult, iter_tools, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.exploration import (
@@ -56,39 +55,6 @@ _RECIPE_ACTIONS = {
     "set_gripper",
     "release",
 }
-
-
-def _world_from_depth(
-    depth_metric: np.ndarray, camera_meta: dict[str, Any]
-) -> np.ndarray:
-    """Back-project metric depth into the RoboTwin world frame."""
-    depth = np.asarray(depth_metric, dtype=np.float64)
-    if depth.ndim != 2:
-        raise ValueError(f"RoboTwin depth must have shape [H,W], got {depth.shape}")
-
-    intrinsic = np.asarray(camera_meta.get("intrinsic_K"), dtype=np.float64)
-    cam2world = np.asarray(camera_meta.get("cam2world_gl"), dtype=np.float64)
-    if intrinsic.shape != (3, 3):
-        raise ValueError("RoboTwin camera intrinsic_K must have shape (3,3)")
-    if cam2world.shape != (4, 4):
-        raise ValueError("RoboTwin camera cam2world_gl must have shape (4,4)")
-    if not np.isfinite(intrinsic).all() or not np.isfinite(cam2world).all():
-        raise ValueError("RoboTwin camera calibration must contain only finite values")
-
-    height, width = depth.shape
-    if camera_meta.get("height") != height or camera_meta.get("width") != width:
-        raise ValueError(
-            "RoboTwin depth shape does not match camera metadata: "
-            f"depth={depth.shape}, metadata="
-            f"({camera_meta.get('height')}, {camera_meta.get('width')})"
-        )
-    return world_from_depth(
-        depth,
-        intrinsic,
-        cam2world,
-        camera_axes="opengl",
-        mask_invalid=False,
-    ).astype(np.float32)
 
 
 class RoboTwinToolkit(Toolkit):
@@ -223,13 +189,10 @@ class RoboTwinToolkit(Toolkit):
         )
 
     def _capture_full_observation(self) -> dict[str, Any]:
-        """Assemble the full observation (rgb + depth + camera_meta + world_xyz).
+        """Assemble the full observation (rgb + depth + camera_meta).
 
         This is the dump/recording path consumed by ``tools.dump_observation``
-        and the ``sample_world_xyz`` agent tool. It deliberately fetches depth
-        and camera_meta so ``world_xyz`` can be back-projected and saved as an
-        artifact -- distinct from the rgb-only observation built for LingBot
-        inference in ``RoboTwinPrimitives._build_lingbot_observation``.
+        and the lazy ``sample_world_xyz`` / ``query_world_map`` agent tools.
         """
         env = self._primitives.env
         views: dict[str, dict[str, Any]] = {}
@@ -240,11 +203,35 @@ class RoboTwinToolkit(Toolkit):
                     "RoboTwin render_camera(depth=True) must return (rgb, depth)"
                 )
             rgb, depth = rendered
+            depth_array = np.asarray(depth, dtype=np.float32)
+            if depth_array.ndim != 2:
+                raise ValueError(
+                    f"RoboTwin depth for camera {camera_name!r} must be 2D, "
+                    f"got shape {depth_array.shape}"
+                )
             camera_meta = env.get_camera_meta(camera_name)
+            if not isinstance(camera_meta, dict):
+                raise ValueError(
+                    f"RoboTwin camera metadata for camera {camera_name!r} "
+                    "must be a dict"
+                )
+            meta_height = camera_meta.get("height")
+            meta_width = camera_meta.get("width")
+            if (
+                isinstance(meta_height, bool)
+                or isinstance(meta_width, bool)
+                or not isinstance(meta_height, (int, np.integer))
+                or not isinstance(meta_width, (int, np.integer))
+                or (int(meta_height), int(meta_width)) != depth_array.shape
+            ):
+                raise ValueError(
+                    f"RoboTwin camera metadata for camera {camera_name!r} "
+                    "must provide integer height/width matching depth shape "
+                    f"{depth_array.shape}, got ({meta_height!r}, {meta_width!r})"
+                )
             views[camera_name] = {
                 "rgb": np.asarray(rgb),
-                "depth": np.asarray(depth, dtype=np.float32),
-                "world_xyz": _world_from_depth(depth, camera_meta),
+                "depth": depth_array,
                 "camera_meta": camera_meta,
             }
         return {
@@ -277,18 +264,23 @@ class RoboTwinToolkit(Toolkit):
                 "elapsed_s": elapsed_s,
             },
         )
-        self._video.save_action_clip(
+        clip_handle = self._video.save_action_clip(
             frame_start=frame_start,
             action=command["action"],
             step_idx=record.step_idx,
             enabled=self._dashboard_events.enabled,
         )
+        if clip_handle is not None:
+            self.attach_action_video(clip_handle)
         return tools.view_env_state(record.step_idx, state=self._state)
 
     def close(self) -> None:
-        """Flush the per-step frame buffer into ``episode.mp4`` (LIBERO parity)."""
+        """Flush the per-step frame buffer into ``episode.mp4`` and drain encoder."""
         super().close()
-        self._video.save_episode_video()
+        try:
+            self._video.save_episode_video()
+        finally:
+            self._video.close()
 
     def solved(self) -> bool:
         """Return the native RoboTwin task success flag."""

@@ -91,13 +91,27 @@ class RecordingToolkit(Toolkit):
         ) as step:
             if command["action"] == "set_gripper":
                 # The held object is 2 cm ahead of the wrist after parallax correction.
-                world = np.full(
-                    (128, 128, 3), self.env.xyz + [0.0431, -0.0029, 0.1], np.float32
-                )
+                depth = np.full((128, 128), 0.1, np.float32)
+                pose = np.eye(4, dtype=np.float64)
+                pose[:3, 3] = self.env.xyz + [0.0431, -0.0029, 0.0]
                 self.state.save(
                     "wrist_high.png", self.env.last_obs["main_images"], step=step
                 )
-                self.state.save("wrist_world_high.npz", world, step=step)
+                self.state.save("wrist_depth_high.npy", depth, step=step)
+                self.state.save(
+                    "wrist_metadata_high.json",
+                    {
+                        "height": 128,
+                        "width": 128,
+                        "intrinsic_K": [
+                            [1e6, 0.0, 0.0],
+                            [0.0, 1e6, 0.0],
+                            [0.0, 0.0, 1.0],
+                        ],
+                        "extrinsic_cam2world": pose.tolist(),
+                    },
+                    step=step,
+                )
         return ToolResult(data={"terminated": self.solved()})
 
     def solved(self):

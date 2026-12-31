@@ -8,8 +8,8 @@ normalized as `0=closed, 1=open`.
 Use `view_env_state` first. The top image is the global semantic view. Wrist
 images refine grasp geometry for the same selected object; do not silently switch
 to a look-alike visible in a wrist camera. `sample_world_xyz` and
-`query_world_map` read persisted same-frame depth projections in the YAM
-left-base frame.
+`query_world_map` project same-frame depth and camera metadata on demand in the
+YAM left-base frame.
 
 Without a VLA endpoint, both evaluation and Explore use primitives only;
 `pi05_act` is absent from the available tools. Once a trained endpoint is supplied,

@@ -20,16 +20,19 @@ from pydantic import Field
 from robots.yam import tools
 from robots.yam.contracts import MODEL_SPEC, YAM_CAMERA_NAMES
 from robots.yam.primitives import YamPrimitives
-from robots.yam.projection import world_from_depth as _world_from_depth_cv
+from robots.yam.projection import validate_camera_meta_header
 from robots.yam.tasks import classify_episode
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
+from rpent.session.video import EpisodeVideoRecorder
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.exploration import AttemptBudget, exploration_reset_refusal
-from rpent.utils.logging import get_output_dir
+from rpent.utils.logging import get_logger, get_output_dir
 
 if TYPE_CHECKING:
     from rpent.memory.manager import MemoryManager
+
+logger = get_logger("yam_toolkit")
 
 
 _RECIPE_ACTIONS = {
@@ -107,6 +110,7 @@ class YamToolkit(Toolkit):
             ),
             **runtime_kwargs,
         )
+        self._video = EpisodeVideoRecorder(None, self._state, fps=MODEL_SPEC.control_hz)
         self._register_yam_tools()
         self.get_env_state(
             command={"action": "observe"},
@@ -301,6 +305,9 @@ class YamToolkit(Toolkit):
             }
             return ToolResult(data=payload)
         self._save_episode_video()
+        # Sync-fallback encodes finish inline and are registered here; async
+        # encodes register at the next get_env_state flush.
+        self._video.flush_completed()
         result = self._primitives.reset()
         # The initial ready/reset opens attempt 1 rather than bumping attempt.
         attempt = self._attempt_budget.advance()
@@ -326,20 +333,16 @@ class YamToolkit(Toolkit):
                 raise TypeError(
                     f"YAM observe.views[{camera_name!r}] must contain rgb, depth, camera_meta"
                 )
-            projection_error = None
-            try:
-                world = _world_from_depth_cv(depth, camera_meta)
-            except (ValueError, RuntimeError) as error:
-                world = np.full((*np.asarray(depth).shape, 3), np.nan, dtype=np.float32)
-                projection_error = str(error)
+            depth_arr = np.asarray(depth, dtype=np.float32)
             views[camera_name] = {
                 "rgb": np.asarray(rgb),
-                "depth": np.asarray(depth, dtype=np.float32),
-                "world_xyz": world,
+                "depth": depth_arr,
                 "camera_meta": camera_meta,
             }
-            if projection_error:
-                views[camera_name]["world_xyz_limitation"] = projection_error
+            try:
+                validate_camera_meta_header(depth_arr.shape, camera_meta)
+            except ValueError as exc:
+                views[camera_name]["world_xyz_limitation"] = str(exc)
         return {
             "views": views,
             "robot_state": info["robot_state"],
@@ -357,6 +360,7 @@ class YamToolkit(Toolkit):
         result: dict[str, Any],
         elapsed_s: float,
     ) -> ToolResult:
+        self._video.flush_completed()
         observation, status = self._capture_full_observation()
         self._latest_status = status
         if result.get("awaiting_operator") or result.get("operator_input_required"):
@@ -508,21 +512,25 @@ class YamToolkit(Toolkit):
             self._primitives.env.request_stop()
         except Exception as error:
             stop_error = error
-        self._save_episode_video()
+        try:
+            self._save_episode_video()
+        finally:
+            self._video.close()
         if stop_error:
             raise RuntimeError(
                 "Could not deliver YAM stop request during toolkit close"
             ) from stop_error
 
     def _save_episode_video(self) -> None:
-        frames = self._primitives.stop_recording()
-        if frames:
-            self._state.save(
-                f"episode_{self._attempt_budget.attempt:03d}.mp4",
-                frames,
-                step=None,
-                fps=MODEL_SPEC.control_hz,
-            )
+        try:
+            frames = self._primitives.stop_recording()
+        except Exception as exc:
+            logger.warning("failed to stop recording: %s", exc)
+            return
+        if not frames:
+            return
+        name = f"episode_{self._attempt_budget.attempt:03d}.mp4"
+        self._video.submit_episode_video(frames, name=name)
 
     def solved(self) -> bool:
         return self.status().data.get("eval_success") is True

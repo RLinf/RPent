@@ -126,7 +126,7 @@ These options control the planner, memory, output directory, and Dashboard.
      - Claude Code dollar budget; defaults to ``MAX_BUDGET_USD`` or 10.
    * - ``--output-dir``
      - ``—``
-     - Artifact directory; the environment generates the default name.
+     - Artifact directory; the environment generates the default name. RPent refuses to overwrite an output directory containing existing run artifacts (including ``transcript_*.json`` and ``episode_*.mp4``); pass a fresh directory.
    * - ``--record-trajectory``
      - ``false``
      - With ``api``, ``claude_code``, or ``codex``, record the task, model requests and responses, and tool calls. In evaluation mode, supported environments also record executed actions and their observations. See :doc:`flywheel` for collection and export.
@@ -327,6 +327,8 @@ environment, recording settings, and run outcome.
      - Task records and attachments saved by ``--record-trajectory``. Exploration records are under each ``sessions/session_*/`` directory. See :doc:`flywheel`.
    * - ``episode.mp4``
      - Episode video.
+   * - ``_dashboard_clips/``
+     - Per-action Dashboard video clips (one MP4 per recorded action; not indexed in ``states.json``).
    * - ``run.log``
      - RPent process log.
    * - ``env_server.log`` / ``vla_server.log`` / ``wam_server.log`` / ``sam3_server.log``
@@ -335,7 +337,7 @@ environment, recording settings, and run outcome.
      - Action sequence exported by supported robots after a successful run in ``tools`` mode (``--policy-mode tools``); not generated for failed runs or under ``--policy-mode code``.
    * - ``states.json``
      - Internal ``EnvState`` manifest. Inspect states through the Dashboard or ``view_env_state``; callers should not parse this file directly.
-   * - ``agentview_depth.npz/00.npz``
-     - Example step artifact: the directory uses the logical artifact name and contains numbered steps such as ``00.npz`` and ``01.npz``.
+   * - ``agentview_depth.npy/00.npy``
+     - Example step artifact: the directory uses the logical artifact name and contains numbered steps such as ``00.npy`` and ``01.npy``.
 
 Run-level files live at the output root; step observations live in their own subdirectories. Use the native success criterion documented for each environment; a recipe, video, or planner summary does not replace it.
