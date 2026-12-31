@@ -6,8 +6,8 @@
 
 **Scaling Reinforcement Learning across Heterogeneous Simulators for Robot-Use Agents**
 
-RUA-R1 从 Qwen3.8-27B 出发，在**多个异构仿真器**中联合训练同一个 policy。<br>
-训练采用**纯在线强化学习**，不使用机器人示范数据，也不针对具体任务做监督微调（SFT）。
+RUA-R1 从 Qwen3.8-27B 出发，在多个异构仿真器中联合训练同一策略。<br>
+训练采用纯在线强化学习，不使用机器人示范数据，也不针对具体任务做监督微调（SFT）。
 
 [用 RPent 评测](#快速开始) &emsp; [论文](https://arxiv.org/abs/2612.41437) &emsp; [RLinf](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/README.zh-CN.md) &emsp; [English](README.md)
 
@@ -17,11 +17,11 @@ RUA-R1 从 Qwen3.8-27B 出发，在**多个异构仿真器**中联合训练同�
 
 ## 论文结果
 
-Stage 1 使用 5 个仿真器，Stage 2 扩展到 7 个，共覆盖 13,890 个场景。训练完成后，同一个模型无需微调就能操控单臂和双臂机器人。
+Stage 1 使用 5 个仿真器，Stage 2 扩展到 7 个，共覆盖 13,890 个场景。
 
 - **样本效率**　在 LIBERO 上达到 85% 的在线成功率，单独训练需要 5.73 万个有效回合，联合 5 个仿真器训练只需 2.47 万个 LIBERO 回合，样本效率是前者的 **2.3&nbsp;倍**。
 - **跨域泛化**　在三个共有套件上，LIBERO 与 LIBERO-PRO 的成功率差距从 8.2 个百分点（只用 LIBERO 训练）降至 2.7 个百分点（Stage 2），缩小约 **68%**。
-- **真机迁移**　模型无需真机微调，在 4 个平台的 50 次测试中成功 41 次（**82%**）。在另外 3 项任务上，执行速度是云端 GPT-6 Astra 的 **3.0–5.6&nbsp;倍**。
+- **真机迁移**　模型无需真机微调，在 4 个单臂和双臂平台的 50 次测试中成功 41 次（**82%**）。在另外 3 项任务上，执行速度是云端 GPT-6 Astra 的 **3.0–5.6&nbsp;倍**。
 
 ### 模型权重
 
@@ -30,8 +30,8 @@ Stage 1 使用 5 个仿真器，Stage 2 扩展到 7 个，共覆盖 13,890 个�
 | [模型](https://huggingface.co/collections/RLinf/rua-r1-6b2cfa2f56c128bcc099da37) | 训练阶段 | LIBERO | LIBERO-PRO | RoboUniverse | 九项均分 |
 | --- | --- | ---: | ---: | ---: | ---: |
 | [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) | 基座模型 | 13.0% | 15.0% | 10.5% | 19.7 |
-| [RUA-R1-Stage1](https://huggingface.co/RLinf/RUA-R1-Stage1) | [Stage 1 · 第&nbsp;65&nbsp;步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md) | 78.5% | 73.2% | 24.0% | 52.2 |
-| [**RUA-R1**](https://huggingface.co/RLinf/RUA-R1) | [Stage 2 · 第&nbsp;200&nbsp;步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2) | **89.0%** | **83.8%** | **26.5%** | **57.3** |
+| [RUA-R1](https://huggingface.co/RLinf/RUA-R1-Stage1 "RLinf/RUA-R1-Stage1") | Stage&nbsp;1 · 第&nbsp;65&nbsp;步 | 78.5% | 73.2% | 24.0% | 52.2 |
+| [**RUA-R1**](https://huggingface.co/RLinf/RUA-R1 "RLinf/RUA-R1") | Stage&nbsp;2 · 第&nbsp;200&nbsp;步 | **89.0%** | **83.8%** | **26.5%** | **57.3** |
 
 > [LIBERO / LIBERO-PRO 评测预算](robots/rl/eval/README.zh-CN.md#评测预算) · 每回合模型最多回复 **100 次**，仿真器最多执行 **25,000 步**。
 
@@ -69,19 +69,18 @@ Stage 1 使用 5 个仿真器，Stage 2 扩展到 7 个，共覆盖 13,890 个�
 
 ## 快速开始
 
-[RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) 和 [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) 均使用 `reproduce/rua-r1` 分支。
+[RLinf](https://github.com/RLinf/RLinf/tree/reproduce/rua-r1) 和 [RPent](https://github.com/RLinf/RPent/tree/reproduce/rua-r1) 都用 `reproduce/rua-r1` 分支。
 
 | 目标 | 操作指南 |
 | --- | --- |
-| 试用 RUA-R1 | [在 LIBERO 上运行 2 个回合](robots/rl/eval/README.zh-CN.md#快速开始) |
-| 仿真评测 | [4 项基准 · 1,469 个有效回合](robots/rl/eval/README.zh-CN.md#四项仿真评测) |
-| 复现训练 | [RLinf 训练指南](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md) · [从第 65 步续训到第 200 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2) |
+| 仿真评测 | [LIBERO 试跑](robots/rl/eval/README.zh-CN.md#快速开始 "在 LIBERO 上试跑 2 个回合") · [四项基准评测](robots/rl/eval/README.zh-CN.md#四项仿真评测 "4 项基准，共 1,469 个有效回合") |
+| 复现训练 | [训练至第 65 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md) · [续训至第 200 步](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.zh-CN.md#stage-2) |
 | 真机部署 | [Franka FR3](robots/rl/real_robot/real_franka/README.md) · [ARX X5](robots/rl/real_robot/real_arx/README.zh-CN.md) |
 
-[RPent 文档](https://rpent.readthedocs.io/zh-cn/latest/) · [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html) · [RLinf 文档](https://rlinf.readthedocs.io/zh-cn/latest/) · [微信交流群](https://github.com/RLinf/misc/blob/main/pic/wechat.jpg?raw=true) · [Slack](https://github.com/RLinf/misc/blob/main/pic/slack.jpg?raw=true) · [Discord](https://github.com/RLinf/misc/blob/main/pic/discord.jpg?raw=true)
-
 <details>
-<summary>引用 RUA-R1 和相关框架</summary>
+<summary>文档与引用</summary>
+
+[RPent 文档](https://rpent.readthedocs.io/zh-cn/latest/) · [RLinf 文档](https://rlinf.readthedocs.io/zh-cn/latest/) · [排行榜](https://rpent.readthedocs.io/zh-cn/latest/rst_source/leaderboard/index.html)
 
 ```bibtex
 @article{xu2026ruar1,
