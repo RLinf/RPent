@@ -21,8 +21,13 @@ from robots.yam.servo import JointServoConfig, run_joint_servo
 from robots.yam.tasks import classify_episode
 from rpent.components.models.client import BaseVLAClient
 from rpent.spatial.orientation import quat_multiply_wxyz
+from rpent.tools import tool
 from rpent.tools.dual_arm_qpos import apply_qpos_update, normalize_qpos_updates
-from rpent.tools.robot import action_model as am
+from rpent.tools.robot.action_model import (
+    ActionModelProvider,
+    ChunkOutcome,
+    EpisodeState,
+)
 
 YAM_PI05_MAX_CHUNKS_CAP = 100
 
@@ -49,12 +54,25 @@ class YamPrimitives:
         model: BaseVLAClient | None = None,
         check_cancelled: Callable[[], None],
         operator_supervised: bool = False,
+        action_model_tool: Any = None,
     ) -> None:
         self.env = env
         self.model = model
         self._check_cancelled = check_cancelled
         self._operator_supervised = bool(operator_supervised)
         self._frames: list[np.ndarray] = []
+        self.action_model = (
+            ActionModelProvider(
+                "yam.pi05",
+                action_model_tool or self.pi05_act,
+                model=model,
+                env=env,
+                check_cancelled=check_cancelled,
+                episode_state=self._episode_state,
+            )
+            if model is not None
+            else None
+        )
 
     def _record_frame(self, rgb: Any) -> None:
         self._frames.append(np.ascontiguousarray(np.asarray(rgb)))
@@ -156,13 +174,26 @@ class YamPrimitives:
                 if frame is not None:
                     self._record_frame(frame)
 
-    def pi05_hooks(
+    def _episode_state(self) -> EpisodeState:
+        st = self.env.last_info["episode_status"]
+        return (
+            st.get("eval_success") is True,
+            int(st["take_action_cnt"]) >= int(st["step_lim"]),
+        )
+
+    @tool(requires_action_model=True)
+    def pi05_act(
         self,
         *,
         max_chunks: int = 1,
         use_length: int = MODEL_SPEC.use_length,
         prompt: str | None = None,
     ) -> dict[str, Any]:
+        """Run the YAM Pi0.5 qpos14 policy for one or more short chunks."""
+        if self.action_model is None:
+            raise RuntimeError(
+                "YAM VLA is not connected; pi05_act requires a trained --am-endpoint"
+            )
         if (
             type(max_chunks) is not int
             or not 1 <= max_chunks <= YAM_PI05_MAX_CHUNKS_CAP
@@ -175,11 +206,6 @@ class YamPrimitives:
         requested = max_chunks * use_length
         ep_id = native_prompt = None
 
-        def _state() -> am.EpisodeState:
-            st = self.env.last_info["episode_status"]
-            done = int(st["take_action_cnt"]) >= int(st["step_lim"])
-            return am.EpisodeState(st.get("eval_success") is True, done)
-
         def _prepare() -> dict[str, Any]:
             nonlocal ep_id, native_prompt
             obs = self._build_policy_observation(prompt=prompt)
@@ -187,58 +213,36 @@ class YamPrimitives:
             ep_id = self.env.last_info["episode_status"]["episode_id"]
             return obs
 
-        def _exec(actions: Any) -> am.ChunkOutcome:
-            caps = self.env.execution_capabilities
+        def _exec(actions: Any) -> ChunkOutcome:
             payload, _, _, _, info = self.env.chunk_step(
                 actions,
                 action_type="qpos",
                 expected_episode_id=ep_id,
-                return_all_frames=caps.get("chunk_step_all_frames") is True,
+                return_all_frames=self.env.execution_capabilities.get(
+                    "chunk_step_all_frames"
+                )
+                is True,
             )
             self._record_chunk_payload(payload)
-            st = _state()
-            return am.ChunkOutcome(
-                int(info.get("executed_actions", 0)), st.terminated, st.truncated
+            return ChunkOutcome(
+                int(info.get("executed_actions", 0)), *self._episode_state()
             )
 
-        def _fmt(res: am.ActionModelRunResult) -> dict[str, Any]:
-            status = self.env.last_info["episode_status"]
-            comp = self._completion(
-                requested=requested, executed=res.steps_executed, status=status
-            )
-            return {
-                **comp,
-                "success": res.steps_executed == requested,
-                "prompt": native_prompt,
-                "episode_status": status,
-            }
-
-        return {
-            "prepare_input": _prepare,
-            "decode_actions": lambda p: self._decode_actions(p)[:use_length],
-            "execute_actions": _exec,
-            "episode_state": _state,
-            "check_cancelled": self._check_cancelled,
-            "format_result": _fmt,
-            "max_chunks": max_chunks,
-        }
-
-    def pi05_act(
-        self,
-        *,
-        max_chunks: int = 1,
-        use_length: int = MODEL_SPEC.use_length,
-        prompt: str | None = None,
-    ) -> dict[str, Any]:
-        if self.model is None:
-            raise RuntimeError(
-                "YAM VLA is not connected; pi05_act requires a trained --am-endpoint"
-            )
-        cfg = self.pi05_hooks(
-            max_chunks=max_chunks, use_length=use_length, prompt=prompt
+        res = self.action_model.run(
+            prepare_input=_prepare,
+            decode_actions=lambda p: self._decode_actions(p)[:use_length],
+            execute_actions=_exec,
+            max_chunks=max_chunks,
         )
-        fmt = cfg.pop("format_result")
-        return fmt(am.run_action_model(self.model, **cfg))
+        status = self.env.last_info["episode_status"]
+        return {
+            **self._completion(
+                requested=requested, executed=res.steps_executed, status=status
+            ),
+            "success": res.steps_executed == requested,
+            "prompt": native_prompt,
+            "episode_status": status,
+        }
 
     def apply_qpos_updates(
         self,

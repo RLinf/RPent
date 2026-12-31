@@ -62,6 +62,9 @@ class FailedGraspModel:
         # A failed grasp moves the wrist away from the approach pose.
         return np.array([[0.4, 0, 0, 0, 0.2, 0, 1]], dtype=np.float32)
 
+    def reset(self):
+        pass
+
 
 class RecordingToolkit(Toolkit):
     def __init__(self, path, sink, memory=None):
@@ -81,18 +84,10 @@ class RecordingToolkit(Toolkit):
         )
         self.primitives.set_obs(self.env.last_obs)
         self.primitives.start_recording()
-        from rpent.tools.robot.action_model import ActionModelProvider
-
-        self.add_tools(iter_tools(self.primitives))
-        self.mount(
-            ActionModelProvider(
-                "libero.vla",
-                self.primitives.pi0_doubled,
-                self.primitives.pi0_pick,
-                model=self.primitives.model,
-                preserve_result=False,
-            )
-        )
+        for definition in iter_tools(self.primitives):
+            if not definition.requires_action_model:
+                self.add_tool(definition)
+        self.mount(self.primitives.action_model)
         with self.state.record_step(state=self.env.raw_obs()):
             pass
 

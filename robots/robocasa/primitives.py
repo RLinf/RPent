@@ -25,6 +25,7 @@ from robots.robocasa.rldx_skill import RLDXSkill
 from rpent.spatial.orientation import quat_to_rotmat, rotmat_to_rpy, to_wxyz
 from rpent.tools import ToolResult, tool
 from rpent.tools.motion import positive_finite, servo_move_to
+from rpent.tools.robot.action_model import ActionModelProvider
 
 OSC_POS_SCALE = 0.05  # action 1.0 -> 0.05 m target delta
 OSC_ROT_SCALE = 0.5  # action 1.0 -> 0.5 rad
@@ -74,8 +75,23 @@ class RoboCasaPrimitives:
         self.env.reset()
         self._fwd_offset = None  # world_forward_heading = base_yaw + offset
         self._cam_meta_cache = {}
+        self.action_model: ActionModelProvider | None = (
+            ActionModelProvider(
+                "robocasa.rldx",
+                self.rldx_skill,
+                self.rldx_arm,
+                model=vla_client,
+                env=self.env,
+                check_cancelled=check_cancelled,
+            )
+            if vla_client is not None
+            else None
+        )
         self._rldx = RLDXSkill(
-            self.env, vla_client=vla_client, check_cancelled=check_cancelled
+            self.env,
+            vla_client=vla_client,
+            check_cancelled=check_cancelled,
+            action_model=self.action_model,
         )
         # "mid-call" desync guard: True whenever a NON-VLA primitive (move/navigate/
         # manual grasp) or a reset has stepped the env since the last rldx_skill call.
@@ -550,10 +566,19 @@ class RoboCasaPrimitives:
         }
 
     # ---- VLA execution ----
-    def _prepare_rldx_call(
-        self, max_chunks, n_action_steps, settle_patience, prompt, force_reset
+    def run_rldx_skill(
+        self,
+        base_clip,
+        max_chunks,
+        use_prompt,
+        prompt,
+        force_reset,
+        n_action_steps,
+        settle_patience,
+        settle_eps,
     ):
-        """Resolve env overrides and validate preconditions before RLDX runs."""
+        """Execute RLDX with the environment's live, full task language."""
+        del use_prompt  # Accepted for compatibility with historical task recipes.
         configured_max_chunks = os.environ.get("RLDX_MAX_CHUNKS")
         if configured_max_chunks is not None:
             max_chunks = int(configured_max_chunks)
@@ -569,124 +594,21 @@ class RoboCasaPrimitives:
             ("settle_patience", settle_patience),
         ):
             if value < 1:
-                return ToolResult(
-                    data={"error": f"{name} must be positive; VLA was not executed"}
-                )
+                return {"error": f"{name} must be positive; VLA was not executed"}
         task_lang = (
             self.env.current_raw_obs.get("language") or self.env.get_task_language()
         )
         if not task_lang:
-            return ToolResult(
-                data={
-                    "error": "RoboCasa task language is unavailable; VLA was not executed",
-                    "effective_prompt": "",
-                    "prompt_overridden": False,
-                }
-            )
+            return {
+                "error": "RoboCasa task language is unavailable; VLA was not executed",
+                "effective_prompt": "",
+                "prompt_overridden": False,
+            }
+
         prompt_overridden = prompt != task_lang
         prev_desync = self._vla_desync
         fr = bool(force_reset) or prev_desync
         self._vla_desync = False
-        return (
-            task_lang,
-            max_chunks,
-            n_action_steps,
-            settle_patience,
-            prompt_overridden,
-            prev_desync,
-            fr,
-        )
-
-    def _finish_rldx_result(
-        self,
-        result,
-        task_lang,
-        max_chunks,
-        n_action_steps,
-        settle_patience,
-        prompt_overridden,
-        prompt,
-    ):
-        result["effective_prompt"] = task_lang
-        result["effective_max_chunks"] = max_chunks
-        result["effective_n_action_steps"] = n_action_steps
-        result["effective_settle_patience"] = settle_patience
-        result["prompt_overridden"] = prompt_overridden
-        if prompt_overridden:
-            result["requested_prompt"] = prompt
-        return result
-
-    def _rldx_tool_config(
-        self,
-        base_clip,
-        max_chunks,
-        use_prompt,
-        prompt,
-        force_reset,
-        n_action_steps,
-        settle_patience,
-        settle_eps,
-    ):
-        """Build ``ActionModelProvider`` hooks or an early refusal ``ToolResult``."""
-        del use_prompt  # Accepted for compatibility with historical task recipes.
-        prep = self._prepare_rldx_call(
-            max_chunks, n_action_steps, settle_patience, prompt, force_reset
-        )
-        if isinstance(prep, ToolResult):
-            return prep
-        task_lang, max_chunks, n_action_steps, settle_patience, over, prev, fr = prep
-        cfg = self._rldx.build_run_config(
-            task_lang,
-            max_chunks,
-            n_action_steps,
-            base_clip=base_clip,
-            settle_patience=settle_patience,
-            settle_eps=settle_eps,
-            force_reset=fr,
-            recording=self._recording,
-            record_frame=self.record_frame,
-        )
-        inner_fmt = cfg.pop("format_result")
-        inner_err = cfg.pop("on_error")
-
-        def _on_error(exc: BaseException) -> None:
-            if not getattr(self._rldx, "_last_run_committed", True):
-                self._vla_desync = prev
-            inner_err(exc)
-
-        return {
-            **cfg,
-            "format_result": lambda r: self._finish_rldx_result(
-                inner_fmt(r),
-                task_lang,
-                max_chunks,
-                n_action_steps,
-                settle_patience,
-                over,
-                prompt,
-            ),
-            "on_error": _on_error,
-        }
-
-    def run_rldx_skill(
-        self,
-        base_clip,
-        max_chunks,
-        use_prompt,
-        prompt,
-        force_reset,
-        n_action_steps,
-        settle_patience,
-        settle_eps,
-    ):
-        """Execute RLDX with the environment's live, full task language."""
-        del use_prompt  # Accepted for compatibility with historical task recipes.
-        prep = self._prepare_rldx_call(
-            max_chunks, n_action_steps, settle_patience, prompt, force_reset
-        )
-        if isinstance(prep, ToolResult):
-            return prep.data
-        task_lang, max_chunks, n_action_steps, settle_patience, over, prev, fr = prep
         try:
             result = self._rldx.run(
                 task_lang,
@@ -701,17 +623,16 @@ class RoboCasaPrimitives:
             )
         except BaseException:
             if not getattr(self._rldx, "_last_run_committed", True):
-                self._vla_desync = prev
+                self._vla_desync = prev_desync
             raise
-        return self._finish_rldx_result(
-            result,
-            task_lang,
-            max_chunks,
-            n_action_steps,
-            settle_patience,
-            over,
-            prompt,
-        )
+        result["effective_prompt"] = task_lang
+        result["effective_max_chunks"] = max_chunks
+        result["effective_n_action_steps"] = n_action_steps
+        result["effective_settle_patience"] = settle_patience
+        result["prompt_overridden"] = prompt_overridden
+        if prompt_overridden:
+            result["requested_prompt"] = prompt
+        return result
 
     # ---- reset ----
     @tool
@@ -737,6 +658,7 @@ class RoboCasaPrimitives:
         )
 
     # ---- VLA wrappers (public API for execute) ----
+    @tool(exclude=("use_prompt",), requires_action_model=True)
     def rldx_skill(
         self,
         base_clip: float | None = None,
@@ -748,7 +670,7 @@ class RoboCasaPrimitives:
         n_action_steps: int = 8,
         settle_patience: int = int(os.environ.get("RLDX_SETTLE_PATIENCE", 999)),
         settle_eps: float = 0.012,
-    ):
+    ) -> ToolResult:
         """RLDX VLA closed-loop skill — FULL base motion allowed. The VLA drives both arm and mobile base. Use for full-body tasks where the base must reposition (e.g. navigating to a counter while reaching). Pass the complete live task_language verbatim; the runtime always uses that environment language for RLDX. Do NOT interrupt consecutive VLA calls with manual primitives — that breaks VLA frame history continuity (sets vla_desync=True).
 
         Args:
@@ -759,17 +681,20 @@ class RoboCasaPrimitives:
             settle_patience: Settle step budget before declaring done (default 999; do NOT set small)
             settle_eps: Settle position tolerance, m (default 0.012)
         """
-        return self._rldx_tool_config(
-            base_clip,
-            max_chunks,
-            use_prompt,
-            prompt,
-            force_reset,
-            n_action_steps,
-            settle_patience,
-            settle_eps,
+        return ToolResult(
+            data=self.run_rldx_skill(
+                base_clip,
+                max_chunks,
+                use_prompt,
+                prompt,
+                force_reset,
+                n_action_steps,
+                settle_patience,
+                settle_eps,
+            )
         )
 
+    @tool(exclude=("use_prompt",), requires_action_model=True)
     def rldx_arm(
         self,
         base_clip: float | None = 0.1,
@@ -781,7 +706,7 @@ class RoboCasaPrimitives:
         n_action_steps: int = 8,
         settle_patience: int = int(os.environ.get("RLDX_SETTLE_PATIENCE", 999)),
         settle_eps: float = 0.012,
-    ):
+    ) -> ToolResult:
         """RLDX VLA closed-loop skill — base CLAMPED to small motions (base_clip=0.1 default). The VLA drives the arm for precise micro-alignment (e.g. fine-tuning a grasp approach) but cannot drive the base away. Pass the complete live task_language verbatim; the runtime always uses that environment language for RLDX. Do NOT interrupt consecutive VLA calls with manual primitives.
 
         Args:
@@ -792,13 +717,15 @@ class RoboCasaPrimitives:
             settle_patience: Settle step budget before declaring done (default 999; do NOT set small)
             settle_eps: Settle position tolerance, m (default 0.012)
         """
-        return self._rldx_tool_config(
-            base_clip,
-            max_chunks,
-            use_prompt,
-            prompt,
-            force_reset,
-            n_action_steps,
-            settle_patience,
-            settle_eps,
+        return ToolResult(
+            data=self.run_rldx_skill(
+                base_clip,
+                max_chunks,
+                use_prompt,
+                prompt,
+                force_reset,
+                n_action_steps,
+                settle_patience,
+                settle_eps,
+            )
         )

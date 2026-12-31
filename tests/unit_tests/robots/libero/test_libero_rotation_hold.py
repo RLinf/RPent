@@ -59,7 +59,7 @@ class _FakeEnv:
 def _primitives(env: _FakeEnv) -> LiberoPrimitives:
     return LiberoPrimitives(
         env=env,
-        model=SimpleNamespace(),
+        model=SimpleNamespace(reset=lambda: None),
         sam3_client=SimpleNamespace(),
         check_cancelled=lambda: None,
     )

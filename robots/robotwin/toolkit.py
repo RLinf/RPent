@@ -37,7 +37,6 @@ from rpent.tools.exploration import (
     exploration_finish_refusal,
     exploration_reset_refusal,
 )
-from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
 
@@ -137,8 +136,8 @@ class RoboTwinToolkit(Toolkit):
             reset_result = self._primitives.reset()
         else:
             # The environment service has already initialized this episode.
-            if self._policy_kind == "wam":
-                self._primitives.model.reset()
+            if self._policy_kind == "wam" and self._primitives.action_model is not None:
+                self._primitives.action_model.reset()
             reset_result = {
                 **self._primitives.env.last_reset_info,
                 "success": True,
@@ -177,28 +176,11 @@ class RoboTwinToolkit(Toolkit):
         self.add_tools(
             d.with_handler(partial(self._step, d.name))
             for d in iter_tools(self._primitives)
-            if d.name != "finish"
+            if d.name not in {"finish", "wam_act", "lingbot_act"}
         )
         self.add_tool(self._primitives.finish, replace=True)
-        if self._primitives.model is not None:
-            if self._policy_kind == "wam":
-                self.mount(
-                    ActionModelProvider(
-                        "robotwin.wam",
-                        self._primitives.wam_act,
-                        model=self._primitives.model,
-                        preserve_result=False,
-                    )
-                )
-            else:
-                self.mount(
-                    ActionModelProvider(
-                        "robotwin.lingbot",
-                        self._primitives.lingbot_act,
-                        model=self._primitives.model,
-                        preserve_result=False,
-                    )
-                )
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         self.add_tool(self.render)
         if self._mode == "exploration":
             self.add_tool(

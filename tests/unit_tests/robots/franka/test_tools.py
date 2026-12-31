@@ -170,22 +170,11 @@ def test_dump_state_saves_canonical_rgbd_artifacts(tmp_path: Path):
     assert view_camera_meta(state=state).data["camera_meta"]["depth_unit"] == "m"
 
 
-def _vla_grasp_tool(primitives):
-    from rpent.tools.robot.action_model import ActionModelProvider
-
-    return ActionModelProvider(
-        "franka.vla",
-        primitives.vla_grasp,
-        model=primitives.model,
-        preserve_result=False,
-    ).tools()[0]
-
-
 def test_vla_grasp_runs_bounded_chunks():
     env = FakeEnv()
     primitives = _primitives(env, model=FakeModel())
 
-    result_native = _vla_grasp_tool(primitives)(prompt="pick up the cube", max_chunks=3)
+    result_native = primitives.vla_grasp(prompt="pick up the cube", max_chunks=3)
     result = result_native.data
 
     assert result["ok"] is True
@@ -200,7 +189,6 @@ def test_vla_grasp_runs_bounded_chunks():
 def test_vla_grasp_stops_on_episode_end_and_refreshes_between_calls(monkeypatch):
     env = FakeEnv()
     primitives = _primitives(env, model=FakeModel())
-    vla_grasp = _vla_grasp_tool(primitives)
 
     calls = 0
 
@@ -215,12 +203,12 @@ def test_vla_grasp_stops_on_episode_end_and_refreshes_between_calls(monkeypatch)
         }
 
     monkeypatch.setattr(env, "chunk_step", _chunk_step)
-    first = vla_grasp(prompt="pick up the cube", max_chunks=5).data
+    first = primitives.vla_grasp(prompt="pick up the cube", max_chunks=5).data
     assert first["chunks_executed"] == 2
     assert first["last_chunk"]["terminated"] is True
     assert env.observation_calls == 2
 
-    second = vla_grasp(prompt="pick up the cube", max_chunks=1).data
+    second = primitives.vla_grasp(prompt="pick up the cube", max_chunks=1).data
     assert second["chunks_executed"] == 1
     assert env.observation_calls == 3
 
@@ -228,13 +216,12 @@ def test_vla_grasp_stops_on_episode_end_and_refreshes_between_calls(monkeypatch)
 def test_vla_grasp_validates_args_and_wraps_stateless_predict_error():
     env = FakeEnv()
     primitives = _primitives(env, model=FakeModel())
-    vla_grasp = _vla_grasp_tool(primitives)
 
     with pytest.raises(ValueError, match="prompt must be non-empty"):
-        vla_grasp(prompt="   ", max_chunks=2)
+        primitives.vla_grasp(prompt="   ", max_chunks=2)
     for bad in (0, 21, True, 2.5):
         with pytest.raises(ValueError, match="max_chunks"):
-            vla_grasp(prompt="pick up the cube", max_chunks=bad)
+            primitives.vla_grasp(prompt="pick up the cube", max_chunks=bad)
     assert env.observation_calls == 0
 
     class StatelessBoomModel:
@@ -243,9 +230,9 @@ def test_vla_grasp_validates_args_and_wraps_stateless_predict_error():
         def predict(self, obs):
             raise RuntimeError("predict boom")
 
-    stateless = _vla_grasp_tool(_primitives(env, model=StatelessBoomModel()))
+    stateless = _primitives(env, model=StatelessBoomModel())
     with pytest.raises(ToolPreExecutionError, match="predict boom") as exc_info:
-        stateless(prompt="pick up the cube", max_chunks=1)
+        stateless.vla_grasp(prompt="pick up the cube", max_chunks=1)
     assert exc_info.value.code == "action_model_predict_failed"
 
 
@@ -503,10 +490,9 @@ def test_dashboard_gripper_controls():
         pytest.skip("Node.js not found on PATH")
 
     controls = get_repo_root() / "rpent/dashboard/static/primitive_controls.js"
-    vla_grasp_tool = _vla_grasp_tool(_primitives(FakeEnv(), model=FakeModel()))
     schemas = [
         FrankaPrimitives.set_gripper.input_schema,
-        vla_grasp_tool.input_schema,
+        FrankaPrimitives.vla_grasp.input_schema,
         {"type": "object", "properties": {}},
     ]
     subprocess.run(

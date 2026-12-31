@@ -170,6 +170,8 @@ class ToolRefusedError(PermissionError):
 
 
 class ToolPreExecutionError(RuntimeError):
+    """Raised when pre-execution setup or stateless prediction fails before side effects."""
+
     def __init__(self, message: str, *, code: str | None = None) -> None:
         self.code = code
         super().__init__(message)

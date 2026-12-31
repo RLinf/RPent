@@ -17,7 +17,6 @@ from robots.robodojo.toolkit import RoboDojoToolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.tools import ToolRefusedError
-from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import ToolCancelled, current_tool_operation
 
 
@@ -1083,26 +1082,8 @@ def test_shared_execution_distinguishes_end_flag_from_budget(boundary, operation
         if operation == "primitive":
             return primitive.set_gripper(arm="right", val=0.7, steps=4).data
         if operation == "vpp2":
-            return (
-                ActionModelProvider(
-                    "robodojo.vpp2",
-                    primitive.vpp2_act,
-                    model=model,
-                    preserve_result=False,
-                )
-                .tools()[0](instruction="Move the object.", max_chunks=2)
-                .data
-            )
-        return (
-            ActionModelProvider(
-                "robodojo.awomo05",
-                primitive.awomo05_act,
-                model=model,
-                preserve_result=False,
-            )
-            .tools()[0](max_chunks=2)
-            .data
-        )
+            return primitive.vpp2_act(instruction="Move the object.", max_chunks=2).data
+        return primitive.awomo05_act(max_chunks=2).data
 
     try:
         result = run()
@@ -1143,12 +1124,7 @@ def test_policy_cancel_reinfers_after_resume(
             raise ToolCancelled("cancelled before action")
 
     env, policy, primitive = policy_runtime(backend, check_cancelled=check)
-    act = ActionModelProvider(
-        f"robodojo.{backend}",
-        getattr(primitive, f"{backend}_act"),
-        model=policy,
-        preserve_result=False,
-    ).tools()[0]
+    act = getattr(primitive, f"{backend}_act")
     arguments = {"instruction": "stack blocks"} if backend == "vpp2" else {}
     first = act(max_chunks=2, **arguments)
     assert first.is_error and first.data["stop_reason"] == "cancelled"
@@ -1172,12 +1148,7 @@ def test_policy_chunk_progress(
     policy_runtime, backend, horizon, max_chunks, limit, done_at
 ):
     env, policy, primitive = policy_runtime(backend, limit=limit, done_at=done_at)
-    act = ActionModelProvider(
-        f"robodojo.{backend}",
-        getattr(primitive, f"{backend}_act"),
-        model=policy,
-        preserve_result=False,
-    ).tools()[0]
+    act = getattr(primitive, f"{backend}_act")
     result = act(
         max_chunks=max_chunks,
         **({"instruction": "stack blocks"} if backend == "vpp2" else {}),
@@ -1204,25 +1175,13 @@ def test_unset_policy_backend_uses_same_default_in_all_prompts(mode):
 
 def test_policy_tool_propagates_refused_errors(policy_runtime):
     _, policy, vpp2_primitives = policy_runtime("vpp2")
-    vpp2_tool = ActionModelProvider(
-        "robodojo.vpp2",
-        vpp2_primitives.vpp2_act,
-        model=policy,
-        preserve_result=False,
-    ).tools()[0]
     with pytest.raises(ToolRefusedError, match="max_chunks") as vpp2_exc:
-        vpp2_tool(instruction="x", max_chunks=25)
+        vpp2_primitives.vpp2_act(instruction="x", max_chunks=25)
     assert vpp2_exc.value.code == "invalid_max_chunks"
 
-    _, awomo_policy, awomo_primitives = policy_runtime("awomo05")
-    awomo_tool = ActionModelProvider(
-        "robodojo.awomo05",
-        awomo_primitives.awomo05_act,
-        model=awomo_policy,
-        preserve_result=False,
-    ).tools()[0]
+    _, _awomo_policy, awomo_primitives = policy_runtime("awomo05")
     with pytest.raises(ToolRefusedError, match="max_chunks") as awomo_exc:
-        awomo_tool(max_chunks=25)
+        awomo_primitives.awomo05_act(max_chunks=25)
     assert awomo_exc.value.code == "invalid_max_chunks"
 
     def _refuse(_obs):
@@ -1230,20 +1189,14 @@ def test_policy_tool_propagates_refused_errors(policy_runtime):
 
     policy.predict = _refuse
     with pytest.raises(ToolRefusedError, match="early refusal") as early_exc:
-        vpp2_tool(instruction="stack blocks", max_chunks=1)
+        vpp2_primitives.vpp2_act(instruction="stack blocks", max_chunks=1)
     assert early_exc.value.code == "early_refusal"
 
 
 def test_policy_empty_actions_receipt_is_not_success(policy_runtime):
     _, policy, vpp2_primitives = policy_runtime("vpp2")
-    vpp2_tool = ActionModelProvider(
-        "robodojo.vpp2",
-        vpp2_primitives.vpp2_act,
-        model=policy,
-        preserve_result=False,
-    ).tools()[0]
     policy.predict = lambda _obs: []
-    res = vpp2_tool(instruction="stack blocks", max_chunks=1)
+    res = vpp2_primitives.vpp2_act(instruction="stack blocks", max_chunks=1)
     assert res.data["success"] is False
     assert res.data["completed"] is False
     assert res.data["stop_reason"] == "empty_actions"
@@ -1254,12 +1207,6 @@ def test_policy_empty_actions_receipt_is_not_success(policy_runtime):
 
 def test_policy_refused_after_steps_returns_runtime_failure_receipt(policy_runtime):
     _, policy, vpp2_primitives = policy_runtime("vpp2")
-    vpp2_tool = ActionModelProvider(
-        "robodojo.vpp2",
-        vpp2_primitives.vpp2_act,
-        model=policy,
-        preserve_result=False,
-    ).tools()[0]
     orig_predict = policy.predict
     calls = 0
 
@@ -1271,7 +1218,7 @@ def test_policy_refused_after_steps_returns_runtime_failure_receipt(policy_runti
         return orig_predict(obs)
 
     policy.predict = _refuse_second
-    res = vpp2_tool(instruction="stack blocks", max_chunks=2)
+    res = vpp2_primitives.vpp2_act(instruction="stack blocks", max_chunks=2)
     assert res.data["success"] is False
     assert res.data["completed"] is False
     assert res.data["stop_reason"] == "runtime_failure"

@@ -40,7 +40,6 @@ from rpent.tools.exploration import (
     exploration_finish_refusal,
     exploration_reset_refusal,
 )
-from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
 
@@ -146,36 +145,16 @@ class LiberoToolkit(Toolkit):
         for definition in iter_tools(self._primitives):
             if generic_tools and definition.name == "segment":
                 continue
+            if definition.requires_action_model:
+                continue
             handler = (
                 partial(definition, state=self._state)
                 if definition.name == "segment"
                 else partial(self._execute_primitive, definition)
             )
             self.add_tool(definition.with_handler(handler))
-        if self._model is not None and self._policy_kind is not None:
-            wrap = (
-                (lambda h: partial(self._execute_primitive, h))
-                if self._require_native_success
-                else None
-            )
-            if self._policy_kind == "wam":
-                provider = ActionModelProvider(
-                    "libero.wam",
-                    self._primitives.wam_act,
-                    model=self._model,
-                    wrap_handler=wrap,
-                    preserve_result=False,
-                )
-            else:
-                provider = ActionModelProvider(
-                    "libero.vla",
-                    self._primitives.pi0_doubled,
-                    self._primitives.pi0_pick,
-                    model=self._model,
-                    wrap_handler=wrap,
-                    preserve_result=False,
-                )
-            self.mount(provider)
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
             finish = self._tools["finish"]
@@ -296,9 +275,15 @@ class LiberoToolkit(Toolkit):
                 self._state,
                 capture_call=partial(_capture_libero_call, env),
             )
+        wrap_action_model = (
+            (lambda t: t.with_handler(partial(self._execute_primitive, t)))
+            if self._require_native_success
+            else None
+        )
         primitives = libero_tools.LiberoPrimitives(
             check_cancelled=self.raise_if_cancelled,
             policy_kind=self._policy_kind,
+            wrap_action_model=wrap_action_model,
             **runtime_kwargs,
         )
         primitives.reset()

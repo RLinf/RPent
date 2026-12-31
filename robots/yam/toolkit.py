@@ -26,7 +26,6 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import Toolkit, ToolResult, tool
 from rpent.tools.exploration import AttemptBudget, exploration_reset_refusal
-from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.utils.logging import get_output_dir
 
 if TYPE_CHECKING:
@@ -106,6 +105,7 @@ class YamToolkit(Toolkit):
             operator_supervised=tracking_hold_operator_supervised(
                 mode, operator_config_path
             ),
+            action_model_tool=self.pi05_act,
             **runtime_kwargs,
         )
         self._register_yam_tools()
@@ -144,15 +144,8 @@ class YamToolkit(Toolkit):
                 self.release,
             )
         )
-        if self._primitives.model is not None:
-            self.mount(
-                ActionModelProvider(
-                    "yam.pi05",
-                    self.pi05_act,
-                    model=self._primitives.model,
-                    preserve_result=False,
-                )
-            )
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
         self.add_tool(self._finish, replace=True)
@@ -490,6 +483,7 @@ class YamToolkit(Toolkit):
         """Open one YAM gripper to 1.0."""
         return self._step("release", arm=arm, val=val, steps=steps)
 
+    @tool(requires_action_model=True)
     def pi05_act(
         self,
         *,
@@ -509,10 +503,10 @@ class YamToolkit(Toolkit):
             Literal[5], Field(json_schema_extra={"default": MODEL_SPEC.use_length})
         ] = MODEL_SPEC.use_length,
         prompt: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> ToolResult:
         """Run the YAM Pi0.5 qpos14 policy for one or more short chunks."""
-        return self._primitives.pi05_hooks(
-            max_chunks=max_chunks, use_length=use_length, prompt=prompt
+        return self._step(
+            "pi05_act", max_chunks=max_chunks, use_length=use_length, prompt=prompt
         )
 
     def _step(self, name: str, **kwargs) -> ToolResult:

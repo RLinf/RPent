@@ -24,7 +24,6 @@ import pytest
 
 from robots.robotwin.env_client import RoboTwinEnvClient
 from robots.robotwin.primitives import RoboTwinPrimitives
-from rpent.tools.robot.action_model import ActionModelProvider
 
 
 class FeedbackRPC:
@@ -172,16 +171,10 @@ def test_analytic_intervention_is_in_next_policy_request(backend):
         policy_kind="wam",
         policy_backend=backend,
     )
-    wam_tool = ActionModelProvider(
-        "robotwin.wam",
-        primitives.wam_act,
-        model=primitives.model,
-        preserve_result=False,
-    ).tools()[0]
-    wam_tool(max_chunks=1)
+    primitives.wam_act(max_chunks=1)
     primitives.apply_qpos_updates([{"arm": "left", "gripper": 1.0}])
-    wam_tool(prompt="a proposed subtask", max_chunks=2)
-    result = wam_tool(max_chunks=1)
+    primitives.wam_act(prompt="a proposed subtask", max_chunks=2)
+    result = primitives.wam_act(max_chunks=1)
     np.testing.assert_array_equal(histories[1][:, 0], np.arange(2, 18))
     np.testing.assert_array_equal(histories[2][:, 0], np.arange(18, 34))
     np.testing.assert_array_equal(histories[3][:, 0], np.arange(34, 50))

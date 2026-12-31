@@ -87,6 +87,16 @@ class FrankaPrimitives:
         self.model = model
         self.task_description = task_description
         self._check_cancelled = check_cancelled
+        self.action_model = (
+            am.ActionModelProvider(
+                "franka.vla",
+                self.vla_grasp,
+                model=model,
+                check_cancelled=check_cancelled,
+            )
+            if model is not None
+            else None
+        )
 
     def reset(self) -> dict[str, Any]:
         return self.env.reset()
@@ -143,46 +153,63 @@ class FrankaPrimitives:
         """Close the gripper and wait for feedback."""
         return self.set_gripper(open=False)
 
+    @tool(requires_action_model=True)
     def vla_grasp(
         self,
         prompt: Annotated[str, AfterValidator(_non_empty)],
         max_chunks: Annotated[
             int, Field(strict=True, ge=1, le=20, json_schema_extra={"default": 4})
         ] = 4,
-    ) -> dict[str, Any]:
+    ) -> ToolResult:
         """Run bounded real-world VLA action chunks for a local grasp attempt.
 
         Args:
             max_chunks: Maximum number of action-model chunks to predict and execute (default 4, max 20).
         """
-        if self.model is None or not _non_empty(prompt):
+        if self.action_model is None:
             raise RuntimeError("vla_grasp requires --am-endpoint")
+        _non_empty(prompt)
         if type(max_chunks) is not int or not 1 <= max_chunks <= 20:
             raise ValueError("max_chunks must be between 1 and 20")
-        obs_q, last, done = [], [], [False, False]
+
+        pending_obs: dict[str, Any] | None = None
+        last_chunk: dict[str, Any] | None = None
+
+        def _prepare() -> dict[str, Any]:
+            nonlocal pending_obs
+            obs = (
+                pending_obs
+                if pending_obs is not None
+                else dict(self.env.get_observation())
+            )
+            pending_obs = None
+            obs["task_descriptions"] = prompt or self.task_description
+            return obs
 
         def _execute(actions: Sequence[Any] | np.ndarray) -> am.ChunkOutcome:
-            last[:] = [r := self.env.chunk_step(actions)]
-            done[:] = bool(r.get("terminated")), bool(r.get("truncated"))
-            obs_q[:] = [dict(o)] if isinstance(o := r.get("observation"), dict) else []
-            return am.ChunkOutcome(len(actions), *done)
+            nonlocal pending_obs, last_chunk
+            last_chunk = self.env.chunk_step(actions)
+            next_obs = last_chunk.get("observation")
+            pending_obs = dict(next_obs) if isinstance(next_obs, dict) else None
+            return am.ChunkOutcome(
+                len(actions),
+                bool(last_chunk.get("terminated")),
+                bool(last_chunk.get("truncated")),
+            )
 
-        return {
-            "prepare_input": lambda: {
-                **(obs_q.pop(0) if obs_q else self.env.get_observation()),
-                "task_descriptions": prompt or self.task_description,
-            },
-            "execute_actions": _execute,
-            "max_chunks": max_chunks,
-            "episode_state": lambda: am.EpisodeState(*done),
-            "check_cancelled": self._check_cancelled,
-            "format_result": lambda res: {
+        res = self.action_model.run(
+            prepare_input=_prepare,
+            execute_actions=_execute,
+            max_chunks=max_chunks,
+        )
+        return ToolResult(
+            data={
                 "ok": True,
                 "chunks_executed": res.chunks_executed,
-                "last_chunk": last[-1] if last else None,
+                "last_chunk": last_chunk,
                 "robot_state": self.env.get_robot_state(),
-            },
-        }
+            }
+        )
 
 
 def dump_state(

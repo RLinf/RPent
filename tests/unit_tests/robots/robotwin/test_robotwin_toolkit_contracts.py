@@ -86,6 +86,15 @@ class FakeRoboTwinPrimitives:
         self.status_calls = 0
         self.recording_started = False
         self.env = SimpleNamespace(last_reset_info={"actual_seed": 7})
+        self.action_model = (
+            ActionModelProvider(
+                f"robotwin.{self.policy_kind}",
+                self.wam_act if self.policy_kind == "wam" else self.lingbot_act,
+                model=self.model,
+            )
+            if self.model is not None
+            else None
+        )
         type(self).instances.append(self)
 
     def start_recording(self) -> None:
@@ -584,14 +593,7 @@ def test_policy_capture_exports_only_executed_actions_with_their_inputs(
         )
         toolkit.get_env_state = lambda **kw: ToolResult(data={})
         name = "lingbot_act" if policy == "vla" else "wam_act"
-        toolkit.mount(
-            ActionModelProvider(
-                f"robotwin.{policy}",
-                getattr(primitives, name),
-                model=primitives.model,
-                preserve_result=False,
-            )
-        )
+        toolkit.mount(primitives.action_model)
         toolkit.add_tool(
             direct_action_tool(env.action_specs, primitives.execute_action)
         )
@@ -704,11 +706,8 @@ def test_wam_executes_selected_control_and_refreshes_observation(action_type, di
     )
     primitive.reset()
     model.reset.assert_called_once()
-    wam_tool = ActionModelProvider(
-        "robotwin.wam", primitive.wam_act, model=model, preserve_result=False
-    ).tools()[0]
-    assert wam_tool(prompt="subtask").data["executed_steps"] == 3
-    assert wam_tool().data["executed_steps"] == 3
+    assert primitive.wam_act(prompt="subtask").data["executed_steps"] == 3
+    assert primitive.wam_act().data["executed_steps"] == 3
     calls = model.predict.call_args_list
     assert all("qpos_history" not in call.args[0] for call in calls)
     assert [call.args[0]["task_language"] for call in calls] == [
@@ -961,14 +960,7 @@ def test_lingbot_act_provider_schema_slicing_and_prompt_isolation(tmp_path):
         memory=MemoryManager(tmp_path / "memory"),
     )
     tk.get_env_state = lambda **kw: ToolResult(data={"result": kw["result"]})
-    tk.mount(
-        ActionModelProvider(
-            "robotwin.lingbot",
-            primitives.lingbot_act,
-            model=primitives.model,
-            preserve_result=False,
-        )
-    )
+    tk.mount(primitives.action_model)
 
     decl = tk.get_tool("lingbot_act")
     assert decl is not None
@@ -1028,14 +1020,7 @@ def test_wam_act_provider_schema_limits(tmp_path):
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(tmp_path / "memory"),
     )
-    tk.mount(
-        ActionModelProvider(
-            "robotwin.wam",
-            primitives.wam_act,
-            model=primitives.model,
-            preserve_result=False,
-        )
-    )
+    tk.mount(primitives.action_model)
 
     decl = tk.get_tool("wam_act")
     assert decl is not None
@@ -1076,14 +1061,7 @@ def test_lingbot_act_inference_failure_records_empty_prediction(
             memory=MemoryManager(tmp_path / "memory"),
         )
         tk.get_env_state = lambda **kw: ToolResult(data={"result": kw["result"]})
-        tk.mount(
-            ActionModelProvider(
-                "robotwin.lingbot",
-                primitives.lingbot_act,
-                model=primitives.model,
-                preserve_result=False,
-            )
-        )
+        tk.mount(primitives.action_model)
         tool_id = state.register_tool_call(
             planner_id=None, name="lingbot_act", arguments=Payload("json", {})
         )

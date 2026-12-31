@@ -77,15 +77,16 @@ class RoboLabToolkit(Toolkit):
                 segment_notes=ROBOLAB_ACTION_SEGMENT_NOTES,
             )
         )
+        self._action_model: am.ActionModelProvider | None = None
         if model is not None:
-            self.mount(
-                am.ActionModelProvider(
-                    "robolab.pi05",
-                    self.pi05_act,
-                    model=model,
-                    preserve_result=True,
-                )
+            self._action_model = am.ActionModelProvider(
+                "robolab.pi05",
+                self.pi05_act,
+                model=model,
+                check_cancelled=lambda: self.raise_if_cancelled(),
+                episode_state=self._episode_state,
             )
+            self.mount(self._action_model)
         self._capture(command=None, result=None, elapsed_s=None)
         self._publish_step(self.state.latest_record())
 
@@ -166,22 +167,23 @@ class RoboLabToolkit(Toolkit):
             }
         )
 
+    def _episode_state(self) -> am.EpisodeState:
+        return (bool(self.env.terminated), bool(self.env.truncated))
+
+    @tool(requires_action_model=True, preserve_result=True)
     def pi05_act(
         self,
         steps: Annotated[
             int, Field(strict=True, ge=1, le=15, json_schema_extra={"default": 5})
         ] = 5,
-    ) -> dict[str, Any]:
+    ) -> ToolResult:
         """Predict a Pi0.5 DROID action chunk from the latest observation and execute at most the requested steps. Inspect the new state before continuing.
 
         Args:
             steps: Number of actions to execute from one prediction, from 1 through 15.
         """
-        if self.model is None:
+        if self._action_model is None:
             raise RuntimeError("Pi0.5 is not connected")
-
-        def _state() -> am.EpisodeState:
-            return am.EpisodeState(bool(self.env.terminated), bool(self.env.truncated))
 
         def _decode(prediction: Any) -> np.ndarray:
             a = np.array(prediction, dtype=np.float32, copy=True)
@@ -193,23 +195,20 @@ class RoboLabToolkit(Toolkit):
             a[:, -1] = (a[:, -1] > 0.5).astype(np.float32)
             return a[:steps]
 
-        return {
-            "prepare_input": lambda: self.env.last_obs,
-            "decode_actions": _decode,
-            "execute_actions": lambda a: am.step_actions_with_cancel(
+        res = self._action_model.run(
+            prepare_input=lambda: self.env.last_obs,
+            decode_actions=_decode,
+            execute_actions=lambda a: am.step_actions_with_cancel(
                 a,
                 self.env.step,
                 check_cancelled=self.raise_if_cancelled,
-                episode_state=_state,
+                episode_state=self._episode_state,
             ),
-            "max_chunks": 1,
-            "episode_state": _state,
-            "check_cancelled": self.raise_if_cancelled,
-            "format_result": lambda res: {
-                "executed_steps": res.steps_executed,
-                **self.env.last_info,
-            },
-        }
+            max_chunks=1,
+        )
+        return ToolResult(
+            data={"executed_steps": res.steps_executed, **self.env.last_info}
+        )
 
     def solved(self) -> bool:
         """Use the benchmark's native success result."""

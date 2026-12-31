@@ -12,36 +12,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Action-model rollout engine and :class:`ActionModelProvider`."""
+
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
-from functools import partial
 from typing import Any, Literal, NamedTuple, NoReturn
 
 import numpy as np
 
 from rpent import tools as rt
+from rpent.session.env_capture import CapturingEnvClient
 
-_POST_ERR = (rt.ToolRefusedError, rt.ToolPreExecutionError)
-_PASS_ERR = (rt.ToolCancelled, *_POST_ERR)
-_PRED_ERR = "action_model_predict_failed"
-
-
-class EpisodeState(NamedTuple):
-    terminated: bool = False
-    truncated: bool = False
-    done = property(lambda self: self.terminated or self.truncated)
+_POST_STEP_ERRORS = (rt.ToolRefusedError, rt.ToolPreExecutionError)
+_PASSTHROUGH_ERRORS = (rt.ToolCancelled, *_POST_STEP_ERRORS)
+EpisodeState = tuple[bool, bool]
 
 
 class ChunkOutcome(NamedTuple):
+    """Result of executing one predicted action chunk."""
+
     steps_executed: int
     terminated: bool = False
     truncated: bool = False
     stopped: bool = False
     stop_detail: str | None = None
-    done = property(lambda self: self.terminated or self.truncated)
 
 
-class ActionModelRunResult(NamedTuple):
+class RunResult(NamedTuple):
+    """Summary returned by :meth:`ActionModelProvider.run`."""
+
     chunks_executed: int
     steps_executed: int
     terminated: bool
@@ -50,22 +49,29 @@ class ActionModelRunResult(NamedTuple):
     stop_detail: str | None = None
 
 
-def _actions(raw: Any) -> Sequence[Any] | np.ndarray:
-    ok = isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, bytearray))
-    if ok or (isinstance(raw, np.ndarray) and raw.ndim >= 1):
+def _validate_actions(raw: Any) -> Sequence[Any] | np.ndarray:
+    if isinstance(raw, np.ndarray) and raw.ndim >= 1:
+        return raw
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, bytearray)):
         return raw
     raise TypeError(f"Expected 1D+ ndarray or Sequence, got {type(raw).__name__}")
 
 
-def _state(fn: Callable[[], EpisodeState] | None) -> EpisodeState:
-    if isinstance(st := fn() if fn else EpisodeState(), EpisodeState):
-        return st
-    raise TypeError(f"Expected EpisodeState, got {type(st).__name__}")
+def _read_state(fn: Callable[[], EpisodeState] | None) -> EpisodeState:
+    state = (False, False) if fn is None else fn()
+    if (
+        isinstance(state, tuple)
+        and len(state) == 2
+        and type(state[0]) is bool
+        and type(state[1]) is bool
+    ):
+        return state
+    raise TypeError(f"Expected (terminated, truncated) bool pair, got {state!r}")
 
 
-def _post_err(steps: int, exc: BaseException) -> NoReturn:
-    if steps and isinstance(exc, _POST_ERR):
-        raise RuntimeError(f"Failed after {steps} step(s): {exc}") from exc
+def _reraise_post_step_error(steps_executed: int, exc: BaseException) -> NoReturn:
+    if steps_executed > 0:
+        raise RuntimeError(f"Failed after {steps_executed} step(s): {exc}") from exc
     raise exc
 
 
@@ -77,98 +83,139 @@ def step_actions_with_cancel(
     episode_state: Callable[[], EpisodeState] | None = None,
     stop_when: Callable[[int, Any], bool | str | None] | None = None,
 ) -> ChunkOutcome:
-    seq, steps = _actions(actions), 0
+    """Step through one chunk with cancellation and early-stop checks.
+
+    Args:
+        actions: Non-string sequence or 1D+ array of actions to execute.
+        step_action: Callable that executes a single action.
+        check_cancelled: Optional cancellation callback invoked before each step.
+        episode_state: Optional ``() -> (terminated, truncated)`` probe.
+        stop_when: Optional ``(steps_executed, step_output) -> bool | str | None``
+            predicate that ends the chunk early when truthy.
+
+    Returns:
+        A :class:`ChunkOutcome` summarizing executed steps and stop state.
+    """
+    steps = 0
     try:
-        for action in seq:
-            if (st := _state(episode_state)).done:
-                return ChunkOutcome(steps, *st)
-            check_cancelled and check_cancelled()
-            out, steps = step_action(action), steps + 1
-            if stop_when and (stop := stop_when(steps, out)):
+        for action in _validate_actions(actions):
+            if any(state := _read_state(episode_state)):
+                return ChunkOutcome(steps, *state)
+            if check_cancelled is not None:
+                check_cancelled()
+            out = step_action(action)
+            steps += 1
+            if stop_when is not None and (stop := stop_when(steps, out)):
                 detail = stop if isinstance(stop, str) else None
-                return ChunkOutcome(steps, *_state(episode_state), True, detail)
-    except _POST_ERR as exc:
-        _post_err(steps, exc)
-    return ChunkOutcome(steps, *_state(episode_state))
-
-
-def run_action_model(
-    model: Any,
-    *,
-    prepare_input: Callable[[], Any],
-    execute_actions: Callable[[Any], ChunkOutcome],
-    max_chunks: int = 1,
-    decode_actions: Callable[[Any], Sequence[Any] | np.ndarray] | None = None,
-    episode_state: Callable[[], EpisodeState] | None = None,
-    check_cancelled: Callable[[], None] | None = None,
-    chunk_context: Callable[[Any], Any] | None = None,
-) -> ActionModelRunResult:
-    if type(max_chunks) is not int or max_chunks < 1:
-        raise ValueError(f"max_chunks must be a positive int, got {max_chunks!r}")
-    if not isinstance(stateless := getattr(model, "is_stateless", False), bool):
-        raise ValueError(f"model.is_stateless must be a bool, got {stateless!r}")
-    chunks, steps, st, inp, Run = 0, 0, EpisodeState(), None, ActionModelRunResult
-    try:
-        for _ in range(max_chunks):
-            for phase in (0, 1):
-                check_cancelled and check_cancelled()
-                if (st := _state(episode_state)).done:
-                    return Run(chunks, steps, *st, "episode_ended")
-                inp = prepare_input() if not phase else inp
-            with chunk_context(inp) if chunk_context else nullcontext():
-                try:
-                    pred = model.predict(inp)
-                except Exception as exc:
-                    if steps or not stateless or isinstance(exc, _PASS_ERR):
-                        raise
-                    raise rt.ToolPreExecutionError(str(exc), code=_PRED_ERR) from exc
-                default = pred.get("actions") if isinstance(pred, Mapping) else pred
-                raw = decode_actions(pred) if decode_actions else default
-                if not len(actions := _actions(raw)):
-                    return Run(chunks, steps, *st, "empty_actions")
-                check_cancelled and check_cancelled()
-                if not isinstance(oc := execute_actions(actions), ChunkOutcome):
-                    raise TypeError(f"Expected ChunkOutcome, got {type(oc).__name__}")
-                if oc.steps_executed > 0:
-                    chunks, steps = chunks + 1, steps + oc.steps_executed
-                st = EpisodeState(oc.terminated, oc.truncated)
-                if oc.done:
-                    return Run(chunks, steps, *st, "episode_ended")
-                if oc.stopped:
-                    return Run(chunks, steps, *st, "stopped", oc.stop_detail)
-    except _POST_ERR as exc:
-        _post_err(steps, exc)
-    return Run(chunks, steps, *st, "max_chunks")
+                return ChunkOutcome(steps, *_read_state(episode_state), True, detail)
+    except _POST_STEP_ERRORS as exc:
+        _reraise_post_step_error(steps, exc)
+    return ChunkOutcome(steps, *_read_state(episode_state))
 
 
 class ActionModelProvider(rt.BaseToolProvider):
-    def __init__(self, namespace: str, *calls: Any, model: Any, **kw: Any) -> None:
-        if model is None or not calls:
-            raise ValueError("ActionModelProvider requires a model and >= 1 call")
-        if any(isinstance(fn, rt.Tool) or not callable(fn) for fn in calls):
-            raise TypeError("ActionModelProvider requires callable hook factories")
-        super().__init__(namespace)
-        w = (lambda h: h) if (w := kw.pop("wrap_handler", None)) is None else w
-        self._model, d = model, rt.tool(requires_action_model=True, **kw)
-        self._tools = tuple(d(c).with_handler(w(partial(self._run, c))) for c in calls)
+    """Own an action-model client, rollout engine, and tool registration."""
 
-    def _run(self, fn: Callable[..., Any], **kw: Any) -> rt.ToolResult:
-        if isinstance(raw := fn(**kw), rt.ToolResult):
-            return raw
-        cfg = {"max_chunks": kw.get("max_chunks", 1), **raw}
-        res, err, fmt = None, cfg.pop("on_error", None), cfg.pop("format_result", None)
-        try:
-            res = run_action_model(self._model, **cfg)
-            data = {k: v for k, v in res._asdict().items() if v is not None}
-            out = fmt(res) if fmt else data
-        except BaseException as exc:
-            out = err(exc) if err else None
-            if not isinstance(exc, Exception) or out is None:
-                _post_err(res.steps_executed if res else 0, exc)
-        return out if isinstance(out, rt.ToolResult) else rt.ToolResult(data=out)
+    def __init__(
+        self,
+        namespace: str,
+        *tools: rt.Tool[Any],
+        model: Any,
+        env: Any = None,
+        check_cancelled: Callable[[], None] | None = None,
+        episode_state: Callable[[], EpisodeState] | None = None,
+    ) -> None:
+        """Bind an action-model client, rollout hooks, and tool declarations."""
+        if model is None or not tools:
+            raise ValueError("ActionModelProvider requires a model and >= 1 tool")
+        if not all(isinstance(t, rt.Tool) and t.requires_action_model for t in tools):
+            raise TypeError("ActionModelProvider requires action-model Tools")
+        super().__init__(namespace)
+        self._model = model
+        self._env = env
+        self._cancel = check_cancelled or (lambda: None)
+        self._episode_state = episode_state
+        self._tools = tuple(tools)
 
     def reset(self) -> None:
+        """Reset any session state held by the underlying model client."""
         self._model.reset()
 
     def tools(self) -> Sequence[rt.Tool[Any]]:
+        """Return the action-model tools published by this provider."""
         return self._tools
+
+    def _predict(self, obs: Any, *, steps: int, stateless: bool) -> Any:
+        try:
+            return self._model.predict(obs)
+        except Exception as exc:
+            if steps > 0 or not stateless or isinstance(exc, _PASSTHROUGH_ERRORS):
+                raise
+            raise rt.ToolPreExecutionError(
+                str(exc), code="action_model_predict_failed"
+            ) from exc
+
+    def run(
+        self,
+        *,
+        prepare_input: Callable[[], Any],
+        execute_actions: Callable[[Any], ChunkOutcome],
+        decode_actions: Callable[[Any], Any] | None = None,
+        max_chunks: int = 1,
+        capture_label: str | Callable[[Any], str] | None = None,
+    ) -> RunResult:
+        """Run up to ``max_chunks`` bounded predict-and-execute cycles.
+
+        Handles cancellation, episode-end checks, stateless pre-execution error
+        wrapping, optional :class:`CapturingEnvClient` prediction tagging across
+        both prediction and execution, and post-step error escalation.
+        """
+        if type(max_chunks) is not int or max_chunks < 1:
+            raise ValueError(f"max_chunks must be a positive int, got {max_chunks!r}")
+        stateless = getattr(self._model, "is_stateless", False)
+        if not isinstance(stateless, bool):
+            raise ValueError(f"model.is_stateless must be a bool, got {stateless!r}")
+        capturing = isinstance(self._env, CapturingEnvClient)
+        chunks = 0
+        steps = 0
+        state: EpisodeState = (False, False)
+        try:
+            for _ in range(max_chunks):
+                self._cancel()
+                if any(state := _read_state(self._episode_state)):
+                    return RunResult(chunks, steps, *state, "episode_ended")
+                obs = prepare_input()
+                self._cancel()
+                if any(state := _read_state(self._episode_state)):
+                    return RunResult(chunks, steps, *state, "episode_ended")
+                label = capture_label(obs) if callable(capture_label) else capture_label
+                ctx = (
+                    self._env.prediction(label)
+                    if capturing and label
+                    else nullcontext()
+                )
+                with ctx:
+                    pred = self._predict(obs, steps=steps, stateless=stateless)
+                    raw = pred.get("actions") if isinstance(pred, Mapping) else pred
+                    actions = _validate_actions(
+                        decode_actions(pred) if decode_actions is not None else raw
+                    )
+                    if not len(actions):
+                        return RunResult(chunks, steps, *state, "empty_actions")
+                    self._cancel()
+                    outcome = execute_actions(actions)
+                    if not isinstance(outcome, ChunkOutcome):
+                        raise TypeError(f"Expected ChunkOutcome, got {outcome!r}")
+                if outcome.steps_executed > 0:
+                    chunks += 1
+                    steps += outcome.steps_executed
+                state = (outcome.terminated, outcome.truncated)
+                if any(state):
+                    return RunResult(chunks, steps, *state, "episode_ended")
+                if outcome.stopped:
+                    return RunResult(
+                        chunks, steps, *state, "stopped", outcome.stop_detail
+                    )
+        except _POST_STEP_ERRORS as exc:
+            _reraise_post_step_error(steps, exc)
+        return RunResult(chunks, steps, *state, "max_chunks")

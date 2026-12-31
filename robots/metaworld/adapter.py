@@ -27,7 +27,7 @@ from pydantic import Field
 from robots.metaworld.geometry import geometry_observation
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
-from rpent.tools import ImageDeliveryPolicy, Toolkit
+from rpent.tools import ImageDeliveryPolicy, Toolkit, ToolResult, tool
 from rpent.tools.perception import PerceptionToolProvider, Segmenter
 from rpent.tools.robot import (
     ArmSpec,
@@ -122,10 +122,7 @@ class MetaWorldAdapter:
 
     def episode_state(self) -> EpisodeState:
         """Return termination and truncation flags from the cached observation."""
-        return EpisodeState(
-            terminated=bool(self.obs["terminated"]),
-            truncated=bool(self.obs["truncated"]),
-        )
+        return (bool(self.obs["terminated"]), bool(self.obs["truncated"]))
 
     def get_policy_observation(self) -> dict[str, Any]:
         """Read a fresh MetaWorld observation dict for external WAM workers."""
@@ -198,7 +195,7 @@ class MetaWorldAdapter:
         }
 
     def is_done(self) -> bool:
-        return self.episode_state().done
+        return any(self.episode_state())
 
     def solved(self) -> bool:
         """Read the native MetaWorld success accumulator for finalization."""
@@ -253,6 +250,7 @@ def build_metaworld_toolkit(
         toolkit.mount(PerceptionToolProvider(store, segmenter=sam3, state=env_state))
         if wam_client is not None:
 
+            @tool(requires_action_model=True, preserve_result=True)
             def wam_act(
                 max_chunks: Annotated[
                     int,
@@ -264,28 +262,35 @@ def build_metaworld_toolkit(
                         json_schema_extra={"default": 1},
                     ),
                 ] = 1,
-            ) -> dict[str, Any]:
+            ) -> ToolResult:
                 """Execute bounded WAM action chunks for the task, then inspect the observed state.
 
                 Returns ``tool_result`` with ``chunks_executed``, ``steps_executed``,
                 ``terminated``, ``truncated``, and ``stop_reason``.
                 """
-                return {
-                    "prepare_input": adapter.get_policy_observation,
-                    "execute_actions": adapter.execute_action_chunk,
-                    "max_chunks": max_chunks,
-                    "episode_state": adapter.episode_state,
-                    "check_cancelled": toolkit.raise_if_cancelled,
-                }
-
-            toolkit.mount(
-                ActionModelProvider(
-                    "metaworld.wam",
-                    wam_act,
-                    model=wam_client,
-                    preserve_result=True,
+                res = provider.run(
+                    prepare_input=adapter.get_policy_observation,
+                    execute_actions=adapter.execute_action_chunk,
+                    max_chunks=max_chunks,
                 )
+                return ToolResult(
+                    data={
+                        "chunks_executed": res.chunks_executed,
+                        "steps_executed": res.steps_executed,
+                        "terminated": res.terminated,
+                        "truncated": res.truncated,
+                        "stop_reason": res.stop_reason,
+                    }
+                )
+
+            provider = ActionModelProvider(
+                "metaworld.wam",
+                wam_act,
+                model=wam_client,
+                check_cancelled=toolkit.raise_if_cancelled,
+                episode_state=adapter.episode_state,
             )
+            toolkit.mount(provider)
         toolkit.capture_initial_state()
         return toolkit
     except BaseException:

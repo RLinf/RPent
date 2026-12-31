@@ -39,7 +39,6 @@ from rpent.tools.exploration import (
     exploration_finish_refusal,
     exploration_reset_refusal,
 )
-from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger, get_output_dir
 
@@ -85,7 +84,6 @@ class RoboCasaToolkit(Toolkit):
         )
         self._mode = mode
         self._attempt_budget = AttemptBudget(attempts_per_session)
-        self._vla_client = runtime_kwargs.get("vla_client")
         self.init_primitives(
             runtime_kwargs={
                 **runtime_kwargs,
@@ -103,17 +101,12 @@ class RoboCasaToolkit(Toolkit):
             )
 
     def _register_robocasa_tools(self) -> None:
-        self.add_tools(iter_tools(self._primitives))
-        if self._vla_client is not None:
-            self.mount(
-                ActionModelProvider(
-                    "robocasa.rldx",
-                    self._primitives.rldx_skill,
-                    self._primitives.rldx_arm,
-                    model=self._vla_client,
-                    exclude=("use_prompt",),
-                )
-            )
+        for definition in iter_tools(self._primitives):
+            if definition.requires_action_model:
+                continue
+            self.add_tool(definition)
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         for definition in iter_tools(robocasa_tools):
             handler = (
                 definition
@@ -200,7 +193,6 @@ class RoboCasaToolkit(Toolkit):
                 self._state,
                 capture_call=partial(_capture_robocasa_call, env),
             )
-        self._vla_client = runtime_kwargs.get("vla_client")
         primitives = RoboCasaPrimitives(
             check_cancelled=self.raise_if_cancelled,
             **runtime_kwargs,

@@ -28,6 +28,7 @@ from rpent.components.env.action_spec import box_action_spec
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.tools import ToolResult
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.utils import templates
 
 
@@ -36,7 +37,7 @@ def robot(request):
     return request.param
 
 
-def make_primitive(robot, action_size=None):
+def make_primitive(robot, action_size=None, model=None):
     """Keep the real primitive and env client, replacing only RPC and rendering."""
     client_module = importlib.import_module(f"robots.{robot}.env_client")
     class_name = {"libero": "Libero", "robocasa": "RoboCasa", "robotwin": "RoboTwin"}[
@@ -85,7 +86,13 @@ def make_primitive(robot, action_size=None):
     if robot == "libero":
         from robots.libero.tools import LiberoPrimitives
 
-        primitive = LiberoPrimitives(env, None, None, lambda: None)
+        primitive = LiberoPrimitives(
+            env,
+            model,
+            None,
+            lambda: None,
+            policy_kind="vla" if model is not None else None,
+        )
     elif robot == "robocasa":
         from robots.robocasa.primitives import RoboCasaPrimitives
 
@@ -93,12 +100,23 @@ def make_primitive(robot, action_size=None):
         primitive.env = env
         primitive._check_cancelled = lambda: None
         primitive._vla_desync = False
+        primitive.action_model = (
+            ActionModelProvider(
+                "robocasa.rldx",
+                primitive.rldx_skill,
+                primitive.rldx_arm,
+                model=model,
+                env=env,
+            )
+            if model is not None
+            else None
+        )
         env.render_camera = lambda **kwargs: obs["main_images"]
     else:
         from robots.robotwin.primitives import RoboTwinPrimitives
 
         primitive = RoboTwinPrimitives(
-            env=env, model=None, seed=0, check_cancelled=lambda: None
+            env=env, model=model, seed=0, check_cancelled=lambda: None
         )
     primitive.start_recording()
     return primitive
@@ -114,7 +132,10 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
         robot
     ]
     toolkit_cls = getattr(module, class_name + "Toolkit")
-    primitive = make_primitive(robot)
+    client = (
+        None if no_am else SimpleNamespace(predict=lambda obs: [], is_stateless=False)
+    )
+    primitive = make_primitive(robot, model=client)
     (tmp_path / "memory").mkdir()
     (tmp_path / "memory" / "MEMORY.md").write_text("Offline corpus")
     if robot == "robocasa":
@@ -177,9 +198,6 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
     args = parser.parse_args(args)
     robot_spec = spec.get_robot_spec()
     config = configure_policy(robot_spec.parse_config(args), args)
-    client = (
-        None if no_am else SimpleNamespace(predict=lambda obs: [], is_stateless=False)
-    )
     runtime = {
         "libero": {"env": primitive.env, "model": client},
         "robotwin": {"env": primitive.env, "model": client},

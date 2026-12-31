@@ -35,7 +35,6 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.tools import Tool, iter_tools
 from rpent.tools.base import tool
 from rpent.tools.exploration import AttemptBudget
-from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import ToolCancelled, ToolResult
 from rpent.utils.logging import get_output_dir
 
@@ -94,7 +93,12 @@ class DualFrankaToolkit(FrankaToolkit):
         self._direct_verdict_event = threading.Event()
         self._direct_verdict: str | None = None
         super().__init__(
-            runtime_kwargs=runtime_kwargs,
+            runtime_kwargs={
+                **runtime_kwargs,
+                "wrap_action_model": lambda t: t.with_handler(
+                    partial(self._guard_motion, t)
+                ),
+            },
             dashboard_events=dashboard_events,
             memory=memory,
             state_output_dir=state_output_dir,
@@ -548,19 +552,11 @@ class DualFrankaToolkit(FrankaToolkit):
                 for definition in iter_tools(
                     cls._primitives_cls, cls._tools_module, dual_franka_perception, cls
                 )
-                if definition.name != "set_gripper"
+                if definition.name not in {"vla_grasp", "set_gripper"}
             ),
             franka_tools.view_camera_meta.wrap(
                 description="Read camera intrinsics, serials, and projection metadata for the dual-Franka rig."
             ),
-            *ActionModelProvider(
-                "dual_franka.vla",
-                cls._primitives_cls.vla_right_grasp,
-                cls._primitives_cls.vla_handoff,
-                cls._primitives_cls.vla_left_place,
-                model=object(),
-                preserve_result=False,
-            ).tools(),
         ]
 
     def _register_tools(self) -> None:
@@ -597,18 +593,8 @@ class DualFrankaToolkit(FrankaToolkit):
             elif name == "describe_dual_franka_setup":
                 handler = partial(self._describe_setup, handler)
             self.add_tool(definition.with_handler(handler))
-        if self._primitives.model is not None:
-            self.mount(
-                ActionModelProvider(
-                    "dual_franka.vla",
-                    self._primitives.vla_right_grasp,
-                    self._primitives.vla_handoff,
-                    self._primitives.vla_left_place,
-                    model=self._primitives.model,
-                    wrap_handler=lambda h: partial(self._guard_motion, h),
-                    preserve_result=False,
-                )
-            )
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         finish = self._tools["finish"]
         guard = (
             self._guarded_finish

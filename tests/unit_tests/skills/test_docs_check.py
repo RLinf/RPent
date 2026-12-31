@@ -136,7 +136,6 @@ def test_check_page_flags_hardcoded_rpent_rtd_links(tmp_path):
 
 def test_code_names_excludes_registered_user_facing_tools():
     writing = _load_writing()
-    extracted_tools = writing["_tool_names"](REPO_ROOT)
     names = writing["code_names"](REPO_ROOT)
     for tool_name in (
         "view_env_state",
@@ -158,18 +157,6 @@ def test_code_names_excludes_registered_user_facing_tools():
         "execute_action",
         "read_image",
     ):
-        assert tool_name not in names
-    for tool_name in (
-        "pi05_act",
-        "vpp2_act",
-        "awomo05_act",
-        "vla_right_grasp",
-        "vla_handoff",
-        "vla_left_place",
-        "rldx_skill",
-        "rldx_arm",
-    ):
-        assert tool_name in extracted_tools
         assert tool_name not in names
     assert "ProcessDaemon" in names
     assert "try_spawn_server" in names

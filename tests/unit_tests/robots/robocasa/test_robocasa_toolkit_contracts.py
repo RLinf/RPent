@@ -114,10 +114,20 @@ def test_toolkit_constructs_and_classifies_tools_with_a_fake(
     fake_single_arm_primitives = fake_single_arm_primitives.for_robot(
         primitives_module.RoboCasaPrimitives
     )
-    fake_single_arm_primitives.rldx_skill = (
-        primitives_module.RoboCasaPrimitives.rldx_skill
+    vla_client = SimpleNamespace(predict=lambda obs: {}, is_stateless=False)
+    from rpent.tools import ToolResult
+    from rpent.tools.robot.action_model import ActionModelProvider
+
+    fake_single_arm_primitives.action_model = ActionModelProvider(
+        "robocasa.rldx",
+        primitives_module.RoboCasaPrimitives.rldx_skill.with_handler(
+            lambda **kw: ToolResult(data={})
+        ),
+        primitives_module.RoboCasaPrimitives.rldx_arm.with_handler(
+            lambda **kw: ToolResult(data={})
+        ),
+        model=vla_client,
     )
-    fake_single_arm_primitives.rldx_arm = primitives_module.RoboCasaPrimitives.rldx_arm
     dumped: list[Any] = []
     monkeypatch.setattr(
         templates, "default_variables", lambda: {"output_dir": "/offline/output"}
@@ -142,7 +152,7 @@ def test_toolkit_constructs_and_classifies_tools_with_a_fake(
     )
     runtime_kwargs = {
         "env_client": env,
-        "vla_client": SimpleNamespace(predict=lambda obs: {}, is_stateless=False),
+        "vla_client": vla_client,
     }
     robot_toolkit = toolkit.RoboCasaToolkit(
         runtime_kwargs=runtime_kwargs,

@@ -102,6 +102,9 @@ class _Model:
         assert observation["task_descriptions"] == "pick up the bowl"
         return np.ones((2, 7), np.float32)
 
+    def reset(self):
+        pass
+
 
 def _primitives(env, molmo_client=None):
     return LiberoPrimitives(
@@ -125,31 +128,17 @@ def test_wam_refreshes_observations_and_stops_on_native_end(terminated, truncate
     model.reset.assert_called_once()
     env.chunk_step.return_value = (_obs(1), 0, False, False, {})
 
-    def _wam(*args, **kwargs):
-        from rpent.tools.robot.action_model import ActionModelProvider
-
-        return next(
-            iter(
-                ActionModelProvider(
-                    "libero.wam",
-                    primitives.wam_act,
-                    model=model,
-                    preserve_result=False,
-                ).tools()
-            )
-        )(*args, **kwargs)
-
-    assert _wam(prompt="subtask").data["chunks"] == 1
+    assert primitives.wam_act(prompt="subtask").data["chunks"] == 1
 
     def end(actions, *, return_all_frames=None):
         env.terminated, env.truncated = terminated, truncated
         return _obs(2), 0, terminated, truncated, {}
 
     env.chunk_step.side_effect = end
-    result = _wam(max_chunks=4).data
+    result = primitives.wam_act(max_chunks=4).data
     assert result["chunks"] == 1
     assert result["success"] == terminated and result["truncated"] == truncated
-    assert _wam().data["chunks"] == 0
+    assert primitives.wam_act().data["chunks"] == 0
     calls = model.predict.call_args_list
     assert [call.args[0]["position"] for call in calls] == [0, 1]
     assert [call.args[0]["task_descriptions"] for call in calls] == [
@@ -400,28 +389,17 @@ def test_policy_actions_survive_video_failure(
     primitives, capture = captured_primitives
     primitives.policy_kind = policy_kind
     if policy_kind == "wam":
-        from rpent.tools.robot.action_model import ActionModelProvider
-
         primitives.env.wrapped.raw_obs = lambda: primitives._last_obs
         primitives.model.wam = SimpleNamespace(model_meta={"backend": "test"})
-        act = next(
-            iter(
-                ActionModelProvider(
-                    "libero.wam",
-                    primitives.wam_act,
-                    model=primitives.model,
-                    preserve_result=False,
-                ).tools()
-            )
-        )
+        act = primitives.wam_act
     else:
-        act = lambda prompt: primitives._vlm_chunk(prompt)  # noqa: E731
+        act = primitives._vlm_chunk
     primitives.start_recording()
     monkeypatch.setattr(
         primitives, "record_frame", Mock(side_effect=RuntimeError("video"))
     )
     with capture.bind(), pytest.raises(RuntimeError, match="video"):
-        act(prompt="pick up the bowl")
+        act("pick up the bowl")
     actions = capture.state.action_records()
     assert len(actions) == 2
     assert [a.source for a in actions] == ["vla", "vla"]
@@ -482,23 +460,11 @@ def test_policy_subinstruction_does_not_mutate_environment_observations(failure)
     primitives.model.predict = predict
     if failure == "step":
         env.chunk_step = Mock(side_effect=RuntimeError("step failed"))
-    from rpent.tools.robot.action_model import ActionModelProvider
-
-    doubled = next(
-        iter(
-            ActionModelProvider(
-                "libero.vla",
-                primitives.pi0_doubled,
-                model=primitives.model,
-                preserve_result=False,
-            ).tools()
-        )
-    )
     if failure is None:
-        doubled(prompt="pick up the bowl", max_chunks=1)
+        primitives.pi0_doubled("pick up the bowl", max_chunks=1)
     else:
         with pytest.raises(RuntimeError, match="failed"):
-            doubled(prompt="pick up the bowl", max_chunks=1)
+            primitives.pi0_doubled("pick up the bowl", max_chunks=1)
 
     assert set(initial) == initial_keys
     assert initial["task_descriptions"] == "put the bowl on the plate"

@@ -969,24 +969,11 @@ def test_segment_without_sam3_client_falls_back(tmp_path: Path):
     assert "back_project" in result["fallback"]
 
 
-def _vla_tool(primitives, name):
-    from rpent.tools.robot.action_model import ActionModelProvider
-
-    return ActionModelProvider(
-        "dual_franka.vla",
-        getattr(primitives, name),
-        model=primitives.model,
-        preserve_result=False,
-    ).tools()[0]
-
-
 def test_vla_grasp_runs_bounded_chunks():
     env = FakeEnv()
     primitives = _primitives(env, model=FakeModel())
 
-    result_native = _vla_tool(primitives, "vla_grasp")(
-        prompt="hand over the cube", max_chunks=3
-    )
+    result_native = primitives.vla_grasp(prompt="hand over the cube", max_chunks=3)
     result = result_native.data
 
     assert result["chunks_executed"] == 3
@@ -1015,7 +1002,7 @@ def test_named_vla_uses_configured_instruction_and_semantic_boundary():
         check_cancelled=lambda: None,
     )
 
-    result_native = _vla_tool(primitives, "vla_right_grasp")(
+    result_native = primitives.vla_right_grasp(
         prompt="grasp the next task-allowed object", max_chunks=2
     )
     result = result_native.data
@@ -1043,18 +1030,18 @@ def test_dual_franka_vla_validation():
         env, model=BadModel(np.zeros((2, 14), dtype=np.float32))
     )
     with pytest.raises(RuntimeError, match=r"\[chunk, 20\]"):
-        _vla_tool(prim_bad_shape, "vla_right_grasp")(prompt="grasp", max_chunks=1)
+        prim_bad_shape.vla_right_grasp(prompt="grasp", max_chunks=1)
 
     bad = np.zeros((2, 20), dtype=np.float32)
     bad[0, 3] = np.nan
     prim_nan = _primitives(env, model=BadModel(bad))
     with pytest.raises(RuntimeError, match="non-finite"):
-        _vla_tool(prim_nan, "vla_right_grasp")(prompt="grasp", max_chunks=1)
+        prim_nan.vla_right_grasp(prompt="grasp", max_chunks=1)
 
     with pytest.raises(ValueError, match="prompt must be non-empty"):
-        _vla_tool(prim_nan, "vla_right_grasp")(prompt="   ", max_chunks=1)
+        prim_nan.vla_right_grasp(prompt="   ", max_chunks=1)
     with pytest.raises(ValueError, match="unknown VLA skill boundary"):
-        prim_nan._vla_skill_hooks(
+        prim_nan._run_named_vla_skill(
             skill_name="vla_bad", boundary="invalid", prompt="grasp"
         )
 
@@ -1118,9 +1105,7 @@ def test_named_vla_handoff_and_place_boundaries(monkeypatch):
     handoff_prim = _primitives(
         handoff_env, model=FakeModel(expected_prompt="test policy instruction")
     )
-    handoff_res = _vla_tool(handoff_prim, "vla_handoff")(
-        prompt="transfer cube", max_chunks=2
-    ).data
+    handoff_res = handoff_prim.vla_handoff(prompt="transfer cube", max_chunks=2).data
     assert handoff_res["ok"]
     assert handoff_res["boundary"] == "handoff"
     assert handoff_res["boundary_reached"]
@@ -1137,9 +1122,7 @@ def test_named_vla_handoff_and_place_boundaries(monkeypatch):
     place_prim = _primitives(
         place_env, model=FakeModel(expected_prompt="test policy instruction")
     )
-    place_res = _vla_tool(place_prim, "vla_left_place")(
-        prompt="place cube", max_chunks=2
-    ).data
+    place_res = place_prim.vla_left_place(prompt="place cube", max_chunks=2).data
     assert place_res["ok"]
     assert place_res["boundary"] == "place"
     assert place_res["boundary_reached"]
@@ -1245,7 +1228,7 @@ def test_vla_rejects_invalid_max_chunks_before_env_access(
     primitives = _primitives(env, model=model)
     for bad in (0, 21, True, 2.5):
         with pytest.raises(ValueError, match="max_chunks"):
-            _vla_tool(primitives, "vla_right_grasp")(prompt="grasp it", max_chunks=bad)
+            primitives.vla_right_grasp(prompt="grasp it", max_chunks=bad)
     assert not env.chunks
 
     toolkit = DualFrankaToolkit(

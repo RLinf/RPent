@@ -32,18 +32,20 @@ The WAM execution path illustrates the platform/model boundary:
      -> encode -> predict_native -> decode
      -> action chunk -> env_client.chunk_step / step_actions_with_cancel -> simulator
 
-All WAM and VLA clients expose ``predict(observation)`` and a boolean
-``is_stateless`` property or attribute (``BaseWAMClient``,
+All WAM and VLA clients expose ``predict(observation)``, ``reset()``, and a
+boolean ``is_stateless`` property or attribute (``BaseWAMClient``,
 ``MetaWorldWAMClient``, ``LiberoWAMClient``, ``RoboTwinWAMClient``,
 ``Pi05VLAClient``, ``LingBotVLAClient``, ``VPP2Client``,
 ``RoboCasaVLAClient``, ``Awomo05Client``, and ``XPolicyLabVLAClient``). All
 nine action-model robots (``metaworld``, ``libero``, ``robolab``, ``franka``,
-``yam``, ``dual_franka``, ``robotwin``, ``robocasa``, and ``robodojo``) mount
-their action-model hook factories via
-``Toolkit.mount(ActionModelProvider(namespace, *calls, model=..., **kw))``, and
-execute rollouts through ``run_action_model`` and ``step_actions_with_cancel``.
-Platform toolkits own registration, cancellation, state capture, and
-recording; robots that need per-call guards or receipts wrap the mounted tool.
+``yam``, ``dual_franka``, ``robotwin``, ``robocasa``, and ``robodojo``) declare
+standard ``@tool(requires_action_model=True, ...)`` methods, mount them via
+``Toolkit.mount(ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...))``,
+and execute rollouts through ``ActionModelProvider.run(...)`` and
+``step_actions_with_cancel``. Platform toolkits own registration, cancellation,
+state capture, and recording; robots that need per-call guards or receipts
+wrap the bound tool before passing it to ``ActionModelProvider`` (or wrap the
+mounted tool).
 
 .. list-table:: Ownership
    :header-rows: 1
@@ -65,7 +67,7 @@ recording; robots that need per-call guards or receipts wrap the mounted tool.
    * - ``rpent/components/models/backends.py``
      - Register common deployment options, resolve VLA/WAM settings into ``AMConfig``, and start workers with their Python, working directory and GPU configuration.
    * - ``rpent/tools/robot/action_model.py``
-     - Define ``EpisodeState``, ``ChunkOutcome``, ``ActionModelRunResult``, ``step_actions_with_cancel``, ``run_action_model``, and ``ActionModelProvider(namespace, *calls, model=..., **kw)`` for bounded action-model rollouts, cancellation, and error mapping.
+     - Define ``EpisodeState``, ``ChunkOutcome``, ``RunResult``, ``step_actions_with_cancel``, and ``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)`` for bounded action-model rollouts, prediction capture, cancellation, reset, and error mapping.
    * - ``components/models/openpi/client.py``
      - Adapt platform observations and model outputs for Pi0.5; other VLA integrations provide their own model clients.
    * - ``<model>/runtime_config.py``
@@ -78,34 +80,38 @@ recording; robots that need per-call guards or receipts wrap the mounted tool.
 ``rpent.tools.robot.action_model`` provides the shared contract for bounded
 action-model rollouts:
 
-- **Statelessness and value types.** ``EpisodeState`` holds boolean
-  ``terminated`` and ``truncated`` flags plus a ``done`` property;
-  ``ChunkOutcome`` holds ``steps_executed``, ``terminated``, ``truncated``,
-  ``stopped``, ``stop_detail``, and ``done``. Every ``BaseVLAClient`` subclass
-  accepts an optional ``options`` argument on ``predict`` so single-arg calls
-  work uniformly. ``BaseAMClient.is_stateless`` defaults to ``False``
-  (fail-closed): ``Pi05VLAClient``, ``LingBotVLAClient``, and ``VPP2Client``
-  set ``is_stateless = True``, while ``RoboCasaVLAClient``, ``Awomo05Client``,
-  and ``XPolicyLabVLAClient`` keep ``is_stateless = False``.
-  ``BaseWAMClient.uses_sessions`` validates the boolean ``uses_sessions`` field
-  in ``model_meta``, and ``BaseWAMClient.is_stateless`` returns
-  ``not self.uses_sessions`` (``LiberoWAMClient`` and ``RoboTwinWAMClient``
-  forward ``is_stateless``). ``run_action_model`` reads
-  ``getattr(model, "is_stateless", False)`` and raises ``ValueError`` if the
-  value is not a ``bool``.
-- **Cancellation ownership.** ``run_action_model`` polls ``check_cancelled`` at
-  chunk boundaries (before reading episode state and before executing each
-  action chunk). Platform tool implementations pass ``check_cancelled`` to
-  ``step_actions_with_cancel`` (or their adapter's per-step hook) so per-step
-  cancellation runs once per step without double-polling.
-- **Chunk loop and rollout helper.**
+- **Statelessness and value types.** ``EpisodeState`` is a
+  ``tuple[bool, bool]`` alias for ``(terminated, truncated)``;
+  ``ChunkOutcome`` is a ``NamedTuple`` with ``steps_executed``,
+  ``terminated``, ``truncated``, ``stopped``, and ``stop_detail``;
+  ``RunResult`` is a ``NamedTuple`` with ``chunks_executed``,
+  ``steps_executed``, ``terminated``, ``truncated``, ``stop_reason``, and
+  ``stop_detail``. Every ``BaseVLAClient`` subclass accepts an optional
+  ``options`` argument on ``predict`` so single-arg calls work uniformly.
+  ``BaseAMClient.is_stateless`` defaults to ``False`` (fail-closed) and
+  ``BaseAMClient.reset()`` defaults to a no-op: ``Pi05VLAClient``,
+  ``LingBotVLAClient``, and ``VPP2Client`` set ``is_stateless = True``, while
+  ``RoboCasaVLAClient``, ``Awomo05Client``, and ``XPolicyLabVLAClient`` keep
+  ``is_stateless = False``. ``BaseWAMClient.uses_sessions`` validates the
+  boolean ``uses_sessions`` field in ``model_meta``, and
+  ``BaseWAMClient.is_stateless`` returns ``not self.uses_sessions``
+  (``LiberoWAMClient`` and ``RoboTwinWAMClient`` forward ``is_stateless``).
+  ``ActionModelProvider.run`` reads ``getattr(model, "is_stateless", False)``
+  and raises ``ValueError`` if the value is not a ``bool``.
+- **Cancellation ownership.** ``ActionModelProvider.run`` polls
+  ``check_cancelled`` at chunk boundaries (before reading episode state, before
+  prediction capture, and before calling ``execute_actions``). Platform tool
+  implementations pass ``check_cancelled`` to ``step_actions_with_cancel`` (or
+  their adapter's per-step hook) so per-step cancellation runs once per step
+  without double-polling.
+- **Chunk loop and rollout engine.**
 
   - ``step_actions_with_cancel(actions, step_action, *, check_cancelled=None, episode_state=None, stop_when=None)``
     accepts a non-text/non-binary ``Sequence`` (``str``, ``bytes``, and
     ``bytearray`` rejected) or 1D+ ``np.ndarray``, checks ``episode_state``
     before each step and once upon completion or early stop, and returns
     ``ChunkOutcome``.
-  - ``run_action_model(model, *, prepare_input, execute_actions, max_chunks=1, decode_actions=None, episode_state=None, check_cancelled=None, chunk_context=None)``
+  - ``ActionModelProvider.run(*, prepare_input, execute_actions, decode_actions=None, max_chunks=1, capture_label=None)``
     runs up to ``max_chunks`` iterations (validating ``max_chunks`` as a
     positive ``int`` and ``model.is_stateless`` as a ``bool``; per-tool upper
     bounds are declared on the tool schema).
@@ -114,17 +120,18 @@ action-model rollouts:
     ``step_actions_with_cancel(..., stop_when=...)`` or post-chunk checks
     inside ``execute_actions``). ``execute_actions`` takes one ``actions``
     argument and returns ``ChunkOutcome``.
-  - Each iteration runs two check phases: phase 0 polls ``check_cancelled`` and
-    ``episode_state`` before calling ``prepare_input()``, and phase 1 re-checks
-    both before entering ``chunk_context(model_input)`` (when provided) to wrap
-    ``predict``, ``decode_actions``, and ``execute_actions``.
+  - Each iteration checks ``check_cancelled`` and ``episode_state`` before
+    calling ``prepare_input()``, and checks both again before entering
+    ``env.prediction(label)`` (when ``env`` is a ``CapturingEnvClient`` and
+    ``capture_label`` resolves to a truthy string) to wrap ``predict``,
+    ``decode_actions``, cancellation, and ``execute_actions``.
   - ``decode_actions`` is single-arg ``decode_actions(prediction)``; when it
     is ``None``, the loop unwraps ``prediction.get("actions")`` for ``Mapping``
     predictions and validates the result as a 1D+ ``np.ndarray`` or
     non-text/non-binary ``Sequence``.
   - The loop increments ``chunks_executed`` only when
     ``outcome.steps_executed > 0``, trusts ``outcome.terminated`` and
-    ``outcome.truncated`` directly, and returns ``ActionModelRunResult`` with
+    ``outcome.truncated`` directly, and returns ``RunResult`` with
     ``chunks_executed``, ``steps_executed``, ``terminated``, ``truncated``,
     ``stop_reason`` (``"max_chunks"``, ``"episode_ended"``,
     ``"empty_actions"``, or ``"stopped"``), and ``stop_detail``.
@@ -132,10 +139,10 @@ action-model rollouts:
   ``ToolRefusedError`` and ``ToolPreExecutionError`` propagate unchanged only
   before any step has executed (``steps_executed == 0``), and are wrapped in
   ``RuntimeError`` if raised after at least one step has executed (in either
-  ``run_action_model`` or ``step_actions_with_cancel``). When
-  ``model.is_stateless`` is ``True`` and ``model.predict`` fails before any step executes
-  (and is not already ``ToolCancelled``, ``ToolRefusedError``, or
-  ``ToolPreExecutionError``), ``run_action_model`` raises
+  ``ActionModelProvider.run`` or ``step_actions_with_cancel``). When
+  ``model.is_stateless`` is ``True`` and ``model.predict`` fails before any step
+  executes (and is not already ``ToolCancelled``, ``ToolRefusedError``, or
+  ``ToolPreExecutionError``), ``ActionModelProvider.run`` raises
   ``ToolPreExecutionError(str(exc), code="action_model_predict_failed")``.
   ``Toolkit`` maps that to a flat payload
   ``{"error": str(exc), "code": "action_model_predict_failed"}`` (no
@@ -145,22 +152,21 @@ action-model rollouts:
   exceptions mark ``execution_uncertain=True`` (robots with custom receipt
   wrappers such as ``robodojo`` handle receipts in their own wrapper).
 - **Provider registration.**
-  ``ActionModelProvider(namespace, *calls, model=..., **kw)`` subclasses
-  ``BaseToolProvider``, requires a non-``None`` ``model`` and at least one
-  plain callable hook factory (rejecting pre-built ``Tool`` instances), and
-  decorates each callable with ``@tool(requires_action_model=True, **kw)``.
-  Each hook factory returns a hook dict (``prepare_input``,
-  ``execute_actions``, and optional ``decode_actions``, ``episode_state``,
-  ``check_cancelled``, ``chunk_context``, ``format_result``, ``on_error``,
-  ``max_chunks``) or an early ``ToolResult``. ``provider.reset()`` calls
-  ``model.reset()``. Mount it on the toolkit with
-  ``self.mount(ActionModelProvider(namespace, *calls, model=..., **kw))``.
-- **Prediction recording.** Adapters backed by ``CapturingEnvClient`` enter
-  ``with self.env.prediction(...):`` inside ``execute_actions`` or pass a
-  ``chunk_context`` factory to wrap ``predict``, ``decode_actions``, and
-  ``execute_actions`` for each live chunk. Both avoid orphan prediction
-  records when ``prepare_input``, cancellation, or episode checks exit before
-  prediction.
+  ``ActionModelProvider(namespace, *tools, model=..., env=None, check_cancelled=None, episode_state=None)``
+  subclasses ``BaseToolProvider``, requires a non-``None`` ``model`` and at
+  least one ``Tool`` declared with ``@tool(requires_action_model=True, ...)``
+  (rejecting plain callables and non-action-model tools). ``provider.tools()``
+  returns the registered tool tuple, and ``provider.reset()`` calls
+  ``model.reset()`` (wired into platform reset paths such as
+  ``LiberoPrimitives.reset()`` and ``RLDXSkill.reset()``). Mount it on the
+  toolkit with ``self.mount(provider)``.
+- **Prediction recording.** Passing ``env=self.env`` to
+  ``ActionModelProvider`` and ``capture_label=...`` (a string or
+  ``(obs) -> str`` callable) to ``.run(...)`` automatically enters
+  ``with self.env.prediction(label):`` when ``env`` is a
+  ``CapturingEnvClient``, covering both prediction and action execution while
+  avoiding orphan prediction records when ``prepare_input``, cancellation, or
+  episode checks exit before prediction.
 
 .. note::
 
@@ -245,11 +251,11 @@ primitive requires a few additional components:
    ``components.models.openpi.client.Pi05VLAClient`` for the LIBERO
    implementation.
 
-3. **Return hook dicts from a plain callable and mount via**
-   ``ActionModelProvider``. Define a typed hook-factory function returning the
-   hooks passed to ``run_action_model(model, ...)`` (plus optional
-   ``format_result`` and ``on_error``), and mount it via
-   ``ActionModelProvider(namespace, *calls, model=..., **kw)``.
+3. **Declare an ``@tool(requires_action_model=True)`` method and run via**
+   ``ActionModelProvider``. Bind the tool on a provider with
+   ``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)``,
+   call ``self.action_model.run(..., capture_label=...)`` inside the method,
+   and return a ``ToolResult``.
    The model client API is
    :meth:`components.models.openpi.client.Pi05VLAClient.predict`,
    which reads the instruction from ``env_obs["task_descriptions"]`` and
@@ -258,33 +264,51 @@ primitive requires a few additional components:
 
    .. code-block:: python
 
+      from rpent.tools import ToolResult, tool
       from rpent.tools.robot.action_model import (
           ActionModelProvider,
           step_actions_with_cancel,
       )
 
 
-      def mymodel_pick(target: str, max_chunks: int = 1) -> dict:
-          return {
-              "prepare_input": lambda: {
-                  **get_policy_observation(),
-                  "task_descriptions": f"pick {target}",
-              },
-              "execute_actions": lambda actions: step_actions_with_cancel(
-                  actions,
-                  env_client.step,
+      class MyRobotPrimitives:
+          def __init__(self, env_client, model_client, check_cancelled, episode_state):
+              self.env = env_client
+              self._check_cancelled = check_cancelled
+              self._episode_state = episode_state
+              self.action_model = ActionModelProvider(
+                  "myrobot",
+                  self.mymodel_pick,
+                  model=model_client,
+                  env=env_client,
                   check_cancelled=check_cancelled,
                   episode_state=episode_state,
-              ),
-              "max_chunks": max_chunks,
-              "episode_state": episode_state,
-              "check_cancelled": check_cancelled,
-          }
+              )
+
+          @tool(requires_action_model=True)
+          def mymodel_pick(self, target: str, max_chunks: int = 1) -> ToolResult:
+              label = f"pick {target}"
+              res = self.action_model.run(
+                  prepare_input=lambda: {
+                      **get_policy_observation(),
+                      "task_descriptions": label,
+                  },
+                  execute_actions=lambda actions: step_actions_with_cancel(
+                      actions,
+                      self.env.step,
+                      check_cancelled=self._check_cancelled,
+                      episode_state=self._episode_state,
+                  ),
+                  max_chunks=max_chunks,
+                  capture_label=label,
+              )
+              return ToolResult(data=res._asdict())
 
 4. **Mount the provider in the toolkit.** Call
-   ``self.mount(ActionModelProvider("myrobot", mymodel_pick, model=model_client))``
-   inside the robot's toolkit when an action-model client is configured
-   (skipping the mount when no endpoint is set).
+   ``self.mount(self._primitives.action_model)`` inside the robot's toolkit
+   when an action-model client is configured (skipping the mount when no
+   endpoint is set), and skip ``requires_action_model`` tools in any generic
+   ``iter_tools(self._primitives)`` loop.
 
 5. **Wire the components together in ``robot_spec.py``.** The
    robot's ``get_toolkit`` builds the toolkit with

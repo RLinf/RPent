@@ -26,7 +26,6 @@ from robots.franka.flash.common import fingerprint
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.tools import ToolResult, iter_tools
-from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
 
@@ -76,20 +75,15 @@ class FrankaToolkit(Toolkit):
         self._publish_step(record)
 
     def _register_tools(self) -> None:
-        self.add_tools(iter_tools(self._primitives))
+        self.add_tools(
+            t for t in iter_tools(self._primitives) if not t.requires_action_model
+        )
         for definition in iter_tools(self._tools_module, franka_perception):
             self.add_tool(
                 definition.with_handler(partial(definition, state=self._state))
             )
-        if self._primitives.model is not None:
-            self.mount(
-                ActionModelProvider(
-                    "franka.vla",
-                    self._primitives.vla_grasp,
-                    model=self._primitives.model,
-                    preserve_result=False,
-                )
-            )
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
 
     def solved(self) -> bool:
         """Return the operator-confirmed Flash replay outcome."""

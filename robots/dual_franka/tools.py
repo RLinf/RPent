@@ -25,12 +25,11 @@ from pydantic import BeforeValidator, Field
 
 from robots.franka.tools import FrankaPrimitives, coerce_vec3
 from rpent.session import EnvState, StepRecord
-from rpent.tools import ToolResult, tool
+from rpent.tools import Tool, ToolResult, tool
 from rpent.tools.media import recorded_image
 from rpent.tools.robot.action_model import (
-    ActionModelRunResult,
+    ActionModelProvider,
     ChunkOutcome,
-    EpisodeState,
     step_actions_with_cancel,
 )
 
@@ -88,6 +87,7 @@ class DualFrankaPrimitives(FrankaPrimitives):
         check_cancelled: Callable[[], None],
         sam3_client: Any | None = None,
         vla_instruction: str | None = None,
+        wrap_action_model: Callable[[Tool[Any]], Tool[Any]] | None = None,
     ) -> None:
         super().__init__(
             env=env,
@@ -97,6 +97,16 @@ class DualFrankaPrimitives(FrankaPrimitives):
         )
         self._sam3_client = sam3_client
         self._vla_instruction = vla_instruction or task_description
+        if model is not None:
+            vla_tools = (self.vla_right_grasp, self.vla_handoff, self.vla_left_place)
+            if wrap_action_model is not None:
+                vla_tools = tuple(wrap_action_model(t) for t in vla_tools)
+            self.action_model = ActionModelProvider(
+                "dual_franka.vla",
+                *vla_tools,
+                model=model,
+                check_cancelled=check_cancelled,
+            )
 
     @tool
     def move_delta(
@@ -223,7 +233,7 @@ class DualFrankaPrimitives(FrankaPrimitives):
             }
         )
 
-    def _vla_skill_hooks(
+    def _run_named_vla_skill(
         self,
         *,
         skill_name: str,
@@ -231,7 +241,7 @@ class DualFrankaPrimitives(FrankaPrimitives):
         prompt: str,
         max_chunks: int = 20,
     ) -> dict[str, Any]:
-        if self.model is None:
+        if self.action_model is None:
             raise RuntimeError(f"{skill_name} requires --am-endpoint")
         requested_prompt = str(prompt).strip()
         if not requested_prompt:
@@ -280,9 +290,6 @@ class DualFrankaPrimitives(FrankaPrimitives):
             if not np.isfinite(arr).all():
                 raise RuntimeError(f"{skill_name} received non-finite VLA actions")
             return arr
-
-        def _ep() -> EpisodeState:
-            return EpisodeState(terminated, truncated)
 
         def _step_one(action: np.ndarray) -> dict[str, Any]:
             nonlocal terminated, truncated
@@ -365,142 +372,140 @@ class DualFrankaPrimitives(FrankaPrimitives):
                 actions,
                 _step_one,
                 check_cancelled=self._check_cancelled,
-                episode_state=_ep,
+                episode_state=lambda: (terminated, truncated),
                 stop_when=_stop_when,
             )
 
-        def _format(run_res: ActionModelRunResult) -> dict[str, Any]:
-            chunks_executed = run_res.chunks_executed
-            term, trunc = run_res.terminated, run_res.truncated
+        run_res = self.action_model.run(
+            prepare_input=_prepare,
+            decode_actions=_decode,
+            execute_actions=_execute,
+            max_chunks=max_chunks,
+        )
+        term, trunc = run_res.terminated, run_res.truncated
+        stop_rule: dict[str, Any] = {
+            "phase": boundary,
+            "skill_name": skill_name,
+            "step_count": steps_executed,
+            "event_step": event_step,
+            "success_claim": False,
+        }
+        if boundary == "grasp":
+            z = float(state["right_arm"]["tcp_pose"][2])
+            stop_rule.update(
+                condition="right_gripper_closed_then_lifted",
+                right_close_step=event_step,
+                right_close_z=event_z,
+                right_current_z=z,
+                lift_m=z - event_z if event_z is not None else None,
+                threshold_m=0.15,
+            )
+        elif boundary == "handoff":
+            stop_rule.update(
+                condition="right_gripper_opened_then_delay",
+                right_open_step=event_step,
+                elapsed_after_open_s=time.monotonic() - event_time
+                if event_time is not None
+                else None,
+                delay_s=1.5,
+                right_current_open=bool(state["right_arm"]["gripper_open"]),
+            )
+        else:
+            z = float(state["left_arm"]["tcp_pose"][2])
+            stop_rule.update(
+                condition="left_gripper_opened_then_lifted",
+                left_open_step=event_step,
+                left_open_z=event_z,
+                left_current_z=z,
+                lift_m=z - event_z if event_z is not None else None,
+                threshold_m=0.10,
+            )
 
-            stop_rule: dict[str, Any] = {
-                "phase": boundary,
-                "skill_name": skill_name,
-                "step_count": steps_executed,
-                "event_step": event_step,
-                "success_claim": False,
-            }
-            if boundary == "grasp":
-                z = float(state["right_arm"]["tcp_pose"][2])
-                stop_rule.update(
-                    condition="right_gripper_closed_then_lifted",
-                    right_close_step=event_step,
-                    right_close_z=event_z,
-                    right_current_z=z,
-                    lift_m=z - event_z if event_z is not None else None,
-                    threshold_m=0.15,
-                )
-            elif boundary == "handoff":
-                stop_rule.update(
-                    condition="right_gripper_opened_then_delay",
-                    right_open_step=event_step,
-                    elapsed_after_open_s=time.monotonic() - event_time
-                    if event_time is not None
-                    else None,
-                    delay_s=1.5,
-                    right_current_open=bool(state["right_arm"]["gripper_open"]),
-                )
-            else:
-                z = float(state["left_arm"]["tcp_pose"][2])
-                stop_rule.update(
-                    condition="left_gripper_opened_then_lifted",
-                    left_open_step=event_step,
-                    left_open_z=event_z,
-                    left_current_z=z,
-                    lift_m=z - event_z if event_z is not None else None,
-                    threshold_m=0.10,
-                )
-
-            action_summary: dict[str, Any] = {
-                "count": action_count,
-                "shape": [action_count, 20],
-                "finite": True,
-            }
-            if (
-                action_count
-                and action_min is not None
-                and action_max is not None
-                and action_sum is not None
-            ):
-                action_summary.update(
-                    min=np.round(action_min, 5).astype(float).tolist(),
-                    max=np.round(action_max, 5).astype(float).tolist(),
-                    mean=np.round(action_sum / action_count, 5).astype(float).tolist(),
-                    first_action=first_action,
-                    first_policy_state_shape=first_policy_state_shape,
-                    first_policy_state=first_policy_state,
-                )
-
-            return {
-                "ok": boundary_reached and not (term or trunc),
-                "skill_name": skill_name,
-                "boundary": boundary,
-                "requested_prompt": requested_prompt,
-                "effective_policy_prompt": effective_prompt,
-                "prompt_overridden": requested_prompt != effective_prompt,
-                "boundary_reached": boundary_reached,
-                "chunks_executed": chunks_executed,
-                "steps_executed": steps_executed,
-                "terminated": term,
-                "truncated": trunc,
-                "stop_rule": stop_rule,
-                "action_summary": action_summary,
-                "elapsed_s": time.perf_counter() - started_at,
-                "vla_start_robot_state": start_state,
-                "robot_state": state,
-            }
+        action_summary: dict[str, Any] = {
+            "count": action_count,
+            "shape": [action_count, 20],
+            "finite": True,
+        }
+        if (
+            action_count
+            and action_min is not None
+            and action_max is not None
+            and action_sum is not None
+        ):
+            action_summary.update(
+                min=np.round(action_min, 5).astype(float).tolist(),
+                max=np.round(action_max, 5).astype(float).tolist(),
+                mean=np.round(action_sum / action_count, 5).astype(float).tolist(),
+                first_action=first_action,
+                first_policy_state_shape=first_policy_state_shape,
+                first_policy_state=first_policy_state,
+            )
 
         return {
-            "prepare_input": _prepare,
-            "decode_actions": _decode,
-            "execute_actions": _execute,
-            "max_chunks": max_chunks,
-            "episode_state": _ep,
-            "check_cancelled": self._check_cancelled,
-            "format_result": _format,
+            "ok": boundary_reached and not (term or trunc),
+            "skill_name": skill_name,
+            "boundary": boundary,
+            "requested_prompt": requested_prompt,
+            "effective_policy_prompt": effective_prompt,
+            "prompt_overridden": requested_prompt != effective_prompt,
+            "boundary_reached": boundary_reached,
+            "chunks_executed": run_res.chunks_executed,
+            "steps_executed": steps_executed,
+            "terminated": term,
+            "truncated": trunc,
+            "stop_rule": stop_rule,
+            "action_summary": action_summary,
+            "elapsed_s": time.perf_counter() - started_at,
+            "vla_start_robot_state": start_state,
+            "robot_state": state,
         }
 
-    def vla_right_grasp(
-        self, prompt: str, max_chunks: _MaxChunks = 20
-    ) -> dict[str, Any]:
+    @tool(requires_action_model=True)
+    def vla_right_grasp(self, prompt: str, max_chunks: _MaxChunks = 20) -> ToolResult:
         """Run the learned right-grasp VLA segment. The active task prompt decides which object is currently allowed; this tool only defines the capability boundary: right gripper closes and the right TCP lifts.
 
         Args:
             prompt: Planner-facing segment intent. This is recorded in the tool result; the current live clean-desk checkpoint still receives its fixed training instruction during policy inference.
         """
-        return self._vla_skill_hooks(
-            skill_name="vla_right_grasp",
-            boundary="grasp",
-            prompt=prompt,
-            max_chunks=max_chunks,
+        return ToolResult(
+            data=self._run_named_vla_skill(
+                skill_name="vla_right_grasp",
+                boundary="grasp",
+                prompt=prompt,
+                max_chunks=max_chunks,
+            )
         )
 
-    def vla_handoff(self, prompt: str, max_chunks: _MaxChunks = 20) -> dict[str, Any]:
+    @tool(requires_action_model=True)
+    def vla_handoff(self, prompt: str, max_chunks: _MaxChunks = 20) -> ToolResult:
         """Run the learned bimanual handoff VLA segment. The capability boundary is right-gripper release followed by the configured settle delay; do not rule-base pre-position either arm for it.
 
         Args:
             prompt: Planner-facing segment intent. This is recorded in the tool result; the current live clean-desk checkpoint still receives its fixed training instruction during policy inference.
         """
-        return self._vla_skill_hooks(
-            skill_name="vla_handoff",
-            boundary="handoff",
-            prompt=prompt,
-            max_chunks=max_chunks,
+        return ToolResult(
+            data=self._run_named_vla_skill(
+                skill_name="vla_handoff",
+                boundary="handoff",
+                prompt=prompt,
+                max_chunks=max_chunks,
+            )
         )
 
-    def vla_left_place(
-        self, prompt: str, max_chunks: _MaxChunks = 20
-    ) -> dict[str, Any]:
+    @tool(requires_action_model=True)
+    def vla_left_place(self, prompt: str, max_chunks: _MaxChunks = 20) -> ToolResult:
         """Run the learned left-placement VLA segment. The active task decides the destination; this tool only defines the capability boundary: left gripper opens and the left TCP lifts.
 
         Args:
             prompt: Planner-facing segment intent. This is recorded in the tool result; the current live clean-desk checkpoint still receives its fixed training instruction during policy inference.
         """
-        return self._vla_skill_hooks(
-            skill_name="vla_left_place",
-            boundary="place",
-            prompt=prompt,
-            max_chunks=max_chunks,
+        return ToolResult(
+            data=self._run_named_vla_skill(
+                skill_name="vla_left_place",
+                boundary="place",
+                prompt=prompt,
+                max_chunks=max_chunks,
+            )
         )
 
 

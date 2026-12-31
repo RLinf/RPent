@@ -31,7 +31,6 @@ from rpent.tools.exploration import (
     exploration_finish_refusal,
     exploration_reset_refusal,
 )
-from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.utils.logging import get_logger, get_output_dir
 
 logger = get_logger(__name__)
@@ -173,30 +172,15 @@ class RoboDojoToolkit(Toolkit):
                 bound = bound.with_handler(partial(self._call_robodojo_tool, bound))
             self.add_tool(bound)
         prims = list(iter_tools(self._primitives))
-        self.add_tools(d for d in prims if d.name != "finish")
+        self.add_tools(
+            d for d in prims if d.name not in {"finish", *POLICY_TOOLS.values()}
+        )
         fin = self._primitives.finish
         self.add_tool(
             fin.with_handler(partial(self._call_robodojo_tool, fin)), replace=True
         )
-        if self._primitives.vla_client is not None:
-            if vla_backend == "vpp2":
-                self.mount(
-                    ActionModelProvider(
-                        "robodojo.vpp2",
-                        self._primitives.vpp2_act,
-                        model=self._primitives.vla_client,
-                        preserve_result=False,
-                    )
-                )
-            elif vla_backend == "awomo05":
-                self.mount(
-                    ActionModelProvider(
-                        "robodojo.awomo05",
-                        self._primitives.awomo05_act,
-                        model=self._primitives.vla_client,
-                        preserve_result=False,
-                    )
-                )
+        if self._primitives.action_model is not None:
+            self.mount(self._primitives.action_model)
         self.add_tool(self.render)
         if self.eval_fair:
             allowed = (

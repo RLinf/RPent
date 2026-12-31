@@ -36,74 +36,20 @@ from robots.yam import tools as yam_tools
 from robots.yam.toolkit import YamToolkit
 from rpent.tools import iter_tools
 from rpent.tools.common import CommonTools
-from rpent.tools.robot.action_model import ActionModelProvider
 
 TOOL_DECLARATIONS = {
     "common": list(iter_tools(CommonTools)),
     "franka": list(
         iter_tools(franka_tools.FrankaPrimitives, franka_tools, franka_perception)
-    )
-    + list(
-        ActionModelProvider(
-            "franka.vla",
-            franka_tools.FrankaPrimitives.vla_grasp,
-            model=object(),
-            preserve_result=False,
-        ).tools()
     ),
     "dual_franka": DualFrankaToolkit.declared_tools(),
-    "yam": list(iter_tools(YamToolkit, yam_tools))
-    + list(
-        ActionModelProvider(
-            "yam.pi05",
-            YamToolkit.pi05_act,
-            model=object(),
-            preserve_result=False,
-        ).tools()
-    ),
+    "yam": list(iter_tools(YamToolkit, yam_tools)),
     "libero": list(
         iter_tools(libero_tools, libero_tools.LiberoPrimitives, LiberoToolkit)
-    )
-    + list(
-        ActionModelProvider(
-            "libero.am",
-            libero_tools.LiberoPrimitives.wam_act,
-            libero_tools.LiberoPrimitives.pi0_doubled,
-            libero_tools.LiberoPrimitives.pi0_pick,
-            model=object(),
-            preserve_result=False,
-        ).tools()
     ),
-    "robocasa": list(iter_tools(robocasa_tools, RoboCasaPrimitives))
-    + list(
-        ActionModelProvider(
-            "robocasa.rldx",
-            RoboCasaPrimitives.rldx_skill,
-            RoboCasaPrimitives.rldx_arm,
-            model=object(),
-            exclude=("use_prompt",),
-        ).tools()
-    ),
-    "robodojo": list(iter_tools(robodojo_tools, RoboDojoPrimitives, RoboDojoToolkit))
-    + list(
-        ActionModelProvider(
-            "robodojo.vla",
-            RoboDojoPrimitives.vpp2_act,
-            RoboDojoPrimitives.awomo05_act,
-            model=object(),
-            preserve_result=False,
-        ).tools()
-    ),
-    "robotwin": list(iter_tools(robotwin_tools, RoboTwinPrimitives, RoboTwinToolkit))
-    + list(
-        ActionModelProvider(
-            "robotwin.am",
-            RoboTwinPrimitives.wam_act,
-            RoboTwinPrimitives.lingbot_act,
-            model=object(),
-            preserve_result=False,
-        ).tools()
-    ),
+    "robocasa": list(iter_tools(robocasa_tools, RoboCasaPrimitives)),
+    "robodojo": list(iter_tools(robodojo_tools, RoboDojoPrimitives, RoboDojoToolkit)),
+    "robotwin": list(iter_tools(robotwin_tools, RoboTwinPrimitives, RoboTwinToolkit)),
 }
 
 

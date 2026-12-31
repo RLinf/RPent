@@ -200,8 +200,8 @@ Pass ``memory`` explicitly to ``super().__init__()`` (a ``MemoryManager`` or
 skips registering ``finish`` and memory file tools. Composed robots mount
 their providers explicitly (for example ``ObservationToolProvider``,
 ``MotionToolProvider``, ``PerceptionToolProvider``, and
-``ActionModelProvider(namespace, *calls, model=..., **kw)`` for action-model
-hook factories, as in ``robots/metaworld/adapter.py``) and call
+``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)``
+for action-model tools, as in ``robots/metaworld/adapter.py``) and call
 ``capture_initial_state()`` to record step 0. Providers borrow injected RPC
 clients; runtime entrypoints close ``init_runtime`` clients via
 ``close_runtime_clients`` before stopping owned daemons.

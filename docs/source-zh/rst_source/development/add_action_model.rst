@@ -25,9 +25,9 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
      -> encode -> predict_native -> decode
      -> action chunk -> env_client.chunk_step / step_actions_with_cancel -> simulator
 
-所有 WAM 与 VLA 客户端均暴露 ``predict(observation)`` 以及布尔字段或属性 ``is_stateless``，包括 ``BaseWAMClient``、``MetaWorldWAMClient``、``LiberoWAMClient``、``RoboTwinWAMClient``、``Pi05VLAClient``、``LingBotVLAClient``、``VPP2Client``、``RoboCasaVLAClient``、``Awomo05Client`` 与 ``XPolicyLabVLAClient``。
+所有 WAM 与 VLA 客户端均暴露 ``predict(observation)``、``reset()`` 以及布尔字段或属性 ``is_stateless``，包括 ``BaseWAMClient``、``MetaWorldWAMClient``、``LiberoWAMClient``、``RoboTwinWAMClient``、``Pi05VLAClient``、``LingBotVLAClient``、``VPP2Client``、``RoboCasaVLAClient``、``Awomo05Client`` 与 ``XPolicyLabVLAClient``。
 
-全部九个动作模型机器人（``metaworld``、``libero``、``robolab``、``franka``、``yam``、``dual_franka``、``robotwin``、``robocasa`` 与 ``robodojo``）均经 ``Toolkit.mount(ActionModelProvider(namespace, *calls, model=..., **kw))`` 挂载普通可调用 hook 工厂函数，并通过 ``run_action_model`` 与 ``step_actions_with_cancel`` 执行有界推理循环。平台 toolkit 负责注册、取消、状态采集和录制；需要单次调用校验或回执的机器人包装已挂载工具。
+全部九个动作模型机器人（``metaworld``、``libero``、``robolab``、``franka``、``yam``、``dual_franka``、``robotwin``、``robocasa`` 与 ``robodojo``）均声明标准的 ``@tool(requires_action_model=True, ...)`` 方法，经 ``Toolkit.mount(ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...))`` 挂载，并通过 ``ActionModelProvider.run(...)`` 与 ``step_actions_with_cancel`` 执行有界推理循环。平台 toolkit 负责注册、取消、状态采集和录制；需要单次调用校验或回执的机器人可在传入 ``ActionModelProvider`` 前或挂载后包装工具。
 
 .. list-table:: 文件职责
    :header-rows: 1
@@ -49,7 +49,7 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
    * - ``rpent/components/models/backends.py``
      - 统一注册公共部署参数，将 VLA/WAM 配置解析为 ``AMConfig``，按指定 Python、工作目录和 GPU 启动 worker。
    * - ``rpent/tools/robot/action_model.py``
-     - 定义 ``EpisodeState``、``ChunkOutcome``、``ActionModelRunResult``、``step_actions_with_cancel``、``run_action_model`` 与 ``ActionModelProvider(namespace, *calls, model=..., **kw)``，提供有界动作模型执行、取消检查与错误映射。
+     - 定义 ``EpisodeState``、``ChunkOutcome``、``RunResult``、``step_actions_with_cancel`` 与 ``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)``，提供有界动作模型执行、预测采集、取消检查、重置与错误映射。
    * - ``components/models/openpi/client.py``
      - 为 Pi0.5 适配平台观测和模型输出；其他 VLA 接入提供各自的模型客户端。
    * - ``<model>/runtime_config.py``
@@ -63,41 +63,41 @@ VLA 和 WAM 通过公共 AM 基类复用 RPC 注册与推理转发。VLA 保留�
 
 - **无状态判定与数据结构。**
 
-  ``EpisodeState`` 保存布尔字段 ``terminated`` 和 ``truncated``，并提供 ``done`` 属性；``ChunkOutcome`` 保存 ``steps_executed``、``terminated``、``truncated``、``stopped``、``stop_detail`` 与 ``done``。
+  ``EpisodeState`` 是 ``tuple[bool, bool]`` 的类型别名（表示 ``(terminated, truncated)``）；``ChunkOutcome`` 为包含 ``steps_executed``、``terminated``、``truncated``、``stopped`` 与 ``stop_detail`` 的 ``NamedTuple``；``RunResult`` 为包含 ``chunks_executed``、``steps_executed``、``terminated``、``truncated``、``stop_reason`` 与 ``stop_detail`` 的 ``NamedTuple``。
 
-  所有 ``BaseVLAClient`` 子类的 ``predict`` 均接受可选 ``options`` 参数，以统一支持单参数调用。``BaseAMClient.is_stateless`` 默认 ``False``\ （保守处理）：``Pi05VLAClient``、``LingBotVLAClient``、``VPP2Client`` 设为 ``True``，``RoboCasaVLAClient``、``Awomo05Client``、``XPolicyLabVLAClient`` 保持 ``False``。
+  所有 ``BaseVLAClient`` 子类的 ``predict`` 均接受可选 ``options`` 参数，以统一支持单参数调用。``BaseAMClient.is_stateless`` 默认 ``False``\ （保守处理）且 ``BaseAMClient.reset()`` 默认为空操作：``Pi05VLAClient``、``LingBotVLAClient``、``VPP2Client`` 设为 ``True``，``RoboCasaVLAClient``、``Awomo05Client``、``XPolicyLabVLAClient`` 保持 ``False``。
 
-  ``BaseWAMClient.uses_sessions`` 校验 ``model_meta`` 中的布尔字段 ``uses_sessions``，``BaseWAMClient.is_stateless`` 返回 ``not self.uses_sessions``\ （``LiberoWAMClient`` 和 ``RoboTwinWAMClient`` 转发 ``is_stateless``）。``run_action_model`` 读取 ``getattr(model, "is_stateless", False)``，值非 ``bool`` 时抛出 ``ValueError``。
+  ``BaseWAMClient.uses_sessions`` 校验 ``model_meta`` 中的布尔字段 ``uses_sessions``，``BaseWAMClient.is_stateless`` 返回 ``not self.uses_sessions``\ （``LiberoWAMClient`` 和 ``RoboTwinWAMClient`` 转发 ``is_stateless``）。``ActionModelProvider.run`` 读取 ``getattr(model, "is_stateless", False)``，值非 ``bool`` 时抛出 ``ValueError``。
 
-- **取消检查归属。** ``run_action_model`` 仅在片段边界调用 ``check_cancelled``\ （读取回合状态前以及执行每个动作片段前）；平台工具将 ``check_cancelled`` 传给 ``step_actions_with_cancel``\ （或各适配器的单步取消钩子），保证每步仅检查一次，避免重复轮询。
+- **取消检查归属。** ``ActionModelProvider.run`` 仅在片段边界调用 ``check_cancelled``\ （读取回合状态前、进入预测采集前以及调用 ``execute_actions`` 前）；平台工具将 ``check_cancelled`` 传给 ``step_actions_with_cancel``\ （或各适配器的单步取消钩子），保证每步仅检查一次，避免重复轮询。
 
-- **片段执行与循环辅助函数。**
+- **片段执行与循环引擎。**
 
   ``step_actions_with_cancel(actions, step_action, *, check_cancelled=None, episode_state=None, stop_when=None)`` 接受非文本/非二进制的 ``Sequence``\ （拒绝 ``str``、``bytes``、``bytearray``）或一维及以上 ``np.ndarray``。它在每步前检查 ``episode_state``；执行结束或提前停止后，再读取一次并返回 ``ChunkOutcome``。
 
-  ``run_action_model(model, *, prepare_input, execute_actions, max_chunks=1, decode_actions=None, episode_state=None, check_cancelled=None, chunk_context=None)`` 执行最多 ``max_chunks`` 轮迭代（校验 ``max_chunks`` 为正整数 ``int``、``model.is_stateless`` 为 ``bool``；各工具的上限在工具 schema 中声明）。
+  ``ActionModelProvider.run(*, prepare_input, execute_actions, decode_actions=None, max_chunks=1, capture_label=None)`` 执行最多 ``max_chunks`` 轮迭代（校验 ``max_chunks`` 为正整数 ``int``、``model.is_stateless`` 为 ``bool``；各工具的上限在工具 schema 中声明）。
 
   提前停止统一通过 ``ChunkOutcome(stopped=True, stop_detail=...)`` 上报（来自 ``step_actions_with_cancel(..., stop_when=...)`` 或 ``execute_actions`` 内的片段后检查）。``execute_actions`` 接收单个 ``actions`` 参数并返回 ``ChunkOutcome``。
 
-  每轮迭代分两个检查阶段：阶段 0 在调用 ``prepare_input()`` 前检查取消与 ``episode_state``；阶段 1 再次检查取消与 ``episode_state``，再进入 ``chunk_context(model_input)``\ （如提供）包裹 ``predict``、``decode_actions`` 与 ``execute_actions``。
+  每轮迭代在调用 ``prepare_input()`` 前检查取消与 ``episode_state``，进入 ``env.prediction(label)``\ （``env`` 为 ``CapturingEnvClient`` 且 ``capture_label`` 解析为真值字符串时）前再次检查两者，并包裹 ``predict``、``decode_actions``、取消检查与 ``execute_actions``。
 
   ``decode_actions`` 为单参数 ``decode_actions(prediction)``；为 ``None`` 时，对 ``Mapping`` 预测读取 ``prediction.get("actions")``，并校验结果为一维及以上 ``np.ndarray`` 或非文本/非二进制的 ``Sequence``。
 
-  只有 ``outcome.steps_executed > 0`` 时才递增 ``chunks_executed``，且直接采信 ``outcome.terminated`` 与 ``outcome.truncated``。最终返回的 ``ActionModelRunResult`` 包含 ``chunks_executed``、``steps_executed``、``terminated``、``truncated``、``stop_reason``\ （``"max_chunks"``、``"episode_ended"``、``"empty_actions"`` 或 ``"stopped"``）与 ``stop_detail``。
+  只有 ``outcome.steps_executed > 0`` 时才递增 ``chunks_executed``，且直接采信 ``outcome.terminated`` 与 ``outcome.truncated``。最终返回的 ``RunResult`` 包含 ``chunks_executed``、``steps_executed``、``terminated``、``truncated``、``stop_reason``\ （``"max_chunks"``、``"episode_ended"``、``"empty_actions"`` 或 ``"stopped"``）与 ``stop_detail``。
 
 - **错误契约。**
 
-  ``ToolCancelled`` 始终原样向上抛出。``ToolRefusedError`` 与 ``ToolPreExecutionError`` 仅在尚未执行任何仿真步（``steps_executed == 0``）时原样传播；一旦已有仿真步执行（无论在 ``run_action_model`` 还是 ``step_actions_with_cancel`` 中），会被包装为 ``RuntimeError`` 抛出。
+  ``ToolCancelled`` 始终原样向上抛出。``ToolRefusedError`` 与 ``ToolPreExecutionError`` 仅在尚未执行任何仿真步（``steps_executed == 0``）时原样传播；一旦已有仿真步执行（无论在 ``ActionModelProvider.run`` 还是 ``step_actions_with_cancel`` 中），会被包装为 ``RuntimeError`` 抛出。
 
-  若 ``model.is_stateless`` 为 ``True`` 且 ``model.predict`` 在执行任何仿真步之前失败（且不是 ``ToolCancelled``、``ToolRefusedError`` 或 ``ToolPreExecutionError``），``run_action_model`` 抛出 ``ToolPreExecutionError(str(exc), code="action_model_predict_failed")``。``Toolkit`` 将其转换为扁平载荷 ``{"error": str(exc), "code": "action_model_predict_failed"}``\ （不含 ``"success"`` 字段），标记 ``execution_uncertain=False`` 并跳过动作后采集。
+  若 ``model.is_stateless`` 为 ``True`` 且 ``model.predict`` 在执行任何仿真步之前失败（且不是 ``ToolCancelled``、``ToolRefusedError`` 或 ``ToolPreExecutionError``），``ActionModelProvider.run`` 抛出 ``ToolPreExecutionError(str(exc), code="action_model_predict_failed")``。``Toolkit`` 将其转换为扁平载荷 ``{"error": str(exc), "code": "action_model_predict_failed"}``\ （不含 ``"success"`` 字段），标记 ``execution_uncertain=False`` 并跳过动作后采集。
 
   有状态模型或已有仿真步执行后的失败直接抛出原始异常。在默认 ``Toolkit`` 处理（``lock_group="robot"``）下，原始异常标记 ``execution_uncertain=True``；使用自定义回执包装器的机器人（如 ``robodojo``）由其自身包装器处理回执。
 
 - **Provider 注册。**
 
-  ``ActionModelProvider(namespace, *calls, model=..., **kw)`` 继承 ``BaseToolProvider``，要求传入非 ``None`` 的 ``model`` 以及至少一个普通可调用 hook 工厂函数（拒绝已构造的 ``Tool`` 实例），并统一以 ``@tool(requires_action_model=True, **kw)`` 装饰。每个 hook 工厂返回 hook 字典（``prepare_input``、``execute_actions`` 及可选的 ``decode_actions``、``episode_state``、``check_cancelled``、``chunk_context``、``format_result``、``on_error``、``max_chunks``）或提前返回的 ``ToolResult``。``provider.reset()`` 调用 ``model.reset()``。在 toolkit 中通过 ``self.mount(ActionModelProvider(namespace, *calls, model=..., **kw))`` 挂载。
+  ``ActionModelProvider(namespace, *tools, model=..., env=None, check_cancelled=None, episode_state=None)`` 继承 ``BaseToolProvider``，要求传入非 ``None`` 的 ``model`` 以及至少一个带 ``@tool(requires_action_model=True, ...)`` 的 ``Tool``\ （拒绝普通可调用对象与非动作模型工具）。``provider.tools()`` 返回已注册工具元组，``provider.reset()`` 调用 ``model.reset()``\ （已接入 ``LiberoPrimitives.reset()`` 与 ``RLDXSkill.reset()`` 等平台重置路径）。在 toolkit 中通过 ``self.mount(provider)`` 挂载。
 
-- **预测记录。** 接入 ``CapturingEnvClient`` 的 adapter 可在 ``execute_actions`` 内进入 ``with self.env.prediction(...):`` 上下文，或向 ``run_action_model`` 传入 ``chunk_context`` 工厂，按片段包裹 ``predict``、``decode_actions`` 与 ``execute_actions``。两种方式都不会在提前退出时留下孤立预测记录。
+- **预测记录。** 向 ``ActionModelProvider`` 传入 ``env=self.env`` 并在 ``.run(...)`` 中传入 ``capture_label=...``\ （字符串或 ``(obs) -> str`` 可调用对象）后，若 ``env`` 为 ``CapturingEnvClient``，会自动进入 ``with self.env.prediction(label):`` 上下文，同时包裹推理与动作执行，并在提前退出时避免留下孤立预测记录。
 
 .. note::
 
@@ -140,34 +140,51 @@ VLA 启动函数也使用 ``AMConfig.spawn_worker()``。平台保留各自的服
 
 2. **编写 model client。** 继承 :class:`rpent.components.models.client.BaseVLAClient`；它已经提供公共的 ``vla.predict`` 调用，子类只需增加环境专用的输入 / 输出适配。LIBERO 的实现可参考 ``components.models.openpi.client.Pi05VLAClient``。
 
-3. **用普通 hook 工厂函数返回配置并经** ``ActionModelProvider`` **挂载。** 定义带类型标注的 hook 工厂函数，返回供 ``run_action_model(model, ...)`` 使用的 hook 字典（以及可选的 ``format_result``、``on_error``），并经 ``ActionModelProvider(namespace, *calls, model=..., **kw)`` 挂载。model client 的接口是 :meth:`components.models.openpi.client.Pi05VLAClient.predict`，指令从 ``env_obs["task_descriptions"]`` 中读取；返回形状为 ``[chunk, action_dim]`` 的 NumPy 动作块（已移除 batch 维度）：
+3. **声明 ``@tool(requires_action_model=True)`` 方法并经** ``ActionModelProvider`` **执行。** 用 ``ActionModelProvider(namespace, *tools, model=..., env=..., check_cancelled=..., episode_state=...)`` 绑定工具，在方法内调用 ``self.action_model.run(..., capture_label=...)`` 并返回 ``ToolResult``。model client 的接口是 :meth:`components.models.openpi.client.Pi05VLAClient.predict`，指令从 ``env_obs["task_descriptions"]`` 中读取；返回形状为 ``[chunk, action_dim]`` 的 NumPy 动作块（已移除 batch 维度）：
 
    .. code-block:: python
 
+      from rpent.tools import ToolResult, tool
       from rpent.tools.robot.action_model import (
           ActionModelProvider,
           step_actions_with_cancel,
       )
 
 
-      def mymodel_pick(target: str, max_chunks: int = 1) -> dict:
-          return {
-              "prepare_input": lambda: {
-                  **get_policy_observation(),
-                  "task_descriptions": f"pick {target}",
-              },
-              "execute_actions": lambda actions: step_actions_with_cancel(
-                  actions,
-                  env_client.step,
+      class MyRobotPrimitives:
+          def __init__(self, env_client, model_client, check_cancelled, episode_state):
+              self.env = env_client
+              self._check_cancelled = check_cancelled
+              self._episode_state = episode_state
+              self.action_model = ActionModelProvider(
+                  "myrobot",
+                  self.mymodel_pick,
+                  model=model_client,
+                  env=env_client,
                   check_cancelled=check_cancelled,
                   episode_state=episode_state,
-              ),
-              "max_chunks": max_chunks,
-              "episode_state": episode_state,
-              "check_cancelled": check_cancelled,
-          }
+              )
 
-4. **在 toolkit 中挂载 provider。** 在已配置动作模型客户端时，于机器人的 toolkit 中调用 ``self.mount(ActionModelProvider("myrobot", mymodel_pick, model=model_client))``\ （未设置 endpoint 时跳过挂载）。
+          @tool(requires_action_model=True)
+          def mymodel_pick(self, target: str, max_chunks: int = 1) -> ToolResult:
+              label = f"pick {target}"
+              res = self.action_model.run(
+                  prepare_input=lambda: {
+                      **get_policy_observation(),
+                      "task_descriptions": label,
+                  },
+                  execute_actions=lambda actions: step_actions_with_cancel(
+                      actions,
+                      self.env.step,
+                      check_cancelled=self._check_cancelled,
+                      episode_state=self._episode_state,
+                  ),
+                  max_chunks=max_chunks,
+                  capture_label=label,
+              )
+              return ToolResult(data=res._asdict())
+
+4. **在 toolkit 中挂载 provider。** 在已配置动作模型客户端时，于机器人的 toolkit 中调用 ``self.mount(self._primitives.action_model)``\ （未设置 endpoint 时跳过挂载），并在遍历 ``iter_tools(self._primitives)`` 时跳过 ``requires_action_model`` 工具。
 
 5. **在 ``robot_spec.py`` 中连接各组件。** 机器人的 ``get_toolkit`` 使用 ``runtime_kwargs`` 构造 toolkit：
 

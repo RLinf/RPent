@@ -11,7 +11,6 @@ import pytest
 from components.models.vpp2.client import VPP2Client
 from robots.robodojo.env_client import ExecutionSyncError, RoboDojoEnvClient
 from robots.robodojo.primitives import RoboDojoPrimitives
-from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -307,17 +306,14 @@ def test_tool_replans_after_analytic_actions_and_keeps_subtasks_in_one_episode(
     primitive = RoboDojoPrimitives(
         env=env, vla_client=client, check_cancelled=lambda: None
     )
-    vpp2_tool = ActionModelProvider(
-        "robodojo.vpp2", primitive.vpp2_act, model=client, preserve_result=False
-    ).tools()[0]
     env.step_joint_update("left", gripper=0.5)
-    result = vpp2_tool(instruction="pick the red block", max_chunks=2).data
+    result = primitive.vpp2_act(instruction="pick the red block", max_chunks=2).data
     assert result["completed"] and result["executed_actions"] == 48
     assert result["executed_chunks"] == 2
     assert result["episode_status"]["remaining_steps"] == 951
     assert stamps(calls[0])[-1] == 1 and stamps(calls[1])[-1] == 25
     assert [call["inference_index"] for call in calls] == [0, 1]
-    vpp2_tool(instruction="put it in the basket")
+    primitive.vpp2_act(instruction="put it in the basket")
     assert calls[2]["inference_index"] == 2 and stamps(calls[2])[-1] == 49
     assert calls[2]["instruction"] == "put it in the basket"
     assert rpc.actions[-1][0] == "env.step"
@@ -346,10 +342,7 @@ def test_partial_or_terminal_execution_is_reported_without_extra_inference(
     if terminal == "success":
         rpc.success = True
     primitive = RoboDojoPrimitives(env=env, vla_client=client, check_cancelled=check)
-    vpp2_tool = ActionModelProvider(
-        "robodojo.vpp2", primitive.vpp2_act, model=client, preserve_result=False
-    ).tools()[0]
-    result = vpp2_tool(instruction="pick the block", max_chunks=2).data
+    result = primitive.vpp2_act(instruction="pick the block", max_chunks=2).data
     assert not result["completed"]
     assert result["requested_actions"] == 48
     assert result["executed_actions"] == (0 if terminal == "success" else 4)
@@ -383,10 +376,7 @@ def test_inference_failure_keeps_completed_chunk_counts(connected):
     primitive = RoboDojoPrimitives(
         env=env, vla_client=client, check_cancelled=lambda: None
     )
-    vpp2_tool = ActionModelProvider(
-        "robodojo.vpp2", primitive.vpp2_act, model=client, preserve_result=False
-    ).tools()[0]
-    result = vpp2_tool(instruction="pick the block", max_chunks=2).data
+    result = primitive.vpp2_act(instruction="pick the block", max_chunks=2).data
     assert result["executed_actions"] == 24 and result["executed_chunks"] == 1
     assert not result["completed"] and result["stop_reason"] == "inference_failed"
     assert env.policy_observation()["inference_index"] == 2

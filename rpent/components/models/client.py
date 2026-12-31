@@ -103,11 +103,15 @@ class BaseWAMClient(BaseAMClient):
 
     @property
     def uses_sessions(self) -> bool:
+        """Whether the remote WAM worker maintains cross-call session state."""
         if not isinstance(raw := self.model_meta.get("uses_sessions"), bool):
             raise ValueError(f"uses_sessions must be a bool, got {raw!r}")
         return raw
 
-    is_stateless = property(lambda self: not self.uses_sessions)
+    @property
+    def is_stateless(self) -> bool:
+        """Whether each prediction is independent of prior calls."""
+        return not self.uses_sessions
 
     def validate_contract(self, expected: AMControlSpec) -> None:
         """Require the platform's native control contract in cached metadata."""

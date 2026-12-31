@@ -11,7 +11,6 @@ from components.models.awomo05 import server
 from components.models.awomo05.client import Awomo05Client
 from components.sim.robodojo.access import ARX_X5_JOINT_FIELDS, CAMERAS
 from robots.robodojo.primitives import RoboDojoPrimitives
-from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import ToolCancelled
 
 
@@ -262,14 +261,8 @@ def test_task_instruction_comes_from_initial_observation_without_extra_queries(
         check_cancelled=lambda: None,
     )
     try:
-        awomo_tool = ActionModelProvider(
-            "robodojo.awomo05",
-            primitive.awomo05_act,
-            model=policy,
-            preserve_result=False,
-        ).tools()[0]
         for _ in range(2):
-            result = awomo_tool()
+            result = primitive.awomo05_act()
             assert not result.is_error
             assert result.data["executed_steps"] == 8
         assert native.frame == 16
@@ -281,7 +274,7 @@ def test_task_instruction_comes_from_initial_observation_without_extra_queries(
         assert instructions == ["stack the blocks"] * 17
         initial["instruction"] = "Another task"
         native.reset()
-        assert not awomo_tool().is_error
+        assert not primitive.awomo05_act().is_error
         assert native.frame == 8
         assert instructions[17:] == ["Another task"] * 9
     finally:
@@ -306,18 +299,12 @@ def test_model_inference_failure_also_blocks_native_primitives(
         raise failure
 
     client.get_action = fail
-    awomo_tool = ActionModelProvider(
-        "robodojo.awomo05",
-        executor.awomo05_act,
-        model=client,
-        preserve_result=False,
-    ).tools()[0]
     try:
-        result = awomo_tool(max_chunks=2).data
+        result = executor.awomo05_act(max_chunks=2).data
         assert str(failure) in result["error"]
         assert result["stop_reason"] == "synchronization_lost"
         native.resume_execution()
-        blocked = awomo_tool(max_chunks=1)
+        blocked = executor.awomo05_act(max_chunks=1)
         assert blocked.is_error and blocked.data["executed_steps"] == 0
         assert "unavailable" in blocked.data["error"]
         result = (
@@ -334,19 +321,13 @@ def test_model_inference_failure_also_blocks_native_primitives(
 
 def test_history_tracks_executed_actions_and_resets(policy_runtime):
     env, policy, primitive = policy_runtime("awomo05")
-    awomo_tool = ActionModelProvider(
-        "robodojo.awomo05",
-        primitive.awomo05_act,
-        model=policy,
-        preserve_result=False,
-    ).tools()[0]
-    assert awomo_tool().data["executed_steps"] == 8
+    assert primitive.awomo05_act().data["executed_steps"] == 8
     assert primitive.set_gripper(arm="left", val=0.7, steps=1).data["completed"]
-    assert awomo_tool().data["executed_steps"] == 8
+    assert primitive.awomo05_act().data["executed_steps"] == 8
     assert [e[1] for e in policy.events if e[0] == "observe"] == list(range(18))
     assert [e[1] for e in policy.events if e[0] == "infer"] == [0, 9]
     env.reset()
-    assert awomo_tool().data["executed_steps"] == 8
+    assert primitive.awomo05_act().data["executed_steps"] == 8
     assert policy.events[-11:] == [
         ("reset",),
         ("observe", 0),
@@ -480,14 +461,8 @@ def test_awomo05_predict_base_exception_propagates_and_invalidates(
         raise exc_cls("interrupted")
 
     policy.predict = boom
-    awomo_tool = ActionModelProvider(
-        "robodojo.awomo05",
-        primitive.awomo05_act,
-        model=policy,
-        preserve_result=False,
-    ).tools()[0]
     with pytest.raises(exc_cls):
-        awomo_tool(max_chunks=1)
+        primitive.awomo05_act(max_chunks=1)
     with pytest.raises(ExecutionSyncError):
         env.require_policy_ready()
 
@@ -501,13 +476,72 @@ def test_awomo05_predict_tool_refused_propagates_without_invalidating(policy_run
         raise ToolRefusedError("early refusal", code="early_refusal")
 
     policy.predict = refuse
-    awomo_tool = ActionModelProvider(
-        "robodojo.awomo05",
-        primitive.awomo05_act,
-        model=policy,
-        preserve_result=False,
-    ).tools()[0]
     with pytest.raises(ToolRefusedError, match="early refusal") as exc_info:
-        awomo_tool(max_chunks=1)
+        primitive.awomo05_act(max_chunks=1)
     assert exc_info.value.code == "early_refusal"
     env.require_policy_ready()
+
+
+@pytest.mark.parametrize("backend", ["awomo05", "vpp2"])
+def test_post_prepare_status_error_reports_runtime_failure_without_invalidating(
+    policy_runtime, backend
+):
+    env, policy, primitive = policy_runtime(backend)
+    orig_get_status = env.get_status
+    calls = 0
+
+    def fail_after_prepare():
+        nonlocal calls
+        calls += 1
+        # Call 1: _execute([]) init; call 2: pre-prepare episode_state;
+        # call 3: post-prepare episode_state (before model.predict).
+        if calls == 3:
+            raise RuntimeError("status rpc glitch")
+        return orig_get_status()
+
+    env.get_status = fail_after_prepare
+    res = (
+        primitive.awomo05_act(max_chunks=1)
+        if backend == "awomo05"
+        else primitive.vpp2_act(instruction="stack the blocks", max_chunks=1)
+    )
+    assert res.data["stop_reason"] == "runtime_failure"
+    assert "status rpc glitch" in res.data["error"]
+    env.require_policy_ready()
+    if backend == "awomo05":
+        assert policy.events == [("reset",), ("observe", 0)]
+
+
+def test_awomo05_prediction_context_enter_error_does_not_invalidate(
+    episode_policy, fake_env, tmp_path
+):
+    from contextlib import contextmanager
+
+    from rpent.session import EnvState
+    from rpent.session.env_capture import CapturingEnvClient
+
+    native, policy = fake_env(), episode_policy()
+    capturing = CapturingEnvClient(
+        native, EnvState(tmp_path), capture_call=lambda *_a, **_k: {}
+    )
+
+    @contextmanager
+    def broken_prediction(_instruction):
+        raise RuntimeError("capture context enter failed")
+        yield  # pragma: no cover
+
+    capturing.prediction = broken_prediction
+    primitive = RoboDojoPrimitives(
+        env=capturing,
+        vla_client=policy,
+        check_cancelled=lambda: None,
+        vla_backend="awomo05",
+    )
+    try:
+        res = primitive.awomo05_act(max_chunks=1)
+        assert res.data["stop_reason"] == "runtime_failure"
+        assert "capture context enter failed" in res.data["error"]
+        native.require_policy_ready()
+        assert policy.events == [("reset",), ("observe", 0)]
+    finally:
+        primitive.close()
