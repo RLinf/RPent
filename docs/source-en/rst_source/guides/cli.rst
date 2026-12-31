@@ -13,7 +13,7 @@ for an environment's full task options.
 Subcommands
 -----------
 
-``rpent`` groups environment management (``install``, ``list``, ``check``, ``doctor``), task execution (``run``), and utilities (``check-llm``, ``memory``, ``flywheel``) under one command.
+``rpent`` groups environment management (``install``, ``list``, ``check``, ``doctor``), task execution (``run``), and utilities (``check-llm``, ``memory``, ``flywheel``, ``mapping``) under one command.
 
 .. list-table::
    :header-rows: 1
@@ -33,6 +33,8 @@ Subcommands
      - Verify planner LLM connectivity and credentials (see :doc:`configure_planner`).
    * - ``rpent memory``
      - Validate, merge, or reindex local task memory (see :doc:`memory`).
+   * - ``rpent mapping``
+     - Prepare recorded RGB-D or stereo data for :doc:`offline mapping <mapping>`. With the environment active, you can also use ``rpent-mapping``.
    * - ``rpent flywheel``
      - Export recorded trajectories for VLA or VLM training (see :doc:`flywheel`).
 
@@ -40,9 +42,11 @@ Subcommands
 
    ``rpent`` selects a target virtual environment in this order:
 
-   1. An explicit ``--venv <dir>`` passed immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, or ``rpent flywheel``.
+   1. An explicit ``--venv <dir>`` passed immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, ``rpent flywheel``, or ``rpent mapping``.
    2. The active virtual environment (``VIRTUAL_ENV``).
    3. A matching default environment under ``.rpent/venvs/`` in the checkout: ``rpent run --robot <name>`` matches ``robot-<name>`` (or a unique composed environment containing it), ``rpent flywheel`` matches ``tool-flywheel``, ``rpent check-llm`` picks an environment with planner dependencies, and ``rpent memory`` uses any installed checkout environment.
+
+   By default, ``rpent mapping refine-depth`` uses ``tool-mapping_lingbot``. Other mapping commands prefer ``tool-mapping`` and also work if you installed only ``tool-mapping_lingbot``.
 
    ``rpent doctor --robot <name>`` always targets the default environment for ``robot-<name>`` directly, ignoring ``VIRTUAL_ENV``. If multiple composed default environments contain the same component, pass ``--venv <dir>`` to choose one.
 
@@ -51,6 +55,7 @@ Subcommands
       rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
       rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
       rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+      rpent mapping --venv .venv-mapping --help
 
 Common Options
 --------------

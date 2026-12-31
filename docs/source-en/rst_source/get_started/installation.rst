@@ -119,7 +119,7 @@ guide for extra system prerequisites or asset downloads.
      - ``rpent install --robot yam``
      - 3.11 · :doc:`../real_world_robots/yam`
 
-.. dropdown:: Standalone Model and Developer Environments
+.. dropdown:: Standalone Model, Tool, and Developer Environments
 
    .. list-table::
       :header-rows: 1
@@ -134,6 +134,12 @@ guide for extra system prerequisites or asset downloads.
       * - Standalone Molmo
         - ``rpent install --model molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
+      * - Offline mapping
+        - ``rpent install --tool mapping --venv .venv-mapping``
+        - 3.12 · :doc:`../guides/mapping`
+      * - Offline mapping with LingBot-Depth
+        - ``rpent install --tool mapping_lingbot --venv .venv-mapping``
+        - 3.12 · :ref:`Refine Depth <mapping-lingbot-depth>`
       * - Minimal core
         - ``rpent install --infra minimal --venv .venv-minimal``
         - 3.12 · CLI & discovery check

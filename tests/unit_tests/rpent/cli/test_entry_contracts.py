@@ -52,6 +52,7 @@ def test_entry_help_version_and_validation_errors(capsys) -> None:
         "check-llm",
         "memory",
         "flywheel",
+        "mapping",
     ):
         assert cmd in help_out
 
@@ -184,6 +185,7 @@ def test_entry_dispatches_install_subcommands_in_process_and_via_script(
             ["rpent check-llm", "--planner", "api"],
         ),
         (["memory", "validate"], "rpent.cli.memory", ["rpent memory", "validate"]),
+        (["mapping", "--help"], "rpent.cli.mapping", ["rpent mapping", "--help"]),
         (["flywheel", "--help"], "rpent.cli.flywheel", ["rpent flywheel", "--help"]),
     ],
 )
@@ -312,6 +314,7 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
         ("check-llm", ["--planner", "api"]),
         ("memory", ["validate"]),
         ("flywheel", ["--help"]),
+        ("mapping", ["--help"]),
     ):
         with pytest.raises(_ExecCalled):
             entry.main([subcmd, "--venv", str(venv), *extra], repo_root=tmp_path)
@@ -771,6 +774,11 @@ def test_entry_auto_discovers_default_venvs_for_utility_subcommands(
     assert entry.main(["flywheel", "--vla"], repo_root=tmp_path) == 1
     assert "rpent install --tool flywheel" in capsys.readouterr().err
 
+    assert entry.main(["mapping", "prepare-stereo"], repo_root=tmp_path) == 1
+    assert "`rpent install --tool mapping`" in capsys.readouterr().err
+    assert entry.main(["mapping", "refine-depth"], repo_root=tmp_path) == 1
+    assert "`rpent install --tool mapping_lingbot`" in capsys.readouterr().err
+
     assert entry.main(["run", "--", "-h"], repo_root=tmp_path) == 1
     assert "rpent install --robot <name>" in capsys.readouterr().err
 
@@ -784,6 +792,54 @@ def test_entry_auto_discovers_default_venvs_for_utility_subcommands(
 
     assert entry.main(["flywheel", "--vlm"], repo_root=tmp_path) == 0
     assert reexecs[-1] == (flywheel_venv.resolve(), ["flywheel", "--vlm"])
+
+
+@pytest.mark.parametrize(
+    ("installed", "args", "expected"),
+    [
+        (["mapping"], ["prepare-stereo"], "mapping"),
+        (["mapping"], ["raft-to-rgbd"], "mapping"),
+        (["mapping"], ["refine-depth", "--help"], "mapping"),
+        (["mapping_lingbot"], ["prepare-stereo"], "mapping_lingbot"),
+        (["mapping_lingbot"], ["refine-depth"], "mapping_lingbot"),
+        (["mapping", "mapping_lingbot"], ["init-template"], "mapping"),
+        (["mapping", "mapping_lingbot"], ["prepare-stereo"], "mapping"),
+        (["mapping", "mapping_lingbot"], ["raft-to-rgbd"], "mapping"),
+        (["mapping", "mapping_lingbot"], ["refine-depth"], "mapping_lingbot"),
+    ],
+)
+def test_mapping_launcher_selects_default_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    installed: list[str],
+    args: list[str],
+    expected: str,
+) -> None:
+    from rpent.install import installer
+
+    for tool in installed:
+        target = f"tool-{tool}"
+        venv = installer.default_venv(tmp_path, [target])
+        (venv / "bin").mkdir(parents=True)
+        (venv / "bin" / "python").touch()
+        installer.write_fingerprint(
+            venv, {"targets": [target], "components": {"tool-mapping": {}, target: {}}}
+        )
+
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv(entry._REEXEC_ENV, raising=False)
+    calls = []
+
+    def reexec(venv: Path, args: list[str], *, repo_root: Path) -> int:
+        calls.append((venv, args))
+        return 0
+
+    monkeypatch.setattr(entry, "_reexec_in_venv", reexec)
+    argv = ["mapping", *args]
+    assert entry.main(argv, repo_root=tmp_path) == 0
+    assert calls == [
+        (installer.default_venv(tmp_path, [f"tool-{expected}"]).resolve(), argv)
+    ]
 
 
 def test_entry_discovers_composed_default_venvs_and_uses_planner_fingerprint(

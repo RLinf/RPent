@@ -16,7 +16,7 @@
 
 Routes ``rpent <subcommand>`` across environment management (``install``,
 ``list``, ``check``, ``doctor``), task execution (``run``), and utilities
-(``check-llm``, ``memory``, ``flywheel``), while keeping legacy
+(``check-llm``, ``memory``, ``flywheel``, ``mapping``), while keeping legacy
 ``rpent --robot <name> ...`` invocations backward compatible.
 
 This module imports only the Python standard library at top level so it can be
@@ -45,7 +45,7 @@ from rpent.cli.checkout import (
 )
 
 INSTALL_SUBCOMMANDS = frozenset({"install", "list", "check", "doctor"})
-RUNTIME_SUBCOMMANDS = frozenset({"run", "check-llm", "memory", "flywheel"})
+RUNTIME_SUBCOMMANDS = frozenset({"run", "check-llm", "memory", "flywheel", "mapping"})
 ALL_SUBCOMMANDS = INSTALL_SUBCOMMANDS | RUNTIME_SUBCOMMANDS
 
 _REEXEC_ENV = "RPENT_CLI_REEXEC"
@@ -77,6 +77,7 @@ def _print_help() -> None:
         "  run         Run an RPent robot task or Dashboard\n"
         "  check-llm   Verify planner LLM connectivity and credentials\n"
         "  memory      Validate, merge, or reindex local task memory\n"
+        "  mapping     Prepare recorded RGB-D and stereo data for offline mapping\n"
         "  flywheel    Export recorded trajectories for VLA or VLM training\n"
         "\n"
         "Options:\n"
@@ -185,6 +186,13 @@ def _first_core_default_venv(repo_root: Path) -> Path | None:
     return None
 
 
+def mapping_component(args: Sequence[str]) -> str:
+    """Return the install target for the requested mapping subcommand."""
+    if args and args[0] == "refine-depth":
+        return "tool-mapping_lingbot"
+    return "tool-mapping"
+
+
 def _default_runtime_venv(
     command: str,
     robot_name: str | None,
@@ -199,11 +207,12 @@ def _default_runtime_venv(
         if robot_name is not None:
             return _default_robot_venv(robot_name, repo_root)
         return _first_core_default_venv(repo_root) if is_help else None
-    if command == "flywheel":
-        if _has_option(rest, "--vlm") or is_help:
-            matches = find_default_component_venvs(repo_root, "tool-flywheel")
+    if command in {"mapping", "flywheel"}:
+        component = mapping_component(rest) if command == "mapping" else "tool-flywheel"
+        if is_help or (command == "flywheel" and _has_option(rest, "--vlm")):
+            matches = find_default_component_venvs(repo_root, component)
             return matches[0] if matches else _first_core_default_venv(repo_root)
-        return _select_default_component_venv(repo_root, "tool-flywheel")
+        return _select_default_component_venv(repo_root, component)
     if command == "check-llm":
         for candidate in installed_default_venvs(repo_root):
             if _venv_has_planner(candidate):
@@ -442,6 +451,7 @@ def _dispatch_runtime(
         "direct": ("rpent.cli.main", "rpent"),
         "check-llm": ("rpent.cli.check_llm", "rpent check-llm"),
         "memory": ("rpent.cli.memory", "rpent memory"),
+        "mapping": ("rpent.cli.mapping", "rpent mapping"),
         "flywheel": ("rpent.cli.flywheel", "rpent flywheel"),
     }
     module_name, prog = module_map[command]
@@ -450,6 +460,9 @@ def _dispatch_runtime(
     except ModuleNotFoundError as exc:
         if command == "flywheel":
             install_hint = "rpent install --tool flywheel"
+        elif command == "mapping":
+            tool = mapping_component(rest).removeprefix("tool-")
+            install_hint = f"rpent install --tool {tool}"
         elif robot_name:
             install_hint = f"rpent install --robot {robot_name}"
         else:

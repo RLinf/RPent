@@ -23,7 +23,7 @@ Rules enforced against the current tree:
 - The spatial package imports only the standard library, NumPy and its own modules.
 - Layer import direction is ``rpent`` ← ``components/sim`` ← ``components/models``
   ← ``robots``. Core ``rpent/`` never imports concrete robots, simulators, models,
-  or tools (except ``rpent/cli/flywheel.py``). Tools depend only on ``rpent`` and
+  or tools (except ``rpent/cli/flywheel.py`` and ``rpent/cli/mapping.py``). Tools depend only on ``rpent`` and
   model clients. Sibling imports across robots require an explicit ``imports``
   declaration in ``component.toml``; sibling model/sim/tool imports are forbidden.
 - ``rpent/tools/``, ``components/sim/``, and ``robots/`` must not import
@@ -77,7 +77,7 @@ CORE_TOP_LEVEL_PACKAGES = frozenset(
         "utils",
     }
 )
-CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
+CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py", "rpent/cli/mapping.py"})
 ENV_SERVER_FORBIDDEN_PACKAGES = ("rpent.tools", "rpent.prompt", "rpent.planner")
 ENV_SERVER_ROBOT_FILES = frozenset({"env_server.py", "rlinf_env.py", "rpent_env.py"})
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})

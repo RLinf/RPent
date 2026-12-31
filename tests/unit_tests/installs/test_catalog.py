@@ -82,6 +82,21 @@ def test_documented_multi_component_and_variant_installs_resolve(catalog):
     assert sim_robodojo.overrides
 
 
+def test_mapping_lingbot_includes_the_base_tools_with_one_opencv(catalog):
+    base = resolve(["tool-mapping"], catalog)
+    full = resolve(["tool-mapping_lingbot"], catalog)
+    assert base.ok, base.errors
+    assert full.ok, full.errors
+    assert set(base.components) == {"tool-mapping"}
+    assert set(full.components) == {"tool-mapping", "tool-mapping_lingbot"}
+    assert "scipy" in base.dependencies()
+    assert not any(dep.startswith("mdm") for dep in base.dependencies())
+    assert any(dep.startswith("mdm @ ") for dep in full.dependencies())
+    for resolution in (base, full):
+        opencv = [dep for dep in resolution.dependencies() if dep.startswith("opencv-")]
+        assert opencv == ["opencv-python>=4.10,<5"]
+
+
 @pytest.mark.parametrize(
     "targets",
     [

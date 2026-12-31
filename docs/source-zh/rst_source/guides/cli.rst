@@ -11,7 +11,7 @@
 子命令
 ------
 
-``rpent`` 将环境管理（``install``、``list``、``check``、``doctor``）、任务运行（``run``）和常用工具（``check-llm``、``memory``、``flywheel``）统一在同一入口下。
+``rpent`` 将环境管理（``install``、``list``、``check``、``doctor``）、任务运行（``run``）和常用工具（``check-llm``、``memory``、``flywheel``、``mapping``）统一在同一入口下。
 
 .. list-table::
    :header-rows: 1
@@ -31,6 +31,8 @@
      - 检查规划器 LLM 连通性与凭据（见 :doc:`configure_planner`）。
    * - ``rpent memory``
      - 校验、合并或重建本地任务记忆索引（见 :doc:`memory`）。
+   * - ``rpent mapping``
+     - 处理录制的 RGB-D 或双目数据，供 :doc:`离线建图 <mapping>` 使用。激活环境后也可用 ``rpent-mapping``。
    * - ``rpent flywheel``
      - 导出采集轨迹用于 VLA 或 VLM 训练（见 :doc:`flywheel`）。
 
@@ -38,9 +40,11 @@
 
    ``rpent`` 按以下优先级选择目标虚拟环境：
 
-   1. 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后的显式 ``--venv <目录>`` 参数。
+   1. 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory``、``rpent flywheel`` 或 ``rpent mapping`` 之后的显式 ``--venv <目录>`` 参数。
    2. 当前已激活的虚拟环境（``VIRTUAL_ENV``）。
    3. 仓库 ``.rpent/venvs/`` 下匹配的默认环境：``rpent run --robot <名称>`` 匹配 ``robot-<名称>``\ （或唯一包含该机器人的组合环境），``rpent flywheel`` 匹配 ``tool-flywheel``，``rpent check-llm`` 选用包含规划器依赖的环境，``rpent memory`` 选用任一已安装的默认环境。
+
+   ``rpent mapping refine-depth`` 默认使用 ``tool-mapping_lingbot``。其他建图命令优先使用 ``tool-mapping``，只安装了 ``tool-mapping_lingbot`` 时也能直接运行。
 
    ``rpent doctor --robot <名称>`` 始终直接检查 ``robot-<名称>`` 对应的默认环境，不受当前已激活虚拟环境影响。若多个组合默认环境同时包含同一组件，请传入 ``--venv <目录>`` 指定目标环境。
 
@@ -49,6 +53,7 @@
       rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
       rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
       rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+      rpent mapping --venv .venv-mapping --help
 
 常用参数
 ------------
