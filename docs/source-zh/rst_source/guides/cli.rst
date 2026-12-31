@@ -44,6 +44,8 @@
    2. 当前已激活的虚拟环境（``VIRTUAL_ENV``）。
    3. 仓库 ``.rpent/venvs/`` 下匹配的默认环境：``rpent run --robot <名称>`` 匹配 ``robot-<名称>``\ （或唯一包含该机器人的组合环境），``rpent flywheel`` 匹配 ``tool-flywheel``，``rpent check-llm`` 选用包含规划器依赖的环境，``rpent memory`` 选用任一已安装的默认环境。
 
+   ``rpent mapping refine-depth`` 默认使用 ``tool-mapping_lingbot``。其他建图命令优先使用 ``tool-mapping``，只安装了 ``tool-mapping_lingbot`` 时也能直接运行。
+
    ``rpent doctor --robot <名称>`` 始终直接检查 ``robot-<名称>`` 对应的默认环境，不受当前已激活虚拟环境影响。若多个组合默认环境同时包含同一组件，请传入 ``--venv <目录>`` 指定目标环境。
 
    .. code-block:: bash

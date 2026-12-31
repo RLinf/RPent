@@ -46,6 +46,8 @@ Subcommands
    2. The active virtual environment (``VIRTUAL_ENV``).
    3. A matching default environment under ``.rpent/venvs/`` in the checkout: ``rpent run --robot <name>`` matches ``robot-<name>`` (or a unique composed environment containing it), ``rpent flywheel`` matches ``tool-flywheel``, ``rpent check-llm`` picks an environment with planner dependencies, and ``rpent memory`` uses any installed checkout environment.
 
+   By default, ``rpent mapping refine-depth`` uses ``tool-mapping_lingbot``. Other mapping commands prefer ``tool-mapping`` and also work if you installed only ``tool-mapping_lingbot``.
+
    ``rpent doctor --robot <name>`` always targets the default environment for ``robot-<name>`` directly, ignoring ``VIRTUAL_ENV``. If multiple composed default environments contain the same component, pass ``--venv <dir>`` to choose one.
 
    .. code-block:: bash

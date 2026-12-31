@@ -186,6 +186,13 @@ def _first_core_default_venv(repo_root: Path) -> Path | None:
     return None
 
 
+def mapping_component(args: Sequence[str]) -> str:
+    """Return the install target for the requested mapping subcommand."""
+    if args and args[0] == "refine-depth":
+        return "tool-mapping_lingbot"
+    return "tool-mapping"
+
+
 def _default_runtime_venv(
     command: str,
     robot_name: str | None,
@@ -200,11 +207,12 @@ def _default_runtime_venv(
         if robot_name is not None:
             return _default_robot_venv(robot_name, repo_root)
         return _first_core_default_venv(repo_root) if is_help else None
-    if command == "flywheel":
-        if _has_option(rest, "--vlm") or is_help:
-            matches = find_default_component_venvs(repo_root, "tool-flywheel")
+    if command in {"mapping", "flywheel"}:
+        component = mapping_component(rest) if command == "mapping" else "tool-flywheel"
+        if is_help or (command == "flywheel" and _has_option(rest, "--vlm")):
+            matches = find_default_component_venvs(repo_root, component)
             return matches[0] if matches else _first_core_default_venv(repo_root)
-        return _select_default_component_venv(repo_root, "tool-flywheel")
+        return _select_default_component_venv(repo_root, component)
     if command == "check-llm":
         for candidate in installed_default_venvs(repo_root):
             if _venv_has_planner(candidate):
@@ -452,6 +460,9 @@ def _dispatch_runtime(
     except ModuleNotFoundError as exc:
         if command == "flywheel":
             install_hint = "rpent install --tool flywheel"
+        elif command == "mapping":
+            tool = mapping_component(rest).removeprefix("tool-")
+            install_hint = f"rpent install --tool {tool}"
         elif robot_name:
             install_hint = f"rpent install --robot {robot_name}"
         else:

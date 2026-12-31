@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import sys
 
+from rpent.cli.entry import mapping_component
 from rpent.install.require import MissingComponentError, require
 
 
@@ -52,11 +53,8 @@ def main() -> int:
             return _print_uninstalled_help()
 
         return cli.main()
-    component = (
-        "tool-mapping_lingbot" if sys.argv[1:2] == ["refine-depth"] else "tool-mapping"
-    )
     try:
-        cli = require(component, "components.tools.mapping.cli")
+        cli = require(mapping_component(sys.argv[1:]), "components.tools.mapping.cli")
     except MissingComponentError as exc:
         print(exc, file=sys.stderr)
         return 1
