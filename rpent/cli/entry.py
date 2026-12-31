@@ -34,7 +34,15 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from rpent.cli.checkout import CheckoutNotFoundError, exec_process, resolve_checkout
+from rpent.cli.checkout import (
+    CheckoutNotFoundError,
+    exec_process,
+    find_default_component_venvs,
+    installed_default_venvs,
+    read_venv_fingerprint,
+    resolve_checkout,
+    venv_python,
+)
 
 INSTALL_SUBCOMMANDS = frozenset({"install", "list", "check", "doctor"})
 RUNTIME_SUBCOMMANDS = frozenset({"run", "check-llm", "memory", "flywheel"})
@@ -72,7 +80,8 @@ def _print_help() -> None:
         "  flywheel    Export recorded trajectories for VLA or VLM training\n"
         "\n"
         "Options:\n"
-        "  --venv DIR     Target virtual environment (re-execs runtime commands in DIR)\n"
+        "  --venv DIR     Target virtual environment (re-execs runtime commands in DIR;\n"
+        "                 `rpent run --robot <name>` auto-detects its default env)\n"
         "  -V, --version  Show RPent version and exit\n"
         "  -h, --help     Show this help message and exit\n"
         "\n"
@@ -81,11 +90,128 @@ def _print_help() -> None:
     sys.stdout.flush()
 
 
-def _venv_python(venv: Path) -> Path:
-    unix = venv / "bin" / "python"
-    if unix.exists():
-        return unix
-    return venv / "Scripts" / "python.exe"
+def _extract_robot_name(args: Sequence[str]) -> str | None:
+    """Return the robot name passed via ``--robot`` or ``--env`` before ``--``."""
+    robot: str | None = None
+    idx = 0
+    items = list(args)
+    while idx < len(items):
+        token = items[idx]
+        if token == "--":
+            break
+        if token in ("--robot", "--env"):
+            if idx + 1 < len(items):
+                robot = items[idx + 1]
+                idx += 2
+                continue
+            break
+        if token.startswith("--robot="):
+            robot = token.split("=", 1)[1]
+        elif token.startswith("--env="):
+            robot = token.split("=", 1)[1]
+        idx += 1
+    if not robot or robot.startswith("-"):
+        return None
+    if robot in {".", ".."} or "/" in robot or "\\" in robot:
+        return None
+    return robot
+
+
+def _select_default_component_venv(repo_root: Path, component: str) -> Path | None:
+    """Return the unique default checkout virtualenv for ``component``, or ``None``."""
+    matches = find_default_component_venvs(repo_root, component)
+    if not matches:
+        return None
+    if len(matches) > 1:
+        found = ", ".join(str(path) for path in matches)
+        raise ValueError(
+            f"multiple default environments contain {component!r}: {found}; "
+            "pass --venv <dir> to select one"
+        )
+    return matches[0]
+
+
+def _default_robot_venv(robot_name: str | None, repo_root: Path | None) -> Path | None:
+    """Return the checkout's default virtualenv for ``robot_name`` if installed."""
+    if robot_name is None or repo_root is None:
+        return None
+    target = robot_name if robot_name.startswith("robot-") else f"robot-{robot_name}"
+    return _select_default_component_venv(repo_root, target)
+
+
+def _venv_site_packages(venv: Path) -> list[Path]:
+    """Return existing site-packages directories inside ``venv``."""
+    dirs: list[Path] = []
+    lib_dir = venv / "lib"
+    if lib_dir.is_dir():
+        dirs.extend(
+            p for p in sorted(lib_dir.glob("python*/site-packages")) if p.is_dir()
+        )
+    win_site = venv / "Lib" / "site-packages"
+    if win_site.is_dir():
+        dirs.append(win_site)
+    return dirs
+
+
+def _venv_has_package(venv: Path, package: str) -> bool:
+    """Return whether ``venv`` installs top-level module or package ``package``."""
+    for site in _venv_site_packages(venv):
+        if (site / package).is_dir() or (site / f"{package}.py").is_file():
+            return True
+    return False
+
+
+def _venv_has_planner(venv: Path) -> bool:
+    """Return whether ``venv`` installs planner dependencies.
+
+    Reads ``uses_planner`` from ``rpent-install.json`` and falls back to
+    checking ``pydantic_ai`` only for pre-existing fingerprints that omit the
+    field.
+    """
+    fingerprint = read_venv_fingerprint(venv)
+    if fingerprint is None:
+        return False
+    uses_planner = fingerprint.get("uses_planner")
+    if isinstance(uses_planner, bool):
+        return uses_planner
+    return _venv_has_package(venv, "pydantic_ai")
+
+
+def _first_core_default_venv(repo_root: Path) -> Path | None:
+    """Return the first installed default checkout virtualenv with a fingerprint."""
+    for candidate in installed_default_venvs(repo_root):
+        if read_venv_fingerprint(candidate) is not None:
+            return candidate
+    return None
+
+
+def _default_runtime_venv(
+    command: str,
+    robot_name: str | None,
+    repo_root: Path | None,
+    rest: Sequence[str] = (),
+) -> Path | None:
+    """Return the checkout's default virtualenv for ``command`` if installed."""
+    if repo_root is None:
+        return None
+    is_help = _has_option(rest, "-h") or _has_option(rest, "--help")
+    if command in {"run", "direct"}:
+        if robot_name is not None:
+            return _default_robot_venv(robot_name, repo_root)
+        return _first_core_default_venv(repo_root) if is_help else None
+    if command == "flywheel":
+        if _has_option(rest, "--vlm") or is_help:
+            matches = find_default_component_venvs(repo_root, "tool-flywheel")
+            return matches[0] if matches else _first_core_default_venv(repo_root)
+        return _select_default_component_venv(repo_root, "tool-flywheel")
+    if command == "check-llm":
+        for candidate in installed_default_venvs(repo_root):
+            if _venv_has_planner(candidate):
+                return candidate
+        return None
+    if command == "memory":
+        return _first_core_default_venv(repo_root)
+    return None
 
 
 def _has_option(args: Sequence[str], flag: str) -> bool:
@@ -199,7 +325,7 @@ def _dispatch_install(
 
 def _reexec_in_venv(venv: Path, args: Sequence[str], *, repo_root: Path | None) -> int:
     resolved_venv = venv.expanduser().resolve()
-    python = _venv_python(resolved_venv)
+    python = venv_python(resolved_venv)
     if not python.exists():
         sys.stderr.write(
             f"virtualenv not found or missing Python interpreter: {resolved_venv}\n"
@@ -257,7 +383,7 @@ def _target_runtime_venv(explicit_venv: Path | None) -> Path | None:
     current_prefix = Path(sys.prefix).resolve()
     if resolved == current_prefix:
         return None
-    if explicit_venv is None and not _venv_python(resolved).exists():
+    if explicit_venv is None and not venv_python(resolved).exists():
         return None
     return resolved
 
@@ -289,12 +415,24 @@ def _dispatch_runtime(
             explicit_venv = sub_venv
             rest = sub_rest
 
+    robot_name = _extract_robot_name(rest) if command in {"run", "direct"} else None
+
     # Only the global launcher passes repo_root; a venv's own `rpent` stays put.
     target_venv = (
         _target_runtime_venv(explicit_venv)
         if explicit_venv is not None or repo_root is not None
         else None
     )
+    if (
+        target_venv is None
+        and explicit_venv is None
+        and repo_root is not None
+        and not os.environ.get("VIRTUAL_ENV")
+        and not os.environ.get(_REEXEC_ENV)
+    ):
+        auto_venv = _default_runtime_venv(command, robot_name, repo_root, rest)
+        if auto_venv is not None:
+            target_venv = _target_runtime_venv(auto_venv)
     if target_venv is not None:
         reexec_args = [command, *rest] if command in RUNTIME_SUBCOMMANDS else list(rest)
         return _reexec_in_venv(target_venv, reexec_args, repo_root=repo_root)
@@ -310,10 +448,16 @@ def _dispatch_runtime(
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
+        if command == "flywheel":
+            install_hint = "rpent install --tool flywheel"
+        elif robot_name:
+            install_hint = f"rpent install --robot {robot_name}"
+        else:
+            install_hint = "rpent install --robot <name>"
         sys.stderr.write(
             f"cannot run `rpent {command if command != 'direct' else 'run'}` in this "
-            f"Python environment (missing {exc.name!r}); activate an RPent virtualenv "
-            "or pass `--venv <dir>` (install one with `rpent install --robot <name>`).\n"
+            f"Python environment (missing {exc.name!r}); install it with "
+            f"`{install_hint}`, activate a virtualenv, or pass `--venv <dir>`.\n"
         )
         return 1
     os.environ.pop(_REEXEC_ENV, None)
@@ -393,12 +537,16 @@ def main(
                 "use `rpent run --venv <dir> --robot <name> ...`\n"
             )
             return 2
-        return _dispatch_runtime(
-            "direct",
-            remaining,
-            explicit_venv=None,
-            repo_root=repo_root,
-        )
+        try:
+            return _dispatch_runtime(
+                "direct",
+                remaining,
+                explicit_venv=None,
+                repo_root=repo_root,
+            )
+        except ValueError as exc:
+            sys.stderr.write(f"rpent: {exc}\n")
+            return 2
 
     valid = ", ".join(sorted(ALL_SUBCOMMANDS))
     sys.stderr.write(

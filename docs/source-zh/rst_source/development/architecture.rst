@@ -65,6 +65,8 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
 
 打包上，PyPI wheel（``RPENT_WHEEL_SCOPE=core``）仅包含 ``rpent/``\ （核心运行时与可选扩展 ``rpent[planner]``），而源码仓库通过各目录的 ``component.toml`` 清单配合 ``rpent install`` 为 ``robots/`` 与 ``components/`` 创建隔离环境。
 
+由于不同仿真环境和动作模型依赖相互冲突的 Python、CUDA 和 MuJoCo 版本，``cli/`` 将零依赖的 ``rpent`` 启动器与 ``.rpent/venvs/`` 下的组件虚拟环境解耦。启动器先定位当前源码仓库，直接针对清单执行 ``install``、``list``、``check`` 和 ``doctor``，并将运行时子命令（``run``、``check-llm``、``memory``、``flywheel``）切入目标虚拟环境执行；目标环境按显式 ``--venv``、当前激活的 ``VIRTUAL_ENV``、``rpent-install.json`` 记录的默认环境顺序解析。
+
 .. code-block:: text
 
    rpent/            # 核心：契约、调度、模型基类
@@ -100,6 +102,7 @@ RPent 将任务规划、工具执行和环境运行分开：规划器选择工�
      models/         # 模型服务，每个子目录一个可安装组件
      tools/          # 只依赖 rpent 与模型 client 的工具
      infra/          # 基础设施组件：只有清单，没有代码
+   cli/              # 零依赖 rpent 启动器包
    rpent-install.sh  # 在干净源码目录中引导安装器
    tests/
      tooling/        # 仓库结构与导入边界检查
