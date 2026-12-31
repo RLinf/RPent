@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,30 +27,134 @@ from robots.libero import tools as libero_tools
 from robots.libero.toolkit import LiberoToolkit
 from robots.robocasa import tools as robocasa_tools
 from robots.robocasa.primitives import RoboCasaPrimitives
+from robots.robocasa.rldx_skill import RoboCasaActionModelDriver, build_rldx_providers
 from robots.robodojo import tools as robodojo_tools
 from robots.robodojo.primitives import RoboDojoPrimitives
 from robots.robodojo.toolkit import RoboDojoToolkit
 from robots.robotwin import tools as robotwin_tools
-from robots.robotwin.primitives import RoboTwinPrimitives
+from robots.robotwin.primitives import RoboTwinPrimitives, build_action_model_provider
 from robots.robotwin.toolkit import RoboTwinToolkit
 from robots.yam import tools as yam_tools
-from robots.yam.toolkit import YamToolkit
+from robots.yam.primitives import YamActionModelDriver
+from robots.yam.toolkit import YamToolkit, _YamActionModelProvider
 from rpent.tools import iter_tools
 from rpent.tools.common import CommonTools
 
+_STUB_MODEL = SimpleNamespace(
+    predict=lambda obs: [],
+    action_type="ee",
+    is_stateless=False,
+)
+_STUB_ENV = SimpleNamespace(
+    register_policy_observer=lambda cb: None,
+    unregister_policy_observer=lambda cb: None,
+)
+
+
+def _noop_cancel() -> None:
+    return None
+
+
+def _franka_provider_tools() -> list:
+    return list(
+        franka_tools.FrankaPrimitives(
+            env=None,
+            model=_STUB_MODEL,
+            task_description="",
+            check_cancelled=_noop_cancel,
+        )
+        .make_vla_grasp_provider()
+        .tools()
+    )
+
+
+def _yam_provider_tools() -> list:
+    return list(
+        _YamActionModelProvider(
+            driver=YamActionModelDriver(None),
+            model=_STUB_MODEL,
+            check_cancelled=_noop_cancel,
+        ).tools()
+    )
+
+
+def _robocasa_provider_tools() -> list:
+    providers = build_rldx_providers(
+        driver=RoboCasaActionModelDriver(env_client=None, vla_client=_STUB_MODEL),
+        model=_STUB_MODEL,
+        check_cancelled=_noop_cancel,
+    )
+    return [tool for provider in providers for tool in provider.tools()]
+
+
+def _robodojo_provider_tools() -> list:
+    return [
+        RoboDojoPrimitives(
+            env=_STUB_ENV,
+            check_cancelled=_noop_cancel,
+            vla_client=_STUB_MODEL,
+            vla_backend="vpp2",
+        ).build_policy_tool("vpp2"),
+        RoboDojoPrimitives(
+            env=_STUB_ENV,
+            check_cancelled=_noop_cancel,
+            vla_client=_STUB_MODEL,
+            vla_backend="awomo05",
+        ).build_policy_tool("awomo05"),
+    ]
+
+
+def _robotwin_provider_tools() -> list:
+    return [
+        *build_action_model_provider(
+            RoboTwinPrimitives(
+                env=None,
+                model=_STUB_MODEL,
+                seed=0,
+                check_cancelled=_noop_cancel,
+                policy_kind="vla",
+            ),
+            check_cancelled=_noop_cancel,
+        ).tools(),
+        *build_action_model_provider(
+            RoboTwinPrimitives(
+                env=None,
+                model=_STUB_MODEL,
+                seed=0,
+                check_cancelled=_noop_cancel,
+                policy_kind="wam",
+            ),
+            check_cancelled=_noop_cancel,
+        ).tools(),
+    ]
+
+
 TOOL_DECLARATIONS = {
     "common": list(iter_tools(CommonTools)),
-    "franka": list(
-        iter_tools(franka_tools.FrankaPrimitives, franka_tools, franka_perception)
-    ),
+    "franka": [
+        *iter_tools(franka_tools.FrankaPrimitives, franka_tools, franka_perception),
+        *_franka_provider_tools(),
+    ],
     "dual_franka": DualFrankaToolkit.declared_tools(),
-    "yam": list(iter_tools(YamToolkit, yam_tools)),
+    "yam": [
+        *iter_tools(YamToolkit, yam_tools),
+        *_yam_provider_tools(),
+    ],
     "libero": list(
         iter_tools(libero_tools, libero_tools.LiberoPrimitives, LiberoToolkit)
     ),
-    "robocasa": list(iter_tools(robocasa_tools, RoboCasaPrimitives)),
-    "robodojo": list(iter_tools(robodojo_tools, RoboDojoPrimitives, RoboDojoToolkit)),
-    "robotwin": list(iter_tools(robotwin_tools, RoboTwinPrimitives, RoboTwinToolkit)),
+    "robocasa": [
+        *iter_tools(robocasa_tools, RoboCasaPrimitives),
+        *_robocasa_provider_tools(),
+    ],
+    "robodojo": [
+        *iter_tools(robodojo_tools, RoboDojoPrimitives, RoboDojoToolkit),
+        *_robodojo_provider_tools(),
+    ],
+    "robotwin": [
+        *iter_tools(robotwin_tools, RoboTwinPrimitives, RoboTwinToolkit),
+        *_robotwin_provider_tools(),
+    ],
 }
 
 

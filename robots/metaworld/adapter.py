@@ -72,7 +72,7 @@ def _calibrated_frame(
 
 
 class MetaWorldAdapter:
-    """Thin MetaWorld driver implementing ``ObservationSource``, ``ArmDriver``, ``GripperDriver``, and ``ActionModelDriver``."""
+    """MetaWorld driver for observation, arm, gripper, and action-model protocols."""
 
     spec = ArmSpec(
         arms=("default",),
@@ -132,7 +132,7 @@ class MetaWorldAdapter:
     def execute_action_chunk(
         self, actions: Sequence[Sequence[float]] | np.ndarray
     ) -> ChunkOutcome:
-        """Execute one action chunk via ``step_action`` with single-poll cancellation."""
+        """Execute one action chunk, stopping on cancellation or episode end."""
         return step_actions_with_cancel(
             actions,
             self.step_action,
@@ -252,6 +252,7 @@ def build_metaworld_toolkit(
                 ActionModelProvider(
                     driver=adapter,
                     model=wam_client,
+                    tool_name="wam_act",
                     check_cancelled=toolkit.raise_if_cancelled,
                     namespace="metaworld.wam",
                     description=(

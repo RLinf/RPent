@@ -313,6 +313,10 @@ class EpisodePolicy:
         self.events.append(("infer", self.step))
         return [{"expected_step": self.step + i} for i in range(1, 9)]
 
+    def predict(self, observation=None, options=None):
+        del observation, options
+        return self.get_action()
+
     def end_episode(self):
         self.events.append(("end",))
 
@@ -335,6 +339,10 @@ class VPP2Policy:
     def infer(self, observation, instruction):
         self.events.append(("infer", self.env.frame))
         return [{"expected_step": self.env.frame + i} for i in range(1, 25)]
+
+    def predict(self, observation, options=None):
+        del options
+        return self.infer(observation, observation["instruction"])
 
 
 @pytest.fixture

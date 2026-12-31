@@ -35,8 +35,37 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.tools import Tool, iter_tools
 from rpent.tools.base import tool
 from rpent.tools.exploration import AttemptBudget
+from rpent.tools.protocol import BaseToolProvider
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import ToolCancelled, ToolResult
 from rpent.utils.logging import get_output_dir
+
+
+class _GuardedVlaProvider(BaseToolProvider):
+    """Wrap an ActionModelProvider with DualFranka motion and run guards."""
+
+    def __init__(
+        self,
+        provider: ActionModelProvider,
+        driver: dual_franka_tools.DualFrankaActionModelDriver,
+        guard_vla: Callable[..., ToolResult],
+    ) -> None:
+        super().__init__(provider.name)
+        self._provider = provider
+        self._driver = driver
+        self._guard_vla = guard_vla
+
+    def tools(self) -> tuple[Tool, ...]:
+        return tuple(
+            tool_def.with_handler(
+                partial(self._guard_vla, tool_def.handler, self._driver)
+            )
+            for tool_def in self._provider.tools()
+        )
+
+    def close(self) -> None:
+        self._provider.close()
+
 
 if TYPE_CHECKING:
     from rpent.memory import MemoryManager
@@ -549,10 +578,37 @@ class DualFrankaToolkit(FrankaToolkit):
                 )
                 if definition.name not in {"vla_grasp", "set_gripper"}
             ),
+            *dual_franka_tools.declared_vla_tools(),
             franka_tools.view_camera_meta.wrap(
                 description="Read camera intrinsics, serials, and projection metadata for the dual-Franka rig."
             ),
         ]
+
+    def _guard_vla(
+        self,
+        inner: Callable[..., ToolResult],
+        driver: dual_franka_tools.DualFrankaActionModelDriver,
+        **kwargs: Any,
+    ) -> ToolResult:
+        def _invoke(**call_kwargs: Any) -> ToolResult:
+            driver.begin_run(requested_prompt=call_kwargs.get("prompt", ""))
+            try:
+                return inner(**call_kwargs)
+            finally:
+                driver.end_run()
+
+        return self._guard_motion(_invoke, **kwargs)
+
+    def _mount_vla_providers(self) -> None:
+        for spec in dual_franka_tools._VLA_SKILL_SPECS:
+            provider, driver = dual_franka_tools.build_vla_provider(
+                spec=spec,
+                env=self._primitives.env,
+                model=self._primitives.model,
+                vla_instruction=self._primitives._vla_instruction,
+                check_cancelled=self.raise_if_cancelled,
+            )
+            self.mount(_GuardedVlaProvider(provider, driver, self._guard_vla))
 
     def _register_tools(self) -> None:
         state_handlers = {
@@ -578,6 +634,8 @@ class DualFrankaToolkit(FrankaToolkit):
         )
         for definition in self.declared_tools():
             name = definition.name
+            if name in dual_franka_tools._VLA_SKILL_SPECS_BY_NAME:
+                continue
             handler = state_handlers.get(name) or getattr(self._primitives, name)
             if name in _MOTION_TOOLS:
                 handler = partial(self._guard_motion, handler)
@@ -586,6 +644,8 @@ class DualFrankaToolkit(FrankaToolkit):
             elif name == "describe_dual_franka_setup":
                 handler = partial(self._describe_setup, handler)
             self.add_tool(definition.with_handler(handler))
+        if self._primitives.model is not None:
+            self._mount_vla_providers()
         finish = self._tools["finish"]
         guard = (
             self._guarded_finish

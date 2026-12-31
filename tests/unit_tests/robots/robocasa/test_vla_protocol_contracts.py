@@ -33,6 +33,10 @@ from components.tools.flywheel.reader import iter_trajectories, read_array
 from robots.robocasa.env_client import RoboCasaEnvClient
 from robots.robocasa.primitives import RoboCasaPrimitives
 from robots.robocasa.prompt_bundle import system_prompt
+from robots.robocasa.rldx_skill import (
+    RoboCasaActionModelDriver,
+    build_rldx_providers,
+)
 from robots.robocasa.toolkit import _capture_robocasa_call
 from rpent.components.env.action_spec import box_action_spec
 from rpent.components.env.facade import BaseEnvFacade
@@ -43,6 +47,7 @@ from rpent.session import EnvState, Payload
 from rpent.session.env_capture import CapturingEnvClient, ToolCallCapture
 from rpent.tools import Toolkit, ToolResult, iter_tools
 from rpent.tools.direct_action import direct_action_tool
+from rpent.tools.robot.capabilities import ActionModelDriver
 from rpent.utils.rpc import RpcError
 
 
@@ -102,11 +107,10 @@ def test_prompt_requires_live_task_language_and_fresh_geometry(tmp_path: Path) -
 
 
 def test_vla_tool_schema_hides_historical_prompt_override() -> None:
-    vla_specs = {
-        spec.name: spec
-        for spec in iter_tools(RoboCasaPrimitives)
-        if spec.name.startswith("rldx_")
-    }
+    driver = RoboCasaActionModelDriver(SimpleNamespace())
+    model = SimpleNamespace(predict=lambda obs: {}, is_stateless=False)
+    providers = build_rldx_providers(driver=driver, model=model)
+    vla_specs = {tool.name: tool for provider in providers for tool in provider.tools()}
 
     assert set(vla_specs) == {"rldx_skill", "rldx_arm"}
     for spec in vla_specs.values():
@@ -334,11 +338,21 @@ class _Backend:
 class _VLA:
     def __init__(self):
         self.inputs = []
+        self._pending_reset = False
+
+    def request_reset(self) -> None:
+        self._pending_reset = True
 
     def get_modality_config(self):
         return {"video_delta_indices": [-2, 0], "hist_maxlen": 3}
 
-    def predict(self, obs, options):
+    def predict(self, obs, options=None):
+        if options is None:
+            reset = self._pending_reset
+            self._pending_reset = False
+            options = {"reset_memory": [reset]}
+        elif "reset_memory" in options:
+            self._pending_reset = False
         self.inputs.append((deepcopy(obs), deepcopy(options)))
         return {
             "action.end_effector_position": np.full((1, 4, 3), 0.25),
@@ -442,6 +456,12 @@ def test_robocasa_tools_capture_executed_actions_and_rldx_history(
         primitives = _primitives(env, tmp_path)
         assert primitives._rldx.env is env
         toolkit.add_tools(iter_tools(primitives))
+        for provider in build_rldx_providers(
+            driver=primitives._rldx,
+            model=primitives._rldx._vla_client,
+            get_primitives=lambda: primitives,
+        ):
+            toolkit.mount(provider)
         toolkit.add_tool(
             direct_action_tool(env.action_specs, primitives.execute_action)
         )
@@ -581,3 +601,246 @@ def test_robocasa_failed_step_keeps_prior_steps_and_ends_prediction_scope(
         (2, 3),
     ]
     assert [item["action_id"] for item in selected["rejected"]] == [recovered.action_id]
+
+
+def _make_driver_env(*, success_on_call: int | None = None, static: bool = False):
+    counts = {"steps": 0, "checks": 0}
+    raw_obs = {
+        "language": "Open the left drawer.",
+        "robot0_gripper_qpos": np.array([0.02, -0.02], dtype=np.float32),
+        "robot0_base_pos": np.zeros(3, dtype=np.float32),
+        "robot0_base_quat": np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+        "robot0_base_to_eef_pos": np.zeros(3, dtype=np.float32),
+        "robot0_base_to_eef_quat": np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+    }
+
+    def step(action):
+        del action
+        counts["steps"] += 1
+        if not static:
+            raw_obs["robot0_base_to_eef_pos"] = np.full(
+                3, float(counts["steps"]), dtype=np.float32
+            )
+
+    def check_success():
+        counts["checks"] += 1
+        return success_on_call is not None and counts["checks"] >= success_on_call
+
+    return SimpleNamespace(
+        current_raw_obs=raw_obs,
+        eef_pos=np.zeros(3, dtype=np.float64),
+        gripper_qpos=np.array([0.02, -0.02], dtype=np.float64),
+        step=step,
+        check_success=check_success,
+        get_task_language=lambda: "Open the left drawer.",
+        render_camera=lambda name, height, width: np.zeros(
+            (height, width, 3), dtype=np.uint8
+        ),
+        grasp_contact=lambda: (False, None),
+        reassemble_env_action=lambda action: action,
+    )
+
+
+def _wire_fake_unmap(driver: RoboCasaActionModelDriver) -> None:
+    driver.VLA_OBS_RES = 4
+    driver._unmap = lambda fields: np.concatenate(
+        [
+            np.where(value >= 0.5, 1.0, -1.0)
+            if key in ("action.gripper_close", "action.control_mode")
+            else value
+            for key, value in fields.items()
+        ]
+    )
+
+
+def test_rldx_providers_implement_action_model_driver_and_status_outcomes(
+    monkeypatch,
+) -> None:
+    for name in (
+        "RLDX_MAX_CHUNKS",
+        "RLDX_ACTION_STEPS_PER_CHUNK",
+        "RLDX_SETTLE_PATIENCE",
+        "RLDX_VIDEO_DIR",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    # 1. Settled outcome via rldx_skill (base_clip=None)
+    env_settled = _make_driver_env(static=True)
+    vla_settled = _VLA()
+    driver_settled = RoboCasaActionModelDriver(env_settled, vla_client=vla_settled)
+    assert isinstance(driver_settled, ActionModelDriver)
+    _wire_fake_unmap(driver_settled)
+    skill_provider, arm_provider = build_rldx_providers(
+        driver=driver_settled, model=vla_settled
+    )
+    skill_tool = skill_provider.tools()[0]
+    arm_tool = arm_provider.tools()[0]
+    assert skill_tool.requires_action_model is True
+    assert skill_tool.preserve_result is False
+    assert arm_tool.requires_action_model is True
+    assert arm_tool.preserve_result is False
+
+    out_settled = skill_tool.handler(
+        prompt="short", max_chunks=5, n_action_steps=2, settle_patience=2
+    ).data
+    assert out_settled["ok"] is True
+    assert out_settled["status"] == "settled"
+    assert out_settled["chunks"] == 2
+    assert out_settled["steps_applied"] == 4
+    assert out_settled["base_clip"] is None
+    assert out_settled["effective_prompt"] == "Open the left drawer."
+    assert out_settled["prompt_overridden"] is True
+    assert out_settled["requested_prompt"] == "short"
+    assert driver_settled.has_active_run is False
+    for key in (
+        "grasped",
+        "grasp_detected",
+        "grasp_contact",
+        "held_apart",
+        "grasp_obj",
+        "gripper_qpos",
+        "peak_lift",
+        "base_drift",
+    ):
+        assert key in out_settled
+    assert [opts["reset_memory"] for _, opts in vla_settled.inputs] == [[True], [False]]
+
+    # 2. Success outcome via rldx_arm (base_clip=0.1 default)
+    env_success = _make_driver_env(success_on_call=2)
+    vla_success = _VLA()
+    driver_success = RoboCasaActionModelDriver(env_success, vla_client=vla_success)
+    _wire_fake_unmap(driver_success)
+    _, arm_provider = build_rldx_providers(driver=driver_success, model=vla_success)
+    out_success = (
+        arm_provider.tools()[0]
+        .handler(
+            prompt="Open the left drawer.",
+            max_chunks=5,
+            n_action_steps=2,
+            settle_patience=99,
+        )
+        .data
+    )
+    assert out_success["status"] == "success"
+    assert out_success["chunks"] == 2
+    assert out_success["steps_applied"] == 4
+    assert out_success["base_clip"] == 0.1
+    assert out_success["prompt_overridden"] is False
+    assert driver_success.has_active_run is False
+
+
+def test_rldx_provider_clears_active_run_on_error(monkeypatch) -> None:
+    monkeypatch.delenv("RLDX_VIDEO_DIR", raising=False)
+    env = _make_driver_env()
+
+    def boom(action):
+        del action
+        raise RuntimeError("step exploded")
+
+    env.step = boom
+    vla = _VLA()
+    driver = RoboCasaActionModelDriver(env, vla_client=vla)
+    _wire_fake_unmap(driver)
+    skill_provider, _ = build_rldx_providers(driver=driver, model=vla)
+    with pytest.raises(RuntimeError, match="step exploded"):
+        skill_provider.tools()[0].handler(
+            prompt="Open the left drawer.", max_chunks=2, n_action_steps=2
+        )
+    assert driver.has_active_run is False
+
+
+def test_rldx_provider_applies_env_overrides(monkeypatch) -> None:
+    monkeypatch.setenv("RLDX_MAX_CHUNKS", "1")
+    monkeypatch.setenv("RLDX_ACTION_STEPS_PER_CHUNK", "3")
+    monkeypatch.setenv("RLDX_SETTLE_PATIENCE", "99")
+    monkeypatch.delenv("RLDX_VIDEO_DIR", raising=False)
+
+    env = _make_driver_env(static=True)
+    vla = _VLA()
+    driver = RoboCasaActionModelDriver(env, vla_client=vla)
+    _wire_fake_unmap(driver)
+    skill_provider, _ = build_rldx_providers(driver=driver, model=vla)
+    out = (
+        skill_provider.tools()[0]
+        .handler(
+            prompt="Open the left drawer.",
+            max_chunks=5,
+            n_action_steps=1,
+            settle_patience=1,
+        )
+        .data
+    )
+    assert out["status"] == "cap"
+    assert out["chunks"] == 1
+    assert out["steps_applied"] == 3
+    assert out["effective_max_chunks"] == 1
+    assert out["effective_n_action_steps"] == 3
+    assert out["effective_settle_patience"] == 99
+
+
+def test_rldx_preserves_desync_and_last_prompt_on_pre_reset_failure(
+    monkeypatch,
+) -> None:
+    from robots.robocasa.rldx_skill import (
+        DEFAULT_RLDX_MAX_CHUNKS_CAP,
+        RldxSkillExtraArgs,
+    )
+    from rpent.tools import ToolPreExecutionError, ToolRefusedError
+    from rpent.tools.toolkit import ToolCancelled
+
+    monkeypatch.delenv("RLDX_MAX_CHUNKS", raising=False)
+    monkeypatch.delenv("RLDX_ACTION_STEPS_PER_CHUNK", raising=False)
+    monkeypatch.delenv("RLDX_SETTLE_PATIENCE", raising=False)
+    monkeypatch.delenv("RLDX_VIDEO_DIR", raising=False)
+
+    # 1. settle_patience uses default_factory (reads env dynamically).
+    assert RldxSkillExtraArgs(prompt="x").settle_patience == 999
+    monkeypatch.setenv("RLDX_SETTLE_PATIENCE", "42")
+    assert RldxSkillExtraArgs(prompt="x").settle_patience == 42
+    monkeypatch.delenv("RLDX_SETTLE_PATIENCE", raising=False)
+
+    # 2. ToolRefusedError on invalid max_chunks preserves _vla_desync & _last_prompt.
+    env = _make_driver_env(static=True)
+    vla = _VLA()
+    driver = RoboCasaActionModelDriver(env, vla_client=vla)
+    driver._last_prompt = "previous task"
+    _wire_fake_unmap(driver)
+    fake_primitives = SimpleNamespace(_vla_desync=True, _recording=False)
+    skill_provider, _ = build_rldx_providers(
+        driver=driver, model=vla, get_primitives=lambda: fake_primitives
+    )
+    with pytest.raises(ToolRefusedError):
+        skill_provider.tools()[0].handler(
+            prompt="Open the left drawer.",
+            max_chunks=DEFAULT_RLDX_MAX_CHUNKS_CAP + 1,
+        )
+    assert fake_primitives._vla_desync is True
+    assert driver._last_prompt == "previous task"
+    assert driver.has_active_run is False
+
+    # 3. Pre-step ToolPreExecutionError / ToolCancelled inside predict preserves both.
+    orig_predict = vla.predict
+    for exc in (
+        ToolCancelled("cancelled"),
+        ToolPreExecutionError("predict failed", code="action_model_predict_failed"),
+    ):
+        vla.predict = lambda obs, options=None, _exc=exc: (_ for _ in ()).throw(_exc)
+        with pytest.raises(type(exc)):
+            skill_provider.tools()[0].handler(
+                prompt="Open the left drawer.", max_chunks=2, n_action_steps=2
+            )
+        assert fake_primitives._vla_desync is True
+        assert driver._last_prompt == "previous task"
+        assert driver.has_active_run is False
+
+    # 4. Subsequent healthy call triggers reset and clears _vla_desync.
+    vla.predict = orig_predict
+    out = (
+        skill_provider.tools()[0]
+        .handler(prompt="Open the left drawer.", max_chunks=1, n_action_steps=2)
+        .data
+    )
+    assert out["ok"] is True
+    assert fake_primitives._vla_desync is False
+    assert driver._last_prompt == "Open the left drawer."
+    assert vla.inputs[0][1]["reset_memory"] == [True]

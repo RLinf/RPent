@@ -57,10 +57,15 @@ class BaseAMClient:
 
 
 class BaseVLAClient(BaseAMClient):
-    """Preserve the VLA RPC contract for existing model clients."""
+    """Preserve the VLA RPC contract for existing model clients.
+
+    Defaults to ``is_stateless = False`` (fail-closed) so stateful VLA
+    backends are never misclassified as safe to retry after a failed call.
+    """
 
     PREDICT_METHOD = "vla.predict"
     MODEL_META_METHOD = "vla.get_model_meta"
+    is_stateless: bool = False
     _TIMEOUT_S: dict[str, float] = {"default": 30.0, "predict": 120.0}
 
     def __init__(self, client: Any) -> None:
@@ -102,7 +107,8 @@ class BaseWAMClient(BaseAMClient):
         """Return whether this WAM worker keeps per-session state across calls."""
         if "uses_sessions" not in self.model_meta:
             raise ValueError(
-                "WAM model_meta is missing required boolean 'uses_sessions'"
+                "WAM model_meta is missing required boolean 'uses_sessions', "
+                f"got keys {sorted(self.model_meta, key=repr)!r}"
             )
         raw = self.model_meta["uses_sessions"]
         if not isinstance(raw, bool):

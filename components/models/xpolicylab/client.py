@@ -29,6 +29,8 @@ class XPolicyLabVLAClient(BaseVLAClient):
     that protocol, including the backend's stateful ``reset`` operation.
     """
 
+    is_stateless: bool = False
+
     def healthz(self) -> dict[str, Any]:
         return self._client.call("healthz")
 

@@ -21,7 +21,11 @@ from typing import Annotated
 import numpy as np
 from pydantic import Field
 
-from robots.robocasa.rldx_skill import RLDXSkill
+from robots.robocasa.rldx_skill import (
+    RoboCasaActionModelDriver,
+    attach_rldx_metadata,
+    resolve_rldx_call,
+)
 from rpent.spatial.orientation import quat_to_rotmat, rotmat_to_rpy, to_wxyz
 from rpent.tools import ToolResult, tool
 from rpent.tools.motion import positive_finite, servo_move_to
@@ -64,7 +68,7 @@ class RoboCasaPrimitives:
         self.env.reset()
         self._fwd_offset = None  # world_forward_heading = base_yaw + offset
         self._cam_meta_cache = {}
-        self._rldx = RLDXSkill(
+        self._rldx = RoboCasaActionModelDriver(
             self.env, vla_client=vla_client, check_cancelled=check_cancelled
         )
         # "mid-call" desync guard: True whenever a NON-VLA primitive (move/navigate/
@@ -553,56 +557,32 @@ class RoboCasaPrimitives:
     ):
         """Execute RLDX with the environment's live, full task language."""
         del use_prompt  # Accepted for compatibility with historical task recipes.
-        configured_max_chunks = os.environ.get("RLDX_MAX_CHUNKS")
-        if configured_max_chunks is not None:
-            max_chunks = int(configured_max_chunks)
-        configured_action_steps = os.environ.get("RLDX_ACTION_STEPS_PER_CHUNK")
-        if configured_action_steps is not None:
-            n_action_steps = int(configured_action_steps)
-        configured_settle_patience = os.environ.get("RLDX_SETTLE_PATIENCE")
-        if configured_settle_patience is not None:
-            settle_patience = int(configured_settle_patience)
-        for name, value in (
-            ("max_chunks", max_chunks),
-            ("n_action_steps", n_action_steps),
-            ("settle_patience", settle_patience),
-        ):
-            if value < 1:
-                return {"error": f"{name} must be positive; VLA was not executed"}
-        task_lang = (
-            self.env.current_raw_obs.get("language") or self.env.get_task_language()
+        resolved, error = resolve_rldx_call(
+            self.env,
+            max_chunks=max_chunks,
+            n_action_steps=n_action_steps,
+            settle_patience=settle_patience,
+            prompt=prompt,
         )
-        if not task_lang:
-            return {
-                "error": "RoboCasa task language is unavailable; VLA was not executed",
-                "effective_prompt": "",
-                "prompt_overridden": False,
-            }
-
-        prompt_overridden = prompt != task_lang
+        if error is not None:
+            return error
+        assert resolved is not None
         # Auto-reseed history if a non-VLA primitive ran since the last VLA call
         # (read _vla_desync BEFORE clearing it)
         fr = bool(force_reset) or self._vla_desync
         self._vla_desync = False
         result = self._rldx.run(
-            task_lang,
-            max_chunks,
-            n_action_steps,
+            resolved["task_lang"],
+            resolved["max_chunks"],
+            resolved["n_action_steps"],
             base_clip=base_clip,
-            settle_patience=settle_patience,
+            settle_patience=resolved["settle_patience"],
             settle_eps=settle_eps,
             force_reset=fr,
             recording=self._recording,
             record_frame=self.record_frame,
         )
-        result["effective_prompt"] = task_lang
-        result["effective_max_chunks"] = max_chunks
-        result["effective_n_action_steps"] = n_action_steps
-        result["effective_settle_patience"] = settle_patience
-        result["prompt_overridden"] = prompt_overridden
-        if prompt_overridden:
-            result["requested_prompt"] = prompt
-        return result
+        return attach_rldx_metadata(result, resolved)
 
     # ---- reset ----
     @tool
@@ -627,8 +607,7 @@ class RoboCasaPrimitives:
             data={"ok": True, "reset": True, "eef": self.env.eef_pos.tolist()}
         )
 
-    # ---- VLA wrappers (public API for execute) ----
-    @tool(exclude=("use_prompt",), requires_action_model=True)
+    # ---- VLA wrappers (direct Python API; toolkit mounts via ActionModelProvider) ----
     def rldx_skill(
         self,
         base_clip: float | None = None,
@@ -664,7 +643,6 @@ class RoboCasaPrimitives:
         )
         return ToolResult(data=data)
 
-    @tool(exclude=("use_prompt",), requires_action_model=True)
     def rldx_arm(
         self,
         base_clip: float | None = 0.1,

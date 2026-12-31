@@ -17,10 +17,10 @@
 from __future__ import annotations
 
 import copy
-import logging
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, Protocol, runtime_checkable
+from typing import Annotated, Any, Literal, Protocol, TypeVar, runtime_checkable
 
 import numpy as np
 from pydantic import (
@@ -47,13 +47,20 @@ from rpent.tools.robot.capabilities import (
     ChunkOutcome,
     EpisodeState,
 )
+from rpent.utils.logging import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger("action_model")
+
+_ActionT = TypeVar("_ActionT")
+_StepResultT = TypeVar("_StepResultT")
+_InputT = TypeVar("_InputT")
+_PredT = TypeVar("_PredT")
 
 __all__ = [
     "ActionModelProvider",
     "ActionModelRunResult",
     "ChunkOutcome",
+    "resolve_predict_is_stateless",
     "run_action_model",
     "step_actions_with_cancel",
 ]
@@ -61,8 +68,12 @@ __all__ = [
 
 @runtime_checkable
 class _StatelessAwareClient(Protocol):
+    """Optional client protocol declaring whether ``predict`` is stateless."""
+
     @property
-    def is_stateless(self) -> bool: ...
+    def is_stateless(self) -> bool:
+        """Return whether prediction failures before any step leave no state."""
+        ...
 
 
 def _noop_cancel() -> None:
@@ -116,7 +127,7 @@ def _extract_actions(prediction: Any) -> Sequence[Any] | np.ndarray:
         if "actions" not in prediction:
             raise TypeError(
                 "Prediction mapping must contain an 'actions' key when "
-                "decode_actions is None"
+                f"decode_actions is None, got keys {sorted(prediction, key=repr)!r}"
             )
         raw = prediction["actions"]
     else:
@@ -134,7 +145,6 @@ class ActionModelRunResult:
     truncated: bool
     stop_reason: Literal["max_chunks", "episode_ended", "empty_actions", "stopped"]
     stop_detail: str | None = None
-    chunk_details: tuple[Mapping[str, Any], ...] = ()
 
 
 def _default_format_result(result: ActionModelRunResult) -> dict[str, Any]:
@@ -151,14 +161,33 @@ def _default_format_result(result: ActionModelRunResult) -> dict[str, Any]:
 
 
 def step_actions_with_cancel(
-    actions: Sequence[Any] | np.ndarray,
-    step_action: Callable[[Any], Any],
+    actions: Sequence[_ActionT] | np.ndarray,
+    step_action: Callable[[_ActionT], _StepResultT],
     *,
     check_cancelled: Callable[[], None] | None = None,
     episode_state: Callable[[], EpisodeState] | None = None,
-    stop_when: Callable[[int, Any], bool | str | None] | None = None,
+    stop_when: Callable[[int, _StepResultT], bool | str | None] | None = None,
 ) -> ChunkOutcome:
-    """Execute actions sequentially, checking episode state, cancel, and stop signals."""
+    """Execute actions sequentially, checking episode state, cancel, and stop signals.
+
+    Args:
+        actions: Non-string sequence or 1D+ ndarray of actions to execute.
+        step_action: Callback applying one action and returning a step result.
+        check_cancelled: Optional hook called before each step to abort early.
+        episode_state: Optional callback returning current episode termination flags.
+        stop_when: Optional callback receiving ``(steps_executed, step_result)``;
+            a truthy return (or non-empty string detail) stops execution.
+
+    Returns:
+        A :class:`ChunkOutcome` summarizing executed steps and stop state.
+
+    Raises:
+        ToolRefusedError: If raised before any step has executed.
+        ToolPreExecutionError: If raised before any step has executed.
+        RuntimeError: If a :class:`ToolRefusedError` or
+            :class:`ToolPreExecutionError` is raised after at least one step has
+            already executed (original exception chained as ``__cause__``).
+    """
     validated = _validate_action_sequence(actions)
     if len(validated) == 0:
         state = _read_episode_state(episode_state)
@@ -170,30 +199,37 @@ def step_actions_with_cancel(
 
     cancel = check_cancelled if check_cancelled is not None else _noop_cancel
     steps = 0
-    for action in validated:
-        state = _read_episode_state(episode_state)
-        if state.done:
-            return ChunkOutcome(
-                steps_executed=steps,
-                terminated=state.terminated,
-                truncated=state.truncated,
-            )
-        cancel()
-        step_out = step_action(action)
-        steps += 1
-        if stop_when is not None:
-            stopped, detail = _normalize_stop(stop_when(steps, step_out))
-            if stopped:
-                state = _read_episode_state(episode_state)
+    try:
+        for action in validated:
+            state = _read_episode_state(episode_state)
+            if state.done:
                 return ChunkOutcome(
                     steps_executed=steps,
                     terminated=state.terminated,
                     truncated=state.truncated,
-                    stopped=True,
-                    stop_detail=detail,
                 )
+            cancel()
+            step_out = step_action(action)
+            steps += 1
+            if stop_when is not None:
+                stopped, detail = _normalize_stop(stop_when(steps, step_out))
+                if stopped:
+                    state = _read_episode_state(episode_state)
+                    return ChunkOutcome(
+                        steps_executed=steps,
+                        terminated=state.terminated,
+                        truncated=state.truncated,
+                        stopped=True,
+                        stop_detail=detail,
+                    )
 
-    state = _read_episode_state(episode_state)
+        state = _read_episode_state(episode_state)
+    except (ToolRefusedError, ToolPreExecutionError) as exc:
+        if steps > 0:
+            raise RuntimeError(
+                f"Action step failed after {steps} executed step(s): {exc}"
+            ) from exc
+        raise
     return ChunkOutcome(
         steps_executed=steps,
         terminated=state.terminated,
@@ -203,17 +239,50 @@ def step_actions_with_cancel(
 
 def run_action_model(
     *,
-    prepare_input: Callable[[], Any],
-    predict: Callable[[Any], Any],
+    prepare_input: Callable[[], _InputT],
+    predict: Callable[[_InputT], _PredT],
     execute_actions: Callable[[Any], ChunkOutcome],
     max_chunks: int = 1,
-    decode_actions: Callable[[Any, Any], Sequence[Any] | np.ndarray] | None = None,
+    decode_actions: Callable[[_PredT], Sequence[Any] | np.ndarray] | None = None,
     episode_state: Callable[[], EpisodeState] | None = None,
     check_cancelled: Callable[[], None] = _noop_cancel,
-    should_stop: Callable[[ChunkOutcome], bool | str | None] | None = None,
+    chunk_context: Callable[[_InputT], AbstractContextManager[Any]] | None = None,
     predict_is_stateless: bool = False,
 ) -> ActionModelRunResult:
-    """Run a bounded closed-loop rollout over an action model and robot/sim."""
+    """Run a bounded closed-loop rollout over an action model and robot/sim.
+
+    Args:
+        prepare_input: Callback producing the next model input observation.
+        predict: Action-model inference callback consuming ``prepare_input()``.
+        execute_actions: Callback executing one decoded action chunk.
+        max_chunks: Maximum number of chunks to predict and execute (``>= 1``).
+        decode_actions: Optional decoder converting ``prediction`` into an
+            action sequence or 1D+ ndarray.
+        episode_state: Optional callback returning current episode termination flags.
+        check_cancelled: Hook called between rollout phases to abort early.
+        chunk_context: Optional context manager factory invoked with
+            ``model_input`` to wrap ``predict``, ``decode_actions``, and
+            ``execute_actions`` for each live chunk.
+        predict_is_stateless: When ``True``, prediction errors before any step
+            raise :class:`ToolPreExecutionError` instead of propagating raw errors.
+
+    Returns:
+        An :class:`ActionModelRunResult` with executed counts and stop reason.
+
+    Raises:
+        ValueError: If ``max_chunks`` is not a positive ``int`` or
+            ``predict_is_stateless`` is not a ``bool``.
+        TypeError: If ``episode_state`` does not return an :class:`EpisodeState`,
+            decoded actions are invalid, or ``execute_actions`` does not return a
+            :class:`ChunkOutcome`.
+        ToolCancelled: If ``check_cancelled`` or a callback aborts the rollout.
+        ToolRefusedError: If raised before any step has executed.
+        ToolPreExecutionError: If a stateless prediction fails before any step,
+            or if raised before any step has executed.
+        RuntimeError: If a :class:`ToolRefusedError` or
+            :class:`ToolPreExecutionError` is raised after at least one step has
+            already executed (original exception chained as ``__cause__``).
+    """
     _require_pos_int(max_chunks, "max_chunks")
     if not isinstance(predict_is_stateless, bool):
         raise ValueError(
@@ -228,75 +297,83 @@ def run_action_model(
         "max_chunks"
     )
     stop_detail: str | None = None
-    chunk_details: list[Mapping[str, Any]] = []
 
     for _ in range(max_chunks):
-        check_cancelled()
-        state = _read_episode_state(episode_state)
-        if state.done:
-            terminated, truncated = state.terminated, state.truncated
-            stop_reason = "episode_ended"
-            break
-
-        model_input = prepare_input()
-        check_cancelled()
-        state = _read_episode_state(episode_state)
-        if state.done:
-            terminated, truncated = state.terminated, state.truncated
-            stop_reason = "episode_ended"
-            break
-
         try:
-            prediction = predict(model_input)
-        except (ToolCancelled, ToolRefusedError, ToolPreExecutionError):
-            raise
-        except Exception as exc:
-            if steps_executed == 0 and predict_is_stateless:
-                logger.warning(
-                    "Stateless action-model prediction failed before any step: %s",
-                    exc,
+            # 1. Pre-chunk cancel/episode check and observation.
+            check_cancelled()
+            state = _read_episode_state(episode_state)
+            if state.done:
+                terminated, truncated = state.terminated, state.truncated
+                stop_reason = "episode_ended"
+                break
+
+            model_input = prepare_input()
+            check_cancelled()
+            state = _read_episode_state(episode_state)
+            if state.done:
+                terminated, truncated = state.terminated, state.truncated
+                stop_reason = "episode_ended"
+                break
+
+            ctx = (
+                chunk_context(model_input)
+                if chunk_context is not None
+                else nullcontext()
+            )
+            with ctx:
+                # 2. Predict and classify pre-step stateless failures.
+                try:
+                    prediction = predict(model_input)
+                except (ToolCancelled, ToolRefusedError, ToolPreExecutionError):
+                    raise
+                except Exception as exc:
+                    if steps_executed == 0 and predict_is_stateless:
+                        logger.warning(
+                            "Stateless action-model prediction failed before any step: %s",
+                            exc,
+                        )
+                        raise ToolPreExecutionError(
+                            f"Action model prediction failed: {exc}",
+                            code="action_model_predict_failed",
+                        ) from exc
+                    raise
+
+                # 3. Decode prediction and guard empty chunks.
+                actions = (
+                    _validate_action_sequence(decode_actions(prediction))
+                    if decode_actions is not None
+                    else _extract_actions(prediction)
                 )
-                raise ToolPreExecutionError(
-                    f"Action model prediction failed: {exc}",
-                    code="action_model_predict_failed",
+                if len(actions) == 0:
+                    stop_reason = "empty_actions"
+                    break
+
+                # 4. Execute chunk and update stop accounting.
+                check_cancelled()
+                outcome = execute_actions(actions)
+                if not isinstance(outcome, ChunkOutcome):
+                    raise TypeError(
+                        f"execute_actions must return ChunkOutcome, got {type(outcome).__name__}"
+                    )
+                if outcome.steps_executed > 0:
+                    chunks_executed += 1
+                    steps_executed += outcome.steps_executed
+
+                terminated, truncated = outcome.terminated, outcome.truncated
+                if outcome.done:
+                    stop_reason = "episode_ended"
+                    break
+                if outcome.stopped:
+                    stop_reason = "stopped"
+                    stop_detail = outcome.stop_detail
+                    break
+        except (ToolRefusedError, ToolPreExecutionError) as exc:
+            if steps_executed > 0:
+                raise RuntimeError(
+                    f"Action model failed after {steps_executed} executed step(s): {exc}"
                 ) from exc
             raise
-
-        actions = (
-            _validate_action_sequence(decode_actions(prediction, model_input))
-            if decode_actions is not None
-            else _extract_actions(prediction)
-        )
-        if len(actions) == 0:
-            stop_reason = "empty_actions"
-            break
-
-        check_cancelled()
-        outcome = execute_actions(actions)
-        if not isinstance(outcome, ChunkOutcome):
-            raise TypeError(
-                f"execute_actions must return ChunkOutcome, got {type(outcome).__name__}"
-            )
-        if outcome.steps_executed > 0:
-            chunks_executed += 1
-            steps_executed += outcome.steps_executed
-        if outcome.details:
-            chunk_details.append(dict(outcome.details))
-
-        terminated, truncated = outcome.terminated, outcome.truncated
-        if outcome.done:
-            stop_reason = "episode_ended"
-            break
-        if outcome.stopped:
-            stop_reason = "stopped"
-            stop_detail = outcome.stop_detail
-            break
-        if should_stop is not None:
-            stopped, detail = _normalize_stop(should_stop(outcome))
-            if stopped:
-                stop_reason = "stopped"
-                stop_detail = detail
-                break
 
     return ActionModelRunResult(
         chunks_executed=chunks_executed,
@@ -305,11 +382,12 @@ def run_action_model(
         truncated=truncated,
         stop_reason=stop_reason,
         stop_detail=stop_detail,
-        chunk_details=tuple(chunk_details),
     )
 
 
-def _alias_collides_with_max_chunks(alias: Any) -> bool:
+def _alias_collides_with_max_chunks(
+    alias: str | AliasPath | AliasChoices | None,
+) -> bool:
     if isinstance(alias, str):
         return alias == "max_chunks"
     if isinstance(alias, AliasPath):
@@ -350,13 +428,8 @@ def _validate_extra_args(extra_args: type[BaseModel]) -> None:
             )
 
 
-def _resolve_predict_is_stateless(
-    model: ActionModelClient, override: bool | None
-) -> bool:
-    if override is not None:
-        if not isinstance(override, bool):
-            raise ValueError(f"predict_is_stateless must be a bool, got {override!r}")
-        return override
+def resolve_predict_is_stateless(model: Any) -> bool:
+    """Resolve whether ``model.predict`` is stateless before any step executes."""
     if isinstance(model, _StatelessAwareClient):
         raw = model.is_stateless
         if not isinstance(raw, bool):
@@ -366,16 +439,16 @@ def _resolve_predict_is_stateless(
 
 
 class ActionModelProvider(BaseToolProvider):
-    """Expose a bounded action-model tool over :class:`ActionModelDriver` and :class:`ActionModelClient`."""
+    """Expose a bounded action-model tool over a driver and model client."""
 
     def __init__(
         self,
         *,
         driver: ActionModelDriver,
         model: ActionModelClient,
+        tool_name: str,
         check_cancelled: Callable[[], None] = _noop_cancel,
         namespace: str = "robot.action_model",
-        tool_name: str = "wam_act",
         description: str = (
             "Execute bounded action-model chunks, then inspect the observed state.\n\n"
             "Returns ``tool_result`` with ``chunks_executed``, ``steps_executed``, "
@@ -386,11 +459,11 @@ class ActionModelProvider(BaseToolProvider):
         extra_args: type[BaseModel] | None = None,
         prepare_input: Callable[[ActionModelDriver, Mapping[str, Any]], Any]
         | None = None,
-        decode_actions: Callable[[Any, Any], Sequence[Any] | np.ndarray] | None = None,
-        should_stop: Callable[[ChunkOutcome], bool | str | None] | None = None,
+        decode_actions: Callable[[Any], Sequence[Any] | np.ndarray] | None = None,
+        chunk_context: Callable[[Any], AbstractContextManager[Any]] | None = None,
         format_result: Callable[[ActionModelRunResult], Mapping[str, Any]]
         | None = None,
-        predict_is_stateless: bool | None = None,
+        preserve_result: bool = True,
     ) -> None:
         if not isinstance(driver, ActionModelDriver):
             raise TypeError(
@@ -418,7 +491,12 @@ class ActionModelProvider(BaseToolProvider):
         if extra_args is not None:
             _validate_extra_args(extra_args)
             if prepare_input is None:
-                raise ValueError("extra_args requires prepare_input to be provided")
+                raise ValueError(
+                    f"extra_args={extra_args.__name__} requires prepare_input, got None"
+                )
+
+        if not isinstance(preserve_result, bool):
+            raise ValueError(f"preserve_result must be a bool, got {preserve_result!r}")
 
         super().__init__(namespace.strip())
         self._driver = driver
@@ -431,11 +509,10 @@ class ActionModelProvider(BaseToolProvider):
         self._extra_args = extra_args
         self._prepare_input = prepare_input
         self._decode_actions = decode_actions
-        self._should_stop = should_stop
+        self._chunk_context = chunk_context
         self._format_result = format_result
-        self._predict_is_stateless = _resolve_predict_is_stateless(
-            model, predict_is_stateless
-        )
+        self._preserve_result = preserve_result
+        self._predict_is_stateless = resolve_predict_is_stateless(model)
 
     def tools(self) -> tuple[Tool, ...]:
         """Return the configured bounded action-model tool."""
@@ -448,7 +525,7 @@ class ActionModelProvider(BaseToolProvider):
                 alias="max_chunks",
                 alias_priority=2,
                 description=(
-                    f"Maximum number of action-model chunks to predict and execute "
+                    "Maximum number of action-model chunks to predict and execute "
                     f"(default {self._max_chunks_default}, max {self._max_chunks_cap})."
                 ),
                 json_schema_extra={"default": self._max_chunks_default},
@@ -462,6 +539,7 @@ class ActionModelProvider(BaseToolProvider):
                     "allow_inf_nan": False,
                 }
             )
+            # Pydantic v2 forbids passing both __base__ and __config__ to create_model.
             strict_base = type(
                 f"{self._extra_args.__name__}_StrictBase",
                 (self._extra_args,),
@@ -481,15 +559,15 @@ class ActionModelProvider(BaseToolProvider):
 
         return (
             Tool(
-                spec=ToolSpec(
+                spec=ToolSpec.from_args_schema(
                     name=self._tool_name,
                     description=self._description,
-                    _input_schema={"type": "object", "properties": {}},
-                    preserve_result=True,
+                    args_schema=args_model,
+                    preserve_result=self._preserve_result,
                     requires_action_model=True,
                 ),
                 handler=self._dispatch,
-            ).wrap(args_schema=args_model),
+            ),
         )
 
     def _dispatch(self, **kwargs: Any) -> ToolResult:
@@ -508,7 +586,11 @@ class ActionModelProvider(BaseToolProvider):
             )
         params = dict(kwargs)
         prepare_fn = (
-            (lambda: self._prepare_input(self._driver, copy.deepcopy(params)))
+            (
+                lambda: self._prepare_input(
+                    self._driver, copy.deepcopy(params) if params else {}
+                )
+            )
             if self._prepare_input is not None
             else self._driver.get_policy_observation
         )
@@ -520,7 +602,7 @@ class ActionModelProvider(BaseToolProvider):
             decode_actions=self._decode_actions,
             episode_state=self._driver.episode_state,
             check_cancelled=self._check_cancelled,
-            should_stop=self._should_stop,
+            chunk_context=self._chunk_context,
             predict_is_stateless=self._predict_is_stateless,
         )
         formatter = self._format_result or _default_format_result

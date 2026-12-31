@@ -98,9 +98,8 @@ class _Env:
 
 
 class _Model:
-    def predict(self, observation, *, options):
+    def predict(self, observation):
         assert observation["task_descriptions"] == "pick up the bowl"
-        assert options["mode"] == "eval"
         return np.ones((2, 7), np.float32)
 
 
@@ -119,7 +118,7 @@ def test_wam_refreshes_observations_and_stops_on_native_end(terminated, truncate
     env = Mock(terminated=False, truncated=False, return_all_frames=False)
     env.raw_obs.side_effect = [{"position": 0}, {"position": 1}]
     env.reset.return_value = (_obs(0), {})
-    model = Mock(predict=Mock(return_value=np.zeros((16, 7))))
+    model = Mock(predict=Mock(return_value=np.zeros((16, 7))), is_stateless=False)
     model.wam.model_meta = {"backend": "test"}
     primitives = LiberoPrimitives(env, model, Mock(), lambda: None, policy_kind="wam")
     primitives.reset()
@@ -154,7 +153,11 @@ def test_wam_toolkit_rejects_motion_after_episode_end(tmp_path, monkeypatch, ter
     )
     env = _Env()
     toolkit = libero_toolkit.LiberoToolkit(
-        runtime_kwargs={"env": env, "model": Mock(), "sam3_client": Mock()},
+        runtime_kwargs={
+            "env": env,
+            "model": Mock(predict=Mock(), is_stateless=False),
+            "sam3_client": Mock(),
+        },
         dashboard_events=NullDashboardEventSink(),
         memory=MemoryManager(tmp_path / "memory"),
         state_output_dir=tmp_path / "state",
@@ -408,7 +411,7 @@ def test_cancelling_a_prediction_before_execution_records_no_actions(
     monkeypatch.setattr(
         primitives,
         "_check_cancelled",
-        Mock(side_effect=[None, ToolCancelled("cancel")]),
+        Mock(side_effect=[None, None, ToolCancelled("cancel")]),
     )
     with capture.bind(), pytest.raises(ToolCancelled):
         primitives._vlm_chunk("pick up the bowl")
@@ -443,7 +446,7 @@ def test_policy_subinstruction_does_not_mutate_environment_observations(failure)
     initial, _ = primitives.reset()
     initial_keys = set(initial)
 
-    def predict(observation, *, options):
+    def predict(observation):
         assert initial["task_descriptions"] == "put the bowl on the plate"
         assert observation["task_descriptions"] == "pick up the bowl"
         if failure == "predict":

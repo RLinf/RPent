@@ -304,7 +304,7 @@ def test_tool_replans_after_analytic_actions_and_keeps_subtasks_in_one_episode(
         env=env, vla_client=client, check_cancelled=lambda: None
     )
     env.step_joint_update("left", gripper=0.5)
-    result = primitive.vpp2_act(instruction="pick the red block", chunks=2).data
+    result = primitive.vpp2_act(instruction="pick the red block", max_chunks=2).data
     assert result["completed"] and result["executed_actions"] == 48
     assert result["executed_chunks"] == 2
     assert result["episode_status"]["remaining_steps"] == 951
@@ -339,7 +339,7 @@ def test_partial_or_terminal_execution_is_reported_without_extra_inference(
     if terminal == "success":
         rpc.success = True
     primitive = RoboDojoPrimitives(env=env, vla_client=client, check_cancelled=check)
-    result = primitive.vpp2_act(instruction="pick the block", chunks=2).data
+    result = primitive.vpp2_act(instruction="pick the block", max_chunks=2).data
     assert not result["completed"]
     assert result["requested_actions"] == 48
     assert result["executed_actions"] == (0 if terminal == "success" else 4)
@@ -362,18 +362,18 @@ def test_partial_or_terminal_execution_is_reported_without_extra_inference(
 def test_inference_failure_keeps_completed_chunk_counts(connected):
     _, env = connected
     client, _ = policy_client()
-    infer = client.infer
+    predict = client.predict
 
-    def fail_second(obs, instruction):
+    def fail_second(obs, options=None):
         if obs["inference_index"] == 1:
             raise TimeoutError("model timeout")
-        return infer(obs, instruction)
+        return predict(obs, options)
 
-    client.infer = fail_second
+    client.predict = fail_second
     primitive = RoboDojoPrimitives(
         env=env, vla_client=client, check_cancelled=lambda: None
     )
-    result = primitive.vpp2_act(instruction="pick the block", chunks=2).data
+    result = primitive.vpp2_act(instruction="pick the block", max_chunks=2).data
     assert result["executed_actions"] == 24 and result["executed_chunks"] == 1
     assert not result["completed"] and result["stop_reason"] == "inference_failed"
     assert env.policy_observation()["inference_index"] == 2

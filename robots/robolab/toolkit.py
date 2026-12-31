@@ -16,11 +16,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
 import numpy as np
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from rpent.dashboard.events import DashboardEventSink
 from rpent.memory import MemoryManager
@@ -28,7 +29,75 @@ from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.media import recorded_image
+from rpent.tools.robot import (
+    ActionModelDriver,
+    ActionModelProvider,
+    ChunkOutcome,
+    EpisodeState,
+    step_actions_with_cancel,
+)
 from rpent.tools.toolkit import Toolkit
+
+
+class _Pi05ActArgs(BaseModel):
+    """Arguments controlling one bounded RoboLab Pi0.5 prediction rollout."""
+
+    steps: Annotated[
+        int,
+        Field(
+            strict=True,
+            ge=1,
+            le=15,
+            description=(
+                "Number of actions to execute from one prediction, from 1 through 15."
+            ),
+            json_schema_extra={"default": 5},
+        ),
+    ] = 5
+
+
+class RoboLabActionModelDriver:
+    """Adapt a RoboLab environment to :class:`ActionModelDriver`."""
+
+    def __init__(
+        self,
+        *,
+        env: Any,
+        check_cancelled: Callable[[], None],
+    ) -> None:
+        self.env = env
+        self._check_cancelled = check_cancelled
+        self.active_steps: int = 5
+
+    def set_active_steps(self, steps: int) -> None:
+        """Record the validated action count to slice from the next prediction."""
+        if (
+            isinstance(steps, bool)
+            or not isinstance(steps, int)
+            or not 1 <= steps <= 15
+        ):
+            raise ValueError(f"steps must be an integer in [1, 15], got {steps!r}")
+        self.active_steps = steps
+
+    def get_policy_observation(self) -> Any:
+        """Return the latest RoboLab policy observation."""
+        return self.env.last_obs
+
+    def episode_state(self) -> EpisodeState:
+        """Return the current termination and truncation flags."""
+        return EpisodeState(
+            terminated=bool(self.env.terminated),
+            truncated=bool(self.env.truncated),
+        )
+
+    def execute_action_chunk(self, actions: Sequence[Any] | np.ndarray) -> ChunkOutcome:
+        """Execute actions sequentially until done, cancelled, or exhausted."""
+        return step_actions_with_cancel(
+            actions,
+            self.env.step,
+            check_cancelled=self._check_cancelled,
+            episode_state=self.episode_state,
+        )
 
 
 def _state_fields(record: StepRecord) -> dict[str, Any]:
@@ -76,7 +145,56 @@ class RoboLabToolkit(Toolkit):
                 segment_notes=ROBOLAB_ACTION_SEGMENT_NOTES,
             )
         )
-        self.add_tool(self.pi05_act)
+        if model is not None:
+            driver = RoboLabActionModelDriver(
+                env=env,
+                check_cancelled=self.raise_if_cancelled,
+            )
+
+            def _prepare_pi05_input(
+                active_driver: ActionModelDriver, params: Mapping[str, Any]
+            ) -> Any:
+                driver.set_active_steps(params.get("steps", 5))
+                return active_driver.get_policy_observation()
+
+            def _decode_pi05_actions(prediction: Any) -> np.ndarray:
+                steps = driver.active_steps
+                actions = np.array(prediction, dtype=np.float32, copy=True)
+                if (
+                    actions.ndim != 2
+                    or actions.shape[1] != 8
+                    or len(actions) < steps
+                    or not np.isfinite(actions).all()
+                ):
+                    raise ValueError(
+                        f"Pi0.5 must return at least {steps} DROID actions [N,8]"
+                    )
+                actions[:, -1] = (actions[:, -1] > 0.5).astype(np.float32)
+                return actions[:steps]
+
+            self.mount(
+                ActionModelProvider(
+                    driver=driver,
+                    model=model,
+                    check_cancelled=self.raise_if_cancelled,
+                    namespace="robolab.pi05",
+                    tool_name="pi05_act",
+                    max_chunks_default=1,
+                    max_chunks_cap=1,
+                    extra_args=_Pi05ActArgs,
+                    prepare_input=_prepare_pi05_input,
+                    decode_actions=_decode_pi05_actions,
+                    format_result=lambda result: {
+                        "executed_steps": result.steps_executed,
+                        **self.env.last_info,
+                    },
+                    description=(
+                        "Predict a Pi0.5 DROID action chunk from the latest observation "
+                        "and execute at most the requested steps. Inspect the new state "
+                        "before continuing."
+                    ),
+                )
+            )
         self._capture(command=None, result=None, elapsed_s=None)
         self._publish_step(self.state.latest_record())
 
@@ -156,37 +274,6 @@ class RoboLabToolkit(Toolkit):
                 **info,
             }
         )
-
-    @tool(requires_action_model=True)
-    def pi05_act(
-        self,
-        steps: Annotated[int, Field(ge=1, le=15, json_schema_extra={"default": 5})] = 5,
-    ) -> ToolResult:
-        """Predict a Pi0.5 DROID action chunk from the latest observation and execute at most the requested steps. Inspect the new state before continuing.
-
-        Args:
-            steps: Number of actions to execute from one prediction, from 1 through 15.
-        """
-        if self.model is None:
-            raise RuntimeError("Pi0.5 is not connected")
-        self.raise_if_cancelled()
-        actions = np.asarray(self.model.predict(self.env.last_obs), dtype=np.float32)
-        if (
-            actions.ndim != 2
-            or actions.shape[1] != 8
-            or len(actions) < steps
-            or not np.isfinite(actions).all()
-        ):
-            raise ValueError(f"Pi0.5 must return at least {steps} DROID actions [N,8]")
-        actions[:, -1] = (actions[:, -1] > 0.5).astype(np.float32)
-        executed = 0
-        for action in actions[:steps]:
-            self.raise_if_cancelled()
-            self.env.step(action)
-            executed += 1
-            if self.env.terminated or self.env.truncated:
-                break
-        return ToolResult(data={"executed_steps": executed, **self.env.last_info})
 
     def solved(self) -> bool:
         """Use the benchmark's native success result."""

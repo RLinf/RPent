@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from rpent.components.models.client import BaseVLAClient
@@ -27,13 +29,16 @@ REPLAN_STEPS = 24
 class VPP2Client(BaseVLAClient):
     """Send sampled RGB history, proprioception and the agent's subtask."""
 
+    is_stateless: bool = True
     _TIMEOUT_S = {**BaseVLAClient._TIMEOUT_S, "predict": 600.0}
 
-    def infer(self, observation: dict, instruction: str) -> list[dict]:
+    def predict(
+        self, observation: dict[str, Any], options: dict | None = None
+    ) -> list[dict[str, np.ndarray]]:
         """Validate the full prediction, then return its executable prefix."""
-        actions = np.asarray(
-            self.predict({**observation, "instruction": instruction}), dtype=np.float32
-        )
+        if "instruction" not in observation:
+            raise ValueError("VPP2 observation must include 'instruction'")
+        actions = np.asarray(super().predict(observation, options), dtype=np.float32)
         if actions.shape != (ACTION_HORIZON, 16) or not np.isfinite(actions).all():
             raise ValueError("VPP2 must return finite actions with shape (32, 16)")
         return [
@@ -45,3 +50,7 @@ class VPP2Client(BaseVLAClient):
             }
             for action in actions[:REPLAN_STEPS]
         ]
+
+    def infer(self, observation: dict, instruction: str) -> list[dict]:
+        """Validate the full prediction, then return its executable prefix."""
+        return self.predict({**observation, "instruction": instruction})

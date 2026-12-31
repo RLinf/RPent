@@ -78,12 +78,12 @@ Cartesian motion is not exposed. Never claim primitive success as task success."
 VLA = """A trained YAM qpos14 VLA is connected and {{tool_prefix}}pi05_act is available.
 Treat VLA as a primitive alongside geometric tools. Use its learned approach and
 pick behavior where suitable, then use observed geometric moves for task-specific
-placement when destination choice is unreliable. Choose the number of chunks
+placement when destination choice is unreliable. Choose `max_chunks`
 from the task, current clearance and any explicit operator preference. Each chunk
 predicts from a fresh observation, but there is no Agent semantic review between
 chunks. Assess both arms and the possible release region before dispatch.
 Reobserve and measure progress after each call. Each prediction has 30 steps,
-but only the first five execute. Do not preassign a fixed number of chunks to every grasp
+but only the first five execute. Do not preassign a fixed `max_chunks` to every grasp
 or let the policy continue into an unverified release. Record the observed switching point
 and chunk count as evidence, not a universal rule. Omit prompt to use the full
 trained task instruction; arbitrary subgoal prompts have not been validated.

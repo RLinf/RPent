@@ -28,7 +28,7 @@ import pytest
 import robots.robolab.robot_spec as robolab_spec
 from components.models.openpi.client import Pi05VLAClient
 from robots.robolab.env_server import RoboLabEnvFacade
-from robots.robolab.toolkit import RoboLabToolkit
+from robots.robolab.toolkit import RoboLabActionModelDriver, RoboLabToolkit
 from rpent.cli.policy import configure_policy
 from rpent.components.env.action_spec import box_action_spec, validate_action
 from rpent.components.models import backends as am_runtime
@@ -37,6 +37,8 @@ from rpent.evaluation import RunFinalizationContext
 from rpent.memory import MemoryManager
 from rpent.robots.base import get_robot_spec
 from rpent.robots.robot_spec import RunConfig
+from rpent.tools.execution import ToolCancelled
+from rpent.tools.robot import ActionModelDriver, ActionModelProvider
 from rpent.utils.logging import init_output_dir
 
 
@@ -400,12 +402,192 @@ def test_policy_tool_executes_until_native_success_and_records_state(tmp_path):
         memory=MemoryManager(tmp_path / "memory"),
         output_dir=tmp_path / "run",
     )
+    providers = [p for p in toolkit.providers if isinstance(p, ActionModelProvider)]
+    assert len(providers) == 1
+    assert providers[0].name == "robolab.pi05"
     assert toolkit.evaluation_metrics(success=False) == {"success": None}
     assert toolkit.state.get(0).state["success"] is None
     result = toolkit.execute_tool("pi05_act", {"steps": 5})
     assert result.data["state"]["success"] is True
+    assert result.data["tool_result"]["executed_steps"] == 2
+    assert result.data["tool_result"]["success"] is True
     assert len(env.actions) == 2
     assert toolkit.evaluation_metrics(success=True) == {"success": True}
     assert toolkit.solved()
     assert toolkit.state.get(1).terminated
     assert {"main.png", "wrist.png"} <= toolkit.state.get(1).artifacts
+
+
+def test_pi05_act_schema_and_decoder_behavior(tmp_path):
+    class _ContinuingEnv(_FakeEnv):
+        def step(self, action):
+            self.actions.append(np.asarray(action).copy())
+            self.last_info = {
+                "steps": len(self.actions),
+                "step_limit": 20,
+                "success": None,
+                "terminated": False,
+                "truncated": False,
+            }
+            return self.last_obs, 0.0, False, False, self.last_info
+
+    raw_actions = np.zeros((15, 8), dtype=np.float32)
+    raw_actions[:, -1] = np.array(
+        [0.0, 0.5, 0.51, 1.0, *([0.2] * 11)], dtype=np.float32
+    )
+    original_copy = raw_actions.copy()
+
+    class _StaticModel:
+        def __init__(self, output):
+            self.output = output
+            self.calls = 0
+
+        def predict(self, obs):
+            self.calls += 1
+            return self.output
+
+    env = _ContinuingEnv()
+    model = _StaticModel(raw_actions)
+    toolkit = RoboLabToolkit(
+        env=env,
+        model=model,
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        output_dir=tmp_path / "run",
+    )
+    tool = toolkit.get_tool("pi05_act")
+    assert tool is not None
+    assert tool.requires_action_model is True
+    assert tool.preserve_result is True
+    props = tool.input_schema["properties"]
+    assert props["steps"]["minimum"] == 1
+    assert props["steps"]["maximum"] == 15
+    assert props["steps"]["default"] == 5
+    assert props["max_chunks"]["minimum"] == 1
+    assert props["max_chunks"]["maximum"] == 1
+    assert props["max_chunks"]["default"] == 1
+
+    result = toolkit.execute_tool("pi05_act", {"steps": 4})
+    assert not result.is_error
+    assert result.data["tool_result"]["executed_steps"] == 4
+    assert [float(a[-1]) for a in env.actions] == [0.0, 0.0, 1.0, 1.0]
+    np.testing.assert_array_equal(raw_actions, original_copy)
+
+    for bad_args in (
+        {"steps": 0},
+        {"steps": 16},
+        {"steps": True},
+        {"steps": 2.5},
+        {"max_chunks": 2},
+    ):
+        bad_result = toolkit.execute_tool("pi05_act", bad_args)
+        assert bad_result.is_error
+    assert model.calls == 1
+
+
+@pytest.mark.parametrize(
+    "bad_output",
+    [
+        np.zeros((8,), dtype=np.float32),
+        np.zeros((15, 7), dtype=np.float32),
+        np.zeros((3, 8), dtype=np.float32),
+        np.full((15, 8), np.nan, dtype=np.float32),
+        np.full((15, 8), np.inf, dtype=np.float32),
+    ],
+)
+def test_pi05_act_rejects_invalid_model_actions(tmp_path, bad_output):
+    class _BadModel:
+        def predict(self, obs):
+            return bad_output
+
+    env = _FakeEnv()
+    toolkit = RoboLabToolkit(
+        env=env,
+        model=_BadModel(),
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        output_dir=tmp_path / "run",
+    )
+    result = toolkit.execute_tool("pi05_act", {"steps": 5})
+    assert result.is_error
+    assert "Pi0.5 must return at least 5 DROID actions [N,8]" in result.data["error"]
+    assert env.actions == []
+
+
+@pytest.mark.parametrize("end_flag", ["terminated", "truncated"])
+def test_pi05_act_stops_on_episode_end_and_skips_when_done(tmp_path, end_flag):
+    class _EndingEnv(_FakeEnv):
+        def step(self, action):
+            self.actions.append(np.asarray(action).copy())
+            if len(self.actions) >= 2:
+                setattr(self, end_flag, True)
+            self.last_info = self.get_status()
+            return (
+                self.last_obs,
+                0.0,
+                self.terminated,
+                self.truncated,
+                self.last_info,
+            )
+
+    class _CountingModel:
+        def __init__(self):
+            self.calls = 0
+
+        def predict(self, obs):
+            self.calls += 1
+            return np.ones((15, 8), dtype=np.float32)
+
+    env = _EndingEnv()
+    model = _CountingModel()
+    toolkit = RoboLabToolkit(
+        env=env,
+        model=model,
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        output_dir=tmp_path / "run",
+    )
+    first = toolkit.execute_tool("pi05_act", {"steps": 5})
+    assert not first.is_error
+    assert first.data["tool_result"]["executed_steps"] == 2
+    assert model.calls == 1
+
+    second = toolkit.execute_tool("pi05_act", {"steps": 5})
+    assert not second.is_error
+    assert second.data["tool_result"]["executed_steps"] == 0
+    assert model.calls == 1
+    assert len(env.actions) == 2
+
+
+def test_robolab_action_model_driver_respects_cancel():
+    calls = 0
+
+    def check_cancelled():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ToolCancelled("cancelled")
+
+    env = _FakeEnv()
+    driver = RoboLabActionModelDriver(env=env, check_cancelled=check_cancelled)
+    assert isinstance(driver, ActionModelDriver)
+    assert driver.get_policy_observation() is env.last_obs
+    assert driver.episode_state().done is False
+    with pytest.raises(ToolCancelled):
+        driver.execute_action_chunk(np.ones((5, 8), dtype=np.float32))
+    assert len(env.actions) == 1
+
+
+def test_robolab_toolkit_without_model_omits_pi05_act(tmp_path):
+    env = _FakeEnv()
+    toolkit = RoboLabToolkit(
+        env=env,
+        model=None,
+        dashboard_events=NullDashboardEventSink(),
+        memory=None,
+        output_dir=tmp_path / "run",
+    )
+    names = {tool.name for tool in toolkit.list_tools()}
+    assert "pi05_act" not in names
+    assert {"view_env_state", "execute_action"} <= names
+    assert not any(isinstance(p, ActionModelProvider) for p in toolkit.providers)

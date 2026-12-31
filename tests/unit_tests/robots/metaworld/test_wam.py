@@ -16,7 +16,7 @@
 
 from collections.abc import Mapping
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -27,7 +27,6 @@ from robots.metaworld.adapter import build_metaworld_toolkit
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.tools.robot import (
     ActionModelDriver,
-    ActionModelProvider,
     ChunkOutcome,
     EpisodeState,
 )
@@ -105,11 +104,6 @@ def observation() -> dict[str, Any]:
             "rotation_world_from_camera": np.eye(3).tolist(),
         },
     }
-
-
-# ---------------------------------------------------------------------------
-# MetaWorldAdapter ActionModelDriver contract
-# ---------------------------------------------------------------------------
 
 
 def test_adapter_conforms_to_action_model_driver_and_episode_state():
@@ -220,11 +214,6 @@ def test_adapter_bind_cancel_cancels_mid_chunk():
     assert env.step.call_count == 1
 
 
-# ---------------------------------------------------------------------------
-# MetaWorldWAMClient compatibility & uses_sessions / is_stateless
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "change",
     [
@@ -258,14 +247,8 @@ def test_wam_client_uses_sessions_and_is_stateless(uses_sessions, expected_state
 def test_wam_client_non_bool_uses_sessions_rejected(bad_value):
     rpc = Mock()
     rpc.call.return_value = {**metadata(), "uses_sessions": bad_value}
-    model = MetaWorldWAMClient(rpc)
     with pytest.raises(ValueError, match="uses_sessions"):
-        _ = model.uses_sessions
-    with pytest.raises(ValueError, match="uses_sessions"):
-        _ = model.is_stateless
-    adapter, _, _, _ = adapter_harness()
-    with pytest.raises(ValueError, match="uses_sessions"):
-        ActionModelProvider(driver=adapter, model=model)
+        MetaWorldWAMClient(rpc)
 
 
 def test_wam_client_missing_uses_sessions_rejected():
@@ -273,14 +256,8 @@ def test_wam_client_missing_uses_sessions_rejected():
     del meta["uses_sessions"]
     rpc = Mock()
     rpc.call.return_value = meta
-    model = MetaWorldWAMClient(rpc)
     with pytest.raises(ValueError, match="uses_sessions"):
-        _ = model.uses_sessions
-    with pytest.raises(ValueError, match="uses_sessions"):
-        _ = model.is_stateless
-    adapter, _, _, _ = adapter_harness()
-    with pytest.raises(ValueError, match="uses_sessions"):
-        ActionModelProvider(driver=adapter, model=model)
+        MetaWorldWAMClient(rpc)
 
 
 @pytest.mark.parametrize(
@@ -302,14 +279,15 @@ def test_rejects_bad_chunk_before_any_step(actions):
     env.get_obs = Mock(return_value=obs)
     tk = _make_toolkit(env, wam_client=model)
     try:
-        with patch.object(tk, "get_env_state", wraps=tk.get_env_state) as spy_capture:
-            res = tk.execute_tool("wam_act", {})
+        env.get_obs.reset_mock()
+        res = tk.execute_tool("wam_act", {})
         assert res.is_error
         assert "success" not in res.data
         assert res.data["code"] == "action_model_predict_failed"
         assert isinstance(res.data["error"], str)
         assert res.execution_uncertain is False
-        assert spy_capture.call_count == 0
+        assert env.get_obs.call_count == 1
+        assert res.images == []
         env.step.assert_not_called()
     finally:
         tk.close()
@@ -371,11 +349,6 @@ def test_chunks_refresh_observations_and_stop_at_terminal():
     rpc.close.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# build_metaworld_toolkit end-to-end
-# ---------------------------------------------------------------------------
-
-
 def test_build_metaworld_toolkit_gates_action_model_and_enforces_no_prompt():
     _, _, env, _ = adapter_harness()
     obs = observation()
@@ -426,22 +399,21 @@ def test_wam_act_stateless_and_stateful_predict_failures():
     _, _, env, _ = adapter_harness()
     obs = observation()
     env.last_obs = obs
-    env.get_obs = lambda: obs
+    env.get_obs = Mock(return_value=obs)
 
     stateless_fail = FakeWamClient(uses_sessions=False, error=RuntimeError("boom"))
     tk_stateless = _make_toolkit(env, wam_client=stateless_fail)
     try:
-        with patch.object(
-            tk_stateless, "get_env_state", wraps=tk_stateless.get_env_state
-        ) as spy_capture:
-            res = tk_stateless.execute_tool("wam_act", {})
+        env.get_obs.reset_mock()
+        res = tk_stateless.execute_tool("wam_act", {})
         assert res.is_error
         assert "success" not in res.data
         assert res.execution_uncertain is False
         assert res.data["code"] == "action_model_predict_failed"
         assert isinstance(res.data["error"], str)
         assert "boom" in res.data["error"]
-        assert spy_capture.call_count == 0
+        assert env.get_obs.call_count == 1
+        assert res.images == []
         env.step.assert_not_called()
     finally:
         tk_stateless.close()
@@ -450,9 +422,11 @@ def test_wam_act_stateless_and_stateful_predict_failures():
     stateful_fail = FakeWamClient(uses_sessions=True, error=RuntimeError("stateful"))
     tk_stateful = _make_toolkit(env, wam_client=stateful_fail)
     try:
+        env.get_obs.reset_mock()
         res = tk_stateful.execute_tool("wam_act", {})
         assert res.is_error
         assert res.execution_uncertain is True
+        assert env.get_obs.call_count == 2
         env.step.assert_not_called()
     finally:
         tk_stateful.close()
@@ -501,6 +475,7 @@ def test_wam_act_toolkit_cancel_before_predict_and_mid_chunk():
     try:
 
         def cancel_during_obs():
+            # cancel_active_and_wait() would deadlock inside the active tool callback.
             tk._scheduler.cancel()
             return obs
 
@@ -524,6 +499,7 @@ def test_wam_act_toolkit_cancel_before_predict_and_mid_chunk():
     try:
 
         def cancel_on_first_step(action):
+            # cancel_active_and_wait() would deadlock inside the active tool callback.
             tk_mid._scheduler.cancel()
             return obs, 0.0, False, False, {}
 
@@ -536,3 +512,59 @@ def test_wam_act_toolkit_cancel_before_predict_and_mid_chunk():
     finally:
         tk_mid.close()
     assert wam_mid.closed is False
+
+
+@pytest.mark.parametrize("bad_uses_sessions", ["<missing>", None, 0, "false"])
+def test_connect_probe1_invalid_uses_sessions_closes_once(
+    monkeypatch: pytest.MonkeyPatch, bad_uses_sessions: Any
+) -> None:
+    meta = metadata()
+    if bad_uses_sessions == "<missing>":
+        del meta["uses_sessions"]
+    else:
+        meta["uses_sessions"] = bad_uses_sessions
+
+    rpc = Mock()
+    rpc.call.return_value = meta
+    make_rpc = Mock(return_value=rpc)
+    wait_ready = Mock()
+    monkeypatch.setattr("rpent.utils.rpc.make_rpc_client", make_rpc)
+    monkeypatch.setattr("rpent.utils.rpc.wait_for_ready", wait_ready)
+
+    with pytest.raises(ValueError, match="uses_sessions"):
+        MetaWorldWAMClient.connect("http://127.0.0.1:9999")
+
+    make_rpc.assert_called_once_with("http://127.0.0.1:9999")
+    rpc.close.assert_called_once()
+
+
+@pytest.mark.parametrize("bad_uses_sessions", ["<missing>", None, 0, False])
+def test_connect_probe2_invalid_uses_sessions_closes_both_without_reset(
+    monkeypatch: pytest.MonkeyPatch, bad_uses_sessions: Any
+) -> None:
+    from rpent.utils.rpc import RpcError
+
+    rpc1 = Mock()
+    rpc1.call.side_effect = RpcError("wam.get_model_meta", "requires a bound session")
+
+    meta2 = metadata()
+    if bad_uses_sessions == "<missing>":
+        del meta2["uses_sessions"]
+    else:
+        meta2["uses_sessions"] = bad_uses_sessions
+    rpc2 = Mock()
+    rpc2.call.return_value = meta2
+
+    make_rpc = Mock(side_effect=[rpc1, rpc2])
+    wait_ready = Mock()
+    monkeypatch.setattr("rpent.utils.rpc.make_rpc_client", make_rpc)
+    monkeypatch.setattr("rpent.utils.rpc.wait_for_ready", wait_ready)
+
+    with pytest.raises(ValueError, match="uses_sessions"):
+        MetaWorldWAMClient.connect("http://127.0.0.1:9999")
+
+    assert make_rpc.call_count == 2
+    assert make_rpc.call_args_list[1].kwargs == {"enable_sessions": True}
+    rpc1.close.assert_called_once()
+    rpc2.close.assert_called_once()
+    assert rpc2.call.call_count == 1

@@ -136,7 +136,10 @@ def test_toolkit_constructs_and_classifies_tools_with_a_fake(
         step=Mock(return_value=native_result),
         render_camera=Mock(return_value=np.zeros((4, 4, 3), dtype=np.uint8)),
     )
-    runtime_kwargs = {"env_client": env, "vla_client": object()}
+    runtime_kwargs = {
+        "env_client": env,
+        "vla_client": SimpleNamespace(predict=lambda obs: {}, is_stateless=False),
+    }
     robot_toolkit = toolkit.RoboCasaToolkit(
         runtime_kwargs=runtime_kwargs,
         dashboard_events=NullDashboardEventSink(),

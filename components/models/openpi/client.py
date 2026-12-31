@@ -237,6 +237,8 @@ class Pi05VLAClient(BaseVLAClient):
     selects the obs encoder from ``_ENCODE_OBS``.
     """
 
+    is_stateless: bool = True
+
     def __init__(self, client, *, embodiment: str):
         super().__init__(client)
         if embodiment not in _ENCODE_OBS:

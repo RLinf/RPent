@@ -93,6 +93,8 @@ class LingBotWebSocketTransport:
 class LingBotVLAClient(BaseVLAClient):
     """Wrap ``deploy.websocket_client_policy.WebsocketClientPolicy``."""
 
+    is_stateless: bool = True
+
     def __init__(
         self,
         host: str,
@@ -111,8 +113,10 @@ class LingBotVLAClient(BaseVLAClient):
                 "Connect to the RoboTwin EEF16 LingBot server."
             )
 
-    def infer(self, observation: dict[str, Any]) -> np.ndarray:
-        """Infer one eef16 action chunk."""
+    def predict(
+        self, observation: dict[str, Any], options: dict | None = None
+    ) -> np.ndarray:
+        """Encode ``observation``, infer one eef16 action chunk, and validate shape."""
         physical = physical_observation(observation)
         views = physical["images"]
         state = physical["state"]
@@ -135,9 +139,15 @@ class LingBotVLAClient(BaseVLAClient):
             "observation.state": policy_state,
             "task": physical["instruction"],
         }
-        actions = np.asarray(super().predict(payload)["action"], dtype=np.float64)
+        actions = np.asarray(
+            super().predict(payload, options)["action"], dtype=np.float64
+        )
         if actions.ndim != 2 or actions.shape[1] != 16:
             raise RuntimeError(
                 f"LingBot returned {actions.shape}; expected [chunk, 16]"
             )
         return actions
+
+    def infer(self, observation: dict[str, Any]) -> np.ndarray:
+        """Infer one eef16 action chunk."""
+        return self.predict(observation)

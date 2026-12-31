@@ -32,7 +32,7 @@ from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
 from rpent.session.video import EpisodeVideoRecorder
-from rpent.tools import ToolResult, iter_tools
+from rpent.tools import Tool, ToolResult, iter_tools
 from rpent.tools.base import tool
 from rpent.tools.direct_action import direct_action_tool
 from rpent.tools.exploration import (
@@ -40,8 +40,35 @@ from rpent.tools.exploration import (
     exploration_finish_refusal,
     exploration_reset_refusal,
 )
+from rpent.tools.robot.action_model import ActionModelProvider
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_output_dir
+
+
+class _GuardedActionModelProvider(ActionModelProvider):
+    """Wrap an ActionModelProvider's handlers without detaching provider ownership."""
+
+    def __init__(
+        self,
+        provider: ActionModelProvider,
+        guard: Callable[[Callable[..., ToolResult]], Callable[..., ToolResult]],
+    ) -> None:
+        self._provider = provider
+        self._guard = guard
+
+    @property
+    def name(self) -> str:
+        return self._provider.name
+
+    def tools(self) -> tuple[Tool, ...]:
+        return tuple(
+            tool_def.with_handler(self._guard(tool_def.handler))
+            for tool_def in self._provider.tools()
+        )
+
+    def close(self) -> None:
+        self._provider.close()
+
 
 if TYPE_CHECKING:
     from components.tools.geometry.local_point_agent import VisualGrounder
@@ -141,8 +168,19 @@ class LiberoToolkit(Toolkit):
             self.add_tool(
                 definition.with_handler(partial(definition, state=self._state))
             )
+        action_model_names = {"pi0_pick", "pi0_doubled", "wam_act"}
+        use_providers = (
+            getattr(self._primitives, "model", None) is not None
+            and self._policy_kind is not None
+        )
         excluded = (
-            {"pi0_pick", "pi0_doubled"} if self._policy_kind == "wam" else {"wam_act"}
+            action_model_names
+            if use_providers
+            else (
+                {"pi0_pick", "pi0_doubled"}
+                if self._policy_kind == "wam"
+                else {"wam_act"}
+            )
         )
         for definition in iter_tools(self._primitives):
             if generic_tools and definition.name == "segment":
@@ -158,6 +196,14 @@ class LiberoToolkit(Toolkit):
                     partial(self._execute_primitive, definition)
                 )
             self.add_tool(definition)
+        if use_providers:
+            for provider in self._primitives.action_model_providers():
+                if self._require_native_success:
+                    provider = _GuardedActionModelProvider(
+                        provider,
+                        lambda handler: partial(self._execute_primitive, handler),
+                    )
+                self.mount(provider)
         if self._mode == "exploration":
             self.add_tool(self._reset_episode)
             finish = self._tools["finish"]

@@ -16,15 +16,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from rpent.session import EnvState, StepRecord
-from rpent.tools import ToolResult, tool
+from rpent.tools import Tool, ToolResult, tool
 from rpent.tools.media import recorded_image
+from rpent.tools.robot.action_model import (
+    ActionModelProvider,
+    ActionModelRunResult,
+)
+from rpent.tools.robot.capabilities import (
+    ActionModelDriver,
+    ChunkOutcome,
+    EpisodeState,
+)
 
 
 def coerce_vec3(value: Sequence[float], *, name: str) -> np.ndarray:
@@ -65,6 +74,94 @@ class _GripperArgs(BaseModel):
         return self
 
 
+class _VlaGraspArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str
+
+    @field_validator("prompt")
+    @classmethod
+    def _validate_prompt(cls, value: str) -> str:
+        """Reject empty or whitespace-only grasp prompts."""
+        if not value.strip():
+            raise ValueError("prompt must be non-empty")
+        return value
+
+
+class FrankaActionModelDriver:
+    """ActionModelDriver adapter over a remote single-arm Franka environment."""
+
+    def __init__(self, env: Any) -> None:
+        self.env = env
+        self._next_obs: dict[str, Any] | None = None
+        self._last_chunk: dict[str, Any] | None = None
+        self._terminated = False
+        self._truncated = False
+
+    @property
+    def last_chunk(self) -> dict[str, Any] | None:
+        """Return the raw result dict from the most recent chunk step."""
+        return self._last_chunk
+
+    def reset_rollout(self) -> None:
+        """Clear cached observation, chunk result, and termination flags."""
+        self._next_obs = None
+        self._last_chunk = None
+        self._terminated = False
+        self._truncated = False
+
+    def get_policy_observation(self) -> dict[str, Any]:
+        """Return cached next observation if available, else fetch from env."""
+        if self._next_obs is not None:
+            obs = dict(self._next_obs)
+            self._next_obs = None
+            return obs
+        return dict(self.env.get_observation())
+
+    def execute_action_chunk(self, actions: Sequence[Any] | np.ndarray) -> ChunkOutcome:
+        """Execute one predicted action chunk on the Franka environment."""
+        result = self.env.chunk_step(actions)
+        self._last_chunk = result
+        self._terminated = bool(result.get("terminated", False))
+        self._truncated = bool(result.get("truncated", False))
+        # Reuse the obs chunk_step already returned instead of re-fetching it.
+        next_obs = result.get("observation")
+        self._next_obs = dict(next_obs) if isinstance(next_obs, dict) else None
+        steps_executed = len(actions) if hasattr(actions, "__len__") else 1
+        return ChunkOutcome(
+            steps_executed=steps_executed,
+            terminated=self._terminated,
+            truncated=self._truncated,
+        )
+
+    def episode_state(self) -> EpisodeState:
+        """Return the current termination and truncation flags."""
+        return EpisodeState(
+            terminated=self._terminated,
+            truncated=self._truncated,
+        )
+
+
+class _FrankaActionModelProvider(ActionModelProvider):
+    """ActionModelProvider that clears cached rollout state before each call."""
+
+    def __init__(self, *, driver: FrankaActionModelDriver, **kwargs: Any) -> None:
+        super().__init__(driver=driver, **kwargs)
+        self._franka_driver = driver
+
+    def tools(self) -> tuple[Tool, ...]:
+        (tool_def,) = super().tools()
+
+        def _dispatch_with_reset(**kwargs: Any) -> ToolResult:
+            prompt = kwargs.get("prompt")
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ValueError("prompt must be non-empty")
+            self._franka_driver.reset_rollout()
+            return tool_def.handler(**kwargs)
+
+        return (tool_def.with_handler(_dispatch_with_reset),)
+
+
 class FrankaPrimitives:
     """Safe agent-facing operations over a remote Franka environment."""
 
@@ -80,8 +177,10 @@ class FrankaPrimitives:
         self.model = model
         self.task_description = task_description
         self._check_cancelled = check_cancelled
+        self._vla_driver = FrankaActionModelDriver(env)
 
     def reset(self) -> dict[str, Any]:
+        self._vla_driver.reset_rollout()
         return self.env.reset()
 
     @tool
@@ -136,41 +235,40 @@ class FrankaPrimitives:
         """Close the gripper and wait for feedback."""
         return self.set_gripper(open=False)
 
-    @tool(requires_action_model=True)
-    def vla_grasp(
-        self, prompt: str, max_chunks: Annotated[int, Field(ge=1, le=20)] = 4
-    ) -> ToolResult:
-        """Run bounded real-world VLA action chunks for a local grasp attempt."""
+    def make_vla_grasp_provider(self) -> ActionModelProvider:
+        """Build the ActionModelProvider exposing the bounded ``vla_grasp`` tool."""
         if self.model is None:
             raise RuntimeError("vla_grasp requires --am-endpoint")
-        if not prompt.strip():
-            raise ValueError("prompt must be non-empty")
-        if not 1 <= int(max_chunks) <= 20:
-            raise ValueError("max_chunks must be between 1 and 20")
+        driver = self._vla_driver
 
-        chunk_results: list[dict[str, Any]] = []
-        observation: dict[str, Any] | None = None
-        for _ in range(int(max_chunks)):
-            self._check_cancelled()
-            if observation is None:
-                observation = dict(self.env.get_observation())
-            observation["task_descriptions"] = prompt or self.task_description
-            actions = self.model.predict(observation, options={"mode": "eval"})
-            result = self.env.chunk_step(actions)
-            chunk_results.append(result)
-            if result.get("terminated") or result.get("truncated"):
-                break
-            # Reuse the obs chunk_step already returned instead of re-fetching it.
-            next_obs = result.get("observation")
-            observation = dict(next_obs) if isinstance(next_obs, dict) else None
+        def _prepare_input(
+            drv: ActionModelDriver, params: Mapping[str, Any]
+        ) -> dict[str, Any]:
+            obs = dict(drv.get_policy_observation())
+            obs["task_descriptions"] = params["prompt"] or self.task_description
+            return obs
 
-        return ToolResult(
-            data={
+        def _format_result(result: ActionModelRunResult) -> dict[str, Any]:
+            return {
                 "ok": True,
-                "chunks_executed": len(chunk_results),
-                "last_chunk": chunk_results[-1] if chunk_results else None,
+                "chunks_executed": result.chunks_executed,
+                "last_chunk": driver.last_chunk,
                 "robot_state": self.env.get_robot_state(),
             }
+
+        return _FrankaActionModelProvider(
+            driver=driver,
+            model=self.model,
+            tool_name="vla_grasp",
+            namespace="franka.vla",
+            description="Run bounded real-world VLA action chunks for a local grasp attempt.",
+            check_cancelled=self._check_cancelled,
+            max_chunks_default=4,
+            max_chunks_cap=20,
+            extra_args=_VlaGraspArgs,
+            prepare_input=_prepare_input,
+            format_result=_format_result,
+            preserve_result=False,
         )
 
 

@@ -29,6 +29,15 @@ REPLAN_STEPS = 8
 class Awomo05Client(BaseVLAClient):
     """Send per-step observations and receive native joint actions."""
 
+    is_stateless: bool = False
+
+    def predict(
+        self, observation: Any = None, options: dict | None = None
+    ) -> list[dict[str, Any]]:
+        """Delegate single-arg ``predict`` to :meth:`get_action`."""
+        del observation, options
+        return self.get_action()
+
     def update_obs(self, obs: dict[str, Any], step: int) -> None:
         """Send RGB, joint state and the task instruction."""
         payload = {

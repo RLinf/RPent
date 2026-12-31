@@ -28,6 +28,10 @@ import numpy as np
 
 from components.sim.robocasa.env_server import DEFAULT_CAMS
 from robots.robocasa import tools as robocasa_tools
+from robots.robocasa.rldx_skill import (
+    RoboCasaActionModelDriver,
+    build_rldx_providers,
+)
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
@@ -84,6 +88,8 @@ class RoboCasaToolkit(Toolkit):
         )
         self._mode = mode
         self._attempt_budget = AttemptBudget(attempts_per_session)
+        self._vla_client = runtime_kwargs.get("vla_client")
+        self._env_client = runtime_kwargs.get("env_client")
         self.init_primitives(
             runtime_kwargs={
                 **runtime_kwargs,
@@ -102,6 +108,24 @@ class RoboCasaToolkit(Toolkit):
 
     def _register_robocasa_tools(self) -> None:
         self.add_tools(iter_tools(self._primitives))
+        if self._vla_client is not None:
+            driver = getattr(self._primitives, "_rldx", None)
+            if not isinstance(driver, RoboCasaActionModelDriver):
+                env_client = getattr(self._primitives, "env", None)
+                if env_client is None:
+                    env_client = self._env_client
+                driver = RoboCasaActionModelDriver(
+                    env_client,
+                    vla_client=self._vla_client,
+                    check_cancelled=self.raise_if_cancelled,
+                )
+            for provider in build_rldx_providers(
+                driver=driver,
+                model=self._vla_client,
+                check_cancelled=self.raise_if_cancelled,
+                get_primitives=lambda: self._primitives,
+            ):
+                self.mount(provider)
         for definition in iter_tools(robocasa_tools):
             handler = (
                 definition
@@ -188,6 +212,8 @@ class RoboCasaToolkit(Toolkit):
                 self._state,
                 capture_call=partial(_capture_robocasa_call, env),
             )
+        self._env_client = runtime_kwargs.get("env_client")
+        self._vla_client = runtime_kwargs.get("vla_client")
         primitives = RoboCasaPrimitives(
             check_cancelled=self.raise_if_cancelled,
             **runtime_kwargs,

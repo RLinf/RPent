@@ -99,7 +99,7 @@ RPent 提供了一个使用 VLA 抓取物品的演示。任务 ``1`` 提供 ``vl
      --planner claude_code --model claude-opus-4-8 \
      --robot-config robots/franka/config/example.yaml
 
-目前 VLA 服务需要单独部署。若未设置 ``--am-endpoint``，解析式运动和夹爪工具仍然可用，但 ``vla_grasp`` 会抛出运行时错误。
+目前 VLA 服务需要单独部署。``vla_grasp`` 仅在设置 ``--am-endpoint`` 时注册；未设置该参数时，解析式运动和夹爪工具仍可正常使用，``vla_grasp`` 不会注册。
 
 工具与状态产物
 --------------

@@ -293,7 +293,6 @@ class ChunkOutcome:
     truncated: bool = False
     stopped: bool = False
     stop_detail: str | None = None
-    details: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if (
@@ -313,10 +312,6 @@ class ChunkOutcome:
         if self.stop_detail is not None and not isinstance(self.stop_detail, str):
             raise ValueError(
                 f"stop_detail must be a str or None, got {type(self.stop_detail).__name__}"
-            )
-        if not isinstance(self.details, Mapping):
-            raise ValueError(
-                f"details must be a mapping, got {type(self.details).__name__}"
             )
 
     @property
@@ -347,5 +342,5 @@ class ActionModelClient(Protocol):
     """Minimal action-model client protocol consumed by :class:`ActionModelProvider`."""
 
     def predict(self, observation: Any) -> Any:
-        """Predict an action chunk or prediction payload from an observation."""
+        """Return an action chunk or prediction payload for ``observation``."""
         ...

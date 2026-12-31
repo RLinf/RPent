@@ -24,7 +24,10 @@ import numpy as np
 
 from components.sim.robotwin.contracts import ROBOTWIN_CAMERA_NAMES
 from robots.robotwin import tools
-from robots.robotwin.primitives import RoboTwinPrimitives
+from robots.robotwin.primitives import (
+    RoboTwinPrimitives,
+    build_action_model_provider,
+)
 from rpent.dashboard.events import DashboardEventSink
 from rpent.session import EnvState
 from rpent.session.env_capture import CapturingEnvClient
@@ -174,9 +177,6 @@ class RoboTwinToolkit(Toolkit):
                 handler = partial(definition, self._state)
             self.add_tool(definition.with_handler(handler))
         for definition in iter_tools(self._primitives):
-            excluded = "lingbot_act" if self._policy_kind == "wam" else "wam_act"
-            if definition.name == excluded:
-                continue
             handler = (
                 definition
                 if definition.name == "finish"
@@ -184,6 +184,13 @@ class RoboTwinToolkit(Toolkit):
             )
             self.add_tool(
                 definition.with_handler(handler), replace=definition.name == "finish"
+            )
+        if self._primitives.model is not None:
+            self.mount(
+                build_action_model_provider(
+                    self._primitives,
+                    check_cancelled=self.raise_if_cancelled,
+                )
             )
         self.add_tool(self.render)
         if self._mode == "exploration":

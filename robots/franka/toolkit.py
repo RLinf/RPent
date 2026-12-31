@@ -80,6 +80,8 @@ class FrankaToolkit(Toolkit):
             self.add_tool(
                 definition.with_handler(partial(definition, state=self._state))
             )
+        if self._primitives.model is not None:
+            self.mount(self._primitives.make_vla_grasp_provider())
 
     def solved(self) -> bool:
         """Return the operator-confirmed Flash replay outcome."""

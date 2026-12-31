@@ -300,11 +300,11 @@ def test_model_inference_failure_also_blocks_native_primitives(
 
     client.get_action = fail
     try:
-        result = executor.awomo05_act(chunks=2).data
+        result = executor.awomo05_act(max_chunks=2).data
         assert str(failure) in result["error"]
         assert result["stop_reason"] == "synchronization_lost"
         native.resume_execution()
-        blocked = executor.awomo05_act(chunks=1)
+        blocked = executor.awomo05_act(max_chunks=1)
         assert blocked.is_error and blocked.data["executed_steps"] == 0
         assert "unavailable" in blocked.data["error"]
         result = (

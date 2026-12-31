@@ -36,6 +36,7 @@ from robots.franka.runtime_config import (
 )
 from robots.franka.toolkit import FrankaToolkit
 from robots.franka.tools import (
+    FrankaActionModelDriver,
     FrankaPrimitives,
     coerce_vec3,
     dump_state,
@@ -45,6 +46,7 @@ from robots.franka.tools import (
 from rpent.code_policy.toolkit import CodePolicyTools
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.session import EnvState
+from rpent.tools.robot.capabilities import ActionModelDriver
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils import logging as logging_module
 from rpent.utils.config import get_repo_root
@@ -100,9 +102,8 @@ class FakeEnv:
 
 
 class FakeModel:
-    def predict(self, observation, options=None):
+    def predict(self, observation):
         assert observation["task_descriptions"] == "pick up the cube"
-        assert options == {"mode": "eval"}
         return np.zeros((2, 7), dtype=np.float32)
 
 
@@ -173,14 +174,126 @@ def test_dump_state_saves_canonical_rgbd_artifacts(tmp_path: Path):
 def test_vla_grasp_runs_bounded_chunks():
     env = FakeEnv()
     primitives = _primitives(env, model=FakeModel())
+    provider = primitives.make_vla_grasp_provider()
+    (vla_grasp_tool,) = provider.tools()
 
-    result_native = primitives.vla_grasp("pick up the cube", max_chunks=3)
+    result_native = vla_grasp_tool(prompt="pick up the cube", max_chunks=3)
     result = result_native.data
 
+    assert result["ok"] is True
     assert result["chunks_executed"] == 3
+    assert result["last_chunk"] is not None
+    assert "robot_state" in result
     assert len(env.chunks) == 3
     # Obs is fetched once, then threaded from each chunk_step result.
     assert env.observation_calls == 1
+
+
+def test_franka_action_model_driver_contract_and_reset(monkeypatch):
+    env = FakeEnv()
+    driver = FrankaActionModelDriver(env)
+    assert isinstance(driver, ActionModelDriver)
+
+    obs1 = driver.get_policy_observation()
+    assert env.observation_calls == 1
+    assert "states" in obs1
+
+    outcome = driver.execute_action_chunk(np.zeros((2, 7), dtype=np.float32))
+    assert outcome.steps_executed == 2
+    assert outcome.terminated is False
+    assert outcome.truncated is False
+    assert driver.last_chunk is not None
+    assert driver.episode_state().done is False
+
+    # Next observation reuses chunk_step's cached observation once.
+    driver.get_policy_observation()
+    assert env.observation_calls == 1
+    driver.get_policy_observation()
+    assert env.observation_calls == 2
+
+    # Termination flags propagate from chunk_step and clear on reset_rollout().
+    monkeypatch.setattr(
+        env,
+        "chunk_step",
+        lambda actions: {"terminated": True, "truncated": False, "observation": None},
+    )
+    end_outcome = driver.execute_action_chunk([[0.0] * 7])
+    assert end_outcome.steps_executed == 1
+    assert end_outcome.terminated is True
+    assert driver.episode_state().terminated is True
+
+    driver.reset_rollout()
+    assert driver.last_chunk is None
+    assert driver.episode_state().done is False
+
+
+def test_vla_grasp_provider_validates_prompt_and_resets_between_calls():
+    env = FakeEnv()
+    primitives = _primitives(env, model=FakeModel())
+    (vla_grasp_tool,) = primitives.make_vla_grasp_provider().tools()
+
+    with pytest.raises(ValueError, match="prompt must be non-empty"):
+        vla_grasp_tool(prompt="   ", max_chunks=2)
+
+    assert (
+        vla_grasp_tool(prompt="pick up the cube", max_chunks=2).data["chunks_executed"]
+        == 2
+    )
+    assert env.observation_calls == 1
+
+    # A second invocation clears the cached observation so it fetches fresh obs.
+    assert (
+        vla_grasp_tool(prompt="pick up the cube", max_chunks=1).data["chunks_executed"]
+        == 1
+    )
+    assert env.observation_calls == 2
+
+
+def test_franka_toolkit_mounts_vla_grasp_only_with_model(
+    franka_recording, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(logging_module, "_output_dir", tmp_path)
+    env = FakeEnv()
+
+    with closing(
+        FrankaToolkit(
+            runtime_kwargs={"env": env, "model": None, "task_description": "grasp"},
+            dashboard_events=NullDashboardEventSink(),
+            memory=None,
+            state_output_dir=tmp_path / "no_model",
+        )
+    ) as toolkit_without_model:
+        assert "vla_grasp" not in {t.name for t in toolkit_without_model.list_tools()}
+
+    with closing(
+        FrankaToolkit(
+            runtime_kwargs={
+                "env": env,
+                "model": FakeModel(),
+                "task_description": "grasp",
+            },
+            dashboard_events=NullDashboardEventSink(),
+            memory=None,
+            state_output_dir=tmp_path / "with_model",
+        )
+    ) as toolkit_with_model:
+        assert "vla_grasp" in {t.name for t in toolkit_with_model.list_tools()}
+        env.observation_calls = 0
+        bad = toolkit_with_model.execute_tool(
+            "vla_grasp", {"prompt": "   ", "max_chunks": 2}
+        )
+        assert bad.is_error
+        assert env.observation_calls == 0
+
+        res = toolkit_with_model.execute_tool(
+            "vla_grasp", {"prompt": "pick up the cube", "max_chunks": 2}
+        )
+        assert not res.is_error
+        assert "tool_result" not in res.data
+        assert res.data["result"]["chunks_executed"] == 2
+        assert res.data["result"]["ok"] is True
+        # 1 observation for chunk 1 (chunk 2 reuses chunk_step obs) + 1 for dump_state.
+        assert env.observation_calls == 2
 
 
 def test_back_project_reads_rpent_state_artifacts(tmp_path: Path, monkeypatch):
@@ -390,9 +503,12 @@ def test_dashboard_gripper_controls():
         pytest.skip("Node.js not found on PATH")
 
     controls = get_repo_root() / "rpent/dashboard/static/primitive_controls.js"
+    (vla_grasp_tool,) = (
+        _primitives(FakeEnv(), model=FakeModel()).make_vla_grasp_provider().tools()
+    )
     schemas = [
         FrankaPrimitives.set_gripper.input_schema,
-        FrankaPrimitives.vla_grasp.input_schema,
+        vla_grasp_tool.input_schema,
         {"type": "object", "properties": {}},
     ]
     subprocess.run(

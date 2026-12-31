@@ -125,7 +125,13 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
     monkeypatch.setattr(templates, "get_output_dir", lambda: tmp_path)
     monkeypatch.setattr(module, "get_output_dir", lambda: tmp_path)
     if robot == "robotwin":
-        monkeypatch.setattr(module, "RoboTwinPrimitives", lambda **kwargs: primitive)
+
+        def _fake_robotwin_primitives(**kwargs):
+            primitive.model = kwargs.get("model")
+            primitive.policy_kind = kwargs.get("policy_kind", "vla")
+            return primitive
+
+        monkeypatch.setattr(module, "RoboTwinPrimitives", _fake_robotwin_primitives)
     else:
         monkeypatch.setattr(
             toolkit_cls,
@@ -169,7 +175,9 @@ def test_cli_factory_gates_tool_and_preserves_action_records(
     args = parser.parse_args(args)
     robot_spec = spec.get_robot_spec()
     config = configure_policy(robot_spec.parse_config(args), args)
-    client = None if no_am else object()
+    client = (
+        None if no_am else SimpleNamespace(predict=lambda obs: [], is_stateless=False)
+    )
     runtime = {
         "robotwin": {"env": primitive.env, "model": client},
         "robocasa": {"vla_client": client},

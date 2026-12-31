@@ -284,10 +284,23 @@ def test_on_demand_reads_do_not_block_actions_or_finish(
         ("move_to", {"xyz": [0.1, 0.2, 0.9]}),
         ("rldx_skill", {"prompt": "Open the drawer"}),
     ):
+        from types import SimpleNamespace
+
         from robots.robocasa.primitives import RoboCasaPrimitives
+        from robots.robocasa.rldx_skill import (
+            RoboCasaActionModelDriver,
+            build_rldx_providers,
+        )
 
         handler = Mock(return_value=ToolResult(data={"executed": name}))
-        toolkit.add_tool(getattr(RoboCasaPrimitives, name).with_handler(handler))
+        if name == "rldx_skill":
+            driver = RoboCasaActionModelDriver(SimpleNamespace())
+            model = SimpleNamespace(predict=lambda obs: {}, is_stateless=False)
+            skill_provider, _ = build_rldx_providers(driver=driver, model=model)
+            decl = skill_provider.tools()[0]
+        else:
+            decl = getattr(RoboCasaPrimitives, name)
+        toolkit.add_tool(decl.with_handler(handler))
         assert toolkit.execute_tool(name, arguments).data == {"executed": name}
         defaults = (
             {"gripper": "hold", "step_clip": 0.02, "max_steps": 200, "tol": 0.012}

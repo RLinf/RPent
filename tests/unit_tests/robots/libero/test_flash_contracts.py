@@ -58,7 +58,7 @@ class FlashEnv(PoseMotionEnv):
 
 
 class FailedGraspModel:
-    def predict(self, observation, *, options):
+    def predict(self, observation):
         # A failed grasp moves the wrist away from the approach pose.
         return np.array([[0.4, 0, 0, 0, 0.2, 0, 1]], dtype=np.float32)
 

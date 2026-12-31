@@ -32,15 +32,16 @@ The WAM execution path illustrates the platform/model boundary:
      -> encode -> predict_native -> decode
      -> action chunk -> env_client.chunk_step / step_actions_with_cancel -> simulator
 
-Single-tool composable robots such as MetaWorld implement
-``ActionModelDriver`` on ``MetaWorldAdapter`` and mount
-``ActionModelProvider(driver=adapter, model=wam_client, ...)`` in
-``build_metaworld_toolkit`` alongside ``MotionToolProvider``. For multi-tool
-surfaces or complex state-machine tools (such as ``pi0_pick``,
-``lingbot_act``, and ``vla_right_grasp``), declare native
-``@tool(requires_action_model=True)`` methods that call ``run_action_model``
-directly. In both patterns, the platform toolkit owns registration,
-cancellation, state capture, and recording.
+All WAM and VLA clients conform to ``ActionModelClient`` (``BaseWAMClient``,
+``MetaWorldWAMClient``, ``LiberoWAMClient``, ``RoboTwinWAMClient``,
+``Pi05VLAClient``, ``LingBotVLAClient``, ``VPP2Client``,
+``RoboCasaVLAClient``, ``Awomo05Client``, and ``XPolicyLabVLAClient``). All nine action-model robots
+(``metaworld``, ``libero``, ``robolab``, ``franka``, ``yam``, ``dual_franka``,
+``robotwin``, ``robocasa``, and ``robodojo``) expose their policy tools through
+``ActionModelProvider``: eight mount providers via ``Toolkit.mount()``, and
+``robodojo`` registers its provider-backed tool via ``add_tool()``. Platform
+toolkits own registration, cancellation, state capture, and recording; robots
+that need per-call guards or receipts wrap the provider or its tool.
 
 .. list-table:: Ownership
    :header-rows: 1
@@ -56,7 +57,7 @@ cancellation, state capture, and recording.
    * - ``rpent/components/models/contracts.py``
      - Declare shared physical observations/native control and the AM request built on them, then WAM-specific capability, request and result dictionaries in separate sections.
    * - ``rpent/components/models/client.py``
-     - Define the shared ``BaseAMClient`` and its VLA/WAM subclasses; expose ``BaseWAMClient.uses_sessions`` and ``BaseWAMClient.is_stateless`` (forwarded by ``LiberoWAMClient`` and ``RoboTwinWAMClient``) as the single source of truth for session usage.
+     - Define the shared ``BaseAMClient`` and its VLA/WAM subclasses; expose ``BaseVLAClient.is_stateless`` (default ``False``, fail-closed), ``BaseWAMClient.uses_sessions``, and ``BaseWAMClient.is_stateless`` (``LiberoWAMClient`` and ``RoboTwinWAMClient`` forward ``is_stateless``) as the single source of truth for stateless prediction failures.
    * - ``rpent/components/models/facade.py``
      - Share prediction routes, optional model metadata and RPC session setup through ``BaseAMFacade``; keep VLA and WAM behavior in subclasses.
    * - ``rpent/components/models/backends.py``
@@ -83,40 +84,58 @@ for bounded action-model rollouts:
   ``ChunkOutcome``, and ``episode_state()`` returning ``EpisodeState``.
   ``EpisodeState`` holds strict boolean ``terminated`` and ``truncated`` flags
   plus a ``done`` property; ``ChunkOutcome`` holds ``steps_executed``,
-  ``terminated``, ``truncated``, ``stopped``, ``stop_detail``, ``details``, and
-  ``done``. ``ActionModelClient`` exposes ``predict(observation)``.
-  ``BaseWAMClient.uses_sessions`` validates the boolean ``uses_sessions`` field
-  in ``model_meta``, and ``BaseWAMClient.is_stateless`` returns
-  ``not self.uses_sessions`` (forwarded by ``LiberoWAMClient`` and
-  ``RoboTwinWAMClient``).
+  ``terminated``, ``truncated``, ``stopped``, ``stop_detail``, and ``done``.
+  ``ActionModelClient`` exposes ``predict(observation)``; every
+  ``BaseVLAClient`` subclass accepts an optional ``options`` argument so
+  single-arg calls satisfy the protocol. ``BaseVLAClient.is_stateless``
+  defaults to ``False`` (fail-closed): ``Pi05VLAClient``,
+  ``LingBotVLAClient``, and ``VPP2Client`` set ``is_stateless = True``, while
+  ``RoboCasaVLAClient``, ``Awomo05Client``, and ``XPolicyLabVLAClient`` keep
+  ``is_stateless = False``. ``BaseWAMClient.uses_sessions`` validates the
+  boolean ``uses_sessions`` field in ``model_meta``, and
+  ``BaseWAMClient.is_stateless`` returns ``not self.uses_sessions``
+  (``LiberoWAMClient`` and ``RoboTwinWAMClient`` forward ``is_stateless``).
 - **Single-owner cancellation.** ``ActionModelProvider`` and
   ``run_action_model`` poll ``check_cancelled`` at chunk boundaries (before
   reading episode state, after ``prepare_input``, and before executing each
-  chunk). The driver owns per-step cancellation via ``bind_cancel`` (or by
-  passing ``check_cancelled`` to ``step_actions_with_cancel``).
+  chunk). The driver owns per-step cancellation via a per-robot adapter
+  mechanism (for example, MetaWorld's ``bind_cancel``) or by passing
+  ``check_cancelled`` to ``step_actions_with_cancel``; ``ActionModelDriver``
+  defines no ``bind_cancel`` method.
   ``execute_action_chunk`` takes only ``actions`` so adapters do not double-poll.
 - **Chunk loop and rollout helper.**
   ``step_actions_with_cancel(actions, step_action, *, check_cancelled=None, episode_state=None, stop_when=None)``
-  accepts a non-string, non-``Mapping`` ``Sequence`` or 1D+ ``np.ndarray``,
+  accepts a non-text/non-binary, non-``Mapping`` ``Sequence`` (``str``,
+  ``bytes``, and ``bytearray`` rejected) or 1D+ ``np.ndarray``,
   checks ``episode_state`` before each step and once upon completion or early
   stop, and returns ``ChunkOutcome``.
   ``run_action_model(prepare_input=..., predict=..., execute_actions=..., ...)``
   runs up to ``max_chunks`` iterations with optional ``decode_actions``,
-  ``episode_state``, ``check_cancelled``, ``should_stop``, and
-  ``predict_is_stateless``. ``execute_actions`` takes one ``actions`` argument
+  ``episode_state``, ``check_cancelled``, ``chunk_context``, and
+  ``predict_is_stateless``. Early stopping is reported through
+  ``ChunkOutcome(stopped=True, stop_detail=...)`` (from
+  ``step_actions_with_cancel(..., stop_when=...)`` or post-chunk checks inside
+  ``execute_action_chunk``). ``execute_actions`` takes one ``actions`` argument
   and returns ``ChunkOutcome``. The loop re-checks ``episode_state`` after
-  ``prepare_input`` before calling ``predict``. When ``decode_actions`` is
-  ``None``, it unwraps ``prediction["actions"]`` for ``Mapping`` predictions
-  (rejecting mappings without ``"actions"``) and accepts 1D+ ``np.ndarray`` or
-  non-string, non-``Mapping`` ``Sequence``. It increments ``chunks_executed``
-  only when ``outcome.steps_executed > 0``, trusts ``outcome.terminated`` and
-  ``outcome.truncated`` directly, and returns ``ActionModelRunResult`` with
-  ``chunks_executed``, ``steps_executed``, ``terminated``, ``truncated``,
-  ``stop_reason`` (``"max_chunks"``, ``"episode_ended"``, ``"empty_actions"``,
-  or ``"stopped"``), ``stop_detail``, and ``chunk_details`` (omitting
-  ``success``).
-- **Error contract.** ``ToolCancelled``, ``ToolRefusedError``, and
-  ``ToolPreExecutionError`` propagate directly. When
+  ``prepare_input`` before calling ``predict``. When provided,
+  ``chunk_context(model_input)`` returns a context manager wrapping
+  ``predict``, ``decode_actions``, and ``execute_actions`` for each live chunk.
+  ``decode_actions`` is single-arg ``decode_actions(prediction)``; when it is
+  ``None``, the loop unwraps ``prediction["actions"]`` for ``Mapping``
+  predictions (rejecting mappings without ``"actions"``) and accepts 1D+
+  ``np.ndarray`` or non-text/non-binary, non-``Mapping`` ``Sequence`` (``str``,
+  ``bytes``, and ``bytearray`` rejected). It increments
+  ``chunks_executed`` only when ``outcome.steps_executed > 0``, trusts
+  ``outcome.terminated`` and ``outcome.truncated`` directly, and returns
+  ``ActionModelRunResult`` with ``chunks_executed``, ``steps_executed``,
+  ``terminated``, ``truncated``, ``stop_reason`` (``"max_chunks"``,
+  ``"episode_ended"``, ``"empty_actions"``, or ``"stopped"``), and
+  ``stop_detail``.
+- **Error contract.** ``ToolCancelled`` always propagates.
+  ``ToolRefusedError`` and ``ToolPreExecutionError`` propagate unchanged only
+  before any step has executed (``steps_executed == 0``), and are wrapped in
+  ``RuntimeError`` if raised after at least one step has executed (in either
+  ``run_action_model`` or ``step_actions_with_cancel``). When
   ``predict_is_stateless=True`` and ``predict`` fails before any step executes,
   ``run_action_model`` logs a warning and raises
   ``ToolPreExecutionError(..., code="action_model_predict_failed")``.
@@ -124,19 +143,24 @@ for bounded action-model rollouts:
   ``{"error": str(exc), "code": "action_model_predict_failed"}`` (no
   ``"success"`` key) with ``execution_uncertain=False`` and skips post-action
   state capture. Stateful models and post-step failures propagate the raw
-  exception (``execution_uncertain=True``).
-- **Provider and lightweight extension hook.**
-  ``ActionModelProvider(driver=..., model=..., ...)`` binds an
-  ``ActionModelDriver`` and ``ActionModelClient`` under ``namespace``
-  (borrowing both; ``close()`` is a no-op). It resolves
-  ``predict_is_stateless`` from ``model.is_stateless`` when omitted, defaulting
-  fail-closed to ``False`` for clients without that property. Its default schema
-  exposes ``max_chunks`` (strict ``int``, default ``1``, cap ``20``) with
-  ``extra="forbid"``. To accept extra arguments such as ``prompt``, pass a
-  Pydantic ``BaseModel`` subclass via ``extra_args`` together with
-  ``prepare_input(driver, params)``. The provider requires ``prepare_input``
-  whenever ``extra_args`` is set, rejects shadowing ``max_chunks`` or
-  ``extra="allow"``, merges fields with ``extra="forbid"`` and
+  exception; under default ``Toolkit`` handling (``lock_group="robot"``), raw
+  exceptions mark ``execution_uncertain=True`` (robots with custom receipt
+  wrappers such as ``robodojo`` handle receipts in their own wrapper).
+- **Provider and** ``extra_args`` **hook.**
+  ``ActionModelProvider(driver=..., model=..., tool_name=..., ...)`` requires
+  an explicit non-empty ``tool_name`` and binds an ``ActionModelDriver`` and
+  ``ActionModelClient`` under ``namespace`` (borrowing both; ``close()`` is a
+  no-op). It reads statelessness solely from ``model.is_stateless``, defaulting
+  fail-closed to ``False`` for clients without that property. It accepts
+  optional ``decode_actions(prediction)``, ``chunk_context(model_input)``,
+  ``format_result(result)``, and ``preserve_result`` (default ``True``; robots
+  whose ``view_env_state`` already embeds ``record.result`` pass
+  ``preserve_result=False``). Its default schema exposes ``max_chunks`` (strict
+  ``int``, default ``1``, cap ``20``) with ``extra="forbid"``. To accept extra
+  arguments such as ``prompt``, pass a Pydantic ``BaseModel`` subclass via
+  ``extra_args`` together with ``prepare_input(driver, params)``. The provider
+  requires ``prepare_input`` whenever ``extra_args`` is set, rejects shadowing
+  ``max_chunks`` or ``extra="allow"``, merges fields with ``extra="forbid"`` and
   ``allow_inf_nan=False``, and preserves all Pydantic validators and
   ``ToolSpec`` invariants:
 
@@ -148,6 +172,7 @@ for bounded action-model rollouts:
      provider = ActionModelProvider(
          driver=adapter,
          model=model_client,
+         tool_name="wam_act",
          extra_args=PromptArgs,
          prepare_input=lambda drv, params: {
              **drv.get_policy_observation(),
@@ -155,22 +180,18 @@ for bounded action-model rollouts:
          },
      )
 
-  For multi-tool surfaces or complex state-machine tools (such as ``pi0_pick``,
-  ``lingbot_act``, and ``vla_right_grasp``), declare native
-  ``@tool(requires_action_model=True)`` methods that call ``run_action_model``.
 - **Prediction recording.** Adapters backed by ``CapturingEnvClient`` enter
-  ``with self.env.prediction(...):`` directly inside ``execute_action_chunk``
-  rather than around ``predict()``. This avoids orphan prediction records when
-  ``predict()`` fails or returns empty actions.
+  ``with self.env.prediction(...):`` inside ``execute_action_chunk`` or pass a
+  ``chunk_context`` factory (such as ``driver.prediction_scope``) to wrap
+  ``predict``, ``decode_actions``, and ``execute_action_chunk`` for each live
+  chunk. Both avoid orphan prediction records when ``prepare_input``,
+  cancellation, or episode checks exit before prediction.
 
 .. note::
 
-   **MetaWorld migration:** ``MetaWorldAdapter`` implements
-   ``ActionModelDriver`` directly, and ``build_metaworld_toolkit`` mounts
-   ``ActionModelProvider(driver=adapter, model=wam_client, ...)`` when
-   ``wam_client`` is provided. MetaWorld's ``wam_act`` ``tool_result`` reports
-   ``chunks_executed``, ``steps_executed``, ``terminated``, ``truncated``, and
-   ``stop_reason`` instead of ``steps``.
+   MetaWorld's ``wam_act`` ``tool_result`` reports ``chunks_executed``,
+   ``steps_executed``, ``terminated``, ``truncated``, and ``stop_reason``
+   (plus ``stop_detail`` when set).
 
 Physical observations are reusable by VLA and WAM integrations. Model encoders
 remain distinct: Cosmos uses LIBERO's xyzw quaternion in a 9D state, whereas
@@ -469,8 +490,8 @@ uncached instructions; otherwise the official runtime handles uncached text.
 For Fast-WAM, use its provisioned environment:
 
 The LIBERO worker requires RLinf's ``release/v0.4`` Fast-WAM integration and
-the Fast-WAM revision selected by RLinf's ``requirements/install.sh`` (currently
-``45d8e1458921d83f8ad6cf9ce993d371208dabd0``). Prepare these together using
+the Fast-WAM revision selected by RLinf's ``requirements/install.sh`` (pinned
+at ``45d8e1458921d83f8ad6cf9ce993d371208dabd0``). Prepare these together using
 RLinf's ``bash requirements/install.sh embodied --model fastwam``; arbitrary
 Fast-WAM revisions can have incompatible VAE interfaces.
 It calls RLinf's ``get_model`` and ``predict_action_batch``;

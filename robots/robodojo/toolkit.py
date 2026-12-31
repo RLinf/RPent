@@ -173,16 +173,13 @@ class RoboDojoToolkit(Toolkit):
                 bound = bound.with_handler(partial(self._call_robodojo_tool, bound))
             self.add_tool(bound)
         for definition in iter_tools(self._primitives):
-            if (
-                definition.name in POLICY_TOOLS.values()
-                and definition.name != policy_tool
-            ):
-                continue
             if definition.name == "finish":
                 definition = definition.with_handler(
                     partial(self._call_robodojo_tool, definition)
                 )
             self.add_tool(definition, replace=definition.name == "finish")
+        if policy_tool is not None and self._primitives.vla_client is not None:
+            self.add_tool(self._primitives.build_policy_tool(vla_backend))
         self.add_tool(self.render)
         if self.eval_fair:
             allowed = (
