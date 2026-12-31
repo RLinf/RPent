@@ -138,6 +138,29 @@ def test_load_component_rejects_invalid_manifests(write_toml, body, match):
         load_component(path, "robot")
 
 
+def test_discover_only_scans_one_variant_level_under_tools(write_toml, tmp_path):
+    base = "components/tools/demo"
+    write_toml(
+        f"{base}/component.toml", 'schema = 2\nname = "tool-demo"\nprobe = "demo"'
+    )
+    variant = write_toml(
+        f"{base}/demo_gpu/component.toml",
+        'schema = 2\nname = "tool-demo_gpu"\nprobe = "gpu"\nrequires = ["tool-demo"]',
+    )
+    for directory in (
+        f"{base}/demo_gpu/internal",
+        f"{base}/_private",
+        "components/tools/.cache/demo",
+        "components/tools/orphan/demo",
+        "components/models/demo/demo_gpu",
+    ):
+        write_toml(f"{directory}/component.toml", "ignored = true")
+
+    catalog = discover(tmp_path)
+    assert set(catalog.components) == {"tool-demo", "tool-demo_gpu"}
+    assert catalog.components["tool-demo_gpu"].manifest == variant
+
+
 def test_discover_validates_cross_component_references(write_toml, tmp_path):
     write_toml(
         "robots/a/component.toml",

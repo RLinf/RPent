@@ -20,15 +20,20 @@ Prerequisites
 
      command -v rtabmap-dataRecorder rtabmap-reprocess rtabmap-export
 
-* **RPent mapping CLI:** From an RPent checkout, create and activate an isolated ``tool-mapping`` environment (see :doc:`../get_started/installation`):
+* **RPent mapping CLI:** Choose one option in your RPent checkout (see :doc:`../get_started/installation`).
+
+  * ``--tool mapping`` installs the tools for generating configuration templates and processing stereo data.
+  * ``--tool mapping_lingbot`` includes those tools and :ref:`LingBot-Depth <mapping-lingbot-depth>`. It requires Linux and a CUDA-capable NVIDIA GPU.
+
+  Use your chosen ``--tool`` value in the install command.
 
   .. code-block:: bash
 
      cd /path/to/RPent
-     ./rpent-install.sh install tool-mapping --venv .venv-mapping
+     rpent install --tool mapping --venv .venv-mapping
      source .venv-mapping/bin/activate
 
-  This provides ``rpent-mapping`` for initializing packaged configuration templates and preparing stereo inputs.
+  If you switch between the two options, use a fresh ``--venv`` directory to keep the existing environment.
 
 .. _mapping-custom-depth:
 
@@ -71,7 +76,7 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 
       .. code-block:: bash
 
-         rpent-mapping init-template --kind stereo --output /path/to/stereo.yaml
+         rpent mapping init-template --kind stereo --output /path/to/stereo.yaml
 
       * ``image_size``: Single-eye ``[width, height]`` in pixels, such as ``[1280, 720]`` for a ``2560 × 720`` side-by-side video.
       * ``left`` and ``right``: OpenCV pinhole intrinsics ``K`` and distortion ``D``. For fisheye cameras, export rectified pinhole pairs with vendor tools first.
@@ -85,7 +90,7 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 
       .. code-block:: bash
 
-         rpent-mapping prepare-stereo \
+         rpent mapping prepare-stereo \
            --input /path/to/sequence \
            --calibration /path/to/stereo.yaml \
            --camera-pose 0 0 0.5 0 0 0 \
@@ -102,7 +107,7 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 
          .. code-block:: bash
 
-            rpent-mapping prepare-stereo \
+            rpent mapping prepare-stereo \
               --input /path/to/stereo.mp4 \
               --calibration /path/to/stereo.yaml \
               --camera-pose 0 0 0.5 0 0 0 \
@@ -134,7 +139,7 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
          conda deactivate
          cd /path/to/RPent
          source .venv-mapping/bin/activate
-         rpent-mapping raft-to-rgbd \
+         rpent mapping raft-to-rgbd \
            --input /path/to/prepared \
            --flow-dir /path/to/flow \
            --output /path/to/rgbd
@@ -143,24 +148,22 @@ If you already have an RGB-D dataset in this layout, continue directly to :ref:`
 
 .. dropdown:: Refine Depth with LingBot-Depth (Optional)
 
-   On Linux with a CUDA-capable NVIDIA GPU, you can refine ``depth/`` in an ``rgbd/`` directory (with ``uint8`` RGB or RGBA images in ``rgb/``) using LingBot-Depth in a separate environment. Pass a new ``--output`` directory outside ``--input``:
+   With ``mapping_lingbot`` installed, run ``refine-depth`` in the same environment to refine the depth images in ``rgbd/depth/``. The images in ``rgbd/rgb/`` must be ``uint8`` RGB or RGBA. Choose a new ``--output`` directory outside ``--input``.
 
    .. code-block:: bash
 
-      cd /path/to/RPent
-      ./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot
-      .venv-mapping-lingbot/bin/rpent-mapping refine-depth \
+      rpent mapping refine-depth \
         --input /path/to/rgbd \
         --output /path/to/refined-rgbd
 
-   The first run downloads ``robbyant/lingbot-depth-pretrain-vitl-14-v0.5`` from Hugging Face by default; pass ``--model`` to use a local ``model.pt`` checkpoint or another Hugging Face model ID. ``refined-rgbd/`` preserves the original color images, ``camera.yaml``, and timestamps; pass ``--rgbd /path/to/refined-rgbd`` to ``rpent-mapping init-template`` in :ref:`mapping-config` (keeping ``--prepared /path/to/prepared`` if ``rgbd/`` came from RAFT-Stereo).
+   The first run downloads ``robbyant/lingbot-depth-pretrain-vitl-14-v0.5`` from Hugging Face by default; pass ``--model`` to use a local ``model.pt`` checkpoint or another Hugging Face model ID. ``refined-rgbd/`` preserves the original color images, ``camera.yaml``, and timestamps; pass ``--rgbd /path/to/refined-rgbd`` to ``rpent mapping init-template`` in :ref:`mapping-config` (keeping ``--prepared /path/to/prepared`` if ``rgbd/`` came from RAFT-Stereo).
 
 .. _mapping-config:
 
 2. Configure RTAB-Map
 ---------------------
 
-Generate ``rtabmap.ini`` for a new map directory with ``rpent-mapping init-template``. Pass ``--rgbd /path/to/rgbd`` (or ``--rgbd /path/to/refined-rgbd`` if refined above) to populate the dataset paths:
+Generate ``rtabmap.ini`` for a new map directory with ``rpent mapping init-template``. Pass ``--rgbd /path/to/rgbd`` (or ``--rgbd /path/to/refined-rgbd`` if refined above) to populate the dataset paths:
 
 * **SDK or existing RGB-D:** Use ``--camera-pose`` to specify the measured mounting pose of the camera that captured ``rgb/``. Enter ``x y z`` in meters in the robot frame (``x`` forward, ``y`` left, ``z`` up) and ``roll pitch yaw`` in degrees.
 
@@ -168,7 +171,7 @@ Generate ``rtabmap.ini`` for a new map directory with ``rpent-mapping init-templ
 
   .. code-block:: bash
 
-     rpent-mapping init-template \
+     rpent mapping init-template \
        --kind rtabmap \
        --rgbd /path/to/rgbd \
        --camera-pose 0 0 0.5 0 15 0 \
@@ -178,7 +181,7 @@ Generate ``rtabmap.ini`` for a new map directory with ``rpent-mapping init-templ
 
   .. code-block:: bash
 
-     rpent-mapping init-template \
+     rpent mapping init-template \
        --kind rtabmap \
        --rgbd /path/to/rgbd \
        --prepared /path/to/prepared \

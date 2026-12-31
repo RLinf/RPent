@@ -150,6 +150,8 @@ jobs:
               ),
               "components": (
                   "sim/robotwin/eval/demo_randomized.json",
+                  "tools/mapping/component.toml",
+                  "tools/mapping/mapping_lingbot/component.toml",
                   "tools/mapping/stereo.yaml",
                   "tools/mapping/rtabmap_rgbd.ini",
               ),

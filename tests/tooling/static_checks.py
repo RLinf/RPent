@@ -36,12 +36,12 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
         tomllib = None  # type: ignore[assignment]
 
 try:
-    from tests.tooling.ci_paths import INSTALL_GLOBAL_FILES
+    from tests.tooling.ci_paths import INSTALL_GLOBAL_FILES, component_manifests
 except ModuleNotFoundError:
     _tooling_dir = str(Path(__file__).resolve().parent)
     if _tooling_dir not in sys.path:
         sys.path.insert(0, _tooling_dir)
-    from ci_paths import INSTALL_GLOBAL_FILES
+    from ci_paths import INSTALL_GLOBAL_FILES, component_manifests
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PYPROJECT = "pyproject.toml"
@@ -263,16 +263,15 @@ def _discover_component_names(base: Path) -> set[str] | None:
         return None
     names: set[str] = set()
     found_any = False
-    for pattern in ("robots/*/component.toml", "components/*/*/component.toml"):
-        for path in sorted(base.glob(pattern)):
-            found_any = True
-            try:
-                data = tomllib.loads(path.read_text(encoding="utf-8"))
-            except Exception:  # noqa: BLE001
-                continue
-            name = data.get("name")
-            if isinstance(name, str) and name:
-                names.add(name)
+    for path in component_manifests(base):
+        found_any = True
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        name = data.get("name")
+        if isinstance(name, str) and name:
+            names.add(name)
     return names if found_any else None
 
 

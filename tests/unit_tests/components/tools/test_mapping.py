@@ -497,7 +497,7 @@ def test_refine_depth_cli_reports_missing_model_dependency(
     monkeypatch.delitem(sys.modules, "mdm.model.v2", raising=False)
     args = ["refine-depth", "--input", str(rgbd), "--output", str(output)]
     assert mapping_cli_main([*args, "--model", "local/model.pt"]) == 1
-    assert "install tool-mapping_lingbot" in caplog.text
+    assert "install --tool mapping_lingbot" in caplog.text
     assert not output.exists()
 
 

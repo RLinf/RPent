@@ -61,7 +61,7 @@ def test_help_works_without_the_component_environment(
 
     assert exit_info.value.code == 0
     output = capsys.readouterr().out
-    assert "usage: rpent-mapping" in output
+    assert "usage: rpent mapping" in output
     assert "refine-depth" in output
 
 
@@ -83,10 +83,10 @@ def test_help_survives_a_wheel_without_the_component(
     assert mapping_cli.main() == 0
 
     output = capsys.readouterr().out
-    assert "usage: rpent-mapping" in output
-    assert "./rpent-install.sh install tool-mapping --venv .venv-mapping" in output
+    assert "usage: rpent mapping" in output
+    assert "rpent install --tool mapping --venv .venv-mapping" in output
     assert "refine-depth" in output
-    assert "install tool-mapping_lingbot" in output
+    assert "rpent install --tool mapping_lingbot --venv .venv-mapping\n" in output
 
 
 @pytest.mark.parametrize(
@@ -151,7 +151,10 @@ def test_mapping_dependency_hint_uses_environment_fingerprint(
     )
     assert mapping_cli.main() == 1
     assert f"requires '{dependency}'" in caplog.text
-    assert f"rpent-install install {component} --venv {tmp_path}" in caplog.text
+    assert (
+        f"rpent install --tool {component.removeprefix('tool-')} --venv {tmp_path}"
+        in caplog.text
+    )
 
 
 def test_mapping_template_needs_no_vision_dependencies(tmp_path, monkeypatch):
