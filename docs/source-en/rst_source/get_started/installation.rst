@@ -9,9 +9,7 @@ For a complete first LIBERO-PRO run with assets and checkpoints, follow
 Requirements
 ------------
 
-- Linux ``x86_64`` (for GPU simulators and VLA services; MetaWorld also runs on
-  macOS with ``export MUJOCO_GL=cgl``) and
-  `uv <https://docs.astral.sh/uv/getting-started/installation/>`_.
+- Linux ``x86_64`` and `uv <https://docs.astral.sh/uv/getting-started/installation/>`_.
 - Python 3.10–3.12. ``rpent install`` picks the newest version supported by
   all requested components and installs it with ``uv``.
 - An NVIDIA GPU and driver compatible with the selected component's PyTorch

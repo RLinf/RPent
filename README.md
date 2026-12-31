@@ -160,7 +160,7 @@ RPent substantially lifts task success over standalone frozen VLA/WAM policies a
 
 ## Quick Start
 
-Start with **MetaWorld** (no simulator assets or VLA checkpoints required; needs [uv](https://docs.astral.sh/uv/getting-started/installation/), an LLM API key, and an EGL-capable GPU, or software/macOS rendering below):
+Start with **MetaWorld** (no simulator assets or VLA checkpoints required; needs [uv](https://docs.astral.sh/uv/getting-started/installation/), an LLM API key, and an EGL-capable GPU or OSMesa on Linux):
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
@@ -168,7 +168,7 @@ uv tool install ./cli
 rpent install --robot metaworld
 
 export OPENAI_API_KEY=sk-xxx
-# Without an EGL-capable GPU: export MUJOCO_GL=osmesa (Linux) or export MUJOCO_GL=cgl (macOS)
+# Without an EGL-capable GPU: export MUJOCO_GL=osmesa
 rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
 ```
 

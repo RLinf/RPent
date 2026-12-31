@@ -160,7 +160,7 @@ RPent 在桌面长程操作、家庭厨房、双臂协同与真机评测上均�
 
 ## 快速开始
 
-从 **MetaWorld** 开始体验（无需下载仿真资产或 VLA 模型权重；只需 [uv](https://docs.astral.sh/uv/getting-started/installation/)、LLM API Key，以及支持 EGL 的 GPU 或下方对应的渲染后端）：
+从 **MetaWorld** 开始体验（无需下载仿真资产或 VLA 模型权重；只需 [uv](https://docs.astral.sh/uv/getting-started/installation/)、LLM API Key，以及 Linux 下支持 EGL 的 GPU 或 OSMesa）：
 
 ```bash
 git clone https://github.com/RLinf/RPent rpent && cd rpent
@@ -168,7 +168,7 @@ uv tool install ./cli
 rpent install --robot metaworld
 
 export OPENAI_API_KEY=sk-xxx
-# 无支持 EGL 的 GPU 时：Linux 下执行 export MUJOCO_GL=osmesa，macOS 下执行 export MUJOCO_GL=cgl
+# 无支持 EGL 的 GPU 时先执行：export MUJOCO_GL=osmesa
 rpent run --robot metaworld --task button-press-topdown-v3 --planner api --model openai:gpt-5.5
 ```
 
