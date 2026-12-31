@@ -118,7 +118,7 @@ class CheckoutLauncher:
             f"usage: rpent [--venv DIR] <command> [options]\n\n"
             f"RPent CLI launcher ({cls.version()}).\n\n"
             "Run inside an RPent checkout (or set RPENT_REPO_ROOT) to use:\n"
-            "  install, list, check, doctor, run, check-llm, memory, flywheel\n\n"
+            "  install, list, check, doctor, run, check-llm, memory, flywheel, mapping\n\n"
             "Options available anywhere:\n"
             "  -V, --version  Show launcher version and exit\n"
             "  -h, --help     Show this help message and exit\n"

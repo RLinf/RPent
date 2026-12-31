@@ -4,6 +4,6 @@ probe = "components.tools.mapping"
 python = ">=3.10,<3.13"
 
 dependencies = [
-  "opencv-python-headless>=4.10,<5",
+  "opencv-python>=4.10,<5",
   "scipy",
 ]

@@ -15,6 +15,12 @@ robot-specific part belongs under `robots/<robot>/` as an observation adapter. A
 robot slice installs a tool by naming it in its `requires`, or
 `rpent install --tool <name>` puts it in an environment of its own.
 
+A tool can keep an optional install variant one directory below its own
+manifest. For example, `mapping/mapping_lingbot/component.toml` declares
+`tool-mapping_lingbot` and requires `tool-mapping`. Installing the variant
+provides all mapping commands in one environment. The base install leaves out
+LingBot-Depth and its GPU dependencies.
+
 Zero-heavy-dependency RGB-D primitives (`back_project`, `segment`) and the
 unified snapshot store live in core `rpent/tools/perception.py` and
 `rpent/tools/robot/` over `CalibratedFrame`. `geometry/` provides the optional

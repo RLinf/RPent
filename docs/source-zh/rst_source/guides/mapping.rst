@@ -18,15 +18,20 @@
 
      command -v rtabmap-dataRecorder rtabmap-reprocess rtabmap-export
 
-* **RPent 建图命令行工具**：在 RPent 源码目录中创建并激活独立的 ``tool-mapping`` 环境（见 :doc:`../get_started/installation`）：
+* **RPent 建图工具**：在 RPent 源码目录下任选一版安装（见 :doc:`../get_started/installation`）。
+
+  * ``--tool mapping`` 安装基础版，可生成配置模板、处理双目数据。
+  * ``--tool mapping_lingbot`` 包含全部基础工具，还可用 :ref:`LingBot-Depth 优化深度图 <mapping-lingbot-depth>`。此版本需要 Linux 和支持 CUDA 的 NVIDIA GPU。
+
+  按所选版本设置安装命令中的 ``--tool`` 参数。
 
   .. code-block:: bash
 
      cd /path/to/RPent
-     ./rpent-install.sh install tool-mapping --venv .venv-mapping
+     rpent install --tool mapping --venv .venv-mapping
      source .venv-mapping/bin/activate
 
-  安装后即可通过 ``rpent-mapping`` 初始化内置配置模板并处理双目数据。
+  切换版本时，用 ``--venv`` 指定新目录以保留原环境。
 
 .. _mapping-custom-depth:
 
@@ -69,7 +74,7 @@
 
       .. code-block:: bash
 
-         rpent-mapping init-template --kind stereo --output /path/to/stereo.yaml
+         rpent mapping init-template --kind stereo --output /path/to/stereo.yaml
 
       * ``image_size``：单侧（单目）图像像素尺寸 ``[width, height]``，如 ``2560 × 720`` 并排视频填 ``[1280, 720]``。
       * ``left`` 与 ``right``：OpenCV 针孔相机内参 ``K`` 和畸变 ``D``。鱼眼相机请先用厂商工具导出已校正的针孔双目图像。
@@ -83,7 +88,7 @@
 
       .. code-block:: bash
 
-         rpent-mapping prepare-stereo \
+         rpent mapping prepare-stereo \
            --input /path/to/sequence \
            --calibration /path/to/stereo.yaml \
            --camera-pose 0 0 0.5 0 0 0 \
@@ -100,7 +105,7 @@
 
          .. code-block:: bash
 
-            rpent-mapping prepare-stereo \
+            rpent mapping prepare-stereo \
               --input /path/to/stereo.mp4 \
               --calibration /path/to/stereo.yaml \
               --camera-pose 0 0 0.5 0 0 0 \
@@ -132,7 +137,7 @@
          conda deactivate
          cd /path/to/RPent
          source .venv-mapping/bin/activate
-         rpent-mapping raft-to-rgbd \
+         rpent mapping raft-to-rgbd \
            --input /path/to/prepared \
            --flow-dir /path/to/flow \
            --output /path/to/rgbd
@@ -141,24 +146,22 @@
 
 .. dropdown:: 用 LingBot-Depth 优化深度图（可选）
 
-   在配备 NVIDIA CUDA GPU 的 Linux 机器上，可在独立环境中用 LingBot-Depth 优化 ``rgbd/`` 目录中的 ``depth/``\ （``rgb/`` 须为 ``uint8`` RGB 或 RGBA 格式）。将 ``--output`` 设为 ``--input`` 之外的新目录：
+   安装 ``mapping_lingbot`` 后，可在同一环境中运行 ``refine-depth`` 优化 ``rgbd/depth/`` 中的深度图。``rgbd/rgb/`` 中的彩色图须为 ``uint8`` RGB 或 RGBA 格式。将 ``--output`` 设为 ``--input`` 之外的新目录。
 
    .. code-block:: bash
 
-      cd /path/to/RPent
-      ./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot
-      .venv-mapping-lingbot/bin/rpent-mapping refine-depth \
+      rpent mapping refine-depth \
         --input /path/to/rgbd \
         --output /path/to/refined-rgbd
 
-   首次运行默认从 Hugging Face 下载 ``robbyant/lingbot-depth-pretrain-vitl-14-v0.5``；可通过 ``--model`` 指定本地 ``model.pt`` 权重或 Hugging Face 模型 ID。``refined-rgbd/`` 保留原始彩色图、``camera.yaml`` 和时间戳；在 :ref:`mapping-config` 运行 ``rpent-mapping init-template`` 时改传 ``--rgbd /path/to/refined-rgbd``\ （若 ``rgbd/`` 来自 RAFT-Stereo，仍保留 ``--prepared /path/to/prepared``）。
+   首次运行默认从 Hugging Face 下载 ``robbyant/lingbot-depth-pretrain-vitl-14-v0.5``；可通过 ``--model`` 指定本地 ``model.pt`` 权重或 Hugging Face 模型 ID。``refined-rgbd/`` 保留原始彩色图、``camera.yaml`` 和时间戳；在 :ref:`mapping-config` 运行 ``rpent mapping init-template`` 时改传 ``--rgbd /path/to/refined-rgbd``\ （若 ``rgbd/`` 来自 RAFT-Stereo，仍保留 ``--prepared /path/to/prepared``）。
 
 .. _mapping-config:
 
 2. 配置 RTAB-Map
 ----------------
 
-使用 ``rpent-mapping init-template`` 为新地图目录生成 ``rtabmap.ini``，传入 ``--rgbd /path/to/rgbd``\ （深度优化后改传 ``--rgbd /path/to/refined-rgbd``）填入数据路径：
+使用 ``rpent mapping init-template`` 为新地图目录生成 ``rtabmap.ini``，传入 ``--rgbd /path/to/rgbd``\ （深度优化后改传 ``--rgbd /path/to/refined-rgbd``）填入数据路径：
 
 * **SDK 导出或已有 RGB-D**：用 ``--camera-pose`` 指定拍摄 ``rgb/`` 图像的相机在机器人坐标系下的实测安装位姿。位置 ``x y z`` 以米为单位（``x`` 向前、``y`` 向左、``z`` 向上），角度 ``roll pitch yaw`` 以度为单位。
 
@@ -166,7 +169,7 @@
 
   .. code-block:: bash
 
-     rpent-mapping init-template \
+     rpent mapping init-template \
        --kind rtabmap \
        --rgbd /path/to/rgbd \
        --camera-pose 0 0 0.5 0 15 0 \
@@ -176,7 +179,7 @@
 
   .. code-block:: bash
 
-     rpent-mapping init-template \
+     rpent mapping init-template \
        --kind rtabmap \
        --rgbd /path/to/rgbd \
        --prepared /path/to/prepared \

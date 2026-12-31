@@ -130,10 +130,10 @@ guide for extra system prerequisites or asset downloads.
         - ``rpent install --model molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
       * - Offline mapping
-        - ``./rpent-install.sh install tool-mapping --venv .venv-mapping``
+        - ``rpent install --tool mapping --venv .venv-mapping``
         - 3.12 · :doc:`../guides/mapping`
-      * - LingBot-Depth
-        - ``./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot``
+      * - Offline mapping with LingBot-Depth
+        - ``rpent install --tool mapping_lingbot --venv .venv-mapping``
         - 3.12 · :ref:`Refine Depth <mapping-lingbot-depth>`
       * - Minimal core
         - ``rpent install --infra minimal --venv .venv-minimal``

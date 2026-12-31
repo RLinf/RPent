@@ -317,15 +317,24 @@ def load_component(path: Path, kind: str) -> Component:
 
 def _component_manifests(root: Path) -> Iterable[tuple[Path, str]]:
     seen: set[Path] = set()
-    for pattern, kind in COMPONENT_ROOTS:
-        for manifest in sorted(root.glob(pattern)):
+
+    def manifests(directory: Path, pattern: str) -> Iterable[Path]:
+        for manifest in sorted(directory.glob(pattern)):
             if manifest.parent.name.startswith((".", "_")):
                 continue
             resolved = manifest.resolve()
             if resolved in seen:
                 continue
             seen.add(resolved)
+            yield manifest
+
+    for pattern, kind in COMPONENT_ROOTS:
+        for manifest in manifests(root, pattern):
             yield manifest, kind
+            # Optional tool variants live one level below their base manifest.
+            if kind == "tool":
+                for variant in manifests(manifest.parent, "*/component.toml"):
+                    yield variant, kind
 
 
 def _check_references(components: dict[str, Component]) -> None:

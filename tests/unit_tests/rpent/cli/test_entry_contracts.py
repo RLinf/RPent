@@ -52,6 +52,7 @@ def test_entry_help_version_and_validation_errors(capsys) -> None:
         "check-llm",
         "memory",
         "flywheel",
+        "mapping",
     ):
         assert cmd in help_out
 
@@ -184,6 +185,7 @@ def test_entry_dispatches_install_subcommands_in_process_and_via_script(
             ["rpent check-llm", "--planner", "api"],
         ),
         (["memory", "validate"], "rpent.cli.memory", ["rpent memory", "validate"]),
+        (["mapping", "--help"], "rpent.cli.mapping", ["rpent mapping", "--help"]),
         (["flywheel", "--help"], "rpent.cli.flywheel", ["rpent flywheel", "--help"]),
     ],
 )
@@ -312,6 +314,7 @@ def test_entry_reexecs_runtime_commands_in_explicit_venv(
         ("check-llm", ["--planner", "api"]),
         ("memory", ["validate"]),
         ("flywheel", ["--help"]),
+        ("mapping", ["--help"]),
     ):
         with pytest.raises(_ExecCalled):
             entry.main([subcmd, "--venv", str(venv), *extra], repo_root=tmp_path)

@@ -14,13 +14,14 @@ Subcommands
 -----------
 
 To run without activating a virtual environment, pass ``--venv <dir>``
-immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, or
-``rpent flywheel``:
+immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``,
+``rpent flywheel``, or ``rpent mapping``.
 
 .. code-block:: bash
 
    rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
    rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+   rpent mapping --venv .venv-mapping --help
 
 .. list-table::
    :header-rows: 1
@@ -40,6 +41,8 @@ immediately after ``rpent run``, ``rpent check-llm``, ``rpent memory``, or
      - Verify planner LLM connectivity and credentials (see :doc:`configure_planner`).
    * - ``rpent memory``
      - Validate, merge, or reindex local task memory (see :doc:`memory`).
+   * - ``rpent mapping``
+     - Prepare recorded RGB-D or stereo data for :doc:`offline mapping <mapping>`. With the environment active, you can also use ``rpent-mapping``.
    * - ``rpent flywheel``
      - Export recorded trajectories for VLA or VLM training (see :doc:`flywheel`).
 

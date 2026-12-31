@@ -144,7 +144,7 @@ def init_template(
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="rpent-mapping",
+        prog="rpent mapping",
         description=(
             "Prepare stereo datasets for RAFT-Stereo, convert flow to RGB-D, "
             "refine depth, and initialize calibration or RTAB-Map configuration files."

@@ -11,12 +11,13 @@
 子命令
 ------
 
-无需手动激活虚拟环境即可在目标环境中运行：将 ``--venv <目录>`` 紧跟在 ``rpent run``、``rpent check-llm``、``rpent memory`` 或 ``rpent flywheel`` 之后：
+在 ``rpent run``、``rpent check-llm``、``rpent memory``、``rpent flywheel`` 或 ``rpent mapping`` 后紧跟 ``--venv <目录>``，即可在指定环境中运行，无需手动激活。
 
 .. code-block:: bash
 
    rpent run --venv .venv-libero --robot libero --suite libero_spatial --task 0 --seed 0
    rpent check-llm --venv .venv-libero --planner api --model anthropic:claude-opus-4-8
+   rpent mapping --venv .venv-mapping --help
 
 .. list-table::
    :header-rows: 1
@@ -36,6 +37,8 @@
      - 检查规划器 LLM 连通性与凭据（见 :doc:`configure_planner`）。
    * - ``rpent memory``
      - 校验、合并或重建本地任务记忆索引（见 :doc:`memory`）。
+   * - ``rpent mapping``
+     - 处理录制的 RGB-D 或双目数据，供 :doc:`离线建图 <mapping>` 使用。激活环境后也可用 ``rpent-mapping``。
    * - ``rpent flywheel``
      - 导出采集轨迹用于 VLA 或 VLM 训练（见 :doc:`flywheel`）。
 

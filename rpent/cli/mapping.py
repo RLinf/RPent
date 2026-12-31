@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Entry point for the ``rpent-mapping`` console script.
+"""Entry point for the ``rpent mapping`` console script.
 
 The mapping helpers belong to the ``tool-mapping`` component, which no core
 module needs at import time. The import stays inside :func:`main` so a
@@ -30,13 +30,13 @@ from rpent.install.require import MissingComponentError, require
 def _print_uninstalled_help() -> int:
     """Describe the mapping CLI when its component is not installed."""
     print(
-        "usage: rpent-mapping [-h] "
+        "usage: rpent mapping [-h] "
         "{prepare-stereo,raft-to-rgbd,refine-depth,init-template} ...\n"
         "\n"
-        "Install offline mapping tools from an RPent checkout with\n"
-        "`./rpent-install.sh install tool-mapping --venv .venv-mapping`.\n"
-        "For refine-depth on a CUDA GPU, use a separate environment with\n"
-        "`./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot`."
+        "Choose one install command from an RPent checkout.\n"
+        "  Base tools: rpent install --tool mapping --venv .venv-mapping\n"
+        "  All tools including refine-depth (CUDA): "
+        "rpent install --tool mapping_lingbot --venv .venv-mapping"
     )
     return 0
 

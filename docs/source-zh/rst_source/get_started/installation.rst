@@ -108,10 +108,10 @@
         - ``rpent install --model molmo --venv .venv-molmo``
         - 3.12 · :doc:`../guides/flash`
       * - 离线建图
-        - ``./rpent-install.sh install tool-mapping --venv .venv-mapping``
+        - ``rpent install --tool mapping --venv .venv-mapping``
         - 3.12 · :doc:`../guides/mapping`
-      * - LingBot-Depth
-        - ``./rpent-install.sh install tool-mapping_lingbot --venv .venv-mapping-lingbot``
+      * - 离线建图（含 LingBot-Depth）
+        - ``rpent install --tool mapping_lingbot --venv .venv-mapping``
         - 3.12 · :ref:`优化深度图 <mapping-lingbot-depth>`
       * - 最小核心环境
         - ``rpent install --infra minimal --venv .venv-minimal``
