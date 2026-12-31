@@ -28,7 +28,7 @@ from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
 from rpent.code_policy.toolkit import CodePolicyTools
-from rpent.planner.stateless.gate import PYTHON_TOOL_SCHEMA
+from rpent.planner.codex_lento.gate import PYTHON_TOOL_SCHEMA
 from rpent.tools import (
     Toolkit,
     ToolResult,

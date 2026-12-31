@@ -235,8 +235,9 @@ Run Code as Policy with Remote Services
 
 Code as Policy runs each cell in the built-in ``pydantic-monty`` sandbox on
 the RPent host (see :ref:`code-as-policy-sandbox`). Add
-``--policy-mode code`` (and optionally ``--context-strategy reconstructed_history``
-with ``api`` or ``codex``; see :ref:`code-as-policy-stateless`) to the client command in
+``--policy-mode code`` (or use ``--planner codex_lento``, which implicitly
+enables ``code`` mode for reconstructed-history Codex runs; see
+:ref:`code-as-policy-stateless`) to the client command in
 :ref:`remote-connect-rpent` or to the Dashboard launch command above.
 
 In Dashboard mode, Code as Policy still uses a local environment service (only

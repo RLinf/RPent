@@ -26,9 +26,11 @@ Rules enforced against the current tree:
   or tools (except ``rpent/cli/flywheel.py``). Tools depend only on ``rpent`` and
   model clients. Sibling imports across robots require an explicit ``imports``
   declaration in ``component.toml``; sibling model/sim/tool imports are forbidden.
-- ``rpent/tools/``, ``components/sim/``, and ``robots/`` must not import
-  ``pydantic_ai`` (or ``pydantic_ai_harness``) so tool definitions and
-  environment layers stay independent of optional planner SDKs.
+- ``rpent/tools/``, ``rpent/code_policy/``, ``rpent/planner/rollout/``,
+  ``components/sim/``, and ``robots/`` must not import ``pydantic_ai`` (or
+  ``pydantic_ai_harness``) so tool definitions, code-policy runtime, rollout
+  planner, and environment layers stay independent of optional planner SDKs.
+- ``rpent/planner/`` must not import ``rpent.cli``.
 - ``components/sim/`` and robot server-side environment modules
   (``robots/*/{env_server,rlinf_env,rpent_env}.py``) must not import
   ``rpent.tools``, ``rpent.prompt``, or ``rpent.planner`` so environment
@@ -80,6 +82,7 @@ CORE_TOP_LEVEL_PACKAGES = frozenset(
 CORE_TOOL_ENTRY_POINTS = frozenset({"rpent/cli/flywheel.py"})
 ENV_SERVER_FORBIDDEN_PACKAGES = ("rpent.tools", "rpent.prompt", "rpent.planner")
 ENV_SERVER_ROBOT_FILES = frozenset({"env_server.py", "rlinf_env.py", "rpent_env.py"})
+PLANNER_FORBIDDEN_PACKAGES = ("rpent.cli",)
 PURE_DATA_ALLOWED_ROOTS = frozenset({"numpy", "PIL", "pydantic", "typing_extensions"})
 
 ERROR = "error"
@@ -280,6 +283,16 @@ def check_imports(root: Path) -> list[Finding]:
         relative = path.relative_to(root).as_posix()
         kind, name = owner
         for line, module in _imports(path, root):
+            if relative.startswith("rpent/planner/"):
+                for forbidden in PLANNER_FORBIDDEN_PACKAGES:
+                    if _under(module, forbidden):
+                        findings.append(
+                            Finding(
+                                path,
+                                line,
+                                f"rpent/planner/ must not import {forbidden}",
+                            )
+                        )
             if relative.startswith("rpent/spatial/"):
                 if relative == "rpent/spatial/__init__.py":
                     findings.append(
@@ -300,6 +313,20 @@ def check_imports(root: Path) -> list[Finding]:
                 if relative.startswith("rpent/tools/"):
                     findings.append(
                         Finding(path, line, "rpent/tools/ must not import pydantic_ai")
+                    )
+                elif relative.startswith("rpent/code_policy/"):
+                    findings.append(
+                        Finding(
+                            path, line, "rpent/code_policy/ must not import pydantic_ai"
+                        )
+                    )
+                elif relative.startswith("rpent/planner/rollout/"):
+                    findings.append(
+                        Finding(
+                            path,
+                            line,
+                            "rpent/planner/rollout/ must not import pydantic_ai",
+                        )
                     )
                 elif kind in {"sim", "robot"}:
                     findings.append(

@@ -419,9 +419,9 @@ Undefined placeholders raise ``KeyError`` instead of rendering an empty string.
 
 When ``policy_mode == "code"``, RPent always reuses ``PromptBundle.code_system``
 as the ``Robot operating knowledge`` section. Only the outer base prompt changes
-with ``--context-strategy``: ``default`` (where the planner manages its own
-conversation history) uses the standard Code as Policy base prompt, while
-``reconstructed_history`` (where RPent rebuilds each turn's prompt from
+by planner: standard planners (where the planner manages its own conversation
+history) use the standard Code as Policy base prompt, while
+``--planner codex_lento`` (where RPent rebuilds each turn's prompt from
 structured execution history) uses the stateless base prompt (see
 :ref:`code-as-policy-stateless`).
 
@@ -891,10 +891,10 @@ the robot package.
 Add Code as Policy Support (Optional)
 -------------------------------------
 
-Existing robot tools work in ``--policy-mode code`` without changes, whether the
-planner manages its own conversation history (``--context-strategy default``) or
-RPent rebuilds each turn's prompt from structured execution history
-(``--context-strategy reconstructed_history``). Set ``PromptBundle.code_system``
+Existing robot tools work in ``--policy-mode code`` without changes, whether a
+standard planner manages its own conversation history or
+``--planner codex_lento`` rebuilds each turn's prompt from structured execution
+history. Set ``PromptBundle.code_system``
 (see :ref:`add-robot-prompts`) to provide robot-specific operating knowledge.
 
 When robot hooks (such as ``_parse_config`` or ``_init_runtime``) need to check

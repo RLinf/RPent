@@ -400,7 +400,7 @@ def test_generic_cli_renders_the_tools_the_session_registers(
 def test_efe_prepare_prompt_vars_handles_omitted_codex_sandbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Omitted --codex-sandbox (None) stays unrestricted for default and restricted for reconstructed_history."""
+    """Omitted --codex-sandbox (None) stays unrestricted for codex and restricted for codex_lento."""
     from types import SimpleNamespace
 
     from robots.efe import robot_spec as efe_spec
@@ -410,14 +410,47 @@ def test_efe_prepare_prompt_vars_handles_omitted_codex_sandbox(
         lambda client, enable_skills=True: {"skills": enable_skills},
     )
     cfg = SimpleNamespace(prompt_vars={"skills": True})
-    for strategy, sandbox, expected in (
-        ("default", None, False),
-        ("default", "read-only", True),
-        ("reconstructed_history", None, True),
-        ("reconstructed_history", "full-access", False),
+    for planner, sandbox, expected in (
+        ("codex", None, False),
+        ("codex", "read-only", True),
+        ("codex_lento", None, True),
+        ("codex_lento", "full-access", False),
+        ("api", None, False),
     ):
-        ns = argparse.Namespace(
-            planner="codex", context_strategy=strategy, codex_sandbox=sandbox
-        )
+        ns = argparse.Namespace(planner=planner, codex_sandbox=sandbox)
         out = efe_spec._prepare_prompt_vars(ns, cfg, {"client": object()})  # type: ignore[arg-type]
         assert out["restricted_shell"] is expected
+
+
+def test_efe_parse_config_isolates_codex_home_for_codex_lento(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``codex_lento`` gets the same per-run ``CODEX_HOME`` isolation as ``codex``."""
+    import os
+
+    from robots.efe import robot_spec as efe_spec
+
+    workdir = tmp_path / "trial"
+    workdir.mkdir()
+    instruction_file = workdir / "instruction.md"
+    instruction_file.write_text("Solve it.", encoding="utf-8")
+    output_dir = tmp_path / "out"
+    monkeypatch.setenv("RPENT_REPO_ROOT", str(workdir))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+
+    args = argparse.Namespace(
+        planner="codex_lento",
+        instruction_file=str(instruction_file),
+        task_name="demo_task",
+        workdir=str(workdir),
+        efe_skills=True,
+        memory_dir=str(tmp_path / "mem"),
+        output_dir=str(output_dir),
+    )
+    cfg = efe_spec._parse_config(args)
+
+    expected_home = (output_dir / "codex-home").resolve()
+    assert cfg.output_dir == output_dir
+    assert expected_home.is_dir()
+    assert os.environ["CODEX_HOME"] == str(expected_home)

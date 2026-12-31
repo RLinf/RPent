@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from rpent.prompt.stateless_code import (
-    PYTHON_TOOL_FORMAT_GUIDANCE,
     adapt_stateless_system_prompt,
     system_prompt,
 )
@@ -31,9 +30,7 @@ def test_adapt_stateless_system_prompt_codex_rewrites_guidance_and_is_idempotent
         "API REFERENCE:\n"
         "Keep `python` and `python(code)` untouched here.\n"
     )
-    adapted = adapt_stateless_system_prompt(
-        raw, transport="codex", python_tool_format=True
-    )
+    adapted = adapt_stateless_system_prompt(raw, python_tool_format=True)
 
     head, remainder = adapted.split("API REFERENCE:", 1)
     tail_protected, guidance = remainder.split("Tool call formatting rules:", 1)
@@ -44,17 +41,7 @@ def test_adapt_stateless_system_prompt_codex_rewrites_guidance_and_is_idempotent
     assert "`tools.mcp__rpent__python`" in guidance
     assert "`python`" not in guidance
     assert "```python ... ```" in guidance
-    assert (
-        adapt_stateless_system_prompt(
-            adapted, transport="codex", python_tool_format=True
-        )
-        == adapted
-    )
-
-    api_adapted = adapt_stateless_system_prompt(
-        raw, transport="api", python_tool_format=True
-    )
-    assert PYTHON_TOOL_FORMAT_GUIDANCE in api_adapted
+    assert adapt_stateless_system_prompt(adapted, python_tool_format=True) == adapted
 
 
 def test_system_prompt_includes_execution_limits() -> None:
@@ -63,3 +50,10 @@ def test_system_prompt_includes_execution_limits() -> None:
     assert "600s" in limits
     assert "32" in limits
     assert "120" in limits
+
+
+def test_default_protected_section_regex_matches_prompt_module() -> None:
+    from rpent.planner.codex_lento.history import DEFAULT_PROTECTED_SECTION_RE
+    from rpent.prompt.stateless_code import PROTECTED_SECTION_RE
+
+    assert DEFAULT_PROTECTED_SECTION_RE.pattern == PROTECTED_SECTION_RE.pattern

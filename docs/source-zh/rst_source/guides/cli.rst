@@ -56,52 +56,49 @@
      - 指定要运行的机器人或仿真环境。
    * - ``--planner``
      - ``api``
-     - 可选 ``api``、``claude_code``、``codex``、``gemini_cli``、``opencode`` 或 ``flash``。见 :doc:`configure_planner`。
+     - 可选 ``api``、``claude_code``、``codex``、``codex_lento``、``gemini_cli``、``opencode`` 或 ``flash``。见 :doc:`configure_planner`。
    * - ``--model``
      - ``—``
-     - ``api`` 要求服务提供方前缀；``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 未显式指定时使用各自默认值。
+     - ``api`` 要求服务提供方前缀；``claude_code``、``codex``、``codex_lento``、``gemini_cli`` 和 ``opencode`` 未显式指定时使用各自默认值。
    * - ``--max-turns``
      - ``100``
-     - 整个任务的 RPent 工具调用上限，须为正整数（``>= 1``）。优先级从高到低依次为：显式 ``--max-turns`` 参数 > 所选 ``--context-strategy`` 的默认值（``reconstructed_history`` 为 ``120``）> 默认值 ``100``\ 。在 ``code`` 模式下，每个 Python 代码单元计 1 次调用（单元内的机器人工具调用另受 ``--code-max-calls`` 限制）。追加消息和中断均不重置额度。见 :ref:`planner-limits`。
-   * - ``--context-strategy``
-     - ``default``
-     - 搭配 ``--policy-mode code`` 使用的上下文构建策略：``default``\ （由规划器自行维护对话历史）或 ``reconstructed_history``\ （每轮执行一个 Python 代码单元，由 RPent 按结构化历史重建提示词；仅支持 ``api`` 与 ``codex``）。详见 :ref:`code-as-policy-stateless`\ 。
+     - 整个任务的 RPent 工具调用上限，须为正整数（``>= 1``）。``--planner codex_lento`` 默认 ``120``，其余规划器默认 ``100``\ （显式 ``--max-turns`` 始终优先）。在 ``code`` 模式下，每个 Python 代码单元计 1 次调用（单元内的机器人工具调用另受 ``--code-max-calls`` 限制）。追加消息和中断均不重置额度。见 :ref:`planner-limits`。
    * - ``--policy-mode``
-     - ``tools``
-     - 可选 ``tools``\ （直接调用工具）或 ``code``\ （沙箱化 Python 代码单元，内置事务性 ``memo``\ ；可搭配 ``--context-strategy`` 使用）。``code`` 不支持与 ``--explore`` 或 ``--planner flash`` 同用。支持的规划器与执行限制见 :doc:`code_as_policy`\ 。
+     - ``tools``\ （``codex_lento`` 为 ``code``）
+     - 可选 ``tools``\ （直接调用工具）或 ``code``\ （沙箱化 Python 代码单元，内置事务性 ``memo``\ ）。``--planner codex_lento`` 隐含 ``code`` 模式，显式传入 ``--policy-mode tools`` 会报错。``code`` 不支持与 ``--explore`` 或 ``--planner flash`` 同用。支持的规划器与执行限制见 :doc:`code_as_policy`\ 。
    * - ``--no-am``
      - ``false``
-     - 本次运行跳过动作模型，只提供无需动作模型的工具。须同时指定 ``--policy-mode code``\ （单独传入会报错）。支持的机器人和仿真环境见 :doc:`code_as_policy`\ 。
+     - 本次运行跳过动作模型，只提供无需动作模型的工具。须在 ``--policy-mode code``\ （或 ``--planner codex_lento``）下使用（在 ``tools`` 模式下传入会报错）。支持的机器人和仿真环境见 :doc:`code_as_policy`\ 。
    * - ``--code-timeout-s``
      - ``120``
-     - 适用于 ``--policy-mode code``\ ，表示每个 Python 代码单元的墙钟超时上限（秒，含机器人工具调用耗时；``--context-strategy reconstructed_history`` 下默认 ``600``\ ）。超时与回滚规则见 :ref:`code-as-policy-sandbox`\ 。
+     - 适用于 ``--policy-mode code``\ （及 ``--planner codex_lento``），表示每个 Python 代码单元的墙钟超时上限（秒，含机器人工具调用耗时；``--planner codex_lento`` 下默认 ``600``\ ）。超时与回滚规则见 :ref:`code-as-policy-sandbox`\ 。
    * - ``--code-max-calls``
      - ``100``
-     - 适用于 ``--policy-mode code``\ 。每个 Python 代码单元最多可调用机器人工具的次数（``--context-strategy reconstructed_history`` 下默认为 ``32``\ ）。
+     - 适用于 ``--policy-mode code``\ （及 ``--planner codex_lento``）。每个 Python 代码单元最多可调用机器人工具的次数（``--planner codex_lento`` 下默认为 ``32``\ ）。
    * - ``--max-tokens``
      - ``8192``
      - 仅 ``api``：每次模型回复的 token 上限。
    * - ``--context-window``
      - ``—``
-     - 上下文窗口上限（整数 token 数），适用于 ``api`` 规划器，或 ``--context-strategy reconstructed_history`` 下的 ``codex`` 规划器（其他规划器会拒绝）。默认 ``api`` 模式下用于触发压缩（优先检测模型上下文长度，无法获取时回退至 ``200000``）；``reconstructed_history`` 模式下用作每轮历史预算（``api`` 优先检测模型上下文长度，无法获取时回退至 ``300000``\ ，``codex`` 默认为 ``300000``）。详见 :ref:`planner-api` 和 :ref:`code-as-policy-stateless`\ 。
+     - 上下文窗口上限（整数 token 数），适用于 ``api`` 或 ``codex_lento`` 规划器（其他规划器会拒绝）。``api`` 模式下用于触发压缩（优先检测模型上下文长度，无法获取时回退至 ``200000``）；``codex_lento`` 模式下用作每轮历史预算（默认 ``300000``）。详见 :ref:`planner-api` 和 :ref:`code-as-policy-stateless`\ 。
    * - ``--reasoning-effort``
-     - ``api``：``high``；``claude_code``、``codex``、``gemini_cli``、``opencode``：``none``
-     - 在线规划器的推理强度（``--context-strategy reconstructed_history`` 下 ``api`` 与 ``codex`` 均默认为 ``high``\ ）：``none``、``low``、``medium``、``high`` 或 ``xhigh``，实际支持取决于后端和模型（Gemini CLI 最高支持 ``high``；对 Gemini CLI 和 OpenCode，``none`` 表示沿用 CLI 配置）。在我们的 LIBERO Pro Long 评测中，关闭 reasoning 将平均运行时间从约 13.2 分钟缩短至 7.9 分钟（约 40%）。较高强度可能提升任务成功率，但也有可能增大任务完成时间。
+     - ``api``、``codex_lento``：``high``；``claude_code``、``codex``、``gemini_cli``、``opencode``：``none``
+     - 在线规划器的推理强度（``api`` 与 ``codex_lento`` 默认为 ``high``，其余 CLI/SDK 规划器默认为 ``none``）：``none``、``low``、``medium``、``high`` 或 ``xhigh``，实际支持取决于后端和模型（Gemini CLI 最高支持 ``high``；对 Gemini CLI 和 OpenCode，``none`` 表示沿用 CLI 配置）。在我们的 LIBERO Pro Long 评测中，关闭 reasoning 将平均运行时间从约 13.2 分钟缩短至 7.9 分钟（约 40%）。较高强度可能提升任务成功率，但也有可能增大任务完成时间。
    * - ``--planner-timeout-s``
      - ``—``
-     - 在线规划器整回合墙钟超时（秒；默认终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （仅 ``codex``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ 。在 ``--context-strategy reconstructed_history`` 下，单轮超时默认 ``api`` 为 ``180`` 秒、``codex`` 为 ``300`` 秒，可通过 ``RPENT_TURN_TIMEOUT_S`` 覆盖。
+     - 在线规划器整回合墙钟超时（秒；默认终端交互式 API/Claude 会话不受限）。默认按优先级取 ``CODEX_TIMEOUT_S``\ （``codex`` 与 ``codex_lento``）、``GEMINI_CLI_TIMEOUT_S``\ （仅 ``gemini_cli``）、``CELL_TIMEOUT_S`` 或 ``1200``\ 。使用 ``--planner codex_lento`` 时，单轮超时默认 ``300`` 秒，可通过 ``RPENT_TURN_TIMEOUT_S`` 覆盖。
    * - ``--codex-sandbox``
-     - ``full-access``
-     - Codex Shell 沙箱，可选 ``read-only``、``workspace-write`` 或 ``full-access``\ （``--context-strategy reconstructed_history`` 下默认为 ``read-only``）。其他规划器会忽略此参数。
+     - ``full-access``\ （``codex_lento`` 为 ``read-only``）
+     - Codex Shell 沙箱，可选 ``read-only``、``workspace-write`` 或 ``full-access``\ （``codex`` 默认 ``full-access``，``codex_lento`` 默认 ``read-only``）。其他规划器会忽略此参数。
    * - ``--base-url``
      - ``—``
-     - 仅 ``api``：覆盖模型服务地址。``claude_code``、``codex``、``gemini_cli`` 和 ``opencode`` 使用各自已有的后端配置，并拒绝此参数。
+     - 仅 ``api``：覆盖模型服务地址。``claude_code``、``codex``、``codex_lento``、``gemini_cli`` 和 ``opencode`` 使用各自已有的后端配置，并拒绝此参数。
    * - ``--mcp-config``
      - ``—``
      - 外部 MCP 配置文件（YAML）路径，其中的 ``mcp_servers`` 会自动注册到当前机器人的 ``toolkit`` 中；支持在线规划器，``flash`` 会拒绝此参数。参见 :ref:`external-mcp-servers`。
    * - ``--no-images``
      - ``false``
-     - 使用 ``api`` 规划器时不向模型发送图像；在 ``--policy-mode code`` 下，所有支持的规划器均不会在 Python 代码执行结果中收到工具图像；在 ``--context-strategy reconstructed_history`` 下，``--no-images`` 会在模型请求中省略全部观测图像与工具图像。
+     - 使用 ``api`` 规划器时不向模型发送图像；在 ``--policy-mode code`` 下，所有支持的规划器均不会在 Python 代码执行结果中收到工具图像；在 ``--planner codex_lento`` 下，``--no-images`` 还会跳过每轮观测图像（模型请求中省略全部观测图像与工具图像）。
    * - ``--claude-code-max-budget-usd``
      - ``—``
      - Claude Code 美元预算；默认取 ``MAX_BUDGET_USD`` 或 10。

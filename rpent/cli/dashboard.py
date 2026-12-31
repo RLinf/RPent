@@ -34,7 +34,9 @@ from rpent.cli.main import (
     _with_shared_mcp_servers,
 )
 from rpent.cli.policy import (
+    apply_code_policy_mode_args,
     configure_policy,
+    effective_policy_mode,
     planner_policy,
     resolve_policy_options,
 )
@@ -64,6 +66,7 @@ if TYPE_CHECKING:
     from rpent.utils.daemon import ProcessDaemon
 
 logger = get_logger("agent")
+_UNSET = object()
 
 
 def run_dashboard_session(
@@ -151,20 +154,30 @@ def run_dashboard_session(
     print(f"Dashboard: {dashboard_url}", flush=True)
     logger.info("Dashboard: %s", dashboard_url)
 
+    explicit_policy_mode = vars(args).get("_explicit_policy_mode", args.policy_mode)
+    raw_base_args = vars(args).get("_raw_base_args")
+    task_base_args = copy.deepcopy(raw_base_args) if raw_base_args is not None else args
+    session_args = copy.copy(args)
+    session_args.policy_mode = effective_policy_mode(args)
+    if session_args.policy_mode == "code" and raw_base_args is None:
+        apply_code_policy_mode_args(session_args)
+
     # Shared robot services may validate memory before a task is claimed.
     # Robots with a preparation hook select memory at each task boundary instead.
     if (
-        args.policy_mode == "tools"
+        session_args.policy_mode == "tools"
         and robot_spec.prepare_memory is None
-        and not getattr(args, "explore", False)
-        and getattr(args, "memory_profile", "hf") == "hf"
+        and not session_args.explore
+        and (session_args.memory_profile or "hf") == "hf"
     ):
-        if args.memory_repo is not None:
+        if session_args.memory_repo is not None:
             from rpent.memory.source import prepare_explicit_source
 
-            args.memory_dir = str(
-                prepare_explicit_source(args.memory_repo, robot_spec.name)
+            args.memory_dir = session_args.memory_dir = str(
+                prepare_explicit_source(session_args.memory_repo, robot_spec.name)
             )
+            if task_base_args is not args:
+                task_base_args.memory_dir = session_args.memory_dir
         else:
             MemoryManager(get_memory_dir(robot_spec.name)).sync(
                 remote_repo=robot_spec.memory_repo_id,
@@ -173,19 +186,20 @@ def run_dashboard_session(
     controller = DashboardSessionController(
         state=state,
         start_shared=lambda: robot_spec.init_runtime(
-            args,
+            session_args,
             session_root,
             state,
             shared_components,
         ),
         run_task=lambda claimed, shared: _run_dashboard_task(
-            args=args,
+            args=task_base_args,
             robot_spec=robot_spec,
             state=state,
             claimed=claimed,
             shared_runtime_kwargs=shared,
             unique_components=unique_components,
             session_root=session_root,
+            explicit_policy_mode=explicit_policy_mode,
         ),
     )
     try:
@@ -211,17 +225,29 @@ def _run_dashboard_task(
     shared_runtime_kwargs: dict[str, Any],
     unique_components: set[str],
     session_root: Path,
+    explicit_policy_mode: Any = _UNSET,
 ) -> str | None:
     """Execute one fresh Dashboard TaskRun against Session-owned services."""
     human_interactive_run = (
         robot_spec.is_real_robot and robot_spec.supports_human_interactive_exploration
     )
-    task_args = copy.copy(args)
+    resolved_explicit_policy_mode = (
+        vars(args).get("_explicit_policy_mode", args.policy_mode)
+        if explicit_policy_mode is _UNSET
+        else explicit_policy_mode
+    )
+    base_args = vars(args).get("_raw_base_args") or args
+    task_args = copy.deepcopy(base_args)
+    if "planner" in claimed.request and "policy_mode" not in claimed.request:
+        task_args.policy_mode = resolved_explicit_policy_mode
     for name, value in claimed.request.items():
         setattr(task_args, name, value)
     if task_args.explore and not robot_spec.supports_exploration:
         raise ValueError(f"--explore is not supported for robot {robot_spec.name!r}")
     resolved_policy = resolve_policy_options(task_args, robot_spec)
+    task_args.policy_mode = resolved_policy.policy_mode
+    if task_args.policy_mode == "code":
+        apply_code_policy_mode_args(task_args)
     task_args.output_dir = str(claimed.output_dir)
     run_config = _with_shared_mcp_servers(
         robot_spec.parse_config(task_args),
@@ -396,8 +422,6 @@ def _run_dashboard_task(
                         claude_code_max_budget_usd=task_args.claude_code_max_budget_usd,
                         dashboard_events=state,
                         no_images=task_args.no_images,
-                        context_strategy=resolved_policy.context_strategy,
-                        strategy=resolved_policy.strategy,
                     )
                     session_prompt_vars = {
                         **prompt_vars,

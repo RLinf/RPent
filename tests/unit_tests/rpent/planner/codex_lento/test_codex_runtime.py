@@ -12,28 +12,32 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for ``CodexTextBackend`` and stateless Codex config isolation."""
+"""Unit tests for ``CodexLentoRuntime`` and Codex MCP config isolation."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+import sys
 import types
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from rpent.planner.context.strategy import Request
-from rpent.planner.context.types import ImagePart, Item, TextPart
-from rpent.planner.stateless.gate import _ToolGate
-from rpent.planner.stateless.model_backends._codex_runtime import (
+from rpent.planner.codex_lento.codex_runtime import (
+    CodexLentoRuntime,
+    _CodexTurnState,
+    _McpBridge,
     _reject_host_mcp_servers,
-    build_stateless_codex_config,
+    _to_codex_sdk_input,
+    build_codex_lento_config,
+    dispatch_stream_event,
+    resolve_turn_result,
 )
-from rpent.planner.stateless.model_backends.codex import (
-    CodexTextBackend,
-    _flatten_request_to_turn_input,
-)
+from rpent.planner.codex_lento.gate import _ToolGate
 
 from .conftest import (
     TINY_PNG,
@@ -43,45 +47,33 @@ from .conftest import (
 )
 
 
-def _sample_request() -> Request:
-    return Request(
-        system="System rules.",
-        items=(
-            Item(
-                role="user",
-                parts=(
-                    TextPart("Task body."),
-                    ImagePart(data=TINY_PNG, label="front"),
-                ),
-            ),
-        ),
+def _sample_turn_input() -> list[dict[str, Any]]:
+    b64 = base64.b64encode(TINY_PNG).decode("ascii")
+    return [
+        {"type": "text", "text": "Task body.\n[front]\n"},
+        {"type": "image", "url": f"data:image/png;base64,{b64}"},
+    ]
+
+
+def test_to_codex_sdk_input_converts_text_image_and_local_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake_codex(monkeypatch, lambda *a: None)
+    fake_sdk = sys.modules["openai_codex"]
+    converted = _to_codex_sdk_input(
+        [
+            {"type": "text", "text": "hello"},
+            {"type": "image", "url": "data:image/png;base64,abc"},
+            {"type": "local_image", "path": "/tmp/cam.png"},
+        ],
+        fake_sdk,
     )
-
-
-def test_flatten_request_to_turn_input_handles_images_and_no_images() -> None:
-    with_img = _flatten_request_to_turn_input(_sample_request(), no_images=False)
-    assert with_img[0] == {"type": "text", "text": "Task body.\n[front]\n"}
-    assert with_img[1]["type"] == "image"
-    assert with_img[1]["url"].startswith("data:image/png;base64,")
-
-    # Multi-item requests preserve item order and interleaved image placement.
-    multi = Request(
-        system="System rules.",
-        items=(
-            Item(
-                role="user",
-                parts=(TextPart("Item 1"), ImagePart(data=TINY_PNG, label="cam1")),
-            ),
-            Item(role="assistant", parts=(TextPart("Item 2"),)),
-        ),
-    )
-    flattened = _flatten_request_to_turn_input(multi, no_images=False)
-    assert flattened[0]["type"] == "text" and "Item 1" in flattened[0]["text"]
-    assert flattened[1]["type"] == "image"
-    assert flattened[2]["type"] == "text" and "Item 2" in flattened[2]["text"]
-
-    no_img = _flatten_request_to_turn_input(_sample_request(), no_images=True)
-    assert no_img == [{"type": "text", "text": "Task body."}]
+    assert isinstance(converted[0], fake_sdk.TextInput)
+    assert converted[0].text == "hello"
+    assert isinstance(converted[1], fake_sdk.ImageInput)
+    assert converted[1].url == "data:image/png;base64,abc"
+    assert isinstance(converted[2], fake_sdk.LocalImageInput)
+    assert converted[2].path == "/tmp/cam.png"
 
 
 def test_codex_config_isolation_rejects_host_mcp_servers(
@@ -95,7 +87,7 @@ def test_codex_config_isolation_rejects_host_mcp_servers(
 
     # Clean host config builds isolated overrides with skip_host_skill_discovery.
     install_fake_codex(monkeypatch, lambda *a: None)
-    cfg = build_stateless_codex_config(
+    cfg = build_codex_lento_config(
         mcp_url="http://127.0.0.1:9999/mcp",
         base_url=None,
         api_key=None,
@@ -121,12 +113,12 @@ def test_codex_config_isolation_rejects_host_mcp_servers(
         _reject_host_mcp_servers(str(cwd))
 
 
-def test_codex_text_backend_happy_path_interrupts_after_accept(
+def test_codex_lento_runtime_happy_path_interrupts_after_accept(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("CODEX_HOME", str(unsandboxed_worker / "clean_codex_home"))
     tools = make_policy_tools(unsandboxed_worker / "codex_ok")
-    backend = CodexTextBackend(cwd=unsandboxed_worker / "cwd")
+    runtime = CodexLentoRuntime(cwd=unsandboxed_worker / "cwd")
     interrupted = False
 
     class _Turn:
@@ -135,7 +127,7 @@ def test_codex_text_backend_happy_path_interrupts_after_accept(
             interrupted = True
 
         async def stream(self):
-            res = backend._mcp._toolkit.execute_tool("python", {"code": "x = 42"})
+            res = runtime._mcp._toolkit.execute_tool("python", {"code": "x = 42"})
             assert res.data["accepted"] is True
             yield types.SimpleNamespace(
                 method="thread/tokenUsage/updated",
@@ -152,10 +144,14 @@ def test_codex_text_backend_happy_path_interrupts_after_accept(
             gate = _ToolGate(tools)
             gate.begin_turn(turn=1, next_cell_index=1)
             res = asyncio.run(
-                backend.submit_turn(request=_sample_request(), tools=gate)
+                runtime.submit_turn(
+                    system_prompt="System rules.",
+                    turn_input=_sample_turn_input(),
+                    tools=gate,
+                )
             )
         finally:
-            asyncio.run(backend.aclose())
+            asyncio.run(runtime.aclose())
     finally:
         tools.close()
 
@@ -165,7 +161,7 @@ def test_codex_text_backend_happy_path_interrupts_after_accept(
     assert len(recorded["closes"]) == 1
 
 
-def test_codex_text_backend_errors_overflow_timeout_and_cancel(
+def test_codex_lento_runtime_errors_overflow_timeout_and_cancel(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("CODEX_HOME", str(unsandboxed_worker / "clean_codex_home"))
@@ -188,14 +184,20 @@ def test_codex_text_backend_errors_overflow_timeout_and_cancel(
                 )
 
         install_fake_codex(monkeypatch, lambda *a: _OverflowTurn())
-        b1 = CodexTextBackend(cwd=unsandboxed_worker / "cwd1")
+        r_overflow = CodexLentoRuntime(cwd=unsandboxed_worker / "cwd1")
         try:
             g1 = _ToolGate(tools)
             g1.begin_turn(turn=1, next_cell_index=1)
-            r1 = asyncio.run(b1.submit_turn(request=_sample_request(), tools=g1))
+            res1 = asyncio.run(
+                r_overflow.submit_turn(
+                    system_prompt="System rules.",
+                    turn_input=_sample_turn_input(),
+                    tools=g1,
+                )
+            )
         finally:
-            asyncio.run(b1.aclose())
-        assert r1.status == "token_window_exceeded"
+            asyncio.run(r_overflow.aclose())
+        assert res1.status == "token_window_exceeded"
 
         # 2. Stream ends without turn/completed -> retryable error.
         class _EofTurn:
@@ -207,14 +209,20 @@ def test_codex_text_backend_errors_overflow_timeout_and_cancel(
                     yield None
 
         install_fake_codex(monkeypatch, lambda *a: _EofTurn())
-        b2 = CodexTextBackend(cwd=unsandboxed_worker / "cwd2")
+        r_eof = CodexLentoRuntime(cwd=unsandboxed_worker / "cwd2")
         try:
             g2 = _ToolGate(tools)
             g2.begin_turn(turn=1, next_cell_index=1)
-            r2 = asyncio.run(b2.submit_turn(request=_sample_request(), tools=g2))
+            res2 = asyncio.run(
+                r_eof.submit_turn(
+                    system_prompt="System rules.",
+                    turn_input=_sample_turn_input(),
+                    tools=g2,
+                )
+            )
         finally:
-            asyncio.run(b2.aclose())
-        assert r2.status == "error" and r2.retryable is True
+            asyncio.run(r_eof.aclose())
+        assert res2.status == "error" and res2.retryable is True
 
         # 3. Timeout triggers retryable timeout error; pre-cancelled returns cancelled.
         class _HangTurn:
@@ -226,19 +234,30 @@ def test_codex_text_backend_errors_overflow_timeout_and_cancel(
                 yield None
 
         install_fake_codex(monkeypatch, lambda *a: _HangTurn())
-        b3 = CodexTextBackend(cwd=unsandboxed_worker / "cwd3")
+        r_hang = CodexLentoRuntime(cwd=unsandboxed_worker / "cwd3")
         try:
             g3 = _ToolGate(tools)
             g3.begin_turn(turn=1, next_cell_index=1)
-            r3 = asyncio.run(
-                b3.submit_turn(request=_sample_request(), tools=g3, timeout_s=0.05)
+            res3 = asyncio.run(
+                r_hang.submit_turn(
+                    system_prompt="System rules.",
+                    turn_input=_sample_turn_input(),
+                    tools=g3,
+                    timeout_s=0.05,
+                )
             )
-            assert r3.status == "error" and r3.retryable is True
-            b3.cancel()
-            r3_c = asyncio.run(b3.submit_turn(request=_sample_request(), tools=g3))
-            assert r3_c.status == "cancelled"
+            assert res3.status == "error" and res3.retryable is True
+            r_hang.cancel()
+            res3_c = asyncio.run(
+                r_hang.submit_turn(
+                    system_prompt="System rules.",
+                    turn_input=_sample_turn_input(),
+                    tools=g3,
+                )
+            )
+            assert res3_c.status == "cancelled"
         finally:
-            asyncio.run(b3.aclose())
+            asyncio.run(r_hang.aclose())
     finally:
         tools.close()
 
@@ -246,17 +265,6 @@ def test_codex_text_backend_errors_overflow_timeout_and_cancel(
 def test_codex_isolation_profiles_non_utf8_prefix_eof_and_real_mcp_loopback(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import json
-    import urllib.request
-
-    from rpent.planner.stateless.model_backends._codex_runtime import (
-        _CodexTurnState,
-        _McpBridge,
-        _reject_host_mcp_servers,
-        dispatch_stream_event,
-        resolve_turn_result,
-    )
-
     # 1. [profiles.<name>.mcp_servers] and non-UTF-8 config files are rejected.
     codex_home = unsandboxed_worker / "prof_codex_home"
     codex_home.mkdir()
@@ -330,7 +338,8 @@ def test_codex_isolation_profiles_non_utf8_prefix_eof_and_real_mcp_loopback(
                     "Accept": "application/json, text/event-stream",
                 },
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=5) as resp:
                 assert resp.status == 200
             assert gate2.accepted_code == "y = 2"
         finally:
@@ -339,11 +348,9 @@ def test_codex_isolation_profiles_non_utf8_prefix_eof_and_real_mcp_loopback(
         tools.close()
 
 
-def test_codex_backend_sdk_input_types_capture_aclose_and_startup_rollback(
+def test_codex_runtime_sdk_input_types_capture_aclose_and_startup_rollback(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sys
-
     from rpent.session import EnvState
     from rpent.session.planner_capture import start_planner_task
 
@@ -351,12 +358,24 @@ def test_codex_backend_sdk_input_types_capture_aclose_and_startup_rollback(
     codex_home.mkdir()
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
 
-    # 1. Verified SDK TextInput/ImageInput, capture finalization with sdk_version,
-    #    and skip_reason when close() fails.
+    # 1. Verified SDK TextInput/ImageInput, capture finalization with backend="codex_lento",
+    #    sdk_version, and skip_reason when close() fails.
     finalize_calls: list[dict[str, Any]] = []
 
-    def _fake_finalize(state: Any, trace_root: Path, *, skip_reason: str | None = None):
-        finalize_calls.append({"trace_root": trace_root, "skip_reason": skip_reason})
+    def _fake_finalize(
+        state: Any,
+        trace_root: Path,
+        *,
+        skip_reason: str | None = None,
+        backend: str = "codex",
+    ) -> dict[str, Any]:
+        finalize_calls.append(
+            {
+                "trace_root": trace_root,
+                "skip_reason": skip_reason,
+                "backend": backend,
+            }
+        )
         return {"bundles": 1, "errors": [skip_reason] if skip_reason else []}
 
     monkeypatch.setattr(
@@ -385,39 +404,46 @@ def test_codex_backend_sdk_input_types_capture_aclose_and_startup_rollback(
         start_planner_task(
             env_state, instruction="go", system_prompt="sys", config={}, tools=()
         )
-        # Never-started backend does not invoke finalize_codex_capture on aclose().
-        unused_backend = CodexTextBackend(cwd=unsandboxed_worker / "unused_cwd")
-        unused_backend.attach_capture(env_state, "c0")
-        asyncio.run(unused_backend.aclose())
+        # Never-started runtime does not invoke finalize_codex_capture on aclose().
+        unused_runtime = CodexLentoRuntime(cwd=unsandboxed_worker / "unused_cwd")
+        unused_runtime.attach_capture(env_state, "c0")
+        asyncio.run(unused_runtime.aclose())
         assert finalize_calls == []
 
-        # Started backend passes TextInput/ImageInput to thread.turn() and forwards
-        # skip_reason + sdk_version when close() raises.
-        backend = CodexTextBackend(cwd=unsandboxed_worker / "started_cwd")
-        backend.attach_capture(env_state, "c1")
+        # Started runtime passes TextInput/ImageInput to thread.turn() and forwards
+        # backend="codex_lento", skip_reason, and sdk_version when close() raises.
+        runtime = CodexLentoRuntime(cwd=unsandboxed_worker / "started_cwd")
+        runtime.attach_capture(env_state, "c1")
         try:
             gate = _ToolGate(tools)
             gate.begin_turn(turn=1, next_cell_index=1)
-            asyncio.run(backend.submit_turn(request=_sample_request(), tools=gate))
+            asyncio.run(
+                runtime.submit_turn(
+                    system_prompt="System rules.",
+                    turn_input=_sample_turn_input(),
+                    tools=gate,
+                )
+            )
             turn_input, _ = recorded["turns"][0]
             assert isinstance(turn_input[0], fake_sdk.TextInput)
             assert isinstance(turn_input[1], fake_sdk.ImageInput)
         finally:
             with pytest.raises(RuntimeError, match="close boom"):
-                asyncio.run(backend.aclose())
+                asyncio.run(runtime.aclose())
         assert len(finalize_calls) == 1
+        assert finalize_calls[0]["backend"] == "codex_lento"
         assert "close boom" in (finalize_calls[0]["skip_reason"] or "")
-        assert backend.extra_stats()["codex_trace"]["sdk_version"] == "0.0.0-test"
+        assert runtime.extra_stats()["codex_trace"]["sdk_version"] == "0.0.0-test"
 
         # 2. If AsyncCodex(cfg) fails during _ensure_runtime, _mcp is rolled back.
         def _boom_codex(cfg: Any) -> Any:
             raise RuntimeError("spawn failed")
 
         monkeypatch.setattr(fake_sdk, "AsyncCodex", _boom_codex)
-        rollback_backend = CodexTextBackend(cwd=unsandboxed_worker / "rollback_cwd")
+        rollback_runtime = CodexLentoRuntime(cwd=unsandboxed_worker / "rollback_cwd")
         with pytest.raises(RuntimeError, match="spawn failed"):
-            asyncio.run(rollback_backend._ensure_runtime())
-        assert rollback_backend._mcp.is_running is False
+            asyncio.run(rollback_runtime._ensure_runtime())
+        assert rollback_runtime._mcp.is_running is False
     finally:
         tools.close()
 
@@ -425,11 +451,6 @@ def test_codex_backend_sdk_input_types_capture_aclose_and_startup_rollback(
 def test_codex_teardown_timeout_non_retryable_override_and_inflight_cancel(
     unsandboxed_worker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from rpent.planner.stateless.model_backends._codex_runtime import (
-        _CodexTurnState,
-        resolve_turn_result,
-    )
-
     monkeypatch.setenv("CODEX_HOME", str(unsandboxed_worker / "clean_codex_home_2"))
     tools = make_policy_tools(unsandboxed_worker / "codex_edge")
     try:
@@ -449,10 +470,6 @@ def test_codex_teardown_timeout_non_retryable_override_and_inflight_cancel(
 
         # Nested SDK error payload preserves retryable HTTP 503 status, and
         # turn/completed with error=None does not mask stream_error.
-        from rpent.planner.stateless.model_backends._codex_runtime import (
-            dispatch_stream_event,
-        )
-
         nested_state = _CodexTurnState(
             stream_error="upstream failed",
             stream_error_payload={
@@ -518,21 +535,31 @@ def test_codex_teardown_timeout_non_retryable_override_and_inflight_cancel(
                 raise TimeoutError("codex close hung")
 
         install_fake_codex(monkeypatch, lambda *a: _OkTurn(), close_hook=_timeout_close)
-        b_reset = CodexTextBackend(cwd=unsandboxed_worker / "reset_cwd")
+        r_reset = CodexLentoRuntime(cwd=unsandboxed_worker / "reset_cwd")
         try:
             g_reset = _ToolGate(tools)
             g_reset.begin_turn(turn=1, next_cell_index=1)
-            asyncio.run(b_reset.submit_turn(request=_sample_request(), tools=g_reset))
-            b_reset._needs_reset = True
+            asyncio.run(
+                r_reset.submit_turn(
+                    system_prompt="System rules.",
+                    turn_input=_sample_turn_input(),
+                    tools=g_reset,
+                )
+            )
+            r_reset._needs_reset = True
             g_reset2 = _ToolGate(tools)
             g_reset2.begin_turn(turn=2, next_cell_index=1)
             r_teardown = asyncio.run(
-                b_reset.submit_turn(request=_sample_request(), tools=g_reset2)
+                r_reset.submit_turn(
+                    system_prompt="System rules.",
+                    turn_input=_sample_turn_input(),
+                    tools=g_reset2,
+                )
             )
             assert r_teardown.status == "error" and r_teardown.retryable is False
             assert "codex close hung" in (r_teardown.error or "")
         finally:
-            asyncio.run(b_reset.aclose())
+            asyncio.run(r_reset.aclose())
 
         # 3. External in-flight task.cancel() propagates CancelledError.
         entered = asyncio.Event()
@@ -547,14 +574,18 @@ def test_codex_teardown_timeout_non_retryable_override_and_inflight_cancel(
                 yield None
 
         install_fake_codex(monkeypatch, lambda *a: _WaitTurn())
-        b_cancel = CodexTextBackend(cwd=unsandboxed_worker / "cancel_cwd")
+        r_cancel = CodexLentoRuntime(cwd=unsandboxed_worker / "cancel_cwd")
         try:
             g_cancel = _ToolGate(tools)
             g_cancel.begin_turn(turn=1, next_cell_index=1)
 
             async def _run_cancel() -> None:
                 task = asyncio.create_task(
-                    b_cancel.submit_turn(request=_sample_request(), tools=g_cancel)
+                    r_cancel.submit_turn(
+                        system_prompt="System rules.",
+                        turn_input=_sample_turn_input(),
+                        tools=g_cancel,
+                    )
                 )
                 await entered.wait()
                 task.cancel()
@@ -563,6 +594,6 @@ def test_codex_teardown_timeout_non_retryable_override_and_inflight_cancel(
 
             asyncio.run(_run_cancel())
         finally:
-            asyncio.run(b_cancel.aclose())
+            asyncio.run(r_cancel.aclose())
     finally:
         tools.close()

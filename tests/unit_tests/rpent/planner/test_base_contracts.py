@@ -197,91 +197,80 @@ def test_planner_cancellation_isolates_callback_errors() -> None:
     assert saw_flag_on_cancel is True
 
 
-def test_build_planner_stateless_api_turn_timeout_and_codex_reasoning_effort(
+def test_build_planner_codex_lento_timeouts_sandbox_and_reasoning_effort(
     tmp_path, monkeypatch
 ) -> None:
     from rpent.dashboard.events import NullDashboardEventSink
-    from rpent.planner.base import build_planner
+    from rpent.planner.base import build_planner, resolve_codex_sandbox, resolve_model
     from rpent.planner.codex import CodexPlanner
-    from rpent.planner.stateless.retry import DEFAULT_TURN_TIMEOUT_S
+    from rpent.planner.codex_lento import CodexLentoPlanner
+    from rpent.planner.codex_lento.codex_runtime import DEFAULT_CODEX_TURN_TIMEOUT_S
 
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
     monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
     monkeypatch.delenv("CODEX_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("CODEX_MODEL", raising=False)
     monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
 
-    api_default = build_planner(
-        "api",
-        output_dir=tmp_path,
-        recipe_tag="tag",
-        robot_name="demo",
-        model="openai:gpt-5.4",
-        dashboard_events=NullDashboardEventSink(),
-        context_strategy="reconstructed_history",
-    )
-    assert api_default.turn_timeout_s == DEFAULT_TURN_TIMEOUT_S
-    assert api_default.planner_timeout_s == 1200.0
-    assert api_default.turn_timeout_s < api_default.planner_timeout_s
+    assert resolve_codex_sandbox("codex", None) == "full-access"
+    assert resolve_codex_sandbox("codex", "read-only") == "read-only"
+    assert resolve_codex_sandbox("codex_lento", None) == "read-only"
+    assert resolve_codex_sandbox("codex_lento", "full-access") == "full-access"
+    assert resolve_codex_sandbox("api", None) is None
 
-    monkeypatch.setenv("RPENT_TURN_TIMEOUT_S", "420")
-    monkeypatch.setenv("CELL_TIMEOUT_S", "900")
-    api_env = build_planner(
-        "api",
-        output_dir=tmp_path,
-        recipe_tag="tag",
-        robot_name="demo",
-        model="openai:gpt-5.4",
-        dashboard_events=NullDashboardEventSink(),
-        context_strategy="reconstructed_history",
-    )
-    assert api_env.turn_timeout_s == 420.0
-    assert api_env.planner_timeout_s == 900.0
-    monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
-    monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
+    monkeypatch.setenv("CODEX_MODEL", "gpt-5.4")
+    assert resolve_model("codex", None) == "gpt-5.4"
+    assert resolve_model("codex_lento", None) == "gpt-5.4"
+    assert resolve_model("codex_lento", "gpt-5.5") == "gpt-5.5"
 
-    # CodexPlanner defaults reasoning_effort to 'none'; reconstructed_history codex defaults to 'high'.
+    # CodexPlanner defaults reasoning_effort to 'none'; codex_lento defaults to 'high'.
     codex_stateful = CodexPlanner(
         output_dir=str(tmp_path),
         dashboard_events=NullDashboardEventSink(),
     )
     assert codex_stateful._turn_options["effort"].name == "none"
 
-    built_codex = build_planner(
-        "codex",
+    lento_default = build_planner(
+        "codex_lento",
         output_dir=tmp_path,
         recipe_tag="tag",
         robot_name="demo",
         dashboard_events=NullDashboardEventSink(),
-        context_strategy="reconstructed_history",
         reasoning_effort=None,
     )
-    assert built_codex.backend.reasoning_effort == "high"
-    assert built_codex.turn_timeout_s < built_codex.planner_timeout_s
+    assert isinstance(lento_default, CodexLentoPlanner)
+    assert lento_default.reasoning_effort == "high"
+    assert lento_default.sandbox == "read-only"
+    assert lento_default.turn_timeout_s == DEFAULT_CODEX_TURN_TIMEOUT_S
+    assert lento_default.planner_timeout_s == 1200.0
+    assert lento_default.turn_timeout_s < lento_default.planner_timeout_s
+
+    monkeypatch.setenv("RPENT_TURN_TIMEOUT_S", "420")
+    monkeypatch.setenv("CODEX_TIMEOUT_S", "900")
+    lento_env = build_planner(
+        "codex_lento",
+        output_dir=tmp_path,
+        recipe_tag="tag",
+        robot_name="demo",
+        dashboard_events=NullDashboardEventSink(),
+    )
+    assert lento_env.turn_timeout_s == 420.0
+    assert lento_env.planner_timeout_s == 900.0
+    monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("CODEX_TIMEOUT_S", raising=False)
 
 
-def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
+def test_build_planner_api_reasoning_effort_and_invalid_turn_timeout(
     tmp_path, monkeypatch
 ) -> None:
     from rpent.dashboard.events import NullDashboardEventSink
     from rpent.planner.base import build_planner
-    from rpent.planner.stateless.retry import DEFAULT_TURN_TIMEOUT_S
+    from rpent.planner.codex_lento.codex_runtime import DEFAULT_CODEX_TURN_TIMEOUT_S
 
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test-key")
     monkeypatch.delenv("CELL_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("CODEX_TIMEOUT_S", raising=False)
     monkeypatch.delenv("RPENT_TURN_TIMEOUT_S", raising=False)
-
-    # reconstructed_history API defaults reasoning_effort to 'high' when omitted; default uses 'none'.
-    api_stateless = build_planner(
-        "api",
-        output_dir=tmp_path,
-        recipe_tag="tag",
-        robot_name="demo",
-        model="openai:gpt-5.4",
-        dashboard_events=NullDashboardEventSink(),
-        context_strategy="reconstructed_history",
-        reasoning_effort=None,
-    )
-    assert api_stateless.backend.reasoning_effort == "high"
 
     api_stateful = build_planner(
         "api",
@@ -290,23 +279,20 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
         robot_name="demo",
         model="openai:gpt-5.4",
         dashboard_events=NullDashboardEventSink(),
-        context_strategy="default",
         reasoning_effort=None,
     )
     assert api_stateful.reasoning_effort == "none"
 
-    # Empty RPENT_TURN_TIMEOUT_S falls back to DEFAULT_TURN_TIMEOUT_S.
+    # Empty RPENT_TURN_TIMEOUT_S falls back to DEFAULT_CODEX_TURN_TIMEOUT_S.
     monkeypatch.setenv("RPENT_TURN_TIMEOUT_S", "")
-    api_empty = build_planner(
-        "api",
+    lento_empty = build_planner(
+        "codex_lento",
         output_dir=tmp_path,
         recipe_tag="tag",
         robot_name="demo",
-        model="openai:gpt-5.4",
         dashboard_events=NullDashboardEventSink(),
-        context_strategy="reconstructed_history",
     )
-    assert api_empty.turn_timeout_s == DEFAULT_TURN_TIMEOUT_S
+    assert lento_empty.turn_timeout_s == DEFAULT_CODEX_TURN_TIMEOUT_S
 
     # Invalid RPENT_TURN_TIMEOUT_S values fail fast with ValueError.
     for bad_env in ("not-a-number", "0", "-10", "nan", "inf", "-inf"):
@@ -316,13 +302,11 @@ def test_build_planner_stateless_api_reasoning_effort_and_invalid_cell_timeout(
             match="RPENT_TURN_TIMEOUT_S must be a finite positive number",
         ):
             build_planner(
-                "api",
+                "codex_lento",
                 output_dir=tmp_path,
                 recipe_tag="tag",
                 robot_name="demo",
-                model="openai:gpt-5.4",
                 dashboard_events=NullDashboardEventSink(),
-                context_strategy="reconstructed_history",
             )
 
 

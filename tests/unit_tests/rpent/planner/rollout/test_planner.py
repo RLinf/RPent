@@ -33,16 +33,19 @@ from rpent.components.env.scene import SceneCache
 from rpent.dashboard.events import NullDashboardEventSink
 from rpent.memory import MemoryManager
 from rpent.planner.base import PlannerCancellation
-from rpent.planner.context.prefix_compaction import (
-    PrefixCompactionConfig,
-    PrefixCompactionStrategy,
-)
-from rpent.planner.context.strategy import BaseCompactionStrategy, Request, TokenBudget
-from rpent.planner.context.types import Item, TextPart
 from rpent.planner.rollout import (
     TAGGED_TOOL_IMAGE_ENVELOPE,
+    PrefixCompactionConfig,
+    PrefixCompactionStrategy,
+    RolloutItem,
     RolloutModelError,
     RolloutPlanner,
+    RolloutRequest,
+)
+from rpent.planner.rollout.compaction import (
+    IMAGE_PLACEHOLDER_PREFIX,
+    TextPart,
+    TokenBudget,
 )
 from rpent.tools.base import ToolResult, tool
 from rpent.tools.toolkit import Toolkit
@@ -112,6 +115,8 @@ def _tc_delta(
 
 
 class _StubOpenAIClient:
+    base_url = "https://mock.local/v1"
+
     def __init__(self, turns: Sequence[Any]) -> None:
         self._turns = list(turns)
         self.calls: list[dict[str, Any]] = []
@@ -281,7 +286,13 @@ def test_rollout_planner_streams_parallel_reads_and_completes() -> None:
     )
     assert client.max_retries_seen == [0]
     assert "extra_body" not in client.calls[0]  # preserve_finish_reason defaults False
+    assert client.calls[0]["max_tokens"] == 256
     assert client.calls[0]["parallel_tool_calls"] is True
+    # Turn 2 history round-trips reasoning_content on the Turn 1 assistant turn.
+    turn2_asst = [
+        m for m in client.calls[1]["messages"] if m.get("role") == "assistant"
+    ]
+    assert turn2_asst[0]["reasoning_content"] == "think more"
     assert kit.batches_seen == [
         [("read_sensor", {"key": "a"}), ("read_sensor", {"key": "b"})]
     ]
@@ -383,10 +394,12 @@ def test_rollout_planner_standard_toolkit_schema_placeholders_and_readonly_filte
         "tool_parallel_violation",
         "tool_parallel_violation",
     ]
-    # list_dir's {{output_dir}} placeholder inside input_schema must be substituted.
+    # list_dir's {{output_dir}} placeholder inside input_schema must be substituted
+    # and strict/additionalProperties must not be injected on wire tool schemas.
     tools_sent = {
         t["function"]["name"]: t["function"] for t in client.calls[0]["tools"]
     }
+    assert "strict" not in tools_sent["list_dir"]
     list_dir_schema = json.dumps(tools_sent["list_dir"]["parameters"])
     assert "{{output_dir}}" not in list_dir_schema
     assert str(tmp_path) in list_dir_schema
@@ -682,6 +695,8 @@ def test_rollout_planner_solve_cancellation_drains_tool_and_blocking_hooks() -> 
         gate = asyncio.Event()
 
         class _SlowClient:
+            base_url = "https://mock.local/v1"
+
             def __init__(self) -> None:
                 self.chat = SimpleNamespace(
                     completions=SimpleNamespace(create=self._create)
@@ -831,23 +846,37 @@ def test_rollout_planner_wire_format_verbatim_args_jpeg_envelope_and_guard() -> 
     assert any("</tool_response>" in text for text in text_parts)
     assert any(url.startswith("data:image/jpeg;base64,") for url in image_urls)
 
+    # PlannerResult.messages remains OpenAI Chat Completions dicts with placeholder
+    # image URLs (never base64 data URIs).
+    assert all(isinstance(msg, dict) and "role" in msg for msg in res.messages)
+    result_img_urls = [
+        part["image_url"]["url"]
+        for msg in res.messages
+        if isinstance(msg.get("content"), list)
+        for part in msg["content"]
+        if isinstance(part, dict) and part.get("type") == "image_url"
+    ]
+    assert result_img_urls
+    assert all(url.startswith(IMAGE_PLACEHOLDER_PREFIX) for url in result_img_urls)
+    assert not any(url.startswith("data:image/") for url in result_img_urls)
+
 
 def test_rollout_planner_polymorphic_and_direct_prefix_compaction() -> None:
-    class _CustomCompaction(BaseCompactionStrategy):
+    class _CustomCompaction:
         name = "custom"
 
         def compact_request(
             self,
-            request: Request,
+            request: RolloutRequest,
             *,
-            budget: TokenBudget | None = None,
+            budget: TokenBudget | int | None = None,
             current_tokens: int | None = None,
             force: bool = False,
-        ) -> Request | None:
+        ) -> RolloutRequest | None:
             del budget, current_tokens, force
-            return Request(
+            return RolloutRequest(
                 system=request.system,
-                items=(Item(role="user", parts=(TextPart("trimmed"),)),),
+                items=(RolloutItem(role="user", parts=(TextPart("trimmed"),)),),
             )
 
     client = _StubOpenAIClient(
@@ -1419,11 +1448,206 @@ def test_rollout_planner_plain_toolkit_parallel_batchable_without_overrides() ->
     kit.close()
 
 
+def test_rollout_planner_turn2_malformed_json_args_and_preserve_finish_reason() -> None:
+    """Turn 1 malformed JSON arguments must round-trip verbatim in Turn 2 wire history."""
+    client = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0,
+                            call_id="",
+                            name="read_sensor",
+                            arguments='{"bad": ',
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0,
+                            call_id="",
+                            name="act",
+                            arguments='{"step": 1}',
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+        ]
+    )
+    kit = _EpisodeToolkit(solve_on_act=True)
+    planner = RolloutPlanner(
+        client=client,
+        model="m",
+        compaction=None,
+        preserve_finish_reason=True,
+        max_output_retries=1,
+    )
+    res = asyncio.run(
+        planner.asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3)
+    )
+    assert res.stop_reason == "success"
+    assert res.stats["protocol_error_kinds"] == ["tool_arguments"]
+    assert client.calls[0]["extra_body"] == {"preserve_finish_reason": True}
+
+    # Turn 2 wire history must carry the raw malformed JSON string verbatim
+    # and synthesized fallback ID call_1_0.
+    turn2_asst = [
+        m for m in client.calls[1]["messages"] if m.get("role") == "assistant"
+    ]
+    assert len(turn2_asst) == 1
+    assert turn2_asst[0]["tool_calls"][0]["id"] == "call_1_0"
+    assert turn2_asst[0]["tool_calls"][0]["function"]["arguments"] == '{"bad": '
+
+    # Turn 2 retry feedback must pair with call_1_0 without duplicating retry footer.
+    turn2_tool = [m for m in client.calls[1]["messages"] if m.get("role") == "tool"]
+    assert len(turn2_tool) == 1
+    assert turn2_tool[0]["tool_call_id"] == "call_1_0"
+    assert turn2_tool[0]["content"].count("Fix the errors and try again.") == 1
+
+    # Final PlannerResult.messages has deterministic non-colliding IDs call_1_0 and call_2_0.
+    asst_ids = [
+        tc["id"]
+        for m in res.messages
+        if m.get("role") == "assistant"
+        for tc in m.get("tool_calls", ())
+    ]
+    assert asst_ids == ["call_1_0", "call_2_0"]
+
+
+def test_rollout_planner_tool_call_id_fallback_and_duplicate_rejection() -> None:
+    """Missing IDs synthesize collision-free fallback IDs; duplicate IDs trigger retry."""
+    client = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0,
+                            call_id="",
+                            name="read_sensor",
+                            arguments='{"key":"a"}',
+                        ),
+                        _tc_delta(
+                            1,
+                            call_id="call_1_0",
+                            name="read_sensor",
+                            arguments='{"key":"b"}',
+                        ),
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+            [_chunk(content="Done.", finish_reason="stop")],
+        ]
+    )
+    kit = _EpisodeToolkit(solve_on_act=False)
+    res = asyncio.run(
+        RolloutPlanner(
+            client=client, model="m", compaction=None, max_parallel_read_calls=4
+        ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3)
+    )
+    assert res.stop_reason == "planner_completed"
+    asst_ids = [
+        tc["id"]
+        for m in res.messages
+        if m.get("role") == "assistant"
+        for tc in m.get("tool_calls", ())
+    ]
+    assert asst_ids == ["call_1_0_", "call_1_0"]
+    tool_ids = [m["tool_call_id"] for m in res.messages if m.get("role") == "tool"]
+    assert tool_ids == ["call_1_0_", "call_1_0"]
+
+    # Explicit duplicate model-supplied IDs are rejected with tool_parallel_violation.
+    dup_client = _StubOpenAIClient(
+        [
+            [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0,
+                            call_id="dup",
+                            name="read_sensor",
+                            arguments='{"key":"a"}',
+                        ),
+                        _tc_delta(
+                            1,
+                            call_id="dup",
+                            name="read_sensor",
+                            arguments='{"key":"b"}',
+                        ),
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ],
+        ]
+    )
+    dup_res = asyncio.run(
+        RolloutPlanner(
+            client=dup_client,
+            model="m",
+            compaction=None,
+            max_parallel_read_calls=4,
+            max_output_retries=0,
+        ).asolve(system_prompt="Sys", user_message="Go", toolkit=kit, max_turns=3)
+    )
+    assert dup_res.stop_reason == "tool_parallel_violation"
+
+
+def test_rollout_planner_zero_chunk_stream_maps_to_rollout_model_error() -> None:
+    """0-chunk empty stream maps to RolloutModelError without discarding scene."""
+    kit = _EpisodeToolkit(solve_on_act=True)
+    cache = SceneCache()
+    closed = [0]
+
+    class _Scene:
+        def close(self) -> None:
+            closed[0] += 1
+
+    client = _StubOpenAIClient([[]])
+    with pytest.raises(RolloutModelError, match="finish_reason") as exc_info:
+        with cache.use("k", _Scene):
+            asyncio.run(
+                RolloutPlanner(client=client, model="m").asolve(
+                    system_prompt="Sys",
+                    user_message="Go",
+                    toolkit=kit,
+                    max_turns=2,
+                    scene_cache=cache,
+                )
+            )
+    assert exc_info.value.discard_scene is False
+    assert exc_info.value.status_code is None
+    assert kit.tool_calls_used == 0
+    assert closed[0] == 0
+    cache.close()
+
+
 def test_rollout_planner_import_stays_lightweight() -> None:
+    harness_pkg = "_".join(("pydantic", "ai", "harness"))
+    forbidden = (
+        "openai",
+        "pydantic_ai",
+        harness_pkg,
+        "rpent.planner.context",
+        "rpent.planner.stateless",
+        "rpent.planner.codex_lento",
+        "rpent.cli",
+        "PIL",
+        "numpy",
+        "imageio",
+        "rpent.tools.toolkit",
+    )
     code = (
         "import json, sys; "
         "import rpent.planner.rollout; "
-        "loaded = sorted(m for m in ('openai', 'pydantic_ai', 'PIL', 'numpy', 'imageio', 'rpent.tools.toolkit') if m in sys.modules); "
+        f"forbidden = {forbidden!r}; "
+        "loaded = sorted(m for m in sys.modules if any(m == p or m.startswith(p + '.') for p in forbidden)); "
         "print(json.dumps(loaded))"
     )
     proc = subprocess.run(

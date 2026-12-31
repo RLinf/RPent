@@ -28,44 +28,75 @@ from typing import Any
 from rpent.code_policy import POLICY_MODES as POLICY_MODES
 from rpent.planner.base import (
     CODEX_SANDBOX_CHOICES,
-    CONTEXT_PLANNERS,
     REASONING_EFFORTS,
     resolve_codex_sandbox,
-)
-from rpent.planner.context.strategy import (
-    BaseContextStrategy,
-    load_strategy,
+    resolve_model,
 )
 from rpent.prompt.code_policy import code_policy_api_reference
 from rpent.robots.robot_spec import RobotSpec, RunConfig
 from rpent.tools import Toolkit
+from rpent.utils.logging import get_logger
+
+logger = get_logger("agent")
 
 DEFAULT_MAX_TURNS = 100
 DEFAULT_CODE_TIMEOUT_S = 120.0
 DEFAULT_CODE_MAX_CALLS = 100
+
+CODEX_LENTO_DEFAULT_MAX_TURNS = 120
+CODEX_LENTO_DEFAULT_CODE_TIMEOUT_S = 600.0
+CODEX_LENTO_DEFAULT_CODE_MAX_CALLS = 32
+
+
+def effective_policy_mode(args: Namespace) -> str:
+    """Resolve the effective policy mode when ``--policy-mode`` is omitted."""
+    raw_policy_mode = getattr(args, "policy_mode", None)
+    if raw_policy_mode is not None:
+        return raw_policy_mode
+    return "code" if getattr(args, "planner", None) == "codex_lento" else "tools"
+
+
+def apply_code_policy_mode_args(
+    args: Namespace, *, log_unused_memory: bool = False
+) -> None:
+    """Normalize memory/model options for stateless ``--policy-mode code`` runs."""
+    ns = vars(args)
+    if log_unused_memory and (
+        ns.get("memory_dir") or ns.get("memory_repo") or ns.get("memory_profile")
+    ):
+        policy_label = (
+            "Stateless code policy"
+            if ns.get("planner") == "codex_lento"
+            else "Code policy"
+        )
+        logger.info(
+            "%s runs without task memory; memory options are unused.",
+            policy_label,
+        )
+    args.memory_profile = "local"
+    args.memory_dir = None
+    args.memory_repo = None
+    args.auto_merge_memory = False
+    args.model = resolve_model(args.planner, args.model)
+    if "memory_version" in ns:
+        args.memory_version = "auto"
 
 
 @dataclass(frozen=True)
 class ResolvedPolicyConfig:
     """Immutable validated policy configuration derived from CLI/dashboard args."""
 
-    context_strategy: str
-    strategy: BaseContextStrategy | None
+    policy_mode: str
     codex_sandbox: str | None
     max_turns: int = DEFAULT_MAX_TURNS
     code_timeout_s: float = DEFAULT_CODE_TIMEOUT_S
     code_max_calls: int = DEFAULT_CODE_MAX_CALLS
     reasoning_effort: str = "none"
 
-    @property
-    def uses_stateless_loop(self) -> bool:
-        """Return True when the run uses the host-managed single-cell planner loop."""
-        return self.strategy is not None
-
     def snapshot_overrides(self) -> dict[str, Any]:
         """Return resolved policy fields for ``task_config_snapshot`` overrides."""
         return {
-            "context_strategy": self.context_strategy,
+            "policy_mode": self.policy_mode,
             "codex_sandbox": self.codex_sandbox,
             "max_turns": self.max_turns,
             "code_timeout_s": self.code_timeout_s,
@@ -90,22 +121,10 @@ def _require_positive(value: Any, flag: str, *, integer: bool = False) -> None:
         raise ValueError(f"{flag} must be finite and greater than 0")
 
 
-def resolve_strategy_from_args(
-    args: Namespace,
-) -> tuple[str, BaseContextStrategy | None]:
-    """Normalize and load ``--context-strategy`` from ``args``."""
-    raw_strategy = getattr(args, "context_strategy", None)
-    context_strategy = (
-        "default"
-        if raw_strategy is None
-        else (raw_strategy.strip() if isinstance(raw_strategy, str) else raw_strategy)
-    )
-    return context_strategy, load_strategy(context_strategy)
-
-
 def _resolve_limits(
     args: Namespace,
-    strategy: BaseContextStrategy | None,
+    *,
+    is_codex_lento: bool,
 ) -> tuple[float, int, int]:
     """Validate and resolve ``(code_timeout_s, code_max_calls, max_turns)``."""
     raw_max_turns = getattr(args, "max_turns", None)
@@ -115,44 +134,46 @@ def _resolve_limits(
     _require_positive(raw_code_timeout_s, "--code-timeout-s")
     _require_positive(raw_code_max_calls, "--code-max-calls", integer=True)
 
-    defaults = strategy.defaults if strategy is not None else None
+    default_code_timeout_s = (
+        CODEX_LENTO_DEFAULT_CODE_TIMEOUT_S if is_codex_lento else DEFAULT_CODE_TIMEOUT_S
+    )
+    default_code_max_calls = (
+        CODEX_LENTO_DEFAULT_CODE_MAX_CALLS if is_codex_lento else DEFAULT_CODE_MAX_CALLS
+    )
+    default_max_turns = (
+        CODEX_LENTO_DEFAULT_MAX_TURNS if is_codex_lento else DEFAULT_MAX_TURNS
+    )
+
     code_timeout_s = float(
-        raw_code_timeout_s
-        if raw_code_timeout_s is not None
-        else (
-            defaults.code_timeout_s
-            if defaults is not None and defaults.code_timeout_s is not None
-            else DEFAULT_CODE_TIMEOUT_S
-        )
+        raw_code_timeout_s if raw_code_timeout_s is not None else default_code_timeout_s
     )
     code_max_calls = (
-        raw_code_max_calls
-        if raw_code_max_calls is not None
-        else (
-            defaults.code_max_calls
-            if defaults is not None and defaults.code_max_calls is not None
-            else DEFAULT_CODE_MAX_CALLS
-        )
+        raw_code_max_calls if raw_code_max_calls is not None else default_code_max_calls
     )
-    max_turns = (
-        raw_max_turns
-        if raw_max_turns is not None
-        else (
-            defaults.max_turns
-            if defaults is not None and defaults.max_turns is not None
-            else DEFAULT_MAX_TURNS
-        )
-    )
+    max_turns = raw_max_turns if raw_max_turns is not None else default_max_turns
     return code_timeout_s, code_max_calls, max_turns
 
 
 def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyConfig:
     """Validate policy options and return an immutable ``ResolvedPolicyConfig``."""
-    context_strategy, strategy = resolve_strategy_from_args(args)
     planner = getattr(args, "planner", None)
-    policy_mode = args.policy_mode
+    is_codex_lento = planner == "codex_lento"
+    raw_policy_mode = getattr(args, "policy_mode", None)
+    if raw_policy_mode is not None and raw_policy_mode not in POLICY_MODES:
+        raise ValueError(
+            f"--policy-mode must be one of {', '.join(POLICY_MODES)}, "
+            f"got {raw_policy_mode!r}"
+        )
+    policy_mode = effective_policy_mode(args)
+    if is_codex_lento and policy_mode != "code":
+        raise ValueError(
+            f"--planner codex_lento only supports --policy-mode code "
+            f"(got {policy_mode!r})."
+        )
 
-    code_timeout_s, code_max_calls, max_turns = _resolve_limits(args, strategy)
+    code_timeout_s, code_max_calls, max_turns = _resolve_limits(
+        args, is_codex_lento=is_codex_lento
+    )
     _require_positive(getattr(args, "planner_timeout_s", None), "--planner-timeout-s")
     _require_positive(getattr(args, "max_tokens", None), "--max-tokens", integer=True)
 
@@ -172,24 +193,12 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
             f"got {raw_codex_sandbox!r}"
         )
 
-    if strategy is not None:
-        if policy_mode != "code":
-            raise ValueError(
-                f"--context-strategy {strategy.name} requires --policy-mode code, "
-                f"got {policy_mode!r}"
-            )
-        if planner not in CONTEXT_PLANNERS:
-            raise ValueError(
-                f"--context-strategy {strategy.name} is only supported for api and "
-                f"codex planners, got {planner!r}"
-            )
+    if is_codex_lento:
         if getattr(args, "explore", False):
-            raise ValueError(
-                f"--context-strategy {strategy.name} cannot be used with --explore"
-            )
+            raise ValueError("--explore is not supported with --planner codex_lento.")
         if robot.supports_human_interactive_exploration:
             raise ValueError(
-                f"--context-strategy {strategy.name} is not supported for "
+                f"--planner codex_lento is not supported for "
                 f"operator-gated robot {robot.name!r}"
             )
 
@@ -205,11 +214,11 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
             or context_window < 1
         ):
             raise ValueError("--context-window must be positive")
-        if planner != "api" and not (planner == "codex" and strategy is not None):
+        if planner not in ("api", "codex_lento"):
             raise ValueError(
-                "--context-window is only supported for the 'api' planner or for "
-                "'codex' with --context-strategy reconstructed_history; "
-                f"{planner} uses its own context configuration instead"
+                "--context-window is only supported for the 'api' and "
+                f"'codex_lento' planners; {planner} uses its own context "
+                "configuration instead"
             )
     if policy_mode == "code" and getattr(args, "explore", False):
         raise ValueError(f"--policy-mode {policy_mode} cannot be used with --explore")
@@ -246,21 +255,13 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
                     f"found {monty_version}"
                 )
 
-    defaults = strategy.defaults if strategy is not None else None
-    default_effort = "high" if planner == "api" else "none"
+    default_effort = "high" if planner in ("api", "codex_lento") else "none"
     reasoning_effort = (
-        raw_reasoning_effort
-        if raw_reasoning_effort is not None
-        else (
-            defaults.reasoning_effort
-            if defaults is not None and defaults.reasoning_effort is not None
-            else default_effort
-        )
+        raw_reasoning_effort if raw_reasoning_effort is not None else default_effort
     )
-    codex_sandbox = resolve_codex_sandbox(planner, raw_codex_sandbox, strategy)
+    codex_sandbox = resolve_codex_sandbox(planner, raw_codex_sandbox)
     return ResolvedPolicyConfig(
-        context_strategy=context_strategy,
-        strategy=strategy,
+        policy_mode=policy_mode,
         codex_sandbox=codex_sandbox,
         max_turns=max_turns,
         code_timeout_s=code_timeout_s,
@@ -272,18 +273,18 @@ def resolve_policy_options(args: Namespace, robot: RobotSpec) -> ResolvedPolicyC
 def _resolve_execution_limits(
     args: Namespace,
     policy: ResolvedPolicyConfig | None,
-) -> tuple[str, float, int, int]:
-    """Return ``(context_strategy, code_timeout_s, code_max_calls, max_turns)``."""
+) -> tuple[float, int, int]:
+    """Return ``(code_timeout_s, code_max_calls, max_turns)``."""
     if policy is not None:
         return (
-            policy.context_strategy,
             policy.code_timeout_s,
             policy.code_max_calls,
             policy.max_turns,
         )
-    context_strategy, strategy = resolve_strategy_from_args(args)
-    timeout_s, max_calls, max_turns = _resolve_limits(args, strategy)
-    return context_strategy, timeout_s, max_calls, max_turns
+    return _resolve_limits(
+        args,
+        is_codex_lento=getattr(args, "planner", None) == "codex_lento",
+    )
 
 
 def configure_policy(
@@ -293,18 +294,20 @@ def configure_policy(
     policy: ResolvedPolicyConfig | None = None,
 ) -> RunConfig:
     """Select the policy prompts and memory configuration."""
-    if getattr(args, "policy_mode", "tools") != "code":
-        return config
-    context_strategy, timeout_s, max_calls, max_turns = _resolve_execution_limits(
-        args, policy
+    policy_mode = (
+        policy.policy_mode if policy is not None else effective_policy_mode(args)
     )
+    if policy_mode != "code":
+        return config
+    timeout_s, max_calls, max_turns = _resolve_execution_limits(args, policy)
+    planner = getattr(args, "planner", None)
     prompt_vars: dict[str, Any] = {
         **config.prompt_vars,
         "policy_mode": "code",
+        "planner": planner,
         "no_am": getattr(args, "no_am", False),
     }
-    if context_strategy != "default":
-        prompt_vars["context_strategy"] = context_strategy
+    if planner == "codex_lento":
         prompt_vars["execution_limits"] = {
             "timeout_s": timeout_s,
             "max_act_calls": max_calls,
@@ -325,15 +328,18 @@ def planner_policy(
     policy: ResolvedPolicyConfig | None = None,
 ) -> Iterator[tuple[Toolkit, dict[str, Any]]]:
     """Lend a robot toolkit to a planner, wrapping it in Python mode if selected."""
-    if getattr(args, "policy_mode", "tools") != "code":
+    policy_mode = (
+        policy.policy_mode if policy is not None else effective_policy_mode(args)
+    )
+    if policy_mode != "code":
         yield toolkit, prompt_vars
         return
 
-    context_strategy, timeout_s, max_calls, _ = _resolve_execution_limits(args, policy)
-    if context_strategy != "default":
-        from rpent.planner.stateless.policy_tools import StatelessCodePolicyTools
+    timeout_s, max_calls, _ = _resolve_execution_limits(args, policy)
+    if getattr(args, "planner", None) == "codex_lento":
+        from rpent.planner.codex_lento import CodexLentoCodePolicyTools
 
-        policy_cls: Any = StatelessCodePolicyTools
+        policy_cls: Any = CodexLentoCodePolicyTools
     else:
         from rpent.code_policy.toolkit import CodePolicyTools
 

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Context-strategy-driven planner driver for stateless code-policy backends."""
+"""Standalone Codex Lento planner executing one reconstructed-history cell per turn."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ import threading
 import time
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -42,49 +43,39 @@ from rpent.planner.base import (
     cancel_and_wait,
     run_planner_loop,
 )
-from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
-from rpent.planner.context.strategy import (
-    BaseContextStrategy,
-    ExecutionLimits,
-    TokenBudget,
-    TurnContext,
-    validate_request,
-)
-from rpent.planner.context.types import (
-    DEFAULT_MAX_CELLS,
-    DEFAULT_MAX_INPUT_TOKENS,
-    PYTHON_TOOL_NAME,
-    InputTokenBudgetExceeded,
-    InvalidRequestError,
-    ObservationSnapshot,
-)
-from rpent.planner.stateless._types import (
-    Backend as Backend,
-)
-from rpent.planner.stateless._types import (
-    BackendTurnResult as BackendTurnResult,
-)
-from rpent.planner.stateless._types import (
-    _effective_code,
-    _no_code_retry_instruction,
-    _SolveState,
-    uncancel_current_task,
-)
-from rpent.planner.stateless._watchers import (
+from rpent.planner.cancel import InternalCancelError, PlannerCancelController
+from rpent.planner.codex_lento._watchers import (
     _start_dashboard_interaction_watcher,
     _start_input_queue_watcher,
     _stop_watcher,
 )
-from rpent.planner.stateless.gate import _ToolGate
-from rpent.planner.stateless.observation import collect_observation
-from rpent.planner.stateless.policy_tools import (
-    StatelessCodePolicyTools,
+from rpent.planner.codex_lento.codex_runtime import (
+    DEFAULT_CODEX_LENTO_EFFORT,
+    DEFAULT_CODEX_TURN_TIMEOUT_S,
+    SUBMISSION_TOOL_NAME,
+    CodexLentoRuntime,
+)
+from rpent.planner.codex_lento.gate import _ToolGate
+from rpent.planner.codex_lento.history import (
+    DEFAULT_MAX_CELLS,
+    DEFAULT_MAX_INPUT_TOKENS,
+    PYTHON_TOOL_NAME,
+    ExecutionLimits,
+    HistoryStore,
+    InputTokenBudgetExceeded,
+    ObservationSnapshot,
+    adapt_system_prompt,
+    render_codex_turn_input,
+)
+from rpent.planner.codex_lento.observation import collect_observation
+from rpent.planner.codex_lento.policy_tools import (
+    CodexLentoCodePolicyTools,
     _execute_python_cell_safely,
     summarize_cell_tool_result,
 )
-from rpent.planner.stateless.retry import (
+from rpent.planner.codex_lento.retry import (
     DEFAULT_TURN_RETRIES,
-    DEFAULT_TURN_TIMEOUT_S,
+    CodexTurnResult,
     _RetryBudget,
     run_turn_with_retries,
 )
@@ -95,6 +86,7 @@ from rpent.planner.stop import (
     STOP_REASON_CATEGORIES,
     build_stop_info,
 )
+from rpent.prompt.stateless_code import adapt_stateless_system_prompt
 from rpent.tools.base import ToolResult
 from rpent.tools.toolkit import Toolkit
 from rpent.utils.logging import get_logger
@@ -102,35 +94,109 @@ from rpent.utils.logging import get_logger
 if TYPE_CHECKING:
     from rpent.dashboard.interaction import DashboardInteractionPort
 
-logger = get_logger("stateless.planner")
+logger = get_logger("codex_lento.planner")
 DEFAULT_MAX_NO_CODE_RETRIES = 3
 
 
-class StatelessPlanner(Planner):
-    """Unified outer state machine driving any async ``Backend`` with a ``BaseContextStrategy``."""
+def _no_code_retry_instruction(submission_tool_name: str = SUBMISSION_TOOL_NAME) -> str:
+    return (
+        f"Your previous response did not call the `{submission_tool_name}` tool. "
+        f"You MUST call `{submission_tool_name}(code=...)` with one complete Python cell. "
+        "If the task is already finished or cannot be completed, call "
+        f"`robo.finish(...)` inside a `{submission_tool_name}(code=...)` cell."
+    )
+
+
+@dataclass
+class _SolveState:
+    started: float
+    stop_event: threading.Event
+    budget: _RetryBudget
+    gate: _ToolGate
+    effective_system_prompt: str
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_output_tokens: int = 0
+    requests: int = 0
+    usage_observed: bool = False
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    history: HistoryStore = field(default_factory=HistoryStore)
+    retries_used: int = 0
+    stop_reason: str = "completed"
+    stop_detail: str | None = None
+    error_msg: str | None = None
+    execution_certain: bool = True
+    cleanup_complete: bool = True
+    allow_new_session: bool = True
+    process_interrupted: bool = False
+    interrupt_claimed: bool = False
+    finish_result: dict[str, Any] | None = None
+    no_code_retries: int = 0
+    extra_instruction: str | None = None
+    turn: int = 0
+    done: bool = False
+
+    def accumulate_usage(self, res: CodexTurnResult) -> None:
+        self.input_tokens += int(res.input_tokens or 0)
+        self.cached_input_tokens += int(res.cached_input_tokens or 0)
+        self.output_tokens += int(res.output_tokens or 0)
+        self.reasoning_output_tokens += int(res.reasoning_output_tokens or 0)
+        self.requests += int(res.requests or 0)
+        if (
+            self.input_tokens
+            or self.cached_input_tokens
+            or self.output_tokens
+            or self.reasoning_output_tokens
+            or self.requests
+            or res.metadata.get("usage_observed")
+        ):
+            self.usage_observed = True
+
+
+def _effective_code(state: _SolveState, turn_result: CodexTurnResult) -> str | None:
+    return (
+        state.gate.accepted_code
+        if state.gate.accepted_code is not None
+        else turn_result.code
+    )
+
+
+class CodexLentoPlanner(Planner):
+    """Standalone Codex planner rebuilding reconstructed history every turn."""
 
     def __init__(
         self,
-        backend: Backend,
         *,
-        strategy: BaseContextStrategy | None = None,
+        model: str | None = None,
+        reasoning_effort: str = DEFAULT_CODEX_LENTO_EFFORT,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        sandbox: str = "read-only",
         context_window: int | None = None,
         planner_timeout_s: float | None = None,
-        turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
+        timeout_s: float | None = None,
+        turn_timeout_s: float = DEFAULT_CODEX_TURN_TIMEOUT_S,
         max_turn_retries: int = DEFAULT_TURN_RETRIES,
         max_no_code_retries: int = DEFAULT_MAX_NO_CODE_RETRIES,
         no_images: bool = False,
-        output_dir: str | Path | None = None,
+        cwd: str | Path | None = None,
         dashboard_events: DashboardEventSink | None = None,
+        runtime: Any = None,
     ) -> None:
+        if planner_timeout_s is not None and timeout_s is not None:
+            raise ValueError("Pass either planner_timeout_s or timeout_s, not both")
+        effective_planner_timeout = (
+            planner_timeout_s if planner_timeout_s is not None else timeout_s
+        )
         if context_window is not None and (
             isinstance(context_window, bool) or context_window < 1
         ):
             raise ValueError("context_window must be positive")
-        if planner_timeout_s is not None and (
-            isinstance(planner_timeout_s, bool)
-            or not math.isfinite(planner_timeout_s)
-            or planner_timeout_s <= 0
+        if effective_planner_timeout is not None and (
+            isinstance(effective_planner_timeout, bool)
+            or not math.isfinite(effective_planner_timeout)
+            or effective_planner_timeout <= 0
         ):
             raise ValueError("planner_timeout_s must be finite and positive")
         if (
@@ -139,19 +205,36 @@ class StatelessPlanner(Planner):
             or turn_timeout_s <= 0
         ):
             raise ValueError("turn_timeout_s must be finite and positive")
-        self.backend = backend
-        self.strategy = (
-            strategy if strategy is not None else ReconstructedHistoryStrategy()
+
+        self.runtime: Any = (
+            runtime
+            if runtime is not None
+            else CodexLentoRuntime(
+                model=model,
+                reasoning_effort=reasoning_effort,
+                base_url=base_url,
+                api_key=api_key,
+                timeout_s=float(turn_timeout_s),
+                sandbox=sandbox,
+                no_images=bool(no_images),
+                cwd=cwd,
+            )
         )
+        self.model = self.runtime.model
+        self.reasoning_effort = self.runtime.reasoning_effort
+        self.sandbox = self.runtime.sandbox
         self.context_window = (
             DEFAULT_MAX_INPUT_TOKENS if context_window is None else int(context_window)
         )
-        self.planner_timeout_s = planner_timeout_s
+        self.planner_timeout_s = (
+            float(effective_planner_timeout)
+            if effective_planner_timeout is not None
+            else None
+        )
         self.turn_timeout_s = float(turn_timeout_s)
         self.max_turn_retries = max(0, int(max_turn_retries))
         self.max_no_code_retries = max(0, int(max_no_code_retries))
         self.no_images = bool(no_images)
-        self.output_dir = Path(output_dir) if output_dir is not None else None
         self.dashboard_events: DashboardEventSink = (
             dashboard_events
             if dashboard_events is not None
@@ -169,12 +252,13 @@ class StatelessPlanner(Planner):
         dashboard_interaction: DashboardInteractionPort | None = None,
         cancellation: PlannerCancellation | None = None,
     ) -> PlannerResult:
-        if not isinstance(toolkit, StatelessCodePolicyTools):
+        if not isinstance(toolkit, CodexLentoCodePolicyTools):
             raise TypeError(
-                "StatelessPlanner requires a StatelessCodePolicyTools toolkit, "
+                "CodexLentoPlanner requires a CodexLentoCodePolicyTools toolkit, "
                 f"got {type(toolkit).__name__}"
             )
         eff_cancel = cancellation if cancellation is not None else PlannerCancellation()
+        cancel_controller = PlannerCancelController()
         return run_planner_loop(
             self._solve(
                 prompt=user_message,
@@ -184,8 +268,10 @@ class StatelessPlanner(Planner):
                 input_queue=input_queue,
                 dashboard_interaction=dashboard_interaction,
                 cancellation=eff_cancel,
+                cancel_controller=cancel_controller,
             ),
             cancellation=eff_cancel,
+            cancel_controller=cancel_controller,
         )
 
     @staticmethod
@@ -240,16 +326,18 @@ class StatelessPlanner(Planner):
             self.dashboard_events.emit(TranscriptEvent(payload))
 
     def effective_system_prompt(self, system_prompt: str) -> str:
-        """Return the system prompt actually sent to the model backend."""
-        strategy_sys = self.strategy.adapt_system_prompt(system_prompt)
-        return self.backend.adapt_system_prompt(strategy_sys)
+        """Return the system prompt actually sent to Codex Lento turns."""
+        if not system_prompt:
+            return ""
+        formatted = adapt_system_prompt(system_prompt)
+        return adapt_stateless_system_prompt(formatted, python_tool_format=False)
 
     def _prepare_solve(
         self, *, policy_tools: CodePolicyTools, system_prompt: str
     ) -> _SolveState:
         effective_sys = self.effective_system_prompt(system_prompt)
-        self.backend.attach_capture(
-            policy_tools.optional_state, f"stateless-{uuid.uuid4().hex[:12]}"
+        self.runtime.attach_capture(
+            policy_tools.optional_state, f"codex-lento-{uuid.uuid4().hex[:12]}"
         )
         stop_event = threading.Event()
         started = time.monotonic()
@@ -290,30 +378,29 @@ class StatelessPlanner(Planner):
                 else asyncio.shield(worker)
             )
         except (asyncio.TimeoutError, TimeoutError):
-            drain_cancelled = False
+            drain_cancelled: asyncio.CancelledError | None = None
             try:
                 await cancel_and_wait(policy_tools.cancel_active_and_wait)
-            except asyncio.CancelledError:
-                drain_cancelled = True
+            except asyncio.CancelledError as exc:
+                drain_cancelled = exc
                 state.cleanup_complete = False
-                if state.stop_event.is_set():
-                    uncancel_current_task()
             except Exception as exc:
                 logger.warning("Observation timeout drain failed: %s", exc)
                 state.cleanup_complete = False
             finally:
                 try:
                     await _wait_for_cleanup(worker)
-                except asyncio.CancelledError:
-                    drain_cancelled = True
-                    if state.stop_event.is_set():
-                        uncancel_current_task()
+                except asyncio.CancelledError as exc:
+                    if drain_cancelled is None:
+                        drain_cancelled = exc
                 except Exception:
                     pass
-            if drain_cancelled:
-                if not state.stop_event.is_set():
-                    raise asyncio.CancelledError
-                self._halt(state, "cancelled", detail="cancelled during observation")
+            if drain_cancelled is not None:
+                if state.stop_event.is_set():
+                    self._halt(
+                        state, "cancelled", detail="cancelled during observation"
+                    )
+                raise drain_cancelled from None
             else:
                 self._halt(
                     state,
@@ -367,51 +454,51 @@ class StatelessPlanner(Planner):
         prompt: str,
         snapshot: ObservationSnapshot,
         max_turns: int,
-    ) -> BackendTurnResult | None:
+        cancel_controller: PlannerCancelController,
+    ) -> CodexTurnResult | None:
         if state.stop_event.is_set():
             self._halt(state, "cancelled", detail="cancelled")
             return None
 
         limits = policy_tools.execution_limits
-        ctx = TurnContext(
-            turn=state.turn,
-            task_prompt=prompt,
-            system_prompt=state.effective_system_prompt,
-            events=state.history,
-            observation=snapshot,
-            memo=policy_tools.memo,
-            limits=ExecutionLimits(
-                max_turns=max_turns,
-                code_timeout_s=float(limits["timeout_s"]),
-                code_max_calls=int(limits["max_act_calls"]),
-                wall_timeout_s=self.planner_timeout_s,
-            ),
-            budget=TokenBudget(window=self.context_window),
-            extra_instruction=state.extra_instruction,
-            output_dir=self.output_dir,
-        )
         try:
-            request = self.strategy.build_request(ctx)
-            validate_request(request, max_input_tokens=self.context_window)
+            turn_input = render_codex_turn_input(
+                turn=state.turn,
+                task_prompt=prompt,
+                history=state.history,
+                observation=snapshot,
+                limits=ExecutionLimits(
+                    max_turns=max_turns,
+                    code_timeout_s=float(limits["timeout_s"]),
+                    code_max_calls=int(limits["max_act_calls"]),
+                    wall_timeout_s=self.planner_timeout_s,
+                ),
+                memo=policy_tools.memo,
+                extra_instruction=state.extra_instruction,
+                no_images=self.no_images,
+                system_prompt=state.effective_system_prompt,
+                max_input_tokens=self.context_window,
+            )
         except InputTokenBudgetExceeded as exc:
             self._halt(state, "token_window_exceeded", detail=str(exc))
-            return None
-        except InvalidRequestError as exc:
-            self._halt(state, "planner_error", detail=f"{type(exc).__name__}: {exc}")
             return None
 
         next_cell_index = state.history.cell_count + 1
 
-        async def _call_backend(attempt_timeout_s: float | None) -> BackendTurnResult:
+        async def _call_runtime(attempt_timeout_s: float | None) -> CodexTurnResult:
             state.gate.begin_turn(turn=state.turn, next_cell_index=next_cell_index)
-            res = await self.backend.submit_turn(
-                request=request, tools=state.gate, timeout_s=attempt_timeout_s
-            )
-            if res.metadata.get("cleanup_incomplete"):
-                state.cleanup_complete = False
-            state.accumulate_usage(res)
-            self._emit_usage(state)
-            return res
+            with cancel_controller.defer_internal_cancel():
+                res = await self.runtime.submit_turn(
+                    system_prompt=state.effective_system_prompt or None,
+                    turn_input=turn_input,
+                    tools=state.gate,
+                    timeout_s=attempt_timeout_s,
+                )
+                if res.metadata.get("cleanup_incomplete"):
+                    state.cleanup_complete = False
+                state.accumulate_usage(res)
+                self._emit_usage(state)
+                return res
 
         try:
             (
@@ -420,17 +507,11 @@ class StatelessPlanner(Planner):
                 stop_detail,
                 retries_used,
             ) = await run_turn_with_retries(
-                _call_backend,
+                _call_runtime,
                 budget=state.budget,
                 turn=state.turn,
                 has_executed_cells=state.history.cell_count > 0,
             )
-        except asyncio.CancelledError:
-            if not state.stop_event.is_set():
-                raise
-            uncancel_current_task()
-            self._halt(state, "cancelled", detail="cancelled")
-            return None
         except Exception as exc:
             self._halt(state, "planner_error", detail=f"{type(exc).__name__}: {exc}")
             return None
@@ -470,14 +551,12 @@ class StatelessPlanner(Planner):
                 state,
                 reason,
                 detail=turn_result.error
-                or f"backend returned status={turn_result.status!r}",
+                or f"codex runtime returned status={turn_result.status!r}",
             )
             return None
         return turn_result
 
-    def _handle_no_code(
-        self, state: _SolveState, turn_result: BackendTurnResult
-    ) -> None:
+    def _handle_no_code(self, state: _SolveState, turn_result: CodexTurnResult) -> None:
         if turn_result.assistant_text:
             state.history.append_note(state.turn, turn_result.assistant_text)
             state.messages.append(
@@ -503,15 +582,15 @@ class StatelessPlanner(Planner):
             )
             return None
         state.extra_instruction = _no_code_retry_instruction(
-            self.backend.submission_tool_name
+            self.runtime.submission_tool_name
         )
         return None
 
     async def _execute_accepted_cell(
         self,
         state: _SolveState,
-        policy_tools: StatelessCodePolicyTools,
-        turn_result: BackendTurnResult,
+        policy_tools: CodexLentoCodePolicyTools,
+        turn_result: CodexTurnResult,
     ) -> None:
         remaining = state.budget.remaining_wall_s()
         if remaining is not None and remaining <= 0:
@@ -550,11 +629,31 @@ class StatelessPlanner(Planner):
             halt_reason = "wall_budget_exhausted"
             halt_detail = "wall timeout exhausted during cell execution"
         except asyncio.CancelledError:
-            if not state.stop_event.is_set():
-                raise
-            uncancel_current_task()
-            halt_reason = "cancelled"
-            halt_detail = "cancelled during cell execution"
+            # Record any completed/partial cell before re-raising so history and
+            # transcript stay paired. Emit a synthetic tool_result even when no
+            # record exists yet if an internal stop cancelled the accepted cell.
+            record = self._record_cell_if_new(
+                state, policy_tools, assistant_text=turn_result.assistant_text
+            )
+            if record is not None or state.stop_event.is_set():
+                self._emit_transcript(
+                    {
+                        "type": "tool_result",
+                        "tool": PYTHON_TOOL_NAME,
+                        "result": summarize_cell_tool_result(
+                            record,
+                            fallback_error=(
+                                "cancelled during cell execution"
+                                if state.stop_event.is_set()
+                                else None
+                            ),
+                        ),
+                    }
+                )
+                self._emit_usage(state)
+            if state.stop_event.is_set():
+                self._halt(state, "cancelled", detail="cancelled during cell execution")
+            raise
         except Exception as exc:
             logger.warning("Python cell execution raised: %s", exc)
             cell_error = f"{type(exc).__name__}: {exc}"
@@ -656,7 +755,7 @@ class StatelessPlanner(Planner):
     @staticmethod
     def _record_cell_if_new(
         state: _SolveState,
-        policy_tools: StatelessCodePolicyTools,
+        policy_tools: CodexLentoCodePolicyTools,
         *,
         assistant_text: str | None = None,
     ) -> Any:
@@ -682,7 +781,7 @@ class StatelessPlanner(Planner):
         return record
 
     def _finalize_result(
-        self, state: _SolveState, policy_tools: StatelessCodePolicyTools
+        self, state: _SolveState, policy_tools: CodexLentoCodePolicyTools
     ) -> PlannerResult:
         if state.finish_result is None and policy_tools.finish_result is not None:
             state.finish_result = dict(policy_tools.finish_result)
@@ -706,8 +805,8 @@ class StatelessPlanner(Planner):
             process_interrupted=state.process_interrupted,
         )
         stats: dict[str, Any] = {
-            "backend": self.backend.transport_name,
-            "model": self.backend.model_name,
+            "backend": "codex_lento",
+            "model": self.runtime.model_name,
             "turns": state.turn,
             "turns_used": state.history.cell_count,
             "cells_executed": state.history.cell_count,
@@ -724,7 +823,7 @@ class StatelessPlanner(Planner):
             "usage_observed": state.usage_observed,
             "retries_used": state.retries_used,
             "elapsed_s": round(time.monotonic() - state.started, 4),
-            **self.backend.extra_stats(),
+            **self.runtime.extra_stats(),
         }
         return PlannerResult(
             finish_result=state.finish_result,
@@ -738,7 +837,7 @@ class StatelessPlanner(Planner):
     async def _cleanup_solve(
         self,
         state: _SolveState,
-        policy_tools: StatelessCodePolicyTools,
+        policy_tools: CodexLentoCodePolicyTools,
         dashboard_interaction: DashboardInteractionPort | None,
     ) -> bool:
         cleanup_error: str | None = None
@@ -750,12 +849,9 @@ class StatelessPlanner(Planner):
         except asyncio.CancelledError:
             state.cleanup_complete = False
             cleanup_error = "policy tools drain cancelled"
-            if state.stop_event.is_set():
-                uncancel_current_task()
-            else:
-                cleanup_external_cancel = True
+            cleanup_external_cancel = True
         except Exception as exc:
-            logger.warning("Stateless policy tools drain failed: %s", exc)
+            logger.warning("Codex Lento policy tools drain failed: %s", exc)
             state.cleanup_complete = False
             cleanup_error = f"{type(exc).__name__}: {exc}"
 
@@ -777,16 +873,13 @@ class StatelessPlanner(Planner):
         with contextlib.suppress(Exception):
             policy_tools.set_tool_budget(None)
 
-        close_task = asyncio.create_task(self.backend.aclose())
+        close_task = asyncio.create_task(self.runtime.aclose())
         try:
             await _wait_for_cleanup(close_task)
         except asyncio.CancelledError:
-            if state.stop_event.is_set():
-                uncancel_current_task()
-            else:
-                cleanup_external_cancel = True
+            cleanup_external_cancel = True
         except Exception as exc:
-            logger.warning("Stateless backend aclose() failed: %s", exc)
+            logger.warning("Codex Lento runtime aclose() failed: %s", exc)
             state.cleanup_complete = False
             cleanup_error = cleanup_error or f"{type(exc).__name__}: {exc}"
 
@@ -812,24 +905,89 @@ class StatelessPlanner(Planner):
         self,
         *,
         prompt: str,
-        policy_tools: StatelessCodePolicyTools,
+        policy_tools: CodexLentoCodePolicyTools,
         max_turns: int,
         system_prompt: str,
         input_queue: queue.Queue[str | None] | None,
         dashboard_interaction: DashboardInteractionPort | None,
         cancellation: PlannerCancellation,
+        cancel_controller: PlannerCancelController | None = None,
     ) -> PlannerResult:
         state = self._prepare_solve(
             policy_tools=policy_tools, system_prompt=system_prompt
         )
+        controller = (
+            cancel_controller
+            if cancel_controller is not None
+            else PlannerCancelController()
+        )
 
         def _trigger_cancel() -> None:
             state.stop_event.set()
-            self.backend.cancel()
+            self.runtime.cancel()
+            controller.cancel_internal("cancelled")
 
         def _trigger_cancel_all() -> None:
             state.stop_event.set()
             cancellation.cancel()
+            controller.cancel_internal("cancelled")
+
+        async def _run_body() -> None:
+            while not state.done:
+                if state.stop_event.is_set() or cancellation.requested:
+                    self._halt(state, "cancelled", detail="cancelled")
+                    break
+                if state.history.cell_count >= max_turns:
+                    self._halt(
+                        state,
+                        "tool_limit",
+                        detail=f"reached max_turns={max_turns} Python cells",
+                    )
+                    break
+                max_total_turns = max(max_turns * 4, max_turns + 20)
+                if state.turn >= max_total_turns:
+                    self._halt(
+                        state,
+                        "tool_limit",
+                        detail=f"reached max total planner turns ({max_total_turns})",
+                    )
+                    break
+
+                state.turn += 1
+                _, wall_detail = state.budget.compute_attempt_timeout_s(
+                    turn=state.turn, attempt_index=1
+                )
+                if wall_detail is not None:
+                    self._halt(state, "wall_budget_exhausted", detail=wall_detail)
+                    break
+
+                if policy_tools.execution_uncertain:
+                    self._halt(
+                        state,
+                        "execution_state_unknown",
+                        detail="robot execution state became uncertain",
+                    )
+                    break
+                if state.stop_event.is_set() or cancellation.requested:
+                    self._halt(state, "cancelled", detail="cancelled")
+                    break
+
+                snapshot = await self._collect_observation(state, policy_tools)
+                if snapshot is None:
+                    break
+                turn_result = await self._run_submission_turn(
+                    state,
+                    policy_tools,
+                    prompt,
+                    snapshot,
+                    max_turns,
+                    cancel_controller=controller,
+                )
+                if turn_result is None:
+                    if state.done:
+                        break
+                    continue
+                await self._execute_accepted_cell(state, policy_tools, turn_result)
 
         external_cancel = False
         q_stop = q_thread = d_stop = d_thread = None
@@ -856,61 +1014,12 @@ class StatelessPlanner(Planner):
                 )
             with cancellation.bind(_trigger_cancel):
                 policy_tools.set_tool_budget(max_turns)
-                while not state.done:
-                    if state.stop_event.is_set() or cancellation.requested:
-                        self._halt(state, "cancelled", detail="cancelled")
-                        break
-                    if state.history.cell_count >= max_turns:
-                        self._halt(
-                            state,
-                            "tool_limit",
-                            detail=f"reached max_turns={max_turns} Python cells",
-                        )
-                        break
-                    max_total_turns = max(max_turns * 4, max_turns + 20)
-                    if state.turn >= max_total_turns:
-                        self._halt(
-                            state,
-                            "tool_limit",
-                            detail=f"reached max total planner turns ({max_total_turns})",
-                        )
-                        break
-
-                    state.turn += 1
-                    _, wall_detail = state.budget.compute_attempt_timeout_s(
-                        turn=state.turn, attempt_index=1
-                    )
-                    if wall_detail is not None:
-                        self._halt(state, "wall_budget_exhausted", detail=wall_detail)
-                        break
-
-                    if policy_tools.execution_uncertain:
-                        self._halt(
-                            state,
-                            "execution_state_unknown",
-                            detail="robot execution state became uncertain",
-                        )
-                        break
-                    if state.stop_event.is_set() or cancellation.requested:
-                        self._halt(state, "cancelled", detail="cancelled")
-                        break
-
-                    snapshot = await self._collect_observation(state, policy_tools)
-                    if snapshot is None:
-                        break
-                    turn_result = await self._run_submission_turn(
-                        state, policy_tools, prompt, snapshot, max_turns
-                    )
-                    if turn_result is None:
-                        if state.done:
-                            break
-                        continue
-                    await self._execute_accepted_cell(state, policy_tools, turn_result)
+                await controller.run(_run_body())
+        except InternalCancelError:
+            if not state.done:
+                self._halt(state, "cancelled", detail="cancelled")
         except asyncio.CancelledError:
-            if not state.stop_event.is_set():
-                external_cancel = True
-            else:
-                uncancel_current_task()
+            external_cancel = True
             if not state.done:
                 self._halt(state, "cancelled", detail="cancelled")
         finally:

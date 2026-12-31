@@ -52,7 +52,7 @@
 Planner
 -------
 
-多数用户使用内置的 ``api``、``claude_code``、``codex``、``gemini_cli`` 或 ``opencode``，见 :doc:`../guides/configure_planner`。自定义 planner 才需实现
+多数用户使用内置的 ``api``、``claude_code``、``codex``、``codex_lento``、``gemini_cli`` 或 ``opencode``，见 :doc:`../guides/configure_planner`。自定义 planner 才需实现
 ``rpent.planner.base.Planner``：
 
 .. code-block:: python
@@ -72,42 +72,33 @@ Planner
 
 .. _planner-context:
 
-规划器上下文
-------------
+独立规划器上下文与压缩
+----------------------
 
-Pydantic AI、OpenAI Chat Completions 与 Codex 各自接收不同的输入格式。为了避免同一套历史构造或压缩策略按后端重复实现，``rpent/planner/context/`` 定义了与后端无关的 ``Request`` 中间格式，并通过适配器统一转换。使用默认的 ``--context-strategy default`` 时，``load_strategy`` 返回 ``None``，对话历史仍由各规划器 SDK 自行管理。
+交互式规划器（``api``、``claude_code``、``codex``、``gemini_cli``、``opencode``）由各自的 SDK 或 CLI 循环自行管理对话历史。专用执行模式直接作为独立的 ``Planner`` 子类实现，不再通过跨规划器的通用上下文抽象层中转：
 
-按历史管理方式选择对应基类：
+- ``rpent/planner/codex_lento/``\ （``--planner codex_lento``）：``CodexLentoPlanner`` 负责 Codex 单单元重建历史执行（隐含 ``code`` 策略模式）。每轮由 ``HistoryStore`` 与 ``render_codex_turn_input`` 直接将结构化代码单元记录和最新观测图像渲染为 Codex SDK 的单轮输入（详见 :ref:`code-as-policy-stateless`\ ）。
+- ``rpent/planner/rollout/``\ （:ref:`rollout-planner`\ ）：``RolloutPlanner`` 直接基于 OpenAI Chat Completions 流式接口（``AsyncOpenAI``，不依赖 ``pydantic_ai``）运行程序化与在线 RL 多轮 rollout。前缀压缩内聚在 ``rpent/planner/rollout/compaction.py`` 中，并由 ``rpent.planner.rollout`` 统一导出（``PrefixCompactionConfig``、``PrefixCompactionStrategy``、``DEFAULT_PREFIX_COMPACTION``、``RolloutCompaction``、``RolloutRequest``、``RolloutItem``）。
 
-- ``BaseContextStrategy``：每轮通过 ``build_request`` 从结构化执行历史重新拼出完整 ``Request``，适合无状态长任务（例如支撑 :ref:`code-as-policy-stateless` 的 ``ReconstructedHistoryStrategy``）。
-- ``BaseCompactionStrategy``：保留已有多轮对话，在接近 ``TokenBudget`` 上限时通过 ``compact_request`` 裁剪 ``Request``，适合带工具调用和推理过程的多轮循环（例如 ``rpent/planner/context/prefix_compaction.py`` 中供 :ref:`rollout-planner` 使用的 ``PrefixCompactionStrategy``）。调用 ``compact_request`` 时可传入服务端实测的 ``current_tokens``；请求因超出上下文窗口被服务端拒绝、需要重试时，可传入 ``force=True`` 跳过常规阈值判断并强制执行一次压缩。``compact_request`` 触发裁剪时返回新的 ``Request``，无需裁剪时返回 ``None``。
+.. dropdown:: RolloutCompaction 协议与前缀压缩说明
 
-发送前先用 ``validate_request`` 校验工具调用配对和 ``max_input_tokens``，再通过 ``request_to_pydantic_ai``、``request_to_openai_messages``\ （供 :ref:`rollout-planner` 使用）或 ``CodexTextBackend`` 转换为目标后端输入。
+   自定义 rollout 压缩策略可实现 ``rpent.planner.rollout`` 中的 ``RolloutCompaction`` 协议：
 
-.. dropdown:: Request 结构、配对校验与后端转换规则
+   .. code-block:: python
 
-   ``Request(system, items)`` 按顺序保存多条 ``Item``，每条 ``Item`` 包含一个角色与一组类型化 ``Part``：
+      class RolloutCompaction(Protocol):
+          name: str
 
-   .. list-table::
-      :header-rows: 1
-      :widths: 16 38 46
+          def compact_request(
+              self,
+              request: RolloutRequest,
+              *,
+              budget: int | None = None,
+              current_tokens: int | None = None,
+              force: bool = False,
+          ) -> RolloutRequest | None: ...
 
-      * - 角色
-        - 允许的 ``Part``
-        - 配对与结构规则
-      * - ``user``
-        - ``TextPart``、``ImagePart``
-        - 承载用户输入与观测图像。
-      * - ``assistant``
-        - ``TextPart``、``ThinkingPart``、``ToolCallPart``
-        - 同一 ``Item`` 内 ``call_id`` 不能重复；若设置 ``ToolCallPart.raw_arguments`` 用于原样回放，调用方需自行保证其为合法 JSON 且与 ``arguments`` 一致。
-      * - ``tool``
-        - ``ToolResultPart``、``TextPart``、``ImagePart``
-        - 至少包含一个 ``ToolResultPart``，且每个 ``ToolResultPart`` 的 ``call_id`` 与 ``name`` 均须匹配前一条 ``assistant`` ``Item`` 中未返回的 ``ToolCallPart``。
-
-   下一条 ``user`` 或 ``assistant`` ``Item`` 出现前，所有未返回的 ``ToolCallPart`` 必须配对完毕，且 ``Request.items`` 须以 ``user`` 或 ``tool`` 结尾。``validate_request`` 遇到结构或配对错误时抛出 ``InvalidRequestError``，在 ``estimate_request_tokens`` 超过 ``max_input_tokens`` 时抛出 ``InputTokenBudgetExceeded``。
-
-   连续的 ``tool`` ``Item`` 在 ``request_to_pydantic_ai`` 中会合并为单个 ``ModelRequest``；在 ``request_to_openai_messages`` 中则会先输出全部 ``role="tool"`` 消息，再追加附带图像或文本的 ``role="user"`` 消息，并将 ``ThinkingPart`` 序列化为面向 DeepSeek / vLLM 风格接口的 ``reasoning_content`` 字段。``CodexTextBackend`` 则将文本、推理、工具调用、工具结果与图像展平为单轮输入。
+   调用 ``compact_request`` 时可传入服务端实测的 ``current_tokens``；请求因 HTTP 400 超出上下文窗口被拒绝并触发重试时，``RolloutPlanner`` 会传入 ``force=True`` 跳过常规阈值判断并强制执行一次压缩。触发裁剪时返回新的 ``RolloutRequest``，无需裁剪时返回 ``None``。``PrefixCompactionStrategy`` 会先用确定性的 ``placeholder_image_url`` 占位符替换较早的图像并裁剪早期推理内容，再按安全边界滑动窗口，在保持提示词前缀 KV-cache 友好的同时维持工具调用与重试配对。
 
 工具集
 ------

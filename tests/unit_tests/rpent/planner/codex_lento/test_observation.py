@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for stateless observation extraction and collection."""
+"""Unit tests for ``codex_lento`` observation extraction and collection."""
 
 from __future__ import annotations
 
@@ -20,7 +20,10 @@ from pathlib import Path
 
 import numpy as np
 
-from rpent.planner.stateless.observation import collect_observation, extract_observation
+from rpent.planner.codex_lento.observation import (
+    collect_observation,
+    extract_observation,
+)
 from rpent.session import EnvState
 from rpent.tools.base import ToolResult, tool
 

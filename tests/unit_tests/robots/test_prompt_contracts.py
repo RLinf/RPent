@@ -135,9 +135,7 @@ def test_all_robots_render_eval_explore_and_code_without_unresolved_placeholders
     if spec.supports_exploration:
         cases.append(_vars(tmp_path, mode="explore", policy_mode="tools"))
     if not spec.supports_human_interactive_exploration:
-        cases.append(
-            _vars(policy_mode="code", context_strategy="reconstructed_history")
-        )
+        cases.append(_vars(policy_mode="code", planner="codex_lento"))
     if spec.supports_exploration:
         cases.append(_vars(tmp_path, mode="explore", policy_mode="code"))
     if spec.supports_no_am:
@@ -158,7 +156,7 @@ def test_all_robots_render_eval_explore_and_code_without_unresolved_placeholders
         for variant in ("system", "user"):
             rendered = spec.prompts.render(variant, variables=case)
             assert rendered.strip(), f"{robot_name}/{variant} rendered empty"
-            if variant == "system" and case.get("context_strategy"):
+            if variant == "system" and case.get("planner") == "codex_lento":
                 assert "Stateless turn model" in rendered
             unresolved = _PLACEHOLDER_RE.findall(rendered)
             assert not unresolved, (

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for ``StatelessCodePolicyTools`` and cell execution helpers."""
+"""Unit tests for ``CodexLentoCodePolicyTools`` and cell execution helpers."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from rpent.planner.stateless.policy_tools import (
+from rpent.planner.codex_lento.policy_tools import (
     _execute_python_cell_safely,
     summarize_cell_tool_result,
 )
@@ -33,7 +33,7 @@ from rpent.tools.base import ToolResult
 from .conftest import DummyRobotToolkit, make_policy_tools
 
 
-def test_stateless_policy_tools_excludes_observe_and_records_cells(
+def test_codex_lento_policy_tools_excludes_observe_and_records_cells(
     unsandboxed_worker: Path,
 ) -> None:
     robot = DummyRobotToolkit()

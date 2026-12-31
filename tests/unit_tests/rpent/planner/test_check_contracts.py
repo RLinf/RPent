@@ -124,6 +124,7 @@ def test_diagnostic_timeouts_never_inherit_the_run_default() -> None:
         "api": 30,
         "claude_code": 90,
         "codex": 90,
+        "codex_lento": 90,
         "gemini_cli": 90,
         "opencode": 90,
     }
@@ -497,7 +498,7 @@ def test_as_dict_exposes_the_full_documented_contract(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("planner", ["claude_code", "codex"])
+@pytest.mark.parametrize("planner", ["claude_code", "codex", "codex_lento"])
 def test_sdk_backends_report_sdk_error_when_the_package_is_absent(
     monkeypatch: pytest.MonkeyPatch, planner: str
 ) -> None:
@@ -544,8 +545,9 @@ def test_claude_code_defaults_to_sonnet_and_reports_its_credential(
     assert result.credential_present is False
 
 
+@pytest.mark.parametrize("planner", ["codex", "codex_lento"])
 def test_codex_probe_runs_without_an_mcp_server(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, planner: str
 ) -> None:
     seen: dict[str, Any] = {}
 
@@ -565,11 +567,12 @@ def test_codex_probe_runs_without_an_mcp_server(
     monkeypatch.setenv("CODEX_API_KEY", SENTINEL_KEY)
     monkeypatch.setattr("rpent.planner.codex.build_probe_config", fake_config)
     monkeypatch.setattr("rpent.planner.codex.run_probe_turn", fake_probe)
-    result = check_llm(LlmCheckRequest(planner="codex", model="gpt-5.5"))
+    result = check_llm(LlmCheckRequest(planner=planner, model="gpt-5.5"))
 
     assert result.ok is True
+    assert result.planner == planner
     assert seen["model"] == "gpt-5.5"
-    assert seen["timeout_s"] == DEFAULT_TIMEOUT_S["codex"]
+    assert seen["timeout_s"] == DEFAULT_TIMEOUT_S[planner]
     assert seen["prompt"] == PROBE_PROMPT
     assert result.credential_env == "CODEX_API_KEY"
 
@@ -809,12 +812,17 @@ def test_a_codex_config_provider_without_openai_login_counts_as_a_login(
         (tmp_path / "config.toml").write_text(config)
 
     assert check_mod._has_cli_login("codex") is expected
+    assert check_mod._has_cli_login("codex_lento") is expected
     assert check_mod._has_cli_login("claude_code") is False
 
 
 @pytest.mark.parametrize(
     ("planner", "key_env"),
-    [("claude_code", "ANTHROPIC_API_KEY"), ("codex", "CODEX_API_KEY")],
+    [
+        ("claude_code", "ANTHROPIC_API_KEY"),
+        ("codex", "CODEX_API_KEY"),
+        ("codex_lento", "CODEX_API_KEY"),
+    ],
 )
 def test_no_credential_at_all_fails_without_sending_a_request(
     monkeypatch: pytest.MonkeyPatch, planner: str, key_env: str
@@ -842,7 +850,7 @@ def test_no_credential_at_all_fails_without_sending_a_request(
     assert result.latency_s is None
 
 
-@pytest.mark.parametrize("planner", ["claude_code", "codex"])
+@pytest.mark.parametrize("planner", ["claude_code", "codex", "codex_lento"])
 def test_a_cli_login_shortens_the_probe_budget(planner: str) -> None:
     request = LlmCheckRequest(planner=planner)
 
@@ -861,7 +869,7 @@ def test_the_cli_login_budget_clears_a_measured_cold_probe() -> None:
     assert CLI_LOGIN_TIMEOUT_S > 15.3
 
 
-@pytest.mark.parametrize("planner", ["claude_code", "codex"])
+@pytest.mark.parametrize("planner", ["claude_code", "codex", "codex_lento"])
 def test_an_env_var_keeps_the_full_probe_budget(planner: str) -> None:
     request = LlmCheckRequest(planner=planner)
 

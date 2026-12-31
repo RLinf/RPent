@@ -174,13 +174,13 @@ Rollout Planner
 ---------------
 
 ``RolloutPlanner`` (``rpent/planner/rollout/``) runs a streaming multi-turn
-rollout loop directly against any OpenAI-compatible ``AsyncOpenAI`` client
+rollout loop directly against any OpenAI-compatible ``AsyncOpenAI`` ``client``
 (such as vLLM, SGLang, OpenAI, or an RL trainer's ``SessionServer``) without
-depending on ``pydantic-ai``. It exists for
-programmatic rollouts and online RL evaluation where keeping prompt prefixes
-KV-cache friendly, validating a complete batch of tool calls before mutating
-the simulator, and separating scene-corrupting infrastructure failures from
-transient external service errors matter.
+depending on ``pydantic_ai``. It exists for programmatic rollouts and online
+RL evaluation where keeping prompt prefixes KV-cache friendly, validating a
+complete batch of tool calls before mutating the simulator, and separating
+scene-corrupting infrastructure failures from transient external service errors
+matter.
 
 The following illustrative sketch wraps ``asolve`` inside a coroutine (use
 ``solve`` for synchronous callers); the outer harness owns opening each
@@ -191,8 +191,7 @@ The following illustrative sketch wraps ``asolve`` inside a coroutine (use
 
    from openai import AsyncOpenAI
    from rpent.components.env.scene import SceneCache
-   from rpent.planner.context import DEFAULT_PREFIX_COMPACTION
-   from rpent.planner.rollout import RolloutPlanner
+   from rpent.planner.rollout import DEFAULT_PREFIX_COMPACTION, RolloutPlanner
 
    planner = RolloutPlanner(
        client=AsyncOpenAI(base_url="http://127.0.0.1:8000/v1", api_key="EMPTY"),
@@ -217,11 +216,13 @@ The following illustrative sketch wraps ``asolve`` inside a coroutine (use
        )
 
 - **Compaction and overflow retry**: Passing a ``PrefixCompactionConfig`` (such as
-  ``DEFAULT_PREFIX_COMPACTION``) wraps it in ``PrefixCompactionStrategy`` with the
-  active tool schemas and token counters bound automatically. It prunes older
-  images and reasoning before sliding turns while preserving tool-call and retry
-  pairing; on an HTTP 400 context-overflow error, the loop triggers one forced
-  compaction pass and retries without double-compacting.
+  ``DEFAULT_PREFIX_COMPACTION``, imported from ``rpent.planner.rollout``) wraps
+  it in ``PrefixCompactionStrategy`` with the active tool schemas and token
+  counters bound automatically (or pass any custom ``RolloutCompaction``
+  implementation). It prunes older images and reasoning before sliding turns
+  while preserving tool-call and retry pairing; on an HTTP 400 context-overflow
+  error, the loop triggers one forced compaction pass and retries without
+  double-compacting.
 - **Validation and guards**: Every turn validates the entire tool-call batch
   through ``validate_tool_calls_batch`` (matching each tool's strict
   ``args_schema`` contract and an optional ``ToolGuard`` via

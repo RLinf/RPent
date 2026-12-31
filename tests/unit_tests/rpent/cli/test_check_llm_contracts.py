@@ -248,6 +248,16 @@ def test_cli_keeps_base_url_for_the_api_planner(
     assert captured["request"].base_url == "https://gateway.example"
 
 
+def test_cli_accepts_codex_lento_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _stub_check(
+        monkeypatch,
+        LlmCheckResult(ok=True, status=STATUS_OK, planner="codex_lento", reply="ok"),
+    )
+
+    assert _run(monkeypatch, "--planner", "codex_lento") == 0
+    assert captured["request"].planner == "codex_lento"
+
+
 def test_cli_rejects_an_unknown_planner_at_the_parser(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

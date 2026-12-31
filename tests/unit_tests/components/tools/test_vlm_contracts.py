@@ -732,33 +732,13 @@ def test_vlm_export_deduplicates_image_bytes_across_episodes(api_opening, tmp_pa
     assert len(list((moved / "images").iterdir())) == 3
 
 
-def test_api_turn_to_sample_handles_cache_point_from_reconstructed_history_strategy(
+def test_api_turn_to_sample_handles_cache_point_in_user_prompt(
     tmp_path: Path,
 ) -> None:
     from pydantic_ai.messages import CachePoint
 
-    from rpent.planner.context.adapters import request_to_pydantic_ai
-    from rpent.planner.context.reconstructed_history import ReconstructedHistoryStrategy
-    from rpent.planner.context.strategy import ExecutionLimits, TokenBudget, TurnContext
-    from rpent.planner.context.types import HistoryStore
-
-    strategy = ReconstructedHistoryStrategy()
-    ctx = TurnContext(
-        turn=1,
-        task_prompt=TASK,
-        system_prompt="Robot instructions.",
-        events=HistoryStore(),
-        observation=None,
-        limits=ExecutionLimits(max_turns=120, code_timeout_s=600.0, code_max_calls=32),
-        budget=TokenBudget(window=300000),
-        extra_instruction=None,
-    )
-    req = strategy.build_request(ctx)
-    user_prompt, message_history = request_to_pydantic_ai(req)
-    assert isinstance(user_prompt, list)
-    assert any(isinstance(part, CachePoint) for part in user_prompt)
-
-    messages = [*message_history, ModelRequest(parts=[UserPromptPart(user_prompt)])]
+    user_prompt = ["Robot instructions.", CachePoint(), TASK]
+    messages = [ModelRequest(parts=[UserPromptPart(user_prompt)])]
     state = EnvState(tmp_path)
     state.start_task(instruction=TASK, config=Payload("test.config", {}))
     model = CapturingModel(

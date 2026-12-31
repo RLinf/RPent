@@ -167,30 +167,26 @@ def _rewrite_codex_tool_names(text: str) -> str:
 
 
 def adapt_stateless_system_prompt(
-    text: str,
+    system_prompt: str,
     *,
-    transport: str = "api",
     python_tool_format: bool = False,
 ) -> str:
-    """Adapt the shared stateless system prompt for a specific planner transport."""
-    match = PROTECTED_SECTION_RE.search(text)
+    """Adapt the shared stateless system prompt for ``codex_lento``."""
+    if not system_prompt:
+        return ""
+    match = PROTECTED_SECTION_RE.search(system_prompt)
     head, tail = (
-        (text[: match.start()], text[match.start() :])
+        (system_prompt[: match.start()], system_prompt[match.start() :])
         if match is not None
-        else (text, "")
+        else (system_prompt, "")
     )
-    if transport == "codex":
-        head = _rewrite_codex_tool_names(head)
-        if CODEX_ASYNC_TOOL_PROTOCOL not in head:
-            sep = "\n\n" if tail else "\n"
-            head = head.rstrip() + "\n\n" + CODEX_ASYNC_TOOL_PROTOCOL + sep
+    head = _rewrite_codex_tool_names(head)
+    if CODEX_ASYNC_TOOL_PROTOCOL not in head:
+        sep = "\n\n" if tail else "\n"
+        head = head.rstrip() + "\n\n" + CODEX_ASYNC_TOOL_PROTOCOL + sep
     adapted = head + tail
     if python_tool_format:
-        guidance = (
-            _rewrite_codex_tool_names(PYTHON_TOOL_FORMAT_GUIDANCE)
-            if transport == "codex"
-            else PYTHON_TOOL_FORMAT_GUIDANCE
-        )
+        guidance = _rewrite_codex_tool_names(PYTHON_TOOL_FORMAT_GUIDANCE)
         if guidance not in adapted:
             adapted = adapted.rstrip() + "\n\n" + guidance + "\n"
     return adapted
