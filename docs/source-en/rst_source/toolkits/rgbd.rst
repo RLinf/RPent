@@ -33,11 +33,11 @@ the latest record. When selecting a pixel on a preview, use the preview's
      - Planner input
      - What the result means
    * - ``back_project``
-     - In ``selection``, provide ``image_shape`` and either a list of points (``points_rc``) or a rectangular box (``box_rc``). Set ``height_m`` to keep only points within a given height range in the world frame.
-     - For selected points, the tool returns 3D coordinates in input order, with ``null`` for points with invalid depth or points excluded by the filter. For a box, it returns the coordinates of one measured surface point and the 3D bounds of the visible surfaces inside the box.
+     - In ``selection``, pass either ``points_rc`` or a rectangular ``box_rc`` with ``image_shape``, or pass a ``mask_id`` returned by ``segment`` for the same camera and step (``image_shape`` is optional for ``mask_id``). Set ``height_m`` to keep only points within a given height range in the world frame.
+     - For selected points, the tool returns 3D coordinates in input order, with ``null`` for points with invalid depth or points excluded by the filter. For a box or ``mask_id``, it returns the coordinates of one measured surface point and the 3D bounds of the visible surfaces inside the region.
    * - ``segment``
      - Use ``prompt`` to describe the target or ``point`` to specify a pixel on it. If you provide both, the tool generates a candidate mask from the description and returns it only after confirming that it contains the selected point.
-     - The result includes the paths to the saved candidate mask and overlay image. If enough points inside the mask have valid depth, the three components of ``world_xyz`` are the medians of their X, Y and Z coordinates, respectively.
+     - The result includes the paths to the saved candidate mask and overlay image, plus a ``mask_id`` you can pass to ``back_project`` when the robot's observation store supports mask lookup. If enough points inside the mask have valid depth, the three components of ``world_xyz`` are the medians of their X, Y and Z coordinates, respectively.
    * - ``geometry``
      - Describe the target in ``query``. You can request the 3D coordinates of a point on its visible surface or the bounds of its visible region. To measure the position or size of a specific part, list the measurements in ``required_geometry``.
      - The tool selects image points internally and checks whether they lie on the target object. If needed, it also examines images recorded by other cameras at the same step. It returns a numerical value for a fitted quantity only if the fit passes its quality checks.

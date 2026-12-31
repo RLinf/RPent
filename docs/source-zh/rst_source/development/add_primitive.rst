@@ -159,6 +159,6 @@ RPent 提供可复用的运动控制器与感知工具，各平台可直接接�
        )
        self.add_tool(geometry.geometry)
 
-不落盘运行 ``back_project`` 和 ``segment`` 时，将 ``rpent.tools.robot.InMemoryObservationStore`` 作为 ``observations``\ （支持 ``record(..., lazy_capture=...)`` 以及 ``register_mask`` 与 ``get_mask`` 压缩存储掩膜），并向 ``PerceptionToolProvider`` 传入 ``state=None``\ （设置 ``render_overlay=False`` 可跳过叠加图 PNG 编码）。同一只读轮次包含多次 ``segment`` 文本调用时，``Toolkit.execute_readonly_batch()`` 会通过 ``BatchScopeProvider`` 自动将同一相机视角的文本查询合并为一次 ``segment_texts`` RPC（也可直接用 ``PerceptionToolProvider.batch_text_queries(calls)`` 包裹）。
+不落盘运行 ``back_project`` 和 ``segment`` 时，将 ``rpent.tools.robot.InMemoryObservationStore`` 作为 ``observations``\ （支持 ``record(..., lazy_capture=...)`` 以及 ``register_mask`` 与 ``get_mask`` 压缩存储掩膜），并向 ``PerceptionToolProvider`` 传入 ``state=None``\ （设置 ``render_overlay=False`` 可跳过叠加图 PNG 编码）。``observations`` 实现 ``MaskStore``\ （``SnapshotStore`` 已包含）时，``segment`` 会自动注册检出的掩膜并返回 ``mask_id``，后续 ``back_project`` 可直接按该 ID 查询三维表面而无需重复分割。同一只读轮次包含多次 ``segment`` 文本调用时，``Toolkit.execute_readonly_batch()`` 会通过 ``BatchScopeProvider`` 自动将同一相机视角的文本查询合并为一次 ``segment_texts`` RPC（也可直接用 ``PerceptionToolProvider.batch_text_queries(calls)`` 包裹）。
 
 ``geometry`` 会缓存当前观测步的测量结果。如果新 episode 从相同步号重新计数且沿用同一个几何工具实例，请在新 episode 开始时调用 ``geometry.reset_cache()`` 清除旧缓存。

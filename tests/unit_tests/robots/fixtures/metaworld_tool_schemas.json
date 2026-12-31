@@ -1,10 +1,10 @@
 {
   "back_project": {
-    "description": "Read metric surface coordinates at known pixels without model inference.\n\nSet image_shape to the full-frame image's [height,width]. Supply either points_rc\n(up to 16 row,col pairs in order) or a half-open box_rc [top,left,bottom,right].\nCoordinates lie inside the declared image. The exclusive bottom and right\nmay equal its height and width. For either selection, height_m [low,high]\nfilters the world coordinate along the unit up axis in metres from the\nframe origin. A filtered or invalid point keeps its slot as null.\nReturned pixel indices and image_shape refer to the native image.\nThe result describes sampled surfaces. Confirm the intended object in the\ncurrent images before using its coordinates.",
+    "description": "Read metric surface coordinates at known pixels, a box, or a stored mask without model inference.\n\nSupply exactly one of points_rc (up to 16 row,col pairs in order), a\nhalf-open box_rc [top,left,bottom,right], or mask_id (returned by segment).\nSet image_shape to the full-frame image's [height,width] for points_rc or\nbox_rc; mask_id already uses native pixels and may omit image_shape.\nCoordinates lie inside the declared image. The exclusive bottom and right\nmay equal its height and width. For any selection, height_m [low,high]\nfilters the world coordinate along the unit up axis in metres from the\nframe origin. A filtered or invalid point keeps its slot as null.\nReturned pixel indices and image_shape refer to the native image.\nThe result describes sampled surfaces. Confirm the intended object in the\ncurrent images before using its coordinates.",
     "input_schema": {
       "$defs": {
         "ImageSelection": {
-          "description": "Native or resized full-frame pixels, with exclusive bottom/right box edges.",
+          "description": "Native or resized full-frame pixels, a half-open box, or a stored ``mask_id``.",
           "properties": {
             "box_rc": {
               "items": {
@@ -33,14 +33,26 @@
               ]
             },
             "image_shape": {
-              "description": "Height and width of the image used to select these pixels.",
+              "description": "Height and width of the image used to select points_rc or box_rc.",
               "items": {
                 "exclusiveMinimum": 0,
                 "type": "integer"
               },
               "maxItems": 2,
               "minItems": 2,
-              "type": "array"
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "mask_id": {
+              "description": "Mask ID returned by segment for the same camera and step.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "points_rc": {
               "items": {
@@ -60,9 +72,6 @@
               ]
             }
           },
-          "required": [
-            "image_shape"
-          ],
           "type": "object"
         }
       },
