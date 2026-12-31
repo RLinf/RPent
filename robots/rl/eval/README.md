@@ -8,6 +8,21 @@ Run **two LIBERO episodes** with [RUA-R1](https://huggingface.co/RLinf/RUA-R1) t
 
 > **Use a dedicated node with eight 80 GB H100s.** The [runner](scripts/run_tier1_eval.py) uses GPUs 4–7 for SGLang and 0–3 for simulation. It stops matching simulator, SGLang and CUDA MPS processes by name and clears Isaac Sim shared memory.
 
+### Evaluation budget and timing
+
+Each of the four benchmarks allows up to **100 model turns** and **25,000 simulator steps** per episode. [One call can execute up to four actions](PROTOCOL.md#sampling-and-action-limits). Each action can take multiple simulator steps.
+
+Per-episode averages for **RUA-R1 (Stage 2, step 200)** cover [all 1,469 valid episodes](#evaluation-protocol), including failures.
+
+| Benchmark | Turns | Sim steps | Output tokens | Wall time (s) |
+| --- | ---: | ---: | ---: | ---: |
+| LIBERO | 22.0 | 1,205 | 9.8k | 186.8 |
+| LIBERO-PRO | 27.7 | 1,575 | 13.8k | 166.2 |
+| RoboTwin 2.0 | 38.6 | 11,672 | 21.4k | 249.7 |
+| RoboLab-120 | 44.9 | 2,096 | 25.0k | 1,418.1 |
+
+[Table 16](https://arxiv.org/html/2612.41437v2#A7.T16) reports turns and output tokens under *All*. Steps and wall time come from the same evaluation runs. Wall time includes inference and simulation. It varies with hardware and concurrency.
+
 ### Set up the node
 
 Use Linux, Bash, Git LFS, [uv](https://docs.astral.sh/uv/getting-started/installation/), CUDA 13 with NVCC and NVIDIA EGL. Request [SAM 3 access](https://huggingface.co/facebook/sam3). If your [training workspace](https://github.com/RLinf/RLinf/blob/reproduce/rua-r1/examples/agent/rpent/README.md) already has SGLang, Qwen3.8-27B, SAM 3 and LIBERO, skip the installation.
@@ -81,7 +96,7 @@ cd "$RPENT_ROOT/repos/RPent"
 bash robots/rl/deploy/install_sim.sh robolab robotwin
 ```
 
-Run all four benchmarks with the same model. The trial uses a separate `-libero-check` tag. Reuse the full run's tag to resume, or set a new `tag` for an independent run.
+The trial and full run save results separately. Reuse the same `tag` to skip completed episodes. Use a new `tag` if you change the model or [evaluation budget](#evaluation-budget-and-timing), or want to start over.
 
 ```bash
 bash robots/rl/eval/run_eval.sh --model-tag "$tag" --model-path "$model" \
